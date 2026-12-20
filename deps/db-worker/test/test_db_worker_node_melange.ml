@@ -151,11 +151,6 @@ let json_string json k =
   | Some v -> (match Js.Json.decodeString v with Some s -> s | None -> "")
   | None -> ""
 
-let json_bool json k =
-  match json_field json k with
-  | Some v -> (match Js.Json.decodeBoolean v with Some b -> b | None -> false)
-  | None -> false
-
 (* cljs (get-in parsed ks) *)
 let json_get_in json ks =
   List.fold_left
@@ -165,10 +160,13 @@ let json_get_in json ks =
        | None -> None)
     (Some json) ks
 
-let json_string_in json ks =
-  match json_get_in json ks with
-  | Some v -> (match Js.Json.decodeString v with Some s -> s | None -> "")
-  | None -> ""
+let invoke_error body expected_code =
+  let error = Transit_codec.of_string body in
+  Fest.expect
+  |> Fest.equal (Wire.get "code" error = Some (Wire.Keyword expected_code)) true;
+  match Wire.get "message" error with
+  | Some (Wire.String message) -> message
+  | _ -> failwith "Expected an invoke error message"
 
 (* cljs (pr-str s) on a plain string *)
 let pr_str_str s = "\"" ^ s ^ "\""
@@ -1356,10 +1354,8 @@ let () =
        let* status, body =
          invoke_raw d.host d.port "thread-api/db-sync-status" []
        in
-       let parsed = Transit_codec.of_string body in
        Fest.expect |> Fest.equal status 400;
-       Fest.expect
-       |> Fest.equal (Wire.get "code" parsed) (Some (Wire.Keyword "missing-repo"));
+       Fest.expect |> Fest.equal (invoke_error body "missing-repo") "repo is required";
        let* _ =
          invoke d.host d.port "thread-api/create-or-open-db"
            [ str repo; Wire.Map [] ]
@@ -2366,9 +2362,8 @@ let () =
          invoke_raw d.host d.port "thread-api/create-or-open-db"
            [ str requested_repo; Wire.Map [] ]
        in
-       let parsed = Js.Json.parseExn body in
        Fest.expect |> Fest.equal status 200;
-       Fest.expect |> Fest.equal (json_bool parsed "ok") true;
+       ignore (Transit_codec.of_string body);
        stop_daemon_opt daemon);
 
   (* ---- db-worker-node-repo-mismatch-test ---- *)
@@ -2383,12 +2378,8 @@ let () =
         invoke_raw d.host d.port "thread-api/create-or-open-db"
           [ str other_repo; Wire.Map [] ]
       in
-      let parsed = Js.Json.parseExn body in
       Fest.expect |> Fest.equal status 409;
-      Fest.expect |> Fest.equal (json_bool parsed "ok") false;
-      Fest.expect
-      |> Fest.equal (json_string_in parsed [ "error"; "code" ])
-           "repo-mismatch";
+      ignore (invoke_error body "repo-mismatch");
       stop_daemon_opt daemon);
 
   (* ---- db-worker-node-lock-prevents-multiple-daemons ---- *)
@@ -2610,13 +2601,10 @@ let () =
                       ; Wire.Map [] ] ] ]
           ; Wire.Map [] ]
       in
-      let parsed = Js.Json.parseExn body in
       Fest.expect |> Fest.equal status 400;
-      Fest.expect |> Fest.equal (json_bool parsed "ok") false;
       Fest.expect
       |> Fest.equal
-           (contains (json_string_in parsed [ "error"; "message" ])
-              "Can't set tag")
+           (contains (invoke_error body "validation-error") "Can't set tag")
            true;
       stop_daemon_opt daemon);
 
@@ -2640,15 +2628,10 @@ let () =
                [ str
                    "[:find (pull ?e ...) :where [?e :block/title \"Status\"]]" ] ]
        in
-       let parsed = Js.Json.parseExn body in
        Fest.expect |> Fest.equal status 400;
-       Fest.expect |> Fest.equal (json_bool parsed "ok") false;
-       Fest.expect
-       |> Fest.equal (json_string_in parsed [ "error"; "code" ])
-            "invalid-query";
        Fest.expect
        |> Fest.equal
-            (contains (json_string_in parsed [ "error"; "message" ])
+            (contains (invoke_error body "invalid-query")
                "Query for unknown vars")
             true;
        stop_daemon_opt daemon);

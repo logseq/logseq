@@ -51,17 +51,18 @@ test('CLI and Desktop advanced queries execute against the same worker database'
   const server = http.createServer(async (req, res) => {
     try {
       let body = '';
+      req.setEncoding('utf8');
       for await (const chunk of req) body += chunk;
-      const {method, argsTransit} = JSON.parse(body);
+      const method = new URL(req.url, 'http://127.0.0.1').searchParams.get('method');
       const apis = c.deref(global.frontend.common.thread_api._STAR_thread_apis);
       const handler = c.get.cljs$core$IFn$_invoke$arity$2(apis, c.keyword(method));
       assert.ok(handler, method);
-      const value = await c.apply(handler, ldb.read_transit_str(argsTransit));
-      res.writeHead(200, {'Content-Type': 'application/json'});
-      res.end(JSON.stringify({resultTransit: ldb.write_transit_str(value)}));
+      const value = await c.apply(handler, ldb.read_transit_str(body));
+      res.writeHead(200, {'Content-Type': 'application/transit+json'});
+      res.end(ldb.write_transit_str(value));
     } catch (err) {
-      res.writeHead(400, {'Content-Type': 'application/json'});
-      res.end(JSON.stringify({error: {message: err.message}}));
+      res.writeHead(400, {'Content-Type': 'application/transit+json'});
+      res.end(ldb.write_transit_str(c.hash_map(read(':message'), err.message)));
     }
   });
   server.listen(0, '127.0.0.1');

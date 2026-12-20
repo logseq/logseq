@@ -355,13 +355,12 @@ let () =
         write_file input "{:pages-and-blocks []}";
         let imported = ref false in
         let server =
-          invoke_server (fun _method_ body ->
-              if
-                Js.String.includes
-                  ~search:
-                    (if import_type = "edn" then "thread-api/import-edn"
-                     else "thread-api/import-db-binary")
-                  body
+          invoke_server (fun method_ _body ->
+              let expected =
+                if import_type = "edn" then "thread-api/import-edn"
+                else "thread-api/import-db-binary"
+              in
+              if method_ = expected
               then (
                 imported := true;
                 reply)
@@ -3511,13 +3510,13 @@ let () =
       in
       let index = ref 0 in
       let server =
-        invoke_server (fun _method_ body ->
+        invoke_server (fun actual_method body ->
             if !index >= Array.length responses then
               fail_test ("unexpected extra request: " ^ body);
             let method_, transit = responses.(!index) in
             incr index;
-            if not (Js.String.includes ~search:method_ body) then
-              fail_test (Printf.sprintf "expected %s, got %s" method_ body);
+            if actual_method <> method_ then
+              fail_test (Printf.sprintf "expected %s, got %s" method_ actual_method);
             transit)
       in
       with_server server (fun base_url ->
@@ -3568,13 +3567,13 @@ let () =
       in
       let index = ref 0 in
       let server =
-        invoke_server (fun _method_ body ->
+        invoke_server (fun actual_method body ->
             if !index >= Array.length responses then
               fail_test ("unexpected extra request: " ^ body);
             let method_, transit = responses.(!index) in
             incr index;
-            if not (Js.String.includes ~search:method_ body) then
-              fail_test (Printf.sprintf "expected %s, got %s" method_ body);
+            if actual_method <> method_ then
+              fail_test (Printf.sprintf "expected %s, got %s" method_ actual_method);
             transit)
       in
       with_server server (fun base_url ->
@@ -3620,13 +3619,13 @@ let () =
       in
       let index = ref 0 in
       let server =
-        invoke_server (fun _method_ body ->
+        invoke_server (fun actual_method body ->
             if !index >= Array.length responses then
               fail_test ("unexpected extra request: " ^ body);
             let method_, transit = responses.(!index) in
             incr index;
-            if not (Js.String.includes ~search:method_ body) then
-              fail_test (Printf.sprintf "expected %s, got %s" method_ body);
+            if actual_method <> method_ then
+              fail_test (Printf.sprintf "expected %s, got %s" method_ actual_method);
             transit)
       in
       with_server server (fun base_url ->
@@ -3749,13 +3748,13 @@ let () =
         "[[[\"^ \"," ^ Vec.string_concat "," !child_fields ^ "]]]"
       in
       let server =
-        invoke_server (fun _method_ body ->
+        invoke_server (fun actual_method body ->
             if !index >= Array.length expected_methods then
               fail_test ("unexpected extra request: " ^ body);
             let expected_method = expected_methods.(!index) in
-            if not (Js.String.includes ~search:expected_method body) then
+            if actual_method <> expected_method then
               fail_test
-                (Printf.sprintf "expected %s, got %s" expected_method body);
+                (Printf.sprintf "expected %s, got %s" expected_method actual_method);
             let current = !index in
             incr index;
             if current = 1 then q_transit body else static_transits.(current))
@@ -3818,8 +3817,8 @@ let () =
       test_promise ("sync grant-access " ^ label) (fun () ->
           let root = temp_dir "logseq-cli-grant-" in
           let server =
-            invoke_server (fun _method_ body ->
-                if Js.String.includes ~search:"db-sync-grant-graph-access" body
+            invoke_server (fun method_ _body ->
+                if method_ = "thread-api/db-sync-grant-graph-access"
                 then response
                 else "null")
           in

@@ -2793,8 +2793,6 @@ let () =
           in
           expect_bool "remove block succeeds" false (Cli_result.is_error result);
           let body = expect_some "captured apply body" !captured_apply_body in
-          expect_named_contains "delete method" body
-            "thread-api/apply-outliner-ops";
           expect_named_contains "delete op" body "delete-blocks";
           expect_named_contains "delete uuid" body
             "00000000-0000-4000-8000-000000000190";
@@ -6085,8 +6083,7 @@ let () =
       let invoke_calls = ref Vec.empty in
       let server =
         invoke_server (fun method_ body ->
-            invoke_calls := Vec.push_front !invoke_calls (method_ ^ "
-" ^ body);
+            invoke_calls := Vec.push_front !invoke_calls (method_, body);
             if method_ = "thread-api/backup-db-sqlite"
             then (
               let tmp_path = invoke_arg_string body 1 in
@@ -6125,8 +6122,10 @@ let () =
           let metadata_path = Node.Path.join [| backup_dir; "metadata.edn" |] in
           expect_bool "backup create ok" false (Cli_result.is_error result);
           expect_int "backup invoke count" 1 (Vec.length !invoke_calls);
+          let method_, body = Vec.peek_front !invoke_calls in
+          expect_equal "backup method" "thread-api/backup-db-sqlite" method_;
           expect_equal "backup method repo" "logseq_db_demo"
-            (invoke_arg_string (Vec.peek_front !invoke_calls) 0);
+            (invoke_arg_string body 0);
           expect_equal "final sqlite payload" "sqlite-copy" (read_file db_path);
           let data =
             expect_some "backup create data" (Cli_result.data_value result)
@@ -6230,8 +6229,7 @@ let () =
       let calls = ref Vec.empty in
       let server =
         invoke_server (fun method_ body ->
-            calls := Vec.push_front !calls (method_ ^ "
-" ^ body);
+            calls := Vec.push_front !calls (method_, body);
             if method_ = "thread-api/import-db-binary"
             then "[\"^ \",\"~:ok\",true]"
             else "null")
@@ -6300,7 +6298,7 @@ let () =
           expect_bool "restore ok" false (Cli_result.is_error restore_result);
           expect_bool "restore invokes import" true
             (Vec.exists
-               (fun entry -> Js.String.includes ~search:"thread-api/import-db-binary" entry)
+               (fun (method_, _) -> method_ = "thread-api/import-db-binary")
                !calls);
           let* missing_remove =
             effect_to_promise
@@ -6336,8 +6334,7 @@ let () =
       let calls = ref Vec.empty in
       let server =
         invoke_server (fun method_ body ->
-            calls := Vec.push_front !calls (method_ ^ "
-" ^ body);
+            calls := Vec.push_front !calls (method_, body);
             if method_ = "thread-api/backup-db-sqlite"
             then (
               let path = invoke_arg_string body 1 in
@@ -6503,7 +6500,7 @@ let () =
           in
           expect_bool "sqlite export ok" false
             (Cli_result.is_error sqlite_result);
-          let sqlite_path = invoke_arg_string (Vec.peek_front !calls) 1 in
+          let sqlite_path = invoke_arg_string (snd (Vec.peek_front !calls)) 1 in
           expect_named_contains "default sqlite export path" sqlite_path
             (Node.Path.join [| root; "graphs"; "demo"; "export"; "demo_" |]);
           expect_bool "default sqlite export suffix" true
@@ -6544,7 +6541,7 @@ let () =
           in
           expect_bool "sqlite import ok" false
             (Cli_result.is_error import_sqlite_result);
-          let joined = Vec.string_concat "\n" !calls in
+          let joined = Vec.string_concat "\n" (Vec.map fst !calls) in
           expect_named_contains "export edn invoked" joined
             "thread-api/export-edn";
           expect_named_contains "sqlite export invoked" joined
@@ -7739,8 +7736,8 @@ let () =
     "CLI parity transport thread-api invoke decodes cached keyword vectors"
     (fun () ->
       let server =
-        invoke_server (fun _method_ body ->
-            expect_named_contains "invoke method" body "thread-api/q";
+        invoke_server (fun method_ _body ->
+            expect_equal "invoke method" "thread-api/q" method_;
             "[\"~:block/uuid\",[\"^0\",\"x\"]]")
       in
       with_server server (fun base_url ->
