@@ -1665,13 +1665,30 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
       | _ when title = "" || D.empty_placeholder_p r -> None
       | _ ->
         let class_p = D.ref_is_class r in
+        (* modifiers travel on the press detail, which fires before the
+           plain press (the pointer-events click listener attaches at
+           element construction, the kind-specific one at sync time).
+           Gesture vocabulary shared with outliner refs: mod opens the
+           page in a workspace tab, shift in the right sidebar, plain
+           navigates in place *)
+        let mods = ref 0 in
+        let note_press (d : pointer_detail) = mods := d.modifiers in
         let navigate _ =
           match on_activate with
           | Some activate -> activate ()
           | None -> (match D.ref_uuid r with
             | Some u ->
-                Runtime.mark_nav ();
-                Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ u))
+                let m = !mods in
+                mods := 0;
+                let ctrl = m land 1 <> 0 in
+                let shift = m land 2 <> 0 in
+                let meta = m land 4 <> 0 in
+                if ctrl || shift || meta then
+                  !Render_inline.page_ref_gesture_press ~ctrl ~shift ~meta ~alt:false u
+                else begin
+                  Runtime.mark_nav ();
+                  Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ u))
+                end
             | None -> ()) in
         let menu_attrs =
           if D.ref_has_page_menu r then
@@ -1688,7 +1705,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
             [Ui_components.Prop.height_auto; Ui_components.Prop.font_weight 400;
              Ui_components.Prop.hover_background "transparent"]
             (Ui_components.button ~text:"" ?label ~variant:`ghost ~padding:0 ~min_height:20
-              ~min_width:0 ~style_class:"block-ref" ~data_attrs:(value_attrs menu_attrs) ~on_press:navigate
+              ~min_width:0 ~style_class:"block-ref" ~data_attrs:(value_attrs menu_attrs) ~on_press_detail:note_press ~on_press:navigate
               ~main:`start ~text_alignment:`start
               [Render_inline.title_span ~style_class:"property-value-title"
                 (Render_inline.parse ?self:(D.ref_uuid r) ~display_math_row:`Text_width
@@ -1708,11 +1725,11 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
                 (Lui_elements.button ~text:"" ~variant:`ghost ~style_class:"bottom-property-node-value"
                   ~min_width:0 ~min_height:20 ~padding_horizontal:0 ~padding_vertical:0
                   ~border_width:0 ~gap:0 ~main:`start ~background:"transparent"
-                  ~foreground ~text_alignment:`start ~label:title ~on_press:navigate
+                  ~foreground ~text_alignment:`start ~label:title ~on_press_detail:note_press ~on_press:navigate
                   ~data_attrs:(value_attrs menu_attrs) children))
               else (fun children -> link ~style_class:(if is_tag then "tag" else "page-ref")
                ~min_width:0
-               ~foreground ~text:((if is_tag then "#" else "") ^ title) ~on_press:navigate
+               ~foreground ~text:((if is_tag then "#" else "") ^ title) ~on_press_detail:note_press ~on_press:navigate
                ~data_attrs:(["tabindex","0";"draggable","true";
                  "data-ref",String.lowercase_ascii title]
                  @ (match D.ref_uuid r with Some uuid -> ["data-uuid",uuid] | None -> [])
@@ -1733,16 +1750,16 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
               @ (match D.ref_uuid r with Some uuid -> ["data-tag-uuid",uuid] | None -> []))
             [Ui_components.tag_link_appearance @@
              Ui_components.with_props [Ui_components.Prop.white_space `nowrap] @@
-             (link ~style_class:"tag" ~text:("#" ^ title) ~on_press:navigate
+             (link ~style_class:"tag" ~text:("#" ^ title) ~on_press_detail:note_press ~on_press:navigate
               ~data_attrs:(["tabindex","0";"draggable","true";
                 "data-ref",String.lowercase_ascii title] @ uuid_attrs @ menu_attrs) [])]
         else if table_view then
           link ~style_class:"page-ref" ~text:((if class_p then "#" else "") ^ title)
-            ~on_press:navigate ~data_attrs:menu_attrs []
+            ~on_press_detail:note_press ~on_press:navigate ~data_attrs:menu_attrs []
         else
           let chip = Ui_components.button ~variant:`secondary ~size:`sm
             ~text:((if class_p then "#" else "") ^ title)
-            ~on_press:navigate ~data_attrs:menu_attrs [] in
+            ~on_press_detail:note_press ~on_press:navigate ~data_attrs:menu_attrs [] in
           if D.row_ident row = Some "block/tags" then
             Ui_components.tag_link_appearance chip
           else chip))
