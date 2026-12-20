@@ -584,7 +584,7 @@ let workspace_tab st (w : L.workspace) ~active =
                          ~padding:0 ~width:16 ~height:16 ~min_width:16 ~min_height:16
                          ~main:`center ~cross:`center ~corner_radius:8
                          ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id)
-                         [ icon ~key:"wxi" ~name:(`app "x") ~point_size:10
+                         [ icon ~key:"wxi" ~name:(`app "x") ~point_size:13
                              ~foreground:"hsl(var(--muted-foreground))" [] ] ]))
              (Signal.value st.Layout_state.layout)
              (Signal.value hovered) ]))
