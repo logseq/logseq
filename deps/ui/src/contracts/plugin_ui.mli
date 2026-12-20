@@ -1,0 +1,141 @@
+type length = Px of int | Fraction of float | Hug
+type color = string
+type text_style = {
+  size : float option;
+  weight : int option;
+  line_height : float option;
+  color : color option;
+  mono : bool;
+  align : string option;
+}
+type overlay_alignment =
+    Top_leading
+  | Top
+  | Top_trailing
+  | Leading
+  | Center
+  | Trailing
+  | Bottom_leading
+  | Bottom
+  | Bottom_trailing
+type callback_ref = int
+type button_variant = Default | Primary | Outline | Ghost | Destructive
+type media_kind = Audio_media | Video_media
+type canvas_cursor = Pencil_cursor
+type path_command =
+    Move_to of { x : float; y : float; }
+  | Line_to of { x : float; y : float; }
+  | Cubic_to of { x1 : float; y1 : float; x2 : float; y2 : float; x : float;
+      y : float;
+    }
+type node =
+    Text of { content : string; style : text_style; }
+  | Button of { label : string; on_press : callback_ref;
+      variant : button_variant; icon : string option; children : node array;
+    }
+  | Text_input of { value : string; placeholder : string;
+      on_change : callback_ref; on_submit : callback_ref option;
+    }
+  | Checkbox of { checked : bool; label : string; on_toggle : callback_ref; }
+  | Link of { label : string; url_target : string; }
+  | Image of { image_source : string; image_allow_private : bool;
+      alt : string; width : int option; height : int option;
+      min_width : int option; min_height : int option;
+      max_width : int option; max_height : int option;
+    }
+  | Media of { media_kind : media_kind; media_source : string;
+      media_allow_private : bool; width : int option; height : int option;
+    }
+  | Math of { tex : string; display : bool; color : color option;
+      font_size : float option;
+    }
+  | Circle of { diameter : int; fill : color; stroke : color option;
+      stroke_width : float;
+    }
+  | Slider of { value : float; label : string; on_change : callback_ref; }
+  | Overlay of { alignment : overlay_alignment; children : node array; }
+  | Aligned of { alignment : overlay_alignment; child : node; }
+  | Hoverable of { child : node; opacity : float; on_hover : callback_ref; }
+  | Column of { gap : int; padding : int; padding_horizontal : int option;
+      padding_vertical : int option; main : string option;
+      cross : string option; background : color option;
+      border_color : color option; border_width : int; corner_radius : int;
+      shadow : bool; width : int option; max_width : int option;
+      height : int option; width_viewport : float option;
+      height_viewport : float option; shrink : float option;
+      children : node array;
+    }
+  | Row of { gap : int; padding : int; padding_horizontal : int option;
+      padding_vertical : int option; main : string option;
+      cross : string option; background : color option;
+      border_color : color option; border_width : int; corner_radius : int;
+      shadow : bool; width : int option; max_width : int option;
+      height : int option; width_viewport : float option;
+      height_viewport : float option; shrink : float option;
+      flex_wrap : bool; children : node array;
+    }
+  | Grid of { columns : int; gap : int; padding : int; children : node array;
+    }
+  | Scroll of { child : node; orientation : scroll_orientation; }
+  | Divider
+  | Spacer of { size : length; }
+  | Progress of { value : float; }
+  | Block of { uuid : string; editable : bool; }
+  | Rich_text of { runs : inline_run array; }
+  | Drop_target of drag_target
+  | Drag_source of drag_source
+  | Canvas of { children : canvas_child array; background : color option;
+      offset_x : float; offset_y : float; scale : float; pan_enabled : bool;
+      zoom_enabled : bool; cursor : canvas_cursor option;
+      on_pointer : callback_ref option; on_wheel : callback_ref option;
+      on_viewport : callback_ref option; on_measure : callback_ref option;
+    }
+and canvas_child =
+    Canvas_node of { key : string; x : float; y : float; measure : bool;
+      child : node;
+    }
+  | Canvas_path of { key : string; x : float; y : float;
+      commands : path_command array; stroke : color; stroke_width : float;
+    }
+and scroll_orientation = Scroll_vertical | Scroll_horizontal
+and drag_target = {
+  target_key : string;
+  target_group : string;
+  target_child : node;
+}
+and drag_source = {
+  source_key : string;
+  source_group : string;
+  activation_delay_ms : int;
+  activation_tolerance_px : int;
+  source_child : node;
+  on_drag_start : callback_ref option;
+  on_drag_over : callback_ref option;
+  on_drop : callback_ref option;
+  on_drag_cancel : callback_ref option;
+}
+and inline_target =
+    Inline_external of string
+  | Inline_page of string
+  | Inline_block of string
+and inline_run =
+    Inline_text of { text : string; bold : bool; italic : bool;
+      background : color option;
+    }
+  | Inline_link of { text : string; badge : bool; target : inline_target; }
+  | Inline_image of { url : string; alt : string; width : int option;
+      height : int option; allow_private : bool;
+    }
+type error =
+    Not_an_object
+  | Unknown_node_type of string
+  | Unknown_keys of string list
+  | Invalid_field of string
+  | Invalid_callback
+  | Invalid_color of string
+  | Invalid_length
+  | Invalid_url
+  | Resource_limit
+val error_name : error -> string
+val decode : Json.t -> (node, error) result
+val callbacks : node -> callback_ref list

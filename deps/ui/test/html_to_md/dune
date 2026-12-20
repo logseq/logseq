@@ -1,5 +1,7 @@
 (rule
  (copy ../../native/html_to_md.ml html_to_md.ml))
+(rule
+ (copy ../../native/html_to_md.mli html_to_md.mli))
 
 (test
  (name html_to_md_test)

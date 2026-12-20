@@ -59,7 +59,7 @@ hits=$(find $SHARED_DIRS -name '*.ml' -o -name '*.mli' | while read -r f; do str
   | grep -E '\bJs\.[a-zA-Z]' \
   | grep -v '_test\.ml\|/test/' \
   | grep -v 'subs/promise_ext\.ml' \
-  | grep -v 'subs/subs_state\.ml:.*Js\.Promise')
+  | grep -v 'subs/subs_state\.mli\?:.*Js\.Promise')
 if [ -n "$hits" ]; then
   echo "FAIL: Js.* FFI in shared code"
   echo "$hits" | head -15

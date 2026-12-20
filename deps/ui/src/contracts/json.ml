@@ -21,9 +21,6 @@ let as_string = function String s -> Some s | _ -> None
 let as_array = function Array a -> Some a | _ -> None
 let as_object = function Object kvs -> Some kvs | _ -> None
 let as_number = function Number n -> Some n | _ -> None
-let as_bool = function Bool b -> Some b | _ -> None
-
-let is_null = function Null -> true | _ -> false
 
 let add_escaped b s =
   Buffer.add_char b '"';
