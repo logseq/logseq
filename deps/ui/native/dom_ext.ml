@@ -1065,6 +1065,14 @@ let el_offset_width (el : element) : float =
   let r = bounding_rect el in
   rect_width r
 
+(* Native snapshots do not ship scrollWidth; answering the visible width
+   keeps the portable truncation test false instead of lying. *)
+let el_scroll_width (el : element) : float =
+  match num_prop "scrollWidth" el with
+  | Some w -> w
+  | None -> el_offset_width el
+
+
 (* get_element_by_id keeps the ref-handle element shape live_ids used:
    {#ref, ref-id} resolves through the same dom-op/measure paths. When the
    id is already in the live snapshot tree the snapshot itself is richer —
