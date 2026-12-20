@@ -9,6 +9,7 @@
   type 'a null = 'a option
 
   module Dict = struct
+    type key = string
     type 'a t = (string, 'a) Hashtbl.t
 
     let empty () = Hashtbl.create 8
@@ -362,6 +363,8 @@
   end
 
   module String = struct
+    type t = string
+
     (* no ICU in the native runtime: NFC/NFD forms pass through unchanged,
        matching what the ported sdk twin already shipped *)
     let normalize ?form:_ value = value

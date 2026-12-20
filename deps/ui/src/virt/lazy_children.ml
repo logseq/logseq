@@ -5,7 +5,7 @@
    viewport. Mount is a one-way latch — once mounted the subtree stays.
 
    Uuids of subtrees that must mount immediately (an anchor's ancestor
-   chain on scroll-to-block) go through [force]. *)
+   chain on scroll-to-block) go through [forced]. *)
 
 open Lui_elements
 
@@ -129,12 +129,6 @@ let margin = 1200.
 
 let forced : (string, unit) Hashtbl.t = Hashtbl.create 8
 let waiting : (string, (unit -> unit) list) Hashtbl.t = Hashtbl.create 8
-
-let force uuid =
-  Hashtbl.replace forced uuid ();
-  List.iter (fun mount -> mount ())
-    (Option.value (Hashtbl.find_opt waiting uuid) ~default:[]);
-  Runtime.flush ()
 
 let register_force ctx uuid near =
   let mount () = Signal.set near true in
