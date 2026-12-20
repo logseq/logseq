@@ -145,6 +145,16 @@ let () =
         [ Alcotest.test_case
             "view-filter-data-prepares-operators-and-normalized-values"
             `Quick test_view_filter_data
+        ; Alcotest.test_case "view-filter-operator-change-keeps-checkbox" `Quick
+            (fun () ->
+               let db = Datascript.db (create_conn ()) in
+               List.iter (fun operator ->
+                 List.iter (fun value ->
+                   let result = Endpoint_view.view_filter_data db
+                     (Wire.Map [kw "operator", kw operator; kw "value", Wire.Bool value]) in
+                   check ("Preserve checkbox for " ^ operator)
+                     (wire_get "value-after-operator-change" (kvs_of result) = Some (Wire.Bool value)))
+                   [true; false]) ["is"; "is-not"])
         ; Alcotest.test_case "view-filter-operator-change-keeps-empty" `Quick
             (fun () ->
                let db = Datascript.db (create_conn ()) in
