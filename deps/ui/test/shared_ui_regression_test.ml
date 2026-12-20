@@ -2609,6 +2609,30 @@ let run_views ~registry ~profile ~finish =
   ignore (Lui_app.dispose editor_calendar.S.app);
   Editor_commands.active:=old_calendar;Editor_commands.popup_vs:=old_calendar_signal;
   Runtime.read_model:=previous_calendar_model;
+  (* The native host answers an empty rect until its async measurement
+     lands; the editor date picker's month and repeat menus must wait. *)
+  (let window : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
+   let previous_timeout : Js.Json.t = Stub_dom.get_field window "setTimeout" in
+   let timers = ref [] in
+   Stub_dom.set_field window "setTimeout" (fun f _ ->
+     timers := f :: !timers; List.length !timers);
+   let fire () = let ready = List.rev !timers in timers := []; List.iter (fun f -> f ()) ready in
+   let pending = ref true in
+   let base = Ui_services.dom_body () in
+   let measured x y w h =
+     {base with Ui_services.rect=(fun () -> if !pending then 0.,0.,0.,0. else x,y,w,h);
+      rect_pending=(fun () -> !pending)} in
+   let root = measured 489. 214. 566. 346. and anchor = measured 786. 341. 256. 32. in
+   let placed = ref None in
+   Fun.protect ~finally:(fun () -> Stub_dom.set_field window "setTimeout" previous_timeout)
+     (fun () ->
+       Editor_commands.measure_menu_offsets ~is_current:(fun () -> true) root anchor
+         (fun mx my -> placed := Some (mx, my));
+       check "Editor date picker menus wait for a pending anchor measurement"
+         (!placed = None && List.length !timers = 1);
+       pending := false; fire ();
+       check "Editor date picker menus anchor under their trigger once measured"
+         (!placed = Some (297., 159.))));
   let popup_anchor () =
     let body = Ui_services.dom_body () in
     {body with Ui_services.attr=(fun name ->

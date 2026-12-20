@@ -287,27 +287,45 @@ let close_menu () =
       if p.menu <> None then
         update_p (fun q -> { q with menu = None }))
 
-(* (mx, my) the menu anchors at — anchor's bottom-left corner in the
-   popup's own coordinate frame *)
-let menu_offsets sel =
-  match Ui_services.dom_by_id "date-time-picker" with
-  | None -> None
-  | Some root -> (
-      match Ui_services.dom_query ("#date-time-picker " ^ sel) with
-      | Some anchor ->
-          let ax, ay, _aw, ah = anchor.Ui_services.rect () in
-          let rx, ry, _rw, _rh = root.Ui_services.rect () in
-          Some (ax -. rx, ay +. ah -. ry)
-      | None -> None)
+(* f mx my with the anchor's bottom-left corner in the popup's own
+   coordinate frame. On the native host a first rect read only requests
+   the measurement and answers an empty rect, so wait while either rect
+   is pending — same retry as Properties_popup.measure_anchor. *)
+let measure_menu_offsets ~is_current (root : Ui_services.el)
+    (anchor : Ui_services.el) f =
+  let rec go tries_left =
+    if is_current () then begin
+      (* ask for both so they are measured in the same host round *)
+      let root_pending = root.Ui_services.rect_pending () in
+      let anchor_pending = anchor.Ui_services.rect_pending () in
+      if (root_pending || anchor_pending) && tries_left > 0 then
+        ignore (Ui_services.timers_timeout (fun () -> go (tries_left - 1)) 32)
+      else
+        let ax, ay, _aw, ah = anchor.Ui_services.rect () in
+        let rx, ry, _rw, _rh = root.Ui_services.rect () in
+        f (ax -. rx) (ay +. ah -. ry)
+    end
+  in
+  go 4
+
+let with_menu_offsets sel f =
+  with_p (fun p ->
+      match
+        ( Ui_services.dom_by_id "date-time-picker"
+        , Ui_services.dom_query ("#date-time-picker " ^ sel) )
+      with
+      | Some root, Some anchor ->
+          measure_menu_offsets ~is_current:(fun () -> popup_current p) root
+            anchor f
+      | _ -> ())
 
 (* cljs ui.cljs month select: label + [role=menu] of long month names *)
 let toggle_month_menu () =
   with_p (fun p ->
       match p.menu with
       | Some _ -> update_p (fun q -> { q with menu = None })
-      | None -> (
-          match menu_offsets ".ls-date-month-select" with
-          | Some (mx, my) ->
+      | None ->
+          with_menu_offsets ".ls-date-month-select" (fun mx my ->
               update_p (fun q ->
                   { q with
                     menu =
@@ -323,14 +341,12 @@ let toggle_month_menu () =
                                                ; cd = min r.cd (days_in_month r.cy (i+1))
                                                ; menu = None }) ))
                               (Array.to_list (month_names ()))
-                        } })
-          | None -> ()))
+                        } })))
 
 (* a button + anchored [role=menu] like the month select, reused for the
    repeat selects (unit / repeat-type / when) *)
 let open_choice_menu sel items =
-  match menu_offsets sel with
-  | Some (mx, my) ->
+  with_menu_offsets sel (fun mx my ->
       update_p (fun p ->
           { p with
             menu =
@@ -345,8 +361,7 @@ let open_choice_menu sel items =
                             update_p (fun r -> { r with menu = None });
                             pick () ))
                       items
-                } })
-  | None -> ()
+                } }))
 
 (* cljs nld-parse covers natural language; here the strict host parse
    handles ISO / "Sep 30, 2026" style input and Dates.parse_natural
