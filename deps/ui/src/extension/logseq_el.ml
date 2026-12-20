@@ -84,13 +84,6 @@ let web_adapters : web_extension_adapter String_map.t =
         (Lui_web_dom_ext.adapter_of_tag tag) acc)
     String_map.empty tags
 
-let tag_of_identifier name =
-  let prefix = "lui-dom-" in
-  let plen = String.length prefix in
-  if String.length name > plen
-     && String.sub name 0 plen = prefix
-  then String.sub name plen (String.length name - plen)
-  else "div"
 
 let esc s =
   let b = Buffer.create (String.length s + 2) in

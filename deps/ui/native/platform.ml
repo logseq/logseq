@@ -1,5 +1,3 @@
-let published_db : string option = None
-let published_state : string option = None
 let publishing () = false
 let desktop = true
 
@@ -289,7 +287,6 @@ let load_dict_file file =
 
 (* ---------- console / perf ---------- *)
 
-let console_log (_ : 'a) : unit = ()
 let console_error (_ : 'a) : unit = ()
 let date_now_ms () = Unix.gettimeofday () *. 1000.
 
@@ -306,13 +303,6 @@ let perf_mark name =
   if Lazy.force perf_log then
     Printf.eprintf "[mark] %s u=%.3f\n%!" name (Unix.gettimeofday ())
 
-let perf_time (name : string) (f : unit -> 'a) : 'a =
-  let t0 = perf_now () in
-  let r = f () in
-  if perf_now () -. t0 > 50.0 then
-    prerr_endline
-      (Printf.sprintf "[perf] %s %.1fms" name (perf_now () -. t0));
-  r
 
 let error_message (e : exn) = Some (Printexc.to_string e)
 let error_inner (e : exn) = e
@@ -534,12 +524,9 @@ let discoverable_graph_name name =
   Option.is_some (Daemon_client.listed_graph_name (Graph_dir.encode_graph_dir_name name))
 
 let encode_uri_component s = Uri.pct_encode ~component:`Query_value s
-let js_escape s = s
-(* Native strings already contain UTF-8 bytes. *)
 let encode_utf8_bytes s = s
 let decode_utf8_bytes ?preserve_bom:_ s = s
 
-let desktop_os () = true
 let is_mac = Platform_native.is_mac
 let sample_online = Platform_native.sample_online
 let online = Platform_native.online
@@ -564,13 +551,6 @@ let payload_str json key =
       | None -> "")
   | None -> ""
 
-let payload_bool json key =
-  match Option.map json_parse json with
-  | Some json -> (
-      match Js.Json.decodeBoolean (json_prop json key) with
-      | Some b -> b
-      | None -> false)
-  | None -> false
 
 let payload_num json key =
   match Option.map json_parse json with
@@ -652,12 +632,8 @@ let get_attribute (el : Js.Json.t) (name : string) : string option =
   | _ -> None
 
 (* recycle-view timestamp — host-side formatting not wired yet *)
-let fmt_time (_ : float) : string = ""
 
 (* window reload is a web concept — native restarts through the host *)
-let location_reload () : unit = ()
 
 (* no browser origin on native — "open in another tab" isn't a native
    concept; share/other-tab URLs degrade to the graph fragment *)
-let location_origin = ""
-let location_pathname = ""
