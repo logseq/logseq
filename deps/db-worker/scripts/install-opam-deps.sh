@@ -93,6 +93,7 @@ pin_tar rrbvec https://github.com/logseq/rrbvec/archive/refs/heads/main.tar.gz
 # alcotest fork: MSVC underscore fd duplication calls
 # single-pin repo: no cache race, and git pins keep dune subst working
 opam pin add -y -n alcotest.1.10.2 git+https://github.com/logseq/alcotest-1#msvc-shims-1.10.2
+opam pin add -y -n eio.1.7 git+https://github.com/logseq/eio#msvc-shims-1.7
 if [ "${OPAM_INSTALL_LOCKED_PINS:-}" != 1 ]; then
   pin_tar angstrom https://github.com/logseq/angstrom/archive/refs/heads/fork.tar.gz
   pin_tar xmlm https://github.com/logseq/xmlm/archive/refs/heads/master.tar.gz
