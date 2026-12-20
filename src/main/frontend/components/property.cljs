@@ -111,6 +111,21 @@
      (ui/icon icon {:size 16 :extension? extension? :class "ls-property-type-icon"})
      (property-config/property-type-label property-type)]))
 
+(defn- use-toolbar-list-boundary
+  "For a list opened from a new property's toolbar: `[boundary ref]`, the
+   `[data-popup-boundary]` (a dialog's body, see `shui-popup/popup-boundary`)
+   of the element given `ref`, which the list stays inside. There it opens
+   below the toolbar, as the Add property combobox does, sized to the room
+   left (`:avoid-collisions` false): flipped above, it would lie over the
+   dialog's own content, its title and the rows above."
+  []
+  (let [[boundary set-boundary!] (hooks/use-state nil)
+        ref (hooks/use-callback
+             (fn [^js node]
+               (when node (set-boundary! (shui-popup/popup-boundary node))))
+             [])]
+    [boundary ref]))
+
 (hsx/defc property-type-select
   "The type select on a new property's toolbar: each type with its icon and a
    line on what it holds. Choosing one creates the property."
@@ -120,7 +135,8 @@
                     default-open? class-schema? chosen-type]
              :as opts}]
   (shortcut/use-disable-all-shortcuts!)
-  (let [property-name (or (and *property-name @*property-name) (db-property/built-in-display-title property t))
+  (let [[boundary trigger-ref] (use-toolbar-list-boundary)
+        property-name (or (and *property-name @*property-name) (db-property/built-in-display-title property t))
         property-schema (or (and *property-schema @*property-schema)
                             (select-keys property [:logseq.property/type]))
         schema-types (concat db-property-type/user-built-in-property-types
@@ -176,14 +192,16 @@
 
                 nil)))))}
       (shui/select-trigger
-       {:class "ls-property-toolbar-select"}
+       {:ref trigger-ref
+        :class "ls-property-toolbar-select"}
        (shui/select-value
         {:placeholder (t :property/select-type-placeholder)}
         (some-> chosen-type property-type-option-label))
        (shui/select-icon
         (ui/icon "selector" {:size 14})))
       (shui/select-content
-       {:class "ls-property-type-options"}
+       (cond-> {:class "ls-property-type-options"}
+         boundary (assoc :avoid-collisions false))
        (shui/select-group
         (for [type schema-types]
           (let [label (property-config/property-type-label type)
@@ -209,13 +227,9 @@
    select that filters its nodes by tag. The tag chooser opens with it."
   [property opts on-done]
   (let [[open? set-open!] (hooks/use-state true)
-        [boundary set-boundary!] (hooks/use-state nil)
         ;; Like other popups, the chooser stays inside the area of a dialog
-        ;; the row is in (`shui-popup/popup-boundary`).
-        trigger-ref (hooks/use-callback
-                     (fn [^js node]
-                       (when node (set-boundary! (shui-popup/popup-boundary node))))
-                     [])]
+        ;; the row is in.
+        [boundary trigger-ref] (use-toolbar-list-boundary)]
     [:<>
      [:span.ls-property-chosen-type
       (interpolate-rich-text-node (t :property/chosen-type)
@@ -238,7 +252,8 @@
                 :side "bottom"
                 :side-offset 4
                 :collision-padding 8}
-         boundary (assoc :collision-boundary boundary))
+         boundary (assoc :collision-boundary boundary
+                         :avoid-collisions false))
        (property-config/class-select property (assoc opts
                                                      :on-hide on-done
                                                      :multiple-choices? false
