@@ -1669,10 +1669,16 @@ let on_doc_keydown st (ev : Ui_services.ev) =
           match sidebar_kb_target ev with
           | Some (`Page ref_) ->
               prevent_default ev;
-              activate_page_ref st ev ref_
+              activate_page_ref st ev ref_;
+              (* mirror the click path: below the sm breakpoint the open
+                 sidebar is an overlay that must not cover the destination *)
+              if sm_breakpoint () && (model ()).Model.left_sidebar_open then
+                Runtime.send Action.Toggle_left_sidebar
           | Some (`Action f) ->
               prevent_default ev;
-              f ev.Ui_services.shift
+              f ev.Ui_services.shift;
+              if sm_breakpoint () && (model ()).Model.left_sidebar_open then
+                Runtime.send Action.Toggle_left_sidebar
           | None -> ())
       | _ -> ())
   | None -> ()
