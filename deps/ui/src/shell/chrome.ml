@@ -120,9 +120,12 @@ let transfer_detail_widget ~downloading (ms : Model.t Signal.signal) : t
   (reactive
     (fun (active : bool) ->
       if not (Rtc_flows.logged_in () && active) then
-        box ~key:"td-off" ~display:`none []
+        (* the download and upload widgets sit as siblings in the header —
+           their keys must differ or a document-refresh reconcile hits
+           duplicate reload keys and crashes the shell *)
+        box ~key:(if downloading then "td-off-dl" else "td-off-ul") ~display:`none []
       else
-        Ui_components.button ~key:"td" ~variant:`ghost
+        Ui_components.button ~key:(if downloading then "td-dl" else "td-ul") ~variant:`ghost
           ~style_class:"ui__button as-ghost"
           ~data_attrs:[ ("style", "opacity:0.5") ]
           ~text:
