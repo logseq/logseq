@@ -697,7 +697,7 @@ let neighbor ~backward is_current items =
     | [] -> None in
   next (if backward then List.rev items else items)
 
-let table_cell_navigation ?activate inst ~group_key ~row_uuid ~rows ~column {key; _} =
+let table_cell_navigation ?activate ?edit inst ~group_key ~row_uuid ~rows ~column {key; _} =
   match key with
   | " " | "Spacebar" ->
       Option.iter (fun activate -> activate ()) activate
@@ -717,8 +717,11 @@ let table_cell_navigation ?activate inst ~group_key ~row_uuid ~rows ~column {key
       Option.iter (fun uuid -> focus_cell inst ~group_key uuid column)
         (neighbor ~backward:(key = "ArrowUp") (String.equal row_uuid) (rows ()))
   | "Enter" ->
-      open_row_sidebar row_uuid;
-      V.update inst V.table_clear_selection
+      (match edit with
+       | Some start -> start ()
+       | None ->
+           open_row_sidebar row_uuid;
+           V.update inst V.table_clear_selection)
   | "Escape" ->
       V.update inst (fun s -> { s with V.table_cell_focus = None });
       Option.iter (fun (row : Ui_services.el) -> row.focus ())
@@ -784,7 +787,7 @@ let property_cell inst ~row_uuid ~blk (c : V.column) p value =
   in
   pctx, row
 
-let cell_content inst ~row_uuid ~blk (c : V.column) : t =
+let cell_content ~bind_edit inst ~row_uuid ~blk (c : V.column) : t =
   match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
        | "block/title" -> title_cell inst ~row_uuid ~blk c
@@ -798,7 +801,7 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                   property-panel cell on a row synthesized from the
                   column's property entity + this row's value *)
                let pctx, row = property_cell inst ~row_uuid ~blk c p (cell_value blk c) in
-               let value = Properties_value.view ~table_view:true ~compact:true ~hover:None pctx row in
+               let value = Properties_value.view ~bind_edit ~table_view:true ~compact:true ~hover:None pctx row in
                (* Read-only inline fragments need a parent even in a recycled cell. *)
                if Properties_value.read_only_in_table p then inner_cell [value] else value
            | None -> (
@@ -850,7 +853,13 @@ let cell_attributes =
 
 let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item (c : V.column) : t =
  Lui_elements.scoped (fun ctx ->
-  let content_of (row_uuid, blk) = cell_content inst ~row_uuid ~blk c in
+  let editor = ref None in
+  let bind_edit scope start =
+    editor := Some start;
+    Signal.on_dispose scope (fun () ->
+      match !editor with Some active when active == start -> editor := None | _ -> ())
+  in
+  let content_of (row_uuid, blk) = cell_content ~bind_edit inst ~row_uuid ~blk c in
   let content =
     if not reuse then content_of (Signal.get item)
     else match c.V.c_id with
@@ -911,7 +920,7 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
         cell_id inst ~group_key uuid c.V.c_id) item)
       ?data_attrs
       ~on_navigation_key:(fun event ->
-        table_cell_navigation ?activate inst ~group_key ~row_uuid:(fst (Signal.get item))
+        table_cell_navigation ?activate ?edit:!editor inst ~group_key ~row_uuid:(fst (Signal.get item))
           ~rows ~column:c event)
       [ content ] in
   let cell = if Option.is_some data_attrs then cell else Ui_parts.string_prop L.DataAttrs ~value_signal:attrs cell in
@@ -2549,10 +2558,10 @@ let foldable inst ~key ~title ~(body : t) : t =
     [ row ~style_class:"ls-foldable-title content"
         ~on_pointer_enter:(fun _ -> Signal.set hovered true; Runtime.flush ())
         ~on_pointer_leave:(fun _ -> Signal.set hovered false; Runtime.flush ())
-        [ row ~grow:1. ~style_class:"foldable-title"
+        [ row ~grow:1. ~min_width:0 ~style_class:"foldable-title"
             [ (* grow so .ls-view-head's justify-content:space-between
                  has room — cljs .foldable-title > * stretches *)
-              row ~grow:1. ~cross:`center ~gap:4
+              row ~grow:1. ~min_width:0 ~cross:`center ~gap:4
                 ~style_class:"ls-foldable-header"
                 [ Ui_parts.pressable
                     ~on_press:(fun _ ->
@@ -2977,15 +2986,9 @@ let gallery_configuration inst (s : V.vstate) =
 let gallery_remote_url value =
   let values = match value with W.Array values | W.Set values -> values | _ -> [value] in
   List.find_map (fun value ->
-    let value = match value with
-      | W.Map _ -> Option.value (W.get value "logseq.property/value") ~default:W.Nil
-      | value -> value in
-    match W.as_string value with
-    | Some url ->
-        let url = String.trim url in
-        if Str_util.starts_with "https://" url || Str_util.starts_with "http://" url
-        then Some url else None
-    | None -> None) values
+    let url = String.trim (Properties_data.value_display value) in
+    if Str_util.starts_with url "https://" || Str_util.starts_with url "http://"
+    then Some url else None) values
 
 let gallery_asset_cover inst ~width ~height ~captioned value : t =
  Lui_elements.custom (fun context parent ->
@@ -3085,9 +3088,14 @@ let gallery_card ?rows inst ~compact ~width ~height ~config (row_uuid, blk) : t 
               (match List.find_opt (fun c -> c.V.c_id = ident && c.V.c_type = "url") s.V.columns with
                | Some column ->
                    (match gallery_remote_url (cell_value blk column) with
-                    | Some url -> [Ui_components.with_props [Ui_components.Prop.image_fit `fit] (image ~url ~alt:"" ~width
-                        ~height:media_height
-                        ~loading:`lazy_ ~referrer_policy:`no_referrer [])]
+                    | Some url ->
+                        [Ui_components.button ~key:"open-card" ~variant:`ghost ~text:""
+                           ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~width
+                           ~height:media_height ~padding_horizontal:0 ~padding_vertical:0
+                           ~on_press:(fun _ -> open_node ())
+                           [Ui_components.with_props [Ui_components.Prop.image_fit `fit]
+                              (image ~url ~alt:"" ~width ~height:media_height
+                                 ~loading:`lazy_ ~referrer_policy:`no_referrer [])]]
                     | None -> [])
                | None ->
                    let value = if ident = "block/uuid" then blk

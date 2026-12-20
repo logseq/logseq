@@ -2128,26 +2128,27 @@ let run_views ~registry ~profile ~finish =
          && P.property_value_supported_for_kind kind property value) props)
        (nodes contribution));
   ignore (Lui_app.dispose contribution.S.app);
-  let counts = ["Page",2; "tags",2; "Ref A",1; "Ref B",1; "Zebra",1; "Alpha",1] in
+  let counts = [ (1,"Page"),2; (2,"tags"),2; (3,"Ref A"),1; (4,"Ref B"),1;
+                 (5,"Zebra"),1; (6,"Alpha"),1 ] in
   check "Reference filter preserves the worker frequency order including tied pages"
     (Views_head.reference_filter_options ~query:"" ~selected:[] counts = counts);
   check "Selected reference chips do not reorder the remaining pages"
-    (Views_head.reference_filter_options ~query:"" ~selected:["zebra"] counts
-      = List.filter (fun (title, _) -> title <> "Zebra") counts);
+    (Views_head.reference_filter_options ~query:"" ~selected:[5,"Zebra"] counts
+      = List.filter (fun ((_, title), _) -> title <> "Zebra") counts);
   check "Reference search retains descending frequencies"
     (Views_head.reference_filter_options ~query:"a" ~selected:[] counts
       = List.stable_sort (fun (_, a) (_, b) -> compare b a)
-        (Fuzzy.fuzzy_search ~extract:fst ~limit:100 counts "a"));
+        (Fuzzy.fuzzy_search ~extract:(fun ((_, title), _) -> title) ~limit:100 counts "a"));
   check "Empty reference filters have no options"
     (Views_head.reference_filter_options ~query:"" ~selected:[] [] = []);
-  let many = List.init 110 (fun i -> Printf.sprintf "Page %03d" i, 1) in
-  let first = fst (List.hd (Fuzzy.fuzzy_search ~extract:fst ~limit:100 many "Page")) in
+  let many = List.init 110 (fun i -> (i, Printf.sprintf "Page %03d" i), 1) in
+  let first = fst (List.hd (Fuzzy.fuzzy_search ~extract:(fun ((_, title), _) -> title) ~limit:100 many "Page")) in
   check "Reference search limits before removing selected chips like Master"
     (List.length (Views_head.reference_filter_options ~query:"Page"
-      ~selected:[String.lowercase_ascii first] many) = 99);
+      ~selected:[first] many) = 99);
   check "Malformed reference counts are rejected"
     (try ignore (Views_wire.decode_ref_counts_resource
-      (Wire.Map [Wire.kw "ref-pages-count", Wire.Array [Wire.Array [Wire.String "Page"; Wire.Int (-1)]]]));
+      (Wire.Map [Wire.kw "ref-pages-count", Wire.Array [Wire.Array [Wire.Int 1; Wire.String "Page"; Wire.Int (-1)]]]));
       false with Invalid_argument _ -> true);
   let description = "Anki Sync keeps your Logseq flashcards synchronized with Anki across all of your decks and notes." in
   let card = mount (fun _ -> Lui_elements.scoped (fun context ->
@@ -2847,7 +2848,7 @@ let run_views ~registry ~profile ~finish =
     and previous_stack = !Views_popup.stack_cells and previous_ops = !Views_state.ops_ref in
     Runtime.read_model := (fun () -> {Model.initial with repo=Some "reference-facets"});
     Views_state.install_ops
-      {o_refresh=(fun _ -> ()); o_select_view=(fun _ _ -> ());
+      {o_refresh=Views_head.load_ref_filters; o_select_view=(fun _ _ -> ());
        o_reconfigure=(fun _ _ _ -> ());
        o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ -> ());
        o_rename_box=(fun _ _ -> Lui_elements.spacer []); o_export=(fun _ -> ());
@@ -2872,7 +2873,7 @@ let run_views ~registry ~profile ~finish =
                       then ["Page",1;"Ref B",1;"tags",1] else counts in
                     if scenario=`Error then Wire.Map [Wire.kw "error",Wire.String "facet request failed"]
                     else Wire.Map [Wire.kw "ref-pages-count",Wire.Array
-                      (List.map (fun (title,n) -> Wire.Array [Wire.String title;Wire.Int n]) counts)]
+                      (List.mapi (fun i (title,n) -> Wire.Array [Wire.Int i;Wire.String title;Wire.Int n]) counts)]
                   end else Wire.Int 1 in
                   Wire.Array [Wire.kw "resource";resource],Wire.Map [Wire.kw "value",value]) resources in
                 Wire.Map [Wire.kw "slots",Wire.Map slots]
@@ -2880,7 +2881,7 @@ let run_views ~registry ~profile ~finish =
             | "thread-api/apply-outliner-ops" -> selected:=true; Wire.Map []
             | "thread-api/pull-many" -> Wire.Array [Wire.Map
                 (if !selected then [Wire.kw Views_db.includes_prop,Wire.Array [Wire.Map
-                  [Wire.kw "block/name",Wire.String "alpha";Wire.kw "block/title",Wire.String "Alpha"]]] else [])]
+                  [Wire.kw "db/id", Wire.Int 5;Wire.kw "block/title",Wire.String "Alpha"]]] else [])]
             | _ -> Wire.Nil));
           let instance = ref None and scope = ref None in
           let popup = mount (fun _ -> Lui_elements.scoped (fun context ->
@@ -2919,10 +2920,10 @@ let run_views ~registry ~profile ~finish =
                   ignore (Js.Global.setTimeout ~f:(fun () ->
                     S.flush popup;
                     check "Selecting Alpha saves the live page filter"
-                      (!selected && (Views_state.get inst).ref_includes=["alpha","Alpha"]);
-                    check "Selection and sync keep the popup's full facets and original counts"
-                      (labels ()=List.map fst counts && count_labels ()=original_counts && !requests=1);
-                    check "Includes does not appear in an already-open unfiltered snapshot" (not (includes ()));
+                      (!selected && (Views_state.get inst).ref_includes=[5,"Alpha"]);
+                    check "Selection moves Alpha into Includes without refetching the remaining choices"
+                      (includes () && List.sort String.compare (labels ())=List.sort String.compare (List.map fst counts)
+                       && count_labels ()=List.tl original_counts && !requests=1);
                     Views_popup.close_all (); S.flush popup; open_popup ();
                     ignore (Js.Global.setTimeout ~f:(fun () ->
                       S.flush popup;

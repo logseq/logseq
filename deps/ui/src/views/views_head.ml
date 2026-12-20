@@ -159,8 +159,9 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
                      s.V.view_uuid = v0.Wr.vu
                      && inst.V.feature <> "query-result"
                      && inst.V.kind <> V.KUnlinkedRefs
-                     && (inst.V.kind <> V.KLinkedRefs || Wr.has_rows s.V.data)
-                     && count_of s > 0)
+                     && (if inst.V.kind = V.KLinkedRefs then
+                           Wr.has_rows s.V.data || s.V.ref_includes <> [] || s.V.ref_excludes <> []
+                         else count_of s > 0))
                    isig))
            (text ~font_size:"0.75rem" ~line_height:"1rem"
               ~data_attrs:(if inst.V.kind = V.KAllPages then ["aria-live", "polite"] else [])
@@ -500,68 +501,83 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
                  (Option.value (W.get data "values") ~default:W.Nil))
         | _ -> invalid_arg "view filter data has an unsupported value source"
       in
-      if W.get data "value-source"=Some (W.Keyword "property-values") then begin
-        let ref_titles=Hashtbl.copy (V.get inst).V.ref_titles in
-        List.iter (fun item -> match item.P.si_extra with
-          | Some (W.Uuid uuid) -> Hashtbl.replace ref_titles uuid item.si_label
-          | _ -> ()) items;
-        V.update inst (fun state -> {state with ref_titles})
-      end;
-      let value item=Option.value item.P.si_extra ~default:(W.String item.P.si_value) in
-      let initial_values=match initial with
-        | Some {V.c_val=Some (W.Set values | W.Array values | W.List values);_} -> values
-        | _ -> [] in
-      let selected_values=List.filter_map (fun item ->
-        if List.mem (value item) initial_values then Some item.P.si_value else None) items in
-      let unlisted_values=List.filter (fun selected ->
-        not (List.exists (fun item -> value item=selected) items)) initial_values in
-      let position=ref index in
-      let set_clause clause =
-        let state=V.get inst in
-        let filters=match !position,clause with
-          | None,None -> state.V.filters
-          | None,Some clause -> position:=Some (List.length state.filters);state.filters @ [clause]
-          | Some index,clause ->
-              if index>=List.length state.filters then invalid_arg "view filter session lost its clause";
-              (match clause with
-               | None -> position:=None;List.filteri (fun i _ -> i<>index) state.filters
-               | Some clause -> List.mapi (fun i previous -> if i=index then clause else previous) state.filters) in
-        if filters<>state.filters then set_filters inst filters state.filters_or in
-      let commit value =
-        P.close_all ();
-        set_clause (Some {V.c_prop=ident;c_op=operator;c_val=Some value})
+      let show items =
+        if W.get data "value-source"=Some (W.Keyword "property-values") then begin
+          let ref_titles=Hashtbl.copy (V.get inst).V.ref_titles in
+          List.iter (fun item -> match item.P.si_extra with
+            | Some (W.Uuid uuid) -> Hashtbl.replace ref_titles uuid item.si_label
+            | _ -> ()) items;
+          V.update inst (fun state -> {state with ref_titles})
+        end;
+        let value item=Option.value item.P.si_extra ~default:(W.String item.P.si_value) in
+        let initial_values=match initial with
+          | Some {V.c_val=Some (W.Set values | W.Array values | W.List values);_} -> values
+          | _ -> [] in
+        let selected_values=List.filter_map (fun item ->
+          if List.mem (value item) initial_values then Some item.P.si_value else None) items in
+        let unlisted_values=List.filter (fun selected ->
+          not (List.exists (fun item -> value item=selected) items)) initial_values in
+        let position=ref index in
+        let set_clause clause =
+          let state=V.get inst in
+          let filters=match !position,clause with
+            | None,None -> state.V.filters
+            | None,Some clause -> position:=Some (List.length state.filters);state.filters @ [clause]
+            | Some index,clause ->
+                if index>=List.length state.filters then invalid_arg "view filter session lost its clause";
+                (match clause with
+                 | None -> position:=None;List.filteri (fun i _ -> i<>index) state.filters
+                 | Some clause -> List.mapi (fun i previous -> if i=index then clause else previous) state.filters) in
+          if filters<>state.filters then set_filters inst filters state.filters_or in
+        let commit value =
+          P.close_all ();
+          set_clause (Some {V.c_prop=ident;c_op=operator;c_val=Some value})
+        in
+        let custom_content it =
+          if timestamp && it.P.si_value = "custom-date" then
+            Some ("ls-view-date-picker", Ui_components.date_picker ~week_starts_on:(Sdk_config.calendar_week_starts_on ()) ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label ~translate:I18n.t ~on_pick:(fun date ->
+                 commit (W.Date_ms (Int64.of_float date))))
+          else None
+        in
+        let ops =
+          if ident = "block/created-at" || ident = "block/updated-at"
+             || (initial<>None && operator<>"is" && operator<>"is-not") then []
+          else
+            List.map
+              (fun (label, op) ->
+                Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~main:`start
+                  ~label
+                  ~on_press:(fun _ ->
+                    set_clause (Some {V.c_prop=ident;c_op=op;c_val=Some (W.Keyword "empty")}))
+                  [Ui_components.with_props
+                     [Ui_components.Prop.opacity 0.75;Ui_components.Prop.hover_opacity 1.]
+                     (text ~value:label ~font_weight:400 [])])
+              (if initial<>None then [I.t "view.filter/empty",operator]
+               else [I.t "view.filter/is-empty","is";I.t "view.filter/is-not-empty","is-not"])
+        in
+        P.show_select ~anchor ~align_end:(initial=None) ~items:(P.fixed_items items) ~placeholder:c.V.c_name ~multiple ~selected_values
+          ~input_padding_horizontal:(if initial=None then 8 else 12)
+          ~footer:ops ~custom_content
+          ~on_chosen:(fun item _ selected ->
+            if multiple then
+              set_clause (match selected with [] when initial=None -> None
+                | _ -> Some {V.c_prop=ident;c_op=operator;
+                    c_val=Some (W.Set (List.map value selected @ unlisted_values))})
+            else commit (value item)) ()
       in
-      let custom_content it =
-        if timestamp && it.P.si_value = "custom-date" then
-          Some ("ls-view-date-picker", Ui_components.date_picker ~week_starts_on:(Sdk_config.calendar_week_starts_on ()) ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label ~translate:I18n.t ~on_pick:(fun date ->
-               commit (W.Date_ms (Int64.of_float date))))
-        else None
-      in
-      let ops =
-        if ident = "block/created-at" || ident = "block/updated-at"
-           || (initial<>None && operator<>"is" && operator<>"is-not") then []
-        else
-          List.map
-            (fun (label, op) ->
-              Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~main:`start
-                ~label
-                ~on_press:(fun _ ->
-                  set_clause (Some {V.c_prop=ident;c_op=op;c_val=Some (W.Keyword "empty")}))
-                [Ui_components.with_props
-                   [Ui_components.Prop.opacity 0.75;Ui_components.Prop.hover_opacity 1.]
-                   (text ~value:label ~font_weight:400 [])])
-            (if initial<>None then [I.t "view.filter/empty",operator]
-             else [I.t "view.filter/is-empty","is";I.t "view.filter/is-not-empty","is-not"])
-      in
-      P.show_select ~anchor ~align_end:(initial=None) ~items:(P.fixed_items items) ~placeholder:c.V.c_name ~multiple ~selected_values
-        ~input_padding_horizontal:(if initial=None then 8 else 12)
-        ~footer:ops ~custom_content
-        ~on_chosen:(fun item _ selected ->
-          if multiple then
-            set_clause (match selected with [] when initial=None -> None
-              | _ -> Some {V.c_prop=ident;c_op=operator;
-                  c_val=Some (W.Set (List.map value selected @ unlisted_values))})
-          else commit (value item)) ())
+      if not (V.node_property c) then show items
+      else
+        let choices = List.filter_map (fun item -> match item.P.si_extra with
+          | Some (W.Uuid uuid) -> Some (uuid, item.si_label)
+          | _ -> None) items in
+        let on_error () =
+          if current () then V.update inst (fun s -> {s with V.view_error = Some ""}) in
+        Views_db.pull_node_labels ~on_error choices (fun labels ->
+          if current () && (V.get inst).V.filters = filters then
+            show (List.map (fun item -> match item.P.si_extra with
+              | Some (W.Uuid uuid) ->
+                  {item with si_label = Option.value ~default:item.si_label (Hashtbl.find_opt labels uuid)}
+              | _ -> item) items)))
 
 let filter_popup inst anchor =
   let items context =
@@ -829,9 +845,10 @@ let rec show_more_menu inst =
 and mk_group_sort inst ident label =
   P.MCheck
     ( label
-    , (V.get inst).V.group_sort_by = Some ident
-    , fun _ ->
-        V.persist_group_sort_by_ident inst ident (fun () -> refresh inst) )
+    , Option.value ~default:"block/journal-day" (V.get inst).V.group_sort_by = ident
+    , fun checked ->
+        V.persist_group_sort_by_ident inst (if checked then Some ident else None)
+          (fun () -> refresh inst) )
 
 let more_actions_el inst : toolbar_el =
   toolbar_action_button
@@ -962,6 +979,10 @@ let toolbar_search_el inst : toolbar_el =
 (* ---------- filters row ---------- *)
 
 let filter_value_label inst (f : V.filter_clause) =
+  let title_of uuid =
+    match Hashtbl.find_opt (V.get inst).V.node_filter_labels uuid with
+    | Some label -> label
+    | None -> (V.ops ()).V.o_title_of_uuid inst uuid in
   match f.V.c_val with
   | Some (W.Keyword "empty") -> (I.t "view.filter/empty")
   | Some (W.Set [] | W.Array [] | W.List []) -> I.t "view/all"
@@ -971,14 +992,14 @@ let filter_value_label inst (f : V.filter_clause) =
           let f = Dates.fields (Int64.to_float ms) in
           Printf.sprintf "%04d-%02d-%02d" f.year f.month f.day
       | W.Map _ -> Option.value (Wr.ref_title v) ~default:""
-      | W.Uuid u -> (V.ops ()).V.o_title_of_uuid inst u
+      | W.Uuid u -> title_of u
       | W.Array xs | W.Set xs | W.List xs ->
           String.concat ", "
             (List.map
                (fun x ->
                  match x with
                  | W.Map _ -> Option.value (Wr.ref_title x) ~default:""
-                 | W.Uuid uuid -> (V.ops ()).V.o_title_of_uuid inst uuid
+                 | W.Uuid uuid -> title_of uuid
                  | _ -> Wr.prop_text x)
                xs)
       | _ -> Wr.prop_text v)
@@ -1234,16 +1255,9 @@ let filters_row ?(margin_bottom=0) inst : t =
    warning both (cljs :reference/page-filter icon classes) *)
 (* ---------- linked-references filters (include/exclude pages) ---------- *)
 
-(* refetches the owner page's includes/excludes + the unfiltered
-   [:block-ref-count] total — the filter-cog icon state and the
-   items-count/total suffix in the tab both read these *)
-(* [~count] refetches [:block-ref-count]. That walk visits every
-   referring datom (~1s on a hub page), so the first view load must
-   not request it: it used to sit ahead of view-data on the
-   single-threaded worker and the reference rows waited on it.
-   Filter edits opt in. The page-side extras kick requests the count
-   after the first get-blocks has returned. *)
-let load_ref_filters ?(on_done = fun () -> ()) ?(count = false) inst =
+(* Count referring datoms only when a saved page filter needs a denominator.
+   On hub pages this walk can otherwise delay the first rows. *)
+let load_ref_filters inst =
   let current = V.current_view inst in
   let on_error () =
     if current () then
@@ -1255,42 +1269,30 @@ let load_ref_filters ?(on_done = fun () -> ()) ?(count = false) inst =
         if current () then begin
           V.update inst (fun s ->
               { s with V.ref_includes = inc; ref_excludes = exc });
-          on_done () end);
-      if count then load_ref_count inst
+          if inc <> [] || exc <> [] then load_ref_count inst
+          else if (V.get inst).V.input = "" then V.update inst (fun s -> {s with V.refs_total = 0})
+        end)
   | None -> ()
 
-(* page-handler/db-based-save-filter! — click toggles include,
-   shift-click toggles exclude; clicking an active filter removes it *)
-let save_ref_filter inst ~title ~incl ~add =
+let save_ref_filter inst ~id ~shift ~on_remove =
   let current = V.current_view inst in
-  match V.owner_uuid inst with
-  | None -> ()
-  | Some uuid ->
-      let lc = String.lowercase_ascii (Str_util.trim title) in
-      V.resolve_name_id lc (fun eid ->
-        if current () then
-          match eid with
-          | Some eid ->
-              Views_db.save_ref_filter ~current uuid
-                ~prop:
-                  (if incl then Views_db.includes_prop
-                   else Views_db.excludes_prop)
-                ~ref_eid:eid ~add (fun () ->
-                  if current () then begin
-                  load_ref_filters ~count:true inst;
-                  refresh inst end)
-          | None -> ())
+  let state = V.get inst in
+  let prop, add =
+    if List.mem_assoc id state.V.ref_includes then Views_db.includes_prop, false
+    else if List.mem_assoc id state.V.ref_excludes then Views_db.excludes_prop, false
+    else (if shift then Views_db.excludes_prop else Views_db.includes_prop), true in
+  Option.iter (fun uuid ->
+    Views_db.save_ref_filter ~current uuid ~prop ~ref_eid:id ~add (fun () ->
+      if current () then (refresh inst; if not add then on_remove ()))) (V.owner_uuid inst)
 
 let reference_filter_options ~query ~selected counts =
   let refs = if query = "" then counts
-    else Fuzzy.fuzzy_search ~extract:fst ~limit:100 counts query
+    else Fuzzy.fuzzy_search ~extract:(fun ((_, title), _) -> title) ~limit:100 counts query
       |> List.stable_sort (fun (_, a) (_, b) -> compare b a) in
-  List.filter (fun (title, _) ->
-    not (List.mem (String.lowercase_ascii (Str_util.trim title)) selected)) refs
+  List.filter (fun ((id, _), _) -> not (List.mem_assoc id selected)) refs
 
 let ref_filter_dialog ~owner_scope inst anchor =
   let input_id = "vrfsearch-" ^ string_of_int inst.V.id in
-  let lc s = String.lowercase_ascii (Str_util.trim s) in
   P.show_custom ~anchor ~align_end:true ~owner_scope
     ~cls:"ui__dropdown-menu-content"
     (Lui_elements.scoped (fun context ->
@@ -1301,7 +1303,9 @@ let ref_filter_dialog ~owner_scope inst anchor =
       let scope = context.Lui_ui.ui_scope in
       let repo = Runtime.repo () and route = Runtime.route () in
       let view_uuid = (V.get inst).V.view_uuid in
-      let selection = V.get inst in
+      let viewport = Ui_services.viewport_width_signal ~scheduler:sched ~scope in
+      let selection = Lui_ui.map context
+          (fun s -> s.V.ref_includes, s.V.ref_excludes) (sig_of inst) in
       let current () =
         Ui_effect.alive scope && Ui_effect.alive owner_scope
         && Runtime.repo () = repo && Runtime.route () = route
@@ -1337,7 +1341,7 @@ let ref_filter_dialog ~owner_scope inst anchor =
         end
       in
       ignore (Ui_effect.timeout ~scope 0 load_counts);
-      let ref_button title count_opt =
+      let ref_button (id, title) count_opt =
         Ui_components.with_props
           [ Ui_components.Prop.font_size "0.75rem"; Ui_components.Prop.line_height "16px"
           ; Ui_components.Prop.font_weight 500 ]
@@ -1353,28 +1357,9 @@ let ref_filter_dialog ~owner_scope inst anchor =
                 ~foreground:"inherit"
                 ~border_color:"var(--ls-border-color, hsl(var(--border)))"
              ~on_press_detail:(fun ev ->
-               (* cljs ref-button: add? = ref in neither filter; include?
-                  = new click -> not shift, existing -> its current
-                  column so delete-property-value targets the right
-                  property *)
-               match ev with
-               | d when current () ->
-                 let s = selection in
-                 let lcr = lc title in
-                 let included =
-                   List.exists (fun (n, _) -> n = lcr) s.V.ref_includes
-                 in
-                 let excluded =
-                   List.exists (fun (n, _) -> n = lcr) s.V.ref_excludes
-                 in
-                 let not_in_filters = (not included) && not excluded in
-                 save_ref_filter inst ~title
-                   ~incl:
-                     (if not_in_filters then
-                        not (d.Lui_protocol.modifiers land 2 <> 0)
-                      else included)
-                   ~add:not_in_filters
-               | _ -> ())
+               if current () then
+                 save_ref_filter inst ~id ~shift:(ev.Lui_protocol.modifiers land 2 <> 0)
+                   ~on_remove:load_counts)
              ([ text ~value:title [] ]
               @
               match count_opt with
@@ -1386,43 +1371,42 @@ let ref_filter_dialog ~owner_scope inst anchor =
         row ~cross:`center ~flex_wrap:`wrap
           (text ~value:label ~font_weight:500 ~padding_vertical:4
              ~data_attrs:[ ("style", "margin-right:0.25rem") ] []
-           :: List.map (fun (_, title) -> ref_button title None) xs)
+           :: List.map (fun page -> ref_button page None) xs)
       in
       let chip_rows =
-            if selection.V.ref_includes = [] && selection.V.ref_excludes = [] then D.nothing
-            else
-            column ~style_class:"cp__filters" ~margin_bottom:16 ~margin_left:8
-              ((if selection.V.ref_includes <> [] then
-                  [ chip_row (I.t "reference.filter/includes")
-                      selection.V.ref_includes ]
-                else [])
-               @
-               if selection.V.ref_excludes <> [] then
-                 [ chip_row (I.t "reference.filter/excludes")
-                     selection.V.ref_excludes ]
-                 else [])
+        reactive (function
+          | [], [] -> D.nothing
+          | inc, exc ->
+              column ~style_class:"cp__filters" ~margin_bottom:16 ~margin_left:8
+                ((if inc = [] then [] else [chip_row (I.t "reference.filter/includes") inc])
+                 @ if exc = [] then [] else [chip_row (I.t "reference.filter/excludes") exc]))
+          selection
       in
       let ref_rows =
         reactive
-          (fun q loaded ->
+          (fun q loaded (inc, exc) ->
             match loaded with
             | Ui_effect.Loading -> D.nothing
-            | Ui_effect.Failed _ ->
-                text ~value:(I.t "view/error") ~padding:8 []
+            | Ui_effect.Failed _ -> text ~value:(I.t "view/error") ~padding:8 []
             | Ui_effect.Ready counts ->
-            let refs =
-              reference_filter_options ~query:q
-                ~selected:(List.map fst (selection.V.ref_includes @ selection.V.ref_excludes)) counts
-            in
-            if refs = [] then D.nothing
-            else
-              row ~cross:`center ~gap:8 ~width:500 ~max_width:500
-                ~data_attrs:[ ("style", "flex-wrap:wrap") ]
-                (List.map (fun (t, n) -> ref_button t (Some n)) refs))
-          (Signal.value query) (Signal.value counts)
+                let refs = reference_filter_options ~query:q ~selected:(inc @ exc) counts in
+                let render (page, n) = ref_button page (Some n) in
+                match refs with
+                | [] -> D.nothing
+                | _ when List.length refs > 100 ->
+                    let source = Signal.constant sched refs in
+                    virtual_list ~height:320 ~item_extent:32. ~overscan:2
+                      [virtual_rows ~source ~key:(fun ((id, _), _) -> id) ~cmp:Int.compare
+                         ~mount:(fun item -> row ~height:32 ~cross:`center
+                           [reactive render item]) ()]
+                | _ ->
+                    row ~cross:`center ~gap:8 ~min_width:0 ~max_width:500 ~flex_wrap:`wrap
+                      (List.map render refs))
+          (Signal.value query) (Signal.value counts) selection
       in
-      (column ~style_class:"ls-filters filters" ~padding:16
-         ~width:632 ~min_width:632 ~max_width:632
+      (Ui_parts.int_prop L.WidthValue
+         ~value:(reactive (fun width -> max 1 (min 632 (int_of_float width - 32))) viewport)
+       (column ~style_class:"ls-filters filters" ~padding:16 ~min_width:0
          [ row ~cross:`start ~gap:16
              ~data_attrs:[ ("style", "padding-bottom:0.5rem") ]
              [ row ~cross:`center ~main:`center
@@ -1474,7 +1458,7 @@ let ref_filter_dialog ~owner_scope inst anchor =
                     []) ]
          ; (* ls-filters-refs keeps its class — the :empty rule is a
               leftover hook *)
-           box ~style_class:"ls-filters-refs" ~margin_top:16 [ ref_rows ] ])))
+           box ~style_class:"ls-filters-refs" ~margin_top:16 [ ref_rows ] ]))))
 
 let refs_filter_btn inst : t =
  Lui_elements.scoped (fun ctx ->
@@ -1575,7 +1559,7 @@ let render_head inst : t =
     ~cross:`center ~main:`space_between ~gap:4
     ~height:(match inst.V.kind with V.KQuery _ -> 24 | _ -> 28)
     ~min_width:0 ~grow:1.
-    [ row ~style_class:"ls-view-head-left" ~cross:`center ~gap:8
+    [ scroll ~orientation:`horizontal ~style_class:"ls-view-head-left" ~width:0 ~min_width:0 ~grow:1.
         [ (match inst.V.kind with
            | V.KQuery _ ->
                text ~font_size:"0.875rem" ~font_weight:500
@@ -1587,7 +1571,7 @@ let render_head inst : t =
                          (sig_of inst)))
                  []
            | _ -> tabs_el inst ~op) ]
-    ; row ~gap:4 ~cross:`center
+    ; row ~gap:4 ~shrink:0. ~cross:`center
       [ (match inst.V.kind with
          | V.KLinkedRefs -> Ui_parts.float_prop L.Opacity
              ~value:(reactive (fun (s : V.vstate) opacity ->

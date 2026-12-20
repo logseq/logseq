@@ -117,6 +117,29 @@ let pull_many ?(on_error = fun () -> ()) selector_edn ids f =
   |> catch_quiet ~on_error
   |> ignore
 
+(* A node value can be a property block whose title is the target UUID.
+   Resolve the targets in one batch and keep the property UUID for matching. *)
+let pull_node_labels ~on_error choices f =
+  let targets = List.map (fun (uuid, title) ->
+    uuid, if W.is_uuid_string title then title else uuid) choices in
+  let ids = List.map snd targets |> List.sort_uniq String.compare in
+  let labels = Hashtbl.create (List.length choices) in
+  if ids = [] then f labels
+  else pull_many ~on_error "[:block/uuid :block/title {:block/page [:block/title]}]" ids
+    (fun nodes ->
+      let titles = Hashtbl.create (List.length nodes) in
+      List.iter (fun node ->
+        match W.map_get_uuid node "block/uuid", W.map_get_string node "block/title" with
+        | Some uuid, Some title ->
+            let page = Option.bind (W.get node "block/page") (fun p -> W.map_get_string p "block/title") in
+            Hashtbl.replace titles uuid (match page with
+              | Some parent when parent <> title -> title ^ " (" ^ parent ^ ")"
+              | _ -> title)
+        | _ -> ()) nodes;
+      List.iter (fun (uuid, target) ->
+        Option.iter (Hashtbl.replace labels uuid) (Hashtbl.find_opt titles target)) targets;
+      f labels)
+
 let get_view_filter_data ?(opts = W.Map []) property f =
   (let* w =
     Runtime.invoke2 "thread-api/get-view-filter-data" (W.String (repo ()))
@@ -385,34 +408,22 @@ let includes_prop = "logseq.property.linked-references/includes"
 
 let excludes_prop = "logseq.property.linked-references/excludes"
 
-(* pull the owner page's included/excluded ref pages — (block/name,
+(* pull the owner page's included/excluded ref pages — (db/id,
    block/title) pairs like cljs db-reference/get-filters *)
 let pull_ref_filters ?(on_error = fun () -> ()) owner_uuid f =
   pull_many ~on_error
     ("[:db/id {:" ^ includes_prop
-   ^ " [:db/id :block/name :block/title]} {:" ^ excludes_prop
-   ^ " [:db/id :block/name :block/title]}]")
+   ^ " [:db/id :block/title]} {:" ^ excludes_prop
+   ^ " [:db/id :block/title]}]")
     [ owner_uuid ] (fun rows ->
-      let names prop =
+      let pages prop =
         match rows with
-        | [ page ] -> (
-            match W.get page prop with
-            | Some vs ->
-                List.filter_map
-                  (fun e ->
-                    match W.map_get_string e "block/name" with
-                    | Some n ->
-                        Some
-                          ( n
-                          , Option.value
-                              (W.map_get_string e "block/title")
-                              ~default:n )
-                    | None -> None)
-                  (W.elems vs)
-            | None -> [])
-        | _ -> []
-      in
-      f (names includes_prop, names excludes_prop))
+        | [ page ] ->
+            Option.fold ~none:[] ~some:W.elems (W.get page prop)
+            |> List.map (fun e ->
+                Option.get (W.map_get_int e "db/id"), Option.get (W.map_get_string e "block/title"))
+        | _ -> [] in
+      f (pages includes_prop, pages excludes_prop))
 
 (* page-handler/db-based-save-filter!: add -> set-block-property,
    remove -> delete-property-value *)

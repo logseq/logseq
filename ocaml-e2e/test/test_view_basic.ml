@@ -324,6 +324,159 @@ let open_view_submenu env label =
     Js.Promise.resolve ()
   end
 
+let seed_reference_view env =
+  let* _ = Pw.eval_js env
+    {|(async () => {
+        const api = logseq.api;
+        await api.create_page("Target", {}, {redirect: false});
+        for (const name of ["Alpha", "Beta", "\u00c9cole"]) {
+          const page = await api.create_page(name, {}, {redirect: false});
+          await api.insert_block(page.uuid, name + " links [[Target]]");
+        }
+      })()|} in
+  Ls_page.goto_page env "Target"
+
+let () =
+  Fest.Promise.test "linked-view-toggle-and-restore-reference-filters" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = seed_reference_view env in
+      let open_filter () = Pw.click env "button[aria-label='Page filter']" in
+      let option name = Pw.q env (".ls-ref-btn[aria-label='" ^ name ^ "']") in
+      let count expected = E2e_assert.is_visible_l (has_text env expected ".views") in
+      let school = {js|École|js} in
+      let* () = open_filter () in
+      let* () = Pw.click_l (option "Alpha") in
+      let* _ = count "1/3" in
+      let* () = Pw.click_l (option "Alpha") in
+      let* _ = E2e_assert.is_hidden env ".cp__filters .ls-ref-btn" in
+      let* () = Pw.click_l (option "Alpha") in
+      let* _ = count "1/3" in
+      let* () = Keyboard.esc env in
+      let* _ = E2e_assert.is_hidden env ".ls-filters" in
+      let* () = open_filter () in
+      let* () = Pw.click_l (option "Alpha") in
+      let* _ = E2e_assert.is_visible_l (option "Beta") in
+      let* () = Pw.click_l ~modifiers:[|"Shift"|] (option school) in
+      let* _ = count "2/3" in
+      let* () = Keyboard.esc env in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = count "2/3" in
+      let* () = open_filter () in
+      let* _ = E2e_assert.have_count_l (option school) 1 in
+      let* () = Pw.click_l (option school) in
+      let* _ = E2e_assert.is_hidden env ".cp__filters .ls-ref-btn" in
+      let* _ = E2e_assert.is_visible_l (option school) in
+      let* () = Pw.click_l ~modifiers:[|"Shift"|] (option "Page") in
+      let* _ = count "0/3" in
+      let* () = Pw.click_l (option "Page") in
+      let* _ = E2e_assert.is_visible_l (has_text env (school ^ " links") ".ls-view-body") in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "linked-view-deselect-group-sort" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = seed_reference_view env in
+      let check_sort name =
+        let* () = open_view_more_actions env in
+        let* () = Pw.hover_l (Playwright.locator_last (Util.get_by_text env "Sort groups by" true)) in
+        E2e_assert.is_visible_l (has_text env name "[role=menuitemcheckbox][aria-checked=true]") in
+      let toggle () =
+        let* () = Pw.click_l (has_text env "Page name" "[role=menuitemcheckbox]") in
+        Util.double_esc env in
+      let* _ = check_sort "Journal date" in
+      let* _ = toggle () in
+      let* _ = check_sort "Page name" in
+      let* _ = toggle () in
+      let* _ = check_sort "Journal date" in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "table-number-enter-edits-and-saves" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = seed_table_view env "Editable" in
+      let cell = ".ls-table-cell:has(:text-is('2'))" in
+      let* () = Playwright.focus (Pw.q env cell) in
+      let* () = Keyboard.press_all env ["ArrowLeft"; "ArrowRight"; "Enter"] in
+      let* () = Pw.fill env ".ls-table-cell input:focus" "17" in
+      let* () = Keyboard.enter env in
+      let* _ = E2e_assert.is_visible env ".ls-table-cell:has(:text-is('17'))" in
+      let* _ = E2e_assert.is_hidden env ".cp__right-sidebar.open" in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = E2e_assert.is_visible env ".ls-table-cell:has(:text-is('17'))" in
+      Fixtures.validate_graph env))
+
+let seed_view_properties env =
+  let* _ = Pw.eval_js env
+    {|(async () => {
+        const api = logseq.api;
+        await api.create_tag("Candidates", {tagProperties: [
+          {name: "Reviewed", schema: {type: "checkbox"}},
+          {name: "Reviewer", schema: {type: "node"}},
+          {name: "Cover", schema: {type: "url"}}
+        ]});
+        const records = await api.create_page("Records", {}, {redirect: false});
+        for (const name of ["First", "Second"]) {
+          const owner = await api.create_page(name + " owner", {}, {redirect: false});
+          const review = await api.insert_block(owner.uuid, "Review");
+          await api.insert_block(records.uuid, name + " #Candidates", {properties: {
+            Reviewed: name === "First", Reviewer: review.id, Cover: location.origin + "/img/credits.png"
+          }});
+        }
+      })()|} in
+  Ls_page.goto_page env "Candidates"
+
+let choose_view_filter env field label =
+  let* () = Pw.click_l (view_action_button env "filter") in
+  let* () = Pw.click_l (has_text env field ".ls-view-select-option") in
+  let* () = Pw.click_l (has_text env label ".ls-view-select-option") in
+  Keyboard.esc env
+
+let () =
+  Fest.Promise.test "table-checkbox-filter-keeps-operand" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = seed_view_properties env in
+      let* () = choose_view_filter env "Reviewed" "true" in
+      let* _ = E2e_assert.have_count env ".ls-table-row" 1 in
+      let* () = Pw.click_l (Util.get_by_text env "is" true) in
+      let* () = Pw.click_l (Util.get_by_text env "is not" true) in
+      let* _ = E2e_assert.is_visible_l (has_text env "Second" ".ls-table-row") in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = E2e_assert.is_visible_l (has_text env "true" ".filters-row") in
+      let* _ = E2e_assert.have_count env ".ls-table-row" 1 in
+      let* _ = E2e_assert.is_visible_l (has_text env "Second" ".ls-table-row") in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "table-node-filter-distinguishes-owners" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = seed_view_properties env in
+      let label = "Review (First owner)" in
+      let* () = choose_view_filter env "Reviewer" label in
+      let* _ = E2e_assert.have_count env ".ls-table-row" 1 in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = E2e_assert.is_visible_l (has_text env label ".filters-row") in
+      let* _ = E2e_assert.is_visible_l (has_text env "First" ".ls-table-row") in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "gallery-url-covers-load-after-reload" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = seed_view_properties env in
+      let* () = select_view_type env "Gallery View" in
+      let loaded () = Playwright.wait_for_function_value (Env.page env)
+          {|(() => {
+            const images = document.querySelectorAll('.ls-view-body img[src$="/img/credits.png"]');
+            return images.length === 2 && [...images].every(image => image.naturalWidth > 0);
+          })()|} in
+      let* _ = loaded () in
+      let* () = open_view_more_actions env in
+      let* () = Pw.hover_l (Util.get_by_text env "Cover property" true) in
+      let* () = Pw.click_l (has_text env "Cover" "[role=menuitemcheckbox]") in
+      let* _ = Util.double_esc env in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = loaded () in
+      Fixtures.validate_graph env))
+
 let () =
   Fest.Promise.test "table-row-selection-shows-action-bar-test" (fun () ->
     let* env = env in
@@ -461,6 +614,51 @@ let () =
 
 external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
   "setViewportSize" [@@mel.send]
+
+let () =
+  Fest.Promise.test "linked-view-search-beyond-visible-reference-options" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Pw.eval_js env
+        {|(async () => {
+            const api = logseq.api;
+            await api.create_page("Target", {}, {redirect: false});
+            const page = await api.create_page("Source", {}, {redirect: false});
+            await api.insert_batch_block(page.uuid, Array.from({length: 125}, (_, i) =>
+              ({content: "[[Target]] [[Facet " + i + "]]"})));
+          })()|} in
+      let* () = Ls_page.goto_page env "Target" in
+      let page = Pw.page env in
+      let* () = set_viewport_size page [%mel.obj {width = 480; height = 740}] in
+      let* () = Pw.click env "button[aria-label='Page filter']" in
+      let* _ = E2e_assert.is_visible env ".ls-ref-btn" in
+      let* _ = Playwright.wait_for_function page
+        {|() => {
+          const {left, right} = document.querySelector('.ls-filters').getBoundingClientRect();
+          return left >= 0 && right <= innerWidth && document.querySelectorAll('.ls-ref-btn').length < 100;
+        }|} in
+      let* () = Pw.fill env ".cp__filters-input" "Facet 124" in
+      let* _ = E2e_assert.is_visible env ".ls-ref-btn[aria-label='Facet 124']" in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "all-pages-overflowing-tabs-keep-view-actions-visible" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let* () = set_viewport_size page [%mel.obj {width = 940; height = 750}] in
+      let* _ = Api.ls_api_call env "app.pushState" [|Api.str "all-pages"; Api.obj []|] in
+      let rec add n =
+        if n > 10 then Js.Promise.resolve () else
+        let* () = Pw.click env ".views .ls-add-view" in
+        let* _ = E2e_assert.have_count_l (has_text env "New view" ".views button") n in
+        add (n + 1) in
+      let* () = add 1 in
+      let* _ = Playwright.wait_for_function page
+        {|() => {
+          const tabs = document.querySelector('.ls-view-head-left');
+          const filter = document.querySelector('.ls-view-head button[aria-label="Filter"]');
+          return tabs.scrollWidth > tabs.clientWidth && filter.getBoundingClientRect().right <= innerWidth;
+        }|} in
+      Fixtures.validate_graph env))
 
 let () =
   Fest.Promise.test "journal-and-page-use-the-default-reading-width" (fun () ->
