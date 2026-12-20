@@ -341,6 +341,9 @@ let code_block_actions ~self ~instance_key ~calc ~native lang =
   in
   let wrap_button =
     if native || calc || self = "" then Logseq_el.fragment []
+    (* native: hidden until the codemirror-ml native host renderer
+       implements visual-line breaking — the line_wrapping extension flag
+       is consumed by the runtime but currently has no visual effect *)
     else
       Ui_components.icon_button ~key:"wrap" ~variant:`ghost ~size:`sm
         ~width:28 ~height:28 ~padding:0

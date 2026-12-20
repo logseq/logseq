@@ -135,11 +135,11 @@ let line_separator value =
   | Some _, None -> "\r"
   | _ -> "\n"
 
-let mount_editor context node ~uuid ~lang ~value ~read_only ~publish ~mirror_source =
+let mount_editor context node ~uuid ~instance_key ~lang ~value ~read_only ~publish ~mirror_source =
   let application = context.Lui_ui.ui_application in
   let os = context.Lui_ui.ui_profile.profile_os in
   let mount =
-    { application; node; os; uuid; lang; value; line_separator = line_separator value;
+    { application; node; os; uuid; instance_key; lang; value; line_separator = line_separator value;
       read_only; publish; mirror_source } in
   mounts := mount :: !mounts;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
@@ -221,7 +221,7 @@ let file_editor ?key ?(uuid = "") ?(lang = "") ?(value = "")
         Lui_ui.font_family context node "Fira Code, Monaco, Menlo, Consolas, monospace";
         Lui_ui.font_size context node "14px";
         Lui_ui.line_height context node "1.45";
-        mount_editor context node ~uuid ~lang ~value ~read_only:false
+        mount_editor context node ~uuid ~instance_key:("file-" ^ uuid ^ "-" ^ id) ~lang ~value ~read_only:false
           ~mirror_source:(fun next -> Signal.set source next)
           ~publish:(fun next -> publish next; Host.enqueue (fun () -> ()))
       end;
@@ -233,7 +233,6 @@ let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
     ?on_event ()
     : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
-  ignore instance_key;
   if source_role <> "block" && source_role <> "query-code" then
     Lui_elements.mount context ?parent (extension_cm ?key ~uuid ~lang ~value ~read_only ~source_role ~id
       ~style_class ?on_event ())
@@ -276,7 +275,7 @@ let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
           Lui_ui.font_family context node "Fira Code, Monaco, Menlo, Consolas, monospace";
           Lui_ui.font_size context node "14px";
           Lui_ui.line_height context node "1.45";
-          mount_editor context node ~uuid ~lang ~value ~read_only
+          mount_editor context node ~uuid ~instance_key ~lang ~value ~read_only
             ~mirror_source:(fun next -> Signal.set source next)
             ~publish:(fun next -> publish next; Host.enqueue (fun () -> ()))
         end;

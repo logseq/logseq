@@ -3,6 +3,7 @@ type mount = {
   node : int;
   os : Lui_protocol.operating_system;
   uuid : string;
+  instance_key : string;
   lang : string;
   value : string;
   line_separator : string;
@@ -32,6 +33,8 @@ type t = {
   accessibility_edit : Lui_window.Ui.t -> Lui_store.t -> int -> accessibility_snapshot ->
     ?edit:Lui_event_payloads.edit -> anchor:int -> head:int -> unit -> accessibility_snapshot option;
   accessibility_fold : Lui_window.Ui.t -> Lui_store.t -> int -> unfold:bool -> bool;
+  set_line_wrap_override : instance_key:string -> bool -> unit;
+  refresh_options : unit -> unit;
   connect_mounted : mount list -> ?invalidate:(int -> unit) ->
     ?invalidate_layout:(int -> unit) -> ?pending_autosave_revision:(string -> int option) ->
     application:Lui_runtime.application -> Lui_window.Ui.t -> Lui_store.t ->

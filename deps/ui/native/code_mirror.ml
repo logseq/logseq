@@ -86,14 +86,15 @@ let open_lang_picker uuid =
         ~languages:(languages ()) ~on_choose:(pick_lang uuid)
   | None -> ()
 
-(* Temporary wrapping toggles are currently part of the web CodeMirror 6
-   surface. The shared renderer hides the control on native hosts, so reaching
-   these stubs means the host check regressed. *)
-let configured_line_wrapping_in_model _ ~lang:_ =
-  invalid_arg "line wrapping configuration is web-only"
+(* Line wrapping configuration is shared semantics; the native editor
+   runtime applies it through compartment reconfiguration. *)
+let configured_line_wrapping_in_model model ~lang =
+  Code_mirror_options.configured_line_wrapping_in_model model ~lang
 
-let set_line_wrap_override _ _ =
-  invalid_arg "line wrapping overrides are web-only"
+let set_line_wrap_override instance_key value =
+  match Native_code_backend.current () with
+  | Some backend -> backend.set_line_wrap_override ~instance_key value
+  | None -> ()
 
 (* file route: CM5 is web-only; logseq-codemirror owns the native editor
    surface and its blur submit contract. *)

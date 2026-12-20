@@ -7,6 +7,8 @@ module View = Codemirror_ml_view.Editor_view
 module Decoration = Codemirror_ml_view.Decoration
 module Commands = Codemirror_ml_commands
 module Close_brackets = Codemirror_ml_autocomplete.Closebrackets
+module Editor_highlight = Codemirror_ml_language.Editor_highlight
+module Gutter = Codemirror_ml_view.Editor_gutter
 module Language = Codemirror_ml_language.Language
 module Indent = Codemirror_ml_language.Indent
 module Editor_fold = Codemirror_ml_language.Editor_fold
@@ -28,6 +30,15 @@ type mounted = {
   dispose : unit -> unit;
   binding : mount ref;
   autosave_revision : int option ref;
+  comp_wrap : State.Compartment.t;
+  comp_close : State.Compartment.t;
+  comp_match : State.Compartment.t;
+  comp_tabs : State.Compartment.t;
+  comp_ro : State.Compartment.t;
+  comp_gutter : State.Compartment.t;
+  comp_active : State.Compartment.t;
+  mutable options : Code_mirror_options.editor_options;
+  effective_read_only : bool ref;
   mutable size : float * float;
   mutable revealed : (int * int * int * (float * float) * (float * float)) option;
   mutable highlighting : (Lezer_common.Tree.t * highlight_span array) option;
@@ -375,12 +386,59 @@ let storage_text (mount : mount) editor text =
     let line_separator = State.Utf16.of_utf8 mount.line_separator in
     State.Utf16.to_utf8 (State.Text.slice_string (editor_doc editor) ~line_separator ())
 
+let line_wrap_overrides : (string, bool) Hashtbl.t = Hashtbl.create 4
+
+let effective_options_of (mount : mount) =
+  let line_wrap_override = Hashtbl.find_opt line_wrap_overrides mount.instance_key in
+  Code_mirror_options.effective_options ~line_wrap_override
+    ~lang:(Code_mirror_options.normalize_lang mount.lang)
+    ~surface_read_only:mount.read_only ~ignore_user_read_only:false
+
+let empty_extension = State.Extension.group []
+
+let wrap_extension (opts : Code_mirror_options.editor_options) =
+  if opts.line_wrapping then View.line_wrapping else empty_extension
+
+let close_extension (opts : Code_mirror_options.editor_options) =
+  if opts.auto_close_brackets then
+    State.Extension.group
+      [ Close_brackets.close_brackets ()
+      ; State.Facet.of_ View.keymap Close_brackets.close_brackets_keymap ]
+  else empty_extension
+
+let match_extension (opts : Code_mirror_options.editor_options) =
+  if opts.match_brackets then Editor_highlight.bracket_matching ()
+  else empty_extension
+
+let tabs_extension (opts : Code_mirror_options.editor_options) =
+  State.Facet.of_ State.Editor_state.tab_size_facet opts.tab_size
+
+let readonly_extension (opts : Code_mirror_options.editor_options) =
+  State.Facet.of_ State.Editor_state.read_only_facet opts.read_only
+
+let gutter_extension (opts : Code_mirror_options.editor_options) =
+  if opts.line_numbers then Gutter.line_numbers ()
+  else empty_extension
+
+let active_line_extension (opts : Code_mirror_options.editor_options) =
+  if opts.style_active_line then Gutter.highlight_active_line ()
+  else empty_extension
+
 let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_entry
     ~invalidate ~invalidate_layout ~pending_autosave_revision =
   let { os; value; read_only; _ } = mount in
   let doc = document value in
   let selection = State.Editor_selection.single (State.Text.length doc) in
   let language = State.Compartment.create () in
+  let comp_wrap = State.Compartment.create () in
+  let comp_close = State.Compartment.create () in
+  let comp_match = State.Compartment.create () in
+  let comp_tabs = State.Compartment.create () in
+  let comp_ro = State.Compartment.create () in
+  let comp_gutter = State.Compartment.create () in
+  let comp_active = State.Compartment.create () in
+  let options = effective_options_of mount in
+  let effective_read_only = ref options.Code_mirror_options.read_only in
   let worker = ref None in
   let update change =
     let before = Update.start_state change and after = Update.state change in
@@ -400,7 +458,13 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
       if Update.focus_changed change then Parse_worker.focus worker) !worker
   in
   let extensions = State.Extension.group
-      [ State.Facet.of_ State.Editor_state.read_only_facet read_only
+      [ State.Compartment.of_ comp_ro (readonly_extension options)
+      ; State.Compartment.of_ comp_wrap (wrap_extension options)
+      ; State.Compartment.of_ comp_close (close_extension options)
+      ; State.Compartment.of_ comp_match (match_extension options)
+      ; State.Compartment.of_ comp_tabs (tabs_extension options)
+      ; State.Compartment.of_ comp_gutter (gutter_extension options)
+      ; State.Compartment.of_ comp_active (active_line_extension options)
       ; Commands.History.history ()
       ; State.Facet.of_ State.Editor_state.transaction_extender (fun tr ->
           (* Keep subsequent typing separate from paste, as in the web editor. *)
@@ -409,12 +473,10 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
                    added_annotations =
                      [State.Annotation.of_ Commands.History.isolate_history After] }
           else None)
-      ; Close_brackets.close_brackets ()
       ; State.Compartment.of_ language (Native_code_highlight.extension mount.lang)
       ; State.Facet.of_ View.update_listener update
       ; State.Facet.of_ View.keymap
-          (Commands.Command_view.history_keymap @ Editor_fold.fold_keymap
-           @ Close_brackets.close_brackets_keymap) ]
+          (Commands.Command_view.history_keymap @ Editor_fold.fold_keymap) ]
   in
   let editor = Textarea.create ~clock ~doc ~selection ~extensions
       ~keyboard_platform:(keyboard_platform os)
@@ -573,18 +635,18 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
           not repeat && fold_key_down mods ~unfold:(scancode = 48)
         | (Input.Arrow_left | Input.Arrow_right) when mods.ctrl || mods.meta || mods.alt ->
             move_across_display key mods
-        | Input.Tab when not (read_only || mods.ctrl || mods.meta || mods.alt) ->
+        | Input.Tab when not (!effective_read_only || mods.ctrl || mods.meta || mods.alt) ->
             let previous = (Textarea.snapshot editor).text in
             ignore (Commands.Command_view.of_state
               (tab_command ~smart:mods.shift ~simulated_indent:None) view);
             publish_change previous;
             true
-        | Input.Return when not (read_only || mods.shift || mods.ctrl || mods.meta || mods.alt) ->
+        | Input.Return when not (!effective_read_only || mods.shift || mods.ctrl || mods.meta || mods.alt) ->
             let previous = (Textarea.snapshot editor).text in
             let handled = expand_empty_brackets view || indent_newline view in
             if handled then publish_change previous;
             handled
-        | (Input.Backspace | Input.Delete) when not read_only ->
+        | (Input.Backspace | Input.Delete) when not !effective_read_only ->
             if unfold_at_delete_boundary key then true
             else if key = Input.Backspace then begin
               let previous = (Textarea.snapshot editor).text in
@@ -603,6 +665,8 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
   in
   { node; leaf; editor; language; sync_focus; publish_change; fold_at_selection;
     dispose; binding; autosave_revision;
+    comp_wrap; comp_close; comp_match; comp_tabs; comp_ro; comp_gutter; comp_active;
+    options; effective_read_only;
     size = (1., 1.); revealed = None; highlighting = None; folding = None }
 
 let model_diff_config = Codemirror_merge.Diff.config ~scan_limit:500 ()
@@ -720,7 +784,61 @@ let connect_mounted mounts ?(invalidate = fun _ -> ()) ?(invalidate_layout = fun
         end
       end) desired
 
+let reconfigure_editor (current : mounted) =
+  let mount = !(current.binding) in
+  let opts = effective_options_of mount in
+  if opts <> current.options then begin
+    current.options <- opts;
+    current.effective_read_only := opts.Code_mirror_options.read_only;
+    let view = Textarea.editor current.editor in
+    let effects =
+      [ State.Compartment.reconfigure current.comp_wrap (wrap_extension opts)
+      ; State.Compartment.reconfigure current.comp_close (close_extension opts)
+      ; State.Compartment.reconfigure current.comp_match (match_extension opts)
+      ; State.Compartment.reconfigure current.comp_tabs (tabs_extension opts)
+      ; State.Compartment.reconfigure current.comp_ro (readonly_extension opts)
+      ; State.Compartment.reconfigure current.comp_gutter (gutter_extension opts)
+      ; State.Compartment.reconfigure current.comp_active (active_line_extension opts) ]
+    in
+    ignore (View.dispatch_specs view [ State.Transaction.spec ~effects () ])
+  end
+
+let refresh_options () =
+  Hashtbl.iter (fun _ current -> reconfigure_editor current) mounted_editors
+
+let instance_keys_for instance_key =
+  Hashtbl.fold
+    (fun _ current acc ->
+      if (!(current.binding)).instance_key = instance_key then current :: acc else acc)
+    mounted_editors []
+
+let set_line_wrap_override ~instance_key value =
+  (match instance_keys_for instance_key with
+   | current :: _ ->
+       let lang = Code_mirror_options.normalize_lang (!(current.binding)).lang in
+       let canonical = Code_mirror_options.canonical_line_wrap_override ~lang value in
+       (match canonical with
+        | Some v -> Hashtbl.replace line_wrap_overrides instance_key v
+        | None -> Hashtbl.remove line_wrap_overrides instance_key);
+       reconfigure_editor current
+   | [] ->
+       (* The instance is not mounted yet (or already gone); remember the raw
+          override so the next mount picks it up, mirroring the web behavior. *)
+       Hashtbl.replace line_wrap_overrides instance_key value)
+
+let model_options_watch : unit Signal.signal option ref = ref None
+
 let install () =
+  (match !model_options_watch with
+   | Some _ -> ()
+   | None ->
+       (try
+          model_options_watch :=
+            Some
+              (Signal.map
+                 (fun (_ : Model.t) -> refresh_options ())
+                 (Runtime.model_signal ()))
+        with Invalid_argument _ -> ()));
   let normalize_source source =
     State.Utf16.to_utf8 (State.Text.to_string (document source))
   in
@@ -729,4 +847,4 @@ let install () =
     ; projected_text; folding; highlighting
     ; has_focus; bracket_marks; sync_window_focus; dispose_mounted; layout
     ; unfold_placeholder; line_count; accessibility_snapshot; accessibility_edit
-    ; accessibility_fold; connect_mounted }
+    ; accessibility_fold; connect_mounted; set_line_wrap_override; refresh_options }

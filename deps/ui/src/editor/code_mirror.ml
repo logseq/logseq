@@ -67,21 +67,12 @@ let ensure_core () : unit Js.Promise.t = Lazy.force core_load
 
 (* -- master-compatible editor options -- *)
 
-type editor_options =
-  { line_wrapping : bool
-  ; line_numbers : bool
-  ; read_only : bool
-  ; auto_close_brackets : bool
-  ; match_brackets : bool
-  ; style_active_line : bool
-  ; tab_size : int
-  ; indent_unit : int
-  }
+type editor_options = Code_mirror_options.editor_options
 
 let options_json o =
   Js.Json.object_
     (Js.Dict.fromList
-       [ "lineWrapping", Js.Json.boolean o.line_wrapping
+       [ "lineWrapping", Js.Json.boolean o.Code_mirror_options.line_wrapping
        ; "lineNumbers", Js.Json.boolean o.line_numbers
        ; "readOnly", Js.Json.boolean o.read_only
        ; "autoCloseBrackets", Js.Json.boolean o.auto_close_brackets
@@ -91,72 +82,10 @@ let options_json o =
        ; "indentUnit", Js.Json.number (Float.of_int o.indent_unit)
        ])
 
-let config_entries_of_model model =
-  match Wire.get model.Model.graph_config "editor/extra-codemirror-options" with
-  | Some (Wire.Map entries) -> entries
-  | _ -> []
-
-let config_entries () = config_entries_of_model (Runtime.model ())
-
-let config_value entries key =
-  List.fold_left
-    (fun found (k, v) ->
-       match found with
-       | Some _ -> found
-       | None -> (
-           match k with
-           | Wire.Keyword s | Wire.String s | Wire.Symbol s when s = key -> Some v
-           | _ -> None))
-    None entries
-
-let config_bool entries key =
-  match config_value entries key with
-  | Some (Wire.Bool b) -> Some b
-  | _ -> None
-
-let config_int entries key =
-  match config_value entries key with
-  | Some (Wire.Int n) -> Some n
-  | Some (Wire.Float n) when Float.is_integer n && n > 0. -> Some (int_of_float n)
-  | _ -> None
-
-let normalize_lang = function
-  | "edn" | "clj" | "cljc" | "cljs" | "clojurescript" -> "clojure"
-  | l -> l
-
-let lisp_like lang = List.mem lang [ "scheme"; "lisp"; "clojure"; "edn" ]
-
-let configured_line_wrapping_entries entries ~lang =
-  let lang = normalize_lang lang in
-  lang <> "calc"
-  && Option.value (config_bool entries "lineWrapping") ~default:true
-
-let configured_line_wrapping_in_model model ~lang =
-  configured_line_wrapping_entries (config_entries_of_model model) ~lang
-
-(* Calc results are row-aligned with logical source lines; wrapping calc
-   expressions would make one source line span a different number of visual
-   rows than its single output cell. *)
-let effective_options ~line_wrap_override ~lang ~surface_read_only
-    ~ignore_user_read_only =
-  let entries = config_entries () in
-  let bool key default = Option.value (config_bool entries key) ~default in
-  let int key default = Option.value (config_int entries key) ~default in
-  { line_wrapping =
-      lang <> "calc"
-      && (match line_wrap_override with
-          | Some value -> value
-          | None -> bool "lineWrapping" true)
-  ; line_numbers = bool "lineNumbers" true
-  ; read_only =
-      surface_read_only
-      || ((not ignore_user_read_only) && bool "readOnly" false)
-  ; auto_close_brackets = bool "autoCloseBrackets" true
-  ; match_brackets = bool "matchBrackets" (lisp_like lang)
-  ; style_active_line = bool "styleActiveLine" true
-  ; tab_size = max 1 (int "tabSize" 4)
-  ; indent_unit = max 1 (int "indentUnit" 2)
-  }
+let normalize_lang = Code_mirror_options.normalize_lang
+let configured_line_wrapping_in_model =
+  Code_mirror_options.configured_line_wrapping_in_model
+let effective_options = Code_mirror_options.effective_options
 
 (* cljs theme-name: lsradix when :ui/radix-color is set, else solarized.
    The JS adapter applies these classes at mount time. *)
@@ -184,9 +113,7 @@ let instances : (string, block_instance) Hashtbl.t = Hashtbl.create 8
 let line_wrap_overrides : (string, bool) Hashtbl.t = Hashtbl.create 4
 let focused_instances : (string, string) Hashtbl.t = Hashtbl.create 4
 
-let canonical_line_wrap_override ~lang value =
-  if value = configured_line_wrapping_in_model (Runtime.model ()) ~lang then None
-  else Some value
+let canonical_line_wrap_override = Code_mirror_options.canonical_line_wrap_override
 
 type file_owner =
   { mutable file_live : bool
