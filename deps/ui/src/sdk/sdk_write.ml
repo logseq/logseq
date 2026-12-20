@@ -1298,6 +1298,10 @@ let remove_tag_property a b _c _d =
     Js.Promise.reject (Failure "Not a valid tag")
   else if not (is_property_entity property) then
     Js.Promise.reject (Failure "Not a valid property")
+  (* cljs class-remove-property! refuses built-in class properties *)
+  else if private_built_in property then
+    Js.Promise.reject
+      (Failure "This is a private built-in property that can't be used.")
   else
     match block_uuid_of tag, db_ident_of property with
     | Some uuid, Some ident ->
@@ -1312,21 +1316,7 @@ let remove_tag_property a b _c _d =
 (* cljs set-block-icon: icon-type whitelist, non-blank name, emoji
    names resolve to their mart id — set-block-property!
    :logseq.property/icon {:type kw :id string} *)
-let emoji_id_of_name name =
-  (* cljs name->emoji: emojis grouped by display :name *)
-  try
-    match Js.Json.decodeObject (Lazy.force Emoji_mart.mart_emojis) with
-    | Some dict ->
-        Js.Dict.entries dict |> Array.to_list
-        |> List.find_map (fun (_key, j) ->
-               (match
-                  Js.Json.decodeString (Web_dom.js_get j "name")
-                with
-                | Some n when n = name ->
-                    Js.Json.decodeString (Web_dom.js_get j "id")
-                | _ -> None))
-    | None -> None
-  with _ -> None
+let emoji_id_of_name = Emoji_mart.emoji_id_of_name
 
 let set_block_icon a b c _d =
   let icon_type = Option.value ~default:"" (arg_string b) in

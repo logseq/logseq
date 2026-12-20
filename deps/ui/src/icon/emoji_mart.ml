@@ -128,3 +128,29 @@ let search (q : string) (f : (string * string) list -> unit) =
       |> Js.Promise.catch (fun e ->
              Ui_services.log_error ("emoji search failed", e);
              Js.Promise.resolve (f [])))
+
+(* name -> emoji id over the bundled mart dataset; grouped by display
+   :name like cljs name->emoji, with exact ids resolving to themselves *)
+let emoji_id_of_name name =
+  try
+    match Js.Json.decodeObject (Lazy.force mart_emojis) with
+    | Some dict ->
+        let entries = Js.Dict.entries dict in
+        let by_id = ref None in
+        let by_name = ref None in
+        Array.iter
+          (fun (_key, j) ->
+             (match Js.Json.decodeString (Web_dom.js_get j "id") with
+              | Some id when id = name -> by_id := Some id
+              | _ ->
+                  (match Js.Json.decodeString (Web_dom.js_get j "name") with
+                   | Some n when n = name ->
+                       by_name := Js.Json.decodeString (Web_dom.js_get j "id")
+                   | _ -> ())))
+          entries;
+        (match (!by_id, !by_name) with
+         | Some id, _ -> Some id
+         | None, Some id -> Some id
+         | None, None -> None)
+    | None -> None
+  with _ -> None

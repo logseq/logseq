@@ -30,6 +30,19 @@ let all_entries = lazy (
 
 let all_emojis () : (string * string) list = Lazy.force all_entries
 
+let entries_by_name = lazy (
+  let entries = Hashtbl.create (Array.length table) in
+  Array.iter (fun ((eid, name, _, _) as entry) -> Hashtbl.replace entries name entry) table;
+  entries)
+
+(* name -> emoji id, matching the web lookup over the same generated table;
+   an exact id also resolves so callers can pass either form *)
+let emoji_id_of_name name =
+  if emoji_id_valid name then Some name
+  else match Hashtbl.find_opt (Lazy.force entries_by_name) name with
+    | Some (eid, _, _, _) -> Some eid
+    | None -> None
+
 let emoji_count () = Array.length table
 
 let search_entries = lazy (
