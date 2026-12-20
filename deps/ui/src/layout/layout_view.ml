@@ -496,8 +496,8 @@ let workspace_tab st (w : L.workspace) ~active =
       [ Ui_components.Prop.overflow `hidden ]
       (row ~key ~accessibility_identifier:key
          ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:13
-         ~border_width:(if active then 1 else 0)
-         ~border_color:(if active then "hsl(var(--foreground) / 0.09)" else "transparent")
+         ~border_width:1
+         ~border_color:"hsl(var(--foreground) / 0.09)"
          ~max_width:180 ~shrink:1. ~min_width:0
          ~transition:"background-color 180ms ease-out, layout 180ms ease-out"
          ~background:(reactive (fun l hov ->
@@ -555,7 +555,7 @@ let workspace_tab st (w : L.workspace) ~active =
                if List.length l.L.workspaces <= 1 || (not active && not hov) then
                  box ~key:"wx-no" ~width:0 ~height:0 []
                else
-                 box ~key:"wxw" ~shrink:0. ~width:18 ~height:24
+                 box ~key:"wxw" ~shrink:0. ~width:18 ~height:26
                    ~main:`center ~cross:`center
                    [ Ui_components.icon_button ~key:"wx" ~variant:`ghost ~size:`icon
                        ~width:16 ~height:16 ~padding:2 ~corner_radius:8
@@ -565,10 +565,11 @@ let workspace_tab st (w : L.workspace) ~active =
              (Signal.value st.Layout_state.layout)
              (Signal.value hovered) ]))
 
-(* the workspace strip, mounted in the window header *)
-let main_tab_strip st : t =
+(* the workspace strip, mounted in the window header. Dia: the + button
+   stays hidden until the pointer enters the window header *)
+let main_tab_strip st ~(hovered : bool Signal.state) : t =
   reactive
-    (fun (layout : L.t) _gen ->
+    (fun (layout : L.t) _gen hov ->
       row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~gap:2
         ~padding_horizontal:4 ~shrink:1. ~min_width:0
         ~style_class:"ls-tab-strip"
@@ -576,6 +577,8 @@ let main_tab_strip st : t =
            (fun (w : L.workspace) -> workspace_tab st w ~active:(w.ws_id = layout.L.active_ws))
            layout.L.workspaces
          @ [ box ~key:"ws-new-wrap" ~shrink:0. ~cross:`center
+               ~opacity:(if hov then 1.0 else 0.0)
+               ~transition:"opacity 180ms ease-out"
                [ Ui_components.icon_button ~key:"ws-new" ~variant:`ghost ~size:`icon
                    ~width:20 ~height:20 ~padding:2 ~corner_radius:4
                    ~label:(t "ui/new-tab") ~icon:(`app "plus")
@@ -583,6 +586,7 @@ let main_tab_strip st : t =
                    ~on_press:(fun _ -> Layout_state.new_workspace st) [] ] ]))
     (Signal.value st.Layout_state.layout)
     (Signal.value st.Layout_state.gen)
+    (Signal.value hovered)
 
 (* public entry: render the whole tiling area. [main_content] is the
    route-driven view chrome already builds; it is embedded as the main
