@@ -334,7 +334,7 @@ let repos_menu_content st refresh_button (m : Model.t) transfer remote_graphs : 
                  (column ~padding_horizontal:8
                    (List.map repo_item switch_repos @ List.map remote_item remote_only))])
         ; (if n_repos <= 1 then Logseq_el.nothing else
-             box ~key:"qa-separator" ~height:1 ~margin_horizontal:(-8)
+             separator ~key:"qa-separator" ~height:1 ~margin_horizontal:(-8)
                ~background:"hsl(var(--border))" [])
         ; Ui_components.with_props
             [ Ui_components.Prop.padding_top 12

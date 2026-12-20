@@ -4388,6 +4388,15 @@ let () = with_test_entry (fun () ->
     | _ -> None) native_items in
   check "The AppKit graph menu exposes the graph switch and all quick actions"
     (actions = "Other" :: quick_action_labels);
+  let rows = List.filter_map (function
+    | `Assoc item ->
+        (match List.assoc_opt "t" item, List.assoc_opt "label" item with
+         | Some (`String "sep"), _ -> Some "-"
+         | _, Some (`String name) -> Some name
+         | _ -> None)
+    | _ -> None) native_items in
+  check "The AppKit graph menu separates the graph list from the quick actions"
+    (rows = I18n.t "graph.switch/prompt" :: "Other" :: "-" :: quick_action_labels);
   ignore (Lui_app.send app {graph_model with repos=graph_model.repos@["logseq_db_Added"]});
   ignore (Lui_app.flush app);
   check "An open native graph switch must follow graph-list updates"
