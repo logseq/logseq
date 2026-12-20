@@ -103,7 +103,7 @@ opam pin add -y -n alcotest.1.10.2 git+https://github.com/logseq/alcotest-1#msvc
 opam pin add -y -n eio.1.7 git+https://github.com/logseq/eio#msvc-shims-1.7
 # eio_windows lives in the same repo but must be pinned separately to receive
 # the fork's MSVC fixes; tarball pin avoids the same-repo git cache race.
-EIO_SHA=2e791d985730b11ebadbd8189c68f53bcd7ef38e
+EIO_SHA=1abd3ff299d2d57293d0bea09612d2fbfa3d0a56
 pin_tar eio_windows.1.7 https://github.com/logseq/eio/archive/${EIO_SHA}.tar.gz
 
 if [ "${OPAM_INSTALL_LOCKED_PINS:-}" != 1 ]; then
