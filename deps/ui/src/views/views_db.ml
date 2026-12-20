@@ -554,36 +554,6 @@ let insert_object_block ~on_error ~uuid ~page_uuid ~title ~tags ~props f =
 (* common-uuid/gen-uuid :view-block-uuid port — verbatim copy of
    deps/db-worker/lib/common_uuid.ml (murmur3 hashUnencodedChars over
    UTF-16 units). *)
-let utf16_units (s : string) : int list =
-  let n = String.length s in
-  let rec decode i acc =
-    if i >= n then List.rev acc
-    else
-      let b = Char.code s.[i] in
-      if b < 0x80 then decode (i + 1) (b :: acc)
-      else if b < 0xE0 then
-        let cp = ((b land 0x1F) lsl 6) lor (Char.code s.[i + 1] land 0x3F) in
-        decode (i + 2) (cp :: acc)
-      else if b < 0xF0 then
-        let cp =
-          ((b land 0x0F) lsl 12)
-          lor ((Char.code s.[i + 1] land 0x3F) lsl 6)
-          lor (Char.code s.[i + 2] land 0x3F)
-        in
-        decode (i + 3) (cp :: acc)
-      else
-        let cp =
-          ((b land 0x07) lsl 18)
-          lor ((Char.code s.[i + 1] land 0x3F) lsl 12)
-          lor ((Char.code s.[i + 2] land 0x3F) lsl 6)
-          lor (Char.code s.[i + 3] land 0x3F)
-        in
-        let hi = 0xD800 + ((cp - 0x10000) lsr 10) in
-        let lo = 0xDC00 + ((cp - 0x10000) land 0x3FF) in
-        decode (i + 4) (lo :: hi :: acc)
-  in
-  decode 0 []
-
 let hash_string (s : string) : int =
   let mix_k1 k1 =
     let k1 = Int32.mul k1 0xcc9e2d51l in
@@ -595,7 +565,7 @@ let hash_string (s : string) : int =
     Int32.shift_left h1 13 |> Int32.logor (Int32.shift_right_logical h1 19)
     |> fun r -> Int32.add (Int32.mul r 5l) 0xe6546b64l
   in
-  let units = Array.of_list (utf16_units s) in
+  let units = Ui_unicode.utf16_units s in
   let n = Array.length units in
   let h = ref 0l in
   let i = ref 1 in

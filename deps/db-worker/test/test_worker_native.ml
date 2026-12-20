@@ -611,6 +611,16 @@ let sqlite_transaction_cases =
             sqlite_check_reusable db)) ]
 
 let () =
+  check "capitalize whole scalars in journal titles"
+    (Date_time_util.capitalize_all "中文  éCOLE 𐐨" = "中文  École 𐐀");
+  check "page keys apply contextual final sigma"
+    (Unicode.lowercase "ΟΣ ΟΣΑ ΌΣ́" = "ος οσα ός́");
+  check "filename stops before an incomplete UTF-8 scalar"
+    (let prefix = String.make 254 'a' in
+     Sanitize_filename.of_string (prefix ^ "中") = prefix);
+  check "limited empty-pattern split keeps the suffix after an astral character"
+    (Edn_eval.split_regex "😀ab" "" 3 =
+     Datascript.[String ""; String "😀"; String "ab"]);
   List.iter
     (fun (name, f) ->
        try f (); check name true

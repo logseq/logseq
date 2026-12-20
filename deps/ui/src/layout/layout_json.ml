@@ -64,25 +64,8 @@ let parse (s : string) : value option =
            | Some 'b' -> Buffer.add_char b '\b'
            | Some 'u' ->
                adv ();
-               if !pos + 4 > n then raise Bail;
-               let hex = String.sub s !pos 4 in
-               pos := !pos + 3;
-               let code =
-                 try int_of_string ("0x" ^ hex) with _ -> raise Bail
-               in
-               (* naive utf-8 encode *)
-               if code < 0x80 then Buffer.add_char b (Char.chr code)
-               else if code < 0x800 then begin
-                 Buffer.add_char b (Char.chr (0xC0 lor (code lsr 6)));
-                 Buffer.add_char b (Char.chr (0x80 lor (code land 0x3F)))
-               end
-               else begin
-                 Buffer.add_char b (Char.chr (0xE0 lor (code lsr 12)));
-                 Buffer.add_char b (Char.chr (0x80 lor ((code lsr 6) land 0x3F)));
-                 Buffer.add_char b (Char.chr (0x80 lor (code land 0x3F)))
-               end;
-               (* the main loop advances past the final digit *)
-               adv (); pos := !pos - 1
+               Ui_unicode.add_json_escape b s pos Bail;
+               decr pos
            | _ -> raise Bail);
           adv ();
           go ()

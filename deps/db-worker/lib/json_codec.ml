@@ -63,20 +63,7 @@ let parse (s : string) : Wire.t =
           incr pos;
           (match next () with
            | 'u' ->
-               let code = read_u4 () in
-               (* surrogate pair *)
-               let code =
-                 if code >= 0xD800 && code <= 0xDBFF
-                    && !pos + 1 < len
-                    && s.[!pos] = '\\' && s.[!pos + 1] = 'u'
-                 then begin
-                   pos := !pos + 2;
-                   let lo = read_u4 () in
-                   0x10000 + (((code - 0xD800) lsl 10) lor (lo - 0xDC00))
-                 end
-                 else code
-               in
-               Buffer.add_utf_8_uchar b (Uchar.of_int code)
+               Worker_text.add_escape b ~read:read_u4 ~next ~fail
            | 'n' -> Buffer.add_char b '\n'
            | 't' -> Buffer.add_char b '\t'
            | 'r' -> Buffer.add_char b '\r'

@@ -21,7 +21,7 @@ let encode_rows (rows : Wire.t) : string =
   Transit_codec.to_string rows
 
 let decode_rows (payload : string) : Wire.t list =
-  match Transit_codec.of_string payload with
+  match Transit_codec.of_string (Worker_text.decode_utf8 payload) with
   | Wire.Array xs | Wire.List xs -> xs
   | Wire.Nil -> []
   | _ -> invalid_arg "snapshot payload is not a row vector"

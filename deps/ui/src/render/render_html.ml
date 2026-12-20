@@ -118,17 +118,6 @@ let numeric_entity entity =
   in
   if start = n then None else parse start 0
 
-let add_scalar buffer codepoint =
-  match Sys.backend_type with
-  | Native | Bytecode -> Buffer.add_utf_8_uchar buffer (Uchar.of_int codepoint)
-  | Other "Melange" ->
-      if codepoint <= 0xFFFF then Buffer.add_char buffer (Char.unsafe_chr codepoint)
-      else begin
-        Buffer.add_char buffer (Char.unsafe_chr (0xD800 + ((codepoint - 0x10000) lsr 10)));
-        Buffer.add_char buffer (Char.unsafe_chr (0xDC00 + ((codepoint - 0x10000) land 0x3FF)))
-      end
-  | Other backend -> invalid_arg ("HTML: unsupported text backend " ^ backend)
-
 let rec el_of_node = function
   | Text s ->
       if String.trim s = "" then [] else [ D.txt (decode_entities s) ]
@@ -147,9 +136,9 @@ and decode_entities s =
     | "gt" -> Buffer.add_char b '>'; true
     | "quot" -> Buffer.add_char b '"'; true
     | "apos" -> Buffer.add_char b '\''; true
-    | "nbsp" -> add_scalar b 0xA0; true
+    | "nbsp" -> Ui_unicode.add_scalar b 0xA0; true
     | _ -> match numeric_entity entity with
-      | Some codepoint -> add_scalar b codepoint; true
+      | Some codepoint -> Ui_unicode.add_scalar b codepoint; true
       | None -> false
   in
   let rec go i =

@@ -113,26 +113,16 @@ let close_btn ~key ~on_press =
 (* tab titles clip to a fixed budget: weighted length with CJK
    counting double — fixed-width clipping rather than measurement *)
 let truncate_title title =
-  let len = String.length title in
-  if len <= 40 then title
-  else begin
-    (* byte-weighted scan: count non-ASCII as two columns *)
-    let cols = ref 0 and last = ref 0 in
-    let i = ref 0 in
-    while !i < len && !cols < 26 do
-      let c = Char.code title.[!i] in
-      let w, size =
-        if c < 0x80 then 1, 1
-        else if c land 0xE0 = 0xC0 then 2, 2
-        else if c land 0xF0 = 0xE0 then 2, 3
-        else 2, 4
-      in
-      cols := !cols + w;
-      i := !i + size;
-      last := !i
-    done;
-    if !i >= len then title else String.sub title 0 !last ^ "…"
-  end
+  let length = String.length title in
+  let rec loop offset columns cut =
+    if columns > 40 then String.sub title 0 cut ^ {js|…|js}
+    else if offset = length then title
+    else
+      let next = Edit_model.next_caret_off Editor_state.edit_units title offset in
+      let width = if Char.code title.[offset] < 0x80 then 1 else 2 in
+      loop next (columns + width) (if columns < 26 then next else cut)
+  in
+  if length < 21 then title else loop 0 0 0
 
 (* ---------- pane body ---------- *)
 
