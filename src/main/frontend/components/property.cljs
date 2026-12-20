@@ -735,8 +735,9 @@
   "Height the combobox needs below the row's top edge: its input row plus the
    fixed-height results list of the property dialog. With less, the row's
    scroll container makes up the difference; failing that the list is sized
-   to the room left, or the combobox opens the ordinary way, flipped above,
-   when that has more."
+   to the room left, or the combobox opens the ordinary way when that has
+   more. Where that would flip it above the row in a dialog, the dialog body
+   makes room for it instead (`make-dialog-room-for-add-property-morph!`)."
   330)
 
 (defn- scroll-parent
@@ -783,6 +784,30 @@
       (some-> (scroll-parent trigger)
               (.scrollBy #js {:top deficit :behavior "instant"})))))
 
+(defn- add-property-flips-above?
+  "Whether the ordinary combobox, opened from `trigger` (the row's button),
+   would flip above the row."
+  [^js trigger]
+  (let [rect (.getBoundingClientRect trigger)]
+    (= "top" (shui-popup/auto-side trigger (.-top rect) (.-height rect)))))
+
+(defn- make-dialog-room-for-add-property-morph!
+  "In a dialog, the ordinary combobox flipped above the row would lie over the
+   dialog's own content: its title, and the rows above. There the dialog body
+   scrolls instead, adding room at its end as `:make-room?` popups do, so the
+   combobox drops below the row; at once, before it opens, as
+   `make-room-for-add-property-morph!` does. The row stays in view: in a body
+   too short for the whole list, the list is sized to the room left
+   (value.css). True when the combobox is to open over the row."
+  [^js trigger]
+  (when-let [^js boundary (shui-popup/popup-boundary trigger)]
+    (when (add-property-flips-above? trigger)
+      (let [{:keys [below above]} (add-property-morph-room trigger)
+            delta (js/Math.ceil (min (- add-property-morph-min-room below) above))]
+        (when (pos? delta)
+          (shui-popup/scroll-making-room! boundary delta))
+        true))))
+
 (defn- opening-gesture-tail-fn
   "A predicate for the rest of a double-click that opened the combobox with
    `opening-click`: a press where that click was, moments later. Making room
@@ -813,11 +838,13 @@
 (defn- add-property-morph-popup-opts
   "Popup options that lay the combobox over `trigger`, the row's button, opened
    by `opening-click`. Nil when the row has no label to hand over or the
-   ordinary combobox would have more room (`add-property-morph-fits?`)."
+   ordinary combobox would have more room (`add-property-morph-fits?`) and
+   still open below the row."
   [^js trigger ^js opening-click {:keys [id on-before-hide on-after-hide]}]
   (when-let [^js label (.querySelector trigger ".ls-new-property-label")]
     (make-room-for-add-property-morph! trigger)
-    (when (add-property-morph-fits? trigger)
+    (when (or (add-property-morph-fits? trigger)
+              (make-dialog-room-for-add-property-morph! trigger))
       (let [trigger-rect (.getBoundingClientRect trigger)
             label-rect (.getBoundingClientRect label)
             label-style (js/getComputedStyle label)
