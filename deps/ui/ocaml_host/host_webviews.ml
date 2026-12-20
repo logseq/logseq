@@ -317,7 +317,7 @@ let wrapper_html ?sandbox source =
     | None -> ""
   in
   "<!doctype html><html><head><meta charset=\"utf-8\"><style>\
-   html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}\
+   html,body{margin:0;width:100%;height:100%;overflow:hidden}\
    iframe{display:block;width:100%;height:100%;border:0}\
    </style></head><body><iframe id=\"logseq-embed-player\" src=\""
   ^ escape_html source
@@ -900,10 +900,6 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
         end
       end
     end;
-    (* The black backing exists only behind a live overlay; when occlusion
-       hides that overlay, leave the page background visible instead. Input
-       capture is different: the embed disappears only while the resize drag
-       owns the pointer, so keep its backing rect visible. *)
     let export_source_placeholder =
       passive && source <> "" && (state.image = None || content = Audio)
     in
@@ -911,18 +907,22 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
       if occluded && not t.input_capture && not passive then []
       else if export_source_placeholder then [ solid_export_placeholder frame ]
       else
-        let backing = solid_black (if state.composited then clipped else frame) in
+        (* Provider frames can be transparent around their content. *)
+        let backing =
+          match content with
+          | Embed _ -> []
+          | Audio | Video -> [solid_black (if state.composited then clipped else frame)]
+        in
         match state.image with
         | Some image
           when (passive || Option.is_some state.input_frame) && not (rect_empty clipped) ->
           let sx = float image.iw /. frame.w and sy = float image.ih /. frame.h in
           let source = rect ((clipped.x -. frame.x) *. sx)
               ((clipped.y -. frame.y) *. sy) (clipped.w *. sx) (clipped.h *. sy) in
-          [ backing
-          ; Image { irect2 = clipped; iradii = (0., 0., 0., 0.)
+          backing @ [ Image { irect2 = clipped; iradii = (0., 0., 0., 0.)
                   ; icontinuous = false; iimage = image
                   ; isrc = source; igrayscale = false; iopacity = 1. } ]
-        | _ -> [ backing ]
+        | _ -> backing
     in
     if export_source_placeholder then begin
       (* PDF/PNG export paints passively, so a composited webview often has

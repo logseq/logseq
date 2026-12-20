@@ -683,6 +683,17 @@ let zoom_in_binding_live () =
         bindings
   | _ -> false
 
+let between_code_fences (m : Edit_model.t) =
+  not (Edit_model.has_selection m)
+  && Str_util.starts_at m.source m.caret "```"
+  && (m.caret + 3 = String.length m.source || m.source.[m.caret + 3] = '\n')
+  &&
+  let start = match String.rindex_from_opt m.source (m.caret - 1) '\n' with
+    | None -> 0
+    | Some i -> i + 1 in
+  let header = String.trim (String.sub m.source start (m.caret - start)) in
+  Str_util.starts_with header "```" && not (String.contains_from header 3 '`')
+
 let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
     (kev : Edit_model.key_event) (m : Edit_model.t) =
   let key = kev.Edit_model.key in
@@ -746,6 +757,9 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         Editor_commands.cycle_todo uuid;
         m
     | "Enter" when (meta || ctrl) && shift -> m
+    | "Enter" when not kev.alt && between_code_fences m ->
+        let inserted = Edit_model.insert_text m "\n\n" in
+        { inserted with caret = m.caret + 1 }
     | "Enter" when shift ->
         if Settings_state.doc_mode_newline () then
           Edit_input.handle ~route ~conduit m (Edit_input.Key ({kev with shift = false}, repeat))
