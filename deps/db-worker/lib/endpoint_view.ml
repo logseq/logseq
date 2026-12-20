@@ -149,8 +149,13 @@ let view_filter_data (db : db) (option : Wire.t) : Wire.t =
           | _ -> None
         in
         let query_entity_ids =
-          match Wire.get "query-entity-ids" option with
-          | Some (Wire.Array xs) | Some (Wire.List xs) | Some (Wire.Set xs) ->
+          match Wire.get "query-row-uuids" option, Wire.get "query-entity-ids" option with
+          | Some (Wire.Array rows), _ ->
+              Some (List.filter_map (function
+                | Wire.Uuid uuid -> Datascript.entid db "block/uuid" (Uuid uuid)
+                | _ -> invalid_arg "expected query row UUID") rows)
+          | Some _, _ -> invalid_arg "expected query row UUID array"
+          | None, Some (Wire.Array xs | Wire.List xs | Wire.Set xs) ->
               Some
                 (List.filter_map
                    (function Wire.Int i -> Some i | _ -> None)

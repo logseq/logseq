@@ -549,6 +549,11 @@ let reconcile_table_order s ?(table_offset = s.table_offset) data =
       Views_wire.VFlat { flat with rows }, s.edited_row
   | _ -> data, None
 
+let query_row_options inst s =
+  if inst.feature = "query-result" then
+    [W.kw "query-row-uuids", W.Array (List.map (fun u -> W.Uuid u) s.query_rows)]
+  else []
+
 (* view-data context for the [:view-data uuid ctx] resource *)
 let ctx_of ?state inst : W.t =
   let s = match state with Some state -> state | None -> get inst in
@@ -607,14 +612,7 @@ let ctx_of ?state inst : W.t =
         @ [ (W.kw "initial-row-count", W.Int (min 1000 (max 1 staged))) ]
     | _ -> base
   in
-  let base =
-    if inst.feature = "query-result" then
-      base
-      @ [ ( W.kw "query-row-uuids"
-          , W.Array (List.map (fun u -> W.Uuid u) s.query_rows) ) ]
-    else base
-  in
-  W.Map base
+  W.Map (base @ query_row_options inst s)
 
 (* apply persisted view-entity state — pure vstate -> vstate *)
 let apply_view_entity s (v : Views_wire.view_ent) : vstate =
