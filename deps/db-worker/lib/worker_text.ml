@@ -25,12 +25,15 @@ let add_escape buf ~read ~next ~fail =
 let decode_utf8 bytes =
   if Sys.backend_type <> Other "Melange" then bytes
   else
-    let length = String.length bytes in
+    (* Melange's String.get_utf_8_uchar copies the entire string on each
+       call. Convert once per payload and scan the same byte array. *)
+    let bytes = Bytes.of_string bytes in
+    let length = Bytes.length bytes in
     let out = Buffer.create length in
     let rec loop i =
       if i = length then Buffer.contents out
       else
-        let decoded = String.get_utf_8_uchar bytes i in
+        let decoded = Bytes.get_utf_8_uchar bytes i in
         if not (Uchar.utf_decode_is_valid decoded) then invalid_arg "invalid UTF-8 payload";
         let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
         (* Melange represents chars as UTF-16 units, beyond Char.chr's byte range. *)
