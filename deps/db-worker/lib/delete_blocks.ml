@@ -23,56 +23,17 @@ let distinct_txs (txs : tx_op list) : tx_op list =
       else begin Hashtbl.replace seen tx (); true end)
     txs
 
-let str_replace (s : string) (pattern : string) (repl : string) : string =
-  (* cljs string/replace with a string pattern — literal, all occurrences *)
-  let plen = String.length pattern in
-  if plen = 0 || String.length s < plen then s
-  else begin
-    let buf = Buffer.create (String.length s) in
-    let rec go i =
-      if i > String.length s - plen then
-        Buffer.add_substring buf s i (String.length s - i)
-      else if String.sub s i plen = pattern then begin
-        Buffer.add_string buf repl;
-        go (i + plen)
-      end else begin
-        Buffer.add_char buf s.[i];
-        go (i + 1)
-      end
-    in
-    go 0;
-    Buffer.contents buf
-  end
-
-let regex_escape (s : string) : string =
-  let specials = "\\.^$*+?()[]{}|" in
-  let buf = Buffer.create (String.length s * 2) in
-  String.iter
-    (fun c ->
-      if String.contains specials c then begin
-        Buffer.add_char buf '\\';
-        Buffer.add_char buf c
-      end else Buffer.add_char buf c)
-    s;
-  Buffer.contents buf
-
-(* cljs replace-ref-with-deleted-block-title *)
-let replace_ref_with_deleted_block_title ~(block : entity)
-    (ref_raw_title : string) : string =
+let replace_ref_with_deleted_block_title ~(block : entity) raw_title =
   let content =
     if Ldb.asset block then ""
-    else Option.value (Ldb.string_value block "block/title") ~default:""
+    else match Ldb.raw_title block.db block with
+      | Some (String title) -> title
+      | _ -> ""
   in
-  let uuid_s = Option.value (Ldb.string_value block "block/uuid") ~default:"" in
-  let embed_re =
-    Regexp.compile
-      (Printf.sprintf "\\{\\{embed \\(\\(%s\\)\\)\\s?\\}\\}"
-         (regex_escape uuid_s))
-  in
-  ref_raw_title
-  |> Regexp.replace_all embed_re ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ -> content)
-  |> fun s -> str_replace s ("((" ^ uuid_s ^ "))") content
-  |> fun s -> str_replace s ("[[" ^ uuid_s ^ "]]") content
+  match Ldb.value block "block/uuid" with
+  | Some (Uuid uuid | String uuid) ->
+      Common_util.str_replace_all raw_title (Page_ref.to_page_ref uuid) content
+  | _ -> raw_title
 
 let block_entity (e : entity) : bool =
   Option.is_some (Ldb.value e "block/uuid")

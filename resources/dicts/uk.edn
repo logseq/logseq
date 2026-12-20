@@ -155,7 +155,6 @@
  :block.comments/save-error "Не вдалося зберегти коментар."
  :block.comments/yesterday-at "Вчора о {1}"
 
- :block.macro/embed-deprecated "{{embed}} застарівший. Натомість використовуйте команду '/Node embed'."
  :block.macro/namespace-deprecated "{{namespace}} застарівший. Натомість використовуйте функцію {1}."
  :block.macro/query-deprecated "{{query}} застарівший. Натомість використовуйте команду '/Query'."
  :block.macro/unsupported-name "Непідтримувана назва макроса: {1}"
@@ -499,7 +498,6 @@
  :editor/new-tag "Новий тег"
  :editor/no-block-selected-warning "Немає вибраніх блоков"
  :editor/paste "Вставити"
- :editor/reference-node-use-page-ref "Щоб посилатися на вузол, використовуйте `[[]]`."
  :editor/remove-heading "Видалити заголовок"
  :editor/search-for-node "Шукати вузол"
  :editor/search-for-tag "Шукати тег"
@@ -782,7 +780,6 @@
  :help/about-title "Про програму"
  :help/ask-community "Запитати спільноту"
  :help/awesome-logseq "Awesome Logseq"
- :help/block-reference "Посилання на блок"
  :help/blog "Блог Logseq"
  :help/bug "Повідомити про помилку на GitHub"
  :help/changelog "Журнал змін"

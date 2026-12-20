@@ -5,17 +5,12 @@
    ({block/name, block/title, block/uuid, block/type "page"}) in
    :block/refs; `#tag` additionally produces a :block/tags entry sharing the
    same uuid so the worker's resolve-page-refs marks it class? and creates a
-   Tag class entity. ((uuid)) emits a [:block/uuid u] lookup ref. The title
-   is rewritten to id-ref form: [[name]] -> [[uuid]], #name -> #[[uuid]]
+   Tag class entity. The title is rewritten to id-ref form: [[name]] -> [[uuid]], #name -> #[[uuid]]
    (cljs db-content/title-ref->id-ref). *)
 
 module S = String
 
 let lc s = S.lowercase_ascii s
-
-let uuid_re_char c =
-  (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-  || c = '-'
 
 (* exactly 8-4-4-4-12 hex *)
 let uuid_shaped s =
@@ -72,21 +67,6 @@ let scan_tok s i =
         done;
         if !j > i + 1 then Some (`Tag, S.sub s (i + 1) (!j - i - 1), !j)
         else None
-  else None
-
-(* ((uuid)) block refs *)
-let block_ref_at s i =
-  let n = S.length s in
-  if
-    i + 1 < n && s.[i] = '(' && s.[i + 1] = '('
-    &&
-    let j = ref (i + 2) in
-    while !j < n && uuid_re_char s.[!j] do
-      incr j
-    done;
-    !j + 1 < n && s.[!j] = ')' && s.[!j + 1] = ')' && !j - (i + 2) = 36
-  then
-    Some (S.sub s (i + 2) 36, i + 40)
   else None
 
 let parse_title (title : string) :
@@ -183,17 +163,9 @@ let parse_title (title : string) :
                refs := tag_map name u :: !refs);
           Buffer.add_string buf (S.sub title i (e - i));
           go e
-      | None -> (
-          match block_ref_at title i with
-          | Some (u, e) ->
-              refs :=
-                Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid u ]
-                :: !refs;
-              Buffer.add_string buf (S.sub title i (e - i));
-              go e
-          | None ->
-              Buffer.add_char buf title.[i];
-              go (i + 1))
+      | None ->
+          Buffer.add_char buf title.[i];
+          go (i + 1)
   in
   go 0;
   (Buffer.contents buf, List.rev !refs, List.rev !tags, List.rev !created)

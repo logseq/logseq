@@ -3785,18 +3785,13 @@ let test_close_other_dbs_clears () =
     (Worker_state.datascript_conn repo1 <> None
      || Worker_state.datascript_conn repo1 = None)
 
-let export_test_resolvers =
-  { Export_common_impl.block_ast = (fun _ -> [])
-  ; block_children_ast = (fun _ -> [])
-  ; page_ast = (fun _ -> []) }
-
 let test_structured_markup_export_contract () =
   let opml content =
-    Export_markup_impl.opml ~resolvers:export_test_resolvers ~content
+    Export_markup_impl.opml ~content
       ~format:"markdown" ~options:Datascript.Nil ~title:"untitled"
   in
   let html content =
-    Export_markup_impl.html ~resolvers:export_test_resolvers ~content
+    Export_markup_impl.html ~content
       ~format:"markdown" ~options:Datascript.Nil
   in
   let opml_wrapper body =
@@ -3858,7 +3853,7 @@ let test_structured_markup_export_contract () =
     Map [ (Keyword "remove-options", List [ Keyword "tag" ]) ]
   in
   check "structured tag removal preserves space"
-    (Export_markup_impl.opml ~resolvers:export_test_resolvers
+    (Export_markup_impl.opml
        ~content:"- A #tag" ~format:"markdown" ~options:tag_options
        ~title:"untitled"
      = opml_wrapper "    <outline text=\"A \"/>\n");
@@ -3876,7 +3871,7 @@ let test_structured_markup_export_contract () =
     Map [ (Keyword "indent-style", String "no-indent") ]
   in
   check "structured export ignores text no-indent setting"
-    (Export_markup_impl.html ~resolvers:export_test_resolvers
+    (Export_markup_impl.html
        ~content:"- hello\n\t- child" ~format:"markdown"
        ~options:no_indent_options
      = html "- hello\n\t- child");
@@ -3910,11 +3905,11 @@ let test_structured_markup_export_contract () =
           [ { Export_file.export_content = "child"; export_children = [] } ] } ]
   in
   let depth_html =
-    Export_markup_impl.html_tree ~resolvers:export_test_resolvers
+    Export_markup_impl.html_tree
       ~nodes:explicit_tree ~format:"markdown" ~options:depth_options
   in
   let depth_opml =
-    Export_markup_impl.opml_tree ~resolvers:export_test_resolvers
+    Export_markup_impl.opml_tree
       ~nodes:explicit_tree ~format:"markdown" ~options:depth_options
       ~title:"untitled"
   in
@@ -3936,7 +3931,7 @@ let test_worker_export_replaces_block_refs () =
     (Datascript.transact_conn_string conn
        "[{:db/id -1 :block/title \"Page\" :block/name \"page\" :block/uuid #uuid \"11111111-2222-3333-4444-555555555555\"}
          {:db/id -2 :block/title \"Referenced block\" :block/uuid #uuid \"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\" :block/page -1 :block/parent -1 :block/order \"a\"}
-         {:db/id -3 :block/title \"((aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee))\" :block/uuid #uuid \"99999999-8888-7777-6666-555555555555\" :block/page -1 :block/parent -1 :block/order \"b\"}]");
+         {:db/id -3 :block/title \"[[aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee]] and ((aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee))\" :block/uuid #uuid \"99999999-8888-7777-6666-555555555555\" :block/page -1 :block/parent -1 :block/order \"b\"}]");
   let result =
     Worker_export.export_blocks_as_format (db_of conn)
       (Uuid "99999999-8888-7777-6666-555555555555")
@@ -3945,6 +3940,8 @@ let test_worker_export_replaces_block_refs () =
       (Map [])
   in
 
+  check "export leaves parenthesized UUIDs literal even when the target exists"
+    (Ns_util.str_contains result "((aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee))");
   check "export contains referenced block title"
     (try
        ignore
@@ -3978,13 +3975,8 @@ let test_worker_export_image_asset_markdown () =
      with Not_found -> false)
 
 let test_worker_export_separates_math_from_next_block () =
-  let resolvers =
-    { Export_common_impl.block_ast = (fun _ -> [])
-    ; block_children_ast = (fun _ -> [])
-    ; page_ast = (fun _ -> []) }
-  in
   let result =
-    Export_text_impl.export_helper ~resolvers
+    Export_text_impl.export_helper
       ~content:"-\n$$\nx^2 + y^2 = z^2\n$$\n- AfterMath"
       ~format:"markdown" ~options:Datascript.Nil
   in
@@ -3998,20 +3990,13 @@ let test_worker_export_separates_math_from_next_block () =
      with Not_found -> false)
 
 let test_worker_export_markdown_quote_has_no_trailing_empty_line () =
-  let resolvers =
-    { Export_common_impl.block_ast = (fun _ -> [])
-    ; block_children_ast = (fun _ -> [])
-    ; page_ast = (fun _ -> []) }
-  in
   let result =
-    Export_text_impl.export_helper ~resolvers ~content:"- > quoted line"
+    Export_text_impl.export_helper ~content:"- > quoted line"
       ~format:"markdown" ~options:Datascript.Nil
   in
   check "markdown quote export has no trailing empty quote line"
     (result = "- > quoted line\n")
 
-(* epoch-ms arrives over transit as Int64 (a 31-bit int can't hold it
-   under melange): it must stay numeric — never Instant-by-magnitude *)
 let test_worker_export_preserves_missing_refs_and_open_embed_options () =
   let conn = Sqlite_export.create_conn () in
   ignore (Datascript.transact_conn_string conn
@@ -4019,15 +4004,17 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
       {:db/id -2 :block/title \"Embed root\" :block/uuid #uuid \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -1 :block/order \"a\" :logseq.property/heading 2}
       {:db/id -3 :block/title \"Collapsed child\\n- continuation\" :block/uuid #uuid \"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -2 :block/order \"a\" :block/collapsed? true}
       {:block/title \"Hidden grandchild\" :block/uuid #uuid \"cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -3 :block/order \"a\"}
-      {:block/title \"{{embed ((aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee))}}\" :block/uuid #uuid \"99999999-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"b\"}
-      {:block/title \"see ((dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee)) here\" :block/uuid #uuid \"88888888-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"c\"}
+      {:block/title \"\" :block/link -2 :block/uuid #uuid \"99999999-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"b\"}
+      {:block/title \"see ((dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee)) here {{embed ((aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee))}}\" :block/uuid #uuid \"88888888-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"c\"}
       {:db/id -4 :block/title \"Wrapper\" :block/uuid #uuid \"77777777-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"d\"}
-      {:block/title \"{{embed ((aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee))}}\" :block/uuid #uuid \"66666666-8888-4777-8666-555555555555\" :block/page -1 :block/parent -4 :block/order \"a\"}]");
+      {:block/title \"\" :block/link -2 :block/uuid #uuid \"66666666-8888-4777-8666-555555555555\" :block/page -1 :block/parent -4 :block/order \"a\"}]");
   let export uuid open_only = Worker_export.export_blocks_as_format (db_of conn) (Uuid uuid) (Worker_export.Format_markdown)
     (Map [Keyword "remove-options", List [Keyword "property"]; Keyword "other-options", Map [Keyword "open-blocks-only", Bool open_only]]) (Map []) in
   let contains text fragment = try ignore (Str.search_forward (Str.regexp_string fragment) text 0); true with Not_found -> false in
   check "unresolved reference remains literal"
     (contains (export "88888888-8888-4777-8666-555555555555" false) "see ((dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee)) here");
+  check "a file macro cannot expand a DB subtree"
+    (not (contains (export "88888888-8888-4777-8666-555555555555" false) "Collapsed child"));
   List.iter (fun open_only ->
     let text = export "99999999-8888-4777-8666-555555555555" open_only in
     check "embedded child stays visible" (contains text "Collapsed child");
@@ -4063,8 +4050,17 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
   in
   check "nested structured embed keeps descendant hierarchy"
     (contains page_opml
-       "<outline text=\"Wrapper\">\n      <outline text=\"Embed root\">\n        <outline text=\"Collapsed child  continuation\">")
+       "<outline text=\"Wrapper\">\n      <outline text=\"Embed root \">\n        <outline text=\"Collapsed child  continuation\">");
+  ignore (Datascript.transact_conn_string conn
+    {|[{:db/id -1 :block/title "Other page" :block/name "other page" :block/uuid #uuid "10101010-2222-3333-4444-555555555555"}
+       {:block/title "" :block/link -1 :block/uuid #uuid "20202020-2222-3333-4444-555555555555" :block/page -1 :block/parent -1 :block/order "a"}]|});
+  let cyclic = export "20202020-2222-3333-4444-555555555555" false in
+  Alcotest.(check (list string)) "a page embed keeps the title and terminates at a repeated ancestor"
+    [ "- Other page"; "- Other page" ]
+    (String.split_on_char '\n' (String.trim cyclic) |> List.map String.trim)
 
+(* epoch-ms arrives over transit as Int64 (a 31-bit int can't hold it
+   under melange): it must stay numeric — never Instant-by-magnitude *)
 let test_epoch_ms_value_of_transit_stays_numeric () =
   let ms = 1783612800123L in
   let v = Ds_wire.value_of_transit (Wire.Int64 ms) in

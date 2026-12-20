@@ -2856,9 +2856,16 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
                 && mget_uuid block "block/uuid" <> Ldb.uuid_value target_block "block/uuid")
               (List.nth_opt blocks 0)
           in
+          (* Replacing a parent with a link would hide its existing children
+             behind the target's projected subtree. *)
+          let starts_with_link =
+            Option.exists (fun block -> Option.is_some (mget block "block/link"))
+              (List.nth_opt blocks 0)
+          in
           let replace_empty_target =
             (not (copy_assets || starts_with_asset) || not (Ldb.asset target_block))
-            && (not starts_with_asset || Ldb.ref_ids target_block "block/_parent" = [])
+            && (not (starts_with_asset || starts_with_link)
+                || Ldb.ref_ids target_block "block/_parent" = [])
             && (if opts.replace_empty_target_specified && title_blank
                 then opts.replace_empty_target
                 else sibling && title_blank && List.length blocks > 1)

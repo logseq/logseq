@@ -103,7 +103,6 @@
  :block/status-history "Historia statusów"
  :block/untitled-query "Zapytanie bez tytułu"
 
- :block.macro/embed-deprecated "{{embed}} jest przestarzałe. Użyj zamiast tego polecenia '/Node embed'."
  :block.macro/namespace-deprecated "{{namespace}} jest przestarzałe. Użyj zamiast tego funkcji {1}."
  :block.macro/query-deprecated "{{query}} jest przestarzałe. Użyj zamiast tego polecenia '/Query'."
  :block.macro/unsupported-name "Nieobsługiwana nazwa makra: {1}"
@@ -443,7 +442,6 @@
  :editor/new-tag "Nowy tag"
  :editor/no-block-selected-warning "Nie zaznaczono bloków"
  :editor/paste "Wklej"
- :editor/reference-node-use-page-ref "Aby odwołać się do węzła, użyj `[[]]`."
  :editor/remove-heading "Usuń nagłówek"
  :editor/search-for-node "Szukaj węzła"
  :editor/search-for-tag "Szukaj tagu"
@@ -717,7 +715,6 @@
  :help/about-title "O programie"
  :help/ask-community "Zapytaj społeczność"
  :help/awesome-logseq "Awesome Logseq"
- :help/block-reference "Referencja bloku"
  :help/blog "Blog Logseq"
  :help/bug "Zgłoś błąd na GitHub"
  :help/changelog "Dziennik zmian"

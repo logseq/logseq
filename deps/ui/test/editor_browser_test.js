@@ -1017,6 +1017,71 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     target.dispatchEvent(event);
     return event;
   };
+  await test('Node embed: double parentheses stay literal after saving', async () => {
+    const {blocks: [host, source]} = await fixture(['host', 'source']);
+    const literal = '((' + source.uuid + '))';
+    key('End');
+    insert(literal);
+    key('Escape');
+    await wait(async () => (await logseq.api.get_block(host.uuid)).content === 'host' + literal);
+    const saved = await logseq.api.get_block(host.uuid);
+    assert(!saved.link && !saved.refs?.length, saved);
+  });
+  await test('Node embed: structured paste replaces an empty host with a link', async () => {
+    const {page, blocks: [host, source]} = await fixture(['host', 'source']);
+    const graph = (await logseq.api.get_current_graph()).url;
+    await select(0, 4);
+    key('Backspace');
+    await wait(() => text() === '');
+    const data = new DataTransfer();
+    data.setData('text/plain', '[[' + source.uuid + ']]');
+    data.setData('application/logseq', '{:graph ' + JSON.stringify(graph)
+      + ' :embed-block? true :blocks [{:block/uuid #uuid "' + source.uuid + '"}]}');
+    input().dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+    await wait(async () => (await logseq.api.get_page_blocks_tree(page.uuid))[0]?.link);
+    const tree = await logseq.api.get_page_blocks_tree(page.uuid);
+    assert(tree.length === 2 && tree[0].link.id === source.id
+      && tree[1].uuid === source.uuid && !tree[0].content, {host: host.uuid, tree});
+  });
+  if (globalThis.ClipboardItem?.supports?.('web application/logseq')) {
+    await test('Node embed: copy saves edits and paste preserves an empty parent', async () => {
+      const {page, blocks: [host, source]} = await fixture(['host', 'source'], true);
+      const clipboard = navigator.clipboard;
+      const write = clipboard.write;
+      let item;
+      try {
+        clipboard.write = async items => { item = items[0]; };
+        key('Escape');
+        await wait(() => !input());
+        document.getElementById('block-content-' + source.uuid).click();
+        await wait(() => text() === 'source');
+        key('End');
+        insert(' edited');
+        key('e', {metaKey: true, shiftKey: true});
+        await wait(() => item);
+        const plain = await (await item.getType('text/plain')).text();
+        const payload = await (await item.getType('web application/logseq')).text();
+        assert(plain === '[[' + source.uuid + ']]', {plain});
+        assert((await logseq.api.get_block(source.uuid)).content === 'source edited', {source});
+        key('Escape');
+        await wait(() => !input());
+        document.getElementById('block-content-' + host.uuid).click();
+        await wait(() => text() === 'host');
+        await select(0, 4);
+        key('Backspace');
+        const data = new DataTransfer();
+        data.setData('text/plain', plain);
+        data.setData('application/logseq', payload);
+        input().dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+        await wait(async () => (await logseq.api.get_page_blocks_tree(page.uuid)).length === 3);
+        const tree = await logseq.api.get_page_blocks_tree(page.uuid);
+        assert(!tree[0].link && tree[0].children[0].content === 'child'
+          && tree[1].link.id === source.id && tree[2].uuid === source.uuid, tree);
+      } finally {
+        clipboard.write = write;
+      }
+    });
+  }
   await test('Review follow-up: autosave preserves whitespace until exit', async () => {
     const {blocks} = await fixture(['base']);
     key('a', {metaKey: true}); insert('  value  '); await pause(650);

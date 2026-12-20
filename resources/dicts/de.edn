@@ -103,7 +103,6 @@
  :block/status-history "Statusverlauf"
  :block/untitled-query "Unbenannte Abfrage"
 
- :block.macro/embed-deprecated "{{embed}} ist veraltet. Verwenden Sie stattdessen den Befehl '/Node embed'."
  :block.macro/namespace-deprecated "{{namespace}} ist veraltet. Verwenden Sie die Funktion {1}."
  :block.macro/query-deprecated "{{query}} ist veraltet. Verwenden Sie stattdessen den Befehl '/Query'."
  :block.macro/unsupported-name "Nicht unterstützter Makro-Name: {1}"
@@ -443,7 +442,6 @@
  :editor/new-tag "Neuer Tag"
  :editor/no-block-selected-warning "Kein Block ausgewählt"
  :editor/paste "Einfügen"
- :editor/reference-node-use-page-ref "Verwenden Sie `[[]]`, um einen Knoten zu referenzieren."
  :editor/remove-heading "Überschrift entfernen"
  :editor/search-for-node "Nach einem Knoten suchen"
  :editor/search-for-tag "Nach einem Tag suchen"
@@ -717,7 +715,6 @@
  :help/about-title "Über"
  :help/ask-community "Community fragen"
  :help/awesome-logseq "Awesome Logseq"
- :help/block-reference "Blockverweis"
  :help/blog "Logseq Blog"
  :help/bug "Fehlerbericht"
  :help/changelog "Änderungsprotokoll"

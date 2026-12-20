@@ -103,7 +103,6 @@
  :block/status-history "Statushistorikk"
  :block/untitled-query "Navnløs spørring"
 
- :block.macro/embed-deprecated "{{embed}} er foreldet. Bruk '/Node embed'-kommandoen i stedet."
  :block.macro/namespace-deprecated "{{namespace}} er foreldet. Bruk {1}-funksjonen i stedet."
  :block.macro/query-deprecated "{{query}} er foreldet. Bruk '/Query'-kommandoen i stedet."
  :block.macro/unsupported-name "Makronavn ikke støttet: {1}"
@@ -443,7 +442,6 @@
  :editor/new-tag "Ny tagg"
  :editor/no-block-selected-warning "Ingen blokk valgt"
  :editor/paste "Lim inn"
- :editor/reference-node-use-page-ref "Bruk `[[]]` for å referere til en node."
  :editor/remove-heading "Fjern overskrift"
  :editor/search-for-node "Søk etter en node"
  :editor/search-for-tag "Søk etter en tagg"
@@ -717,7 +715,6 @@
  :help/about-title "Om"
  :help/ask-community "Spør fellesskapet"
  :help/awesome-logseq "Awesome Logseq"
- :help/block-reference "Blokkreferanse"
  :help/blog "Blogg"
  :help/bug "Rapporter feil på GitHub"
  :help/changelog "Endringslogg"
