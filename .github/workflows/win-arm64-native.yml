@@ -239,7 +239,10 @@ jobs:
           PKG_CONFIG_PATH: /cygdrive/d/sqlite3-arm64/lib/pkgconfig
         run: |
           export PATH="/usr/bin:$PATH"
-          opam exec --switch=arm64 -- dune runtest test/native 2>&1 | tail -25
+          # --no-buffer streams test output live; timeout caps hangs (pipe-tail
+          # would otherwise swallow all evidence when killed).
+          timeout 600 opam exec --switch=arm64 -- dune runtest test/native --no-buffer 2>&1 | tail -60
+          echo "runtest rc=$?"
 
       - name: Inspect native artifacts
         working-directory: deps/db-worker
