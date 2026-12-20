@@ -159,13 +159,25 @@ let open_graph encoded = locked (fun () ->
   if not (Hashtbl.mem workers repo) then (
     let worker = spawn repo in Hashtbl.add workers repo worker; start_events worker))
 
+let url_encode s =
+  let is_unreserved = function
+    | 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '-' | '_' | '.' | '~' -> true
+    | _ -> false in
+  let buf = Buffer.create (String.length s) in
+  String.iter (fun c ->
+    if is_unreserved c then Buffer.add_char buf c
+    else Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c))) s;
+  Buffer.contents buf
+
 let invoke encoded =
   let input = Yojson.Basic.from_string encoded in
   let repo = text "repo" input and method_ = text "method" input in
   if not (String.starts_with ~prefix:"thread-api/" method_) then invalid_arg "Invalid native worker method";
   let worker = locked (fun () -> Hashtbl.find workers repo) in
-  request worker.port "/v1/invoke" "POST" (Yojson.Basic.to_string (`Assoc [
-    "method", `String method_; "argsTransit", `String (text "argsTransit" input)]))
+  (* the invoke wire speaks bare transit: the method travels as a
+     percent-encoded query parameter, the body is exactly the argsTransit
+     string, and a success body is exactly the result transit *)
+  request worker.port ("/v1/invoke?method=" ^ url_encode method_) "POST" (text "argsTransit" input)
 
 let list_graphs () =
   mkdir (graphs ());
