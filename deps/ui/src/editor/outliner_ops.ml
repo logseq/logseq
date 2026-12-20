@@ -2205,7 +2205,7 @@ let apply_and_refresh_result ?opts ops =
 
 
 
-let fetch_block_for_editor_resync repo uuid =
+let fetch_block_by_uuid repo uuid =
   let* result = Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
     (Wire.Array [Wire.Map
       [Wire.kw "id", Wire.Uuid uuid;
@@ -2225,7 +2225,7 @@ let block_for_editor_resync (context : Model.t) (e : S.editing) =
   | "quick-add", Some repo ->
       (* The dialog keeps its own block snapshot. It can still contain
          the pre-save title when autosave advances the editor's base. *)
-      fetch_block_for_editor_resync repo e.uuid
+      fetch_block_by_uuid repo e.uuid
   | scope, Some repo
     when Option.exists (fun source -> source.S.source_kind = S.Field_editor)
            (S.block_source scope) ->
@@ -2233,7 +2233,7 @@ let block_for_editor_resync (context : Model.t) (e : S.editing) =
          block source. A filtered table row can even disappear while its
          popup editor remains open, so resync must read the worker's current
          block instead of rewinding the edit to the stale opening snapshot. *)
-      fetch_block_for_editor_resync repo e.uuid
+      fetch_block_by_uuid repo e.uuid
   | _ ->
       (* External editors can outlive their debounced property data. *)
       let* () =

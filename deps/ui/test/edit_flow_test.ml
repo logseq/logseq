@@ -476,8 +476,6 @@ let test_embed_persists_erased_buffer (h : host) =
         let embed_host =
           { h with base_handler = (fun name args ->
               match name, args with
-              | "thread-api/get-case-page", _ ->
-                  W.Map [ W.kw "db/id", W.Int 197 ]
               | "thread-api/apply-outliner-ops", [ _; W.Array os; _ ] ->
                   if List.exists (fun o -> op_name o = "insert-blocks") os then
                     inserted_title :=
@@ -489,7 +487,7 @@ let test_embed_persists_erased_buffer (h : host) =
         (* Autocomplete erases the query in the live editor, after the
            worker has already persisted it. *)
         A.update_model "b1" (fun m -> EM.set_source m prefix);
-        Editor_embed.insert query;
+        A.insert_embed ~target_id:197;
         let rec wait remaining =
           if Option.is_some !inserted_title || remaining = 0 then
             Js.Promise.resolve ()

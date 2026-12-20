@@ -29,7 +29,10 @@ export function measureShortcutHelp(root) {
 export function assertShortcutHelp(measurement) {
   assert.equal(measurement.present, true, 'Help must open the complete shortcut page');
   assert.equal(measurement.tables.length, 2);
-  assert.equal(measurement.tables[0].rows.length, 7, 'Six trigger rows plus the header');
+  assert.equal(measurement.tables[0].rows.length, 6, 'Five trigger rows plus the header');
+  const triggers = measurement.tables[0].rows.map(row => row[1]);
+  assert.ok(triggers.includes('[[]]'));
+  assert.ok(!triggers.includes('(())'));
   assert.equal(measurement.tables[1].rows.length, 11, 'Ten syntax examples plus the header');
   for (const [index, property] of [[0, 'bold'], [1, 'italic'], [2, 'deletion'], [3, 'mark'], [4, 'math'], [5, 'math'], [6, 'code'], [8, 'code'], [9, 'image']]) {
     assert.equal(measurement.previews[index][property], true, `Missing rich preview ${index}: ${property}`);

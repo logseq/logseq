@@ -57,7 +57,6 @@ let shift_heading_level (offset : int) (ast : block_ast) : block_ast =
       node = mk_node "Heading" (assoc_v c "level" (Int64 (Int64.of_int level))) }
 
 let prepare_ast_core ~(single_block_content : bool) ~(level_offset : int)
-    ~(resolvers : resolvers)
     ~(content : string) ~(format : string) ~(options : value) : block_ast list =
   let remove_options =
     List.filter_map
@@ -75,11 +74,6 @@ let prepare_ast_core ~(single_block_content : bool) ~(level_offset : int)
     ; keep_only_level_n = mint other_options "keep-only-level<=N"
     ; newline_after_block = CV.truthy (mget other_options "newline-after-block") }
   in
-  let st = default_state ~export_options in
-  (* Direct structured export parses one block at a time. Seed the embed
-     machinery with that block's real outline level; whole-markdown export
-     keeps the historical initial level of 1. *)
-  st.rre_current_level <- level_offset + 1;
   let ast =
     if Unicode.trim content = "" then []
     else
@@ -107,7 +101,6 @@ let prepare_ast_core ~(single_block_content : bool) ~(level_offset : int)
     | Some n when (not single_block_content) && n > 0 -> keep_only_level_n ast n
     | _ -> ast
   in
-  let ast = replace_block_and_page_reference_and_embed ~resolvers ~st ast in
   let config =
     { map_fns =
         (if export_options.remove_page_ref_brackets then
@@ -122,9 +115,9 @@ let prepare_ast_core ~(single_block_content : bool) ~(level_offset : int)
   then List.map (walk_block_ast config) ast
   else ast
 
-let prepare_ast ~(resolvers : resolvers) ~(content : string) ~(format : string)
+let prepare_ast ~(content : string) ~(format : string)
     ~(options : value) : block_ast list =
-  prepare_ast_core ~single_block_content:false ~level_offset:0 ~resolvers ~content ~format
+  prepare_ast_core ~single_block_content:false ~level_offset:0 ~content ~format
     ~options
 
 (* ---------- OPML ---------- *)
@@ -405,9 +398,9 @@ let escape_text (b : Buffer.t) (s : string) : unit =
       | c -> Buffer.add_char b c)
     s
 
-let opml ~(resolvers : resolvers) ~(content : string) ~(format : string)
+let opml ~(content : string) ~(format : string)
     ~(options : value) ~(title : string) : string =
-  let ast = prepare_ast ~resolvers ~content ~format ~options in
+  let ast = prepare_ast ~content ~format ~options in
   let st = default_state ~export_options:default_export_options in
   let builder = { roots_rev = []; stack = []; current = None } in
   List.iter (opml_process ~st builder) ast;
@@ -455,7 +448,7 @@ let append_opml_content_ast ~(first : bool) ~(st : state) (b : opml_builder)
             @ List.concat_map (opml_inline ~st) (coll c)))
   | _ -> opml_process ~st b ast
 
-let rec render_opml_export_node ~(resolvers : resolvers) ~(format : string)
+let rec render_opml_export_node ~(format : string)
     ~(options : value) ~(st : state) (b : opml_builder)
     (node : Export_file.export_node) (level : int) : unit =
   let item = add_opml_item b ~level ~text:"" in
@@ -463,7 +456,7 @@ let rec render_opml_export_node ~(resolvers : resolvers) ~(format : string)
   let saved_stack = b.stack and saved_current = b.current in
   let ast =
     prepare_ast_core ~single_block_content:true ~level_offset:(level - 1)
-      ~resolvers ~content:node.export_content ~format ~options
+      ~content:node.export_content ~format ~options
   in
   List.iteri
     (fun i part -> append_opml_content_ast ~first:(i = 0) ~st b part)
@@ -472,18 +465,18 @@ let rec render_opml_export_node ~(resolvers : resolvers) ~(format : string)
   b.current <- saved_current;
   List.iter
     (fun child ->
-       render_opml_export_node ~resolvers ~format ~options ~st b child
+       render_opml_export_node ~format ~options ~st b child
          (level + 1))
     node.export_children
 
-let opml_tree ~(resolvers : resolvers) ~(nodes : Export_file.export_node list)
+let opml_tree ~(nodes : Export_file.export_node list)
     ~(format : string) ~(options : value) ~(title : string) : string =
   let nodes = filter_export_depth 1 (keep_only_depth options) nodes in
   let st = default_state ~export_options:default_export_options in
   let builder = { roots_rev = []; stack = []; current = None } in
   List.iter
     (fun node ->
-       render_opml_export_node ~resolvers ~format ~options ~st builder node 1)
+       render_opml_export_node ~format ~options ~st builder node 1)
     nodes;
   let roots = List.rev builder.roots_rev in
   let out = Buffer.create 1024 in
@@ -1060,9 +1053,9 @@ let rec render_html_item (out : Buffer.t) (depth : int) (item : html_item) : uni
     Buffer.add_string out "</ul>\n"
   end
 
-let html ~(resolvers : resolvers) ~(content : string) ~(format : string)
+let html ~(content : string) ~(format : string)
     ~(options : value) : string =
-  let ast = prepare_ast ~resolvers ~content ~format ~options in
+  let ast = prepare_ast ~content ~format ~options in
   let builder = html_builder options in
   List.iter (html_process builder) ast;
   let roots = List.rev builder.roots_rev in
@@ -1088,7 +1081,7 @@ let append_html_content_ast ~(first : bool) (b : html_builder)
   | "" -> ()
   | _ -> append_html_nodes b (html_content_blocks b ast)
 
-let rec render_html_export_node ~(resolvers : resolvers) ~(format : string)
+let rec render_html_export_node ~(format : string)
     ~(options : value) (b : html_builder) (node : Export_file.export_node)
     (level : int) : unit =
   let item = add_html_item b ~level ~body:[] in
@@ -1096,7 +1089,7 @@ let rec render_html_export_node ~(resolvers : resolvers) ~(format : string)
   let saved_stack = b.stack and saved_current = b.current in
   let ast =
     prepare_ast_core ~single_block_content:true ~level_offset:(level - 1)
-      ~resolvers ~content:node.export_content ~format ~options
+      ~content:node.export_content ~format ~options
   in
   List.iteri
     (fun i part -> append_html_content_ast ~first:(i = 0) b part)
@@ -1105,15 +1098,15 @@ let rec render_html_export_node ~(resolvers : resolvers) ~(format : string)
   b.current <- saved_current;
   List.iter
     (fun child ->
-       render_html_export_node ~resolvers ~format ~options b child (level + 1))
+       render_html_export_node ~format ~options b child (level + 1))
     node.export_children
 
-let html_tree ~(resolvers : resolvers) ~(nodes : Export_file.export_node list)
+let html_tree ~(nodes : Export_file.export_node list)
     ~(format : string) ~(options : value) : string =
   let nodes = filter_export_depth 1 (keep_only_depth options) nodes in
   let builder = html_builder options in
   List.iter
-    (fun node -> render_html_export_node ~resolvers ~format ~options builder node 1)
+    (fun node -> render_html_export_node ~format ~options builder node 1)
     nodes;
   let roots = List.rev builder.roots_rev in
   let out = Buffer.create 1024 in

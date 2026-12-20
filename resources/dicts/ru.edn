@@ -103,7 +103,6 @@
  :block/status-history "История статусов"
  :block/untitled-query "Безымянный запрос"
 
- :block.macro/embed-deprecated "{{embed}} устарела. Используйте вместо этого команду '/Node embed'."
  :block.macro/namespace-deprecated "{{namespace}} устарела. Используйте вместо этого функцию {1}."
  :block.macro/query-deprecated "{{query}} устарела. Используйте вместо этого команду '/Query'."
  :block.macro/unsupported-name "Неподдерживаемое имя макроса: {1}"
@@ -443,7 +442,6 @@
  :editor/new-tag "Новый тег"
  :editor/no-block-selected-warning "Нет выбранных блоков"
  :editor/paste "Вставить"
- :editor/reference-node-use-page-ref "Чтобы ссылаться на узел, используйте `[[]]`."
  :editor/remove-heading "Удалить заголовок"
  :editor/search-for-node "Искать узел"
  :editor/search-for-tag "Искать тег"
@@ -717,7 +715,6 @@
  :help/about-title "О программе"
  :help/ask-community "Спросить сообщество"
  :help/awesome-logseq "Awesome Logseq"
- :help/block-reference "Ссылка на блок"
  :help/blog "Блог Logseq"
  :help/bug "Сообщить об ошибке на GitHub"
  :help/changelog "Журнал изменений"
