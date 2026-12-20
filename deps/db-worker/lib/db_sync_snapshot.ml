@@ -49,7 +49,7 @@ let parse_framed_chunk (state : framed_state) (chunk : string) : Wire.t list =
       let len = uint32_be state.buf offset in
       let next_offset = offset + 4 + len in
       if next_offset <= total then
-        let payload = Buffer.sub state.buf (offset + 4) len in
+        let payload = Buffer.sub state.buf (offset + 4) len |> Worker_text.decode_utf8 in
         loop next_offset (List.rev_append (decode_rows payload) rows)
       else (rows, offset)
   in

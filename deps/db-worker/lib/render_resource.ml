@@ -598,10 +598,10 @@ let render_linked_ref_pages_count db key _runtime =
     match linked.ref_pages_count with
     | Some (Some counts) ->
         List.map
-          (fun (title, count) ->
+          (fun ((eid, title), count) ->
              match title with
              | Some title when count > 0 ->
-                 Wire.Array [ Wire.String title; Wire.Int count ]
+                 Wire.Array [ Wire.Int eid; Wire.String title; Wire.Int count ]
              | _ ->
                  fail "Invalid linked reference page count"
                    [ (Wire.keyword "owner-uuid", Wire.Uuid owner_uuid) ])

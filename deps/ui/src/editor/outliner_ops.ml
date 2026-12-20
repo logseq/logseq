@@ -298,6 +298,24 @@ let save_block_parsed ?(retract_attributes = true) uuid title =
     else [kw "retract-attributes?" (Wire.Bool false)] in
   Js.Promise.resolve (op "save-block" [ bm; Wire.Map opts ])
 
+(* Query values are hidden property blocks, so their display type cannot
+   be inferred from the mounted outliner. Never parse code as a title. *)
+let save_query_source ~advanced uuid title =
+  let origin_repo = Runtime.repo () in
+  invalidate_autosave uuid;
+  let* block =
+    if advanced then block_map_parsed_source ~origin_repo ~source:true uuid title
+    else
+      let* p = Title_refs.parse ~query:true ~origin_repo title in
+      (* Empty lists prevent a second Markdown parse from adding relations. *)
+      Js.Promise.resolve (Wire.Map
+        [ str "block/uuid" (Wire.Uuid uuid)
+        ; str "block/title" (Wire.String p.title)
+        ; str "block/refs" (Wire.List p.refs)
+        ; str "block/tags" (Wire.List p.tags) ])
+  in
+  Js.Promise.resolve (op "save-block" [ block; Wire.Map [] ])
+
 (* the block/title form saved_block_map persists — commit-title overrides
    paint this so the post-edit DOM already shows the normalized text
    (markdown heading stripped) instead of the raw buffer *)

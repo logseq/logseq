@@ -697,7 +697,7 @@ let neighbor ~backward is_current items =
     | [] -> None in
   next (if backward then List.rev items else items)
 
-let table_cell_navigation ?activate inst ~group_key ~row_uuid ~rows ~column {key; _} =
+let table_cell_navigation ?activate ?edit inst ~group_key ~row_uuid ~rows ~column {key; _} =
   match key with
   | " " | "Spacebar" ->
       Option.iter (fun activate -> activate ()) activate
@@ -705,15 +705,23 @@ let table_cell_navigation ?activate inst ~group_key ~row_uuid ~rows ~column {key
       let state = V.get inst in
       let cells = List.filter (fun c -> c.V.c_id <> "select") (visible_columns state) in
       let pinned, free = List.partition (is_pinned state) cells in
-      Option.iter (focus_cell inst ~group_key row_uuid)
-        (neighbor ~backward:(key = "ArrowLeft")
-           (fun c -> c.V.c_id = column.V.c_id) (pinned @ free))
+      let backward = key = "ArrowLeft" in
+      let ordered = if backward then List.rev (pinned @ free) else pinned @ free in
+      (match neighbor ~backward:false (fun c -> c.V.c_id = column.V.c_id) ordered with
+       | Some next -> focus_cell inst ~group_key row_uuid next
+       | None ->
+           match ordered, neighbor ~backward (String.equal row_uuid) (rows ()) with
+           | first :: _, Some uuid -> focus_cell inst ~group_key uuid first
+           | _ -> ())
   | "ArrowUp" | "ArrowDown" ->
       Option.iter (fun uuid -> focus_cell inst ~group_key uuid column)
         (neighbor ~backward:(key = "ArrowUp") (String.equal row_uuid) (rows ()))
   | "Enter" ->
-      open_row_sidebar row_uuid;
-      V.update inst V.table_clear_selection
+      (match edit with
+       | Some start -> start ()
+       | None ->
+           open_row_sidebar row_uuid;
+           V.update inst V.table_clear_selection)
   | "Escape" ->
       V.update inst (fun s -> { s with V.table_cell_focus = None });
       Option.iter (fun (row : Ui_services.el) -> row.focus ())
@@ -779,7 +787,7 @@ let property_cell inst ~row_uuid ~blk (c : V.column) p value =
   in
   pctx, row
 
-let cell_content inst ~row_uuid ~blk (c : V.column) : t =
+let cell_content ?bind_edit inst ~row_uuid ~blk (c : V.column) : t =
   match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
        | "block/title" -> title_cell inst ~row_uuid ~blk c
@@ -793,7 +801,7 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                   property-panel cell on a row synthesized from the
                   column's property entity + this row's value *)
                let pctx, row = property_cell inst ~row_uuid ~blk c p (cell_value blk c) in
-               let value = Properties_value.view ~table_view:true ~compact:true ~hover:None pctx row in
+               let value = Properties_value.view ?bind_edit ~table_view:true ~compact:true ~hover:None pctx row in
                (* Read-only inline fragments need a parent even in a recycled cell. *)
                if Properties_value.read_only_in_table p then inner_cell [value] else value
            | None -> (
@@ -845,7 +853,13 @@ let cell_attributes =
 
 let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item (c : V.column) : t =
  Lui_elements.scoped (fun ctx ->
-  let content_of (row_uuid, blk) = cell_content inst ~row_uuid ~blk c in
+  let editor = ref None in
+  let bind_edit scope start =
+    editor := Some start;
+    Signal.on_dispose scope (fun () ->
+      match !editor with Some active when active == start -> editor := None | _ -> ())
+  in
+  let content_of (row_uuid, blk) = cell_content ~bind_edit inst ~row_uuid ~blk c in
   let content =
     if not reuse then content_of (Signal.get item)
     else match c.V.c_id with
@@ -906,7 +920,7 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
         cell_id inst ~group_key uuid c.V.c_id) item)
       ?data_attrs
       ~on_navigation_key:(fun event ->
-        table_cell_navigation ?activate inst ~group_key ~row_uuid:(fst (Signal.get item))
+        table_cell_navigation ?activate ?edit:!editor inst ~group_key ~row_uuid:(fst (Signal.get item))
           ~rows ~column:c event)
       [ content ] in
   let cell = if Option.is_some data_attrs then cell else Ui_parts.string_prop L.DataAttrs ~value_signal:attrs cell in
@@ -1290,7 +1304,7 @@ let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) :
 
 (* ---------- action bar ---------- *)
 
-let with_full_selection inst ~scope action =
+let with_full_selection ?(include_parents = false) inst ~scope action =
   let initial = V.get inst in
   if initial.V.table_action_pending = None && not (selection_loading inst initial) then begin
     let epoch = initial.V.table_selection_epoch + 1 in
@@ -1326,7 +1340,10 @@ let with_full_selection inst ~scope action =
           let uuids = selected_row_uuids state in
           if initial.V.table_offset <> None && List.length uuids <> selected_row_count initial then fail ()
           else if uuids = [] then finish ()
-          else Views_db.get_blocks uuids ~metadata:true ~on_error:fail (fun entities ->
+          else
+          let need_parents = include_parents && inst.V.kind <> V.KAllPages && List.length uuids > 1 in
+          Views_db.get_blocks uuids ~metadata:true ~breadcrumb_for:(fun _ -> need_parents)
+            ~on_error:fail (fun entities ->
             if current () then begin
               let blocks = Hashtbl.create (List.length uuids) in
               List.iter (fun entity ->
@@ -1425,27 +1442,37 @@ let delete_selected inst s current () =
           if current () then Toast.error (I.t "view/error"); Js.Promise.resolve ()))
   | _ -> prepare None
 
-(* cljs selection/action-group on-copy: copy-selection-blocks writes the
-   selected rows' titles to the system clipboard and clears selection *)
-let copy_selected inst s current () =
-  let titles =
-    List.filter_map
-      (fun u ->
-        match Hashtbl.find_opt s.V.blocks u with
-        | Some blk -> (
-            match Wr.prop_text (cell_value blk (title_column ())) with
-            | "" -> None
-            | t -> Some t)
-        | None -> None)
-      (selected_row_uuids s)
+let copy_selected inst s current =
+  let ids = selected_row_uuids s in
+  let block uuid = Hashtbl.find s.V.blocks uuid in
+  let is_page uuid = is_page_row (block uuid) in
+  let copy =
+    if List.for_all is_page ids then
+      let titles = List.map (fun uuid -> Wr.prop_text (cell_value (block uuid) (title_column ()))) ids in
+      Ui_task.bind (Ui_services.clipboard_write_text (String.concat "\n" titles))
+        (fun () -> Ui_task.resolve None)
+    else
+      (* A selected ancestor already exports this row in its subtree. *)
+      let selected = V.Sset.of_list ids in
+      let root uuid =
+        let parents = Option.fold ~none:[] ~some:W.elems
+            (W.get (block uuid) "block.temp/reference-breadcrumb") in
+        not (List.exists (fun parent ->
+          Option.fold ~none:false ~some:(fun id -> V.Sset.mem id selected)
+            (W.map_get_uuid parent "block/uuid")) parents) in
+      let data = Editor_actions.block_clipboard ~repo:(Runtime.repo ()) ~cut:false
+          ~include_page_content:(List.exists is_page ids) (List.filter root ids) in
+      Ui_task.bind (Ui_services.clipboard_write_blocks ~cut:false data) (fun () ->
+        Ui_task.bind data (fun content -> Ui_task.resolve (Some content)))
   in
-  if titles <> [] then begin
-    ignore (Ui_task.catch
-      (Ui_task.bind (Ui_services.clipboard_write_text (String.concat "\n" titles)) (fun () ->
-        if current () then V.update inst V.table_clear_selection;
-        Ui_task.resolve ()))
-      (fun _ -> if current () then Toast.error (I.t "view/error"); Ui_task.resolve ()))
-  end
+  ignore (Ui_task.catch
+    (Ui_task.bind copy (fun content ->
+      if current () then begin
+        Editor_state.clipboard := content;
+        V.update inst V.table_clear_selection
+      end;
+      Ui_task.resolve ()))
+    (fun _ -> if current () then Toast.error (I.t "view/error"); Ui_task.resolve ()))
 
 (* Selected table rows share one property workflow target. *)
 let property_target s =
@@ -1542,7 +1569,7 @@ let action_bar ?header_inset ?(select_all = false) inst : t =
                   [ action ~label:(I.t "property/set-tags") ~icon:(`app "hash") ~width:29
                       (fun () -> with_full_selection inst ~scope set_tags_dlg)
                   ; action ~label:(I.t "ui/copy") ~text:(I.t "ui/copy")
-                      (fun () -> with_full_selection inst ~scope (fun s current -> copy_selected inst s current ()))
+                      (fun () -> with_full_selection ~include_parents:true inst ~scope (copy_selected inst))
                   ; property_action ~remove:false (Printf.sprintf "table-%d-set-property" inst.V.id)
                   ; property_action ~remove:true (Printf.sprintf "table-%d-unset-property" inst.V.id)
                   ; action ~label:(I.t "ui/delete") ~icon:(`app "trash") ~width:29
@@ -2531,10 +2558,10 @@ let foldable inst ~key ~title ~(body : t) : t =
     [ row ~style_class:"ls-foldable-title content"
         ~on_pointer_enter:(fun _ -> Signal.set hovered true; Runtime.flush ())
         ~on_pointer_leave:(fun _ -> Signal.set hovered false; Runtime.flush ())
-        [ row ~grow:1. ~style_class:"foldable-title"
+        [ row ~grow:1. ~min_width:0 ~style_class:"foldable-title"
             [ (* grow so .ls-view-head's justify-content:space-between
                  has room — cljs .foldable-title > * stretches *)
-              row ~grow:1. ~cross:`center ~gap:4
+              row ~grow:1. ~min_width:0 ~cross:`center ~gap:4
                 ~style_class:"ls-foldable-header"
                 [ Ui_parts.pressable
                     ~on_press:(fun _ ->
@@ -2959,15 +2986,9 @@ let gallery_configuration inst (s : V.vstate) =
 let gallery_remote_url value =
   let values = match value with W.Array values | W.Set values -> values | _ -> [value] in
   List.find_map (fun value ->
-    let value = match value with
-      | W.Map _ -> Option.value (W.get value "logseq.property/value") ~default:W.Nil
-      | value -> value in
-    match W.as_string value with
-    | Some url ->
-        let url = String.trim url in
-        if Str_util.starts_with "https://" url || Str_util.starts_with "http://" url
-        then Some url else None
-    | None -> None) values
+    let url = String.trim (Properties_data.value_display value) in
+    if Str_util.starts_with url "https://" || Str_util.starts_with url "http://"
+    then Some url else None) values
 
 let gallery_asset_cover inst ~width ~height ~captioned value : t =
  Lui_elements.custom (fun context parent ->
@@ -3067,9 +3088,14 @@ let gallery_card ?rows inst ~compact ~width ~height ~config (row_uuid, blk) : t 
               (match List.find_opt (fun c -> c.V.c_id = ident && c.V.c_type = "url") s.V.columns with
                | Some column ->
                    (match gallery_remote_url (cell_value blk column) with
-                    | Some url -> [Ui_components.with_props [Ui_components.Prop.image_fit `fit] (image ~url ~alt:"" ~width
-                        ~height:media_height
-                        ~loading:`lazy_ ~referrer_policy:`no_referrer [])]
+                    | Some url ->
+                        [Ui_components.button ~key:"open-card" ~variant:`ghost ~text:""
+                           ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~width
+                           ~height:media_height ~padding_horizontal:0 ~padding_vertical:0
+                           ~on_press:(fun _ -> open_node ())
+                           [Ui_components.with_props [Ui_components.Prop.image_fit `fit]
+                              (image ~url ~alt:"" ~width ~height:media_height
+                                 ~loading:`lazy_ ~referrer_policy:`no_referrer [])]]
                     | None -> [])
                | None ->
                    let value = if ident = "block/uuid" then blk
