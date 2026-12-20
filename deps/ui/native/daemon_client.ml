@@ -775,20 +775,26 @@ let read_post_response ic =
     else headers (line :: acc)
   in
   let headers = headers [] in
-  let chunked =
-    List.exists
+  let header_value prefix =
+    List.find_map
       (fun h ->
          let l = String.lowercase_ascii h in
-         String.length l > 18
-         && String.sub l 0 18 = "transfer-encoding:"
-         &&
-           (match String.index_opt l ':' with
-            | Some i ->
-                String.trim (String.sub l (i + 1) (String.length l - i - 1))
-                = "chunked"
-            | None -> false))
+         if String.length l > String.length prefix
+            && String.sub l 0 (String.length prefix) = prefix
+         then
+           match String.index_opt l ':' with
+           | Some i ->
+               Some
+                 (String.trim
+                    (String.sub l (i + 1) (String.length l - i - 1)))
+           | None -> None
+         else None)
       headers
   in
+  let content_length =
+    Option.bind (header_value "content-length:") int_of_string_opt
+  in
+  let chunked = header_value "transfer-encoding:" = Some "chunked" in
   let buf = Buffer.create 4096 in
   if chunked then begin
     (* chunked transfer-encoding: "<hex>\r\n<data>\r\n" until "0\r\n" *)
@@ -806,12 +812,15 @@ let read_post_response ic =
     (try chunks () with End_of_file -> ())
   end
   else begin
-    (* body to EOF *)
-    (try
-       while true do
-         Buffer.add_channel buf ic 8192
-       done
-     with End_of_file -> ())
+    match content_length with
+    | Some n -> Buffer.add_channel buf ic n
+    | None -> (
+        (* no length and not chunked: body extends to connection close *)
+        try
+          while true do
+            Buffer.add_channel buf ic 8192
+          done
+        with End_of_file -> ())
   end;
   (status, Buffer.contents buf)
 
@@ -835,6 +844,140 @@ let http_post ~timeout ~(host : string) ~(port : int) ~(path : string)
       output_string oc req;
       flush oc;
       read_post_response ic)
+
+(* ---------- persistent invoke transport ---------- *)
+
+(* Invokes used to each spawn an OS thread opening a fresh TCP
+   connection that the `Connection: close` header then threw away. The
+   daemon writes chunked responses and never closes idle keep-alive
+   connections, so a small pool of long-lived worker threads — each
+   owning one persistent connection — serves every invoke without
+   per-request socket or thread creation. At most one request is ever
+   in flight on a connection, which keeps HTTP/1.1 response ordering
+   trivially correct. *)
+let invoke_worker_count = 4
+
+type invoke_job =
+  { job_timeout : float option
+  ; job_body : string
+  ; job_respond : (int * string, exn) Result.t -> unit
+  }
+
+type invoke_endpoint =
+  { ep_mutex : Mutex.t
+  ; ep_cond : Condition.t
+  ; ep_host : string
+  ; ep_port : int
+  ; ep_queue : invoke_job Queue.t
+  ; mutable ep_started : bool
+  }
+
+let invoke_endpoints : (string * int, invoke_endpoint) Hashtbl.t =
+  Hashtbl.create 4
+
+let invoke_endpoints_mutex = Mutex.create ()
+
+let invoke_write_request oc ~(host : string) ~(port : int) body =
+  let req =
+    Printf.sprintf
+      "POST /v1/invoke HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: \
+       application/json\r\nContent-Length: %d\r\n\r\n%s"
+      host port (String.length body) body
+  in
+  output_string oc req;
+  flush oc
+
+let invoke_serve ep conn job =
+  let close_conn () =
+    match !conn with
+    | Some (ic, _) ->
+        close_in_noerr ic;
+        conn := None
+    | None -> ()
+  in
+  let connect () =
+    let addr = Unix.ADDR_INET (Unix.inet_addr_of_string ep.ep_host, ep.ep_port) in
+    let ic, oc = Unix.open_connection addr in
+    Unix.set_close_on_exec (Unix.descr_of_in_channel ic);
+    conn := Some (ic, oc);
+    (ic, oc)
+  in
+  let rec run retry_allowed =
+    let ic, oc =
+      match !conn with
+      | Some c -> c
+      | None -> connect ()
+    in
+    let fd = Unix.descr_of_in_channel ic in
+    let seconds = Option.value job.job_timeout ~default:0.0 in
+    Unix.setsockopt_float fd Unix.SO_RCVTIMEO seconds;
+    Unix.setsockopt_float fd Unix.SO_SNDTIMEO seconds;
+    match
+      (try Ok (invoke_write_request oc ~host:ep.ep_host ~port:ep.ep_port job.job_body)
+       with e -> Error e)
+    with
+    | Error e ->
+        (* A write failure means the server cannot hold a complete
+           request — a truncated body never parses — so re-issuing on a
+           fresh connection cannot duplicate the invoke. *)
+        close_conn ();
+        if retry_allowed then run false else job.job_respond (Error e)
+    | Ok () -> (
+        match (try Ok (read_post_response ic) with e -> Error e) with
+        | Ok resp -> job.job_respond (Ok resp)
+        | Error e ->
+            (* The daemon may already have processed the request; never
+               retry after a read failure. *)
+            close_conn ();
+            job.job_respond (Error e))
+  in
+  (try run true
+   with e ->
+     close_conn ();
+     job.job_respond (Error e))
+
+let invoke_worker ep () =
+  let conn = ref None in
+  let rec loop () =
+    Mutex.lock ep.ep_mutex;
+    while Queue.is_empty ep.ep_queue do
+      Condition.wait ep.ep_cond ep.ep_mutex
+    done;
+    let job = Queue.pop ep.ep_queue in
+    Mutex.unlock ep.ep_mutex;
+    invoke_serve ep conn job;
+    loop ()
+  in
+  loop ()
+
+let endpoint_for host port =
+  Mutex.protect invoke_endpoints_mutex (fun () ->
+      match Hashtbl.find_opt invoke_endpoints (host, port) with
+      | Some ep -> ep
+      | None ->
+          let ep =
+            { ep_mutex = Mutex.create ()
+            ; ep_cond = Condition.create ()
+            ; ep_host = host
+            ; ep_port = port
+            ; ep_queue = Queue.create ()
+            ; ep_started = false
+            }
+          in
+          Hashtbl.add invoke_endpoints (host, port) ep;
+          ep)
+
+let endpoint_post ep job =
+  Mutex.lock ep.ep_mutex;
+  if not ep.ep_started then begin
+    ep.ep_started <- true;
+    for _ = 1 to invoke_worker_count do
+      ignore (Thread.create (invoke_worker ep) ())
+    done
+  end;
+  Queue.add job ep.ep_queue;
+  Condition.signal ep.ep_cond;
+  Mutex.unlock ep.ep_mutex
 
 type sse_state =
   { stopped : bool Atomic.t
@@ -932,48 +1075,54 @@ let post_request ?timeout (base_url : string) (name : string) (args : Wire.t lis
         ; "argsTransit", `String (Transit.to_string (Wire.Array args)) ])
   in
   boot_mark ("invoke " ^ name);
-  ignore
-    (Thread.create
-       (fun () ->
-         try
-           let status, resp = http_post ~timeout ~host ~port ~path:"/v1/invoke" ~body in
-           boot_mark ("invoke " ^ name ^ " done");
-           let j = Js.Json.parseExn resp in
-           let ok =
-             match json_field "ok" j with
-             | Some v -> Js.Json.decodeBoolean v = Some true
-             | None -> false
-           in
-           if not ok || status < 200 || status >= 300 then
-             let field name =
-               Option.bind (json_field "error" j)
-                 (fun e -> Option.bind (json_field name e) Js.Json.decodeString)
-             in
-             let message = Option.value (field "message") ~default:"" in
-             prerr_endline ("[daemon] invoke " ^ name ^ " failed: " ^ message);
-             let detail = "db-worker daemon " ^ name ^ ": " ^ message in
-             Host.enqueue (fun () ->
-                 match field "code" with
-                 | Some "validation-error" -> reject (Validation_error detail)
-                 | Some "graph-download-in-progress" ->
-                     resolve (download_error "graph-download-in-progress")
-                 | _ -> reject (Failure detail))
-           else
-             let result =
-               match json_field "resultTransit" j with
-               | Some rt -> (
-                   match Js.Json.decodeString rt with
-                   | Some s -> Transit.of_string s
-                   | None -> Wire.Nil)
-               | None -> Wire.Nil
-             in
-             Host.enqueue (fun () -> resolve result)
-         with e ->
-           prerr_endline
-             ("[daemon] invoke " ^ name ^ " transport error: "
-             ^ Printexc.to_string e);
-           Host.enqueue (fun () -> reject e))
-       ());
+  let respond result =
+    match result with
+    | Error e ->
+        prerr_endline
+          ("[daemon] invoke " ^ name ^ " transport error: "
+          ^ Printexc.to_string e);
+        Host.enqueue (fun () -> reject e)
+    | Ok (status, resp) -> (
+        boot_mark ("invoke " ^ name ^ " done");
+        try
+          let j = Js.Json.parseExn resp in
+          let ok =
+            match json_field "ok" j with
+            | Some v -> Js.Json.decodeBoolean v = Some true
+            | None -> false
+          in
+          if not ok || status < 200 || status >= 300 then
+            let field name =
+              Option.bind (json_field "error" j)
+                (fun e -> Option.bind (json_field name e) Js.Json.decodeString)
+            in
+            let message = Option.value (field "message") ~default:"" in
+            prerr_endline ("[daemon] invoke " ^ name ^ " failed: " ^ message);
+            let detail = "db-worker daemon " ^ name ^ ": " ^ message in
+            Host.enqueue (fun () ->
+                match field "code" with
+                | Some "validation-error" -> reject (Validation_error detail)
+                | Some "graph-download-in-progress" ->
+                    resolve (download_error "graph-download-in-progress")
+                | _ -> reject (Failure detail))
+          else
+            let result =
+              match json_field "resultTransit" j with
+              | Some rt -> (
+                  match Js.Json.decodeString rt with
+                  | Some s -> Transit.of_string s
+                  | None -> Wire.Nil)
+              | None -> Wire.Nil
+            in
+            Host.enqueue (fun () -> resolve result)
+        with e ->
+          prerr_endline
+            ("[daemon] invoke " ^ name ^ " transport error: "
+            ^ Printexc.to_string e);
+          Host.enqueue (fun () -> reject e))
+  in
+  endpoint_post (endpoint_for host port)
+    { job_timeout = timeout; job_body = body; job_respond = respond };
   p
 
 (* Stamp only native graph-worker auth publications. A refresh token is
