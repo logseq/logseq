@@ -3,8 +3,7 @@
   select-config to add a new use or select-type for this component. To use the
   new select-type, create an event that calls `select/dialog-select!` with the
   select-type. See the :graph/open command for a full example."
-  (:require [clojure.set :as set]
-            [clojure.string :as string]
+  (:require [clojure.string :as string]
             [frontend.components.combobox :as combobox]
             [frontend.config :as config]
             [frontend.context.i18n :refer [t]]
@@ -69,16 +68,13 @@
 
 (defn- pinned-item-fn
   "Whether an item is the pinned pick's: by its value; for a new option,
-  which the pick makes, by the value the caller lists as chosen since the
-  pick, else by its title, trimmed as making it trims."
-  [{:keys [new? value text before]} selected-choices extract-fn extract-chosen-fn exact-transform-fn]
+  the item the pick makes, by its title, trimmed as making it trims (not
+  whatever else gets chosen meanwhile, say by an earlier pick's save)."
+  [{:keys [new? value text]} extract-fn extract-chosen-fn exact-transform-fn]
   (if new?
-    (let [made (set/difference (set selected-choices) before)
-          title #(exact-transform-fn (string/trim (str %)))
+    (let [title #(exact-transform-fn (string/trim (str %)))
           text' (title text)]
-      (fn [item]
-        (or (contains? made (extract-chosen-fn item))
-            (= text' (title (extract-fn item))))))
+      #(= text' (title (extract-fn %))))
     #(= value (extract-chosen-fn %))))
 
 (hsx/defc search-input
@@ -226,7 +222,7 @@
                            (remove nil?)))
                         search-result')
         pin-item? (when pinned
-                    (pinned-item-fn pinned (:selected-choices opts) extract-fn extract-chosen-fn exact-transform-fn))
+                    (pinned-item-fn pinned extract-fn extract-chosen-fn exact-transform-fn))
         pin-listed? (boolean (and pinned (some pin-item? search-result)))
         ;; Listed, or to be: past the shown rows, or being made. Picked
         ;; from a list the caller has since replaced, it isn't.
@@ -256,13 +252,13 @@
                            ;; highlighted one, and no row while it isn't
                            ;; listed, not whichever lands where it was. A new
                            ;; query, the user moving the highlight, closing or
-                           ;; reopening the list, or an unchecking saved ends it.
+                           ;; reopening the list, an unchecking saved or a save
+                           ;; failing ends it.
                            (reset! *pinned
                                    (if (= raw-chosen new-option)
                                      {:id pin-id
                                       :new? true
-                                      :text input
-                                      :before (set (:selected-choices opts))}
+                                      :text input}
                                      {:id pin-id
                                       :value chosen
                                       :deselect? deselect?
@@ -280,17 +276,19 @@
                                               (state/close-modal!))
                                             (when on-chosen
                                               (on-chosen chosen true @*selected-choices e))))
-                                 settled! #(swap! *pinned
-                                                  (fn [pin]
-                                                    (cond-> pin
-                                                      (= pin-id (:id pin))
-                                                      (assoc :settled? true))))]
+                                 ;; this pick's pin, not a later pick's
+                                 update-pin! (fn [f]
+                                               (swap! *pinned
+                                                      (fn [pin]
+                                                        (if (= pin-id (:id pin)) (f pin) pin))))]
                              (when (and (some? result) (fn? (.-then ^js result)))
                                (.then ^js result
-                                      (fn [_] (settled!))
-                                      ;; still the caller's to handle
+                                      (fn [_] (update-pin! #(assoc % :settled? true)))
                                       (fn [error]
-                                        (settled!)
+                                        ;; nothing to wait for: the first row's
+                                        ;; highlighted again, for ↵
+                                        (update-pin! (constantly nil))
+                                        ;; still the caller's to handle
                                         (js/Promise.reject error)))))))
         input-opts* (if (fn? input-opts) (input-opts (empty? search-result)) input-opts)
         input-opts' (if choose-first-on-enter?
