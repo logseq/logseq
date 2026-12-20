@@ -231,11 +231,6 @@ let read_file path = Node.Fs.readFileAsUtf8Sync path
 let mkdir_p path =
   mkdir_sync path (Js.Dict.fromArray [| ("recursive", Js.Json.boolean true) |])
 
-let json_response result_transit =
-  "{\"resultTransit\":"
-  ^ Js.Json.stringify (Js.Json.string result_transit)
-  ^ "}"
-
 let error_response message =
   "{\"error\":{\"message\":" ^ Js.Json.stringify (Js.Json.string message) ^ "}}"
 
