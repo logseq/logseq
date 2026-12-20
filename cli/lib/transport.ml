@@ -66,14 +66,10 @@ let http_error_message status body =
       "http request failed (" ^ string_of_int status ^ ")\nhttp response: "
       ^ body
   in
+  (* invoke errors arrive as a bare transit error map *)
   try
-    match Json_util.object_of_json_string body with
-    | Some object_ ->
-        Option.value
-          (match Json_util.nested_string_field object_ "error" "message" with
-          | Some _ as message -> message
-          | None -> Json_util.string_field object_ "message")
-          ~default:fallback
+    match Edn_util.get_string (value_of_transit_string body) "message" with
+    | Some message -> message
     | None -> fallback
   with _ -> fallback
 
