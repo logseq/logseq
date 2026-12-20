@@ -1265,6 +1265,7 @@ let youtube_iframe ~privacy_enhanced id start =
   D.el ~tag:"iframe"
     ~attrs:
       [ ("id", "youtube-player-" ^ id)
+      ; ("credentialless", "")
       ; ("allowfullscreen", "")
       ; ( "allow"
         , "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" )
@@ -1551,7 +1552,8 @@ let tweet_iframe id =
   let dark = dark_theme () in
   D.el ~tag:"iframe" ~style_class:"tweet-embed"
     ~attrs:
-      [ ( "src"
+      [ ("credentialless", "")
+      ; ( "src"
         , "https://platform.twitter.com/embed/Tweet.html?id=" ^ id
           ^ if dark then "&theme=dark" else "" )
       ; ("style", "border:0")
@@ -3084,7 +3086,7 @@ and try_macro ~refs ~self ~table ~query_function s i =
     match find_sub s (i + 2) "}}" with
     | j when j > i + 2 ->
         let start = i + 2 in
-        let name, _ = macro_args (sub s start (j - start)) in
+        let name, args = macro_args (sub s start (j - start)) in
         let j = if name = "function" then function_macro_end s start j else j in
         let body = sub s start (j - start) in
         let len = j + 2 - i in
@@ -3092,7 +3094,16 @@ and try_macro ~refs ~self ~table ~query_function s i =
           Macro (i, fun start ->
             let source = Option.map (fun start -> start, sub s i len) start in
             macro_el ~refs ~self ~table ?query_function ~macro_offset:i ?source body) in
-        Some (piece, len, Rs_atomic ("{{" ^ name ^ "}}", "ed-macro"))
+        let label = "{{" ^ name ^ "}}" in
+        let display =
+          match name with
+          | "video" | "twitter" | "tweet" ->
+              (match macro_arguments args with
+               | url :: _ when looks_like_url url -> url
+               | _ -> label)
+          | _ -> label
+        in
+        Some (piece, len, Rs_atomic (display, "ed-macro"))
     | _ -> None
   else None
 

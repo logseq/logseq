@@ -1081,6 +1081,7 @@ let test_render_libs_dom () =
    | f :: _ ->
        attr_eq "yt iframe src" f "src"
          "https://www.youtube.com/embed/7xTGNNLPyMI?enablejsapi=1&origin=http%3A%2F%2Flocalhost&start=30";
+       attr_eq "yt iframe in an isolated document" f "credentialless" "";
        attr_eq "yt iframe allowfullscreen" f "allowfullscreen" "";
        attr_eq "yt iframe referrer policy" f "referrerpolicy"
          "strict-origin-when-cross-origin"
@@ -1138,6 +1139,7 @@ let test_embed_parity () =
        "https://www.loom.com/embed/e5b8c04bca094dd8a56e76b64085464f");
   (match find_where (fun n -> has_tok n "tweet-embed") with
    | n :: _ ->
+       attr_eq "tweet iframe in an isolated document" n "credentialless" "";
        attr_eq "tweet src" n "src"
          "https://platform.twitter.com/embed/Tweet.html?id=1593969270893658112"
    | [] -> check "tweet iframe" false);
