@@ -1058,8 +1058,10 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
     and previous_transfer_state = !Graphs_ops.transfer_state
     and previous_sidebar = !Sidebar_state.st_ref
     and previous_dialogs = !Dialogs_state.st
+    and previous_settings = !Settings_state.st
     and previous_focus = !Dialogs_state.focus_returns in
     Fun.protect ~finally:(fun () ->
+      Settings_state.st := previous_settings;
       Platform.auth_tokens := previous_tokens;
       Runtime.worker := previous_worker;
       Runtime.read_model := previous_model;
@@ -1070,6 +1072,11 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
       Sidebar_state.st_ref := previous_sidebar;
       Dialogs_state.st := previous_dialogs;
       Dialogs_state.focus_returns := previous_focus) (fun () ->
+      (* drop any settings cell a previous test's application mounted —
+         its signals belong to that application's disposed scheduler and
+         combining them with this application's inputs crashes; the cell
+         re-mounts lazily inside this application instead *)
+      Settings_state.st := None;
       let slow_lookup, finish_slow_lookup, _ = Js.Promise.pending () in
       let cloud_list, finish_cloud_list, reject_cloud_list = Js.Promise.pending () in
       let cloud_reply = ref cloud_list in
