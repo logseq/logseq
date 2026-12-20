@@ -495,6 +495,8 @@ let workspace_tab st (w : L.workspace) ~active =
       [ Ui_components.Prop.overflow `hidden ]
       (row ~key ~accessibility_identifier:key
          ~cross:`center ~height:26 ~padding_horizontal:12 ~corner_radius:13
+         ~border_width:(if active then 1 else 0)
+         ~border_color:(if active then "hsl(var(--foreground) / 0.09)" else "transparent")
          ~max_width:180
          ~transition:"background-color 150ms ease-out, layout 150ms ease-out"
          ~background:(reactive (fun l hov ->
