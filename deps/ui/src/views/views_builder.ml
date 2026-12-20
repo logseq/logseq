@@ -321,12 +321,9 @@ let clause_label inst (c : clause) : string =
             | Some title -> title
             | None -> (
                 match String.rindex_opt k '/' with
-                | Some i ->
-                    let t =
-                      String.sub k (i + 1) (String.length k - i - 1)
-                    in
-                    String.make 1 (Char.uppercase_ascii t.[0]) ^ String.sub t 1 (String.length t - 1)
-                | None -> k)
+                | Some i when i + 1 < String.length k ->
+                    String.capitalize_ascii (String.sub k (i + 1) (String.length k - i - 1))
+                | _ -> k)
           in
           match vs with
           | [] -> title ^ ": " ^ (I.t "query.builder/all-values-label")
@@ -479,7 +476,7 @@ let page_picker inst ~tree ~loc ~anchor kind =
       in
       ignore
         (P.show_select ~anchor ~placeholder:(I.t "select/default-prompt") ~items:(P.fixed_items items)
-           ~wrap_cls:"query-builder-picker"
+           ~wrap_cls:"query-builder-picker" ~limit:100
            ~on_chosen:(fun it _ _ ->
              let v = it.P.si_value in
              let clause =
@@ -867,7 +864,7 @@ let editor_of_inst inst ~active =
         V.update inst (fun s ->
             { s with V.qsrc; query_builder_revision = s.V.query_builder_revision + 1 });
         if qsrc <> state.V.qsrc then
-          Views_query.save_src ~after:(fun () -> if Views_query.has_results_owner inst then refresh inst) inst qsrc)
+          Views_query.save_src ~advanced:false ~after:(fun () -> if Views_query.has_results_owner inst then refresh inst) inst qsrc)
     }
 
 let builder_el inst ~tree ~active : t =
@@ -881,7 +878,7 @@ let tree_for inst =
   let refs = lazy (Hashtbl.fold (fun uuid name acc ->
       (name, uuid) :: acc) state.V.ref_titles []) in
   let normalized_source src =
-    Title_refs.rewrite_page_refs src (Lazy.force refs)
+    Title_refs.rewrite_page_refs ~ranges:Title_refs.query_ranges src (Lazy.force refs)
   in
   match Hashtbl.find_opt trees inst.V.id with
   | Some (r, src, previous_block)

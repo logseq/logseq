@@ -482,3 +482,18 @@ let () =
       let* () = check_query_fold env ~expand:false in
       let* () = check_query_fold env ~expand:true in
       Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "advanced-query-uuid-survives-reload" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* page = Api.ls_api_call env "editor.createPage" [| Api.str "Query source" |] in
+      let* block = Api.ls_api_call env "editor.insertBlock"
+        [| Api.get_raw page "uuid"; Api.str "Known UUID result" |] in
+      let* () = Fixtures.new_logseq_page env in
+      let* () = create_query env (Printf.sprintf
+        {|{:query [:find (pull ?b [*]) :where [?b :block/uuid #uuid "%s"]]}|}
+        (Option.get (Api.get_string block "uuid"))) in
+      let* _ = assert_query_count env 1 in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = E2e_assert.is_visible_l (scalar_with env "Live query (1)") in
+      Fixtures.validate_graph env))

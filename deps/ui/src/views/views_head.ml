@@ -483,6 +483,7 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
               ; si_extra = Some (W.Bool true) }
             ; { P.si_label = (I.t "ui/false"); si_value = "false"
               ; si_extra = Some (W.Bool false) } ]
+        | Some W.Nil when operator = "is" || operator = "is-not" -> []
         | Some (W.Keyword "property-values") ->
             List.mapi
               (fun index it ->

@@ -65,6 +65,34 @@ let source_ranges title =
   in
   if String.contains title '#' then links 0 None fences else fences
 
+(* DSL strings and comments are literal, even when they contain the same
+   text as a page reference elsewhere in the query. Drafts may be incomplete. *)
+let query_ranges title =
+  let n = String.length title in
+  let rec string_end i =
+    if i >= n then n
+    else match title.[i] with
+      | '\\' -> string_end (i + 2)
+      | '"' -> i + 1
+      | _ -> string_end (i + 1)
+  in
+  let rec scan i acc =
+    if i >= n then acc
+    else match title.[i] with
+      | '"' ->
+          let stop = string_end (i + 1) in
+          scan stop ((i, stop) :: acc)
+      | ';' ->
+          let stop = Option.value ~default:n (String.index_from_opt title i '\n') in
+          scan stop ((i, stop) :: acc)
+      | '[' when Str_util.starts_at title i "[[" ->
+          (match find_close title (i + 2) with
+           | Some j -> scan (j + 2) acc
+           | None -> acc)
+      | _ -> scan (i + 1) acc
+  in
+  scan 0 []
+
 let source_end_containing ranges i =
   match List.find_opt (fun (start, finish) -> i >= start && i < finish) ranges with
   | Some (_, finish) -> Some finish
@@ -100,9 +128,9 @@ let replace_all_outside ranges s ~pat ~rep =
    (verified against the cljs reference: appending `x with #tag`
    yields one Tag-class entity, a tagged block, and a `#[[uuid]]`
    title). *)
-let scan_title (title : string) =
+let scan_title ?(ranges = source_ranges) (title : string) =
   let n = String.length title in
-  let ranges = source_ranges title in
+  let protected = ranges title in
   let dedupe xs =
     List.rev (List.fold_left (fun a x -> if List.mem x a then a else x :: a)
                 [] xs)
@@ -110,7 +138,7 @@ let scan_title (title : string) =
   let rec go i refs tags hash =
     if i >= n then (refs, tags, hash)
     else
-      match source_end_containing ranges i with
+      match source_end_containing protected i with
       | Some finish -> go finish refs tags hash
       | None ->
       if i + 1 < n && title.[i] = '[' && title.[i + 1] = '[' then
@@ -300,17 +328,17 @@ let tag_name_at (s : string) i resolved =
       else best)
     None resolved
 
-let rewrite_page_refs title refs =
+let rewrite_page_refs ?(ranges = source_ranges) title refs =
   List.fold_left
     (fun t (name, uuid) ->
-      replace_all_outside (source_ranges t) t
+      replace_all_outside (ranges t) t
         ~pat:("[[" ^ name ^ "]]") ~rep:("[[" ^ uuid ^ "]]"))
     title refs
 
-let rewrite_title title resolved =
+let rewrite_title ?(ranges = source_ranges) title resolved =
   (* [[name]] -> [[uuid]] first — also fixes #[[name]] -> #[[uuid]] *)
-  let title = rewrite_page_refs title (List.map (fun r -> r.name, r.uuid) resolved) in
-  let ranges = source_ranges title in
+  let title = rewrite_page_refs ~ranges title (List.map (fun r -> r.name, r.uuid) resolved) in
+  let protected = ranges title in
   (* #[[name]] -> #[[uuid]] via the pass above; a bare #name at a
      boundary rewrites to #[[uuid]] the same way (cljs
      title-ref->id-ref stores id-refs for inline tags) *)
@@ -320,7 +348,7 @@ let rewrite_title title resolved =
   let rec go i =
     if i < n then
       if title.[i] = '#' && i + 1 < n && title.[i + 1] <> '['
-         && not (in_source ranges i)
+         && not (in_source protected i)
          && (i = 0
              || (title.[i - 1] <> '#' && is_name_end title.[i - 1]))
       then
@@ -340,14 +368,15 @@ let rewrite_title title resolved =
 
 type parsed = { title : string; refs : Wire.t list; tags : Wire.t list }
 
-let parse ?staged ?(origin_repo = Sdk_util.repo ()) title =
+let parse ?(query = false) ?staged ?(origin_repo = Sdk_util.repo ()) title =
+  let ranges = if query then query_ranges else source_ranges in
   let cache_context_revision =
     let entry_model = Runtime.model () in
     if entry_model.Model.repo = Some origin_repo then
       Some entry_model.Model.context_revision
     else None
   in
-  let names, tags, hash = scan_title title in
+  let names, tags, hash = scan_title ~ranges title in
   let* resolved = resolve_names ?staged ~origin_repo names tags hash in
   let fresh_model = Runtime.model () in
   (* seed the render pull caches with the resolved metas: a remounted
@@ -374,7 +403,7 @@ let parse ?staged ?(origin_repo = Sdk_util.repo ()) title =
     if r.fresh then r.entity else uuid_lookup r.uuid
   in
   Js.Promise.resolve
-    { title = rewrite_title title resolved
+    { title = rewrite_title ~ranges title resolved
     ; refs = List.map ref_of resolved
     ; tags = List.filter_map
                (fun r -> if r.is_tag then Some (tag_of r) else None)

@@ -124,6 +124,16 @@ let () =
     let* () = seed_table_view env "table-focus" in
     let rows = Pw.q env ".ls-view-body .ls-table-row" in
     let first = Playwright.locator_first rows in
+    let last_cell = Playwright.locator_last (Playwright.locator_locator first ".ls-table-cell") in
+    let* () = Playwright.focus last_cell in
+    let* () = Keyboard.press env "ArrowRight" in
+    let* _ = E2e_assert.is_visible_l (Playwright.locator_locator
+      (Playwright.locator_last rows) ".ls-table-cell:focus:has(.table-block-title)") in
+    let* () = Keyboard.press env "ArrowLeft" in
+    let* focused = Pw.eval_js env
+      {|Array.from(document.querySelector('.ls-view-body .ls-table-row')
+          .querySelectorAll('.ls-table-cell')).at(-1) === document.activeElement|} in
+    Fest.equal focused true Fest.expect;
     let* () = Playwright.focus (Playwright.locator_locator first "[aria-label='Open']") in
     let* _ = Playwright.wait_for_function_value (Env.page env)
       "getComputedStyle(document.activeElement.closest('.ls-title-ghosts')).opacity === '1'" in
@@ -242,6 +252,25 @@ let view_action_button env icon =
     (Pw.q env (Printf.sprintf ".ls-view-head button[aria-label='%s']" label))
 
 let open_view_more_actions env = Pw.click_l (view_action_button env "dots")
+
+let () =
+  Fest.Promise.test "deadline-empty-filter-reopens-its-value-picker" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* page = Api.ls_api_call env "editor.createPage" [| Api.str "Deadline check" |] in
+      let* _ = Api.ls_api_call env "editor.insertBlock"
+        [| Api.str (Option.get (Api.get_string page "uuid")); Api.str "Review #Task" |] in
+      let* task = Api.ls_api_call env "editor.getPage" [| Api.str "Task" |] in
+      let* _ = Api.ls_api_call env "app.pushState"
+        [| Api.str "page"; Api.obj ["name", Api.str (Option.get (Api.get_string task "uuid"))] |] in
+      let* () = Pw.click_l (view_action_button env "filter") in
+      let* () = Pw.click_l (has_text env "Deadline" ".ls-view-select-option") in
+      let* () = Pw.click_l (Util.get_by_text env "Is Empty" true) in
+      let* () = Util.double_esc env in
+      let* () = Pw.click_l (has_text env "Empty" ".filters-row button") in
+      let* _ = E2e_assert.is_visible env ".cp__select-input[placeholder='Deadline']" in
+      let* () = Pw.click_l (Playwright.locator_last (Util.get_by_text env "Empty" true)) in
+      let* _ = E2e_assert.is_visible_l (has_text env "Review" ".ls-table-row") in
+      Fixtures.validate_graph env))
 
 let open_view_submenu env label =
   let item_index =
@@ -661,7 +690,7 @@ let () =
     let* () =
       Pw.click_l (has_text env "File Size" ".cp__select-results .ls-view-select-option")
     in
-    let zero_choice = Playwright.locator_last (Util.get_by_text env "0" true) in
+    let zero_choice = Pw.q env ".cp__select-results .ls-view-select-option[aria-label='0']" in
     let* _ = E2e_assert.is_visible_l zero_choice in
     let* () = Pw.click_l zero_choice in
     let* () = Util.double_esc env in
@@ -922,3 +951,38 @@ let () =
     let after = Pw.url env in
     Fest.equal (after <> before) true Fest.expect;
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "table-copy-keeps-child-blocks" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* page = Api.ls_api_call env "editor.createPage" [| Api.str "Copy check" |] in
+      let* _ = Api.ls_api_call env "editor.insertBatchBlock"
+        [| Api.get_raw page "uuid"; Api.arr [| Api.obj [
+            "content", Api.str "Copy parent #Task";
+            "children", Api.arr [| Api.obj [ "content", Api.str "Copy child #Task" ] |] ] |] |] in
+      let* task = Api.ls_api_call env "editor.getPage" [| Api.str "Task" |] in
+      let* _ = Api.ls_api_call env "app.pushState"
+        [| Api.str "page"; Api.obj ["name", Api.get_raw task "uuid"] |] in
+      let select title =
+        let row = has_text env title ".ls-table-row" in
+        let* () = Playwright.hover row in
+        Pw.click_l (Playwright.locator_locator row "[aria-label='Select row']") in
+      let copy () =
+        let* () = Pw.click env ".table-action-bar [aria-label='Copy']" in
+        let* _ = E2e_assert.is_hidden env ".table-action-bar" in
+        let* copied = Pw.eval_js env
+          {|(async () => {
+            const [item] = await navigator.clipboard.read();
+            const formats = ['text/plain', 'text/html', 'web application/logseq'];
+            const contents = await Promise.all(formats.map(async type => (await item.getType(type)).text()));
+            return contents.every(value => value.includes('Copy parent') && value.split('Copy child').length === 2);
+          })()|} in
+        Fest.equal copied true Fest.expect;
+        Js.Promise.resolve () in
+      let* () = select "Copy parent" in
+      let* () = copy () in
+      let* () = Util.clipboard_write env "Before copying both rows" in
+      let* () = select "Copy child" in
+      let* () = select "Copy parent" in
+      let* () = copy () in
+      Fixtures.validate_graph env))
