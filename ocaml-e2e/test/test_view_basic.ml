@@ -986,3 +986,42 @@ let () =
       let* () = select "Copy parent" in
       let* () = copy () in
       Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "table-copy-mixed-pages-and-descendant" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* tag = Api.ls_api_call env "editor.createTag" [| Api.str "Plan" |] in
+      let add_page title =
+        let* page = Api.ls_api_call env "editor.createPage"
+          [| Api.str title; Api.obj []; Api.obj ["redirect", Api.bool false] |] in
+        let* _ = Api.ls_api_call env "editor.addBlockTag"
+          [| Api.get_raw page "uuid"; Api.get_raw tag "uuid" |] in
+        Js.Promise.resolve page in
+      let* projects = add_page "Projects" in
+      let* _ = add_page "Notes" in
+      let* _ = Api.ls_api_call env "editor.insertBlock"
+        [| Api.get_raw projects "uuid"; Api.str "Draft #Plan" |] in
+      let* _ = Api.ls_api_call env "app.pushState"
+        [| Api.str "page"; Api.obj ["name", Api.get_raw tag "uuid"] |] in
+      let select title =
+        let row = Pw.q env (Printf.sprintf ".ls-table-row:has(.table-block-title:has-text('%s'))" title) in
+        let* () = Playwright.hover row in
+        Pw.click_l (Playwright.locator_locator row "[aria-label='Select row']") in
+      let* () = select "Projects" in
+      let* () = select "Notes" in
+      let* () = select "Draft" in
+      let* _ = E2e_assert.is_visible_l (has_text env "Selected: 3" ".table-action-bar") in
+      let* () = Pw.click env ".table-action-bar [aria-label='Copy']" in
+      let* _ = E2e_assert.is_hidden env ".table-action-bar" in
+      let* copies = Pw.eval_js env
+        {|(async () => {
+          const [item] = await navigator.clipboard.read();
+          const formats = ['text/plain', 'text/html', 'web application/logseq'];
+          return Promise.all(formats.map(async type => {
+            const text = await (await item.getType(type)).text();
+            const titles = type === 'web application/logseq' ? ['Draft'] : ['Projects', 'Notes', 'Draft'];
+            return titles.every(title => text.split(title).length === 2);
+          }));
+        })()|} in
+      Fest.deep_equal copies [| true; true; true |] Fest.expect;
+      Fixtures.validate_graph env))
