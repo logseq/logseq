@@ -119,6 +119,8 @@
 (rule
  (copy ../src/cmdk/cmdk_host_core.ml cmdk_host_core.ml))
 (rule
+ (copy ../src/extension/logseq_el_tags.ml logseq_el_tags.ml))
+(rule
  (copy ../src/editor/block_drag_session.ml block_drag_session.ml))
 (rule
  (copy ../src/editor/block_parse.ml block_parse.ml))
