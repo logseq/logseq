@@ -29,6 +29,7 @@ type t = {
     viewport_size:(float * float) -> focused:int -> bool;
   unfold_placeholder : node:int -> first:int -> unit;
   line_count : int -> int option;
+  wraps : int -> bool option;
   accessibility_snapshot : Lui_store.t -> int -> (accessibility_snapshot * bool) option;
   accessibility_edit : Lui_window.Ui.t -> Lui_store.t -> int -> accessibility_snapshot ->
     ?edit:Lui_event_payloads.edit -> anchor:int -> head:int -> unit -> accessibility_snapshot option;

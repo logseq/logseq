@@ -47,6 +47,8 @@ type mounted = {
 
 let mounted_editors = Hashtbl.create 16
 
+let host_invalidate_layout : (int -> unit) ref = ref (fun _ -> ())
+
 let accessibility_editor store node =
   match Hashtbl.find_opt mounted_editors node with
   | Some current
@@ -723,6 +725,7 @@ let sync_model_text ui store (current : mounted) value =
 let connect_mounted mounts ?(invalidate = fun _ -> ()) ?(invalidate_layout = fun _ -> ())
     ?(pending_autosave_revision = fun _ -> None)
     ~application ui store ~window_focused ~with_entry =
+  host_invalidate_layout := invalidate_layout;
   let desired = Hashtbl.create 16 in
   List.iter (fun mount ->
     if mount.application == application then begin
@@ -803,6 +806,12 @@ let reconfigure_editor (current : mounted) =
     ignore (View.dispatch_specs view [ State.Transaction.spec ~effects () ])
   end
 
+let wraps node =
+  match Hashtbl.find_opt mounted_editors node with
+  | Some current ->
+      Some (effective_options_of !(current.binding)).Code_mirror_options.line_wrapping
+  | None -> None
+
 let refresh_options () =
   Hashtbl.iter (fun _ current -> reconfigure_editor current) mounted_editors
 
@@ -820,7 +829,9 @@ let set_line_wrap_override ~instance_key value =
        (match canonical with
         | Some v -> Hashtbl.replace line_wrap_overrides instance_key v
         | None -> Hashtbl.remove line_wrap_overrides instance_key);
-       reconfigure_editor current
+       reconfigure_editor current;
+       List.iter (fun current -> !host_invalidate_layout current.node)
+         (instance_keys_for instance_key)
    | [] ->
        (* The instance is not mounted yet (or already gone); remember the raw
           override so the next mount picks it up, mirroring the web behavior. *)
@@ -845,6 +856,6 @@ let install () =
   Native_code_backend.register
     { languages = Grammar_catalog.languages; normalize_source
     ; projected_text; folding; highlighting
-    ; has_focus; bracket_marks; sync_window_focus; dispose_mounted; layout
+    ; wraps; has_focus; bracket_marks; sync_window_focus; dispose_mounted; layout
     ; unfold_placeholder; line_count; accessibility_snapshot; accessibility_edit
     ; accessibility_fold; connect_mounted; set_line_wrap_override; refresh_options }

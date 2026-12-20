@@ -104,6 +104,9 @@ let unfold_placeholder ~node ~first =
 let line_count node =
   Option.bind (current ()) (fun backend -> backend.line_count node)
 
+let wraps node =
+  Option.bind (current ()) (fun backend -> backend.wraps node)
+
 let accessibility_snapshot store node =
   Option.bind (current ()) (fun backend -> backend.accessibility_snapshot store node)
 
