@@ -850,13 +850,17 @@
       id)))
 
 (defn- sort-select-items
-  [property selected-choices items]
+  "`content-of` is an item's content, its sort key after chosen first."
+  [property selected-choices content-of items]
   (if (:property/closed-values property)
     items                   ; sorted by order
-    (sort-by
-     (juxt (fn [item] (not (selected-choices (:db/id item))))
-           db-property/property-value-content)
-     items)))
+    (->> items
+         (map (fn [item]
+                [[(not (contains? selected-choices (:db/id item)))
+                  (content-of item)]
+                 item]))
+         (sort-by first)
+         (map second))))
 
 (hsx/defc select-aux
   "`:chosen->items`, if given, is a fn of the chosen values to the items,
@@ -869,6 +873,17 @@
                           (remove #(contains? #{:logseq.property/empty-placeholder clear-value} %))
                           set))
         selected-choices (chosen-set selected-choices)
+        ;; an item's content, once per item: the select sorts the items
+        ;; again on every pick
+        content-of (hooks/use-memo
+                    (fn []
+                      (let [cache (js/Map.)]
+                        (fn [item]
+                          (when-not (.has cache item)
+                            (.set cache item (db-property/property-value-content item)))
+                          (.get cache item))))
+                    [items]
+                    :equal-fn (fn [[a] [b]] (identical? a b)))
         clear-value-label [:div.flex.flex-row.items-center.gap-1.text-sm
                            (ui/icon "x" {:size 14})
                            [:div clear-value]]
@@ -876,7 +891,7 @@
         ;; before it's saved, so the pick re-sorts the list at once.
         chosen->items' (fn [chosen]
                     (let [chosen (chosen-set chosen)
-                          sorted-items (sort-select-items property chosen (if chosen->items (chosen->items chosen) items))]
+                          sorted-items (sort-select-items property chosen content-of (if chosen->items (chosen->items chosen) items))]
                       (->>
                        (if (and (seq chosen)
                                 (not multiple-choices?)
