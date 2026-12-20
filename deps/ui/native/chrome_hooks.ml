@@ -69,6 +69,13 @@ let install () =
   Chrome.native_pane_prefix := pdf_container;
   Chrome.native_pane_suffix := (fun () -> Host_metrics.panel ());
   Chrome.native_shell_bottom := performance_bar;
-  Chrome.install_document_refresh := (fun refresh ->
+  Chrome.install_document_refresh := (fun ~scope refresh ->
     let refresh () = Menu_commands.refresh_labels (); refresh (); Runtime.flush () in
-    Platform_native.document_refresh := Some refresh)
+    Platform_native.document_refresh := Some refresh;
+    (* the mounted interface owns its refresh handler — when the document
+       unmounts the handler must not keep targeting a dead revision signal,
+       and a later document must be free to install its own *)
+    Signal.on_dispose scope (fun () ->
+      match !Platform_native.document_refresh with
+      | Some current when current == refresh -> Platform_native.document_refresh := None
+      | _ -> ()))

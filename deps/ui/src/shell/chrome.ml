@@ -122,9 +122,12 @@ let transfer_detail_widget ~downloading (ms : Model.t Signal.signal) : t
   (reactive
     (fun (active : bool) ->
       if not (Rtc_flows.logged_in () && active) then
-        box ~key:"td-off" ~display:`none []
+        (* the download and upload widgets sit as siblings in the header —
+           their keys must differ or a document-refresh reconcile hits
+           duplicate reload keys and crashes the shell *)
+        box ~key:(if downloading then "td-off-dl" else "td-off-ul") ~display:`none []
       else
-        Ui_components.button ~key:"td" ~variant:`ghost
+        Ui_components.button ~key:(if downloading then "td-dl" else "td-ul") ~variant:`ghost
           ~style_class:"ui__button as-ghost"
           ~data_attrs:[ ("style", "opacity:0.5") ]
           ~text:
@@ -861,7 +864,8 @@ let not_found_page : t =
 let native_pane_prefix : (unit -> t) ref = ref (fun () -> Logseq_el.nothing)
 let native_pane_suffix : (unit -> t) ref = ref (fun () -> Logseq_el.nothing)
 let native_shell_bottom : (unit -> t) ref = ref (fun () -> Logseq_el.nothing)
-let install_document_refresh : ((unit -> unit) -> unit) ref = ref (fun _ -> ())
+let install_document_refresh : (scope:Signal.scope -> (unit -> unit) -> unit) ref =
+  ref (fun ~scope:_ _ -> ())
 
 (* Locale/document refresh wrapper for secondary native windows
    (settings, quick capture): same install mechanism the main shell
@@ -869,7 +873,8 @@ let install_document_refresh : ((unit -> unit) -> unit) ref = ref (fun _ -> ())
 let localized contents =
   Lui_elements.scoped (fun context ->
     let revision = Signal.state context.Lui_ui.ui_scheduler 0 in
-    !install_document_refresh (fun () -> Signal.update revision succ);
+    !install_document_refresh ~scope:context.Lui_ui.ui_scope
+      (fun () -> Signal.update revision succ);
     reactive (fun _ -> contents ()) (Signal.value revision))
 
 (* cljs keeps the menu/search controls in its full-width header, so they
@@ -902,7 +907,8 @@ let rec shell (ms : Model.t Signal.signal) : t =
   Pane_items.init lst;
   Lui_elements.scoped (fun refresh_ctx ->
     let revision = Signal.state refresh_ctx.Lui_ui.ui_scheduler 0 in
-    !install_document_refresh (fun () -> Signal.update revision succ);
+    !install_document_refresh ~scope:refresh_ctx.Lui_ui.ui_scope
+      (fun () -> Signal.update revision succ);
     reactive (fun _ -> shell_inner ms st lst) (Signal.value revision))
 
 and shell_inner (ms : Model.t Signal.signal) st lst : t =
