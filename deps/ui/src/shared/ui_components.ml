@@ -279,27 +279,27 @@ let neutral_press = with_props [Prop.pressed_background control_pressed]
 let button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~press_feedback:neutral_press ~has_text:(text <> "" || Option.is_some text_signal)
-    (Lui_elements.button ?on_frame:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
+    (Lui_elements.button ?on_frame:None ?label_signal:None ?accessibility_hint:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
        ?label ?size:(web_button_default size))
     ~size:(size :> control_size)
 
 let icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~press_feedback:neutral_press ~has_text:false
-    (Lui_elements.icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement
+    (Lui_elements.icon_button ?on_frame:None ?label_signal:None ?accessibility_hint:None ~icon ?icon_signal ?icon_placement
        ~label ?size:(web_button_default size)) ~size
 
 let toolbar_button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~has_text:(text <> "" || Option.is_some text_signal)
-    (Lui_elements.toolbar_button ?on_frame:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
+    (Lui_elements.toolbar_button ?on_frame:None ?label_signal:None ?accessibility_hint:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
        ?label ?size:(web_button_default size))
     ~size:(size :> control_size)
 
 let toolbar_icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~has_text:false
-    (Lui_elements.toolbar_icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement
+    (Lui_elements.toolbar_icon_button ?on_frame:None ?label_signal:None ?accessibility_hint:None ~icon ?icon_signal ?icon_placement
        ~label ?size:(web_button_default size)) ~size
 
 let chrome_button element =

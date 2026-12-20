@@ -3904,6 +3904,7 @@ let () =
         | PointerLeave _ -> "PointerLeave"
         | ContextMenuPress _ -> "ContextMenuPress"
         | FrameChanged _ -> "FrameChanged"
+        | ScrollPhase _ -> "ScrollPhase"
         | Load _ -> "Load"
         | ExtensionEvent (_, tag, _, _) -> "ExtensionEvent:" ^ tag
       in
