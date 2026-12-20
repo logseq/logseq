@@ -403,7 +403,7 @@ let fragment_offset_at e ctx x y =
       let layout, x0, y0 = e.text_layout id text in
       let scale = e.scale () in
       lo + min (hi - lo)
-        (Lui_text.hit_test layout ((wx -. x0) /. scale, (wy -. y0) /. scale))
+        (Text_engine.block_hit layout ((wx -. x0) /. scale, (wy -. y0) /. scale))
   end
 
 let iter_fragment_line_ranges ~skip_hidden e ctx emit =
@@ -579,7 +579,7 @@ let editor_hit_at e ctx x y =
     let x = (wx -. surface.surface_x) /. scale
     and y = (wy -. surface.surface_y) /. scale in
     let layout = surface.surface_layout in
-    let offset = Lui_text.hit_test layout (x, y) in
+    let offset = Text_engine.block_hit layout (x, y) in
     let lines = layout.lay_lines in
     (* The two rows at a soft wrap can share the same hit offset. *)
     let upstream =
@@ -610,9 +610,10 @@ let iter_line_ranges ?(skip_hidden = false) ?(keyboard = false) e ctx emit =
         let before_opening = keyboard && Sys.win32 in
         Array.iteri (fun index (line : Lui_text.line_layout) ->
           let start = line.ll_line.start and stop = line.ll_line.stop in
+          let soft_start = index > 0 && wraps_after lines (index - 1) in
           let first =
-            source_offset ctx group surface ~bias:(if index = 0 then `Before else `After)
-              ~before_opening:(before_opening && index > 0 && wraps_after lines (index - 1))
+            source_offset ctx group surface ~bias:(if soft_start then `After else `Before)
+              ~before_opening:(before_opening && soft_start)
               start in
           let last =
             source_offset ctx group surface ~bias:`After

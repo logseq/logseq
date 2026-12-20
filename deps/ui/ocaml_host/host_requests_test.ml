@@ -345,6 +345,26 @@ let () =
     && hit (edge -. 2.) final_y = Some false
     && hit (bounds.x +. bounds.w -. 2.) earlier_y = Some false
   in
+  List.iter (fun separator ->
+    let source = "a" ^ separator ^ "b\nend" in
+    let shape width = Host_platform.Text.layout ~width (Text_engine.font_of store 4) source in
+    let rows layout = Array.map (fun (line : Host_platform.Text.line_layout) ->
+      line.ll_line.start, line.ll_line.stop) layout.Host_platform.Text.lay_lines in
+    check "Natural measurement must preserve mandatory platform line breaks"
+      (rows (Text_engine.fit_multiline shape 300.) = rows (shape 300.)))
+    ["\u{2028}"; "\u{2029}"; "\u{85}"; "\r"; "\011"; "\012"];
+  let multiline = "中\n\nend" in
+  Lui_store.apply_op store (SetProp (4, TextValue, StringValue multiline));
+  let bounds = {rect with h = 120.} in
+  let shaped, _, y0 = Text_engine.text_layout engine 4 bounds multiline in
+  List.iteri (fun index ending ->
+    let line = shaped.lay_lines.(index) in
+    let y = y0 +. line.ll_top +. line.ll_height /. 2. in
+    check "A title margin click stops before the hard break on the clicked line"
+      (Text_engine.wrapped_title_text_hit engine ~title:1 ~title_rect:bounds ~rect_of
+         ~node:4 ~rect:bounds ~x:(bounds.x +. bounds.w -. 2.) ~y = Some (source_start + ending)))
+    [3; 4];
+  Lui_store.apply_op store (SetProp (4, TextValue, StringValue wrapped));
   let after_prose = check_final_row ~prefix:true 34. in
   let bold_rect = { rect with y = 34.; h = 88. } in
   let title_rect = { rect with h = 112. } in
@@ -5412,6 +5432,7 @@ let () = with_test_entry (fun () ->
   Logseq_katex.register registry;
   Logseq_codemirror.register registry;
   Logseq_editor.register registry;
+  let rows = String.concat "\n" (List.init 32 (fun _ -> "读 🦉")) in
   let app =
     Lui_app.create_with_extensions backend registry () (fun () () -> ())
       (fun _ _ _ ->
@@ -5419,6 +5440,7 @@ let () = with_test_entry (fun () ->
           [ Render.content "First line\nSecond line"
           ; Render.content "### Markdown heading\nMarkdown body"
           ; Render.content ~heading:2 "Property heading\nProperty body"
+          ; Render.content (rows ^ "\n**After group**\n" ^ rows ^ "\nlast")
           ; Render.content "Before break\n**Bold after break**"
           ; Render.content "### **Bold heading\nBold continuation**"
           ; Render.content "Prose before code\n~~~text\n**Literal code**\n~~~"
@@ -5452,6 +5474,8 @@ let () = with_test_entry (fun () ->
     in
     check "A native plain title keeps the newline in one text value"
       (Option.is_some (node "First line\nSecond line"));
+    check "Large native titles preserve hard breaks and rich rows between text groups"
+      (below rows "After group" (Some 700) && below "After group" "last" None);
     check "A native title lays out formatted text below a hard break"
       (below "Before break" "Bold after break" (Some 700));
     List.iter (fun (heading, body) ->
@@ -14973,6 +14997,44 @@ let () = with_test_entry (fun () ->
           (Array.length context.groups=line_count
            && abs_float (Host_requests.scroll_height env context/.scale-.float line_count*.24.)<1.))
         ["";"**bold**";"hello\n\nworld";"\n"];
+      let rows = List.init 66 (fun i -> if i = 4 || i = 31 || i = 65 then "" else "中𐐀") in
+      let source = String.concat "\n" rows in
+      Signal.set (Option.get !model_cell) (Edit_model.create ~units:Edit_model.Bytes source);
+      ignore (Lui_app.flush app); ignore (Lui_host.repaint h);
+      let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let starts = List.fold_left_map (fun offset row ->
+        offset + String.length row + 1, offset) 0 rows |> snd in
+      expect "Large native edits bound the number of retained flows"
+        (Array.length context.groups <= 3);
+      expect "Native flow boundaries retain every visual line"
+        (List.length (String.split_on_char ';' (Host_requests.line_ranges env context)) = 66);
+      List.iter (fun index ->
+        let offset = List.nth starts index in
+        let x,y,height = Host_requests.caret_rect env context offset in
+        let hit = Host_requests.offset_at env context
+          (int_of_float (Float.round x)) (int_of_float (y +. height /. 2.)) in
+        expect (Printf.sprintf "Native hit on row %d must recover byte %d, got %d" index offset hit)
+          (hit = offset);
+        let ending = offset + String.length (List.nth rows index) in
+        let hit = Host_requests.offset_at env context
+          (int_of_float (x +. 100. *. scale)) (int_of_float (y +. height /. 2.)) in
+        expect (Printf.sprintf "A margin click on row %d must stop at byte %d, got %d" index ending hit)
+          (hit = ending)) [0; 4; 30; 31; 32; 33; 63; 64; 65];
+      let source = "a\n**bold**\n" ^ source in
+      Signal.set (Option.get !model_cell) (Edit_model.create ~units:Edit_model.Bytes source);
+      ignore (Lui_app.flush app); ignore (Lui_host.repaint h);
+      let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let measured = Host_requests.line_ranges env context in
+      expect ("Opening delimiters at a hard break must remain in the measured source: " ^ measured)
+        (String.starts_with ~prefix:"0,1;2,10;" measured);
+      let wide = String.concat " " (List.init 40 (fun _ -> "alphabet")) in
+      let source = wide ^ "\n" ^ source in
+      Signal.set (Option.get !model_cell) (Edit_model.create ~units:Edit_model.Bytes source);
+      ignore (Lui_app.flush app); ignore (Lui_host.repaint h);
+      let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let measured = Host_requests.line_ranges env context |> String.split_on_char ';' in
+      expect "A multiline flow must still wrap a line wider than the column"
+        (List.length measured > 69);
       let image = "![image](../assets/fixture.png)" in
       let source = "before\n" ^ image ^ "\nafter" in
       let after = 8 + String.length image in

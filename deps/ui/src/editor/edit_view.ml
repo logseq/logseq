@@ -1,8 +1,7 @@
 (* Edit_view — renders an Edit_model.t as a Lui_elements tree.
 
      block-editor (column)
-       ed-line (text flow)        bounded multiline flows on Web; native
-                                  keeps one flow per logical line
+       ed-line (text flow)        bounded multiline text flows
          ed-r run fragment        keyed; Plain -> text, Delim -> text
                                   with ed-delim (+ed-hidden when the
                                   caret is outside the construct's
@@ -278,9 +277,9 @@ let step_splice pm m prev_lines : line list =
           let nlo, nhi = new_arr.(i) in
           let olo, ohi = old_arr.(i) in
           if dirty.(i) then line_at m sb i (nlo, nhi)
-          else if (nlo, nhi) = (olo, ohi) then l
-          else if nlo = olo + delta && nhi = ohi + delta
-          then shift_line l delta
+          else if nhi < pos && nlo = olo && nhi = ohi then l
+          else if nlo >= pos + new_len && nlo = olo + delta && nhi = ohi + delta
+          then if delta = 0 then l else shift_line l delta
           else line_at m sb i (nlo, nhi))
         prev_lines
   | _ -> lines_of m
@@ -302,10 +301,10 @@ let lines_step cache (m : Edit_model.t) : line list =
   cache.lc_lines <- ls;
   ls
 
-(* Keep browser text reflow local without emitting one row per source
+(* Keep text reflow local without emitting one row per source
    line. Newlines within each flow remain literal source; the row break
    represents the separator between flows, as it does on native. *)
-let web_flow_ranges (m : Edit_model.t) =
+let flow_ranges (m : Edit_model.t) =
   let rec group first last count runs acc = function
     | [] -> List.rev ((first, last) :: acc)
     | (lo, hi) :: rest ->
@@ -315,11 +314,12 @@ let web_flow_ranges (m : Edit_model.t) =
           | r :: _ -> r.Edit_runs.kind = Atomic && r.start_off < lo
           | [] -> false
         in
-        if count >= 32 && not inside_atomic then
+        if count >= Str_util.flow_lines && not inside_atomic then
           group lo hi 1 runs ((first, last) :: acc) rest
         else group first hi (count + 1) runs acc rest
   in
   match Edit_model.lines_of_source m.source with
+  | lines when m.units = Bytes && List.length lines <= Str_util.flow_lines -> lines
   | [] -> assert false
   | (lo, hi) :: rest -> group lo hi 1 m.runs [] rest
 
@@ -849,10 +849,7 @@ let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls ~typography
            let lines =
              match cache.lc_model with
              | Some previous when previous.source == m.Edit_model.source -> previous.lines
-             | _ ->
-               match m.units with
-               | U16 -> web_flow_ranges m
-               | Bytes -> Edit_model.lines_of_source m.source
+             | _ -> flow_ranges m
            in
            lines_step cache { m with lines })
          model)

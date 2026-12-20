@@ -45,6 +45,18 @@ let contains_ci hay needle =
 
 let index_of s sub = index_from s 0 sub
 
+(* Bound native text reflow without splitting a logical line. *)
+let flow_lines = 32
+
+let long_multiline s =
+  let rec scan start remaining =
+    remaining = 0 ||
+    match String.index_from_opt s start '\n' with
+    | None -> false
+    | Some stop -> scan (stop + 1) (remaining - 1)
+  in
+  scan 0 flow_lines
+
 let index_ci hay needle =
   let h = String.lowercase_ascii hay and n = String.lowercase_ascii needle in
   index_of h n
