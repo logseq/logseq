@@ -15,7 +15,13 @@ module Make (A : ARG) = struct
   let mount (ctx : Lui_ui.ui_context) (init : A.t) =
     match !st with
     | Some _ -> ()
-    | None -> st := Some (Signal.state ctx.ui_scheduler init)
+    | None ->
+        st := Some (Signal.state ctx.ui_scheduler init);
+        (* the cell belongs to the mounting application's scheduler —
+           when that app is disposed the dead cell must not leak into the
+           next application (test harnesses run many apps in one process);
+           production has a single app whose scope never dies *)
+        Signal.on_dispose ctx.ui_scope (fun () -> st := None)
 
   (* create-on-first-use variant for cells without a mount point *)
   let get_or_init scheduler init =

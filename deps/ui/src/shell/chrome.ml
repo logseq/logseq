@@ -898,8 +898,36 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
                      (column ~key:"left-container"
                         ~accessibility_identifier:"left-container"
                         ~grow:1.
-                        [ Layout_view.render lst
-                            ~main_content:(main_content ms) ]))))
+                        [ Lui_elements.scoped (fun context ->
+                            let transfer =
+                              Graphs_ops.transfer_signal ~scheduler:context.ui_scheduler
+                            in
+                            let uploading = function
+                              | Some (Graphs_ops.Uploading _) -> true
+                              | _ -> false
+                            in
+                            (* legacy native/chrome.ml detail_column: while a
+                               graph upload is in flight the native shell
+                               replaces the main content with a full-screen
+                               progress view. The web shell never had this —
+                               it signals progress inline — so the replacement
+                               stays native-only *)
+                            reactive ~equal:(fun a b -> uploading a = uploading b)
+                              (fun transfer ->
+                                if Lui_ui.host context = Lui_protocol.GenericHost
+                                   && uploading transfer then
+                                  column ~key:"graph-upload" ~grow:1. ~main:`center
+                                    ~cross:`center
+                                    [ row ~cross:`center ~gap:8
+                                        ~data_attrs:[("role", "status")]
+                                        [ spinner []
+                                        ; text
+                                            ~value:(I18n.t "sync/creating-remote-graph")
+                                            [] ] ]
+                                else
+                                  Layout_view.render lst
+                                    ~main_content:(main_content ms))
+                              transfer) ]))))
             (right_sidebar ms)
         ; Lui_elements.scoped (fun host_ctx ->
             if Lui_ui.host host_ctx = Lui_protocol.GenericHost then !native_pane_suffix ()
