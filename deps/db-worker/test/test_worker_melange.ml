@@ -40,6 +40,8 @@ let () =
     let header = "\000\000\000" ^ String.make 1 (Char.chr (Buffer.length payload)) in
     let state = Db_sync_snapshot.framed_state () in
     let frame = header ^ Buffer.contents payload in
+    let encoded = Sync_upload.encode_snapshot_rows [Wire.String text] in
+    Fest.equal (Sync_upload.frame_bytes encoded) frame Fest.expect;
     let split = 11 in (* After the first UTF-8 byte of the CJK scalar. *)
     Fest.deep_equal (Db_sync_snapshot.parse_framed_chunk state (String.sub frame 0 split))
       [] Fest.expect;

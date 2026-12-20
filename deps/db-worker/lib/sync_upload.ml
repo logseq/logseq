@@ -70,11 +70,18 @@ let row_to_wire (addr, content, addresses) : Wire.t =
        | Some a -> Wire.String a
        | None -> Wire.Nil) ]
 
+(* Compression and framing consume packed bytes, including the byte count
+   in each frame header. Native Transit strings are already UTF-8. *)
+let transit_bytes value =
+  let text = Transit_codec.to_string value in
+  if Sys.backend_type = Other "Melange" then Sync_crypt.utf8_bytes_of_string text
+  else text
+
 let encode_snapshot_rows (rows : Wire.t list) : string =
-  Transit_codec.to_string (Wire.Array rows)
+  transit_bytes (Wire.Array rows)
 
 let datom_value_byte_length (v : value) : int =
-  String.length (Transit_codec.to_string (Ds_wire.transit_of_value v))
+  String.length (transit_bytes (Ds_wire.transit_of_value v))
 
 (* drop-oversized-upload-datoms — returns (kept, dropped) *)
 let drop_oversized_upload_datoms (datoms : datom list)
