@@ -831,9 +831,6 @@ let test_block_parse () =
   check "scan_tok heading not a tag" (Block_parse.scan_tok "# h" 0 = None);
   check "scan_tok ## not a tag" (Block_parse.scan_tok "## x" 0 = None);
   check "scan_tok unclosed [[x" (Block_parse.scan_tok "[[x" 0 = None);
-  check "block_ref_at"
-    (Block_parse.block_ref_at ("((" ^ uu ^ "))") 0 = Some (uu, 40));
-  check "block_ref_at short" (Block_parse.block_ref_at "((abc))" 0 = None);
   (* plain title: no refs, title untouched *)
   let t', refs, tags, _ = Block_parse.parse_title "plain text" in
   check "plain title" (t' = "plain text" && refs = [] && tags = []);
@@ -867,11 +864,19 @@ let test_block_parse2 () =
   check "uuid ref passthrough"
     (t' = "see [[" ^ uu ^ "]]"
     && refs = [ Wire.Array [ Wire.kw "block/uuid"; Wire.Uuid uu ] ]);
-  (* ((uuid)) block ref *)
-  let t2, refs2, _, _ = Block_parse.parse_title ("see ((" ^ uu ^ "))") in
-  check "block ref passthrough"
-    (t2 = "see ((" ^ uu ^ "))"
-    && refs2 = [ Wire.Array [ Wire.kw "block/uuid"; Wire.Uuid uu ] ]);
+  let literal = "((" ^ uu ^ "))" in
+  check "parenthesized UUIDs are plain text"
+    (Block_parse.parse_title literal = (literal, [], [], []));
+  check "only bracketed UUIDs contribute references in mixed text"
+    (Block_parse.parse_title (literal ^ " [[" ^ uu ^ "]]")
+     = (literal ^ " [[" ^ uu ^ "]]", refs, [], []));
+  check "follow link ignores double parentheses"
+    (Editor_keys.link_at_caret literal 4 = None
+     && Editor_keys.link_at_caret "((plain))" 4 = None);
+  check "follow link still recognizes node references and URLs"
+    (Editor_keys.link_at_caret ("[[" ^ uu ^ "]]") 4 = Some (`Page uu)
+     && Editor_keys.link_at_caret "[site](https://example.org)" 2 = Some (`Url "https://example.org")
+     && Editor_keys.link_at_caret "https://example.org" 4 = Some (`Url "https://example.org"));
   (* same page twice: one ref map, both occurrences share the uuid *)
   let t3, refs3, _, _ = Block_parse.parse_title "[[X]] and [[X]]" in
   (match refs3 with
@@ -1608,7 +1613,15 @@ let test_outliner_ops3 () =
         [Wire.kw "db/id", Wire.Int 4; Wire.kw "block/uuid", Wire.Uuid parent]] in
   let data = Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:true
       [parent_block; child_block] in
-  let cut, maps = Option.get (Editor_actions.decode_block_clipboard ~repo:"graph" data) in
+  let cut, maps = match Editor_actions.decode_block_clipboard ~repo:"graph" data with
+    | Some (Editor_actions.Clipboard_blocks (cut, maps)) -> cut, maps
+    | _ -> failwith "Missing copied blocks" in
+  let embed = Editor_actions.encode_embed_clipboard ~repo:"graph" parent in
+  check "only structured same-graph data can request an embed"
+    (Editor_actions.decode_block_clipboard ~repo:"graph" embed =
+       Some (Editor_actions.Clipboard_embed parent)
+     && Editor_actions.decode_block_clipboard ~repo:"other" embed = None
+     && Editor_actions.decode_block_clipboard ~repo:"graph" ("[[" ^ parent ^ "]]") = None);
   check "Logseq clipboard preserves cut intent, preorder, parent refs and properties"
     (cut && maps = [parent_block; block child "Child" [Wire.kw "block/parent", parent_ref]]);
   check "paste_blocks op"
@@ -3935,9 +3948,6 @@ let test_popups_state () =
      && not (Popups_state.emoji_trigger_at Edit_model.U16 "`code :`" 6));
   check "qc page_ref"
     (closed Popups_state.Page_ref "a]" && not (closed Popups_state.Page_ref "ab"));
-  check "qc page_embed" (closed Popups_state.Page_embed "]");
-  check "qc block_ref"
-    (closed Popups_state.Block_ref ")" && not (closed Popups_state.Block_ref "x"));
   check "qc slash"
     (closed Popups_state.Slash "\n" && not (closed Popups_state.Slash "x"));
   check "qc tag" (closed Popups_state.Tag_search "\n");
@@ -3948,7 +3958,7 @@ let test_popups_state () =
   check "nlp names"
     (List.length Popups_state.nlp_en_names = 33
     && List.mem "Tomorrow" Popups_state.nlp_en_names);
-  (* cljs page-search-aux: blank [[ / page-embed take the first 10 nlp
+  (* cljs page-search-aux: blank [[ takes the first 10 nlp
      date pages; the full set remains available once the query is typed. *)
   let popup = Popups_state.make (Signal.scheduler ()) in
   check "empty page-ref lists 10 nlp dates"
@@ -3956,8 +3966,6 @@ let test_popups_state () =
      List.length items = 10
      && List.hd items |> fun it -> it.Popups_state.ai_key = "nlp:Today"
      && not (List.exists (fun it -> it.Popups_state.ai_key = "nlp:Last year") items));
-  check "empty page-embed lists 10 nlp dates"
-    (List.length (Popups_state.page_items_for popup Popups_state.Page_embed "") = 10);
   popup.Popups_state.page_exact_titles := [ "Exist" ];
   check "exact page title suppresses New page row"
     (let items = Popups_state.page_items_for popup Popups_state.Page_ref "Exist" in
@@ -4052,8 +4060,6 @@ let test_popups_state () =
   (* kind mappings *)
   eqs "ac class slash" "cp__commands-slash"
     (Popups_state.ac_class_of_kind Popups_state.Slash);
-  eqs "ac class block_ref" "ac-block-search"
-    (Popups_state.ac_class_of_kind Popups_state.Block_ref);
   eqi "trigger len slash" 1 (Popups_state.trigger_len_of_kind Popups_state.Slash);
   eqi "trigger len page_ref" 2
     (Popups_state.trigger_len_of_kind Popups_state.Page_ref);
@@ -4061,8 +4067,6 @@ let test_popups_state () =
     (Popups_state.trigger_len_of_kind Popups_state.Embed_ref);
   eqs "trigger text page" "[["
     (Popups_state.trigger_text_of_kind Popups_state.Page_ref);
-  eqs "trigger text block" "(("
-    (Popups_state.trigger_text_of_kind Popups_state.Block_ref);
   eqs "popup ref slash" "commands"
     (Popups_state.popup_ref_of_kind Popups_state.Slash);
   let previous_creators = !Popups_state.webview_asset_creators_hook in
@@ -4094,16 +4098,6 @@ let test_popups_state () =
     (List.exists
        (fun (i : Popups_state.ac_item) -> i.ai_key = "heading-3")
        (Popups_state.slash_items ~statuses:[] ~priorities:[] ~has_heading:false));
-  (* block_item_of_row / class_titles_of *)
-  let bi =
-    Popups_state.block_item_of_row 0
-      (wmap [ "block/uuid", Wire.Uuid "bu"; "block/title", Wire.String "BT" ])
-  in
-  check "block_item"
-    (bi.Popups_state.ai_label = "BT"
-    && bi.ai_act = Popups_state.Emit ("[[bu]]", 0)
-    && bi.ai_node && bi.ai_node_icon = Some (Node_icon.tabler "point-filled", true)
-    && bi.ai_breadcrumb = Some "");
   check "class_titles"
     (Popups_state.class_titles_of
        [ wmap

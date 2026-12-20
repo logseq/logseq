@@ -373,7 +373,7 @@ let get_page_reference (block : value) (format : string) : value option =
   | other -> other
 
 (* gp-block/get-block-reference — returns a uuid string *)
-let get_block_reference (block : value) : string option =
+let get_file_block_reference (block : value) : string option =
   let block_id : string option =
     match block with
     | Vector [ String "Block_reference"; String id ] -> Some id
@@ -502,8 +502,16 @@ let rec prewalk (f : value -> value) (x : value) : value =
   | Tuple vs -> Tuple (List.map (Option.map (prewalk f)) vs)
   | other -> other
 
+let get_db_block_reference = function
+  | Vector (String "Link" :: data :: _) ->
+      (match Clj_value.coll_items (Clj_value.map_get data "url") with
+       | [String "Page_ref"; String id] when Common_util.uuid_string id -> Some id
+       | _ -> None)
+  | _ -> None
+
 (* gp-block/extract-block-refs — collect [:block/uuid <id>] lookup maps *)
-let extract_block_refs (nodes : value list) : value list =
+let extract_block_refs ~db_graph_mode (nodes : value list) : value list =
+  let get_block_reference = if db_graph_mode then get_db_block_reference else get_file_block_reference in
   let ref_blocks = ref [] in
   List.iter
     (fun node ->
@@ -539,7 +547,7 @@ let empty_properties_result =
 
 (* gp-block/extract-properties — [properties] is a list of
    [k v mldoc-references-ast] triples *)
-let extract_properties (properties : value list)
+let extract_properties ~db_graph_mode (properties : value list)
     (user_config : (attr * value) list) : extract_properties_result option =
   if properties = [] then None
   else
@@ -583,7 +591,7 @@ let extract_properties (properties : value list)
         (List.map (fun (k, v, mldoc_ast, _o) -> (Keyword k, v, mldoc_ast)) triples)
         user_config
     in
-    let block_refs = extract_block_refs as_triples in
+    let block_refs = extract_block_refs ~db_graph_mode as_triples in
     { properties = List.map (fun (k, v, _a, _o) -> (k, v)) triples
     ; properties_order = List.map (fun (k, _v, _a, _o) -> k) triples
     ; properties_text_values = List.map (fun (k, _v, _a, o) -> (k, String o)) triples
@@ -899,7 +907,7 @@ let with_page_refs_and_tags (block : Block_map.t) db (date_formatter : string op
     "tags" (List tag_maps)
 
 (* gp-block/with-block-refs *)
-let with_block_refs (block : Block_map.t) : Block_map.t =
+let with_block_refs ~db_graph_mode (block : Block_map.t) : Block_map.t =
   let title_items =
     Clj_value.coll_items
       (match Block_map.attr_value block "title" with
@@ -912,7 +920,7 @@ let with_block_refs (block : Block_map.t) : Block_map.t =
        | Some v -> v
        | None -> Vector [])
   in
-  let ref_blocks = extract_block_refs (title_items @ body_items) in
+  let ref_blocks = extract_block_refs ~db_graph_mode (title_items @ body_items) in
   let existing =
     match Block_map.attr_value block "refs" with
     | Some v -> Clj_value.coll_items v
@@ -1014,10 +1022,10 @@ let extract_macros_from_ast (ast : value list) : value =
   List (List.map (fun m -> bm_to_map (macro_to_block m)) !result)
 
 (* gp-block/with-page-block-refs *)
-let with_page_block_refs (block : Block_map.t) db (date_formatter : string option)
+let with_page_block_refs ~db_graph_mode (block : Block_map.t) db (date_formatter : string option)
     ~(structured_tags : string list) : Block_map.t =
   let block = with_page_refs_and_tags block db date_formatter ~structured_tags in
-  let block = with_block_refs block in
+  let block = with_block_refs ~db_graph_mode block in
   let refs =
     match Block_map.attr_value block "refs" with
     | Some v -> List.filter (fun r -> r <> Nil) (Clj_value.coll_items v)
@@ -1102,7 +1110,7 @@ let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
       in
       let b =
         let b' =
-          with_page_block_refs
+          with_page_block_refs ~db_graph_mode:opts.db_graph_mode
             [ "body", List body; "refs", List (List.map (fun s -> String s) property_refs) ]
             opts.db opts.date_formatter ~structured_tags:[]
         in
@@ -1315,7 +1323,8 @@ let construct_block (ast_block : value) (properties : extract_properties_result)
     | Some v -> List.filter_map Clj_value.string_of_kwish (Clj_value.coll_items v)
     | None -> []
   in
-  let block = with_page_block_refs block opts.db opts.date_formatter ~structured_tags:structured in
+  let block = with_page_block_refs ~db_graph_mode:opts.db_graph_mode
+      block opts.db opts.date_formatter ~structured_tags:structured in
   let block =
     if db_based then block
     else
@@ -1486,7 +1495,7 @@ let extract_blocks (ast : value list) (content : string) (format : string)
           in
           let properties =
             match
-              extract_properties props_list
+              extract_properties ~db_graph_mode:opts.db_graph_mode props_list
                 (("format", String format) :: opts.user_config)
             with
             | Some r -> r

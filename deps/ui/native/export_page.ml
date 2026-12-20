@@ -4,8 +4,6 @@ open Promise_ext
 module W = Wire
 module S = Export_state
 
-let png_unavailable () =
-  Toast.error (I18n.t1 "file/format-not-supported" "PNG")
 
 let repo () =
   match !Runtime.current_repo with

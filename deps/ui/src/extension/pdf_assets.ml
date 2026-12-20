@@ -478,20 +478,6 @@ let open_block_ref (b : Model.block) =
   | _ -> ()
 
 (* cljs area-display helpers — resolve the hl-image asset block *)
-let hl_image_src (b : Model.block) : string option Js.Promise.t =
-  match b.Model.block_hl_image with
-  | None -> Js.Promise.resolve None
-  | Some db_id ->
-      (let* w = entity_of (W.Int db_id) in
-       match entity_uuid w with
-       | Some u ->
-           let* s =
-             Asset_store.object_url ~repo:(repo ())
-               ~name:(u ^ ".png") ~mime:"image/png"
-           in
-           Js.Promise.resolve (Some s)
-       | None -> Js.Promise.resolve None)
-      |> Js.Promise.catch (fun _ -> Js.Promise.resolve None)
 
 let hl_image_block (b : Model.block)
     : (string option * int option) Js.Promise.t =

@@ -103,7 +103,6 @@
  :block/status-history "تاریخچه وضعیت"
  :block/untitled-query "پرس‌وجوی بدون عنوان"
 
- :block.macro/embed-deprecated "{{embed}} منسوخ است. به جای آن از دستور '/Node embed' استفاده کنید."
  :block.macro/namespace-deprecated "{{namespace}} منسوخ است. به جای آن از ویژگی {1} استفاده کنید."
  :block.macro/query-deprecated "{{query}} منسوخ است. به جای آن از دستور '/Query' استفاده کنید."
  :block.macro/unsupported-name "نام ماکروی پشتیبانی‌نشده: {1}"
@@ -443,7 +442,6 @@
  :editor/new-tag "برچسب جدید"
  :editor/no-block-selected-warning "بلوکی انتخاب نشده"
  :editor/paste "چسباندن"
- :editor/reference-node-use-page-ref "برای ارجاع به یک گره، لطفاً از `[[]]` استفاده کنید."
  :editor/remove-heading "حذف عنوان"
  :editor/search-for-node "جستجوی گره"
  :editor/search-for-tag "جستجوی برچسب"
@@ -717,7 +715,6 @@
  :help/about-title "درباره"
  :help/ask-community "از جامعه بپرسید"
  :help/awesome-logseq "Awesome Logseq"
- :help/block-reference "ارجاع بلوک"
  :help/blog "وبلاگ"
  :help/bug "گزارش باگ در GitHub"
  :help/changelog "سیاهه تغییرات"

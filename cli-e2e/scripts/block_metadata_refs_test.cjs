@@ -28,13 +28,13 @@ test('CLI metadata writes preserve named links, backlinks and recurring journal 
   async function uuid(eid) { return query(`[:find ?u . :where [${eid} :block/uuid ?u]]`); }
   async function titleRefs(eid) { return (await query(`[:find [?title ...] :where [${eid} :block/refs ?r] [?r :block/title ?title]]`)).sort(); }
   async function backlinkUUIDs(eid) {
-    const response = await fetch(server['base-url'] + '/v1/invoke', { method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ method: 'thread-api/get-block-refs',
-        argsTransit: transit.writer('json').write([server.repo, eid]) }) });
-    const result = await response.json();
-    assert.equal(response.status, 200, JSON.stringify(result));
-    const blocks = transit.reader('json').read(result.resultTransit);
+    const response = await fetch(server['base-url'] + '/v1/invoke?method=thread-api%2Fget-block-refs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/transit+json' },
+      body: transit.writer('json').write([server.repo, eid]) });
+    const result = await response.text();
+    assert.equal(response.status, 200, result);
+    const blocks = transit.reader('json').read(result);
     const entries = [];
     if (Array.isArray(blocks)) entries.push(...blocks);
     else if (blocks && blocks.tag === 'list') entries.push(...blocks.rep);

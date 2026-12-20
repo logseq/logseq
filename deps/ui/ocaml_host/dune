@@ -182,8 +182,17 @@
    logseq_native_code_runtime))
 
 (test
+ (name daemon_client_test)
+ (modules daemon_client_test)
+ (libraries logseq_ui_native unix threads.posix))
+
+(test
  (name native_desktop_server_test)
  (modules native_desktop_server_test)
+ (action
+  (run python3 -c
+   "import os, subprocess, sys, tempfile\nwith tempfile.TemporaryDirectory(prefix='native-server-test-') as root:\n env = dict(os.environ, LOGSEQ_UI_STATE_DIR=root)\n sys.exit(subprocess.call([sys.argv[1]], env=env))"
+   %{exe:native_desktop_server_test.exe}))
  (libraries logseq_ui_native str unix threads.posix yojson))
 
 (test

@@ -121,7 +121,6 @@
  :block.comments/save-error "Không thể lưu bình luận."
  :block.comments/yesterday-at "Hôm qua lúc {1}"
 
- :block.macro/embed-deprecated "{{embed}} đã lỗi thời. Hãy dùng lệnh '/Node embed' thay thế."
  :block.macro/namespace-deprecated "{{namespace}} đã lỗi thời. Hãy dùng tính năng {1} thay thế."
  :block.macro/query-deprecated "{{query}} đã lỗi thời. Hãy dùng lệnh '/Query' thay thế."
  :block.macro/unsupported-name "Tên macro không được hỗ trợ: {1}"
@@ -465,7 +464,6 @@
  :editor/new-tag "Thẻ mới"
  :editor/no-block-selected-warning "Không có khối nào được chọn, vui lòng chọn khối trước."
  :editor/paste "Dán"
- :editor/reference-node-use-page-ref "Để tham chiếu một nút, hãy dùng `[[]]`."
  :editor/remove-heading "Xoá tiêu đề"
  :editor/search-for-node "Tìm kiếm nút"
  :editor/search-for-tag "Tìm kiếm thẻ"

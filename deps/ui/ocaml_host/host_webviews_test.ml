@@ -53,6 +53,13 @@ let run window =
     end_frame t store;
     wait_release ();
     let view = mount () in
+    let transparent = ref None in
+    Lui_webview.call_async view {|
+      return [document.documentElement, document.body].every(el =>
+        getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)') ? 1 : 0;
+    |} (fun value -> transparent := Some value);
+    spin 5. (fun () -> !transparent <> None);
+    if !transparent <> Some "1" then failwith "Opaque background around provider iframe";
     let play view =
       let result = ref None in
       (* A local, silent PCM loop inside the child frame needs no external server. *)

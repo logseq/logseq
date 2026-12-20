@@ -18,17 +18,13 @@ let call command request =
 let json fields = Js.Json.stringify (Js.Json.object_ (Js.Dict.fromList fields))
 
 let post t name args =
+  (* the invoke wire speaks bare transit: a success body is exactly the
+     result transit, and the daemon reports errors as a non-200 status
+     that the desktop shell raises through the command bridge *)
   let* result = call Desktop_commands.invoke (json [
     "repo", Js.Json.string t.repo; "method", Js.Json.string name;
     "argsTransit", Js.Json.string (Transit.to_string (Wire.Array args))]) in
-  let response = Js.Json.parseExn result in
-  let fields = match Js.Json.decodeObject response with
-    | Some fields -> fields | None -> failwith "Invalid native worker response" in
-  if Option.bind (Js.Dict.get fields "ok") Js.Json.decodeBoolean <> Some true then
-    Js.Promise.reject (Failure ("Native database call failed: " ^ result))
-  else match Option.bind (Js.Dict.get fields "resultTransit") Js.Json.decodeString with
-    | Some value -> Js.Promise.resolve (Transit.of_string value)
-    | None -> Js.Promise.reject (Failure "Native database response has no resultTransit")
+  Js.Promise.resolve (Transit.of_string result)
 
 let list_graphs () =
   let* result = call Desktop_commands.list_graphs () in

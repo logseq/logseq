@@ -1248,15 +1248,21 @@ let submit_result ?(invoke3 = Runtime.invoke3) ?current ?(capture_history = true
         let* r = Outliner_request.submit ~origin:User_edit invoke3
             (Wire.String repo) (Wire.Array ops) opts in
         check_loader_result r;
-        (* Autosave has no immediate refresh. Only its current context
-           may consume the returned delta on a later broadcast. *)
-        if current () then begin
-          (* Master outliner pipeline clears :editor/start-pos after each tx. *)
-          S.clear_editor_start_pos ();
-          if not !Quick_add_state.standalone then
-            Option.iter Page_delta.stash_deferred (Wire.get r "delta")
-        end;
-        Js.Promise.resolve (if current () then Some r else None)
+        if Option.bind (Wire.get r "result") (fun v -> Wire.get v "embed-cycle?")
+           = Some (Wire.Bool true) then (
+          if current () then Toast.error (I18n.t "editor/cannot-embed-ancestor");
+          Js.Promise.resolve None)
+        else begin
+          (* Autosave has no immediate refresh. Only its current context
+             may consume the returned delta on a later broadcast. *)
+          if current () then begin
+            (* Master outliner pipeline clears :editor/start-pos after each tx. *)
+            S.clear_editor_start_pos ();
+            if not !Quick_add_state.standalone then
+              Option.iter Page_delta.stash_deferred (Wire.get r "delta")
+          end;
+          Js.Promise.resolve (if current () then Some r else None)
+        end
       in
       p |> Js.Promise.catch (fun e ->
           Ui_services.log_error ("apply-outliner-ops failed", op_names ops, e);
@@ -1482,9 +1488,6 @@ let ensure_journal title =
    defer to that instead of paying the refresh inline. Structural callers
    keep [refresh_page]: follow-up steps (e.g. enter_edit on an inserted
    block) must see the new model. *)
-let refresh_page_deferred () : unit Js.Promise.t =
-  if S.ready () && S.editing () <> None then Js.Promise.resolve ()
-  else refresh_page ()
 
 (* the stale-commit guard for a spliced page — the resolve/fill_embeds
    roundtrips may outlive the page they were started on *)
@@ -2205,7 +2208,7 @@ let apply_and_refresh_result ?opts ops =
 
 
 
-let fetch_block_for_editor_resync repo uuid =
+let fetch_block_by_uuid repo uuid =
   let* result = Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
     (Wire.Array [Wire.Map
       [Wire.kw "id", Wire.Uuid uuid;
@@ -2225,7 +2228,7 @@ let block_for_editor_resync (context : Model.t) (e : S.editing) =
   | "quick-add", Some repo ->
       (* The dialog keeps its own block snapshot. It can still contain
          the pre-save title when autosave advances the editor's base. *)
-      fetch_block_for_editor_resync repo e.uuid
+      fetch_block_by_uuid repo e.uuid
   | scope, Some repo
     when Option.exists (fun source -> source.S.source_kind = S.Field_editor)
            (S.block_source scope) ->
@@ -2233,7 +2236,7 @@ let block_for_editor_resync (context : Model.t) (e : S.editing) =
          block source. A filtered table row can even disappear while its
          popup editor remains open, so resync must read the worker's current
          block instead of rewinding the edit to the stale opening snapshot. *)
-      fetch_block_for_editor_resync repo e.uuid
+      fetch_block_by_uuid repo e.uuid
   | _ ->
       (* External editors can outlive their debounced property data. *)
       let* () =

@@ -31,8 +31,6 @@ let add_document_listener (name : string) (f : event -> unit)
   Platform.add_event_listener ~capture name (fun j -> f j)
 
 let key_ (ev : event) : string option = str_prop "key" ev
-let input_type (ev : event) : string =
-  Option.value (str_prop "inputType" ev) ~default:""
 
 let target (ev : event) : element option =
   match prop "target" ev with
@@ -930,11 +928,6 @@ let bool_prop (name : string) (j : Js.Json.t) : bool option =
       Option.bind (List.assoc_opt name kvs) Js.Json.decodeBoolean
   | _ -> None
 
-let payload_string (p : string) (name : string) : string option =
-  match (try Some (Js.Json.parseExn p) with _ -> None) with
-  | Some (Js.Json.JObject kvs) ->
-      Option.bind (List.assoc_opt name kvs) Js.Json.decodeString
-  | _ -> None
 
 let payload_num (p : string) (name : string) : float option =
   match (try Some (Js.Json.parseExn p) with _ -> None) with
@@ -1053,7 +1046,15 @@ let el_checked (el : element) : bool =
 
 (* Snapshot props — present when the host measured; 0 otherwise *)
 let el_scroll_top (el : element) : float =
-  Option.value (num_prop "scrollTop" el) ~default:0.
+  (* the host resolves the dom/accessibility id against its store index and
+     reads the live scroll machine — snapshot elements never carry scroll
+     state, and pscroll lookup often yields a bare ref handle anyway *)
+  match dom_id_of el with
+  | Some id when id <> "" -> (
+      match !Platform.scroll_top_of id with
+      | Some top -> top
+      | None -> Option.value (num_prop "scrollTop" el) ~default:0.)
+  | _ -> Option.value (num_prop "scrollTop" el) ~default:0.
 
 let el_scroll_height (el : element) : float =
   Option.value (num_prop "scrollHeight" el) ~default:0.
@@ -1065,16 +1066,25 @@ let el_offset_width (el : element) : float =
   let r = bounding_rect el in
   rect_width r
 
+(* Native snapshots do not ship scrollWidth; answering the visible width
+   keeps the portable truncation test false instead of lying. *)
+let el_scroll_width (el : element) : float =
+  match num_prop "scrollWidth" el with
+  | Some w -> w
+  | None -> el_offset_width el
+
+
 (* get_element_by_id keeps the ref-handle element shape live_ids used:
    {#ref, ref-id} resolves through the same dom-op/measure paths. When the
    id is already in the live snapshot tree the snapshot itself is richer —
    it carries the ancestors closest/query walks need, which the bare
    handle lacks. *)
 let by_id (id : string) : element option =
+  let els = !doc_elements_provider () in
   match
     List.find_opt
       (fun el -> dom_id_of el = Some id)
-      (!doc_elements_provider ())
+      els
   with
   | Some el -> Some el
   | None ->

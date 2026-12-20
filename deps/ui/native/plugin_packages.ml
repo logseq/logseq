@@ -738,9 +738,6 @@ let info_of_package disabled pkg =
     info_error = pkg.load_error;
   }
 
-let installed_infos () =
-  let disabled = read_prefs () in
-  List.map (info_of_package disabled) (scan ())
 
 (* ---------- shared theme-host hooks ---------- *)
 

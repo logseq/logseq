@@ -469,7 +469,6 @@ let notify_repo_switch repo =
   emit (Some repo)
 
 (* cljs trigger-rtc-start — manual start callers *)
-let trigger_start repo = emit (Some repo)
 
 (* cljs document-visibility-state watch ->
    :document-visible&rtc-not-running *)

@@ -2802,6 +2802,10 @@ let clipboard_value value =
 
 let clipboard_attrs = function Wire.Map attrs -> attrs | _ -> []
 
+type clipboard_payload =
+  | Clipboard_blocks of bool * Wire.t list
+  | Clipboard_embed of string
+
 let encode_block_clipboard ~repo ~cut blocks =
   Edn.to_string (Wire.Map
     [ Wire.kw "graph", Wire.String repo
@@ -2814,23 +2818,36 @@ let encode_block_clipboard ~repo ~cut blocks =
               else if clipboard_attr k && v <> Wire.Nil then Some (k, clipboard_value v)
               else None) (clipboard_attrs block))) blocks) ])
 
+let encode_embed_clipboard ~repo uuid =
+  Edn.to_string (Wire.Map
+    [ Wire.kw "graph", Wire.String repo
+    ; Wire.kw "embed-block?", Wire.Bool true
+    ; Wire.kw "blocks", Wire.Array
+        [ Wire.Map [ Wire.kw "block/uuid", Wire.Uuid uuid ] ] ])
+
 let decode_block_clipboard ~repo data =
   match Edn.parse data with
-  | packet when Wire.map_get_string packet "graph" = Some repo
-                && Wire.get packet "embed-block?" <> Some (Wire.Bool true) ->
+  | packet when Wire.map_get_string packet "graph" = Some repo ->
       let blocks = Wire.elems (Option.value ~default:Wire.Nil (Wire.get packet "blocks")) in
-      if blocks = [] || not (List.for_all (fun block ->
+      if Wire.get packet "embed-block?" = Some (Wire.Bool true) then
+        match blocks with
+        | [ block ] ->
+            (match Wire.get block "block/uuid" with
+             | Some (Wire.Uuid uuid) when Wire.is_canonical_uuid_string uuid ->
+                 Some (Clipboard_embed uuid)
+             | _ -> None)
+        | _ -> None
+      else if blocks = [] || not (List.for_all (fun block ->
           match Wire.get block "block/uuid", Wire.get block "block/title" with
           | Some (Wire.Uuid _), Some (Wire.String _) -> true
           | _ -> false) blocks) then None
       else
         let cut = Wire.get packet "op" = Some (Wire.Keyword "cut") in
-        Some (cut, List.map (fun block ->
-            Wire.Map (List.filter (fun (k, _) -> clipboard_attr k) (clipboard_attrs block))) blocks)
+        Some (Clipboard_blocks (cut, List.map (fun block ->
+            Wire.Map (List.filter (fun (k, _) -> clipboard_attr k) (clipboard_attrs block))) blocks))
   | _ | exception Edn.Parse_error _ -> None
 
-let block_clipboard ~repo ~cut roots =
-  let ids = List.filter_map (fun b -> b.Model.block_uuid) roots in
+let block_clipboard ~repo ~cut ids =
   let uuids = Wire.List (List.map (fun u -> Wire.Uuid u) ids) in
   let children_opts = Wire.Map (List.map (fun key -> Wire.kw key, Wire.Bool true)
       ["all?"; "children?"; "include-collapsed-children?"; "include-property-block?"]) in
@@ -2897,6 +2914,39 @@ let clipboard_action_current ?(strict_state = true) () =
             && epoch = !clipboard_action_epoch && S.ready ()
             && (not strict_state || S.value () == state)
 
+let save_embed_buffer uuid buffer =
+  if not (buffer_needs_save uuid buffer) then Js.Promise.resolve true
+  else
+    let* saved = Ops.save_pending_result (Ops.accept_save uuid buffer) in
+    Js.Promise.resolve (Option.is_some saved)
+
+let embed_marker uuid = "data-logseq-embed=\"" ^ uuid ^ "\""
+
+let copy_embed uuid =
+  let custom = Option.is_some (Ui_services.clipboard_read_blocks ()) in
+  if not (custom || Ui_services.clipboard_supports_html ()) then
+    Toast.warning (I18n.t "editor/cannot-copy-embed")
+  else match S.editing () with
+  | Some e when e.S.uuid = uuid && not (S.is_draft e) ->
+      let repo = Runtime.repo () in
+      let current = clipboard_action_current ~strict_state:false () in
+      let data = Subs_state.task_of_promise
+        (let* saved = save_embed_buffer uuid (live_buffer uuid) in
+         if not saved || not (current ()) then Js.Promise.reject Ui_task.Cancelled
+         else
+           let text = "[[" ^ uuid ^ "]]" in
+           let html = if custom then text
+             else "<span " ^ embed_marker uuid ^ ">" ^ text ^ "</span>" in
+           Js.Promise.resolve
+             { Ui_services.text; html; logseq = encode_embed_clipboard ~repo uuid })
+      in
+      let written = Ui_services.clipboard_write_blocks ~cut:false data in
+      ignore (Ui_task.bind (after_clipboard_write ~current written ignore) (fun () ->
+          Ui_task.bind data (fun content ->
+              if current () then S.clipboard := (if custom then None else Some content);
+              Ui_task.resolve ())))
+  | _ -> ()
+
 let cut_editing_text uuid =
   match S.editing () with
   | Some editing when editing.S.uuid = uuid && Option.is_some !S.active_frame ->
@@ -2939,7 +2989,16 @@ let write_selection_copy ?(capture = fun () -> ()) ?(edit_previous = true) ~plai
           (String.concat "\n" (List.map (fun b -> b.Model.block_title) blocks))
           (fun () -> S.clipboard := None))
       else
-        let data = block_clipboard ~repo:(Runtime.repo ()) ~cut blocks in
+        (* Moving a projected root must leave its source subtree in place. *)
+        let roots = List.filter_map (fun b -> b.Model.block_uuid) blocks in
+        let ids, cut_ids =
+          if S.selection_owner_scope snapshot.scope = snapshot.scope then
+            roots, snapshot.uuids
+          else
+            let placements = List.map (structural_uuid ~scope:snapshot.scope) roots in
+            placements, placements
+        in
+        let data = block_clipboard ~repo:(Runtime.repo ()) ~cut ids in
         let written = Ui_services.clipboard_write_blocks ~cut data in
         ignore (Ui_task.bind (after_clipboard_write ~current written ignore) (fun () ->
           Ui_task.bind data (fun content ->
@@ -2947,7 +3006,7 @@ let write_selection_copy ?(capture = fun () -> ()) ?(edit_previous = true) ~plai
                 S.clipboard := Some content;
                 if cut then
                   delete_selected_uuids ~edit_previous ~selected:snapshot.selection ~scope:snapshot.scope
-                    ~before snapshot.uuids);
+                    ~before cut_ids);
               Ui_task.resolve ())))
 
 let cut_block_text uuid =
@@ -3197,6 +3256,60 @@ let paste_context_current () =
   fun () ->
     context = action_context () && generation = !Runtime.load_gen && session_current ()
 
+(* Slash search has a DB id. A clipboard entry has a stable UUID that
+   must first be resolved in the destination graph. *)
+let insert_link host target =
+  let context = Runtime.model () in
+  let repo = Runtime.repo () in
+  let session_current = paste_context_current () in
+  let buffer = Option.map (fun _ -> live_buffer host) (S.editing ()) in
+  let current () =
+    session_current () && Ops.context_current context
+    && Option.for_all (fun before -> live_buffer host = before) buffer
+  in
+  let lookup () =
+    let* target_id = match target with
+      | `Id id -> Js.Promise.resolve (Some id)
+      | `Uuid uuid ->
+          let* block = Ops.fetch_block_by_uuid repo uuid in
+          Js.Promise.resolve (Option.bind block (fun b -> b.Model.block_db_id))
+    in
+    match target_id with
+    | None ->
+        if current () then Toast.warning (I18n.t "block/not-found-warning");
+        Js.Promise.resolve None
+    | Some _ -> Js.Promise.resolve target_id
+  in
+  ignore
+    (let* saved = match buffer with
+       | Some text -> save_embed_buffer host text
+       | None -> Js.Promise.resolve true
+     in
+     if not saved || not (current ()) then Js.Promise.resolve () else
+     let* target_id = lookup () |> Js.Promise.catch (fun error ->
+         Ui_services.log_error ("Embed lookup failed", error);
+         if current () then Toast.error (I18n.t "ui/save-changes-error");
+         Js.Promise.resolve None)
+     in
+     match target_id with
+     | Some id when current () ->
+         let owner = Ops.refresh_owner_for None in
+         let* result = Ops.apply_result_for ~current context
+           [ Ops.insert_blocks ~replace_empty_target:(Option.is_some buffer)
+               [ Ops.block_map ~title:"" ~link:id (Ui_services.env_random_uuid ()) ]
+               host ~sibling:true ] in
+         if Option.is_none result || not (current ()) then Js.Promise.resolve ()
+         else begin
+           S.set (fun st -> { st with S.editing = None });
+           Ops.refresh_via_delta ?owner result
+         end
+     | _ -> Js.Promise.resolve ())
+
+let insert_embed ~target_id =
+  match S.editing () with
+  | Some e when not (S.is_draft e) -> insert_link e.uuid (`Id target_id)
+  | _ -> ()
+
 (* The native Paste menu has no DOM paste event. Once its asynchronous
    clipboard read completes, replay the same structured paste pipeline a
    real paste event uses: internal block payloads stay trees, block-shaped
@@ -3409,7 +3522,11 @@ let paste_into_editor ~clipboard ev =
         | None -> paste_editor_text e.S.model ~text:clip_text ~html:clip_html
       in
       if text <> "" then splice_clipboard_text e.uuid text
-  | Some e, Some ((_, blocks) as copied) -> (
+  | Some e, Some (Clipboard_embed uuid) ->
+      ev.Ui_services.prevent_default ();
+      ev.Ui_services.stop_immediate ();
+      insert_link e.uuid (`Uuid uuid)
+  | Some e, Some (Clipboard_blocks (cut, blocks)) -> (
       match S.find e.uuid with
       | Some b ->
           ev.Ui_services.prevent_default ();
@@ -3423,7 +3540,7 @@ let paste_into_editor ~clipboard ev =
             && (not has_children || List.length blocks = 1)
           in
           ignore
-            (paste_copied_blocks copied e.uuid
+            (paste_copied_blocks (cut, blocks) e.uuid
                 ~sibling:(not has_children) ~replace_empty)
       | None -> ())
   | Some e, _ ->
@@ -3484,15 +3601,17 @@ let paste_blocks ~clipboard ev =
   | Some _ -> paste_into_editor ~clipboard ev
   | None -> (
       match clipboard with
-      | Some copied -> (
+      | Some payload ->
           ev.Ui_services.prevent_default ();
-          match selected_uuids () with
-          | _ :: _ as sel ->
-              ignore
-                (paste_copied_blocks copied
-                    (List.nth sel (List.length sel - 1))
-                    ~sibling:true ~replace_empty:false)
-          | [] -> ())
+          (match List.rev (selected_uuids ()) with
+           | [] -> ()
+           | uuid :: _ ->
+               let host = structural_uuid ~scope:(S.selection_scope ()) uuid in
+               match payload with
+               | Clipboard_embed target -> insert_link host (`Uuid target)
+               | Clipboard_blocks (cut, blocks) ->
+                   ignore (paste_copied_blocks (cut, blocks) host
+                             ~sibling:true ~replace_empty:false))
       | None ->
           paste_external ev
             ~text:(ev.Ui_services.clipboard_get "text/plain")
@@ -3500,17 +3619,28 @@ let paste_blocks ~clipboard ev =
 
 let paste_from_clipboard ~cached ev =
   let repo = Runtime.repo () in
-  let decode = decode_block_clipboard ~repo in
+  let text = ev.Ui_services.clipboard_get "text/plain" in
+  let decode data =
+    match decode_block_clipboard ~repo data with
+    | Some (Clipboard_embed uuid) when text <> "[[" ^ uuid ^ "]]" -> None
+    | payload -> payload
+  in
   let data = ev.Ui_services.clipboard_get "application/logseq" in
+  if data <> "" then paste_blocks ~clipboard:(decode data) ev
+  else
   let cached =
     Option.bind cached (fun content ->
-        if content.Ui_services.text = ev.Ui_services.clipboard_get "text/plain"
-        then decode content.logseq else None) in
-  match decode data, cached, Ui_services.clipboard_read_blocks () with
-  | Some _ as clipboard, _, _ | None, (Some _ as clipboard), _ ->
-      paste_blocks ~clipboard ev
-  | None, None, None -> paste_blocks ~clipboard:None ev
-  | None, None, Some read ->
+        if content.Ui_services.text <> text then None
+        else match decode content.logseq with
+          (* A later ordinary copy can have exactly the same plain text. *)
+          | Some (Clipboard_embed uuid)
+            when not (contains_sub (ev.Ui_services.clipboard_get "text/html") (embed_marker uuid)) ->
+              None
+          | payload -> payload) in
+  match cached, Ui_services.clipboard_read_blocks () with
+  | Some _ as clipboard, _ -> paste_blocks ~clipboard ev
+  | None, None -> paste_blocks ~clipboard:None ev
+  | None, Some read ->
       ev.Ui_services.prevent_default ();
       ev.Ui_services.stop_immediate ();
       let current = paste_context_current () in
@@ -3982,18 +4112,6 @@ let refresh_lines m (conduit : Edit_input.conduit) =
   | None -> m
 
 (* wrap the model selection with a markdown marker pair *)
-let wrap_selection uuid marker =
-  match edit_model uuid with
-  | Some m ->
-      let s, e = sel_span_of m in
-      let ml = String.length marker in
-      update_model uuid (fun _ ->
-          let inner = String.sub m.Edit_model.source s (e - s) in
-          let m' =
-            Edit_model.splice m s e (marker ^ inner ^ marker)
-          in
-          Edit_model.select m' ~anchor:(s + ml) ~focus:(e + ml))
-  | None -> ()
 
 (* arrow up/down inside editor -> move edit focus to neighbor block *)
 (* ArrowUp past the first block lands in the page title — cljs
@@ -4320,61 +4438,6 @@ let zoom_out () =
    current title into logseq.property/query, tag Query, clear title.
    /Advanced Query (advanced-query-steps): keep the title, create an
    empty query value block with display-type=code + code/lang=clojure. -- *)
-let run_query_command ~advanced =
-  match S.editing () with
-  | None -> ()
-  | Some e ->
-      let buf = live_buffer e.uuid in
-      let quuid = Ui_services.env_random_uuid () in
-      if advanced then (
-        S.set (fun st -> { st with S.editing = None });
-        ignore
-          (let* sop = Ops.save_block_parsed e.uuid buf in
-           let* () =
-             Ops.apply_and_refresh
-               [ sop
-               ; Ops.op "create-property-text-block"
-                   [ Wire.Uuid e.uuid
-                   ; Wire.Keyword "logseq.property/query"
-                   ; Wire.String ""
-                   ; Wire.Map
-                       [ Ops.kw "set-block-property?" (Wire.Bool true)
-                       ; Ops.kw "new-block-id" (Wire.Uuid quuid)
-                       ]
-                   ]
-               ; Ops.set_block_property e.uuid "block/tags"
-                   (Wire.Keyword "logseq.class/Query")
-               ; Ops.set_block_property quuid
-                   "logseq.property.node/display-type"
-                   (Wire.Keyword "code")
-               ; Ops.set_block_property quuid "logseq.property.code/lang"
-                   (Wire.String "clojure")
-               ]
-           in
-           Js.Promise.resolve ()))
-      else (
-        (* pin empty title so exit-edit does not flash the old text *)
-        S.override_title e.uuid "";
-        S.set (fun st -> { st with S.editing = None });
-        ignore
-          (let* sop = Ops.save_block_parsed e.uuid "" in
-           let* () =
-             Ops.apply_and_refresh
-               [ Ops.op "create-property-text-block"
-                   [ Wire.Uuid e.uuid
-                   ; Wire.Keyword "logseq.property/query"
-                   ; Wire.String buf
-                   ; Wire.Map
-                       [ Ops.kw "set-block-property?" (Wire.Bool true)
-                       ; Ops.kw "new-block-id" (Wire.Uuid quuid)
-                       ]
-                   ]
-               ; Ops.set_block_property e.uuid "block/tags"
-                   (Wire.Keyword "logseq.class/Query")
-               ; sop
-               ]
-           in
-           Js.Promise.resolve ()))
 
 (* -- upload asset (cljs handler/editor/assets.cljs
    db-based-save-assets!): write each file to pfs

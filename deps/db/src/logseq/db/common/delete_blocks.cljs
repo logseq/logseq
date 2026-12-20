@@ -3,7 +3,6 @@
   (:require [clojure.string :as string]
             [datascript.core :as d]
             [logseq.common.util :as common-util]
-            [logseq.common.util.block-ref :as block-ref]
             [logseq.common.util.page-ref :as page-ref]
             [logseq.db.common.entity-plus :as entity-plus]
             [logseq.db.frontend.entity-util :as entity-util]))
@@ -13,14 +12,7 @@
   (let [block-content (if (entity-util/asset? block)
                         ""
                         (:block/title block))]
-    (some-> ref-raw-title
-            (string/replace (re-pattern (common-util/format "(?i){{embed \\(\\(%s\\)\\)\\s?}}" (str (:block/uuid block))))
-                            block-content)
-
-            (string/replace (block-ref/->block-ref (str (:block/uuid block)))
-                            block-content)
-            (string/replace (page-ref/->page-ref (str (:block/uuid block)))
-                            block-content))))
+    (string/replace ref-raw-title (page-ref/->page-ref (str (:block/uuid block))) block-content)))
 
 (defn- build-retracted-tx
   [retracted-blocks extra-retract-ids skip-ref-title-rewrite?]

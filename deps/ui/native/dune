@@ -93,8 +93,6 @@
 (rule
  (copy ../src/core/menu_item.ml menu_item.ml))
 (rule
- (copy ../src/core/overlay.ml overlay.ml))
-(rule
  (copy ../subs/promise_ext.ml promise_ext.ml))
 (rule
  (copy ../src/core/str_util.ml str_util.ml))
@@ -115,6 +113,12 @@
 (rule
  (copy ../src/dialogs/ui_requests.ml ui_requests.ml))
 (rule
+ (copy ../src/sdk/sdk_util.ml sdk_util.ml))
+(rule
+ (copy ../src/sdk/sdk_write.ml sdk_write.ml))
+(rule
+ (copy ../src/blocks/comments.ml comments.ml))
+(rule
  (copy ../src/editor/block_drag_session.ml block_drag_session.ml))
 (rule
  (copy ../src/editor/block_parse.ml block_parse.ml))
@@ -129,13 +133,15 @@
 (rule
  (copy ../src/editor/edit_view.ml edit_view.ml))
 (rule
+ (copy ../src/editor/jump_state.ml jump_state.ml))
+(rule
+ (copy ../src/editor/property_navigation.ml property_navigation.ml))
+(rule
  (copy ../src/editor/editor_actions.ml editor_actions.ml))
 (rule
  (copy ../src/editor/editor_commands.ml editor_commands.ml))
 (rule
  (copy ../src/editor/editor_cmds.ml editor_cmds.ml))
-(rule
- (copy ../src/editor/editor_embed.ml editor_embed.ml))
 (rule
  (copy ../src/editor/editor_keys.ml editor_keys.ml))
 (rule
@@ -282,6 +288,21 @@
  (copy ../src/sidebar/right_sidebar_view.ml right_sidebar_view.ml))
 (rule
  (copy ../src/sidebar/sidebar_state.ml sidebar_state.ml))
+(rule
+ (copy ../src/layout/layout_model.ml layout_model.ml))
+
+(rule
+ (copy ../src/layout/layout_json.ml layout_json.ml))
+
+(rule
+ (copy ../src/layout/layout_state.ml layout_state.ml))
+
+(rule
+ (copy ../src/layout/pane_items.ml pane_items.ml))
+
+(rule
+ (copy ../src/layout/layout_view.ml layout_view.ml))
+
 (rule
  (copy ../src/toasts/toast.ml toast.ml))
 (rule

@@ -63,6 +63,26 @@ let get_block_refs db (id : entity_id) : entity list =
 
 (* ---------- deps/db/test/logseq/db/common/delete_blocks_test.cljs ---------- *)
 
+let test_delete_rewrites_only_node_references () =
+  let open Db_test_util in
+  let conn = create_conn_with_blocks ~pages_and_blocks:
+    [ { page = { default_page with pg_title = Some "Page" };
+        blocks = List.map (fun title -> { default_block with b_title = Some title })
+          ["Target"; "Source"] } ] () in
+  let find title = Option.get (find_block_by_content (db_of conn) title) in
+  let target = find "Target" and source = find "Source" in
+  let uuid = Option.get (Ldb.uuid_value target "block/uuid") in
+  let literal = Printf.sprintf "((%s)) {{embed ((%s))}}" uuid uuid in
+  let title = Printf.sprintf "[[%s]] %s [[%s]]" uuid literal uuid in
+  ignore (Datascript.transact_conn conn
+    [ Add (Entity_id source.id, "block/title", String title);
+      Add (Entity_id source.id, "block/refs", ref_of target) ]);
+  let tx = [retract_entity target.id] in
+  ignore (Datascript.transact_conn conn (tx @ update_refs_history (db_of conn) tx));
+  let result = ent_of_ref_exn (db_of conn) (Entity_id source.id) in
+  check "only bracketed node references are rewritten on deletion"
+    (Ldb.string_value result "block/title" = Some ("Target " ^ literal ^ " Target"))
+
 (* (deftest delete-blocks-removes-reactions ...) *)
 let test_delete_blocks_removes_reactions () =
   let open Db_test_util in
@@ -1194,7 +1214,8 @@ let test_scheduled_deadline_range_tz_fixtures () =
     [ 540; 120; -240; -720; 0 ]
 
 let cases : unit Alcotest.test_case list =
-  [ Alcotest.test_case "delete-blocks-removes-reactions" `Quick test_delete_blocks_removes_reactions;
+  [ Alcotest.test_case "delete-rewrites-only-node-references" `Quick test_delete_rewrites_only_node_references;
+    Alcotest.test_case "delete-blocks-removes-reactions" `Quick test_delete_blocks_removes_reactions;
     Alcotest.test_case "delete-blocks-expands-property-value-children" `Quick test_delete_blocks_expands_property_value_children;
     Alcotest.test_case "delete-blocks-removes-history-with-ref-value" `Quick test_delete_blocks_removes_history_with_ref_value;
     Alcotest.test_case "property-history-block-updates-are-kept" `Quick test_property_history_block_updates_are_kept;

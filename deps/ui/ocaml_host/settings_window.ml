@@ -1,4 +1,4 @@
-(* The parent owns the desktop server. Only switch values
+(* The parent owns the desktop server. Only status, switch values
    and commands cross the pipe. Preferences stay in the locked profile. *)
 
 type child = { pid : int; repo : string; control : Unix.file_descr }
@@ -77,7 +77,7 @@ let update_window command =
   | _ -> ()
 
 let switch_state (state : Ui_services.server_state) =
-  Printf.sprintf "@server:%b:%b" state.server_feature_enabled state.server_mcp_enabled
+  Printf.sprintf "@server:%b:%b:%s" state.server_feature_enabled state.server_mcp_enabled state.server_status
 
 let server () = Option.get (Ui_services.desktop_server ())
 
@@ -111,7 +111,9 @@ let spawn ?(prepare = false) ~activate ~prepare_pipe repo =
           (match String.split_on_char ':' command with
            | ["settings"; "recording"; active] -> recording := bool_of_string active
            | ["settings"; "http"; value] ->
-               (server ()).server_set_feature_enabled (bool_of_string value)
+               let service = server () in
+               service.server_set_feature_enabled (bool_of_string value);
+               Option.iter Settings_server_view.notify_error (service.server_get_state ()).server_error
            | ["settings"; "mcp"; value] ->
                (match (server ()).server_set_mcp_enabled (bool_of_string value) with
                 | Ok () -> ()
@@ -168,9 +170,9 @@ let install ~accessory_enabled ~prepare_pipe ~raise_window ~quit ~control =
     Settings_state.open_window := Some visit;
     read_lines stdin ~closed:quit ~line:(fun command ->
       match String.split_on_char ':' command with
-      | ["@server"; http; mcp] ->
+      | ["@server"; http; mcp; status] ->
           Native_server_control.receive_switches control
-            ~http:(bool_of_string http) ~mcp:(bool_of_string mcp)
+            ~http:(bool_of_string http) ~mcp:(bool_of_string mcp) ~status
       | ["@server-error"] -> Toast.error (I18n.t "ui/save-changes-error")
       | ["@shortcuts"] ->
           Platform_native.with_state_lock Platform_native.reload_state_unlocked;

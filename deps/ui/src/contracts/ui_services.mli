@@ -138,6 +138,7 @@ type uri = { encode_component : string -> string }
 type block_clipboard = { text : string; html : string; logseq : string }
 
 type clipboard = {
+  supports_html : bool;
   copy : string -> unit;
   write_text : string -> unit Ui_task.t;
   write_blocks : cut:bool -> block_clipboard Ui_task.t -> unit Ui_task.t;
@@ -276,6 +277,11 @@ type el = {
   set_scroll_top : float -> unit;
   scroll_height : unit -> float;
   client_height : unit -> float;
+  (* Rendered content width including the clipped overflow — the DOM
+     scrollWidth. Hosts without a measurable overflow (native snapshots)
+     answer the visible width, so `scroll_width > offset_width` is the
+     portable truncation test. *)
+  scroll_width : unit -> float;
   id : unit -> string;
   tag : unit -> string;
   editable : unit -> bool;
@@ -442,6 +448,7 @@ val uri_encode_component : string -> string
 val clipboard_copy : string -> unit
 val clipboard_write_text : string -> unit Ui_task.t
 val clipboard_write_blocks : cut:bool -> block_clipboard Ui_task.t -> unit Ui_task.t
+val clipboard_supports_html : unit -> bool
 val clipboard_read_blocks : unit -> (unit -> string option Ui_task.t) option
 val clipboard_read_text : unit -> string Ui_task.t
 val session_get : string -> string option

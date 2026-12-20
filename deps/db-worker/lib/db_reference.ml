@@ -33,6 +33,27 @@ let child_ids db parent_eid : entity_id list =
   List.of_seq (datoms db Avet ~a:"block/parent" ~v:(Ref parent_eid) ())
   |> List.map (fun (d : datom) -> d.e)
 
+(* Follow the reverse of the rendered tree, including placements on other
+   pages. Existing graphs can contain cycles and repeated placements. *)
+let rendering_ancestors db roots =
+  let seen = ref IdSet.empty and placements = ref IdSet.empty in
+  let pending = Queue.create () in
+  let enqueue id =
+    if not (IdSet.mem id !seen) then (
+      seen := IdSet.add id !seen;
+      Queue.add id pending)
+  in
+  List.iter enqueue roots;
+  while not (Queue.is_empty pending) do
+    let id = Queue.take pending in
+    Option.iter enqueue (datom_v db id "block/parent");
+    datoms db Avet ~a:"block/link" ~v:(Ref id) ()
+    |> Seq.iter (fun (d : datom) ->
+         placements := IdSet.add d.e !placements;
+         enqueue d.e)
+  done;
+  !seen, !placements
+
 (* own-refs = direct :block/refs + implicit :block/page *)
 let own_refs db eid : IdSet.t =
   let direct = datom_vs db eid "block/refs" in

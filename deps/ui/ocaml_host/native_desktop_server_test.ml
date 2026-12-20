@@ -203,7 +203,7 @@ let test_server_control () =
          ; server_token_value = "control-token"
          } ])
     "server control did not persist token metadata";
-  Native_server_control.receive_switches control ~http:true ~mcp:false;
+  Native_server_control.receive_switches control ~http:true ~mcp:false ~status:"running";
   let service = Option.get (Ui_services.desktop_server ()) in
   check (service.server_set_mcp_enabled true = Ok ()) "could not enable MCP";
   let state = Native_server_control.get_state control in
@@ -231,6 +231,23 @@ let test_server_control () =
   check
     ((Native_server_control.get_state control).server_status = "closed")
     "server control did not publish closed state";
+  service.server_set_feature_enabled true;
+  let enabled = service.server_get_state () in
+  check (enabled.server_feature_enabled && enabled.server_status = "running"
+         && not enabled.server_autostart && enabled.server_tokens = [token])
+    "Enabling HTTP should start the listener without changing launch preferences or tokens";
+  service.server_set_feature_enabled false;
+  let disabled = service.server_get_state () in
+  check (not disabled.server_feature_enabled && disabled.server_status = "closed")
+    "Disabling HTTP should stop the listener";
+  check (service.server_set_mcp_enabled false = Ok ()
+         && (service.server_get_state ()).server_status = "closed")
+    "Disabling MCP should leave a stopped listener closed";
+  check (service.server_set_mcp_enabled true = Ok ()) "could not enable MCP with HTTP off";
+  let mcp = service.server_get_state () in
+  check (mcp.server_feature_enabled && mcp.server_mcp_enabled && mcp.server_status = "running"
+         && not mcp.server_autostart && mcp.server_tokens = [token])
+    "Enabling MCP should start HTTP without changing launch preferences or tokens";
   Native_server_control.shutdown ();
   pass "server control lifecycle and config"
 

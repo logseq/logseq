@@ -624,6 +624,23 @@ let test_left_sidebar () =
     (body_inert favorite true && body_inert recent false);
   ignore (collapse_group "favorites");
   at_least "text:\"Fav Page\"" 1;
+  (* keyboard activation wiring: pressable rows join the tab order and
+     carry either their page ref or a registered action key, and page
+     titles expose the full title for the hover truncation measurement *)
+  check "favorite row joins the tab order"
+    (List.exists (fun n -> attr_val n "tabindex" = Some "0") fav_items);
+  check "favorite row exposes its page ref for keyboard activation"
+    (subtree_contains (List.hd fav_items)
+       (fun c -> attr_val c "data-lp-ref" = Some "fav-u"));
+  check "page title carries the full title for truncation measurement"
+    (subtree_contains (List.hd fav_items)
+       (fun c -> has_tok c "page-title" && attr_val c "data-full-title" = Some "Fav Page"));
+  let nav_rows = find_where (fun n -> has_tok n "journals-nav") in
+  check "journals nav row joins the tab order with a registered action"
+    (List.exists
+       (fun n ->
+         attr_val n "tabindex" = Some "0" && attr_val n "data-kb-action" <> None)
+       nav_rows);
   let favorites = Runtime.signal_get st.favorites and recents = Runtime.signal_get st.recents in
   let raw = "Issue [[676180f4-046e-4772-89a6-74b000000000]]" in
   let pages = Sidebar_state.pages_of_wire (W.Array [
@@ -1081,6 +1098,7 @@ let test_render_libs_dom () =
    | f :: _ ->
        attr_eq "yt iframe src" f "src"
          "https://www.youtube.com/embed/7xTGNNLPyMI?enablejsapi=1&origin=http%3A%2F%2Flocalhost&start=30";
+       attr_eq "yt iframe in an isolated document" f "credentialless" "";
        attr_eq "yt iframe allowfullscreen" f "allowfullscreen" "";
        attr_eq "yt iframe referrer policy" f "referrerpolicy"
          "strict-origin-when-cross-origin"
@@ -1138,6 +1156,7 @@ let test_embed_parity () =
        "https://www.loom.com/embed/e5b8c04bca094dd8a56e76b64085464f");
   (match find_where (fun n -> has_tok n "tweet-embed") with
    | n :: _ ->
+       attr_eq "tweet iframe in an isolated document" n "credentialless" "";
        attr_eq "tweet src" n "src"
          "https://platform.twitter.com/embed/Tweet.html?id=1593969270893658112"
    | [] -> check "tweet iframe" false);

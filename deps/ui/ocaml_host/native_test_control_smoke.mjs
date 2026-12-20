@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createConnection } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -219,6 +220,12 @@ if (settings) {
     await request('key', {key: 'Escape'});
     await until('the recorder to close', async () => !(await nodes({kind: 'popover'})).length);
   }
+  await request('click', {target: {identifier: 'general'}});
+  await request('key', {key: 'Escape', modifiers: ['Shift']});
+  await request('wait');
+  assert.equal((await nodes(heading)).length, 1);
+  await request('key', {key: 'Escape'});
+  await until('Escape to close Settings', () => !existsSync(socketPath));
   console.log('Native settings window, nested dialogs, navigation and search passed');
   process.exit(0);
 }
@@ -244,8 +251,14 @@ const editor = await until('the block editor to receive focus', async () => {
   const { nodes } = await request('tree', { target: { kind: 'extension:logseq-editor' } });
   return nodes.some(node => node.focused) && editing;
 });
-const marker = 'native semantic smoke λ';
 assert.equal(editor.text, '', 'Run the smoke client with a fresh isolated graph');
+await request('type', {text: 'A plain mention of Preview example'});
+await request('key', {key: 'Return'});
+const linked = await until('the second journal block', async () => {
+  const {editing} = await request('state');
+  return editing && editing.uuid !== editor.uuid && editing;
+});
+const marker = 'native semantic smoke λ [[Preview example]]';
 await request('type', { text: marker });
 const typed = await until('the committed editor text', async () => {
   const { editing } = await request('state');
@@ -257,10 +270,60 @@ await request('wait', { afterFrame: closed.frame });
 const saved = await until('the edited title in the journal model', async () => {
   const state = await request('state');
   const updated = state.journals.find(page => page.uuid === journal.uuid);
-  const block = updated && findBlock(updated.blocks, editor.uuid);
+  const block = updated && findBlock(updated.blocks, linked.uuid);
   return !state.editing && block?.title === marker && block;
 });
 console.log(JSON.stringify({ block: saved.uuid, title: saved.title, caret: typed.caret }));
+
+const link = {kind: 'link', text: 'Preview example'};
+await until('the page link', async () => (await nodes(link)).length);
+await request('click', {target: link});
+const targetPage = await until('the linked page', async () => (await request('state')).page);
+await request('wait');
+const collapsed = {identifier: 'view-tab-urefs'};
+await until('collapsed unlinked references', async () => (await nodes(collapsed)).length);
+const add = (await nodes({label: 'Add new view'})).at(-1);
+await request('click', {target: {id: add.id}});
+const newViews = () => nodes({kind: 'button', label: 'New view'});
+await until('a new unlinked view', async () => (await newViews()).length === 1);
+await request('navigate', {path: '#/journals'});
+await until('the journal', async () => !(await request('state')).page && (await nodes(link)).length);
+await request('click', {target: link});
+await until('the collapsed section after reopening', async () => (await nodes(collapsed)).length);
+await request('click', {target: collapsed});
+await until('the saved unlinked view', async () => (await newViews()).length === 1);
+await request('activate', {target: {parentBlockUuid: targetPage.uuid}});
+const editing = await until('the page editor', async () => (await request('state')).editing);
+await request('wait');
+await request('click', {target: {identifier: 'editor-edit-block-' + editing.uuid}});
+const prefix = i => 'Preview row ' + i + ' with a link ';
+const suffix = i => ' and a long ending '.repeat(4) + i;
+const longRow = i => prefix(i) + 'https://example.org/' + 'segment/'.repeat(7) + suffix(i);
+for (let i = 0; i < 18; i++) {
+  if (i) await request('key', {key: 'Return'});
+  if (i === 1) await request('key', {key: 'Tab'});
+  await request('wait');
+  await request('type', {text: longRow(i)});
+  await until('the wrapped block', async () => (await request('state')).editing?.text === longRow(i));
+}
+await request('key', {key: 'Escape'});
+await request('wait');
+await request('navigate', {path: '#/journals'});
+const ref = await until('the journal link', async () => !(await request('state')).page && (await nodes(link))[0]);
+const scale = (await nodes({identifier: 'head'}))[0].rect.height / 48;
+const move = ({rect}, dy) => request('scroll', {
+  x: (rect.x + rect.width / 2) / scale, y: (rect.y + rect.height / 2) / scale, dy,
+});
+await move(ref, 0);
+const card = await until('the page preview', async () => (await nodes({kind: 'popover'}))[0]);
+await request('wait');
+const row = async i => (await nodes({text: prefix(i)}))[0]?.rect;
+const [end] = await nodes({text: suffix(1)});
+assert.ok(end.rect.y + end.rect.height <= (await row(2)).y, 'Wrapped preview rows must not overlap');
+await move(card, -100);
+await until('the final preview row', () => row(17));
+await request('key', {key: 'Escape'});
+await until('the preview to close', async () => !(await nodes({kind: 'popover'})).length);
 
 for (const name of ['config.edn', 'custom.css', 'config.edn']) {
   const file = 'logseq/' + name;

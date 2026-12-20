@@ -870,6 +870,7 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
             (Ui_services.dom_active_element ()) in
         if mod_key then
           S.open_search_sidebar st
+        else if ev.Svs.alt && not ev.Svs.shift then S.run_highlighted_tab st
         else if ev.Svs.shift then S.run_highlighted_sidebar st
         else S.run_highlighted st;
         (* Master runs the result action and allows the focused button's

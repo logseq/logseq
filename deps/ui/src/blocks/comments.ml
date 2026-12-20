@@ -11,7 +11,6 @@ open Promise_ext
 open Lui_elements
 
 module S = Editor_state
-module D = Web_dom
 module W = Wire
 module U = I18n
 
@@ -77,28 +76,29 @@ let add_comment () =
 
 (* ---- view ---- *)
 
-let editing_sig uuid =
+(* the editing session scope follows the tree the click happened in
+   (scope_of_uuid) — "main" or "sidebar" — and the surface mount must
+   follow it: a hardcoded scope is rejected by Editor_surface's accepts
+   and the editor paints blank *)
+let editing_scope_sig uuid =
   Signal.map
     (fun e ->
       match e with
-      | Some e -> e.S.uuid = uuid
-      | None -> false)
+      | Some e when e.S.uuid = uuid -> Some e.S.scope
+      | _ -> None)
     (S.editing_sig ())
-
-(* the shared edit surface — same logseq-editor mount as block rows;
-   comment-area titles edit in the main scope *)
-let title_editor_el uuid : t = Editor_surface.mount uuid "main"
 
 (* cljs comments-area-title-view: the label swaps for the block editor
    while the area's title is being edited *)
 let title_cell uuid (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   (reactive
-    (fun editing ->
-      if editing then
-        box ~key:("cte-" ^ uuid) ~style_class:"ls-comments-title-editor"
-          [ title_editor_el uuid ]
-      else
+    (fun editing_scope ->
+      match editing_scope with
+      | Some scope ->
+        box ~key:("cte-" ^ scope ^ "-" ^ uuid) ~style_class:"ls-comments-title-editor"
+          [ Editor_surface.mount uuid scope ]
+      | None ->
         (* data-area-uuid dropped — the direct on_press below covers the
            action; the delegated editor_keys lookup now no-ops *)
         Ui_components.button ~variant:`ghost ~key:("clab-" ^ uuid)
@@ -110,7 +110,7 @@ let title_cell uuid (b : Model.block) : t =
                block; the standard editor machinery mounts the surface *)
             Editor_actions.enter_edit uuid 0)
           [])
-    (Logseq_el.own ctx (editing_sig uuid))))
+    (Logseq_el.own ctx (editing_scope_sig uuid))))
 
 let comment_row uuid (b : Model.block) : t =
   box ~key:("crw-" ^ uuid) ~style_class:"ls-comment-row"

@@ -654,9 +654,6 @@ let media_size_props ~width ~height =
   [ "width", Lui_protocol.StringValue (Printf.sprintf "%dpx" width)
   ; "height", Lui_protocol.StringValue (Printf.sprintf "%dpx" height) ]
 
-let media_props (b : Model.block) video =
-  let width, height = media_dimensions b video in
-  media_size_props ~width ~height
 
 (* The native host positions modal surfaces. Width and height viewport
    properties size a dialog while preserving that placement. *)

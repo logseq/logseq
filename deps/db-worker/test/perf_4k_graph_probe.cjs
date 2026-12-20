@@ -122,17 +122,19 @@ let port = opts.attach;
 let daemon = null;
 
 async function invoke(method, args) {
-  const res = await fetch(`http://127.0.0.1:${port}/v1/invoke`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ method, argsTransit: writer.write(args) }),
-  });
-  const body = await res.json().catch(() => null);
-  if (!res.ok || !body || body.ok === false) {
-    const msg = body && body.error ? JSON.stringify(body.error) : `HTTP ${res.status}`;
-    throw new Error(`${method}: ${msg}`);
+  const res = await fetch(
+    `http://127.0.0.1:${port}/v1/invoke?method=${encodeURIComponent(method)}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/transit+json" },
+      body: writer.write(args),
+    }
+  );
+  const body = await res.text();
+  if (!res.ok) {
+    throw new Error(`${method}: HTTP ${res.status} ${body}`);
   }
-  return reader.read(body.resultTransit);
+  return reader.read(body);
 }
 
 const q = (query, ...inputs) => invoke("thread-api/q", [opts.repo, [query, ...inputs]]);
