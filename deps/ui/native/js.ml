@@ -362,6 +362,9 @@
   end
 
   module String = struct
+    (* no ICU in the native runtime: NFC/NFD forms pass through unchanged,
+       matching what the ported sdk twin already shipped *)
+    let normalize ?form:_ value = value
     let toLowerCase value =
       let module Unicode = Codemirror_unicode in
       let text = match Unicode.Utf16.of_utf8 value with

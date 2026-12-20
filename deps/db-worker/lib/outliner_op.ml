@@ -358,6 +358,18 @@ let prepare_input_block conn parse_options block =
   let tags = Option.fold ~none:[] ~some:Clj_value.coll_items (Block_map.attr_value parsed "block/tags") in
   Block_map.put parsed "block/tags" (Vector (Common_util.distinct_by Fun.id (explicit_tags @ tags)))
 
+let would_create_embed_cycle db host blocks =
+  let ancestors = lazy (fst (Db_reference.rendering_ancestors db [host])) in
+  List.exists (fun block ->
+      let target =
+        match Block_map.int_attr block "block/link" with
+        | Some id -> Some id
+        | None -> Option.bind (Outliner_core.block_link_uuid block)
+                    (fun uuid -> entid_ref db (Lookup_ref ("block/uuid", Uuid uuid)))
+      in
+      Option.exists (fun id -> Db_reference.IdSet.mem id (Lazy.force ancestors)) target)
+    blocks
+
 (* apply-insert-blocks-op! *)
 let apply_insert_blocks_op ~prepared conn (blocks : Wire.t list)
     (target_block_id : Wire.t) (opts : Wire.t) : Wire.t option =
@@ -370,17 +382,21 @@ let apply_insert_blocks_op ~prepared conn (blocks : Wire.t list)
       raise (Invalid_outliner_op "insert-blocks-input target does not exist")
   | None -> None
   | Some target_block ->
-      (* Planned trees already contain resolved references. Parsing again
-         would turn literal tags into additional references. *)
-      let prepare = if refs_resolved then Fun.id else attach_title_page_refs conn in
-      let blocks = List.map (fun b -> prepare (block_map_of_wire b)) blocks in
-      let target_bm = Block_map.of_entity target_block in
-      let insert_opts = insert_opts_of opts in
-      let r =
-        Outliner_core.insert_blocks_conn conn blocks target_bm
-          insert_opts (block_map_of_wire opts)
-      in
-      Option.map (fun (r, bms) -> Outliner_core.insert_blocks_result_map r bms) r
+      let blocks = List.map block_map_of_wire blocks in
+      if would_create_embed_cycle db target_block.id blocks then
+        Some (Wire.Map [Wire.Keyword "embed-cycle?", Wire.Bool true])
+      else
+        (* Planned trees already contain resolved references. Parsing again
+           would turn literal tags into additional references. *)
+        let prepare = if refs_resolved then Fun.id else attach_title_page_refs conn in
+        let blocks = List.map prepare blocks in
+        let target_bm = Block_map.of_entity target_block in
+        let insert_opts = insert_opts_of opts in
+        let r =
+          Outliner_core.insert_blocks_conn conn blocks target_bm
+            insert_opts (block_map_of_wire opts)
+        in
+        Option.map (fun (r, bms) -> Outliner_core.insert_blocks_result_map r bms) r
 
 (* template-children-blocks — cljs takes rest of get-block-and-children
    (children only); the first child carries

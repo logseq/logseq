@@ -1020,7 +1020,7 @@ let pagebar_slots_el (page : Model.page) : t =
 (* cljs collapsed unlinked head: no .ls-view-head wrapper — .views
    (tab text, no count) + a visible add-view + directly under
    .ls-foldable-header *)
-let unlinked_head_collapsed key : t =
+let unlinked_head_collapsed key ~on_open ~on_add : t =
   row ~key:(key ^ "-views") ~gap:8 ~cross:`center ~style_class:"views"
     [ Ui_components.with_props [Ui_components.Prop.font_size "0.875rem"]
       (Ui_components.button ~key:"uvt" ~variant:`ghost ~size:`sm
@@ -1028,11 +1028,13 @@ let unlinked_head_collapsed key : t =
         ~text:(I18n.t "view/unlinked-references")
         ~style_class:"as-text"
         ~accessibility_identifier:("view-tab-" ^ key)
+        ~on_press:(fun _ -> on_open ())
         [])
     ; Ui_components.button ~text:"" ~key:"uva" ~variant:`ghost ~size:`sm
         ~width:24 ~height:24 ~min_width:24 ~min_height:24 ~padding:0
         ~label:(I18n.t "view/add-new-view")
         ~style_class:"as-text"
+        ~on_press:(fun _ -> on_add ())
         [icon ~name:(`app "plus") ~point_size:15 []]
     ]
 
@@ -1048,7 +1050,7 @@ let unlinked_references_view (m : Model.t) : t =
       | Some uuid -> Lui_elements.scoped (fun ctx ->
           let kind = Views_state.KUnlinkedRefs and owner = Wire.Uuid uuid in
           let opening = ref false in
-          let open_refs () =
+          let open_refs ~create () =
             if not !opening then begin
               opening := true;
               let repo = Runtime.repo () and route = Runtime.route () in
@@ -1063,7 +1065,7 @@ let unlinked_references_view (m : Model.t) : t =
               let open Promise_ext in
               ignore (let* prepared = Views_view.prepare ~current ~kind ~owner in
                 if current () then begin
-                  Views_view.publish_prepared ~repo ~route [prepared];
+                  Views_view.publish_prepared ~repo ~route [{prepared with create_on_mount = create}];
                   Runtime.send Action.Unlinked_toggle_open
                 end;
                 opening := false;
@@ -1078,8 +1080,10 @@ let unlinked_references_view (m : Model.t) : t =
                              Views_view.route_view ~virtualize:false ~kind ~owner
                            else
                              foldable_title "urefs-t" ~collapsed:true
-                               ~on_click:open_refs
-                               (unlinked_head_collapsed "urefs"))
+                               ~on_click:(open_refs ~create:false)
+                               (unlinked_head_collapsed "urefs"
+                                  ~on_open:(open_refs ~create:false)
+                                  ~on_add:(open_refs ~create:true)))
                         ]
                     ]
                 ]

@@ -183,6 +183,7 @@ type uri = { encode_component : string -> string }
 type block_clipboard = { text : string; html : string; logseq : string }
 
 type clipboard = {
+  supports_html : bool;
   copy : string -> unit;
   write_text : string -> unit Ui_task.t;
   write_blocks : cut:bool -> block_clipboard Ui_task.t -> unit Ui_task.t;
@@ -353,6 +354,7 @@ type el = {
   set_scroll_top : float -> unit;
   scroll_height : unit -> float;
   client_height : unit -> float;
+  scroll_width : unit -> float;
   id : unit -> string;
   tag : unit -> string;
   editable : unit -> bool;
@@ -564,6 +566,7 @@ let uri_encode_component s = (get ()).uri.encode_component s
 let clipboard_copy s = (get ()).clipboard.copy s
 let clipboard_write_text s = (get ()).clipboard.write_text s
 let clipboard_write_blocks ~cut data = (get ()).clipboard.write_blocks ~cut data
+let clipboard_supports_html () = (get ()).clipboard.supports_html
 let clipboard_read_blocks () = (get ()).clipboard.read_blocks
 let clipboard_read_text () = (get ()).clipboard.read_text ()
 let session_get k = (get ()).session.get k

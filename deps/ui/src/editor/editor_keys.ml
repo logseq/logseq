@@ -134,11 +134,6 @@ let ac_owned_key = function
    forward/backward-word) — pure Edit_model transforms returned to
    the keymap; buffer publishing happens in apply_input -- *)
 
-let is_word_char c =
-  (c >= 'a' && c <= 'z')
-  || (c >= 'A' && c <= 'Z')
-  || (c >= '0' && c <= '9')
-  || c = '_' || Char.code c > 127
 
 let word_separator = function ' ' | '\n' -> true | _ -> false
 
@@ -389,11 +384,7 @@ let insert_autopair (m : Edit_model.t) text =
           else if text = "`" && pos < String.length m.source
                   && m.source.[pos] = '`' && prev <> '`' then
             Edit_model.select m ~anchor:(pos + 1) ~focus:(pos + 1)
-          else begin
-            if text = "(" && prev = '(' && not selected_nonblank then
-              Toast.warning (I18n.t "editor/reference-node-use-page-ref");
-            pair closer
-          end
+          else pair closer
 
 (* paste clipboard text into the editing block at the caret as a single
    block (cljs editor/paste-text-in-one-block-at-point) *)
@@ -447,7 +438,7 @@ let nav r =
 let run_cid = Cmdk_state.dispatch_id
 
 (* editor/follow-link: the link construct around the caret — [[title]],
-   ((uuid)), [text](url) or a bare http(s):// token *)
+   [text](url) or a bare http(s):// token *)
 let link_at_caret buf pos =
   let n = String.length buf in
   let index_from pat from =
@@ -484,39 +475,36 @@ let link_at_caret buf pos =
   match between "[[" "]]" with
   | Some t when t <> "" -> Some (`Page t)
   | _ -> (
-      match between "((" "))" with
-      | Some u when u <> "" -> Some (`Uuid u)
+      let md =
+        match rindex "[" pos with
+        | o when o < 0 -> None
+        | o -> (
+            let p_open = index_from "](" o in
+            if p_open >= 0 && pos <= index_from ")" p_open + 1 then
+              let c = index_from ")" (p_open + 2) in
+              if c >= 0 then
+                Some (String.sub buf (p_open + 2) (c - p_open - 2))
+              else None
+            else None)
+      in
+      match md with
+      | Some u when u <> "" -> Some (`Url u)
       | _ -> (
-          let md =
-            match rindex "[" pos with
-            | o when o < 0 -> None
-            | o -> (
-                let p_open = index_from "](" o in
-                if p_open >= 0 && pos <= index_from ")" p_open + 1 then
-                  let c = index_from ")" (p_open + 2) in
-                  if c >= 0 then
-                    Some (String.sub buf (p_open + 2) (c - p_open - 2))
-                  else None
-                else None)
-          in
-          match md with
-          | Some u when u <> "" -> Some (`Url u)
-          | _ -> (
-              let is_break c = c = ' ' || c = '\n' || c = '\t' in
-              let l = ref pos and r = ref pos in
-              while !l > 0 && not (is_break buf.[!l - 1]) do
-                decr l
-              done;
-              while !r < n && not (is_break buf.[!r]) do
-                incr r
-              done;
-              let tok = String.sub buf !l (!r - !l) in
-              if
-                String.length tok > 8
-                && (String.sub tok 0 7 = "http://"
-                   || String.sub tok 0 8 = "https://")
-              then Some (`Url tok)
-              else None)))
+          let is_break c = c = ' ' || c = '\n' || c = '\t' in
+          let l = ref pos and r = ref pos in
+          while !l > 0 && not (is_break buf.[!l - 1]) do
+            decr l
+          done;
+          while !r < n && not (is_break buf.[!r]) do
+            incr r
+          done;
+          let tok = String.sub buf !l (!r - !l) in
+          if
+            String.length tok > 8
+            && (String.sub tok 0 7 = "http://"
+               || String.sub tok 0 8 = "https://")
+          then Some (`Url tok)
+          else None))
 
 let follow_link (m : Edit_model.t) ~sidebar =
   match link_at_caret m.Edit_model.source m.Edit_model.caret with
@@ -529,12 +517,6 @@ let follow_link (m : Edit_model.t) ~sidebar =
         | Some sst -> Sidebar_state.open_ref sst t
         | None -> ())
       else ignore (nav (Model.Page t))
-  | Some (`Uuid u) ->
-      if sidebar then (
-        match !Sidebar_state.st_ref with
-        | Some sst -> Sidebar_state.open_uuid sst u
-        | None -> ())
-      else ignore (nav (Model.Block_zoom u))
   | Some (`Url u) -> Ui_services.env_open_url u
   | None -> ()
 
@@ -683,6 +665,17 @@ let zoom_in_binding_live () =
         bindings
   | _ -> false
 
+let between_code_fences (m : Edit_model.t) =
+  not (Edit_model.has_selection m)
+  && Str_util.starts_at m.source m.caret "```"
+  && (m.caret + 3 = String.length m.source || m.source.[m.caret + 3] = '\n')
+  &&
+  let start = match String.rindex_from_opt m.source (m.caret - 1) '\n' with
+    | None -> 0
+    | Some i -> i + 1 in
+  let header = String.trim (String.sub m.source start (m.caret - start)) in
+  Str_util.starts_with header "```" && not (String.contains_from header 3 '`')
+
 let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
     (kev : Edit_model.key_event) (m : Edit_model.t) =
   let key = kev.Edit_model.key in
@@ -746,6 +739,9 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         Editor_commands.cycle_todo uuid;
         m
     | "Enter" when (meta || ctrl) && shift -> m
+    | "Enter" when not kev.alt && between_code_fences m ->
+        let inserted = Edit_model.insert_text m "\n\n" in
+        { inserted with caret = m.caret + 1 }
     | "Enter" when shift ->
         if Settings_state.doc_mode_newline () then
           Edit_input.handle ~route ~conduit m (Edit_input.Key ({kev with shift = false}, repeat))
@@ -835,8 +831,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
             m
         | "e" when meta && shift ->
             (* editor/copy-embed *)
-            Ui_services.clipboard_copy
-              (Printf.sprintf "{{embed ((%s))}}" uuid);
+            A.copy_embed uuid;
             m
         | "." when (meta || ctrl) && zoom_in_binding_live () ->
             (* editor/zoom-in: mod+. and mod+shift+. both zoom — on
@@ -2322,7 +2317,7 @@ let dispatch_command cid =
   | _, "editor/zoom-out" ->
       if not (Settings_state.consume_menu_open_shortcut ()) then A.zoom_out ()
   | Some editing, "editor/copy-embed" ->
-      Ui_services.clipboard_copy (Printf.sprintf "{{embed ((%s))}}" editing.S.uuid)
+      A.copy_embed editing.S.uuid
   | Some editing, "editor/paste-text-in-one-block-at-point" -> paste_text_at_caret editing.S.uuid
   | _, "editor/new-block" -> input "Enter"
   | _, "editor/backspace" -> input "Backspace"
@@ -2992,13 +2987,7 @@ let on_editor_insert ev =
                   (Edit_model.splice m f t text)
                   ~anchor:caret ~focus:caret);
             Outliner_ops.schedule_save e.S.uuid
-              (A.live_buffer e.S.uuid);
-            (* cljs node-embed pick: insert then clear-edit! *)
-            (match
-               ev.Ui_services.detail "exit"
-             with
-             | Some "true" -> A.exit_edit ~select:false
-             | _ -> ())
+              (A.live_buffer e.S.uuid)
         | _ -> ())
     | None -> ()
 

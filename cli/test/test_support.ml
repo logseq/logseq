@@ -231,11 +231,6 @@ let read_file path = Node.Fs.readFileAsUtf8Sync path
 let mkdir_p path =
   mkdir_sync path (Js.Dict.fromArray [| ("recursive", Js.Json.boolean true) |])
 
-let json_response result_transit =
-  "{\"resultTransit\":"
-  ^ Js.Json.stringify (Js.Json.string result_transit)
-  ^ "}"
-
 let error_response message =
   "{\"error\":{\"message\":" ^ Js.Json.stringify (Js.Json.string message) ^ "}}"
 
@@ -243,6 +238,15 @@ let write_json res status body =
   res_write_head res status
     (Js.Dict.fromArray [| ("Content-Type", "application/json") |]);
   res_end res body
+
+let write_transit res status body =
+  res_write_head res status
+    (Js.Dict.fromArray [| ("Content-Type", "application/transit+json") |]);
+  res_end res body
+
+(* the invoke wire speaks bare transit: method in the percent-encoded
+   ?method= query parameter, success bodies are raw result transit *)
+let invoke_url path = Js.String.startsWith ~prefix:"/v1/invoke?method=" path
 
 let base64url text =
   Node.Buffer.fromString text |> Node.Buffer.toString ~encoding:`base64url
@@ -329,12 +333,20 @@ let invoke_server response_for_body =
       req_set_encoding req "utf8";
       req_on_data req "data" (fun[@u] chunk -> body := !body ^ chunk);
       req_on_end req "end" (fun[@u] () ->
-          if req_method req <> "POST" || req_url req <> "/v1/invoke" then
+          if req_method req <> "POST" || not (invoke_url (req_url req)) then
             write_json res 404 (error_response "not found")
           else
-            try write_json res 200 (json_response (response_for_body !body))
+            let method_ =
+              match query_param (req_url req) "method" with
+              | Some m -> Js.Global.decodeURIComponent m
+              | None -> ""
+            in
+            try write_transit res 200 (response_for_body method_ !body)
             with exn ->
-              write_json res 400 (error_response (Printexc.to_string exn))))
+              write_transit res 400
+                ("[\"^ \",\"~:message\","
+                 ^ Js.Json.stringify (Js.Json.string (Printexc.to_string exn))
+                 ^ "]")))
 
 let oauth_server () =
   create_server (fun[@u] req res ->

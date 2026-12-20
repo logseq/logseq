@@ -103,7 +103,6 @@
  :block/status-history "سجل الحالة"
  :block/untitled-query "استعلام بدون عنوان"
 
- :block.macro/embed-deprecated "{{embed}} مستهلك. استخدم أمر '/Node embed' بدلاً من ذلك."
  :block.macro/namespace-deprecated "{{namespace}} مستهلك. استخدم ميزة {1} بدلاً من ذلك."
  :block.macro/query-deprecated "{{query}} مستهلك. استخدم أمر '/Query' بدلاً من ذلك."
  :block.macro/unsupported-name "اسم ماكرو غير مدعوم: {1}"
@@ -443,7 +442,6 @@
  :editor/new-tag "وسم جديد"
  :editor/no-block-selected-warning "لم يتم تحديد كتلة"
  :editor/paste "لصق"
- :editor/reference-node-use-page-ref "لمرجع عقدة، يرجى استخدام `[[]]`."
  :editor/remove-heading "إزالة العنوان"
  :editor/search-for-node "ابحث عن عقدة"
  :editor/search-for-tag "ابحث عن وسم"
@@ -717,7 +715,6 @@
  :help/about-title "حول"
  :help/ask-community "اسأل المجتمع"
  :help/awesome-logseq "Awesome Logseq"
- :help/block-reference "مرجع الكتلة"
  :help/blog "المدونة"
  :help/bug "الإبلاغ عن خطأ على GitHub"
  :help/changelog "سجل التغييرات"

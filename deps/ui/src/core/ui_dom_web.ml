@@ -82,6 +82,8 @@ external set_scroll_top_js : Js.Json.t -> float -> unit = "scrollTop"
 
 external scroll_height_js : Js.Json.t -> float = "scrollHeight" [@@mel.get]
 external client_height_js : Js.Json.t -> float = "clientHeight" [@@mel.get]
+
+external scroll_width_js : Js.Json.t -> float = "scrollWidth" [@@mel.get]
 external id_js : Js.Json.t -> string = "id" [@@mel.get]
 external tag_js : Js.Json.t -> string = "tagName" [@@mel.get]
 external query_js : Js.Json.t -> string -> Js.Json.t option =
@@ -362,6 +364,7 @@ let rec el_of (e : Js.Json.t) : Ui_services.el =
   ; set_scroll_top = (fun v -> set_scroll_top_js e v)
   ; scroll_height = (fun () -> scroll_height_js e)
   ; client_height = (fun () -> client_height_js e)
+  ; scroll_width = (fun () -> scroll_width_js e)
   ; id = (fun () -> id_js e)
   ; tag = (fun () -> tag_js e)
   ; editable =

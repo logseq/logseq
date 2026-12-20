@@ -1577,13 +1577,37 @@ let page_ref_destination el =
       | Some u when u <> "" -> Some u
       | _ -> el.Ui_services.attr "data-ref"
 
-let activate_page_ref st ev ref_ =
-  (* cljs open-page-ref: Shift opens in the sidebar. *)
-  if ev.Ui_services.shift then begin
+(* workspace tab gesture vocabulary — aligned with browsers/Obsidian:
+   plain click navigates in place, mod+click opens a new tab, shift+click
+   opens the right sidebar (long-standing Logseq vocabulary) *)
+let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt:_ ref_ =
+  let mod_ = if Ui_services.env_is_mac () then meta else ctrl in
+  if mod_ then begin
+    Page_ops.cancel_title_navigation ();
+    (match !Layout_state.st_ref with
+     | Some lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_)
+     | None -> ())
+  end
+  else if shift then begin
     Page_ops.cancel_title_navigation ();
     open_ref st ref_
   end else
     Page_ops.after_title_edit (fun () -> navigate_to_page ref_)
+
+let activate_page_ref st ev ref_ =
+  (* cljs open-page-ref: Shift opens in the sidebar. *)
+  activate_page_ref_gesture st ~ctrl:ev.Ui_services.ctrl
+    ~shift:ev.Ui_services.shift ~meta:ev.Ui_services.meta
+    ~alt:ev.Ui_services.alt ref_
+
+(* native element presses reach the dispatcher through the render_inline
+   hook; the latest sidebar state is resolved at press time *)
+let () =
+  Render_inline.page_ref_gesture_press :=
+    fun ~ctrl ~shift ~meta ~alt target ->
+      (match !st_ref with
+       | Some st -> activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt target
+       | None -> ())
 
 let on_doc_click st ev =
   (* in-app anchors all render href="#" (page-ref, tag, link-item,
@@ -1595,6 +1619,10 @@ let on_doc_click st ev =
    | Some _ -> prevent_default ev
    | None -> ());
   match page_ref_target ev with
+  | Some el when closest el "[data-property-chip]" <> None ->
+      (* property value chips carry their own press handling with the
+           same gesture vocabulary; the delegation must not double-dispatch *)
+      prevent_default ev
   | Some el ->
       prevent_default ev;
       Option.iter (activate_page_ref st ev) (page_ref_destination el)
@@ -1609,6 +1637,49 @@ let on_doc_click st ev =
       then Runtime.send Action.Toggle_left_sidebar
       else Option.iter (open_uuid st) (Block_selection.shift_page_title_uuid ev)
 
+(* Keyboard activations registered by rows whose press logic is a
+   view-local closure (nav items navigate through hash side effects
+   rather than a page ref). The row carries data-kb-action="<key>" and
+   the handler invokes the same closure its press would — one code
+   path, no duplicated navigation logic. *)
+let kb_actions : (string, bool -> unit) Hashtbl.t = Hashtbl.create 8
+
+let register_kb_action key f = Hashtbl.replace kb_actions key f
+
+(* Keyboard activation for sidebar rows. Real buttons/links activate
+   themselves through the browser; the retained rows are plain divs, so
+   Enter/Space on a focused row must run the same navigation as its press.
+   Shift mirrors the click behavior: open in the right sidebar. *)
+let sidebar_kb_target (ev : Ui_services.ev) =
+  match ev.Ui_services.target with
+  | Some el -> (
+      (* A natively activatable focused element (the dots menu button)
+         is the browser's job — activating the row here too would fire
+         both actions. *)
+      match el.Ui_services.closest "button, a[href], input, select, textarea" with
+      | Some _ -> None
+      | None -> (
+          let from row =
+            match row.Ui_services.attr "data-lp-ref" with
+            | Some ref_ -> Some (`Page ref_)
+            | None ->
+                Option.bind (row.Ui_services.attr "data-kb-action")
+                  (fun key -> Option.map (fun f -> `Action f)
+                    (Hashtbl.find_opt kb_actions key))
+          in
+          match el.Ui_services.closest "#left-sidebar [data-lp-ref], #left-sidebar [data-kb-action]" with
+          | Some row -> from row
+          | None ->
+              (* the focusable wrapper is the row's outer container, while
+                 data-lp-ref rides the navigation target inside it *)
+              match el.Ui_services.closest "#left-sidebar [tabindex]" with
+              | Some wrap -> (
+                  match wrap.Ui_services.query "[data-lp-ref], [data-kb-action]" with
+                  | Some row -> from row
+                  | None -> None)
+              | None -> None))
+  | None -> None
+
 let on_doc_keydown st (ev : Ui_services.ev) =
   match ev.Ui_services.key with
   | Some k -> (
@@ -1621,7 +1692,49 @@ let on_doc_keydown st (ev : Ui_services.ev) =
             prevent_default ev;
             if not ev.repeat then activate_page_ref st ev ref_)
             (Option.bind (page_ref_target ev) page_ref_destination)
+      | "Enter" | " "
+        when not (ev.composing || ev.default_prevented || ev.repeat || ev.ctrl || ev.meta || ev.alt) -> (
+          match sidebar_kb_target ev with
+          | Some (`Page ref_) ->
+              prevent_default ev;
+              activate_page_ref st ev ref_;
+              (* mirror the click path: below the sm breakpoint the open
+                 sidebar is an overlay that must not cover the destination *)
+              if sm_breakpoint () && (model ()).Model.left_sidebar_open then
+                Runtime.send Action.Toggle_left_sidebar
+          | Some (`Action f) ->
+              prevent_default ev;
+              f ev.Ui_services.shift;
+              if sm_breakpoint () && (model ()).Model.left_sidebar_open then
+                Runtime.send Action.Toggle_left_sidebar
+          | None -> ())
       | _ -> ())
+  | None -> ()
+
+(* Truncated-title tooltip measurement. Rows render their full title
+   into a clipped nowrap span; whether it actually overflows is layout
+   knowledge only the host has. Measure on hover in the capture phase —
+   capture runs before the tooltip service's bubble mousemove listener,
+   so data-tooltip is correct before trigger discovery reads it. Hosts
+   without DOM queries (native snapshots) no-op through closest. *)
+let on_measure_mousemove (ev : Ui_services.ev) =
+  match ev.Ui_services.target with
+  | Some el -> (
+      match el.Ui_services.closest "#left-sidebar .page-title" with
+      | Some title -> (
+          match title.Ui_services.attr "data-full-title" with
+          | Some full when full <> "" ->
+              let truncated =
+                title.Ui_services.scroll_width ()
+                > title.Ui_services.offset_width () +. 1.
+              in
+              let current = title.Ui_services.attr "data-tooltip" in
+              if truncated && current <> Some full then
+                title.Ui_services.set_attr "data-tooltip" full
+              else if (not truncated) && current <> None then
+                title.Ui_services.rm_attr "data-tooltip"
+          | _ -> ())
+      | None -> ())
   | None -> ()
 
 let init (ms : Model.t Signal.signal) : t =
@@ -1669,6 +1782,7 @@ let init (ms : Model.t Signal.signal) : t =
       Ui_services.dom_on_document_event "click" (on_doc_click st);
       Ui_services.dom_on_document_event ~capture:true "contextmenu" (on_doc_contextmenu st);
       Ui_services.dom_on_document_event "keydown" (on_doc_keydown st);
+      Ui_services.dom_on_document_event ~capture:true "mousemove" on_measure_mousemove;
       Ui_services.dom_on_document_event "touchstart" on_doc_touchstart;
       Ui_services.dom_on_document_event "touchmove" on_doc_touchmove;
       Ui_services.dom_on_document_event "touchend" on_doc_touchend;

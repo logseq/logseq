@@ -92,6 +92,13 @@ let title_span ?key ?(attrs = []) ~style_class children =
    hover previews (popups_view a[data-ref]) and cljs-parity selectors
    (a.tag[data-ref][data-uuid][draggable] > span; link's
    .lui-link-content satisfies the child span) *)
+(* installed by sidebar_state at startup — render_inline sits below it in
+   the dependency graph, so the gesture dispatch arrives through this
+   hook rather than a direct reference *)
+let page_ref_gesture_press :
+    (ctrl:bool -> shift:bool -> meta:bool -> alt:bool -> string -> unit) ref =
+  ref (fun ~ctrl:_ ~shift:_ ~meta:_ ~alt:_ _ -> ())
+
 let reference_hover =
   [ Ui_components.Prop.hover_background "var(--lx-accent-03, var(--ls-tertiary-background-color))"
   ; Ui_components.Prop.hover_foreground "var(--lx-accent-12, var(--ls-link-text-hover-color))" ]
@@ -595,27 +602,6 @@ let external_link ?(label = "") href label_els =
          make_anchor ~scope:ctx.Lui_ui.ui_scope ~identifier (ref None))
      else make_anchor (ref None))
 
-(* ((uuid)) (deprecated form) / #[[uuid]] -> resolved block title via
-   thread-api/pull — lazy: the anchor mounts empty and fills when the
-   pull returns *)
-let block_ref_anchor uuid : t =
- Lui_elements.scoped (fun context ->
-  let st =
-    uuid_meta_state context uuid ~fallback:(plain_ref_meta uuid false false) ()
-  in
-  (Ui_components.with_props
-    [ Ui_components.Prop.position `relative ]
-    (link ~url:"#" ~target:`self_ ~style_class:"page-ref"
-       ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
-       ~data_attrs:[ ("data-ref", uuid); ("tabindex", "0") ]
-       ~text:(reactive (fun meta -> meta.title) (Signal.value st))
-       [] )))
-
-let block_ref uuid =
-  D.el ~tag:"span" ~style_class:"page-reference"
-    ~attrs:[ ("data-ref", uuid) ]
-    [ block_ref_anchor uuid ]
-
 (* Keep the same outer box before and after decoding. Metadata-free
    images fit inside the reservation without forcing a new aspect ratio. *)
 let image_box width height =
@@ -886,7 +872,7 @@ let function_macro_end s start fallback =
   scan start 0 false
 
 (* mldoc inline.ml macro_arg: a [[page ref]], [nested](link),
-   ((block ref)) or "quoted" arg may contain commas — only the bare
+   or "quoted" arg may contain commas — only the bare
    fallback splits at ',' *)
 let split_macro_args args =
   let n = String.length args in
@@ -927,12 +913,6 @@ let split_macro_args args =
                  of the same argument *)
               go_link_tail (i + 1) 1
             else go (i + 1) depth' quoted
-        | '(' when i + 1 < n && args.[i + 1] = '(' ->
-            Buffer.add_string buf "((";
-            go (i + 2) (depth + 1) quoted
-        | ')' when i + 1 < n && args.[i + 1] = ')' ->
-            Buffer.add_string buf "))";
-            go (i + 2) (max 0 (depth - 1)) quoted
         | ',' when depth = 0 ->
             push ();
             go (i + 1) depth quoted
@@ -959,7 +939,7 @@ let split_macro_args args =
 
 (* cljs macro-cp: when the args are ≥2 and the first opens a page ref
    while the last closes one, the whole list is a single (multi-ref)
-   argument — e.g. {{embed [[a]], [[b]]}} *)
+   argument *)
 let macro_arguments arg_str =
   match split_macro_args arg_str with
   | (first :: _) as args
@@ -1308,6 +1288,7 @@ let youtube_iframe ~privacy_enhanced id start =
   D.el ~tag:"iframe"
     ~attrs:
       [ ("id", "youtube-player-" ^ id)
+      ; ("credentialless", "")
       ; ("allowfullscreen", "")
       ; ( "allow"
         , "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" )
@@ -1594,7 +1575,8 @@ let tweet_iframe id =
   let dark = dark_theme () in
   D.el ~tag:"iframe" ~style_class:"tweet-embed"
     ~attrs:
-      [ ( "src"
+      [ ("credentialless", "")
+      ; ( "src"
         , "https://platform.twitter.com/embed/Tweet.html?id=" ^ id
           ^ if dark then "&theme=dark" else "" )
       ; ("style", "border:0")
@@ -2520,7 +2502,6 @@ and try_inline ~find ~refs ~self ~table ~query_function s i =
   match s.[i] with
   | '[' -> try_bracket ~find ~refs ~self ~table ~query_function s i
   | '#' -> try_hash ~refs ~self ~table s i
-  | '(' -> try_paren s i
   | '!' -> try_image s i
   | 'h' -> try_url s i
   | _ -> None
@@ -2907,9 +2888,6 @@ and macro_el ~refs ~self ?(table = false) ?query_function ?(video_occurrence = 0
   | "namespace" ->
       macro_warning_el
         (U.tf "block.macro/namespace-deprecated" [ U.t "library/title" ])
-  | "embed" ->
-      (* cljs: {{embed}} is deprecated — renders a warning, not an embed *)
-      macro_warning_el (U.t "block.macro/embed-deprecated")
   | "zotero-imported-file" -> zotero_imported_file_el arguments
   | "zotero-linked-file" -> zotero_linked_file_el arguments
   | "youtube" -> macro_video_el ~uuid:self ~occurrence:video_occurrence name arguments (Some `youtube)
@@ -3053,12 +3031,6 @@ and try_hash ~refs ~self ~table s i =
         in
         Some (tag, k + 1, Rs_atomic ("#" ^ name, "ed-tag"))
 
-(* deprecated ((uuid)) block-ref form — cljs db-mode parses it to a
-   Link/Block_ref but renders it back out as literal ((uuid)) text *)
-and try_paren s i =
-  ignore (s, i);
-  None
-
 (* ![alt](src) *)
 and try_image s i =
   match markdown_image s i with
@@ -3127,7 +3099,7 @@ and try_macro ~refs ~self ~table ~query_function s i =
     match find_sub s (i + 2) "}}" with
     | j when j > i + 2 ->
         let start = i + 2 in
-        let name, _ = macro_args (sub s start (j - start)) in
+        let name, args = macro_args (sub s start (j - start)) in
         let j = if name = "function" then function_macro_end s start j else j in
         let body = sub s start (j - start) in
         let len = j + 2 - i in
@@ -3135,7 +3107,16 @@ and try_macro ~refs ~self ~table ~query_function s i =
           Macro (i, fun start ->
             let source = Option.map (fun start -> start, sub s i len) start in
             macro_el ~refs ~self ~table ?query_function ~macro_offset:i ?source body) in
-        Some (piece, len, Rs_atomic ("{{" ^ name ^ "}}", "ed-macro"))
+        let label = "{{" ^ name ^ "}}" in
+        let display =
+          match name with
+          | "video" | "twitter" | "tweet" ->
+              (match macro_arguments args with
+               | url :: _ when looks_like_url url -> url
+               | _ -> label)
+          | _ -> label
+        in
+        Some (piece, len, Rs_atomic (display, "ed-macro"))
     | _ -> None
   else None
 

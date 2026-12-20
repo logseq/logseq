@@ -346,6 +346,12 @@ let test_ac_slash_embed st (s : ('m, 'a) S.t) =
             | Some ac' ->
                 check "node-embed switches to embed search"
                   (ac'.P.kind = P.Embed_ref);
+                ignore (keydown st "Enter");
+                check "Enter with no embed result closes without moving the caret"
+                  (ac_of st = None && Editor_actions.live_buffer "b1" = host
+                   && fst (Editor_actions.sel_span "b1") = String.length host);
+                P.open_ac st P.Embed_ref ~tpos:(String.length host);
+                S.flush s;
                 ignore (keydown st "Escape");
                 check "Escape closes embed search and keeps host"
                   (ac_of st = None
@@ -530,25 +536,6 @@ let test_ac_delete_in_page_ref st =
     clear_editing ())
     [ "Delete", 2; "Backspace", 3 ]
 
-(* cljs: (( opens the block search popup (the popup, not the typed
-   parens — the trigger is registered for Embed_ref parity). Here the
-   popup is opened the way the app opens it — open_ac Block_ref — and
-   Enter on an empty result keeps cljs's caret-hop then close *)
-let test_ac_block_ref st (s : ('m, 'a) S.t) =
-  stage_main_session [ block "b1" "(())" ];
-  set_editing "b1" "(())" ~caret:2;
-  P.open_ac st P.Block_ref;
-  S.flush s;
-  (match ac_of st with
-   | Some ac ->
-       check "block search mounts the block-search card"
-         (P.ac_class_of_kind ac.P.kind = "ac-block-search"
-          && P.popup_ref_of_kind ac.P.kind = "block-search")
-   | None -> check "block-ref popup opens" false);
-  ignore (keydown st "Escape");
-  check "block search closes on Escape" (ac_of st = None);
-  clear_editing ()
-
 (* cljs template-search: mounted from the "/template" switch; with no
    worker-fed templates the menu renders empty and Enter just closes *)
 let test_ac_template st (s : ('m, 'a) S.t) =
@@ -610,11 +597,8 @@ let test_ac_tag st (s : ('m, 'a) S.t) =
   check "## clears the tag popup" (ac_of st = None);
   clear_editing ()
 
-(* cljs: typing "( (" autopairs () and warns to use [[ — the popup
-   never opens for typed parens *)
-let test_ac_paren_warn st (s : ('m, 'a) S.t) =
+let test_ac_parens (s : ('m, 'a) S.t) =
   stage_main_session [ block "b1" "" ];
-  ignore st;
   let toasts () = (Lui_app.model s.S.app).Model.toasts in
   let before = List.length (toasts ()) in
   set_editing "b1" "";
@@ -624,13 +608,7 @@ let test_ac_paren_warn st (s : ('m, 'a) S.t) =
   check "(( stays an autopaired pair, no popup"
     (Editor_actions.live_buffer "b1" = "(())"
      && not (P.ac_open ()));
-  check "(( warns the page-ref form is the ref syntax"
-    (List.length (toasts ()) > before
-     && List.exists
-          (fun (t : Model.toast) ->
-            t.toast_text = I18n.t "editor/reference-node-use-page-ref")
-          (toasts ()));
-  Runtime.send Action.Dismiss_all;
+  check "nested parentheses do not warn" (List.length (toasts ()) = before);
   clear_editing ()
 
 (* ================================================================
@@ -2456,10 +2434,9 @@ let run ~finish =
   test_fullwidth_refs st;
   test_ac_navigate_page_ref st;
   test_ac_delete_in_page_ref st;
-  test_ac_block_ref st s;
   test_ac_template st s;
   test_ac_tag st s;
-  test_ac_paren_warn st s;
+  test_ac_parens s;
   Editor_sink.register previous_sink;
   (* C. block context menu *)
   test_cm_entries st;

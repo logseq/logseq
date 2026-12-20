@@ -1463,7 +1463,7 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutte
     | Some source -> source
     | None -> Signal.constant ctx.Lui_ui.ui_scheduler depth in
   (* the record isn't the only input to row_main: Render resolves
-     [[uuid]]/((uuid))/#[[uuid]] refs through Render_inline's pull cache
+     [[uuid]]/#[[uuid]] refs through Render_inline's pull cache
      at mount, and an untouched record keeps its mount on every
      publish. Pair the invalidation gens in and remount only when a uuid
      this row mentions was invalidated since it last painted *)
@@ -1481,12 +1481,11 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutte
       | Some _ as current -> Gens.find_opt u ia <> current
       | None -> false)
       b.Model.block_tag_uuids
-    || ((String.contains title '[' || String.contains title '(')
+    || (String.contains title '['
         && Gens.exists
           (fun u g ->
             Gens.find_opt u ia <> Some g
-            && (contains_sub title ("[[" ^ u ^ "]]")
-                || contains_sub title ("((" ^ u ^ "))")))
+            && contains_sub title ("[[" ^ u ^ "]]"))
           ib)
   in
   (track_mounted_row ~scope b0

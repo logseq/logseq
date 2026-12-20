@@ -2,14 +2,7 @@
    block-ast -> simple-ast -> string export pipeline.
    Source: src/main/frontend/handler/export/common_impl.cljs
 
-   cljs dynamic vars become explicit context here:
-   - *block-ast-resolver*, *block-children-ast-resolver*,
-     *page-ast-resolver* → the [resolvers] record.
-   - *state* → the mutable [state] record threaded through every fn;
-     cljs (binding [*state* ...]) sites become snapshot/restore.
-
-   cljs meta maps on block-ast vectors carry only :origin-ast,
-   :embed-depth and :heading-prefix — modeled as [block_meta]. *)
+   The renderer threads formatting state through each block. *)
 
 open Datascript
 
@@ -19,11 +12,10 @@ module CV = Clj_value
 
 type block_meta =
   { origin_ast : value option
-  ; embed_depth : int
   ; heading_prefix : value option
   }
 
-let no_meta = { origin_ast = None; embed_depth = 0; heading_prefix = None }
+let no_meta = { origin_ast = None; heading_prefix = None }
 
 type block_ast =
   { node : value
@@ -48,18 +40,14 @@ let ast_rest (node : value) : value list =
 
 let pair_of (a : block_ast) : string * value = (ast_type a.node, ast_content a.node)
 
+let mk_node (t : string) (c : value) : value = Vector [ String t; c ]
+
 let mk_block_ast node meta : block_ast = { node; meta }
 
 let mk_paragraph_ast (inline_coll : value) (meta : block_meta) : block_ast =
   { node = Vector [ String "Paragraph"; inline_coll ]; meta }
 
 (* ---------------- dynamic var ports ---------------- *)
-
-type resolvers =
-  { block_ast : string -> block_ast list
-  ; block_children_ast : string -> block_ast list
-  ; page_ast : string -> block_ast list
-  }
 
 (* cljs *state* :export-options submap. *)
 type indent_style =
@@ -80,16 +68,11 @@ type export_options =
 
 (* cljs *state* — flat mutable record standing in for the nested map:
    :current-level, :outside-em-symbol, :indent-after-break-line?,
-   :replace-ref-embed {:current-level :block-ref-replaced?
-                       :block&page-embed-replaced?},
    :newline-after-block {:current-block-is-first-heading-block?}. *)
 type state =
   { mutable current_level : int
   ; mutable outside_em_symbol : string option
   ; mutable indent_after_break_line : bool
-  ; mutable rre_current_level : int
-  ; mutable rre_block_ref_replaced : bool
-  ; mutable rre_embed_replaced : bool
   ; mutable nab_first_heading : bool
   ; export_options : export_options
   }
@@ -114,9 +97,6 @@ let default_state ~(export_options : export_options) : state =
   { current_level = 1
   ; outside_em_symbol = None
   ; indent_after_break_line = false
-  ; rre_current_level = 1
-  ; rre_block_ref_replaced = false
-  ; rre_embed_replaced = false
   ; nab_first_heading = true
   ; export_options
   }
@@ -126,19 +106,15 @@ let default_state ~(export_options : export_options) : state =
 let with_bound_state (st : state) (patch : state -> unit) (f : unit -> 'a) : 'a =
   let saved =
     ( st.current_level, st.outside_em_symbol, st.indent_after_break_line
-    , st.rre_current_level, st.rre_block_ref_replaced, st.rre_embed_replaced
     , st.nab_first_heading )
   in
   patch st;
   Common_util.protect
     ~finally:(fun () ->
-      let l, es, ib, rl, br, er, fh = saved in
+      let l, es, ib, fh = saved in
       st.current_level <- l;
       st.outside_em_symbol <- es;
       st.indent_after_break_line <- ib;
-      st.rre_current_level <- rl;
-      st.rre_block_ref_replaced <- br;
-      st.rre_embed_replaced <- er;
       st.nab_first_heading <- fh)
     f
 
@@ -178,10 +154,6 @@ let str_starts (s : string) (pre : string) : bool =
   let n = String.length s and m = String.length pre in
   n >= m && String.sub s 0 m = pre
 
-let str_ends (s : string) (suf : string) : bool =
-  let n = String.length s and m = String.length suf in
-  n >= m && String.sub s (n - m) m = suf
-
 let split_lines (s : string) : string list =
   let parts =
     List.map
@@ -206,9 +178,6 @@ let strs (xs : string list) : string = String.concat "" xs
 
 let repeat_str (n : int) (s : string) : string =
   String.concat "" (List.init (max 0 n) (fun _ -> s))
-
-(* cljs (uuid x) — identity on the string uuids here *)
-let uuid_of s = s
 
 (* common-util/zero-pad — pad to 2 chars; non-strings stringify. *)
 let zero_pad (v : value) : string =
@@ -298,347 +267,6 @@ let hashtag_value_to_string (inline_coll : value) : string =
              (match ast_content inline with String s -> s | _ -> "")
          | _ -> "")
   |> String.concat ""
-
-(* ---------------- replace block-ref ---------------- *)
-
-(* "Link" {:url ["Block_ref" block-uuid]} -> title inline-coll of the
-   referenced block's ast. Returns [item list]. *)
-let replace_link_block_ref ~(resolvers : resolvers) ~(st : state)
-    (inline : value) : value list =
-  match inline with
-  | Vector [ String "Link"; link ] | List [ String "Link"; link ] ->
-      (match CV.coll_items (mget link "url") with
-       | [ String "Block_ref"; String block_uuid ] ->
-           let title = match resolvers.block_ast (uuid_of block_uuid) with
-             | first :: _ -> mcoll (ast_content first.node) "title"
-             | [] -> [] in
-           if title = [] then [Vector [String "Plain"; String ("((" ^ block_uuid ^ "))")]]
-           else (st.rre_block_ref_replaced <- true; title)
-
-       | _ -> [ inline ])
-  | _ -> [ inline ]
-
-let rec replace_block_references ~(resolvers : resolvers) ~(st : state)
-    (block_ast : block_ast) : block_ast =
-  let t, c = pair_of block_ast in
-  match t with
-  | "Heading" ->
-      { block_ast with
-        node =
-          mk_node "Heading"
-            (assoc_v c "title"
-               (vec
-                  (mapcatv
-                     (replace_link_block_ref ~resolvers ~st)
-                     (mcoll c "title")))) }
-  | "Paragraph" ->
-      mk_paragraph_ast
-        (vec (mapcatv (replace_link_block_ref ~resolvers ~st) (CV.coll_items c)))
-        block_ast.meta
-  | "List" ->
-      { block_ast with
-        node = mk_node "List" (replace_block_reference_in_list ~resolvers ~st c) }
-  | "Quote" ->
-      { block_ast with
-        node =
-          mk_node "Quote"
-            (vec
-               (List.map
-                  (fun b ->
-                    (replace_block_references ~resolvers ~st
-                       { node = b; meta = no_meta })
-                      .node)
-                  (CV.coll_items c))) }
-  | "Table" ->
-      let walk_col col =
-        vec (mapcatv (replace_link_block_ref ~resolvers ~st) (CV.coll_items col))
-      in
-      let header = vec (List.map walk_col (mcoll c "header")) in
-      let groups =
-        vec
-          (List.map
-             (fun group ->
-               vec
-                 (List.map
-                    (fun row -> vec (List.map walk_col (CV.coll_items row)))
-                    (CV.coll_items group)))
-             (mcoll c "groups"))
-      in
-      { block_ast with
-        node =
-          mk_node "Table"
-            (assoc_v (assoc_v c "header" header) "groups" groups) }
-  | _ -> block_ast
-
-and mk_node (t : string) (c : value) : value = Vector [ String t; c ]
-
-and replace_block_reference_in_list ~(resolvers : resolvers) ~(st : state)
-    (list_items : value) : value =
-  vec
-    (List.map
-       (fun (item : value) ->
-         let content =
-           vec
-             (List.map
-                (fun b ->
-                  (replace_block_references ~resolvers ~st
-                     { node = b; meta = no_meta })
-                    .node)
-                (mcoll item "content"))
-         in
-         let items =
-           replace_block_reference_in_list ~resolvers ~st (mget item "items")
-         in
-         assoc_v (assoc_v item "content" content) "items" items)
-       (CV.coll_items list_items))
-
-(* cljs binding [*state* *state*] — mutations inside don't leak. *)
-let replace_block_references_until_stable ~(resolvers : resolvers)
-    ~(st : state) (block_ast : block_ast) : block_ast =
-  with_bound_state st (fun _ -> ()) (fun () ->
-      let rec loop a =
-        let a' = replace_block_references ~resolvers ~st a in
-        if st.rre_block_ref_replaced then begin
-          st.rre_block_ref_replaced <- false;
-          loop a'
-        end
-        else a'
-      in
-      loop block_ast)
-
-(* ---------------- replace block/page embeds ---------------- *)
-
-let plain_indent_inline_ast (level : int) : value =
-  Vector [ String "Plain"; String (repeat_str (level - 1) "\t" ^ "  ") ]
-
-let update_level_in_block_ast_coll (block_asts : block_ast list)
-    (origin_level : int) : block_ast list =
-  List.map
-    (fun (block_ast : block_ast) ->
-      let t, c = pair_of block_ast in
-      if t = "Heading" then
-        let level =
-          (* cljs (+ (dec level) origin-level); nil level -> -1 *)
-          match mint c "level" with
-          | Some n -> n - 1 + origin_level
-          | None -> origin_level - 1
-        in
-        { block_ast with
-          node = mk_node "Heading" (assoc_v c "level" (Int64 (Int64.of_int level))) }
-      else block_ast)
-    block_asts
-
-(* the embed argument forms: "((block-uuid))" or "[[page-name]]" *)
-type embed_target =
-  | Embed_block of string
-  | Embed_page of string
-
-let parse_embed_arg (arg : string) : embed_target option =
-  if str_starts arg "((" && str_ends arg "))" then
-    Some (Embed_block (String.sub arg 2 (String.length arg - 4)))
-  else if str_starts arg "[[" && str_ends arg "]]" then
-    Some (Embed_page (String.sub arg 2 (String.length arg - 4)))
-  else None
-
-(* replace-block-embeds-helper / replace-page-embeds-helper: append the
-   pending paragraph (when non-empty) then the resolved ast coll. *)
-let embeds_helper ~(resolvers : resolvers)
-    (current_paragraph_inlines : value list) (target : embed_target)
-    (acc : block_ast list) (level : int) : block_ast list =
-  let ast_coll =
-    match target with
-    | Embed_block uuid ->
-        update_level_in_block_ast_coll
-          (resolvers.block_children_ast (uuid_of uuid))
-          level
-    | Embed_page page_name ->
-        update_level_in_block_ast_coll
-          (resolvers.page_ast page_name)
-          level
-  in
-  let acc =
-    if current_paragraph_inlines <> [] then
-      acc @ [ { node = Vector [ String "Paragraph"; vec current_paragraph_inlines ]
-              ; meta = no_meta } ]
-    else acc
-  in
-  acc @ ast_coll
-
-let macro_embed_arg (inline : value) : string option =
-  match inline with
-  | Vector [ String "Macro"; m ] | List [ String "Macro"; m ]
-    when mstr m "name" = Some "embed" ->
-      (match mcoll m "arguments" with
-       | [ String arg ] -> Some arg
-       | _ -> None)
-  | _ -> None
-
-let rec replace_block_page_embeds_in_heading ~(resolvers : resolvers)
-    ~(st : state) (ast_content : value) : block_ast list =
-  let inline_coll = mcoll ast_content "title" in
-  let origin_level =
-    match mint ast_content "level" with Some l -> l | None -> 0
-  in
-  st.rre_current_level <- origin_level;
-  if inline_coll = [] then
-    [ { node = mk_node "Heading" ast_content; meta = no_meta } ]
-  else
-    let rec loop inlines heading_exist cpi r =
-      match inlines with
-      | [] ->
-          if cpi <> [] then
-            r
-            @ [ (if heading_exist then
-                   { node = Vector [ String "Paragraph"; vec cpi ]
-                   ; meta = no_meta }
-                 else
-                   { node =
-                       mk_node "Heading" (assoc_v ast_content "title" (vec cpi))
-                   ; meta = no_meta }) ]
-          else r
-      | inline :: rest ->
-          (match macro_embed_arg inline with
-           | Some arg ->
-               (match parse_embed_arg arg with
-                | Some (Embed_block _ as target) ->
-                    st.rre_embed_replaced <- true;
-                    loop rest true [] (embeds_helper ~resolvers cpi target r origin_level)
-                | Some (Embed_page _ as target) ->
-                    st.rre_embed_replaced <- true;
-                    loop rest true [] (embeds_helper ~resolvers cpi target r origin_level)
-                | None -> loop rest heading_exist cpi r)
-           | None ->
-               let cpi =
-                 if cpi = [] && heading_exist then
-                   cpi @ [ plain_indent_inline_ast origin_level ]
-                 else cpi
-               in
-               loop rest heading_exist (cpi @ [ inline ]) r)
-    in
-    loop inline_coll false [] []
-
-and replace_block_page_embeds_in_paragraph ~(resolvers : resolvers)
-    ~(st : state) (inline_coll : value) (meta : block_meta) : block_ast list =
-  let current_level = st.rre_current_level in
-  let rec loop inlines cpi just_after_embed blocks =
-    match inlines with
-    | [] ->
-        let blocks =
-          if cpi <> [] then
-            blocks
-            @ [ { node = Vector [ String "Paragraph"; vec cpi ]
-                ; meta = no_meta } ]
-          else blocks
-        in
-        (match blocks with
-         | first :: rest -> { first with meta } :: rest
-         | [] -> [])
-    | inline :: rest ->
-        (match macro_embed_arg inline with
-         | Some arg ->
-             (match parse_embed_arg arg with
-              | Some target ->
-                  st.rre_embed_replaced <- true;
-                  loop rest [] true
-                    (embeds_helper ~resolvers cpi target blocks current_level)
-              | None -> loop rest cpi false blocks)
-         | None ->
-             let cpi =
-               if just_after_embed then
-                 cpi @ [ plain_indent_inline_ast current_level ]
-               else cpi
-             in
-             loop rest (cpi @ [ inline ]) false blocks)
-  in
-  loop (CV.coll_items inline_coll) [] false []
-
-and replace_block_page_embeds_in_list_helper ~(resolvers : resolvers)
-    ~(st : state) (list_items : value) : value =
-  with_bound_state st
-    (fun s -> s.rre_current_level <- s.rre_current_level + 1)
-    (fun () ->
-      vec
-        (List.map
-           (fun (item : value) ->
-             let content =
-               vec
-                 (List.map (fun (b : block_ast) -> b.node)
-                    (mapcatv
-                       (fun b ->
-                         replace_block_page_embeds ~resolvers ~st
-                           { node = b; meta = no_meta })
-                       (mcoll item "content")))
-             in
-             let items =
-               replace_block_page_embeds_in_list_helper ~resolvers ~st
-                 (mget item "items")
-             in
-             assoc_v (assoc_v item "content" content) "items" items)
-           (CV.coll_items list_items)))
-
-and replace_block_page_embeds ~(resolvers : resolvers) ~(st : state)
-    (block_ast : block_ast) : block_ast list =
-  let t, c = pair_of block_ast in
-  match t with
-  | "Heading" -> replace_block_page_embeds_in_heading ~resolvers ~st c
-  | "Paragraph" ->
-      replace_block_page_embeds_in_paragraph ~resolvers ~st c block_ast.meta
-  | "List" ->
-      [ { node =
-            mk_node "List"
-              (replace_block_page_embeds_in_list_helper ~resolvers ~st c)
-        ; meta = no_meta } ]
-  | "Quote" ->
-      [ { node =
-            mk_node "Quote"
-              (vec
-                 (List.concat_map
-                    (fun b ->
-                      List.map (fun (x : block_ast) -> x.node)
-                        (replace_block_page_embeds ~resolvers ~st
-                           { node = b; meta = no_meta }))
-                    (CV.coll_items c)))
-        ; meta = no_meta } ]
-  | _ -> [ block_ast ]
-
-(* replace-block&page-reference&embed — two-queue loop: replace refs
-   until stable, embeds expand back into the refs queue while the flag
-   is set; embed-depth >= 5 stops re-embedding (cycle guard). *)
-let replace_block_and_page_reference_and_embed ~(resolvers : resolvers)
-    ~(st : state) (coll : block_ast list) : block_ast list =
-  let rec loop (remaining : block_ast list) (result_rev : block_ast list)
-      (refs_q : block_ast list) (embeds_q : block_ast list) : block_ast list =
-    match refs_q, embeds_q with
-    | first :: rest_refs, _ ->
-        let embed_depth = first.meta.embed_depth in
-        let replaced =
-          { (replace_block_references_until_stable ~resolvers ~st first) with
-            meta = { no_meta with embed_depth } }
-        in
-        if embed_depth >= 5 then
-          loop remaining (replaced :: result_rev) rest_refs embeds_q
-        else
-          loop remaining result_rev rest_refs (embeds_q @ [ replaced ])
-    | [], first :: rest_embeds ->
-        let embed_depth = first.meta.embed_depth in
-        let replaced_coll =
-          List.map
-            (fun (b : block_ast) ->
-              { b with meta = { no_meta with embed_depth = embed_depth + 1 } })
-            (replace_block_page_embeds ~resolvers ~st first)
-        in
-        if st.rre_embed_replaced then begin
-          st.rre_embed_replaced <- false;
-          loop remaining result_rev replaced_coll rest_embeds
-        end
-        else
-          loop remaining (List.rev replaced_coll @ result_rev) [] rest_embeds
-    | [], [] ->
-        (match remaining with
-         | [] -> List.rev result_rev
-         | next :: rest -> loop rest result_rev [ next ] [])
-  in
-  loop coll [] [] []
 
 (* ---------------- block-ast misc ---------------- *)
 

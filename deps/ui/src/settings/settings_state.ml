@@ -374,8 +374,6 @@ let set_shortcut_tooltip on =
   storage_set_bool "shortcut-tooltip?" on;
   poke ()
 
-let toggle_shortcut_tooltip () =
-  set_shortcut_tooltip (not (storage_bool "shortcut-tooltip?" ~default:true))
 
 (* developer-mode storage read is inverted: stored flag disables instrumentation *)
 let instrument_disabled () =
@@ -385,22 +383,18 @@ let set_usage_diagnostics on =
   storage_set_bool "instrument-disabled" (not on);
   poke ()
 
-let toggle_usage_diagnostics () =
-  set_usage_diagnostics (not (instrument_disabled ()))
 
 let developer_mode () = storage_bool "developer-mode" ~default:false
 let set_developer_mode on =
   storage_set_bool "developer-mode" on;
   poke ()
 
-let toggle_developer_mode () = set_developer_mode (not (developer_mode ()))
 
 let plugin_system () = storage_bool "lsp-core-enabled" ~default:true
 let set_plugin_system on =
   storage_set_bool "lsp-core-enabled" on;
   poke ()
 
-let toggle_plugin_system () = set_plugin_system (not (plugin_system ()))
 
 (* Plugin activation is decided once at startup (cljs defonce
    lsp-enabled?): setup/autoload gates read this snapshot, and the

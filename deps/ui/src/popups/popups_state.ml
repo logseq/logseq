@@ -17,13 +17,12 @@ module S = String
 module U = I18n
 
 type ac_kind =
-    Slash | Page_ref | Page_embed | Block_ref | Tag_search
+    Slash | Page_ref | Tag_search
   | Template_search | Embed_ref | Emoji_search
 type item_action =
-  | Journal of string * bool
+  | Journal of string
   | Emit of string * int (* ls:editor-insert {text, back} *)
   | Insert_emoji of string
-  | Emit_exit of string (* ls:editor-insert {text, exit} — cljs clear-edit! *)
   | Switch of ac_kind (* reopen as another autocomplete *)
   | Editor_cmd of string (* ls:editor-command {command, block, from, to} *)
   | Embed_target of int (* selected entity id *)
@@ -112,7 +111,7 @@ type ac =
        right of the caret — base-ui flips align start->end, so the
        right edge lands at the caret; x keeps the caret anchor *)
   ; query : string
-  ; tpos : int (* query-trigger offset (the "/" "[[" "((" "#" start) *)
+  ; tpos : int (* query-trigger offset (the "/" "[[" "#" start) *)
   ; tlen : int
   ; items : ac_item list
   (* While searching, render the last complete rows and their highlights
@@ -132,7 +131,7 @@ let displayed_results ac =
   | None -> ac.query, ac.items
 
 let draft_editing () = Option.fold ~none:false ~some:Editor_state.is_draft (Editor_state.editing ())
-let draft_ac_kind = function Page_ref | Block_ref -> true | _ -> false
+let draft_ac_kind = function Page_ref -> true | _ -> false
 let title_editing uuid = Option.is_some (Edit_view.standalone_for_block uuid)
 
 let ac_current ac =
@@ -261,7 +260,6 @@ type t =
   ; cm_epoch : int ref
   ; cm_space_epoch : int option ref
   ; cache_repo : string option ref
-  ; titles : string list ref
   ; page_exact_titles : string list ref (* parentless internal pages/journals *)
   ; tag_titles : tag_choice list ref
   ; tag_page_class : tag_choice list ref
@@ -287,7 +285,6 @@ let make scheduler : t =
   ; cm_epoch = ref 0
   ; cm_space_epoch = ref None
   ; cache_repo = ref None
-  ; titles = ref []
   ; page_exact_titles = ref []
     ; tag_titles = ref []
     ; tag_page_class = ref []
@@ -512,29 +509,26 @@ let fetch_preview repo name : preview_content Js.Promise.t =
 
 let ac_class_of_kind = function
   | Slash -> "cp__commands-slash"
-  | Page_ref | Page_embed | Tag_search | Template_search | Embed_ref | Emoji_search
+  | Page_ref | Tag_search | Template_search | Embed_ref | Emoji_search
       -> "black"
-  | Block_ref -> "ac-block-search"
 ;;
 
 let trigger_len_of_kind = function
   | Slash | Tag_search | Template_search | Emoji_search -> 1
-  | Page_ref | Page_embed | Block_ref -> 2
+  | Page_ref -> 2
   | Embed_ref -> 0 (* only reachable via Switch — no typed trigger *)
 
 (* cljs data-editor-popup-ref values drive popup sizing in editor.css *)
 let popup_ref_of_kind = function
   | Slash -> "commands"
   | Emoji_search -> "emoji-search"
-  | Page_ref | Page_embed | Embed_ref | Template_search -> "page-search"
-  | Block_ref -> "block-search"
+  | Page_ref | Embed_ref | Template_search -> "page-search"
   | Tag_search -> "page-search-hashtag"
 ;;
 
 let trigger_text_of_kind = function
-  | Page_ref | Page_embed -> "[["
+  | Page_ref -> "[["
   | Embed_ref -> ""
-  | Block_ref -> "(("
   | Tag_search -> "#"
   | Emoji_search -> ":"
   | Slash | Template_search -> "/"
@@ -544,7 +538,7 @@ let trigger_text_of_kind = function
 
 let journal_offset days =
   let d = Dates.shift_day (Dates.date_now ()) days in
-  Journal (Dates.journal_title_of d, false)
+  Journal (Dates.journal_title_of d)
 ;;
 
 let current_time () =
@@ -909,30 +903,23 @@ let nlp_i18n_key en =
   ^ String.concat "-"
       (List.map String.lowercase_ascii (String.split_on_char ' ' en))
 
-let nlp_items kind =
+let nlp_items () =
   List.map (fun en ->
     let title = Dates.journal_title_of (nlp_date_of en) in
     mk_item ~key:("nlp:" ^ en) ~label:(U.t (nlp_i18n_key en)) ~english:en
       ~node:true ~node_icon:("calendar", false) ~icon:"calendar"
-      (Journal (title, kind = Page_embed))) nlp_en_names
+      (Journal title)) nlp_en_names
 
 let node_search_text item =
   item.ai_label ^ " " ^
     (if Str_util.starts_with_ci item.ai_key "nlp:" then item.ai_english else "")
 
 let page_items_for t kind q =
-  let q = if kind = Page_ref || kind = Tag_search then String.trim q else q in
+  let q = String.trim q in
   let act_of title =
     match kind with
     | Tag_search -> Tag_create title
-    | Page_embed -> Emit ("{{embed [[" ^ title ^ "]]}}", 0)
     | _ -> Emit ("[[" ^ title ^ "]]", 0)
-  in
-  let wrap title =
-    (* cljs get-node-icon: plain pages get the file icon in an
-       icon-cp-container; pages have no parent → no breadcrumb row *)
-    mk_item ~key:("page:" ^ title) ~label:title ~node:true
-      ~node_icon:("file", true) (act_of title)
   in
   let wrap_tag choice =
     (* db-tag rows skip the h-5 icon slot; the entity icon wraps the
@@ -973,20 +960,11 @@ let page_items_for t kind q =
         (* cljs page-search-aux: blank [[ lists the first 10 nlp date
            pages; non-empty queries fuzzy the full nlp set (plus async
            node search). *)
-        if q = "" then take 10 (nlp_items kind)
+        if q = "" then take 10 (nlp_items ())
         else
           Fuzzy.fuzzy_search ~extract:node_search_text ~limit:50
-            (nlp_items kind) q
-    | Page_embed ->
-        if q = "" then
-          take 10 (nlp_items kind)
-        else
-          Fuzzy.fuzzy_search ~extract:(fun ti -> ti) ~limit:50 !(t.titles) q
-          |> List.map wrap
-    | _ ->
-        take 20
-          (List.map wrap
-             (List.filter (fun ti -> I18n.contains_ci ti q) !(t.titles)))
+            (nlp_items ()) q
+    | _ -> invalid_arg "Expected page or tag completion"
   in
   (* cljs <get-block by name is case-insensitive; suppress New page/tag
      when an exact parentless page/journal (or class/alias) exists. *)
@@ -1101,7 +1079,7 @@ let node_search_items ~kind rows query =
     if Wire.get row "page?" = Some (Wire.Bool true) then
       Hashtbl.replace page_keys item.ai_key ();
     item) rows in
-  let dates = if kind = Page_ref then nlp_items kind else [] in
+  let dates = if kind = Page_ref then nlp_items () else [] in
   let ranked = Fuzzy.fuzzy_search ~extract:node_search_text ~limit:50 (nodes @ dates) query in
   let seen = Hashtbl.create 50 in
   List.iter (fun item -> Hashtbl.replace seen item.ai_key ()) ranked;
@@ -1170,65 +1148,11 @@ let refresh_items t ac =
        | Slash_items items -> { ac with items })
   | Page_ref when wrapped_page ac ->
       wrapped_page_results ac (page_items_for t ac.kind ac.query)
-  | Page_ref | Page_embed | Tag_search ->
+  | Page_ref | Tag_search ->
       { ac with items = page_items_for t ac.kind ac.query }
   | Template_search -> { ac with items = template_items_for t ac.query }
   | Embed_ref -> { ac with items = [] }
   | Emoji_search -> { ac with items = emoji_items (Icon_picker.suggested_emoji_ids ()) }
-  | Block_ref -> ac (* filled asynchronously by run_block_search *)
-;;
-
-let block_item_of_row i w =
-  let it = Cmdk_state.item_of_row w i in
-  let uuid =
-    match Wire.map_get_uuid w "block/uuid" with
-    | Some u -> u
-    | None -> Option.value (Cmdk_state.str_field w "block/uuid") ~default:""
-  in
-  (* cljs node-render for blocks: point-filled node icon and the parent
-     path in the breadcrumb row. FTS rows carry
-     $pfts_2lqh>$..$<pfts_2lqh$ markers — strip them; the view's query
-     highlight still marks the hit *)
-  mk_item ~key:it.Cmdk_state.ikey
-    ~label:(Cmdk_state.strip_pfts it.Cmdk_state.ititle)
-    ~node:true
-    ~node_icon:("point-filled", true)
-    ~breadcrumb:(Option.value it.Cmdk_state.header ~default:"")
-    (Emit ("[[" ^ uuid ^ "]]", 0));;
-
-let run_block_search t ac =
-  incr t.gen;
-  let gen = !(t.gen) and graph = repo () in
-  ignore
-    ((let* w =
-       Runtime.invoke3 "thread-api/search-blocks"
-         (Wire.String graph)
-         (Wire.String ac.query)
-         (Cmdk_state.search_opts ~dev:false false 20)
-     in
-     let rows =
-       match w with
-       | Wire.Map _ -> (
-           match Wire.get w "items" with
-           | Some (Wire.Array xs) | Some (Wire.List xs) -> xs
-           | _ -> [])
-       | Wire.Array xs | Wire.List xs -> xs
-       | _ -> []
-     in
-     (match (get t).ac with
-      | Some a
-        when gen = !(t.gen) && graph = repo ()
-             && a.kind = Block_ref && a.query = ac.query ->
-          set_ac t
-            (Some
-               { a with
-                 items = renumber (take 20 (List.mapi block_item_of_row rows))
-               ; chosen = 0 })
-      | _ -> ());
-     Js.Promise.resolve ())
-     |> Js.Promise.catch (fun e ->
-            Ui_services.log_error ("popups block search failed", e);
-            Js.Promise.resolve ()))
 ;;
 
 (* cljs search-pages/<get-matched-blocks: [[ ]] completion matches pages
@@ -1313,31 +1237,16 @@ let run_node_search t ac =
             Js.Promise.resolve ()))
 ;;
 
-let load_titles t kind =
+let load_page_titles t =
   let session = !(t.session) and graph = repo () in
   ignore
-    ((let* titles =
-       if kind = Page_ref then Js.Promise.resolve []
-       else
-         let* w = Runtime.invoke1 "thread-api/get-all-page-titles" (Wire.String graph) in
-         Js.Promise.resolve (List.filter_map
-           (function
-             | Wire.String s -> Some s
-             | row -> Cmdk_state.str_field row "block/title")
-           (Wire.elems w))
-     in
-     (* get-all-page-titles intentionally returns strings, so resolve the
-        suppression set separately: ordinary names need an internal page
-        or journal with no parent. Tags retain their class/alias check.
-        thread-api/q relations decode as Set — use Wire.elems. *)
-     let* exact =
+    ((let* exact =
        Runtime.invoke2 "thread-api/q" (Wire.String graph)
          (Wire.Array
             [ Wire.String
                 "[:find ?title :where (or [?page :block/tags :logseq.class/Page] [?page :block/tags :logseq.class/Journal]) [?page :block/title ?title] (not [?page :block/parent])]" ])
      in
      if session = !(t.session) && graph = repo () then (
-     t.titles := titles;
      t.page_exact_titles :=
        List.filter_map
          (fun row ->
@@ -1354,7 +1263,7 @@ let load_titles t kind =
              List.exists (fun title -> S.lowercase_ascii title = normalized) !(t.page_exact_titles) then
             let items = List.filter (fun item -> not (Str_util.starts_with_ci item.ai_key "new:")) ac.items in
             set_ac t (Some { ac with items = renumber items; chosen = 0 })
-      | Some ({ kind = Page_ref | Page_embed | Tag_search; _ } as ac) ->
+      | Some ({ kind = Page_ref | Tag_search; _ } as ac) ->
           set_ac t (Some (refresh_items t ac))
       | _ -> ()));
      Js.Promise.resolve ())
@@ -1630,8 +1539,7 @@ let ac_update t ac q =
     else ignore (Ui_services.timers_timeout search 150)
   end else (
     let ac = { ac with query = q; chosen = 0; previous_results = None } in
-    set_ac t (Some (refresh_items t ac));
-    if ac.kind = Block_ref then run_block_search t ac)
+    set_ac t (Some (refresh_items t ac)))
 ;;
 
 let tag_ref_trigger = "#[["
@@ -1646,7 +1554,6 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source
   let graph = repo () in
   if !(t.cache_repo) <> Some graph then (
     t.cache_repo := Some graph;
-    t.titles := [];
     t.page_exact_titles := [];
     t.tag_titles := [];
     t.tag_page_class := [];
@@ -1694,10 +1601,10 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source
                    Edit_model.select updated ~anchor:close_pos ~focus:close_pos)
      | None -> ());
   (match kind with
-   | Page_ref | Page_embed -> load_titles t kind
+   | Page_ref -> load_page_titles t
    | Tag_search -> load_tag_titles t
    | Template_search -> load_templates t
-   | Block_ref | Embed_ref | Slash | Emoji_search -> ());
+   | Embed_ref | Slash | Emoji_search -> ());
   set_cm t None;
   if query = "" then set_ac t (Some (refresh_items t ac))
   else ac_update t ac query;
@@ -1716,8 +1623,7 @@ let open_reference ?replaced_source t uuid source ~start ~stop ~autopair =
 
 let query_closed_kind kind q =
   match kind with
-  | Page_ref | Page_embed -> S.contains q ']'
-  | Block_ref -> S.contains q ')'
+  | Page_ref -> S.contains q ']'
   | Emoji_search ->
       not (S.for_all (function
         | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' | '-' | '+' -> true
@@ -1807,7 +1713,7 @@ let on_buffer_change ?before t ~deleted uuid =
           if pos < ac.tpos + ac.tlen then close_ac t
           else if ac.kind = Slash && not trig_missing && bare_slash_before_whitespace m.units v ac.tpos then close_ac t
           else
-            (* cljs handle-last-input runs the /, [[, (( and # openers
+            (* cljs handle-last-input runs the /, [[ and # openers
                regardless of an open popup, so a trigger char typed
                while an ac is open replaces it (e.g. / inside a #tag
                query starts the slash menu); # followed by another #
@@ -1830,9 +1736,6 @@ let on_buffer_change ?before t ~deleted uuid =
                   close_ac t;
                   open_typed_reference ();
                   true
-              (* cljs autopairs "(" -> "()" and warns to use [[ instead —
-                 "((" never opens block-ref search; the typed char just
-                 joins the open popup's query below *)
               | Some '#' when bounded || two '#' ->
                   if bounded && not (two '#') then open_for_change Tag_search
                   else close_ac t;
@@ -2005,9 +1908,6 @@ let insert_text (ac : ac) text back =
       let pos =
         if ac.kind = Page_ref || bracketed_tag ac then
           reference_end ac m pos
-        else if ac.kind = Embed_ref
-           && pos + 1 < n && S.sub v pos 2 = "]]"
-        then pos + 2
         else pos
       in
       let caret = tpos + S.length text - back in
@@ -2028,15 +1928,14 @@ let insert_text (ac : ac) text back =
       Editor_sink.focus_input ac.auuid
   | None -> ()
 
-let emit ?(exit = false) auuid tpos text =
+let emit auuid tpos text =
   Ui_services.dom_dispatch_json "ls:editor-insert"
     (detail_obj
        [ "text", Json.String text
        ; "from", Json.Number (float_of_int tpos)
        ; "to"
          , Json.Number
-             (float_of_int (fst (Editor_actions.sel_span auuid)))
-       ; "exit", Json.Bool exit ]);
+             (float_of_int (fst (Editor_actions.sel_span auuid))) ]);
   (* cljs refocuses the editor input after a chosen item *)
   Editor_sink.focus_input auuid
 ;;
@@ -2064,7 +1963,7 @@ let erase_trigger_text (ac : ac) =
       let tpos = max 0 (min ac.tpos n) in
       let pos = max tpos (min (fst (Editor_actions.sel_span_of m)) n) in
       let pos =
-        if (ac.kind = Page_ref || ac.kind = Embed_ref)
+        if ac.kind = Page_ref
            && pos + 1 < n && S.sub v pos 2 = "]]"
         then pos + 2
         else pos
@@ -2416,8 +2315,7 @@ let configured_input ?(backward_pos = 0) ?(last_pattern = Some "/")
              || Option.fold ~none:false ~some:(fun index ->
                   let before = S.sub prefix 0 index in
                   (Str_util.ends_with before "("
-                   && (Str_util.starts_with pattern "((" || Str_util.starts_with pattern "[["))
-                  || Str_util.starts_with before "{{embed"
+                   && Str_util.starts_with pattern "[[")
                   || (Str_util.ends_with before "#" && Str_util.starts_with pattern "[[")) index) in
   let concat left right = if space then configured_concat ~units:model.units left right else left ^ right in
   let prefix = match backward_truncate_number with
@@ -2617,8 +2515,6 @@ let configured_program ?(at_block_start = false) output =
       | Wire.Array [Wire.Keyword "editor/exit"] -> terminal Configured_exit
       | Wire.Array [Wire.Keyword "editor/search-page"] -> terminal (Configured_search Page_ref)
       | Wire.Array [Wire.Keyword "editor/search-page-hashtag"] -> terminal (Configured_search Tag_search)
-      | Wire.Array [Wire.Keyword "editor/search-block"]
-      | Wire.Array [Wire.Keyword "editor/search-block"; Wire.Nil] -> terminal (Configured_search Block_ref)
       | Wire.Array [Wire.Keyword "editor/search-block"; Wire.Keyword "embed"] ->
           terminal (Configured_search Embed_ref)
       | Wire.Array [Wire.Keyword "editor/new-property"] ->
@@ -2983,13 +2879,12 @@ let apply_item t ac ~meta it =
        | _ -> erase_trigger_text ac);
       open_ac ~auuid:ac.auuid ~tpos:ac.tpos ~autopair:false ?replaced_source:ac.replaced_source t kind
   | Embed_target target_id ->
-      erase_trigger_text ac;
+      insert_text ac "" 0;
       close_ac t;
-      Editor_embed.insert ~target_id ""
-  | Journal (title, embed) ->
+      Editor_actions.insert_embed ~target_id
+  | Journal title ->
       if not (draft_editing ()) then Outliner_ops.ensure_journal title;
-      let reference = "[[" ^ title ^ "]]" in
-      insert_text ac (if embed then "{{embed " ^ reference ^ "}}" else reference) 0;
+      insert_text ac ("[[" ^ title ^ "]]") 0;
       close_ac t
   | Insert_emoji id ->
       Option.iter (fun glyph ->
@@ -2997,7 +2892,6 @@ let apply_item t ac ~meta it =
         Icon_picker.remember_emoji id) (Emoji_mart.emoji_char id);
       close_ac t
   | Emit (text, back) -> insert_text ac text back; close_ac t
-  | Emit_exit text -> emit ~exit:true ac.auuid ac.tpos text; close_ac t
   | Editor_cmd "youtube-timestamp" ->
       (match !(Runtime.video_timestamp) () with
        | Runtime.Playback_time seconds ->
@@ -3083,17 +2977,14 @@ let apply_index t i =
   | None -> ()
 ;;
 
-(* cljs on-enter when no item matched: page/block refs hop the caret
-   past the closing ]] / )) and close; template search clears the
-   editor action; slash and hashtag have no on-enter — the key is
-   consumed and the popup stays open *)
+(* Only the bracketed reference has closing delimiters to skip. *)
 let ac_on_enter t ac =
   match ac.kind with
-  | Page_ref | Page_embed | Embed_ref | Block_ref ->
+  | Page_ref ->
       let pos = fst (Editor_actions.sel_span ac.auuid) in
       Editor_actions.set_caret ac.auuid (pos + 2);
       close_ac t
-  | Template_search -> close_ac t
+  | Embed_ref | Template_search -> close_ac t
   | Slash | Tag_search | Emoji_search -> ()
 ;;
 
@@ -3340,9 +3231,6 @@ let anchor_above atop abot =
 (* cm anchor: (center-x, top, bottom) of the event target element; a
    native host without hit-testing synthesizes a 1px rect at the
    pointer *)
-let anchor_of_el (el : Ui_services.el) =
-  let x, y, w, h = el.Ui_services.rect () in
-  (x +. (w /. 2.), y, y +. h)
 
 let anchor_at_point ~x ~y = (x, y, y)
 

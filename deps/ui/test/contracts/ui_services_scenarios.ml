@@ -187,7 +187,8 @@ let run () =
               Buffer.contents buf)
         }
     ; clipboard =
-        { copy = (fun s -> copied := s)
+        { supports_html = true
+        ; copy = (fun s -> copied := s)
         ; write_text = (fun s -> copied := s; Ui_task.resolve ())
         ; write_blocks = (fun ~cut:_ data ->
             Ui_task.bind data (fun data -> copied := data.Ui_services.text; Ui_task.resolve ()))
@@ -250,6 +251,7 @@ let run () =
            ; set_scroll_top = (fun _ -> ())
            ; scroll_height = (fun () -> 0.)
            ; client_height = (fun () -> 0.)
+           ; scroll_width = (fun () -> 0.)
            ; id = (fun () -> "")
            ; tag = (fun () -> "")
            ; editable = (fun () -> false)

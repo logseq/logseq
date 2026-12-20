@@ -5996,7 +5996,7 @@ let run_views ~registry ~profile ~finish =
     (not (List.mem "ui/goto-plugins" catalog_ids));
   check "Keymap catalog omits removed go/graph-view"
     (not (List.mem "go/graph-view" catalog_ids));
-  eqi "Keymap All filter matches the catalog count" 115
+  eqi "Keymap All filter matches the catalog count" 118
     (Keymap_data.count Keymap_data.All);
   let chord_binding id =
     match Keymap_data.default_shortcut id with

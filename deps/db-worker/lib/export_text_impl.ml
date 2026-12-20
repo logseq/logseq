@@ -612,9 +612,7 @@ and inline_ast_to_simple_ast ~(st : state) (inline : value) : simple_ast list =
   | _ ->
       invalid_arg ("inline-ast->simple-ast " ^ t ^ " not implemented yet")
 
-(* export-helper — the :markdown pipeline. [resolvers] is explicit
-   context for the cljs dynamic vars. *)
-let export_helper ~(resolvers : resolvers) ~(content : string)
+let export_helper ~(content : string)
     ~(format : string) ~(options : value) : string =
   let remove_options =
     List.filter_map
@@ -643,7 +641,6 @@ let export_helper ~(resolvers : resolvers) ~(content : string)
     |> List.map (normalize_property_drawer ~content)
     |> List.filter (fun a -> not (properties_block_ast a))
   in
-  let ast = replace_block_and_page_reference_and_embed ~resolvers ~st ast in
   let ast =
     match export_options.keep_only_level_n with
     | Some n when n > 0 -> keep_only_level_n ast n

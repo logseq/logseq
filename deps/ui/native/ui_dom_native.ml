@@ -208,6 +208,7 @@ let rec el_of (e : Js.Json.t) : Ui_services.el =
   ; set_scroll_top = (fun v -> Dom_ext.el_set_scroll_top e v)
   ; scroll_height = (fun () -> Dom_ext.el_scroll_height e)
   ; client_height = (fun () -> Dom_ext.el_client_height e)
+  ; scroll_width = (fun () -> Dom_ext.el_scroll_width e)
   ; id = (fun () -> Dom_ext.el_id e)
   ; tag = (fun () -> String.uppercase_ascii (Dom_ext.tag_name e))
   ; editable = (fun () -> Dom_ext.el_editable e)

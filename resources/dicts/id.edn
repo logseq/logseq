@@ -135,7 +135,6 @@
  :block/status-history "Riwayat status"
  :block/untitled-query "Kueri tanpa judul"
 
- :block.macro/embed-deprecated "{{embed}} tidak lagi digunakan. Gunakan perintah '/Node embed' sebagai gantinya."
  :block.macro/namespace-deprecated "{{namespace}} tidak lagi digunakan. Gunakan fitur {1} sebagai gantinya."
  :block.macro/query-deprecated "{{query}} tidak lagi digunakan. Gunakan perintah '/Query' sebagai gantinya."
  :block.macro/unsupported-name "Nama makro tidak didukung: {1}"
@@ -475,7 +474,6 @@
  :editor/new-tag "Tag baru"
  :editor/no-block-selected-warning "Tidak ada blok yang dipilih"
  :editor/paste "Tempel"
- :editor/reference-node-use-page-ref "Untuk merujuk node, silakan gunakan `[[]]`."
  :editor/remove-heading "Hapus judul"
  :editor/search-for-node "Cari node"
  :editor/search-for-tag "Cari tag"
@@ -761,7 +759,6 @@
  :help/about-title "Tentang"
  :help/ask-community "Tanya komunitas"
  :help/awesome-logseq "Logseq yang mengagumkan"
- :help/block-reference "Blok referensi"
  :help/blog "Blog Logseq"
  :help/bug "Laporan bug"
  :help/changelog "Catatan perubahan"
