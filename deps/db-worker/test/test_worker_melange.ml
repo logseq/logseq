@@ -27,6 +27,22 @@ external browser_location : 'a Js.Undefined.t = "location" [@@mel.scope "globalT
 external set_browser_location : 'a -> 'b Js.Undefined.t -> unit = "location" [@@mel.set]
 
 let () =
+  Fest.test "Transit text and packed snapshot bytes retain the same characters" (fun () ->
+    let text = {js|Â£中😀|js} in
+    let rows = Wire.Array [Wire.String text] in
+    let json = Transit_codec.to_string rows in
+    Fest.deep_equal (Transit_codec.of_string json) rows Fest.expect;
+    let payload = Buffer.create 32 in
+    List.iter (fun cp -> Buffer.add_utf_8_uchar payload (Uchar.of_int cp))
+      [0x5b; 0x22; 0xc2; 0xa3; 0x4e2d; 0x1f600; 0x22; 0x5d];
+    Fest.deep_equal (Db_sync_snapshot.decode_rows (Buffer.contents payload))
+      [Wire.String text] Fest.expect);
+  Fest.test "escaped JSON and EDN strings decode to text" (fun () ->
+    let escaped = {|"\u4e2d\ud83d\ude00"|} in
+    let text = {js|中😀|js} in
+    Fest.deep_equal (Json_codec.parse escaped) (Wire.String text) Fest.expect;
+    Fest.equal (Edn_parser.to_edn_string (Edn_parser.of_edn_string escaped))
+      ("\"" ^ text ^ "\"") Fest.expect);
   Fest.test "large titles use UTF-8 bytes on the JavaScript runtime" (fun () ->
     let repeat n s = String.concat "" (List.init n (fun _ -> s)) in
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1365 {js|界|js})) false Fest.expect;

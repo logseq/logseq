@@ -17,8 +17,10 @@ let capitalize s =
   let n = Js.String.length s in
   if n = 0 then s
   else
-    Js.String.toUpperCase (Js.String.substring ~start:0 ~end_:1 s)
-    ^ Js.String.toLowerCase (Js.String.substring ~start:1 ~end_:n s)
+    let width = match Js.String.codePointAt ~index:0 s with
+      | Some cp when cp > 0xffff -> 2
+      | _ -> 1 in
+    uppercase (String.sub s 0 width) ^ lowercase (String.sub s width (n - width))
 
 (* JS String.length — UTF-16 code units natively. *)
 let js_length s = Js.String.length s
