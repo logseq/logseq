@@ -602,11 +602,11 @@ let () =
       let* () = set_viewport_size page [%mel.obj {width = 480; height = 740}] in
       let* () = Pw.click env "button[aria-label='Page filter']" in
       let* _ = E2e_assert.is_visible env ".ls-ref-btn" in
-      let* _ = Playwright.wait_for_function page
-        {|() => {
+      let* _ = Playwright.wait_for_function_value page
+        {|(() => {
           const {left, right} = document.querySelector('.ls-filters').getBoundingClientRect();
           return left >= 0 && right <= innerWidth && document.querySelectorAll('.ls-ref-btn').length < 100;
-        }|} in
+        })()|} in
       let* () = Pw.fill env ".cp__filters-input" "Facet 124" in
       let* _ = E2e_assert.is_visible env ".ls-ref-btn[aria-label='Facet 124']" in
       Fixtures.validate_graph env))
@@ -623,12 +623,12 @@ let () =
         let* _ = E2e_assert.have_count_l (has_text env "New view" ".views button") n in
         add (n + 1) in
       let* () = add 1 in
-      let* _ = Playwright.wait_for_function page
-        {|() => {
+      let* _ = Playwright.wait_for_function_value page
+        {|(() => {
           const tabs = document.querySelector('.ls-view-head-left');
           const filter = document.querySelector('.ls-view-head button[aria-label="Filter"]');
           return tabs.scrollWidth > tabs.clientWidth && filter.getBoundingClientRect().right <= innerWidth;
-        }|} in
+        })()|} in
       Fixtures.validate_graph env))
 
 let () =
