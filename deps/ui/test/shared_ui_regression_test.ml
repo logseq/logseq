@@ -582,12 +582,20 @@ let table_resize_transaction () =
 
 let settings_date_format ~registry ~profile ~finish =
   let previous_settings = !Settings_state.st and previous_model = !Runtime.read_model
-  and previous_worker = !Runtime.worker in
+  and previous_worker = !Runtime.worker and previous_send = !Runtime.app_send in
+  (* the tiling layout's async leaf loads can settle mid-test and dispatch
+     stray navigation actions into the harness app — the router deactivates
+     settings on any of them, bumping the lifecycle revision and discarding
+     the in-flight save. The save/acknowledge cycle under test never goes
+     through app_send, so swallowing dispatch here isolates the fixture the
+     same way the read_model and worker overrides already do *)
+  Runtime.app_send := (fun _ -> false);
   let rec next = function
     | [] ->
         Settings_state.st := previous_settings;
         Runtime.read_model := previous_model;
         Runtime.worker := previous_worker;
+        Runtime.app_send := previous_send;
         finish ()
     | (failed, transition) :: rest ->
         Settings_state.st := None;
