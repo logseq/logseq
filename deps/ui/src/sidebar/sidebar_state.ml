@@ -1619,6 +1619,10 @@ let on_doc_click st ev =
    | Some _ -> prevent_default ev
    | None -> ());
   match page_ref_target ev with
+  | Some el when closest el "[data-property-chip]" <> None ->
+      (* property value chips carry their own press handling with the
+           same gesture vocabulary; the delegation must not double-dispatch *)
+      prevent_default ev
   | Some el ->
       prevent_default ev;
       Option.iter (activate_page_ref st ev) (page_ref_destination el)

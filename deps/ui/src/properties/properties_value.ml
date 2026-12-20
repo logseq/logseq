@@ -1690,13 +1690,17 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
                   Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ u))
                 end
             | None -> ()) in
+        (* chips own their press handling — the marker tells the
+           document-level ref delegation to skip them, or a mod-click
+           would dispatch twice (both handlers open a workspace tab) *)
         let menu_attrs =
-          if D.ref_has_page_menu r then
-            [ "data-property-ref-title", title ]
-            @ (match D.ref_uuid r with
-               | Some uuid -> [ "data-property-ref-uuid", uuid ]
-               | None -> [])
-          else []
+          ("data-property-chip", "true")
+          :: (if D.ref_has_page_menu r then
+                [ "data-property-ref-title", title ]
+                @ (match D.ref_uuid r with
+                   | Some uuid -> [ "data-property-ref-uuid", uuid ]
+                   | None -> [])
+              else [])
         in
         Some (if plain && not bottom_pill && D.row_type row = "node"
                  && not (class_p || D.ref_is_page r) then
