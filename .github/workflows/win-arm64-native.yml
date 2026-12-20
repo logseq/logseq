@@ -250,6 +250,9 @@ jobs:
           # grandchildren can hold a pipe open forever after timeout kills
           # the direct child), per-test timeout, full evidence preserved.
           opam exec --switch=arm64 -- dune build test/native 2>&1 | tail -5
+          # direct exe invocation bypasses opam env: the switch bin dir holds
+          # gmp.dll, and zarith-linked test exes fail to launch without it
+          export PATH="/cygdrive/d/opamroot/arm64/bin:$PATH"
           fails=""
           for exe in _build/default/test/native/test_*.exe; do
             name=$(basename "$exe" .exe)
