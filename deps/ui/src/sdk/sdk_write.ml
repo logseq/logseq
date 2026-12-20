@@ -1301,10 +1301,6 @@ let remove_tag_property a b _c _d =
     Js.Promise.reject (Failure "Not a valid tag")
   else if not (is_property_entity property) then
     Js.Promise.reject (Failure "Not a valid property")
-  (* cljs class-remove-property! refuses built-in class properties *)
-  else if private_built_in property then
-    Js.Promise.reject
-      (Failure "This is a private built-in property that can't be used.")
   else
     match block_uuid_of tag, db_ident_of property with
     | Some uuid, Some ident ->
