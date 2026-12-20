@@ -92,7 +92,7 @@ pin_tar melange-transit-native https://github.com/logseq/melange-transit/archive
 pin_tar rrbvec https://github.com/logseq/rrbvec/archive/refs/heads/main.tar.gz
 # mirage-crypto fork: x86 intrinsics guarded for MSVC arm64. Four same-repo
 # packages — tarball pins, zero shared git-cache state.
-MC_SHA=533fc16a2e06a8f4c2c72d61897014ed09137586
+MC_SHA=cf6d1acf7ba5d32721de194ee6f7e6a3c73c3725
 pin_tar mirage-crypto.2.4.1 https://github.com/logseq/mirage-crypto/archive/${MC_SHA}.tar.gz
 pin_tar mirage-crypto-rng.2.4.1 https://github.com/logseq/mirage-crypto/archive/${MC_SHA}.tar.gz
 pin_tar mirage-crypto-pk.2.4.1 https://github.com/logseq/mirage-crypto/archive/${MC_SHA}.tar.gz
