@@ -653,21 +653,23 @@ let workspace_tab st (w : L.workspace) ~active =
              ; box ~key:"spc" ~grow:1. ~width:2 ~height:0 [] ]
          ; reactive
              (fun (l : L.t) hov ->
-               (* Dia: the active tab always carries its close button;
-                  background tabs are bare text until hovered, and the ×
-                  reserves no width while hidden so tabs pack tight *)
-               if List.length l.L.workspaces <= 1 || (not active && not hov) then
+               (* Dia: the close slot is always reserved so hovering a
+                  background tab never reflows the strip; the × itself
+                  appears only on the active tab or under the pointer *)
+               if List.length l.L.workspaces <= 1 then
                  box ~key:"wx-no" ~width:0 ~height:0 []
                else
                  row ~key:"wxw" ~shrink:0. ~width:16 ~height:26
                    ~main:`center ~cross:`center
-                   [ Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
-                       ~label:(t "ui/close-tab") ~tooltip:(t "ui/close-tab")
-                       ~padding:0 ~width:14 ~height:14 ~min_width:14 ~min_height:14
-                       ~main:`center ~cross:`center ~corner_radius:7
-                       ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id)
-                       [ icon ~key:"wxi" ~name:(`app "x") ~point_size:10
-                           ~foreground:"hsl(var(--muted-foreground))" [] ] ])
+                   [ if active || hov then
+                       Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
+                         ~label:(t "ui/close-tab") ~tooltip:(t "ui/close-tab")
+                         ~padding:0 ~width:14 ~height:14 ~min_width:14 ~min_height:14
+                         ~main:`center ~cross:`center ~corner_radius:7
+                         ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id)
+                         [ icon ~key:"wxi" ~name:(`app "x") ~point_size:10
+                             ~foreground:"hsl(var(--muted-foreground))" [] ]
+                     else box ~key:"wx-off" ~width:0 ~height:0 [] ])
              (Signal.value st.Layout_state.layout)
              (Signal.value hovered) ]))
 
