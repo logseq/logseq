@@ -180,6 +180,9 @@ jobs:
           export PATH="/usr/bin:$PATH"
           export PKG_CONFIG=pkg-config
           export opam_root="$(opam var root | tr -d '\r')"
+          echo "c_compiler=$(opam exec --switch=arm64 -- ocamlc -config-var c_compiler 2>/dev/null)"
+          echo "ccomp_type=$(opam exec --switch=arm64 -- ocamlc -config-var ccomp_type 2>/dev/null)"
+          echo "ocamlc_cflags=$(opam exec --switch=arm64 -- ocamlc -config-var ocamlc_cflags 2>/dev/null)"
           for attempt in 1 2 3; do
             if sh scripts/install-opam-deps.sh; then
               break
