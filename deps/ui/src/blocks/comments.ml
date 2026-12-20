@@ -11,7 +11,6 @@ open Promise_ext
 open Lui_elements
 
 module S = Editor_state
-module D = Web_dom
 module W = Wire
 module U = I18n
 
