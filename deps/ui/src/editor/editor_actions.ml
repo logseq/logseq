@@ -2847,7 +2847,7 @@ let decode_block_clipboard ~repo data =
             Wire.Map (List.filter (fun (k, _) -> clipboard_attr k) (clipboard_attrs block))) blocks))
   | _ | exception Edn.Parse_error _ -> None
 
-let block_clipboard ~repo ~cut ids =
+let block_clipboard ?(include_page_content = false) ~repo ~cut ids =
   let uuids = Wire.List (List.map (fun u -> Wire.Uuid u) ids) in
   let children_opts = Wire.Map (List.map (fun key -> Wire.kw key, Wire.Bool true)
       ["all?"; "children?"; "include-collapsed-children?"; "include-property-block?"]) in
@@ -2859,14 +2859,16 @@ let block_clipboard ~repo ~cut ids =
        Wire.kw "date-formatter", Wire.String "MMM do, yyyy";
        Wire.kw "encode-highlight-as-mark?", Wire.Bool true] in
   let export = Export_state.defaults () in
+  let options fields =
+    Wire.Map ((Wire.kw "include-page-content?", Wire.Bool include_page_content) :: fields) in
   let text = Runtime.invoke "thread-api/export-blocks-as-format"
       [ Wire.String repo; uuids; Wire.Keyword "markdown";
-        Wire.Map [Wire.kw "indent-style", Wire.String export.indent_style;
-                  Wire.kw "remove-options",
-                    Wire.Set (List.map Wire.kw export.remove_options)]; config ] in
+        options [Wire.kw "indent-style", Wire.String export.indent_style;
+                 Wire.kw "remove-options", Wire.Set (List.map Wire.kw export.remove_options)];
+        config ] in
   let html = Runtime.invoke "thread-api/export-blocks-as-format"
       [ Wire.String repo; uuids; Wire.Keyword "html";
-        Wire.Map []; config ] in
+        options []; config ] in
   Subs_state.task_of_promise
     (let* entities = entities in
      let* text = text in

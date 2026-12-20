@@ -40,6 +40,11 @@ type column =
   ; c_many : bool
   }
 
+(* Built-in tag, page and title columns already carry display labels. *)
+let node_property column =
+  column.c_type = "node" && Option.is_some column.c_prop &&
+  not (List.mem column.c_id ["block/tags"; "block/page"; "block/title"])
+
 type inst_kind =
   | KAllPages
   | KTagPage of string (* owner tag page uuid *)
@@ -103,6 +108,7 @@ type vstate =
   ; query_editor_open : bool (* query settings visible *)
   ; props_loaded : bool
   ; all_props : (string, W.t) Hashtbl.t (* ident -> property entity *)
+  ; node_filter_labels : (string, string) Hashtbl.t
   ; ref_titles : (string, string) Hashtbl.t (* referenced uuid -> title *)
   ; fetch_limit : int
         (* all-pages/class-objects: server window, 0 means one screen.
@@ -117,10 +123,10 @@ type vstate =
   ; ref_pages_count : (string * int) list
         (* view-data :ref-pages-count — [[title count]...] for the
            linked-refs filter dialog *)
-  ; ref_includes : (string * string) list
-        (* (block/name, block/title) of pages in
+  ; ref_includes : (int * string) list
+        (* (db/id, block/title) of pages in
            logseq.property.linked-references/includes *)
-  ; ref_excludes : (string * string) list
+  ; ref_excludes : (int * string) list
   ; refs_total : int (* [:block-ref-count owner] — the unfiltered total *)
 
   }
@@ -215,6 +221,7 @@ let empty_vstate () : vstate =
   ; query_editor_open = false
   ; props_loaded = false
   ; all_props = Hashtbl.create 17
+  ; node_filter_labels = Hashtbl.create 0
   ; ref_titles = Hashtbl.create 8
   ; asset_class = false
   ; fetch_limit = 0
@@ -549,6 +556,11 @@ let reconcile_table_order s ?(table_offset = s.table_offset) data =
       Views_wire.VFlat { flat with rows }, s.edited_row
   | _ -> data, None
 
+let query_row_options inst s =
+  if inst.feature = "query-result" then
+    [W.kw "query-row-uuids", W.Array (List.map (fun u -> W.Uuid u) s.query_rows)]
+  else []
+
 (* view-data context for the [:view-data uuid ctx] resource *)
 let ctx_of ?state inst : W.t =
   let s = match state with Some state -> state | None -> get inst in
@@ -607,14 +619,7 @@ let ctx_of ?state inst : W.t =
         @ [ (W.kw "initial-row-count", W.Int (min 1000 (max 1 staged))) ]
     | _ -> base
   in
-  let base =
-    if inst.feature = "query-result" then
-      base
-      @ [ ( W.kw "query-row-uuids"
-          , W.Array (List.map (fun u -> W.Uuid u) s.query_rows) ) ]
-    else base
-  in
-  W.Map base
+  W.Map (base @ query_row_options inst s)
 
 (* apply persisted view-entity state — pure vstate -> vstate *)
 let apply_view_entity s (v : Views_wire.view_ent) : vstate =
@@ -707,20 +712,6 @@ let resolve_property_id ident f =
   |> Views_db.catch_quiet
   |> ignore
 
-(* ref-button's [:block/name lc-reference] pull — page db/id by its
-   lowercase name *)
-let resolve_name_id name_lc f =
-  (let* w =
-     Runtime.invoke3 "thread-api/pull" (W.String (Views_db.repo ()))
-       (W.String "[:db/id]")
-       (W.Array [ W.kw "block/name"; W.String name_lc ])
-   in
-   Outliner_ops.check_loader_result w;
-   f (W.map_get_int w "db/id");
-   Js.Promise.resolve ())
-  |> Views_db.catch_quiet
-  |> ignore
-
 let owner_uuid (inst : inst) : string option =
   match inst.owner with W.Uuid u -> Some u | _ -> None
 
@@ -781,31 +772,23 @@ let persist_display_type ~current ~previous s after =
   in
   Views_db.apply_ops ~current ops after
 
-let persist_group_sort_by ?current inst v =
-  let s = get inst in
-  match v with
-  | Some id ->
-      Views_db.set_view_property ?current s.view_uuid
-        "logseq.property.view/sort-groups-by-property"
-        (W.Int id) (fun () -> ())
-  | None ->
-      Views_db.remove_view_property ?current s.view_uuid
-        "logseq.property.view/sort-groups-by-property" (fun () -> ())
-
 let persist_group_desc inst d =
   update inst (fun s -> { s with group_desc = Some d });
   Views_db.set_view_property (get inst).view_uuid
     "logseq.property.view/sort-groups-desc?" (W.Bool d) (fun () -> ())
 
-let persist_group_sort_by_ident inst ident f =
+let persist_group_sort_by_ident inst ident after =
   let view_current = current_view inst in
-  let current () = view_current () && (get inst).group_sort_by = Some ident in
-  update inst (fun s -> { s with group_sort_by = Some ident });
-  resolve_property_id ident (fun id ->
-      if current () && id <> None then begin
-        persist_group_sort_by ~current inst id;
-        f ()
-      end)
+  let current () = view_current () && (get inst).group_sort_by = ident in
+  update inst (fun s -> { s with group_sort_by = ident });
+  let view = (get inst).view_uuid in
+  let prop = "logseq.property.view/sort-groups-by-property" in
+  match ident with
+  | None -> Views_db.remove_view_property ~current view prop after
+  | Some name ->
+      resolve_property_id name (function
+        | Some id when current () -> Views_db.set_view_property ~current view prop (W.Int id) after
+        | _ -> ())
 
 (* operations implemented by views_view.ml, registered at install time to
    keep the module graph acyclic (head/table renderers call back through

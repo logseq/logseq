@@ -613,7 +613,7 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
             (match aes_key with
              | None -> Db_worker_effect.pure body
              | Some key ->
-                 let untransited = Transit_codec.of_string body in
+                 let untransited = Transit_codec.of_string (Worker_text.decode_utf8 body) in
                  Sync_deps.require "decrypt_bytes" Sync_deps.decrypt_bytes key untransited)
             >>= fun bytes ->
             Crypto.sha256_hex bytes >>= fun actual_checksum ->

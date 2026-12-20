@@ -2,65 +2,44 @@ let nfc s = Uunf_string.normalize_utf_8 `NFC s
 let nfkc s = Uunf_string.normalize_utf_8 `NFKC s
 let nfd s = Uunf_string.normalize_utf_8 `NFD s
 
-(* UTF-8 codec (scalar values as ints). *)
-let decode_utf8 (s : string) : int list =
-  let len = String.length s in
-  let byte i = Char.code (String.get s i) in
+let decode_utf8 s =
   let rec loop i acc =
-    if i >= len then List.rev acc
+    if i = String.length s then List.rev acc
     else
-      let b0 = byte i in
-      if b0 < 0x80 then loop (i + 1) (b0 :: acc)
-      else if b0 < 0xC0 then loop (i + 1) (0xFFFD :: acc)
-      else if b0 < 0xE0 && i + 1 < len then
-        loop (i + 2) (((b0 land 0x1F) lsl 6 lor (byte (i + 1) land 0x3F)) :: acc)
-      else if b0 < 0xF0 && i + 2 < len then
-        loop (i + 3)
-          (((b0 land 0x0F) lsl 12 lor ((byte (i + 1) land 0x3F) lsl 6)
-            lor (byte (i + 2) land 0x3F))
-          :: acc)
-      else if i + 3 < len then
-        loop (i + 4)
-          (((b0 land 0x07) lsl 18 lor ((byte (i + 1) land 0x3F) lsl 12)
-            lor ((byte (i + 2) land 0x3F) lsl 6)
-            lor (byte (i + 3) land 0x3F))
-          :: acc)
-      else acc |> List.rev
+      let decoded = String.get_utf_8_uchar s i in
+      let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+      loop (i + Uchar.utf_decode_length decoded) (cp :: acc)
   in
   loop 0 []
 
-let encode_utf8 (cps : int list) : string =
+let encode_utf8 cps =
   let buf = Buffer.create 64 in
-  let add c = Buffer.add_char buf (Char.chr c) in
-  List.iter
-    (fun cp ->
-       if cp < 0x80 then add cp
-       else if cp < 0x800 then begin
-         add (0xC0 lor (cp lsr 6));
-         add (0x80 lor (cp land 0x3F))
-       end
-       else if cp < 0x10000 then begin
-         add (0xE0 lor (cp lsr 12));
-         add (0x80 lor ((cp lsr 6) land 0x3F));
-         add (0x80 lor (cp land 0x3F))
-       end
-       else begin
-         add (0xF0 lor (cp lsr 18));
-         add (0x80 lor ((cp lsr 12) land 0x3F));
-         add (0x80 lor ((cp lsr 6) land 0x3F));
-         add (0x80 lor (cp land 0x3F))
-       end)
-    cps;
+  List.iter (fun cp -> Buffer.add_utf_8_uchar buf (Uchar.of_int cp)) cps;
   Buffer.contents buf
 
-(* String.prototype.toLowerCase — per-codepoint full simple case mapping. *)
-let lowercase (s : string) : string =
-  decode_utf8 s
-  |> List.concat_map (fun cp ->
-         match Uucp.Case.Map.to_lower (Uchar.unsafe_of_int cp) with
-         | `Self -> [ cp ]
-         | `Uchars us -> List.map Uchar.to_int us)
-  |> encode_utf8
+(* Unicode Final_Sigma ignores case-ignorable characters on either side. *)
+let lowercase s =
+  let rec followed_by_cased = function
+    | [] -> false
+    | cp :: rest ->
+        let u = Uchar.of_int cp in
+        if Uucp.Case.is_case_ignorable u then followed_by_cased rest
+        else Uucp.Case.is_cased u
+  in
+  let buf = Buffer.create (String.length s) in
+  let add = Buffer.add_utf_8_uchar buf in
+  let rec loop preceding = function
+    | [] -> Buffer.contents buf
+    | cp :: rest ->
+        let u = Uchar.of_int cp in
+        if cp = 0x03A3 && preceding && not (followed_by_cased rest) then
+          add (Uchar.of_int 0x03C2)
+        else (match Uucp.Case.Map.to_lower u with
+          | `Self -> add u
+          | `Uchars mapped -> List.iter add mapped);
+        loop (if Uucp.Case.is_case_ignorable u then preceding else Uucp.Case.is_cased u) rest
+  in
+  loop false (decode_utf8 s)
 
 (* String.prototype.toUpperCase — per-codepoint full simple case mapping. *)
 let uppercase (s : string) : string =
@@ -97,18 +76,12 @@ let triml (s : string) : string =
 let trimr (s : string) : string =
   encode_utf8 (List.rev (drop_while_js_ws (List.rev (decode_utf8 s))))
 
-let case_map_cp map cp =
-  match map (Uchar.unsafe_of_int cp) with
-  | `Self -> [ cp ]
-  | `Uchars us -> List.map Uchar.to_int us
-
-let capitalize (s : string) : string =
-  match decode_utf8 s with
-  | [] -> ""
-  | c :: rest ->
-      encode_utf8
-        (case_map_cp Uucp.Case.Map.to_upper c
-         @ List.concat_map (case_map_cp Uucp.Case.Map.to_lower) rest)
+let capitalize s =
+  if s = "" then s
+  else
+    let width = Uchar.utf_decode_length (String.get_utf_8_uchar s 0) in
+    uppercase (String.sub s 0 width)
+    ^ lowercase (String.sub s width (String.length s - width))
 
 (* String.length — UTF-16 code units: BMP 1, astral 2. *)
 let js_length (s : string) : int =

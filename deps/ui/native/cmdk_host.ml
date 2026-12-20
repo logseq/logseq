@@ -1,10 +1,9 @@
-(* Native implementation of the cmdk services seam — same record
-   as src/cmdk/cmdk_host.ml, wired to the native emulation modules
-   (native/js.ml Promise/Json/Date, native/web_dom.ml element ops,
-   native icon_picker/sidebar_state/plugin_host/fuzzy/dates). *)
+(* Native cmdk host — thin shell over the shared Cmdk_host_core,
+   supplying the native env: OCaml/regexp primitives, the portable
+   theme backend, and the Ui_services keydown extraction (the host
+   injects queryTextSelected into the event detail). *)
 
 module Svs = Cmdk_services
-module D = Ui_services
 
 let js_random () = Random.float 1.
 
@@ -29,41 +28,61 @@ let task_of (p : 'a Js.Promise.t) : 'a Ui_task.t =
                 Js.Promise.resolve ())
               p)))
 
-let cmd_of (c : Commands_data.cmd) : Svs.cmd =
-  { Svs.id = c.Commands_data.id
-  ; label = c.Commands_data.label
-  ; i18n = c.Commands_data.i18n
-  ; sc = Commands_data.display c.Commands_data.sc
-  ; dev = c.Commands_data.dev }
-
-let route_page () =
-  match Runtime.route () with
-  | Model.Page p | Model.Block_zoom p -> Some p
-  | _ -> None
-
-let icon_choice = function
-  | Icon_picker.Remove -> Svs.Icon_remove
-  | Icon_picker.Emoji id -> Svs.Icon_emoji id
-  | Icon_picker.Tabler (id, color) -> Svs.Icon_tabler (id, color)
-
-let with_sidebar f =
-  match !Sidebar_state.st_ref with
-  | Some sst -> f sst
-  | None -> ()
-
 let display_theme_mode () =
   match Ui_services.theme_mode () with
   | "system" -> if Ui_services.theme_prefers_dark () then "dark" else "light"
   | mode -> mode
 
-let services ?(root = ".cp__cmdk__modal") () : Svs.t =
-  { Svs.publishing = Platform.publishing
+let installed_themes () =
+  List.map
+    (fun (info : Theme_host.info) ->
+      Wire.Map
+        [ Wire.Keyword "name", Wire.String info.name
+        ; Wire.Keyword "pid", Wire.String info.id
+        ; Wire.Keyword "mode", Wire.String (display_theme_mode ())
+        ; Wire.Keyword "url", Wire.String ("portable:" ^ info.id) ])
+    (Theme_host.list ())
+
+let selected_theme_url () =
+  Option.map (fun id -> "portable:" ^ id) (Ui_theme.active_theme_id ())
+
+let select_theme theme =
+  match Wire.get theme "url" with
+  | Some Wire.Nil ->
+      Theme_host.clear ();
+      Ui_services.storage_remove "ui/custom-theme";
+      Option.iter
+        (fun mode ->
+          Settings_view.apply_theme_dom mode;
+          Ui_services.theme_set_pref mode)
+        (Wire.map_get_string theme "mode")
+  | Some (Wire.String url) when String.starts_with ~prefix:"portable:" url ->
+      ignore (Theme_host.activate (String.sub url 9 (String.length url - 9)))
+  | _ -> Plugin_host.report_unavailable "selectTheme"
+
+let install_keydown scope key_handler =
+  Ui_services.dom_subscribe_document_event ~scope ~capture:true "keydown"
+    (fun ev ->
+      let a =
+        key_handler
+          { Svs.key = (match ev.Ui_services.key with Some k -> k | None -> "")
+          ; meta = ev.Ui_services.meta
+          ; ctrl = ev.Ui_services.ctrl; shift = ev.Ui_services.shift
+          ; alt = ev.Ui_services.alt
+          ; composing = ev.Ui_services.composing
+              || ev.Ui_services.key = Some "Process"
+          ; query_text_selected = ev.Ui_services.detail "queryTextSelected" = Some "true" }
+      in
+      if a.Svs.prevent then ev.Ui_services.prevent_default ();
+      if a.Svs.stop then ev.Ui_services.stop_propagation ())
+
+let env : Cmdk_host_core.env =
+  { random = js_random
+  ; normalize = str_normalize
+  ; first_url
+  ; publishing = Platform.publishing
   ; is_mac = Platform.is_mac
-  ; matches_shortcut = (fun cid ev -> Keymap_data.matches_key cid
-        ~key:ev.Svs.key ~meta:ev.meta ~ctrl:ev.ctrl ~shift:ev.shift ~alt:ev.alt)
   ; dev_build = (fun () -> Platform.dev_build)
-  ; random = js_random
-  ; now_ms = Js.Date.now
   ; console_error = (fun label e -> Platform.console_error (label, e))
   ; i18n = I18n.t
   ; i18n_en = I18n.en_text
@@ -418,47 +437,17 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; copy_selection = Editor_actions.copy_selection_text
   ; copy_selection_text = (fun () -> Editor_actions.copy_selection_text ~plain:true ())
   ; cut_selection = Editor_actions.cut_selection_text
+    ; task_of
+  ; commands_desktop = true
+  ; installed_themes
+  ; selected_theme_url
+  ; select_theme
+  ; install_keydown
   ; editor_command = (function
         | "window/close" -> Host.request_window_close ()
         | command -> Editor_keys.dispatch_command command)
-  ; delete_selection = Editor_actions.delete_selection
-  ; extend_selection = Editor_actions.extend_selection
-  ; move_selection_focus = Editor_actions.move_selection_focus
-  ; indent =
-      (fun up -> Editor_actions.indent_or_outdent ~indent:up)
-  ; move_blocks_vert = Editor_actions.move_blocks_up_down
-  ; select_single = Editor_actions.select_single
-  ; open_selected_block = Editor_actions.open_selected_block ~at_end:true
-  ; toggle_collapse = Editor_actions.toggle_collapse
-  ; set_collapsed = Editor_actions.set_collapsed
-  ; toggle_open_blocks = Editor_actions.toggle_open_blocks
   ; cycle_todo = List.iter Editor_commands.cycle_todo
-  ; undo = Editor_actions.undo
-  ; redo = Editor_actions.redo
-  ; quick_add = Editor_actions.quick_add
-  ; toggle_own_list =
-      (fun us -> List.iter (fun u -> Editor_commands.toggle_own_list u 0) us)
-  ; ensure_comments =
-      (fun ~repo ~uuids ->
-        if Runtime.repo () = repo then Comments_ops.ensure_for ~on_ready:(fun _ -> ()) uuids)
-  ; add_comment = Comments.add_comment
-  ; toggle_left_sidebar = (fun () -> Runtime.send Action.Toggle_left_sidebar)
-  ; toggle_right_sidebar = (fun () ->
-      Runtime.send Action.Toggle_right_sidebar;
-      Option.iter Sidebar_state.ensure_contents !Sidebar_state.st_ref)
-  ; toggle_help = (fun () -> Runtime.send Action.Help_toggle)
-  ; rtc_start = Rtc_ops.start
-  ; rtc_stop = Rtc_ops.stop
-  ; export_graph_html = (fun () -> ignore (Exporter.export_html ()))
-  ; publish_page = (fun () ->
-        let model = Runtime.model () in
-        match model.Model.route, model.Model.route_page with
-        | Model.Page _, Some page ->
-            Option.iter (fun uuid ->
-                Publish_view.open_dialog uuid page.Model.page_db_id) page.Model.page_uuid
-        | _ -> ())
-  ; clear_notifications = (fun () -> Runtime.send Action.Toasts_clear)
-  ; export_data = Exporter.export_command
-  ; import_data = Importer.import_data
-  ; show_data = Exporter.show_data
+  ; sidebar_scroller_selector = ".cp__right-sidebar-scrollable"
   }
+
+let services = Cmdk_host_core.services_with_env env

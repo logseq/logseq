@@ -1957,7 +1957,7 @@ let test_reference_filter_frequency_order () =
   let expected = ["Ref A",1; "Ref B",1; "Zebra",1; "Alpha",1] in
   let relevant = List.filter (fun (title, _) -> List.mem_assoc title expected) in
   let counts = Db_view.get_ref_pages_count db target blocks [] |> Option.get
-    |> List.map (fun (title, n) -> Option.get title, n) in
+    |> List.map (fun ((_, title), n) -> Option.get title, n) in
   check "View counts retain first-reference ties, not alphabetic order"
     (relevant counts = expected);
   check "Reference API retains the same tied counts"
@@ -2331,6 +2331,26 @@ let test_boolean_filters_preserve_clojure_truthiness () =
 
 (* ---------- suite ---------- *)
 
+let test_node_choices_keep_distinct_targets () =
+  let ident = "user.property/reviewer" in
+  let conn = topic_conn ~properties:[ident, {default_property with p_type = "node"}]
+    (List.map (fun title ->
+       {page = {default_page with pg_title = Some title; pg_tags = ["Topic"]};
+        blocks = [{default_block with b_title = Some "Review"}]}) ["Alpha"; "Beta"]) in
+  let db = db_of conn in
+  List.iter (fun title ->
+    let owner = Option.get (Ldb.get_page db (String title)) in
+    let target = List.hd (Ldb.get_block_children_ids db owner.id) in
+    ignore (Datascript.transact_conn_string conn (Printf.sprintf
+      "[[:db/add %d :user.property/reviewer %d]]" owner.id target))) ["alpha"; "beta"];
+  let view = create_view_id conn ~view_for_id:(ident_eid db "user.class/Topic") "class-objects" in
+  List.iter (fun view_id ->
+    let choices = Db_view.get_property_values (db_of conn) ident ~view_id ~query_entity_ids:None in
+    check "two same-title nodes remain separately selectable"
+      (match choices with
+       | [a; b] -> Wire.get "value" a <> Wire.get "value" b
+       | _ -> false)) [None; Some view]
+
 let test_property_value_choices_preserve_numeric_content () =
   let conn = topic_conn ~properties:number_prop
     [{page={default_page with pg_title=Some "Number choice"; pg_tags=["Topic"];
@@ -2517,6 +2537,7 @@ let () =
       , [ Alcotest.test_case "class-objects-property-defaults-filter-and-sort" `Quick test_class_objects_property_defaults_filter_and_sort
         ; Alcotest.test_case "class-objects-property-default-skips-non-members" `Quick test_class_objects_property_default_skips_non_members
         ; Alcotest.test_case "closed-numeric-property-choices" `Quick test_closed_numeric_property_choices
+        ; Alcotest.test_case "node-choices-keep-distinct-targets" `Quick test_node_choices_keep_distinct_targets
         ; Alcotest.test_case "property-value-choices-preserve-numeric-content" `Quick test_property_value_choices_preserve_numeric_content
         ; Alcotest.test_case "text-not-contains-uses-case-folded-content" `Quick test_text_not_contains_uses_case_folded_content
         ; Alcotest.test_case "query-ref-set-filter-matches-raw-ref-datoms" `Quick test_query_ref_set_filter_matches_raw_ref_datoms

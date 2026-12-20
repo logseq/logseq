@@ -297,15 +297,14 @@ module Cljs_hash = struct
   (* cljs hash-string (java String.hashCode semantics, 31*h + c over
      UTF-16 code units) *)
   let java_hash (s : string) : int32 =
-    List.fold_left
+    Array.fold_left
       (fun h u -> Int32.add (Int32.mul h 31l) (Int32.of_int u))
-      Int32.zero (Common_uuid.utf16_units s)
+      Int32.zero (Unicode.utf16_units s)
 
   (* cljs m3-hash-unencoded-chars over UTF-16 code units *)
   let m3_huc (s : string) : int32 =
-    let units = Common_uuid.utf16_units s in
-    let n = List.length units in
-    let arr = Array.of_list units in
+    let arr = Unicode.utf16_units s in
+    let n = Array.length arr in
     let h = ref Int32.zero in
     let i = ref 1 in
     while !i < n do
