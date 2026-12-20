@@ -1,4 +1,4 @@
-external files_js : Js.Json.t -> Js.Json.t array = "files"
+external files_js : Js.Json.t -> Js.Json.t array = "files" [@@mel.get]
 val truncate_old_versions_js : Js.Json.t -> unit Js.Promise.t
 val decode_u8_js : Js.Typed_array.Uint8Array.t -> string Js.Promise.t
 type element_index

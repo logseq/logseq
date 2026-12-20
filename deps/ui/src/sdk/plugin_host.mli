@@ -40,6 +40,7 @@ val invoke_command :
   Plugin_broker.services ->
   Plugin_broker.read_services -> ('a, Plugin_protocol.error) result Ui_task.t
 external new_ee3 : unit -> Js.Json.t = "EventEmitter3"
+  [@@mel.new] [@@mel.scope "window"]
 external getf : Js.Json.t -> string -> Js.Json.t = "" [@@mel.get_index]
 val meth : Js.Json.t -> string -> Js.Json.t array -> Js.Json.t
 val jstr : Js.Json.t -> string -> string
