@@ -218,6 +218,21 @@
                 min-popup-room)
         boundary))))
 
+(defn- boundary-side
+  "`popup-side` within `boundary`, or the window without one."
+  [^js boundary y height]
+  (if boundary
+    (let [rect (.getBoundingClientRect boundary)]
+      (popup-side [(.-top rect) (.-bottom rect)] y height 40))
+    (popup-side [0 js/window.innerHeight] y height 100)))
+
+(defn auto-side
+  "The side a popup that picks its own (`:auto-side?`) opens on, anchored at
+  `y`/`height` and belonging to `target`: what it would do, for a caller that
+  places it otherwise when that is above."
+  [^js target y height]
+  (boundary-side (roomy-boundary (popup-boundary target) y height) y height))
+
 ;; ---------------------------------------------------------------------------
 ;; Making room: a `:make-room?` popup scrolls its boundary (or the page) to
 ;; fit whole.
@@ -369,6 +384,18 @@
       (let [needed (room-needed boundary (.-scrollTop boundary))]
         (when (< needed room)
           (set-boundary-room! boundary needed))))))
+
+(defn scroll-making-room!
+  "Scrolls `boundary` down by `delta` px at once, adding room at its end, as
+  `:make-room?` popups do, where its content runs out first. The room goes
+  again as the boundary scrolls back (`trim-room!`). For a popup that makes
+  its own room before it opens, instead of `:make-room?`."
+  [^js boundary delta]
+  (let [target (+ (.-scrollTop boundary) delta)
+        needed (room-needed boundary target)]
+    (when (> needed (boundary-room boundary))
+      (set-boundary-room! boundary needed))
+    (.scrollTo boundary #js {:top target :behavior "instant"})))
 
 (defn- scroll-behavior
   []
@@ -603,11 +630,7 @@
                          :boundary (popup-boundary target)
                          :window nil
                          (roomy-boundary (popup-boundary target) y height))
-          auto-side-fn (fn []
-                         (if boundary
-                           (let [rect (.getBoundingClientRect boundary)]
-                             (popup-side [(.-top rect) (.-bottom rect)] y height 40))
-                           (popup-side [0 js/window.innerHeight] y height 100)))
+          auto-side-fn #(boundary-side boundary y height)
           auto-side? (if (boolean? auto-side?) auto-side? true)
           content-props (cond-> (assoc content-props :data-popup-id (str id))
                           (and (not as-mask?) auto-side?) (assoc :side (auto-side-fn))
