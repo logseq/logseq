@@ -4659,6 +4659,16 @@ let () = with_test_entry (fun () ->
   sidebar_surface Ui_theme.Light None;
   sidebar_surface Ui_theme.Dark None;
   sidebar_surface Ui_theme.Light (Some "#e3f1e9");
+  !Cmdk_state.workspace_new_hook ();
+  ignore (Lui_app.flush app);
+  let active = (Runtime.signal_get (Layout_state.get ()).layout).active_ws in
+  let close = toggle (Printf.sprintf "ws-%d-close" active) in
+  let backing = Option.get (Lui_store.parent store close) in
+  check "The native close button must cover the title with opaque paint"
+    (Lui_paint.opaque_background icon_hooks
+       (Lui_paint.resolve_style store backing Lui_paint.state_neutral));
+  !Cmdk_state.workspace_close_hook ();
+  ignore (Lui_app.flush app);
   let sidebar_state = Option.get (Sidebar_state.current ()) in
   Signal.set sidebar_state.open_menu "repos";
   ignore (Lui_app.flush app);
