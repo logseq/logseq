@@ -85,6 +85,7 @@ let () =
   let child_key = root_key ^ child_uuid in
   let embed_scope = "embed:" ^ root_key in
   let embed_key = embed_scope ^ embed_uuid in
+  let duplicate_embed_key = "embed-duplicate:" ^ parent_uuid in
   let sibling_key = "4:main:" ^ sibling_uuid in
   let attrs uuid level =
     Lui_protocol.data_attrs_encode
@@ -113,27 +114,32 @@ let () =
     ([ CreateNode (1, Root)
      ; CreateNode (2, Column)
      ; InsertChild (1, 2, 0) ]
+     @ wrapper 19 embed_scope duplicate_embed_key ""
+     @ row 20 parent_uuid 1
+     @ [ InsertChild (19, 20, 0); InsertChild (2, 19, 0) ]
      @ wrapper 10 "main" root_key ""
      @ row 3 parent_uuid 0
-     @ [ InsertChild (10, 3, 0); InsertChild (2, 10, 0) ]
+     @ [ InsertChild (10, 3, 0); InsertChild (2, 10, 1) ]
      @ wrapper 15 embed_scope embed_key parent_uuid
      @ row 16 embed_uuid 1
-     @ [ InsertChild (15, 16, 0); InsertChild (2, 15, 1) ]
+     @ [ InsertChild (15, 16, 0); InsertChild (2, 15, 2) ]
      @ wrapper 17 embed_scope (embed_key ^ embed_child_uuid) embed_uuid
      @ row 18 embed_child_uuid 2
-     @ [ InsertChild (17, 18, 0); InsertChild (2, 17, 2) ]
+     @ [ InsertChild (17, 18, 0); InsertChild (2, 17, 3) ]
      @ wrapper 11 "main" child_key parent_uuid
      @ row 4 child_uuid 1
-     @ [ InsertChild (11, 4, 0); InsertChild (2, 11, 3) ]
+     @ [ InsertChild (11, 4, 0); InsertChild (2, 11, 4) ]
      @ wrapper 12 "main" (child_key ^ grandchild_uuid) child_uuid
      @ row 5 grandchild_uuid 2
-     @ [ InsertChild (12, 5, 0); InsertChild (2, 12, 4) ]
+     @ [ InsertChild (12, 5, 0); InsertChild (2, 12, 5) ]
      @ wrapper 13 "main" sibling_key ""
      @ row 6 sibling_uuid 0
-     @ [ InsertChild (13, 6, 0); InsertChild (2, 13, 5) ]
+     @ [ InsertChild (13, 6, 0); InsertChild (2, 13, 6) ]
      @ wrapper 14 "main" (sibling_key ^ sibling_child_uuid) sibling_uuid
      @ row 7 sibling_child_uuid 1
-     @ [ InsertChild (14, 7, 0); InsertChild (2, 14, 6) ]);
+     @ [ InsertChild (14, 7, 0); InsertChild (2, 14, 7) ]);
+  check "Block export lookup prefers a non-embedded occurrence"
+    (Host_export_png.find_block_node store parent_uuid = Some 3);
   let scope = Host_export_png.scope_for_block_target store 3 in
   check "Flat block export scope includes only projected descendants"
     (Hashtbl.mem scope.target_nodes 3 && Hashtbl.mem scope.target_nodes 16

@@ -78,16 +78,19 @@ type target_scope = {
    different projection owner while retaining the same projection section
    and global visual depth, so the section is the boundary that keeps rows
    from another outliner out without stopping at embedded rows. *)
-let projection_section store id =
+let projection_attr store id name =
   let rec climb current =
     match data_attr store current "data-projection-key" with
-    | Some _ -> data_attr store current "data-projection-section"
+    | Some _ -> data_attr store current name
     | None -> (
         match Lui_store.parent store current with
         | Some parent -> climb parent
         | None -> None)
   in
   climb id
+
+let projection_section store id = projection_attr store id "data-projection-section"
+let projection_owner store id = projection_attr store id "data-projection-owner"
 
 let scope_for_block_target store node_id : target_scope =
   let target_nodes = Hashtbl.create 128 in
@@ -148,10 +151,20 @@ let find_block_node store uuid =
      | Some v -> v = uuid
      | None -> false)
   in
-  let found = ref 0 in
+  let first = ref 0 in
+  let preferred = ref 0 in
   Lui_store.iter_preorder store (fun id ->
-      if !found = 0 && matches id then found := id);
-  if !found = 0 then None else Some !found
+      if !preferred = 0 && matches id then begin
+        if !first = 0 then first := id;
+        let embedded =
+          match projection_owner store id with
+          | Some owner -> String.starts_with ~prefix:"embed:" owner
+          | None -> false
+        in
+        if not embedded then preferred := id
+      end);
+  let found = if !preferred <> 0 then !preferred else !first in
+  if found = 0 then None else Some found
 
 let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent
     () : (string * int * int) option =
