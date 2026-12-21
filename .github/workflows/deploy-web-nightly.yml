@@ -87,7 +87,7 @@ jobs:
 
       - name: Build Released-Web
         run: |
-          pnpm gulp:build && pnpm db-worker:build && pnpm ui:build
+          pnpm gulp:build && pnpm db-worker:build && pnpm ui:build --mode production
           rsync -avz --exclude node_modules --exclude android --exclude ios --exclude mobile ./static/ ./public/
           ls -lR ./public && mkdir r2 && mv ./public/js/main.js.map ./r2/nightly.main.js.map
           sed -i 's/=main.js.map/=https:\/\/assets.logseq.io\/nightly.main.js.map/g' ./public/js/main.js
