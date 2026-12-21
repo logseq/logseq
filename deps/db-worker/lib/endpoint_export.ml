@@ -273,6 +273,37 @@ let remove_if_exists path =
   | true -> File_sys.remove path
   | false -> Db_worker_effect.pure ()
 
+let local_graph_uuid_string db =
+  match Ldb.get_graph_local_uuid db with
+  | Some (Uuid u) -> Some u
+  | _ -> None
+
+let import_remote_idents =
+  [ "logseq.kv/graph-uuid"; "logseq.kv/graph-local-tx"
+  ; "logseq.kv/remote-schema-version"; "logseq.kv/graph-rtc-e2ee?"
+  ; "logseq.kv/graph-remote?" ]
+
+(* Imported content must not keep the source graph's local instance id or
+   its sync identity. Appending these operations after the import data makes
+   the target's preserved id win even if a hand-built payload carries either
+   kind of metadata. *)
+let import_identity_tx_ops db ~preserved_uuid =
+  let uuid =
+    match preserved_uuid with
+    | Some u -> u
+    | None -> "00000000" ^ String.sub (Uuid_gen.uuid ()) 8 28
+  in
+  List.map (fun ident -> RetractEntity (Ident ident)) import_remote_idents
+  @ [ Sqlite_create_graph.entity_tx db
+        [ "db/ident", Keyword "logseq.kv/local-graph-uuid"
+        ; "kv/value", Uuid uuid ] ]
+
+let normalize_imported_graph_identity conn ~preserved_uuid =
+  let tx = import_identity_tx_ops (Datascript.db conn) ~preserved_uuid in
+  ignore
+    (Datascript.transact_conn conn tx
+       ~tx_meta:[ "graph-import/normalize-identity?", Bool true ])
+
 let validate_sqlite_import_file ~name ~path =
   let db = Sqlite.open_db_pool ~name ~path in
   Fun.protect
@@ -296,6 +327,11 @@ let import_existing_sqlite_db ~repo ~name data =
   let open Db_worker_effect.Infix in
   let dir = Endpoint_lifecycle.db_dir repo in
   let target = Endpoint_lifecycle.db_path repo in
+  let preserved_uuid =
+    match Worker_state.datascript_conn repo with
+    | Some conn -> local_graph_uuid_string (Datascript.db conn)
+    | None -> None
+  in
   let suffix = Uuid_gen.uuid () in
   let temp = target ^ ".import-" ^ suffix in
   let backup = target ^ ".backup-" ^ suffix in
@@ -328,7 +364,10 @@ let import_existing_sqlite_db ~repo ~name data =
          ; Wire.Map
              [ Wire.Keyword "import-type", Wire.Keyword "sqlite-db"
              ; Wire.Keyword "close-other-db?", Wire.Bool true ] ]
-       >>= fun _ -> Db_worker_effect.pure Wire.Nil)
+       >>= fun _ ->
+       let conn = Option.get (Worker_state.datascript_conn repo) in
+       normalize_imported_graph_identity conn ~preserved_uuid;
+       Db_worker_effect.pure Wire.Nil)
       (fun exn ->
          (try Endpoint_lifecycle.close_db_aux repo with _ -> ());
          remove_if_exists target >>= fun () ->
@@ -364,7 +403,10 @@ let import_db_binary args =
       ; Wire.Map
           [ Wire.Keyword "import-type", Wire.Keyword "sqlite-db"
           ; Wire.Keyword "close-other-db?", Wire.Bool (not fresh) ] ]
-    >>= fun _ -> Db_worker_effect.pure Wire.Nil
+    >>= fun _ ->
+    let conn = Option.get (Worker_state.datascript_conn repo) in
+    normalize_imported_graph_identity conn ~preserved_uuid:None;
+    Db_worker_effect.pure Wire.Nil
   in
   if Unicode.trim repo = "" then Db_worker_effect.pure Wire.Nil
   (* In the browser, keep the current graph editable until navigation. *)
@@ -416,6 +458,7 @@ let import_edn_endpoint args =
   | None -> invalid_arg "graph not opened"
   | Some conn -> (
       let db = Datascript.db conn in
+      let preserved_uuid = local_graph_uuid_string db in
       let export_edn_v = value_arg args 1 in
       match Sqlite_export.build_import export_edn_v db None with
       | Error e ->
@@ -433,6 +476,7 @@ let import_edn_endpoint args =
           | None ->
               let tx_ops =
                 Sqlite_build.tx_ops_of_values db validation.valid_tx_data
+                @ import_identity_tx_ops db ~preserved_uuid
               in
               ignore
                 (Db_tx.transact
