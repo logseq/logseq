@@ -701,10 +701,12 @@ let uninstall id =
   write_prefs (List.filter (fun x -> x <> id) (read_prefs ()));
   let dir = Filename.concat (plugins_dir ()) id in
   let rec rm_rf path =
-    if Sys.is_directory path then begin
-      Array.iter (fun entry -> rm_rf (Filename.concat path entry)) (Sys.readdir path);
-      (try Unix.rmdir path with _ -> ())
-    end else (try Sys.remove path with _ -> ())
+    match (try Some (Unix.lstat path).st_kind with _ -> None) with
+    | Some Unix.S_DIR ->
+        Array.iter (fun entry -> rm_rf (Filename.concat path entry)) (Sys.readdir path);
+        (try Unix.rmdir path with _ -> ())
+    | Some _ -> (try Sys.remove path with _ -> ())
+    | None -> ()
   in
   if Sys.file_exists dir then rm_rf dir;
   Hashtbl.remove packages id;
