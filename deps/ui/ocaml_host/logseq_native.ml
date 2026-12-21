@@ -1470,6 +1470,10 @@ let () =
     | Some _, Some _ -> invalid_arg "A window cannot be both Settings and Quick Capture"
   in
   let capture_window = Option.is_some quick_capture_window in
+  if Host_platform.platform_code = 4 && capture_window then begin
+    Capture_service.lock_editor ();
+    sdl_ok (Sdl3.Sdl.Hint.set "SDL_APP_ID" "LogseqQuickCapture")
+  end;
   let mac_main_window = Host_platform.is_macos && not capture_window &&
     not Settings_window.is_child && not offscreen_test in
   if Host_platform.is_macos then
@@ -1541,10 +1545,6 @@ let () =
   Plugin_packages.register_font_files_hook := Host_platform.register_font_files;
   Plugin_packages.unregister_font_files_hook := Host_platform.unregister_font_files;
   let linux = Host_platform.platform_code = 4 in
-  if linux && capture_window then begin
-    Capture_service.lock_editor ();
-    sdl_ok (Sdl3.Sdl.Hint.set "SDL_APP_ID" "LogseqQuickCapture")
-  end;
   let sdl_prefers_dark () =
     Sdl3.Sdl.SystemTheme.get () = Sdl3.Sdl.system_theme_dark
   in
