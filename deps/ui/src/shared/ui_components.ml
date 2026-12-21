@@ -1100,14 +1100,14 @@ let color_swatch ~key ~size ~background ~on_press ?(selected = false)
 let property_pill ~expanded ~key ~id ~navigate children : t =
   with_props
     [ ( Prop.shadow "inset 0 0 0 1px var(--lx-gray-06, var(--ls-border-color))" )
-    ; Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))"
+    ; Prop.focus_shadow "inset 0 0 0 1px var(--ls-link-text-color)"
     ; Prop.font_size "0.875rem"
     ; Prop.line_height "20px"
     ; Prop.overflow `hidden
     ]
     (row ~key ~style_class:"bottom-property-pill"
        ~accessibility_identifier:id ~on_navigation_key:navigate
-       ~data_attrs:["tabindex", "-1"; "data-property-nav", id]
+       ~data_attrs:["tabindex", "-1"; "data-bottom-row-nav", "true"; "data-property-nav", id]
        ~cross:(if expanded then `start else `center) ~gap:4
        ?height:(if expanded then None else Some 24)
        ~shrink:(if expanded then 1. else 0.) ~padding_vertical:2

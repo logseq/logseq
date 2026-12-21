@@ -14,7 +14,8 @@ val stops : owner -> stop list
 val control_visible : string -> bool
 val edge : owner -> up:bool -> stop option
 val adjacent :
-  owner -> horizontal:bool -> up:bool -> (stop -> bool) -> stop option option
+  owner -> horizontal:bool -> up:bool -> (stop -> bool) ->
+  [ `Visit of stop | `Owner_end | `Leave | `Stay ]
 val many_property : string -> string option
 val register_field : ?many_property:string -> Signal.scope -> string -> owner -> unit
 val field_owner : string -> owner option

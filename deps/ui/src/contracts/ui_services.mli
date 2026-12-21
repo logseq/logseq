@@ -249,6 +249,8 @@ type el = {
   closest : string -> el option;
   attr : string -> string option;
   rect : unit -> float * float * float * float;
+  (* Synchronous layout visibility, including the active ViewThatFits candidate. *)
+  has_layout_box : unit -> bool;
   rect_pending : unit -> bool;
   (* True while the element's rect is still awaiting an async host
      measurement — distinct from a genuinely measured zero rect, which
