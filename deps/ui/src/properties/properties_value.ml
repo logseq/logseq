@@ -1936,12 +1936,22 @@ let extends_view ?(table_view = false) ~jump_target ctx row : t =
             ])
      ])))
 
-let property_button_hover ~icon_only ~empty =
+let positioned_icon_target row icons =
   let module P = Ui_components.Prop in
-  [ P.hover_background "var(--lx-gray-03)"; P.hover_foreground "inherit" ]
-  @ if not icon_only then [] else
-      [ P.min_width 24; P.corner_radius 4 ]
-      @ if empty then [ P.opacity 0.5; P.hover_opacity 1. ] else []
+  [ P.min_width 24; P.hover_background "transparent"; P.pressed_background "transparent" ]
+  @ match icons with
+    | `Group ->
+        (* A group can contain several status colors. Keep each glyph's own color. *)
+        [ P.opacity 0.7; P.hover_opacity 1. ]
+    | `Single (id, size, empty) ->
+        let rest, hover = Option.value (Icons.status_colors id)
+          ~default:("var(--lx-gray-11, var(--rx-gray-11))", "var(--lx-gray-12, var(--rx-gray-12))") in
+        (* Right-side rows have only a 2px gap. Keep the target clear of adjacent glyphs. *)
+        let max_inset = if D.row_position row = "block-right" then 1 else 3 in
+        let inset = min max_inset (max 0 ((24 - int_of_float size) / 2)) in
+        [ P.margin_left (-inset); P.margin_right (-inset)
+        ; P.foreground rest; P.hover_foreground hover ]
+        @ if empty then [ P.opacity 0.5; P.hover_opacity 1. ] else []
 
 let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~table_view
     ~bottom_pill ctx row : t =
@@ -1949,32 +1959,38 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
   let value = D.row_value row in
   let many = D.row_many row in
   let ident = D.row_ident row |> Option.value ~default:"" in
-  let display = if D.value_empty_p value then "" else D.value_display value in
+  let empty = D.value_empty_p value in
+  let display = if empty then "" else D.value_display value in
   let anchor_id = "property-closed-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
-  let icon_id =
-    match closed_value_icon_id value with
-    | Some _ as icon -> icon
-    | None when D.value_empty_p value && not table_view ->
-        Some (Option.value (closed_value_icon_id (D.row_prop row)) ~default:"line-dashed")
-    | None -> None
-  in
   let label = if display = "" then I18n.t "ui/empty" else display in
-  let icon_only = positioned && not bottom_pill && (not many || display = "") && Option.is_some icon_id in
-  let inline_status =
-    icon_only && ident = "logseq.property/status" && not table_view && display <> "" in
-  let interaction =
-    if not inline_status then property_button_hover ~icon_only ~empty:(display = "")
+  let items =
+    if many && not empty then
+      List.map (fun item -> closed_value_icon_id item, D.value_display item) (D.value_elems value)
     else
-      let module P = Ui_components.Prop in
-      let inset = max 0 ((24 - int_of_float icon_size) / 2) in
-      (* Let the hit area extend into the row gap without padding the glyph. *)
-      [ P.min_width 24; P.margin_left (-inset); P.margin_right (-inset)
-      ; P.hover_background "transparent"; P.pressed_background "transparent" ]
-      @ (match Option.bind icon_id Icons.status_colors with
-         | None -> [P.hover_foreground Ui_theme.application_foreground]
-         | Some (rest, hover) -> [P.foreground rest; P.hover_foreground hover]) in
-  let show_text = display <> "" &&
-    not (positioned && Option.is_some icon_id) in
+      let icon_id = match closed_value_icon_id value with
+        | None when empty && not table_view ->
+            Some (Option.value (closed_value_icon_id (D.row_prop row)) ~default:"line-dashed")
+        | id -> id in
+      [icon_id, display] in
+  let icons =
+    if not positioned || bottom_pill || table_view then None
+    else match items with
+      | [Some id, _] -> Some (`Single (id, icon_size, empty))
+      | _ when List.for_all (fun (id, _) -> Option.is_some id) items -> Some `Group
+      | _ -> None in
+  let interaction = match icons with
+    | Some target -> positioned_icon_target row target
+    | None -> [ Ui_components.Prop.hover_background "var(--lx-gray-03)"
+              ; Ui_components.Prop.hover_foreground "inherit" ] in
+  let render_item index (icon_id, title) =
+    (if index = 0 then [] else [text ~value:"," ~foreground:"var(--lx-gray-09)" []])
+    @ (match icon_id, icons with
+       | None, _ -> []
+       | Some id, Some (`Single _) ->
+           [icon ~name:(Icons.app_ref_of_id id) ~point_size:(int_of_float icon_size) []]
+       | Some id, _ -> [Icons.icon ~size:icon_size id])
+    @ if title = "" || (positioned && Option.is_some icon_id) then []
+      else [text ~value:title []] in
   let height = if bottom_pill then 20 else 24 in
   let activate () =
     open_value_picker anchor_id
@@ -2069,23 +2085,11 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
          (Ui_components.button ~text:"" ~variant:`ghost ~label
             ~accessibility_identifier:anchor_id
             ?height:(if many then None else Some height) ~min_height:height
-            ~padding_horizontal:0 ~padding_vertical:0 ~main:(if icon_only then `center else `start)
+            ~padding_horizontal:0 ~padding_vertical:0 ~main:(if Option.is_some icons then `center else `start)
             ~cross:`center ~style_class:"pv-closed-value" ~data_attrs:["data-table-edit", "true"]
          ~on_press:(fun _ -> activate ())
          [ Lui_elements.row ~gap:4 ~cross:`center ~min_width:0 ~flex_wrap:`wrap
-             (if many && not (D.value_empty_p value) then
-                List.concat_map (fun (index, item) ->
-                  (if index = 0 then [] else [text ~value:"," ~foreground:"var(--lx-gray-09)" []])
-                  @ (match closed_value_icon_id item with None -> [] | Some id -> [Icons.icon ~size:icon_size id])
-                  @ (if positioned && Option.is_some (closed_value_icon_id item) then []
-                     else [text ~value:(D.value_display item) []]))
-                  (List.mapi (fun index item -> index, item) (D.value_elems value))
-              else (match icon_id with
-                | None -> []
-                | Some id when inline_status ->
-                    [icon ~name:(Icons.app_ref_of_id id) ~point_size:(int_of_float icon_size) []]
-                | Some id -> [Icons.icon ~size:icon_size id])
-                @ if show_text then [ text ~value:display [] ] else []) ])
+             (List.concat (List.mapi render_item items)) ])
      ])))
 
 let table_picker_style = Slot_style.make ~hover_background:"transparent" ()
@@ -2248,7 +2252,7 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
       Ui_components.with_props
         ([ Ui_components.Prop.font_size "1rem"; Ui_components.Prop.line_height "1.5rem"
          ; Ui_components.Prop.font_weight 400 ]
-         @ if icon_only then property_button_hover ~icon_only ~empty:true
+         @ if icon_only then positioned_icon_target row (`Single ("line-dashed", 14., true))
            else [ Ui_components.Prop.min_width 0; Ui_components.Prop.hover_background "transparent" ])
         (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.
            ~accessibility_identifier:(anchor_id ^ "-picker")

@@ -4860,16 +4860,23 @@ let run_views ~registry ~profile ~finish =
     let check_icon_hover session =
       let button = List.find (fun n -> n.M.kind = "button") (nodes session) in
       let dimension name v = Hashtbl.find_opt button.M.props name = Some (P.IntValue v) in
-      check "Positioned property icons share a centered 24-point hover target"
-        (M.string_prop button "hover-background" = Some "var(--lx-gray-03)"
-         && dimension "min-width" 24 && dimension "min-height" 24 && dimension "corner-radius" 4)
+      check "Positioned icons highlight the glyph and keep the 24-point hit area transparent"
+        (M.string_prop button "hover-background" = Some "transparent"
+         && M.string_prop button "pressed-background" = Some "transparent"
+         && M.string_prop button "hover-foreground" <> M.string_prop button "foreground"
+         && dimension "min-width" 24 && dimension "min-height" 24)
     in
     let node = mount (fun _ -> Properties_value.view ~positioned:true ~hover:None ctx
         (Wire.Map [Wire.kw "property-id",Wire.kw "fixture/owner";
           Wire.kw "property",Wire.Map [Wire.kw "db/ident",Wire.kw "fixture/owner";
+            Wire.kw "logseq.property/ui-position",Wire.kw "block-right";
             Wire.kw "logseq.property/type",Wire.kw "node"];
           Wire.kw "value",Wire.Nil])) in
     check_icon_hover node;
+    check "Empty right-side icons leave room for the neighboring target in the 2px gap"
+      (List.exists (fun n -> n.M.kind = "button" && List.for_all (fun side ->
+        Hashtbl.find_opt n.M.props side = Some (P.IntValue (-1))) ["margin-left"; "margin-right"])
+        (nodes node));
     ignore (Lui_app.dispose node.S.app);
     let status = Wire.kw "logseq.property/status" in
     let todo = Wire.Map [Wire.kw "db/id", Wire.Int 80; Wire.kw "block/title", Wire.String "Todo";
@@ -4881,13 +4888,32 @@ let run_views ~registry ~profile ~finish =
           Wire.kw "property/closed-values", Wire.Array [todo]];
         Wire.kw "value", todo])) in
     let trigger = List.find (fun n -> n.M.kind = "button") (nodes task) in
-    check "Inline task status highlights the glyph without painting the hit area"
-      (M.string_prop trigger "hover-background" = Some "transparent"
+    check_icon_hover task;
+    check "Inline task status retains its status colors and accessible label"
+      (M.string_prop trigger "foreground" = Some "#858585"
        && M.string_prop trigger "hover-foreground" = Some "var(--lx-gray-12, var(--rx-gray-12))"
-       && M.string_prop trigger "accessibility-label" = Some "Todo"
-       && Hashtbl.find_opt trigger.M.props "min-width" = Some (P.IntValue 24)
-       && Hashtbl.find_opt trigger.M.props "min-height" = Some (P.IntValue 24));
+       && M.string_prop trigger "accessibility-label" = Some "Todo");
     ignore (Lui_app.dispose task.S.app);
+    let done_value = Wire.Map [Wire.kw "db/id", Wire.Int 81;
+      Wire.kw "block/title", Wire.String "Done";
+      Wire.kw "logseq.property/icon", Wire.Map [Wire.kw "id", Wire.String "done"]] in
+    let choices = [todo; done_value] in
+    let group = mount (fun _ -> Properties_value.view ~positioned:true ~hover:None ctx
+      (Wire.Map [Wire.kw "property-id", status;
+        Wire.kw "property", Wire.Map [Wire.kw "db/ident", status;
+          Wire.kw "logseq.property/type", Wire.kw "default";
+          Wire.kw "db/cardinality", Wire.kw "db.cardinality/many";
+          Wire.kw "property/closed-values", Wire.Array choices];
+        Wire.kw "value", Wire.Set choices])) in
+    let group_button = List.find (fun n -> n.M.kind = "button") (nodes group) in
+    check "Grouped positioned icons brighten together and keep their individual colors"
+      (M.string_prop group_button "hover-background" = Some "transparent"
+       && Hashtbl.find_opt group_button.M.props "opacity" = Some (P.FloatValue 0.7)
+       && Hashtbl.find_opt group_button.M.props "hover-opacity" = Some (P.FloatValue 1.)
+       && List.for_all (fun color -> List.exists (fun n ->
+          n.M.kind = "icon" && M.string_prop n "foreground" = Some color) (nodes group))
+          ["#858585"; "#5bb98c"]);
+    ignore (Lui_app.dispose group.S.app);
     List.iter (fun (positioned,many,icon) ->
       let value=Wire.Map ([Wire.kw "db/id",Wire.Int 80;Wire.kw "block/title",Wire.String "High"]
         @ if icon then [Wire.kw "logseq.property/icon",Wire.Map
@@ -4899,7 +4925,10 @@ let run_views ~registry ~profile ~finish =
       let priority=mount (fun _ -> Properties_value.view ~positioned ~hover:None ctx
         (Wire.Map [Wire.kw "property-id",Wire.kw "logseq.property/priority";
           Wire.kw "property",prop;Wire.kw "value",if many then Wire.Set [value] else value])) in
-      if positioned && icon && not many then check_icon_hover priority;
+      if positioned && icon then check_icon_hover priority
+      else check "Closed values with text retain the button hover background"
+        (List.exists (fun n -> n.M.kind = "button"
+          && M.string_prop n "hover-background" = Some "var(--lx-gray-03)") (nodes priority));
       check "Positioned priority icons suppress visible labels, not accessible names"
         ((List.exists (fun n -> M.string_prop n "text"=Some "High") (nodes priority))
            =not (positioned && icon)
