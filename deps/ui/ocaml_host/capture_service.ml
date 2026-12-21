@@ -112,7 +112,7 @@ let install () =
         let result =
           try apply target with
           | (Failure _ | Sys_error _ | Unix.Unix_error _) as exn ->
-              if !failure <> Some target then
+              if !failure <> Some (target, 0) then
                 Printf.eprintf "Quick Capture configuration failed: %s\n%!" (Printexc.to_string exn);
               managed := false;
               0 in
@@ -122,20 +122,22 @@ let install () =
             if Option.is_none login && not !started then start ();
             next_poll := now +. 0.1;
             pending := true
-        | 0, Shortcut hotkey ->
-            if !failure <> Some target then begin
+        | (0 | 2), Shortcut hotkey ->
+            if !failure <> Some (target, result) then begin
               Host.enqueue (fun () ->
                 if Keymap_data.effective_quick_capture_hotkey () = Some hotkey then begin
-                  Toast.show ~key:failure_key ~kind:"error" (String.concat " "
-                    [ I18n.t "command.window/quick-capture";
-                      Keymap_data.tooltip_keys Keymap_data.quick_capture_id;
-                      I18n.t "keymap/global-shortcut-unavailable" ]);
+                  let keys = Keymap_data.tooltip_keys Keymap_data.quick_capture_id in
+                  let message =
+                    if result = 2 then I18n.t1 "keymap/quick-capture-shortcut-in-use" keys
+                    else String.concat " " [I18n.t "command.window/quick-capture"; keys;
+                                            I18n.t "keymap/global-shortcut-unavailable"] in
+                  Toast.show ~key:failure_key ~kind:"error" message;
                   Settings_state.note_quick_capture_failure hotkey
                 end)
             end;
             (* Retry a busy hotkey, but do not repeatedly bootstrap a blocked job. *)
             pending := Option.is_none login || !managed;
-            failure := Some target
+            failure := Some (target, result)
         | _ ->
             if !failure <> None then Host.enqueue (fun () ->
               Runtime.send (Action.Toast_dismiss_key failure_key);
