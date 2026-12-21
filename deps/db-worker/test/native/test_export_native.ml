@@ -891,6 +891,99 @@ let test_import_block_keeps_existing_referenced_block_in_place () =
   check (tname ^ ": same-graph import does not move the referenced target")
     (parent_title () = Some (String "source parent"))
 
+let test_import_block_referenced_descendant_keeps_destination_page () =
+  let tname = "import-block-referenced-descendant-keeps-destination-page" in
+  let child_uuid = Db_test_util.gen_uuid () in
+  let original_data =
+    mmap
+      [ ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", mmap [ "block/title", String "page1" ]
+                ; ( "blocks",
+                    Vector
+                      [ mmap
+                          [ "block/title", String "export"
+                          ; ( "build/children",
+                              Vector
+                                [ mmap
+                                    [ ( "block/title"
+                                      , String
+                                          ("child ref "
+                                           ^ Page_ref.to_page_ref child_uuid) ) ]
+                                ; mmap
+                                    [ "block/title", String "referenced child"
+                                    ; "block/uuid", Uuid child_uuid
+                                    ; "build/keep-uuid?", Bool true ] ] ) ] ] ) ]
+            ; mmap
+                [ "page", mmap [ "block/title", String "page2" ]
+                ; "blocks", Vector [ mmap [ "block/title", String "import" ] ] ] ] ) ]
+  in
+  let conn = create_conn_with_blocks original_data in
+  let import_uuid =
+    match find_block_by_content (db_of conn) "import" with
+    | Some e -> ent_uuid e
+    | None -> failwith "missing import block"
+  in
+  ignore
+    (export_block_and_import_to_another_block tname conn conn (`Str "export") "import");
+  let db = db_of conn in
+  (match entity db (Lookup_ref ("block/uuid", Uuid child_uuid)) with
+   | Some original -> (
+       let original_parent_title =
+         match Ldb.ref_ent original "block/parent" with
+         | Some parent -> Ldb.value parent "block/title"
+         | None -> None
+       in
+       let original_page_title =
+         match Ldb.ref_ent original "block/page" with
+         | Some page -> Ldb.value page "block/title"
+         | None -> None
+       in
+       check (tname ^ ": source descendant keeps its original parent")
+         (original_parent_title = Some (String "export"));
+       check (tname ^ ": source descendant keeps its original page")
+         (original_page_title = Some (String "page1")))
+   | None -> check (tname ^ ": source descendant exists") false);
+  let copies =
+    List.filter_map
+      (fun (d : datom) ->
+        match Ldb.ent_of_id db d.e with
+        | Some e when ent_uuid e <> child_uuid -> Some e
+        | _ -> None)
+      (List.of_seq
+         (datoms db Avet ~a:"block/title" ~v:(String "referenced child") ()))
+  in
+  (match copies with
+   | [ copy ] -> (
+       let parent = Ldb.ref_ent copy "block/parent" in
+       check (tname ^ ": copied descendant is parented to the destination block")
+         (ent_uuid_opt parent = Some import_uuid);
+       let page_title =
+         match Ldb.ref_ent copy "block/page" with
+         | Some page -> Ldb.value page "block/title"
+         | None -> None
+       in
+       let parent_page_title =
+         match parent with
+         | Some parent -> (
+             match Ldb.ref_ent parent "block/page" with
+             | Some page -> Ldb.value page "block/title"
+             | None -> None)
+         | None -> None
+       in
+       check (tname ^ ": copied descendant page matches its destination parent page")
+         (page_title = parent_page_title);
+       let copied_ref_title =
+         "child ref " ^ Page_ref.to_page_ref (ent_uuid copy)
+       in
+       check (tname ^ ": copied in-subtree reference points to the copy")
+         (List.length
+            (List.of_seq
+               (datoms db Avet ~a:"block/title" ~v:(String copied_ref_title) ()))
+          = 1))
+   | _ -> check (tname ^ ": import creates one copied descendant") false)
+
 let test_import_block_property_ref_points_inside_subtree () =
   let tname = "import-block-property-ref-points-inside-subtree" in
   let sibling_uuid = Db_test_util.gen_uuid () in
@@ -3451,6 +3544,7 @@ let () = run "import-block-in-same-graph" test_import_block_in_same_graph
 let () = run "import-block-in-different-graph" test_import_block_in_different_graph
 let () = run "export-block-includes-child-blocks" test_export_block_includes_child_blocks
 let () = run "import-block-keeps-existing-referenced-block-in-place" test_import_block_keeps_existing_referenced_block_in_place
+let () = run "import-block-referenced-descendant-keeps-destination-page" test_import_block_referenced_descendant_keeps_destination_page
 let () = run "import-block-property-ref-points-inside-subtree" test_import_block_property_ref_points_inside_subtree
 let () = run "import-block-with-different-ref-types" test_import_block_with_different_ref_types
 let () = run "import-page-with-different-blocks" test_import_page_with_different_blocks
