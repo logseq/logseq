@@ -2586,9 +2586,10 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
   in
   let alias_label = label in
   let model_source = Runtime.model_signal () in
-  let child_refs =
-    self :: (match refs with [] -> [] | _ -> uuid :: refs)
-  in
+  (* Seed both the enclosing block and the target even when the chain is
+     empty; otherwise a nested target's self-reference expands once before
+     being suppressed. *)
+  let child_refs = self :: uuid :: refs in
   (reactive
     (fun { title; is_page; is_math; asset; hl_page } ->
       match asset with

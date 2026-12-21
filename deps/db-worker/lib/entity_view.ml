@@ -196,30 +196,35 @@ let built_in (n : node) = truthy (value n "logseq.property/built-in?")
 let get_class_extends (class_ : node) : node list =
   (* cljs loop: extends=(:extends class), result=[]; recur (mapcat
      :extends) (into result extends); end (reverse (distinct result)).
-     distinct keeps the first occurrence of each id. *)
-  let rec collect frontier result =
-    if frontier = [] then result
-    else
-      let next =
-        List.concat_map
-          (fun c -> ref_nodes c "logseq.property.class/extends")
-          frontier
-      in
-      collect next (result @ frontier)
+     Visit each id at most once as well: imported or repaired graphs can
+     already contain a cycle even though ordinary writes reject new ones.
+     result_rev is already the reverse of the deduped breadth-first result. *)
+  let seen = Hashtbl.create 17 in
+  (match db_id class_ with
+   | Some id -> Hashtbl.replace seen id ()
+   | None -> ());
+  let rec collect frontier result_rev =
+    let fresh_rev =
+      List.fold_left
+        (fun acc n ->
+           match db_id n with
+           | Some id when not (Hashtbl.mem seen id) ->
+               Hashtbl.replace seen id ();
+               n :: acc
+           | _ -> acc)
+        [] frontier
+    in
+    match List.rev fresh_rev with
+    | [] -> result_rev
+    | fresh ->
+        let next =
+          List.concat_map
+            (fun c -> ref_nodes c "logseq.property.class/extends")
+            fresh
+        in
+        collect next (List.rev_append fresh result_rev)
   in
-  match ref_nodes class_ "logseq.property.class/extends" with
-  | [] -> []
-  | extends ->
-      let result = collect extends [] in
-      let seen = Hashtbl.create 17 in
-      result
-      |> List.filter (fun n ->
-             match db_id n with
-             | Some id when not (Hashtbl.mem seen id) ->
-                 Hashtbl.replace seen id ();
-                 true
-             | _ -> false)
-      |> List.rev
+  collect (ref_nodes class_ "logseq.property.class/extends") []
 
 (* db.cljs get-classes-parents — extends of all class tags. *)
 let get_classes_parents (tags : node list) : node list =
