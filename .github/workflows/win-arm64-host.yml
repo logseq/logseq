@@ -82,6 +82,36 @@ jobs:
       - name: Build libwebp arm64
         run: sh .github/scripts/win-arm64-libwebp.sh
 
+      - name: Restore vcpkg libffi cache
+        uses: actions/cache/restore@v4
+        with:
+          path: D:\vcpkg-libffi
+          key: vcpkg-libffi-arm64-v1
+
+      - name: Build libffi arm64 via vcpkg
+        run: |
+          if [ -f /cygdrive/d/opamroot/arm64/lib/ocaml/ffi.h ] && ls /cygdrive/d/opamroot/arm64/bin/*ffi*.dll >/dev/null 2>&1; then
+            echo "libffi already staged in switch, skipping vcpkg entirely"
+          else
+            if [ -f /cygdrive/d/vcpkg-libffi/arm64-windows/include/ffi.h ]; then
+              echo "libffi cache hit, skipping vcpkg build"
+            else
+              (cd /cygdrive/c/vcpkg && ./vcpkg.exe install libffi:arm64-windows --x-install-root=D:/vcpkg-libffi 2>&1 | tail -20)
+            fi
+            VI=/cygdrive/d/vcpkg-libffi/arm64-windows
+            cp "$VI/include/ffi.h" "$VI/include/ffitarget.h" /cygdrive/d/opamroot/arm64/lib/ocaml/
+            cp "$VI"/lib/*ffi*.lib /cygdrive/d/opamroot/arm64/lib/ocaml/
+            cp "$VI"/bin/*ffi*.dll /cygdrive/d/opamroot/arm64/bin/ 2>/dev/null || echo "WARN: no libffi dlls found"
+          fi
+          ls -la /cygdrive/d/opamroot/arm64/lib/ocaml/*ffi* /cygdrive/d/opamroot/arm64/bin/*ffi* 2>/dev/null | head -8
+
+      - name: Save vcpkg libffi cache
+        uses: actions/cache/save@v4
+        if: success()
+        with:
+          path: D:\vcpkg-libffi
+          key: vcpkg-libffi-arm64-v1
+
       - name: Install UI dependencies
         working-directory: deps/ui
         env:
@@ -91,7 +121,7 @@ jobs:
         run: |
           export PATH="/usr/bin:$PATH"
           sdl_pkg_config_path=$(cygpath -u "$(python3 ocaml_host/build.py --windows-sdl-pkg-config-path)")
-          export PKG_CONFIG_PATH="$sdl_pkg_config_path:/cygdrive/d/libwebp-arm64/lib/pkgconfig"
+          export PKG_CONFIG_PATH="$sdl_pkg_config_path:/cygdrive/d/libwebp-arm64/lib/pkgconfig:/cygdrive/d/vcpkg-libffi/arm64-windows/lib/pkgconfig"
           sh scripts/install-opam-deps.sh 2>&1 | tail -30
 
       - name: Build LogseqNative.exe
