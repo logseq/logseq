@@ -103,7 +103,13 @@ let string_or_string_vector value =
   | Wire.Array values -> List.for_all is_string values
   | _ -> false
 
-let string_or_keyword = function Wire.String _ | Wire.Keyword _ -> true | _ -> false
+let string_keyword_or_symbol = function
+  | Wire.String _ | Wire.Keyword _ | Wire.Symbol _ -> true
+  | _ -> false
+
+let sequential_or_symbol = function
+  | Wire.Symbol _ -> true
+  | value -> is_sequential value
 
 let map_of key_pred value_pred = function
   | Wire.Map entries -> List.for_all (fun (key, value) -> key_pred key && value_pred value) entries
@@ -184,18 +190,18 @@ let config_schema_rules =
   ; ("ui/show-full-blocks?", is_bool, "a boolean")
   ; ("ui/hide-empty-properties?", is_bool, "a boolean")
   ; ("ui/auto-expand-block-refs?", is_bool, "a boolean")
-  ; ("query/views", map_of is_keyword is_sequential,
-     "a keyword map of sequential queries")
-  ; ("query/result-transforms", map_of is_keyword is_sequential,
-     "a keyword map of sequential transforms")
+  ; ("query/views", map_of is_keyword sequential_or_symbol,
+     "a keyword map of query forms or function symbols")
+  ; ("query/result-transforms", map_of is_keyword sequential_or_symbol,
+     "a keyword map of transform forms or function symbols")
   ; ("default-queries",
      optional_map [ ("journals", vector_all is_map) ],
      "a valid default-queries map")
   ; ("commands", vector_all command_tuple,
      "a vector of [label command] tuples")
   ; ("outliner/block-title-collapse-enabled?", is_bool, "a boolean")
-  ; ("macros", map_of string_or_keyword is_string,
-     "a string/keyword map of macro strings")
+  ; ("macros", map_of string_keyword_or_symbol is_string,
+     "a string/keyword/symbol map of macro strings")
   ; ("ref/default-open-blocks-level", is_int, "an integer")
   ; ("mobile/photo",
      optional_map
@@ -220,6 +226,93 @@ let config_schema_rules =
        ; ("prettify-url?", is_bool) ],
      "a valid quick-capture-options map") ]
 
+let filter_map_entries key_pred value_pred entries =
+  List.filter (fun (key, value) -> key_pred key && value_pred value) entries
+
+let sanitize_string_or_string_vector = function
+  | Wire.String _ as value -> Some value
+  | Wire.Array values ->
+      Some (Wire.Array (List.filter is_string values))
+  | _ -> None
+
+let sanitize_optional_entry entries_spec (key, value) =
+  match key with
+  | Wire.Keyword name -> (
+      match List.assoc_opt name entries_spec with
+      | None -> Some (key, value)
+      | Some pred when pred value -> Some (key, value)
+      | Some _ ->
+          (match name, value with
+           | "sidebar", _ ->
+               Option.map (fun value -> key, value)
+                 (sanitize_string_or_string_vector value)
+           | "journals", Wire.Array rows ->
+               Some (key, Wire.Array (List.filter is_map rows))
+           | "gestures/disabled-in-block-with-tags", Wire.Array values ->
+               Some (key, Wire.Array (List.filter is_string values))
+           | _ -> None))
+  | _ -> Some (key, value)
+
+let sanitize_optional_map entries_spec entries =
+  Some
+    (Wire.Map
+       (List.filter_map (sanitize_optional_entry entries_spec) entries))
+
+let sanitize_schema_value name value =
+  match name, value with
+  | "commands", Wire.Array rows ->
+      Some (Wire.Array (List.filter command_tuple rows))
+  | "shortcuts", Wire.Map entries ->
+      Some (Wire.Map (filter_map_entries is_keyword string_or_false_or_string_vector entries))
+  | "query/views", Wire.Map entries ->
+      Some (Wire.Map (filter_map_entries is_keyword sequential_or_symbol entries))
+  | "query/result-transforms", Wire.Map entries ->
+      Some (Wire.Map (filter_map_entries is_keyword sequential_or_symbol entries))
+  | "macros", Wire.Map entries ->
+      Some (Wire.Map (filter_map_entries string_keyword_or_symbol is_string entries))
+  | "default-home", Wire.Map entries ->
+      sanitize_optional_map
+        [ ("page", is_string); ("sidebar", string_or_string_vector) ]
+        entries
+  | "default-queries", Wire.Map entries ->
+      sanitize_optional_map [ ("journals", vector_all is_map) ] entries
+  | "mobile/photo", Wire.Map entries ->
+      sanitize_optional_map
+        [ ("allow-editing?", is_bool); ("quality", is_int) ]
+        entries
+  | "mobile", Wire.Map entries ->
+      sanitize_optional_map
+        [ ("gestures/disabled-in-block-with-tags", vector_all is_string) ]
+        entries
+  | "quick-capture-templates", Wire.Map entries ->
+      sanitize_optional_map
+        [ ("text", is_string); ("media", is_string) ]
+        entries
+  | "quick-capture-options", Wire.Map entries ->
+      sanitize_optional_map
+        [ ("insert-today?", is_bool)
+        ; ("redirect-page?", is_bool)
+        ; ("default-page", is_string)
+        ; ("prettify-url?", is_bool) ]
+        entries
+  | _ -> None
+
+let schema_rule name =
+  List.find_opt (fun (rule_name, _, _) -> rule_name = name) config_schema_rules
+
+let sanitize_config_entries entries =
+  List.filter_map
+    (fun ((key, value) as entry) ->
+      match key with
+      | Wire.Keyword name -> (
+          match schema_rule name with
+          | Some (_, pred, _) when not (pred value) ->
+              Option.map (fun sanitized -> key, sanitized)
+                (sanitize_schema_value name value)
+          | _ -> Some entry)
+      | _ -> Some entry)
+    entries
+
 let config_schema_errors entries =
   List.concat_map
     (fun (name, pred, expected) ->
@@ -227,14 +320,6 @@ let config_schema_errors entries =
       | None -> []
       | Some value when pred value -> []
       | Some _ -> [ ":" ^ name ^ " should be " ^ expected ])
-    config_schema_rules
-
-let invalid_schema_keys entries =
-  List.concat_map
-    (fun (name, pred, _) ->
-      match lookup_entry entries name with
-      | Some value when not (pred value) -> [ Wire.Keyword name ]
-      | _ -> [])
     config_schema_rules
 
 let validate_config_schema config =
@@ -278,9 +363,7 @@ let sanitize_config_schema ?(path = config_path) config =
           | [] -> config
           | errors ->
               report_config_error ~path (Config_schema_error errors);
-              let invalid = invalid_schema_keys entries in
-              Wire.Map
-                (List.filter (fun (key, _) -> not (List.mem key invalid)) entries))
+              Wire.Map (sanitize_config_entries entries))
   | _ -> config
 
 let validate_runtime_config ?(path = config_path) config =
@@ -312,15 +395,28 @@ let note_file_saved repo path content =
     | exception (Edn.Parse_error _ | Invalid_argument _ | Config_duplicate_key _ | Config_schema_error _ as error) -> report_config_error error
   else Custom_css.on_file_saved path content
 
-let read_repo_config repo =
+let validate_config_file_structure config =
+  match duplicate_key config with
+  | Some key -> raise (Config_duplicate_key key)
+  | None -> (
+      match config with
+      | Wire.Map _ -> config
+      | _ -> invalid_arg "Graph configuration must be an EDN map")
+
+let parse_config_file content = validate_config_file_structure (Edn.parse content)
+
+let read_repo_config_with parse repo =
   let* content = Runtime.invoke2 "thread-api/get-file-content" (Wire.String repo)
     (Wire.String config_path) in
   let config = match content with
     | Wire.Nil -> Wire.Map []
     | Wire.String text when String.trim text="" -> Wire.Map []
-    | Wire.String text -> parse_config_or_default text
+    | Wire.String text -> parse text
     | _ -> invalid_arg "Graph configuration file must be text" in
   Js.Promise.resolve config
+
+let read_repo_config repo = read_repo_config_with parse_config_or_default repo
+let read_repo_config_for_mutation repo = read_repo_config_with parse_config_file repo
 
 let read_config repo =
   match !published_config with
@@ -381,7 +477,8 @@ let serialize_config_mutation repo operation =
     result
 
 let persist_config repo (cfg : Wire.t) =
-  let cfg=validate_runtime_config cfg in
+  let cfg=validate_config_file_structure cfg in
+  let runtime_cfg=validate_runtime_config cfg in
   let now_ms = Int64.of_float (Js.Date.now ()) in
   let* result =
     Runtime.invoke "thread-api/transact"
@@ -402,7 +499,7 @@ let persist_config repo (cfg : Wire.t) =
   in
   if Rtc_error.is_error result then failwith "Failed to write graph configuration";
   Runtime.send
-    (Action.Graph_config_loaded (repo, effective_config cfg));
+    (Action.Graph_config_loaded (repo, effective_config runtime_cfg));
   Js.Promise.resolve ()
 
 let write_config repo cfg =
@@ -411,7 +508,7 @@ let write_config repo cfg =
 
 let mutate_config repo transform =
   serialize_config_mutation repo (fun () ->
-    let* cfg = read_repo_config repo in
+    let* cfg = read_repo_config_for_mutation repo in
     persist_config repo (transform cfg))
 
 (* :app.getCurrentGraphConfigs [...keys] -> value at key path.

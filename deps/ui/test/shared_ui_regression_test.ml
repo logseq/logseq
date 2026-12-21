@@ -3596,7 +3596,7 @@ let run_views ~registry ~profile ~finish =
       previous_send action);
     let configs =
       [ "malformed-config-fixture", "[:invalid-config]"
-      ; "invalid-schema-config-fixture", "{:start-of-week 99 :ui/show-brackets? \"false\" :ui/enable-tooltip? false}"
+      ; "invalid-schema-config-fixture", "{:start-of-week 99 :ui/show-brackets? \"false\" :ui/enable-tooltip? false :commands [[\"good\" \"echo\"] [1 \"bad\"]] :macros {cm-symbol \"x\"} :query/result-transforms {:plain sort-by} :default-home {:page \"Home\" :sidebar [\"Valid\" 42]}}"
       ; "calendar-config-fixture", "{:start-of-week 0}" ]
     in
     Sdk_config.published_config:=None;
@@ -3616,10 +3616,26 @@ let run_views ~registry ~profile ~finish =
         (Wire.get malformed "start-of-week"=None);
       check "A malformed graph config reports a user-facing error" (!error_toasts > 0);
       ignore (open_case "invalid-schema-config-fixture" (fun sanitized ->
+        let nested_values_preserved =
+          (match Wire.get sanitized "default-home" with
+           | Some home ->
+               Wire.get home "page"=Some (Wire.String "Home")
+               && Wire.get home "sidebar"=Some (Wire.Array [Wire.String "Valid"])
+           | None -> false)
+          && Wire.get sanitized "commands"
+             =Some (Wire.Array [Wire.Array [Wire.String "good";Wire.String "echo"]])
+          && (match Wire.get sanitized "macros" with
+              | Some macros -> Wire.get macros "cm-symbol"=Some (Wire.String "x")
+              | None -> false)
+          && (match Wire.get sanitized "query/result-transforms" with
+              | Some transforms -> Wire.get transforms "plain"=Some (Wire.Symbol "sort-by")
+              | None -> false)
+        in
         check "Invalid graph config entries are ignored without hiding valid entries"
           (Wire.get sanitized "start-of-week"=None
            && Wire.get sanitized "ui/show-brackets?"=None
-           && Wire.get sanitized "ui/enable-tooltip?"=Some (Wire.Bool false));
+           && Wire.get sanitized "ui/enable-tooltip?"=Some (Wire.Bool false)
+           && nested_values_preserved);
         ignore (open_case "calendar-config-fixture" (fun config ->
           check "Graph opening loads its own calendar configuration"
             (Wire.get config "start-of-week"=Some (Wire.Int 0));
@@ -3638,9 +3654,60 @@ let run_views ~registry ~profile ~finish =
     and previous_send = !Runtime.app_send in
     let original=Wire.Map [Wire.kw "start-of-week",Wire.Int 0]
     and updated=Wire.Map [Wire.kw "start-of-week",Wire.Int 5] in
+    let mutation_preservation_check finish =
+      let repo="config-mutation-fixture" in
+      let stored="{:start-of-week 99 :ui/enable-tooltip? false :commands [[\"good\" \"echo\"] [1 \"bad\"]] :macros {cm-symbol \"x\"}}" in
+      let written=ref "" in
+      let state=ref {Model.initial with repo=Some repo} in
+      Runtime.read_model:=(fun () -> !state);
+      Runtime.app_send:=(fun action -> state:=Update.update !state action;true);
+      Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
+        match name,args with
+        | "thread-api/get-file-content",[Wire.String _;Wire.String "logseq/config.edn"] ->
+            Js.Promise.resolve (Wire.String stored)
+        | "thread-api/transact",[Wire.String _;Wire.Array txs;_;_] ->
+            (match txs with
+             | file :: _ -> (
+                 match Wire.get file "file/content" with
+                 | Some (Wire.String content) -> written:=content
+                 | _ -> ())
+             | [] -> ());
+            Js.Promise.resolve Wire.Nil
+        | _ -> failwith ("Unexpected config mutation request: " ^ name));
+        on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+      let write=Sdk_config.mutate_config repo (fun cfg ->
+        match cfg with
+        | Wire.Map kvs -> Wire.Map ((Wire.kw "ui/hide-empty-properties?",Wire.Bool true)::kvs)
+        | _ -> invalid_arg "Graph configuration must be an EDN map") in
+      let finish_restore passed =
+        check "Config mutations preserve unexecutable user entries" passed;
+        Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
+        Runtime.app_send:=previous_send;
+        finish ()
+      in
+      ignore
+        (Js.Promise.then_ (fun () ->
+           if !written="" then begin
+             finish_restore false;
+             Js.Promise.resolve ()
+           end else begin
+             let config=Edn.parse !written in
+             finish_restore
+               (Wire.get config "start-of-week"=Some (Wire.Int 99)
+                && Wire.get config "commands"
+                   =(let parsed=Edn.parse stored in Wire.get parsed "commands")
+                && Wire.get config "macros"
+                   =(let parsed=Edn.parse stored in Wire.get parsed "macros")
+                && Wire.get config "ui/hide-empty-properties?"=Some (Wire.Bool true));
+             Js.Promise.resolve ()
+           end) write
+         |> Js.Promise.catch (fun _ ->
+           finish_restore false;
+           Js.Promise.resolve ()))
+    in
     let rec next = function
       | [] -> Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
-          Runtime.app_send:=previous_send;done_ ()
+          Runtime.app_send:=previous_send;mutation_preservation_check done_
       | (file,stale,invalid)::rest ->
           let state=ref {Model.initial with repo=Some "calendar-save-fixture";graph_config=original}
           and complete=ref (fun () -> ()) in

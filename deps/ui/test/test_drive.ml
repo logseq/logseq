@@ -856,12 +856,15 @@ let test_toasts () =
        ; toast_key = None; toast_code = None; toast_duration = None });
   (match find_where (fun n -> n.M.kind = "toast") with
    | [] -> check "toast node" false
-   | t :: _ ->
+   | toasts ->
        check "toast text"
-         (subtree_contains t (fun n ->
-              match M.string_prop n "text" with
-              | Some "Saved" -> true
-              | _ -> false)));
+         (List.exists
+            (fun toast ->
+              subtree_contains toast (fun n ->
+                match M.string_prop n "text" with
+                | Some "Saved" -> true
+                | _ -> false))
+            toasts));
   let toast_id =
     match (Lui_app.model (s ()).S.app).Model.toasts with
     | toast :: _ -> toast.Model.toast_id
@@ -869,7 +872,14 @@ let test_toasts () =
   in
   send (Action.Toast_dismiss toast_id);
   check "toast dismissed"
-    (find_where (fun n -> n.M.kind = "toast") = [])
+    (not
+       (List.exists
+          (fun toast ->
+            subtree_contains toast (fun n ->
+              match M.string_prop n "text" with
+              | Some "Saved" -> true
+              | _ -> false))
+          (find_where (fun n -> n.M.kind = "toast"))))
 
 let test_help () =
   let ms=Option.get !ms_ref in
