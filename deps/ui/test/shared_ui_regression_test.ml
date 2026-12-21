@@ -5768,6 +5768,15 @@ let run_views ~registry ~profile ~finish =
     check "enabled and disabled restricted rows receive the shared style"
       (List.for_all menu_row_style rows);
     ignore (Lui_app.dispose shared_menu.S.app)) [false;true];
+  let popup = mount (fun _ ->
+    Ui_components.popover_card ~key:"server-menu" ~anchor:`below ~anchor_alignment:`end_
+      ~on_dismiss:(fun _ -> ())
+      [Lui_elements.link ~url:"http://127.0.0.1:12315" ~text:"http://127.0.0.1:12315" []]) in
+  let surface = List.find (fun n -> n.M.kind = "popover") (nodes popup) in
+  check "popover cards provide menu typography for unstyled content"
+    (M.string_prop surface "font-size" = Some "0.875rem"
+     && M.string_prop surface "line-height" = Some "1.25rem");
+  ignore (Lui_app.dispose popup.S.app);
   let custom_menu = mount (fun _ -> Lui_elements.dropdown_menu_view
     (Ui_components.dropdown_menu ~key:"custom-menu-style"
       [ Ui_components.dropdown_menu_item ~text:"Custom"
@@ -6933,6 +6942,11 @@ let run_views ~registry ~profile ~finish =
       (List.assoc_opt "--lx-select-active-bg" (Ui_theme.snapshot mode).vars = Some expected))
     [Ui_theme.Light,"var(--lx-gray-03)";Ui_theme.Dark,"var(--lx-gray-02)"];
   let select_input = choice_input () in
+  check "view select input and options share compact typography"
+    (List.for_all (fun node ->
+       M.string_prop node "font-size" = Some "14px"
+       && M.string_prop node "line-height" = Some "20px")
+       (select_input :: choice_rows ()));
   navigate sorting select_input (P.NavigateNext select_input.M.id);
   S.submit sorting select_input.M.id;
   check "native and web select navigation submit the next result exactly once"

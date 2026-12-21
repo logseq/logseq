@@ -13026,10 +13026,10 @@ let () = with_test_entry (fun () ->
           end;
           if kind="select" then begin
             let input = find (fun id -> Lui_store.kind store id="input") in
-            expect (label ^ "search text differs from the reference sixteen-point font")
-              (Lui_text.size (Text_engine.font_of store input)=16.);
-            expect (label ^ "search text differs from the reference twenty-four-point line")
-              (Text_engine.line_height_of store input=Some 24.)
+            expect (label ^ "search text differs from the menu fourteen-point font")
+              (Lui_text.size (Text_engine.font_of store input)=14.);
+            expect (label ^ "search text differs from the menu twenty-point line")
+              (Text_engine.line_height_of store input=Some 20.)
           end;
           let below () =
             let a=rect trigger and p=rect popup in

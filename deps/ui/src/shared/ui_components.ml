@@ -1201,15 +1201,19 @@ let styled_menu_item make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_
 let menu_item = styled_menu_item Lui_elements.menu_item
 let dropdown_menu_item = styled_menu_item Lui_elements.dropdown_menu_item
 
-let menu_surface_style ?max_height () =
+let popover_card_style =
   Slot_style.merge
     (Slot_style.make
-       ?max_height_viewport:(match max_height with None -> Some 1. | Some _ -> None)
-       ~shadow:"0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)"
-       ~overflow:`auto ())
+       ~shadow:"0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)" ())
     (Slot_style.merge
        (Slot_style.typography ~font_size:"0.875rem" ~line_height:"1.25rem" ())
        (Slot_style.collision ~collision_padding:5. ()))
+
+let menu_surface_style ?max_height () =
+  Slot_style.merge popover_card_style
+    (Slot_style.make
+       ?max_height_viewport:(match max_height with None -> Some 1. | Some _ -> None)
+       ~overflow:`auto ())
 
 let dropdown_menu ?style ?key ?gap ?grow ?padding ?padding_horizontal ?padding_vertical ?margin ?margin_horizontal ?margin_vertical ?margin_top ?margin_right ?margin_bottom ?margin_left ?background ?foreground ?border_color ?border_width ?corner_radius ?width ?height ?min_width ?max_width ?min_height ?max_height ?container_relative_frame ?container_relative_frame_inset ?accessibility_identifier ?accessibility_identifier_signal ?foreground_signal ?background_signal ?style_class ?data_attrs ?data_attrs_signal ?on_appear ?on_pointer_enter ?on_pointer_leave ?target ?target_signal ?on_dismiss ?transition children =
   let default value fallback = Option.value value ~default:fallback in
@@ -1272,16 +1276,12 @@ let menu_card ~key ?cls ~anchor ~anchor_alignment ~on_dismiss
    are not menu rows (dropdown_menu rejects non-menu children). *)
 let popover_card ~key ?(cls = "") ~anchor ~anchor_alignment ~on_dismiss
     children : t =
-  with_props
-    [ Prop.collision_padding 5.
-    ; ( Prop.shadow "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / \
-           0.1)" ) ]
-    (popover ~transition:popover_transition ~key
-       ~target:(Anchor { side=anchor; source=Parent; align=anchor_alignment; offset=0.; align_offset=0. }) ~on_dismiss
-       ~min_width:128 ~padding:4
-       ~background:"hsl(var(--popover))"
-       ~border_color:"hsl(var(--border))" ~border_width:1
-       ~corner_radius:6 ~style_class:cls children)
+  popover ~style:popover_card_style ~transition:popover_transition ~key
+    ~target:(Anchor { side=anchor; source=Parent; align=anchor_alignment; offset=0.; align_offset=0. }) ~on_dismiss
+    ~min_width:128 ~padding:4
+    ~background:"hsl(var(--popover))"
+    ~border_color:"hsl(var(--border))" ~border_width:1
+    ~corner_radius:6 ~style_class:cls children
 
 (* Card shadows as with_props binds for ~at-anchored popups (point-
    anchored surfaces can't use the ~anchor recipes above): [card_shadow]
