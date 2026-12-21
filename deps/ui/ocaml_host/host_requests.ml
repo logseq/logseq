@@ -100,7 +100,10 @@ type env = {
 }
 
 let env : env option ref = ref None
-let install e = env := Some e
+let test_download_dir = ref None
+let install ?test_dir e =
+  test_download_dir := test_dir;
+  env := Some e
 
 let inflate_zip_entry ~expected_size data =
   if expected_size < 0 then failwith "Invalid inflated ZIP entry size";
@@ -1454,7 +1457,12 @@ let accept_filters accept =
 
 let save_download ~binary parsed =
   let name = Option.value (jstr_opt "name" parsed) ~default:"download" in
-  match Lui_shell.save_dialog ~default_name:name () with
+  (* The offscreen host saves real exports in the validated test directory. *)
+  let destination =
+    match !test_download_dir with
+    | Some dir -> Some (Filename.concat dir (Filename.basename name))
+    | None -> Lui_shell.save_dialog ~default_name:name () in
+  match destination with
   | None -> ()
   | Some path -> (
       Random.self_init ();

@@ -7256,7 +7256,7 @@ let () =
   (* Host_requests env: the dom-op/platform-request sink. *)
   native_menu_theme (!Theme_vars.mode = Lui_theme.Dark);
   let theme_gen_seen = ref !Theme_vars.generation in
-  Host_requests.install
+  Host_requests.install ?test_dir:(Option.map (fun t -> t.Host_test_control.dir) test_control)
     { Host_requests.store;
       ui;
       rects;

@@ -196,7 +196,7 @@ type stage =
   | Writing of string * int
 
 type connection = { fd : Unix.file_descr; mutable stage : stage; mutable deadline : float }
-type t = { listener : Unix.file_descr; mutable client : connection option; input : bytes }
+type t = { dir : string; listener : Unix.file_descr; mutable client : connection option; input : bytes }
 
 let start ~supported =
   match Sys.getenv_opt "LOGSEQ_NATIVE_TEST_DIR" with
@@ -234,7 +234,7 @@ let start ~supported =
       (* Descendant windows keep the isolated profile and leave the
          control socket with the explicitly enabled host. *)
       Unix.unsetenv "LOGSEQ_NATIVE_TEST_DIR";
-      Some { listener; client = None; input = Bytes.create 4096 }
+      Some { dir; listener; client = None; input = Bytes.create 4096 }
 
 let close server client =
   server.client <- None;
@@ -404,6 +404,7 @@ let state (model : Model.t) ~route ~frame =
     "page", json_option page model.route_page;
     "journals", `List (List.map page model.journals);
     "journalsStatus", `String journals_status;
+    "leftSidebarOpen", `Bool model.left_sidebar_open;
     "rightSidebarOpen", `Bool model.right_sidebar_open;
     "selected", `List (List.map json_string (Editor_state.String_set.elements (Editor_state.selected ())));
     "editing", editing]

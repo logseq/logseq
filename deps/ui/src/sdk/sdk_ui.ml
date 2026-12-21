@@ -32,8 +32,13 @@ let push_state a b _c _d =
   | None -> resolved_nil
 
 let exit_editing_mode _a _b _c _d =
-  Ui_services.dom_dispatch_json "ls:exit-editing" (Json.Object []);
-  resolved_nil
+  match Editor_state.editing () with
+  | Some editing when Editor_state.is_draft editing ->
+      Js.Promise.reject (Failure "Submit or cancel the draft before exiting edit mode")
+  | editing ->
+      if Option.is_some editing then Editor_actions.blur_commit ();
+      Ui_services.dom_dispatch_json "ls:exit-editing" (Json.Object []);
+      resolved_nil
 
 let open_in_right_sidebar a _b _c _d =
   (match arg_string a with

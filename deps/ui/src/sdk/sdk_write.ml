@@ -64,11 +64,7 @@ let resolve_target repo block_uuid opts =
         Js.Promise.resolve
           (Option.value p ~default:block_uuid, p = None)
   else if sibling then Js.Promise.resolve (block_uuid, true)
-  else if start then
-    let* cs = children_of repo block_uuid in
-    match List.filter_map block_uuid_of cs with
-    | first :: _ -> Js.Promise.resolve (first, true)
-    | [] -> Js.Promise.resolve (block_uuid, false)
+  else if start then Js.Promise.resolve (block_uuid, false)
   else
     let* cs = children_of repo block_uuid in
     match List.rev (List.filter_map block_uuid_of cs) with
@@ -328,6 +324,7 @@ let insert_block a b c _d =
           let insert_opts =
             Wire.Map
               [ (Wire.kw "sibling?", Wire.Bool sibling)
+              ; (Wire.kw "top?", Wire.Bool (not sibling && opt_bool "start" opts))
               ; (Wire.kw "keep-uuid?", Wire.Bool true)
               ; ( Wire.kw "ordered-list?"
                 , Wire.Bool (Wire.get opts "autoOrderedList" <> Some (Wire.Bool false)))
