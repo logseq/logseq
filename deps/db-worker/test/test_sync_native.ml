@@ -965,11 +965,17 @@ let () =
   let repo = "snapshot-checksum-replacement" in
   let graph_id = fresh_uuid () in
   let download_headers = ref [ "x-snapshot-t", "12"; "x-snapshot-checksum", "0000000000000001" ] in
+  let base = "https://sync.example.test/sync/" ^ graph_id in
   Sync_deps.fetch_json :=
-    Some (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
-      Db_worker_effect.pure
-        (Wire.Map [ kw "t", Wire.Int 11
-                  ; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
+    Some (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+      if url = base ^ "/checksum/verify" then
+        Db_worker_effect.pure
+          (Wire.kw_map [ "t", Wire.Int 12; "checksum", Wire.String "0000000000000001" ])
+      else begin
+        check "snapshot download URL" (url = base ^ "/snapshot/download");
+        Db_worker_effect.pure
+          (Wire.kw_map [ "t", Wire.Int 11; "url", Wire.String "https://sync.example.test/snapshot" ])
+      end);
   Sync_deps.http_send_stream :=
     Some (fun _req on_response -> on_response 200 !download_headers (read_blank_snapshot ()));
   Fun.protect
