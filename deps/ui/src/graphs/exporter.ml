@@ -216,7 +216,7 @@ let export_markdown = with_graph (fun graph ->
     | Some (Wire.Keyword "two-spaces") -> "  "
     | Some (Wire.Keyword "four-spaces") -> "    "
     | Some (Wire.Keyword "eight-spaces") -> "        "
-    | Some _ -> invalid_arg "Invalid export/bullet-indentation in graph config"
+    | Some _ -> "\t"
   in
   let* w =
     Runtime.invoke2 "thread-api/export-get-all-markdown-files"
