@@ -74,6 +74,20 @@ let file_uri_path uri =
     in
     String.map (function '/' -> '\\' | c -> c) path
 
+(* Structured host logs have no static payload type. Keep the severity in
+   the sink and use bounded structural formatting so labels and exception
+   payloads remain visible on stderr. *)
+let log_error_value value =
+  Printf.eprintf "[error] %s\n%!" (Native_log_format.format value)
+
+let log_info_value value =
+  Printf.eprintf "[info] %s\n%!" (Native_log_format.format value)
+
+let log_error_message message =
+  Printf.eprintf "[error] %s\n%!" message
+
+let console_error = log_error_value
+
 (* ---------- host request channel ---------- *)
 
 (* Requests the OCaml side needs the native host to perform. Serialized
@@ -935,8 +949,8 @@ let install_ui_services ~paints_caret ~assert_owner ~request_flush ~dom ~timers 
         ; parse = date_parse
         ; fmt_date
         }
-    ; log = { error = (fun _ -> ()); info = (fun _ -> ())
-            ; error_message = prerr_endline }
+    ; log = { error = log_error_value; info = log_info_value
+            ; error_message = log_error_message }
     ; perf = { mark = perf_mark }
     ; uri =
         { encode_component =
