@@ -3844,9 +3844,15 @@ let build_import_gen ~(validate_only : bool) (export_map : value) (db : db)
       let init_tx, block_props_tx =
         Sqlite_build.build_blocks_tx (remove_namespaced_keys export_map)
       in
+      let is_local_graph_uuid kv =
+        match bm_get_opt (bm_of_value kv) "db/ident" with
+        | Some (Keyword "logseq.kv/local-graph-uuid") -> true
+        | _ -> false
+      in
       let misc =
         coll_items (bm_get (bm_of_value export_map) k_graph_files)
-        @ coll_items (bm_get (bm_of_value export_map) k_kv_values)
+        @ (coll_items (bm_get (bm_of_value export_map) k_kv_values)
+           |> List.filter (fun kv -> not (is_local_graph_uuid kv)))
         @ coll_items (bm_get (bm_of_value export_map) k_property_history)
       in
       Ok { init_tx; block_props_tx; misc_tx = misc }

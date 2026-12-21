@@ -2972,6 +2972,24 @@ let test_import_graph_human_exclude_namespaces_preserves_metadata () =
            ; "logseq.property.history/block", uuid_ref block_uuid
            ; "logseq.property.history/property", kw "user.property/num"
            ; "logseq.property.history/scalar-value", Int64 42L ] ]);
+  let source_uuid = "00000000-1234-4123-8123-000000000001" in
+  ignore
+    (transact_vals source
+       [ mmap
+           [ "db/ident", kw "logseq.kv/local-graph-uuid"
+           ; "kv/value", Uuid source_uuid ] ]);
+  let local_uuid conn =
+    match Ldb.get_graph_local_uuid (db_of conn) with
+    | Some (Uuid u) -> Some u
+    | _ -> None
+  in
+  let kv_value_in export uuid =
+    List.exists
+      (fun kv ->
+        map_get "db/ident" kv = Some (kw "logseq.kv/local-graph-uuid")
+        && map_get "kv/value" kv = Some (Uuid uuid))
+      (coll_items' (map_get_or_nil Sqlite_export.k_kv_values export))
+  in
   let input_control =
     build_export (db_of source) [ "export-type", kw "graph-human" ]
   in
@@ -2980,6 +2998,15 @@ let test_import_graph_human_exclude_namespaces_preserves_metadata () =
       [ "export-type", kw "graph-human"
       ; "graph-options", mmap [ "exclude-namespaces", Set [ kw "user" ] ] ]
   in
+  check
+    (tname ^ ": source owns explicit synthetic local UUID")
+    (local_uuid source = Some source_uuid);
+  List.iter
+    (fun (label, input) ->
+      check
+        (tname ^ ": " ^ label ^ " input carries source local UUID")
+        (kv_value_in input source_uuid))
+    [ "control", input_control; "filtered", input_filtered ];
   check
     (tname ^ ": filtered input carries auto-include marker")
     (v_eq
@@ -2998,6 +3025,12 @@ let test_import_graph_human_exclude_namespaces_preserves_metadata () =
       if filtered then create_conn_with_ontology original_data
       else Sqlite_export.create_conn ()
     in
+    let dest_uuid = local_uuid dest in
+    check
+      (tname ^ ": " ^ label ^ " destination has distinct nonmissing UUID before import")
+      (match dest_uuid with
+       | Some u -> u <> "" && u <> source_uuid
+       | None -> false);
     (match Sqlite_export.build_import input (db_of dest) None with
      | Ok txs -> ignore (transact_vals dest (Sqlite_export.import_tx_data txs))
      | Error e -> failwith e);
@@ -3005,6 +3038,17 @@ let test_import_graph_human_exclude_namespaces_preserves_metadata () =
     let reexport =
       build_export (db_of dest) [ "export-type", kw "graph-human" ]
     in
+    check
+      (tname ^ ": " ^ label ^ " destination keeps its own local UUID after import")
+      (local_uuid dest = dest_uuid && dest_uuid <> Some source_uuid);
+    check
+      (tname ^ ": " ^ label ^ " reexport carries destination local UUID")
+      (match dest_uuid with
+       | Some u -> kv_value_in reexport u && not (kv_value_in reexport source_uuid)
+       | None -> false);
+    check
+      (tname ^ ": " ^ label ^ " source keeps its own local UUID")
+      (local_uuid source = Some source_uuid);
     check
       (tname ^ ": " ^ label ^ " preserves exact graph-files")
       (v_eq (map_get_or_nil Sqlite_export.k_graph_files reexport) source_files);
@@ -3035,7 +3079,12 @@ let test_import_graph_human_exclude_namespaces_preserves_metadata () =
        | _ -> false)
   in
   check_case "control" ~filtered:false input_control;
-  check_case "filtered" ~filtered:true input_filtered
+  check_case "filtered" ~filtered:true input_filtered;
+  check
+    (tname ^ ": source export unchanged after both imports")
+    (v_eq
+       input_control
+       (build_export (db_of source) [ "export-type", kw "graph-human" ]))
 
 let test_graph_is_idempotent_across_import_and_export () =
   let tname = "graph-is-idempotent-across-import-and-export" in
