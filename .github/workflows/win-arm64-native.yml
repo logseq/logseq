@@ -137,26 +137,28 @@ jobs:
         run: |
           # mirage-crypto-pk hard-requires gmp (conf-gmp-powm-sec + zarith);
           # upstream gmp has no MSVC support, vcpkg carries the port patches.
-          VCPKG="${VCPKG_ROOT:-/cygdrive/c/vcpkg}"
-          echo "vcpkg root: $VCPKG"; ls "$VCPKG/vcpkg.exe" 2>/dev/null || ls /cygdrive/c/vcpkg/vcpkg.exe
-          if [ -f /cygdrive/d/vcpkg-installed/arm64-windows/include/gmp.h ]; then
-            echo "gmp cache hit, skipping vcpkg build"
+          if [ -f /cygdrive/d/opamroot/arm64/lib/ocaml/gmp.h ] && ls /cygdrive/d/opamroot/arm64/bin/gmp*.dll >/dev/null 2>&1; then
+            echo "gmp already staged in switch via deps cache, skipping vcpkg entirely"
           else
-            (cd /cygdrive/c/vcpkg && ./vcpkg.exe install gmp:arm64-windows --x-install-root=D:/vcpkg-installed 2>&1 | tail -15)
+            VCPKG="${VCPKG_ROOT:-/cygdrive/c/vcpkg}"
+            echo "vcpkg root: $VCPKG"
+            if [ -f /cygdrive/d/vcpkg-installed/arm64-windows/include/gmp.h ]; then
+              echo "gmp cache hit, skipping vcpkg build"
+            else
+              (cd /cygdrive/c/vcpkg && ./vcpkg.exe install gmp:arm64-windows --x-install-root=D:/vcpkg-installed 2>&1 | tail -15)
+            fi
+            # stage into the switch: every C-stub compile already carries
+            # -I <switch>/lib/ocaml, and flexlink resolves -l against the
+            # ocaml library directory, so both probes and links succeed.
+            VI=/cygdrive/d/vcpkg-installed/arm64-windows
+            cp "$VI/include/gmp.h" /cygdrive/d/opamroot/arm64/lib/ocaml/
+            cp "$VI"/lib/gmp*.lib /cygdrive/d/opamroot/arm64/lib/ocaml/
+            # vcpkg's arm64-windows triplet builds gmp SHARED: the .lib files are
+            # import libs and every zarith-linked executable needs gmp.dll at
+            # runtime (missing DLL = 0xc0000135, killed ca-certs-nss build).
+            # The switch bin dir is on PATH in opam build envs and opam exec.
+            cp "$VI"/bin/gmp*.dll /cygdrive/d/opamroot/arm64/bin/ 2>/dev/null || echo "WARN: no gmp dlls found"
           fi
-          echo "=== artifacts:"
-          find /cygdrive/d/vcpkg-installed/arm64-windows -name "gmp.h" -o -name "gmp*.lib" 2>/dev/null | head -4
-          # stage into the switch: every C-stub compile already carries
-          # -I <switch>/lib/ocaml, and flexlink resolves -l against the
-          # ocaml library directory, so both probes and links succeed.
-          VI=/cygdrive/d/vcpkg-installed/arm64-windows
-          cp "$VI/include/gmp.h" /cygdrive/d/opamroot/arm64/lib/ocaml/
-          cp "$VI"/lib/gmp*.lib /cygdrive/d/opamroot/arm64/lib/ocaml/
-          # vcpkg's arm64-windows triplet builds gmp SHARED: the .lib files are
-          # import libs and every zarith-linked executable needs gmp.dll at
-          # runtime (missing DLL = 0xc0000135, killed ca-certs-nss build).
-          # The switch bin dir is on PATH in opam build envs and opam exec.
-          cp "$VI"/bin/gmp*.dll /cygdrive/d/opamroot/arm64/bin/ 2>/dev/null || echo "WARN: no gmp dlls found"
           ls -la /cygdrive/d/opamroot/arm64/lib/ocaml/gmp* /cygdrive/d/opamroot/arm64/bin/gmp* 2>/dev/null | head -5
 
       - name: Save vcpkg gmp cache
@@ -261,7 +263,7 @@ jobs:
             rc=0
             tmo=300; [ "$name" = "test_db_sync_sim_native" ] && tmo=1800; (cd _build/default/test/native && timeout -k 10 $tmo "./$name.exe" -v) > "$log" 2>&1 || rc=$?
             echo "=== $name rc=$rc"
-            tail -15 "$log"
+            tail -300 "$log"
             [ $rc -ne 0 ] && fails="$fails $name(rc=$rc)"
           done
           echo "FAILURES:$fails"
