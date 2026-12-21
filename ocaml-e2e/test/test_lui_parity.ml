@@ -172,6 +172,20 @@ let () =
         [ Some "item"; Some "tail" ] Fest.expect;
       Js.Promise.resolve ());
 
+  t "linked-reference-heading-previews-the-source-page" (fun env ->
+      let* target = create_page env "hover-target" in
+      let* source = create_page env "hover-source" in
+      let* _ = append env source "Only on the source page" in
+      let name = Option.get (Api.get_string target "title") in
+      let* _ = append env source ("See [[" ^ name ^ "]] here") in
+      let* () = visit env target in
+      let heading = Pw.q env (Printf.sprintf ".references a.page-ref[data-uuid='%s']" (uuid source)) in
+      let* () = Pw.hover_l heading in
+      let* () = E2e_assert.is_visible_l
+          (Ls_locator.filter env ".ls-preview-popup" ~has_text:"Only on the source page") in
+      let* () = Pw.hover_l (Pw.q env "[data-testid='page title']") in
+      E2e_assert.have_count env ".ls-preview-popup" 0);
+
   t "page-self-mentions-are-excluded-from-references" (fun env ->
       let* page = create_page env "self-ref-page" in
       let name = Option.get (Api.get_string page "title") in
