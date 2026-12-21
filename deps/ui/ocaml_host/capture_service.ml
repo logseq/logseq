@@ -97,6 +97,7 @@ let install () =
         if result = 1 then Option.iter (fun job -> Capture_login.remember job code) login;
         result
   in
+  let failure_key = "quick-capture-registration" in
   let next_poll = ref 0. and last = ref None and failure = ref None in
   let update ~recording now =
     let poll = now >= !next_poll in
@@ -124,14 +125,22 @@ let install () =
         | 0, Shortcut hotkey ->
             if !failure <> Some target then begin
               Host.enqueue (fun () ->
-                Toast.error (I18n.t "keymap/global-shortcut-unavailable");
-                Settings_state.note_quick_capture_failure hotkey)
+                if Keymap_data.effective_quick_capture_hotkey () = Some hotkey then begin
+                  Toast.show ~key:failure_key ~kind:"error" (String.concat " "
+                    [ I18n.t "command.window/quick-capture";
+                      Keymap_data.tooltip_keys Keymap_data.quick_capture_id;
+                      I18n.t "keymap/global-shortcut-unavailable" ]);
+                  Settings_state.note_quick_capture_failure hotkey
+                end)
             end;
             (* Retry a busy hotkey, but do not repeatedly bootstrap a blocked job. *)
             pending := Option.is_none login || !managed;
             failure := Some target
         | _ ->
-            if !failure <> None then Host.enqueue Settings_state.clear_quick_capture_failure;
+            if !failure <> None then Host.enqueue (fun () ->
+              Runtime.send (Action.Toast_dismiss_key failure_key);
+              Runtime.flush ();
+              Settings_state.clear_quick_capture_failure ());
             failure := None;
             if result = 1 && target <> Recording && target <> Disabled then
               Daemon_client.boot_mark "Quick capture hotkey registered"
