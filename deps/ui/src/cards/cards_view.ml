@@ -267,27 +267,10 @@ let failed_body st =
             ~on_press:(fun _ -> Cards_state.reload st) [] ] ]
 
 let cards_body st =
- Lui_elements.scoped (fun ctx ->
-  (* each map level owns its upstream subscription on the shared cells *)
-  let cp_sig =
-    Logseq_el.own ctx
-      (Signal.map2 (fun a b -> (a, b))
-         (Signal.value st.Cards_state.cards)
-         (Signal.value st.Cards_state.pos))
-  in
-  let all_sig =
-    Logseq_el.own ctx (Signal.value st.Cards_state.all_cards)
-  in
-  let loading_sig =
-    Logseq_el.own ctx (Signal.value st.Cards_state.loading)
-  in
-  let failed_sig =
-    Logseq_el.own ctx (Signal.value st.Cards_state.failed)
-  in
-  (reactive
-    (fun (cards, pos, phase, cur, all, loading, failed) ->
-      if failed then failed_body st
-      else if loading then loading_body ()
+  reactive
+    (fun cards pos phase cur all status ->
+      if status = Cards_state.Failed then failed_body st
+      else if status = Cards_state.Loading then loading_body ()
       else
       match List.nth_opt cards pos, cur with
       | Some _, Some b ->
@@ -322,22 +305,12 @@ let cards_body st =
               [ paragraph ~key:"d"
                   ~value:(t_ "flashcard.review/finished") []
               ; if all = [] then Logseq_el.nothing else practice_again_btn st ])
-    (Logseq_el.own ctx
-       (Signal.map2
-          (fun (a, b) (phase, cur, all, loading, failed) ->
-             (a, b, phase, cur, all, loading, failed))
-          cp_sig
-          (Logseq_el.own ctx
-             (Signal.map2
-                (fun (a, b) (c, d, e) -> (a, b, c, d, e))
-                (Logseq_el.own ctx
-                   (Signal.map2 (fun x y -> (x, y))
-                      (Signal.value st.Cards_state.phase)
-                      (Signal.value st.Cards_state.cur)))
-                (Logseq_el.own ctx
-                   (Signal.map2 (fun (x, y) f -> (x, y, f))
-                      (Signal.map2 (fun x y -> (x, y)) all_sig loading_sig)
-                      failed_sig))))))))
+    (Signal.value st.Cards_state.cards)
+    (Signal.value st.Cards_state.pos)
+    (Signal.value st.Cards_state.phase)
+    (Signal.value st.Cards_state.cur)
+    (Signal.value st.Cards_state.all_cards)
+    (Signal.value st.Cards_state.status)
 
 (* cljs :modal/show-cards -> shui/dialog-open! {:id :srs :label
    :flashcards__cp} — scrim and dialog content are SIBLINGS here, like
@@ -369,7 +342,7 @@ let modal st : t =
               (column ~key:"cards-modal" ~max_height:1024 ~min_height:0
                 ~accessibility_identifier:"cards-modal"
                 ~style_class:"ls-cards-stack" ~grow:1. ~gap:32
-                [ if_ ~test:(reactive not (Signal.value st.Cards_state.loading))
+                [ if_ ~test:(reactive (fun status -> status <> Cards_state.Loading) (Signal.value st.Cards_state.status))
                     (selector_row st)
                 ; cards_body st ]) ]
         ; Ui_components.dialog_close ~key:"cards-close"
@@ -382,6 +355,6 @@ let modal st : t =
 
 let render (ms : Model.t Signal.signal) : t =
   let st = Cards_state.init ms in
-  reactive
-    (fun open_ -> if open_ then modal st else Logseq_el.nothing)
-    (Signal.value st.Cards_state.open_)
+  if_ ~test:(reactive (function Cards_state.Closed | Opening -> false | _ -> true)
+               (Signal.value st.Cards_state.status))
+    (modal st)
