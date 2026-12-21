@@ -1024,6 +1024,8 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
       Sync_deps.fetch_json := Some (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
           if url = base ^ "/sync/" ^ graph_id ^ "/snapshot/download" then
             Db_worker_effect.pure (Wire.kw_map [ "t", Wire.Int 2; "url", Wire.String (base ^ "/fixture") ])
+          else if url = base ^ "/sync/" ^ graph_id ^ "/checksum/verify" then
+            Db_worker_effect.pure (Wire.kw_map [ "t", Wire.Int 1; "checksum", Wire.String digest ])
           else begin
             incr receipt_requests;
             let expected = List.sort_uniq String.compare [ accepted_id; queued_id; split_id; fragment_id ] in
