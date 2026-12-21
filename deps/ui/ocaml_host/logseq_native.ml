@@ -2123,9 +2123,8 @@ let () =
   let read_selection = ref None in
   let paint_read_selection id r ops =
     match !read_selection with
-    | Some selection when selection.Text_engine.node = id ->
-        Text_engine.read_highlight text_engine r selection @ ops
-    | _ -> ops
+    | Some selection -> Text_engine.read_highlight text_engine id r selection @ ops
+    | None -> ops
   in
   let clip_scroll_frame id frame =
     Host_interaction.clip_to_scroll_ancestors ~store:(store_of ())
@@ -3726,12 +3725,7 @@ let () =
      node makes SDL_PollEvent run XFilterEvent, which blocks the main
      thread for an ibus timeout (~20s) on the following keyup. Arm it
      only while a text-entry node owns focus. *)
-  let text_entry kind =
-    match kind with
-    | "input" | "search-field" | "text-field" | "secure-field"
-    | "textarea" | "combobox" | "extension:logseq-editor" -> true
-    | _ -> false
-  in
+  let text_entry = Host_interaction.text_entry in
   let set_ime_rect (r : Lui_scene.rect) =
     if not (Host_webviews.has_keyboard_focus webviews) then begin
       let s = !backing_scale in
@@ -4248,17 +4242,21 @@ let () =
     then Some (String.sub model.source lo (hi - lo))
     else None
   in
+  let repaint_selection selection =
+    Text_engine.read_nodes selection (fun node ->
+      if Lui_store.mem store node then repaint_node node)
+  in
   let clear_read_selection () =
     Option.iter (fun selection ->
       read_selection := None;
-      if Lui_store.mem store selection.Text_engine.node then repaint_node selection.node)
+      repaint_selection selection)
       !read_selection
   in
   Platform.text_selection := (fun at -> selected_text ?at ());
   Platform.select_all_text := (fun () ->
     Option.iter (fun selection ->
       read_selection := Some (Text_engine.read_select_all selection);
-      repaint_node selection.node) !read_selection);
+      repaint_selection selection) !read_selection);
   Platform.clear_text_selection := clear_read_selection;
   let title_of_hit node =
     let rec find_title child =
@@ -4304,8 +4302,7 @@ let () =
       let title = List.find_opt (fun id ->
         has_class id "block-title-wrap" || has_class id "block-body") path in
       read_selection := Option.bind title (fun id ->
-        let id = if Text_engine.is_flow_root store id then id else node in
-        Text_engine.read_press text_engine id (shifted_rect id)
+        Text_engine.read_press text_engine id shifted_rect
           ~x:(x *. !scale_cell) ~y:(y *. !scale_cell))
     end;
     dom_down := Some (btn, node);
@@ -4504,7 +4501,7 @@ let () =
           ~x:(x *. !scale_cell) ~y:(y *. !scale_cell) in
         if next <> !read_selection then begin
           read_selection := next;
-          if Lui_store.mem store selection.node then repaint_node selection.node
+          repaint_selection selection
         end) !read_selection;
     update_cursor node;
     let now = Unix.gettimeofday () in
@@ -4949,7 +4946,9 @@ let () =
            (Lui_store.string_prop store target "url")
     in
     begin
-      let prevented = if clipboard_action = Some `Copy && not block_editor
+      let prevented = if clipboard_action = Some `Copy && Host_interaction.read_copy_allowed
+                              ~target:(Lui_store.kind store target)
+                              ~focused:(Lui_store.kind store (Ui.focused ui))
                          && Option.fold ~none:false ~some:Lui_shell.clipboard_write (selected_text ())
       then true
       else if down && not recording && block_editor && not windows_shift_delete

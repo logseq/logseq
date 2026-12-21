@@ -15,6 +15,15 @@ module Editor_ime = struct
     session := if Lui_ime.composing after then Some (sink, after) else None
 end
 
+let text_entry kind =
+  match kind with
+  | "input" | "search-field" | "text-field" | "secure-field"
+  | "textarea" | "combobox" | "extension:logseq-editor" -> true
+  | _ -> false
+
+(* Shared shortcuts can run before the focused input sees Copy. *)
+let read_copy_allowed ~target ~focused = not (text_entry target || text_entry focused)
+
 let handle_key_or_default input ~handle_key ~handle_default =
   match input with
   | Lui_window.Input.Key_down _ when handle_key input -> true

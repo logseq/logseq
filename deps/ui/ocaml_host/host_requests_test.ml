@@ -152,6 +152,42 @@ let () =
 
 let () =
   let store = Lui_store.create () in
+  let first = "First " and bold = "粗体" and last = " after" in
+  List.iter (Lui_store.apply_op store)
+    [ CreateExtension (1, "logseq-span", "")
+    ; SetExtensionProp (1, "style-class", StringValue "block-title-wrap")
+    ; CreateNode (2, Text); SetProp (2, TextValue, StringValue first)
+    ; CreateExtension (3, "logseq-strong", "")
+    ; CreateNode (4, Text); SetProp (4, TextValue, StringValue bold)
+    ; CreateNode (5, Text); SetProp (5, TextValue, StringValue last)
+    ; InsertChild (1, 2, 0); InsertChild (1, 3, 1); InsertChild (3, 4, 0)
+    ; InsertChild (1, 5, 2) ];
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Selection measurement should not paint") in
+  let rect_of id =
+    let x, w = match id with
+      | 1 -> 0., 500. | 2 -> 0., 100. | 3 | 4 -> 100., 100. | _ -> 200., 100. in
+    Lui_scene.rect x 0. w 30. in
+  let drag start stop =
+    let press = Option.get (Text_engine.read_press engine 1 rect_of ~x:start ~y:10.) in
+    let selection = Option.get (Text_engine.read_move engine rect_of press ~x:stop ~y:10.) in
+    Text_engine.read_text engine rect_of selection in
+  let expected = Some (first ^ bold ^ last) in
+  check "Forward and reverse drags span separate styled runs"
+    (drag 0. 299. = expected && drag 299. 0. = expected);
+  List.iter (Lui_store.apply_op store)
+    [ SetProp (4, PaddingHorizontal, IntValue 4)
+    ; CreateNode (6, Link); CreateNode (7, Text)
+    ; SetProp (7, TextValue, StringValue " link")
+    ; InsertChild (6, 7, 0); InsertChild (1, 6, 3) ];
+  let _, layout = Option.get (Text_engine.shaped_flow engine 1 500.) in
+  let content = first ^ bold ^ last ^ " link" in
+  check "Shaped padding affects layout but never enters copied text"
+    (String.length layout.lay_text > String.length content
+     && drag 0. 499. = Some content && drag 499. 0. = Some content)
+
+let () =
+  let store = Lui_store.create () in
   let prefix = "Source: " in
   let url = "https://example.com/one-two-three-four-five-six-seven-eight" in
   List.iter (Lui_store.apply_op store)
