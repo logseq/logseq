@@ -2857,11 +2857,11 @@ let () =
             |]
         in
         let* () =
-          Pw.click env (Printf.sprintf ".ls-page-blocks #control-%s" uuid)
+          Pw.click env (Printf.sprintf "#main-content-container #control-%s" uuid)
         in
         let* _ =
           Assert.is_hidden_l
-            (Loc.filter env (Printf.sprintf "#ls-block-%s" uuid)
+            (Loc.filter env "#main-content-container .block-title-wrap"
                ~has_text:"collapse child")
         in
         let* _ =
@@ -2898,7 +2898,7 @@ let () =
         let* () = Pw.refresh env in
         let* _ = Assert.is_hidden env ".ui__loading, .loading-graph" in
         Assert.is_visible env
-          (Printf.sprintf ".ls-page-blocks #ls-block-%s" uuid));
+          (Printf.sprintf "#main-content-container #ls-block-%s" uuid));
 
     t "collapsed-subtree-stays-collapsed-after-bullet-zoom-back-test"
       (fun env ->
@@ -2909,7 +2909,7 @@ let () =
         in
         let uuid = Option.value ~default:"" (Api.get_string parent "uuid") in
         let child_in_parent =
-          Loc.filter env (Printf.sprintf ".ls-page-blocks #ls-block-%s" uuid)
+          Loc.filter env "#main-content-container .block-title-wrap"
             ~has_text:"zoom collapse child"
         in
         Fest.deep_equal (uuid <> "") true Fest.expect;
@@ -2921,7 +2921,7 @@ let () =
             |]
         in
         let* () =
-          Pw.click env (Printf.sprintf ".ls-page-blocks #control-%s" uuid)
+          Pw.click env (Printf.sprintf "#main-content-container #control-%s" uuid)
         in
         let* _ = Assert.is_hidden_l child_in_parent in
         let* () =
@@ -2944,7 +2944,7 @@ let () =
         let* _ = Playwright.go_back (Env.page env) in
         let* _ =
           Assert.is_visible_l
-            (Loc.filter env ".ls-page-blocks"
+            (Loc.filter env "#main-content-container .block-title-wrap"
                ~has_text:"zoom collapse parent")
         in
         let* _ = Assert.is_hidden_l child_in_parent in

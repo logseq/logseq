@@ -700,10 +700,12 @@ let grouped_entity_headers (h : (_, _) Shared_scenarios_views.host) ~finish =
                 let before_collapse_writes = writes () in
                 Shared_scenarios_views.click s root_rail;
                 h.after 20 (fun () ->
-                    h.check "views: child rail collapse hides nested descendants"
-                      (not (List.mem "First child" (root_tree_texts ())));
-                    h.check "views: List collapse persists the root's canonical true payload"
-                      (writes () = before_collapse_writes @ [ (root_uuid, true) ]);
+                    let visible = root_tree_texts () in
+                    h.check "views: child rail keeps direct children and hides grandchildren"
+                      (List.mem "First child" visible && List.mem "Second child" visible
+                       && not (List.mem "Grandchild" visible));
+                    h.check "views: List rail persists only the foldable child"
+                      (writes () = before_collapse_writes @ [ (uuid 42, true) ]);
                     test_reference_rows ())
           in
           match control with

@@ -5875,7 +5875,18 @@ let () = with_test_entry (fun () ->
         (StringValue "var(--lx-gray-04-alpha, var(--ls-guideline-color))") in
       check "The parent connector starts inside the bullet and extends below it"
         (connector.y >= dot.y && connector.y <= dot.y +. dot.h
-         && connector.y +. connector.h > dot.y +. dot.h))
+         && connector.y +. connector.h > dot.y +. dot.h);
+      let rail = List.find (fun id -> Lui_store.string_prop store id "style-class" =
+        Some "block-children-left-border") (Lui_store.preorder store) in
+      ignore (Lui_app.dispatch_event app (PointerEnter rail));
+      ignore (Lui_app.flush app);
+      let tip = rect "background" (StringValue "var(--lx-gray-10, var(--ls-primary-text-color))")
+      and target = Option.get (Lui_layout.rect layout rail) in
+      check "Hover fills the gap from the dot to the clickable rail"
+        (tip.w = target.w && tip.x = target.x && tip.y = dot.y +. dot.h
+         && tip.y +. tip.h = target.y);
+      ignore (Lui_app.dispatch_event app (PointerLeave rail));
+      ignore (Lui_app.flush app))
       [None; Some 1; Some 2; Some 3; None]))
 
 let () = with_test_entry (fun () ->

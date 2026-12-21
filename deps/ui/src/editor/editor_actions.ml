@@ -3711,6 +3711,29 @@ let toggle_collapse_block ~scope ~persist (b : Model.block) =
       if collapse then apply () else reveal_children ~scope uuid b apply
   | _ -> ()
 
+let toggle_open_block_children ~scope ~persist (root : Model.block) =
+  let rec collect (opened, closed as acc) (block : Model.block) =
+    let acc =
+      match block.block_uuid with
+      | Some uuid when S.can_fold_block block ->
+          Hashtbl.remove pending_expansions (S.collapse_key scope uuid);
+          if S.effective_collapsed ~scope block then opened, (uuid, false) :: closed
+          else (uuid, true) :: opened, closed
+      | _ -> acc
+    in
+    List.fold_left collect acc (S.children_of block)
+  in
+  let opened, closed = List.fold_left collect ([], []) (S.children_of root) in
+  let pairs = List.rev (if opened = [] then closed else opened) in
+  if pairs <> [] then begin
+    S.set (fun st ->
+        List.fold_left
+          (fun st (uuid, collapsed) -> S.collapsed_ui_transform ~scope uuid collapsed st)
+          st pairs);
+    if persist && not (Ui_services.env_publishing ()) then
+      ignore (Ops.apply [ Ops.collapse_expand pairs ])
+  end
+
 let toggle_collapse ?(scope = "main") uuid =
   match find_outliner_block ~scope uuid with
   | Some b -> toggle_collapse_block ~scope ~persist:true b
