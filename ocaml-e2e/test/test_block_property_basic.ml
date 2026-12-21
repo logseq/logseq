@@ -1006,3 +1006,27 @@ let () =
     let* _ = Assert.is_hidden env picker in
     let* () = Assert.is_visible_l first_value in
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "positioned-node-shift-click-opens-only-the-reference" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let create name = Api.ls_api_call env "editor.createPage" [| Api.str name |] in
+      let* owner = create "Ship plugin" in
+      let* team = create "Release team" in
+      let* task = Api.ls_api_call env "editor.getTag" [| Api.str "logseq.class/Task" |] in
+      let uuid = Api.get_raw owner "uuid" in
+      let* _ = Api.ls_api_call env "editor.upsertBlockProperty"
+        [| uuid; Api.str "block/tags"; Api.get_raw task "id" |] in
+      let* _ = Api.ls_api_call env "editor.upsertBlockProperty"
+        [| uuid; Api.str "Owner"; Api.get_raw team "id";
+           Api.obj ["schema", Api.obj ["type", Api.str "node"]] |] in
+      let* () = Page.goto_page env "Ship plugin" in
+      let* () = Pw.click env ".property-k:has-text('Owner')" in
+      let* () = Pw.hover_l (Util.get_by_text env "UI position" true) in
+      let* () = Pw.click_l (Util.get_by_text env "Beginning of the block" true) in
+      let* () = Util.double_esc env in
+      let* () = Pw.click_l ~modifiers:[| "Shift" |]
+        (Pw.q env ".ls-page-title .block-left :text-is('Release team')") in
+      let* _ = Assert.is_visible env ".cp__right-sidebar .sidebar-item-header:has-text('Release team')" in
+      let* () = Assert.have_count env ".cp__right-sidebar .sidebar-item" 1 in
+      Fixtures.validate_graph env))
