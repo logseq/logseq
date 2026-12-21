@@ -501,11 +501,15 @@ let delete_graph repo =
       (let* w = Runtime.invoke2 "thread-api/unsafe-unlink-db" (Wire.String repo)
         (Wire.Map [ (Wire.kw "broadcast?", Wire.Bool true) ]) in
        if Rtc_error.is_error w then begin
-         Rtc_error.report_outcome "unlink-db" w;
+         if not (Rtc_error.report w) then begin
+           Ui_services.log_error ("unlink-db failed", Transit.to_string w);
+           Toast.error (T.t "graph/delete-local-error")
+         end;
          Js.Promise.resolve false
        end else Js.Promise.resolve true)
       |> Js.Promise.catch (fun e ->
              Ui_services.log_error ("unlink-db failed " ^ repo, e);
+             Toast.error (T.t "graph/delete-local-error");
              Js.Promise.resolve false)
     in
     if not ok then Js.Promise.resolve ()
@@ -526,12 +530,15 @@ let delete_graph repo =
   |> Js.Promise.catch (fun error ->
          Hashtbl.remove locally_deleting repo;
          Ui_services.log_error ("delete graph failed", error);
+         Toast.error (T.t "graph/delete-local-error");
          Js.Promise.resolve ())
 
 let ask_delete repo =
   Dialogs_state.ask
     ~title:(T.delete_local_confirm (short_name repo))
     ~desc:(T.t "graph/delete-warning")
+    ~destructive:true
+    ~confirm_label:(T.t "graph/delete-local-action")
     ~on_confirm:(fun () -> ignore (delete_graph repo))
     ()
 
@@ -539,6 +546,8 @@ let ask_delete_remote ~name ~uuid ~refresh =
   Dialogs_state.ask
     ~title:(T.delete_remote_confirm name)
     ~desc:(T.t "graph/delete-warning")
+    ~destructive:true
+    ~confirm_label:(T.t "graph/delete-server-action")
     ~on_confirm:(fun () ->
       ignore (run_remote_removal
         ~remove:(fun () -> delete_remote_http uuid)
@@ -601,6 +610,7 @@ let ask_upload ?(initial_e2ee = true) ?(after_upload = fun () -> ()) repo =
   Dialogs_state.ask
     ~title:""
     ~desc:(I18n.t1 "graph/upload-local-confirm-desc" (short_name repo))
+    ~destructive:false
     ~checkbox:
       { Dialogs_state.cc_id = "rtc-upload-graph-e2ee"
       ; cc_label = I18n.t "graph/encrypt-data-label"

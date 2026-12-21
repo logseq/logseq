@@ -70,6 +70,7 @@ let commit_property_reorder (ctx : V.ctx) ~property_idents ~active_ident ~over_i
       else Js.Promise.resolve () in
     finalize ()) |> Js.Promise.catch (fun _ ->
       Ui_services.log_error_message "[properties] display order update failed";
+      Toast.error (I18n.t "ui/save-changes-error");
       finalize ()))
 
 (* cljs property-icon: a type/ident glyph beside .property-k; falls

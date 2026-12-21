@@ -795,6 +795,7 @@
  :graph/db-worker-recovery-failed-error "Unable to reconnect to the database worker for graph \"{1}\". Please try again or reopen the graph."
  :graph/delete-local-action "Delete local graph"
  :graph/delete-local-confirm-desc "Are you sure you want to permanently delete the graph \"{1}\" from Logseq?"
+ :graph/delete-local-error "Failed to delete the local graph."
  :graph/delete-remote-server-error "Failed to delete the remote graph."
  :graph/delete-server-action "Delete from server"
  :graph/delete-server-confirm-desc "Are you sure you want to permanently delete the graph \"{1}\" from our server?"

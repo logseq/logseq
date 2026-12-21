@@ -793,6 +793,7 @@
  :graph/db-worker-recovery-failed-error "无法重新连接图谱“{1}”的数据库 worker。请重试或重新打开图谱。"
  :graph/delete-local-action "删除本地图谱"
  :graph/delete-local-confirm-desc "确定要从 Logseq 中永久删除图谱“{1}”吗？"
+ :graph/delete-local-error "删除本地图谱失败。"
  :graph/delete-remote-server-error "删除远程图谱失败。"
  :graph/delete-server-action "从服务器删除"
  :graph/delete-server-confirm-desc "确定要从我们的服务器中永久删除图谱“{1}”吗？"

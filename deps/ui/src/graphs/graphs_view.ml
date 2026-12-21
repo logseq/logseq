@@ -177,6 +177,8 @@ let remote_row ms (({name; uuid; e2ee; role; ready; _} as graph : Graphs_ops.rem
       [ ("", I18n.t "graph/leave-action", false, fun () ->
             Dialogs_state.ask ~title:""
               ~desc:(I18n.t "graph/leave-confirm-desc")
+              ~destructive:true
+              ~confirm_label:(I18n.t "graph/leave-action")
               ~on_confirm:(fun () ->
                 ignore
                   (Graphs_ops.run_remote_removal

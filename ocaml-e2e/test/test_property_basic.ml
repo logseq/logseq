@@ -258,7 +258,7 @@ let () =
            "[role='menuitem']")
     in
     let* () =
-      Pw.click env "[role='alertdialog'] button:has-text('Confirm')"
+      Pw.click env "[role='alertdialog'] button:has-text('Delete')"
     in
     let* () =
       E2e_assert.have_count env

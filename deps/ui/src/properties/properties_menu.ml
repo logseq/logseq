@@ -441,7 +441,7 @@ let delete_confirm_dialog m ~close =
     else
       I18n.t "property/delete-from-node",
       I18n.t1 "property/delete-from-node-confirm" (prop_title m),
-      I18n.t "ui/confirm"
+      I18n.t "ui/delete"
   in
   let repo = Runtime.repo () in
   Dialogs_state.ask ~title ~desc ~confirm_label ~destructive:true
@@ -841,6 +841,7 @@ let choices_pane_view m hover ~close_menu : t =
               S.refresh_all ();
               settled ()) |> Js.Promise.catch (fun _ ->
                 Ui_services.log_error_message "[properties] choice reorder failed";
+                Toast.error (I18n.t "ui/save-changes-error");
                 settled ()))
       in
       Drag_drop.Pointer.start pointer ~distance:5. ~x:detail.x ~y:detail.y ~label:(D.choice_label choice)
@@ -1101,6 +1102,7 @@ let node_tags_view m hover : t =
         |> Js.Promise.catch (fun _ ->
           if current () then Runtime.signal_set saving false;
           Ui_services.log_error_message "[properties] node tag update failed";
+          Toast.error (I18n.t "ui/save-changes-error");
           Js.Promise.resolve ()))
     end in
   ignore (let* values = D.all_classes () in
@@ -1174,6 +1176,7 @@ let multiple_values_item m ~update : t =
            match Runtime.signal_get used with
            | Some true when not many ->
                Dialogs_state.ask ~title ~desc:(I18n.t "property/multiple-values-confirm")
+                 ~destructive:true
                  ~on_confirm:save ()
            | Some _ -> save ()
            | None -> ())

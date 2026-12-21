@@ -758,7 +758,7 @@ let test_dialogs () =
   Shared_scenarios.themes (shared_host ());
   Shared_scenarios.routes (shared_host ());
   (* confirm layer: div[role=alertdialog] *)
-  Dialogs_state.ask ~title:"Delete it?" ~desc:"no undo" ~on_confirm:(fun () ->
+  Dialogs_state.ask ~title:"Delete it?" ~desc:"no undo" ~destructive:true ~on_confirm:(fun () ->
       Js.log "confirm-firing")
     ();
   flush ();
@@ -840,7 +840,7 @@ let test_page_menu () =
 
 let test_confirm () =
   Dialogs_state.ask ~title:"Delete page" ~desc:"- P Title"
-    ~on_confirm:(fun () -> ()) ();
+    ~destructive:true ~on_confirm:(fun () -> ()) ();
   check "alertdialog layer"
     (find_where (fun n -> has_tok n "ui__alert-dialog-content") <> []);
   has "text:\"Confirm\"";

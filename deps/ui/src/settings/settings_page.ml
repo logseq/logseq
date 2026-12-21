@@ -646,6 +646,7 @@ module Account_settings = struct
     in
     let revoke id =
       Dialogs_state.ask ~title:(pat "revoke") ~desc:(pat "revoke-confirm")
+        ~destructive:true ~confirm_label:(pat "revoke")
         ~on_confirm:(fun () ->
           set pending true;
           run ctx (graph_token_request Fetch.Delete (url ^ "/" ^ Ui_services.uri_encode_component id))

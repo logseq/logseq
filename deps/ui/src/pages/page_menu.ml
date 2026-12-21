@@ -66,6 +66,7 @@ let page_items (p : Model.page) =
                   ~desc:("- " ^ p.page_title)
                   ?warning:(if permanent then None else Some (I18n.t "page.delete/incoming-links-warning"))
                   ~destructive:true
+                  ~confirm_label:(I18n.t "page/delete")
                   ~on_confirm:(fun () ->
                     if Runtime.repo () = repo then
                       ignore (Page_ops.delete u)) ()
@@ -120,6 +121,8 @@ let page_items (p : Model.page) =
                   Dialogs_state.ask
                     ~title:(I18n.t "page.convert/tag-to-page-action")
                     ~desc:(I18n.t "page.convert/tag-to-page-confirm-desc")
+                    ~destructive:true
+                    ~confirm_label:(I18n.t "page.convert/tag-to-page-action")
                     ~on_confirm:(fun () ->
                       if Runtime.repo () = repo then
                         ignore (Page_ops.convert_tag_to_page id)) ()) ]

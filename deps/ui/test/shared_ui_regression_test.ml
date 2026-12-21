@@ -4151,6 +4151,11 @@ let run_views ~registry ~profile ~finish =
       on_message = (fun _ _ -> ()); dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
     let success_text name =
       List.exists (fun (toast : Model.toast) -> toast.toast_text = I18n.removed name) (!state).toasts in
+    let delete_error_visible () =
+      List.exists
+        (fun (toast : Model.toast) ->
+          toast.toast_text = I18n.t "graph/delete-local-error" && toast.toast_kind = "error")
+        (!state).toasts in
     let open Promise_ext in
     ignore (
       let deletion = Graphs_ops.delete_graph first in
@@ -4173,9 +4178,10 @@ let run_views ~registry ~profile ~finish =
             mode := failure;
             state := { !state with toasts = [] };
             let* () = Graphs_ops.delete_graph last in
-            check "Failed graph deletion restores membership and retains metadata without a success toast"
+            check "Failed graph deletion restores membership and retains metadata"
               ((!state).repos = [last] && Graphs_meta.uuid_of last = Some last
-               && (!state).toasts = []);
+               && not (success_text "Last fixture"));
+            check "Failed graph deletion reports failure" (delete_error_visible ());
             failures rest
       in
       let* () = failures [`Error;`Reject] in
@@ -8176,7 +8182,7 @@ let dialogs () =
   check "close-all clears named dialogs without a pending request"
     ((Dialogs_state.value ()).dialogs = []);
   Dialogs_state.open_ "layer-parent";
-  Dialogs_state.ask ~title:"Confirm" ~desc:"Question" ~on_confirm:(fun () -> ()) ();
+  Dialogs_state.ask ~title:"Confirm" ~desc:"Question" ~destructive:false ~on_confirm:(fun () -> ()) ();
   Dialogs_state.open_ "layer-child";
   Dialogs_state.close_top ();
   check "closing the newest named dialog preserves its older confirmation"

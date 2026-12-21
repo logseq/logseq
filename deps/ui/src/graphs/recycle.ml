@@ -241,6 +241,7 @@ let view (_ms : Model.t Signal.signal) : t =
       else T.t "storage.recycle/delete-block-confirm-desc"
     in
     Dialogs_state.ask ~title:"" ~desc:msg
+      ~destructive:true ~confirm_label:(T.t "ui/delete")
       ~on_confirm:(fun () ->
         ignore
           (let* _ = outliner_op "recycle-delete-permanently" uuid in
