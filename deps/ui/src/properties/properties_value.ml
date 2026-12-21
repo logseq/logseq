@@ -763,7 +763,11 @@ let scalar_edit_cell ?bind_edit ?(register_control = true) ?(bottom_pill = false
   (* Native text fields deliver their value through on_input. The focused
      element may already have lost its backing field by submit time. *)
   let submit () =
-    if commit_or_cancel ctx row (Runtime.signal_get buffer) then (finish (); true)
+    let draft = Runtime.signal_get buffer in
+    (* Native display formatting can round a stored number. Never write an
+       untouched display string back over the original value. *)
+    if (D.row_type row = "number" && draft = initial) || commit_or_cancel ctx row draft
+    then (finish (); true)
     else (S.toast_error (I18n.t "property/invalid-number"); false)
   in
   let commit () =

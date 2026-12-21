@@ -1796,7 +1796,11 @@ let bottom_pills_commit ~profile ~finish =
   Properties_value.active_editor:=None;
   Runtime.read_model:=(fun () -> {Model.initial with repo=Some "bottom-commit-fixture"});
   Runtime.hooks.refresh_after_ops<-(fun () -> Ui_task.resolve ());
-  let source = ref (bottom_pills_rows ()) and operations = ref [] and navigated = ref false in
+  let source = ref (List.map (fun row ->
+    if Properties_data.row_type row = "number"
+    then Properties_data.row_with_value row (Wire.Float 1.2345678901234567)
+    else row) (bottom_pills_rows ())) in
+  let operations = ref [] and navigated = ref false in
   ignore (Fake_worker.install (fun name args ->
     if name="thread-api/apply-outliner-ops" then begin
       let ops=Wire.elems (List.nth args 1) in
@@ -1833,6 +1837,9 @@ let bottom_pills_commit ~profile ~finish =
     Properties_value.close_editor:=previous_close;Properties_value.active_editor:=previous_active;
     Runtime.hooks.refresh_after_ops<-previous_refresh;finish () in
   S.press session (find "bottom-property-expand-btn").M.id;
+  S.press session (numeric ()).M.id;
+  S.submit session (field ()).M.id;
+  check "Closing an untouched number never rewrites its display precision" (!operations = []);
   commit "89";
   ignore (Js.Global.setTimeout ~f:(fun () ->
     S.flush session;
