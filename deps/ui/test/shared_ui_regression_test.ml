@@ -3596,6 +3596,7 @@ let run_views ~registry ~profile ~finish =
       previous_send action);
     let configs =
       [ "malformed-config-fixture", "[:invalid-config]"
+      ; "invalid-schema-config-fixture", "{:start-of-week 99 :ui/show-brackets? \"false\" :ui/enable-tooltip? false}"
       ; "calendar-config-fixture", "{:start-of-week 0}" ]
     in
     Sdk_config.published_config:=None;
@@ -3614,17 +3615,22 @@ let run_views ~registry ~profile ~finish =
       check "A malformed graph config does not prevent graph startup"
         (Wire.get malformed "start-of-week"=None);
       check "A malformed graph config reports a user-facing error" (!error_toasts > 0);
-      Runtime.app_send:=previous_send;
-      Runtime.send Action.Toasts_clear;
-      ignore (open_case "calendar-config-fixture" (fun config ->
-        check "Graph opening loads its own calendar configuration"
-          (Wire.get config "start-of-week"=Some (Wire.Int 0));
-        check "Graph config is read from the opened repo"
-          (List.exists (fun (name,args) -> name="thread-api/get-file-content"
-            && args=[Wire.String "calendar-config-fixture";Wire.String "logseq/config.edn"]) !requests);
-        Runtime.worker:=previous_worker;Sdk_config.published_config:=previous_published;
-        Runtime.app_send:=previous_send;
-        done_ ();Js.Promise.resolve ()));
+      ignore (open_case "invalid-schema-config-fixture" (fun sanitized ->
+        check "Invalid graph config entries are ignored without hiding valid entries"
+          (Wire.get sanitized "start-of-week"=None
+           && Wire.get sanitized "ui/show-brackets?"=None
+           && Wire.get sanitized "ui/enable-tooltip?"=Some (Wire.Bool false));
+        ignore (open_case "calendar-config-fixture" (fun config ->
+          check "Graph opening loads its own calendar configuration"
+            (Wire.get config "start-of-week"=Some (Wire.Int 0));
+          check "Graph config is read from the opened repo"
+            (List.exists (fun (name,args) -> name="thread-api/get-file-content"
+              && args=[Wire.String "calendar-config-fixture";Wire.String "logseq/config.edn"]) !requests);
+          Runtime.worker:=previous_worker;Sdk_config.published_config:=previous_published;
+          Runtime.app_send:=previous_send;
+          Runtime.send Action.Toasts_clear;
+          done_ ();Js.Promise.resolve ()));
+        Js.Promise.resolve ()));
       Js.Promise.resolve ()) (Graph.open_graph "malformed-config-fixture"))
   in
   let config_save_check done_ =
