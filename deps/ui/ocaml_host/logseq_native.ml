@@ -47,7 +47,7 @@ let quick_capture_window =
   let rec find i =
     if i >= Array.length Sys.argv then None
     else if Sys.argv.(i) <> "--quick-capture" then find (i + 1)
-    else if not Host_platform.is_macos then invalid_arg "Quick capture requires macOS"
+    else if Sys.win32 then invalid_arg "Quick capture requires macOS or Linux"
     else if i + 1 = Array.length Sys.argv then Some (Boot.Quick_capture (Capture_service.preferred_repo ()))
     else if Sys.argv.(i + 1) = "" then invalid_arg "Empty capture graph"
     else Some (Boot.Quick_capture (Some Sys.argv.(i + 1)))
@@ -1541,6 +1541,10 @@ let () =
   Plugin_packages.register_font_files_hook := Host_platform.register_font_files;
   Plugin_packages.unregister_font_files_hook := Host_platform.unregister_font_files;
   let linux = Host_platform.platform_code = 4 in
+  if linux && capture_window then begin
+    Capture_service.lock_editor ();
+    sdl_ok (Sdl3.Sdl.Hint.set "SDL_APP_ID" "LogseqQuickCapture")
+  end;
   let sdl_prefers_dark () =
     Sdl3.Sdl.SystemTheme.get () = Sdl3.Sdl.system_theme_dark
   in
@@ -1570,7 +1574,7 @@ let () =
       let domain = Domain.spawn initialize in
       fun () -> Domain.join domain
   in
-  if accessory || offscreen_test then
+  if (accessory && Host_platform.is_macos) || offscreen_test then
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_MAC_BACKGROUND_APP" "1");
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
     (* Request SDL preedit events for the self-drawn editor and let Windows
@@ -7813,7 +7817,9 @@ let () =
       && not !quit_preparing && (!capture_dialog_seen ||
         match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false) in
     if capture_window && (metrics.layout_count > layout_before || first_capture) then begin
-      if fit_capture () || not layout_current then host_req_repaint := true
+      (* A compositor can enforce tiling or ignore position requests.
+         Keep the Linux panel scrollable at its assigned size. *)
+      if (Host_platform.is_macos && fit_capture ()) || not layout_current then host_req_repaint := true
       else if first_capture then show_capture ()
     end;
     if Host_platform.Accessibility.active linux_a11y then begin

@@ -630,7 +630,7 @@ let () =
       Ui_services.session_set "ls-tab-repo" repo;
       (* Persistent (cross-restart) counterpart of the tab-scoped key:
          boot prefers the last opened graph over the alphabetical first. *)
-      Ui_services.storage_set "ls-last-repo" repo;
+      if not !Quick_add_state.standalone then Ui_services.storage_set "ls-last-repo" repo;
       (match Wire.as_uuid w with
        | Some uuid ->
            Ui_services.session_set "ls-tab-graph-id" uuid;
