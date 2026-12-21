@@ -1683,7 +1683,7 @@ let editor_action st cid : (unit -> unit) option =
   | "editor/move-block-up" | "editor/move-block-down"
   | "editor/collapse-block-children" | "editor/expand-block-children"
   | "editor/toggle-block-children"
-  | "editor/jump" | "editor/copy-page-url" | "window/close"
+  | "editor/copy-page-url" | "window/close"
   | "editor/insert-link" | "editor/new-block" | "editor/new-line"
   | "editor/backspace" | "editor/delete" | "editor/escape-editing"
   | "editor/follow-link" | "editor/open-link-in-sidebar" | "editor/zoom-in"

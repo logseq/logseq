@@ -3324,7 +3324,17 @@ let delete_blocks (db : db) (blocks : Block_map.t list) : tx_result =
 
 (* ---------- move-blocks ---------- *)
 
-let move_to_original_position db (blocks : entity list) (target_block : entity)
+(* Property values and ordinary children have separate orderings. Only
+   read the order of values referenced by this owner and property. *)
+let first_property_value db owner ident =
+  Ldb.ref_ids owner ident
+  |> List.fold_left (fun first id ->
+       match Ldb.live_order db id, first with
+       | None, _ -> first
+       | Some order, Some (key, _) when key <= order -> first
+       | Some order, _ -> Some (order, id)) None
+
+let move_to_original_position db ~created_from_property (blocks : entity list) (target_block : entity)
     (sibling : bool) (non_consecutive : bool) : bool =
   match blocks with
   | block :: _ ->
@@ -3335,9 +3345,13 @@ let move_to_original_position db (blocks : entity list) (target_block : entity)
          | Some ls -> ls.id = target_block.id
          | None -> false
        else
-         match Ldb.get_first_child db target_block.id with
-         | Some fc -> fc.id = block.id
-         | None -> false)
+         match Option.bind (resolve_created_from_property db created_from_property) Ldb.ident_of with
+         | Some ident ->
+             Option.exists (fun (_, id) -> id = block.id)
+               (first_property_value db target_block ident)
+         | None ->
+             Option.exists (fun (fc : entity) -> fc.id = block.id)
+               (Ldb.get_first_child db target_block.id))
       &&
       let rec consecutive = function
         | prev :: (block :: _ as rest) ->
@@ -3436,9 +3450,10 @@ let move_block (db : db) (block : entity) (target_block : entity) (sibling : boo
         Db_order.gen_key (Ldb.string_value target_block "block/order") right
       else
         let down =
-          match Ldb.get_down target_block with
-          | Some d -> Ldb.string_value d "block/order"
-          | None -> None
+          match Option.bind restore_from_property Ldb.ident_of with
+          | None -> Option.bind (Ldb.get_down target_block)
+                      (fun d -> Ldb.string_value d "block/order")
+          | Some ident -> Option.map fst (first_property_value db target_block ident)
         in
         Db_order.gen_key None down
     in
@@ -3570,7 +3585,7 @@ let transact_move_blocks (conn : conn) (blocks : entity list)
           | Some b ->
               if
                 not
-                  (move_to_original_position (Conn.db temp) [ b ] target sibling'
+                  (move_to_original_position (Conn.db temp) ~created_from_property [ b ] target sibling'
                      false)
               then
                 let tx =
@@ -3679,6 +3694,7 @@ let move_opts_map (opts : insert_opts) : value =
           | Some o -> Some (Keyword "outliner-op", Keyword o)
           | None -> None)
        ; Some (Keyword "sibling?", Bool opts.sibling)
+       ; Option.map (fun value -> Keyword "created-from-property", value) opts.created_from_property
        ; Some (Keyword "up?", Bool opts.up)
        ; Some (Keyword "indent?", Bool opts.indent) ])
 
@@ -3799,7 +3815,8 @@ let move_blocks (conn : conn) (blocks : entity list) (target_block : entity)
           |> List.filter_map (fun (b : entity) -> Ldb.ent_of_id db b.id)
         in
         let original_position =
-          move_to_original_position db blocks target_block sibling non_consecutive
+          move_to_original_position db ~created_from_property:opts.created_from_property
+            blocks target_block sibling non_consecutive
         in
         if
           List.for_all (fun b -> move_source_allowed_for_comments b sibling) blocks
@@ -3875,7 +3892,11 @@ let move_blocks_up_down (conn : conn) (blocks : entity list) (up : bool)
                     && left_sibling = None)
             in
             if guard_ok then
-              let opts' = { opts with sibling = sibling_; up = true } in
+              let created_from_property =
+                if sibling_ then None
+                else Ldb.value first_block "logseq.property/created-from-property"
+              in
+              let opts' = { opts with sibling = sibling_; up = true; created_from_property } in
               move_blocks conn top_level ll opts' (move_opts_map opts')
             else None
         | None -> None)

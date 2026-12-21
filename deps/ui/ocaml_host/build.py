@@ -331,7 +331,6 @@ def materialize_windows_symlink_placeholders():
         return originals
     replacements = []
     for relative in (
-        "deps/ui/native/jump_state.ml",
         "deps/ui/native/services/graph_dir.ml",
         "deps/ui/native/services/regexp.ml",
         "deps/ui/native/services/regexp.mli",

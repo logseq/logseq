@@ -2,7 +2,10 @@ type stop =
     Field of { scope : string; uuid : string; }
   | Control of { id : string; edit : bool; }
 type section = Pills | Panel
-type owner = Jump_state.owner
+type owner = { scope : string; container : string }
+val owner : scope:string -> container:string -> owner
+val control : id:string -> activate:(unit -> unit) -> Lui_elements.t -> Lui_elements.t
+val activate_property : string -> bool
 val page : string -> owner option
 val register :
   ?is_page:bool ->
@@ -12,5 +15,6 @@ val control_visible : string -> bool
 val edge : owner -> up:bool -> stop option
 val adjacent :
   owner -> horizontal:bool -> up:bool -> (stop -> bool) -> stop option option
-val register_field : Signal.scope -> string -> owner -> unit
+val many_property : string -> string option
+val register_field : ?many_property:string -> Signal.scope -> string -> owner -> unit
 val field_owner : string -> owner option

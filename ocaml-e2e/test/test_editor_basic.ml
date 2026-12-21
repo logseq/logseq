@@ -1277,7 +1277,7 @@ let () =
         let* () =
           Playwright.locator_press
             (Playwright.locator_locator target_value
-               ".multi-values.jtrigger")
+               ".multi-values")
             "Enter"
         in
         let* () =

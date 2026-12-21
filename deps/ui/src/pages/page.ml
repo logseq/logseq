@@ -349,7 +349,7 @@ let title_editor (page : Model.page) : t =
     end;
     refresh_frame ()
   in
-  let owner = Jump_state.owner ~scope:(scope_of_route (Runtime.route ())) ~container:uuid in
+  let owner = Property_navigation.owner ~scope:(scope_of_route (Runtime.route ())) ~container:uuid in
   let leaves_title key =
     let m = read_model () in
     not (Edit_model.composing m || Edit_model.has_selection m)

@@ -378,12 +378,14 @@ let move_blocks_bottom uuids target_uuid =
     ]
 
 (* move to the top of target's children — cljs :top? *)
-let move_blocks_top uuids target_uuid =
+let move_blocks_top ?property uuids target_uuid =
   op "move-blocks"
     [ uuids_list uuids
     ; Wire.Uuid target_uuid
     ; Wire.Map
-        [ kw "sibling?" (Wire.Bool false); kw "top?" (Wire.Bool true) ]
+        ([ kw "sibling?" (Wire.Bool false); kw "top?" (Wire.Bool true) ]
+         @ Option.to_list (Option.map (fun ident ->
+             kw "created-from-property" (Wire.Keyword ident)) property))
     ]
 
 let move_up_down uuids up =

@@ -949,14 +949,11 @@ let content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~edita
     | Some title -> `Rich title
   in
   let target =
-    Jump_state.target ~enabled:editable ~key:"content"
-      ~owner:(Jump_state.owner ~scope ~container:uuid)
-      ~activate:(fun () -> Editor_actions.enter_edit ~scope uuid (-1))
-      (Lui_elements.scoped (fun ctx ->
-         let shape = Logseq_el.own ctx (Signal.map layout mirror) in
-         reactive ~equal:(=) (fun live ->
-           content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~editable uuid b)
-           shape))
+    Lui_elements.scoped (fun ctx ->
+      let shape = Logseq_el.own ctx (Signal.map layout mirror) in
+      reactive ~equal:(=) (fun live ->
+        content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~editable uuid b)
+        shape)
   in
   if Ui_services.env_paints_caret () then target
   else

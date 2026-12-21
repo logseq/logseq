@@ -336,7 +336,8 @@ let of_env env =
         ~has_text:block_text))
   ; set_text_property = set_text_property env
   ; wait_for_text_property = (fun ~value ->
-      Pw.wait_for_l (Playwright.get_by_role ~name:value (Pw.page env) "button"))
+      Pw.wait_for_l (Playwright.locator_get_by_text ~exact:true
+        (Pw.q env ".property-value-panel .block-content") value))
   ; wait_for_tagged_object = (fun ~block_text ->
       Pw.wait_for_l (Playwright.locator_get_by_text ~exact:true
         (Pw.q env ".page-tabs #virtuoso-item-list") block_text))

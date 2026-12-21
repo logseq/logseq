@@ -851,7 +851,7 @@ let more_actions_el inst : toolbar_el =
 (* ---------- display type ---------- *)
 
 (* toolbar-legal: one ghost button whose icon follows display_type —
-   the old jtrigger/select-item box stack wasn't a control kind *)
+   the old select-item box stack wasn't a control kind *)
 let display_type_el inst : toolbar_el =
   let wrap_id = "vtype-" ^ string_of_int inst.V.id in
   toolbar_action_button

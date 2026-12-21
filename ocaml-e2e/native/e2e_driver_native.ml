@@ -333,9 +333,9 @@ let of_fixture fixture =
     press_key "Enter"
   in
   let wait_for_text_property ~value =
-    until ("text property value " ^ value) (fun () ->
-      let* nodes = tree ["kind", Json.string "button"; "label", Json.string value] in
-      Js.Promise.resolve (if nodes = [] then None else Some ()))
+    let* _ = find_scoped_node ("text property value " ^ value)
+      (has_text value) (identifier_starts_with "property-nav-") in
+    Js.Promise.resolve ()
   in
   let wait_for_tagged_object ~block_text =
     until ("tagged object " ^ block_text) (fun () ->

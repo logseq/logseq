@@ -328,7 +328,7 @@ let () =
     let candidate_uuid = Option.value ~default:"" candidate_uuid in
     let* () = Util.input_command env "query" in
     let add_reference name =
-      let* () = Pw.click env ".cp__query-builder .jtrigger" in
+      let* () = Pw.click env ".cp__query-builder .query-add-filter" in
       let* () = Pw.click env ".query-builder-picker .ls-view-select-option[aria-label='Page reference']" in
       Pw.click_l (Ls_locator.filter env ~has_text:name ".query-builder-picker .ls-view-select-option")
     in

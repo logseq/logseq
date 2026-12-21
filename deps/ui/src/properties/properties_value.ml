@@ -37,7 +37,7 @@ let panel_column_gap = 12
 (* The owner context a value cell is rendered for. *)
 type ctx =
   { owner_key : string
-  ; jump_owner : Jump_state.owner
+  ; navigation_owner : Property_navigation.owner
   ; block_uuid : string
   ; block_id : int option
   ; refresh : unit -> unit
@@ -50,9 +50,9 @@ let property_control_id ctx ident =
 
 let navigation_id ctx row = property_control_id ctx (Option.get (D.row_ident row))
 
-let value_target ctx row ~enabled =
-  let property_id = if enabled then Option.map (property_control_id ctx) (D.row_ident row) else None in
-  Jump_state.target ?property_id ~enabled
+let value_control ctx row ~enabled ~activate child =
+  if enabled then Property_navigation.control ~id:(navigation_id ctx row) ~activate child
+  else child
 
 (* When the "add property" dialog creates a text/url value block it also
    marks the row for immediate editing — the next render shows the
@@ -752,7 +752,7 @@ let empty_value_button ?data_attrs row ~on_press () : t =
        ~data_attrs:(edit_attrs (Option.value data_attrs ~default:[])) ~on_press [icon_el])
 
 (* text/number cell: ghost button <-> autofocused text_field *)
-let scalar_edit_cell ?bind_edit ?(jump_target = true) ?(bottom_pill = false) ?(table_view = false) ctx row : t =
+let scalar_edit_cell ?bind_edit ?(register_control = true) ?(bottom_pill = false) ?(table_view = false) ctx row : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let ident = D.row_ident row |> Option.value ~default:"" in
@@ -811,8 +811,7 @@ let scalar_edit_cell ?bind_edit ?(jump_target = true) ?(bottom_pill = false) ?(t
     else display in
   (column ~gap:0 ~grow:1.0
      [ if_ ~test:(Logseq_el.own context (Signal.map (fun e -> not e) (Signal.value editing)))
-         (value_target ctx row ~enabled:jump_target ~key:("value-" ^ ctx.owner_key ^ "-" ^ ident)
-            ~owner:ctx.jump_owner ~activate:(fun () -> open_editor ~steal:true ())
+         (value_control ctx row ~enabled:register_control ~activate:(fun () -> open_editor ~steal:true ())
             display)
      ; if_ ~test:(Signal.value editing)
          (Lui_elements.scoped (fun edit_context ->
@@ -843,7 +842,7 @@ let scalar_edit_cell ?bind_edit ?(jump_target = true) ?(bottom_pill = false) ?(t
                     else
                       ignore (Editor_actions.move_boundary ~horizontal:false
                         ~up:(ev.key = Some "ArrowUp") ~caret:0
-                        (`Control (ctx.jump_owner, navigation_id ctx row)))
+                        (`Control (ctx.navigation_owner, navigation_id ctx row)))
               | _ -> ()
           in
           let off = (Ui_services.get ()).dom.subscribe_window_event "keydown" on_key in
@@ -948,12 +947,12 @@ let pending_activation context ctx ident value_uuid activate =
        && take_pending_edit ~owner_key ~block_uuid ~ident ~value_uuid
     then activate ()
 
-let text_edit_cell ?(jump_target = true) ?(compact = false) ctx row : t =
+let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
  Lui_elements.scoped (fun context ->
   Editor_state.ensure context;
   let ident = Option.get (D.row_ident row) in
   let scope = text_editor_scope ctx ident in
-  Property_navigation.register_field context.ui_scope scope ctx.jump_owner;
+  Property_navigation.register_field context.ui_scope scope ctx.navigation_owner;
   let value = D.row_value row in
   let initial = match D.row_effective_value row with
     | W.String s -> s
@@ -1066,9 +1065,7 @@ let text_edit_cell ?(jump_target = true) ?(compact = false) ctx row : t =
                      ~on_press:(fun _ -> activate ()) ()
                else blank_value_button ~data_attrs ~on_press:(fun _ -> activate ()) ()
              in
-             value_target ctx row ~enabled:jump_target
-               ~key:("value-" ^ ctx.owner_key ^ "-" ^ ident)
-               ~owner:ctx.jump_owner ~activate content)
+             value_control ctx row ~enabled:register_control ~activate content)
          (Editor_state.editing_target_sig ()) ]))
 
 let write_checkbox ctx row checked =
@@ -1080,11 +1077,10 @@ let toggle_checkbox ctx row =
   let checked = match D.row_value row with W.Bool b -> b | _ -> false in
   write_checkbox ctx row (not checked)
 
-let checkbox_view ?(jump_target = true) ctx row : t =
+let checkbox_view ?(register_control = true) ctx row : t =
   let checked = match D.row_value row with W.Bool b -> b | _ -> false in
   let activate () = toggle_checkbox ctx row in
-  value_target ctx row ~enabled:jump_target ~key:("value-" ^ ctx.owner_key ^ "-" ^ D.row_title row)
-    ~owner:ctx.jump_owner ~activate (Ui_components.checkbox ~checked
+  value_control ctx row ~enabled:register_control ~activate (Ui_components.checkbox ~checked
     ~label:(D.row_title row) ~data_attrs:["data-table-edit", "true"]
     ~on_toggle:(write_checkbox ctx row)
     [])
@@ -1440,7 +1436,7 @@ let date_picker_pop ~anchor_target ctx ~ident ~is_datetime ~value ~on_dismiss : 
            on_dismiss ();
            Js.Promise.resolve ())) ~on_dismiss])))
 
-let date_view ?panel_active ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = false) ?raw_value
+let date_view ?panel_active ?(register_control = true) ?(bottom_pill = false) ?(bottom_expanded = false) ?raw_value
     ~(hover : bool Signal.state option) ctx row : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
@@ -1522,7 +1518,7 @@ let date_view ?panel_active ?(jump_target = true) ?(bottom_pill = false) ?(botto
   let hover =
     match hover with Some h -> h | None -> Signal.state sched false
   in
-  (value_target ctx row ~enabled:jump_target ~key:anchor_id ~owner:ctx.jump_owner ~activate:open_picker
+  (value_control ctx row ~enabled:register_control ~activate:open_picker
   (Lui_elements.row ~gap:4 ~cross:`center ~grow:1.0 ~accessibility_identifier:anchor_id
      ?min_height:(if bottom_expanded && not (D.value_empty_p value) then Some 24 else None)
      ~style_class:"ls-datetime"
@@ -1622,7 +1618,7 @@ let date_view ?panel_active ?(jump_target = true) ?(bottom_pill = false) ?(botto
 
      ])))
 
-let many_dates_view ~jump_target ~hover ctx row : t =
+let many_dates_view ~register_control ~hover ctx row : t =
   let values = List.filter (fun value -> not (D.value_empty_p value))
     (D.value_elems (D.row_value row)) in
   Lui_elements.row ~gap:4 ~cross:`center ~flex_wrap:`wrap ~min_width:0
@@ -1633,7 +1629,7 @@ let many_dates_view ~jump_target ~hover ctx row : t =
          | Some uuid -> link ~url:("#/page/" ^ uuid) ~target:`self_ ~text:label []
          | None -> text ~value:label []])
       (List.mapi (fun index value -> index, value) values)
-      @ [date_view ~jump_target ~hover ctx (D.row_with_value row W.Nil)])
+      @ [date_view ~register_control ~hover ctx (D.row_with_value row W.Nil)])
 
 let table_ref_values chips =
   match chips with
@@ -1802,7 +1798,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
   else chips
 
 (* multi-toggle extends picker — stays open across picks *)
-let extends_view ?(table_view = false) ~jump_target ctx row : t =
+let extends_view ?(table_view = false) ~register_control ctx row : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let open_ = Signal.state sched false in
@@ -1888,8 +1884,7 @@ let extends_view ?(table_view = false) ~jump_target ctx row : t =
         Runtime.signal_set picker_st (Some (options, selected'))
   in
   let chips = ref_chips ~plain:(not table_view) row in
-  (value_target ctx row ~enabled:jump_target ~key:("extends-" ^ ctx.owner_key)
-     ~owner:ctx.jump_owner ~activate:(fun () -> load (); Runtime.signal_set open_ true)
+  (value_control ctx row ~enabled:register_control ~activate:(fun () -> load (); Runtime.signal_set open_ true)
   (column ~gap:2 ~grow:1.0 ~min_width:0
      [ Lui_elements.row ?grow:(if table_view then None else Some 1.)
          ~gap:4 ~cross:`center ~min_width:0 ~flex_wrap:`wrap
@@ -1968,7 +1963,7 @@ let positioned_icon_target row icons =
         ; P.foreground rest; P.hover_foreground hover ]
         @ if empty then [ P.opacity 0.5; P.hover_opacity 1. ] else []
 
-let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~table_view
+let closed_value_view ?(register_control = true) ?(icon_size = 18.) ~positioned ~table_view
     ~bottom_pill ctx row : t =
  Lui_elements.scoped (fun _ ->
   let value = D.row_value row in
@@ -2092,7 +2087,7 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
                    ~loading:(Signal.value loading_st)
                    ~failed:(Signal.value failed_st)
                    ~on_retry:load [] ]))) in
-  (value_target ctx row ~enabled:jump_target ~key:anchor_id ~owner:ctx.jump_owner ~activate
+  (value_control ctx row ~enabled:register_control ~activate
   (column ~gap:0 ~grow:1.0
      [ Ui_components.with_props
          ([ Ui_components.Prop.font_weight 400; Ui_components.Prop.line_height "20px" ]
@@ -2110,7 +2105,7 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
 let table_picker_style = Slot_style.make ~hover_background:"transparent" ()
 
 (* node/page/class/asset: ref chips + picker button *)
-let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_pill = false)
+let node_view ~positioned ?(register_control = true) ?(surface = `Default) ?(bottom_pill = false)
     ?(bottom_expanded = false) ctx row : t =
  Lui_elements.scoped (fun context ->
   let ident = D.row_ident row |> Option.value ~default:"" in
@@ -2344,12 +2339,12 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
         ((if many then chips else []) @ [picker_button])
   in
   if surface = `Tag_cell then trigger_row
-  else value_target ctx row ~enabled:jump_target ~key:anchor_id ~owner:ctx.jump_owner ~activate
+  else value_control ctx row ~enabled:register_control ~activate
     (column ~gap:2 ~grow:1.0 ~min_width:0 [trigger_row]))
 
 (* ---------- dispatch ---------- *)
 
-let many_number_values_view ~jump_target ctx row : t =
+let many_number_values_view ~register_control ctx row : t =
   let ident = Option.get (D.row_ident row) in
   let anchor_id = "property-number-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
   let activate () =
@@ -2403,7 +2398,7 @@ let many_number_values_view ~jump_target ctx row : t =
     |> List.filter_map (fun value ->
       let value = Option.value (D.getf value "logseq.property/value") ~default:value in
       if D.value_empty_p value then None else Some (D.value_display value)) in
-  value_target ctx row ~enabled:jump_target ~key:anchor_id ~owner:ctx.jump_owner ~activate
+  value_control ctx row ~enabled:register_control ~activate
     (Lui_elements.row ~grow:1. ~min_width:0 ~accessibility_identifier:anchor_id
       [if values = [] then empty_value_button row ~on_press:(fun _ -> activate ()) ()
        else value_button ~text:(String.concat ", " values) ~on_press:(fun _ -> activate ()) ()])
@@ -2419,7 +2414,7 @@ let with_refresh ~table_view ctx =
   { ctx with refresh }
 
 (* Panel and pill controls have different hover boundaries. *)
-let rec view ?bind_edit ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_view = false)
+let rec view ?bind_edit ?panel_active ?(register_control = true) ?(positioned = false) ?(table_view = false)
     ?(compact = false)
     ?(bottom_pill = false) ?(bottom_expanded = false) ?(positioned_icon_size = 18.)
     ?(panel_indent = false) ~(hover : bool Signal.state option)
@@ -2428,7 +2423,7 @@ let rec view ?bind_edit ?panel_active ?(jump_target = true) ?(positioned = false
   let row' = D.row_with_effective_value row in
   let ty = D.row_type row' in
   let ident = D.row_ident row' |> Option.value ~default:"" in
-  let jump_target = jump_target && not positioned && not table_view in
+  let register_control = register_control && not positioned && not table_view in
   (* Internal properties remain queryable, but their values are owned by
      the worker. Do not mount an editor for these cells in tables or galleries. *)
   let read_only =
@@ -2447,39 +2442,38 @@ let rec view ?bind_edit ?panel_active ?(jump_target = true) ?(positioned = false
     display (D.row_effective_value row')
   else
     let cell =
-    if ident = "logseq.property/icon" then icon_view ~jump_target ctx row'
-  else if D.row_many row' && List.mem ty ["date"; "datetime"] then many_dates_view ~jump_target ~hover ctx row'
-  else if D.row_closed_values row' <> [] then closed_value_view ~jump_target
+    if ident = "logseq.property/icon" then icon_view ~register_control ctx row'
+  else if D.row_many row' && List.mem ty ["date"; "datetime"] then many_dates_view ~register_control ~hover ctx row'
+  else if D.row_closed_values row' <> [] then closed_value_view ~register_control
     ~icon_size:positioned_icon_size ~positioned ~table_view ~bottom_pill ctx row'
   else if D.row_many row' && List.mem ty ["default";"url"] then
     if table_view then table_many_text_values_view ~compact ctx row
-    else many_text_values_view ~jump_target ~panel_indent ctx row
+    else many_text_values_view ~register_control ~panel_indent ctx row
   else if ty = "default" && D.ref_is_page (D.row_value row) then
     let target = Option.get (D.ref_uuid (D.row_value row)) in
     let activate () = Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ target)) in
-    value_target ctx row ~enabled:jump_target
-      ~key:("value-" ^ ctx.owner_key ^ "-" ^ ident) ~owner:ctx.jump_owner ~activate
+    value_control ctx row ~enabled:register_control ~activate
       (Lui_elements.row ~grow:1. ~min_width:0 (ref_chips ~plain:true row))
   else if panel_indent && ty = "default" && D.ref_uuid (D.row_value row) <> None then
-    many_text_values_view ~jump_target ~panel_indent ctx row
+    many_text_values_view ~register_control ~panel_indent ctx row
   else
     match ty with
-    | "checkbox" -> checkbox_view ~jump_target ctx row'
+    | "checkbox" -> checkbox_view ~register_control ctx row'
     | "number" ->
-        if D.row_many row then many_number_values_view ~jump_target ctx row'
-        else scalar_edit_cell ?bind_edit ~jump_target ~bottom_pill ~table_view ctx row'
+        if D.row_many row then many_number_values_view ~register_control ctx row'
+        else scalar_edit_cell ?bind_edit ~register_control ~bottom_pill ~table_view ctx row'
     | "date" | "datetime" ->
-        date_view ?panel_active ~jump_target ~bottom_pill ~bottom_expanded
+        date_view ?panel_active ~register_control ~bottom_pill ~bottom_expanded
           ~raw_value:(D.row_value row) ~hover ctx row'
     | "url" when ident <> Publish_view.published_url_ident
                  && D.ref_uuid (D.row_value row) <> None ->
-        let cell = text_edit_cell ~compact ~jump_target ctx row in
+        let cell = text_edit_cell ~compact ~register_control ctx row in
         if panel_indent then block_value_wrap ~panel_indent cell else cell
-    | "url" -> url_view ~jump_target ~panel_indent ctx row'
+    | "url" -> url_view ~register_control ~panel_indent ctx row'
     | "node" | "asset" | "page" | "class" | "property" ->
         if ident = "logseq.property.class/extends" then
-          extends_view ~jump_target ~table_view ctx row'
-        else node_view ~positioned ~jump_target ~surface:(if table_view then `Table else `Default)
+          extends_view ~register_control ~table_view ctx row'
+        else node_view ~positioned ~register_control ~surface:(if table_view then `Table else `Default)
           ~bottom_pill ~bottom_expanded ctx row'
     | "keyword" ->
         let value = D.row_value row' in
@@ -2490,8 +2484,8 @@ let rec view ?bind_edit ?panel_active ?(jump_target = true) ?(positioned = false
         text ~value:display ~white_space:`pre_wrap []
     | _ ->
         let cell = if ty = "default" && not (D.row_many row)
-          then text_edit_cell ~compact ~jump_target ctx row
-          else scalar_edit_cell ~jump_target ~bottom_pill ~table_view ctx row' in
+          then text_edit_cell ~compact ~register_control ctx row
+          else scalar_edit_cell ~register_control ~bottom_pill ~table_view ctx row' in
         (* cljs embeds every non-closed scalar value in a
            .property-block-container .ls-block row — control-wrap bullet
            + content; empty values show only .property-panel-bullet *)
@@ -2502,15 +2496,15 @@ let rec view ?bind_edit ?panel_active ?(jump_target = true) ?(positioned = false
     if table_view || panel_indent || (positioned && D.value_empty_p (D.row_value row')) then cell
     else Properties_popup.with_value_hover ~property_type:ty cell
 
-and many_text_values_view ~jump_target ~panel_indent ctx row : t =
+and many_text_values_view ~register_control ~panel_indent ctx row : t =
   let ident = Option.get (D.row_ident row) in
   match text_outline ctx row with
-  | [] -> text_edit_cell ~jump_target ctx (D.row_with_value row W.Nil)
+  | [] -> text_edit_cell ~register_control ctx (D.row_with_value row W.Nil)
   | values when not (text_outline_enabled ctx ident) ->
       (* Schema descriptions and configured defaults are fields. *)
       let field (owner, _, value, ancestors) =
         let cell = block_value_wrap ~panel_indent
-            (text_edit_cell ~jump_target owner (D.row_with_value row value)) in
+            (text_edit_cell ~register_control owner (D.row_with_value row value)) in
         match ancestors with
         | [] -> cell
         | _ -> column ~margin_left:(List.length ancestors * 30) ~min_width:0 [cell] in
@@ -2532,7 +2526,9 @@ and many_text_values_view ~jump_target ~panel_indent ctx row : t =
       let blocks = Signal.state context.ui_scheduler
           (List.map decode (D.text_value_blocks (D.row_value row))) in
       let focused_root = if D.row_many row then None else Some first_uuid in
-      Property_navigation.register_field context.ui_scope scope ctx.jump_owner;
+      Property_navigation.register_field
+        ?many_property:(if D.row_many row then Some ident else None)
+        context.ui_scope scope ctx.navigation_owner;
       Signal.on_dispose context.ui_scope
         (Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
            ~successor_scope:(fun _ -> scope) ?focused_root
@@ -2543,8 +2539,7 @@ and many_text_values_view ~jump_target ~panel_indent ctx row : t =
             ~ident ~value_uuid:(Some uuid) then
           let run = pending_activation context owner ident (Some uuid) (fun () -> activate uuid) in
           ignore (Ui_services.timers_timeout run 0)) values;
-      value_target ctx row ~enabled:jump_target
-        ~key:("value-" ^ ctx.owner_key ^ "-" ^ ident) ~owner:ctx.jump_owner
+      value_control ctx row ~enabled:register_control
         ~activate:(fun () -> activate first_uuid)
         (* The fold control can use the column gap, but must leave the
            property name and its click target unobstructed. *)
@@ -2639,7 +2634,7 @@ and table_many_text_values_view ~compact ctx row : t =
    produced by the generic write paths. The cell shows the current
    icon (or Empty) and pressing it opens the picker anchored on
    itself; choices write the map the icon schema requires. *)
-and icon_view ?(jump_target = true) ctx row : t =
+and icon_view ?(register_control = true) ctx row : t =
  Lui_elements.scoped (fun _ ->
   let anchor_id = "pv-icon-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid in
   let icon = Node_icon.decode (D.row_value row) in
@@ -2673,7 +2668,7 @@ and icon_view ?(jump_target = true) ctx row : t =
                    |> ignore;
                    S.refresh_all ())
            | None -> () in
-  (value_target ctx row ~enabled:jump_target ~key:anchor_id ~owner:ctx.jump_owner ~activate
+  (value_control ctx row ~enabled:register_control ~activate
   (Lui_elements.row ~gap:0 ~grow:1.0
      [ Ui_components.button ~variant:`ghost ~grow:1.0 ~text_alignment:`start
          ~accessibility_identifier:anchor_id ~style_class:"pv-scalar"
@@ -2722,13 +2717,12 @@ and block_value_wrap ?(panel_indent = false) (inner : t) : t =
             ; Lui_elements.column ~grow:1.0 ~min_width:0
                 [ inner ] ] ] ])
 
-and url_view ~jump_target ~panel_indent ctx row : t =
+and url_view ~register_control ~panel_indent ctx row : t =
   let value = D.row_value row in
   let url = String.trim (D.value_display value) in
-  if url = "" then scalar_edit_cell ~jump_target ctx row
+  if url = "" then scalar_edit_cell ~register_control ctx row
   else
-    let url_link = value_target ctx row ~enabled:jump_target ~key:("url-" ^ ctx.owner_key ^ "-" ^ D.row_title row)
-      ~owner:ctx.jump_owner ~activate:(fun () -> Ui_services.env_open_url url)
+    let url_link = value_control ctx row ~enabled:register_control ~activate:(fun () -> Ui_services.env_open_url url)
     (Ui_components.with_props
          [ Ui_components.Prop.text_decoration "none";
            Ui_components.Prop.white_space `normal; Ui_components.Prop.min_width 0 ]

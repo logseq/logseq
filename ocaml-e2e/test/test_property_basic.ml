@@ -396,3 +396,27 @@ let () =
     let* _ = Util.refresh_until_graph_loaded env in
     let* _ = ordered "First" "Second" in
     Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_property_basic.js" then
+  Fest.Promise.test "drag a text value to the top without leaving its property" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = Pw.eval_js env {|
+      (async () => {
+        const api = window.logseq.api
+        const page = await api.get_current_page()
+        const parent = await api.append_block_in_page(page.uuid, 'Parent')
+        await api.upsert_block_property(parent.uuid, 'Reading notes', ['Alpha', 'Beta', 'Gamma'],
+          {schema: {type: 'default', cardinality: 'many'}})
+      })()
+    |} in
+    let value title = ".property-value-panel .ls-block[data-block-title='" ^ title ^ "']" in
+    let* _ = E2e_assert.is_visible env (value "Gamma") in
+    let* () = Pw.drag_to ~steps:16 ~target_x:8 ~target_y:3
+      (Pw.q env (value "Gamma" ^ " .bullet-container")) (Pw.q env (value "Alpha")) in
+    let order = value "Gamma" ^ " + .ls-block[data-block-title='Alpha'] + .ls-block[data-block-title='Beta']" in
+    let* _ = E2e_assert.is_visible env order in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* _ = E2e_assert.is_visible env order in
+    Fixtures.validate_graph env)
