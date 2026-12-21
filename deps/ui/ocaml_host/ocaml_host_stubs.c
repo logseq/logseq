@@ -1838,7 +1838,6 @@ enum {
 };
 
 static id logseq_menu_target = nil;
-static void *text_edit_items[3];
 
 static bool logseq_menu_key_equivalent(id sender, id event) {
   if (event == nil || ((unsigned long(*)(id, SEL))objc_msgSend)(
@@ -1946,6 +1945,26 @@ static id menu_add_submenu(id main, const char *title) {
   return sub;
 }
 
+static void ensure_menu_target(void) {
+  if (logseq_menu_target == nil) {
+    Class t = objc_allocateClassPair(objc_getClass("NSObject"),
+                                     "LogseqMenuTarget", 0);
+    class_addMethod(t, sel_registerName("logseqMenuAction:"),
+                    (IMP)logseq_menu_action, "v@:@");
+    objc_registerClassPair(t);
+    logseq_menu_target =
+        ((id(*)(Class, SEL))objc_msgSend)(t, sel_registerName("new"));
+  }
+}
+
+static void menu_add_edit_items(id edit, bool include_copy) {
+  const unsigned long modCmd = 1UL << 20;
+  menu_add_item(edit, "Cut", "x", modCmd, kMenuCut);
+  if (include_copy) menu_add_item(edit, "Copy", "c", modCmd, kMenuCopy);
+  menu_add_item(edit, "Paste", "v", modCmd, kMenuPaste);
+  menu_add_item(edit, "Select All", "a", modCmd, kMenuSelectAll);
+}
+
 CAMLprim void logseq_native_install_menus(void) {
   id pool = ((id(*)(id, SEL))objc_msgSend)(
       menu_alloc(objc_getClass("NSAutoreleasePool")),
@@ -1956,16 +1975,7 @@ CAMLprim void logseq_native_install_menus(void) {
                : ((id(*)(Class, SEL))objc_msgSend)(
                      appcls, sel_registerName("sharedApplication"));
   if (app != nil) {
-    if (logseq_menu_target == nil) {
-      Class t = objc_allocateClassPair(objc_getClass("NSObject"),
-                                       "LogseqMenuTarget", 0);
-      class_addMethod(t, sel_registerName("logseqMenuAction:"),
-                      (IMP)logseq_menu_action, "v@:@");
-      objc_registerClassPair(t);
-      logseq_menu_target =
-          ((id(*)(Class, SEL))objc_msgSend)(t, sel_registerName("new"));
-    }
-
+    ensure_menu_target();
     const unsigned long modShift = 1UL << 17, modOpt = 1UL << 19,
                         modCmd = 1UL << 20;
 
@@ -1987,10 +1997,7 @@ CAMLprim void logseq_native_install_menus(void) {
     menu_add_item(edit, "Undo", "z", modCmd, kMenuUndo);
     menu_add_item(edit, "Redo", "z", modCmd | modShift, kMenuRedo);
     menu_add_sep(edit);
-    text_edit_items[0] = menu_add_item(edit, "Cut", "x", modCmd, kMenuCut);
-    menu_add_item(edit, "Copy", "c", modCmd, kMenuCopy);
-    text_edit_items[1] = menu_add_item(edit, "Paste", "v", modCmd, kMenuPaste);
-    text_edit_items[2] = menu_add_item(edit, "Select All", "a", modCmd, kMenuSelectAll);
+    menu_add_edit_items(edit, true);
 
     id view = menu_add_submenu(main, "View");
     /* AppKit injects its own stateful fullscreen item for fullscreen-capable
@@ -4519,7 +4526,7 @@ static int mp_popup(jsv *root) {
   return (int)mp_sel;
 }
 
-extern void logseq_popup_text_menu(void *, double, double, CFStringRef, void **);
+extern void logseq_popup_text_menu(void *, double, double, CFStringRef, void *);
 
 CAMLprim value logseq_native_text_menu(value window_v, value x, value y, value text, value editing) {
   CAMLparam5(window_v, x, y, text, editing);
@@ -4530,9 +4537,17 @@ CAMLprim value logseq_native_text_menu(value window_v, value x, value y, value t
   CFStringRef selection = CFStringCreateWithBytes(NULL, Bytes_val(text),
       caml_string_length(text), kCFStringEncodingUTF8, false);
   if (!selection) caml_invalid_argument("Invalid UTF-8 in text selection");
-  void **items = Bool_val(editing) && text_edit_items[0] ? text_edit_items : NULL;
+  /* Quick Capture has no application menu bar. Build its commands using
+     the same dispatcher as the main window, without installing a bar. */
+  id edit = nil;
+  if (Bool_val(editing)) {
+    ensure_menu_target();
+    edit = new_menu("");
+    menu_add_edit_items(edit, false);
+  }
   caml_enter_blocking_section();
-  logseq_popup_text_menu(window, point.x, point.y, selection, items);
+  logseq_popup_text_menu(window, point.x, point.y, selection, edit);
+  if (edit) ((void (*)(id, SEL))objc_msgSend)(edit, sel_registerName("release"));
   CFRelease(selection);
   caml_leave_blocking_section();
   CAMLreturn(Val_unit);

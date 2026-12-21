@@ -1,7 +1,7 @@
 #import <AppKit/AppKit.h>
 #include <assert.h>
 
-extern void logseq_popup_text_menu(void *, double, double, CFStringRef, void **);
+extern void logseq_popup_text_menu(void *, double, double, CFStringRef, void *);
 
 int main(void) {
   @autoreleasepool {
@@ -12,14 +12,12 @@ int main(void) {
     NSString *sample = @"hey 中文😀";
     __block int tracked = 0;
     NSArray *commands = @[@"Cut", @"Paste", @"Select All"];
-    __attribute__((objc_precise_lifetime)) NSMutableArray *items = [NSMutableArray array];
-    void *editItems[3];
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@""];
     for (NSInteger i = 0; i < 3; ++i) {
       NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:commands[i] action:@selector(testEdit:)
                                              keyEquivalent:@""];
       item.tag = i + 1;
-      [items addObject:item];
-      editItems[i] = (__bridge void *)item;
+      [edit addItem:item];
     }
     NSNotificationCenter *notifications = NSNotificationCenter.defaultCenter;
     id observer = [notifications addObserverForName:NSMenuDidBeginTrackingNotification
@@ -49,7 +47,7 @@ int main(void) {
       }];
     logseq_popup_text_menu((__bridge void *)window, 110., 130., (__bridge CFStringRef)sample, NULL);
     assert(tracked == 1 && window.firstResponder == previous);
-    logseq_popup_text_menu((__bridge void *)window, 110., 130., (__bridge CFStringRef)sample, editItems);
+    logseq_popup_text_menu((__bridge void *)window, 110., 130., (__bridge CFStringRef)sample, (__bridge void *)edit);
     [notifications removeObserver:observer];
     assert(tracked == 2 && window.firstResponder == previous);
   }

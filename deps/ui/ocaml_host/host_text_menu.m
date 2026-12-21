@@ -4,7 +4,7 @@
 /* Both block surfaces draw their own text. Give AppKit the actual selection
    so it can supply its own localized actions and Services. */
 void logseq_popup_text_menu(void *windowPtr, double x, double y, CFStringRef selection,
-                            void **editItems) {
+                            void *editMenuPtr) {
   @autoreleasepool {
     NSWindow *window = (__bridge NSWindow *)windowPtr;
     NSView *content = window.contentView;
@@ -32,13 +32,14 @@ void logseq_popup_text_menu(void *windowPtr, double x, double y, CFStringRef sel
             action == @selector(pasteAsPlainText:) || action == @selector(selectAll:))
           [menu removeItem:item];
       }
-      if (editItems) {
+      if (editMenuPtr) {
+        NSMenu *edit = (__bridge NSMenu *)editMenuPtr;
         /* Keep mutations in the real editor, including structured paste and undo. */
         NSInteger index = [menu indexOfItemWithTarget:nil andAction:@selector(copy:)];
         if (index >= 0) {
-          [menu insertItem:[(__bridge NSMenuItem *)editItems[0] copy] atIndex:index];
-          [menu insertItem:[(__bridge NSMenuItem *)editItems[1] copy] atIndex:index + 2];
-          [menu insertItem:[(__bridge NSMenuItem *)editItems[2] copy] atIndex:index + 3];
+          [menu insertItem:[[edit itemAtIndex:0] copy] atIndex:index];
+          [menu insertItem:[[edit itemAtIndex:1] copy] atIndex:index + 2];
+          [menu insertItem:[[edit itemAtIndex:2] copy] atIndex:index + 3];
         }
       }
       [NSMenu popUpContextMenu:menu withEvent:event forView:text];
