@@ -1,16 +1,22 @@
 (ns logseq.e2e.tag-dialog-add-property-basic-test
   "Add property in the tag dialog the Omnibox turns into for a new tag, on
   laptop-size windows: its combobox opens below the row, never over the
-  dialog's title or rows and within the dialog's body; a new property's
-  toolbar sits on a row of its own, the row it adds (its band), from the
-  first frame it shows; and the property lands where the toolbar was."
+  dialog's title or rows and within the dialog's body, which scrolls just
+  far enough for it (eased, at once with reduced motion) and stays there; a
+  new property's toolbar sits on a row of its own, the row it adds (its
+  band), from the first frame it shows; its still copy takes over from it in
+  the same place, never alongside it; and the property lands where the
+  toolbar was. In a body too short for a list, the list is sized to the
+  room left instead."
   (:require [clojure.string :as string]
             [clojure.test :refer [deftest testing is use-fixtures]]
             [logseq.e2e.assert :as assert]
             [logseq.e2e.fixtures :as fixtures]
             [logseq.e2e.keyboard :as k]
             [logseq.e2e.util :as util]
-            [wally.main :as w]))
+            [wally.main :as w])
+  (:import (com.microsoft.playwright Page$EmulateMediaOptions)
+           (com.microsoft.playwright.options ReducedMotion)))
 
 (use-fixtures :once fixtures/open-page)
 (use-fixtures :each fixtures/new-logseq-page fixtures/validate-graph)
@@ -33,6 +39,16 @@
       (f)
       (finally
         (.setViewportSize page (.-width size) (.-height size))))))
+
+(defn- with-reduced-motion
+  [f]
+  (let [page (w/get-page)
+        emulate! #(.emulateMedia page (doto (Page$EmulateMediaOptions.) (.setReducedMotion %)))]
+    (emulate! ReducedMotion/REDUCE)
+    (try
+      (f)
+      (finally
+        (emulate! ReducedMotion/NO_PREFERENCE)))))
 
 (defn- create-tag-with-properties!
   [tag properties]
@@ -67,9 +83,18 @@
 
 (def ^:private record-frames-js
   "Records, every animation frame, where the dialog's title, its property
-  rows, the Add property row and the popups opened from it are."
+  rows, the Add property row and the popups opened from it are, how far the
+  dialog body is scrolled, and the toolbar's still copy."
   "() => {
      const rect = el => { if (!el) return null; const b = el.getBoundingClientRect(); return {l: b.left, t: b.top, r: b.right, b: b.bottom}; };
+     // Painted at all: no faded-out ancestor, not hidden.
+     const painted = el => {
+       for (let n = el; n && n !== document; n = n.parentElement) {
+         const cs = getComputedStyle(n);
+         if (cs.visibility === 'hidden' || cs.display === 'none' || parseFloat(cs.opacity) === 0) return false;
+       }
+       return !!el;
+     };
      // To be seen: not faded out, nor where Radix holds a popup before it
      // has placed it (above the window).
      const shown = el => {
@@ -84,8 +109,14 @@
          .find(e => e.querySelector('.ls-property-dialog'));
        const row = d.querySelector('.ls-new-property');
        const label = row && row.querySelector('.ls-new-property-label');
+       const body = d.querySelector('[data-popup-boundary]');
+       const ghost = document.querySelector('.ls-add-property-morph-ghost');
        return {
-         body: rect(d.querySelector('[data-popup-boundary]')),
+         ts: performance.now(),
+         scroll: body.scrollTop,
+         live: content && painted(content) && content.getBoundingClientRect().bottom > 0 ? rect(content) : null,
+         ghost: ghost && painted(ghost) ? rect(ghost) : null,
+         body: rect(body),
          title: rect(d.querySelector('.ls-page-title .is-page-title-row')),
          rows: [...d.querySelectorAll('.property-pair')].map(e => ({name: e.innerText.split('\\n')[0].trim(), ...rect(e)})),
          add: rect(row),
@@ -113,7 +144,15 @@
      const hit = (a, b) => !!a && !!b && Math.min(a.r, b.r) - Math.max(a.l, b.l) > 1 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 1;
      const out = {};
      const note = s => { out[s] = (out[s] || 0) + 1; };
+     let lastLive = null, copyChecked = false;
      for (const f of window.__apFrames) {
+       if (f.live && f.ghost) note('the type bar and its still copy both show');
+       if (f.ghost && lastLive && !copyChecked) {
+         copyChecked = true;
+         const off = Math.max(...['l', 't', 'r', 'b'].map(k => Math.abs(f.ghost[k] - lastLive[k])));
+         if (off > 0.5) note('the still copy is ' + off.toFixed(1) + 'px off the type bar');
+       }
+       if (f.live) lastLive = f.live;
        if (f.popup) {
          if (hit(f.popup, f.title)) note('the Add property popup covers the dialog title');
          for (const r of f.rows) if (hit(f.popup, r)) note('the Add property popup covers the row ' + r.name);
@@ -137,14 +176,77 @@
   []
   (w/eval-js "() => window.__apFrames"))
 
+(def ^:private room-js
+  "Where the dialog body, its scroll, the Add property row and the combobox
+  are, and how much of its results list shows."
+  (str "() => {
+          const d = document.querySelector(\"" dialog "\");
+          const body = d.querySelector('[data-popup-boundary]');
+          const p = document.querySelector(\"" popup "\");
+          const wrap = p && p.querySelector('.item-results-wrap');
+          const rect = el => { const b = el.getBoundingClientRect(); return {t: b.top, b: b.bottom}; };
+          return {scroll: body.scrollTop, body: rect(body), row: rect(d.querySelector('.ls-new-property')),
+                  popup: p && rect(p), morph: !!p && p.classList.contains('ls-add-property-morph'),
+                  shown: wrap && wrap.clientHeight, results: wrap && wrap.scrollHeight};
+        }"))
+
+(defn- room [] (w/eval-js room-js))
+
 (defn- open-add-property!
-  "Clicks + Add property and checks the combobox has the focus."
+  "Clicks + Add property and checks the combobox has the focus. Returns
+  where things were before the click and once the body has made room."
   []
-  (w/click add-button)
-  (w/wait-for combobox-input)
-  (util/wait-timeout 400)
-  (is (true? (w/eval-js (str "() => document.activeElement === document.querySelector('" combobox-input "')")))
-      "focus lands in the Add property search input"))
+  (let [before (room)]
+    (w/click add-button)
+    (w/wait-for combobox-input)
+    (util/wait-timeout 700)
+    (is (true? (w/eval-js (str "() => document.activeElement === document.querySelector('" combobox-input "')")))
+        "focus lands in the Add property search input")
+    {:before before :after (room)}))
+
+(def ^:private shui-reserve
+  "Kept free under a dropdown in a dialog body: shui's collision padding
+  (8px) and the 10px shui.css keeps under it."
+  18)
+
+(defn- assert-scrolled-just-enough
+  "The body scrolled no more than to have the combobox's whole list fit
+  (`block: \"nearest\"`): its bottom ends at the body's padding when it
+  scrolled, and the row stays in view. `whole?` false where the body is too
+  short for it: there the list is sized to the room left."
+  [what {:keys [before after]} whole?]
+  (let [{:strs [scroll body row shown results morph] list-box "popup"} after
+        delta (- scroll (get before "scroll"))
+        limit (- (get body "b") shui-reserve)]
+    (is morph (str what ": the combobox opens over the row"))
+    (is (>= delta 0) (str what ": the body never scrolls back"))
+    (is (>= (get row "t") (- (get body "t") 0.5)) (str what ": the row stays in view, " (pr-str {:row row :body body})))
+    (is (<= (get list-box "b") (+ limit 1)) (str what ": the list ends inside the body, " (pr-str {:list list-box :limit limit})))
+    (when (> delta 0.5)
+      (is (>= (get list-box "b") (- limit 1.5))
+          (str what ": scrolled " delta "px, just far enough: the list ends at the body's padding, " (pr-str {:list list-box :limit limit}))))
+    (when whole?
+      (is (>= shown (- (min 246 results) 1))
+          (str what ": its whole list shows, " (pr-str {:shown shown :results results}))))
+    delta))
+
+(defn- assert-eased-scroll
+  "The scroll that made room took about 150-200ms over several frames, or a
+  single frame with reduced motion."
+  [what instant?]
+  (let [scrolls (map #(get % "scroll") (frames))
+        start (first scrolls)
+        end (last scrolls)
+        fs (frames)
+        moved (keep-indexed (fn [i [a b]] (when (not= (get a "scroll") (get b "scroll")) (inc i)))
+                            (partition 2 1 fs))
+        steps (count (distinct (remove (hash-set start end) scrolls)))]
+    (when (> (- end start) 4)
+      (if instant?
+        (is (zero? steps) (str what ": with reduced motion the body is there at once, " (pr-str (distinct scrolls))))
+        (let [ms (- (get (nth fs (last moved)) "ts") (get (nth fs (dec (first moved))) "ts"))]
+          (is (>= steps 2) (str what ": the body eases there over frames, " (pr-str (distinct scrolls))))
+          (is (<= 100 ms 330) (str what ": in about 150-200ms, took " (Math/round (double ms)) "ms")))))))
 
 (defn- choose-new-property-name!
   "Types `property` and picks its New option: the property's toolbar."
@@ -192,46 +294,134 @@
     (is (empty? jumps)
         (str property ": + Add property never jumps in view once its type bar is up, " (pr-str jumps)))))
 
+(defn- assert-stayed
+  "Once the property has landed the body is where the combobox took it:
+  never scrolled back, the rows above where they were."
+  [property opened]
+  (let [{:strs [scroll]} (room)
+        fs (frames)
+        backs (->> (partition 2 1 fs)
+                   (filter (fn [[a b]] (< (get b "scroll") (- (get a "scroll") 0.5))))
+                   (map (fn [[a b]] [(get a "scroll") (get b "scroll")])))
+        first-row #(-> % (get "rows") first (get "t"))]
+    (is (empty? backs) (str property ": the body never scrolls back, " (pr-str backs)))
+    (is (>= scroll (- (get-in opened [:after "scroll"]) 0.5))
+        (str property ": it stays scrolled where the combobox took it, " (pr-str {:opened (get-in opened [:after "scroll"]) :now scroll})))
+    (is (< (Math/abs (double (- (first-row (last fs)) (first-row (first (drop-while #(nil? (get % "toolbar")) fs)))))) 1)
+        (str property ": the rows above stay where they were"))))
+
 (defn- add-date-property!
-  [property]
-  (w/eval-js record-frames-js)
-  (open-add-property!)
-  (choose-new-property-name! property)
-  (assert-toolbar-on-its-row property)
-  (w/click ".ls-property-type-options .ls-property-type-option-name:text-is('Date')")
-  (assert-landed-in-place property)
-  (assert-no-frame-out-of-place property))
+  ([property] (add-date-property! property {}))
+  ([property {:keys [whole? instant? check-room?] :or {whole? true check-room? true}}]
+   (w/eval-js record-frames-js)
+   (let [opened (open-add-property!)]
+     (when check-room?
+       (assert-scrolled-just-enough property opened whole?)
+       (assert-eased-scroll property instant?))
+     (choose-new-property-name! property)
+     (assert-toolbar-on-its-row property)
+     (w/click ".ls-property-type-options .ls-property-type-option-name:text-is('Date')")
+     (assert-landed-in-place property)
+     (assert-stayed property opened)
+     (assert-no-frame-out-of-place property)
+     opened)))
 
 (defn- add-node-property!
-  [property tag]
-  (w/eval-js record-frames-js)
-  (open-add-property!)
-  (choose-new-property-name! property)
-  (assert-toolbar-on-its-row property)
-  (w/click ".ls-property-type-options .ls-property-type-option-name:text-is('Node')")
-  (w/wait-for ".ls-property-tag-filter")
-  (util/press-seq tag {:delay 20})
-  (w/click (str ".ls-property-tag-filter .menu-link:has-text('" tag "')"))
-  (assert-landed-in-place property)
-  (assert-no-frame-out-of-place property))
+  ([property tag] (add-node-property! property tag {}))
+  ([property tag {:keys [whole? instant? check-room?] :or {whole? true check-room? true}}]
+   (w/eval-js record-frames-js)
+   (let [opened (open-add-property!)]
+     (when check-room?
+       (assert-scrolled-just-enough property opened whole?)
+       (assert-eased-scroll property instant?))
+     (choose-new-property-name! property)
+     (assert-toolbar-on-its-row property)
+     (w/click ".ls-property-type-options .ls-property-type-option-name:text-is('Node')")
+     (w/wait-for ".ls-property-tag-filter")
+     (util/press-seq tag {:delay 20})
+     (w/click (str ".ls-property-tag-filter .menu-link:has-text('" tag "')"))
+     (assert-landed-in-place property)
+     (assert-stayed property opened)
+     (assert-no-frame-out-of-place property)
+     opened)))
 
-(defn- repro!
+(defn- setup!
   "The tag dialog for `Intern<sfx>`, extending `Person<sfx>` (Company, Role,
-  Email), then Start date (Date) and Mentor (Node, tagged Person)."
+  Email)."
   [sfx]
   (let [person (str "Person" sfx)
         company (str "Company" sfx)]
     (create-tag-with-properties! person [company (str "Role" sfx) (str "Email" sfx)])
     (open-new-tag-dialog! (str "Intern" sfx))
     (extend! person company)
-    (add-date-property! (str "Start date " sfx))
-    (add-node-property! (str "Mentor " sfx) person)
-    (k/esc)
-    (w/wait-for-not-visible dialog)))
+    person))
+
+(defn- repro!
+  "The tag dialog for `Intern<sfx>`, extending `Person<sfx>` (Company, Role,
+  Email), then Start date (Date) and Mentor (Node, tagged Person). Returns
+  how far the body scrolled for each."
+  ([sfx] (repro! sfx {}))
+  ([sfx opts]
+   (let [person (setup! sfx)
+         a (add-date-property! (str "Start date " sfx) opts)
+         b (add-node-property! (str "Mentor " sfx) person opts)]
+     (k/esc)
+     (w/wait-for-not-visible dialog)
+     (mapv (fn [{:keys [before after]}] (- (get after "scroll") (get before "scroll"))) [a b]))))
 
 (deftest add-property-in-the-tag-dialog-at-1440x900
-  (testing "Add property opens below its row, its toolbar on the row it adds"
+  (testing "Add property opens below its row, the body scrolling just enough for it, its toolbar on the row it adds"
     (with-viewport 1440 900 #(repro! "Lp"))))
+
+(deftest add-property-at-once-with-reduced-motion-at-1280x800
+  (testing "with reduced motion the body makes room in one frame"
+    (with-reduced-motion
+      #(with-viewport 1280 800 (fn [] (repro! "Rm" {:instant? true}))))))
+
+(deftest add-property-unchanged-at-1596x1200
+  (testing "with room enough, the body doesn't scroll"
+    (with-viewport
+      1596 1200
+      #(is (= [0 0] (mapv (fn [d] (Math/round (double d))) (repro! "Lg")))
+           "no scroll for either property"))))
+
+(deftest add-property-lists-shrink-in-a-short-dialog-at-1280x440
+  (testing "where the body can't scroll far enough, the lists are sized to the room left, below their rows"
+    (with-viewport
+      1280 440
+      (fn []
+        (let [sfx "Sh"
+              _person (setup! sfx)
+              property (str "Start date " sfx)]
+          (w/eval-js record-frames-js)
+          (let [opened (open-add-property!)
+                {:strs [row body]} (:after opened)]
+            (assert-scrolled-just-enough property opened false)
+            (is (< (- (get row "t") (get body "t")) 9)
+                (str property ": it scrolled as far as it can, the row at the top, " (pr-str {:row row :body body})))
+            (choose-new-property-name! property)
+            (assert-toolbar-on-its-row property)
+            (let [{:strs [side top bottom bar-bottom body-bottom whole rows]}
+                  (w/eval-js (str "() => {
+                                     const l = document.querySelector('.ls-property-type-options');
+                                     const bar = document.querySelector(\"" type-bar "\");
+                                     const body = document.querySelector(\"" dialog " [data-popup-boundary]\");
+                                     const b = l.getBoundingClientRect();
+                                     const rows = [...l.querySelectorAll('[role=option]')].filter(o => { const r = o.getBoundingClientRect(); return r.top >= b.top - 1 && r.bottom <= b.bottom + 1; }).length;
+                                     return {side: l.getAttribute('data-side'), top: b.top, bottom: b.bottom,
+                                             'bar-bottom': bar.getBoundingClientRect().bottom, 'body-bottom': body.getBoundingClientRect().bottom,
+                                             whole: l.querySelectorAll('[role=option]').length, rows};
+                                   }"))]
+              (is (= "bottom" side) "the type list opens below its bar, not flipped")
+              (is (>= top (- bar-bottom 1)) (str "below the bar, " (pr-str {:top top :bar-bottom bar-bottom})))
+              (is (<= bottom (- body-bottom 7)) (str "inside the body, " (pr-str {:bottom bottom :body-bottom body-bottom})))
+              (is (< 0 rows 5) (str "sized to the room left: fewer than 5 of its " whole " types show, " rows " do")))
+            (w/click ".ls-property-type-options .ls-property-type-option-name:text-is('Date')")
+            (assert-landed-in-place property)
+            (assert-stayed property opened)
+            (assert-no-frame-out-of-place property))
+          (k/esc)
+          (w/wait-for-not-visible dialog))))))
 
 (deftest add-property-falls-back-with-its-band-at-1596x918
   (testing "the first Add property opens the ordinary way, below the row, and its toolbar still takes the row"
@@ -258,8 +448,11 @@
             (is below "below the row"))
           (k/esc)
           (w/wait-for-not-visible combobox-input)
-          (add-date-property! (str "Start date " sfx))
-          (add-node-property! (str "Mentor " sfx) person)
+          ;; The ordinary combobox doesn't scroll the body.
+          (add-date-property! (str "Start date " sfx) {:check-room? false})
+          (let [{:keys [before after]} (add-node-property! (str "Mentor " sfx) person)]
+            (is (pos? (- (get after "scroll") (get before "scroll")))
+                "the second Add property scrolls the body to fit"))
           (k/esc)
           (w/wait-for-not-visible dialog))))))
 
@@ -290,9 +483,11 @@
                 "the chosen row is scrolled into view")
             (is (true? (w/eval-js (str "() => document.activeElement === document.querySelector('" combobox-input "')")))
                 "the focus stays in the search input"))
-          (k/esc)
-          (w/wait-for-not-visible combobox-input)
-          (util/wait-timeout 300)
+          (let [scroll (get (room) "scroll")]
+            (k/esc)
+            (w/wait-for-not-visible combobox-input)
+            (util/wait-timeout 300)
+            (is (= scroll (get (room) "scroll")) "Esc leaves the body where it was"))
           (assert/assert-is-visible dialog)
           (is (true? (w/eval-js (str "() => document.activeElement === document.querySelector(\"" add-button "\")")))
               "Esc returns the focus to + Add property")
