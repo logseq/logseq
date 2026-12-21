@@ -289,6 +289,16 @@ let index_progress (ms : Model.t Signal.signal) : t =
    identity elsewhere (installed by native chrome_hooks) *)
 let native_inset_clearance : (t -> t) ref = ref (fun x -> x)
 
+(* Native supplies the dock-aware gap between the fixed search control and
+   the workspace strip; web keeps the constant gap below. *)
+let native_tab_strip_spacer : (Model.t Signal.signal -> t) ref =
+  ref (fun _ -> spacer ~key:"ws-dock-spacer-off" ~width:0 ~height:0 [])
+
+let tab_strip_spacing ms =
+  Lui_elements.scoped (fun context ->
+    if Lui_ui.host context = Lui_protocol.GenericHost then !native_tab_strip_spacer ms
+    else spacer ~key:"ws-leading-gap" ~width:8 ~height:1 [])
+
 let left_menu_button ?(key = "left-menu-btn") () =
   icon_btn ~key ~id:"left-menu" ~shortcut_id:"ui/toggle-left-sidebar"
     ~cls:(ghost_btn_cls ())
@@ -435,21 +445,21 @@ let header (ms : Model.t Signal.signal) =
       !native_inset_clearance
         (row ~key:"head-leading" ~height:header_height ~min_height:header_height ~cross:`center
            ~padding_horizontal:8
-           [ spacer ~key:"head-leading-sp" ~width:32 ~height:header_height ~min_height:header_height []
-           ; back_and_forward () ])
+           [ spacer ~key:"head-leading-sp" ~width:32 ~height:header_height ~min_height:header_height [] ])
     ; Ui_components.with_props [ Ui_components.Prop.padding_right 6 ]
       (row ~key:"head-r" ~grow:1. ~min_width:0 ~main:`space_between ~cross:`center
         ~gap:8 ~style_class:"r"
         [ Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
-          (row ~key:"head-mid" ~grow:1. ~min_width:0 ~cross:`center ~gap:8
+          (row ~key:"head-mid" ~grow:1. ~min_width:0 ~cross:`center ~gap:0
             [ search_button ()
+            ; tab_strip_spacing ms
             ; Layout_view.main_tab_strip ms
             ; reactive
                 ~equal:(fun a b ->
                   (a.Model.route = b.Model.route && a.route_page == b.route_page)
                   || header_breadcrumb_items a = header_breadcrumb_items b)
                 (fun m ->
-                  row ~key:"head-bc" ~min_width:0 ~cross:`center
+                  row ~key:"head-bc" ~min_width:0 ~margin_left:8 ~cross:`center
                     (Page.breadcrumb_row ~padding_vertical:0 (header_breadcrumb_items m)))
                 ms ])
         ; (* plugin toolbar icons and window actions keep a clear gap
@@ -466,6 +476,7 @@ let header (ms : Model.t Signal.signal) =
             ; local_graph_sync_button ms
             ; index_progress ms
             ; home_button ms
+            ; back_and_forward ()
             ; (* cljs header.cljs hook-ui-items :toolbar renders
                  .ui-items-container only when a plugin actually
                  contributes a toolbar item *)

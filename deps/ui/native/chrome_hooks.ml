@@ -64,8 +64,30 @@ let inset_clearance inner =
       ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.Lui_ui.ui_scope in
     Ui_parts.int_prop Lui_protocol.MarginLeft ~value_signal:inset inner)
 
+(* Keep search fixed while a docked sidebar pushes the workspace strip to
+   the content edge. The static leading chrome is 80 logical points: 16 of
+   horizontal padding, the 32-point menu reservation, and the 32-point
+   search button. *)
+let tab_strip_spacer ms =
+  Lui_elements.scoped (fun ctx ->
+    let st = Sidebar_state.ensure ms in
+    let inset = Host.titlebar_left_signal
+      ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.Lui_ui.ui_scope in
+    let reserved (m : Model.t) inset left_width viewport =
+      if Sidebar_state.left_docked m.Model.left_sidebar_open viewport then
+        max 0 (Float.to_int (Float.round
+          (left_width -. Float.of_int inset -. 80.)))
+      else 0
+    in
+    Ui_parts.int_prop Lui_protocol.MinWidth
+      ~value:(reactive reserved ms inset
+        (Signal.value st.Sidebar_state.left_width)
+        (Signal.value st.Sidebar_state.viewport_w))
+      (box ~key:"ws-dock-spacer" ~shrink:0. ~height:1 []))
+
 let install () =
   Chrome.native_inset_clearance := inset_clearance;
+  Chrome.native_tab_strip_spacer := tab_strip_spacer;
   Chrome.native_pane_prefix := pdf_container;
   Chrome.native_pane_suffix := (fun () -> Host_metrics.panel ());
   Chrome.native_shell_bottom := performance_bar;

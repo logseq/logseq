@@ -10,6 +10,7 @@ val recent_controls_visible : Model.t -> bool
 val recent_slider : Model.t Signal.signal -> Lui_elements.t
 val search_button : ?key:string -> unit -> Lui_elements.t
 val native_inset_clearance : (Lui_elements.t -> Lui_elements.t) ref
+val native_tab_strip_spacer : (Model.t Signal.signal -> Lui_elements.t) ref
 val localized :
   (unit -> Lui_elements.general Lui_elements.el) -> Lui_elements.t
 val native_pane_prefix : (unit -> Lui_elements.t) ref
