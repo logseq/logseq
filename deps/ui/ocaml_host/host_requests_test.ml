@@ -4373,21 +4373,28 @@ let () = with_test_entry (fun () ->
     (List.mem "Other" (popup_texts ()) && not (List.mem "Demo" (popup_texts ()))
       && List.mem (I18n.t "graph.switch/prompt") (popup_texts ()));
   let graph_popup_id=find_class "repos-list" in
-  let native_items =
+  let menu_items () =
     match Host_interaction.native_menu_spec store graph_popup_id ~x:12. ~y:80. with
     | Some (`Assoc spec) ->
         (match List.assoc_opt "items" spec with Some (`List items) -> items | _ -> [])
     | _ -> [] in
-  let actions = List.filter_map (function
+  let native_items = menu_items () in
+  let separator = `Assoc ["t", `String "sep"] in
+  check "The AppKit menu separates graph names from graph actions"
+    (match native_items with
+     | _heading :: _graph :: divider :: commands ->
+         divider = separator && List.length commands = List.length quick_action_labels
+     | _ -> false);
+  let actions items = List.filter_map (function
     | `Assoc item ->
         (match List.assoc_opt "label" item, List.assoc_opt "enabled" item,
                List.assoc_opt "tag" item with
          | Some (`String name), Some (`Bool true), Some (`Int tag)
            when Lui_store.bool_prop store tag "press-enabled" -> Some name
          | _ -> None)
-    | _ -> None) native_items in
+    | _ -> None) items in
   check "The AppKit graph menu exposes the graph switch and all quick actions"
-    (actions = "Other" :: quick_action_labels);
+    (actions native_items = "Other" :: quick_action_labels);
   ignore (Lui_app.send app {graph_model with repos=graph_model.repos@["logseq_db_Added"]});
   ignore (Lui_app.flush app);
   check "An open native graph switch must follow graph-list updates"
@@ -4400,6 +4407,10 @@ let () = with_test_entry (fun () ->
     (not (List.mem "Other" (popup_texts ()))
       && not (List.mem "Added" (popup_texts ()))
       && not (List.mem (I18n.t "graph.switch/prompt") (popup_texts ())));
+  let single_graph_items = menu_items () in
+  check "A single graph keeps all AppKit actions without a leading separator"
+    (actions single_graph_items = quick_action_labels
+     && not (List.mem separator single_graph_items));
   Signal.set sidebar_state.open_menu "";
   ignore (Lui_app.flush app);
   let previous_auth = !Platform.auth_tokens
