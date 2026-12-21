@@ -29,7 +29,8 @@
 (def ^:private start-sampler-js
   "Samples the select's list on every frame (rAF): its first rows, which
   are checked and highlighted, where the row `picked` is and whether all of
-  it shows, in its list and the window, and which row the ARIA names.
+  it shows, in its list and the window, and which row the ARIA names (the
+  input, while it has focus).
   Frames after the pick, a click or ↵, are marked `after`."
   "(picked) => {
      const text = (a) => a.innerText.trim().replace(/\\s+/g, ' ');
@@ -43,7 +44,8 @@
        if (!list) { frames.push({after, gone: true}); return; }
        const scroller = list.closest('.item-results-wrap');
        const rows = [...list.querySelectorAll('a.menu-link')];
-       const checked = (a) => a.querySelector('[role=checkbox]')?.getAttribute('aria-checked') === 'true';
+       // as drawn: the row's check indicator
+       const checked = (a) => !!a.querySelector('[data-state=checked]');
        const row = rows.find((a) => text(a) === picked);
        const inView = (() => {
          if (!row) return false;
@@ -59,6 +61,7 @@
                     pickedIdx: row ? rows.indexOf(row) : -1,
                     pickedInView: inView,
                     ariaSelected: rows.filter((a) => a.getAttribute('aria-selected') === 'true').map(text),
+                    inputFocused: !!input && document.activeElement === input,
                     activeDescendant: active ? (document.getElementById(active) ? text(document.getElementById(active)) : null) : null});
      };
      let sampling = true;
@@ -92,7 +95,7 @@
 (defn- wrong-frame
   "What's wrong with a frame after the pick, or nil. `multi?`: the picked row
   must be checked and the old value not."
-  [{:keys [gone checked highlighted pickedIdx pickedInView ariaSelected activeDescendant] :as frame} picked old multi?]
+  [{:keys [gone checked highlighted pickedIdx pickedInView ariaSelected inputFocused activeDescendant] :as frame} picked old multi?]
   (cond
     gone nil
     (not= 0 pickedIdx) (str picked " isn't the first row")
@@ -102,7 +105,8 @@
     (and multi? (not (some #{picked} checked))) (str picked " isn't checked")
     (and multi? (some #{old} checked)) (str old ", the old value, is checked")
     (not= [picked] ariaSelected) (str picked " isn't the aria-selected row")
-    (not= picked activeDescendant) (str "aria-activedescendant doesn't name " picked)))
+    (and inputFocused (not= picked activeDescendant)) (str "aria-activedescendant doesn't name " picked)
+    (and (not inputFocused) activeDescendant) "the input names a row while it hasn't focus"))
 
 (defn- assert-every-frame-after-the-pick
   [frames picked old multi?]
