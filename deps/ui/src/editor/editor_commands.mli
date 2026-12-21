@@ -48,6 +48,9 @@ val update_p : (popup -> popup) -> unit
 val commit_cal : popup -> unit
 val nav_month : int -> unit
 val close_menu : unit -> unit
+val measure_menu_offsets :
+  is_current:(unit -> bool) ->
+  Ui_services.el -> Ui_services.el -> (float -> float -> unit) -> unit
 val submit_link : popup -> unit
 val popup_view : Lui_elements.general Lui_elements.el
 val open_cal :
