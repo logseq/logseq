@@ -38,11 +38,26 @@ include State_cell.Make (struct
   let name = "settings"
 end)
 
+let invalid_preference_warnings = Hashtbl.create 4
+
+let report_invalid_preference key =
+  if not (Hashtbl.mem invalid_preference_warnings key) then begin
+    Hashtbl.add invalid_preference_warnings key ();
+    Toast.warning_when_ready (I18n.tf "settings.preference/invalid-ignored" [ key ])
+  end
+
 let ensure ctx =
   if not (ready ()) then begin
-    let recent_days = match Ui_services.storage_get "highlight-recent-days" with
-      | Some value -> int_of_string (Ui_services.storage_unquote value)
-      | None -> 3 in
+    let recent_days =
+      match Ui_services.storage_get "highlight-recent-days" with
+      | Some value -> (
+          match int_of_string_opt (Ui_services.storage_unquote value) with
+          | Some days -> days
+          | None ->
+              report_invalid_preference "highlight-recent-days";
+              3)
+      | None -> 3
+    in
     mount ctx {initial with recent_days}
   end
 
@@ -506,19 +521,35 @@ let editor_font_family ?(apple = false) kind =
 let current_editor_font () =
   match Ui_services.storage_get "editor-font" with
   | Some v -> (
-      match Edn.parse (Ui_services.storage_unquote v) with
-      | Wire.Map kvs ->
+      let parsed =
+        try Some (Edn.parse (Ui_services.storage_unquote v))
+        with Edn.Parse_error _ -> None
+      in
+      match parsed with
+      | Some (Wire.Map kvs) ->
           let m = Wire.Map kvs in
-          { ftype =
-              (match Wire.get m "type" with
-              | Some (Wire.String s) -> s
-              | _ -> "default")
-          ; fglobal =
-              (match Wire.get m "global" with
-              | Some (Wire.Bool b) -> b
-              | _ -> false)
-          }
-      | _ -> default_font_cfg)
+          let invalid = ref false in
+          let ftype =
+            match Wire.get m "type" with
+            | Some (Wire.String s) -> s
+            | None -> "default"
+            | Some _ ->
+                invalid := true;
+                "default"
+          in
+          let fglobal =
+            match Wire.get m "global" with
+            | Some (Wire.Bool b) -> b
+            | None -> false
+            | Some _ ->
+                invalid := true;
+                false
+          in
+          if !invalid then report_invalid_preference "editor-font";
+          { ftype; fglobal }
+      | _ ->
+          report_invalid_preference "editor-font";
+          default_font_cfg)
   | None -> default_font_cfg
 
 let application_font_family ~apple () =

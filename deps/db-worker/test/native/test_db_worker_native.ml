@@ -429,6 +429,25 @@ let test_binary_import_requires_graph_root () =
       check "failed import did not open a fresh graph"
         (Worker_state.datascript_conn repo = None))
 
+let test_binary_import_preserves_existing_graph_on_invalid_payload () =
+  with_repo_env (fun () ->
+      let repo = "preserve-on-invalid-import" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+      let exported = invoke "thread-api/export-db-binary" [ Wire.String repo ] in
+      let before =
+        match exported with
+        | Wire.Binary bytes -> bytes
+        | _ -> failwith "expected binary export"
+      in
+      ignore (await_error (Dispatcher.invoke "thread-api/import-db-binary"
+          [ Wire.String repo; Wire.Binary "bad" ]));
+      let path = Endpoint_lifecycle.db_path repo in
+      let ic = open_in_bin path in
+      let after = Fun.protect
+          ~finally:(fun () -> close_in_noerr ic)
+          (fun () -> In_channel.input_all ic) in
+      check "invalid import leaves the existing database untouched" (after = before))
+
 (* (deftest complete-datoms-import-invalidates-existing-search-db-test ...) *)
 let test_complete_datoms_import () =
   with_repo_env (fun () ->
@@ -1818,6 +1837,125 @@ let test_search_blocks_decodes_node_picker_scope () =
   check "node picker snippet flag decoded"
     (not decoded.Search_index.opt_enable_snippet)
 
+
+let test_import_normalizes_graph_identity () =
+  with_repo_env (fun () ->
+      let source = "identity-source" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String source ]);
+      let source_conn = Option.get (Worker_state.datascript_conn source) in
+      ignore
+        (Datascript.transact_conn_string source_conn
+           "[{:db/ident :logseq.kv/graph-uuid :kv/value #uuid \"22222222-2222-2222-2222-222222222222\"}
+             {:db/ident :logseq.kv/graph-local-tx :kv/value 7}
+             {:db/ident :logseq.kv/remote-schema-version :kv/value \"1\"}
+             {:db/ident :logseq.kv/graph-rtc-e2ee? :kv/value true}
+             {:db/ident :logseq.kv/graph-remote? :kv/value true}]");
+      let uuid_string = function
+        | Some (Uuid u) -> Some u
+        | _ -> None
+      in
+      let local_uuid repo =
+        match Worker_state.datascript_conn repo with
+        | Some conn -> uuid_string (Ldb.get_graph_local_uuid (Datascript.db conn))
+        | None -> None
+      in
+      let source_uuid = Option.get (local_uuid source) in
+      let remote_marker_present repo ident =
+        match Worker_state.datascript_conn repo with
+        | Some conn ->
+            Ldb.ent_of_ref (Datascript.db conn) (Datascript.Ident ident) <> None
+        | None -> false
+      in
+      let remote_markers =
+        [ "logseq.kv/graph-uuid"; "logseq.kv/graph-local-tx"
+        ; "logseq.kv/remote-schema-version"; "logseq.kv/graph-rtc-e2ee?"
+        ; "logseq.kv/graph-remote?" ]
+      in
+      let no_remote_markers repo =
+        not (List.exists (remote_marker_present repo) remote_markers)
+      in
+      let exported = invoke "thread-api/export-db-binary" [ Wire.String source ] in
+      let payload =
+        match exported with
+        | Wire.Binary bytes -> bytes
+        | _ -> failwith "expected binary export"
+      in
+      let binary_target = "identity-binary-copy" in
+      ignore
+        (await
+           (Dispatcher.invoke "thread-api/import-db-binary"
+              [ Wire.String binary_target; Wire.Binary payload ]));
+      check "binary import mints a distinct local graph uuid"
+        (match local_uuid binary_target with
+         | Some u -> u <> source_uuid
+         | None -> false);
+      check "binary import drops remote graph identity"
+        (no_remote_markers binary_target);
+      let first_target_uuid = Option.get (local_uuid binary_target) in
+      ignore (invoke "thread-api/close-db" [ Wire.String binary_target ]);
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String binary_target ]);
+      check "binary import identity survives reopen"
+        (local_uuid binary_target = Some first_target_uuid
+         && no_remote_markers binary_target);
+      Sync_client_op.update_graph_uuid binary_target (Some "stale-remote-graph");
+      Sync_client_op.update_local_tx binary_target 9;
+      ignore
+        (await
+           (Dispatcher.invoke "thread-api/import-db-binary"
+              [ Wire.String binary_target; Wire.Binary payload ]));
+      check "reimporting over an open graph preserves its local graph uuid"
+        (local_uuid binary_target = Some first_target_uuid);
+      check "binary import clears stale sync state"
+        (Sync_client_op.get_graph_uuid binary_target = None
+         && Sync_client_op.get_local_tx binary_target = None);
+      let edn_source = "identity-edn-source" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String edn_source ]);
+      let options = Wire.Map [ kw "export-type", kw "graph" ] in
+      let export_edn = invoke "thread-api/export-edn" [ Wire.String edn_source; options ] in
+      let edn_target = "identity-edn-copy" in
+      let imported =
+        await
+          (Dispatcher.invoke "thread-api/import-graph"
+             [ Wire.String edn_target
+             ; Wire.Map [ kw "edn", export_edn; kw "config", Wire.String "{}" ] ])
+      in
+      check "EDN import succeeds" (imported = Wire.Bool true);
+      check "EDN import keeps exactly one local graph uuid"
+        (local_uuid edn_target <> None);
+      let edn_existing = "identity-edn-existing" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String edn_existing ]);
+      let existing_uuid = local_uuid edn_existing in
+      Sync_client_op.update_graph_uuid edn_existing (Some "stale-remote-graph");
+      Sync_client_op.update_local_tx edn_existing 11;
+      let result =
+        invoke "thread-api/import-edn" [ Wire.String edn_existing; export_edn ]
+      in
+      check "whole-graph EDN import into an open graph succeeds"
+        (Wire.get "error" result = None);
+      check "whole-graph EDN import preserves the open graph uuid"
+        (local_uuid edn_existing = existing_uuid);
+      check "whole-graph EDN import clears stale sync state"
+        (Sync_client_op.get_graph_uuid edn_existing = None
+         && Sync_client_op.get_local_tx edn_existing = None);
+      let edn_remote = "identity-edn-remote" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String edn_remote ]);
+      let remote_conn = Option.get (Worker_state.datascript_conn edn_remote) in
+      ignore
+        (Datascript.transact_conn_string remote_conn
+           "[{:db/ident :logseq.kv/graph-remote? :kv/value true}]");
+      let remote_uuid = local_uuid edn_remote in
+      Sync_client_op.update_graph_uuid edn_remote (Some "live-remote-graph");
+      Sync_client_op.update_local_tx edn_remote 13;
+      let remote_result =
+        invoke "thread-api/import-edn" [ Wire.String edn_remote; export_edn ]
+      in
+      check "whole-graph EDN import rejects a synced graph"
+        (Wire.get "error" remote_result <> None);
+      check "rejecting a synced import preserves graph and sync state"
+        (local_uuid edn_remote = remote_uuid
+         && Sync_client_op.get_graph_uuid edn_remote = Some "live-remote-graph"
+         && Sync_client_op.get_local_tx edn_remote = Some 13))
+
 (* ---------- case list ---------- *)
 
 let cases : unit Alcotest.test_case list =
@@ -1838,6 +1976,10 @@ let cases : unit Alcotest.test_case list =
       test_graph_import_reserves_a_fresh_target
   ; Alcotest.test_case "binary-import-requires-graph-root" `Quick
       test_binary_import_requires_graph_root
+  ; Alcotest.test_case "binary-import-preserves-existing-graph-on-invalid-payload" `Quick
+      test_binary_import_preserves_existing_graph_on_invalid_payload
+  ; Alcotest.test_case "import-normalizes-graph-identity" `Quick
+      test_import_normalizes_graph_identity
   ; Alcotest.test_case
       "complete-datoms-import-invalidates-existing-search-db-test"
       `Quick test_complete_datoms_import

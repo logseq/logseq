@@ -1345,9 +1345,8 @@ let apply_indent_outdent ~focus uuids indent =
   let opts = move_history_opts ~scope ~destination ~original ~owner (Wire.Map []) in
   let logical =
     match Wire.get (Runtime.model ()).Model.graph_config "editor/logical-outdenting?" with
-    | None -> false
     | Some (Wire.Bool b) -> b
-    | Some _ -> failwith "Logical outdenting configuration must be boolean"
+    | _ -> false
   in
   if parent_original = None && indent_sibling_run ~scope:owner uuids then
     optimistic_structure_edit (fun blocks ->
@@ -4522,9 +4521,33 @@ let load_quick_add repo =
       end
   | Some _ -> Js.Promise.resolve false
 
+let quick_add_busy = ref false
+
 let open_quick_add () =
-  Option.iter (fun repo -> ignore (load_quick_add repo))
-    (Runtime.model ()).Model.repo
+  match (Runtime.model ()).Model.repo, !Quick_add_state.try_lock_editor with
+  | None, _ -> ()
+  | Some repo, None -> ignore (load_quick_add repo)
+  | Some repo, Some acquire ->
+      (* Opening a second descriptor in this process and closing it would
+         release all its POSIX locks on the file. Keep ownership through blur. *)
+      if Option.is_none !Quick_add_state.on_close then
+        Option.iter (fun release ->
+          let close () =
+            if not !quick_add_busy then
+              Ops.after_saves repo (fun () ->
+                Quick_add_state.on_close := None;
+                release ()) in
+          Quick_add_state.on_close := Some close;
+          ignore (Js.Promise.resolve ()
+            |> Js.Promise.then_ (fun () -> load_quick_add repo)
+            |> Js.Promise.then_ (fun opened ->
+              if not opened then close ();
+              Js.Promise.resolve ())
+            |> Js.Promise.catch (fun error ->
+              close ();
+              Ui_services.log_error ("Quick add failed to open", error);
+              Js.Promise.resolve ())))
+          (acquire ())
 
 (* move every "Quick add" child to the end of today's journal *)
 let move_qa_blocks_to_today repo uuids =
@@ -4562,13 +4585,15 @@ let move_qa_blocks_to_today repo uuids =
         (I18n.t "journal/add-blocks-to-today-success");
       Js.Promise.resolve ()
 
-let quick_add_busy = ref false
-
 (* cljs quick-add-blocks!: save the live edit, then move everything *)
 let quick_add_blocks_to_today () =
   match (Runtime.model ()).Model.repo with
   | Some repo when not !quick_add_busy ->
       quick_add_busy := true;
+      let finish () =
+        quick_add_busy := false;
+        if not (Dialogs_state.is_open "quick-add") then
+          Option.iter (fun close -> close ()) !Quick_add_state.on_close in
       let submit =
         after_pending_input (fun () ->
           match List.filter_map (fun b -> b.Model.block_uuid)
@@ -4582,10 +4607,10 @@ let quick_add_blocks_to_today () =
       ignore
         (submit
          |> Js.Promise.then_ (fun () ->
-              quick_add_busy := false;
+              finish ();
               Js.Promise.resolve ())
          |> Js.Promise.catch (fun error ->
-              quick_add_busy := false;
+              finish ();
               Ui_services.log_error ("Quick add failed", error);
               Toast.error (I18n.t "ui/save-changes-error");
               Js.Promise.resolve ()))
