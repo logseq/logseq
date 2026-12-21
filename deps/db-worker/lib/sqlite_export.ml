@@ -2749,12 +2749,16 @@ let get_used_property_idents_from_options (m : value) : string list =
             (Sqlite_build.items_of_set_or_one v))
         props
     in
-    match nested_pvalue_pages with
-    | [] -> props
-    | _ ->
-        props
-        @ List.concat_map node_props_of_node
-            (List.map bm_of_value nested_pvalue_pages)
+    let children_props =
+      List.concat_map
+        (fun child -> node_props_of_node (bm_of_value child))
+        (coll_items (bm_get bm "build/children"))
+    in
+    let pvalue_props =
+      List.concat_map node_props_of_node
+        (List.map bm_of_value nested_pvalue_pages)
+    in
+    props @ pvalue_props @ children_props
   in
   let page_block_properties =
     List.concat_map
