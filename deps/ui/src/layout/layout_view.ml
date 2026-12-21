@@ -711,13 +711,14 @@ let main_tab_strip ms : t =
         ~variant:`ghost ~size:`icon ~transition:"layout 300ms ease-in-out"
         ~width:control_size ~height:control_size ~padding:2 ~corner_radius:4
         ~label:(t "ui/new-tab") ~icon:(`app "plus")
-        ~foreground:"hsl(var(--muted-foreground))"
-        ~on_press:(fun _ -> Layout_state.new_workspace st) [] in
+        ~on_press:(fun _ -> Layout_state.new_workspace st) []
+      |> Ui_components.chrome_button in
     let more layout =
       [ Ui_components.icon_button ~key:"ws-more" ~accessibility_identifier:"ws-more"
           ~variant:`ghost ~size:`icon ~width:control_size ~height:control_size
           ~padding:2 ~corner_radius:4 ~label:(t "header/more") ~icon:(`app "chevron-down")
           ~on_press:(fun _ -> Signal.update menu not) []
+        |> Ui_components.chrome_button
       ; reactive (fun show -> if show then workspace_menu st layout dismiss
           else Logseq_el.nothing) (Signal.value menu) ] in
     row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~min_width:0
