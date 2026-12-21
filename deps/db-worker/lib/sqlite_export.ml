@@ -3337,7 +3337,7 @@ let update_existing_properties (db : db)
 
 (* cljs check-for-existing-entities *)
 let check_for_existing_entities (db : db) (export_map : value)
-    (import_options : export_options)
+    (import_options : export_options) ~(preserve_existing_blocks : bool)
     (property_conflicts : (string * BM.t * BM.t) list ref) : value =
   let mm = bm_of_value export_map in
   let import_to_existing_page_uuids = ref [] in
@@ -3439,16 +3439,40 @@ let check_for_existing_entities (db : db) (export_map : value)
   List.iter
     (fun (u, nu) -> Hashtbl.replace remapped_uuids u nu)
     (List.rev !import_to_existing_page_uuids);
-  postwalk
-    (fun v ->
-      match v with
-      | Vector [ Keyword "block/uuid"; Uuid u ]
-      | Vector [ Keyword "block/uuid"; String u ] ->
-          (match Hashtbl.find_opt remapped_uuids u with
-           | Some nu -> uuid_vec nu
-           | None -> v)
-      | _ -> v)
-    export_map'
+  let export_map'' =
+    postwalk
+      (fun v ->
+        match v with
+        | Vector [ Keyword "block/uuid"; Uuid u ]
+        | Vector [ Keyword "block/uuid"; String u ] ->
+            (match Hashtbl.find_opt remapped_uuids u with
+             | Some nu -> uuid_vec nu
+             | None -> v)
+        | _ -> v)
+      export_map'
+  in
+  (* A uuid-bearing copy of a block that already exists in the destination
+     graph is a reference to that block, not a request to recreate it. Treating
+     it as a copy would assert a fresh parent and move nested referenced blocks
+     to their page roots during same-graph imports. *)
+  if not preserve_existing_blocks then export_map''
+  else
+    postwalk
+      (fun v ->
+        match v with
+        | Map _ ->
+            let bm = bm_of_value v in
+            if truthy (bm_get bm "build/keep-uuid?") then
+              match bm_get_opt bm "block/uuid" with
+              | Some (Uuid u) | Some (String u) -> (
+                  match entity db (Lookup_ref ("block/uuid", Uuid u)) with
+                  | Some ent when not (is_page_e ent) ->
+                      map_of_bm (bm_dissoc bm [ "build/keep-uuid?" ])
+                  | _ -> v)
+              | _ -> v
+            else v
+        | _ -> v)
+      export_map''
 
 (* cljs build-block-import-options *)
 let build_block_import_options (current_block : entity) (export_map : value) : value =
@@ -3590,6 +3614,11 @@ let build_import (export_map : value) (db : db) (current_block : entity option) 
   if datom_export export_map then Ok (build_datom_import export_map db)
   else begin
     let mm = bm_of_value export_map in
+    let block_import =
+      match bm_get_opt mm k_block, current_block with
+      | Some b, Some _ when truthy b -> true
+      | _ -> false
+    in
     let export_map =
       match bm_get_opt mm k_block, current_block with
       | Some b, Some cb when truthy b ->
@@ -3626,7 +3655,7 @@ let build_import (export_map : value) (db : db) (current_block : entity option) 
               | Some io ->
                   truthy (bm_get (bm_of_value io) "existing-pages-keep-properties?")
               | None -> false) })
-        property_conflicts
+        ~preserve_existing_blocks:block_import property_conflicts
     in
     if !property_conflicts <> [] then
       Error
