@@ -1317,7 +1317,7 @@ let preview_block_spacing ~registry ~profile =
       let session = S.mount ~registry ~profile ~initial:Model.initial
         ~reducer:(fun model () -> model) ~view:(fun _ _ _ -> Lui_elements.scoped (fun context ->
           (Popups_view.pv_popover (Popups_state.make context.Lui_ui.ui_scheduler)
-            {Popups_state.pv_x=10.;pv_y=10.;pv_content={pc_title="Containing page";
+            {Popups_state.pv_rect=(10.,10.,80.,20.);pv_content={pc_title="Containing page";
               pc_page=Some page;pc_root_uuid=root_uuid;pc_ref_counts=None;
               pc_blocks=[Test_check.block "preview-spacing-root" "Preview parent"
                 ~children:[Test_check.block "preview-spacing-child" "Preview child"]]}}))) () in

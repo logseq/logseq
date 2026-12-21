@@ -1150,16 +1150,8 @@ let pv_open st (wrap : Ui_services.el) =
         ((let* content = S.fetch_preview graph name in
           if not (is_current ()) then Js.Promise.resolve ()
           else
-            let* rx, ry, rw, rh =
-              Subs_state.promise_of_task (Ui_services.dom_measure_element wrap) in
-            (* Center the 610px card below the measured link. *)
-            if is_current () then
-              S.set_pv st
-                (Some
-                   { S.pv_x = rx +. (rw /. 2.) -. 305.
-                   ; S.pv_y = ry +. rh
-                   ; S.pv_content = content
-                   });
+            let* pv_rect = Subs_state.promise_of_task (Ui_services.dom_measure_element wrap) in
+            if is_current () then S.set_pv st (Some { S.pv_rect; pv_content = content });
             Js.Promise.resolve ())
         |> Js.Promise.catch (fun error ->
           Ui_services.log_error ("preview loading failed",error);
@@ -1217,12 +1209,14 @@ let pv_popover (st : S.t) (p : S.pv) : t =
   (* same hover-reveal contract as the page title: actions only show
      while the pointer is over the title's content wrapper *)
   let hover = Signal.state context.Lui_ui.ui_scheduler false in
+  let x, y, width, height = p.S.pv_rect in
+  let target = Anchor { side = `below; source = Rect { x; y; width; height };
+                        align = `center; offset = 0.; align_offset = 0. } in
   (Ui_components.with_props [ Ui_components.card_shadow; Ui_components.Prop.padding_left 24 ]
-     (popover ~transition:Ui_components.popover_transition ~key:"pv-pop" ~target:(let x, y = (p.S.pv_x, p.S.pv_y) in At (x, y)) ~min_width:128
+     (popover ~transition:Ui_components.popover_transition ~key:"pv-pop" ~target ~min_width:128
         ~padding:4
         ~border_color:"hsl(var(--border))" ~border_width:1
         ~corner_radius:6
-        ~available_height:(available_below p.S.pv_y)
         ~style_class:"ui__popover-content ls-preview-popup"
         ~on_dismiss:(fun _ -> close_pv st)
     [ Ui_components.with_props
