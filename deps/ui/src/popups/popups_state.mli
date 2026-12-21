@@ -240,6 +240,7 @@ type configured_step =
   | Configured_effect of configured_effect
   | Configured_terminal of configured_terminal
 val configured_program :
+  ?command_document:Edit_model.t Lazy.t ->
   ?at_block_start:bool -> Wire.t -> configured_step list option
 val run_configured :
   t ->
@@ -254,6 +255,7 @@ type command_ticket = {
   ticket_writes : Plugin_broker.write_services;
   ticket_handle : Plugin_protocol.command_handle;
   ticket_at_start : bool;
+  ticket_document : Edit_model.t Lazy.t;
   mutable ticket_consumed : bool;
 }
 val apply_item : t -> ac -> meta:bool -> ac_item -> unit
