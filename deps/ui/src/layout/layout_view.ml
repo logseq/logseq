@@ -607,15 +607,16 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~vi
                 ; Ui_components.Prop.inset_right 2.
                 ; Ui_components.Prop.inset_top 4. ]
                 (box ~key:"wxw" ~width:18 ~height:16 ~main:`center ~cross:`center
+                   ~background:surface
                    ~inert:(reactive not hover)
                    ~opacity:(reactive Fun.id opacity)
                    ~transition:"opacity 140ms ease-out"
                    [ Ui_components.with_props
                        [ Ui_components.Prop.position `absolute
-                       ; Ui_components.Prop.inset_right 0.
+                       ; Ui_components.Prop.inset_right 18.
                        ; Ui_components.Prop.pointer_enabled false ]
-                       (box ~inert:true ~width:30 ~height:16
-                          ~background:("linear-gradient(90deg, transparent, " ^ surface ^ " 12px)") [])
+                       (box ~inert:true ~width:12 ~height:16
+                          ~background:("linear-gradient(90deg, transparent, " ^ surface ^ ")") [])
                    ; Ui_components.with_props [Ui_components.Prop.position `relative]
                      (Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
                        ~accessibility_identifier:(key ^ "-close")

@@ -15,7 +15,7 @@ val new_property_btn :
   V.ctx -> for_class:bool -> owner_title:string -> Lui_elements.t
 val block_key : string -> string
 val block_data : Lui_ui.ui_context -> S.String_set.elt -> S.area
-val block_area : scope:string -> uuid:S.String_set.elt -> Lui_elements.t
+val block_area : scope:string -> uuid:S.String_set.elt -> guide:Lui_elements.t -> Lui_elements.t
 val block_below_pills :
   scope:string -> uuid:S.String_set.elt -> Lui_elements.t
 val block_left_chips :

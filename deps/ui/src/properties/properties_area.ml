@@ -310,7 +310,7 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ?(reorder_rows
     | _ -> [] in
   (Ui_components.with_props
     [Ui_components.Prop.padding_right 12; Ui_components.Prop.position `relative]
-   (Lui_elements.row ~gap:12 ~cross:`start ~grow:1.0 ~min_width:0 ~min_height:S.panel_row_height ~shrink:0.
+   (Lui_elements.row ~gap:V.panel_column_gap ~cross:`start ~grow:1.0 ~min_width:0 ~min_height:S.panel_row_height ~shrink:0.
     ?key:(D.row_ident row)
     ~style_class:
       ("property-pair property-panel-row"
@@ -781,13 +781,13 @@ let empty_block_properties = Logseq_el.fragment []
    empty when there is nothing to show. The block-below pills mount
    separately inside .block-content ([block_below_pills]), matching cljs
    where they sit between the editor row and the reactions *)
-let block_area ~scope ~uuid : t =
+let block_area ~scope ~uuid ~guide : t =
  Lui_elements.scoped (fun context ->
   let key = block_key uuid in
   let st = block_state context uuid in
   let indent children =
-    Ui_components.with_props [Ui_components.Prop.padding_left 45]
-      (column ~gap:2 ~style_class:"ls-block-content-indent" children)
+    Ui_components.with_props [Ui_components.Prop.position `relative; Ui_components.Prop.padding_left 45]
+      (column ~gap:2 ~style_class:"ls-block-content-indent" (guide :: children))
   in
     (reactive
        (fun (d : S.area_data) ->

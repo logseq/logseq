@@ -283,6 +283,18 @@ let threading_inputs owner =
   let config = Plugin_host.bullet_threading_value owner in
   (config, Signal.value (threading_chain_state owner))
 
+(* Flat rows with children already draw a connector over the full row. *)
+let property_guide ~library ~flat block =
+  if flat && S.children_of block <> [] then Logseq_el.nothing
+  else
+    Ui_components.with_props
+      [ Ui_components.Prop.position `absolute
+      ; Ui_components.Prop.inset_left (float_of_int (children_indent + guide_offset ~library block) -. 0.5)
+      ; Ui_components.Prop.inset_top 0.
+      ; Ui_components.Prop.inset_bottom (-2.) ]
+      (box ~style_class:"block-children-indent-guide" ~width:1 ~inert:true
+         ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" [])
+
 let children_container ~scope ~persist ~library uuid
     (bs : Model.block Signal.signal) content =
  Lui_elements.scoped (fun ctx ->
@@ -1442,7 +1454,7 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
           (fun collapse ->
             not (effective_collapsed_cv ~scope uuid b.Model.block_default_collapsed collapse))
           (S.collapse_sig ()))
-        (Properties_area.block_area ~scope ~uuid)
+        (Properties_area.block_area ~scope ~uuid ~guide:(property_guide ~library ~flat:false b))
     ; query_body ~scope b
     ] @ (match extras with None -> [] | Some extras -> Option.to_list (extras.below_block b))
       @ [ (if has_children && not (Comments.is_comments_area b) then
@@ -1538,7 +1550,7 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
             not (Editor_state.effective_collapsed_in_view ~scope
               (Option.value b.Model.block_uuid ~default:"") b.Model.block_default_collapsed collapse))
           bs (Editor_state.collapse_sig ()))
-        (Properties_area.block_area ~scope
+        (Properties_area.block_area ~scope ~guide:(Logseq_el.fragment [reactive (property_guide ~library ~flat) bs])
           ~uuid:(Option.value b0.Model.block_uuid ~default:""))
     ; (* the query/cards shell keys off the live block record — a block
          that becomes a query/cards block after mount (title or property
@@ -1849,7 +1861,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
             not (effective_collapsed_cv ~scope:collapse_scope uuid
               b.Model.block_default_collapsed collapse))
           (S.collapse_sig ()))
-        (Properties_area.block_area ~scope:"reference" ~uuid)
+        (Properties_area.block_area ~scope:"reference" ~uuid ~guide:(property_guide ~library ~flat:false b))
     ; (if has_children then
          children_static_el ~depth ~library ?highlight ~collapse_scope
            ~persist_collapse uuid b
@@ -1874,6 +1886,9 @@ and children_static_el ~depth ~library ?highlight ~collapse_scope
 (* views_table renders list rows through this hook — it cannot import
    the blocks layer directly (cycle via comments -> render -> views) *)
 let () =
+  Render_state.property_blocks := (fun ~scope blocks ->
+    keyed ~source:blocks ~key:block_key ~cmp:String.compare
+      ~mount:(block_row_sig ~scope));
   Render_state.block_row_static :=
     (fun ?highlight ~collapse_scope ~persist_collapse b ->
       block_row_static ?highlight ~collapse_scope ~persist_collapse b)
