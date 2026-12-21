@@ -209,6 +209,8 @@
 (rule
  (copy ../src/editor/code_mirror_options.ml code_mirror_options.ml))
 (rule
+ (copy ../src/editor/code_mirror_options.mli code_mirror_options.mli))
+(rule
  (copy ../src/cmdk/cmdk_host_core.mli cmdk_host_core.mli))
 (rule
  (copy ../src/extension/logseq_el_tags.ml logseq_el_tags.ml))
