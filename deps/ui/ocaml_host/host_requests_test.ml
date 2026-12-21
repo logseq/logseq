@@ -77,18 +77,22 @@ let () =
   let parent_uuid = "11111111-1111-1111-1111-111111111111" in
   let child_uuid = "22222222-2222-2222-2222-222222222222" in
   let grandchild_uuid = "33333333-3333-3333-3333-333333333333" in
+  let embed_uuid = "66666666-6666-6666-6666-666666666666" in
+  let embed_child_uuid = "77777777-7777-7777-7777-777777777777" in
   let sibling_uuid = "44444444-4444-4444-4444-444444444444" in
   let sibling_child_uuid = "55555555-5555-5555-5555-555555555555" in
   let root_key = "4:main:" ^ parent_uuid in
   let child_key = root_key ^ child_uuid in
+  let embed_scope = "embed:" ^ root_key in
+  let embed_key = embed_scope ^ embed_uuid in
   let sibling_key = "4:main:" ^ sibling_uuid in
   let attrs uuid level =
     Lui_protocol.data_attrs_encode
       [ "data-blockid", uuid; "data-level", string_of_int level ]
   in
-  let projection_attrs key parent =
+  let projection_attrs owner key parent =
     Lui_protocol.data_attrs_encode
-      [ "data-projection-owner", "main"
+      [ "data-projection-owner", owner
       ; "data-projection-key", key
       ; "data-projection-section", "section"
       ; "data-projection-depth", "0"
@@ -101,32 +105,39 @@ let () =
     ; SetProp (id, WidthValue, IntValue 300)
     ; SetProp (id, HeightValue, IntValue 20) ]
   in
-  let wrapper id key parent =
+  let wrapper id owner key parent =
     [ CreateNode (id, Column)
-    ; SetProp (id, DataAttrs, StringValue (projection_attrs key parent)) ]
+    ; SetProp (id, DataAttrs, StringValue (projection_attrs owner key parent)) ]
   in
   List.iter (Lui_store.apply_op store)
     ([ CreateNode (1, Root)
      ; CreateNode (2, Column)
      ; InsertChild (1, 2, 0) ]
-     @ wrapper 10 root_key ""
+     @ wrapper 10 "main" root_key ""
      @ row 3 parent_uuid 0
      @ [ InsertChild (10, 3, 0); InsertChild (2, 10, 0) ]
-     @ wrapper 11 child_key parent_uuid
+     @ wrapper 15 embed_scope embed_key parent_uuid
+     @ row 16 embed_uuid 1
+     @ [ InsertChild (15, 16, 0); InsertChild (2, 15, 1) ]
+     @ wrapper 17 embed_scope (embed_key ^ embed_child_uuid) embed_uuid
+     @ row 18 embed_child_uuid 2
+     @ [ InsertChild (17, 18, 0); InsertChild (2, 17, 2) ]
+     @ wrapper 11 "main" child_key parent_uuid
      @ row 4 child_uuid 1
-     @ [ InsertChild (11, 4, 0); InsertChild (2, 11, 1) ]
-     @ wrapper 12 (child_key ^ grandchild_uuid) child_uuid
+     @ [ InsertChild (11, 4, 0); InsertChild (2, 11, 3) ]
+     @ wrapper 12 "main" (child_key ^ grandchild_uuid) child_uuid
      @ row 5 grandchild_uuid 2
-     @ [ InsertChild (12, 5, 0); InsertChild (2, 12, 2) ]
-     @ wrapper 13 sibling_key ""
+     @ [ InsertChild (12, 5, 0); InsertChild (2, 12, 4) ]
+     @ wrapper 13 "main" sibling_key ""
      @ row 6 sibling_uuid 0
-     @ [ InsertChild (13, 6, 0); InsertChild (2, 13, 3) ]
-     @ wrapper 14 (sibling_key ^ sibling_child_uuid) sibling_uuid
+     @ [ InsertChild (13, 6, 0); InsertChild (2, 13, 5) ]
+     @ wrapper 14 "main" (sibling_key ^ sibling_child_uuid) sibling_uuid
      @ row 7 sibling_child_uuid 1
-     @ [ InsertChild (14, 7, 0); InsertChild (2, 14, 4) ]);
+     @ [ InsertChild (14, 7, 0); InsertChild (2, 14, 6) ]);
   let scope = Host_export_png.scope_for_block_target store 3 in
   check "Flat block export scope includes only projected descendants"
-    (Hashtbl.mem scope.target_nodes 3 && Hashtbl.mem scope.target_nodes 4
+    (Hashtbl.mem scope.target_nodes 3 && Hashtbl.mem scope.target_nodes 16
+     && Hashtbl.mem scope.target_nodes 18 && Hashtbl.mem scope.target_nodes 4
      && Hashtbl.mem scope.target_nodes 5 && not (Hashtbl.mem scope.target_nodes 6)
      && not (Hashtbl.mem scope.target_nodes 7));
   let images = Host_images.create ~on_change:(fun _ -> ()) () in
@@ -142,7 +153,7 @@ let () =
     in
     match Host_export_png.render env ~target:(`Block parent_uuid) ~transparent:true () with
     | Some (_png, _w, h) ->
-        check "Flat block export includes projected descendant rows only" (h = 60)
+        check "Flat block export includes embedded and projected descendant rows only" (h = 100)
     | None -> failwith "Flat block export did not render")
 
 let () =
