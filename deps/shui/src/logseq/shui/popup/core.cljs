@@ -354,6 +354,11 @@
 
 (defonce ^:private *trimmed-boundaries (js/WeakSet.))
 
+(defonce ^:private *room-scrolls
+  ;; Boundary -> stops its `scroll-making-room!` under way, which holds the
+  ;; room it added until it gets there.
+  (js/WeakMap.))
+
 (declare trim-room!)
 
 (defn- set-boundary-room!
@@ -380,22 +385,11 @@
                        boundary-or-event)
         room (boundary-room boundary)]
     (when (and (pos? room)
+               (not (.has *room-scrolls boundary))
                (not-any? #(identical? boundary (get-in % [:room :scroller])) @*popups))
       (let [needed (room-needed boundary (.-scrollTop boundary))]
         (when (< needed room)
           (set-boundary-room! boundary needed))))))
-
-(defn scroll-making-room!
-  "Scrolls `boundary` down by `delta` px at once, adding room at its end, as
-  `:make-room?` popups do, where its content runs out first. The room goes
-  again as the boundary scrolls back (`trim-room!`). For a popup that makes
-  its own room before it opens, instead of `:make-room?`."
-  [^js boundary delta]
-  (let [target (+ (.-scrollTop boundary) delta)
-        needed (room-needed boundary target)]
-    (when (> needed (boundary-room boundary))
-      (set-boundary-room! boundary needed))
-    (.scrollTo boundary #js {:top target :behavior "instant"})))
 
 (defn- scroll-behavior
   []
@@ -481,6 +475,60 @@
   which floating-ui listens to for every popup, has them measure it again."
   []
   (some-> js/window .-visualViewport (.dispatchEvent (js/Event. "scroll"))))
+
+(defn making-room?
+  "Whether a `scroll-making-room!` is under way in `boundary`."
+  [^js boundary]
+  (.has *room-scrolls boundary))
+
+(def ^:private room-scroll-ms
+  "How long `scroll-making-room!` takes: short, as the popup it makes room for
+  is open meanwhile. It ends on the first frame after, so it is seen to move
+  for up to a frame longer."
+  180)
+
+(defn scroll-making-room!
+  "Scrolls `boundary` down by `delta` px, adding room at its end where its
+  content runs out, as `:make-room?` popups do: for a popup that makes its own
+  room, instead of `:make-room?`. Eases out over `room-scroll-ms`, or goes at
+  once with reduced motion. After each step it calls `on-step`, then has the
+  open popups place themselves, so a popup following the content keeps up
+  within the frame. It holds the room until it gets there; afterwards the
+  room goes only as the boundary scrolls back (`trim-room!`), so the content
+  stays where it was taken. Starting another on the same boundary stops this
+  one where it is. Returns a fn that stops it."
+  [^js boundary delta on-step]
+  (some-> (.get *room-scrolls boundary) (apply []))
+  (let [from (.-scrollTop boundary)
+        target (+ from delta)
+        needed (room-needed boundary target)
+        step! (fn [top]
+                ;; Each step at once, whatever the boundary's own
+                ;; `scroll-behavior`.
+                (.scrollTo boundary #js {:top top :behavior "instant"})
+                (some-> on-step (apply []))
+                (refresh-popup-positions!))]
+    (when (> needed (boundary-room boundary))
+      (set-boundary-room! boundary needed))
+    (if (= "instant" (scroll-behavior))
+      (do (step! target)
+          (constantly nil))
+      (let [start (js/performance.now)
+            *frame (volatile! nil)
+            stop! (fn stop! []
+                    (some-> @*frame js/cancelAnimationFrame)
+                    (when (identical? stop! (.get *room-scrolls boundary))
+                      (.delete *room-scrolls boundary)))
+            frame (fn frame [now]
+                    (let [p (-> (- now start) (/ room-scroll-ms) (max 0) (min 1))]
+                      ;; Ease out (quadratic): it moves most in its first frames.
+                      (step! (+ from (* delta (- 1 (* (- 1 p) (- 1 p))))))
+                      (if (< p 1)
+                        (vreset! *frame (js/requestAnimationFrame frame))
+                        (stop!))))]
+        (.set *room-scrolls boundary stop!)
+        (vreset! *frame (js/requestAnimationFrame frame))
+        stop!))))
 
 (defn- watch-room!
   "While the `:make-room?` popup `id` is open: makes room when it opens (or
