@@ -1987,23 +1987,55 @@ let build_block_export ~epuuids (db : db) (eid : entity_id) : value =
     | Some e -> e
     | None -> fail "block not found"
   in
+  let block_and_children =
+    match uuid_of block_entity with
+    | Some u -> Ldb.get_block_and_children db u
+    | None -> [ block_entity ]
+  in
+  let nodes =
+    match block_and_children with
+    | root :: descendants ->
+        root
+        :: List.filter
+             (fun e ->
+               not
+                 (Option.is_some
+                    (Ldb.value e "logseq.property/created-from-property")))
+             descendants
+    | [] -> [ block_entity ]
+  in
   let property_value_ents =
-    props_dissoc (ent_properties block_entity) [ "block/tags" ]
-    |> List.filter_map (fun (_, v) -> ent_of_v db v)
+    List.concat_map
+      (fun e ->
+        props_dissoc (ent_properties e) [ "block/tags" ]
+        |> List.filter_map (fun (_, v) -> ent_of_v db v))
+      nodes
   in
   let content_ref =
-    build_content_ref_export ~epuuids db (block_entity :: property_value_ents)
+    build_content_ref_export ~epuuids db (nodes @ property_value_ents)
   in
-  let node_export =
-    build_node_export ~epuuids db block_entity
+  let blocks_export =
+    build_blocks_export ~epuuids db nodes
       { (default_export_options ()) with
         include_uuid_fn = uuid_set_pred content_ref.content_ref_uuids
       ; include_uuid_set = content_ref.content_ref_uuids
+      ; include_children = true
       ; epuuids }
   in
+  let exported_blocks = coll_items (bm_get blocks_export "blocks") in
+  let root_node =
+    match exported_blocks with
+    | [ block ] -> bm_of_value block
+    | _ -> fail "block export did not produce a single root block"
+  in
   let pvalue_uuids =
-    get_pvalue_uuids ~epuuids
-      (bm_of_value (bm_get (bm_of_value node_export) "node"))
+    List.filter_map
+      (function Uuid u | String u -> Some u | _ -> None)
+      (coll_items (bm_get blocks_export "pvalue-uuids"))
+    |> dedup_values_str
+  in
+  let ontology_export =
+    map_of_bm (bm_dissoc blocks_export [ "blocks"; "pvalue-uuids" ])
   in
   let uuid_block_export =
     build_uuid_block_export ~epuuids db pvalue_uuids content_ref.content_ref_ents
@@ -2011,11 +2043,10 @@ let build_block_export ~epuuids (db : db) (eid : entity_id) : value =
   in
   let export =
     finalize_export_maps ~epuuids db
-      [ node_export; uuid_block_export; content_ref.export_map ]
+      [ ontology_export; uuid_block_export; content_ref.export_map ]
   in
   let bm = bm_of_value export in
-  map_of_bm
-    (bm_put bm k_block (bm_get (bm_of_value node_export) "node"))
+  map_of_bm (bm_put bm k_block (map_of_bm root_node))
 
 (* cljs build-nodes-export *)
 let build_nodes_export ~epuuids (db : db) (nodes : entity list)

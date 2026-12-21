@@ -441,17 +441,20 @@ let query_selector_all_scoped ~(scope : element) ~(els : element list)
    providers returning element snapshots (same shape the Swift
    LogseqDOMSnapshot emits: tag/class/id/attrs/node-id + ancestors) so the
    selector engine works unchanged. *)
-(* Injected by the native host at startup: render a page/block subtree
-   offscreen and return (png bytes, width, height). *)
+(* Injected by the native host at startup: materialize the target rows,
+   render the page/block subtree offscreen, and complete with
+   (png bytes, width, height) after the host leaves the UI input critical
+   section. *)
 type export_target =
   [ `Page
   | `Page_uuid of string
   | `Block of string
   | `Blocks of string list ]
 
-let export_png_hook
-    : (export_target -> transparent:bool -> (string * int * int) option) ref =
-  ref (fun _ ~transparent:_ -> None)
+let request_png_export
+    : (export_target -> transparent:bool -> current:(unit -> bool)
+        -> complete:(((string * int * int) option, exn) result -> unit) -> unit) ref =
+  ref (fun _ ~transparent:_ ~current:_ ~complete -> complete (Ok None))
 
 type export_pdf_page_size = A4_pdf | Letter_pdf
 

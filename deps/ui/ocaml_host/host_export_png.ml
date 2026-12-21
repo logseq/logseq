@@ -52,21 +52,99 @@ let find_plugin_surface_canvas store plugin surface_key =
     if !canvas = 0 then None else Some !canvas
   end
 
-let find_block_node store uuid =
-  let data_attr id name =
-    match Lui_store.string_prop store id "data-attrs" with
-    | Some raw -> (
-        match List.assoc_opt name (Lui_protocol.data_attrs_decode raw) with
-        | Some v when v <> "" -> Some v
+let data_attr store id name =
+  match Lui_store.string_prop store id "data-attrs" with
+  | Some raw -> (
+      match List.assoc_opt name (Lui_protocol.data_attrs_decode raw) with
+      | Some v when v <> "" -> Some v
+      | _ -> None)
+  | None -> None
+
+let int_data_attr store id name =
+  match data_attr store id name with
+  | Some v -> int_of_string_opt v
+  | None -> None
+
+let is_block_row_node store id = node_has_class store id "ls-block"
+
+type target_scope = {
+  target_nodes : (int, unit) Hashtbl.t;
+  row_nodes : int list;
+}
+
+(* Projected native rows are siblings rather than descendants of their
+   parent row, but they remain a preorder forest: once the next row at the
+   root's depth or above appears, the root subtree has ended. Bound that
+   scan to the owning projection section so rows from another outliner can
+   never be mistaken for children. *)
+let projection_context store id =
+  let rec climb current =
+    match data_attr store current "data-projection-key" with
+    | Some _ -> (
+        match data_attr store current "data-projection-owner",
+              data_attr store current "data-projection-section" with
+        | Some owner, Some section -> Some (owner, section)
         | _ -> None)
-    | None -> None
+    | None -> (
+        match Lui_store.parent store current with
+        | Some parent -> climb parent
+        | None -> None)
   in
+  climb id
+
+let scope_for_block_target store node_id : target_scope =
+  let target_nodes = Hashtbl.create 128 in
+  let rows = Hashtbl.create 32 in
+  let add_subtree root =
+    Lui_store.iter_preorder ~root store (fun id ->
+        Hashtbl.replace target_nodes id ();
+        if is_block_row_node store id then Hashtbl.replace rows id ())
+  in
+  add_subtree node_id;
+  (match int_data_attr store node_id "data-level", projection_context store node_id with
+   | Some root_level, Some (root_owner, root_section) ->
+       let after_target = ref false in
+       let stopped = ref false in
+       Lui_store.iter_preorder store (fun id ->
+           if id = node_id then after_target := true
+           else if !after_target && not !stopped then
+             (* Rows inside the target subtree (embeds, reference panels)
+                must not terminate the scan before projected sibling rows. *)
+             if not (Hashtbl.mem target_nodes id) && is_block_row_node store id then
+               match projection_context store id with
+               | Some (owner, section)
+                 when owner = root_owner && section = root_section -> (
+                   match int_data_attr store id "data-level" with
+                   | Some level when level > root_level -> add_subtree id
+                   | Some _ -> stopped := true
+                   | None -> ())
+               | _ -> stopped := true)
+   | _ -> ());
+  let ordered = ref [] in
+  Lui_store.iter_preorder store (fun id ->
+      if Hashtbl.mem rows id then ordered := id :: !ordered);
+  { target_nodes; row_nodes = List.rev !ordered }
+
+let scoped_bottom scope ~exclude rect_of =
+  let bottom = ref 0. in
+  Hashtbl.iter
+    (fun id () ->
+      if id <> exclude then
+        match rect_of id with
+        | Some r ->
+            let b = r.Lui_scene.y +. r.Lui_scene.h in
+            if b > !bottom then bottom := b
+        | None -> ())
+    scope.target_nodes;
+  !bottom
+
+let find_block_node store uuid =
   let matches id =
     (match Lui_store.prop store id "block-id" with
      | Some (Lui_protocol.StringValue v) -> v = uuid
      | _ -> false)
     ||
-    (match data_attr id "data-blockid" with
+    (match data_attr store id "data-blockid" with
      | Some v -> v = uuid
      | None -> false)
     ||
@@ -91,6 +169,11 @@ let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface o
   match node_id with
   | None -> None
   | Some node_id -> (
+      let block_scope =
+        match target with
+        | `Block _ -> Some (scope_for_block_target store node_id)
+        | `Page | `Plugin_surface _ -> None
+      in
       match env.live_rect node_id with
       | None -> None
       | Some live ->
@@ -152,7 +235,14 @@ let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface o
               | Some _ as hit -> hit
               | None -> Host_images.image_of env.images id
             in
-            Host_images.sync_subtree export_images store node_id;
+            (match block_scope with
+             | Some scope ->
+                 Hashtbl.iter
+                   (fun id () ->
+                     if Lui_store.kind store id = "image" then
+                       Host_images.sync_image_node export_images store id)
+                   scope.target_nodes
+             | None -> Host_images.sync_subtree export_images store node_id);
             let deadline = Unix.gettimeofday () +. 10. in
             while Host_images.loading_count export_images > 0
                   && Unix.gettimeofday () < deadline do
@@ -180,17 +270,26 @@ let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface o
                content height is the bottom of its deepest descendant —
                the html2canvas scrollHeight equivalent *)
             let content_bottom = ref (target_r.Lui_scene.y +. target_r.Lui_scene.h) in
-            let inner_bottom = ref 0. in
-            Lui_store.iter_preorder ~root:node_id store (fun id ->
-                if id <> node_id then
-                  match Lui_layout.rect engine id with
-                  | Some r ->
-                      let b = r.Lui_scene.y +. r.Lui_scene.h in
-                      if b > !inner_bottom then inner_bottom := b
-                  | None -> ());
-            if !inner_bottom > target_r.Lui_scene.y
-               && !inner_bottom < !content_bottom
-            then content_bottom := !inner_bottom;
+            (match block_scope with
+             | Some scope ->
+                 let inner_bottom =
+                   scoped_bottom scope ~exclude:node_id
+                     (fun id -> Lui_layout.rect engine id)
+                 in
+                 if inner_bottom > target_r.Lui_scene.y then
+                   content_bottom := inner_bottom
+             | None ->
+                 let inner_bottom = ref 0. in
+                 Lui_store.iter_preorder ~root:node_id store (fun id ->
+                     if id <> node_id then
+                       match Lui_layout.rect engine id with
+                       | Some r ->
+                           let b = r.Lui_scene.y +. r.Lui_scene.h in
+                           if b > !inner_bottom then inner_bottom := b
+                       | None -> ());
+                 if !inner_bottom > target_r.Lui_scene.y
+                    && !inner_bottom < !content_bottom
+                 then content_bottom := !inner_bottom);
             let out_w = int_of_float (Float.ceil target_r.Lui_scene.w) in
             let out_h =
               int_of_float (Float.ceil (!content_bottom -. target_r.Lui_scene.y))
@@ -216,17 +315,28 @@ let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface o
                is stronger than merely hiding popup chrome: floating
                controls that overlap a plugin canvas are outside the
                target subtree and therefore cannot contaminate its image. *)
-            let target_nodes = Hashtbl.create 128 in
-            Lui_store.iter_preorder ~root:node_id store (fun id ->
-                Hashtbl.replace target_nodes id ());
+            let target_nodes =
+              match block_scope with
+              | Some scope -> scope.target_nodes
+              | None ->
+                  let nodes = Hashtbl.create 128 in
+                  Lui_store.iter_preorder ~root:node_id store (fun id ->
+                      Hashtbl.replace nodes id ());
+                  nodes
+            in
             let target_ancestors = Hashtbl.create 16 in
             let rec mark_ancestor id =
-              Hashtbl.replace target_ancestors id ();
-              match Lui_store.parent store id with
-              | Some parent -> mark_ancestor parent
-              | None -> ()
+              if not (Hashtbl.mem target_ancestors id) then begin
+                Hashtbl.replace target_ancestors id ();
+                match Lui_store.parent store id with
+                | Some parent -> mark_ancestor parent
+                | None -> ()
+              end
             in
             mark_ancestor node_id;
+            (match block_scope with
+             | Some scope -> List.iter mark_ancestor scope.row_nodes
+             | None -> ());
             let rec hooks =
               Lui_paint.
                 { color_of = Theme_vars.color_of

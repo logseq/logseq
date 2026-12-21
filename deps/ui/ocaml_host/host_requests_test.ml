@@ -73,6 +73,179 @@ let () =
     (Host_export_png.find_plugin_surface_canvas store "mark-map" "main" = Some 3)
 
 let () =
+  let store = Lui_store.create () in
+  let parent_uuid = "11111111-1111-1111-1111-111111111111" in
+  let child_uuid = "22222222-2222-2222-2222-222222222222" in
+  let grandchild_uuid = "33333333-3333-3333-3333-333333333333" in
+  let sibling_uuid = "44444444-4444-4444-4444-444444444444" in
+  let sibling_child_uuid = "55555555-5555-5555-5555-555555555555" in
+  let root_key = "4:main:" ^ parent_uuid in
+  let child_key = root_key ^ child_uuid in
+  let sibling_key = "4:main:" ^ sibling_uuid in
+  let attrs uuid level =
+    Lui_protocol.data_attrs_encode
+      [ "data-blockid", uuid; "data-level", string_of_int level ]
+  in
+  let projection_attrs key parent =
+    Lui_protocol.data_attrs_encode
+      [ "data-projection-owner", "main"
+      ; "data-projection-key", key
+      ; "data-projection-section", "section"
+      ; "data-projection-depth", "0"
+      ; "data-projection-parent", parent ]
+  in
+  let row id uuid level =
+    [ CreateNode (id, Box)
+    ; SetProp (id, StyleClass, StringValue "ls-block")
+    ; SetProp (id, DataAttrs, StringValue (attrs uuid level))
+    ; SetProp (id, WidthValue, IntValue 300)
+    ; SetProp (id, HeightValue, IntValue 20) ]
+  in
+  let wrapper id key parent =
+    [ CreateNode (id, Column)
+    ; SetProp (id, DataAttrs, StringValue (projection_attrs key parent)) ]
+  in
+  List.iter (Lui_store.apply_op store)
+    ([ CreateNode (1, Root)
+     ; CreateNode (2, Column)
+     ; InsertChild (1, 2, 0) ]
+     @ wrapper 10 root_key ""
+     @ row 3 parent_uuid 0
+     @ [ InsertChild (10, 3, 0); InsertChild (2, 10, 0) ]
+     @ wrapper 11 child_key parent_uuid
+     @ row 4 child_uuid 1
+     @ [ InsertChild (11, 4, 0); InsertChild (2, 11, 1) ]
+     @ wrapper 12 (child_key ^ grandchild_uuid) child_uuid
+     @ row 5 grandchild_uuid 2
+     @ [ InsertChild (12, 5, 0); InsertChild (2, 12, 2) ]
+     @ wrapper 13 sibling_key ""
+     @ row 6 sibling_uuid 0
+     @ [ InsertChild (13, 6, 0); InsertChild (2, 13, 3) ]
+     @ wrapper 14 (sibling_key ^ sibling_child_uuid) sibling_uuid
+     @ row 7 sibling_child_uuid 1
+     @ [ InsertChild (14, 7, 0); InsertChild (2, 14, 4) ]);
+  let scope = Host_export_png.scope_for_block_target store 3 in
+  check "Flat block export scope includes only projected descendants"
+    (Hashtbl.mem scope.target_nodes 3 && Hashtbl.mem scope.target_nodes 4
+     && Hashtbl.mem scope.target_nodes 5 && not (Hashtbl.mem scope.target_nodes 6)
+     && not (Hashtbl.mem scope.target_nodes 7));
+  let images = Host_images.create ~on_change:(fun _ -> ()) () in
+  Fun.protect ~finally:(fun () -> Host_images.dispose images) (fun () ->
+    let env =
+      { Host_export_png.store = (fun () -> store)
+      ; scale = (fun () -> 1.)
+      ; images
+      ; live_rect =
+          (fun id ->
+            if id = 3 then Some (Lui_scene.rect 0. 0. 300. 20.) else None)
+      }
+    in
+    match Host_export_png.render env ~target:(`Block parent_uuid) ~transparent:true () with
+    | Some (_png, _w, h) ->
+        check "Flat block export includes projected descendant rows only" (h = 60)
+    | None -> failwith "Flat block export did not render")
+
+let () =
+  let store = Lui_store.create () in
+  let backend =
+    { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+  in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry;
+  Logseq_codemirror.register registry;
+  Logseq_editor.register registry;
+  let app = Lui_app.create_with_extensions backend registry () (fun () () -> ())
+    (fun ctx _ _ ->
+      let sched = ctx.Lui_ui.ui_scheduler in
+      let visible = Signal.state sched true in
+      let hidden = Signal.state sched false in
+      let lazy_child key near label =
+        Virt_list.lazy_row ~key ~estimate_size:(fun _ -> 20.) near
+          (Signal.value near)
+          (fun () -> Lui_elements.text ~value:label [])
+      in
+      Lui_elements.column
+        [ lazy_child "visible-child" visible "Visible lazy child"
+        ; lazy_child "hidden-child" hidden "Hidden lazy child" ]) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    let flush () = ignore (Lui_app.flush app) in
+    flush ();
+    let present label = List.exists (fun id ->
+        Lui_store.string_prop store id "text" = Some label) (Lui_store.preorder store) in
+    check "Lazy child rows start in their host-driven visibility state"
+      (present "Visible lazy child" && not (present "Hidden lazy child"));
+    Lazy_children.export_windows_begin ();
+    Fun.protect ~finally:(fun () -> Lazy_children.export_windows_end (); flush ()) (fun () ->
+      flush ();
+      check "Export materializes hidden lazy child rows"
+        (present "Visible lazy child" && present "Hidden lazy child"));
+    check "Export restores lazy child row visibility"
+      (present "Visible lazy child" && not (present "Hidden lazy child")))
+
+let () =
+  let previous_export = !Dom_ext.request_png_export
+  and previous_dialogs = !Dialogs_state.st in
+  let scheduler = Signal.scheduler () in
+  let dialog_cell =
+    Signal.state scheduler
+      { Dialogs_state.initial with dialogs = [ "export-page" ] }
+  in
+  Dialogs_state.st := Some dialog_cell;
+  Fun.protect
+    ~finally:(fun () ->
+      Dom_ext.request_png_export := previous_export;
+      Dialogs_state.st := previous_dialogs)
+    (fun () ->
+      let requests = ref [] in
+      Dom_ext.request_png_export :=
+        (fun target ~transparent ~current:_ ~complete ->
+          requests := (target, transparent, complete) :: !requests);
+      let st =
+        Signal.state scheduler
+          { Export_state.page_uuid = None
+          ; page_db_id = None
+          ; block_uuids = [ "parent-block" ]
+          ; has_top_level = true
+          ; fmt = Export_state.Png
+          ; content = None
+          ; copied = false
+          ; indent_style = "dashes"
+          ; remove_options = []
+          ; newline_after_block = false
+          ; open_blocks_only = false
+          ; level_lte = None
+          ; png = None
+          ; png_url = None
+          ; png_transparent = false
+          ; png_ready = false
+          ; png_bytes = None
+          ; pdf_bytes = None
+          ; pdf_status = Export_state.Pdf_idle
+          ; pdf_preview_url = None }
+      in
+      Export_page.regen st;
+      Export_page.set_png_transparent st;
+      check "PNG export regeneration replaces the pending request"
+        (match !requests with
+         | [ (_, true, _); (`Block "parent-block", false, _) ] -> true
+         | _ -> false);
+      let complete index payload =
+        match List.nth !requests index with
+        | _, _, complete -> complete (Ok (Some (payload, 1, 1)))
+      in
+      complete 1 "stale-png";
+      check "A stale PNG export completion is ignored"
+        ((Export_state.cur st).png_bytes = None);
+      complete 0 "fresh-png";
+      let cur = Export_state.cur st in
+      check "The current PNG export completion updates the preview state"
+        (cur.png_ready && cur.png_bytes = Some "fresh-png"
+         && Option.is_some cur.png_url))
+
+let () =
   check
     "The linked LUI SDK lacks menu-trigger background support. Refresh it with \
      deps/ui/scripts/install-opam-deps.sh in the active opam switch and check \
