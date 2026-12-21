@@ -297,7 +297,7 @@
  :cmdk.tip/clear-filter "Press {1} to clear search filter"
  :cmdk.tip/filter-results "Press {1} to filter search results"
  :cmdk.tip/label "Tip:"
- :cmdk.tip/open-sidebar "Press {1} to open search in the sidebar"
+ :cmdk.tip/open-sidebar "Pin search with {1}"
 
  :collaboration/email-address "Email address"
  :collaboration/graph-not-synced "Sync this graph to invite collaborators."

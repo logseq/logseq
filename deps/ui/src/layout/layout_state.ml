@@ -157,23 +157,17 @@ let payload_of_route (r : Model.route) =
   match r with
   (* route page names are already decoded by Router.parse_path —
      decoding again breaks literal percent signs in page names *)
-  | Model.Page name -> Some (L.Page name)
+  | Model.Page name | Model.Block_zoom name -> Some (L.Page name)
   | Model.Home | Model.Journals -> Some L.Home
   | Model.Plugin_page id -> Some (L.Plugin (id, None))
   | _ -> None
 
-(* ping-pong guard: route->pane sync and pane->route navigation must not
-   re-trigger each other *)
-let navigating = ref false
-
+(* Compare actual routes and payloads. Ignoring the next update would
+   discard an unrelated navigation if a tab switch is superseded. *)
 let last_synced_route : Model.route option ref = ref None
 
 let sync_pane_from_route st (r : Model.route) =
-  if !navigating then begin
-    navigating := false;
-    last_synced_route := Some r
-  end
-  else if !last_synced_route = Some r then ()
+  if !last_synced_route = Some r then ()
   else begin
     last_synced_route := Some r;
     match payload_of_route r with
@@ -205,17 +199,8 @@ let follow_main_leaf st =
   | Some leaf -> (
       match nav_hash_of_payload leaf.L.payload with
       | Some hash ->
-          let current = Runtime.route () in
-          let same =
-            match current, leaf.L.payload with
-            | Model.Page n, L.Page p -> n = p
-            | (Model.Home | Model.Journals), L.Home -> true
-            | _ -> false
-          in
-          if not same then begin
-            navigating := true;
+          if payload_of_route (Runtime.route ()) <> Some leaf.L.payload then
             Ui_services.nav_set_hash (Runtime.nav_hash hash)
-          end
       | None -> ())
   | None -> ()
 

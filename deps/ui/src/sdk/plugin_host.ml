@@ -16,6 +16,7 @@ type portable_chrome_item = {
 
 let portable_chrome_items () : portable_chrome_item list = []
 let toolbar_groups () = [], []
+let set_toolbar_limit _ = ()
 type portable_plugin_info = {
   info_id : string;
   info_settings : (Plugin_protocol.settings_entry * Json.t) list;

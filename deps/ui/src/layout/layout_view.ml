@@ -52,6 +52,9 @@ let ensure_source ~scope ~repo (blocks_list : Model.block list) =
 let display_title lookup title =
   if String.length title < 36 then title else
   let result = Buffer.create (String.length title) in
+  (* Repeated references can multiply at every level. Bound expansion
+     across the whole title, while leaving the original text intact. *)
+  let remaining = ref 128 in
   let rec expand path source =
     let n = String.length source in
     let rec scan start i =
@@ -66,10 +69,14 @@ let display_title lookup title =
            | _ -> false) in
         let edge = if wrapped then 2 else 0 in
         Buffer.add_substring result source start (i - edge - start);
-        (if List.mem uuid path || List.length path >= 8 then Buffer.add_string result {js|…|js}
-         else match lookup uuid with
+        (if !remaining = 0 || List.mem uuid path || List.length path >= 8 then
+           Buffer.add_string result {js|…|js}
+         else begin
+           decr remaining;
+           match lookup uuid with
            | Some name when name <> "" -> expand (uuid :: path) name
-           | _ -> Buffer.add_string result {js|…|js});
+           | _ -> Buffer.add_string result {js|…|js}
+         end);
         scan (stop + edge) (stop + edge)
       end else scan start (i + 1)
     in
@@ -540,8 +547,8 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~vi
          ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:13
          ~border_width:1
          ~border_color:"hsl(var(--foreground) / 0.09)"
-         ~max_width:limit ~shrink:0. ~min_width:0
-         ~data_attrs:["data-tooltip", title]
+         ~max_width:limit ~shrink:0. ~min_width:48
+         ~data_attrs:["data-tooltip", title; "data-workspace-id", string_of_int w.ws_id]
          ~transition:"layout 300ms ease-in-out"
          ~background:(if active then surface else "transparent")
          ~on_pointer_enter:(fun _ -> Signal.set hovered_tab (Some w.ws_id))
@@ -577,7 +584,6 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~vi
                  if the_ws_drag.wd_dragged then live_reorder ()
                end)
              ~on_pointer_up:(fun (d : pointer_detail) ->
-               if d.button = 1 then Layout_state.close_workspace st w.ws_id;
                if d.button = 0 then begin
                  the_ws_drag.wd_origin <- None;
                  the_ws_drag.wd_ws <- 0
@@ -674,13 +680,22 @@ let tab_window (layout : L.t) width previous =
 let main_tab_strip st : t =
   Lui_elements.scoped (fun context ->
     let scheduler = context.Lui_ui.ui_scheduler in
+    Ui_services.dom_subscribe_document_event ~scope:context.Lui_ui.ui_scope "auxclick" (fun ev ->
+      if ev.button = 1 && not ev.default_prevented then
+        let tab = Option.bind ev.target (fun el -> el.closest "[data-workspace-id]") in
+        Option.iter (fun id ->
+          ev.prevent_default ();
+          Layout_state.close_workspace st (int_of_string id))
+          (Option.bind tab (fun el -> el.Ui_services.attr "data-workspace-id")));
     let hovered_tab = Signal.state scheduler None in
     let width = Signal.state scheduler None in
     let menu = Signal.state scheduler false in
     let dismiss () = Signal.set menu false in
     let measure (frame : frame) =
+      (* The web host reports zero before attaching the strip. Replacing
+         children during that mount leaves a duplicate set of controls. *)
       let next = Some (int_of_float frame.width) in
-      if next <> Signal.get_state width then Runtime.signal_set width next in
+      if frame.width > 0. && next <> Signal.get_state width then Signal.set width next in
     let start = ref 0 in
     let window = Logseq_el.own context (Signal.map2 (fun layout width ->
       let window = tab_window layout width !start in

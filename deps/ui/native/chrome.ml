@@ -183,7 +183,7 @@ let leading_spacer (ms : Model.t Signal.signal) : t =
     if Sidebar_state.left_docked m.left_sidebar_open viewport then
       max controls (Float.to_int (Float.round width))
     else controls in
-  Ui_parts.int_prop Lui_protocol.WidthValue
+  Ui_parts.int_prop Lui_protocol.MinWidth
     ~value:(reactive reserved ms inset (Signal.value st.Sidebar_state.left_width)
       (Signal.value st.Sidebar_state.viewport_w))
     (box ~key:"head-leading" ~shrink:0. ~height:header_height ~min_height:header_height []))
@@ -262,10 +262,10 @@ let topbar (ms : Model.t Signal.signal) : t =
       ~height:header_height ~min_height:header_height
       ~data_attrs:[ ("data-window-titlebar", "true") ]
       [ leading_spacer ms
-      ; row ~key:"head-tabs" ~width:0 ~main:`start ~grow:1. ~shrink:1. ~min_width:0 ~cross:`center
+      ; row ~key:"head-tabs" ~width:0 ~main:`start ~grow:1. ~shrink:0. ~min_width:50 ~cross:`center
           [ Layout_view.main_tab_strip (Layout_state.ensure ms) ]
       ; Ui_components.with_props [Ui_components.Prop.overflow `hidden;Ui_components.Prop.padding_right 6]
-          (row ~key:"head-acts" ~cross:`center ~shrink:0. ~min_width:0 ~main:`end_
+          (row ~key:"head-acts" ~cross:`center ~shrink:1. ~min_width:0 ~main:`end_
             ~style_class:"cp__header-r"
             [ Collaborators.widget ms
             ; graph_transfer ~download:true ms

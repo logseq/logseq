@@ -49,7 +49,14 @@ let () =
   eqs "unresolved references never expose raw IDs" {js|See …|js}
     (Layout_view.display_title (fun _ -> None) ("See [[" ^ page ^ "]]"));
   eqs "cyclic references terminate" {js|…|js}
-    (Layout_view.display_title (fun _ -> Some block) block)
+    (Layout_view.display_title (fun _ -> Some block) block);
+  let lookups = ref 0 in
+  let repeat id =
+    incr lookups;
+    let next = (String.sub id 0 35) ^ string_of_int (1 + int_of_string (String.sub id 35 1)) in
+    Some (String.concat " " (List.init 6 (fun _ -> next))) in
+  ignore (Layout_view.display_title repeat "be420d00-51e9-4719-8e53-184df8ade680");
+  check "repeated nested references have a shared expansion budget" (!lookups <= 128)
 
 let () = Shared_ui_regression_test.mounted_property_value_refresh ~profile:Logseq_el.web_profile
 

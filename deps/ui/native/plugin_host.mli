@@ -120,6 +120,7 @@ type portable_chrome_item = {
   chrome_plugin_id : string;
   chrome_descriptor : Plugin_protocol.chrome_descriptor;
 }
+val set_toolbar_limit : int -> unit
 val toolbar_groups : unit -> portable_chrome_item list * portable_chrome_item list
 val portable_chrome_items : unit -> portable_chrome_item list
 val command_current : Plugin_protocol.command_handle -> bool

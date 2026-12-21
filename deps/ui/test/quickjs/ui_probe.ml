@@ -611,6 +611,14 @@ let run path =
     (Plugin_host.popup_anchor_target "ui-probe" (Some "tool-7") = Some "plugin-toolbar-ui-probe-tool-7");
   check "overflow popup anchors to the plugins button"
     (Plugin_host.popup_anchor_target "ui-probe" (Some "tool-8") = Some "plugin-toolbar-plugins-manager");
+  Plugin_host.set_toolbar_limit 0;
+  let compact, hidden = Plugin_host.toolbar_groups () in
+  check "crowded titlebar retains all plugin actions in the menu"
+    (compact = [] && keys hidden = keys toolbar @ keys overflow
+     && Plugin_host.popup_anchor_target "ui-probe" None = Some "plugin-toolbar-plugins-manager");
+  Plugin_host.set_toolbar_limit 7;
+  check "roomier titlebar restores the previous buttons"
+    (keys (fst (Plugin_host.toolbar_groups ())) = keys toolbar);
   check "toolbar contribution registered"
     (List.exists (fun descriptor ->
        Plugin_protocol.chrome_key descriptor = "probe-toolbar"

@@ -303,6 +303,27 @@ await dismissPreview();
 const tabs = async () => (await nodes({})).filter(node => /^ws-\d+$/.test(node.identifier));
 const [journalTab] = await tabs();
 assert.ok(journalTab, 'The journal has a workspace tab');
+const middleClick = target => request('click', {target, button: 2});
+const closeSecondTab = async () => {
+  const openedTabs = await tabs();
+  assert.equal(openedTabs.length, 2, 'Middle-click opens exactly one workspace');
+  await request('wait');
+  await middleClick({identifier: openedTabs[1].identifier});
+  await until('middle-click to close the tab and restore the journal', async () =>
+    (await tabs()).length === 1 && (await nodes(link)).length);
+};
+await middleClick(link);
+await until('middle-click on a reference', async () => (await request('state')).page?.title === link.text);
+await closeSecondTab();
+await request('click', {target: {identifier: 'search-button'}});
+await request('wait');
+await request('type', {text: link.text});
+await request('wait', {cmdkQuery: link.text});
+const blockResult = await until('a matching block in search', async () =>
+  (await nodes({})).find(node => node.cmdkItemKey?.includes(saved.uuid)));
+await middleClick({cmdkItemKey: blockResult.cmdkItemKey});
+await until('middle-click on a search result', async () => (await request('state')).page?.uuid === saved.uuid);
+await closeSecondTab();
 await request('click', {target: link, modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl']});
 await until('the reference to open in a tab', async () => (await request('state')).page?.title === link.text);
 const opened = await tabs();
@@ -324,6 +345,25 @@ assert.deepEqual((await tabs()).map(tab => tab.rect), opened.map(tab => tab.rect
 assert.ok(opened[1].dataAttrs.includes('data-tooltip\x1f' + link.text),
   'The tab tooltip must carry the page title instead of its UUID');
 await until('the tab tooltip', async () => (await nodes({identifier: 'lui-tooltip'})).length);
+await request('navigate', {path: '#/page/A'});
+await until('a short page label', async () => (await tabs())[1]?.dataAttrs.includes('data-tooltip\x1fA'));
+await request('click', {target: {identifier: journalTab.identifier}});
+await until('the journal before zooming', async () => (await nodes(link)).length);
+await request('navigate', {path: '#/page/' + saved.uuid});
+await until('the zoomed block', async () => (await request('state')).page?.uuid === saved.uuid);
+await until('the zoomed workspace title', async () => (await tabs())[0].dataAttrs.includes('native semantic smoke'));
+await request('wait');
+await move((await tabs())[1], 0);
+await request('wait');
+await request('click', {target: {identifier: opened[1].identifier}});
+assert.equal((await tabs()).length, 2, 'A center click selects a short tab without closing it');
+await until('the short tab selected', async () => (await request('state')).route === '/page/A');
+await request('click', {target: {identifier: journalTab.identifier}});
+await until('the original zoom restored', async () => (await request('state')).page?.uuid === saved.uuid);
+await request('navigate', {path: '#/journals'});
+await until('journal after zoom', async () => !(await request('state')).page && (await nodes(link)).length);
+await move((await tabs())[1], 0);
+await request('wait');
 await request('click', {target: closeTab});
 await until('closing the tab to restore the journal', async () =>
   (await tabs()).length === 1 && (await nodes(link)).length);
