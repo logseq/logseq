@@ -321,3 +321,26 @@ let () =
           0
       in
       Fixtures.validate_graph env))
+
+let () =
+  if Util.is_main "test_property_basic.js" then
+  Fest.Promise.test "drag-select and delete text property blocks" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = Pw.eval_js env {|
+      (async () => {
+        const api = window.logseq.api
+        const page = await api.get_current_page()
+        await api.upsert_block_property(page.uuid, 'Highlights', ['Alpha', 'Beta', 'Gamma'],
+          {schema: {type: 'default', cardinality: 'many'}})
+      })()
+    |} in
+    let value title = Ls_locator.filter env ~has_text:title ".property-value-panel .pv-scalar" in
+    let* () = Pw.drag_to ~steps:16 (value "Beta") (value "Gamma") in
+    let* () = E2e_assert.have_count env ".property-value-panel .ls-block.selected" 2 in
+    let* () = Keyboard.backspace env in
+    let* () = E2e_assert.have_count env ".property-value-panel .property-block-container" 1 in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* _ = E2e_assert.is_visible_l (value "Alpha") in
+    let* () = E2e_assert.have_count env ".property-value-panel .property-block-container" 1 in
+    Fixtures.validate_graph env)
