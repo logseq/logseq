@@ -891,6 +891,67 @@ let test_import_block_keeps_existing_referenced_block_in_place () =
   check (tname ^ ": same-graph import does not move the referenced target")
     (parent_title () = Some (String "source parent"))
 
+let test_import_block_property_ref_points_inside_subtree () =
+  let tname = "import-block-property-ref-points-inside-subtree" in
+  let sibling_uuid = Db_test_util.gen_uuid () in
+  let original_data =
+    mmap
+      [ ( "properties",
+          mmap
+            [ ( "user.property/ref",
+                mmap [ "logseq.property/type", kw "node" ] ) ] )
+      ; ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", mmap [ "block/title", String "page1" ]
+                ; ( "blocks",
+                    Vector
+                      [ mmap
+                          [ "block/title", String "export"
+                          ; ( "build/children",
+                              Vector
+                                [ mmap
+                                    [ "block/title", String "child with ref"
+                                    ; ( "build/properties",
+                                        mmap
+                                          [ "user.property/ref", uuid_ref sibling_uuid ] ) ]
+                                ; mmap
+                                    [ "block/title", String "sibling target"
+                                    ; "block/uuid", Uuid sibling_uuid
+                                    ; "build/keep-uuid?", Bool true ] ] ) ]
+                      ; mmap [ "block/title", String "import" ] ] ) ] ] ) ]
+  in
+  let conn = create_conn_with_blocks original_data in
+  let conn2 =
+    create_conn_with_blocks
+      (mmap
+         [ ( "pages-and-blocks",
+             Vector
+               [ mmap
+                   [ "page", mmap [ "block/title", String "page2" ]
+                   ; "blocks", Vector [ mmap [ "block/title", String "import target" ] ] ] ] ) ])
+  in
+  ignore
+    (export_block_and_import_to_another_block tname conn conn2 (`Str "export")
+       "import target");
+  let target_count =
+    List.length
+      (List.of_seq
+         (datoms (db_of conn2) Avet ~a:"block/title" ~v:(String "sibling target") ()))
+  in
+  check (tname ^ ": import creates one referenced sibling") (target_count = 1);
+  match find_block_by_content (db_of conn2) "sibling target" with
+  | Some target ->
+      let parent_title =
+        match Ldb.ref_ent target "block/parent" with
+        | Some parent -> Ldb.value parent "block/title"
+        | None -> None
+      in
+      check (tname ^ ": referenced sibling stays inside the imported subtree")
+        (parent_title = Some (String "export"))
+  | None ->
+      check (tname ^ ": referenced sibling exists") false
+
 let test_import_block_with_different_ref_types () =
   let tname = "import-block-with-different-ref-types" in
   let page_uuid = Db_test_util.gen_uuid () in
@@ -3390,6 +3451,7 @@ let () = run "import-block-in-same-graph" test_import_block_in_same_graph
 let () = run "import-block-in-different-graph" test_import_block_in_different_graph
 let () = run "export-block-includes-child-blocks" test_export_block_includes_child_blocks
 let () = run "import-block-keeps-existing-referenced-block-in-place" test_import_block_keeps_existing_referenced_block_in_place
+let () = run "import-block-property-ref-points-inside-subtree" test_import_block_property_ref_points_inside_subtree
 let () = run "import-block-with-different-ref-types" test_import_block_with_different_ref_types
 let () = run "import-page-with-different-blocks" test_import_page_with_different_blocks
 let () = run "import-page-with-different-ref-types" test_import_page_with_different_ref_types

@@ -1735,6 +1735,33 @@ let remove_uuid_if_not_ref_given_uuids (ref_uuids : SSet.t) (m : BM.t) : BM.t =
       BM.put m "build/properties" (map_of_bm props')
   | None -> m
 
+(* Keep identity only for exported blocks referenced by content or property
+   values. Property references can point forward in the preorder tree, so the
+   initial export must carry every UUID before this pruning pass. *)
+let prune_unreferenced_block_uuids (blocks_export_v : value)
+    (include_uuid_set : string list) : value * string list =
+  let pvalue_uuids =
+    List.filter_map
+      (function Uuid u | String u -> Some u | _ -> None)
+      (coll_items (bm_get (bm_of_value blocks_export_v) "pvalue-uuids"))
+  in
+  let ref_uuids =
+    List.fold_left
+      (fun s u -> SSet.add u s)
+      SSet.empty (pvalue_uuids @ include_uuid_set)
+  in
+  let blocks_bm =
+    List.map bm_of_value
+      (coll_items (bm_get (bm_of_value blocks_export_v) "blocks"))
+  in
+  let blocks' =
+    List.map map_of_bm
+      (Sqlite_build.update_each_block blocks_bm
+         (remove_uuid_if_not_ref_given_uuids ref_uuids))
+  in
+  let m = bm_of_value blocks_export_v in
+  (map_of_bm (BM.put m "blocks" (Vector blocks')), pvalue_uuids)
+
 (* cljs pvalue-descendant? *)
 let pvalue_descendant (block : entity) : bool =
   let rec loop parent =
@@ -1769,32 +1796,14 @@ let build_page_export' ~epuuids (db : db) (eid : entity_id)
             { options with include_uuid_fn = always }
           else options))
   in
-  let pvalue_uuids =
-    List.filter_map
-      (function Uuid u | String u -> Some u | _ -> None)
-      (coll_items (bm_get (bm_of_value blocks_export_v) "pvalue-uuids"))
-  in
-  let blocks_export_v =
+  let blocks_export_v, pvalue_uuids =
     if options.handle_block_uuids then
-      let ref_uuids =
-        (* cljs (set/union (set pvalue-uuids)
-             (when (set? (:include-uuid-fn options)) (:include-uuid-fn options))) *)
-        List.fold_left
-          (fun s u -> SSet.add u s)
-          SSet.empty (pvalue_uuids @ options.include_uuid_set)
-      in
-      let blocks_bm =
-        List.map bm_of_value
-          (coll_items (bm_get (bm_of_value blocks_export_v) "blocks"))
-      in
-      let blocks' =
-        List.map map_of_bm
-          (Sqlite_build.update_each_block blocks_bm
-             (remove_uuid_if_not_ref_given_uuids ref_uuids))
-      in
-      let m = bm_of_value blocks_export_v in
-      map_of_bm (BM.put m "blocks" (Vector blocks'))
-    else blocks_export_v
+      prune_unreferenced_block_uuids blocks_export_v options.include_uuid_set
+    else
+      ( blocks_export_v
+      , List.filter_map
+          (function Uuid u | String u -> Some u | _ -> None)
+          (coll_items (bm_get (bm_of_value blocks_export_v) "pvalue-uuids")) )
   in
   let ontology_page_export =
     if (not options.ontology_page)
@@ -2014,31 +2023,52 @@ let build_block_export ~epuuids (db : db) (eid : entity_id) : value =
   let content_ref =
     build_content_ref_export ~epuuids db (nodes @ property_value_ents)
   in
-  let blocks_export =
-    build_blocks_export ~epuuids db nodes
-      { (default_export_options ()) with
-        include_uuid_fn = uuid_set_pred content_ref.content_ref_uuids
-      ; include_uuid_set = content_ref.content_ref_uuids
-      ; include_children = true
-      ; epuuids }
+  let blocks_export_v, pvalue_uuids =
+    prune_unreferenced_block_uuids
+      (map_of_bm
+         (build_blocks_export ~epuuids db nodes
+            { (default_export_options ()) with
+              include_uuid_fn = always
+            ; include_uuid_set = content_ref.content_ref_uuids
+            ; include_children = true
+            ; epuuids }))
+      content_ref.content_ref_uuids
   in
+  let pvalue_uuids = dedup_values_str pvalue_uuids in
+  let blocks_export = bm_of_value blocks_export_v in
   let exported_blocks = coll_items (bm_get blocks_export "blocks") in
   let root_node =
     match exported_blocks with
     | [ block ] -> bm_of_value block
     | _ -> fail "block export did not produce a single root block"
   in
-  let pvalue_uuids =
-    List.filter_map
-      (function Uuid u | String u -> Some u | _ -> None)
-      (coll_items (bm_get blocks_export "pvalue-uuids"))
-    |> dedup_values_str
-  in
   let ontology_export =
     map_of_bm (bm_dissoc blocks_export [ "blocks"; "pvalue-uuids" ])
   in
+  let exported_uuids =
+    (* The root UUID is rewritten to the destination block during block import,
+       so a referenced root still needs its shallow copy. Descendants keep
+       their UUIDs in the recursive export and must not be duplicated there. *)
+    let descendant_nodes = match nodes with _ :: rest -> rest | [] -> [] in
+    List.fold_left
+      (fun acc e ->
+        match uuid_of e with
+        | Some u -> SSet.add u acc
+        | None -> acc)
+      SSet.empty descendant_nodes
+  in
+  let outside_exported_subtree u = not (SSet.mem u exported_uuids) in
+  let external_pvalue_uuids = List.filter outside_exported_subtree pvalue_uuids in
+  let external_content_ref_ents =
+    List.filter
+      (fun e ->
+        match uuid_of e with
+        | Some u -> outside_exported_subtree u
+        | None -> true)
+      content_ref.content_ref_ents
+  in
   let uuid_block_export =
-    build_uuid_block_export ~epuuids db pvalue_uuids content_ref.content_ref_ents
+    build_uuid_block_export ~epuuids db external_pvalue_uuids external_content_ref_ents
       (default_export_options ())
   in
   let export =
