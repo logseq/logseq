@@ -840,6 +840,57 @@ let test_export_block_includes_child_blocks () =
   check (tname ^ ": recursive export imports child blocks")
     (imported_titles = [ "child" ])
 
+let test_import_block_keeps_existing_referenced_block_in_place () =
+  let tname = "import-block-keeps-existing-referenced-block-in-place" in
+  let target_uuid = Db_test_util.gen_uuid () in
+  let original_data =
+    mmap
+      [ ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", mmap [ "block/title", String "page1" ]
+                ; ( "blocks",
+                    Vector
+                      [ mmap
+                          [ "block/title", String "export"
+                          ; ( "build/children",
+                              Vector
+                                [ mmap
+                                    [ ( "block/title"
+                                      , String
+                                          ("child ref "
+                                           ^ Page_ref.to_page_ref target_uuid) ) ] ] ) ]
+                      ; mmap [ "block/title", String "import" ] ] ) ]
+            ; mmap
+                [ "page", mmap [ "block/title", String "page2" ]
+                ; ( "blocks",
+                    Vector
+                      [ mmap
+                          [ "block/title", String "source parent"
+                          ; ( "build/children",
+                              Vector
+                                [ mmap
+                                    [ "block/title", String "referenced target"
+                                    ; "block/uuid", Uuid target_uuid
+                                    ; "build/keep-uuid?", Bool true ] ] ) ] ]
+                    ) ] ] ) ]
+  in
+  let conn = create_conn_with_blocks original_data in
+  let parent_title () =
+    match find_block_by_content (db_of conn) "referenced target" with
+    | Some target -> (
+        match Ldb.ref_ent target "block/parent" with
+        | Some parent -> Ldb.value parent "block/title"
+        | None -> None)
+    | None -> None
+  in
+  check (tname ^ ": target starts nested")
+    (parent_title () = Some (String "source parent"));
+  ignore
+    (export_block_and_import_to_another_block tname conn conn (`Str "export") "import");
+  check (tname ^ ": same-graph import does not move the referenced target")
+    (parent_title () = Some (String "source parent"))
+
 let test_import_block_with_different_ref_types () =
   let tname = "import-block-with-different-ref-types" in
   let page_uuid = Db_test_util.gen_uuid () in
@@ -3338,6 +3389,7 @@ let () = run "merge-export-maps" test_merge_export_maps
 let () = run "import-block-in-same-graph" test_import_block_in_same_graph
 let () = run "import-block-in-different-graph" test_import_block_in_different_graph
 let () = run "export-block-includes-child-blocks" test_export_block_includes_child_blocks
+let () = run "import-block-keeps-existing-referenced-block-in-place" test_import_block_keeps_existing_referenced_block_in_place
 let () = run "import-block-with-different-ref-types" test_import_block_with_different_ref_types
 let () = run "import-page-with-different-blocks" test_import_page_with_different_blocks
 let () = run "import-page-with-different-ref-types" test_import_page_with_different_ref_types
