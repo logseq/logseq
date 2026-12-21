@@ -48,6 +48,8 @@
     "watch": "run-p gulp:watch ui:dune-watch ui:vite-watch app:serve css:watch",
     "release": "run-s gulp:build db-worker:build ui:build",
     "clean": "gulp clean",
+    "install:js-package-deps": "pnpm --dir deps/db-worker install --ignore-workspace --frozen-lockfile && pnpm --dir deps/ui install --ignore-workspace --frozen-lockfile",
+    "postinstall": "pnpm install:js-package-deps",
     "test": "run-s test:db-worker test:ui",
     "test:node-adapter": "pnpm --dir deps/db-sync run test:node-adapter",
     "style:lint": "stylelint \"resources/css/**/*.css\"",
