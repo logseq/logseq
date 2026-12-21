@@ -360,6 +360,10 @@ let ops : Ui_services.dom =
       (fun () -> Option.map el_of (Dom_ext.active_element ()))
   ; element_at =
       (fun x y -> Option.map el_of (!Platform.dom_target_at x y))
+  ; center_x = (fun el -> !Platform.center_x (int_of_float (jnum "node-id" (token_el el))))
+  ; text_selection = (fun at -> !Platform.text_selection at)
+  ; select_all_text = (fun () -> !Platform.select_all_text ())
+  ; clear_text_selection = (fun () -> !Platform.clear_text_selection ())
   ; doc_root = (fun () -> el_of Dom_ext.document_el)
   ; body = (fun () -> el_of Dom_ext.document_el)
   ; viewport_width = Host.inner_width

@@ -166,6 +166,18 @@ val text_layout : ?display_only:bool -> t -> int -> Lui_scene.rect -> string -> 
 val is_title_flow : Lui_store.t -> int -> bool
 val input_layout : ?folding:Native_code_folding.t -> ?display_only:bool -> t -> int -> Lui_scene.rect -> string -> input_layout
 val input_caret : t -> input_layout -> int -> Lui_scene.rect
+type read_selection = private {
+  node : int;
+  displayed : string;
+  anchor : int;
+  head : int;
+}
+val read_press : t -> int -> Lui_scene.rect -> x:float -> y:float -> read_selection option
+val read_move :
+  t -> (int -> Lui_scene.rect) -> read_selection -> x:float -> y:float -> read_selection option
+val read_select_all : read_selection -> read_selection
+val read_text : ?at:(float * float) -> t -> (int -> Lui_scene.rect) -> read_selection -> string option
+val read_highlight : t -> Lui_scene.rect -> read_selection -> Lui_scene.op list
 val parse_len : string -> float option
 val create_with_coverage : coverage:(unit -> Host_platform.display_coverage) -> scene:(unit -> Lui_scene.t) -> scale:(unit -> float) -> store:(unit -> Lui_store.t) -> t
 val inherited_str : Lui_store.t -> int -> string -> string option

@@ -138,6 +138,28 @@ external active_element_js : Js.Json.t option = "activeElement"
 external element_at_js : float -> float -> Js.Json.t option =
   "elementFromPoint" [@@mel.scope "document"] [@@mel.return nullable]
 
+external get_selection : unit -> Js.Json.t = "getSelection" [@@mel.scope "window"]
+let text_selection at =
+  let selection = get_selection () in
+  let contains : Js.Json.t -> float -> float -> bool = [%mel.raw {|
+    (selection, x, y) => Array.from(selection.getRangeAt(0).getClientRects())
+      .some(r => x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+  |}] in
+  if j_bool selection "isCollapsed" then None
+  else match at with
+    | Some (x,y) when not (contains selection x y) -> None
+    | _ -> Some (Js.String.make selection)
+
+let select_all_text : unit -> unit = [%mel.raw {|
+  () => {
+    const selection = window.getSelection();
+    const title = selection.anchorNode?.parentElement?.closest('.block-title-wrap, .block-body');
+    if (title) selection.selectAllChildren(title);
+  }
+|}]
+
+external clear_selection : Js.Json.t -> unit = "removeAllRanges" [@@mel.send]
+
 external confirm_js : string -> bool = "confirm" [@@mel.scope "window"]
 
 external add_window_listener_js : string -> (Js.Json.t -> unit) -> unit
@@ -550,6 +572,10 @@ let ops : Ui_services.dom =
         match element_at_js x y with
         | Some e when node_type e = 1. -> Some (el_of e)
         | _ -> None)
+  ; center_x = (fun el -> let x, _, w, _ = el.Ui_services.rect () in x +. w /. 2.)
+  ; text_selection
+  ; select_all_text
+  ; clear_text_selection = (fun () -> clear_selection (get_selection ()))
   ; body = (fun () -> el_of body_js)
   ; viewport_height = (fun () -> inner_height_js)
   ; document_visible = (fun () -> visibility_state = "visible")

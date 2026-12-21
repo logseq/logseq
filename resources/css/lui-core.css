@@ -1730,6 +1730,11 @@ a.page-title {
   user-select: none;
 }
 
+/* A drag can start on a previously selected row before its highlight clears. */
+.ls-block .block-content :is(.block-title-wrap, .block-body) {
+  user-select: text;
+}
+
 /* Nesting tint for sidebar/inset blocks */
 
 .color-level .color-level {
