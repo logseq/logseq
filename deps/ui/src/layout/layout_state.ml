@@ -99,11 +99,11 @@ let capture_scrolls st =
   let l3 = List.fold_left read l2 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating) in
   if l3 != layout then Runtime.signal_set st.layout l3
 
-let apply st (f : L.t -> L.t) =
+let apply ?(save = persist) st (f : L.t -> L.t) =
   capture_scrolls st;
   let before = (L.active (Runtime.signal_get st.layout)).L.focus in
   Runtime.signal_set st.layout (f (Runtime.signal_get st.layout));
-  persist st;
+  save st;
   (* focus-follow: a newly focused strip card scrolls itself into view *)
   let layout = Runtime.signal_get st.layout in
   let now = (L.active layout).L.focus in
@@ -176,9 +176,9 @@ let sync_pane_from_route st (r : Model.route) =
         let mid = main_leaf_id layout in
         (match L.find_leaf_in layout mid with
          | Some leaf when leaf.L.payload <> payload ->
-             (* route-driven navigation pushes history — the main pane
-                is where most reference clicking happens *)
-             apply st (fun l -> L.navigate l mid payload)
+             (* Restore follows the saved main pane even when the URL is
+                newer. Persist navigation before a reload can revert it. *)
+             apply ~save:flush_persist st (fun l -> L.navigate l mid payload)
          | _ -> ())
     | None -> ()
   end
