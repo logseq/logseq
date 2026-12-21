@@ -346,17 +346,15 @@ and retry_focus () =
        | Some _ | None -> ());
     schedule_focus_retry (retry_delay_ms !focus_attempts)
   end
-  else if waiting_for_click then (
-    if !focus_attempts = 50 then
-      Ui_services.log_error "initial click position unavailable; input remains queued until geometry arrives or editing is cancelled")
   else (
+    (* Geometry may never arrive after a remount. Keep the model caret
+       and release the queue, including clicks targeting other blocks. *)
     S.pending_focus := None;
     focus_attempts := 0;
     last_focus_emitted := None;
-    (* one line per exhausted arm — never mounting is a bug worth
-       seeing, just not 50 PERF lines per click *)
     Ui_services.log_error
-      {js|focus retry budget exhausted — editor sink never mounted|js};
+      (if waiting_for_click then "initial click position unavailable; keeping the current caret"
+       else {js|focus retry budget exhausted — editor sink never mounted|js});
     drain_pending_focus_actions ())
 
 and schedule_focus_retry delay =
@@ -1221,8 +1219,8 @@ let optimistic_structure_edit ?owner ?(before_publish = fun () -> ()) transform 
 
 (* The worker knows the graph hierarchy, not the UI's focused root. *)
 let within_focused_root ~outdent uuid =
-  match Runtime.route () with
-  | Model.Block_zoom root ->
+  match focused_outliner_root (S.interaction_scope ()) with
+  | Some root ->
       uuid <> root
       && (not outdent
           || match S.find_parent uuid with
@@ -1569,6 +1567,11 @@ let split_at_cursor uuid =
           | Some scope -> scope new_uuid
           | None -> source_scope in
         let submit_on_enter = Option.is_some successor_scope in
+        let expand_parent =
+          if focused_root && submit_on_enter && S.effective_collapsed ~scope:e.scope b then (
+            S.set_collapsed ~scope:e.scope uuid false;
+            [Ops.collapse_expand [uuid, false]])
+          else [] in
         mark "prelude";
         let opts = Ops.history_opts ~opts:(Ops.op_opts "insert-blocks")
             ~before:(S.consume_history_before_editing e)
@@ -1598,7 +1601,7 @@ let split_at_cursor uuid =
           let* source_ops = prepare_source in
           let* next = prepare_next in
           let* response = Ops.submit_result ~current context opts
-            (source_ops @ [Ops.insert_blocks [next] insert_target ~sibling]
+            (source_ops @ expand_parent @ [Ops.insert_blocks [next] insert_target ~sibling]
             @ if above then [ Ops.move_blocks [ insert_target ] new_uuid ~sibling:true ] else []) in
           (* Field editors live outside the optimistic page splice. Mount the
              successor before refocusing, without waiting for a journal refresh. *)
@@ -4384,11 +4387,10 @@ let move_boundary ~horizontal ~up ~caret origin =
   | `Control (owner, id) -> adjacent owner (function N.Control c -> c.id = id | _ -> false)
   | `Page owner -> Option.bind (N.edge owner ~up) visit
   | `Block (scope, uuid) ->
-      match S.block_source scope with
-      | Some {source_kind = S.Field_editor; _} ->
-          Option.bind (N.field_owner scope) (fun owner ->
-            adjacent owner (function N.Field f -> f.scope = scope && f.uuid = uuid | _ -> false))
-      | _ ->
+      match N.field_owner scope with
+      | Some owner ->
+          adjacent owner (function N.Field f -> f.scope = scope && f.uuid = uuid | _ -> false)
+      | None ->
           match if up then None else N.edge (Jump_state.owner ~scope ~container:uuid) ~up with
           | Some stop -> visit stop
           | None -> neighbor ~scope uuid

@@ -72,17 +72,18 @@ static OSStatus pressed(EventHandlerCallRef next, EventRef event, void *context)
 
 /* Positive requests encode the modifier mask and virtual key. Zero
    suspends the chord for recording. A negative request disables it. */
-static bool set_chord(int requested) {
-  if (requested == chord) return true;
+static OSStatus set_chord(int requested) {
+  if (requested == chord) return noErr;
   EventHotKeyRef replacement = NULL;
   if (requested > 0) {
     int mask = requested >> 8;
     UInt32 modifiers = ((mask & 1) ? cmdKey : 0) | ((mask & 2) ? controlKey : 0) |
                        ((mask & 4) ? optionKey : 0) | ((mask & 8) ? shiftKey : 0);
     EventHotKeyID identifier = {signature, generation + 1};
-    if (RegisterEventHotKey(requested & 255, modifiers, identifier,
-                            GetApplicationEventTarget(), kEventHotKeyExclusive,
-                            &replacement) != noErr) return false;
+    OSStatus status = RegisterEventHotKey(requested & 255, modifiers, identifier,
+                                          GetApplicationEventTarget(), kEventHotKeyExclusive,
+                                          &replacement);
+    if (status != noErr) return status;
     last_chord = requested;
   }
   if (binding) UnregisterEventHotKey(binding);
@@ -90,13 +91,15 @@ static bool set_chord(int requested) {
   chord = requested;
   generation++;
   held = false;
-  return true;
+  return noErr;
 }
 
 static CFDataRef configure(CFMessagePortRef port, SInt32 request, CFDataRef data, void *info) {
-  UInt8 ok = set_chord(request);
+  OSStatus status = set_chord(request);
+  UInt8 ok = status == noErr;
   if (!ok && !binding && last_chord) set_chord(last_chord);
   if (request < 0) QuitEventLoop(GetMainEventLoop());
+  if (!ok) return CFDataCreate(NULL, (const UInt8 *)&status, sizeof(status));
   return CFDataCreate(NULL, &ok, 1);
 }
 
@@ -124,7 +127,7 @@ int main(int argc, char **argv) {
                  ((saved >> 8) & 7) != 0 && (saved & 255) < 128;
     fclose(file);
     if (!valid) return 2;
-    if (!set_chord(saved)) fprintf(stderr, "Quick Capture shortcut is unavailable\n");
+    if (set_chord(saved) != noErr) fprintf(stderr, "Quick Capture shortcut is unavailable\n");
   }
   while (chord >= 0) {
     EventRef event;

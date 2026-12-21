@@ -134,6 +134,17 @@ let wal_cleaned path =
   (not (Sys.file_exists wal))
   || (Unix.stat wal).Unix.st_size = 0
 
+let with_checkpoint_timers f =
+  let timers = ref [] in
+  let timer () = { Native_test_hooks.cancelled = false } in
+  Native_test_hooks.install_timers
+    ~set_timeout:(fun ms callback ->
+      let handle = timer () in
+      if ms = 2000 then timers := (handle, callback) :: !timers;
+      handle)
+    ~set_interval:(fun _ _ -> timer ());
+  Fun.protect ~finally:Native_test_hooks.restore_timers (fun () -> f timers)
+
 (* wire a sql file at <db_dir repo>/<path> and return expected bytes.
    For the real client-ops path the already-open client-ops conn is used:
    it holds locking_mode=exclusive, so a second Sqlite.open_db would BUSY.
@@ -336,6 +347,40 @@ let test_db_wal_synchronous_normal () =
         (pragma_value search_db "synchronous" = "1");
       check "client-ops synchronous=NORMAL"
         (pragma_value ops_db "synchronous" = "1"))
+
+let test_live_graph_wal_checkpoint_debounces_and_close_cancels () =
+  with_repo_env (fun () ->
+    with_checkpoint_timers (fun timers ->
+      let repo = "live-wal-checkpoint" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+      let conn = Option.get (Worker_state.datascript_conn repo) in
+      let add_block title =
+        ignore (transact_conn conn
+          [ Add (Temp_id "wal-block", "block/uuid", Uuid (Uuid_gen.uuid ()))
+          ; Add (Temp_id "wal-block", "block/name", String title)
+          ; Add (Temp_id "wal-block", "block/title", String title) ])
+      in
+      let latest () =
+        match !timers with
+        | timer :: _ -> timer
+        | [] -> Alcotest.fail "expected a 2s idle WAL checkpoint"
+      in
+      let first, stale = latest () in
+      add_block "debounced";
+      let current, checkpoint = latest () in
+      check "a later commit replaces the idle checkpoint"
+        (first.cancelled && not current.cancelled);
+      let path = Endpoint_lifecycle.db_path repo in
+      stale ();
+      check "a superseded callback leaves the WAL intact" (not (wal_cleaned path));
+      checkpoint ();
+      check "the current checkpoint truncates the WAL" (wal_cleaned path);
+      add_block "pending";
+      let pending, _ = latest () in
+      check "a new write schedules another checkpoint"
+        (pending != current && not pending.cancelled);
+      Endpoint_lifecycle.close_db_aux repo;
+      check "close cancels the pending checkpoint" pending.cancelled))
 
 let test_graph_import_reserves_a_fresh_target () =
   with_repo_env (fun () ->
@@ -669,6 +714,23 @@ let test_download_graph_by_id_cleans_on_failure () =
       check "rows file removed on failure"
         (not (Sys.file_exists (Sync_download.import_rows_path repo))))
 
+let test_snapshot_candidate_does_not_schedule_wal_checkpoint () =
+  let with_temp_db f =
+    let db = await (Sync_download.create_import_rows_db "snapshot-checkpoint") in
+    Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () -> f db)
+  in
+  with_checkpoint_timers (fun timers ->
+    with_temp_db (fun rows ->
+      let snapshot = Db_test_util.create_conn_bare () in
+      ignore (transact_conn snapshot
+        (Sqlite_create_graph.initial_tx_data ~db:(Conn.db snapshot)
+           ~config_content:Templates.config_edn ()));
+      ignore (Datascript.store ~storage:(Graph_store.storage rows) (Conn.db snapshot));
+      with_temp_db (fun candidate ->
+        ignore (await (Sync_download.build_downloaded_graph
+          "0180a55d-0000-7000-0000-0000000000aa" false Wire.Nil rows candidate))));
+    check "temporary snapshot has no idle checkpoint" (!timers = []))
+
 let test_redownload_preserves_existing_graph failure () =
   with_repo_env (fun () ->
       let interrupted = failure = `Interrupted in
@@ -962,6 +1024,8 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
       Sync_deps.fetch_json := Some (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
           if url = base ^ "/sync/" ^ graph_id ^ "/snapshot/download" then
             Db_worker_effect.pure (Wire.kw_map [ "t", Wire.Int 2; "url", Wire.String (base ^ "/fixture") ])
+          else if url = base ^ "/sync/" ^ graph_id ^ "/checksum/verify" then
+            Db_worker_effect.pure (Wire.kw_map [ "t", Wire.Int 1; "checksum", Wire.String digest ])
           else begin
             incr receipt_requests;
             let expected = List.sort_uniq String.compare [ accepted_id; queued_id; split_id; fragment_id ] in
@@ -1767,6 +1831,9 @@ let cases : unit Alcotest.test_case list =
       `Quick test_client_ops_cleanup_timer_lifecycle
   ; Alcotest.test_case "db-wal-synchronous-normal-test" `Quick
       test_db_wal_synchronous_normal
+  ; Alcotest.test_case
+      "live-graph-wal-checkpoint-debounces-and-close-cancels" `Quick
+      test_live_graph_wal_checkpoint_debounces_and_close_cancels
   ; Alcotest.test_case "graph-import-reserves-a-fresh-target" `Quick
       test_graph_import_reserves_a_fresh_target
   ; Alcotest.test_case "binary-import-requires-graph-root" `Quick
@@ -1791,6 +1858,9 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "db-sync-download-graph-by-id-cleans-temp-pool-on-failure-test"
       `Quick test_download_graph_by_id_cleans_on_failure
+  ; Alcotest.test_case
+      "snapshot-candidate-does-not-schedule-wal-checkpoint" `Quick
+      test_snapshot_candidate_does_not_schedule_wal_checkpoint
   ; Alcotest.test_case "interrupted-redownload-keeps-existing-graph" `Quick
       (test_redownload_preserves_existing_graph `Interrupted)
   ; Alcotest.test_case "failed-snapshot-decryption-keeps-existing-graph" `Quick

@@ -759,18 +759,8 @@ let new_property_btn ?(hosted_in_dialog = false) (ctx : V.ctx) ~for_class ~owner
 
 (* ---------- block area ---------- *)
 
-let block_key uuid = "block:" ^ uuid
-
-(* The property area supplies positioned values and display rows.
-   Drop icon/query/class-properties from the panel — master shows the
-   icon as the block bullet only, never as an Icon property row. *)
-let block_fetch uuid (publish : S.area_data -> unit) : unit Js.Promise.t =
-  let* block_w = D.block_render_data ~show_hidden:(S.show_empty_enabled uuid) uuid in
-  publish (S.area_data_of_block_wire block_w);
-  Js.Promise.resolve ()
-
-let block_data context uuid =
-  S.area context ~key:(block_key uuid) ~fetch:(block_fetch uuid)
+let block_key = S.block_key
+let block_data = S.block_data
 
 let block_state context uuid = (block_data context uuid).a_state
 

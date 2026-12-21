@@ -1086,6 +1086,7 @@
  :keymap/press-a-global-shortcut "Press the new global shortcut"
  :keymap/press-a-shortcut "Press a shortcut"
  :keymap/press-keys-to-filter "Press keys to filter"
+ :keymap/quick-capture-shortcut-in-use "{1} is already in use, possibly by another app. Change the Global Quick Add shortcut in Logseq Settings → Shortcuts."
  :keymap/reassign "Reassign"
  :keymap/reassign-tooltip "Remove from the other action and assign here"
  :keymap/reassigned-from "Reassigned from {1}"

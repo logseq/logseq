@@ -255,13 +255,13 @@ let pointerdown ev =
     (* a press inside the editing surface is a text-selection gesture,
        not a block-range one *)
     && closest
-         ".block-editor,.block-control-wrap,.ui-fenced-code-editor,button,input,textarea,select,a,[contenteditable],[data-keep-selection],[data-ref]"
+         ".block-editor,.block-control-wrap,.ui-fenced-code-editor,button:not([data-field-editor-scope]),input,textarea,select,a,[contenteditable],[data-keep-selection],[data-ref]"
          ev.Ui_services.target
        = None
   then
     match closest ".ls-block" ev.target with
     | Some block ->
-        let origin = if closest ".block-title-wrap,.block-body" ev.target <> None
+        let origin = if closest ".block-title-wrap,.block-body,[data-field-editor-scope]" ev.target <> None
           then Title else Row in
         press := Some (origin, ev.x, ev.y);
         arm ev origin block
