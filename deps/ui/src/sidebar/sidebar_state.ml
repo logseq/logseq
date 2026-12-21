@@ -310,7 +310,9 @@ let fraction_of_storage ~key ~default =
       let s = Ui_services.storage_unquote s |> String.trim in
       match Float.of_string_opt s with
       | Some f when f > 0. && f < 1. -> f
-      | _ -> default)
+      | _ ->
+          Toast.warning (I18n.tf "settings.preference/invalid-ignored" [ key ]);
+          default)
   | None -> default
 
 let store_fraction key f =
@@ -1759,7 +1761,17 @@ let init (ms : Model.t Signal.signal) : t =
             Signal.state owner
               (match Ui_services.storage_get left_width_key with
                | None -> left_width_default
-               | Some value -> Float.of_string (Ui_services.storage_unquote value))
+               | Some value -> (
+                   match Float.of_string_opt (Ui_services.storage_unquote value) with
+                   | Some width
+                     when width >= float left_width_min
+                          && width <= float left_width_max ->
+                       width
+                   | _ ->
+                       Toast.warning
+                         (I18n.tf "settings.preference/invalid-ignored"
+                            [ left_width_key ]);
+                       left_width_default))
         ; right_fraction =
             Signal.state owner
               (fraction_of_storage ~key:"ls-right-sidebar-width"

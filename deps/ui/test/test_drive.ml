@@ -862,9 +862,12 @@ let test_toasts () =
               match M.string_prop n "text" with
               | Some "Saved" -> true
               | _ -> false)));
-  (* Toast_push allocates the id from toast_next, ignoring the pushed
-     record's own toast_id -- the first toast is always id 0 *)
-  send (Action.Toast_dismiss 0);
+  let toast_id =
+    match (Lui_app.model (s ()).S.app).Model.toasts with
+    | toast :: _ -> toast.Model.toast_id
+    | [] -> -1
+  in
+  send (Action.Toast_dismiss toast_id);
   check "toast dismissed"
     (find_where (fun n -> n.M.kind = "toast") = [])
 

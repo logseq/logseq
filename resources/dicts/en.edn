@@ -1949,6 +1949,8 @@
  :settings.general/theme-light "Light"
  :settings.general/theme-system "System"
 
+ :settings.preference/invalid-ignored "The stored preference \"{1}\" is invalid and was ignored."
+
  :settings.sync-server/clear-success "Sync server URL cleared. Using official Logseq Sync."
  :settings.sync-server/reset "Reset to default"
  :settings.sync-server/save-success "Sync server URL saved."

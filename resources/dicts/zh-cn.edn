@@ -1942,6 +1942,8 @@
  :settings.general/theme-light "浅色模式"
  :settings.general/theme-system "跟随系统"
 
+ :settings.preference/invalid-ignored "存储的偏好设置“{1}”无效，已忽略。"
+
  :settings.sync-server/clear-success "已清除同步服务器 URL。将使用官方 Logseq Sync。"
  :settings.sync-server/reset "恢复默认值"
  :settings.sync-server/save-success "已保存同步服务器 URL。"

@@ -247,14 +247,11 @@ let show_brackets_rendering ~registry ~profile =
         (is_page_alias "Atlas alias" && is_page_alias "UUID alias");
       check "Show brackets on retains reference link identities"
         (reference_link_ids () = link_ids);
-      check "Show brackets rejects a non-boolean graph setting"
-        (try
-           ignore (Lui_app.send session.S.app
-             (Action.Graph_config_loaded
-               (repo, Wire.Map [Wire.kw "ui/show-brackets?", Wire.String "false"])));
-           S.flush session;
-           false
-         with Invalid_argument _ -> true))
+      ignore (Lui_app.send session.S.app
+        (Action.Graph_config_loaded
+          (repo, Wire.Map [Wire.kw "ui/show-brackets?", Wire.String "false"])));
+      S.flush session;
+      check_brackets 12 "Show brackets ignores a non-boolean graph setting")
 
 let settings_config ~registry ~profile ~finish =
   let previous_settings = !Settings_state.st and previous_model = !Runtime.read_model
@@ -3589,24 +3586,46 @@ let run_views ~registry ~profile ~finish =
     Runtime.worker:=previous_worker;Runtime.read_model:=previous_model
   in
   let config_boot_check done_ =
-    let previous_worker = !Runtime.worker and previous_published = !Sdk_config.published_config in
-    let requests=ref [] in
+    let previous_worker = !Runtime.worker and previous_published = !Sdk_config.published_config
+    and previous_send = !Runtime.app_send in
+    let requests=ref [] and error_toasts=ref 0 in
+    Runtime.app_send:=(fun action ->
+      (match action with
+       | Action.Toast_push {Model.toast_kind="error";_} -> incr error_toasts
+       | _ -> ());
+      previous_send action);
+    let configs =
+      [ "malformed-config-fixture", "[:invalid-config]"
+      ; "calendar-config-fixture", "{:start-of-week 0}" ]
+    in
     Sdk_config.published_config:=None;
     Runtime.worker:=Some {Worker_client.invoke_fn=(fun method_ args ->
       requests:=(method_,args)::!requests;
-      Js.Promise.resolve (match method_ with
-        | "thread-api/get-file-content" -> Wire.String "{:start-of-week 0}"
-        | "thread-api/create-or-open-db" -> Wire.Map [Wire.kw "schema",Wire.Map []]
+      Js.Promise.resolve (match method_,args with
+        | "thread-api/get-file-content",[Wire.String repo;Wire.String "logseq/config.edn"] ->
+            Wire.String (List.assoc repo configs)
+        | "thread-api/create-or-open-db",_ -> Wire.Map [Wire.kw "schema",Wire.Map []]
         | _ -> failwith ("Unexpected config boot request: " ^ method_)));
       on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
-    ignore (Js.Promise.then_ (fun config ->
-      check "Graph opening loads its own calendar configuration"
-        (Wire.get config "start-of-week"=Some (Wire.Int 0));
-      check "Graph config is read from the opened repo"
-        (List.exists (fun (name,args) -> name="thread-api/get-file-content"
-          && args=[Wire.String "calendar-config-fixture";Wire.String "logseq/config.edn"]) !requests);
-      Runtime.worker:=previous_worker;Sdk_config.published_config:=previous_published;
-      done_ ();Js.Promise.resolve ()) (Graph.open_graph "calendar-config-fixture"))
+    let open_case repo next =
+      Js.Promise.then_ next (Graph.open_graph repo)
+    in
+    ignore (Js.Promise.then_ (fun malformed ->
+      check "A malformed graph config does not prevent graph startup"
+        (Wire.get malformed "start-of-week"=None);
+      check "A malformed graph config reports a user-facing error" (!error_toasts > 0);
+      Runtime.app_send:=previous_send;
+      Runtime.send Action.Toasts_clear;
+      ignore (open_case "calendar-config-fixture" (fun config ->
+        check "Graph opening loads its own calendar configuration"
+          (Wire.get config "start-of-week"=Some (Wire.Int 0));
+        check "Graph config is read from the opened repo"
+          (List.exists (fun (name,args) -> name="thread-api/get-file-content"
+            && args=[Wire.String "calendar-config-fixture";Wire.String "logseq/config.edn"]) !requests);
+        Runtime.worker:=previous_worker;Sdk_config.published_config:=previous_published;
+        Runtime.app_send:=previous_send;
+        done_ ();Js.Promise.resolve ()));
+      Js.Promise.resolve ()) (Graph.open_graph "malformed-config-fixture"))
   in
   let config_save_check done_ =
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model

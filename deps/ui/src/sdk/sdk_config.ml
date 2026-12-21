@@ -120,8 +120,9 @@ let optional_map entries_spec = function
   | _ -> false
 
 let command_tuple = function
-  | Wire.Array [ Wire.String _; Wire.String _ ] -> true
-  | Wire.Array [ Wire.String _; Wire.Array values ] -> List.for_all is_some values
+  | Wire.Array (Wire.String _ :: Wire.String _ :: rest) -> List.length rest <= 3
+  | Wire.Array (Wire.String _ :: Wire.Array values :: rest) ->
+      List.length rest <= 3 && List.for_all is_some values
   | _ -> false
 
 let duplicate_key value =
@@ -149,84 +150,92 @@ let duplicate_key value =
   in
   walk value
 
+let schema_week_day = function
+  | Wire.Int day -> day >= 0 && day <= 6
+  | Wire.Int64 day -> day >= Int64.zero && day <= Int64.of_int 6
+  | _ -> false
+
+let config_schema_rules =
+  [ ("meta/version", is_int, "an integer")
+  ; ("ui/enable-tooltip?", is_bool, "a boolean")
+  ; ("ui/show-brackets?", is_bool, "a boolean")
+  ; ("feature/enable-search-remove-accents?", is_bool, "a boolean")
+  ; ("feature/markdown-mirror?", is_bool, "a boolean")
+  ; ("feature/enable-flashcards?", is_bool, "a boolean")
+  ; ("feature/disable-scheduled-and-deadline-query?", is_bool, "a boolean")
+  ; ("scheduled/future-days", is_int, "an integer")
+  ; ("start-of-week", schema_week_day, "an integer between zero and six")
+  ; ("custom-css-url", is_string, "a string")
+  ; ("custom-js-url", is_string, "a string")
+  ; ("export/bullet-indentation", enum_keyword [ "eight-spaces"; "four-spaces"; "two-spaces"; "tab" ],
+     "one of :eight-spaces, :four-spaces, :two-spaces, or :tab")
+  ; ("publishing/all-pages-public?", is_bool, "a boolean")
+  ; ("default-home",
+     optional_map
+       [ ("page", is_string)
+       ; ("sidebar", string_or_string_vector) ],
+     "a valid default-home map")
+  ; ("shortcuts", map_of is_keyword string_or_false_or_string_vector,
+     "a keyword map of shortcut strings, false, or string vectors")
+  ; ("shortcut/doc-mode-enter-for-new-block?", is_bool, "a boolean")
+  ; ("block/title-max-length", is_int, "an integer")
+  ; ("ui/show-command-doc?", is_bool, "a boolean")
+  ; ("ui/show-empty-bullets?", is_bool, "a boolean")
+  ; ("ui/show-full-blocks?", is_bool, "a boolean")
+  ; ("ui/hide-empty-properties?", is_bool, "a boolean")
+  ; ("ui/auto-expand-block-refs?", is_bool, "a boolean")
+  ; ("query/views", map_of is_keyword is_sequential,
+     "a keyword map of sequential queries")
+  ; ("query/result-transforms", map_of is_keyword is_sequential,
+     "a keyword map of sequential transforms")
+  ; ("default-queries",
+     optional_map [ ("journals", vector_all is_map) ],
+     "a valid default-queries map")
+  ; ("commands", vector_all command_tuple,
+     "a vector of [label command] tuples")
+  ; ("outliner/block-title-collapse-enabled?", is_bool, "a boolean")
+  ; ("macros", map_of string_or_keyword is_string,
+     "a string/keyword map of macro strings")
+  ; ("ref/default-open-blocks-level", is_int, "an integer")
+  ; ("mobile/photo",
+     optional_map
+       [ ("allow-editing?", is_bool)
+       ; ("quality", is_int) ],
+     "a valid mobile photo map")
+  ; ("mobile",
+     optional_map
+       [ ("gestures/disabled-in-block-with-tags", vector_all is_string) ],
+     "a valid mobile map")
+  ; ("editor/extra-codemirror-options", is_map, "a map")
+  ; ("editor/logical-outdenting?", is_bool, "a boolean")
+  ; ("editor/preferred-pasting-file?", is_bool, "a boolean")
+  ; ("quick-capture-templates",
+     optional_map [ ("text", is_string); ("media", is_string) ],
+     "a valid quick-capture-templates map")
+  ; ("quick-capture-options",
+     optional_map
+       [ ("insert-today?", is_bool)
+       ; ("redirect-page?", is_bool)
+       ; ("default-page", is_string)
+       ; ("prettify-url?", is_bool) ],
+     "a valid quick-capture-options map") ]
+
 let config_schema_errors entries =
-  let week_day = function
-    | Wire.Int day -> day >= 0 && day <= 6
-    | Wire.Int64 day -> day >= Int64.zero && day <= Int64.of_int 6
-    | _ -> false
-  in
-  let rules =
-    [ ("meta/version", is_int, "an integer")
-    ; ("ui/enable-tooltip?", is_bool, "a boolean")
-    ; ("ui/show-brackets?", is_bool, "a boolean")
-    ; ("feature/enable-search-remove-accents?", is_bool, "a boolean")
-    ; ("feature/markdown-mirror?", is_bool, "a boolean")
-    ; ("feature/enable-flashcards?", is_bool, "a boolean")
-    ; ("feature/disable-scheduled-and-deadline-query?", is_bool, "a boolean")
-    ; ("scheduled/future-days", is_int, "an integer")
-    ; ("start-of-week", week_day, "an integer between zero and six")
-    ; ("custom-css-url", is_string, "a string")
-    ; ("custom-js-url", is_string, "a string")
-    ; ("export/bullet-indentation", enum_keyword [ "eight-spaces"; "four-spaces"; "two-spaces"; "tab" ],
-       "one of :eight-spaces, :four-spaces, :two-spaces, or :tab")
-    ; ("publishing/all-pages-public?", is_bool, "a boolean")
-    ; ("default-home",
-       optional_map
-         [ ("page", is_string)
-         ; ("sidebar", string_or_string_vector) ],
-       "a valid default-home map")
-    ; ("shortcuts", map_of is_keyword string_or_false_or_string_vector,
-       "a keyword map of shortcut strings, false, or string vectors")
-    ; ("shortcut/doc-mode-enter-for-new-block?", is_bool, "a boolean")
-    ; ("block/title-max-length", is_int, "an integer")
-    ; ("ui/show-command-doc?", is_bool, "a boolean")
-    ; ("ui/show-empty-bullets?", is_bool, "a boolean")
-    ; ("ui/show-full-blocks?", is_bool, "a boolean")
-    ; ("ui/hide-empty-properties?", is_bool, "a boolean")
-    ; ("ui/auto-expand-block-refs?", is_bool, "a boolean")
-    ; ("query/views", map_of is_keyword is_sequential,
-       "a keyword map of sequential queries")
-    ; ("query/result-transforms", map_of is_keyword is_sequential,
-       "a keyword map of sequential transforms")
-    ; ("default-queries",
-       optional_map [ ("journals", vector_all is_map) ],
-       "a valid default-queries map")
-    ; ("commands", vector_all command_tuple,
-       "a vector of [label command] tuples")
-    ; ("outliner/block-title-collapse-enabled?", is_bool, "a boolean")
-    ; ("macros", map_of string_or_keyword is_string,
-       "a string/keyword map of macro strings")
-    ; ("ref/default-open-blocks-level", is_int, "an integer")
-    ; ("mobile/photo",
-       optional_map
-         [ ("allow-editing?", is_bool)
-         ; ("quality", is_int) ],
-       "a valid mobile photo map")
-    ; ("mobile",
-       optional_map
-         [ ("gestures/disabled-in-block-with-tags", vector_all is_string) ],
-       "a valid mobile map")
-    ; ("editor/extra-codemirror-options", is_map, "a map")
-    ; ("editor/logical-outdenting?", is_bool, "a boolean")
-    ; ("editor/preferred-pasting-file?", is_bool, "a boolean")
-    ; ("quick-capture-templates",
-       optional_map [ ("text", is_string); ("media", is_string) ],
-       "a valid quick-capture-templates map")
-    ; ("quick-capture-options",
-       optional_map
-         [ ("insert-today?", is_bool)
-         ; ("redirect-page?", is_bool)
-         ; ("default-page", is_string)
-         ; ("prettify-url?", is_bool) ],
-       "a valid quick-capture-options map") ]
-  in
   List.concat_map
     (fun (name, pred, expected) ->
       match lookup_entry entries name with
       | None -> []
       | Some value when pred value -> []
       | Some _ -> [ ":" ^ name ^ " should be " ^ expected ])
-    rules
+    config_schema_rules
+
+let invalid_schema_keys entries =
+  List.concat_map
+    (fun (name, pred, _) ->
+      match lookup_entry entries name with
+      | Some value when not (pred value) -> [ Wire.Keyword name ]
+      | _ -> [])
+    config_schema_rules
 
 let validate_config_schema config =
   match config with
@@ -239,9 +248,9 @@ let validate_config_schema config =
            | errors -> raise (Config_schema_error errors))
   | _ -> invalid_arg "Graph configuration must be an EDN map"
 
-(* Runtime config loading keeps the pre-existing validation surface:
-   malformed EDN and invalid start-of-week values fail fast, while the
-   extended schema rules remain a pre-write editor gate. *)
+(* Runtime loading validates only the values that must be executable. Invalid
+   files are replaced with an empty config at the read boundary, while invalid
+   entries in otherwise valid files are ignored after reporting them. *)
 let validate_config config = ignore (start_of_week config); config
 
 (* Graph preferences number Monday as zero; host calendar weekdays start at Sunday. *)
@@ -259,7 +268,34 @@ let report_config_error ?(path = config_path) = function
   | Invalid_argument _ -> Toast.error (I18n.t1 "file.config/invalid-title" path)
   | error -> raise error
 
-let parse_config content = validate_config (Edn.parse content)
+let sanitize_config_schema ?(path = config_path) config =
+  match config with
+  | Wire.Map entries -> (
+      match duplicate_key config with
+      | Some key -> raise (Config_duplicate_key key)
+      | None ->
+          match config_schema_errors entries with
+          | [] -> config
+          | errors ->
+              report_config_error ~path (Config_schema_error errors);
+              let invalid = invalid_schema_keys entries in
+              Wire.Map
+                (List.filter (fun (key, _) -> not (List.mem key invalid)) entries))
+  | _ -> config
+
+let validate_runtime_config ?(path = config_path) config =
+  validate_config (sanitize_config_schema ~path config)
+
+let parse_config ?(path = config_path) content =
+  validate_runtime_config ~path (Edn.parse content)
+
+let parse_config_or_default ?(path = config_path) content =
+  try parse_config ~path content
+  with
+  | (Edn.Parse_error _ | Invalid_argument _ | Config_duplicate_key _
+    | Config_schema_error _) as error ->
+      report_config_error ~path error;
+      Wire.Map []
 
 let validate_config_content content =
   validate_config_schema (validate_config (Edn.parse content))
@@ -282,41 +318,40 @@ let read_repo_config repo =
   let config = match content with
     | Wire.Nil -> Wire.Map []
     | Wire.String text when String.trim text="" -> Wire.Map []
-    | Wire.String text ->
-        (match parse_config text with
-         | config -> config
-         | exception (Edn.Parse_error _ | Invalid_argument _ | Config_duplicate_key _ | Config_schema_error _ as error) ->
-             report_config_error error;raise error)
+    | Wire.String text -> parse_config_or_default text
     | _ -> invalid_arg "Graph configuration file must be text" in
   Js.Promise.resolve config
 
 let read_config repo =
   match !published_config with
   | Some config ->
-      Js.Promise.resolve (validate_config (merge_configs db_default_config config))
+      Js.Promise.resolve
+        (validate_runtime_config (merge_configs db_default_config config))
   | None ->
       let contents =
-        try Platform.global_config_contents () with Sys_error _ as error ->
+        try Platform.global_config_contents ()
+        with Sys_error _ as error ->
           report_config_error ~path:global_config_path error;
-          raise error in
+          Js.Promise.resolve None
+      in
       let* content = contents in
-      let global = match content with
+      let global =
+        match content with
         | None | Some "" -> Wire.Map []
-        | Some text ->
-            (match Edn.parse text with
-             | config -> config
-             | exception (Edn.Parse_error _ | Invalid_argument _ | Config_duplicate_key _ | Config_schema_error _ as error) ->
-                 report_config_error ~path:global_config_path error;
-                 raise error) in
+        | Some text -> parse_config_or_default ~path:global_config_path text
+      in
       let* graph = read_repo_config repo in
       let effective = merge_configs (merge_configs db_default_config global) graph in
-      (match validate_config effective with
-       | config ->
-           global_config := global;
-           Js.Promise.resolve config
-       | exception (Invalid_argument _ | Config_duplicate_key _ | Config_schema_error _ as error) ->
-           report_config_error ~path:global_config_path error;
-           raise error)
+      match validate_config effective with
+      | config ->
+          global_config := global;
+          Js.Promise.resolve config
+      | exception (Invalid_argument _ | Config_duplicate_key _ | Config_schema_error _ as error) ->
+          (* Individual config files are sanitized above; this final fallback keeps
+             merged defaults usable even if a future validation rule rejects them. *)
+          report_config_error error;
+          global_config := Wire.Map [];
+          Js.Promise.resolve db_default_config
 
 let config_mutations : (string, bool Js.Promise.t) Hashtbl.t = Hashtbl.create 4
 
@@ -346,7 +381,7 @@ let serialize_config_mutation repo operation =
     result
 
 let persist_config repo (cfg : Wire.t) =
-  let cfg=validate_config cfg in
+  let cfg=validate_runtime_config cfg in
   let now_ms = Int64.of_float (Js.Date.now ()) in
   let* result =
     Runtime.invoke "thread-api/transact"
