@@ -1274,7 +1274,7 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
         ~equal:(fun (a : Properties_state.area_data) (b : Properties_state.area_data) ->
           (a.right = []) = (b.right = []))
         (fun (d : Properties_state.area_data) ->
-          if d.right = [] && right_items = [] then Logseq_el.fragment []
+          if extras = [] && d.right = [] && right_items = [] then Logseq_el.fragment []
           else
             row ~key:("br-" ^ key) ~shrink:0.
               ~style_class:"ls-block-right"
@@ -1285,7 +1285,7 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
                  position:relative;\
                  align-self:flex-start" )
                 ]
-              (Properties_area.block_right_chips ~scope ~uuid :: right_items))
+              (extras @ (Properties_area.block_right_chips ~scope ~uuid :: right_items)))
         right_data ]
   in
   row ~key:("row-" ^ key)
@@ -1296,7 +1296,7 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
            ~first_line:(Some (line_height, line_offset))
        ; title
        ]
-      @ extras @ right_side)
+      @ right_side)
 
 let rec block_row
     ?(depth = 0) ?(scope = "main") ?(editable = true) ?(library = false)

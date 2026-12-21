@@ -296,6 +296,17 @@ let () =
       let count = ".block-refs-count" in
       let* () = Pw.wait_for env (main ^ count ^ " :text-is('1')") in
       let* () = Pw.wait_for env (side ^ count ^ " :text-is('1')") in
+      let check_center scope =
+        let* centered = Pw.eval_on_element env (scope ^ count)
+          {|button => {
+            const row = button.closest('.block-row').getBoundingClientRect();
+            const rect = button.getBoundingClientRect();
+            return Math.abs(rect.top + rect.height / 2 - row.top - row.height / 2) < 1;
+          }|} in
+        Fest.equal centered true Fest.expect;
+        Js.Promise.resolve () in
+      let* () = check_center main in
+      let* () = check_center side in
       let* () = Pw.click env (side ^ count) in
       let control = ".ls-foldable-title-control" in
       let* () = Pw.wait_for env (side ^ control) in
@@ -329,4 +340,32 @@ let () =
       let* () = Pw.wait_for_hidden env (side ^ ":text('No results for')") in
       let* () = Pw.click env (side ^ count) in
       let* () = Pw.wait_for_hidden env (side ^ control) in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "dedicated-block-references-keep-nested-disclosures" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Util.exit_edit env in
+      let* _ = Pw.eval_js env
+        {|(async () => {
+          const api = logseq.api;
+          const root = await api.append_block_in_page("Reference target");
+          const child = await api.insert_block(root.uuid, "Nested target", {sibling: false});
+          await api.append_block_in_page("Parent mention [[" + root.uuid + "]]");
+          await api.append_block_in_page("Child mention [[" + child.uuid + "]]");
+        })()|} in
+      let* () = Pw.click_l ~modifiers:[|"Shift"|]
+        (Pw.q env "#left-container .block-row:has-text('Reference target') .block-refs-count") in
+      let panel = ".sidebar-item.item-type-block-ref " in
+      let nested = panel ^ ".block-children .block-refs-count" in
+      let* () = Pw.wait_for env (panel ^ ".references :text('Parent mention')") in
+      let* () = Pw.wait_for env nested in
+      let* () = E2e_assert.have_count env (panel ^ ".ls-page-blocks .block-refs-count") 1 in
+      let* () = Pw.click env nested in
+      let* () = Pw.wait_for env (panel ^ ".block-children :text('Child mention')") in
+      let* () = E2e_assert.have_count env (panel ^ ":text('Parent mention')") 1 in
+      let* () = Pw.click env nested in
+      let* () = Pw.wait_for_hidden env (panel ^ ".block-children :text('Child mention')") in
+      let* () = E2e_assert.have_count env (panel ^ ".ls-view-tab") 1 in
       Fixtures.validate_graph env))
