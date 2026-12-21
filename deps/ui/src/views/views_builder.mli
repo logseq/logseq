@@ -35,6 +35,7 @@ val get_at : clause -> int list -> clause option
 val wrap_op : clause -> int list -> string -> clause
 val strip_ref : string -> string
 val choice : (string, W.t) Hashtbl.t -> string -> string -> W.t option
+val relative_day : ?now:Dates.t -> string -> Dates.t option
 val between_picker :
   editor -> tree:clause ref -> loc:int list -> anchor:P.U.el -> unit
 val full_text_picker :

@@ -404,3 +404,31 @@ let () =
       let* () = Pw.wait_for env (clause ^ "[aria-label='Status: Any value']") in
       let* () = E2e_assert.have_count env clause 1 in
       Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "query-builder-edits-multi-value-clause-selections" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.new_block env {|(and (task ["Todo" "Doing"]) (priority [high urgent]))|} in
+      let* () = Util.input_command env "query" in
+      let clause label = Printf.sprintf ".query-clause[aria-label='%s']" label in
+      let edit initial keep remove =
+        let checked value =
+          Pw.wait_for env (Printf.sprintf
+            ".query-builder-picker input[aria-label='%s'][aria-checked=true]" value) in
+        let* () = Pw.click env (clause initial) in
+        let* () = checked keep in
+        let* () = checked remove in
+        let* () = click_query_option env remove in
+        let* () = Pw.click env ".cp__select-apply button" in
+        Pw.wait_for_hidden env ".query-builder-picker" in
+      let check () =
+        let* () = Pw.wait_for env (clause "Task: Todo") in
+        Pw.wait_for env (clause "Priority: Urgent") in
+      let* () = edit "Task: Todo | Doing" "Todo" "Doing" in
+      let* () = edit "Priority: High | Urgent" "Urgent" "High" in
+      let* () = check () in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* () = Pw.click env ".ls-query-setting" in
+      let* () = check () in
+      Fixtures.validate_graph env))

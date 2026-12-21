@@ -7215,9 +7215,9 @@ let run_views ~registry ~profile ~finish =
     let saved = ref [] and active = ref true in
     let editor = { (Views_builder.editor_of_inst inst ~active:(fun () -> !active)) with
       save=(fun clause -> saved := Views_builder.tree_to_dsl clause :: !saved) } in
-    let open_range () =
-      Views_builder.between_picker editor ~tree:(ref (Views_builder.COp ("and",[])))
-        ~loc:[0] ~anchor:(popup_anchor ()); S.flush sorting
+    let open_range ?(src="") () =
+      Views_builder.between_picker editor ~tree:(ref (Views_builder.tree_of_src src))
+        ~loc:(if src="" then [0] else [0;1]) ~anchor:(popup_anchor ()); S.flush sorting
     in
     let press label =
       match List.find_opt (fun n -> n.M.kind="button" && M.string_prop n "text"=Some label) (nodes sorting) with
@@ -7229,6 +7229,21 @@ let run_views ~registry ~profile ~finish =
       | Some input -> S.text_changed sorting input.M.id "2026-11-19";S.submit sorting input.M.id
       | None -> check "Between date field opens a retained calendar" false
     in
+    List.iter (fun (year, month, day, offset, expected) ->
+      let now = Dates.make ~year ~month ~day () in
+      check ("Journal offset clamps to the target month " ^ offset)
+        (Option.map Dates.journal_day_of (Views_builder.relative_day ~now offset) = Some expected))
+      [2026,3,31,"-1m",20260228; 2024,1,31,"+1m",20240229;
+       2024,2,29,"+1y",20250228; 2024,2,29,"-1y",20230228];
+    open_range ~src:"(between [[Nov 19th, 2026]] [[Nov 25th, 2026]])" ();
+    press "Nov 19th, 2026";
+    let calendar_field id value =
+      List.exists (fun n -> M.string_prop n "accessibility-identifier"=Some id
+        && M.string_prop n "text"=Some value) (nodes sorting) in
+    check "Reopening an absolute journal date preserves its month and year"
+      (calendar_field "calendar-year" "2026"
+       && calendar_field "calendar-month" (Ui_components.calendar_month_names I18n.t).(10));
+    Views_popup.close_all ();
     List.iter (fun (key, expected) ->
       saved:=[]; open_range (); press (I18n.t key);
       check ("Rolling journal preset saves inclusive bounds " ^ expected)
