@@ -429,6 +429,25 @@ let test_binary_import_requires_graph_root () =
       check "failed import did not open a fresh graph"
         (Worker_state.datascript_conn repo = None))
 
+let test_binary_import_preserves_existing_graph_on_invalid_payload () =
+  with_repo_env (fun () ->
+      let repo = "preserve-on-invalid-import" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+      let exported = invoke "thread-api/export-db-binary" [ Wire.String repo ] in
+      let before =
+        match exported with
+        | Wire.Binary bytes -> bytes
+        | _ -> failwith "expected binary export"
+      in
+      ignore (await_error (Dispatcher.invoke "thread-api/import-db-binary"
+          [ Wire.String repo; Wire.Binary "bad" ]));
+      let path = Endpoint_lifecycle.db_path repo in
+      let ic = open_in_bin path in
+      let after = Fun.protect
+          ~finally:(fun () -> close_in_noerr ic)
+          (fun () -> In_channel.input_all ic) in
+      check "invalid import leaves the existing database untouched" (after = before))
+
 (* (deftest complete-datoms-import-invalidates-existing-search-db-test ...) *)
 let test_complete_datoms_import () =
   with_repo_env (fun () ->
@@ -1838,6 +1857,8 @@ let cases : unit Alcotest.test_case list =
       test_graph_import_reserves_a_fresh_target
   ; Alcotest.test_case "binary-import-requires-graph-root" `Quick
       test_binary_import_requires_graph_root
+  ; Alcotest.test_case "binary-import-preserves-existing-graph-on-invalid-payload" `Quick
+      test_binary_import_preserves_existing_graph_on_invalid_payload
   ; Alcotest.test_case
       "complete-datoms-import-invalidates-existing-search-db-test"
       `Quick test_complete_datoms_import
