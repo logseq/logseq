@@ -17,6 +17,7 @@ fi
 # the bundled set is just what the directory scan finds — the host
 # learns everything else from the manifests at runtime
 plugins=""
+mkdir -p static/plugins
 for dir in "$demos"/*/; do
   plugin="$(basename "$dir")"
   [ -f "$dir/manifest.json" ] || continue
@@ -24,6 +25,8 @@ for dir in "$demos"/*/; do
   rm -rf "static/plugins/$plugin"
   mkdir -p "static/plugins/$plugin"
   cp -r "$dir/dist/." "static/plugins/$plugin/"
+  # Prebuilt bundles can contain only index.html.
+  cp "$dir/manifest.json" "static/plugins/$plugin/manifest.json"
   plugins="$plugins\"$plugin\", "
 done
 printf '{ "plugins": [%s] }\n' "${plugins%, }" > static/plugins/index.json
