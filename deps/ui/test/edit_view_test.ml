@@ -257,6 +257,35 @@ let test_shape_gated ~env () =
          | None -> false)
        (cls_nodes h "ed-delim"))
 
+let test_inline_code_padding ~env () =
+  let padding h =
+    cls_nodes h "ed-line"
+    |> List.concat_map (fun line -> DM.children (tree h) line.DM.id)
+    |> List.filter_map (fun n ->
+      match DM.string_prop n "style-class" with
+      | Some cls when DM.contains_ic cls "ed-code" && not (DM.contains_ic cls "ed-hidden") ->
+          let side name =
+            match Hashtbl.find_opt n.DM.props name, Hashtbl.find_opt n.DM.props "padding-horizontal" with
+            | Some (IntValue v), _ | None, Some (IntValue v) -> v
+            | _ -> 0 in
+          Some (side "padding-left", side "padding-right")
+      | _ -> None)
+  in
+  let move h offset = send h (In (E.Pointer { offset; extend = false; upstream = false })) in
+  let h = mount_editor ~env "a `-` b" in
+  check "collapsed inline code keeps both outer insets" (padding h = [5, 5]);
+  move h 4;
+  check "visible backticks only pad the outside of inline code"
+    (padding h = [5, 0; 0, 0; 0, 5]);
+  send h (In (E.Insert "x"));
+  eqs "inline typing stays inside the closing backtick" "a `-x` b" (ed h).M.source;
+  move h 0;
+  check "leaving inline code restores both insets" (padding h = [5, 5]);
+  let multiline = mount_editor ~env "a `x\ny` b" in
+  move multiline 4;
+  check "a line break keeps the outer insets on both lines"
+    (padding multiline = [5, 0; 0, 5; 5, 0; 0, 5])
+
 (* ---------- overlay frame ---------- *)
 
 let test_overlay ~env () =
@@ -624,6 +653,7 @@ let run ~env =
   test_empty_line_pad ~env ();
   test_incremental ();
   test_shape_gated ~env ();
+  test_inline_code_padding ~env ();
   test_overlay ~env ();
   test_sink_events ~env ();
   test_input_mapping ();
