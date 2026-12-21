@@ -256,7 +256,13 @@ let main root =
   Logseq_virt.sync ();
   Sdk_api.install ();
   Webview_host.install ();
-  Webview_builtins.register ();
+  Popups_state.webview_asset_creators_hook := Webview_host.slash_asset_creators;
+  Asset_dom.whiteboard_plugin_lookup := (fun ext ->
+      match Webview_host.plugin_for_ext ext with
+      | Some instance -> Some instance.Webview_host.id
+      | None -> None);
+  Plugins_view.webview_section_hook := Some Webview_launcher.section;
+  Page.webview_view_hook := Some Webview_view.view;
   Properties_view.install ();
   Editor_commands.install ();
   Editor_keys.install_once ();
