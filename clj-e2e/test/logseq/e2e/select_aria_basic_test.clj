@@ -2,9 +2,10 @@
   "The shared select's ARIA, and the keys in it and in Cmd K. Its input is
   the one combobox of its listbox and names the highlighted row (an option)
   as its active one only while it has focus; a row holds no control of its
-  own. axe finds nothing in the open select, nor anything in open Cmd K but
-  its footer's color contrast. ↑ ↓ ↵ and Esc do in a plain select and in
-  Cmd K what they did."
+  own, and a click on its check toggles it as a click on the row does. axe
+  finds nothing in the open select, nor anything in open Cmd K but its
+  footer's color contrast. ↑ ↓ ↵ and Esc do in a plain select and in Cmd K
+  what they did."
   (:require [clojure.string :as string]
             [clojure.test :refer [deftest testing is use-fixtures]]
             [jsonista.core :as json]
@@ -100,6 +101,30 @@
       (is (nil? (:active (aria-map))) "no aria-activedescendant on the unfocused input"))
     (w/eval-js "() => document.querySelector('.cp__select-input').focus()")
     (k/esc)))
+
+(deftest a-click-on-the-check-toggles-its-row
+  (testing "clicking a row's check (multi) picks the row, again unpicks it, as a click on the row does"
+    (open-extends-picker!)
+    (let [check #(.first (.locator (loc/filter rows :has-text %) "[data-state]"))
+          ;; a row not listed (Root Tag while Person, its descendant, is
+          ;; picked) isn't checked
+          checked? #(let [c (check %)]
+                      (and (pos? (.count c)) (= "checked" (.getAttribute c "data-state"))))]
+      (w/click (check "Person"))
+      (w/wait-for (loc/filter ".property-value" :has-text "Person"))
+      (util/wait-timeout 300)
+      (is (checked? "Person") "Person is checked")
+      (is (not (checked? "Root Tag")) "Root Tag isn't")
+      (is (w/visible? input) "the select stays open")
+      (w/click (check "Person"))
+      ;; its last parent gone, the tag extends Root Tag again, and the
+      ;; select closes, as it did
+      (w/wait-for (loc/filter ".property-value" :has-text "Root Tag"))
+      (util/wait-timeout 300)
+      (is (not (checked? "Person")) "clicked again, Person isn't checked")
+      (is (w/visible? (loc/filter ".property-value" :has-text "Root Tag"))
+          "the tag extends Root Tag again"))
+    (when (w/visible? input) (k/esc))))
 
 (deftest the-open-select-has-no-axe-violations
   (testing "axe finds nothing in the open Extends select: no control in an option, no unnamed one"
