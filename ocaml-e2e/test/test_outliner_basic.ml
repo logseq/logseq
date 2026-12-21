@@ -124,7 +124,7 @@ let current_editing_block_id env =
   Pw.eval_js env
     "(() => {\n\
     \  const editor = document.querySelector('.editor-wrapper textarea');\n\
-    \  return editor?.closest('[blockid]')?.getAttribute('blockid') ?? null;\n\
+    \  return editor?.closest('.ls-block')?.dataset.blockid ?? null;\n\
     })();"
 
 let block_tree env page_name =
@@ -697,7 +697,7 @@ let () =
       else if tries <= 1 then
         let* (dbg : string) =
           Pw.eval_js env
-            "(() => JSON.stringify({hash: location.hash, editing: document.querySelector('.editor-wrapper textarea')?.closest('[blockid]')?.getAttribute('blockid') ?? null, active: document.activeElement?.tagName}))()"
+            "(() => JSON.stringify({hash: location.hash, editing: document.querySelector('.editor-wrapper textarea')?.closest('.ls-block')?.dataset.blockid ?? null, active: document.activeElement?.tagName}))()"
         in
         Js.Promise.reject
           (Failure
@@ -794,6 +794,75 @@ let add_child env uuid title =
       [| Api.str uuid; Api.str title; Api.obj ["sibling", Api.bool false] |] in
   Js.Promise.resolve (Option.get (Api.get_string block "uuid"))
 
+let paste_embed env source host =
+  let* () = Pw.click env ("#block-content-" ^ host) in
+  let* () = Util.wait_editor_visible env in
+  let* _ = Pw.eval_js_arg env {|
+    async uuid => {
+      const graph = (await logseq.api.get_current_graph()).url;
+      const data = new DataTransfer();
+      data.setData('text/plain', '[[' + uuid + ']]');
+      data.setData('application/logseq', '{:graph ' + JSON.stringify(graph) +
+        ' :embed-block? true :blocks [{:block/uuid #uuid "' + uuid + '"}]}');
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste',
+        {clipboardData: data, bubbles: true, cancelable: true}));
+    }
+  |} source in
+  let* _ = Pw.wait_for env ".ls-block[data-embed]" in
+  K.esc env
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "node-embed-keyboard-boundaries" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* source = append_parent env "Source" in
+    let* child = add_child env source "Child" in
+    let* before = append_parent env "Before" in
+    let* host = append_parent env "" in
+    let* after = append_parent env "After" in
+    let* moved = add_child env after "Move me" in
+    let* () = paste_embed env source host in
+    let focus scope uuid =
+      let* _ = Pw.wait_for ~timeout:5000. env
+        (".ls-block[data-cid^='" ^ scope ^ "'] #edit-block-" ^ uuid ^ ":focus") in
+      Js.Promise.resolve () in
+    let press key scope uuid =
+      let* () = K.press env key in
+      focus scope uuid in
+    let* () = Pw.click env ("#block-content-" ^ before) in
+    let* () = focus "main" before in
+    let* () = press "ArrowDown" "embed:" source in
+    let* () = press "ArrowDown" "embed:" child in
+    let* () = press "ArrowDown" "main" after in
+    let* () = press "ArrowUp" "embed:" child in
+    let* () = press "ArrowUp" "embed:" source in
+    let* () = press "ArrowUp" "main" before in
+    let* () = K.press env "End" in
+    let* () = press "ArrowRight" "embed:" source in
+    let* () = K.press env "Home" in
+    let* () = press "ArrowLeft" "main" before in
+    let* () = Pw.click env ("#block-content-" ^ moved) in
+    let* () = focus "main" moved in
+    let up = if Config.mac then "Meta+Shift+ArrowUp" else "Alt+Shift+ArrowUp" in
+    let* () = press up "embed:" moved in
+    let* () = press "Shift+Tab" "main" moved in
+    let* () = press "Tab" "embed:" moved in
+    let* () = K.press env "End" in
+    let* () = K.press env "Enter" in
+    let fresh = ".ls-block[data-cid^='embed:'] textarea:focus:not(#edit-block-" ^ moved ^ ")" in
+    let* _ = Pw.wait_for env fresh in
+    let* () = press "Backspace" "embed:" moved in
+    let* () = K.press env "Enter" in
+    let* _ = Pw.wait_for env fresh in
+    let* draft = Pw.attr env fresh "id" in
+    let* () = K.press env "Enter" in
+    let* _ = Pw.wait_for env (".ls-block[data-cid='main'] #" ^ Option.get draft ^ ":focus") in
+    let* () = Util.press_seq env "Outside" in
+    let* () = Util.exit_edit env in
+    let* _ = Pw.wait_for env (block_q "Outside" ^ "[data-level='0']") in
+    Fixtures.validate_graph env)
+
 let () =
   if Util.is_main "test_outliner_basic.js" then
   Fest.Promise.test "child-guide-preserves-bullet-zoom-targets" (fun () ->
@@ -840,22 +909,8 @@ let () =
     let* _ = add_child env source "Source child" in
     let* parent = append_parent env "Host" in
     let* host = add_child env parent "" in
-    let* () = Pw.click env ("#block-content-" ^ host) in
-    let* () = Util.wait_editor_visible env in
-    let* _ = Pw.eval_js_arg env {|
-      async uuid => {
-        const graph = (await logseq.api.get_current_graph()).url;
-        const data = new DataTransfer();
-        data.setData('text/plain', '[[' + uuid + ']]');
-        data.setData('application/logseq', '{:graph ' + JSON.stringify(graph) +
-          ' :embed-block? true :blocks [{:block/uuid #uuid "' + uuid + '"}]}');
-        document.activeElement.dispatchEvent(new ClipboardEvent('paste',
-          {clipboardData: data, bubbles: true, cancelable: true}));
-      }
-    |} source in
+    let* () = paste_embed env source host in
     let embed = ".ls-block[data-embed]" in
-    let* _ = Pw.wait_for env embed in
-    let* () = K.esc env in
     let* link = Pw.attr env embed "data-originalblockid" in
     let* () = Pw.click env (embed ^ " .block-control") in
     let* _ = Assert.is_visible env (embed ^ " .bullet-closed") in
@@ -1257,15 +1312,7 @@ let () =
             Pw.click env ("#block-content-" ^ parent_uuid)
           in
           let* () = Util.wait_editor_visible env in
-          let* _ =
-            Pw.eval_js env
-              "(() => {\n\
-              \  const editor = document.querySelector('.editor-wrapper \
-               textarea');\n\
-              \  editor.focus();\n\
-              \  editor.setSelectionRange(0, 0);\n\
-              })();"
-          in
+          let* () = K.press env "Home" in
           let* () = K.backspace env in
           let* () = Util.wait_timeout env 200. in
           let* content = Util.get_edit_content env in
