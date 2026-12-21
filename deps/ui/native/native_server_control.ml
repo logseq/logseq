@@ -174,12 +174,12 @@ let receive_switches t ~http ~mcp ~status =
     t.state <- {t.state with server_feature_enabled = http; server_mcp_enabled = mcp; server_status = status});
   publish t
 
-let init invoke =
+let init ~lifecycle invoke =
   match !control with
   | Some t -> t
   | None ->
       let t =
-        { server = Native_desktop_server.create invoke
+        { server = Native_desktop_server.create ~lifecycle invoke
         ; mutex = Mutex.create ()
         ; state = initial_state ()
         ; listeners = []

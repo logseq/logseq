@@ -25,7 +25,9 @@ val toggle_pinned : string -> unit
 val slash_cmd_tags : unit -> (string * string) list
 val exec_slash_command : ?insert:'a -> 'b -> 'c -> unit
 val fire_route_changed : Model.route -> unit
-val api_methods : 'a list
+val api_methods :
+  (string *
+   (Js.Json.t -> Js.Json.t -> Js.Json.t -> Js.Json.t -> Js.Json.t Js.Promise.t)) list
 val setup : unit -> unit
 val jstr_ : string -> Js.Json.t
 val meth : 'a -> string -> 'b -> Js.Json.t

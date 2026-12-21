@@ -3121,6 +3121,59 @@ let () =
     print_endline "native HTTP media playback sources: OK"
   end
 
+let test_sdk_graph_context () =
+  let previous_worker = !Runtime.worker and previous_read = !Runtime.read_model
+  and previous_repo = !Runtime.current_repo in
+  Fun.protect ~finally:(fun () ->
+    Runtime.worker := previous_worker;
+    Runtime.read_model := previous_read;
+    Runtime.current_repo := previous_repo) (fun () ->
+    let model = ref { Model.initial with repo = Some "original" } in
+    Runtime.read_model := (fun () -> !model);
+    let writes = ref [] in
+    let uuid = "10000000-0000-4000-8000-000000000001" in
+    let switch () = model := { Model.initial with repo = Some "other" } in
+    Runtime.worker := Some
+      { Worker_client.invoke_fn = (fun name args ->
+          Js.Promise.resolve (match name, args with
+           | "thread-api/get-case-page", _ -> switch (); Wire.Nil
+           | "thread-api/get-blocks", [_; Wire.Array [request]] ->
+               (match Wire.get request "id" with
+                | Some (Wire.String id) when id = uuid ->
+                    Wire.Array [Wire.Map [Wire.kw "block", Wire.Map [Wire.kw "block/uuid", Wire.Uuid id]]]
+                | Some (Wire.Keyword _) -> switch (); Wire.Array [Wire.Nil]
+                | _ -> Wire.Nil)
+           | "thread-api/apply-outliner-ops", Wire.String graph :: _ ->
+               writes := graph :: !writes;
+               Wire.Nil
+           | _ -> Wire.Nil))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+    let call ?(b = Js.Json.null) ?(c = Js.Json.null) name arg =
+      let result = ref None in
+      let fn = List.assoc name Sdk_api.api_methods in
+      let promise = fn arg b c Js.Json.null in
+      ignore (Js.Promise.then_ (fun value -> result := Some value; Js.Promise.resolve ()) promise);
+      Host.drain ();
+      Option.get !result in
+    ignore (call "create_page" (Js.Json.string "New page"));
+    check "Switching graphs during page lookup must not redirect creation"
+      (!writes = ["original"]);
+    model := { Model.initial with repo = Some "original" };
+    writes := [];
+    let options = Js.Json.JObject ["properties", Js.Json.JObject ["status", Js.Json.string "done"]] in
+    ignore (call ~b:(Js.Json.string "Updated") ~c:options "update_block" (Js.Json.string uuid));
+    check "Block properties and title must stay together during a graph switch"
+      (!writes = ["original"; "original"] && Runtime.repo () = "other");
+    model := Model.initial;
+    Runtime.current_repo := None;
+    check "The graph picker has no current DB graph"
+      (call "check_current_is_db_graph" Js.Json.null = Js.Json.boolean false);
+    let config = call "get_user_configs" Js.Json.null in
+    check "User preferences are available before opening a graph"
+      (Plugin_host.jstr config "preferredDateFormat" = "MMM do, yyyy"
+       && Plugin_host.jstr config "preferredLanguage" <> ""))
+
 let test_published_url_refresh () =
   let module W = Wire in
   let previous_worker = !Runtime.worker and previous_read = !Runtime.read_model
@@ -3823,6 +3876,7 @@ let () = with_test_entry (fun () ->
   check_display_math_prose_hits ();
   check_named_emoji_title_hit ();
   check_hiccup_title_hit ();
+  test_sdk_graph_context ();
   test_published_url_refresh ();
   check_pdf_page_shortcuts ();
   reset_view_state ();

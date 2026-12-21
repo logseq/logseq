@@ -69,8 +69,11 @@ let log fmt = Printf.printf (fmt ^^ "\n%!")
 let warn fmt = Printf.eprintf (fmt ^^ "\n%!")
 
 let desktop_server_control =
-  Native_server_control.init (fun method_name args ->
-      Native_api_runtime.invoke_on_main method_name args)
+  Native_server_control.init
+    ~lifecycle:(function
+      | `Quit -> Host.enqueue Sdl.push_quit_event
+      | `Relaunch -> Host.enqueue Ui_services.doc_restart)
+    (fun method_name args -> Native_api_runtime.invoke_on_main method_name args)
 
 let start_desktop_api_server_if_configured () =
   Native_server_control.autostart desktop_server_control;
@@ -5174,12 +5177,17 @@ let () =
         Array.of_list
           (List.fold_left replace (Array.to_list (Unix.environment ())) replacements)
       in
+      (* The replacement may bind the same HTTP port before this window exits. *)
+      let was_running =
+        (Native_server_control.get_state desktop_server_control).server_status = "running" in
+      if was_running then ignore (Native_server_control.stop desktop_server_control);
       (match
          Unix.create_process_env executable (Array.of_list args) env
            Unix.stdin Unix.stdout Unix.stderr
        with
        | _pid -> Sdl.push_quit_event (); true
        | exception exn ->
+         if was_running then ignore (Native_server_control.start desktop_server_control);
          (try Sys.remove nav_state_path with _ -> ());
          warn "renderer reload failed: %s" (Printexc.to_string exn);
          false)

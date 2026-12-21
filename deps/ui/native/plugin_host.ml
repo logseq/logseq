@@ -1,6 +1,8 @@
 (* Native has no LSPluginCore sandbox. Queries report no loaded plugins;
    commands and SDK requests must report the missing capability. *)
 
+open Promise_ext
+
 type ui_item = { it_pid : string; it_type : string; it_opts : Js.Json.t }
 
 let unavailable capability = "native:LSPluginCore." ^ capability ^ ":unavailable"
@@ -46,10 +48,6 @@ let slash_cmd_tags () : (string * string) list = []
 let exec_slash_command ?insert:_ _pid _tag = report_unavailable "execSlashCommand"
 let fire_route_changed (_ : Model.route) = ()
 
-(* kept annotation-free to avoid a Plugin_host <-> Sdk_api module
-   cycle; the shape must match Sdk_api.api_fn *)
-let api_methods = []
-
 let popup_keydown_hook = ref (fun (_ : Js.Json.t) -> ())
 let key_listener_installed = ref false
 
@@ -63,9 +61,74 @@ let setup () =
       !popup_keydown_hook event)
   end
 
-
 let jobj pairs = Js.Json.object_ (Js.Dict.fromList pairs)
 let jstr_ s = Js.Json.string s
+
+let get_app_info _a _b _c _d =
+  Sdk_util.resolved
+    (jobj [ "version", jstr_ Version.app; "supportDb", Js.Json.boolean true ])
+
+let get_info key b c d =
+  let* info = get_app_info key b c d in
+  match Sdk_util.arg_string key with
+  | Some field -> Sdk_util.resolved (getf info field)
+  | None -> Sdk_util.resolved info
+
+let check_current_is_db_graph _a _b _c _d =
+  Sdk_util.resolved (Js.Json.boolean (Runtime.repo () <> ""))
+
+let theme_mode () =
+  match Ui_services.theme_mode () with
+  | "system" -> if Ui_services.theme_prefers_dark () then "dark" else "light"
+  | mode -> mode
+
+(* App-state keys are public SDK values. Never read arbitrary storage keys. *)
+let get_state_from_store path _b _c _d =
+  let key =
+    match Sdk_util.arg_wire path with
+    | Wire.String k | Wire.Array [Wire.String k] -> k
+    | _ -> ""
+  in
+  match key with
+  | "ui/theme" -> Sdk_util.resolved (jstr_ (theme_mode ()))
+  | "ui/system-theme?" ->
+      Sdk_util.resolved (Js.Json.boolean (Ui_services.theme_mode () = "system"))
+  | "ui/radix-color" ->
+      (match Ui_services.storage_get "radix-color" with
+       | Some color -> Sdk_util.resolved (Js.Json.parseExn color)
+       | None -> Sdk_util.resolved_nil)
+  | _ -> Sdk_util.resolved_nil
+
+let get_user_configs _a _b _c _d =
+  let graph = Runtime.repo () in
+  let config = (Runtime.model ()).Model.graph_config in
+  let language = Ui_services.doc_preferred_lang () in
+  let theme = theme_mode () in
+  let* date_format =
+    if graph = "" then Js.Promise.resolve Export_page.default_date_formatter
+    else Export_page.date_formatter graph
+  in
+  let enabled key = Js.Json.boolean (Wire.get config key <> Some (Wire.Bool false)) in
+  Sdk_util.resolved
+    (jobj
+       [ "preferredThemeMode", jstr_ theme
+       ; "preferredFormat", jstr_ "markdown"
+       ; "preferredDateFormat", jstr_ date_format
+       ; "preferredStartOfWeek", Js.Json.number (float_of_int (Sdk_config.start_of_week config))
+       ; "preferredLanguage", jstr_ language
+       ; "currentGraph", jstr_ graph
+       ; "showBrackets", enabled "ui/show-brackets?"
+       ; "enabledFlashcards", enabled "feature/enable-flashcards?"
+       ])
+
+let api_methods =
+  [ "get_app_info", get_app_info
+  ; "get_info", get_info
+  ; "check_current_is_db_graph", check_current_is_db_graph
+  ; "get_state_from_store", get_state_from_store
+  ; "get_user_configs", get_user_configs
+  ]
+
 let meth _o method_ _args : Js.Json.t = invalid_arg (unavailable method_)
 let installed : Js.Json.t Js.Dict.t = Js.Dict.empty ()
 

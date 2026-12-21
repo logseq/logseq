@@ -27,18 +27,29 @@ Configuration is stored as EDN in `configs.edn` under the native app support dir
 {"method":"logseq.cli.listPages","args":[{}]}
 ```
 
-The native dispatcher resolves the same desktop method surface as the existing API bridge:
+Omit `args` for zero arguments or pass a positional array. DataScript queries accept additional inputs after the query string.
 
-- `logseq.cli.listPages`
-- `logseq.cli.getPageData`
-- `logseq.cli.listProperties`
-- `logseq.cli.listTags`
-- `logseq.cli.upsertNodes`
-- `logseq.cli.insertBlockTree`
-- `logseq.cli.moveBlocks`
-- `logseq.app.search`
+As in Electron, `logseq.App`, `logseq.Editor`, `logseq.DB` and `logseq.cli` share one method table. The server converts camelCase names to snake_case and looks them up in the native `Sdk_api.api_methods` registry. For example, both `logseq.App.search` and `logseq.Editor.search` call `search`.
 
-Calls are executed through the native `Sdk_api` implementation on the app main thread. Transport threads never touch UI or model state directly.
+| Operation | Examples |
+| --- | --- |
+| Graph and app information | `getCurrentGraph`, `getAppInfo`, `getInfo`, `getUserConfigs` |
+| Pages and blocks | `getPage`, `getBlock`, `getAllPages`, `getPageBlocksTree` |
+| Editing | `createPage`, `insertBlock`, `updateBlock`, `removeBlock` |
+| Queries | `datascriptQuery`, `q`, `customQuery`, `search` |
+| CLI operations | `listPages`, `getPageData`, `listProperties`, `listTags`, `upsertNodes`, `insertBlockTree`, `moveBlocks` |
+
+`getCurrentGraph` returns the graph URL, name and local directory path. `getInfo` accepts an optional field name such as `"version"`. The native user configuration omits the account profile. `getStateFromStore` exposes only `ui/theme`, `ui/system-theme?` and `ui/radix-color`. Native notifications are available through `logseq.UI.showMsg` and `logseq.UI.closeMsg`.
+
+**Anyone with an API token can edit the open graph, restart the app or quit it.** SDK writes such as `insertBlock` apply immediately. The CLI write methods keep their existing dry-run options. The MCP tool list is unchanged.
+
+Calls execute on the app main thread. DOM inspection methods `queryElementRect` and `queryElementById` are unavailable. Methods that require the Electron plugin host, including plugin registration, plugin file management and script loading, are also unavailable. Unknown methods return HTTP 500 with an `error` field.
+
+### Quit and relaunch
+
+Send either `{"method":"logseq.App.quit"}` or `{"method":"logseq.App.relaunch"}` to `POST /api`. Both take zero arguments. The server finishes the HTTP 200 response with a JSON `null` body before requesting the normal native shutdown or restart. This acknowledges the request. A failure to save edits can still cancel it.
+
+With the HTTP feature and `server/autostart` enabled, the replacement process listens on the configured port using the saved tokens. Reconnect and poll `logseq.App.getCurrentGraph` until the expected graph is open. The old process releases the port before launching its replacement and resumes listening if process creation fails. With autostart disabled, start the server manually after a restart.
 
 ## MCP
 
@@ -69,4 +80,4 @@ Registered tools:
 
 ## Validation
 
-`native_desktop_server_test` covers method mapping, EDN config round-trip including token metadata, bearer auth, server-control lifecycle and persistence, MCP initialization, tool discovery, tool calls, schema errors, dry-run forwarding, SSE responses, session deletion, loopback `/api` auth, unknown-method errors, and loopback MCP initialization.
+`native_desktop_server_test` covers method mapping, EDN config round-trip including token metadata, bearer auth, server-control lifecycle and persistence, MCP initialization, tool discovery, tool calls, schema errors, dry-run forwarding, SSE responses, session deletion, loopback `/api` auth, app/editor/db/cli leaf routing, HTTP dry-run forwarding, DOM/plugin-management/unknown-method rejection, and loopback MCP initialization.

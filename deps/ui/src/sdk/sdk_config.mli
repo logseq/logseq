@@ -2,6 +2,7 @@ val config_path : string
 val published_config : Wire.t option ref
 exception Config_duplicate_key of string
 exception Config_schema_error of string list
+val start_of_week : Wire.t -> int
 val calendar_week_starts_on : unit -> int
 val report_config_error : ?path:string -> exn -> unit
 val validate_config_content : string -> Wire.t

@@ -16,6 +16,7 @@ val get_page_properties :
   Js.Json.t -> 'a -> 'b -> 'c -> Js.Json.t Js.Promise.t
 val get_block_property :
   Js.Json.t -> Js.Json.t -> 'a -> 'b -> Js.Json.t Js.Promise.t
+val datascript_query_with_inputs : Js.Json.t -> Wire.t list -> Js.Json.t Js.Promise.t
 val datascript_query :
   Js.Json.t -> Js.Json.t -> Js.Json.t -> Js.Json.t -> Js.Json.t Js.Promise.t
 val dsl_query : Js.Json.t -> 'a -> 'b -> 'c -> Js.Json.t Js.Promise.t

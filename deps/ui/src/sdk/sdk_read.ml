@@ -234,16 +234,10 @@ let get_block_property a b _c _d =
 
 (* cljs datascript_query: resolve :current-page/:today style inputs via
    resolve-query-inputs, then thread-api/q with the resolved args *)
-let datascript_query a b c d =
+let datascript_query_with_inputs a inputs =
   match arg_string a with
   | None -> resolved_nil
   | Some query ->
-      let inputs =
-        List.filter_map
-          (fun j -> if arg_is_nil j then None else Some (arg_wire j))
-          [ b; c; d ]
-        |> List.filter (fun w -> w <> Wire.Nil)
-      in
       let opts =
         Wire.Map
           (List.filter_map Fun.id
@@ -272,6 +266,13 @@ let datascript_query a b c d =
       (* cljs passes camel-case?=nil: plugin-facing keys keep
                 hyphens (journal-day) *)
       resolved (Sdk_json.to_js (Sdk_convert.json_of_wire ~camel:false w))
+
+let datascript_query a b c d =
+  let inputs =
+    List.filter_map (fun j -> if arg_is_nil j then None else Some (arg_wire j)) [ b; c; d ]
+    |> List.filter (fun w -> w <> Wire.Nil)
+  in
+  datascript_query_with_inputs a inputs
 
 (* cljs flatten — recursive seq flattening over query rows *)
 let rec flatten_wire (w : Wire.t) : Wire.t list =
