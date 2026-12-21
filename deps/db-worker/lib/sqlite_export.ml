@@ -3005,7 +3005,8 @@ let build_graph_export (db : db) (options : export_options) : value =
   in
   let all_ref_uuids =
     dedup_values_str
-      (content_ref_uuids
+      (SSet.elements !epuuids
+       @ content_ref_uuids
        @ ontology_pvalue_uuids @ pages_pvalue_uuids
        @ property_history_ref_uuids)
   in
