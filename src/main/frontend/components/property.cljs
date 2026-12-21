@@ -766,8 +766,9 @@
    fixed-height results list of the property dialog. With less, the row's
    scroll container makes up the difference; failing that the list is sized
    to the room left, or the combobox opens the ordinary way when that has
-   more. Where that would flip it above the row in a dialog, the dialog body
-   makes room for it instead (`make-dialog-room-for-add-property-morph!`)."
+   more. Where that would flip it above the row in a dialog, it opens over
+   the row and the dialog body makes room for it instead
+   (`add-property-morph-dialog-room`)."
   330)
 
 (defn- scroll-parent
@@ -821,22 +822,23 @@
   (let [rect (.getBoundingClientRect trigger)]
     (= "top" (shui-popup/auto-side trigger (.-top rect) (.-height rect)))))
 
-(defn- make-dialog-room-for-add-property-morph!
+(defn- add-property-morph-dialog-room
   "In a dialog, the ordinary combobox flipped above the row would lie over the
-   dialog's own content: its title, and the rows above. There the dialog body
-   scrolls instead, adding room at its end as `:make-room?` popups do, so the
-   combobox drops below the row; at once, before it opens, as
-   `make-room-for-add-property-morph!` does. The row stays in view: in a body
-   too short for the whole list, the list is sized to the room left
-   (value.css). True when the combobox is to open over the row."
+   dialog's own content: its title, and the rows above. There the combobox
+   opens over the row instead, and the dialog body makes room for it
+   (`make-dialog-room-for-add-property-morph!`), as it does for a combobox
+   that has room enough over the row. The body (the `[data-popup-boundary]`)
+   when that is so."
   [^js trigger]
   (when-let [^js boundary (shui-popup/popup-boundary trigger)]
     (when (add-property-flips-above? trigger)
-      (let [{:keys [below above]} (add-property-morph-room trigger)
-            delta (js/Math.ceil (min (- add-property-morph-min-room below) above))]
-        (when (pos? delta)
-          (shui-popup/scroll-making-room! boundary delta))
-        true))))
+      boundary)))
+
+(def ^:private add-property-morph-dialog-room-class
+  "Marks a combobox making room in a dialog body: its list is sized to the
+   room it has to the px (add_property_morph.css), as that is what the body
+   scrolls to fit."
+  "is-making-dialog-room")
 
 (defn- opening-gesture-tail-fn
   "A predicate for the rest of a double-click that opened the combobox with
@@ -929,29 +931,48 @@
                  "--apm-line-height" (.-lineHeight label-style)}}))
 
 (defn- add-property-morph-popup-opts
-  "Popup options that lay the combobox over `trigger`, the row's button, opened
-   by `opening-click`. Nil when the row has no label to hand over or the
-   ordinary combobox would have more room (`add-property-morph-fits?`) and
-   still open below the row."
+  "`{:popup-opts :room-boundary}`: popup options that lay the combobox over
+   `trigger`, the row's button, opened by `opening-click`, and in a dialog
+   the body that makes room for it once it shows
+   (`make-dialog-room-for-add-property-morph!`). Nil when the row has no
+   label to hand over or the ordinary combobox would have more room
+   (`add-property-morph-fits?`) and still open below the row."
   [^js trigger ^js opening-click {:keys [id on-before-hide on-after-hide]}]
   (when-let [^js label (.querySelector trigger ".ls-new-property-label")]
-    (make-room-for-add-property-morph! trigger)
-    (when (or (add-property-morph-fits? trigger)
-              (make-dialog-room-for-add-property-morph! trigger))
-      {:id id
-       :align "start"
-       :auto-side? false
-       ;; It made its room above (`make-room-for-add-property-morph!`),
-       ;; once, before opening, and measures it to the boundary's box,
-       ;; which the room shui adds at a boundary's end never changes.
-       ;; shui's own making room would scroll the dialog body a second
-       ;; time, so it stays out of it until a date picker takes over the
-       ;; popover (`hand-over-add-property-morph-room!`).
-       :make-room? false
-       :on-before-hide on-before-hide
-       :on-after-hide on-after-hide
-       :content-props (add-property-morph-content-props
-                       trigger label (opening-gesture-tail-fn opening-click))})))
+    ;; A dialog body makes room its own way, once the list shows.
+    (when-not (shui-popup/popup-boundary trigger)
+      (make-room-for-add-property-morph! trigger))
+    (let [fits? (add-property-morph-fits? trigger)
+          ;; Over the row in a dialog, the body makes room for it however it
+          ;; came to open there: by the least that fits it, none when it
+          ;; fits as it is.
+          room-boundary (if fits?
+                          (shui-popup/popup-boundary trigger)
+                          (add-property-morph-dialog-room trigger))]
+      (when (or fits? room-boundary)
+        {:popup-opts
+         {:id id
+          :align "start"
+          :auto-side? false
+          ;; It makes its own room (`make-room-for-add-property-morph!`,
+          ;; `make-dialog-room-for-add-property-morph!`), measured to the
+          ;; boundary's box, which the room shui adds at a boundary's end
+          ;; never changes. shui's own making room would scroll the dialog
+          ;; body a second time, so it stays out of it until a date picker
+          ;; takes over the popover (`hand-over-add-property-morph-room!`).
+          :make-room? false
+          :on-before-hide on-before-hide
+          :on-after-hide on-after-hide
+          :content-props (cond-> (add-property-morph-content-props
+                                  trigger label (opening-gesture-tail-fn opening-click))
+                           room-boundary
+                           (-> (update :class str " " add-property-morph-dialog-room-class)
+                               ;; It stays inside the body making room for it,
+                               ;; also where the row opens it with little room
+                               ;; around it, which shui leaves to the window.
+                               (assoc :collision-boundary room-boundary
+                                      :collision-padding 8)))}
+         :room-boundary room-boundary}))))
 
 (defn- lay-add-property-toolbar-over-row!
   "The ordinary combobox `popup-id`, opened from `trigger` when the morph had
@@ -979,6 +1000,72 @@
   []
   (js/document.querySelector
    (str "." add-property-morph-class ":not(.ls-add-property-morph-ghost)")))
+
+(defn- add-property-morph-room-need
+  "The least room (px) the open combobox `content` takes with its whole list:
+   the height Radix measures it has (`--radix-popper-available-height`) at
+   which it is as tall as with no limit. The popover and its list are sized
+   to that room less a little (shui.css, value.css, add_property_morph.css),
+   so it is probed: given its own height, it comes out short by that little.
+   Nil while it has no results list to show."
+  [^js content]
+  (when (.querySelector content ".ls-property-key .item-results-wrap")
+    (let [style (.-style content)
+          prop "--radix-popper-available-height"
+          before (.getPropertyValue style prop)
+          height-at (fn [px]
+                      (.setProperty style prop (str px "px"))
+                      (.-offsetHeight content))
+          natural (height-at 100000)
+          need (loop [room natural
+                      tries 3]
+                 (let [shortfall (- natural (height-at room))]
+                   (if (and (pos? shortfall) (pos? tries))
+                     (recur (+ room shortfall) (dec tries))
+                     room)))]
+      (if (string/blank? before)
+        (.removeProperty style prop)
+        (.setProperty style prop before))
+      need)))
+
+(defn- dialog-room-delta
+  "How far (px) the dialog body `boundary` scrolls down so the combobox laid
+   over the row `trigger` has `need` px of room (`add-property-morph-room-need`)
+   above the body's bottom edge, kept shui's collision padding (8px) from it:
+   the least that fits it, as `scrollIntoView` with `block: \"nearest\"`
+   does. Never so far that the row leaves the body at the top; there the list
+   is sized to the room left. 0 when it fits already."
+  [^js boundary ^js trigger need]
+  (let [padding 8
+        body (.getBoundingClientRect boundary)
+        row-top (.-top (.getBoundingClientRect trigger))
+        overflow (- (+ row-top need) (- (.-bottom body) padding))
+        headroom (- row-top (+ (.-top body) padding))]
+    (max 0 (js/Math.ceil (min overflow headroom)))))
+
+(defn- make-dialog-room-for-add-property-morph!
+  "Each frame while the combobox opened over the row in a dialog shows its
+   results: has the body scroll (`shui-popup/scroll-making-room!`, eased,
+   adding room at its end) so the whole list fits below the row, as soon as
+   it has any and again should it grow, by the least that fits it
+   (`dialog-room-delta`), and never back. Until then the list is sized to the
+   room it has (add_property_morph.css), so it never hangs past the body.
+   Each step moves the combobox with the row (`follow!`) within the frame."
+  [*session follow!]
+  (let [{:keys [^js room-boundary ^js trigger room-for]} @*session]
+    (when (and room-boundary
+               (.-isConnected trigger)
+               (not (shui-popup/making-room? room-boundary)))
+      (when-let [^js content (add-property-morph-content)]
+        (when-let [^js results (.querySelector content ".ls-property-key .item-results-wrap")]
+          ;; Probed again only once its results or the row change.
+          (let [for' [(.-scrollHeight results) (.-top (.getBoundingClientRect trigger))]]
+            (when (not= for' room-for)
+              (swap! *session assoc :room-for for')
+              (when-let [need (add-property-morph-room-need content)]
+                (let [delta (dialog-room-delta room-boundary trigger need)]
+                  (when (pos? delta)
+                    (shui-popup/scroll-making-room! room-boundary delta follow!)))))))))))
 
 (defn- text-baseline
   "Viewport y of the baseline of the text in `el`: where an empty inline-block
@@ -1284,10 +1371,14 @@
         ;;  :last-key   [key time] of the last key pressed while open
         ;;  :dismissed? closed by Esc, Backspace or a click outside
         ;;  :ghost      see `leave-add-property-morph-ghost!`
+        ;;  :room-boundary see `make-dialog-room-for-add-property-morph!`
+        ;;  :room-for   [results height, row top] it made room for last
         ;;  :room-handed-over? see `hand-over-add-property-morph-room!`}
         *session (hooks/use-memo #(atom nil) [])
         hand-back! (fn []
                      (clear-add-property-morph-ghost! (:ghost @*session))
+                     (some-> ^js (:room-boundary @*session)
+                             (.removeAttribute "data-add-property-open"))
                      (swap! *session dissoc :ghost)
                      (set-morph! nil))
         on-before-hide (fn [e]
@@ -1313,9 +1404,16 @@
                     :on-after-hide on-after-hide}
         open! (fn [^js trigger ^js opening-click]
                 (clear-add-property-morph-ghost! (:ghost @*session))
-                (if-let [popup-opts (add-property-morph-popup-opts trigger opening-click hooks-opts)]
+                ;; Opened again before the last property landed.
+                (some-> ^js (:room-boundary @*session)
+                        (.removeAttribute "data-add-property-open"))
+                (if-let [{:keys [popup-opts room-boundary]}
+                         (add-property-morph-popup-opts trigger opening-click hooks-opts)]
                   (do
-                    (reset! *session nil)
+                    (reset! *session {:room-boundary room-boundary})
+                    ;; No scroll anchoring in the body until the property has
+                    ;; landed (add_property_morph.css).
+                    (some-> ^js room-boundary (.setAttribute "data-add-property-open" ""))
                     (start-session! trigger)
                     (swap! *session assoc :cancel-pin (pin-add-property-morph-text! trigger on-placed))
                     (set-morph! :open)
@@ -1337,12 +1435,15 @@
      (fn []
        (case morph
          (:open :covered)
-         (watch-add-property-morph!
-          *session
-          (fn [frame?]
-            (follow-add-property-morph-row! *session popup-id (hooks/deref *root) frame?)
-            (when frame?
-              (hand-over-add-property-morph-room! *session popup-id))))
+         (let [follow! (fn [frame?]
+                         (follow-add-property-morph-row! *session popup-id (hooks/deref *root) frame?))]
+           (watch-add-property-morph!
+            *session
+            (fn [frame?]
+              (follow! frame?)
+              (when frame?
+                (make-dialog-room-for-add-property-morph! *session #(follow! false))
+                (hand-over-add-property-morph-room! *session popup-id)))))
 
          :settling
          (await-add-property-morph-row! (hooks/deref *root) (:top @*session) hand-back!)
@@ -1360,7 +1461,9 @@
            (shui/popup-hide! popup-id))
          ;; A route change closes popups before it unmounts the row, which
          ;; reads as picking a property. No fade: the page under it is gone.
-         (some-> ^js (:ghost @*session) .remove)))
+         (some-> ^js (:ghost @*session) .remove)
+         (some-> ^js (:room-boundary @*session)
+                 (.removeAttribute "data-add-property-open"))))
      [])
     [morph open! #(boolean (:open? @*session))]))
 

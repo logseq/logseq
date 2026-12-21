@@ -31,6 +31,16 @@
   position: relative;
 }
 
+/* A dialog body may have scrolled the row to its top to make room for the
+   combobox. The property it adds lands above the row, where the toolbar
+   was; with scroll anchoring the body would scroll on to keep what is below
+   in place, and push it out of view above. So none while the row is the
+   combobox, until it has handed its place to the property
+   (`use-add-property-morph`). */
+[data-popup-boundary][data-add-property-open] {
+  overflow-anchor: none;
+}
+
 .ls-new-property::before {
   @apply bg-gray-03;
   content: "";
@@ -79,6 +89,22 @@
   to {
     clip-path: inset(-16px round 6px);
   }
+}
+
+/* In a dialog the body scrolls just far enough for the whole list to fit
+   (`make-dialog-room-for-add-property-morph!`), so the list takes all the
+   room the popover has (shui.css: what Radix measured from its top edge, the
+   row's, less 10px), less only the popover's padding and border (8 + 2px).
+   Until the body has scrolled, and where it can't scroll that far, the list
+   is sized to the room left rather than hang past the body. */
+.ls-add-property-morph.is-making-dialog-room .ls-property-dialog .ls-property-key {
+  --ls-property-key-room: calc(var(--radix-popper-available-height, 100vh) - 20px);
+}
+
+/* Its results take the room less the search field's 35px (value.css keeps
+   40px): the list ends with the popover rather than 5px short of it. */
+.ls-add-property-morph.is-making-dialog-room .ls-property-dialog .ls-property-key .cp__select-main .item-results-wrap {
+  max-height: min(246px, calc(var(--ls-property-key-room) - 35px));
 }
 
 /* A still copy of the closed combobox holds the row until the property it
