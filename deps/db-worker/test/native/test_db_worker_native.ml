@@ -1892,14 +1892,21 @@ let test_import_normalizes_graph_identity () =
       check "binary import drops remote graph identity"
         (no_remote_markers binary_target);
       let first_target_uuid = Option.get (local_uuid binary_target) in
+      Sync_client_op.update_graph_uuid binary_target (Some "stale-remote-graph");
+      Sync_client_op.update_local_tx binary_target 9;
       ignore
         (await
            (Dispatcher.invoke "thread-api/import-db-binary"
               [ Wire.String binary_target; Wire.Binary payload ]));
       check "reimporting over an open graph preserves its local graph uuid"
         (local_uuid binary_target = Some first_target_uuid);
+      check "binary import clears stale sync state"
+        (Sync_client_op.get_graph_uuid binary_target = None
+         && Sync_client_op.get_local_tx binary_target = None);
+      let edn_source = "identity-edn-source" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String edn_source ]);
       let options = Wire.Map [ kw "export-type", kw "graph" ] in
-      let export_edn = invoke "thread-api/export-edn" [ Wire.String source; options ] in
+      let export_edn = invoke "thread-api/export-edn" [ Wire.String edn_source; options ] in
       let edn_target = "identity-edn-copy" in
       let imported =
         await
@@ -1910,7 +1917,21 @@ let test_import_normalizes_graph_identity () =
       check "EDN import succeeds" (imported = Wire.Bool true);
       check "EDN import keeps exactly one local graph uuid"
         (local_uuid edn_target <> None);
-      check "EDN import drops remote graph identity" (no_remote_markers edn_target))
+      let edn_existing = "identity-edn-existing" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String edn_existing ]);
+      let existing_uuid = local_uuid edn_existing in
+      Sync_client_op.update_graph_uuid edn_existing (Some "stale-remote-graph");
+      Sync_client_op.update_local_tx edn_existing 11;
+      let result =
+        invoke "thread-api/import-edn" [ Wire.String edn_existing; export_edn ]
+      in
+      check "whole-graph EDN import into an open graph succeeds"
+        (Wire.get "error" result = None);
+      check "whole-graph EDN import preserves the open graph uuid"
+        (local_uuid edn_existing = existing_uuid);
+      check "whole-graph EDN import clears stale sync state"
+        (Sync_client_op.get_graph_uuid edn_existing = None
+         && Sync_client_op.get_local_tx edn_existing = None))
 
 (* ---------- case list ---------- *)
 

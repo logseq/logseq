@@ -300,7 +300,16 @@ let normalize_imported_graph_identity conn ~preserved_uuid =
   let tx = import_identity_tx_ops (Datascript.db conn) ~preserved_uuid in
   ignore
     (Datascript.transact_conn conn tx
-       ~tx_meta:[ "graph-import/normalize-identity?", Bool true ])
+       ~tx_meta:
+         [ "graph-import/normalize-identity?", Bool true
+         ; "persist-op?", Bool false ])
+
+let reset_detached_import_side_stores repo =
+  (match Worker_state.sqlite_conn_of repo Worker_state.Search with
+   | Some db -> Search_index.truncate_table db
+   | None -> ());
+  Search_index.truncate_vector_index (Worker_state.vector_index repo);
+  Sync_client_op.reset_detached_graph_state repo
 
 let validate_sqlite_import_file ~name ~path =
   let db = Sqlite.open_db_pool ~name ~path in
@@ -365,6 +374,7 @@ let import_existing_sqlite_db ~repo ~name data =
        >>= fun _ ->
        let conn = Option.get (Worker_state.datascript_conn repo) in
        normalize_imported_graph_identity conn ~preserved_uuid;
+       reset_detached_import_side_stores repo;
        Db_worker_effect.pure Wire.Nil)
       (fun exn ->
          (try Endpoint_lifecycle.close_db_aux repo with _ -> ());
@@ -404,6 +414,7 @@ let import_db_binary args =
     >>= fun _ ->
     let conn = Option.get (Worker_state.datascript_conn repo) in
     normalize_imported_graph_identity conn ~preserved_uuid:None;
+    reset_detached_import_side_stores repo;
     Db_worker_effect.pure Wire.Nil
   in
   if Unicode.trim repo = "" then Db_worker_effect.pure Wire.Nil
@@ -472,15 +483,20 @@ let import_edn_endpoint args =
           | Some e ->
               Db_worker_effect.pure (Wire.Map [ Wire.keyword "error", Wire.String e ])
           | None ->
+              let whole_graph = Sqlite_export.datom_export export_edn_v in
               let tx_ops =
                 Sqlite_build.tx_ops_of_values db validation.valid_tx_data
-                @ import_identity_tx_ops db ~preserved_uuid
+                @
+                if whole_graph then import_identity_tx_ops db ~preserved_uuid
+                else []
               in
               ignore
                 (Db_tx.transact
                    ~tx_meta:
-                     [ ("logseq.db.sqlite.export/imported-data?", Bool true) ]
+                     (("logseq.db.sqlite.export/imported-data?", Bool true)
+                      :: if whole_graph then [ "persist-op?", Bool false ] else [])
                    conn tx_ops);
+              if whole_graph then reset_detached_import_side_stores repo;
               Db_worker_effect.pure
                 (Wire.Map
                    [ ( Wire.keyword "tx-count"
