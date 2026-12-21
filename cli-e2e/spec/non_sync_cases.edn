@@ -204,6 +204,31 @@
    :cmds ["set -eu; printf 'existing export\\n' > {{export-path-arg}}; cp {{export-path-arg}} {{export-path-arg}}.original; for mode in human json edn; do for options in '{:export-type :graph-human :include-timestamps? true}' '{:export-type :graph-human :include-timestamps? false :graph-options {:include-timestamps? true}}' '{:export-type :graph-human :graph-options {:typo true}}' '{:no-such-option true}' '{:export-type :graph-human :graph-options {:catch-validation-errors? true :include-timestamps? nil}}' '{:export-type :block}' '{:graph-options {:include-timestamps? false}}'; do for file in {{export-path-arg}} {{export-path-arg}}.absent; do if {{cli}} --root-dir {{root-dir-arg}} --config {{config-path-arg}} --output \"$mode\" --graph {{graph-arg}} graph export --type edn --file \"$file\" --edn-options \"$options\" > {{export-path-arg}}.error; then cat {{export-path-arg}}.error; exit 1; fi; grep -q invalid-options {{export-path-arg}}.error; cmp {{export-path-arg}} {{export-path-arg}}.original; test ! -e {{export-path-arg}}.absent; done; done; done"]
    :expect {:exit 0}
    :covers {:commands ["graph export"] :options {:graph ["--edn-options"]}}}
+  {:id "graph-export-edn-worker-error"
+   :extends :non-sync/graph-json-env
+   :tags [:graph :edn-options :regression]
+   :setup []
+   :cmds ["set -eu
+options='{:export-type :block :block-id [:block/uuid #uuid \"00000000-0000-4000-8000-000000000000\"]}'
+existing={{export-path-arg}}
+absent={{export-path-arg}}.absent
+out={{export-path-arg}}.error
+printf 'existing export\\n' > \"$existing\"
+cp \"$existing\" \"$existing.original\"
+for pretty in '' '--pretty-print'; do
+  for file in \"$existing\" \"$absent\"; do
+    if {{cli}} --root-dir {{root-dir-arg}} --config {{config-path-arg}} --output json --graph {{graph-arg}} graph export --type edn --file \"$file\" --edn-options \"$options\" $pretty > \"$out\" 2> \"$out.stderr\"; then
+      echo \"expected nonzero CLI error, CLI succeeded\" >&2
+      cat \"$out\"
+      exit 1
+    fi
+    python3 -c 'import json,sys; raw=open(sys.argv[1]).read(); p=json.loads(raw); e=p[\"error\"]; assert p[\"status\"]==\"error\" and e[\"code\"]==\"graph-validation-failed\" and e[\"message\"].strip() and \"wrote\" not in raw' \"$out\"
+    cmp \"$existing\" \"$existing.original\"
+    test ! -e \"$absent\"
+  done
+done"]
+   :expect {:exit 0}
+   :covers {:commands ["graph export"] :options {:graph ["--edn-options" "--pretty-print"]}}}
   {:tags [:graph],
    :extends :non-sync/source-graph-json-env,
    :expect
