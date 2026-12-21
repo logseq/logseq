@@ -310,13 +310,23 @@ await request('key', {key: 'Escape'});
 await request('wait');
 await request('navigate', {path: '#/journals'});
 const ref = await until('the journal link', async () => !(await request('state')).page && (await nodes(link))[0]);
-const scale = (await nodes({identifier: 'head'}))[0].rect.height / 48;
+const header = (await nodes({identifier: 'head'}))[0];
+const scale = header.rect.height / 48;
 const move = ({rect}, dy) => request('scroll', {
   x: (rect.x + rect.width / 2) / scale, y: (rect.y + rect.height / 2) / scale, dy,
 });
-await move(ref, 0);
-const card = await until('the page preview', async () => (await nodes({kind: 'popover'}))[0]);
-await request('wait');
+const openPreview = async () => {
+  await move(ref, 0);
+  const card = await until('the page preview', async () => (await nodes({kind: 'popover'}))[0]);
+  await request('wait');
+  assert.ok(card.rect.y >= ref.rect.y + ref.rect.height,
+    'The preview should open below the journal link without covering it');
+  return card;
+};
+await openPreview();
+await move(header, 0);
+await until('the preview to close on pointer exit', async () => !(await nodes({kind: 'popover'})).length);
+const card = await openPreview();
 const row = async i => (await nodes({text: prefix(i)}))[0]?.rect;
 const [end] = await nodes({text: suffix(1)});
 assert.ok(end.rect.y + end.rect.height <= (await row(2)).y, 'Wrapped preview rows must not overlap');
@@ -334,3 +344,34 @@ for (const name of ['config.edn', 'custom.css', 'config.edn']) {
   assert.ok(field.rect.y > heading.rect.y + heading.rect.height);
   assert.deepEqual(await nodes({kind: 'text', text: name.split('.').at(-1)}), []);
 }
+
+const config = 'logseq/config.edn';
+const fileEditor = {identifier: 'ls-file-editor'};
+const lines = ['{', ...Array.from({length: 178}, (_, i) => ' ;; row ' + i), ' :start-of-week 6}'];
+const content = lines.join('\n');
+const readConfig = async () => (await request('invoke', {
+  name: 'thread-api/get-file-content', args: [state.repo, config],
+})).wire;
+await request('click', {target: fileEditor});
+await request('key', {key: 'a', modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl']});
+await request('type', {text: content});
+await request('key', {key: 'Escape'});
+await until('the long config to save', async () => (await readConfig()) === content);
+assert.equal((await nodes(fileEditor))[0].focused, false, 'Escape should leave the file editor');
+await request('navigate', {path: '#/journals'});
+await until('leaving the file editor', async () => !(await nodes(fileEditor)).length);
+await request('navigate', {path: '#/file/' + encodeURIComponent(config)});
+const reopened = await until('the full config to reopen', async () =>
+  (await nodes(fileEditor)).find(node => node.text === content));
+await move(reopened, -300);
+await request('wait');
+await request('click', {target: fileEditor});
+await request('type', {text: ';; edited '});
+await request('key', {key: 'Escape'});
+const edited = await until('the scrolled edit to save', async () => {
+  const value = await readConfig();
+  return value.includes(';; edited ') && value;
+});
+const line = edited.split('\n').findIndex(row => row.includes(';; edited ')) + 1;
+assert.ok(line > lines.length / 2, 'Expected to edit the second half of config.edn, got line ' + line);
+assert.equal(edited.replace(';; edited ', ''), content);

@@ -212,7 +212,7 @@ let file_editor ?key ?(uuid = "") ?(lang = "") ?(value = "")
     @ if native then [ ("data-native-code-editor", "true") ] else []
   in
   let editor =
-    Lui_elements.textarea ?key ~grow:1.0 ~max_height:1024 ~text:value
+    Lui_elements.textarea ?key ~grow:1.0 ~text:value
       ?accessibility_identifier ?style_class
       ~submit_on_blur:(Option.is_some on_commit)
       ~data_attrs ~on_input:publish ?on_submit:on_commit []
@@ -229,7 +229,7 @@ let file_editor ?key ?(uuid = "") ?(lang = "") ?(value = "")
           ~mirror_source:(fun next -> Signal.set source next)
           ~publish:(fun next -> publish next; Host.enqueue (fun () -> ()))
           ~notify_focus:(fun _ -> ())
-          ~key_event:(fun ~key:_ ~source:_ -> ())
+          ~key_event:None
       end;
       node
   | None -> invalid_arg "logseq-codemirror file surface requires a parent")
@@ -288,10 +288,8 @@ let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
               Option.iter (fun handler ->
                 handler ~name:(if focused then "focus" else "blur") ~value:None ~key:None)
                 on_event)
-            ~key_event:(fun ~key ~source ->
-              Option.iter (fun handler ->
-                handler ~name:"key" ~value:(Some source) ~key:(Some key))
-                on_event)
+            ~key_event:(Option.map (fun handler ~key ~source ->
+              handler ~name:"key" ~value:(Some source) ~key:(Some key)) on_event)
         end;
         if lang = "calc" then begin
           let output =

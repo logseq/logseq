@@ -660,14 +660,13 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
               outcome.prevent_default
             end else false
         | Input.Escape when not (mods.ctrl || mods.meta || mods.alt || mods.shift) ->
-            (* Master: cm surfaces own Escape — persist, arm raw-mode reenter,
-               exit. The conduit's key channel implements the shared semantics;
-               consuming the key here also keeps the native focus-clearing
-               default from racing it. *)
+            (* Code blocks handle Escape through the conduit. File editors
+               rely on native focus clearing to submit their draft on blur. *)
             let mount = !binding in
-            let source = storage_text mount editor (Textarea.snapshot editor).text in
-            with_entry (fun () -> mount.key_event ~key:"Escape" ~source);
-            true
+            Option.exists (fun handler ->
+              let source = storage_text mount editor (Textarea.snapshot editor).text in
+              with_entry (fun () -> handler ~key:"Escape" ~source);
+              true) mount.key_event
         | _ -> false)
     }
   in

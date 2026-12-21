@@ -11,7 +11,7 @@ type mount = {
   publish : string -> unit;
   mirror_source : string -> unit;
   notify_focus : bool -> unit;
-  key_event : key:string -> source:string -> unit;
+  key_event : (key:string -> source:string -> unit) option;
 }
 
 type highlight_span = { first : int; last : int; style : string }
