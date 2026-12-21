@@ -2890,7 +2890,65 @@ let test_import_graph_with_exclude_namespaces () =
   in
   check
     (tname ^ ": Graph export with :exclude-namespaces roundtrips exactly")
-    (Sqlite_export.diff_exports export_map imported_graph = None)
+    (Sqlite_export.diff_exports export_map imported_graph = None);
+  let leak_data =
+    update_in original_data [ GK "properties" ] (fun v ->
+        map_put "userXproperty.property/leak"
+          (mmap
+             [ "logseq.property/type", kw "default"
+             ; "db/cardinality", kw "db.cardinality/one" ])
+          v)
+  in
+  let leak_conn = create_conn_with_import_map leak_data in
+  let human_export entries =
+    build_export (db_of leak_conn)
+      [ "export-type", kw "graph-human"
+      ; "graph-options", mmap [ "exclude-namespaces", Set entries ] ]
+  in
+  let props export =
+    match map_get "properties" export with
+    | Some (Map kvs) -> List.map fst kvs
+    | _ -> []
+  in
+  let keyword = human_export [ kw "user.property" ] in
+  let literal_string = human_export [ String "user.property" ] in
+  let mixed = human_export [ kw "schema"; String "user.property" ] in
+  check (tname ^ ": graph-human literal string equals keyword")
+    (v_eq literal_string keyword);
+  check (tname ^ ": graph-human literal marker is a bare keyword")
+    (v_eq
+       (map_get_or_nil Sqlite_export.k_auto_include_namespaces keyword)
+       (Set [ kw "user.property" ]));
+  check (tname ^ ": graph-human literal dot matching is not a regex")
+    (List.mem (kw "userXproperty.property/leak") (props keyword)
+     && List.mem (kw "userXproperty.property/leak") (props literal_string)
+     && not (List.mem (kw "user.property/num") (props literal_string)));
+  check (tname ^ ": graph-human mixed string and keyword marker")
+    (v_eq
+       (map_get_or_nil Sqlite_export.k_auto_include_namespaces mixed)
+       (Set [ kw "schema"; kw "user.property" ])
+     && not (List.mem (kw "user.property/num") (props mixed)));
+  let marker_strings = [ "a'b"; "a#b"; "a:b"; "café.property" ] in
+  check (tname ^ ": valid unfamiliar and Unicode strings emit exact markers")
+    (List.for_all
+       (fun name ->
+          v_eq
+            (map_get_or_nil Sqlite_export.k_auto_include_namespaces
+               (human_export [ String name ]))
+            (Set [ kw name ]))
+       marker_strings);
+  let unrepresentable =
+    [ "a b"; "a\\b"; "a@b"; "a~b"; "a`b"; "a^b"; "a:"; "a::b"; "a[b"; "a;b"
+    ; "a,b"; "foo/user"; ""; "a\xe2\x80\x80b" ]
+  in
+  check (tname ^ ": graph-human unrepresentable strings are explicit errors")
+    (List.for_all
+       (fun name ->
+          try
+            ignore (human_export [ String name ]);
+            false
+          with Sqlite_export.Export_error _ -> true)
+       unrepresentable)
 
 let test_graph_is_idempotent_across_import_and_export () =
   let tname = "graph-is-idempotent-across-import-and-export" in
