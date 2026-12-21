@@ -178,10 +178,13 @@ let rec write b (w : Wire.t) =
   | Wire.Int64 n -> Buffer.add_string b (Int64.to_string n)
   | Wire.Float f ->
       let text = Printf.sprintf "%.17g" f in
-      let is_float_form =
-        String.contains text '.' || String.contains text 'e' || String.contains text 'E'
-      in
-      Buffer.add_string b (if is_float_form then text else text ^ ".0")
+      (match classify_float f with
+       | Float.FP_nan | Float.FP_infinite -> Buffer.add_string b text
+       | _ ->
+           let is_float_form =
+             String.contains text '.' || String.contains text 'e' || String.contains text 'E'
+           in
+           Buffer.add_string b (if is_float_form then text else text ^ ".0"))
   | Wire.String s -> Buffer.add_string b (esc_str s)
   | Wire.Keyword s -> Buffer.add_string b (":" ^ s)
   | Wire.Symbol s -> Buffer.add_string b s
