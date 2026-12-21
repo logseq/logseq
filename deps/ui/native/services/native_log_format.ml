@@ -123,5 +123,17 @@ let format value =
     done;
     if size > last + 1 then Buffer.add_string buffer ", …"
   in
-  value_at max_depth value;
+  let repr = Obj.repr value in
+  if (not (Obj.is_int repr)) && Obj.tag repr = Obj.string_tag then begin
+    (* Top-level strings are already the message. Quoting is only needed to
+       delimit strings inside structural payloads. *)
+    let message = (Obj.obj repr : string) in
+    if String.length message <= max_string_bytes then
+      Buffer.add_string buffer message
+    else begin
+      Buffer.add_string buffer (utf8_prefix message max_string_bytes);
+      Buffer.add_string buffer "…"
+    end
+  end
+  else value_at max_depth value;
   Buffer.contents buffer
