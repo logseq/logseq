@@ -1325,7 +1325,7 @@ let preview_block_spacing ~registry ~profile =
       let session = S.mount ~registry ~profile ~initial:Model.initial
         ~reducer:(fun model () -> model) ~view:(fun _ _ _ -> Lui_elements.scoped (fun context ->
           (Popups_view.pv_popover (Popups_state.make context.Lui_ui.ui_scheduler)
-            {Popups_state.pv_x=10.;pv_y=10.;pv_content={pc_title="Containing page";
+            {Popups_state.pv_rect=(10.,10.,80.,20.);pv_content={pc_title="Containing page";
               pc_page=Some page;pc_root_uuid=root_uuid;pc_ref_counts=None;
               pc_blocks=[Test_check.block "preview-spacing-root" "Preview parent"
                 ~children:[Test_check.block "preview-spacing-child" "Preview child"]]}}))) () in
@@ -3884,7 +3884,7 @@ let run_views ~registry ~profile ~finish =
       let state=Outline_viewport_state.ensure context ms in
       let source=Signal.state context.ui_scheduler (target before) in
       row_source := Some source;
-      (Flat_outliner.block_row ~state ~library:false
+      (Flat_outliner.block_row ~setup:(Flat_outliner.reference_rows context) ~state ~library:false
         ~threading:(Signal.constant context.Lui_ui.ui_scheduler
           {Plugin_protocol.threading_enabled=false; threading_width=None; threading_color=None})
         ~active_chain:(Signal.constant context.Lui_ui.ui_scheduler [])
@@ -3907,7 +3907,6 @@ let run_views ~registry ~profile ~finish =
       let counter = List.find (fun node -> class_has node "block-refs-count") (nodes mounted) in
       let references_visible () = List.exists (fun node ->
         Hashtbl.find_opt node.M.props "margin-left"=Some (P.IntValue 42)
-        && Hashtbl.find_opt node.M.props "padding-horizontal"=Some (P.IntValue 16)
         && Hashtbl.find_opt node.M.props "border-width"=Some (P.IntValue 1)) (nodes mounted) in
       List.iter (fun expected ->
         S.dispatch mounted (P.PressDetail (counter.M.id,
@@ -4885,6 +4884,23 @@ let run_views ~registry ~profile ~finish =
           Wire.kw "value",Wire.Nil])) in
     check_icon_hover node;
     ignore (Lui_app.dispose node.S.app);
+    let status = Wire.kw "logseq.property/status" in
+    let todo = Wire.Map [Wire.kw "db/id", Wire.Int 80; Wire.kw "block/title", Wire.String "Todo";
+      Wire.kw "logseq.property/icon", Wire.Map [Wire.kw "id", Wire.String "todo"]] in
+    let task = mount (fun _ -> Properties_value.view ~positioned:true ~hover:None ctx
+      (Wire.Map [Wire.kw "property-id", status;
+        Wire.kw "property", Wire.Map [Wire.kw "db/ident", status;
+          Wire.kw "logseq.property/type", Wire.kw "default";
+          Wire.kw "property/closed-values", Wire.Array [todo]];
+        Wire.kw "value", todo])) in
+    let trigger = List.find (fun n -> n.M.kind = "button") (nodes task) in
+    check "Inline task status highlights the glyph without painting the hit area"
+      (M.string_prop trigger "hover-background" = Some "transparent"
+       && M.string_prop trigger "hover-foreground" = Some "var(--lx-gray-12, var(--rx-gray-12))"
+       && M.string_prop trigger "accessibility-label" = Some "Todo"
+       && Hashtbl.find_opt trigger.M.props "min-width" = Some (P.IntValue 24)
+       && Hashtbl.find_opt trigger.M.props "min-height" = Some (P.IntValue 24));
+    ignore (Lui_app.dispose task.S.app);
     List.iter (fun (positioned,many,icon) ->
       let value=Wire.Map ([Wire.kw "db/id",Wire.Int 80;Wire.kw "block/title",Wire.String "High"]
         @ if icon then [Wire.kw "logseq.property/icon",Wire.Map
@@ -7220,6 +7236,7 @@ let run_views ~registry ~profile ~finish =
     ; create_class_op = (fun title -> record_effect ("tag:" ^ title); Wire.Nil)
     ; nav_hash = (fun hash -> record_effect hash; hash)
     ; sidebar_open_uuid = (fun uuid -> record_effect ("sidebar:" ^ uuid))
+    ; layout_open_tab_uuid = (fun uuid -> record_effect ("tab:" ^ uuid))
     ; toggle_left_sidebar = (fun () -> record_effect "toggle-sidebar")
     ; editor_ready = (fun () -> true)
     ; selected_uuids = (fun () -> ["moving-block"])
@@ -7459,23 +7476,34 @@ let run_views ~registry ~profile ~finish =
     check "Reopening the palette cancels pending Escape body focus"
       ((Cmdk_state.get search_st).open_
        && Stub_dom.get_field document "activeElement" == input)) in
-  List.iter (fun (action, shift, expected) ->
-    select [item 0 action] 0;
+  List.iter (fun (action, mod_key, shift, expected) ->
+    select [item 0 action; item 1 (Open_page "other")] 1;
     Cmdk_view.handle_click footer_st
-      {search_button=false; inside_modal=true; item_key=Some "0"; shift};
-    check "Document capture preserves pointer navigation modifiers"
+      {search_button=false; inside_modal=true; mod_key; item_key=Some "0"; shift};
+    check "Document click opens the clicked result regardless of keyboard highlight"
       (!footer_effects = [expected] && not (Cmdk_state.get footer_st).open_))
-    [Open_page "first-page", true, "sidebar:first-page";
-     Open_block "first-block", true, "sidebar:first-block";
-     Open_page "first-page", false, "#/page/first-page"];
+    [Open_page "first-page", true, false, "tab:first-page";
+     Open_block "first-block", true, false, "tab:first-block";
+     Open_page "first-page", false, true, "sidebar:first-page";
+     Open_block "first-block", false, true, "sidebar:first-block";
+     Open_page "first-page", false, false, "#/page/first-page"];
+  List.iter (fun (meta, alt, expected) ->
+    select pages 1;
+    let answer = Cmdk_view.handle_keydown footer_st
+      {key="Enter"; meta; ctrl=false; shift=false; alt; composing=false; query_text_selected=false} in
+    check "Enter uses the requested destination for the highlighted search result"
+      (answer.prevent && answer.stop && !footer_effects=[expected]
+       && not (Cmdk_state.get footer_st).open_))
+    [true, false, "tab:second-page"; false, true, "sidebar:second-page";
+     false, false, "#/page/second-page"];
   select [] (-1);
   Cmdk_view.handle_click footer_st
-    {search_button=false; inside_modal=true; item_key=Some "0"; shift=true};
+    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "0"; shift=true};
   check "An empty palette cannot dispatch a stale pointer result"
     (!footer_effects=[] && (Cmdk_state.get footer_st).open_);
   select pages 0;
   Cmdk_view.handle_click footer_st
-    {search_button=false; inside_modal=true; item_key=Some "absent"; shift=true};
+    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "absent"; shift=true};
   check "Unknown document result keys do not navigate"
     (!footer_effects=[] && (Cmdk_state.get footer_st).open_);
   List.iter (fun (action, modifiers, expected) ->
@@ -7489,24 +7517,38 @@ let run_views ~registry ~profile ~finish =
         (M.string_prop node "data-attrs")) (nodes pointer) in
     S.dispatch pointer (P.PressDetail (target.M.id,
       {x=0.;y=0.;modifiers;button=0;target_class=""}));
-    check "cmdk pointer activation respects Shift without changing command actions"
+    check "Result presses respect navigation modifiers without changing commands"
       (List.mem expected !footer_effects && not (Cmdk_state.get footer_st).open_);
     let effects = !footer_effects in
     S.press pointer target.M.id;
     check "the following plain press cannot replay a closed cmdk result"
       (!footer_effects = effects);
+    select [item 0 action] 0;
+    Cmdk_state.set footer_st { (Cmdk_state.get footer_st) with sidebar=true; input="pinned"; results_query="pinned" };
+    S.dispatch pointer (P.PressDetail (target.M.id,
+      {x=0.;y=0.;modifiers;button=0;target_class=""}));
+    S.press pointer target.M.id;
+    check "pinned search dispatches one destination and keeps its query"
+      (!footer_effects = [expected] && (Cmdk_state.get footer_st).open_
+       && (Cmdk_state.get footer_st).input = "pinned");
     ignore (Lui_app.dispose pointer.S.app))
-    [Open_page "first-page", 2, "sidebar:first-page";
+    [Open_page "first-page", 4, "tab:first-page";
+     Open_block "first-block", 4, "tab:first-block";
+     Open_page "first-page", 2, "sidebar:first-page";
      Open_page "first-page", 0, "#/page/first-page";
      Run "ui/toggle-left-sidebar", 2, "toggle-sidebar"];
-  select [item 0 (Open_page "first-page"); item 1 (Create_page "New page")] 1;
-  let fallback_open = List.find_opt (fun n ->
-    M.string_prop n "accessibility-label" = Some (I18n.t "cmdk.action/open")) (nodes footer) in
-  check "a create selection keeps the matched-result footer actions" (fallback_open <> None);
-  Option.iter (fun button -> S.press footer button.M.id;
-    check "fallback footer actions dispatch the live create selection"
-      (List.mem "page:New page" !footer_effects
-       && not (Cmdk_state.get footer_st).open_)) fallback_open;
+  List.iter (fun (action, expected) ->
+    select [item 0 (Open_page "first-page"); item 1 action] 1;
+    check "creation hides all destination actions even after a page match"
+      (not (List.exists (fun n ->
+        List.exists (fun key -> M.string_prop n "accessibility-label" = Some (I18n.t key))
+          ["cmdk.action/open";"cmdk.action/open-in-new-tab";
+           "cmdk.action/open-in-sidebar";"cmdk.action/copy-ref"]) (nodes footer)));
+    press_footer "cmdk.action/create";
+    check "Create dispatches only the highlighted creation action"
+      (List.filter ((=) expected) !footer_effects = [expected]
+       && not (Cmdk_state.get footer_st).open_))
+    [Create_page "New page","page:New page"; Create_tag "New tag","tag:New tag"];
   select pages 0;
   let open_id = (footer_button "cmdk.action/open").M.id in
   select pages 1;
@@ -7523,6 +7565,10 @@ let run_views ~registry ~profile ~finish =
     (!footer_effects = ["moving-block->second-page"]
      && not (Cmdk_state.get footer_st).open_);
   List.iter (fun action ->
+    select [item 0 action] 0;
+    press_footer "cmdk.action/open-in-new-tab";
+    check "footer opens the selected page or block in a new tab once"
+      (!footer_effects = ["tab:sidebar-target"] && not (Cmdk_state.get footer_st).open_);
     select [item 0 action] 0;
     press_footer "cmdk.action/open-in-sidebar";
     check "footer sidebar action opens the selected page or block once"

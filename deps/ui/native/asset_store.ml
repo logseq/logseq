@@ -10,6 +10,8 @@ let graphs_dir () = Daemon_client.graphs_dir ()
 let graph_dir repo =
   Filename.concat (graphs_dir ()) (Daemon_client.encode_graph repo)
 
+let sdk_graph_path = graph_dir
+
 let asset_dir repo =
   Filename.concat (graph_dir repo) "assets"
 

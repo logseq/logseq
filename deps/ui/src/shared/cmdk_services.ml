@@ -33,6 +33,7 @@ let url_pattern = {|[^\s\(\[]+://[^\s\)\]]+|}
 type click_ev =
   { search_button : bool (* target inside #search-button *)
   ; shift : bool
+  ; mod_key : bool
   ; inside_modal : bool (* target inside .cp__cmdk__modal *)
   ; item_key : string option (* closest [data-item-key] value *)
   }

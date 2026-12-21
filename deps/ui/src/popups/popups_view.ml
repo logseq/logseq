@@ -1097,25 +1097,9 @@ let preview_row_extras ~open_in_sidebar ~render_references context counts : Tree
   let rows = List.fold_left (fun rows (uuid,count) ->
     if count <= 0 then rows else
     let expanded = Signal.state context.Lui_ui.ui_scheduler false in
-    let activate shift =
-      if shift then open_in_sidebar uuid
-      else (Signal.set expanded (not (Runtime.signal_get expanded)); Runtime.flush ())
-    in
-    let right =
-      Ui_components.with_props [Ui_components.Prop.opacity 0.7; Ui_components.Prop.hover_opacity 1.]
-        (button ~text:"" ~key:("preview-count-" ^ uuid) ~variant:`ghost ~size:`sm
-          ~accessibility_identifier:("preview-reference-count-" ^ uuid)
-          ~label:(U.t "block/open-block-references")
-          ~width:20 ~height:20 ~padding_horizontal:4 ~padding_vertical:0
-          ~tooltip:(U.t "block/open-block-references")
-          ~on_press_detail:(fun detail -> activate (detail.P.modifiers land 2 <> 0))
-          [text ~font_size:"14px" ~value:(string_of_int count) []]) in
-    let below =
-      if_ ~test:(Signal.value expanded)
-        (column ~key:("preview-references-" ^ uuid)
-          ~margin_left:42 ~margin_vertical:8 ~padding_horizontal:16 ~padding_vertical:8
-          ~border_width:1 ~border_color:"hsl(var(--border))" ~corner_radius:4
-          [render_references uuid]) in
+    let right = Tree.reference_button ~uuid ~count ~expanded ~open_in_sidebar
+      ~accessibility_identifier:("preview-reference-count-" ^ uuid) () in
+    let below = Tree.reference_panel ~uuid ~expanded (render_references uuid) in
     Preview_rows.add uuid (right,below) rows) Preview_rows.empty counts in
   let find b = Option.bind b.Model.block_uuid (fun uuid -> Preview_rows.find_opt uuid rows) in
   { Tree.right_of_block = (fun b -> Option.map fst (find b))
@@ -1150,16 +1134,8 @@ let pv_open st (wrap : Ui_services.el) =
         ((let* content = S.fetch_preview graph name in
           if not (is_current ()) then Js.Promise.resolve ()
           else
-            let* rx, ry, rw, rh =
-              Subs_state.promise_of_task (Ui_services.dom_measure_element wrap) in
-            (* Center the 610px card below the measured link. *)
-            if is_current () then
-              S.set_pv st
-                (Some
-                   { S.pv_x = rx +. (rw /. 2.) -. 305.
-                   ; S.pv_y = ry +. rh
-                   ; S.pv_content = content
-                   });
+            let* pv_rect = Subs_state.promise_of_task (Ui_services.dom_measure_element wrap) in
+            if is_current () then S.set_pv st (Some { S.pv_rect; pv_content = content });
             Js.Promise.resolve ())
         |> Js.Promise.catch (fun error ->
           Ui_services.log_error ("preview loading failed",error);
@@ -1217,12 +1193,14 @@ let pv_popover (st : S.t) (p : S.pv) : t =
   (* same hover-reveal contract as the page title: actions only show
      while the pointer is over the title's content wrapper *)
   let hover = Signal.state context.Lui_ui.ui_scheduler false in
+  let x, y, width, height = p.S.pv_rect in
+  let target = Anchor { side = `below; source = Rect { x; y; width; height };
+                        align = `center; offset = 0.; align_offset = 0. } in
   (Ui_components.with_props [ Ui_components.card_shadow; Ui_components.Prop.padding_left 24 ]
-     (popover ~transition:Ui_components.popover_transition ~key:"pv-pop" ~target:(let x, y = (p.S.pv_x, p.S.pv_y) in At (x, y)) ~min_width:128
+     (popover ~transition:Ui_components.popover_transition ~key:"pv-pop" ~target ~min_width:128
         ~padding:4
         ~border_color:"hsl(var(--border))" ~border_width:1
         ~corner_radius:6
-        ~available_height:(available_below p.S.pv_y)
         ~style_class:"ui__popover-content ls-preview-popup"
         ~on_dismiss:(fun _ -> close_pv st)
     [ Ui_components.with_props

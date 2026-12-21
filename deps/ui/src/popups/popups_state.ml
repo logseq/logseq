@@ -233,8 +233,7 @@ type preview_content =
   }
 
 type pv =
-  { pv_x : float
-  ; pv_y : float
+  { pv_rect : float * float * float * float
   ; pv_content : preview_content
   }
 

@@ -541,8 +541,8 @@ let test_internal_link_targets () =
   let renderer = make_renderer () in
   let app = Lui_app.create (Lui_web.backend renderer) "#/all-pages"
       (fun _ url -> url)
-      (fun context urls _ -> Lui_elements.column
-        [ Left_sidebar_view.nav_route ~sched:context.Lui_ui.ui_scheduler
+      (fun _ urls _ -> Lui_elements.column
+        [ Left_sidebar_view.nav_route
             ~class_:"all-pages-nav" ~active:false ~title:"Pages"
             ~icon_name:"files" "#/all-pages"
         ; Lui_elements.link ~accessibility_identifier:"updated-route" ~url_signal:urls ~target:`self_ []

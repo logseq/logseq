@@ -2,7 +2,7 @@
 
 type t
 
-val create : Native_api_dispatcher.invoke -> t
+val create : lifecycle:(Native_api_dispatcher.lifecycle -> unit) -> Native_api_dispatcher.invoke -> t
 val start : t -> Native_server_config.config -> (int, string) result
 val stop : t -> unit
 val restart : t -> Native_server_config.config -> (int, string) result

@@ -30,6 +30,9 @@ let doc_set_lang : string -> unit =
 let body_rm_data : string -> unit =
   [%mel.raw "function (k) { document.body.removeAttribute('data-' + k) }"]
 
+let reduced_motion : unit -> bool =
+  [%mel.raw "function () { return window.matchMedia('(prefers-reduced-motion: reduce)').matches }"]
+
 let prefers_dark : unit -> bool =
   [%mel.raw
     "function () { return window.matchMedia('(prefers-color-scheme: \
@@ -273,6 +276,7 @@ let install ~request_flush ~dom ~timers ~files =
         ; resource_url = resource_url
         ; paints_caret = (fun () -> false)
         ; component_menus = (fun () -> false)
+        ; reduced_motion
         ; css_animations = (fun () -> true)
         }
     ; dom

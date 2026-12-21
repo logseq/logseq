@@ -25,7 +25,9 @@ val toggle_pinned : string -> unit
 val slash_cmd_tags : unit -> (string * string) list
 val exec_slash_command : ?insert:'a -> 'b -> 'c -> unit
 val fire_route_changed : Model.route -> unit
-val api_methods : 'a list
+val api_methods :
+  (string *
+   (Js.Json.t -> Js.Json.t -> Js.Json.t -> Js.Json.t -> Js.Json.t Js.Promise.t)) list
 val setup : unit -> unit
 val jstr_ : string -> Js.Json.t
 val meth : 'a -> string -> 'b -> Js.Json.t
@@ -118,6 +120,8 @@ type portable_chrome_item = {
   chrome_plugin_id : string;
   chrome_descriptor : Plugin_protocol.chrome_descriptor;
 }
+val set_toolbar_limit : int -> unit
+val toolbar_groups : unit -> portable_chrome_item list * portable_chrome_item list
 val portable_chrome_items : unit -> portable_chrome_item list
 val command_current : Plugin_protocol.command_handle -> bool
 val command_pending : unit -> bool

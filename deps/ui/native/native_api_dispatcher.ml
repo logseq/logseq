@@ -1,9 +1,12 @@
 type invoke = string -> Js.Json.t array -> (Js.Json.t, string) result
 
+type lifecycle = [ `Quit | `Relaunch ]
+
 type error =
   | Missing_method
   | Unknown_method of string
   | Invalid_arguments
+  | Unexpected_arguments
   | Invocation_error of string
 
 let is_upper c =
@@ -64,20 +67,26 @@ let resolve_real_api_method method_name =
     else Some (to_snake_case (namespace ^ "@" ^ leaf))
   else Some trimmed
 
-let internal_method = function
-  | "cli@list_pages" -> Some "list_pages"
-  | "cli@get_page_data" -> Some "get_page_data"
-  | "cli@list_properties" -> Some "list_properties"
-  | "cli@list_tags" -> Some "list_tags"
-  | "cli@upsert_nodes" -> Some "upsert_nodes"
-  | "cli@insert_block_tree" -> Some "insert_block_tree"
-  | "cli@move_blocks" -> Some "move_blocks"
-  | "app@search" -> Some "search"
+let internal_method wire_method =
+  match String.split_on_char '@' wire_method with
+  | [ ("app" | "editor" | "db" | "cli"); leaf ] ->
+      (match leaf with
+       | "query_element_rect" | "query_element_by_id" -> None
+       | _ when List.mem_assoc leaf Sdk_api.api_methods -> Some leaf
+       | _ -> None)
+  | [ "ui"; ("show_msg" | "close_msg") as leaf ] -> Some leaf
   | _ -> None
 
 let invoke invoke_fn ~method_ ~args =
   match resolve_real_api_method method_ with
   | None -> Error Missing_method
+  | Some (("app@quit" | "app@relaunch") as method_name) ->
+      (match String.split_on_char '.' (String.trim method_), args with
+       | _ :: _ :: _ :: _ :: _, _ -> Error (Unknown_method method_)
+       | _, Js.Json.JArray [||] ->
+           Ok (`Lifecycle (if method_name = "app@quit" then `Quit else `Relaunch))
+       | _, Js.Json.JArray _ -> Error Unexpected_arguments
+       | _ -> Error Invalid_arguments)
   | Some wire_method -> (
       match internal_method wire_method with
       | None -> Error (Unknown_method method_)
@@ -85,6 +94,6 @@ let invoke invoke_fn ~method_ ~args =
           match args with
           | Js.Json.JArray values -> (
               match invoke_fn internal values with
-              | Ok value -> Ok value
+              | Ok value -> Ok (`Json value)
               | Error message -> Error (Invocation_error message))
           | _ -> Error Invalid_arguments))

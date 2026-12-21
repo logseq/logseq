@@ -780,8 +780,15 @@ let item_body ?search ~blocks st idx (it : Sidebar_state.item) =
                      (box ~key:("pbin-" ^ it.key)
                         ~style_class:"page-blocks-inner"
                      ~data_attrs:[ ("data-cid", scope) ]
-                     [ keyed ~source:blocks ~key:Tree.block_key ~cmp:String.compare
-                         ~mount:(Tree.block_row_sig ~scope)
+                     [ Lui_elements.scoped (fun ctx ->
+                         let reference_row = Flat_outliner.reference_rows ctx in
+                         let setup row_ctx source =
+                           (* The dedicated panel already lists its root's references below the tree. *)
+                           if it.kind = "block-ref" && (Signal.get source).Model.block_uuid = it.uuid then
+                             source, { Tree.right_of_block = Fun.const None; below_block = Fun.const None }
+                           else reference_row row_ctx source in
+                         keyed ~source:blocks ~key:Tree.block_key ~cmp:String.compare
+                           ~mount:(Tree.block_row_sig ~scope ~setup))
                      ; Lui_elements.scoped (fun ctx ->
                          Editor_state.ensure ctx;
                          Add_button.el ?puuid:it.uuid ~scope

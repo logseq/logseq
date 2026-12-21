@@ -69,8 +69,11 @@ let log fmt = Printf.printf (fmt ^^ "\n%!")
 let warn fmt = Printf.eprintf (fmt ^^ "\n%!")
 
 let desktop_server_control =
-  Native_server_control.init (fun method_name args ->
-      Native_api_runtime.invoke_on_main method_name args)
+  Native_server_control.init
+    ~lifecycle:(function
+      | `Quit -> Host.enqueue Sdl.push_quit_event
+      | `Relaunch -> Host.enqueue Ui_services.doc_restart)
+    (fun method_name args -> Native_api_runtime.invoke_on_main method_name args)
 
 let start_desktop_api_server_if_configured () =
   Native_server_control.autostart desktop_server_control;
@@ -2398,11 +2401,14 @@ let () =
     | Some host ->
         let store = Lui_host.store host in
         let state = Ui.state_of ui store id in
-        (* Raw button primitives also get the platform's default ring. Keep
-           focus and keyboard dispatch intact, including for non-buttons. *)
+        (* Keyboard focus reveals hover actions. Only draw a ring when
+           the button provides one explicitly. *)
         if state.focus_visible then
           match Lui_store.kind store id with
-          | "button" | "toggle-button" -> {state with focus_visible = false; hovered = true}
+          | "button" | "toggle-button" ->
+              (match Lui_store.string_prop store id "focus-shadow" with
+               | Some shadow when shadow <> "none" -> {state with hovered = true}
+               | _ -> {state with focus_visible = false; hovered = true})
           | _ -> state
         else state
     | None -> Lui_paint.state_neutral in
@@ -2804,16 +2810,31 @@ let () =
      under, so a matching index means the inputs are unchanged. *)
   let last_hit = ref None in
   let hit_path ?spatial store rects ~x ~y =
+    let walk () =
+      let path = Lui_query.hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
+      match path with
+      | [] -> []
+      | target :: ancestors ->
+          let filter = List.find_map (fun root ->
+            if Text_engine.is_flow_root store root then
+              Text_engine.flow_hit_filter text_engine root (Rects.get rects root) ~x ~y
+            else None) ancestors in
+          match filter with
+          | Some outside when outside target ->
+              Lui_query.hit_path ?spatial ~hidden:(fun id -> fit_child_hidden id || outside id)
+                store rects ~x ~y
+          | _ -> path
+    in
     match spatial with
     | Some idx ->
       (match !last_hit with
        | Some (prev_idx, prev_x, prev_y, path)
          when prev_idx == idx && prev_x = x && prev_y = y -> path
        | _ ->
-         let path = hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
+         let path = walk () in
          last_hit := Some (idx, x, y, path);
          path)
-    | None -> hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
+    | None -> walk () in
   Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
     ~fit_child_hidden
     ~reveal_below_sticky:(Lui_host.reveal_below_sticky host)
@@ -4161,7 +4182,7 @@ let () =
     | Input.Middle -> 4
     | Input.Other n -> 1 lsl (n - 1)
   in
-  let dom_down_node = ref 0 in
+  let dom_down = ref None in
   let dom_down_clicks = ref 0 in
   let cancel_captured_pointer () =
     Option.iter (fun (node, detail) ->
@@ -4240,7 +4261,7 @@ let () =
   in
   let on_dom_button_down ~x ~y ~btn ~clicks ~mods =
     let node = dom_hit ~x ~y () in
-    dom_down_node := node;
+    dom_down := Some (btn, node);
     dom_down_clicks := clicks;
     dom_buttons := !dom_buttons lor dom_button_bit btn;
     let button = Input.button_to_int btn in
@@ -4289,7 +4310,7 @@ let () =
     emit_dom "pointerup" node (fields ~detail:0);
     (match btn with
      | Input.Left ->
-       if node <> 0 && node = !dom_down_node then begin
+       if node <> 0 && !dom_down = Some (btn, node) then begin
          let clicks = max 1 !dom_down_clicks in
          let title_end =
            if click_after_title ~node ~x ~y then [ "afterBlockTitle", "true" ] else []
@@ -4297,9 +4318,11 @@ let () =
          emit_dom "click" node (fields ~detail:clicks @ title_end);
          if clicks >= 2 then emit_dom "dblclick" node (fields ~detail:clicks)
        end
+     | Input.Middle when node <> 0 && !dom_down = Some (btn, node) ->
+         emit_dom "auxclick" node (fields ~detail:1)
      | Input.Right -> emit_dom_context_menu node ~x ~y ~mods
      | _ -> ());
-    dom_down_node := 0;
+    dom_down := None;
     dom_down_clicks := 0
   in
   (* Mouse cursor: SDL never sets one, so the window inherited the X
@@ -5185,12 +5208,17 @@ let () =
         Array.of_list
           (List.fold_left replace (Array.to_list (Unix.environment ())) replacements)
       in
+      (* The replacement may bind the same HTTP port before this window exits. *)
+      let was_running =
+        (Native_server_control.get_state desktop_server_control).server_status = "running" in
+      if was_running then ignore (Native_server_control.stop desktop_server_control);
       (match
          Unix.create_process_env executable (Array.of_list args) env
            Unix.stdin Unix.stdout Unix.stderr
        with
        | _pid -> Sdl.push_quit_event (); true
        | exception exn ->
+         if was_running then ignore (Native_server_control.start desktop_server_control);
          (try Sys.remove nav_state_path with _ -> ());
          warn "renderer reload failed: %s" (Printexc.to_string exn);
          false)
@@ -5234,6 +5262,9 @@ let () =
                 Js.Promise.resolve ())))
     end
   in
+  (* Keep disclosures immediate on hosts without a motion preference. *)
+  if Host_platform.is_macos || Sys.win32 then
+    Platform_native.reduced_motion := Native_window.reduced_motion;
   Platform_native.document_restart := Some restart_renderer;
 
   let menu_command tag =
@@ -6536,6 +6567,7 @@ let () =
     reveal_ax_node id;
     populate_rects ();
     let r = bounds id in
+    let r = if link then Text_engine.flow_press_rect text_engine ~rect_of:shifted_rect id r else r in
     let x = r.x +. r.w /. 2. and y = r.y +. r.h /. 2. in
     let path = hit_path ~spatial:(spatial_index ()) store rects ~x ~y in
     let target =
@@ -7175,9 +7207,9 @@ let () =
          | Lui_ax.Press when Host_platform.is_macos || Sys.win32 ->
            (match ax_edit_target node with
             | Some target -> enter_editor id target
-            | None when Sys.win32 && node.role = Link ->
+            | None when node.role = Link ->
               ignore (press_ax_node ~link:true ~bounds:visible_press_rect id)
-            | None -> ignore (press_ax_node ~link:(node.role = Link) id))
+            | None -> ignore (press_ax_node id))
          | Lui_ax.Press -> ignore (press_ax_node id)
          | Scroll_to_visible -> reveal id
          | Focus when node.state.focusable || Option.is_some (editor_block id) ->
@@ -7259,7 +7291,7 @@ let () =
   (* Host_requests env: the dom-op/platform-request sink. *)
   native_menu_theme (!Theme_vars.mode = Lui_theme.Dark);
   let theme_gen_seen = ref !Theme_vars.generation in
-  Host_requests.install
+  Host_requests.install ?test_dir:(Option.map (fun t -> t.Host_test_control.dir) test_control)
     { Host_requests.store;
       ui;
       rects;
@@ -7330,6 +7362,18 @@ let () =
       let event = Sdl.Event.make ~timestamp_ns:(Sdl.get_ticks_ns ())
         ~window_id:(Sdl.get_window_id !win) kind in
       Queue.add (Sdl.Event.of_event event) test_events in
+    let modifier_key = function
+      | "Ctrl" -> Sdl3.Sdl.scancode_lctrl, Sdl.Kmod.lctrl
+      | "Shift" -> Sdl3.Sdl.scancode_lshift, Sdl.Kmod.lshift
+      | "Alt" -> Sdl3.Sdl.scancode_lalt, Sdl.Kmod.lalt
+      | "Meta" -> Sdl3.Sdl.scancode_lgui, Sdl.Kmod.lgui
+      | _ -> invalid "Unknown modifier" in
+    let test_key scancode modifiers : Sdl.Event.key =
+      let module Scancode = Sdl3.Categories.Keyboard.Scancode in
+      let keymod = List.fold_left (fun mask m -> mask lor snd (modifier_key m)) 0 modifiers in
+      { scancode; keymod; repeat = false;
+        keycode = Scancode.get_key_from scancode keymod true;
+        modified_keycode = Scancode.get_key_from scancode keymod false } in
     let input_reply = `Assoc ["frame", `Int !frame] in
     function
     | Tree (target, visible) ->
@@ -7354,38 +7398,15 @@ let () =
           fail "target_obscured" "Target center is outside its current hit path";
         let x = x /. !backing_scale and y = y /. !backing_scale in
         let button : Sdl.Event.button = { x; y; button = mouse_button; clicks = 1 } in
-        (* Modifier state reaches pointer dispatch through input_state, which
-           follows each key event's own keymod snapshot — bracket the click
-           with synthetic modifier key events so alt-click gestures test the
-           real input path. *)
-        let keymod = List.fold_left (fun mask modifier ->
-          mask lor (match modifier with
-          | "Ctrl" -> Sdl.Kmod.lctrl
-          | "Shift" -> Sdl.Kmod.lshift
-          | "Alt" -> Sdl.Kmod.lalt
-          | "Meta" -> Sdl.Kmod.lgui
-          | _ -> invalid ("Unknown modifier: " ^ modifier))) 0 modifiers in
-        if keymod <> 0 then begin
-          let module Scancode = Sdl3.Categories.Keyboard.Scancode in
-          let scancode = Scancode.get_from_name "Left Alt" in
-          let key : Sdl.Event.key = {
-            scancode; keymod; repeat = false;
-            keycode = Scancode.get_key_from scancode keymod true;
-            modified_keycode = Scancode.get_key_from scancode keymod false } in
-          enqueue (Key_down key)
-        end;
+        let modifier = match modifiers with
+          | [] -> None
+          | first :: _ -> Some (test_key (fst (modifier_key first)) modifiers) in
+        Option.iter (fun key -> enqueue (Key_down key)) modifier;
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
         enqueue (Mouse_button_down button);
         enqueue (Mouse_button_up button);
-        if keymod <> 0 then begin
-          let module Scancode = Sdl3.Categories.Keyboard.Scancode in
-          let scancode = Scancode.get_from_name "Left Alt" in
-          let key : Sdl.Event.key = {
-            scancode; keymod = 0; repeat = false;
-            keycode = Scancode.get_key_from scancode 0 true;
-            modified_keycode = Scancode.get_key_from scancode 0 false } in
-          enqueue (Key_up key)
-        end;
+        Option.iter (fun (key : Sdl.Event.key) ->
+          enqueue (Key_up { key with keymod = Sdl.get_mod_state () })) modifier;
         Some input_reply
     | Type text ->
         enqueue (Text_input text);
@@ -7396,20 +7417,9 @@ let () =
         enqueue Drop_complete;
         Some input_reply
     | Keypress (name, modifiers) ->
-        let module Scancode = Sdl3.Categories.Keyboard.Scancode in
-        let scancode = Scancode.get_from_name name in
+        let scancode = Sdl3.Categories.Keyboard.Scancode.get_from_name name in
         if scancode = 0 then invalid ("Unknown SDL key: " ^ name);
-        let keymod = List.fold_left (fun mask modifier ->
-          mask lor (match modifier with
-          | "Ctrl" -> Sdl.Kmod.lctrl
-          | "Shift" -> Sdl.Kmod.lshift
-          | "Alt" -> Sdl.Kmod.lalt
-          | "Meta" -> Sdl.Kmod.lgui
-          | _ -> invalid ("Unknown modifier: " ^ modifier))) 0 modifiers in
-        let key : Sdl.Event.key = {
-          scancode; keymod; repeat = false;
-          keycode = Scancode.get_key_from scancode keymod true;
-          modified_keycode = Scancode.get_key_from scancode keymod false } in
+        let key = test_key scancode modifiers in
         enqueue (Key_down key);
         enqueue (Key_up { key with keymod = Sdl.get_mod_state () });
         Some input_reply
@@ -7420,25 +7430,13 @@ let () =
     | Drag (x1, y1, x2, y2, steps, hold_ms, modifiers) ->
         let backing = !backing_scale in
         let sx x = x /. backing and sy y = y /. backing in
+        let modifier = match modifiers with
+          | [] -> None
+          | first :: _ -> Some (test_key (fst (modifier_key first)) modifiers) in
         (match !test_drag with
          | None ->
              let x = sx x1 and y = sy y1 in
-             let keymod = List.fold_left (fun mask modifier ->
-               mask lor (match modifier with
-               | "Ctrl" -> Sdl.Kmod.lctrl
-               | "Shift" -> Sdl.Kmod.lshift
-               | "Alt" -> Sdl.Kmod.lalt
-               | "Meta" -> Sdl.Kmod.lgui
-               | _ -> invalid ("Unknown modifier: " ^ modifier))) 0 modifiers in
-             if keymod <> 0 then begin
-               let module Scancode = Sdl3.Categories.Keyboard.Scancode in
-               let scancode = Scancode.get_from_name "Left Alt" in
-               let key : Sdl.Event.key = {
-                 scancode; keymod; repeat = false;
-                 keycode = Scancode.get_key_from scancode keymod true;
-                 modified_keycode = Scancode.get_key_from scancode keymod false } in
-               enqueue (Key_down key)
-             end;
+             Option.iter (fun key -> enqueue (Key_down key)) modifier;
              enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
              enqueue (Mouse_button_down { x; y; button = 1; clicks = 1 });
              test_drag := Some (perf_s (), 1);
@@ -7458,22 +7456,8 @@ let () =
                let x = sx x2 and y = sy y2 in
                enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
                enqueue (Mouse_button_up { x; y; button = 1; clicks = 1 });
-               let keymod = List.fold_left (fun mask modifier ->
-                 mask lor (match modifier with
-                 | "Ctrl" -> Sdl.Kmod.lctrl
-                 | "Shift" -> Sdl.Kmod.lshift
-                 | "Alt" -> Sdl.Kmod.lalt
-                 | "Meta" -> Sdl.Kmod.lgui
-                 | _ -> 0)) 0 modifiers in
-               if keymod <> 0 then begin
-                 let module Scancode = Sdl3.Categories.Keyboard.Scancode in
-                 let scancode = Scancode.get_from_name "Left Alt" in
-                 let key : Sdl.Event.key = {
-                   scancode; keymod = 0; repeat = false;
-                   keycode = Scancode.get_key_from scancode 0 true;
-                   modified_keycode = Scancode.get_key_from scancode 0 false } in
-                 enqueue (Key_up key)
-               end;
+               Option.iter (fun (key : Sdl.Event.key) ->
+                 enqueue (Key_up { key with keymod = Sdl.get_mod_state () })) modifier;
                test_drag := None;
                Some input_reply
              end)

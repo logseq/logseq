@@ -24,7 +24,7 @@ type env = {
   repaint : unit -> unit;
   toggle_native_performance : unit -> unit;
 }
-val install : env -> unit
+val install : ?test_dir:string -> env -> unit
 val inflate_zip_entry : expected_size:int -> string -> string
 type pending_scroll_top = { scroll_node : int; scroll_top : float; }
 val flush_pending_scroll_tops : unit -> unit

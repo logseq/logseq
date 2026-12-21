@@ -116,6 +116,10 @@ let parse line =
   let required name = match field name with
     | Some value -> value
     | None -> invalid ("Missing field: " ^ name) in
+  let modifiers () = match field "modifiers" with
+    | None -> []
+    | Some (`List values) -> List.map string values
+    | Some _ -> invalid "Expected an array of modifiers" in
   if field "v" <> Some (`Int 1) then fail "unsupported_version" "Expected v = 1";
   match string (required "op") with
   | "tree" ->
@@ -133,18 +137,10 @@ let parse line =
         | None -> 1
         | Some (`Int i) when i >= 1 && i <= 3 -> i
         | Some _ -> invalid "Expected a mouse button number of 1 through 3" in
-      let modifiers = match field "modifiers" with
-        | None -> []
-        | Some (`List values) -> List.map string values
-        | Some _ -> invalid "Expected an array of modifiers" in
-      Click (target, button, modifiers)
+      Click (target, button, modifiers ())
   | "type" -> Type (string (required "text"))
   | "key" ->
-      let modifiers = match field "modifiers" with
-        | None -> []
-        | Some (`List values) -> List.map string values
-        | Some _ -> invalid "Expected an array of modifiers" in
-      Keypress (string (required "key"), modifiers)
+      Keypress (string (required "key"), modifiers ())
   | "navigate" -> Navigate (string (required "path"))
   | "scroll" ->
       let num name = match required name with
@@ -166,11 +162,7 @@ let parse line =
       let count name default = match field name with
         | None -> default | Some (`Int i) when i >= 1 -> i
         | Some _ -> invalid ("Expected a positive integer " ^ name) in
-      let drag_modifiers = match field "modifiers" with
-        | None -> []
-        | Some (`List values) -> List.map string values
-        | Some _ -> invalid "Expected an array of modifiers" in
-      Drag (num "x1", num "y1", num "x2", num "y2", count "steps" 24, count "holdMs" 400, drag_modifiers)
+      Drag (num "x1", num "y1", num "x2", num "y2", count "steps" 24, count "holdMs" 400, modifiers ())
   | "drop-files" ->
       (match required "paths" with
        | `List (_ :: _ as paths) -> Drop_files (List.map string paths)
@@ -204,7 +196,7 @@ type stage =
   | Writing of string * int
 
 type connection = { fd : Unix.file_descr; mutable stage : stage; mutable deadline : float }
-type t = { listener : Unix.file_descr; mutable client : connection option; input : bytes }
+type t = { dir : string; listener : Unix.file_descr; mutable client : connection option; input : bytes }
 
 let start ~supported =
   match Sys.getenv_opt "LOGSEQ_NATIVE_TEST_DIR" with
@@ -242,7 +234,7 @@ let start ~supported =
       (* Descendant windows keep the isolated profile and leave the
          control socket with the explicitly enabled host. *)
       Unix.unsetenv "LOGSEQ_NATIVE_TEST_DIR";
-      Some { listener; client = None; input = Bytes.create 4096 }
+      Some { dir; listener; client = None; input = Bytes.create 4096 }
 
 let close server client =
   server.client <- None;
@@ -412,6 +404,7 @@ let state (model : Model.t) ~route ~frame =
     "page", json_option page model.route_page;
     "journals", `List (List.map page model.journals);
     "journalsStatus", `String journals_status;
+    "leftSidebarOpen", `Bool model.left_sidebar_open;
     "rightSidebarOpen", `Bool model.right_sidebar_open;
     "selected", `List (List.map json_string (Editor_state.String_set.elements (Editor_state.selected ())));
     "editing", editing]

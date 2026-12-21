@@ -32,6 +32,40 @@ let interval ~scope ms f : int =
   Signal.on_dispose scope (fun () -> Ui_services.timers_clear_interval id);
   id
 
+(* Reverse from the displayed fraction when the target changes mid-transition. *)
+let transition_progress (ctx : Lui_ui.ui_context) ~duration_ms ~target source =
+  let progress = Signal.state ctx.ui_scheduler (target (Signal.get source)) in
+  let timer = ref None in
+  let cancel () =
+    Option.iter Ui_services.timers_clear_timeout !timer;
+    timer := None in
+  let animate value =
+    cancel ();
+    let from = Signal.get (Signal.value progress) and goal = target value in
+    let start = Ui_services.time_now () in
+    let duration = float duration_ms *. abs_float (goal -. from) in
+    let rec tick () =
+      let elapsed = Ui_services.time_now () -. start in
+      if elapsed >= duration || Ui_services.env_reduced_motion () then begin
+        timer := None;
+        Signal.set progress goal
+      end else begin
+        (* CSS ease, cubic-bezier(.25, .1, .25, 1). *)
+        let time = elapsed /. duration in
+        let rec solve lo hi steps =
+          let u = (lo +. hi) /. 2. in
+          let x = u *. (0.75 +. u *. (u -. 0.75)) in
+          if steps = 0 then u *. (0.3 +. u *. (2.4 -. 1.7 *. u))
+          else if x < time then solve u hi (steps - 1)
+          else solve lo u (steps - 1) in
+        Signal.set progress (from +. (goal -. from) *. solve 0. 1. 12);
+        timer := Some (Ui_services.timers_timeout (fun () -> tick (); Ui_services.request_flush ()) 16)
+      end in
+    tick () in
+  ignore (Signal.own ctx.ui_scope (Signal.subscribe ~emit_initial:false source animate));
+  Signal.on_dispose ctx.ui_scope cancel;
+  Signal.value progress
+
 (* [task ~scope t ~ok ~error] runs [t] bound to the scope: [ok]/[error]
    fire only while the scope is alive, and disposal cancels the task.
    A cancelled task never reaches [error]. *)

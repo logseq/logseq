@@ -972,6 +972,50 @@ let flow_surface t id rect =
      surface_ranges=body.flow_range_table})
     (shaped_flow_in_rect t id rect)
 
+(* A wrapped range's union can cover unrelated text. Use the same shaped
+   units as selection_rects to exclude those holes from the hit walk. *)
+let flow_hit_filter t root rect ~x ~y =
+  match flow_surface t root rect with
+  | Some surface when Array.length surface.surface_layout.lay_lines > 1 ->
+      let scale = t.scale () in
+      let px = (x -. surface.surface_x) /. scale
+      and py = (y -. surface.surface_y) /. scale in
+      let unit_at_point =
+        Array.find_map (fun (line : Lui_text.line_layout) ->
+          if py < line.ll_top || py >= line.ll_top +. line.ll_height then None
+          else Array.find_opt (fun u -> px >= u.Lui_text.cx0 && px < u.cx1) line.ll_units)
+          surface.surface_layout.lay_lines in
+      Some (fun node ->
+        match Hashtbl.find_opt surface.surface_ranges node with
+        | None -> false
+        | Some range ->
+            not (Option.exists (fun u ->
+              u.Lui_text.cs < range.flow_hi && u.ce > range.flow_lo) unit_at_point))
+  | _ -> None
+
+(* The center of a wrapped link's union can fall between fragments.
+   Accessibility presses still go through the ordinary hit and overlay checks. *)
+let flow_press_rect t ~rect_of id visible =
+  let store = t.store () in
+  let rec find_root node =
+    Option.bind (Lui_store.parent store node) (fun parent ->
+      if is_flow_root store parent then flow_surface t parent (rect_of parent)
+      else find_root parent) in
+  match find_root id with
+  | Some surface when Array.length surface.surface_layout.lay_lines > 1 ->
+      (match Hashtbl.find_opt surface.surface_ranges id with
+       | None -> visible
+       | Some range ->
+           let scale = t.scale () in
+           flow_span_rects surface.surface_layout range.flow_lo range.flow_hi
+           |> List.find_map (fun (r : Lui_text.rect) ->
+             let clipped = Lui_scene.rect_intersect visible
+               { x = surface.surface_x +. r.rx *. scale; y = surface.surface_y +. r.ry *. scale;
+                 w = r.rw *. scale; h = r.rh *. scale } in
+             if Lui_scene.rect_empty clipped then None else Some clipped)
+           |> Option.value ~default:visible)
+  | _ -> visible
+
 (* Building caret units scans all glyphs for each cluster in an unwrapped
    line. Measurements and inactive code paint only need the shaped lines.
    Keep the regular cache for short strings and all interactive layouts. *)

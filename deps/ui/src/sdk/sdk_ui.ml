@@ -32,8 +32,13 @@ let push_state a b _c _d =
   | None -> resolved_nil
 
 let exit_editing_mode _a _b _c _d =
-  Ui_services.dom_dispatch_json "ls:exit-editing" (Json.Object []);
-  resolved_nil
+  match Editor_state.editing () with
+  | Some editing when Editor_state.is_draft editing ->
+      Js.Promise.reject (Failure "Submit or cancel the draft before exiting edit mode")
+  | editing ->
+      if Option.is_some editing then Editor_actions.blur_commit ();
+      Ui_services.dom_dispatch_json "ls:exit-editing" (Json.Object []);
+      resolved_nil
 
 let open_in_right_sidebar a _b _c _d =
   (match arg_string a with
@@ -140,8 +145,6 @@ let get_selected_blocks _a _b _c _d =
         (Js.Json.array
            (Array.map (fun w -> Sdk_json.to_js (Sdk_convert.json_of_wire w)) entities))
 
-(* cljs get-current-graph -> {url, name, path}; a db graph's "path" is
-   its repo id — there is no filesystem dir on the web runtime *)
 let get_current_graph _a _b _c _d =
   let r = repo () in
   if r = "" then resolved_nil
@@ -156,7 +159,7 @@ let get_current_graph _a _b _c _d =
       (detail_obj
          [ ("url", Js.Json.string r)
          ; ("name", Js.Json.string name)
-         ; ("path", Js.Json.string r) ])
+         ; ("path", Js.Json.string (Asset_store.sdk_graph_path r)) ])
 
 let get_current_graph_configs _a b c d = Sdk_config.get_configs _a b c d
 

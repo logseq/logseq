@@ -216,6 +216,7 @@ let run () =
         ; resource_url = (fun path -> "https://app.test/resources/" ^ path)
         ; paints_caret = (fun () -> false)
         ; component_menus = (fun () -> false)
+        ; reduced_motion = (fun () -> true)
         ; css_animations = (fun () -> false)
         }
     ; dom =

@@ -394,14 +394,14 @@ let resolve_app_icon ?(ext = fun _ -> None) () =
         | kids -> Some (Svg_data (is_filled name, kids))
 ;;
 
-let status_color name =
+let status_colors name =
   match kebab name with
-  | "backlog" -> Some "#c7c7c7"
-  | "todo" -> Some "#858585"
-  | "in-progress25" | "in-progress50" | "in-progress75" -> Some "#ebbc00"
-  | "in-review" -> Some "#0091ff"
-  | "done" -> Some "#5bb98c"
-  | "cancelled" -> Some "#eb9091"
+  | "backlog" -> Some ("#c7c7c7", "var(--lx-gray-12, var(--rx-gray-12))")
+  | "todo" -> Some ("#858585", "var(--lx-gray-12, var(--rx-gray-12))")
+  | "in-progress25" | "in-progress50" | "in-progress75" -> Some ("#ebbc00", "var(--rx-yellow-11)")
+  | "in-review" -> Some ("#0091ff", "var(--rx-blue-11)")
+  | "done" -> Some ("#5bb98c", "var(--rx-green-11)")
+  | "cancelled" -> Some ("#eb9091", "var(--rx-red-11)")
   | _ -> None
 ;;
 
@@ -410,7 +410,7 @@ let icon ?key ?(size = 18.) ?(cls = "") name : Lui_elements.t =
   let cls = if cls = "" then "" else " " ^ cls in
   let n = kebab name in
   Lui_elements.icon ?key ~name:(app_ref_of_id name) ~point_size:(int_of_float size)
-    ?foreground:(status_color name) ~style_class:("ui__icon ls-icon-" ^ n ^ cls) []
+    ?foreground:(Option.map fst (status_colors name)) ~style_class:("ui__icon ls-icon-" ^ n ^ cls) []
 ;;
 
 (* raw icon without the ui__icon span wrapper — cljs renders the

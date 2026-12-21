@@ -1,0 +1,425 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
+const { once } = require('node:events');
+const { createServer } = require('node:http');
+const { basename, dirname, join } = require('node:path');
+const { readdirSync, writeFileSync } = require('node:fs');
+const { request, waitFor, withHost } = require('./native_runtime.cjs');
+
+async function listen(server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return server.address().port;
+}
+
+async function withApi(run) {
+  const server = createServer();
+  const port = await listen(server);
+  server.close();
+  await once(server, 'close');
+  const token = randomUUID();
+  const called = new Set();
+  function prepare(dir) {
+    const config = join(dir, 'configs.edn');
+    writeFileSync(config, `{:server/host "127.0.0.1" :server/port ${port}
+      :server/tokens [{:name "test" :value "${token}"}] :server/autostart true}`, { mode: 0o600 });
+    writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({
+      'http-server-enabled': 'true', 'system-theme?': 'false', theme: '"light"',
+    }));
+    return { LOGSEQ_SERVER_CONFIG: config };
+  }
+  async function post(method, args, auth = true) {
+    return fetch(`http://127.0.0.1:${port}/api`, {
+      method: 'POST', signal: AbortSignal.timeout(15_000),
+      headers: { 'Content-Type': 'application/json', Connection: 'close',
+        ...(auth ? { Authorization: 'Bearer ' + token } : {}) },
+      body: JSON.stringify({ method: 'logseq.' + method, args }),
+    });
+  }
+  async function api(method, ...args) {
+    const response = await post(method, args);
+    const result = await response.json();
+    if (response.status !== 200) assert.fail(method + ' returned HTTP ' + response.status + ': ' + JSON.stringify(result).slice(0, 500));
+    called.add(method);
+    return result;
+  }
+  await withHost(async fixture => {
+    const state = () => request(fixture, 'state', {});
+    await waitFor('the new graph', 30_000, async () => (await state()).journals?.length);
+    await run({ fixture, api, post, state, called });
+  }, { prepare });
+}
+
+const has = (items, uuid) => items.some(item => item.uuid === uuid);
+const ids = items => items.map(item => item.uuid);
+
+async function preferences(api, graph) {
+  assert.equal(await api('App.checkCurrentIsDBGraph'), true);
+  const info = await api('App.getAppInfo');
+  assert.ok(info.version && info.supportDb);
+  assert.equal(await api('App.getInfo', 'version'), info.version);
+  assert.equal((await api('App.getUserConfigs')).currentGraph, graph.url);
+  await api('App.setThemeMode', 'dark');
+  assert.equal((await api('App.getUserConfigs')).preferredThemeMode, 'dark');
+  await api('App.setStateFromStore', 'ui/radix-color', 'blue');
+  assert.equal(await api('App.getStateFromStore', ['ui/radix-color']), 'blue');
+  await api('App.setCurrentGraphConfigs', { 'start-of-week': 2 });
+  assert.equal(await api('App.getCurrentGraphConfigs', 'start-of-week'), 2);
+  assert.equal((await api('App.getUserConfigs')).preferredStartOfWeek, 2);
+  assert.equal(await api('DB.setFileContent', 'logseq/custom.css', '/* saved */'), true);
+  assert.equal(await api('DB.getFileContent', 'logseq/custom.css'), '/* saved */');
+  assert.equal(await api('App.forceSaveGraph'), true);
+}
+
+async function pages(api) {
+  assert.ok((await api('Editor.getTodayPage')).uuid);
+  const journal = await api('Editor.createJournalPage', '2025-03-19');
+  assert.equal(journal.journalDay, 20250319);
+  const page = await api('Editor.createPage', 'API project');
+  assert.equal((await api('Editor.getPage', page.title)).uuid, page.uuid);
+  assert.ok(has(await api('Editor.getAllPages'), page.uuid));
+  await waitFor('created page navigation', 5000,
+    async () => (await api('Editor.getCurrentPage'))?.uuid === page.uuid);
+  assert.equal((await api('App.getCurrentRoute')).pathParams.name, page.uuid);
+  assert.ok(has(await api('App.getCurrentGraphRecent'), page.uuid));
+  assert.deepEqual(await api('App.getCurrentGraphFavorites'), []);
+  await api('App.invokeExternalCommand', 'logseq.page/toggle-favorite');
+  await waitFor('favorite saved', 5000, async () => has(await api('App.getCurrentGraphFavorites'), page.uuid));
+  await api('App.replaceState', 'page', { name: journal.uuid });
+  await waitFor('journal navigation', 5000, async () => (await api('Editor.getCurrentPage'))?.uuid === journal.uuid);
+  await api('App.pushState', 'page', { name: page.uuid });
+  await waitFor('page navigation', 5000, async () => (await api('Editor.getCurrentPage'))?.uuid === page.uuid);
+  return page;
+}
+
+async function blocks(api, page, fixture) {
+  const uuid = await api('Editor.newBlockUUID');
+  assert.match(uuid, /^[0-9a-f-]{36}$/);
+  const block = await api('Editor.insertBlock', page.uuid, 'First block', { customUUID: uuid });
+  assert.equal(block.uuid, uuid);
+  await api('Editor.updateBlock', uuid, 'Riverstone');
+  assert.equal((await api('Editor.getBlock', uuid)).title, 'Riverstone');
+  const last = await api('Editor.appendBlockInPage', page.title, 'Last');
+  const first = await api('Editor.prependBlockInPage', page.title, 'Start');
+  const tree = () => api('Editor.getPageBlocksTree', page.uuid);
+  assert.deepEqual(ids(await tree()), [first.uuid, uuid, last.uuid]);
+  assert.equal((await api('Editor.getPreviousSiblingBlock', uuid)).uuid, first.uuid);
+  assert.equal((await api('Editor.getNextSiblingBlock', uuid)).uuid, last.uuid);
+  await api('Editor.moveBlock', last.uuid, first.uuid);
+  assert.deepEqual(ids(await api('Editor.getCurrentPageBlocksTree')), [first.uuid, last.uuid, uuid]);
+  await api('Editor.removeBlock', last.uuid);
+  assert.deepEqual(ids(await tree()), [first.uuid, uuid]);
+  const children = await api('Editor.insertBatchBlock', uuid, [{ content: 'Red' }, { content: 'Blue' }]);
+  assert.deepEqual(children.map(b => b.title), ['Red', 'Blue']);
+  assert.deepEqual(ids((await tree())[1].children), ids(children));
+  await waitFor('rendered children', 5000, async () =>
+    (await request(fixture, 'tree', { target: { text: 'Blue' } })).nodes.length);
+  for (const collapsed of [true, false]) {
+    await api('Editor.setBlockCollapsed', uuid, collapsed);
+    await waitFor('persisted collapse state', 5000,
+      async () => Boolean((await api('Editor.getBlock', uuid))['collapsed?']) === collapsed);
+  }
+  await api('Editor.setBlockIcon', uuid, 'tabler-icon', 'star');
+  assert.equal((await api('Editor.getBlock', uuid))[':logseq.property/icon'].id, 'star');
+  await api('Editor.removeBlockIcon', uuid);
+  assert.ok(!(await api('Editor.getBlock', uuid))[':logseq.property/icon']);
+  return block;
+}
+
+async function queries(api, page, block) {
+  const query = '[:find ?e :where [?e :block/name "api project"]]';
+  assert.deepEqual(await api('DB.customQuery', query), [page.id]);
+  assert.equal(await api('DB.datascriptQuery',
+    '[:find ?e . :in $ ?a ?b ?c ?name :where [?e :block/name ?name]]',
+    null, 2, 3, page.name), page.id);
+  assert.ok(has(await api('DB.q', '(page "API project")'), block.uuid));
+  await waitFor('full-text indexing', 10_000,
+    async () => has((await api('Editor.search', 'Riverstone')).blocks, block.uuid));
+  const ref = await api('Editor.insertBlock', page.uuid, 'See [[API target]]');
+  const references = await api('Editor.getPageLinkedReferences', 'API target');
+  assert.deepEqual(ids(references[page.id]), [ref.uuid]);
+}
+
+async function editing(api, block, fixture) {
+  const { uuid } = block;
+  await api('Editor.editBlock', uuid, { pos: 5 });
+  assert.equal(await api('Editor.checkEditing'), uuid);
+  assert.equal((await api('Editor.getCurrentBlock')).uuid, uuid);
+  assert.equal(await api('Editor.getEditingBlockContent'), 'Riverstone');
+  await api('Editor.restoreEditingCursor');
+  await waitFor('focused block editor', 5000, async () => {
+    const tree = await request(fixture, 'tree', { target: { kind: 'extension:logseq-editor' }, visible: false });
+    return tree.nodes.some(node => node.focused);
+  });
+  assert.equal((await api('Editor.getEditingCursorPosition')).pos, 5);
+  await api('Editor.insertAtEditingCursor', ' 水 ');
+  assert.equal(await api('Editor.getEditingBlockContent'), 'River 水 stone');
+  await api('Editor.saveFocusedCodeEditorContent');
+  await waitFor('saved editor buffer', 5000,
+    async () => (await api('Editor.getBlock', uuid)).title === 'River 水 stone');
+  await api('Editor.insertAtEditingCursor', 'new ');
+  await api('Editor.exitEditingMode');
+  await waitFor('editor exit', 5000, async () => await api('Editor.checkEditing') === false);
+  await waitFor('pending changes committed on exit', 5000,
+    async () => (await api('Editor.getBlock', uuid)).title === 'River 水 new stone');
+  await api('Editor.selectBlock', uuid);
+  assert.deepEqual(ids(await api('Editor.getSelectedBlocks')), [uuid]);
+  await api('Editor.clearSelectedBlocks');
+  assert.deepEqual(await api('Editor.getSelectedBlocks'), []);
+}
+
+async function schema(api, page, block) {
+  const parent = await api('Editor.createTag', 'Vehicle');
+  const tag = await api('Editor.createTag', 'Bicycle');
+  const readTag = () => api('Editor.getTag', tag.uuid);
+  assert.equal((await readTag()).title, tag.title);
+  assert.ok(has(await api('Editor.getAllTags'), tag.uuid));
+  assert.deepEqual(ids(await api('Editor.getTagsByName', tag.title)), [tag.uuid]);
+  assert.ok(has(await api('cli.listTags', {}), tag.uuid));
+  const parents = async () => (await readTag())[':logseq.property.class/extends'];
+  await api('Editor.addTagExtends', tag.uuid, parent.uuid);
+  assert.ok((await parents()).includes(parent.id));
+  await api('Editor.removeTagExtends', tag.uuid, parent.uuid);
+  assert.ok(!(await parents()).includes(parent.id));
+  await api('Editor.addBlockTag', block.uuid, tag.uuid);
+  assert.ok(has(await api('Editor.getTagObjects', tag.uuid), block.uuid));
+  await api('Editor.removeBlockTag', block.uuid, tag.uuid);
+  assert.ok(!has(await api('Editor.getTagObjects', tag.uuid), block.uuid));
+
+  const prop = await api('Editor.upsertProperty', 'TestFinish', { type: 'default' });
+  assert.equal((await api('Editor.getProperty', prop.title)).uuid, prop.uuid);
+  assert.ok(has(await api('Editor.getAllProperties'), prop.uuid));
+  assert.ok(has(await api('cli.listProperties', {}), prop.uuid));
+  await api('Editor.addTagProperty', tag.uuid, prop.title);
+  assert.ok((await readTag())[':logseq.property.class/properties'].includes(prop.id));
+  await api('Editor.removeTagProperty', tag.uuid, prop.title);
+  assert.ok(!(await readTag())[':logseq.property.class/properties']?.includes(prop.id));
+  const link = await api('Editor.upsertProperty', 'TestVehicle', { type: 'node' });
+  await api('Editor.setPropertyNodeTags', link.uuid, [tag.id]);
+  assert.deepEqual((await api('Editor.getProperty', link.title))[':logseq.property/classes'], [tag.id]);
+  await api('Editor.upsertBlockProperty', block.uuid, prop.title, 'Gloss');
+  const value = await api('Editor.getBlockProperty', block.uuid, prop.title);
+  assert.equal(value.value, 'Gloss');
+  assert.equal((await api('Editor.getBlockProperties', block.uuid))[prop.ident], 'Gloss');
+  await api('Editor.upsertBlockProperty', page.uuid, prop.title, 'Matte');
+  assert.equal((await api('Editor.getPageProperties', page.uuid))[prop.ident], 'Matte');
+  const matte = await api('Editor.getBlockProperty', page.uuid, prop.title);
+  await api('Editor.addPropertyValueChoices', prop.title, [value.uuid, matte.uuid]);
+  assert.equal(await api('DB.datascriptQuery',
+    '[:find ?p . :in $ ?e :where [?e :block/closed-value-property ?p]]', value.id), prop.id);
+  await api('Editor.removeBlockProperty', page.uuid, prop.title);
+  assert.equal(await api('Editor.getBlockProperty', page.uuid, prop.title), null);
+  await api('Editor.removeProperty', link.title);
+  assert.ok(!has(await api('Editor.getAllProperties'), link.uuid));
+}
+
+async function cli(api) {
+  const title = 'CLI project';
+  const ops = [{ operation: 'add', entityType: 'page', data: { title } }];
+  assert.match(await api('cli.upsertNodes', ops, { dryRun: true }), /^Dry run:/);
+  assert.equal(await api('Editor.getPage', title), null);
+  assert.match(await api('cli.upsertNodes', ops), /Added: \{:page 1\}/);
+  const page = (await api('cli.getPageData', title)).entity;
+  assert.equal(page.title, title);
+  assert.ok(has(await api('cli.listPages', {}), page.uuid));
+  const tree = () => api('Editor.getPageBlocksTree', page.uuid);
+  const args = { targetId: page.uuid, blocks: [{ title: 'Parent', children: [{ title: 'Child' }] }, { title: 'Move me' }] };
+  assert.equal((await api('cli.insertBlockTree', args, { dryRun: true }))['dry-run'], true);
+  assert.deepEqual(await tree(), []);
+  const [parent, moved] = (await api('cli.insertBlockTree', args)).blocks;
+  assert.deepEqual(ids(await tree()), [parent.uuid, moved.uuid]);
+  const move = { blockIds: [moved.uuid], targetId: parent.uuid, position: 'first-child' };
+  assert.equal((await api('cli.moveBlocks', move, { dryRun: true })).moved, false);
+  assert.deepEqual(ids(await tree()), [parent.uuid, moved.uuid]);
+  assert.equal((await api('cli.moveBlocks', move)).moved, true);
+  assert.deepEqual(ids((await tree())[0].children), [moved.uuid, parent.children[0].uuid]);
+}
+
+async function recycle(api) {
+  const page = await api('Editor.createPage', 'Recycling');
+  assert.equal(await api('Editor.renamePage', page.uuid, 'Renamed'), true);
+  assert.equal((await api('Editor.getPage', 'Renamed')).uuid, page.uuid);
+  const deleted = () => api('DB.datascriptQuery',
+    '[:find ?date . :in $ ?page :where [?page :logseq.property/deleted-at ?date]]', page.id);
+  await api('Editor.deletePage', page.uuid);
+  assert.ok(await deleted());
+  await api('Editor.restorePage', page.uuid);
+  assert.equal(await deleted(), null);
+  await api('Editor.deletePage', page.uuid);
+  await api('Editor.deleteRecycledPagePermanently', page.uuid);
+  assert.equal(await api('Editor.getPage', page.uuid), null);
+}
+
+async function transfers(api, dir) {
+  // Import an actual page export after permanently removing its original.
+  const original = await api('Editor.createPage', 'Import source');
+  await api('Editor.insertBlock', original.uuid, 'Exported text');
+  const data = await api('DB.exportEdn', { 'export-type': 'page', 'page-id': original.id });
+  assert.equal(data.graph, 'Demo');
+  assert.match(data['export-body'], /Exported text/);
+  await api('Editor.deletePage', original.uuid);
+  await api('Editor.deleteRecycledPagePermanently', original.uuid);
+  assert.equal(await api('Editor.getPage', original.uuid), null);
+  await api('DB.importEdn', data['export-body']);
+  assert.equal((await api('Editor.getPageBlocksTree', original.title))[0].title, 'Exported text');
+
+  async function download(method, suffix) {
+    await api(method);
+    const file = await waitFor(suffix + ' download', 15_000,
+      () => readdirSync(dir).find(name => name.endsWith(suffix)));
+    return join(dir, file);
+  }
+  const db = await download('App.downloadGraphDB', '.sqlite');
+  assert.equal(execFileSync('sqlite3', ['-readonly', db, 'PRAGMA quick_check;'], { encoding: 'utf8' }).trim(), 'ok');
+  const zip = await download('App.downloadGraphPages', '.zip');
+  execFileSync('unzip', ['-tq', zip]);
+  assert.match(execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8' }), /db\.sqlite$/m);
+}
+
+async function appUi(api, state, fixture, page) {
+  const visible = async target => (await request(fixture, 'tree', { target, visible: true })).nodes.length;
+  for (const open of [false, true]) {
+    await api('App.setLeftSidebarVisible', open);
+    await waitFor('left sidebar', 5000, async () => (await state()).leftSidebarOpen === open);
+  }
+  await api('App.setRightSidebarVisible', true);
+  await waitFor('right sidebar', 5000, async () => (await state()).rightSidebarOpen);
+  await api('App.clearRightSidebarBlocks', { close: true });
+  await waitFor('closed sidebar', 5000, async () => !(await state()).rightSidebarOpen);
+  await api('Editor.openInRightSidebar', page.uuid);
+  await waitFor('sidebar page', 5000, async () =>
+    (await state()).rightSidebarOpen && await visible({ text: page.title }));
+  await api('App.clearRightSidebarBlocks', { close: true });
+
+  const text = 'Native HTTP notification';
+  assert.equal(await api('App.showMsg', text, 'success', { key: 'saved' }), 'saved');
+  await waitFor('notification', 5000, () => visible({ text }));
+  await api('UI.closeMsg', 'saved');
+  await waitFor('dismissed notification', 5000, async () => !await visible({ text }));
+  // Local developers can opt into launching their actual default browser.
+  const route = (await state()).route;
+  assert.equal(await api('App.openExternalLink', 'file:///unsupported'), null);
+  assert.equal((await state()).route, route);
+  if (process.env.LOGSEQ_NATIVE_E2E_OPEN_URL === '1') {
+    const path = '/' + randomUUID();
+    let opened = false;
+    const receiver = createServer((req, res) => {
+      if (req.method === 'GET' && req.url === path) opened = true;
+      res.writeHead(204, { Connection: 'close' }).end();
+    });
+    try {
+      const port = await listen(receiver);
+      await api('App.openExternalLink', 'http://127.0.0.1:' + port + path);
+      await waitFor('browser to request the local URL', 20_000, () => opened);
+    } finally {
+      receiver.close();
+      receiver.closeAllConnections();
+    }
+  }
+  await api('App.showThemes');
+  await waitFor('themes dialog', 5000, () => visible({ kind: 'dialog' }));
+  await request(fixture, 'key', { key: 'Escape', modifiers: [] });
+}
+
+test('native HTTP API uses a real graph', () => withApi(async ({ fixture, api, state, called }) => {
+  const graph = await api('App.getCurrentGraph');
+  assert.equal(graph.path, join(dirname(fixture.socketPath), 'graphs', 'Demo'));
+  await preferences(api, graph);
+  const page = await pages(api);
+  const block = await blocks(api, page, fixture);
+  await queries(api, page, block);
+  await editing(api, block, fixture);
+  await cli(api);
+  await schema(api, page, block);
+  await recycle(api);
+  await transfers(api, dirname(fixture.socketPath));
+  await appUi(api, state, fixture, page);
+  // getInfo and closeMsg extend the 101 methods shared with the original SDK.
+  called.delete('App.getInfo');
+  called.delete('UI.closeMsg');
+  assert.equal(called.size, 101);
+}));
+
+test('App.relaunch restores HTTP access to the same graph until App.quit', () => withApi(async ({ fixture, api, post }) => {
+  const graph = await api('App.getCurrentGraph');
+  const page = await api('Editor.createPage', 'Persistent page');
+  const block = await api('Editor.insertBlock', page.uuid, 'Before relaunch');
+  assert.equal((await post('App.quit', [], false)).status, 401);
+  assert.equal((await post('App.relaunch', [true])).status, 400);
+  assert.equal(await api('App.relaunch'), null);
+  const status = await Promise.race([fixture.hostExit, delay(30_000, 'timeout', { ref: false })]);
+  assert.equal(status, 'exit 0', 'original host must exit after relaunch');
+
+  // Poll only reads. Retrying a lifecycle command could restart the replacement.
+  await waitFor('the relaunched HTTP server', 30_000, async () => {
+    try {
+      return (await api('App.getCurrentGraph'))?.path === graph.path;
+    } catch (error) {
+      if (['ECONNREFUSED', 'ECONNRESET', 'UND_ERR_SOCKET'].includes(error.cause?.code)) return false;
+      throw error;
+    }
+  });
+  assert.deepEqual(await api('App.getCurrentGraph'), graph);
+  assert.equal((await post('App.getCurrentGraph', [], false)).status, 401);
+  assert.equal((await api('Editor.getBlock', block.uuid)).title, 'Before relaunch');
+  await api('Editor.updateBlock', block.uuid, 'After relaunch');
+  assert.equal((await api('Editor.getBlock', block.uuid)).title, 'After relaunch');
+  assert.deepEqual(await api('DB.customQuery',
+    '[:find ?e :where [?e :block/name "persistent page"]]'), [page.id]);
+
+  // Workers and capture helpers can outlive the app in its detached group.
+  const hostName = basename(process.env.LOGSEQ_NATIVE_HOST_BIN ?? 'logseq_native.exe');
+  const processes = execFileSync('ps', ['-ww', '-axo', 'pid=,pgid=,comm='], { encoding: 'utf8' });
+  const replacement = processes.trim().split('\n').map(line => line.trim().split(/\s+/))
+    .find(([, group, ...command]) => Number(group) === fixture.hostPid && basename(command.join(' ')) === hostName);
+  assert.ok(replacement, 'replacement host running in the fixture process group');
+  const pid = Number(replacement[0]);
+  assert.notEqual(pid, fixture.hostPid);
+  assert.equal(await api('App.quit'), null);
+  await waitFor('replacement process exit', 15_000, () => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      if (error.code === 'ESRCH') return true;
+      throw error;
+    }
+  });
+  await assert.rejects(post('App.getCurrentGraph', []), error => error.cause?.code === 'ECONNREFUSED');
+}));
+
+test('exitEditingMode preserves unsaved edits to an existing comment', () => withApi(async ({ api, post, fixture, state }) => {
+  const page = await api('Editor.createPage', 'Comment drafts');
+  await waitFor('comment page', 5000, async () => (await api('Editor.getCurrentPage'))?.uuid === page.uuid);
+  const block = await api('Editor.insertBlock', page.uuid, 'Review schedule');
+  await api('Editor.selectBlock', block.uuid);
+  await api('App.invokeExternalCommand', 'logseq.editor/add-comment');
+  const click = target => request(fixture, 'click', { target });
+  const type = text => request(fixture, 'type', { text });
+  const editing = async text => (await state()).editing?.text === text;
+  await waitFor('new comment editor', 5000, () => editing(''));
+  await type('Review Friday');
+  await waitFor('comment text', 5000, () => editing('Review Friday'));
+  await click({ label: 'Submit' });
+  const edit = await waitFor('saved comment', 5000, async () => {
+    const { nodes } = await request(fixture, 'tree', { visible: true });
+    return nodes.find(node => node.identifier?.startsWith('ce-'));
+  });
+  await click({ identifier: edit.identifier });
+  await waitFor('existing comment editor', 5000, () => editing('Review Friday'));
+  const uuid = (await state()).editing.uuid;
+  await type(' afternoon');
+  const updated = 'Review Friday afternoon';
+  await waitFor('unsaved edit', 5000, () => editing(updated));
+  const response = await post('Editor.exitEditingMode', []);
+  assert.equal(response.status, 500);
+  assert.match(await response.text(), /submit or cancel/i);
+  assert.ok(await editing(updated));
+  assert.equal((await api('Editor.getBlock', uuid)).title, 'Review Friday');
+  await click({ label: 'Submit' });
+  await waitFor('submitted edit', 5000, async () =>
+    (await api('Editor.getBlock', uuid)).title === updated);
+}));

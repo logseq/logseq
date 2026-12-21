@@ -174,6 +174,7 @@ type env = {
      (native); the shared overlay caret must not double-draw. *)
   component_menus : unit -> bool;
   (* Use standard LUI menu components instead of the web's custom popover. *)
+  reduced_motion : unit -> bool;
   css_animations : unit -> bool;
   (* True on web hosts that run stylesheet animations, false on native
      hosts. Shared caret timers run only when both capabilities are false;
@@ -470,6 +471,7 @@ val env_open_url : string -> unit
 val env_resource_url : string -> string
 val env_paints_caret : unit -> bool
 val env_component_menus : unit -> bool
+val env_reduced_motion : unit -> bool
 val env_css_animations : unit -> bool
 
 val dom_on_document_event : ?capture:bool -> string -> (ev -> unit) -> unit

@@ -16,11 +16,30 @@ module P = Lui_protocol
 
 let t = Sidebar_state.t
 
-(* Sidebar page/nav link text size. Themes may pin an exact value through
-   typography.sidebarItem.size (compiled as --lx-sidebar-item-size); when no
-   theme defines it the fallback keeps the stock 0.875rem and the var chain
-   resolves exactly like the plain literal did. *)
-let sidebar_link_font_size = "var(--lx-sidebar-item-size, 0.875rem)"
+(* Navigation and authored pages share the same icon and text columns. *)
+let sidebar_link_font_size = "var(--lx-sidebar-item-size, 0.8125rem)"
+let sidebar_text = "var(--ls-left-sidebar-text-color)"
+let sidebar_current = "var(--ls-left-sidebar-current-background)"
+let sidebar_strong = "var(--ls-left-sidebar-current-color)"
+let sidebar_hover = "var(--ls-left-sidebar-hover-background)"
+let sidebar_row_height = 28
+let sidebar_padding = 8
+let sidebar_icon_size = 14
+let sidebar_icon_gap = 6
+
+let sidebar_focus element =
+  if Ui_services.env_native_block_controls () then
+    Ui_components.with_props
+      [Ui_components.Prop.focus_shadow "inset 0 0 0 2px var(--ls-left-sidebar-focus-color, var(--ls-focus-ring-color))"]
+      element
+  else element
+
+let sidebar_row_style ~active =
+  let open Ui_components.Prop in
+  [ cursor `pointer; font_size sidebar_link_font_size; font_weight 500
+  ; line_height "1rem"; foreground (if active then sidebar_strong else sidebar_text)
+  ; hover_foreground sidebar_strong
+  ; hover_background (if active then sidebar_current else sidebar_hover) ]
 
 (* Container activation must opt into Press as well as pointer details;
    otherwise a passive text or icon leaf can own the native click. *)
@@ -49,13 +68,6 @@ let icon_ ?key ?(cls = "") ?(size = 16) ?(attrs = []) ?transition name =
 
 (* Popovers own outside dismissal, Escape and focus return through their
    shared layer lifecycle. Sidebar state only handles the dismiss action. *)
-let menu_box ~key ~at ?min_width ~extra_cls ~dismiss children =
-  Ui_components.menu_surface (popover ~key ~target:(let x, y = at in At (x, y)) ~role:`menu ?min_width ~on_dismiss:dismiss
-    ~data_attrs:["data-app-menu", "true"]
-    ~transition:Ui_components.popover_transition
-    ~style_class:("ui__dropdown-menu-content" ^ extra_cls)
-    children)
-
 (* combo shortcut inside a menu item (ui/dropdown-shortcut):
    .shui-shortcut-combo.shui-shortcut-glow > kbd*, pushed to the row end
    (cljs ml-auto pl-2) *)
@@ -126,16 +138,12 @@ let plugins_menu st =
   let owner =
     (Signal.signal_owner (Signal.value st.Sidebar_state.open_menu))
   in
-  let extra_item key label icn f =
-    Ui_parts.pressable
-      ~on_press:(fun _ ->
-        Sidebar_state.close_menu st;
-        f ())
-      (row ~key:("pm-x-" ^ key) ~cross:`center ~gap:4
-         ~style_class:"ui__dropdown-menu-item"
-         ~data_attrs:[ ("role", "menuitem") ]
-         [ icon_ icn; text ~value:label [] ])
-  in
+  let action identifier label glyph run =
+    Ui_components.menu_item ~key:identifier ~accessibility_identifier:identifier
+      ~style_class:"ui__dropdown-menu-item" ~gap:8 ~height:32
+      ~on_press:(fun _ -> Sidebar_state.close_menu st; run ())
+      [box ~width:16 ~cross:`center [glyph]; text ~value:label []] in
+  let extra_item key label icn = action ("pm-x-" ^ key) label (icon_ icn) in
   let pinned = Plugin_host.pinned () in
   let item_row (it : Plugin_host.ui_item) =
     let key = Plugin_host.jstr it.it_opts "key" in
@@ -159,17 +167,34 @@ let plugins_menu st =
              ]
          ])
   in
+  let overflow_item item =
+    let descriptor = item.Plugin_host.chrome_descriptor in
+    let id = item.chrome_plugin_id and key = Plugin_protocol.chrome_key descriptor in
+    let identifier = "plugin-overflow-" ^ id ^ "-" ^ key in
+    let glyph = match Plugin_protocol.chrome_text_of descriptor with
+      | Some value -> text ~value []
+      | None ->
+          let name = Option.value (Plugin_protocol.chrome_icon_of descriptor) ~default:"puzzle" in
+          icon ~point_size:16 ~name:(if Plugin_protocol.chrome_flip_of descriptor
+            then Icons.name_ref_flip_h name else Icons.name_ref name) [] in
+    action identifier (Plugin_protocol.chrome_label_of descriptor) glyph
+      (fun () -> Plugin_host.invoke_chrome_toolbar_click ~id ~key) in
   box ~key:"plugins-menu"
-    [ menu_box ~key:"menu-box" ~extra_cls:"toolbar-plugins-manager-content"
-        ~min_width:200 ~dismiss:(fun _ -> Sidebar_state.close_menu st)
-        (* cljs anchors right:16px; ~at is left-edge so place it at
-           viewport-right - 16 - min-width (the positioner clamps wider
-           content against the right edge the same way right:16 did) *)
-        ~at:(Ui_services.dom_viewport_width () -. 216., 64.)
+    [ Ui_components.menu_surface (popover ~key:"menu-box" ~role:`menu
+        ~target:(Anchor { source = Target "plugin-toolbar-plugins-manager";
+                          side = `below; align = `end_; offset = 4.; align_offset = 0. })
+        ~style_class:"ui__dropdown-menu-content toolbar-plugins-manager-content"
+        ~data_attrs:["data-app-menu", "true"]
+        ~transition:Ui_components.popover_transition
+        ~min_width:200 ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)
         (reactive
            (fun _dirty ->
+             let _, overflow = Plugin_host.toolbar_groups () in
              column ~key:"pm-body"
-               (List.map item_row (Plugin_host.toolbar_items ())))
+               ((if overflow = [] then [] else
+                   [scroll ~orientation:`vertical ~max_height:320
+                      [column (List.map overflow_item overflow)]])
+                @ List.map item_row (Plugin_host.toolbar_items ())))
            (Plugin_host.dirty_value owner)
         :: [ extra_item "plugins" (t "nav/plugins") "apps"
                (fun () -> Dialogs_state.open_ "plugins")
@@ -177,7 +202,7 @@ let plugins_menu st =
                (fun () -> Dialogs_state.open_ "plugins")
            ; extra_item "settings" (t "nav/settings") "adjustments"
                (fun () -> Sidebar_state.open_dialog "settings")
-           ])
+           ]))
     ]
 
 (* cljs left_sidebar.cljs x-menu-content: dropdown at the pointer with
@@ -401,72 +426,46 @@ let menu_host st =
 
 (* ---------- navigations ---------- *)
 
-(* cljs shui/shortcut separate-keys: space-separated bindings render one
-   kbd per key inside .shui-shortcut-separate *)
-let shortcut_hint hov binding =
-  let keys = String.split_on_char ' ' binding in
-  row ~key:("sc-" ^ binding) ~cross:`center
-    [ row ~key:"wrap" ~style_class:"keyboard-shortcut" ~cross:`center
-        ~display:`inline_flex ~gap:2 ~margin_left:4 ~margin_right:8
-        ~opacity_signal:
-          (Signal.map (fun h -> if h then 1. else 0.) (Signal.value hov))
-        [ Ui_components.shortcut_separate ~key:"sep" ~glow:false
-            (List.mapi
-               (fun i k ->
-                 Ui_components.keycap ~key:("k" ^ string_of_int i)
-                   ~boxed:true ~glow:true ~min_slot:20
-                   ~value:((String.uppercase_ascii k)))
-               keys) ] ]
-
 let sidebar_foreground = "hsl(var(--foreground))"
 
 (* cljs sidebar-item: wrapper div gets the nav class (+ `active`), the
    inner `a.item` also gets `active` when the route matches *)
-let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?href ?link_id
+let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?href ?link_id
     ?(opens_dialog = false) ~on_click
     ?(more = Logseq_el.nothing) () =
  Lui_elements.scoped (fun context ->
   let act = if active then " active" else "" in
-  let hov = Signal.state sched false in
-  let tail =
-    match shortcut with Some s -> [ shortcut_hint hov s ] | None -> []
-  in
-  let icon =
-    Ui_components.with_props
-      [ Ui_components.Prop.margin_left 0
-      ; Ui_components.Prop.margin_right 8
-      ; Ui_components.Prop.foreground sidebar_foreground
-      ; Ui_components.Prop.opacity 0.7 ]
-      (icon_ icon_name)
-  in
-  let leading =
-    [ icon
-    ; text ~grow:1. ~foreground:sidebar_foreground ~white_space:`nowrap
-        ~text_overflow:`ellipsis ~value:title [] ]
+  let revision_state = Signal.state context.ui_scheduler (Keymap_data.revision ()) in
+  if Option.is_some shortcut then
+    Keymap_data.on_shortcuts_changed ~scope:context.ui_scope (Runtime.signal_set revision_state);
+  let revision = Signal.value revision_state in
+  let attributes _ =
+    let current = if active then ["aria-current", "page"] else [] in
+    match shortcut with
+    | None -> current
+    | Some id ->
+        current @ ["data-tooltip", title; "data-tooltip-side", "right"]
+        @ Keymap_data.tooltip_attrs id in
+  let children =
+    [ Ui_components.with_props
+        [ Ui_components.Prop.margin_left 0; Ui_components.Prop.margin_right sidebar_icon_gap ]
+        (icon_ ~size:sidebar_icon_size icon_name)
+    ; Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+        (text ~grow:1. ~min_width:0 ~white_space:`nowrap ~text_overflow:`ellipsis ~value:title [])
+    ; more ]
   in
   let style_class = "item group" ^ act in
-  let on_pointer_enter _ =
-    Signal.set hov true;
-    Runtime.flush ()
-  in
-  let on_pointer_leave _ =
-    Signal.set hov false;
-    Runtime.flush ()
-  in
-  let children = leading @ tail @ [ more ] in
   let item =
     if opens_dialog then
       button ~text:"" ~label:title ~variant:`ghost ~main:`start ~cross:`center
         ~container_relative_frame:`horizontal ~text_alignment:`start
-        ~padding:0 ~gap:0 ~border_width:0 ~corner_radius:6 ~height:32
-        ~background:"transparent" ~style_class ~on_pointer_enter ~on_pointer_leave
-        ~on_press:(fun _ -> on_click ()) children
+        ~padding:0 ~gap:0 ~border_width:0 ~corner_radius:6 ~height:sidebar_row_height
+        ~data_attrs:(reactive attributes revision) ~style_class ~on_press:(fun _ -> on_click ()) children
     else
-      row ~cross:`center ~corner_radius:6 ~height:32
+      row ~cross:`center ~corner_radius:6 ~height:sidebar_row_height
         ?container_relative_frame:(Option.map (fun _ -> `horizontal) href)
-        ~style_class ~on_pointer_enter ~on_pointer_leave
-        ?background:(if active then
-          Some "var(--lx-gray-04, var(--ls-quaternary-background-color))" else None)
+        ~style_class
+        ?background:(if active then Some sidebar_current else None)
         children
   in
   (* Links and real buttons activate through the browser; the
@@ -489,9 +488,15 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
       match shift, on_shift_click with
       | true, Some shift_click -> shift_click ()
       | _ -> on_click ());
+  (* Links and buttons own their hints. Pressable rows use the wrapper
+     on both hosts, with keyboard dispatch attributes only on the web. *)
+  let wrapper_attrs rev =
+    if needs_kb then
+      ["tabindex", "0"; "data-kb-action", key; "role", "link"] @ attributes rev
+    else if Option.is_none href && not opens_dialog then attributes rev
+    else [] in
   (box ~key ~style_class:(class_ ^ act)
-    ~data_attrs:(if needs_kb then
-        [ ("tabindex", "0"); ("data-kb-action", key) ] else [])
+    ~data_attrs:(reactive wrapper_attrs revision)
     [ (match href, on_shift_click with
        | Some url, _ -> (fun content ->
            (* cljs sidebar-item always navigates via the SPA path; web
@@ -500,33 +505,25 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
               a default href would bypass the title save in on_click. *)
            let url = if Lui_ui.host context = Lui_protocol.GenericHost
              then None else Some url in
-           link ?url ?accessibility_identifier:link_id ~target:`self_
+           sidebar_focus (link ?url ?accessibility_identifier:link_id ~target:`self_ ~data_attrs:(reactive attributes revision)
              ~container_relative_frame:`horizontal
-             ~on_press:(fun _ -> on_click ()) [content])
-       | None, None when opens_dialog -> Fun.id
+             ~on_press:(fun _ -> on_click ()) [content]))
+       | None, None when opens_dialog -> sidebar_focus
        | None, None -> Ui_parts.pressable ~on_press:(fun _ -> on_click ())
        | None, Some shift_click -> arm_press ~on_press_detail:(function
            | d ->
                if d.modifiers land 2 <> 0 then shift_click () else on_click ()))
         (Ui_components.with_props
-           [ Ui_components.Prop.cursor `pointer
-           ; Ui_components.Prop.font_size sidebar_link_font_size
-           ; Ui_components.Prop.font_weight 500
-           ; Ui_components.Prop.line_height "1rem"
-           ; Ui_components.Prop.padding_left 6
-           ; Ui_components.Prop.padding_right 2
-           ; Ui_components.Prop.opacity 0.8
-           ; Ui_components.Prop.hover_opacity 1.
-           ; Ui_components.Prop.hover_background
-               "var(--lx-gray-04, \
-                var(--ls-quaternary-background-color))" ]
+           (Ui_components.Prop.padding_left sidebar_padding
+            :: Ui_components.Prop.padding_right sidebar_padding
+            :: sidebar_row_style ~active)
            item) ]))
 
 let all_pages_nav_id = "all-pages-nav"
 
-let nav_route ~sched ~class_ ~active ~title ~icon_name ?shortcut hash =
+let nav_route ~class_ ~active ~title ~icon_name ?shortcut hash =
   let all_pages = hash = "#/all-pages" in
-  nav_link ~sched ~key:("nl-" ^ class_) ~class_ ~active ~title ~icon_name
+  nav_link ~key:("nl-" ^ class_) ~class_ ~active ~title ~icon_name
     ?shortcut
     ?href:(if all_pages then Some (Runtime.nav_hash hash) else None)
     ?link_id:(if all_pages then Some all_pages_nav_id else None)
@@ -536,11 +533,11 @@ let nav_route ~sched ~class_ ~active ~title ~icon_name ?shortcut hash =
         Ui_services.dom_dispatch "ls:navigate"))
     ()
 
-let tag_nav ~sched ~active_route class_ label uuids =
+let tag_nav ~active_route class_ label uuids =
   match List.assoc_opt class_ uuids with
   | Some uuid ->
       Some
-        (nav_link ~sched ~key:("tag-" ^ class_) ~class_:("tag-view-nav " ^ class_)
+        (nav_link ~key:("tag-" ^ class_) ~class_:("tag-view-nav " ^ class_)
            ~active:(active_route = Model.Page uuid)
            ~title:(t label) ~icon_name:"hash"
            ~on_click:(fun () ->
@@ -552,14 +549,14 @@ let due_count_badge () =
   reactive
     (fun (n : int) ->
       if n > 0 then
-        text ~value:(string_of_int n) ~margin_left:4 ~padding_horizontal:12
+        text ~value:(string_of_int n) ~margin_left:4 ~padding_horizontal:6
           ~padding_vertical:2 ~font_size:"0.75rem" ~font_weight:500 ~corner_radius:9999
           []
       else Logseq_el.nothing)
     (Cards_state.Due_count.signal ())
 
 (* active nav per route — cljs sidebar-navigations-loaded *)
-let nav_items ~sched ~active_route ~flashcards (checked, tag_uuids) =
+let nav_items ~active_route ~flashcards (checked, tag_uuids) =
   List.filter_map
     (fun nav ->
       match nav with
@@ -569,9 +566,9 @@ let nav_items ~sched ~active_route ~flashcards (checked, tag_uuids) =
           if not flashcards then None
           else
             Some
-              (nav_link ~sched ~key:"nl-flashcards" ~class_:"flashcards-nav"
+              (nav_link ~key:"nl-flashcards" ~class_:"flashcards-nav"
                  ~active:false ~title:(t "nav/flashcards") ~icon_name:"cards"
-                 ~shortcut:"g f" ~opens_dialog:true
+                 ~shortcut:"go/flashcards" ~opens_dialog:true
                  ~on_click:(fun () ->
                    Cards_state.update_due_count ();
                    Sidebar_state.open_cards ())
@@ -579,12 +576,12 @@ let nav_items ~sched ~active_route ~flashcards (checked, tag_uuids) =
                  ()))
       | "all-pages" ->
           Some
-            (nav_route ~sched ~class_:all_pages_nav_id
+            (nav_route ~class_:all_pages_nav_id ~shortcut:"go/all-pages"
                ~active:(active_route = Model.All_pages) ~title:(t "nav.all-pages/label")
                ~icon_name:"files" "#/all-pages")
-      | "tag/tasks" -> tag_nav ~sched ~active_route "tasks" "nav/tasks" tag_uuids
+      | "tag/tasks" -> tag_nav ~active_route "tasks" "nav/tasks" tag_uuids
       | "tag/assets" ->
-          tag_nav ~sched ~active_route "assets" "nav/assets" tag_uuids
+          tag_nav ~active_route "assets" "nav/assets" tag_uuids
       | _ -> None)
     checked
 
@@ -594,62 +591,33 @@ let nav_group ms st =
   Cards_state.Due_count.mount ctx 0;
   if not (Cards_state.Due_count.ready ()) then ()
   else Cards_state.update_due_count ();
-  let nav_hov = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let native = Ui_services.env_native_block_controls () in
+  let hovered = Signal.state ctx.ui_scheduler false in
+  let show_edit button =
+    if native then
+      Ui_parts.float_prop P.Opacity
+        ~value:(reactive (fun h -> if h then 1. else 0.) (Signal.value hovered))
+        (Ui_components.with_props [Ui_components.Prop.hover_opacity 1.] button)
+    else button in
   (box ~key:"nav-group" ~padding_horizontal:12
     ~style_class:"sidebar-content-group is-expand"
     [ column ~key:"nav-inner" ~style_class:"sidebar-content-group-inner"
-        [ Ui_components.with_props
-            [ Ui_components.Prop.inset_top (-4.)
-            ; Ui_components.Prop.z_index 2
-            ; Ui_components.Prop.user_select `none
-            ; Ui_components.Prop.cursor `default ]
-            (row ~key:"nav-hd" ~cross:`center ~main:`space_between
-               ~data_attrs_signal:
-                 (Signal.constant ctx.Lui_ui.ui_scheduler
-                    [ ("style", "position:sticky;top:-4px") ])
-               ~height:32 ~corner_radius:6 ~padding_horizontal:4
-               ~on_pointer_enter:(fun _ ->
-                 Signal.set nav_hov true;
-                 Runtime.flush ())
-               ~on_pointer_leave:(fun _ ->
-                 Signal.set nav_hov false;
-                 Runtime.flush ())
-               ~style_class:"hd non-collapsable enter-show-more"
-               ~data_attrs:
-                 [ ("style", "padding-left:8px;padding-right:4px") ]
-               [ box ~key:"nav-name" ~style_class:"a" ~margin_left:4
-                   [ Ui_components.with_props
-                       [ Ui_components.Prop.font_size "0.875rem"
-                       ; Ui_components.Prop.line_height "1.25rem"
-                       ; Ui_components.Prop.font_weight 500 ]
-                       (row ~cross:`center ~grow:1. ~opacity:0.5
-                          ~style_class:"wrap-th"
-                          [ (* web .wrap-th > .lui-text: sm:text-xs
-                               (12px/16px) — the smaller label reads
-                               as a section header, not a button *)
-                            text ~font_size:"0.75rem"
-                              ~line_height:"1rem"
-                              ~foreground:sidebar_foreground
-                              ~value:(t "sidebar.left/navigations") [] ]) ]
-               ; row ~key:"nav-more" ~style_class:"b" ~cross:`center
-                   ~width:28 ~height:32 ~main:`center
-                   ~opacity:(reactive (fun h -> if h then 0.8 else 0.)
-                     (Signal.value nav_hov))
-                   ~transition:"opacity 0.15s"
-                   [ Ui_parts.pressable
-                       ~on_press:(fun _ ->
-                         Sidebar_state.toggle_menu st "nav-edit")
-                       (Ui_components.with_props
-                          [ Ui_components.Prop.position `relative
-                          ; Ui_components.Prop.inset_top (-2.)
-                          ; Ui_components.Prop.opacity 0.6
-                          ; Ui_components.Prop.hover_opacity 0.8 ]
-                          (row ~grow:1. ~style_class:"as-edit" ~accessibility_identifier:"nav-edit-trigger"
-                             [ Ui_components.with_props
-                                 [ Ui_components.Prop.margin_left 7
-                                 ; Ui_components.Prop.foreground sidebar_foreground
-                                 ; Ui_components.Prop.opacity 0.7 ]
-                                 (icon_ ~size:14 "filter-edit") ])) ] ])
+        [ row ~key:"nav-hd" ~cross:`center ~main:`space_between
+            ~height:28 ~corner_radius:6
+            ?on_pointer_enter:(if native then Some (fun () -> Runtime.signal_set hovered true) else None)
+            ?on_pointer_leave:(if native then Some (fun () -> Runtime.signal_set hovered false) else None)
+            ~style_class:"hd non-collapsable"
+            [ text ~margin_left:sidebar_padding ~font_size:"0.75rem" ~line_height:"1rem"
+                ~font_weight:500 ~foreground:sidebar_text
+                ~value:(t "sidebar.left/navigations") []
+            ; show_edit (sidebar_focus (button ~key:"nav-more" ~style_class:"as-edit" ~foreground:sidebar_text
+                ~accessibility_identifier:"nav-edit-trigger"
+                ~label:(t "ui/edit") ~text:"" ~variant:`ghost
+                ~main:`center ~cross:`center ~gap:0
+                ~width:24 ~height:24 ~padding:0 ~border_width:0 ~corner_radius:6
+                ~data_attrs:["aria-haspopup", "menu"]
+                ~on_press:(fun _ -> Sidebar_state.toggle_menu st "nav-edit")
+                [ icon ~name:(Icons.name_ref "filter-edit") ~point_size:16 [] ])) ]
         ; box ~key:"nav-bd" ~style_class:"bd"
             [ reactive
                 ~equal:(fun ((a : Model.t),checked_a,tags_a,home_a) ((b : Model.t),checked_b,tags_b,home_b) ->
@@ -658,28 +626,27 @@ let nav_group ms st =
                   && Sidebar_state.home_route_active a home_a = Sidebar_state.home_route_active b home_b)
                 (fun (model : Model.t) checked tag_uuids home ->
                   let route=model.route in
-                  column ~key:"navs" ~gap:2 ~margin_top:4
+                  column ~key:"navs" ~gap:0
                     ~style_class:"sidebar-navigations"
-                    ~data_attrs:[ ("style", "margin-top:4px") ]
                     (* cljs journals item navigates on click; its anchor
                        carries no href. go-to-journals! targets
                        #/all-journals when a default-home page owns #/ *)
                     ((match home, Sidebar_state.configured_home model with
                       | Some _, Some name ->
-                          nav_link ~sched:ctx.Lui_ui.ui_scheduler ~key:"nl-home"
+                          nav_link ~key:"nl-home"
                             ~class_:"home-nav"
                             ~active:(Sidebar_state.home_route_active model home)
                             ~title:name
-                            ~icon_name:"home" ~shortcut:"g h"
+                            ~icon_name:"home" ~shortcut:"go/home"
                             ~on_click:(fun () ->
                               Page_ops.after_title_edit (fun () ->
                                 Ui_services.nav_set_hash (Runtime.nav_hash "#/");
                                 Ui_services.dom_dispatch "ls:navigate")) ()
-                      | _ -> nav_link ~sched:ctx.Lui_ui.ui_scheduler ~key:"nl-journals"
+                      | _ -> nav_link ~key:"nl-journals"
                        ~class_:"journals-nav"
                        ~active:(route = Model.Journals || route = Model.Home)
                        ~title:(t "nav/journals") ~icon_name:"calendar"
-                       ~shortcut:"g j"
+                       ~shortcut:"go/journals"
                        ~on_shift_click:(fun () ->
                          Page_ops.cancel_title_navigation ();
                          Sidebar_state.open_today_journal st)
@@ -694,7 +661,7 @@ let nav_group ms st =
                                   Js.Promise.resolve ())
                                 (Router.go_to_journals_target ()))))
                        ())
-                    :: nav_items ~sched:ctx.Lui_ui.ui_scheduler ~active_route:route
+                    :: nav_items ~active_route:route
                          ~flashcards:(Model.flashcards_enabled model)
                          (checked, tag_uuids)
                   ))
@@ -759,9 +726,8 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
     lp_menu_items st ~target:lp_ref ~recent ~close:(fun () -> ())
   in
   let css_transform = Ui_services.env_css_transform_icons () in
-  (* Web measures the 75%-scaled trigger. In native, inset the menu
-     anchor by half the 8px difference from the 32px hit box. *)
-  let menu_offset = if css_transform then 0. else -4. in
+  (* The web anchor already includes the trigger scale. *)
+  let menu_offset = if css_transform then 0. else -. (float sidebar_row_height /. 8.) in
   let native = Ui_services.env_native_block_controls () in
   let page_action hovered =
     let trigger =
@@ -803,14 +769,6 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
   let on_hover value =
     if native then Some (fun _ -> Signal.set hovered value) else None
   in
-  let navigation_opacity element =
-    if native then
-      Ui_parts.float_prop Lui_protocol.Opacity
-        ~value:(reactive (fun h -> if h then 1. else 0.8) (Signal.value hovered))
-        element
-    else element
-  in
-  let hover_background = "var(--lx-gray-04, var(--ls-quaternary-background-color))" in
   (* Keep the fade inside the navigation target so only the button owns menu clicks. *)
   let backdrop =
     Ui_components.with_props
@@ -819,9 +777,9 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
       ; Ui_components.Prop.inset_right 4.
       ; Ui_components.Prop.pointer_enabled false ]
       (row ~style_class:"sidebar-page-actions-mask"
-         [ box ~width:16 ~height:32
-             ~background:("linear-gradient(90deg, transparent, " ^ hover_background ^ ")") []
-         ; box ~width:32 ~height:32 ~background:hover_background [] ])
+         [ box ~width:16 ~height:sidebar_row_height
+             ~background:("linear-gradient(90deg, transparent, " ^ sidebar_hover ^ ")") []
+         ; box ~width:sidebar_row_height ~height:sidebar_row_height ~background:sidebar_hover [] ])
   in
   let mask =
     if native then
@@ -830,18 +788,15 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
     else backdrop
   in
   Ui_components.with_props
-    [ Ui_components.Prop.position `relative
-    ; Ui_components.Prop.font_weight 500
-    ; Ui_components.Prop.cursor `pointer
-    ; Ui_components.Prop.user_select `none
-    ; Ui_components.Prop.hover_background hover_background ]
+    (Ui_components.Prop.position `relative
+     :: Ui_components.Prop.user_select `none
+     :: sidebar_row_style ~active:false)
     (column ~key ~style_class:li_class ~corner_radius:6
       ?on_pointer_enter:(on_hover true) ?on_pointer_leave:(on_hover false)
       ~data_attrs:[("tabindex", "0")]
-    ([ navigation_opacity
-        (* Window listeners finish reorders, leaving the row's press target
+    ([ (* Window listeners finish reorders, leaving the row's press target
            available for clicks that did not become a drag. *)
-        (arm_press ~on_press_detail:(in_pointer_order (fun d ->
+        arm_press ~on_press_detail:(in_pointer_order (fun d ->
              if recent || not (Drag_drop.Pointer.dragged pointer) then
                go_page (d.Lui_protocol.modifiers land 2 <> 0)))
           (box ~style_class:"sidebar-page-navigation"
@@ -851,30 +806,21 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
             ~on_pointer_down:(in_pointer_order drag_down)
             [ row ~cross:`center ~main:`space_between
            ~style_class:"link-item group"
-           ~height:32 ~padding_horizontal:8 ~corner_radius:6
+           ~height:sidebar_row_height ~padding_horizontal:sidebar_padding ~corner_radius:6
            ~data_attrs:
              [ ("data-lp-ref", lp_ref)
-             ; ("data-lp-recent", if recent then "1" else "0")
-             ; ( "style"
-               , "display:flex;align-items:center;justify-content:\
-                  space-between;height:32px;padding:0 8px;\
-                  border-radius:6px" ) ]
-           [ row ~cross:`center ~style_class:"page-icon" ~margin_right:4 ~shrink:0.
-               [ Icon_picker.page_icon_el ~size:16. p ]
+             ; ("data-lp-recent", if recent then "1" else "0") ]
+           [ row ~cross:`center ~style_class:"page-icon" ~margin_right:sidebar_icon_gap ~shrink:0.
+               [ Icon_picker.page_icon_el ~size:(float sidebar_icon_size) p ]
            ; Ui_components.with_props
                [ Ui_components.Prop.overflow `hidden ]
                (text ~style_class:"page-title" ~value:(Model.navigation_title p)
-                  ~foreground:"hsl(var(--foreground))"
-                  ~font_size:sidebar_link_font_size ~line_height:"1.25rem"
                   ~white_space:`nowrap ~text_overflow:`ellipsis ~grow:1.
                   ~min_width:0
-                  (* the hover-time truncation measurement in
-                     Sidebar_state.on_measure_mousemove promotes this
-                     into data-tooltip only when the title actually
-                     overflows its clipped span *)
+                  (* Only clipped titles get a tooltip on hover or focus. *)
                   ~data_attrs:[("data-full-title", Model.navigation_title p)]
                   []) ]
-            ; mask ]))
+            ; mask ])
         (* The menu button is outside the navigation target. *)
         ; Ui_components.with_props
             [ Ui_components.Prop.position `absolute
@@ -888,7 +834,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                      ; Ui_components.Prop.hover_foreground
                          "hsl(var(--secondary-foreground))" ]
                    else [])
-                  (box ~width:32 ~height:32 [page_action (Signal.value hovered)]) ])
+                  (box ~width:sidebar_row_height ~height:sidebar_row_height [page_action (Signal.value hovered)]) ])
         ] @ (if recent then [] else
           Drag_drop.marker ~source:(Signal.value st.Sidebar_state.favorite_drop) (function
             | Some drop when p.Model.page_uuid = Some drop.Sidebar_state.drop_target ->
@@ -902,33 +848,35 @@ let sidebar_page_key (p : Model.page) =
   , Model.navigation_title p
   , Model.page_node_icon p )
 
+let disclosure_triangle progress =
+  let angle = progress *. Float.pi /. 2. in
+  let c = cos angle and s = sin angle in
+  let point x y = (8. +. c *. x -. s *. y, 8. +. s *. x +. c *. y) in
+  let x, y = point (-2.) (-3.) and u, v = point 3. 0. and a, b = point (-2.) 3. in
+  [fill_path ~color:"var(--ls-left-sidebar-caret-color)"
+     ~commands:[Move_to (x, y); Line_to (u, v); Line_to (a, b); Close]]
+
 let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_class
     ~recent =
+ Lui_elements.scoped (fun ctx ->
   let collapsed = Sidebar_state.group_collapsed_sig st class_ in
-  let chevron collapsed =
-    Icons.name_ref
-      (if Ui_services.env_css_transform_icons () || collapsed then "chevron-right"
-       else "chevron-down")
-  in
   let contents =
     [ reactive
         (fun pages ->
           if pages = [] then
             Ui_components.with_props
               [ Ui_components.Prop.display `block
-              ; Ui_components.Prop.opacity 0.55
               ; Ui_components.Prop.padding_left 8
               ; Ui_components.Prop.padding_top 4
               ; Ui_components.Prop.padding_bottom 8 ]
               (text ~key:(key ^ "-empty") ~value:empty_label
                  ~font_size:"0.75rem" ~line_height:"1rem"
-                 ~foreground:sidebar_foreground [])
+                 ~foreground:sidebar_text [])
           else
             list ~key:(key ^ "-ul") ~style_class:ul_class
               ~data_attrs:
                 [ ( "style"
-                  , "list-style:none;padding:0;margin:0;\
-                    font-size:0.875rem" ) ]
+                  , "list-style:none;padding:0;margin:0" ) ]
               [ keyed ~source:items_sig
                   ~key:sidebar_page_key ~cmp:Stdlib.compare
                   ~mount:(fun page_sig ->
@@ -940,17 +888,28 @@ let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_c
                              ~default:p.Model.page_title)) ])
         items_sig ]
   in
-  let body =
+  let caret, body =
     if Ui_services.env_css_animations () then
-      (* Keep the grid track mounted during the fold, but immediately
-         exclude collapsed links from focus and pointer navigation. *)
-      Ui_parts.class_signal collapsed
-        (fun c -> "bd ls-foldable-content" ^ if c then " is-collapsed" else "")
-        (box ~key:(key ^ "-bd") ~inert:(reactive Fun.id collapsed)
-           [ box ~min_width:0 ~min_height:0 contents ])
+      (paint ~width:16 ~height:16 ~style_class:"sidebar-caret"
+         ~ops:(disclosure_triangle 0.) [],
+       Ui_parts.class_signal collapsed
+         (fun c -> "bd ls-foldable-content" ^ if c then " is-collapsed" else "")
+         (box ~key:(key ^ "-bd") ~inert:(reactive Fun.id collapsed)
+            [ box ~min_width:0 ~min_height:0 contents ]))
     else
-      if_ ~test:(reactive not collapsed)
-        (box ~key:(key ^ "-bd") ~style_class:"bd" contents)
+      let progress = Ui_effect.transition_progress ctx ~duration_ms:150
+        ~target:(fun closed -> if closed then 0. else 1.) collapsed in
+      let height pages fraction =
+        let full = match pages with
+          | [] -> 28
+          | _ -> sidebar_row_height * List.length pages in
+        Float.to_int (Float.round (float full *. fraction)) in
+      (paint ~width:16 ~height:16 ~ops:(reactive disclosure_triangle progress) [],
+       if_ ~test:(reactive (fun f -> f > 0.) progress)
+         (Ui_parts.int_prop P.MaxHeight ~value:(reactive height items_sig progress)
+            (Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+               (box ~key:(key ^ "-bd") ~style_class:"bd"
+                  ~inert:(reactive Fun.id collapsed) contents))))
   in
   let cls_sig =
     Signal.map2
@@ -965,51 +924,26 @@ let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_c
     (box ~key
        [ column ~key:(key ^ "-inner")
            ~style_class:"sidebar-content-group-inner"
-           [ Ui_parts.pressable
-               ~on_press:(fun _ ->
-                 Sidebar_state.toggle_group_collapsed st class_)
-               (Ui_components.with_props
-                  [ Ui_components.Prop.position `sticky
-                  ; Ui_components.Prop.inset_top (-4.)
-                  ; Ui_components.Prop.z_index 2
-                  ; Ui_components.Prop.background "var(--left-sidebar-bg-color)"
-                  ; Ui_components.Prop.padding_left 8
-                  ; Ui_components.Prop.padding_right 4
-                  ; Ui_components.Prop.user_select `none
-                  ; Ui_components.Prop.cursor `pointer ]
-                  (row ~key:(key ^ "-hd") ~cross:`center
-                        ~main:`space_between ~height:32 ~corner_radius:6
-                        ~style_class:"hd"
-                     [ box ~key:(key ^ "-a") ~style_class:"a"
-                         [ Ui_components.with_props
-                             [ Ui_components.Prop.font_size "0.875rem"
-                             ; Ui_components.Prop.line_height "1.25rem"
-                             ; Ui_components.Prop.font_weight 500 ]
-                             (row ~cross:`center ~grow:1. ~opacity:0.75
-                                ~style_class:"wrap-th"
-                                [ (* web .wrap-th > .lui-text:
-                                     sm:text-xs (12px/16px) *)
-                                  text ~font_size:"0.75rem"
-                                    ~line_height:"1rem"
-                                    ~foreground:sidebar_foreground
-                                    ~value:label [] ]) ]
-                     ; row ~key:(key ^ "-b") ~style_class:"b" ~cross:`center
-                         ~width:28 ~height:32 ~main:`center
-                         (* Apply the state opacity once for both renderers. *)
-                         ~opacity:(reactive (fun pages collapsed ->
-                           if not collapsed then 0.4
-                           else if pages = [] then 0.7
-                           else 0.5) items_sig collapsed)
-                         ~transition:"opacity 0.15s"
-                         [ Ui_components.with_props
-                             [ Ui_components.Prop.opacity 1. ]
-                             (icon ~style_class:"ui__icon more" ~point_size:15
-                                ~name:(reactive chevron collapsed)
-                                ~data_attrs:[ ("style", "margin-left:2.5px;margin-right:10.5px") ]
-                                []) ] ]))
-           ; body
-           ]
-       ])
+           [ sidebar_focus (Ui_components.with_props
+               [ Ui_components.Prop.position `sticky
+               ; Ui_components.Prop.inset_top (-4.)
+               ; Ui_components.Prop.z_index 2
+               ; Ui_components.Prop.padding_left sidebar_padding
+               ; Ui_components.Prop.padding_right sidebar_padding
+               ; Ui_components.Prop.hover_background sidebar_hover
+               ; Ui_components.Prop.hover_foreground sidebar_strong ]
+               (button ~key:(key ^ "-hd") ~variant:`ghost ~text:"" ~label
+                  ~main:`start ~cross:`center ~gap:2 ~height:28 ~corner_radius:6
+                  ~border_width:0 ~padding:0 ~background:"var(--left-sidebar-bg-color)"
+                  ~foreground:sidebar_text ~style_class:"hd"
+                  ~data_attrs:(reactive (fun c ->
+                    ["aria-expanded", string_of_bool (not c); "data-tooltip", ""]) collapsed)
+                  ~on_press:(fun _ -> Sidebar_state.toggle_group_collapsed st class_)
+                  [ Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+                      (text ~font_size:"0.75rem" ~line_height:"1rem" ~font_weight:500
+                         ~white_space:`nowrap ~text_overflow:`ellipsis ~min_width:0 ~value:label [])
+                  ; caret ]))
+           ; body ] ]))
 
 let favorites_group st =
   content_group st ~key:"fav" ~class_:"favorites" ~label:(t "sidebar.left/favorites")
@@ -1041,19 +975,13 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
     (fun _dirty ->
       (* portable chrome: one toolbar button per contribution, press
          fires the owning plugin's registered callback *)
-      let portable_toolbar =
-        List.filter
-          (fun item ->
-            Plugin_protocol.chrome_kind_of item.Plugin_host.chrome_descriptor
-            = Plugin_protocol.Chrome_toolbar)
-          (Plugin_host.portable_chrome_items ())
-      in
+      let portable_toolbar, overflow = Plugin_host.toolbar_groups () in
       match
         ( Plugin_host.toolbar_items () <> []
         , Plugin_host.has_installed_plugins ()
-        , portable_toolbar )
+        , portable_toolbar = [] && overflow = [] )
       with
-      | false, false, [] -> Logseq_el.nothing
+      | false, false, true -> Logseq_el.nothing
       | _ ->
           (* same chrome button component and sizing as every other
              topbar trailing icon — plugin UI must be indistinguishable
@@ -1069,7 +997,7 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
           let chrome_icon_button ~key ~icon_name ?(flip = false) ~label ?owner on_press =
             let identifier = chrome_identifier ~key ?owner () in
             Ui_components.chrome_button
-              (Ui_components.icon_button ~key ~label
+              (Ui_components.icon_button ~key:identifier ~label
                  ~icon:(if flip then Icons.name_ref_flip_h icon_name else Icons.name_ref icon_name)
                  ~variant:`ghost ~size:`icon ~width:32 ~height:32
                  ~padding:4 ~corner_radius:6
@@ -1082,7 +1010,7 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
           let chrome_text_button ~key ~glyph ~label ?owner on_press =
             let identifier = chrome_identifier ~key ?owner () in
             Ui_components.chrome_button
-              (Ui_components.button ~key ~text:glyph ~label
+              (Ui_components.button ~key:identifier ~text:glyph ~label
                  ~variant:`ghost ~width:32 ~height:32
                  ~padding:4 ~corner_radius:6
                  ~main:`center ~cross:`center
@@ -1114,7 +1042,13 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
                   ~flip:(Plugin_protocol.chrome_flip_of descriptor)
                   ~label ~owner:item.Plugin_host.chrome_plugin_id on_press
           in
-          row ~key:"ui-items" ~cross:`center
+          (* Size the slot by all eligible actions, independent of which
+             ones fit, so widening the window restores hidden buttons. *)
+          let slots = 1 + min 7 (List.length portable_toolbar + List.length overflow) in
+          row ~key:"ui-items" ~cross:`center ~main:`end_ ~width:(32 * slots)
+            ~shrink:1. ~min_width:32
+            ~on_frame:(fun (frame : frame) ->
+              Plugin_host.set_toolbar_limit (int_of_float frame.width / 32 - 1))
             (List.map portable_button portable_toolbar
              @ [ chrome_icon_button ~key:"plugins-manager" ~icon_name:"puzzle"
                    ~label:(I18n.t "nav/plugins")
@@ -1180,15 +1114,13 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
             [ Ui_components.Prop.position `relative
             ; Ui_components.Prop.overflow `hidden
             ; Ui_components.Prop.padding_right 16
-            ; Ui_components.Prop.opacity 0.9
-            ; Ui_components.Prop.hover_opacity 0.9
-            ; Ui_components.Prop.hover_background "var(--lx-gray-04)"
-            ; Ui_components.Prop.hover_foreground "hsl(var(--foreground))"
+            ; Ui_components.Prop.hover_background sidebar_hover
+            ; Ui_components.Prop.hover_foreground sidebar_strong
             ; Ui_components.Prop.pressed_opacity 0.7 ]
-            (Ui_components.button ~text:"" ~key:"gsel-a" ~accessibility_identifier:"graph-selector"
-               ~variant:`ghost ~grow:1. ~height:32
+            (sidebar_focus (Ui_components.button ~text:"" ~key:"gsel-a" ~accessibility_identifier:"graph-selector"
+               ~variant:`ghost ~grow:1. ~height:32 ~gap:8
                ~label:(t "graph.switch/select-prompt")
-               ~foreground:"hsl(var(--foreground))"
+               ~foreground:sidebar_strong
                ~main:`start ~cross:`center
                ~padding_horizontal:4 ~padding_vertical:4 ~corner_radius:6
                ~style_class:"item"
@@ -1208,9 +1140,9 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
                   [ Ui_components.with_props
                         [ Ui_components.Prop.overflow `hidden ]
                       (row ~key:"gsel-th" ~cross:`center ~main:`center
-                          ~width:24 ~min_width:24 ~height:24 ~opacity:0.8
-                          ~background:"var(--lx-gray-04)" ~corner_radius:2
-                          ~style_class:"thumb" ~margin_left:(-2)
+                          ~width:20 ~min_width:20 ~height:20
+                          ~background:sidebar_current ~corner_radius:5
+                          ~style_class:"thumb"
                           [ Ui_components.with_props
                               [ Ui_components.Prop.margin_right 0
                               ; Ui_components.Prop.opacity 0.7 ]
@@ -1218,13 +1150,12 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
                                  ~point_size:16 ~style_class:"ui__icon" []) ])
                   ; Ui_components.with_props
                       [ Ui_components.Prop.overflow `hidden
-                      ; Ui_components.Prop.padding_left 4
                       ; Ui_components.Prop.padding_right 16
                       ; Ui_components.Prop.min_width 0 ]
                       (text ~key:"gsel-n"
                           ~white_space:`nowrap ~text_overflow:`ellipsis
-                          ~font_weight:500 ~font_size:"0.875rem"
-                          ~line_height:"1.25rem"
+                          ~font_weight:500 ~font_size:sidebar_link_font_size
+                          ~line_height:"1rem"
                           ~value:(reactive name_of ms) ~grow:1. [])
                   ; Ui_components.with_props
                           [ Ui_components.Prop.position `absolute
@@ -1234,7 +1165,7 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
                           ; Ui_components.Prop.height 16
                           ; Ui_components.Prop.margin_right 0
                           ; Ui_components.Prop.opacity 0.4 ]
-                          (icon_ ~size:18 "selector") ])
+                          (icon_ ~size:18 "selector") ]))
         ; if_ ~test:(reactive (fun menu -> menu = "repos") (Signal.value st.Sidebar_state.open_menu))
             (repos_menu st ms)
         ; reactive
@@ -1253,13 +1184,13 @@ let contents (ms : Model.t Signal.signal) : t =
   let st = Sidebar_state.ensure ms in
   (Ui_components.with_props
     [ Ui_components.Prop.position `relative
-    ; Ui_components.Prop.padding_top 4
+    ; Ui_components.Prop.padding_top 8
     ; Ui_components.Prop.padding_left 12
     ; Ui_components.Prop.padding_right 12 ]
     (scroll ~key:"ls-contents" ~grow:1. ~min_height:0 ~orientation:`vertical
        ~accessibility_identifier:"left-sidebar-scroll"
        ~style_class:"sidebar-contents-container"
-       [ column ~key:"ls-groups" ~gap:4 ~min_width:0
+       [ column ~key:"ls-groups" ~gap:12 ~min_width:0
            [ favorites_group st; recents_group st ] ])))
 
 let menus (ms : Model.t Signal.signal) : t =

@@ -527,8 +527,10 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                          if compact then
                            [ row ~gap:0 ~cross:`center ~grow:1.0
                                ((if it.it_icon = "" then [] else
-                                   [ Ui_components.with_props [Ui_components.Prop.margin_right 4]
-                                       (Icons.icon ~size:(if property_name then 15. else if it.it_icon = "x" then 14. else 18.) it.it_icon) ])
+                                   let slot = if property_name then 15 else 18 in
+                                   let size = if it.it_icon = "x" && not property_name then 14 else slot in
+                                   [ row ~width:slot ~margin_right:4 ~main:`center ~cross:`center
+                                       [ Icons.icon ~size:(float size) it.it_icon ] ])
                                 @ [ text ~value:title ~grow:1.0 ~min_width:0
                                       ~white_space:(if property_name then `nowrap else `normal) [] ]
                                 @ (if it.it_detail = "" then [] else

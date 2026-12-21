@@ -272,3 +272,100 @@ let () =
     let* () = Keyboard.esc env in
     let* () = E2e_assert.have_count env (title "Shared sibling") 3 in
     Fixtures.validate_graph env)
+
+external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
+  "setViewportSize" [@@mel.send]
+
+let () =
+  Fest.Promise.test "sidebar-block-reference-count-and-disclosure" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let resize width = set_viewport_size (Pw.page env) [%mel.obj {width; height = 780}] in
+      let* () = resize 1100 in
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.new_blocks env ["Parent"; "Reference target"] in
+      let* () = Block.indent env in
+      let* target = Util.editing_uuid env in
+      let* () = Block.copy env in
+      let* () = Block.new_block env "" in
+      let* () = Block.paste env in
+      let* () = Util.exit_edit env in
+      let* page = Api.ls_api_call env "editor.getCurrentPage" [||] in
+      let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.get_raw page "uuid" |] in
+      let row = " #ls-block-" ^ Option.get target ^ " " in
+      let main = "#left-container" ^ row and side = ".cp__right-sidebar.open" ^ row in
+      let count = ".block-refs-count" in
+      let* () = Pw.wait_for env (main ^ count ^ " :text-is('1')") in
+      let* () = Pw.wait_for env (side ^ count ^ " :text-is('1')") in
+      let check_center scope =
+        let* centered = Pw.eval_on_element env (scope ^ count)
+          {|button => {
+            const row = button.closest('.block-row').getBoundingClientRect();
+            const rect = button.getBoundingClientRect();
+            return Math.abs(rect.top + rect.height / 2 - row.top - row.height / 2) < 1;
+          }|} in
+        Fest.equal centered true Fest.expect;
+        Js.Promise.resolve () in
+      let* () = check_center main in
+      let* () = check_center side in
+      let* () = Pw.click env (side ^ count) in
+      let control = ".ls-foldable-title-control" in
+      let* () = Pw.wait_for env (side ^ control) in
+      let* () = E2e_assert.have_count env (main ^ control) 0 in
+      let* () = E2e_assert.have_count env (side ^ ".view-actions, " ^ side ^ ".ls-add-view") 0 in
+      let* title_visible = Pw.eval_on_element env (side ^ ".ls-view-tab")
+        {|tab => {
+          const viewport = tab.closest('.ls-view-head-left').getBoundingClientRect();
+          const title = tab.getBoundingClientRect();
+          return title.left >= viewport.left && title.right <= viewport.right;
+        }|} in
+      Fest.equal title_visible true Fest.expect;
+      let* inset = Pw.eval_on_element env (side ^ control)
+        {|button => {
+          let panel = button.parentElement;
+          while (panel && !parseFloat(getComputedStyle(panel).borderLeftWidth))
+            panel = panel.parentElement;
+          return button.getBoundingClientRect().left > panel.getBoundingClientRect().left
+            + parseFloat(getComputedStyle(panel).borderLeftWidth);
+        }|} in
+      Fest.equal inset true Fest.expect;
+      let* () = resize 1920 in
+      let* () = Pw.hover_l (Pw.q env (side ^ ".ls-view-head")) in
+      let* () = Pw.wait_for env (side ^ ".ls-add-view") in
+      let* () = Pw.click env (side ^ ".view-actions button[aria-label='Search']") in
+      let* () = Pw.fill env (side ^ ".view-action-search input") "absent-term" in
+      let* () = resize 1100 in
+      let* () = Pw.wait_for_hidden env (side ^ ".view-actions") in
+      let* () = Pw.wait_for env (side ^ ":text('No results for')") in
+      let* () = Pw.click env (side ^ ".ls-view-head button[aria-label='Clear search']") in
+      let* () = Pw.wait_for_hidden env (side ^ ":text('No results for')") in
+      let* () = Pw.click env (side ^ count) in
+      let* () = Pw.wait_for_hidden env (side ^ control) in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "dedicated-block-references-keep-nested-disclosures" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Util.exit_edit env in
+      let* _ = Pw.eval_js env
+        {|(async () => {
+          const api = logseq.api;
+          const root = await api.append_block_in_page("Reference target");
+          const child = await api.insert_block(root.uuid, "Nested target", {sibling: false});
+          await api.append_block_in_page("Parent mention [[" + root.uuid + "]]");
+          await api.append_block_in_page("Child mention [[" + child.uuid + "]]");
+        })()|} in
+      let* () = Pw.click_l ~modifiers:[|"Shift"|]
+        (Pw.q env "#left-container .block-row:has-text('Reference target') .block-refs-count") in
+      let panel = ".sidebar-item.item-type-block-ref " in
+      let nested = panel ^ ".block-children .block-refs-count" in
+      let* () = Pw.wait_for env (panel ^ ".references :text('Parent mention')") in
+      let* () = Pw.wait_for env nested in
+      let* () = E2e_assert.have_count env (panel ^ ".ls-page-blocks .block-refs-count") 1 in
+      let* () = Pw.click env nested in
+      let* () = Pw.wait_for env (panel ^ ".block-children :text('Child mention')") in
+      let* () = E2e_assert.have_count env (panel ^ ":text('Parent mention')") 1 in
+      let* () = Pw.click env nested in
+      let* () = Pw.wait_for_hidden env (panel ^ ".block-children :text('Child mention')") in
+      let* () = E2e_assert.have_count env (panel ^ ".ls-view-tab") 1 in
+      Fixtures.validate_graph env))
