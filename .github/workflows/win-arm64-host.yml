@@ -90,7 +90,7 @@ jobs:
           LIBWEBP_DIR: 'D:\libwebp-arm64'
         run: |
           export PATH="/usr/bin:$PATH"
-          sdl_pkg_config_path=$(python3 ocaml_host/build.py --windows-sdl-pkg-config-path)
+          sdl_pkg_config_path=$(cygpath -u "$(python3 ocaml_host/build.py --windows-sdl-pkg-config-path)")
           export PKG_CONFIG_PATH="$sdl_pkg_config_path:/cygdrive/d/libwebp-arm64/lib/pkgconfig"
           sh scripts/install-opam-deps.sh 2>&1 | tail -30
 

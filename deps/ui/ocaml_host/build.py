@@ -372,6 +372,17 @@ def restore_windows_symlink_placeholders(originals):
         path.write_bytes(content)
 
 
+def windows_pkg_config_path(path):
+    cygpath = shutil.which("cygpath")
+    if cygpath is None:
+        return str(path)
+    return subprocess.check_output([cygpath, "-u", str(path)], text=True).strip()
+
+
+def windows_pkg_config_separator():
+    return ":" if shutil.which("cygpath") is not None else os.pathsep
+
+
 def build(output, lui_source=None, build_root=None, identity=None):
     if sys.platform not in {"darwin", "linux", "win32"}:
         raise ValueError("The experimental application host supports macOS, Linux and Windows")
@@ -387,10 +398,11 @@ def build(output, lui_source=None, build_root=None, identity=None):
         sdl_dir = windows_sdl_dir()
         webp_dir = windows_webp_dir()
         pkg_config = windows_sdl_pkg_config(sdl_dir)
-        pkg_paths = [str(pkg_config), str(webp_dir / "lib/pkgconfig")]
+        pkg_paths = [windows_pkg_config_path(pkg_config),
+                     windows_pkg_config_path(webp_dir / "lib/pkgconfig")]
         if build_environment.get("PKG_CONFIG_PATH"):
             pkg_paths.append(build_environment["PKG_CONFIG_PATH"])
-        build_environment["PKG_CONFIG_PATH"] = os.pathsep.join(pkg_paths)
+        build_environment["PKG_CONFIG_PATH"] = windows_pkg_config_separator().join(pkg_paths)
     if lui_source is not None:
         lui_source = lui_source.resolve()
         lui_build = dune_build(lui_source, "lui.install", build_environment,

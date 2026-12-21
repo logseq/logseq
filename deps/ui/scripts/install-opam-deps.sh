@@ -23,8 +23,14 @@ fi
 # The Windows LUI WebView backend needs SDL3 headers at SDK build time.
 if [ "${OS:-}" = Windows_NT ] && [ -n "${SDL3_DIR:-}" ]; then
   sdl_pkg_config_path=$(python3 ocaml_host/build.py --windows-sdl-pkg-config-path)
-  export PKG_CONFIG_PATH="$sdl_pkg_config_path${PKG_CONFIG_PATH:+;$PKG_CONFIG_PATH}"
-  pkg-config --exists sdl3
+  if command -v cygpath >/dev/null 2>&1; then
+    sdl_pkg_config_path=$(cygpath -u "$sdl_pkg_config_path")
+  fi
+  export PKG_CONFIG_PATH="$sdl_pkg_config_path${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  if ! pkg-config --exists sdl3; then
+    echo "pkg-config cannot find sdl3; PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >&2
+    exit 1
+  fi
 fi
 # CI can provide OPAM_PIN_LOCK with "repo ref sha" lines so the cache key
 # and the pins installed in the switch describe the same upstream revisions.
