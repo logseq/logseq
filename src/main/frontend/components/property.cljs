@@ -1319,11 +1319,37 @@
   "The still copy's fade (add_property_morph.css), and a little."
   200)
 
+(def ^:private add-property-morph-ghost-linger-ms
+  "The longest the faded still copy stays should its fade never end (no frames
+   run, say). Invisible and inert by then, it is harmless meanwhile."
+  2000)
+
 (defn- clear-add-property-morph-ghost!
+  "Fades the still copy out and removes it once its fade has ended: when the
+   opacity transition finishes, however fast animations run (a recorder slows
+   them, not timers), or at once when there is none (reduced motion). Calling
+   it again on the same copy does nothing; removing it early is harmless."
   [^js ghost]
-  (when ghost
+  (when (and ghost (not (.contains (.-classList ghost) "is-leaving")))
     (.add (.-classList ghost) "is-leaving")
-    (js/setTimeout #(.remove ghost) add-property-morph-fade-ms)))
+    (let [;; Reading the animations brings the style up to date, so the fade
+          ;; the class starts is among them.
+          fades (when (and (.-isConnected ghost) (.-getAnimations ghost))
+                  (filterv #(= "opacity" (.-transitionProperty ^js %))
+                           (.getAnimations ghost)))]
+      (if (empty? fades)
+        (.remove ghost)
+        (let [*timer (atom nil)
+              remove! (fn []
+                        (js/clearTimeout @*timer)
+                        (.remove ghost))]
+          (reset! *timer (js/setTimeout remove! add-property-morph-ghost-linger-ms))
+          ;; Ended: gone the frame after the one that paints it at 0, rather
+          ;; than at its last step short of 0. Cancelled (the copy left the
+          ;; page first): gone all the same.
+          (.then (js/Promise.all (map #(.-finished ^js %) fades))
+                 #(js/requestAnimationFrame remove!)
+                 remove!))))))
 
 (def ^:private add-property-morph-ghost-stripped-attrs
   "What the still copy of the combobox must not carry, whatever Radix put there:
