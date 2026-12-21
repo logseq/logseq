@@ -552,6 +552,19 @@ let area (context : Lui_ui.ui_context) ~key
 let area_state context ~key ~fetch =
   (area context ~key ~fetch).a_state
 
+let block_key uuid = "block:" ^ uuid
+
+(* The property area supplies positioned values and display rows.
+   Drop icon/query/class-properties from the panel — master shows the
+   icon as the block bullet only, never as an Icon property row. *)
+let block_fetch uuid (publish : area_data -> unit) : unit Js.Promise.t =
+  let* block_w = D.block_render_data ~show_hidden:(show_empty_enabled uuid) uuid in
+  publish (area_data_of_block_wire block_w);
+  Js.Promise.resolve ()
+
+let block_data context uuid =
+  area context ~key:(block_key uuid) ~fetch:(block_fetch uuid)
+
 let refresh_key key =
   Hashtbl.remove primed key;
   match Hashtbl.find_opt areas key with
