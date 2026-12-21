@@ -19759,23 +19759,32 @@ let test_snapshot_checksum_report () =
 
 let test_confirmed_checksum_report ~disconnect () =
   preserve_state (fun () ->
-      let conn, ops, _, _, _, _ = setup_parent_child () in
+      let conn, ops, _, child1, _, _ = setup_parent_child () in
       mark_graph_remote conn;
       Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String "https://sync.test" ]);
       with_datascript_conns conn (Some ops) (fun () ->
-          let client = mk_client () in
+          let sent = ref 0 in
+          let ws = fake_ws ~on_send:(fun _ -> incr sent) () in
+          let client = mk_client ~ws () in
+          Sync_deps.graph_e2ee := Some (fun _ -> false);
+          Sync_client_op.update_local_tx test_repo 0;
+          seed_client_op_txs test_repo
+            [ seed_tx ~created_at:1 ~outliner_op:"save-block"
+                ~tx_data_v:(Wire.Array [ db_add (block_uuid_lookup (entity_block_uuid child1))
+                         "block/title" (Wire.String "pending upload test") ]) (fresh_uuid ()) ];
           Sync_state.db_sync_client := Some client;
           let expected = "1111111111111111" in
           Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo 0;
           Hashtbl.replace Sync_apply.repo_latest_remote_checksum test_repo expected;
-          check "confirmed mismatch" (Sync_apply.confirmed_base_mismatch test_repo);
-          let actual = Option.get (Sync_client_op.get_local_checksum test_repo) in
+          let actual = Db_sync_checksum.recompute_checksum (Conn.db (Option.get (Sync_state.server_conn test_repo))) in
           let requests = ref [] in
           Sync_deps.fetch_json := Some (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
               requests := url :: !requests;
               if disconnect then incr client.conn_gen;
               Db_worker_effect.pure (wire_map [ "t", Wire.Int 0; "checksum", Wire.String actual ]));
-          await_unit (Sync_client.repair_upload_base test_repo client);
+          await_unit (Sync_apply.flush_pending ~repair:Sync_client.repair_upload_base test_repo client);
+          await_unit !(client.send_queue);
+          check "one resumed upload only" (!sent = if disconnect then 0 else 1);
           check "no snapshot download" (!requests = [ "https://sync.test/sync/graph-1/checksum/verify" ]);
           check "only the original connection can accept the corrected digest"
             (Sync_apply.latest_remote_checksum test_repo = Some (if disconnect then expected else actual))))
