@@ -355,7 +355,7 @@ let header (ms : Model.t Signal.signal) =
         ~gap:8 ~style_class:"r"
         [ Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
           (row ~key:"head-crumb" ~grow:1. ~min_width:0 ~cross:`center ~gap:8
-            [ Layout_view.main_tab_strip (Layout_state.ensure ms)
+            [ Layout_view.main_tab_strip ms
             ; reactive
                 ~equal:(fun a b ->
                   (a.Model.route = b.Model.route && a.route_page == b.route_page)

@@ -677,7 +677,8 @@ let tab_window (layout : L.t) width previous =
   { first; visible = List.take count (List.drop first layout.workspaces);
     limit; show_more; show_new }
 
-let main_tab_strip st : t =
+let main_tab_strip ms : t =
+  let st = Layout_state.ensure ms in
   Lui_elements.scoped (fun context ->
     let scheduler = context.Lui_ui.ui_scheduler in
     Ui_services.dom_subscribe_document_event ~scope:context.Lui_ui.ui_scope "auxclick" (fun ev ->
@@ -687,6 +688,9 @@ let main_tab_strip st : t =
           ev.prevent_default ();
           Layout_state.close_workspace st (int_of_string id))
           (Option.bind tab (fun el -> el.Ui_services.attr "data-workspace-id")));
+    let journals = Logseq_el.own context (Signal.cutoff Bool.equal
+      (Logseq_el.own context (Signal.map (fun (model : Model.t) ->
+        match model.route with Model.Home | Model.Journals -> true | _ -> false) ms))) in
     let hovered_tab = Signal.state scheduler None in
     let width = Signal.state scheduler None in
     let menu = Signal.state scheduler false in
@@ -718,8 +722,9 @@ let main_tab_strip st : t =
           else Logseq_el.nothing) (Signal.value menu) ] in
     row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~min_width:0
       ~grow:1. ~width:0 ~on_frame:measure ~style_class:"ls-tab-strip"
-      [ reactive (fun (layout, window) _gen ->
+      [ reactive (fun (layout, window) _gen on_journals ->
           let closable = List.length layout.L.workspaces > 1 in
+          if on_journals && not closable then Logseq_el.nothing else
           let tab (w : L.workspace) =
             workspace_tab st w ~first:window.first ~visible:window.visible ~limit:window.limit
               ~closable ~hovered_tab ~active:(w.ws_id = layout.active_ws) in
@@ -727,7 +732,7 @@ let main_tab_strip st : t =
             (List.map tab window.visible
              @ (if window.show_new then [new_tab ()] else [])
              @ (if window.show_more then more layout else [])))
-          window (Signal.value st.Layout_state.gen) ])
+          window (Signal.value st.Layout_state.gen) journals ])
 
 (* public entry: render the whole tiling area. [main_content] is the
    route-driven view chrome already builds; it is embedded as the main

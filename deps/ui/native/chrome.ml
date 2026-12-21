@@ -263,7 +263,7 @@ let topbar (ms : Model.t Signal.signal) : t =
       ~data_attrs:[ ("data-window-titlebar", "true") ]
       [ leading_spacer ms
       ; row ~key:"head-tabs" ~width:0 ~main:`start ~grow:1. ~shrink:0. ~min_width:50 ~cross:`center
-          [ Layout_view.main_tab_strip (Layout_state.ensure ms) ]
+          [ Layout_view.main_tab_strip ms ]
       ; Ui_components.with_props [Ui_components.Prop.overflow `hidden;Ui_components.Prop.padding_right 6]
           (row ~key:"head-acts" ~cross:`center ~shrink:1. ~min_width:0 ~main:`end_
             ~style_class:"cp__header-r"

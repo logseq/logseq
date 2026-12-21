@@ -3,6 +3,13 @@ type row_extras = {
   right_of_block : Model.block -> Lui_elements.t option;
   below_block : Model.block -> Lui_elements.t option;
 }
+type row_setup =
+  Lui_ui.ui_context -> Model.block Signal.signal -> Model.block Signal.signal * row_extras
+val reference_button :
+  ?accessibility_identifier:string -> uuid:string -> count:int -> expanded:bool Signal.state ->
+  open_in_sidebar:(string -> unit) -> unit -> Lui_elements.t
+val reference_panel :
+  uuid:string -> expanded:bool Signal.state -> Lui_elements.t -> Lui_elements.t
 val block_key : Model.block -> string
 val block_heading_lvl : Model.block -> int option
 val block_heading_tag : Model.block -> string option
@@ -46,7 +53,7 @@ val block_row_sig :
   ?depth_signal:int Signal.signal ->
   ?flat:bool ->
   ?page_title:string ->
-  ?extras:row_extras ->
+  ?setup:row_setup ->
   ?inherited_query:string option Signal.signal ->
   ?threading:Plugin_protocol.bullet_threading_config Signal.signal ->
   ?active_chain:string list Signal.signal ->
@@ -62,7 +69,7 @@ val block_row_static :
   persist_collapse:bool -> Model.block -> Lui_elements.t
 val projected_block_row :
   page_title:string option ->
-  extras:row_extras ->
+  setup:row_setup ->
   scope:S.String_set.elt ->
   library:bool ->
   depth_signal:int Signal.signal ->
@@ -72,5 +79,5 @@ val projected_block_row :
   source:Model.block Signal.signal -> Lui_elements.t
 val contains_sub : string -> string -> bool
 val threading_inputs : Signal.scheduler -> Plugin_protocol.bullet_threading_config Signal.signal * string list Signal.signal
-val child_list : ?extras:row_extras -> ?inherited_query:string option Signal.signal -> depth:int -> editable:bool -> library:bool -> virtualize:bool -> string -> S.String_set.elt -> Model.block Signal.signal -> Lui_elements.t
+val child_list : ?setup:row_setup -> ?inherited_query:string option Signal.signal -> depth:int -> editable:bool -> library:bool -> virtualize:bool -> string -> S.String_set.elt -> Model.block Signal.signal -> Lui_elements.t
 val content_el : ?page_title:string -> ?query_function:(Lui_ui.ui_context -> string -> Wire.t Signal.signal) -> ?highlight:string -> mirror:string option Signal.signal -> live:[`Plain | `Rich of string | `Stored] -> scope:string -> editable:bool -> string -> Model.block -> Lui_elements.t

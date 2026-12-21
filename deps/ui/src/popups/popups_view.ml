@@ -1097,25 +1097,9 @@ let preview_row_extras ~open_in_sidebar ~render_references context counts : Tree
   let rows = List.fold_left (fun rows (uuid,count) ->
     if count <= 0 then rows else
     let expanded = Signal.state context.Lui_ui.ui_scheduler false in
-    let activate shift =
-      if shift then open_in_sidebar uuid
-      else (Signal.set expanded (not (Runtime.signal_get expanded)); Runtime.flush ())
-    in
-    let right =
-      Ui_components.with_props [Ui_components.Prop.opacity 0.7; Ui_components.Prop.hover_opacity 1.]
-        (button ~text:"" ~key:("preview-count-" ^ uuid) ~variant:`ghost ~size:`sm
-          ~accessibility_identifier:("preview-reference-count-" ^ uuid)
-          ~label:(U.t "block/open-block-references")
-          ~width:20 ~height:20 ~padding_horizontal:4 ~padding_vertical:0
-          ~tooltip:(U.t "block/open-block-references")
-          ~on_press_detail:(fun detail -> activate (detail.P.modifiers land 2 <> 0))
-          [text ~font_size:"14px" ~value:(string_of_int count) []]) in
-    let below =
-      if_ ~test:(Signal.value expanded)
-        (column ~key:("preview-references-" ^ uuid)
-          ~margin_left:42 ~margin_vertical:8 ~padding_horizontal:16 ~padding_vertical:8
-          ~border_width:1 ~border_color:"hsl(var(--border))" ~corner_radius:4
-          [render_references uuid]) in
+    let right = Tree.reference_button ~uuid ~count ~expanded ~open_in_sidebar
+      ~accessibility_identifier:("preview-reference-count-" ^ uuid) () in
+    let below = Tree.reference_panel ~uuid ~expanded (render_references uuid) in
     Preview_rows.add uuid (right,below) rows) Preview_rows.empty counts in
   let find b = Option.bind b.Model.block_uuid (fun uuid -> Preview_rows.find_opt uuid rows) in
   { Tree.right_of_block = (fun b -> Option.map fst (find b))

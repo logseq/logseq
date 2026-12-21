@@ -268,17 +268,11 @@ let journal_preview ~library item height =
     (box ~height:(int_of_float height) ~data_attrs:attrs contents)
   else Logseq_el.el ~attrs ~ext_props:["height", Lui_protocol.StringValue (string_of_float height)] contents
 
-let block_row ~state ~library ~threading ~active_chain ~source : t =
- Lui_elements.scoped (fun ctx ->
-  S.ensure ctx;
+let reference_row rows : Tree.row_setup = fun ctx block_source ->
   let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
-  let source = own (Signal.cutoff P.same_row source) in
-  let initial = block_of_row (Signal.get source) in
-  let block_source =
-    own (Signal.cutoff ( == )
-      (own (Signal.map (fun row -> (block_of_row row).block) source))) in
+  let initial = Signal.get block_source in
   let expanded = Signal.state ctx.Lui_ui.ui_scheduler false in
-  let count = Signal.state ctx.ui_scheduler initial.block.Model.block_ref_count in
+  let count = Signal.state ctx.ui_scheduler initial.Model.block_ref_count in
   let repo = Runtime.repo () in
   let alive = ref true and generation = ref 0 in
   let load () =
@@ -299,11 +293,14 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
               | None -> ())
           }
     | _ -> () in
-  let subscription = Runtime.on_sync
-    ~watch:{Subs_state.w_all=false; w_tags=[];
-      w_keys=(match initial.block.block_uuid with
-        | Some uuid -> [Subs_state.watch_key_uuid "refs" uuid] | None -> [])}
-    (fun _ -> load ()) in
+  Option.iter (fun uuid ->
+    let loads = Option.value ~default:[] (Hashtbl.find_opt rows uuid) in
+    Hashtbl.replace rows uuid (load :: loads);
+    Signal.on_dispose ctx.ui_scope (fun () ->
+      match List.filter (( != ) load) (Hashtbl.find rows uuid) with
+      | [] -> Hashtbl.remove rows uuid
+      | remaining -> Hashtbl.replace rows uuid remaining))
+    initial.block_uuid;
   let reference_basis =
     own (Signal.cutoff ( = ) (own (Signal.map
       (fun (block : Model.block) -> block.block_db_id, block.block_ref_count)
@@ -313,37 +310,54 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
       incr generation;
       if Runtime.signal_get count <> refs then Runtime.signal_set count refs;
       if refs = 0 then load ())));
-  Signal.on_dispose ctx.ui_scope (fun () -> alive := false; Runtime.off_sync subscription);
-  if initial.block.block_ref_count = 0 then begin
-    match Option.bind initial.block.block_uuid
+  Signal.on_dispose ctx.ui_scope (fun () -> alive := false);
+  if initial.block_ref_count = 0 then begin
+    match Option.bind initial.block_uuid
             (Views_db.Journal_refs.find (Views_db.Journal_refs.table repo)) with
     | Some (Block_count n) -> Signal.set count n
     | _ -> load ()
   end;
+  let open_in_sidebar uuid =
+    Sidebar_state.open_block_references
+      (Sidebar_state.ensure (Option.get !Runtime.model_source)) uuid in
   let extras : Tree.row_extras =
     { right_of_block = (fun block ->
         if block.Model.block_ref_count <= 0 then None else
-        let uuid = Option.get block.block_uuid in
-        let activate shift =
-          if shift then Sidebar_state.open_block_references
-              (Sidebar_state.ensure (Option.get !Runtime.model_source)) uuid
-          else (Signal.set expanded (not (Runtime.signal_get expanded)); Runtime.flush ()) in
-        Some (Ui_components.with_props
-          [Ui_components.Prop.opacity 0.7; Ui_components.Prop.hover_opacity 1.]
-          (button ~text:"" ~key:("reference-count-" ^ uuid) ~variant:`ghost ~size:`sm
-            ~style_class:"block-refs-count"
-            ~label:(I18n.t "block/open-block-references")
-            ~tooltip:(I18n.t "block/open-block-references")
-            ~width:20 ~height:20 ~padding_horizontal:4 ~padding_vertical:0
-            ~on_press_detail:(fun detail -> activate (detail.Lui_protocol.modifiers land 2 <> 0))
-            [text ~font_size:"14px" ~value:(string_of_int block.block_ref_count) []])))
+        Some (Tree.reference_button ~uuid:(Option.get block.block_uuid)
+          ~count:block.block_ref_count ~expanded ~open_in_sidebar ()))
     ; below_block = (fun block ->
         if block.Model.block_ref_count <= 0 then None else
         let uuid = Option.get block.block_uuid in
-        Some (if_ ~test:(Signal.value expanded)
-          (column ~margin_left:42 ~margin_vertical:8 ~padding_horizontal:16 ~padding_vertical:8
-            ~border_width:1 ~border_color:"hsl(var(--border))" ~corner_radius:4
-            [Views_view.view ~kind:Views_state.KLinkedRefs ~owner:(Wire.Uuid uuid)]))) } in
+        Some (Tree.reference_panel ~uuid ~expanded
+          (Views_view.view ~kind:Views_state.KLinkedRefs ~owner:(Wire.Uuid uuid)))) } in
+  let source = own (Signal.map2 (fun (block : Model.block) count ->
+    if block.block_ref_count = count then block else {block with block_ref_count=count})
+    block_source (Signal.value count)) in
+  source, extras
+
+(* A sidebar can mount an entire page. Subscribe once per tree and route
+   invalidations to the mounted occurrences of each block. *)
+let reference_rows owner : Tree.row_setup =
+  let rows = Hashtbl.create 64 in
+  let subscription = Runtime.on_sync ~watch:(Subs_state.watch_tags ["refs"])
+    (function
+      | [] -> Hashtbl.iter (fun _ loads -> List.iter (fun load -> load ()) loads) rows
+      | affected -> List.iter (function
+          | Wire.Array [Wire.Keyword "refs"; Wire.Uuid uuid] ->
+              Option.iter (List.iter (fun load -> load ())) (Hashtbl.find_opt rows uuid)
+          | _ -> ()) affected) in
+  Signal.on_dispose owner.Lui_ui.ui_scope (fun () -> Runtime.off_sync subscription);
+  reference_row rows
+
+let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
+ Lui_elements.scoped (fun ctx ->
+  S.ensure ctx;
+  let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
+  let source = own (Signal.cutoff P.same_row source) in
+  let initial = block_of_row (Signal.get source) in
+  let block_source =
+    own (Signal.cutoff ( == )
+      (own (Signal.map (fun row -> (block_of_row row).block) source))) in
   let indent row = Tree.children_indent * List.length (block_of_row row).ancestors in
   let inherited_selection =
     own (Signal.cutoff ( = ) (own (Signal.map2
@@ -368,16 +382,13 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
   in
   let rail_radius = if native_controls then Some 2 else None in
   let projected_row page_title =
-    Tree.projected_block_row ~page_title ~extras ~scope:initial.scope ~library
+    Tree.projected_block_row ~page_title ~setup ~scope:initial.scope ~library
       ~threading ~active_chain
       ~depth:(reactive (fun row -> (block_of_row row).depth) source)
       ~inherited_query:(reactive (fun row ->
         List.find_map (fun ancestor -> Tree.query_owner ancestor.P.ancestor_block)
           (block_of_row row).ancestors) source)
-      ~source:(reactive (fun (block : Model.block) count ->
-        if block.block_ref_count = count then block
-        else {block with block_ref_count=count})
-        block_source (Signal.value count)) in
+      ~source:block_source in
   let route = (Signal.get state.Outline_viewport_state.model).Model.route in
   let projection = state.Outline_viewport_state.projection in
   let embed_page_title row projection =
@@ -572,11 +583,12 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
           | _ -> 0) (Lazy.force state.rows)))))
     | _ -> None in
   let journals = Option.is_some section_minimum_height in
+  let setup = reference_rows ctx in
   let mount ?measured source =
     let initial = Signal.get source in
     let content = match initial with
     | P.Block row ->
-        let block = block_row ~state ~library ~threading ~active_chain ~source in
+        let block = block_row ~setup ~state ~library ~threading ~active_chain ~source in
         let block = match block_minimum with
           | Some minimum -> Ui_parts.int_prop Lui_protocol.MinHeight ~value_signal:minimum block
           | None -> block in

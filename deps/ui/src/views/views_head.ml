@@ -180,7 +180,7 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
 (* .views > tabs + .ls-add-view — the button rides the same
    head-hover/popup-open opacity signal as .view-actions (G7 pattern:
    Signal.state + ~opacity, no hover primitive) *)
-let tabs_el inst ~op : t =
+let tabs_el inst ~op ~show_actions : t =
  Lui_elements.scoped (fun ctx ->
   (row ~style_class:"views" ~cross:`center ~gap:8 ~min_width:0
     [ Lui_elements.keyed
@@ -190,7 +190,7 @@ let tabs_el inst ~op : t =
         ~key:(fun (v : Wr.view_ent) -> v.Wr.vu)
         ~cmp:String.compare
         ~mount:(view_tab inst)
-    ; Ui_parts.float_prop Lui_protocol.Opacity ~value_signal:op
+    ; show_actions @@ Ui_parts.float_prop Lui_protocol.Opacity ~value_signal:op
         (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:(I.t "view/add-new-view")
            ~style_class:"ls-add-view"
            ~transition:"opacity 300ms ease-in"
@@ -897,7 +897,7 @@ let load_ref_count inst =
 
 (* Search keeps its trigger while expanded. ButtonGroup is admitted by
    Toolbar and preserves the reference's zero-gap search controls. *)
-let search_items inst : t list =
+let search_items ~owner_scope inst : t list =
   let deb = Ui_services.timers_debounce 300 in
   let input_id = V.search_input_id inst in
   let close_search () = V.clear_search inst ~close:true in
@@ -942,7 +942,7 @@ let search_items inst : t list =
                  V.update inst (fun s -> { (V.change_result_scope inst s) with V.input = v });
                  deb (fun () ->
                      let s = V.get inst in
-                     if not (Signal.scope_is_disposed ctx.Lui_ui.ui_scope)
+                     if not (Signal.scope_is_disposed owner_scope)
                         && (s.V.search_open || String.trim s.V.input <> "")
                         && s.V.view_uuid = view_uuid
                         && s.V.input = v then begin
@@ -957,15 +957,15 @@ let search_items inst : t list =
        (ghost_btn "x" ~title_:(I.t "ui/close") ~on_click:close_search))))
   ]
 
-let search_el inst : t =
+let search_el ~owner_scope inst : t =
   button_group ~style_class:"view-action-search" ~gap:0 ~cross:`center
     ~background:"transparent" ~border_width:0 ~corner_radius:0
-    (search_items inst)
+    (search_items ~owner_scope inst)
 
-let toolbar_search_el inst : toolbar_el =
+let toolbar_search_el ~owner_scope inst : toolbar_el =
   toolbar_button_group ~style_class:"view-action-search" ~gap:0 ~cross:`center
     ~background:"transparent" ~border_width:0 ~corner_radius:0
-    (search_items inst)
+    (search_items ~owner_scope inst)
 
 (* ---------- filters row ---------- *)
 
@@ -1482,14 +1482,20 @@ let render_head inst : t =
               ~text:(reactive (fun (v : Wr.view_ent) -> V.display_title v) vs)
               ~on_press:(fun _ -> (V.ops ()).V.o_select_view inst (Signal.get vs)) [])
       ; text ~value:(reactive (fun s -> I.live_query (count_of s)) (sig_of inst)) []
-      ; search_el inst ]))
+      ; search_el ~owner_scope:ctx.Lui_ui.ui_scope inst ]))
   else
   let sched = ctx.Lui_ui.ui_scheduler in
-  let is_refs =
-    match inst.V.kind with
-    | V.KLinkedRefs | V.KUnlinkedRefs -> true
-    | _ -> false
-  in
+  let is_refs = Views_table.ref_view inst in
+  let visible = Signal.state sched true in
+  let show_actions = if is_refs then if_ ~test:(Signal.value visible) else Fun.id in
+  let on_frame =
+    if not is_refs then None else
+    let measure (frame : Lui_event_payloads.frame) =
+      (* Reserve 160px for the title and count, plus six 24px controls with 4px gaps. *)
+      let fits = frame.width >= 160. +. 6. *. 28. in
+      if frame.width > 0. && fits <> Signal.get_state visible then
+        Runtime.signal_set visible fits in
+    Some measure in
   let has_add_object =
     match inst.V.kind with
     | V.KTagPage _ | V.KPropertyPage _ -> (
@@ -1522,8 +1528,7 @@ let render_head inst : t =
     ~on_pointer_leave:(fun _ ->
       Signal.set hover false;
       Runtime.flush ())
-    ~style_class:
-      "ls-view-head"
+    ?on_frame ~style_class:"ls-view-head"
     ~cross:`center ~main:`space_between ~gap:4
     ~height:(match inst.V.kind with V.KQuery _ -> 24 | _ -> 28)
     ~min_width:0 ~grow:1.
@@ -1538,15 +1543,24 @@ let render_head inst : t =
                          (fun (s : V.vstate) -> I.live_query (count_of s))
                          (sig_of inst)))
                  []
-           | _ -> tabs_el inst ~op) ]
-    ; row ~gap:4 ~shrink:0. ~cross:`center
-      [ (match inst.V.kind with
-         | V.KLinkedRefs -> Ui_parts.float_prop L.Opacity
-             ~value:(reactive (fun (s : V.vstate) opacity ->
-               if s.V.ref_includes <> [] || s.V.ref_excludes <> [] then 1.
-               else opacity) (sig_of inst) op) (refs_filter_btn inst)
-         | _ -> D.nothing)
-      ; Ui_components.with_props
+           | _ -> tabs_el inst ~op ~show_actions) ]
+    ; (* Keep active filters removable when the toolbar no longer fits. *)
+      (match inst.V.kind with
+       | V.KLinkedRefs ->
+           let filtered (s : V.vstate) = s.V.ref_includes <> [] || s.V.ref_excludes <> [] in
+           if_ ~test:(reactive (fun wide s -> wide || filtered s) (Signal.value visible) (sig_of inst))
+             (Ui_parts.float_prop L.Opacity
+               ~value:(reactive (fun s opacity -> if filtered s then 1. else opacity)
+                 (sig_of inst) op) (refs_filter_btn inst))
+       | _ -> D.nothing)
+    ; (if is_refs then
+         if_ ~test:(reactive (fun wide (s : V.vstate) -> not wide && s.V.input <> "")
+           (Signal.value visible) (sig_of inst))
+           (ghost_btn "x" ~title_:(I.t "view/clear-search")
+             ~on_click:(fun () -> V.clear_search inst ~close:true))
+       else D.nothing)
+    ; show_actions @@ row ~shrink:0. ~cross:`center
+      [ Ui_components.with_props
         [ Ui_components.Prop.transition "opacity 300ms ease-in" ]
         (Ui_components.flat_toolbar ~key:"actions" ~cls:"view-actions"
            ~label:"View actions" ~opacity_signal:op
@@ -1582,7 +1596,7 @@ let render_head inst : t =
                  | None -> ())
                [ icon ~name:(Icons.name_ref "filter") ~point_size:18 [] ]
            ]
-         @ [ toolbar_search_el inst ]
+         @ [ toolbar_search_el ~owner_scope:ctx.Lui_ui.ui_scope inst ]
          @ (* master view-head mounts the view-action-type control
               unconditionally, references included *)
            [ display_type_el inst ]

@@ -258,7 +258,7 @@ const linked = await until('the second journal block', async () => {
   const {editing} = await request('state');
   return editing && editing.uuid !== editor.uuid && editing;
 });
-const marker = 'native semantic smoke λ [[Preview example]]' + ' trailing text'.repeat(20);
+const marker = 'native semantic smoke λ [[Preview example]]' + ' trailing text'.repeat(20) + ` [[${firstBlock.uuid}]]`;
 await request('type', { text: marker });
 const typed = await until('the committed editor text', async () => {
   const { editing } = await request('state');
@@ -274,6 +274,13 @@ const saved = await until('the edited title in the journal model', async () => {
   return !state.editing && block?.title === marker && block;
 });
 console.log(JSON.stringify({ block: saved.uuid, title: saved.title, caret: typed.caret }));
+
+const counter = await until('the incoming block reference count', async () =>
+  (await nodes({label: 'Open block references'}))[0]);
+const digit = (await nodes({text: '1'})).find(node => node.parent === counter.id);
+const centerX = node => node.rect.x + node.rect.width / 2;
+assert.ok(Math.abs(centerX(counter) - centerX(digit)) <= 0.5,
+  'The reference count is centered within its button');
 
 const link = {kind: 'link', text: 'Preview example'};
 const firstLink = await until('the page link', async () => (await nodes(link))[0]);
@@ -301,8 +308,9 @@ await openPreview(firstLink);
 await dismissPreview();
 
 const tabs = async () => (await nodes({})).filter(node => /^ws-\d+$/.test(node.identifier));
-const [journalTab] = await tabs();
-assert.ok(journalTab, 'The journal has a workspace tab');
+const newTab = {identifier: 'ws-new'};
+const journalOnly = async () => !(await tabs()).length && !(await nodes(newTab)).length;
+assert.ok(await journalOnly(), 'A lone journal hides both the date tab and the new tab button');
 const middleClick = target => request('click', {target, button: 2});
 const closeSecondTab = async () => {
   const openedTabs = await tabs();
@@ -310,7 +318,7 @@ const closeSecondTab = async () => {
   await request('wait');
   await middleClick({identifier: openedTabs[1].identifier});
   await until('middle-click to close the tab and restore the journal', async () =>
-    (await tabs()).length === 1 && (await nodes(link)).length);
+    await journalOnly() && (await nodes(link)).length);
 };
 await middleClick(link);
 await until('middle-click on a reference', async () => (await request('state')).page?.title === link.text);
@@ -327,6 +335,7 @@ await closeSecondTab();
 await request('click', {target: link, modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl']});
 await until('the reference to open in a tab', async () => (await request('state')).page?.title === link.text);
 const opened = await tabs();
+const [journalTab] = opened;
 assert.equal(opened.length, 2, 'One modified click opens exactly one new tab');
 const [{rect: searchRect}] = await nodes({identifier: 'search-button'});
 const [{rect: contentRect}] = await nodes({identifier: 'main-content-container'});
@@ -366,11 +375,12 @@ await move((await tabs())[1], 0);
 await request('wait');
 await request('click', {target: closeTab});
 await until('closing the tab to restore the journal', async () =>
-  (await tabs()).length === 1 && (await nodes(link)).length);
+  await journalOnly() && (await nodes(link)).length);
 
 await request('click', {target: link});
 const targetPage = await until('the linked page', async () => (await request('state')).page);
 assert.equal((await tabs()).length, 1, 'Plain clicks navigate in the active tab');
+assert.equal((await nodes(newTab)).length, 1, 'A single ordinary page keeps the new tab button');
 await request('wait');
 const collapsed = {identifier: 'view-tab-urefs'};
 await until('collapsed unlinked references', async () => (await nodes(collapsed)).length);
@@ -457,14 +467,14 @@ assert.equal(edited.replace(';; edited ', ''), content);
 await request('navigate', {path: '#/journals'});
 await until('the journal before filling the tab strip', async () => (await nodes(link)).length);
 await request('scroll', {x: 540, y: 240, dy: 0});
-const newTab = {identifier: 'ws-new'};
-assert.equal((await nodes(newTab)).length, 1, 'New tab is visible outside header hover');
-await request('click', {target: newTab});
-await until('new tab button to create a workspace', async () => (await tabs()).length === 2);
-const moreTabs = {identifier: 'ws-more'};
 const tabModifier = process.platform === 'darwin' ? 'Meta' : 'Ctrl';
+await request('key', {key: 't', modifiers: [tabModifier]});
+await until('a shortcut to reveal both journal tabs', async () => (await tabs()).length === 2);
+await request('click', {target: newTab});
+await until('new tab button to create a workspace', async () => (await tabs()).length === 3);
+const moreTabs = {identifier: 'ws-more'};
 const menuRows = async () => (await nodes({})).filter(n => n.identifier?.startsWith('ws-item-'));
-for (let count = 3; count <= 26; count++) {
+for (let count = 4; count <= 26; count++) {
   await request('key', {key: 't', modifiers: [tabModifier]});
   if (count === 9 && (await nodes(moreTabs)).length) {
     await request('click', {target: moreTabs});

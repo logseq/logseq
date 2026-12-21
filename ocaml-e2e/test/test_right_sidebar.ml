@@ -272,3 +272,61 @@ let () =
     let* () = Keyboard.esc env in
     let* () = E2e_assert.have_count env (title "Shared sibling") 3 in
     Fixtures.validate_graph env)
+
+external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
+  "setViewportSize" [@@mel.send]
+
+let () =
+  Fest.Promise.test "sidebar-block-reference-count-and-disclosure" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let resize width = set_viewport_size (Pw.page env) [%mel.obj {width; height = 780}] in
+      let* () = resize 1100 in
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.new_blocks env ["Parent"; "Reference target"] in
+      let* () = Block.indent env in
+      let* target = Util.editing_uuid env in
+      let* () = Block.copy env in
+      let* () = Block.new_block env "" in
+      let* () = Block.paste env in
+      let* () = Util.exit_edit env in
+      let* page = Api.ls_api_call env "editor.getCurrentPage" [||] in
+      let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.get_raw page "uuid" |] in
+      let row = " #ls-block-" ^ Option.get target ^ " " in
+      let main = "#left-container" ^ row and side = ".cp__right-sidebar.open" ^ row in
+      let count = ".block-refs-count" in
+      let* () = Pw.wait_for env (main ^ count ^ " :text-is('1')") in
+      let* () = Pw.wait_for env (side ^ count ^ " :text-is('1')") in
+      let* () = Pw.click env (side ^ count) in
+      let control = ".ls-foldable-title-control" in
+      let* () = Pw.wait_for env (side ^ control) in
+      let* () = E2e_assert.have_count env (main ^ control) 0 in
+      let* () = E2e_assert.have_count env (side ^ ".view-actions, " ^ side ^ ".ls-add-view") 0 in
+      let* title_visible = Pw.eval_on_element env (side ^ ".ls-view-tab")
+        {|tab => {
+          const viewport = tab.closest('.ls-view-head-left').getBoundingClientRect();
+          const title = tab.getBoundingClientRect();
+          return title.left >= viewport.left && title.right <= viewport.right;
+        }|} in
+      Fest.equal title_visible true Fest.expect;
+      let* inset = Pw.eval_on_element env (side ^ control)
+        {|button => {
+          let panel = button.parentElement;
+          while (panel && !parseFloat(getComputedStyle(panel).borderLeftWidth))
+            panel = panel.parentElement;
+          return button.getBoundingClientRect().left > panel.getBoundingClientRect().left
+            + parseFloat(getComputedStyle(panel).borderLeftWidth);
+        }|} in
+      Fest.equal inset true Fest.expect;
+      let* () = resize 1920 in
+      let* () = Pw.hover_l (Pw.q env (side ^ ".ls-view-head")) in
+      let* () = Pw.wait_for env (side ^ ".ls-add-view") in
+      let* () = Pw.click env (side ^ ".view-actions button[aria-label='Search']") in
+      let* () = Pw.fill env (side ^ ".view-action-search input") "absent-term" in
+      let* () = resize 1100 in
+      let* () = Pw.wait_for_hidden env (side ^ ".view-actions") in
+      let* () = Pw.wait_for env (side ^ ":text('No results for')") in
+      let* () = Pw.click env (side ^ ".ls-view-head button[aria-label='Clear search']") in
+      let* () = Pw.wait_for_hidden env (side ^ ":text('No results for')") in
+      let* () = Pw.click env (side ^ count) in
+      let* () = Pw.wait_for_hidden env (side ^ control) in
+      Fixtures.validate_graph env))
