@@ -3106,6 +3106,73 @@ let test_export_graph_human_nested_children () =
     (tname ^ ": explicit :include-children? false still omits build/children")
     (map_get "build/children" parent = None)
 
+let test_import_graph_human_preseeded_property_on_grandchild () =
+  let tname = "import-graph-human-preseeded-property-on-grandchild" in
+  (* Hand-authored :graph-human EDN: excluded :user namespace, number property
+     used only on a grandchild under :build/children, no :properties map. *)
+  let leaf =
+    mmap
+      [ "block/title", String "Leaf"
+      ; ( "build/properties",
+          mmap
+            [ ( "user.property/ProofScore",
+                mmap [ "build/property-value", kw "block"; "block/title", Int64 7L ] )
+            ] ) ]
+  in
+  let child =
+    mmap [ "block/title", String "Child"; "build/children", Vector [ leaf ] ]
+  in
+  let parent =
+    mmap [ "block/title", String "Parent"; "build/children", Vector [ child ] ]
+  in
+  let authored_input =
+    mmap
+      [ Sqlite_export.k_export_type, kw "graph-human"
+      ; Sqlite_export.k_auto_include_namespaces, Set [ kw "user" ]
+      ; ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", mmap [ "block/title", String "Page" ]
+                ; "blocks", Vector [ parent ] ] ] ) ]
+  in
+  let number_property =
+    mmap
+      [ "logseq.property/type", kw "number"
+      ; "db/cardinality", kw "db.cardinality/one" ]
+  in
+  let import_into ~preseed =
+    let conn =
+      create_conn_with_blocks
+        (if preseed then
+           mmap [ "properties", mmap [ "user.property/ProofScore", number_property ] ]
+         else mmap [])
+    in
+    let txs = Sqlite_export.build_import authored_input (db_of conn) None in
+    let validation =
+      Sqlite_export.validate_import_txs ~edn_label:"Authored graph-human EDN"
+        txs (db_of conn)
+    in
+    (conn, validation)
+  in
+  let conn, validation = import_into ~preseed:true in
+  check (tname ^ ": preseeded import validates") (validation.Sqlite_export.error = None);
+  (match validation.Sqlite_export.error with
+   | None -> ignore (transact_vals conn validation.Sqlite_export.valid_tx_data)
+   | Some _ -> ());
+  validate_db tname (db_of conn);
+  (match find_block_by_content (db_of conn) "Leaf" with
+   | Some e ->
+       check (tname ^ ": grandchild persists numeric property value 7")
+         (match List.assoc_opt "user.property/ProofScore" (readable_properties e) with
+          | Some (Int64 n) -> n = 7L
+          | _ -> false)
+   | None -> check (tname ^ ": grandchild exists after import") false);
+  let _, missing = import_into ~preseed:false in
+  check (tname ^ ": missing property definition is rejected")
+    (missing.Sqlite_export.error <> None
+     && missing.Sqlite_export.valid_db = None
+     && missing.Sqlite_export.valid_tx_data = [])
+
 let test_graph_with_property_alias_is_idempotent () =
   let tname = "graph-with-property-alias-is-idempotent" in
   let property_alias_uuid = Db_test_util.gen_uuid () in
@@ -3830,6 +3897,9 @@ let () =
     test_import_graph_human_exclude_namespaces_preserves_metadata
 let () = run "graph-is-idempotent-across-import-and-export" test_graph_is_idempotent_across_import_and_export
 let () = run "export-graph-human-nested-children" test_export_graph_human_nested_children
+let () =
+  run "import-graph-human-preseeded-property-on-grandchild"
+    test_import_graph_human_preseeded_property_on_grandchild
 let () = run "graph-with-property-alias-is-idempotent" test_graph_with_property_alias_is_idempotent
 let () = run "import-graph-preserves-property-history" test_import_graph_preserves_property_history
 let () = run "import-graph-preserves-class-properties-order-with-built-in" test_import_graph_preserves_class_properties_order_with_built_in
