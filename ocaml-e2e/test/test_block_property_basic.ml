@@ -964,3 +964,45 @@ let () =
       Assert.is_visible env
         (Printf.sprintf "#ls-block-%s [role='checkbox'][data-checked]" uuid) in
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "positioned-node-values-open-the-picker" (fun () ->
+    let* env = env in
+    let host = "Positioned node host" in
+    let create name =
+      Api.ls_api_call env "editor.createPage" [| Json.string name |]
+    in
+    let* _ = create host in
+    let* first = create "First maintainer" in
+    let* second = create "Second maintainer" in
+    let* block =
+      Api.ls_api_call env "editor.insertBlock"
+        [| Json.string host; Json.string "Plugin development" |]
+    in
+    let id page = Json.number (float_of_int (Option.get (Api.get_int page "id"))) in
+    let* _ =
+      Api.ls_api_call env "editor.upsertBlockProperty"
+        [| Json.string (Option.get (Api.get_string block "uuid"));
+           Json.string "Maintainer";
+           Json.array [| id first; id second |];
+           Api.obj [ ("schema", Api.obj [ ("type", Json.string "node") ]) ] |]
+    in
+    let* () = Page.goto_page env host in
+    let* () = Pw.click env ".bottom-properties-pills-strip .property-k:has-text('Maintainer')" in
+    let* () = Pw.hover_l (Util.get_by_text env "UI position" true) in
+    let* () = Pw.click_l (Util.get_by_text env "End of the block" true) in
+    let* () = Util.double_esc env in
+    let first_value = Pw.q env ".block-right :text-is('First maintainer')" in
+    let second_value = Pw.q env ".block-right :text-is('Second maintainer')" in
+    let picker = "input[placeholder='Set Maintainer']" in
+    let* () = Pw.click_l second_value in
+    let* _ = Assert.is_visible env (picker ^ ":focus") in
+    let* () = Pw.click env ".lui-list-item:has-text('Second maintainer')" in
+    let* _ = Assert.is_hidden_l second_value in
+    let* _ = Assert.is_visible env picker in
+    let* () = K.esc env in
+    let* () = Pw.click_l ~modifiers:[| "Shift" |] first_value in
+    let* _ = Assert.is_visible env ".cp__right-sidebar :text-is('First maintainer')" in
+    let* _ = Assert.is_hidden env picker in
+    let* () = Assert.is_visible_l first_value in
+    Fixtures.validate_graph env)
