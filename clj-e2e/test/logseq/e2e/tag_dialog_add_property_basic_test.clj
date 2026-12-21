@@ -406,22 +406,79 @@
         "focus lands in the Add property search input")
     {:before before :after (flow)}))
 
+(def ^:private record-eases-js
+  "Records the dialog body's scrollTop in each painted frame, stamped with the
+  frame's time: its animation frame timestamp, the clock
+  `scroll-making-room!` eases on, so neither the frames' rate nor Playwright's
+  round trips skew it. Read in a ResizeObserver callback, which runs after
+  the frame's animation frame callbacks (the ease's step among them) and its
+  layout, before paint. Starting it again starts over; `stop-eases-js` stops
+  it."
+  (str "() => {
+          if (window.__apEaseStop) window.__apEaseStop();
+          const probe = document.createElement('div');
+          probe.style.cssText = 'position:fixed;left:-40px;top:0;width:1px;height:1px;pointer-events:none';
+          document.body.appendChild(probe);
+          const samples = window.__apEase = [];
+          let frameTs = null, n = 0, stopped = false;
+          const observer = new ResizeObserver(() => {
+            const body = document.querySelector(\"" dialog " [data-popup-boundary]\");
+            if (body && frameTs != null && samples.length < 5000
+                && (!samples.length || samples[samples.length - 1].ts !== frameTs)) {
+              samples.push({ts: frameTs, scroll: body.scrollTop});
+            }
+          });
+          observer.observe(probe);
+          const tick = ts => {
+            if (stopped) return;
+            frameTs = ts;
+            probe.style.width = (++n % 2 + 1) + 'px';
+            requestAnimationFrame(tick);
+          };
+          window.__apEaseStop = () => { stopped = true; observer.disconnect(); probe.remove(); window.__apEaseStop = null; };
+          requestAnimationFrame(tick);
+        }"))
+
+(def ^:private stop-eases-js
+  "() => { if (window.__apEaseStop) window.__apEaseStop(); }")
+
+(defn- eases
+  "The painted frames `record-eases-js` has recorded."
+  []
+  (vec (w/eval-js "() => window.__apEase || []")))
+
 (defn- assert-eased-scroll
-  "A scroll that made room in the frames `fs` took about 150-200ms over
-  several frames, or a single frame with reduced motion."
+  "A scroll that made room in the painted frames `fs` (`eases`) eased there
+  over several frames in about 150-200ms, or, with reduced motion, was there
+  in a single frame. Timed in the page, by the frames' own times: it began
+  after the last frame it rested in and by the first it moved in, and ended
+  in the frame it settled in. So it took no more than from that first frame
+  it moved in to the frame it settled in, and no less than from the frame it
+  last rested in: the cap is held to the one and the floor to the other, and
+  neither leans on how many frames a busy machine paints."
   [what instant? fs]
-  (let [scrolls (map #(get % "scroll") fs)
+  (let [fs (vec fs)
+        scrolls (mapv #(get % "scroll") fs)
         start (first scrolls)
-        end (last scrolls)
-        moved (keep-indexed (fn [i [a b]] (when (not= (get a "scroll") (get b "scroll")) (inc i)))
-                            (partition 2 1 fs))
+        end (peek scrolls)
+        moved (filter #(not= (scrolls (dec %)) (scrolls %)) (range 1 (count scrolls)))
         steps (count (distinct (remove (hash-set start end) scrolls)))]
-    (when (> (- end start) 4)
+    (when (and start end (> (- end start) 4))
       (if instant?
         (is (zero? steps) (str what ": with reduced motion the body is there at once, " (pr-str (distinct scrolls))))
-        (let [ms (- (get (nth fs (last moved)) "ts") (get (nth fs (dec (first moved))) "ts"))]
-          (is (>= steps 2) (str what ": the body eases there over frames, " (pr-str (distinct scrolls))))
-          (is (<= 100 ms 330) (str what ": in about 150-200ms, took " (Math/round (double ms)) "ms")))))))
+        (let [ts #(get (fs %) "ts")
+              settled (ts (last moved))
+              at-most (- settled (ts (first moved)))
+              at-least (- settled (ts (dec (first moved))))
+              timing (str "it moved over the frames at ms "
+                          (pr-str (map #(Math/round (double (- (ts %) (ts (dec (first moved))))))
+                                       (range (first moved) (inc (last moved)))))
+                          " after it last rested")]
+          (is (>= steps 2) (str what ": the body eases there over frames, " (pr-str (distinct scrolls)) ", " timing))
+          (is (<= at-most 330) (str what ": in about 150-200ms, not more, took "
+                                    (Math/round (double at-most)) "ms from the frame it first moved in, " timing))
+          (is (>= at-least 100) (str what ": in about 150-200ms, not less, took "
+                                     (Math/round (double at-least)) "ms from the frame it last rested in, " timing)))))))
 
 (defn- open-list!
   "Does `act!`, which opens a list from the new property's toolbar, waits
@@ -429,13 +486,13 @@
   the rule, eased. Returns `{:before :after}`."
   [what instant? selector act!]
   (let [before (flow)
-        n (count (frames))]
+        n (count (eases))]
     (act!)
     (w/wait-for selector)
     (util/wait-timeout 800)
     (let [after (flow)]
       (assert-room-rule what before after)
-      (assert-eased-scroll what instant? (drop (max 0 (dec n)) (frames)))
+      (assert-eased-scroll what instant? (drop (max 0 (dec n)) (eases)))
       {:before before :after after})))
 
 (defn- choose-new-property-name!
@@ -510,16 +567,18 @@
   [property pick-type! {:keys [instant? check-room?] :or {check-room? true}}]
   (bring-add-button-into-view!)
   (w/eval-js record-frames-js)
+  (w/eval-js record-eases-js)
   (let [opened (open-add-property!)]
     (when check-room?
       (assert-room-rule property (:before opened) (:after opened))
-      (assert-eased-scroll property instant? (frames)))
+      (assert-eased-scroll property instant? (eases)))
     (let [typed (choose-new-property-name! property instant?)
           _ (assert-toolbar-on-its-row property)
           more (pick-type! instant?)]
       (assert-landed-in-place property)
       (assert-stayed property opened)
       (assert-no-frame-out-of-place property)
+      (w/eval-js stop-eases-js)
       (merge {:open opened :type typed} more))))
 
 (defn- add-date-property!
