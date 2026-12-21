@@ -66,6 +66,7 @@ val show_select :
   ?multiple:bool ->
   ?surface:[< `menu | `popover > `menu ] ->
   ?item_icon:(select_item -> Lui_elements.icon option) ->
+  ?icon_color:(Lui_elements.icon -> string option) ->
   ?show_check:bool ->
   ?selected_values:string list ->
   ?input_padding_horizontal:int ->
@@ -79,7 +80,7 @@ val show_select :
   ?footer:Lui_elements.t list ->
   ?custom_content:(select_item -> (string * Lui_elements.t) option) ->
   ?toggle:bool ->
-  ?prefer_exact_match:bool ->
+  ?search_only:(select_item -> bool) -> ?prefer_exact_match:bool ->
   on_chosen:(select_item -> bool -> select_item list -> unit) -> unit -> unit
 val show_code_language_picker :
   anchor:U.el -> languages:string list -> on_choose:(string -> unit) -> unit

@@ -1,5 +1,4 @@
 module S = Export_state
-type canvas
 val png_export_supported : bool
 val set_png_transparent : S.t Signal.state -> unit
 val pdf_export_supported : bool
