@@ -10228,9 +10228,14 @@ let () = with_test_entry (fun () ->
             Js.Promise.make (fun ~resolve ~reject:_ -> complete:=(fun () ->
               resolve (Wire.Array [map ["id",uuid;"block",map ["block/uuid",uuid;
                 "db/id",Wire.Int 101;"block/title",Wire.String ""];"children",Wire.Array []]]) [@u]))
-        | "thread-api/get-block-parents",_ -> Js.Promise.resolve (Wire.Array [])
-        | "thread-api/get-render-snapshots",_ ->
-            Js.Promise.resolve (Wire.Map [Wire.kw "slots",Wire.Map []])
+        | "thread-api/get-render-snapshots",[_;request] ->
+            let slots = match Wire.get request "resources" with
+              | Some (Wire.Array [Wire.Array [Wire.Keyword "block-breadcrumb"; Wire.Uuid uuid; Wire.Int 8] as key])
+                when Some uuid = !inserted ->
+                  [Wire.Array [Wire.kw "resource"; key],
+                   map ["value", map ["ancestors", Wire.Array []; "ref-titles", Wire.Map []]]]
+              | _ -> [] in
+            Js.Promise.resolve (map ["slots", Wire.Map slots])
         | "thread-api/get-class-properties",_ | "thread-api/get-all-properties",_
         | "thread-api/pull-many",_ -> Js.Promise.resolve (Wire.Array [])
         | _ -> failwith ("Unexpected New object fixture request: " ^ method_));

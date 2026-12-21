@@ -600,7 +600,7 @@ let sidebar_item key kind title : Sidebar_state.item =
   ; uuid = None
   ; title
   ; icon = None
-  ; breadcrumb = []
+  ; breadcrumb = []; breadcrumb_watch = ([], false)
   ; blocks = []
   ; linked_refs = []
   ; page_ref = Some title
