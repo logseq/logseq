@@ -419,6 +419,41 @@ let test_block_edit () =
 
 let cmdk_items () = find_attr "data-cmdk-item" "true"
 
+let test_cmdk_restored_split search =
+  let module L = Layout_model in
+  let layout = (Layout_state.get ()).layout in
+  let saved = Runtime.signal_get layout and hash = Platform.location_hash () in
+  Fun.protect ~finally:(fun () ->
+    Runtime.signal_set layout saved;
+    Platform.set_location_hash hash) (fun () ->
+    let tab = L.of_page (L.Page "previous") in
+    let main = (L.active tab).focus in
+    let tab = L.navigate tab main (L.Page "start") in
+    Runtime.signal_set layout tab;
+    Cmdk_state.dispatch_id "go/backward";
+    eqs "Back follows the visible tab history" (Runtime.nav_hash "#/page/previous")
+      (Platform.location_hash ());
+    Cmdk_state.dispatch_id "go/forward";
+    eqs "Forward follows the visible tab history" (Runtime.nav_hash "#/page/start")
+      (Platform.location_hash ());
+    (* A saved split can retain focus outside the only pane the tab renders. *)
+    let split = L.split_leaf tab main L.H (L.Page "hidden") in
+    let restored = L.navigate split (L.active split).focus (L.Page "other") in
+    Runtime.signal_set layout restored;
+    Cmdk_state.dispatch_id "go/backward";
+    check "Window Back leaves both split histories untouched" (Runtime.signal_get layout = restored);
+    Shared_scenarios_cmdk.open_palette (shared_host ());
+    let row = Wire.Map [ Wire.kw "block/uuid", Wire.Uuid "target";
+                         Wire.kw "block/title", Wire.String "Target";
+                         Wire.kw "page?", Wire.Bool true ] in
+    Cmdk_state.on_input search "Target";
+    Cmdk_state.apply_results search "Target" false [] [Cmdk_state.item_of_row row 0] 1;
+    Stub_dom.keydown ~meta:false "Enter";
+    flush ();
+    check "Enter closes search and opens the page in the visible tab"
+      (not (Cmdk_state.get search).open_
+       && Platform.location_hash () = Runtime.nav_hash "#/page/target"))
+
 let test_cmdk () =
   Shared_scenarios.palette (shared_host ());
   Shared_scenarios_cmdk.run (shared_host ());
@@ -440,9 +475,10 @@ let test_cmdk () =
   check "Opening search dismisses the property picker"
     ((Cmdk_state.get search).open_ && not (Properties_state.view_overlay_open ()));
   check "Opening search ends block editing" (Editor_state.editing () = None);
-  drive_model := previous_model;
   Cmdk_state.close search;
-  flush ()
+  flush ();
+  test_cmdk_restored_split search;
+  drive_model := previous_model
 
 (* the native host can report a shift-held keystroke with the flag
    folded into the
@@ -2508,7 +2544,7 @@ let props_mount_cell ~block_uuid ~row =
   let s_ref = ref None in
   let ctx : Properties_value.ctx =
     { owner_key = "property-cell-fixture"
-    ; jump_owner = Jump_state.owner ~scope:"main" ~container:block_uuid
+    ; navigation_owner = Property_navigation.owner ~scope:"main" ~container:block_uuid
     ; block_uuid
     ; block_id = None
     ; refresh =
@@ -2550,7 +2586,7 @@ let props_host () : (Model.t, Action.t) Shared_scenarios_props.host =
       (fun ~ident ~is_datetime ~text ->
         Properties_value.commit_date_text
           { Properties_value.owner_key = "property-fixture"
-          ; jump_owner = Jump_state.owner ~scope:"main" ~container:"b1"
+          ; navigation_owner = Property_navigation.owner ~scope:"main" ~container:"b1"
           ; block_uuid = "b1"
           ; block_id = None
           ; refresh = (fun () -> ())

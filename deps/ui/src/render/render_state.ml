@@ -17,6 +17,12 @@ let with_repo f =
                | None -> ())
            | _ -> ()))
 
+(* The property panel is itself a child of Tree, so Tree installs its
+   editable outline renderer here alongside the read-only one. *)
+let property_blocks :
+    (scope:string -> Model.block list Signal.signal -> Lui_elements.t) ref =
+  ref (fun ~scope:_ _ -> failwith "Property block renderer is not installed")
+
 (* Read-only block row for view list bodies (cljs block-container).
    Registered by tree.ml — views_table cannot import the blocks layer
    (cycle via comments -> render -> views). *)

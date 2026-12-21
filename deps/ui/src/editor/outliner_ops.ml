@@ -378,12 +378,14 @@ let move_blocks_bottom uuids target_uuid =
     ]
 
 (* move to the top of target's children — cljs :top? *)
-let move_blocks_top uuids target_uuid =
+let move_blocks_top ?property uuids target_uuid =
   op "move-blocks"
     [ uuids_list uuids
     ; Wire.Uuid target_uuid
     ; Wire.Map
-        [ kw "sibling?" (Wire.Bool false); kw "top?" (Wire.Bool true) ]
+        ([ kw "sibling?" (Wire.Bool false); kw "top?" (Wire.Bool true) ]
+         @ Option.to_list (Option.map (fun ident ->
+             kw "created-from-property" (Wire.Keyword ident)) property))
     ]
 
 let move_up_down uuids up =
@@ -1925,11 +1927,14 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
                    send_refresh ?owner (Action.Journals_spliced journals);
                    if current () then begin
                      S.prune_overrides touched;
-                     if props then
-                       ignore (Runtime.hooks.refresh_property_areas_affected affected);
                      request_side_refresh (List.map (Array.get arr) !owners)
                    end
                  end;
+                 (* Text properties live outside journal.page_blocks. Their
+                    transactions can leave every journal record unchanged,
+                    including when the caller must reload an unmatched day. *)
+                 if props && current () then
+                   ignore (Runtime.hooks.refresh_property_areas_affected affected);
                  Ui_task.resolve ok
                end
          in attempt ()))

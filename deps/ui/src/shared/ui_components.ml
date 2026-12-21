@@ -303,8 +303,9 @@ let toolbar_icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
        ~label ?label_signal:None ?accessibility_hint:None ?size:(web_button_default size)) ~size
 
 let chrome_button element =
-  with_props [Prop.opacity 0.7; Prop.hover_opacity 1.; Prop.pressed_opacity 1.;
-    Prop.hover_foreground "hsl(var(--foreground))"] element
+  let ink = "var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))" in
+  with_props [Prop.foreground ink; Prop.hover_foreground ink;
+    Prop.opacity 0.7; Prop.hover_opacity 1.; Prop.pressed_opacity 1.] element
 
 let tag_link_foreground =
   "var(--lx-accent-11, var(--ls-tag-text-color, hsl(var(--primary))))"

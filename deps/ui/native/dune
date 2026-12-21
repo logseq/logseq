@@ -247,10 +247,6 @@
 (rule
  (copy ../src/editor/edit_view.mli edit_view.mli))
 (rule
- (copy ../src/editor/jump_state.ml jump_state.ml))
-(rule
- (copy ../src/editor/jump_state.mli jump_state.mli))
-(rule
  (copy ../src/editor/property_navigation.ml property_navigation.ml))
 (rule
  (copy ../src/editor/property_navigation.mli property_navigation.mli))

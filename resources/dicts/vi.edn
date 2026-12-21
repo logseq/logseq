@@ -304,7 +304,6 @@
  :command.editor/insert-link "Liên kết HTML"
  :command.editor/insert-youtube-timestamp "Chèn mốc thời gian YouTube"
  :command.editor/italics "In nghiêng"
- :command.editor/jump "Nhảy đến khoá hoặc giá trị thuộc tính"
  :command.editor/kill-line-after "Xoá dòng sau vị trí con trỏ"
  :command.editor/kill-line-before "Xoá dòng trước vị trí con trỏ"
  :command.editor/left "Di chuyển con trỏ sang trái / Mở khối được chọn từ đầu"

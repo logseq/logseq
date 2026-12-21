@@ -12,6 +12,7 @@
   --ls-headbar-height: 3rem;
   --ls-headbar-inner-top-padding: 0px;
   --ls-left-sidebar-width: 246px;
+  --ls-left-sidebar-heading-color: var(--ls-left-sidebar-caret-color);
   --ls-left-sidebar-sm-width: 74vw;
   --ls-left-sidebar-nav-btn-size: 38px;
   --ls-native-kb-height: 0px;
@@ -40,22 +41,22 @@ html[data-theme='light'] {
 
 html[data-theme=light] {
   --ls-left-sidebar-background: #efeff0;
-  --ls-left-sidebar-text-color: #59595b;
-  --ls-left-sidebar-caret-color: #969799;
+  --ls-left-sidebar-text-color: #47484b;
+  --ls-left-sidebar-caret-color: #8c8d8e;
   --ls-left-sidebar-focus-color: #0369a1;
   --ls-left-sidebar-hover-background: #e7e7e8;
   --ls-left-sidebar-current-background: #e1e1e2;
-  --ls-left-sidebar-current-color: #1a1a1a;
+  --ls-left-sidebar-current-color: #1a1c1f;
 }
 
 html[data-theme=dark] {
-  --ls-left-sidebar-background: #080809;
-  --ls-left-sidebar-text-color: #919294;
-  --ls-left-sidebar-caret-color: #525254;
+  --ls-left-sidebar-background: #101010;
+  --ls-left-sidebar-text-color: #cfcfcf;
+  --ls-left-sidebar-caret-color: #888888;
   --ls-left-sidebar-focus-color: #9bd3d4;
-  --ls-left-sidebar-hover-background: #18181a;
-  --ls-left-sidebar-current-background: #232325;
-  --ls-left-sidebar-current-color: #ffffff;
+  --ls-left-sidebar-hover-background: #181818;
+  --ls-left-sidebar-current-background: #1d1d1d;
+  --ls-left-sidebar-current-color: #dfdfdf;
 }
 
 html[data-theme=light][data-color=logseq] {
@@ -122,6 +123,7 @@ html[data-theme=dark][data-color=logseq] {
   --ls-quaternary-background-color: #094b5a;
   --ls-left-sidebar-background: var(--ls-tertiary-background-color);
   --ls-left-sidebar-text-color: var(--ls-primary-text-color);
+  --ls-left-sidebar-heading-color: var(--ls-left-sidebar-text-color);
   --ls-left-sidebar-caret-color: var(--ls-block-bullet-color);
   --ls-left-sidebar-hover-background: var(--ls-quaternary-background-color);
   --ls-left-sidebar-current-background: var(--color-level-4);

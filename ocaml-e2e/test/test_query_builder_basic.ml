@@ -14,7 +14,7 @@ let start_query_filter env =
   let* () = Util.input_command env "query" in
   let* () = Pw.wait_for env ".cp__query-builder" in
   let* () =
-    Pw.click_l (Util.query_last env ".cp__query-builder .jtrigger")
+    Pw.click_l (Util.query_last env ".cp__query-builder .query-add-filter")
   in
   Pw.wait_for env ".query-builder-picker .cp__select-input"
 
@@ -175,7 +175,7 @@ let () =
       let* _ = Util.refresh_until_graph_loaded env in
       let* () = Pw.click env ".ls-query-setting" in
       let* _ = E2e_assert.is_visible_l clause in
-      let* () = Pw.click_l (Util.query_last env ".cp__query-builder .jtrigger") in
+      let* () = Pw.click_l (Util.query_last env ".cp__query-builder .query-add-filter") in
       let* () = click_query_option env "Page reference" in
       let* () = click_query_option env "Example" in
       let matches = Ls_locator.filter env ~has_text:"[[Example]]" ".cp__query-builder .query-clause" in

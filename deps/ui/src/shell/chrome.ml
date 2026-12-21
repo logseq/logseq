@@ -65,6 +65,7 @@ let search_button ?(key = "search-btn") () =
    imperative query_selector anchor for the dropdown position *)
 let dots_button : t =
  Lui_elements.scoped (fun _ ->
+  Ui_components.chrome_button
   (Ui_components.icon_button ~key:"dots-btn" ~variant:`ghost ~size:`icon
     ~accessibility_identifier:"toolbar-dots-btn"
     ~style_class:(ghost_btn_cls ~tail:"toolbar-dots-btn" ())

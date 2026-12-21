@@ -188,15 +188,14 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
               | None -> ())
             [ property_icon row ]
         else Logseq_el.fragment [])
-     ; Jump_state.target ~key:anchor_id ~owner:ctx.jump_owner ~activate:open_key
-       (Ui_components.with_props
+     ; Ui_components.with_props
        [Ui_components.Prop.font_size "inherit"; Ui_components.Prop.font_weight 400;
         Ui_components.Prop.line_height "20px"; Ui_components.Prop.overflow `hidden;
         Ui_components.Prop.text_overflow `ellipsis]
        (Ui_components.button ~variant:`ghost ~size:`sm ~text_alignment:`start ~grow:1.0
          ?height:(if icon then None else Some 20)
          ~min_width:0
-         ~style_class:"property-k jtrigger"
+         ~style_class:"property-k"
          ~foreground:"var(--ls-primary-text-color)"
          ~padding:0 ~min_height:0
          ~label:(D.row_title row)
@@ -205,7 +204,7 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
          ~on_pointer_down:drag_down
          ~on_context_menu:(fun _ -> open_key ())
          ~on_press:(fun _ -> if not (Drag_drop.Pointer.dragged pointer) then open_key ())
-         []))
+         [])
      ]))
 
 let show_panel_bullet row =
@@ -254,7 +253,7 @@ let value_cell ~shared_columns ctx row : t =
   let focus = Signal.state context.ui_scheduler false in
   let active = Logseq_el.own context (Signal.map2 ( || ) (Signal.value hover) (Signal.value focus)) in
   let id = V.navigation_id ctx row in
-  let navigate = navigate_value ctx.jump_owner id (fun () -> ignore (Jump_state.activate_property id)) in
+  let navigate = navigate_value ctx.navigation_owner id (fun () -> ignore (Property_navigation.activate_property id)) in
   let centered =
     D.value_empty_p (D.row_value row)
     || (match D.row_type row with
@@ -310,7 +309,7 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ?(reorder_rows
     | _ -> [] in
   (Ui_components.with_props
     [Ui_components.Prop.padding_right 12; Ui_components.Prop.position `relative]
-   (Lui_elements.row ~gap:12 ~cross:`start ~grow:1.0 ~min_width:0 ~min_height:S.panel_row_height ~shrink:0.
+   (Lui_elements.row ~gap:V.panel_column_gap ~cross:`start ~grow:1.0 ~min_width:0 ~min_height:S.panel_row_height ~shrink:0.
     ?key:(D.row_ident row)
     ~style_class:
       ("property-pair property-panel-row"
@@ -472,7 +471,7 @@ let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
       (fun drag _ -> rows_for_drag drag)
       (Signal.value drag_state) (Signal.value foreign_version)
   in
-  Property_navigation.register ~is_page:ctx.is_page context.ui_scope ctx.jump_owner Panel (fun () ->
+  Property_navigation.register ~is_page:ctx.is_page context.ui_scope ctx.navigation_owner Panel (fun () ->
     let active = active_hidden_row ctx (Signal.get editing_sig) d in
     let _, revealed = visible_panel_rows
         ~show_hidden:(S.hidden_row_visible ctx.owner_key && not owner_is_tag) active d in
@@ -523,7 +522,7 @@ let pill_view ?(expanded = false) (ctx : V.ctx)
  Lui_elements.custom (fun context parent ->
   let hover = Signal.state context.Lui_ui.ui_scheduler false in
   let id = V.navigation_id ctx prow in
-  let navigate = navigate_value ~on_escape:escape ctx.jump_owner id activate in
+  let navigate = navigate_value ~on_escape:escape ctx.navigation_owner id activate in
   (* The checkbox focus ring extends beyond the value row. The pill
      still clips its contents at the outer edge. *)
   let kind = D.row_type prow in
@@ -609,7 +608,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
        && List.mem (D.row_type prow) ["number"; "string"; "json"] then begin
       pending_activation := Some (V.navigation_id (variant_ctx "expanded") prow);
       Runtime.signal_set expanded true
-    end else ignore (Jump_state.activate_property target_id)
+    end else ignore (Property_navigation.activate_property target_id)
   in
   let activate_row () =
     match visible_pill_ids () with
@@ -619,7 +618,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
   let pill_stop target_id : Property_navigation.stop =
     Property_navigation.Control {id = target_id; edit = false}
   in
-  Property_navigation.register context.ui_scope ctx.jump_owner Pills
+  Property_navigation.register context.ui_scope ctx.navigation_owner Pills
     (fun () ->
       let overflow =
         match visible_control_id () with
@@ -628,7 +627,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
       in
       pill_stop id :: (List.map pill_stop (visible_pill_ids ()) @ overflow));
   let focused = Signal.state context.ui_scheduler false in
-  let navigate = navigate_value ctx.jump_owner id activate_row in
+  let navigate = navigate_value ctx.navigation_owner id activate_row in
   let control is_expanded =
     let button_id = control_button_id is_expanded in
     let nav_id = control_nav_id is_expanded in
@@ -640,7 +639,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
       (Lui_elements.row ~shrink:0. ~cross:`center
          ~accessibility_identifier:nav_id
          ~data_attrs:["tabindex", "-1"; "data-property-nav", nav_id]
-         ~on_navigation_key:(navigate_value ~on_escape:focus_row ctx.jump_owner nav_id press)
+         ~on_navigation_key:(navigate_value ~on_escape:focus_row ctx.navigation_owner nav_id press)
          [Ui_components.with_props
            [Ui_components.Prop.font_size "0.75rem"; Ui_components.Prop.line_height "16px";
             Ui_components.Prop.font_weight 500;
@@ -674,7 +673,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
       ~on_appear:(fun _ ->
         if expanded then Option.iter (fun target_id ->
           pending_activation := None;
-          ignore (Jump_state.activate_property target_id)) !pending_activation)
+          ignore (Property_navigation.activate_property target_id)) !pending_activation)
       (List.map (pill ~variant ~expanded) rows) in
   let collapsed () =
     let slot value = Ui_components.with_props [Ui_components.Prop.overflow `hidden]
@@ -751,7 +750,7 @@ let new_property_btn ?(hosted_in_dialog = false) (ctx : V.ctx) ~for_class ~owner
             ; is_tag = for_class
             ; title = owner_title })
           (fun open_ -> Ui_components.button ~variant:`secondary ~size:`sm
-              ~icon:(`app "plus") ~style_class:"jtrigger"
+              ~icon:(`app "plus")
               ~label:(I18n.t "property/add-new")
               ~text:(I18n.t "property/add-new")
               ~on_press:(fun _ -> open_ ()) []))))
@@ -766,7 +765,7 @@ let block_state context uuid = (block_data context uuid).a_state
 
 let block_ctx ~scope ~owner_key uuid key : V.ctx =
   { owner_key
-  ; jump_owner = Jump_state.owner ~scope ~container:uuid
+  ; navigation_owner = Property_navigation.owner ~scope ~container:uuid
   ; block_uuid = uuid
   ; block_id = None
   ; refresh = (fun () -> S.refresh_key key)
@@ -781,13 +780,13 @@ let empty_block_properties = Logseq_el.fragment []
    empty when there is nothing to show. The block-below pills mount
    separately inside .block-content ([block_below_pills]), matching cljs
    where they sit between the editor row and the reactions *)
-let block_area ~scope ~uuid : t =
+let block_area ~scope ~uuid ~guide : t =
  Lui_elements.scoped (fun context ->
   let key = block_key uuid in
   let st = block_state context uuid in
   let indent children =
-    Ui_components.with_props [Ui_components.Prop.padding_left 45]
-      (column ~gap:2 ~style_class:"ls-block-content-indent" children)
+    Ui_components.with_props [Ui_components.Prop.position `relative; Ui_components.Prop.padding_left 45]
+      (column ~gap:2 ~style_class:"ls-block-content-indent" (guide :: children))
   in
     (reactive
        (fun (d : S.area_data) ->
@@ -1085,7 +1084,7 @@ let page_state context (page : Model.page) =
 
 let page_ctx ~scope (p : Model.page) key uuid : V.ctx =
   { owner_key = key
-  ; jump_owner = Jump_state.owner ~scope ~container:uuid
+  ; navigation_owner = Property_navigation.owner ~scope ~container:uuid
   ; block_uuid = uuid
   ; block_id = p.Model.page_db_id
   ; refresh = (fun () -> S.refresh_key key)
@@ -1237,7 +1236,7 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
   in
   let ctx =
     { V.owner_key = key
-    ; jump_owner = Jump_state.owner ~scope ~container:uuid
+    ; navigation_owner = Property_navigation.owner ~scope ~container:uuid
     ; block_uuid = uuid
     ; block_id = db_id
     ; refresh = (fun () -> S.refresh_key key)

@@ -2248,33 +2248,6 @@ let dispatch_command cid =
   match S.editing (), cid with
   | _, "editor/copy-page-url" ->
       Page_ops.copy_url (Option.bind !Runtime.current_page (fun page -> page.Model.page_uuid))
-  | editing, "editor/jump" ->
-      let selected = A.selected_uuids () in
-      let target = match selected with
-        | uuid :: _ -> Some uuid
-        | [] -> Option.map (fun editing -> editing.S.uuid) editing in
-      let target_owner = match selected with
-        | uuid :: _ -> Some (Jump_state.owner
-            ~scope:(S.selection_scope ()) ~container:uuid)
-        | [] -> Option.map (fun editing -> Jump_state.owner
-            ~scope:editing.S.scope ~container:editing.S.uuid) editing in
-      let expand = match editing with
-        | Some editing -> Some (editing.S.uuid, editing.S.scope)
-        | None -> Option.map (fun uuid -> uuid, "main") target in
-      let start () =
-        let positions = Hashtbl.create 64 in
-        List.iteri (fun index block -> Option.iter
-            (fun uuid -> Hashtbl.replace positions uuid index) block.Model.block_uuid)
-          (S.flat_visible ());
-        Jump_state.start ~owner:target_owner
-          ~rank:(fun uuid -> Option.value (Hashtbl.find_opt positions uuid) ~default:max_int)
-          ~clear_selection:(fun () -> A.clear_selection ()) () in
-      (match expand with
-       | Some (uuid, scope) when Option.fold ~none:false
-           ~some:(S.effective_collapsed ~scope) (S.find_in (S.blocks_in_scope scope) uuid) ->
-           A.set_collapsed ~scope uuid false;
-           Ui_services.timers_later ~ms:100 start
-       | _ -> start ())
   | Some editing, ("editor/move-block-up" | "editor/move-block-down")
     when S.is_draft editing -> ()
   | editing, ("editor/move-block-up" | "editor/move-block-down") ->

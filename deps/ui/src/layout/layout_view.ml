@@ -726,15 +726,16 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~vi
                 ; Ui_components.Prop.inset_right 2.
                 ; Ui_components.Prop.inset_top 4. ]
                 (box ~key:"wxw" ~width:18 ~height:16 ~main:`center ~cross:`center
+                   ~background:surface
                    ~inert:(reactive not hover)
                    ~opacity:(reactive Fun.id opacity)
                    ~transition:"opacity 140ms ease-out"
                    [ Ui_components.with_props
                        [ Ui_components.Prop.position `absolute
-                       ; Ui_components.Prop.inset_right 0.
+                       ; Ui_components.Prop.inset_right 18.
                        ; Ui_components.Prop.pointer_enabled false ]
-                       (box ~inert:true ~width:30 ~height:16
-                          ~background:("linear-gradient(90deg, transparent, " ^ surface ^ " 12px)") [])
+                       (box ~inert:true ~width:12 ~height:16
+                          ~background:("linear-gradient(90deg, transparent, " ^ surface ^ ")") [])
                    ; Ui_components.with_props [Ui_components.Prop.position `relative]
                      (Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
                        ~accessibility_identifier:(key ^ "-close")
@@ -830,13 +831,14 @@ let main_tab_strip ms : t =
         ~variant:`ghost ~size:`icon ~transition:"layout 300ms ease-in-out"
         ~width:control_size ~height:control_size ~padding:2 ~corner_radius:4
         ~label:(t "ui/new-tab") ~icon:(`app "plus")
-        ~foreground:"hsl(var(--muted-foreground))"
-        ~on_press:(fun _ -> Layout_state.new_workspace st) [] in
+        ~on_press:(fun _ -> Layout_state.new_workspace st) []
+      |> Ui_components.chrome_button in
     let more layout =
       [ Ui_components.icon_button ~key:"ws-more" ~accessibility_identifier:"ws-more"
           ~variant:`ghost ~size:`icon ~width:control_size ~height:control_size
           ~padding:2 ~corner_radius:4 ~label:(t "header/more") ~icon:(`app "chevron-down")
           ~on_press:(fun _ -> Signal.update menu not) []
+        |> Ui_components.chrome_button
       ; reactive (fun show -> if show then workspace_menu st layout dismiss
           else Logseq_el.nothing) (Signal.value menu) ] in
     row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~min_width:0

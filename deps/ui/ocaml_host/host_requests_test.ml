@@ -4631,6 +4631,15 @@ let () = with_test_entry (fun () ->
       store shell_scene ~width:2880 ~height:1800 ~scale:2.
       ~clear:(Lui_scene.color 255 255 255 255);
     let expected = Option.get (Theme_vars.color_of "var(--left-sidebar-bg-color)") in
+    let toolbar_ink = Theme_vars.color_of "var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))" in
+    List.iter (fun name ->
+      let id = toggle name in
+      let ink = Option.bind (Lui_store.string_prop store id "foreground") Theme_vars.color_of in
+      check ("Unexpected toolbar icon color or opacity for " ^ name)
+        (Option.is_some toolbar_ink && ink = toolbar_ink
+         && Lui_store.float_prop store id "opacity" = Some 0.7
+         && Lui_store.float_prop store id "hover-opacity" = Some 1.))
+      ["left-menu"; "search-button"; "nav-back"; "nav-fwd"; "toolbar-dots-btn"; "rs-toggle"];
     let region = Option.get (Lui_layout.rect layout inner) in
     check "Native sidebar must paint the same semantic surface as the Web theme"
       (List.exists (function
@@ -4666,6 +4675,16 @@ let () = with_test_entry (fun () ->
   sidebar_surface Ui_theme.Light None;
   sidebar_surface Ui_theme.Dark None;
   sidebar_surface Ui_theme.Light (Some "#e3f1e9");
+  !Cmdk_state.workspace_new_hook ();
+  ignore (Lui_app.flush app);
+  let active = (Runtime.signal_get (Layout_state.get ()).layout).active_ws in
+  let close = toggle (Printf.sprintf "ws-%d-close" active) in
+  let backing = Option.get (Lui_store.parent store close) in
+  check "The native close button must cover the title with opaque paint"
+    (Lui_paint.opaque_background icon_hooks
+       (Lui_paint.resolve_style store backing Lui_paint.state_neutral));
+  !Cmdk_state.workspace_close_hook ();
+  ignore (Lui_app.flush app);
   let sidebar_state = Option.get (Sidebar_state.current ()) in
   Signal.set sidebar_state.open_menu "repos";
   ignore (Lui_app.flush app);
@@ -5147,6 +5166,13 @@ let () = with_test_entry (fun () ->
           (abs_float ((rect graph).y/.scale-.52.)<0.1);
         expect "Graph selector differs from the reference 221-point width inside a cold dock"
           (abs_float ((rect graph).w/.scale-.221.)<0.1);
+        let graph_button = find "graph-selector" in
+        let pages = List.hd (Lui_store.child_ids store (find "all-pages-nav")) in
+        List.iter (fun attr ->
+          let style id = Lui_store.prop store id attr in
+          expect ("The graph selector should match sidebar rows for " ^ attr)
+            (Option.is_some (style pages) && style graph_button = style pages))
+          ["font-size"; "font-weight"; "line-height"; "foreground"; "hover-foreground"];
         let graph_nodes = Lui_store.preorder ~root:graph store in
         let graph_icons = List.filter (fun id ->
           Lui_store.kind store id = "icon") graph_nodes in
@@ -5384,9 +5410,9 @@ let () = with_test_entry (fun () ->
   let failures = ref [] in
   let expect message value = if not value then failures := message :: !failures in
   expect "An empty expanded Recent retains its list body" (body ());
-  expect "The group header uses the sidebar text color"
+  expect "The group header uses the sidebar heading color"
     (Lui_store.string_prop store header "foreground"
-     = Some "var(--ls-left-sidebar-text-color)");
+     = Some "var(--ls-left-sidebar-heading-color)");
   expect "The group label stays at full opacity"
     (Lui_store.float_prop store label "opacity" = None
      && Lui_store.string_prop store label "font-size" = Some "0.75rem");
@@ -11022,7 +11048,7 @@ let () = with_test_entry (fun () ->
           Lui_elements.column ~grow:1.
             [Lui_elements.box ~height:96 [];Views_table.action_bar inst;
              Properties_area.new_property_btn
-               {Properties_value.owner_key="property-fixture";jump_owner=Jump_state.owner ~scope:"main" ~container:("property-fixture");block_uuid="row-a";block_id=Some 123;refresh=(fun () -> ());
+               {Properties_value.owner_key="property-fixture";navigation_owner=Property_navigation.owner ~scope:"main" ~container:("property-fixture");block_uuid="row-a";block_id=Some 123;refresh=(fun () -> ());
                 is_page=true;class_schema=false} ~for_class:false ~owner_title:"Page fixture";
              Properties_dialog.view]) in
       Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));
@@ -13287,7 +13313,7 @@ let () = with_test_entry (fun () ->
       let store=Lui_store.create () in
       let backend={backend_profile=profile MacOS GenericHost;
         apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
-      let ctx : Properties_value.ctx = {owner_key="date-fixture";jump_owner=Jump_state.owner ~scope:"main" ~container:("date-fixture");block_uuid="date-owner";block_id=Some 100;
+      let ctx : Properties_value.ctx = {owner_key="date-fixture";navigation_owner=Property_navigation.owner ~scope:"main" ~container:("date-fixture");block_uuid="date-owner";block_id=Some 100;
         refresh=(fun () -> ());is_page=false;class_schema=false} in
       let refresh_cell = ref (fun () -> ()) in
       let app=Lui_app.create backend () (fun () () -> ()) (fun context _ _ ->
@@ -13498,7 +13524,7 @@ let () = with_test_entry (fun () ->
   Runtime.read_model:=(fun () -> {Model.initial with repo=Some "repeat-fixture"});
   Fun.protect ~finally:(fun () -> Runtime.worker:=previous_worker;
     Runtime.read_model:=previous_model;Runtime.app_flush:=previous_flush) (fun () ->
-    let ctx : Properties_value.ctx={owner_key="repeat-fixture";jump_owner=Jump_state.owner ~scope:"main" ~container:("repeat-fixture");block_uuid="repeat-owner";
+    let ctx : Properties_value.ctx={owner_key="repeat-fixture";navigation_owner=Property_navigation.owner ~scope:"main" ~container:("repeat-fixture");block_uuid="repeat-owner";
       block_id=Some 100;refresh=(fun () -> ());is_page=false;class_schema=false} in
     let loaded=ref None in
     Properties_value.fetch_repeat ctx ~ident:"logseq.property/deadline" ~is_datetime:true
@@ -15673,7 +15699,7 @@ let () = with_test_entry (fun () ->
               let item = Signal.constant context.Lui_ui.ui_scheduler ("empty-property-owner", blk) in
               Views_table.item_cell ~reuse:false ~group_key:None inst item column
             else Properties_value.view ~hover:None
-              {owner_key="empty-property-panel";jump_owner=Jump_state.owner ~scope:"main" ~container:("empty-property-panel");block_uuid="empty-property-owner";
+              {owner_key="empty-property-panel";navigation_owner=Property_navigation.owner ~scope:"main" ~container:("empty-property-panel");block_uuid="empty-property-owner";
                block_id=Some 100;refresh=(fun () -> ());is_page=false;class_schema=false}
               (map ["property",property;"property-id",Wire.Keyword "logseq.property/priority";
                 "value",value]) in
@@ -16893,12 +16919,13 @@ let () =
           expect (Printf.sprintf "Incorrect %s for %s/%S" name
             (if mode=Ui_theme.Dark then "dark" else "light") accent)
             (Theme_vars.color_of ("var(" ^ name ^ ")") = Lui_window.Theme.color_of_hex expected) in
-        sidebar "--left-sidebar-bg-color" "#efeff0" "#080809" "#08404f";
-        sidebar "--ls-left-sidebar-text-color" "#59595b" "#919294" "#a4b5b6";
-        sidebar "--ls-left-sidebar-caret-color" "#969799" "#525254" "#608e91";
-        sidebar "--ls-left-sidebar-hover-background" "#e7e7e8" "#18181a" "#094b5a";
-        sidebar "--ls-left-sidebar-current-background" "#e1e1e2" "#232325" "#195d6c";
-        sidebar "--ls-left-sidebar-current-color" "#1a1a1a" "#ffffff" "#dfdfdf")
+        sidebar "--left-sidebar-bg-color" "#efeff0" "#101010" "#08404f";
+        sidebar "--ls-left-sidebar-text-color" "#47484b" "#cfcfcf" "#a4b5b6";
+        sidebar "--ls-left-sidebar-heading-color" "#8c8d8e" "#888888" "#a4b5b6";
+        sidebar "--ls-left-sidebar-caret-color" "#8c8d8e" "#888888" "#608e91";
+        sidebar "--ls-left-sidebar-hover-background" "#e7e7e8" "#181818" "#094b5a";
+        sidebar "--ls-left-sidebar-current-background" "#e1e1e2" "#1d1d1d" "#195d6c";
+        sidebar "--ls-left-sidebar-current-color" "#1a1c1f" "#dfdfdf" "#dfdfdf")
         Ui_theme_css.accents)
       [Ui_theme.Light;Ui_theme.Dark];
     Theme_vars.set_accent "tomato";Theme_vars.set_dark false;
