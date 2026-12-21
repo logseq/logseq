@@ -2803,16 +2803,31 @@ let () =
      under, so a matching index means the inputs are unchanged. *)
   let last_hit = ref None in
   let hit_path ?spatial store rects ~x ~y =
+    let walk () =
+      let path = Lui_query.hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
+      match path with
+      | [] -> []
+      | target :: ancestors ->
+          let filter = List.find_map (fun root ->
+            if Text_engine.is_flow_root store root then
+              Text_engine.flow_hit_filter text_engine root (Rects.get rects root) ~x ~y
+            else None) ancestors in
+          match filter with
+          | Some outside when outside target ->
+              Lui_query.hit_path ?spatial ~hidden:(fun id -> fit_child_hidden id || outside id)
+                store rects ~x ~y
+          | _ -> path
+    in
     match spatial with
     | Some idx ->
       (match !last_hit with
        | Some (prev_idx, prev_x, prev_y, path)
          when prev_idx == idx && prev_x = x && prev_y = y -> path
        | _ ->
-         let path = hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
+         let path = walk () in
          last_hit := Some (idx, x, y, path);
          path)
-    | None -> hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
+    | None -> walk () in
   Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
     ~fit_child_hidden
     ~reveal_below_sticky:(Lui_host.reveal_below_sticky host)
