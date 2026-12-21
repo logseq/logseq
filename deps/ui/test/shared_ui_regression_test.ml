@@ -4147,10 +4147,18 @@ let run_views ~registry ~profile ~finish =
       | `Pending -> Js.Promise.make (fun ~resolve ~reject:_ -> unlink_done := Some resolve)
       | `Success -> Js.Promise.resolve Wire.Nil
       | `Error -> Js.Promise.resolve (Wire.Tagged ("error", Wire.String "locked"))
-      | `Reject -> Js.Promise.make (fun ~resolve:_ ~reject -> reject (Failure "locked") [@u]));
+      | `Reject -> Js.Promise.make (fun ~resolve:_ ~reject -> reject (Failure "locked") [@u])
+      | `Redirect_reject ->
+          if name = "thread-api/create-or-open-db" then
+            Js.Promise.make (fun ~resolve:_ ~reject -> reject (Failure "open failed") [@u])
+          else Js.Promise.resolve Wire.Nil);
       on_message = (fun _ _ -> ()); dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
     let success_text name =
       List.exists (fun (toast : Model.toast) -> toast.toast_text = I18n.removed name) (!state).toasts in
+    let redirect_success_text name next =
+      List.exists
+        (fun (toast : Model.toast) -> toast.toast_text = I18n.removed_redirecting name next)
+        (!state).toasts in
     let delete_error_visible () =
       List.exists
         (fun (toast : Model.toast) ->
@@ -4189,6 +4197,14 @@ let run_views ~registry ~profile ~finish =
       let* () = Graphs_ops.delete_graph last in
       check "Deleting the final listed graph leaves an empty list and uses its display name"
         ((!state).repos = [] && success_text "Last fixture" && Graphs_meta.uuid_of last = None);
+      Graphs_meta.remember_uuid last last;
+      state := { !state with repos = [last; first]; repo = Some last; toasts = [] };
+      mode := `Redirect_reject;
+      let* () = Graphs_ops.delete_graph last in
+      check "A redirect failure does not misreport successful deletion"
+        ((!state).repos = [first]
+         && redirect_success_text "Last fixture" "Delete fixture"
+         && not (delete_error_visible ()));
       Runtime.worker := previous_worker;
       Runtime.read_model := previous_model;
       Runtime.app_send := previous_send;

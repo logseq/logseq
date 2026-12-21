@@ -473,7 +473,10 @@ let finish_deleted_graph repo =
   match (Runtime.model ()).Model.repo = Some repo, (repos ()) with
   | true, next :: _ ->
       Toast.success (T.removed_redirecting (short_name repo) (short_name next));
+      (* navigate_journal already reports the open failure; deletion itself
+         succeeded before the redirect started. *)
       navigate_journal ~drain:false next
+      |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())
   | true, [] ->
       Toast.success (T.removed (short_name repo));
       Custom_css.remove ();
