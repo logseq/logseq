@@ -95,6 +95,7 @@ let rec hiccup_els inst (w : W.t) : t list =
   match w with
   | W.Array (W.Keyword tag_k :: rest) | W.List (W.Keyword tag_k :: rest) ->
       let tag, shorthand_cls = hiccup_tag tag_k in
+      let tag = String.lowercase_ascii tag in
       let attrs, children =
         match rest with
         | W.Map kvs :: tl ->
@@ -113,9 +114,15 @@ let rec hiccup_els inst (w : W.t) : t list =
           ("class", shorthand_cls)
           :: List.filter (fun (k, _) -> k <> "class") attrs
       in
-      (* TODO(component): :view hiccup takes arbitrary user tags +
-         attrs — no fixed component kind; keep dom for element nodes *)
-      [ Logseq_el.el ~tag ~attrs (List.concat_map (hiccup_els inst) children) ]
+      let children = List.concat_map (hiccup_els inst) children in
+      if Render_html_safety.allowed_tag tag then
+        (* TODO(component): :view hiccup takes arbitrary user tags +
+           attrs — no fixed component kind; keep dom for element nodes *)
+        let children = if Render_html_safety.drops_contents tag then [] else children in
+        [ Logseq_el.el ~tag
+            ~attrs:(Render_html_safety.sanitize_attrs ~tag attrs) children ]
+      else if Render_html_safety.drops_contents tag then []
+      else children
   | W.Array xs | W.List xs | W.Set xs ->
       List.concat_map (hiccup_els inst) xs
   | W.String s -> [ text ~value:s [] ]

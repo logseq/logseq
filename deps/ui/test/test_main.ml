@@ -76,6 +76,18 @@ let () =
      = "file:///C:/Zotero/%C3%A9%20%23.pdf")
 
 let () =
+  check "HTML sanitizer removes executable surfaces"
+    (Render_html_safety.sanitize_attrs ~tag:"iframe"
+       [ "srcdoc", "<script>alert(1)</script>"
+       ; "src", "java&#115cript:alert(1)"
+       ; "onload", "alert(1)" ]
+     = []
+    && Render_html_safety.sanitize_attrs ~tag:"img"
+         [ "src", "data:image/png;base64,AAAA"; "alt", "safe" ]
+       = [ "src", "data:image/png;base64,AAAA"; "alt", "safe" ]
+    && not (Render_html_safety.allowed_tag "script"))
+
+let () =
   check "Hours that overflow seconds produce no timestamp"
     (Render_inline.parse_timestamp
        (string_of_int (max_int / 3600 + 1) ^ ":00:00") = None);
