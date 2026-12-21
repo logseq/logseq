@@ -616,9 +616,35 @@ let repair_confirmed_base ?through repo (client : Sync_state.client) =
         if !Sync_state.db_sync_client = None then start repo
         else Db_worker_effect.pure ())
 
+(* The confirmed base was recomputed by confirmed_base_mismatch. If the
+   server corrects its digest, continue the queued upload without a download. *)
+let verify_upload_base repo (client : Sync_state.client) =
+  match Sync_download.http_base (), client.graph_id, Sync_client_op.get_local_tx repo,
+        Sync_apply.latest_remote_checksum repo, Sync_client_op.get_local_checksum repo with
+  | Some base, Some graph_id, Some t, Some expected, Some actual
+    when Sync_apply.latest_remote_tx repo = Some t && expected <> actual ->
+      let generation = !(client.conn_gen) in
+      Sync_download.verify_server_checksum ~base ~graph_id ~t ~expected ~actual
+      >>= fun verified ->
+      Sync_state.with_graph_access (fun () ->
+          if not (client_is_active client) || !(client.conn_gen) <> generation
+             || client.graph_id <> Some graph_id
+             || Sync_client_op.get_local_tx repo <> Some t
+             || Sync_apply.latest_remote_tx repo <> Some t
+             || Sync_apply.latest_remote_checksum repo <> Some expected
+          then Db_worker_effect.pure ()
+          else begin
+            Hashtbl.replace Sync_apply.repo_latest_remote_checksum repo verified;
+            if verified = actual then begin
+              Sync_apply.enqueue_flush_pending repo client;
+              Db_worker_effect.pure ()
+            end else repair_confirmed_base repo client
+          end)
+  | _ -> repair_confirmed_base repo client
+
 let repair_upload_base repo (client : Sync_state.client) =
   let generation = !(client.conn_gen) in
-  Db_worker_effect.catch (repair_confirmed_base repo client) (fun error ->
+  Db_worker_effect.catch (verify_upload_base repo client) (fun error ->
       Sync_state.with_graph_access (fun () ->
           if client_is_active client && !(client.conn_gen) = generation then begin
             Sync_util.set_last_sync_error client error;

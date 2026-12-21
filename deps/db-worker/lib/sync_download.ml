@@ -616,15 +616,40 @@ let build_downloaded_graph graph_id graph_e2ee aes_key rows_db target_db =
   set_graph_sync_metadata conn graph_id graph_e2ee;
   Db_worker_effect.pure (Conn.db conn)
 
-let verify_snapshot_checksum db expected =
-  Option.map (fun expected ->
+(* Ask the server to verify its own stored digest, never to adopt ours. *)
+let verify_server_checksum ~base ~graph_id ~t ~expected ~actual =
+  if expected = actual then Db_worker_effect.pure actual
+  else
+    let body = Json_codec.encode (Wire.kw_map
+        [ "t", Wire.Int t
+        ; "server-checksum", Wire.String expected
+        ; "checksum", Wire.String actual ]) in
+    Db_worker_effect.catch
+      (Sync_util.fetch_json (base ^ "/sync/" ^ graph_id ^ "/checksum/verify")
+         ~meth:"POST" ~headers:[ "content-type", "application/json" ] ~body ()
+       >>= fun reply ->
+       match Wire.get "t" reply, Wire.get "checksum" reply with
+       | Some (Wire.Int head), Some (Wire.String digest)
+         when head = t && Db_sync_checksum.valid_checksum digest ->
+           Db_worker_effect.pure (String.lowercase_ascii digest)
+       | _ -> Db_worker_effect.error (Failure "Invalid checksum verification response"))
+      (fun error ->
+         (* Older servers have no verification endpoint. Keep the original
+            comparison and snapshot recovery behavior during rollout. *)
+         if Wire.get "status" (Sync_util.ex_data error) = Some (Wire.Int 404)
+         then Db_worker_effect.pure expected
+         else Db_worker_effect.error error)
+
+let verify_snapshot_checksum ~base ~graph_id ~t db = function
+  | None -> Db_worker_effect.pure None
+  | Some expected ->
       let actual = Db_sync_checksum.recompute_checksum db in
-      if actual <> expected then
-        raise (Sync_util.ex_info "snapshot checksum mismatch"
-                 [ Wire.Keyword "expected-checksum", Wire.String expected
-                 ; Wire.Keyword "actual-checksum", Wire.String actual ]);
-      actual, db.max_tx)
-    expected
+      verify_server_checksum ~base ~graph_id ~t ~expected ~actual >>= fun verified ->
+      if actual <> verified then
+        Db_worker_effect.error (Sync_util.ex_info "snapshot checksum mismatch"
+          [ Wire.Keyword "expected-checksum", Wire.String verified
+          ; Wire.Keyword "actual-checksum", Wire.String actual ])
+      else Db_worker_effect.pure (Some (actual, db.max_tx))
 
 let rtc_download_log payload =
   Sync_log_and_state.add_rtc_log "rtc.log/download" payload
@@ -964,7 +989,8 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
                  build_downloaded_graph graph_id graph_e2ee aes_key db candidate
                  >>= fun downloaded ->
                  stage := "verify-snapshot";
-                 let verified_checksum = verify_snapshot_checksum downloaded snapshot_checksum in
+                 verify_snapshot_checksum ~base ~graph_id ~t:remote_tx downloaded snapshot_checksum
+                 >>= fun verified_checksum ->
                  (match repair with
                   | None -> Db_worker_effect.pure None
                   | Some basis ->
