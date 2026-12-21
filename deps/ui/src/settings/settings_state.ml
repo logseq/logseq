@@ -455,10 +455,62 @@ type font_cfg =
 
 let default_font_cfg = { ftype = "default"; fglobal = false }
 
-let editor_font_family ?(apple = false) = function
-  | "serif" -> if apple then "Georgia" else "Lyon-Text, Georgia, ui-serif, serif"
-  | "mono" -> if apple then "Menlo" else "iawriter-mono, Nitti, Menlo, Courier, monospace"
-  | _ -> if apple then "Inter" else "var(--lx-font-stack)"
+(* Native text backends build their cascade after the first installed
+   named face. Keep generic families last, including on minimal Linux
+   installs where only the distribution's fonts may be present. *)
+let cjk_font_family ~lang kind =
+  let platform windows apple linux =
+    if Sys.win32 then windows else if Ui_services.env_is_mac () then apple else linux
+  in
+  let serif = kind = "serif" in
+  let companion region sans roman =
+    let windows, apple, linux = if serif then roman else sans in
+    let style = if serif then "Serif" else "Sans" in
+    let noto = "Noto " ^ style in
+    let fallback =
+      [noto ^ " CJK " ^ region; noto ^ " " ^ region; "Source Han " ^ style ^ " " ^ region; linux] in
+    let fallback =
+      if kind = "mono" then ("Noto Sans Mono CJK " ^ region) :: fallback else fallback in
+    let western, generic =
+      match kind with
+      | "serif" -> "Lyon-Text, Georgia, Times New Roman, Noto Serif, Liberation Serif, DejaVu Serif", "serif"
+      | "mono" ->
+          platform "Consolas, Courier New" "Menlo" "Noto Sans Mono, DejaVu Sans Mono, Liberation Mono",
+          "monospace"
+      | "system" -> platform "Segoe UI" "Helvetica Neue" "Noto Sans, DejaVu Sans", "system-ui, sans-serif"
+      | _ -> "var(--ls-font-family, var(--lx-font-family)), Inter", "sans-serif"
+    in
+    Some (String.concat ", " (western :: platform [windows] [apple] [] @ fallback @ [generic]))
+  in
+  if not (Ui_services.env_native_block_controls ()) then None else
+  match String.split_on_char '-' (String.lowercase_ascii lang) with
+  | "zh" :: tags when List.exists (fun tag -> List.mem tag ["hant"; "tw"; "hk"; "mo"]) tags ->
+      companion "TC"
+        ("Microsoft JhengHei UI, Microsoft JhengHei", "PingFang TC", "WenQuanYi Zen Hei")
+        ("PMingLiU, MingLiU", "Songti TC", "AR PL UMing TW")
+  | "zh" :: _ ->
+      companion "SC"
+        ("Microsoft YaHei UI, Microsoft YaHei", "PingFang SC", "WenQuanYi Zen Hei")
+        ("SimSun", "Songti SC", "AR PL UMing CN")
+  | "ja" :: _ ->
+      companion "JP"
+        ("Yu Gothic UI, Meiryo UI", "Hiragino Sans", "IPAGothic")
+        ("Yu Mincho, MS Mincho", "Hiragino Mincho ProN", "IPAMincho")
+  | "ko" :: _ ->
+      companion "KR"
+        ("Malgun Gothic", "Apple SD Gothic Neo", "NanumGothic")
+        ("Batang", "AppleMyungjo", "NanumMyeongjo")
+  | _ -> None
+
+let editor_font_family ?(apple = false) kind =
+  match cjk_font_family ~lang:(Ui_services.doc_preferred_lang ()) kind with
+  | Some family -> family
+  | None ->
+      match kind with
+      | "serif" -> if apple then "Georgia" else "Lyon-Text, Georgia, ui-serif, serif"
+      | "mono" -> if apple then "Menlo" else "iawriter-mono, Nitti, Menlo, Courier, monospace"
+      | "system" -> "system-ui, sans-serif"
+      | _ -> if apple then "Inter" else "var(--lx-font-stack)"
 
 let current_editor_font () =
   match Ui_services.storage_get "editor-font" with
@@ -484,7 +536,7 @@ let application_font_family ~apple () =
 
 let interface_font_family ~apple () =
   let font = current_editor_font () in
-  if font.fglobal then editor_font_family ~apple font.ftype else "system-ui, sans-serif"
+  editor_font_family ~apple (if font.fglobal then font.ftype else "system")
 
 let write_editor_font cfg =
   Ui_services.storage_set "editor-font"
