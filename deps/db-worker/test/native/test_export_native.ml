@@ -3961,6 +3961,113 @@ let test_graph_datoms_export_emits_epoch_ms_as_number () =
    | Some vdb -> validate_db tname vdb
    | None -> ())
 
+let test_nested_pvalue_child_node_ref_preserves_target_uuid () =
+  let tname = "nested-pvalue-child-node-ref" in
+  (* Hand-written synthetic :graph-human seed with fixed UUIDs. *)
+  let target_u = "40000000-0000-4000-8000-000000000004" in
+  let text_u = "40000000-0000-4000-8000-000000000005" in
+  let holder_u = "40000000-0000-4000-8000-000000000006" in
+  let child_u = "40000000-0000-4000-8000-000000000007" in
+  let orphan_u = "40000000-0000-4000-8000-000000000008" in
+  let keep u = [ "block/uuid", Uuid u; "build/keep-uuid?", Bool true ] in
+  let block title fields = mmap (("block/title", String title) :: fields) in
+  let note = "user.property/Note" in
+  let rel = "user.property/Rel" in
+  let pvchild =
+    block "PVChild"
+      (keep child_u
+       @ [ ( "build/properties",
+             mmap
+               [ rel, Vector [ Keyword "block/uuid"; Uuid target_u ] ] ) ])
+  in
+  let text_val =
+    block "TextValue"
+      (keep text_u
+       @ [ "build/property-value", kw "block"
+         ; "build/children", Vector [ pvchild ] ])
+  in
+  let holder =
+    block "TextHolder"
+      (keep holder_u @ [ "build/properties", mmap [ note, text_val ] ])
+  in
+  let parent =
+    block "Parent"
+      (keep "40000000-0000-4000-8000-000000000002"
+       @ [ ( "build/children",
+             Vector
+               [ block "Target" (keep target_u)
+               ; holder
+               ; block "Orphan" (keep orphan_u) ] ) ])
+  in
+  let seed =
+    mmap
+      [ ( "properties",
+          mmap
+            [ note, mmap [ "block/title", String "Note"
+                         ; "db/cardinality", kw "db.cardinality/one"
+                         ; "logseq.property/type", kw "default" ]
+            ; rel, mmap [ "block/title", String "Rel"
+                        ; "db/cardinality", kw "db.cardinality/one"
+                        ; "logseq.property/type", kw "node" ] ] )
+      ; ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", block "ProbePage" (keep "40000000-0000-4000-8000-000000000001")
+                ; "blocks", Vector [ parent ] ] ] )
+      ; Sqlite_export.k_export_type, kw "graph-human" ]
+  in
+  let conn = create_conn_with_import_map seed in
+  let exported = build_export (db_of conn) [ "export-type", kw "graph-human" ] in
+  let find_named v name =
+    let rec walk x =
+      match x with
+      | Map kvs ->
+          if map_get "block/title" x = Some (String name) then Some x
+          else List.find_map (fun (_, c) -> walk c) kvs
+      | Vector xs | List xs | Set xs -> List.find_map walk xs
+      | _ -> None
+    in
+    match walk v with
+    | Some m -> m
+    | None -> failwith (tname ^ ": missing " ^ name)
+  in
+  let target = find_named exported "Target" in
+  let orphan = find_named exported "Orphan" in
+  let pvchild_out = find_named exported "PVChild" in
+  let rel_ref =
+    match map_get "build/properties" pvchild_out with
+    | Some props -> map_get rel props
+    | None -> None
+  in
+  check (tname ^ ": PVChild emits lookup vector to target")
+    (rel_ref = Some (Vector [ Keyword "block/uuid"; Uuid target_u ]));
+  check (tname ^ ": exported Target keeps referenced UUID")
+    (map_get "block/uuid" target = Some (Uuid target_u));
+  check (tname ^ ": exported Target keeps keep-uuid flag")
+    (map_get "build/keep-uuid?" target = Some (Bool true));
+  check (tname ^ ": unreferenced Orphan still loses UUID and keep flag")
+    (map_get "block/uuid" orphan = None && map_get "build/keep-uuid?" orphan = None);
+  let valid = Sqlite_export.validate_export exported in
+  check (tname ^ ": export validates") (valid.Sqlite_export.error = None);
+  let dest = Sqlite_export.create_conn () in
+  (match Sqlite_export.build_import exported (db_of dest) None with
+   | Ok txs -> ignore (transact_vals dest (Sqlite_export.import_tx_data txs))
+   | Error e -> failwith (tname ^ ": import error " ^ e));
+  let ddb = db_of dest in
+  let ent_title title =
+    List.of_seq (Datascript.datoms ddb Avet ~a:"block/title" ~v:(String title) ())
+    |> List.filter_map (fun d -> Ldb.ent_of_id ddb d.e)
+  in
+  (match ent_title "Target", ent_title "PVChild" with
+   | [ tgt ], pvc :: _ ->
+       check (tname ^ ": reimported PVChild Rel points at actual Target entity")
+         (List.mem tgt.id (Ldb.ref_ids pvc "user.property/Rel"))
+   | _ -> check (tname ^ ": reimported Target and PVChild exist") false);
+  let reexport = build_export (db_of dest) [ "export-type", kw "graph-human" ] in
+  let target2 = find_named reexport "Target" in
+  check (tname ^ ": reexported Target still has UUID")
+    (map_get "block/uuid" target2 = Some (Uuid target_u))
+
 (* ---------- runner ---------- *)
 
 let () = run "merge-export-maps" test_merge_export_maps
@@ -4005,6 +4112,7 @@ let () =
   run "import-graph-human-exclude-namespaces-preserves-metadata"
     test_import_graph_human_exclude_namespaces_preserves_metadata
 let () = run "graph-is-idempotent-across-import-and-export" test_graph_is_idempotent_across_import_and_export
+let () = run "nested-pvalue-child-node-ref" test_nested_pvalue_child_node_ref_preserves_target_uuid
 let () = run "export-graph-human-nested-children" test_export_graph_human_nested_children
 let () = run "export-graph-human-nested-cleanup" test_export_graph_human_nested_cleanup
 let () =
