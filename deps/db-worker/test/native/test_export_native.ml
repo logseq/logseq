@@ -2967,6 +2967,58 @@ let test_graph_is_idempotent_across_import_and_export () =
          (tname ^ ": No diff between original export and export after importing into a new graph")
          (Sqlite_export.diff_exports export_map export_map2 = None))
 
+let test_export_graph_human_nested_children () =
+  let tname = "export-graph-human-nested-children" in
+  let original_data = build_original_graph_data () in
+  let conn = create_conn_with_import_map original_data in
+  let root_blocks export =
+    coll_items' (map_get_or_nil "pages-and-blocks" export)
+    |> List.concat_map (fun pab -> coll_items' (map_get_or_nil "blocks" pab))
+  in
+  let find_block export title =
+    match
+      List.find_opt
+        (fun block -> map_get "block/title" block = Some (String title))
+        (root_blocks export)
+    with
+    | Some block -> block
+    | None -> failwith (Printf.sprintf "%s: missing block %S" tname title)
+  in
+  let child_titles block =
+    match map_get "build/children" block with
+    | None -> []
+    | Some children ->
+        List.map
+          (fun child ->
+            match map_get "block/title" child with
+            | Some (String title) -> title
+            | _ -> failwith (tname ^ ": child block has no title"))
+          (coll_items' children)
+  in
+  let check_parent_children export parent_title =
+    let expected = child_titles (find_block original_data parent_title) in
+    check
+      (Printf.sprintf "%s: fixture %s has authored children" tname parent_title)
+      (expected <> []);
+    check
+      (Printf.sprintf "%s: %s exports authored children in order" tname parent_title)
+      (child_titles (find_block export parent_title) = expected)
+  in
+  let exported =
+    build_export (db_of conn) [ "export-type", kw "graph-human" ]
+  in
+  check_parent_children exported "ref blocks";
+  check_parent_children exported "class block1";
+  let no_children =
+    build_export (db_of conn)
+      [ "export-type", kw "graph-human"
+      ; "graph-options", mmap [ "include-children?", Bool false ] ]
+  in
+  let parent = find_block no_children "ref blocks" in
+  check
+    (tname ^ ": explicit :include-children? false still omits build/children")
+    (map_get "build/children" parent = None)
+
 let test_graph_with_property_alias_is_idempotent () =
   let tname = "graph-with-property-alias-is-idempotent" in
   let property_alias_uuid = Db_test_util.gen_uuid () in
@@ -3687,6 +3739,7 @@ let () = run "import-graph" test_import_graph
 let () = run "import-graph-with-timestamps" test_import_graph_with_timestamps
 let () = run "import-graph-with-exclude-namespaces" test_import_graph_with_exclude_namespaces
 let () = run "graph-is-idempotent-across-import-and-export" test_graph_is_idempotent_across_import_and_export
+let () = run "export-graph-human-nested-children" test_export_graph_human_nested_children
 let () = run "graph-with-property-alias-is-idempotent" test_graph_with_property_alias_is_idempotent
 let () = run "import-graph-preserves-property-history" test_import_graph_preserves_property_history
 let () = run "import-graph-preserves-class-properties-order-with-built-in" test_import_graph_preserves_class_properties_order_with_built_in

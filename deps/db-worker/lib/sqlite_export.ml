@@ -427,7 +427,10 @@ let export_options_of_value (db : db) (v : value) : export_options =
   ; exclude_ontology = opt_bool v "exclude-ontology?"
   ; ontology_page = opt_bool v "ontology-page?"
   ; property_value_uuids = opt_bool v "property-value-uuids?"
-  ; include_children = opt_bool v "include-children?"
+  ; include_children =
+      (match bm_get_opt m "include-children?" with
+       | Some value -> truthy value
+       | None -> o.include_children)
   ; handle_block_uuids = opt_bool v "handle-block-uuids?"
   ; exclude_namespaces =
       export_namespace_exclusions (bm_get m "exclude-namespaces")
