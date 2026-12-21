@@ -432,7 +432,7 @@ type dom = {
   active_element : unit -> el option;
   element_at : float -> float -> el option;
   center_x : el -> float;
-  text_selection : (float * float) option -> string option;
+  text_selection : [ `Current | `At of float * float | `Copy ] -> string option;
   select_all_text : unit -> unit;
   clear_text_selection : unit -> unit;
   doc_root : unit -> el;
@@ -650,7 +650,9 @@ let dom_measure_element el = (get ()).dom.measure_rect (`Element el)
 let dom_active_element () = (get ()).dom.active_element ()
 let dom_element_at x y = (get ()).dom.element_at x y
 let dom_center_x el = (get ()).dom.center_x el
-let dom_text_selection ?at () = (get ()).dom.text_selection at
+let dom_text_selection ?at () =
+  (get ()).dom.text_selection (match at with None -> `Current | Some (x,y) -> `At (x,y))
+let dom_selection_copy () = (get ()).dom.text_selection `Copy
 let dom_select_all_text () = (get ()).dom.select_all_text ()
 let dom_clear_text_selection () = (get ()).dom.clear_text_selection ()
 let dom_root () = (get ()).dom.doc_root ()

@@ -118,6 +118,42 @@ let runs s : run list =
   let sb = Bytes.of_string s in
   merge_plains (List.rev (seg [] sb 0 (String.length s) ~cls:""))
 
+(* Reuse the editor's tokenizer. Complete constructs retain their source,
+   while a selection inside a label or an emphasis span stays literal. *)
+let rendered_copy ~source ~before ~selected ~after =
+  let visible = before ^ selected ^ after in
+  if visible = source || selected = "" then selected
+  else
+    let first = String.length before and last = String.length before + String.length selected in
+    let display = Buffer.create (String.length visible) in
+    let output = Buffer.create (String.length selected) in
+    let opens = ref [] in
+    List.iter (fun run ->
+      let pos = Buffer.length display in
+      match run.kind with
+      | Delim when run.start_off = fst run.reveal ->
+          opens := (pos, Buffer.length output) :: !opens
+      | Delim ->
+          let start, written = List.hd !opens in
+          opens := List.tl !opens;
+          if first <= start && start < pos && pos <= last then begin
+            let lo, hi = run.reveal in
+            Buffer.truncate output written;
+            Buffer.add_substring output source lo (hi - lo)
+          end
+      | Plain | Atomic ->
+          let text =
+            if run.kind = Plain || Str_util.starts_at visible pos run.text then run.text
+            else run.display in
+          Buffer.add_string display text;
+          let stop = Buffer.length display in
+          let lo, hi = max first pos, min last stop in
+          if lo < hi then
+            if lo = pos && hi = stop then Buffer.add_string output run.text
+            else Buffer.add_substring output text (lo - pos) (hi - lo))
+      (runs source);
+    if Buffer.contents display = visible then Buffer.contents output else selected
+
 type math_hit =
   { tex : string
   ; display : bool

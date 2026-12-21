@@ -32,7 +32,7 @@ external native_metal_noanim : int -> unit = "logseq_native_metal_noanim"
 external native_titlebar_insets : int -> int -> float * float * float
   = "logseq_native_titlebar_insets"
 
-external native_text_menu : int -> float -> float -> string -> editing:bool -> unit
+external native_text_menu : int -> float -> float -> string -> editing:bool -> bool
   = "logseq_native_text_menu"
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
 external native_push_pinch : int -> int -> float -> unit = "logseq_native_push_pinch"
@@ -4221,9 +4221,9 @@ let () =
   in
   Platform.center_x := (fun id ->
     let r = shifted_rect id in (r.x +. r.w /. 2.) /. !scale_cell);
-  let selected_text ?at () =
+  let selected_text ?at ?copy () =
     let at = Option.map (fun (x, y) -> x *. !scale_cell, y *. !scale_cell) at in
-    Option.bind !read_selection (Text_engine.read_text ?at text_engine shifted_rect)
+    Option.bind !read_selection (Text_engine.read_text ?at ?copy text_engine shifted_rect)
   in
   let editor_selection_at ~x ~y =
     let ( let* ) = Option.bind in
@@ -4252,7 +4252,10 @@ let () =
       repaint_selection selection)
       !read_selection
   in
-  Platform.text_selection := (fun at -> selected_text ?at ());
+  Platform.text_selection := (function
+    | `At (x,y) -> selected_text ~at:(x,y) ()
+    | `Current -> selected_text ()
+    | `Copy -> selected_text ~copy:true ());
   Platform.select_all_text := (fun () ->
     Option.iter (fun selection ->
       read_selection := Some (Text_engine.read_select_all selection);
@@ -4374,8 +4377,11 @@ let () =
          (match selection with
           | Some text ->
               let scale = !scale_cell /. !backing_scale in
-              native_text_menu (Sdl.get_window_id !win) (x *. scale) (y *. scale)
-                text ~editing:(Option.is_none read)
+              let editing = Option.is_none read in
+              if native_text_menu (Sdl.get_window_id !win) (x *. scale) (y *. scale)
+                   text ~editing then
+                let content = if editing then Some text else selected_text ~copy:true () in
+                Option.iter (fun value -> ignore (Lui_shell.clipboard_write value)) content
           | None -> emit_dom_context_menu node ~x ~y ~mods)
      | _ -> ());
     dom_down := None;
@@ -4949,7 +4955,7 @@ let () =
       let prevented = if clipboard_action = Some `Copy && Host_interaction.read_copy_allowed
                               ~target:(Lui_store.kind store target)
                               ~focused:(Lui_store.kind store (Ui.focused ui))
-                         && Option.fold ~none:false ~some:Lui_shell.clipboard_write (selected_text ())
+                         && Option.fold ~none:false ~some:Lui_shell.clipboard_write (selected_text ~copy:true ())
       then true
       else if down && not recording && block_editor && not windows_shift_delete
       then begin

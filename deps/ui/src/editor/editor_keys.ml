@@ -2747,7 +2747,13 @@ let on_copy ev =
            else String.sub e.S.buffer lo (hi - lo));
         ev.Ui_services.prevent_default ())
     | Some _ -> ()
-    | None -> if not (is_editable_target ev.Ui_services.target) then A.copy_selection ev
+    | None when not (is_editable_target ev.Ui_services.target) ->
+        (match Ui_services.dom_selection_copy () with
+         | Some text ->
+             ev.clipboard_set "text/plain" text;
+             ev.prevent_default ()
+         | None -> A.copy_selection ev)
+    | None -> ()
 
 let on_cut ev =
   if Ui_services.env_publishing () then () else begin

@@ -168,10 +168,10 @@ let () =
     let x, w = match id with
       | 1 -> 0., 500. | 2 -> 0., 100. | 3 | 4 -> 100., 100. | _ -> 200., 100. in
     Lui_scene.rect x 0. w 30. in
-  let drag start stop =
+  let drag ?(copy = false) start stop =
     let press = Option.get (Text_engine.read_press engine 1 rect_of ~x:start ~y:10.) in
     let selection = Option.get (Text_engine.read_move engine rect_of press ~x:stop ~y:10.) in
-    Text_engine.read_text engine rect_of selection in
+    Text_engine.read_text ~copy engine rect_of selection in
   let expected = Some (first ^ bold ^ last) in
   check "Forward and reverse drags span separate styled runs"
     (drag 0. 299. = expected && drag 299. 0. = expected);
@@ -184,7 +184,14 @@ let () =
   let content = first ^ bold ^ last ^ " link" in
   check "Shaped padding affects layout but never enters copied text"
     (String.length layout.lay_text > String.length content
-     && drag 0. 499. = Some content && drag 499. 0. = Some content)
+     && drag 0. 499. = Some content && drag 499. 0. = Some content);
+  let source = first ^ "**" ^ bold ^ "**" ^ last ^ " [link](https://example.org)" in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (8, Column)
+    ; SetProp (8, DataAttrs, StringValue (Lui_protocol.data_attrs_encode ["data-block-title",source]))
+    ; InsertChild (8, 1, 0) ];
+  check "Native copy preserves Markdown while system lookups use visible text"
+    (drag 499. 0. = Some content && drag ~copy:true 499. 0. = Some source)
 
 let () =
   let store = Lui_store.create () in

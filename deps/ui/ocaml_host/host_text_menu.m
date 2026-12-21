@@ -1,9 +1,19 @@
 #ifdef __APPLE__
 #import <AppKit/AppKit.h>
 
+/* Look Up and Speech use the displayed text. Copy uses the same source
+   selection as the keyboard shortcut once menu tracking finishes. */
+@interface LogseqSelectionView : NSTextView
+@property(nonatomic) BOOL copyRequested;
+@end
+
+@implementation LogseqSelectionView
+- (void)copy:(id)sender { self.copyRequested = YES; }
+@end
+
 /* Both block surfaces draw their own text. Give AppKit the actual selection
    so it can supply its own localized actions and Services. */
-void logseq_popup_text_menu(void *windowPtr, double x, double y, CFStringRef selection,
+int logseq_popup_text_menu(void *windowPtr, double x, double y, CFStringRef selection,
                             void *editMenuPtr) {
   @autoreleasepool {
     NSWindow *window = (__bridge NSWindow *)windowPtr;
@@ -12,7 +22,7 @@ void logseq_popup_text_menu(void *windowPtr, double x, double y, CFStringRef sel
     NSPoint location = NSMakePoint(x, y);
     NSPoint point = [content convertPoint:location fromView:nil];
     NSRect frame = NSMakeRect(point.x - 6, point.y - 10, NSWidth(content.bounds), 20);
-    NSTextView *text = [[NSTextView alloc] initWithFrame:frame];
+    LogseqSelectionView *text = [[LogseqSelectionView alloc] initWithFrame:frame];
     text.editable = NO;
     text.richText = NO;
     text.selectable = YES;
@@ -47,6 +57,7 @@ void logseq_popup_text_menu(void *windowPtr, double x, double y, CFStringRef sel
       if (window.firstResponder == text) [window makeFirstResponder:previous];
       [text removeFromSuperview];
     }
+    return text.copyRequested;
   }
 }
 #endif

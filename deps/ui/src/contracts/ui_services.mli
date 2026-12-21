@@ -351,7 +351,7 @@ type dom = {
   active_element : unit -> el option;
   element_at : float -> float -> el option;
   center_x : el -> float;
-  text_selection : (float * float) option -> string option;
+  text_selection : [ `Current | `At of float * float | `Copy ] -> string option;
   select_all_text : unit -> unit;
   clear_text_selection : unit -> unit;
   doc_root : unit -> el;
@@ -499,6 +499,7 @@ val dom_active_element : unit -> el option
 val dom_element_at : float -> float -> el option
 val dom_center_x : el -> float
 val dom_text_selection : ?at:(float * float) -> unit -> string option
+val dom_selection_copy : unit -> string option
 val dom_select_all_text : unit -> unit
 val dom_clear_text_selection : unit -> unit
 val dom_root : unit -> el

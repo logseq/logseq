@@ -1,7 +1,7 @@
 #import <AppKit/AppKit.h>
 #include <assert.h>
 
-extern void logseq_popup_text_menu(void *, double, double, CFStringRef, void *);
+extern int logseq_popup_text_menu(void *, double, double, CFStringRef, void *);
 
 int main(void) {
   @autoreleasepool {
@@ -42,13 +42,14 @@ int main(void) {
         assert([text writeSelectionToPasteboard:board types:text.writablePasteboardTypes]);
         assert([[board stringForType:NSPasteboardTypeString] isEqualToString:sample]);
         [board releaseGlobally];
+        if (tracked == 0) [text copy:nil];
         tracked++;
         dispatch_async(dispatch_get_main_queue(), ^{ [menu cancelTracking]; });
       }];
-    logseq_popup_text_menu((__bridge void *)window, 110., 130., (__bridge CFStringRef)sample, NULL);
-    assert(tracked == 1 && window.firstResponder == previous);
-    logseq_popup_text_menu((__bridge void *)window, 110., 130., (__bridge CFStringRef)sample, (__bridge void *)edit);
+    int copy = logseq_popup_text_menu((__bridge void *)window, 110., 130., (__bridge CFStringRef)sample, NULL);
+    assert(copy && tracked == 1 && window.firstResponder == previous);
+    copy = logseq_popup_text_menu((__bridge void *)window, 110., 130., (__bridge CFStringRef)sample, (__bridge void *)edit);
     [notifications removeObserver:observer];
-    assert(tracked == 2 && window.firstResponder == previous);
+    assert(!copy && tracked == 2 && window.firstResponder == previous);
   }
 }
