@@ -1088,9 +1088,19 @@ let pv_cancel_hide () =
       pv_hide_id := None
   | None -> ()
 
+let preview_editing () =
+  match Editor_state.editing () with
+  | Some e -> e.Editor_state.scope = "preview"
+  | None -> false
+
 let close_pv st =
   pv_cancel_show ();
   pv_cancel_hide ();
+  (match Editor_state.editing () with
+   | Some e when e.Editor_state.scope = "preview" ->
+       Editor_actions.exit_edit ~select:false
+   | _ -> ());
+  ignore (S.consume_preview_edit_exit ());
   S.close_pv st
 
 let preview_row_extras ~open_in_sidebar ~render_references context counts : Tree.row_extras =
@@ -1144,7 +1154,8 @@ let pv_open st (wrap : Ui_services.el) =
           Js.Promise.resolve ()))
 
 let pv_track st (el : Ui_services.el) =
-  if el.Ui_services.closest ".ls-preview-popup" <> None then (
+  if el.Ui_services.closest ".ls-preview-popup" <> None
+     || preview_editing () then (
     pv_cancel_show ();
     pv_cancel_hide ())
   else
@@ -1183,6 +1194,18 @@ let pv_popover (st : S.t) (p : S.pv) : t =
   let block_preview = match content.S.pc_page with
     | Some page -> content.S.pc_root_uuid <> page.Model.page_uuid
     | None -> false in
+  let library = match content.S.pc_page with
+    | Some page -> page.Model.page_is_library
+    | None -> false in
+  let focused_root = if block_preview then content.S.pc_root_uuid else None in
+  let blocks_s = Signal.state context.Lui_ui.ui_scheduler content.S.pc_blocks in
+  let unregister =
+    Editor_state.register_block_source ~scope:"preview" ~kind:Editor_state.Outliner
+      ?focused_root ~page_is_library:library
+      ~publish_blocks:(fun next -> Runtime.signal_set blocks_s next)
+      (fun () -> Runtime.signal_get blocks_s)
+  in
+  Signal.on_dispose context.Lui_ui.ui_scope unregister;
   let extras = preview_row_extras context
     (Option.value content.S.pc_ref_counts ~default:[])
     ~open_in_sidebar:(fun uuid ->
@@ -1202,7 +1225,13 @@ let pv_popover (st : S.t) (p : S.pv) : t =
         ~border_color:"hsl(var(--border))" ~border_width:1
         ~corner_radius:6
         ~style_class:"ui__popover-content ls-preview-popup"
-        ~on_dismiss:(fun _ -> close_pv st)
+        ~data_attrs:[ ("data-dismiss-on-escape", "false") ]
+        ~on_dismiss:(fun _ ->
+          match Editor_state.editing () with
+          | Some e when e.Editor_state.scope = "preview" ->
+              Editor_actions.exit_edit ~select:false
+          | _ ->
+              if S.consume_preview_edit_exit () then () else close_pv st)
     [ Ui_components.with_props
         [Ui_components.Prop.padding_left 28; Ui_components.Prop.padding_bottom 64;
          Ui_components.Prop.font_weight 500]
@@ -1246,23 +1275,22 @@ let pv_popover (st : S.t) (p : S.pv) : t =
                 ~data_attrs:[ ("style", "overflow:hidden") ]
                 [ column ~key:"pvbi"
                     ~style_class:"page-blocks-inner"
-                    (List.map
-                       (Tree.block_row ~scope:"preview" ~editable:false ~extras)
-                       content.S.pc_blocks
-                     @ [ (* cljs page-preview-content mounts the real
-                            page-cp, which carries add-button *)
-                         Add_button.el ~scope:"preview"
-                           ~previous_blank:(reactive
-                             (Add_button.previous_blank ~scope:"preview" content.S.pc_blocks)
-                             (Editor_state.collapse_sig ()))
-                           ~library:(match content.S.pc_page with
-                             | Some page -> page.Model.page_is_library
-                             | None -> false)
-                           ?puuid:content.S.pc_root_uuid
-                           ~flags:(fun ctx ->
-                             Signal.constant ctx.Lui_ui.ui_scheduler
-                               (content.S.pc_blocks <> [], false)) ()
-                       ])
+                    ~data_attrs:[ ("data-cid", "preview") ]
+                    [ keyed ~source:(Signal.value blocks_s) ~key:Tree.block_key ~cmp:String.compare
+                        ~mount:(Tree.block_row_sig ~scope:"preview" ~library
+                          ~setup:(fun _ source -> source, extras))
+                    ; (* cljs page-preview-content mounts the real
+                         page-cp, which carries add-button *)
+                      Add_button.el ~scope:"preview"
+                        ~previous_blank:(reactive
+                          (Add_button.previous_blank ~scope:"preview")
+                          (Signal.value blocks_s) (Editor_state.collapse_sig ()))
+                        ~library
+                        ?puuid:content.S.pc_root_uuid
+                        ~flags:(fun ctx -> Logseq_el.own ctx
+                          (Signal.map (fun blocks -> blocks <> [], false)
+                            (Signal.value blocks_s))) ()
+                    ]
                 ]
             ]
         ])])))
@@ -1478,6 +1506,17 @@ let handle_keydown (st : S.t) (ev : Ui_services.ev) =
          | _ -> close_cm st);
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ()
+    | Some "Escape" when (S.get st).S.pv <> None ->
+        (match Editor_state.editing () with
+         | Some e when e.Editor_state.scope = "preview" -> ()
+         | _ ->
+             if S.consume_preview_edit_exit () then (
+               ev.Ui_services.prevent_default ();
+               ev.Ui_services.stop_immediate ())
+             else (
+               close_pv st;
+               ev.Ui_services.prevent_default ();
+               ev.Ui_services.stop_immediate ()))
     | _ -> ()
 ;;
 
