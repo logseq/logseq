@@ -19,6 +19,7 @@ let t = Sidebar_state.t
 (* Navigation and authored pages share the same icon and text columns. *)
 let sidebar_link_font_size = "var(--lx-sidebar-item-size, 0.8125rem)"
 let sidebar_text = "var(--ls-left-sidebar-text-color)"
+let sidebar_heading = "var(--ls-left-sidebar-heading-color)"
 let sidebar_current = "var(--ls-left-sidebar-current-background)"
 let sidebar_strong = "var(--ls-left-sidebar-current-color)"
 let sidebar_hover = "var(--ls-left-sidebar-hover-background)"
@@ -608,7 +609,7 @@ let nav_group ms st =
             ?on_pointer_leave:(if native then Some (fun () -> Runtime.signal_set hovered false) else None)
             ~style_class:"hd non-collapsable"
             [ text ~margin_left:sidebar_padding ~font_size:"0.75rem" ~line_height:"1rem"
-                ~font_weight:500 ~foreground:sidebar_text
+                ~font_weight:500 ~foreground:sidebar_heading
                 ~value:(t "sidebar.left/navigations") []
             ; show_edit (sidebar_focus (button ~key:"nav-more" ~style_class:"as-edit" ~foreground:sidebar_text
                 ~accessibility_identifier:"nav-edit-trigger"
@@ -935,7 +936,7 @@ let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_c
                (button ~key:(key ^ "-hd") ~variant:`ghost ~text:"" ~label
                   ~main:`start ~cross:`center ~gap:2 ~height:28 ~corner_radius:6
                   ~border_width:0 ~padding:0 ~background:"var(--left-sidebar-bg-color)"
-                  ~foreground:sidebar_text ~style_class:"hd"
+                  ~foreground:sidebar_heading ~style_class:"hd"
                   ~data_attrs:(reactive (fun c ->
                     ["aria-expanded", string_of_bool (not c); "data-tooltip", ""]) collapsed)
                   ~on_press:(fun _ -> Sidebar_state.toggle_group_collapsed st class_)
@@ -1111,16 +1112,14 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
            otherwise falls back to this button's required aria-label,
            and master shows no tooltip on the selector *)
         [ Ui_components.with_props
-            [ Ui_components.Prop.position `relative
-            ; Ui_components.Prop.overflow `hidden
-            ; Ui_components.Prop.padding_right 16
-            ; Ui_components.Prop.hover_background sidebar_hover
-            ; Ui_components.Prop.hover_foreground sidebar_strong
-            ; Ui_components.Prop.pressed_opacity 0.7 ]
+            (Ui_components.Prop.position `relative
+             :: Ui_components.Prop.overflow `hidden
+             :: Ui_components.Prop.padding_right 16
+             :: Ui_components.Prop.pressed_opacity 0.7
+             :: sidebar_row_style ~active:false)
             (sidebar_focus (Ui_components.button ~text:"" ~key:"gsel-a" ~accessibility_identifier:"graph-selector"
                ~variant:`ghost ~grow:1. ~height:32 ~gap:8
                ~label:(t "graph.switch/select-prompt")
-               ~foreground:sidebar_strong
                ~main:`start ~cross:`center
                ~padding_horizontal:4 ~padding_vertical:4 ~corner_radius:6
                ~style_class:"item"
@@ -1154,8 +1153,6 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
                       ; Ui_components.Prop.min_width 0 ]
                       (text ~key:"gsel-n"
                           ~white_space:`nowrap ~text_overflow:`ellipsis
-                          ~font_weight:500 ~font_size:sidebar_link_font_size
-                          ~line_height:"1rem"
                           ~value:(reactive name_of ms) ~grow:1. [])
                   ; Ui_components.with_props
                           [ Ui_components.Prop.position `absolute
