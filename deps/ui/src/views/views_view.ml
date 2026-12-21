@@ -177,8 +177,8 @@ let body_el ?(equal=body_eq) inst : t =
     ]
 
 let reference_section_visible (s : V.vstate) =
-  Wr.has_rows s.V.data
-  || (s.V.data <> Wr.VEmpty && s.V.view_error = None
+  Wr.has_rows s.V.data || s.V.view_error <> None
+  || (s.V.data <> Wr.VEmpty
       && (s.V.filters <> [] || s.V.input <> ""
           || s.V.ref_includes <> [] || s.V.ref_excludes <> []))
 
@@ -695,17 +695,27 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           match !blocks_ready, !columns_ready with
           | Some (blocks, collapse), Some (all_props, asset_class, columns)
               ->
-              commit_watch ();
-              finish (fun s ->
-                let table_offset = Option.map (fun _ -> table_offset) table_rows in
-                let data, edited_row = V.reconcile_table_order s ~table_offset data in
-                { s with V.data; edited_row; blocks; columns; asset_class; all_props
-                ; table_offset
-                ; props_loaded = state.V.props_loaded
-                                 || (table_rows = None && not (ref_kind inst))
-                ; loading = false; view_error = None
-                ; items_count; fetch_limit = limit; ref_pages_count; query_idents })
-                collapse
+              let targets = List.concat_map (fun (clause : V.filter_clause) ->
+                if List.exists (fun c -> c.V.c_id = clause.c_prop && V.node_property c) columns
+                then Option.fold ~none:[] ~some:(wire_references []) clause.c_val
+                else []) state.V.filters
+                |> List.filter_map (fun uuid ->
+                  Option.bind (Hashtbl.find_opt blocks uuid) (fun block ->
+                    Option.map (fun title -> uuid, title) (W.map_get_string block "block/title"))) in
+              Db.pull_node_labels ~on_error targets (fun node_filter_labels ->
+                if fresh () then begin
+                  commit_watch ();
+                  finish (fun s ->
+                    let table_offset = Option.map (fun _ -> table_offset) table_rows in
+                    let data, edited_row = V.reconcile_table_order s ~table_offset data in
+                    { s with V.data; edited_row; blocks; columns; asset_class; all_props
+                    ; table_offset; node_filter_labels
+                    ; props_loaded = state.V.props_loaded
+                                     || (table_rows = None && not (ref_kind inst))
+                    ; loading = false; view_error = None
+                    ; items_count; fetch_limit = limit; ref_pages_count; query_idents })
+                    collapse
+                end)
           | _ -> ()
         in
         let finally =

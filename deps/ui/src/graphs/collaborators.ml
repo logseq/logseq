@@ -142,15 +142,11 @@ let initials name =
   let s = String.trim name in
   if s = "" then ""
   else
-    let first = String.get_utf_8_uchar s 0 in
-    let width = Uchar.utf_decode_length first in
-    let latin_or_digit = match s.[0] with
-      | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> true
-      | _ -> false in
-    let width =
-      if latin_or_digit && width < String.length s then
-        width + Uchar.utf_decode_length (String.get_utf_8_uchar s width)
-      else width in
+    let next = Edit_model.next_caret_off Editor_state.edit_units s in
+    let first = next 0 in
+    let width = match s.[0] with
+      | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> next first
+      | _ -> first in
     String.uppercase_ascii (String.sub s 0 width)
 
 (* cljs email-util defaults to masking unless the graph opts out. *)

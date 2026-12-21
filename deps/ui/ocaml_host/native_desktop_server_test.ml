@@ -18,6 +18,8 @@ let option_bind value fn =
 
 let last_insert_dry_run = ref None
 
+let unexpected_lifecycle _ = failwith "Unexpected lifecycle request"
+
 let fake_invoke method_name args =
   match method_name with
   | "list_pages" ->
@@ -30,6 +32,10 @@ let fake_invoke method_name args =
            , (if Array.length args > 0 then args.(0) else Js.Json.JNull)
            ; "blocks", Js.Json.JArray [||]
            ])
+  | "show_msg" | "close_msg" | "get_state_from_store"
+  | "get_current_graph" | "get_user_configs" | "get_app_info" | "get_info"
+  | "check_current_is_db_graph" | "insert_block" | "datascript_query" | "q" ->
+      Ok (Js.Json.JArray [| Js.Json.JString method_name; Js.Json.JArray args |])
   | "search" -> Ok (Js.Json.JArray [||])
   | "upsert_nodes" | "move_blocks" ->
       Ok (Js.Json.JObject [ "moved", Js.Json.JBoolean false ])
@@ -70,7 +76,7 @@ let test_method_mapping () =
      Native_api_dispatcher.invoke fake_invoke ~method_:"logseq.cli.getPageData"
        ~args:(Js.Json.JArray [| Js.Json.JString "Page" |])
    with
-   | Ok (Js.Json.JObject fields) ->
+   | Ok (`Json (Js.Json.JObject fields)) ->
        check
          (Native_json.field "name" (Js.Json.JObject fields) = Some (Js.Json.JString "Page"))
          "dispatcher did not pass positional args"
@@ -175,7 +181,7 @@ let test_server_control () =
   Unix.putenv "LOGSEQ_SERVER_CONFIG" path;
   Native_server_config.save ~path
     { Native_server_config.default with port = 0; autostart = false };
-  let control = Native_server_control.init fake_invoke in
+  let control = Native_server_control.init ~lifecycle:unexpected_lifecycle fake_invoke in
   check
     ((Native_server_control.get_state control).server_status = "stopped")
     "server control did not begin stopped";
@@ -589,7 +595,9 @@ let http_request ~port ~meth ~path ?(headers = []) ?(body = "") ?content_length 
   { status; headers; body }
 
 let test_http_integration () =
-  let server = Native_desktop_server.create fake_invoke in
+  let actions = Atomic.make [] in
+  let lifecycle action = Atomic.set actions (action :: Atomic.get actions) in
+  let server = Native_desktop_server.create ~lifecycle fake_invoke in
   let config =
     { Native_server_config.default with
       port = 0; tokens = [ { Native_server_config.server_token_name = "test"; server_token_value = "token" } ]; mcp_enabled = true
@@ -629,39 +637,74 @@ let test_http_integration () =
           check
             (response_header oversized "access-control-allow-origin" = Some "*")
             "oversized /api response omitted CORS allow-origin";
-          let authorized =
+          let request_api body =
             http_request ~port ~meth:"POST" ~path:"/api"
-              ~headers:
-                [ "Content-Type", "application/json"
-                ; "Authorization", "Bearer token"
-                ]
-              ~body:{|{"method":"logseq.cli.listPages","args":[{}]}|} ()
+              ~headers:[ "Content-Type", "application/json"; "Authorization", "Bearer token" ]
+              ~body:(Yojson.Safe.to_string (`Assoc body)) () in
+          let method_field = "method", `String "logseq.App.getCurrentGraph" in
+          check ((request_api [method_field]).status = 200) "omitted args should mean zero arguments";
+          check ((request_api [method_field; "args", `Null]).status = 400) "null args should be invalid";
+          let api method_ args =
+            request_api ["method", `String method_; "args", `List args] in
+          let result method_ args =
+            let response = api method_ args in
+            check (response.status = 200) "%s returned %d: %s" method_ response.status response.body;
+            Yojson.Safe.from_string response.body in
+          let denied = http_request ~port ~meth:"POST" ~path:"/api"
+            ~body:{|{"method":"logseq.App.quit"}|} () in
+          check (denied.status = 401) "quit must require authentication";
+          check ((api "logseq.App.relaunch" [`Bool true]).status = 400)
+            "relaunch must reject extra arguments";
+          check ((api "logseq.UI.quit" []).status = 500) "UI.quit is not an app command";
+          check ((api "logseq.App.plugin.quit" []).status = 500) "nested names must not quit";
+          check (Atomic.get actions = []) "invalid requests changed app lifecycle";
+          let verify_action response expected =
+            check (response.status = 200 && response.body = "null")
+              "lifecycle request returned %d: %s" response.status response.body;
+            (* The connection may close before the callback runs. *)
+            let deadline = Unix.gettimeofday () +. 2. in
+            while Atomic.get actions <> expected && Unix.gettimeofday () < deadline do
+              Thread.delay 0.005
+            done;
+            check (Atomic.get actions = expected) "wrong lifecycle action"
           in
-          check (authorized.status = 200) "authenticated /api status was %d" authorized.status;
-          check
-            (try ignore (Str.search_forward (Str.regexp_string "fake-page") authorized.body 0); true
-             with Not_found -> false)
-            "/api response did not include fake page: %s" authorized.body;
+          verify_action (request_api ["method", `String "logseq.App.relaunch"]) [`Relaunch];
+          verify_action (api "logseq.App.quit" []) [`Quit; `Relaunch];
+          check (result "logseq.cli.listPages" [`Assoc []] = `List [`Assoc ["name", `String "fake-page"]])
+            "listPages did not return the expected page";
+          List.iter (fun (method_, leaf, args) ->
+            check (result method_ args = `List [`String leaf; `List args])
+              "%s did not forward the expected SDK name and arguments" method_)
+            [ "logseq.App.getCurrentGraph", "get_current_graph", []
+            ; "logseq.App.getStateFromStore", "get_state_from_store", [`String "ui/theme"]
+            ; "logseq.App.getAppInfo", "get_app_info", []
+            ; "logseq.App.getInfo", "get_info", [`String "version"]
+            ; "logseq.App.checkCurrentIsDBGraph", "check_current_is_db_graph", []
+            ; "logseq.App.getUserConfigs", "get_user_configs", []
+            ; "logseq.Editor.insertBlock", "insert_block",
+              [`String "00000000-0000-0000-0000-000000000000"; `String "Hello λ"; `Assoc ["sibling", `Bool true]]
+            ; "logseq.DB.datascriptQuery", "datascript_query", [`String "[:find ?e :where [?e :block/title]]"]
+            ; "logseq.UI.showMsg", "show_msg", [`String "Hello"]
+            ; "logseq.UI.closeMsg", "close_msg", [`String "key"]
+            ; "logseq.DB.q", "q", [`String "(page \"Task\")"]
+            ];
+          check (result "logseq.Editor.search" [`String "Task"] = `List [])
+            "Editor and App should share search";
+          last_insert_dry_run := None;
+          ignore (result "logseq.cli.insertBlockTree" [`Assoc []; `Assoc ["dry-run", `Bool true]]);
+          check (!last_insert_dry_run = Some true) "HTTP insertBlockTree dropped dry-run";
           Native_desktop_server.update_config server { config with tokens = [] };
-          let revoked =
-            http_request ~port ~meth:"POST" ~path:"/api"
-              ~headers:
-                [ "Content-Type", "application/json"
-                ; "Authorization", "Bearer token"
-                ]
-              ~body:{|{"method":"logseq.cli.listPages","args":[{}]}|} ()
-          in
+          let revoked = api "logseq.cli.listPages" [`Assoc []] in
           check (revoked.status = 401) "deleted bearer token retained /api access";
           Native_desktop_server.update_config server config;
-          let unknown =
-            http_request ~port ~meth:"POST" ~path:"/api"
-              ~headers:
-                [ "Content-Type", "application/json"
-                ; "Authorization", "Bearer token"
-                ]
-              ~body:{|{"method":"logseq.cli.unknownMethod","args":[]}|} ()
-          in
-          check (unknown.status = 500) "unknown /api method status was %d" unknown.status;
+          List.iter (fun method_ ->
+            let response = api method_ [] in
+            check (response.status = 500 &&
+              string_value (assoc "error" (Yojson.Safe.from_string response.body))
+                = Some ("Unknown desktop API method: " ^ method_))
+              "Expected unknown method for %s, got %s" method_ response.body)
+            [ "logseq.App.queryElementRect"; "logseq.Editor.queryElementById"
+            ; "logseq.App.registerPluginUiItem"; "logseq.UI.checkSlotValid"; "logseq.Unknown.showMsg"; "logseq.cli.unknownMethod" ];
           let initialize =
             http_request ~port ~meth:"POST" ~path:"/mcp"
               ~headers:
@@ -711,7 +754,7 @@ let test_http_integration () =
 
 
 let test_mcp_disabled () =
-  let server = Native_desktop_server.create fake_invoke in
+  let server = Native_desktop_server.create ~lifecycle:unexpected_lifecycle fake_invoke in
   let config =
     { Native_server_config.default with
       port = 0; tokens = [ { Native_server_config.server_token_name = "test"; server_token_value = "token" } ]; mcp_enabled = false
@@ -741,6 +784,31 @@ let test_mcp_disabled () =
           check (mcp.status = 404) "disabled /mcp status was %d" mcp.status);
   pass "API-only mode disables MCP route"
 
+let test_port_in_use () =
+  let holder = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Fun.protect
+    ~finally:(fun () -> Unix.close holder)
+    (fun () ->
+      Unix.bind holder (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+      Unix.listen holder 1;
+      let port =
+        match Unix.getsockname holder with
+        | Unix.ADDR_INET (_, port) -> port
+        | _ -> failwith "holder socket has no port"
+      in
+      let server = Native_desktop_server.create ~lifecycle:unexpected_lifecycle fake_invoke in
+      let config = { Native_server_config.default with host = "127.0.0.1"; port } in
+      match Native_desktop_server.start server config with
+      | Ok _ ->
+          Native_desktop_server.stop server;
+          failwith "server started on a port that is already in use"
+      | Error error ->
+          let expected =
+            Printf.sprintf "127.0.0.1:%d: %s" port (Unix.error_message Unix.EADDRINUSE)
+          in
+          check (error = expected) "port-in-use error was %S, expected %S" error expected);
+  pass "port-in-use error names the address"
+
 let () =
   test_method_mapping ();
   test_config ();
@@ -748,4 +816,5 @@ let () =
   test_mcp_transport ();
   test_http_integration ();
   test_mcp_disabled ();
+  test_port_in_use ();
   print_endline "native_desktop_server_test: all tests passed"

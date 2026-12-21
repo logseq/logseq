@@ -62,13 +62,6 @@ let distinct_by = Common_util.distinct_by
 
 let distinct xs = distinct_by Fun.id xs
 
-(* cljs string/capitalize — first char upper, rest lower *)
-let string_capitalize (s : string) : string =
-  if s = "" then s
-  else
-    Unicode.uppercase (String.sub s 0 1)
-    ^ Unicode.lowercase (String.sub s 1 (String.length s - 1))
-
 (* cljs (name kw) — after last "/" ; for strings the string itself *)
 let name_of_kw (s : string) : string =
   match String.rindex_opt s '/' with
@@ -1189,7 +1182,7 @@ let build_pages_and_blocks_tx (pabs : pab list)
                 | Some t -> t
                 | None ->
                     (match BM.string_attr pab.page.bm "block/name" with
-                     | Some n -> String (string_capitalize n)
+                     | Some n -> String (Unicode.capitalize n)
                      | None -> String "") )
             ; ( "block/name"
               , match BM.attr_value pab.page.bm "block/name" with

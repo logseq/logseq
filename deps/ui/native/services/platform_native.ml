@@ -315,6 +315,8 @@ let local_storage_get k =
 let unmigrated_legacy_tokens () =
   List.exists (Hashtbl.mem ls) auth_token_keys
 
+(* Headless hosts have no display clock. The window installs its live preference. *)
+let reduced_motion = ref (fun () -> true)
 let preferences_changed = ref (fun () -> ())
 
 let update_preferences update =
@@ -974,6 +976,7 @@ let install_ui_services ~paints_caret ~assert_owner ~request_flush ~dom ~timers 
         ; resource_url
         ; paints_caret = (fun () -> paints_caret)
         ; component_menus = (fun () -> is_mac () && Sys.getenv_opt "LOGSEQ_NATIVE_MENUS" = Some "1")
+        ; reduced_motion = (fun () -> !reduced_motion ())
         ; css_animations = (fun () -> false)
         }
     ; dom

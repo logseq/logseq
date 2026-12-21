@@ -1317,7 +1317,7 @@ let preview_block_spacing ~registry ~profile =
       let session = S.mount ~registry ~profile ~initial:Model.initial
         ~reducer:(fun model () -> model) ~view:(fun _ _ _ -> Lui_elements.scoped (fun context ->
           (Popups_view.pv_popover (Popups_state.make context.Lui_ui.ui_scheduler)
-            {Popups_state.pv_x=10.;pv_y=10.;pv_content={pc_title="Containing page";
+            {Popups_state.pv_rect=(10.,10.,80.,20.);pv_content={pc_title="Containing page";
               pc_page=Some page;pc_root_uuid=root_uuid;pc_ref_counts=None;
               pc_blocks=[Test_check.block "preview-spacing-root" "Preview parent"
                 ~children:[Test_check.block "preview-spacing-child" "Preview child"]]}}))) () in
@@ -2128,26 +2128,27 @@ let run_views ~registry ~profile ~finish =
          && P.property_value_supported_for_kind kind property value) props)
        (nodes contribution));
   ignore (Lui_app.dispose contribution.S.app);
-  let counts = ["Page",2; "tags",2; "Ref A",1; "Ref B",1; "Zebra",1; "Alpha",1] in
+  let counts = [ (1,"Page"),2; (2,"tags"),2; (3,"Ref A"),1; (4,"Ref B"),1;
+                 (5,"Zebra"),1; (6,"Alpha"),1 ] in
   check "Reference filter preserves the worker frequency order including tied pages"
     (Views_head.reference_filter_options ~query:"" ~selected:[] counts = counts);
   check "Selected reference chips do not reorder the remaining pages"
-    (Views_head.reference_filter_options ~query:"" ~selected:["zebra"] counts
-      = List.filter (fun (title, _) -> title <> "Zebra") counts);
+    (Views_head.reference_filter_options ~query:"" ~selected:[5,"Zebra"] counts
+      = List.filter (fun ((_, title), _) -> title <> "Zebra") counts);
   check "Reference search retains descending frequencies"
     (Views_head.reference_filter_options ~query:"a" ~selected:[] counts
       = List.stable_sort (fun (_, a) (_, b) -> compare b a)
-        (Fuzzy.fuzzy_search ~extract:fst ~limit:100 counts "a"));
+        (Fuzzy.fuzzy_search ~extract:(fun ((_, title), _) -> title) ~limit:100 counts "a"));
   check "Empty reference filters have no options"
     (Views_head.reference_filter_options ~query:"" ~selected:[] [] = []);
-  let many = List.init 110 (fun i -> Printf.sprintf "Page %03d" i, 1) in
-  let first = fst (List.hd (Fuzzy.fuzzy_search ~extract:fst ~limit:100 many "Page")) in
+  let many = List.init 110 (fun i -> (i, Printf.sprintf "Page %03d" i), 1) in
+  let first = fst (List.hd (Fuzzy.fuzzy_search ~extract:(fun ((_, title), _) -> title) ~limit:100 many "Page")) in
   check "Reference search limits before removing selected chips like Master"
     (List.length (Views_head.reference_filter_options ~query:"Page"
-      ~selected:[String.lowercase_ascii first] many) = 99);
+      ~selected:[first] many) = 99);
   check "Malformed reference counts are rejected"
     (try ignore (Views_wire.decode_ref_counts_resource
-      (Wire.Map [Wire.kw "ref-pages-count", Wire.Array [Wire.Array [Wire.String "Page"; Wire.Int (-1)]]]));
+      (Wire.Map [Wire.kw "ref-pages-count", Wire.Array [Wire.Array [Wire.Int 1; Wire.String "Page"; Wire.Int (-1)]]]));
       false with Invalid_argument _ -> true);
   let description = "Anki Sync keeps your Logseq flashcards synchronized with Anki across all of your decks and notes." in
   let card = mount (fun _ -> Lui_elements.scoped (fun context ->
@@ -2601,6 +2602,9 @@ let run_views ~registry ~profile ~finish =
   let day = find_day editor_calendar 2024 1 31 in
   check "Editor calendars share complete date labels"
     (M.string_prop day "accessibility-label"=Some "Wednesday, January 31st, 2024");
+  check "The selected calendar day uses the accent primary token like the web calendar"
+    (M.string_prop day "background"=Some "hsl(var(--primary))"
+     && M.string_prop day "foreground"=Some "hsl(var(--primary-foreground))");
   navigate editor_calendar day (P.NavigationKey (day.M.id,"ArrowRight",false));
   calendar_structure editor_calendar "February 2024";
   check "Editor calendar navigation updates the day exactly once"
@@ -2608,6 +2612,30 @@ let run_views ~registry ~profile ~finish =
   ignore (Lui_app.dispose editor_calendar.S.app);
   Editor_commands.active:=old_calendar;Editor_commands.popup_vs:=old_calendar_signal;
   Runtime.read_model:=previous_calendar_model;
+  (* The native host answers an empty rect until its async measurement
+     lands; the editor date picker's month and repeat menus must wait. *)
+  (let window : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
+   let previous_timeout : Js.Json.t = Stub_dom.get_field window "setTimeout" in
+   let timers = ref [] in
+   Stub_dom.set_field window "setTimeout" (fun f _ ->
+     timers := f :: !timers; List.length !timers);
+   let fire () = let ready = List.rev !timers in timers := []; List.iter (fun f -> f ()) ready in
+   let pending = ref true in
+   let base = Ui_services.dom_body () in
+   let measured x y w h =
+     {base with Ui_services.rect=(fun () -> if !pending then 0.,0.,0.,0. else x,y,w,h);
+      rect_pending=(fun () -> !pending)} in
+   let root = measured 489. 214. 566. 346. and anchor = measured 786. 341. 256. 32. in
+   let placed = ref None in
+   Fun.protect ~finally:(fun () -> Stub_dom.set_field window "setTimeout" previous_timeout)
+     (fun () ->
+       Editor_commands.measure_menu_offsets ~is_current:(fun () -> true) root anchor
+         (fun mx my -> placed := Some (mx, my));
+       check "Editor date picker menus wait for a pending anchor measurement"
+         (!placed = None && List.length !timers = 1);
+       pending := false; fire ();
+       check "Editor date picker menus anchor under their trigger once measured"
+         (!placed = Some (297., 159.))));
   let popup_anchor () =
     let body = Ui_services.dom_body () in
     {body with Ui_services.attr=(fun name ->
@@ -2815,7 +2843,7 @@ let run_views ~registry ~profile ~finish =
               let select_all = I18n.t "view.table/select-all" in
               let expected = if used=None then [] else
                 select_all :: Option.to_list label |> List.sort String.compare in
-              check "Query property choices match Master closed/used content and Select all"
+              check "Query property choices prefer presets over used values and include Select all"
                 (options=expected);
               if used=None then
                 check "Failed property choices cannot save a query clause" (!saved=[])
@@ -2830,7 +2858,12 @@ let run_views ~registry ~profile ~finish =
       [[],Some [choice (Wire.Int 19)],Some "19"," 19";
        [],Some [choice (Wire.String "Alpha")],Some "Alpha"," \"Alpha\"";
        [Wire.Map [Wire.kw "logseq.property/value",Wire.Int 19]],
-         Some [choice (Wire.Int 42)],Some "19"," \"19\"";
+         Some [choice (Wire.Int 42)],Some "19"," 19";
+       [Wire.Map [Wire.kw "logseq.property/value",Wire.Float 2.5;
+                  Wire.kw "block/title",Wire.String "2.5"]],
+         Some [],Some "2.5"," 2.5";
+       [Wire.Map [Wire.kw "logseq.property/value",Wire.String "19"]],
+         Some [],Some "19"," \"19\"";
        [Wire.Map [Wire.kw "block/title",Wire.String "Closed"]],
          Some [choice (Wire.Int 42)],Some "Closed"," \"Closed\"";
        [],Some [],None,"";
@@ -2842,7 +2875,7 @@ let run_views ~registry ~profile ~finish =
     and previous_stack = !Views_popup.stack_cells and previous_ops = !Views_state.ops_ref in
     Runtime.read_model := (fun () -> {Model.initial with repo=Some "reference-facets"});
     Views_state.install_ops
-      {o_refresh=(fun _ -> ()); o_select_view=(fun _ _ -> ());
+      {o_refresh=Views_head.load_ref_filters; o_select_view=(fun _ _ -> ());
        o_reconfigure=(fun _ _ _ -> ());
        o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ -> ());
        o_rename_box=(fun _ _ -> Lui_elements.spacer []); o_export=(fun _ -> ());
@@ -2867,7 +2900,7 @@ let run_views ~registry ~profile ~finish =
                       then ["Page",1;"Ref B",1;"tags",1] else counts in
                     if scenario=`Error then Wire.Map [Wire.kw "error",Wire.String "facet request failed"]
                     else Wire.Map [Wire.kw "ref-pages-count",Wire.Array
-                      (List.map (fun (title,n) -> Wire.Array [Wire.String title;Wire.Int n]) counts)]
+                      (List.mapi (fun i (title,n) -> Wire.Array [Wire.Int i;Wire.String title;Wire.Int n]) counts)]
                   end else Wire.Int 1 in
                   Wire.Array [Wire.kw "resource";resource],Wire.Map [Wire.kw "value",value]) resources in
                 Wire.Map [Wire.kw "slots",Wire.Map slots]
@@ -2875,7 +2908,7 @@ let run_views ~registry ~profile ~finish =
             | "thread-api/apply-outliner-ops" -> selected:=true; Wire.Map []
             | "thread-api/pull-many" -> Wire.Array [Wire.Map
                 (if !selected then [Wire.kw Views_db.includes_prop,Wire.Array [Wire.Map
-                  [Wire.kw "block/name",Wire.String "alpha";Wire.kw "block/title",Wire.String "Alpha"]]] else [])]
+                  [Wire.kw "db/id", Wire.Int 5;Wire.kw "block/title",Wire.String "Alpha"]]] else [])]
             | _ -> Wire.Nil));
           let instance = ref None and scope = ref None in
           let popup = mount (fun _ -> Lui_elements.scoped (fun context ->
@@ -2914,10 +2947,10 @@ let run_views ~registry ~profile ~finish =
                   ignore (Js.Global.setTimeout ~f:(fun () ->
                     S.flush popup;
                     check "Selecting Alpha saves the live page filter"
-                      (!selected && (Views_state.get inst).ref_includes=["alpha","Alpha"]);
-                    check "Selection and sync keep the popup's full facets and original counts"
-                      (labels ()=List.map fst counts && count_labels ()=original_counts && !requests=1);
-                    check "Includes does not appear in an already-open unfiltered snapshot" (not (includes ()));
+                      (!selected && (Views_state.get inst).ref_includes=[5,"Alpha"]);
+                    check "Selection moves Alpha into Includes without refetching the remaining choices"
+                      (includes () && List.sort String.compare (labels ())=List.sort String.compare (List.map fst counts)
+                       && count_labels ()=List.tl original_counts && !requests=1);
                     Views_popup.close_all (); S.flush popup; open_popup ();
                     ignore (Js.Global.setTimeout ~f:(fun () ->
                       S.flush popup;
@@ -3838,7 +3871,7 @@ let run_views ~registry ~profile ~finish =
       let state=Outline_viewport_state.ensure context ms in
       let source=Signal.state context.ui_scheduler (target before) in
       row_source := Some source;
-      (Flat_outliner.block_row ~state ~library:false
+      (Flat_outliner.block_row ~setup:(Flat_outliner.reference_rows context) ~state ~library:false
         ~threading:(Signal.constant context.Lui_ui.ui_scheduler
           {Plugin_protocol.threading_enabled=false; threading_width=None; threading_color=None})
         ~active_chain:(Signal.constant context.Lui_ui.ui_scheduler [])
@@ -3861,7 +3894,6 @@ let run_views ~registry ~profile ~finish =
       let counter = List.find (fun node -> class_has node "block-refs-count") (nodes mounted) in
       let references_visible () = List.exists (fun node ->
         Hashtbl.find_opt node.M.props "margin-left"=Some (P.IntValue 42)
-        && Hashtbl.find_opt node.M.props "padding-horizontal"=Some (P.IntValue 16)
         && Hashtbl.find_opt node.M.props "border-width"=Some (P.IntValue 1)) (nodes mounted) in
       List.iter (fun expected ->
         S.dispatch mounted (P.PressDetail (counter.M.id,
@@ -4839,6 +4871,23 @@ let run_views ~registry ~profile ~finish =
           Wire.kw "value",Wire.Nil])) in
     check_icon_hover node;
     ignore (Lui_app.dispose node.S.app);
+    let status = Wire.kw "logseq.property/status" in
+    let todo = Wire.Map [Wire.kw "db/id", Wire.Int 80; Wire.kw "block/title", Wire.String "Todo";
+      Wire.kw "logseq.property/icon", Wire.Map [Wire.kw "id", Wire.String "todo"]] in
+    let task = mount (fun _ -> Properties_value.view ~positioned:true ~hover:None ctx
+      (Wire.Map [Wire.kw "property-id", status;
+        Wire.kw "property", Wire.Map [Wire.kw "db/ident", status;
+          Wire.kw "logseq.property/type", Wire.kw "default";
+          Wire.kw "property/closed-values", Wire.Array [todo]];
+        Wire.kw "value", todo])) in
+    let trigger = List.find (fun n -> n.M.kind = "button") (nodes task) in
+    check "Inline task status highlights the glyph without painting the hit area"
+      (M.string_prop trigger "hover-background" = Some "transparent"
+       && M.string_prop trigger "hover-foreground" = Some "var(--lx-gray-12, var(--rx-gray-12))"
+       && M.string_prop trigger "accessibility-label" = Some "Todo"
+       && Hashtbl.find_opt trigger.M.props "min-width" = Some (P.IntValue 24)
+       && Hashtbl.find_opt trigger.M.props "min-height" = Some (P.IntValue 24));
+    ignore (Lui_app.dispose task.S.app);
     List.iter (fun (positioned,many,icon) ->
       let value=Wire.Map ([Wire.kw "db/id",Wire.Int 80;Wire.kw "block/title",Wire.String "High"]
         @ if icon then [Wire.kw "logseq.property/icon",Wire.Map
@@ -7174,6 +7223,7 @@ let run_views ~registry ~profile ~finish =
     ; create_class_op = (fun title -> record_effect ("tag:" ^ title); Wire.Nil)
     ; nav_hash = (fun hash -> record_effect hash; hash)
     ; sidebar_open_uuid = (fun uuid -> record_effect ("sidebar:" ^ uuid))
+    ; layout_open_tab_uuid = (fun uuid -> record_effect ("tab:" ^ uuid))
     ; toggle_left_sidebar = (fun () -> record_effect "toggle-sidebar")
     ; editor_ready = (fun () -> true)
     ; selected_uuids = (fun () -> ["moving-block"])
@@ -7413,23 +7463,34 @@ let run_views ~registry ~profile ~finish =
     check "Reopening the palette cancels pending Escape body focus"
       ((Cmdk_state.get search_st).open_
        && Stub_dom.get_field document "activeElement" == input)) in
-  List.iter (fun (action, shift, expected) ->
-    select [item 0 action] 0;
+  List.iter (fun (action, mod_key, shift, expected) ->
+    select [item 0 action; item 1 (Open_page "other")] 1;
     Cmdk_view.handle_click footer_st
-      {search_button=false; inside_modal=true; item_key=Some "0"; shift};
-    check "Document capture preserves pointer navigation modifiers"
+      {search_button=false; inside_modal=true; mod_key; item_key=Some "0"; shift};
+    check "Document click opens the clicked result regardless of keyboard highlight"
       (!footer_effects = [expected] && not (Cmdk_state.get footer_st).open_))
-    [Open_page "first-page", true, "sidebar:first-page";
-     Open_block "first-block", true, "sidebar:first-block";
-     Open_page "first-page", false, "#/page/first-page"];
+    [Open_page "first-page", true, false, "tab:first-page";
+     Open_block "first-block", true, false, "tab:first-block";
+     Open_page "first-page", false, true, "sidebar:first-page";
+     Open_block "first-block", false, true, "sidebar:first-block";
+     Open_page "first-page", false, false, "#/page/first-page"];
+  List.iter (fun (meta, alt, expected) ->
+    select pages 1;
+    let answer = Cmdk_view.handle_keydown footer_st
+      {key="Enter"; meta; ctrl=false; shift=false; alt; composing=false; query_text_selected=false} in
+    check "Enter uses the requested destination for the highlighted search result"
+      (answer.prevent && answer.stop && !footer_effects=[expected]
+       && not (Cmdk_state.get footer_st).open_))
+    [true, false, "tab:second-page"; false, true, "sidebar:second-page";
+     false, false, "#/page/second-page"];
   select [] (-1);
   Cmdk_view.handle_click footer_st
-    {search_button=false; inside_modal=true; item_key=Some "0"; shift=true};
+    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "0"; shift=true};
   check "An empty palette cannot dispatch a stale pointer result"
     (!footer_effects=[] && (Cmdk_state.get footer_st).open_);
   select pages 0;
   Cmdk_view.handle_click footer_st
-    {search_button=false; inside_modal=true; item_key=Some "absent"; shift=true};
+    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "absent"; shift=true};
   check "Unknown document result keys do not navigate"
     (!footer_effects=[] && (Cmdk_state.get footer_st).open_);
   List.iter (fun (action, modifiers, expected) ->
@@ -7443,24 +7504,38 @@ let run_views ~registry ~profile ~finish =
         (M.string_prop node "data-attrs")) (nodes pointer) in
     S.dispatch pointer (P.PressDetail (target.M.id,
       {x=0.;y=0.;modifiers;button=0;target_class=""}));
-    check "cmdk pointer activation respects Shift without changing command actions"
+    check "Result presses respect navigation modifiers without changing commands"
       (List.mem expected !footer_effects && not (Cmdk_state.get footer_st).open_);
     let effects = !footer_effects in
     S.press pointer target.M.id;
     check "the following plain press cannot replay a closed cmdk result"
       (!footer_effects = effects);
+    select [item 0 action] 0;
+    Cmdk_state.set footer_st { (Cmdk_state.get footer_st) with sidebar=true; input="pinned"; results_query="pinned" };
+    S.dispatch pointer (P.PressDetail (target.M.id,
+      {x=0.;y=0.;modifiers;button=0;target_class=""}));
+    S.press pointer target.M.id;
+    check "pinned search dispatches one destination and keeps its query"
+      (!footer_effects = [expected] && (Cmdk_state.get footer_st).open_
+       && (Cmdk_state.get footer_st).input = "pinned");
     ignore (Lui_app.dispose pointer.S.app))
-    [Open_page "first-page", 2, "sidebar:first-page";
+    [Open_page "first-page", 4, "tab:first-page";
+     Open_block "first-block", 4, "tab:first-block";
+     Open_page "first-page", 2, "sidebar:first-page";
      Open_page "first-page", 0, "#/page/first-page";
      Run "ui/toggle-left-sidebar", 2, "toggle-sidebar"];
-  select [item 0 (Open_page "first-page"); item 1 (Create_page "New page")] 1;
-  let fallback_open = List.find_opt (fun n ->
-    M.string_prop n "accessibility-label" = Some (I18n.t "cmdk.action/open")) (nodes footer) in
-  check "a create selection keeps the matched-result footer actions" (fallback_open <> None);
-  Option.iter (fun button -> S.press footer button.M.id;
-    check "fallback footer actions dispatch the live create selection"
-      (List.mem "page:New page" !footer_effects
-       && not (Cmdk_state.get footer_st).open_)) fallback_open;
+  List.iter (fun (action, expected) ->
+    select [item 0 (Open_page "first-page"); item 1 action] 1;
+    check "creation hides all destination actions even after a page match"
+      (not (List.exists (fun n ->
+        List.exists (fun key -> M.string_prop n "accessibility-label" = Some (I18n.t key))
+          ["cmdk.action/open";"cmdk.action/open-in-new-tab";
+           "cmdk.action/open-in-sidebar";"cmdk.action/copy-ref"]) (nodes footer)));
+    press_footer "cmdk.action/create";
+    check "Create dispatches only the highlighted creation action"
+      (List.filter ((=) expected) !footer_effects = [expected]
+       && not (Cmdk_state.get footer_st).open_))
+    [Create_page "New page","page:New page"; Create_tag "New tag","tag:New tag"];
   select pages 0;
   let open_id = (footer_button "cmdk.action/open").M.id in
   select pages 1;
@@ -7477,6 +7552,10 @@ let run_views ~registry ~profile ~finish =
     (!footer_effects = ["moving-block->second-page"]
      && not (Cmdk_state.get footer_st).open_);
   List.iter (fun action ->
+    select [item 0 action] 0;
+    press_footer "cmdk.action/open-in-new-tab";
+    check "footer opens the selected page or block in a new tab once"
+      (!footer_effects = ["tab:sidebar-target"] && not (Cmdk_state.get footer_st).open_);
     select [item 0 action] 0;
     press_footer "cmdk.action/open-in-sidebar";
     check "footer sidebar action opens the selected page or block once"

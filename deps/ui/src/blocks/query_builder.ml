@@ -42,7 +42,7 @@ let block_el uuid (b : Model.block) : Lui_elements.t =
       else begin
         update (fun s -> { s with tree; saving = true });
         ignore
-          ((let* op = Outliner_ops.save_block_parsed uuid dsl in
+          ((let* op = Outliner_ops.save_query_source ~advanced:false uuid dsl in
             let* result = Outliner_ops.apply_and_refresh_result [ op ] in
             (match result with None -> failwith "Query builder save requires an open graph" | Some _ -> ());
             update (fun s -> { s with saving = false });

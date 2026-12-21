@@ -99,11 +99,11 @@ let capture_scrolls st =
   let l3 = List.fold_left read l2 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating) in
   if l3 != layout then Runtime.signal_set st.layout l3
 
-let apply st (f : L.t -> L.t) =
+let apply ?(save = persist) st (f : L.t -> L.t) =
   capture_scrolls st;
   let before = (L.active (Runtime.signal_get st.layout)).L.focus in
   Runtime.signal_set st.layout (f (Runtime.signal_get st.layout));
-  persist st;
+  save st;
   (* focus-follow: a newly focused strip card scrolls itself into view *)
   let layout = Runtime.signal_get st.layout in
   let now = (L.active layout).L.focus in
@@ -157,23 +157,17 @@ let payload_of_route (r : Model.route) =
   match r with
   (* route page names are already decoded by Router.parse_path —
      decoding again breaks literal percent signs in page names *)
-  | Model.Page name -> Some (L.Page name)
+  | Model.Page name | Model.Block_zoom name -> Some (L.Page name)
   | Model.Home | Model.Journals -> Some L.Home
   | Model.Plugin_page id -> Some (L.Plugin (id, None))
   | _ -> None
 
-(* ping-pong guard: route->pane sync and pane->route navigation must not
-   re-trigger each other *)
-let navigating = ref false
-
+(* Compare actual routes and payloads. Ignoring the next update would
+   discard an unrelated navigation if a tab switch is superseded. *)
 let last_synced_route : Model.route option ref = ref None
 
 let sync_pane_from_route st (r : Model.route) =
-  if !navigating then begin
-    navigating := false;
-    last_synced_route := Some r
-  end
-  else if !last_synced_route = Some r then ()
+  if !last_synced_route = Some r then ()
   else begin
     last_synced_route := Some r;
     match payload_of_route r with
@@ -182,9 +176,9 @@ let sync_pane_from_route st (r : Model.route) =
         let mid = main_leaf_id layout in
         (match L.find_leaf_in layout mid with
          | Some leaf when leaf.L.payload <> payload ->
-             (* route-driven navigation pushes history — the main pane
-                is where most reference clicking happens *)
-             apply st (fun l -> L.navigate l mid payload)
+             (* Restore follows the saved main pane even when the URL is
+                newer. Persist navigation before a reload can revert it. *)
+             apply ~save:flush_persist st (fun l -> L.navigate l mid payload)
          | _ -> ())
     | None -> ()
   end
@@ -205,17 +199,8 @@ let follow_main_leaf st =
   | Some leaf -> (
       match nav_hash_of_payload leaf.L.payload with
       | Some hash ->
-          let current = Runtime.route () in
-          let same =
-            match current, leaf.L.payload with
-            | Model.Page n, L.Page p -> n = p
-            | (Model.Home | Model.Journals), L.Home -> true
-            | _ -> false
-          in
-          if not same then begin
-            navigating := true;
+          if payload_of_route (Runtime.route ()) <> Some leaf.L.payload then
             Ui_services.nav_set_hash (Runtime.nav_hash hash)
-          end
       | None -> ())
   | None -> ()
 

@@ -2753,7 +2753,13 @@ let on_copy ev =
            else String.sub e.S.buffer lo (hi - lo));
         ev.Ui_services.prevent_default ())
     | Some _ -> ()
-    | None -> if not (is_editable_target ev.Ui_services.target) then A.copy_selection ev
+    | None when not (is_editable_target ev.Ui_services.target) ->
+        (match Ui_services.dom_selection_copy () with
+         | Some text ->
+             ev.clipboard_set "text/plain" text;
+             ev.prevent_default ()
+         | None -> A.copy_selection ev)
+    | None -> ()
 
 let on_cut ev =
   if Ui_services.env_publishing () then () else begin
@@ -2802,12 +2808,7 @@ let on_click ev =
               | None -> ())
         | None -> (
             match closest ".block-children-left-border" target with
-            | Some el -> (
-                if el.Ui_services.attr "data-collapse-owned" <> Some "true" then
-                  match el.Ui_services.attr "data-blockid" with
-                  | Some u ->
-                      A.toggle_collapse ~scope:(A.scope_of_el el) u
-                  | None -> ())
+            | Some _ -> ()
             | None -> (
                 match closest ".bullet-container" target with
                 | Some el -> (
@@ -3194,4 +3195,4 @@ let install_once () =
     Ui_services.dom_on_document_event ~capture:true "pointermove"
       (fun ev -> if not (Ui_services.env_publishing ()) && S.ready () then Block_selection.pointermove ev);
     Ui_services.dom_on_document_event ~capture:true "pointerup"
-      (fun _ev -> Block_selection.pointerup ()))
+      Block_selection.pointerup)

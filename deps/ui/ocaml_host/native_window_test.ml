@@ -642,6 +642,7 @@ let () =
   let rect_of = function
     | 1 -> Lui_scene.rect 0. 0. 800. 96.
     | 5 -> Lui_scene.rect 16. 160. 64. 64.
+    | 6 -> Lui_scene.rect 350. 16. 100. 64.
     | _ -> Lui_scene.rect 16. 16. 64. 64. in
   let regions = drag_regions rect_of in
   apply [CreateNode (5,Button);InsertChild (1,5,1)];
@@ -656,6 +657,12 @@ let () =
       else find (i+5) in find 0 in
   check "Header button became a window drag area" (not (draggable regions 20. 20.));
   check "Header blank space cannot drag the window" (draggable regions 200. 20.);
+  apply [CreateNode (6,Row); InsertChild (1,6,2); SetProp (6,PointerCapture,BoolValue true)];
+  check "A workspace tab must receive the pointer instead of dragging the window"
+    (not (draggable (drag_regions rect_of) 200. 20.));
+  apply [RemoveProp (6,PointerCapture)];
+  check "Releasing the pointer region restores titlebar dragging"
+    (draggable (drag_regions rect_of) 200. 20.);
   check "Document content became a window drag area" (not (draggable regions 200. 100.));
   apply
     [CreateNode (3,Box);InsertChild (1,3,1);CreateNode (4,Box);InsertChild (3,4,0);

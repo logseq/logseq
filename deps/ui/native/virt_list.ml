@@ -46,10 +46,31 @@ let lazy_spine ctx =
   | Lui_protocol.GenericHost -> true
   | _ -> false
 
+(* Lazy child rows are host-event driven rather than [view_row] phases.
+   Export is a separate visibility input so ending it cannot overwrite a
+   host visibility change; disposal unregisters the row's export input. *)
+let exporting = ref false
+let lazy_export_rows = Hashtbl.create 256
+let lazy_export_row_ids = ref 0
+
+let set_lazy_rows_exporting active =
+  Hashtbl.iter (fun _ export -> Signal.set export active) lazy_export_rows
+
+let register_lazy_export_row ctx =
+  incr lazy_export_row_ids;
+  let id = !lazy_export_row_ids in
+  let export = Signal.state ctx.Lui_ui.ui_scheduler !exporting in
+  Hashtbl.replace lazy_export_rows id export;
+  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
+      Hashtbl.remove lazy_export_rows id);
+  export
+
 let lazy_row ?node_key ?(style_class="") ?(pinned=fun () -> false)
     ?(visibility_changed=fun _ -> ()) ?(shared_extent=None)
     ~key ~estimate_size near ns render_child : t =
  Lui_elements.scoped (fun ctx ->
+  let export = register_lazy_export_row ctx in
+  let visible = Signal.map2 (fun near exporting -> near || exporting) ns (Signal.value export) in
   let extent = Signal.state ctx.Lui_ui.ui_scheduler (estimate_size 0) in
   let measured = ref false in
   (* The native viewport widget owns this binding through Logseq_el.
@@ -66,12 +87,12 @@ let lazy_row ?node_key ?(style_class="") ?(pinned=fun () -> false)
           Lui_protocol.StringValue
             (if mounted then "auto"
              else string_of_float (if !measured then height else Float.max height avg)))
-          ns
+          visible
           (Signal.map2 (fun h a -> (h, a)) (Signal.value extent) (Signal.value shared))
     | None ->
         Signal.map2 (fun mounted height ->
           Lui_protocol.StringValue (if mounted then "auto" else string_of_float height))
-          ns (Signal.value extent)
+          visible (Signal.value extent)
   in
   (Logseq_el.el ?key:node_key ~style_class ~attrs:["data-lazy-mount",key]
     ~ext_prop_signals:["height",height] ~events:"lazy-mount lazy-unmount"
@@ -96,7 +117,7 @@ let lazy_row ?node_key ?(style_class="") ?(pinned=fun () -> false)
         visibility_changed false;
         if not (pinned ()) then Signal.set near false
       end)
-    [if_ ~test:ns
+    [if_ ~test:visible
        (Lui_elements.custom (fun child_ctx child_parent ->
           Lui_elements.mount child_ctx ?parent:child_parent (render_child ())))]))
 
@@ -136,10 +157,9 @@ let update_view_rows ~rect_of ~height ~pinned =
 
 (* PDF export also mounts outline footers that were outside the window.
    Rows created during that flush must see the same export state. *)
-let exporting = ref false
-
 let set_exporting active =
   exporting := active;
+  set_lazy_rows_exporting active;
   Hashtbl.iter (fun _ (_, view) -> view.set_exporting active) view_rows
 
 let view_row ?(wrap = fun child -> column ~shrink:0. ~min_width:0 [child])

@@ -601,7 +601,24 @@ let run path =
   check "surface title" (Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor = "UI probe");
 
   let chrome_items = Plugin_host.portable_chrome () in
-  check "two chrome contributions" (List.length chrome_items = 2);
+  check "eight toolbar contributions and one shortcut" (List.length chrome_items = 9);
+  let toolbar, overflow = Plugin_host.toolbar_groups () in
+  let keys = List.map (fun item -> Plugin_protocol.chrome_key item.Plugin_host.chrome_descriptor) in
+  check "toolbar preserves order and caps visible buttons at seven"
+    (keys toolbar = ["probe-toolbar"; "tool-2"; "tool-3"; "tool-4"; "tool-5"; "tool-6"; "tool-7"]);
+  check "only excess toolbar actions move to the plugin menu" (keys overflow = ["tool-8"]);
+  check "visible popup anchors to its own button"
+    (Plugin_host.popup_anchor_target "ui-probe" (Some "tool-7") = Some "plugin-toolbar-ui-probe-tool-7");
+  check "overflow popup anchors to the plugins button"
+    (Plugin_host.popup_anchor_target "ui-probe" (Some "tool-8") = Some "plugin-toolbar-plugins-manager");
+  Plugin_host.set_toolbar_limit 0;
+  let compact, hidden = Plugin_host.toolbar_groups () in
+  check "crowded titlebar retains all plugin actions in the menu"
+    (compact = [] && keys hidden = keys toolbar @ keys overflow
+     && Plugin_host.popup_anchor_target "ui-probe" None = Some "plugin-toolbar-plugins-manager");
+  Plugin_host.set_toolbar_limit 7;
+  check "roomier titlebar restores the previous buttons"
+    (keys (fst (Plugin_host.toolbar_groups ())) = keys toolbar);
   check "toolbar contribution registered"
     (List.exists (fun descriptor ->
        Plugin_protocol.chrome_key descriptor = "probe-toolbar"

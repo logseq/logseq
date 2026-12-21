@@ -195,10 +195,7 @@ module Parser = struct
       in
       code := (!code * 16) + digit
     done;
-    match Uchar.of_int !code with
-    | uchar -> uchar
-    | exception Invalid_argument _ ->
-        parse_error parser "invalid unicode scalar"
+    !code
 
   let read_octal_escape parser first_digit =
     let rec loop remaining value =
@@ -257,11 +254,13 @@ module Parser = struct
               Buffer.add_char buffer '"';
               loop ()
           | 'u' ->
-              Buffer.add_utf_8_uchar buffer (read_hex4 parser);
+              Worker_text.add_escape buffer
+                ~read:(fun () -> read_hex4 parser) ~next:(fun () -> next parser)
+                ~fail:(parse_error parser);
               loop ()
           | '0' .. '7' as ch ->
-              Buffer.add_utf_8_uchar buffer
-                (read_octal_escape parser (octal_digit_value ch));
+              let u = read_octal_escape parser (octal_digit_value ch) in
+              Buffer.add_string buffer (Unicode.of_utf16_units [| Uchar.to_int u |]);
               loop ()
           | ch ->
               parse_error parser
@@ -562,7 +561,9 @@ module Parser = struct
             | None -> parse_error parser ("invalid character literal: \\" ^ token))
         | _ when String.length token = 5 && token.[0] = 'u' ->
             let char_parser = create (String.sub token 1 4) in
-            any (Char (read_hex4 char_parser))
+            let code = read_hex4 char_parser in
+            if not (Uchar.is_valid code) then parse_error parser "invalid unicode scalar";
+            any (Char (Uchar.of_int code))
         | _ when String.length token = 1 -> any (Char (Uchar.of_char token.[0]))
         | _ -> parse_error parser ("invalid character literal: \\" ^ token)
 

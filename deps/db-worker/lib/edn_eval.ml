@@ -28,12 +28,15 @@ let split_regex text pattern limit =
   if pattern = "" then begin
     let units = Unicode.utf16_units text in
     let count = Array.length units in
-    let chars length = List.init length (fun i -> String (Unicode.of_utf16_units [|units.(i)|])) in
-    let parts =
-      if limit <= 0 || limit >= count + 2 then String "" :: chars count @ [String ""]
-      else if limit = 1 then [String text]
-      else String "" :: chars (limit - 2) @ [String (Unicode.js_sub text (limit - 2) count)] in
-    trim parts
+    let rec split i slots acc =
+      if slots = 1 || i = count then
+        trim (List.rev (String (Unicode.js_sub text i count) :: acc))
+      else
+        let width = Worker_text.scalar_width units i in
+        let part = Unicode.of_utf16_units (Array.sub units i width) in
+        split (i + width) (slots - 1) (String part :: acc)
+    in
+    if limit = 1 then [String text] else split 0 (limit - 1) [String ""]
   end else begin
     let regex = Regexp.compile pattern in
     if limit > 0 then

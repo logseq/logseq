@@ -29,6 +29,29 @@ type row_extras =
   ; below_block : Model.block -> t option
   }
 
+type row_setup =
+  Lui_ui.ui_context -> Model.block Signal.signal -> Model.block Signal.signal * row_extras
+
+let reference_button ?accessibility_identifier ~uuid ~count ~expanded ~open_in_sidebar () =
+  let label = I18n.t "block/open-block-references" in
+  Ui_components.with_props
+    [Ui_components.Prop.opacity 0.7; Ui_components.Prop.hover_opacity 1.]
+    (button ~text:"" ~key:("reference-count-" ^ uuid) ~variant:`ghost ~size:`sm
+       ?accessibility_identifier ~style_class:"block-refs-count" ~label ~tooltip:label
+       ~main:`center ~cross:`center ~min_width:20 ~height:20
+       ~padding_horizontal:4 ~padding_vertical:0
+       ~on_press_detail:(fun detail ->
+         if detail.Lui_protocol.modifiers land 2 <> 0 then open_in_sidebar uuid
+         else (Signal.update expanded not; Runtime.flush ()))
+       [text ~font_size:"14px" ~value:(string_of_int count) []])
+
+let reference_panel ~uuid ~expanded content =
+  (* The fold control extends 27px left of its title. Keep 8px inside the border. *)
+  if_ ~test:(Signal.value expanded)
+    (Ui_components.with_props [Ui_components.Prop.padding_left (27 + 8); Ui_components.Prop.padding_right 16]
+       (column ~key:("references-" ^ uuid) ~margin_left:42 ~margin_vertical:8 ~padding_vertical:8
+          ~border_width:1 ~border_color:"hsl(var(--border))" ~corner_radius:4 [content]))
+
 let with_editor_font elem : t =
  Lui_elements.scoped (fun ctx ->
   Settings_state.ensure ctx;
@@ -216,6 +239,9 @@ let bullet_size ~library (b : Model.block) =
     | Some 4 -> 16 | Some 5 -> 13 | Some 6 -> 12
     | _ -> 16
 
+let bullet_height ~library (b : Model.block) =
+  if b.block_order_list = Some "number" then 24 else bullet_size ~library b
+
 let children_indent = 30
 let collapse_control_width = 22
 
@@ -257,7 +283,7 @@ let threading_inputs owner =
   let config = Plugin_host.bullet_threading_value owner in
   (config, Signal.value (threading_chain_state owner))
 
-let children_container ?on_toggle ~library uuid
+let children_container ~scope ~persist ~library uuid
     (bs : Model.block Signal.signal) content =
  Lui_elements.scoped (fun ctx ->
   let threading_config, threading_chain = threading_inputs ctx.Lui_ui.ui_scheduler in
@@ -266,18 +292,10 @@ let children_container ?on_toggle ~library uuid
     float_of_int (guide_offset ~library b)
     +. float_of_int size /. 2. -. float_of_int (size / 2) +. 0.5 in
   let rail =
-    box ~key:("border-" ^ uuid) ~style_class:"block-children-left-border"
-      ~width:4 ~corner_radius:2
-      ~data_attrs:
-        ([ "data-blockid", uuid ]
-        @ if Option.is_some on_toggle then [ "data-collapse-owned", "true" ] else [])
-      []
-  in
-  let rail =
-    Option.fold ~none:rail
-      ~some:(fun on_toggle ->
-        Ui_parts.pressable ~on_press:(fun _ -> on_toggle ()) rail)
-      on_toggle
+    Ui_parts.pressable ~on_press:(fun _ ->
+      Editor_actions.toggle_open_block_children ~flat:false ~scope ~persist (Signal.get bs))
+      (box ~key:("border-" ^ uuid) ~style_class:"block-children-left-border"
+         ~width:4 ~corner_radius:2 ~data_attrs:["data-blockid", uuid] [])
   in
   (Ui_components.with_props
     [ Ui_components.Prop.position `relative; Ui_components.Prop.padding_top 2
@@ -373,6 +391,13 @@ let heading_control_offset heading =
   if Ui_services.env_native_block_controls () then
     match heading with Some 1 -> Some 16 | Some 2 -> Some 10 | _ -> None
   else None
+
+let web_heading_offset property heading =
+  if Ui_services.env_native_block_controls () then []
+  else match heading with
+    | Some 1 -> ["style", property ^ ":1rem"]
+    | Some 2 -> ["style", property ^ ":0.625rem"]
+    | _ -> []
 
 (* Motion previews share the marker geometry without drag, focus or menu handlers. *)
 let preview_marker ~library ~scope uuid (b : Model.block) =
@@ -523,7 +548,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
   let control_size =
     if order_list && wide_order_gutter then marker_width + list_icon_width
     else bullet_size ~library b in
-  let bullet_height = if order_list then 24 else control_size in
+  let bullet_height = bullet_height ~library b in
   let accessible_preview_bullet =
     scope = "preview" && Ui_services.env_native_block_controls ()
     && Ui_services.env_is_mac () in
@@ -767,10 +792,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
   (row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
     ?margin_top:native_heading_offset ?margin_bottom:(Option.map Int.neg native_heading_offset)
     ~style_class:"block-control-wrap"
-    ~data_attrs:(match heading, native_heading_offset with
-      | Some 1, None -> ("style", "top:1rem") :: heading_attrs
-      | Some 2, None -> ("style", "top:0.625rem") :: heading_attrs
-      | _ -> heading_attrs)
+    ~data_attrs:(web_heading_offset "top" heading @ heading_attrs)
     [ threading_elbow
     ; (if b.Model.block_is_page then Logseq_el.fragment []
        else
@@ -1251,7 +1273,7 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
         ~equal:(fun (a : Properties_state.area_data) (b : Properties_state.area_data) ->
           (a.right = []) = (b.right = []))
         (fun (d : Properties_state.area_data) ->
-          if d.right = [] && right_items = [] then Logseq_el.fragment []
+          if extras = [] && d.right = [] && right_items = [] then Logseq_el.fragment []
           else
             row ~key:("br-" ^ key) ~shrink:0.
               ~style_class:"ls-block-right"
@@ -1262,7 +1284,7 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
                  position:relative;\
                  align-self:flex-start" )
                 ]
-              (Properties_area.block_right_chips ~scope ~uuid :: right_items))
+              (extras @ (Properties_area.block_right_chips ~scope ~uuid :: right_items)))
         right_data ]
   in
   row ~key:("row-" ^ key)
@@ -1273,7 +1295,7 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
            ~first_line:(Some (line_height, line_offset))
        ; title
        ]
-      @ extras @ right_side)
+      @ right_side)
 
 let rec block_row
     ?(depth = 0) ?(scope = "main") ?(editable = true) ?(library = false)
@@ -1431,10 +1453,15 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
 (* keyed-row variant of row_el: the .ls-block shell is a stable node
    (keyed reconcile needs a node per item) and the content inside it is
    rebuilt only when the row's own block record changes *)
-and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutter
+and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
     ?(flat = false) ~depth ~editable ~library ~virtualize ?threading ?active_chain scope
-    (bs : Model.block Signal.signal) : t =
+    (source : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
+  let bs, extras = match setup with
+    | None -> source, None
+    | Some prepare ->
+        let block, extras = prepare ctx source in
+        block, Some extras in
   let b0 = Signal.get bs in
   let key = block_key b0 in
   let depth_signal = match depth_signal with
@@ -1534,11 +1561,11 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutte
                  | Some extras -> Option.to_list (extras.below_block b)))) bs)
     ]
       @ (if flat then []
-         else [ row_children ?extras ~inherited_query ~depth ~editable ~library ~virtualize scope bs ])
+         else [ row_children ?setup ~inherited_query ~depth ~editable ~library ~virtualize scope bs ])
       @ row_drop_indicators ~scope
           (Option.value b0.Model.block_uuid ~default:""))))))))
 
-and row_children ?extras ~inherited_query ~depth ~editable ~library ~virtualize scope
+and row_children ?setup ~inherited_query ~depth ~editable ~library ~virtualize scope
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   (* gate only on show/hide: children membership changes go through the
@@ -1565,11 +1592,11 @@ and row_children ?extras ~inherited_query ~depth ~editable ~library ~virtualize 
       bs inherited_query)
   in
   (if_ ~test:show_sig
-    (children_dom ?extras ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs)))
+    (children_dom ?setup ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs)))
 
 and block_row_sig
     ?(depth = 0) ?(scope = "main") ?(editable = true) ?(library = false)
-    ?(virtualize = false) ?depth_signal ?(flat = false) ?page_title ?extras ?inherited_query
+    ?(virtualize = false) ?depth_signal ?(flat = false) ?page_title ?setup ?inherited_query
     ?threading ?active_chain ?wide_order_gutter
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
@@ -1584,7 +1611,7 @@ and block_row_sig
        if b.Model.block_is_comments_area then
          comments_row ?depth_signal ~flat ~scope ~depth ~editable ~library bs
        else
-         row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutter ~flat ~depth
+         row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter ~flat ~depth
            ~editable:(editable && not (Ui_services.env_publishing ())) ~library ~virtualize ?threading ?active_chain scope bs)
      bs))
 
@@ -1604,7 +1631,7 @@ and estimate_children_height (b : Model.block) : float =
 (* the content of .block-children: cljs virtualizable-block-list is the
    render-children at every nesting level — a sibling list of >=64 gets
    its own windowed list inside .blocks-list-wrap *)
-and child_list ?extras ?inherited_query ~depth ~editable ~library ~virtualize uuid scope
+and child_list ?setup ?inherited_query ~depth ~editable ~library ~virtualize uuid scope
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let kids = S.children_of (Signal.get bs) in
@@ -1623,14 +1650,14 @@ and child_list ?extras ?inherited_query ~depth ~editable ~library ~virtualize uu
                | Some (uuid, target_scope) when target_scope=scope -> Some uuid
                | _ -> None) (S.editing_target_sig ()))))
            ~estimate_height:(fun block -> 32. +. estimate_children_height block)
-           ~mount:(block_row_sig ?extras ?inherited_query ~depth:(depth + 1) ~scope ~editable
+           ~mount:(block_row_sig ?setup ?inherited_query ~depth:(depth + 1) ~scope ~editable
                      ~library ~virtualize ~wide_order_gutter)
            (Logseq_el.own ctx (Signal.map S.children_of bs)) ]
      else if virtualize && List.length kids >= 64 then
        [ Virt_list.list ~key_of:block_key ~estimate_size:(fun _ -> 32.)
            ~initial_rows:48
            ~render:(fun block ->
-             block_row_sig ?extras ?inherited_query ~scope ~editable ~depth:(depth + 1)
+             block_row_sig ?setup ?inherited_query ~scope ~editable ~depth:(depth + 1)
                ~library ~virtualize ~wide_order_gutter:(Signal.constant ctx.Lui_ui.ui_scheduler true)
                (Signal.constant ctx.Lui_ui.ui_scheduler block))
            (Array.of_list kids) ]
@@ -1641,22 +1668,22 @@ and child_list ?extras ?inherited_query ~depth ~editable ~library ~virtualize uu
        [ Lui_elements.keyed
            ~source:(Logseq_el.own ctx (Signal.map S.children_of bs))
            ~key:block_key ~cmp:String.compare
-           ~mount:(block_row_sig ?extras ?inherited_query ~depth:(depth + 1) ~scope ~editable
+           ~mount:(block_row_sig ?setup ?inherited_query ~depth:(depth + 1) ~scope ~editable
                      ~library ~virtualize ~wide_order_gutter) ])))
 
-and children_dom ?extras ~inherited_query ~depth ~editable ~library ~virtualize uuid scope
+and children_dom ?setup ~inherited_query ~depth ~editable ~library ~virtualize uuid scope
     (bs : Model.block Signal.signal) : t =
   let b = Signal.get bs in
-  children_container ~library uuid bs
+  children_container ~scope ~persist:true ~library uuid bs
     (if virtualize then
        column ~grow:1. ~min_width:0
          [ Lazy_children.lazy_children ~key:("clist-" ^ uuid) ~uuid
              ~min_height:(estimate_children_height b)
              ~render:(fun () ->
-               child_list ?extras ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs) ]
+               child_list ?setup ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs) ]
      else
        column ~key:("clist-" ^ uuid) ~style_class:"block-children" ~grow:1. ~min_width:0
-         [ child_list ?extras ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs ])
+         [ child_list ?setup ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs ])
 
 and children_el ?extras ~depth ~editable ~library ~virtualize uuid scope
     (b : Model.block) : t =
@@ -1673,7 +1700,8 @@ and children_el ?extras ~depth ~editable ~library ~virtualize uuid scope
                 (effective_collapsed_cv ~scope uuid
                    b.block_default_collapsed v))
             (S.collapse_sig ())))
-    (children_dom ?extras ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs)))
+    (let setup = Option.map (fun extras _ source -> source, extras) extras in
+     children_dom ?setup ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs)))
 
 (* Snapshot rows own a separate editing scope from the main outliner. *)
 and block_row_static ?(depth = 0) ?(library = false) ?(siblings = [])
@@ -1824,17 +1852,17 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
         (Properties_area.block_area ~scope:"reference" ~uuid)
     ; (if has_children then
          children_static_el ~depth ~library ?highlight ~collapse_scope
-           ~persist_collapse ~on_toggle uuid b
+           ~persist_collapse uuid b
        else Logseq_el.nothing)
     ])))))
 
 and children_static_el ~depth ~library ?highlight ~collapse_scope
-    ~persist_collapse ~on_toggle uuid (b : Model.block) : t =
+    ~persist_collapse uuid (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   let bs = Signal.constant ctx.Lui_ui.ui_scheduler b in
   let collapsed = Logseq_el.own ctx (collapsed_sig ~scope:collapse_scope b) in
   (if_ ~test:(reactive not collapsed)
-    (children_container ~on_toggle ~library uuid bs
+    (children_container ~scope:collapse_scope ~persist:persist_collapse ~library uuid bs
        (column ~key:("clist-" ^ uuid) ~style_class:"block-children" ~grow:1. ~min_width:0
           (let wide_order_gutter = List.exists (uses_wide_order_gutter ~library) b.block_children in
            List.map
@@ -1852,6 +1880,6 @@ let () =
 
 (* Named signal arguments let a projected row borrow its live block and
    depth through the reactive prop form without remounting its editor. *)
-let projected_block_row ~page_title ~extras ~scope ~library ~depth_signal ~inherited_query_signal ~threading ~active_chain ~source =
-  block_row_sig ?page_title ~extras ~scope ~library ~flat:true ~depth_signal
+let projected_block_row ~page_title ~setup ~scope ~library ~depth_signal ~inherited_query_signal ~threading ~active_chain ~source =
+  block_row_sig ?page_title ~setup ~scope ~library ~flat:true ~depth_signal
     ~inherited_query:inherited_query_signal ~threading ~active_chain source

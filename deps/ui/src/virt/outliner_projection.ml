@@ -131,6 +131,11 @@ let same_row a b = match a, b with
 let embedded_scope ~scope block =
   "embed:" ^ scoped_key scope (block_identity block)
 
+let displayed_block ~scope (block : Model.block) =
+  match block.block_link with
+  | Some _ -> embedded_scope ~scope block, Editor_state.rendered_block ~scope block
+  | None -> scope, block
+
 (* Domain paths include collapsed descendants. Ancestors are expansion
    metadata only; the viewport still retains exactly one projected row. *)
 let find_path ~children_of ~scope ~uuid (sections : section list) =
@@ -139,9 +144,7 @@ let find_path ~children_of ~scope ~uuid (sections : section list) =
     | [] -> None
     | (block : Model.block) :: rest ->
         let sibling_scope = scope in
-        let scope, block = match block.block_link with
-          | Some _ -> embedded_scope ~scope block, Editor_state.rendered_block ~scope block
-          | None -> scope, block in
+        let scope, block = displayed_block ~scope block in
         let path = {ancestor_block = block; ancestor_scope = scope} :: ancestors in
         if block.block_uuid = Some uuid && (not exact || scope = requested_scope) then Some path
         else
@@ -236,8 +239,7 @@ let create_full ?previous ~expanded ~children_of (sections : section list) =
       | (block : Model.block) :: rest ->
         let row_scope, row_prefix, block = match block.block_link with
           | Some _ ->
-              let source_scope = embedded_scope ~scope block in
-              let displayed = Editor_state.rendered_block ~scope block in
+              let source_scope, displayed = displayed_block ~scope block in
               embedded_sources := {source_scope; source_blocks = [displayed]} :: !embedded_sources;
               let row_prefix = block_prefix ^ scope_prefix source_scope in
               source_scope, row_prefix, displayed

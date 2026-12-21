@@ -258,7 +258,7 @@ const linked = await until('the second journal block', async () => {
   const {editing} = await request('state');
   return editing && editing.uuid !== editor.uuid && editing;
 });
-const marker = 'native semantic smoke λ [[Preview example]]';
+const marker = 'native semantic smoke λ [[Preview example]]' + ' trailing text'.repeat(20) + ` [[${firstBlock.uuid}]]`;
 await request('type', { text: marker });
 const typed = await until('the committed editor text', async () => {
   const { editing } = await request('state');
@@ -275,10 +275,133 @@ const saved = await until('the edited title in the journal model', async () => {
 });
 console.log(JSON.stringify({ block: saved.uuid, title: saved.title, caret: typed.caret }));
 
+const counter = await until('the incoming block reference count', async () =>
+  (await nodes({label: 'Open block references'}))[0]);
+const digit = (await nodes({text: '1'})).find(node => node.parent === counter.id);
+const centerX = node => node.rect.x + node.rect.width / 2;
+assert.ok(Math.abs(centerX(counter) - centerX(digit)) <= 0.5,
+  'The reference count is centered within its button');
+
 const link = {kind: 'link', text: 'Preview example'};
-await until('the page link', async () => (await nodes(link)).length);
+const firstLink = await until('the page link', async () => (await nodes(link))[0]);
+const header = (await nodes({identifier: 'head'}))[0];
+const scale = header.rect.height / 48;
+const drag = async (x1, y1, x2, y2) => {
+  await request('drag', {x1, y1, x2, y2, steps: 8, holdMs: 25});
+  await request('wait');
+  return request('state');
+};
+const title = (await nodes({identifier: 'block-content-' + firstBlock.uuid}))[0].rect;
+const firstRow = (await nodes({identifier: 'ls-block-' + firstBlock.uuid}))[0].rect;
+const y = title.y + 12 * scale;
+const endY = firstLink.rect.y + firstLink.rect.height / 2;
+const left = firstRow.x - 8 * scale;
+const selectedRows = await drag(left, y, left, endY);
+assert.equal(selectedRows.editing, null);
+assert.deepEqual(selectedRows.selected.sort(), [firstBlock.uuid, linked.uuid].sort(),
+  'A drag in the blank margin selects the rows it passes');
+const selectedText = await drag(title.x + title.width - 2 * scale, y, title.x, y);
+assert.equal(selectedText.editing, null, 'Dragging a rendered title should not open the editor');
+assert.deepEqual(selectedText.selected, []);
+assert.equal(selectedText.selectedText, 'A plain mention of Preview example');
+await request('key', {key: 'Escape'});
+await request('wait');
+assert.equal((await request('state')).selectedText, null);
+const move = ({rect}, dy) => request('scroll', {
+  x: (rect.x + rect.width / 2) / scale, y: (rect.y + rect.height / 2) / scale, dy,
+});
+const openPreview = async ref => {
+  await move(ref, 0);
+  const card = await until('the page preview', async () => (await nodes({kind: 'popover'}))[0]);
+  await request('wait');
+  assert.ok(card.rect.y >= ref.rect.y + ref.rect.height,
+    'The preview should open below the journal link without covering it');
+  const center = ref.rect.x + ref.rect.width / 2;
+  assert.ok(card.rect.x <= center && center <= card.rect.x + card.rect.width,
+    'The preview should line up with the hovered link');
+  return card;
+};
+const dismissPreview = async () => {
+  await move(header, 0);
+  await until('the preview to close on pointer exit', async () => !(await nodes({kind: 'popover'})).length);
+};
+await openPreview(firstLink);
+await dismissPreview();
+
+const tabs = async () => (await nodes({})).filter(node => /^ws-\d+$/.test(node.identifier));
+const newTab = {identifier: 'ws-new'};
+const journalOnly = async () => !(await tabs()).length && !(await nodes(newTab)).length;
+assert.ok(await journalOnly(), 'A lone journal hides both the date tab and the new tab button');
+const middleClick = target => request('click', {target, button: 2});
+const closeSecondTab = async () => {
+  const openedTabs = await tabs();
+  assert.equal(openedTabs.length, 2, 'Middle-click opens exactly one workspace');
+  await request('wait');
+  await middleClick({identifier: openedTabs[1].identifier});
+  await until('middle-click to close the tab and restore the journal', async () =>
+    await journalOnly() && (await nodes(link)).length);
+};
+await middleClick(link);
+await until('middle-click on a reference', async () => (await request('state')).page?.title === link.text);
+await closeSecondTab();
+await request('click', {target: {identifier: 'search-button'}});
+await request('wait');
+await request('type', {text: link.text});
+await request('wait', {cmdkQuery: link.text});
+const blockResult = await until('a matching block in search', async () =>
+  (await nodes({})).find(node => node.cmdkItemKey?.includes(saved.uuid)));
+await middleClick({cmdkItemKey: blockResult.cmdkItemKey});
+await until('middle-click on a search result', async () => (await request('state')).page?.uuid === saved.uuid);
+await closeSecondTab();
+await request('click', {target: link, modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl']});
+await until('the reference to open in a tab', async () => (await request('state')).page?.title === link.text);
+const opened = await tabs();
+const [journalTab] = opened;
+assert.equal(opened.length, 2, 'One modified click opens exactly one new tab');
+const [{rect: searchRect}] = await nodes({identifier: 'search-button'});
+const [{rect: contentRect}] = await nodes({identifier: 'main-content-container'});
+const searchEnd = searchRect.x + searchRect.width;
+assert.equal(opened[0].rect.x, Math.max(searchEnd, contentRect.x) + 4 * scale,
+  'Workspace tabs start after the search control or docked sidebar');
+const closeTab = {identifier: opened[1].identifier + '-close'};
+await request('click', {target: {identifier: journalTab.identifier}});
+await until('the original journal tab', async () => !(await request('state')).page && (await nodes(link)).length);
+await request('click', {target: {identifier: opened[1].identifier}});
+await until('the linked tab', async () => (await request('state')).page?.title === link.text);
+await move(opened[1], 0);
+await request('wait');
+assert.deepEqual((await tabs()).map(tab => tab.rect), opened.map(tab => tab.rect),
+  'Hover must not shift workspace tabs');
+assert.ok(opened[1].dataAttrs.includes('data-tooltip\x1f' + link.text),
+  'The tab tooltip must carry the page title instead of its UUID');
+await until('the tab tooltip', async () => (await nodes({identifier: 'lui-tooltip'})).length);
+await request('navigate', {path: '#/page/A'});
+await until('a short page label', async () => (await tabs())[1]?.dataAttrs.includes('data-tooltip\x1fA'));
+await request('click', {target: {identifier: journalTab.identifier}});
+await until('the journal before zooming', async () => (await nodes(link)).length);
+await request('navigate', {path: '#/page/' + saved.uuid});
+await until('the zoomed block', async () => (await request('state')).page?.uuid === saved.uuid);
+await until('the zoomed workspace title', async () => (await tabs())[0].dataAttrs.includes('native semantic smoke'));
+await request('wait');
+await move((await tabs())[1], 0);
+await request('wait');
+await request('click', {target: {identifier: opened[1].identifier}});
+assert.equal((await tabs()).length, 2, 'A center click selects a short tab without closing it');
+await until('the short tab selected', async () => (await request('state')).route === '/page/A');
+await request('click', {target: {identifier: journalTab.identifier}});
+await until('the original zoom restored', async () => (await request('state')).page?.uuid === saved.uuid);
+await request('navigate', {path: '#/journals'});
+await until('journal after zoom', async () => !(await request('state')).page && (await nodes(link)).length);
+await move((await tabs())[1], 0);
+await request('wait');
+await request('click', {target: closeTab});
+await until('closing the tab to restore the journal', async () =>
+  await journalOnly() && (await nodes(link)).length);
+
 await request('click', {target: link});
 const targetPage = await until('the linked page', async () => (await request('state')).page);
+assert.equal((await tabs()).length, 1, 'Plain clicks navigate in the active tab');
+assert.equal((await nodes(newTab)).length, 1, 'A single ordinary page keeps the new tab button');
 await request('wait');
 const collapsed = {identifier: 'view-tab-urefs'};
 await until('collapsed unlinked references', async () => (await nodes(collapsed)).length);
@@ -310,13 +433,9 @@ await request('key', {key: 'Escape'});
 await request('wait');
 await request('navigate', {path: '#/journals'});
 const ref = await until('the journal link', async () => !(await request('state')).page && (await nodes(link))[0]);
-const scale = (await nodes({identifier: 'head'}))[0].rect.height / 48;
-const move = ({rect}, dy) => request('scroll', {
-  x: (rect.x + rect.width / 2) / scale, y: (rect.y + rect.height / 2) / scale, dy,
-});
-await move(ref, 0);
-const card = await until('the page preview', async () => (await nodes({kind: 'popover'}))[0]);
-await request('wait');
+await openPreview(ref);
+await dismissPreview();
+const card = await openPreview(ref);
 const row = async i => (await nodes({text: prefix(i)}))[0]?.rect;
 const [end] = await nodes({text: suffix(1)});
 assert.ok(end.rect.y + end.rect.height <= (await row(2)).y, 'Wrapped preview rows must not overlap');
@@ -334,3 +453,87 @@ for (const name of ['config.edn', 'custom.css', 'config.edn']) {
   assert.ok(field.rect.y > heading.rect.y + heading.rect.height);
   assert.deepEqual(await nodes({kind: 'text', text: name.split('.').at(-1)}), []);
 }
+
+const config = 'logseq/config.edn';
+const fileEditor = {identifier: 'ls-file-editor'};
+const lines = ['{', ...Array.from({length: 178}, (_, i) => ' ;; row ' + i), ' :start-of-week 6}'];
+const content = lines.join('\n');
+const readConfig = async () => (await request('invoke', {
+  name: 'thread-api/get-file-content', args: [state.repo, config],
+})).wire;
+await request('click', {target: fileEditor});
+await request('key', {key: 'a', modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl']});
+await request('type', {text: content});
+await request('key', {key: 'Escape'});
+await until('the long config to save', async () => (await readConfig()) === content);
+assert.equal((await nodes(fileEditor))[0].focused, false, 'Escape should leave the file editor');
+await request('navigate', {path: '#/journals'});
+await until('leaving the file editor', async () => !(await nodes(fileEditor)).length);
+await request('navigate', {path: '#/file/' + encodeURIComponent(config)});
+const reopened = await until('the full config to reopen', async () =>
+  (await nodes(fileEditor)).find(node => node.text === content));
+await move(reopened, -300);
+await request('wait');
+await request('click', {target: fileEditor});
+await request('type', {text: ';; edited '});
+await request('key', {key: 'Escape'});
+const edited = await until('the scrolled edit to save', async () => {
+  const value = await readConfig();
+  return value.includes(';; edited ') && value;
+});
+const line = edited.split('\n').findIndex(row => row.includes(';; edited ')) + 1;
+assert.ok(line > lines.length / 2, 'Expected to edit the second half of config.edn, got line ' + line);
+assert.equal(edited.replace(';; edited ', ''), content);
+
+await request('navigate', {path: '#/journals'});
+await until('the journal before filling the tab strip', async () => (await nodes(link)).length);
+await request('scroll', {x: 540, y: 240, dy: 0});
+const tabModifier = process.platform === 'darwin' ? 'Meta' : 'Ctrl';
+await request('key', {key: 't', modifiers: [tabModifier]});
+await until('a shortcut to reveal both journal tabs', async () => (await tabs()).length === 2);
+await request('click', {target: newTab});
+await until('new tab button to create a workspace', async () => (await tabs()).length === 3);
+const moreTabs = {identifier: 'ws-more'};
+const menuRows = async () => (await nodes({})).filter(n => n.identifier?.startsWith('ws-item-'));
+for (let count = 4; count <= 26; count++) {
+  await request('key', {key: 't', modifiers: [tabModifier]});
+  if (count === 9 && (await nodes(moreTabs)).length) {
+    await request('click', {target: moreTabs});
+    await until('nine tab choices', async () => (await menuRows()).length === count);
+    const rows = await menuRows();
+    assert.equal(rows.at(-1).rect.height, rows[0].rect.height, 'The final menu row fits in full');
+    await request('click', {target: {id: rows.at(-1).id}});
+    await until('tab list to close', async () => !(await menuRows()).length);
+  }
+}
+await until('the tab overflow menu button', async () => (await nodes(moreTabs)).length);
+const checkStrip = async () => {
+  const visible = await tabs();
+  const [{rect: content}] = await nodes({identifier: 'main-content-container'});
+  assert.ok(visible.length > 0 && visible.length < 26);
+  assert.equal(visible[0].rect.x, Math.max(searchEnd, content.x) + 4 * scale);
+  assert.ok(visible.every(tab => tab.rect.width > 60 * scale),
+    'Crowded journal tabs keep a readable title');
+};
+await request('wait');
+await checkStrip();
+await request('click', {target: {identifier: 'left-menu'}});
+await request('wait');
+await checkStrip();
+await request('click', {target: moreTabs});
+const firstWorkspace = {identifier: journalTab.identifier.replace('ws-', 'ws-item-')};
+await until('the first workspace in the overflow menu', async () => (await nodes(firstWorkspace)).length);
+await request('click', {target: firstWorkspace});
+await until('the chosen workspace back in the strip', async () =>
+  (await tabs())[0]?.identifier === journalTab.identifier);
+
+await request('click', {target: moreTabs});
+const menu = await until('the long tab list', async () => (await nodes({kind: 'popover'}))[0]);
+const rowHeight = (await menuRows())[0].rect.height;
+await move(menu, -1000);
+await request('wait');
+const lastChoice = (await menuRows()).at(-1);
+assert.equal(lastChoice.rect.height, rowHeight, 'The last choice is fully visible after scrolling');
+await request('click', {target: {id: lastChoice.id}});
+await until('the last workspace selected', async () =>
+  (await tabs()).at(-1)?.identifier === lastChoice.identifier.replace('ws-item-', 'ws-'));

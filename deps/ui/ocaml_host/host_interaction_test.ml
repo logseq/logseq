@@ -3,6 +3,15 @@ open Lui_protocol
 let check message condition = if not condition then failwith message
 
 let () =
+  let allowed = Host_interaction.read_copy_allowed in
+  check "A rendered block can supply Copy on the document" (allowed ~target:"text" ~focused:"");
+  List.iter (fun kind ->
+    check "The focused field owns Copy even during shared shortcut handling"
+      (not (allowed ~target:"column" ~focused:kind)
+       && not (allowed ~target:kind ~focused:"")))
+    ["search-field"; "input"; "textarea"; "extension:logseq-editor"]
+
+let () =
   let module Ime = Host_interaction.Editor_ime in
   let session = Ime.create () in
   let feed = Ime.feed session ~sink:12 in
@@ -188,6 +197,38 @@ let interaction_repaints () =
   ignore (Lui_host.repaint host);
   check "Focused control replayed stale paint fragments"
     ((Lui_host.scene host).Lui_scene.ops <> before)
+
+let inherited_hover_repaints () =
+  let ui = Lui_window.Ui.create () and rects = Lui_window.Rects.create () in
+  Hashtbl.add rects 1 (Lui_scene.rect 0. 0. 200. 28.);
+  Hashtbl.add rects 2 (Lui_scene.rect 28. 6. 150. 16.);
+  let store_cell = ref None in
+  let hooks = { Lui_paint.default_hooks with
+    color_of = Lui_window.Theme.color_of;
+    layout = (fun id -> Lui_paint.placement_of_rect (Hashtbl.find rects id));
+    state_of = (fun id -> Lui_window.Ui.state_of ui (Option.get !store_cell) id);
+    text_ops = (fun _ r color _ -> Host_interaction.caret_ops ~scale:1. ~color r) } in
+  let host = Lui_host.create ~hooks ~renderer:{name="test"; render=(fun _ -> Bytes.empty)}
+      ~width:240 ~height:100 ~scale:1. () in
+  let store = Lui_host.store host in
+  store_cell := Some store;
+  ignore (Lui_host.apply_batch host {generation=1; ops=[
+    CreateNode (1,Row); CreateNode (2,Text); InsertChild (1,2,0);
+    SetProp (1,ForegroundValue,StringValue "#59595b");
+    SetProp (1,HoverForeground,StringValue "#1a1a1a");
+    SetProp (2,TextValue,StringValue "Favorite")]});
+  let move y =
+    ignore (Lui_window.Ui.handle ui store rects (Lui_window.Input.Move (50.,y)));
+    Host_interaction.prepare_paint ui host;
+    ignore (Lui_host.repaint host);
+    Lui_window.Ui.frame_done ui;
+    (Lui_host.scene host).Lui_scene.ops in
+  let idle = move 40. in
+  let hovered = move 14. in
+  check "The title inherits the row hover color" (hovered <> idle);
+  check "Row padding keeps the title highlighted" (move 25. = hovered);
+  check "Leaving through padding restores the title color" (move 40. = idle);
+  check "Entering through padding highlights the title" (move 2. = hovered)
 
 let image_visibility_geometry () =
   let open Lui_scene in
@@ -574,6 +615,7 @@ let () =
       Printf.eprintf "%s: FAIL: %s\n%!" name message)
     [ "pointer layout", pointer_layout; "idle focus", idle_editor_scan;
       "editor caret", visible_caret;
+      "inherited hover paint", inherited_hover_repaints;
       "interaction paint", interaction_repaints; "image visibility", image_visibility_geometry;
       "viewport markers", viewport_attributes;
       "attribute allocation", attribute_scan_allocation;

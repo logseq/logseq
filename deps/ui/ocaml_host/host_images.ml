@@ -387,7 +387,12 @@ let dispose t =
     Resource.clear t.cache;Resource.unregister t.cache
   end
 
-(* Export support: scan the retained subtree and start its image loads. *)
+(* Export support: scan retained nodes and start their image loads. *)
+let sync_image_node t store id =
+  let retired = ref [] in
+  sync_node t retired store id;
+  List.iter Signal.dispose_scope !retired
+
 let sync_subtree t store root =
   let retired = ref [] in
   Lui_store.iter_preorder ~root store (fun id ->

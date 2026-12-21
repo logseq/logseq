@@ -236,6 +236,7 @@ type env = {
      (native); the shared overlay caret must not double-draw. *)
   component_menus : unit -> bool;
   (* Use standard LUI menu components instead of the web's custom popover. *)
+  reduced_motion : unit -> bool;
   css_animations : unit -> bool;
   (* The host runs stylesheet animations. Without them, a shared editor
      caret owns its scoped blink timer unless the host paints the caret. *)
@@ -427,9 +428,13 @@ type dom = {
   query : string -> el option;
   query_all : string -> el list;
   by_id : string -> el option;
-  measure_rect : string -> (float * float * float * float) Ui_task.t;
+  measure_rect : [ `Id of string | `Element of el ] -> (float * float * float * float) Ui_task.t;
   active_element : unit -> el option;
   element_at : float -> float -> el option;
+  center_x : el -> float;
+  text_selection : [ `Current | `At of float * float | `Copy ] -> string option;
+  select_all_text : unit -> unit;
+  clear_text_selection : unit -> unit;
   doc_root : unit -> el;
   body : unit -> el;
   viewport_width : unit -> float;
@@ -584,6 +589,7 @@ let env_open_url u = (get ()).env.open_url u
 let env_resource_url path = (get ()).env.resource_url path
 let env_paints_caret () = (get ()).env.paints_caret ()
 let env_component_menus () = (get ()).env.component_menus ()
+let env_reduced_motion () = (get ()).env.reduced_motion ()
 let env_css_animations () = (get ()).env.css_animations ()
 
 let dom_on_document_event ?capture name f = (get ()).dom.on_document_event ?capture name f
@@ -639,9 +645,16 @@ let dom_focus_body () =
   | Some value -> body.set_attr "tabindex" value
   | None -> body.rm_attr "tabindex"
 let dom_by_id id = (get ()).dom.by_id id
-let dom_measure_rect id = (get ()).dom.measure_rect id
+let dom_measure_rect id = (get ()).dom.measure_rect (`Id id)
+let dom_measure_element el = (get ()).dom.measure_rect (`Element el)
 let dom_active_element () = (get ()).dom.active_element ()
 let dom_element_at x y = (get ()).dom.element_at x y
+let dom_center_x el = (get ()).dom.center_x el
+let dom_text_selection ?at () =
+  (get ()).dom.text_selection (match at with None -> `Current | Some (x,y) -> `At (x,y))
+let dom_selection_copy () = (get ()).dom.text_selection `Copy
+let dom_select_all_text () = (get ()).dom.select_all_text ()
+let dom_clear_text_selection () = (get ()).dom.clear_text_selection ()
 let dom_root () = (get ()).dom.doc_root ()
 let dom_body () = (get ()).dom.body ()
 let dom_viewport_width () = (get ()).dom.viewport_width ()

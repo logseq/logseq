@@ -233,8 +233,7 @@ type preview_content =
   }
 
 type pv =
-  { pv_x : float
-  ; pv_y : float
+  { pv_rect : float * float * float * float
   ; pv_content : preview_content
   }
 
@@ -256,6 +255,7 @@ type tag_choice =
 type t =
   { vs : view Signal.state
   ; gen : int ref (* stale-response guard *)
+  ; pending_embed : (ac -> unit) option ref
   ; session : int ref
   ; cm_epoch : int ref
   ; cm_space_epoch : int option ref
@@ -281,6 +281,7 @@ let make scheduler : t =
   let t =
     { vs = Signal.state scheduler { ac = None; cm = None; pv = None }
   ; gen = ref 0
+  ; pending_embed = ref None
   ; session = ref 0
   ; cm_epoch = ref 0
   ; cm_space_epoch = ref None
@@ -414,8 +415,13 @@ let restore_cm_focus () =
   match target with
   | Some el when el.Ui_services.connected () -> el.Ui_services.focus ()
   | _ -> ()
+
+let invalidate_query t =
+  t.pending_embed := None;
+  incr t.gen
+
 let invalidate_ac t =
-  incr t.gen;
+  invalidate_query t;
   incr t.session
 
 let ac_keys = Keymap_data.chord ()
@@ -1228,11 +1234,16 @@ let run_node_search t ac =
           let next =
             if wrapped_page a then wrapped_page_results a items
             else { a with items = renumber items; chosen = 0; previous_results = None } in
-          set_ac t (Some next)
+          let pending = !(t.pending_embed) in
+          t.pending_embed := None;
+          set_ac t (Some next);
+          Option.iter (fun complete -> complete next) pending
       | None -> ());
      Js.Promise.resolve ())
      |> Js.Promise.catch (fun e ->
-            Option.iter (fun a -> set_ac t (Some { a with previous_results = None })) (current ());
+            Option.iter (fun a ->
+              t.pending_embed := None;
+              set_ac t (Some { a with previous_results = None })) (current ());
             Ui_services.log_error ("popups node search failed", e);
             Js.Promise.resolve ()))
 ;;
@@ -1503,7 +1514,7 @@ let position_ac t ac =
 ;;
 
 let ac_update t ac q =
-  incr t.gen;
+  invalidate_query t;
   if ac.kind = Emoji_search && q <> "" then begin
     let gen = !(t.gen) in
     let previous_results = Some (displayed_results ac) in
@@ -1869,7 +1880,7 @@ let on_caret_move uuid =
   | Some t ->
       (match (get t).ac with
        | Some ac when ac.auuid = uuid &&
-           (ac.kind = Page_ref || ac.kind = Emoji_search || bracketed_tag ac) -> close_ac t
+           (ac.kind = Page_ref || ac.kind = Embed_ref || ac.kind = Emoji_search || bracketed_tag ac) -> close_ac t
        | _ -> ())
   | None -> ()
 
@@ -2167,6 +2178,7 @@ let run_query t ac ~advanced =
         Editor_actions.update_model buuid (fun _ -> Edit_model.set_source cleared_model title);
         conversion_buffer := title
       end;
+      let context = Runtime.model () in
       let repo_v = repo () in
       let fetch_query_uuid () =
         Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo_v)
@@ -2212,11 +2224,12 @@ let run_query t ac ~advanced =
                     "logseq.property.code/lang" (Wire.String "clojure") ]
               [ (quuid, "") ]
           else
-            Outliner_ops.apply_parsed
-              ~rest:
-                [ Outliner_ops.set_block_property buuid "block/tags"
-                    (Wire.Keyword "logseq.class/Query") ]
-              [ (quuid, query_title); (buuid, "") ] in
+            let* query = Outliner_ops.save_query_source ~advanced:false quuid query_title in
+            let* host = Outliner_ops.save_block_parsed buuid "" in
+            let* _ = Outliner_ops.apply_result_for context
+              [ query; host; Outliner_ops.set_block_property buuid "block/tags"
+                  (Wire.Keyword "logseq.class/Query") ] in
+            Js.Promise.resolve () in
           if editor_current () then begin
             Editor_actions.last_edit_uuid := Some buuid;
             Editor_actions.cancel_pending_focus ();
@@ -2984,8 +2997,25 @@ let set_chosen t i =
   | None -> ()
 ;;
 
+let defer_embed t ac complete =
+  let model = edit_model ac.auuid in
+  t.pending_embed := Some (fun fresh ->
+    match model, edit_model fresh.auuid with
+    | Some before, Some after when before == after && not (Edit_model.composing after) ->
+        complete fresh
+    | _ -> ())
+
 let apply_index t i =
-  match selectable_ac t with
+  match (get t).ac with
+  | Some ({ kind = Embed_ref; previous_results = Some (_, rows); _ } as ac) ->
+      (match List.nth_opt rows i with
+       | Some { ai_act = Embed_target id; _ } ->
+           (* The clicked node can move or disappear in the new results. *)
+           defer_embed t ac (fun fresh ->
+             List.find_opt (fun it -> it.ai_act = Embed_target id) fresh.items
+             |> Option.iter (apply_item t fresh ~meta:false))
+       | _ -> ())
+  | Some { previous_results = Some _; _ } -> ()
   | Some ac ->
       Option.iter (fun it -> apply_item t ac ~meta:false it)
         (List.nth_opt ac.items i)
@@ -3054,12 +3084,16 @@ let ac_keydown t ev =
            no item matched. shift+enter shares enter: no AC supplies
            on-shift-chosen. Tab is not an ac binding; master's active
            editor action leaves browser focus traversal intact. *)
-        | Keymap_data.Command command -> (
-            let inline = command = "auto-complete/meta-complete" in
-            (match List.nth_opt ac.items ac.chosen with
-             | Some it -> apply_item t ac ~meta:inline it
-             | None -> ac_on_enter t ac);
-            true)
+        | Keymap_data.Command command ->
+            let complete ac =
+              match List.nth_opt ac.items ac.chosen with
+              | Some it -> apply_item t ac ~meta:(command = "auto-complete/meta-complete") it
+              | None -> ac_on_enter t ac
+            in
+            if ac.kind = Embed_ref && Option.is_some ac.previous_results then
+              defer_embed t ac complete
+            else complete ac;
+            true
         | Keymap_data.Prefix -> true
         | Keymap_data.No_match when ev.Ui_services.key = Some "Escape" ->
             (* cljs: Escape only dismisses the popup — the block stays
@@ -3197,10 +3231,8 @@ let multi_entries ~delete_label ?(allow_cut = true) ?(allow_delete = true) () =
   ]
 ;;
 
-(* text-edit context menu — right-click inside .block-editor with a live
-   model selection. One menu on every host: web drops the inconsistent
-   per-browser native menus, the native host gets the same edit
-   commands *)
+(* Editing commands for hosts without a system text menu and clicks
+   outside the active selection. *)
 let edit_entries () =
   let mod_ = mod_cap () in
   [ Ci_item (U.t "editor/cut", Some ("meta+x", [ mod_; "X" ]), "edit-cut")
@@ -3252,9 +3284,9 @@ let anchor_at_point ~x ~y = (x, y, y)
 let icon_of_cmd = function
   | "cut" | "edit-cut" -> "scissors"
   | "delete" -> "trash"
-  | "copy" | "edit-copy" -> "copy"
+  | "copy" | "edit-copy" | "read-copy" -> "copy"
   | "edit-paste" -> "clipboard"
-  | "edit-select-all" -> "select-all"
+  | "edit-select-all" | "read-select-all" -> "select-all"
   | "copy-ref" | "copy-block-url" -> "link"
   | "copy-export-as" -> "export"
   | "open-in-sidebar" -> "layout-sidebar-right"
@@ -3345,6 +3377,12 @@ let open_cm_edit ?math_tex t ~scope ~ax ~atop ~abot ~block_id =
   open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id
     ~entries ~highlighted:None
 ;;
+
+let open_cm_read t ~scope ~ax ~atop ~abot ~block_id =
+  open_cm_for_block t ~scope ~ax ~atop ~abot ~block_id ~highlighted:None
+    ~entries:
+      [ Ci_item (U.t "ui/copy", Some ("meta+c", [mod_cap (); "C"]), "read-copy")
+      ; Ci_item (U.t "editor/select-all", None, "read-select-all") ]
 
 let open_cm_link_block t ~scope ~ax ~atop ~abot ~block_id =
   open_cm_for_block t ~scope ~ax ~atop ~abot ~block_id
@@ -3441,6 +3479,12 @@ let cm_sub_at t index =
 
 let run_cm_item t label =
   match (get t).cm with
+  | Some _ when label = "read-copy" ->
+      Option.iter Ui_services.clipboard_copy (Ui_services.dom_selection_copy ());
+      close_cm t
+  | Some _ when label = "read-select-all" ->
+      Ui_services.dom_select_all_text ();
+      close_cm t
   | Some cm when label = "edit-block" ->
       close_cm t;
       Editor_actions.enter_edit ~scope:cm.scope cm.block_id (-1)

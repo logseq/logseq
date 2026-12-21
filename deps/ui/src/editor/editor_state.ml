@@ -1019,6 +1019,10 @@ let code_buffer_of : (string -> string option) ref = ref (fun _ -> None)
 let code_focus : (caret:int -> string -> bool) ref =
   ref (fun ~caret:_ _ -> false)
 
+(* Live CodeMirror instance presence for a block uuid — decides the
+   raw-mode reenter on Escape. Wired per-platform by Code_mirror.install. *)
+let code_instance_live : (string -> bool) ref = ref (fun _ -> false)
+
 (* cljs :editor/raw-mode-block — Esc from CodeMirror re-enters the
    plain block editor for this uuid instead of remounting CM *)
 let raw_code_uuid : string option ref = ref None
@@ -1103,17 +1107,6 @@ let has_siblings_on_both_sides ~scope uuid =
       | _ -> false)
 
 let find_parent uuid = find_parent_in_scope ~scope:(interaction_scope ()) uuid
-
-(* uuid of the top-level row containing [uuid] — virtual lists window
-   top-level items only, so a nested block's row lives under its
-   highest ancestor *)
-let rec top_level_uuid uuid =
-  match find_parent uuid with
-  | Some (Some p, _) -> (
-      match p.Model.block_uuid with
-      | Some u -> top_level_uuid u
-      | None -> uuid)
-  | _ -> uuid
 
 (* DFS over visible (non-collapsed-subtree) blocks *)
 let flat_visible ?(scope = "main") () =

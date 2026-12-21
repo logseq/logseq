@@ -22,6 +22,42 @@ let () =
 
 let () = Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files
 
+let () =
+  let text = {js|中😀|js} in
+  let escaped = {|"\u4e2d\ud83d\ude00"|} in
+  check "command history decodes escaped Unicode" (Cmdk_json.decode escaped = Cmdk_json.Str text);
+  check "layout decodes escaped Unicode" (Layout_json.parse escaped = Some (`String text));
+  check "layout rejects an unmatched surrogate" (Layout_json.parse {|"\ud83d\u0041"|} = None);
+  eqs "collaborator initials preserve a ZWJ sequence" {js|👩‍💻|js}
+    (Collaborators.initials {js|👩‍💻 Li|js});
+  let prefix = String.make 25 'a' in
+  eqs "tab clipping preserves an astral character at the cutoff"
+    (prefix ^ {js|😀…|js})
+    (Layout_view.truncate_title (prefix ^ {js|😀|js} ^ String.make 30 'b'))
+
+let () =
+  let page = "be420d00-51e9-4719-8e53-184df8ade682" in
+  let block = "bf420d00-51e9-4719-8e53-184df8ade682" in
+  let lookup id =
+    if id = page then Some {js|路线图😀|js}
+    else if id = block then Some ("Review [[" ^ page ^ "]]")
+    else None in
+  eqs "tab tooltip resolves page, tag and nested block references"
+    {js|Review 路线图😀 · #路线图😀 · 路线图😀|js}
+    (Layout_view.display_title lookup
+      ("((" ^ block ^ "))" ^ {js| · #[[|js} ^ page ^ {js|]] · |js} ^ page));
+  eqs "unresolved references never expose raw IDs" {js|See …|js}
+    (Layout_view.display_title (fun _ -> None) ("See [[" ^ page ^ "]]"));
+  eqs "cyclic references terminate" {js|…|js}
+    (Layout_view.display_title (fun _ -> Some block) block);
+  let lookups = ref 0 in
+  let repeat id =
+    incr lookups;
+    let next = (String.sub id 0 35) ^ string_of_int (1 + int_of_string (String.sub id 35 1)) in
+    Some (String.concat " " (List.init 6 (fun _ -> next))) in
+  ignore (Layout_view.display_title repeat "be420d00-51e9-4719-8e53-184df8ade680");
+  check "repeated nested references have a shared expansion budget" (!lookups <= 128)
+
 let () = Shared_ui_regression_test.mounted_property_value_refresh ~profile:Logseq_el.web_profile
 
 (* document listeners attach through the services dom channel, so they
@@ -2440,6 +2476,35 @@ let test_cmdk_control_arrow_aliases () =
      && press ~mac:true ~expanded:false "n" = (false, 2)
      && press ~mac:true ~expanded:false "p" = (false, 0))
 
+let test_cmdk_result_destinations () =
+  let module C = Cmdk_state in
+  List.iter (fun mac ->
+    let opened = ref [] in
+    let services = { (Cmdk_host.services ()) with
+      is_mac = (fun () -> mac);
+      repo = (fun () -> None);
+      matches_shortcut = (fun _ _ -> false);
+      layout_open_tab_uuid = (fun uuid -> opened := (`Tab, uuid) :: !opened);
+      sidebar_open_uuid = (fun uuid -> opened := (`Sidebar, uuid) :: !opened) } in
+    let st = C.make ~register:false (Signal.scheduler ()) services in
+    let results query uuid =
+      let hit = cmdk_item ~act:(C.Open_page uuid) query in
+      C.set st { C.initial_view with open_ = true; input = "new"; results_query = query;
+        hl = 0; groups = [cmdk_group C.G_nodes [hit]] } in
+    List.iter (fun (alt, expected) ->
+      opened := [];
+      results "old" "stale";
+      ignore (Cmdk_view.handle_keydown st
+        { key = "Enter"; ctrl = not mac && not alt; meta = mac && not alt; shift = false;
+          alt; composing = false; query_text_selected = false });
+      check "Modified Enter never opens a stale result" (!opened = [] && (C.get st).open_);
+      let pending = Option.get !(st.pending_enter) in
+      results "new" "current";
+      pending.enter_fire ();
+      check "Deferred Enter keeps its original destination on both platforms"
+        (!opened = [expected, "current"] && not (C.get st).open_))
+      [false, `Tab; true, `Sidebar]) [true; false]
+
 let test_cmdk_blank_sidebar_pin () =
   let module C = Cmdk_state in
   let pins_query input =
@@ -2452,7 +2517,7 @@ let test_cmdk_blank_sidebar_pin () =
     let st = C.make ~register:false (Signal.scheduler ()) services in
     C.set st { C.initial_view with open_ = true; input };
     ignore (Cmdk_view.handle_keydown st
-      { key = "Enter"; ctrl = false; meta = true; shift = false; alt = false;
+      { key = "Enter"; ctrl = false; meta = true; shift = true; alt = false;
         composing = false; query_text_selected = false });
     not (C.get st).open_ && !pinned = Some input
   in
@@ -3342,12 +3407,12 @@ let test_views_wire () =
 (* ---- views_db ---- *)
 
 let test_views_db () =
-  check "utf16 ascii" (Views_db.utf16_units "ab" = [ 0x61; 0x62 ]);
-  check "utf16 2-byte" (Views_db.utf16_units "\xc3\xa9" = [ 0xE9 ]);
+  check "utf16 ascii" (Ui_unicode.utf16_units "ab" = [| 0x61; 0x62 |]);
+  check "utf16 accented text" (Ui_unicode.utf16_units {js|é|js} = [| 0xE9 |]);
   check "utf16 surrogate pair"
-    (Views_db.utf16_units "\xf0\x9f\x98\x80" = [ 0xD83D; 0xDE00 ]);
+    (Ui_unicode.utf16_units {js|😀|js} = [| 0xD83D; 0xDE00 |]);
   check "utf16 mixed"
-    (Views_db.utf16_units "a\xc3\xa9b" = [ 0x61; 0xE9; 0x62 ]);
+    (Ui_unicode.utf16_units {js|aé中|js} = [| 0x61; 0xE9; 0x4E2D |]);
   eqi "hash empty" 0 (Views_db.hash_string "");
   eqi "hash known answer" 1968171120 (Views_db.hash_string "abc");
   check "hash deterministic"
@@ -6272,6 +6337,7 @@ let () =
   test_cmdk_groups ();
   test_cmdk_cached_filters ();
   test_cmdk_control_arrow_aliases ();
+  test_cmdk_result_destinations ();
   test_cmdk_blank_sidebar_pin ();
   test_cmdk_whitespace_escape ();
   test_cmdk_move_shift_return ();

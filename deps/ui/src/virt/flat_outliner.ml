@@ -268,17 +268,11 @@ let journal_preview ~library item height =
     (box ~height:(int_of_float height) ~data_attrs:attrs contents)
   else Logseq_el.el ~attrs ~ext_props:["height", Lui_protocol.StringValue (string_of_float height)] contents
 
-let block_row ~state ~library ~threading ~active_chain ~source : t =
- Lui_elements.scoped (fun ctx ->
-  S.ensure ctx;
+let reference_row rows : Tree.row_setup = fun ctx block_source ->
   let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
-  let source = own (Signal.cutoff P.same_row source) in
-  let initial = block_of_row (Signal.get source) in
-  let block_source =
-    own (Signal.cutoff ( == )
-      (own (Signal.map (fun row -> (block_of_row row).block) source))) in
+  let initial = Signal.get block_source in
   let expanded = Signal.state ctx.Lui_ui.ui_scheduler false in
-  let count = Signal.state ctx.ui_scheduler initial.block.Model.block_ref_count in
+  let count = Signal.state ctx.ui_scheduler initial.Model.block_ref_count in
   let repo = Runtime.repo () in
   let alive = ref true and generation = ref 0 in
   let load () =
@@ -299,11 +293,14 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
               | None -> ())
           }
     | _ -> () in
-  let subscription = Runtime.on_sync
-    ~watch:{Subs_state.w_all=false; w_tags=[];
-      w_keys=(match initial.block.block_uuid with
-        | Some uuid -> [Subs_state.watch_key_uuid "refs" uuid] | None -> [])}
-    (fun _ -> load ()) in
+  Option.iter (fun uuid ->
+    let loads = Option.value ~default:[] (Hashtbl.find_opt rows uuid) in
+    Hashtbl.replace rows uuid (load :: loads);
+    Signal.on_dispose ctx.ui_scope (fun () ->
+      match List.filter (( != ) load) (Hashtbl.find rows uuid) with
+      | [] -> Hashtbl.remove rows uuid
+      | remaining -> Hashtbl.replace rows uuid remaining))
+    initial.block_uuid;
   let reference_basis =
     own (Signal.cutoff ( = ) (own (Signal.map
       (fun (block : Model.block) -> block.block_db_id, block.block_ref_count)
@@ -313,71 +310,151 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
       incr generation;
       if Runtime.signal_get count <> refs then Runtime.signal_set count refs;
       if refs = 0 then load ())));
-  Signal.on_dispose ctx.ui_scope (fun () -> alive := false; Runtime.off_sync subscription);
-  if initial.block.block_ref_count = 0 then begin
-    match Option.bind initial.block.block_uuid
+  Signal.on_dispose ctx.ui_scope (fun () -> alive := false);
+  if initial.block_ref_count = 0 then begin
+    match Option.bind initial.block_uuid
             (Views_db.Journal_refs.find (Views_db.Journal_refs.table repo)) with
     | Some (Block_count n) -> Signal.set count n
     | _ -> load ()
   end;
+  let open_in_sidebar uuid =
+    Sidebar_state.open_block_references
+      (Sidebar_state.ensure (Option.get !Runtime.model_source)) uuid in
   let extras : Tree.row_extras =
     { right_of_block = (fun block ->
         if block.Model.block_ref_count <= 0 then None else
-        let uuid = Option.get block.block_uuid in
-        let activate shift =
-          if shift then Sidebar_state.open_block_references
-              (Sidebar_state.ensure (Option.get !Runtime.model_source)) uuid
-          else (Signal.set expanded (not (Runtime.signal_get expanded)); Runtime.flush ()) in
-        Some (Ui_components.with_props
-          [Ui_components.Prop.opacity 0.7; Ui_components.Prop.hover_opacity 1.]
-          (button ~text:"" ~key:("reference-count-" ^ uuid) ~variant:`ghost ~size:`sm
-            ~style_class:"block-refs-count"
-            ~label:(I18n.t "block/open-block-references")
-            ~tooltip:(I18n.t "block/open-block-references")
-            ~width:20 ~height:20 ~padding_horizontal:4 ~padding_vertical:0
-            ~on_press_detail:(fun detail -> activate (detail.Lui_protocol.modifiers land 2 <> 0))
-            [text ~font_size:"14px" ~value:(string_of_int block.block_ref_count) []])))
+        Some (Tree.reference_button ~uuid:(Option.get block.block_uuid)
+          ~count:block.block_ref_count ~expanded ~open_in_sidebar ()))
     ; below_block = (fun block ->
         if block.Model.block_ref_count <= 0 then None else
         let uuid = Option.get block.block_uuid in
-        Some (if_ ~test:(Signal.value expanded)
-          (column ~margin_left:42 ~margin_vertical:8 ~padding_horizontal:16 ~padding_vertical:8
-            ~border_width:1 ~border_color:"hsl(var(--border))" ~corner_radius:4
-            [Views_view.view ~kind:Views_state.KLinkedRefs ~owner:(Wire.Uuid uuid)]))) } in
+        Some (Tree.reference_panel ~uuid ~expanded
+          (Views_view.view ~kind:Views_state.KLinkedRefs ~owner:(Wire.Uuid uuid)))) } in
+  let source = own (Signal.map2 (fun (block : Model.block) count ->
+    if block.block_ref_count = count then block else {block with block_ref_count=count})
+    block_source (Signal.value count)) in
+  source, extras
+
+(* A sidebar can mount an entire page. Subscribe once per tree and route
+   invalidations to the mounted occurrences of each block. *)
+let reference_rows owner : Tree.row_setup =
+  let rows = Hashtbl.create 64 in
+  let subscription = Runtime.on_sync ~watch:(Subs_state.watch_tags ["refs"])
+    (function
+      | [] -> Hashtbl.iter (fun _ loads -> List.iter (fun load -> load ()) loads) rows
+      | affected -> List.iter (function
+          | Wire.Array [Wire.Keyword "refs"; Wire.Uuid uuid] ->
+              Option.iter (List.iter (fun load -> load ())) (Hashtbl.find_opt rows uuid)
+          | _ -> ()) affected) in
+  Signal.on_dispose owner.Lui_ui.ui_scope (fun () -> Runtime.off_sync subscription);
+  reference_row rows
+
+let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
+ Lui_elements.scoped (fun ctx ->
+  S.ensure ctx;
+  let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
+  let source = own (Signal.cutoff P.same_row source) in
+  let initial = block_of_row (Signal.get source) in
+  let block_source =
+    own (Signal.cutoff ( == )
+      (own (Signal.map (fun row -> (block_of_row row).block) source))) in
   let indent row = Tree.children_indent * List.length (block_of_row row).ancestors in
   let inherited_selection =
     own (Signal.cutoff ( = ) (own (Signal.map2
       (fun row selection -> selection_inset (block_of_row row) selection)
       source (S.selection_sig ())))) in
   let native_controls = Ui_services.env_native_block_controls () in
-  let guide_props =
-    [ Ui_components.Prop.position `absolute
-    ; Ui_components.Prop.inset_top 0.
-    ; Ui_components.Prop.inset_bottom 0. ]
-  in
-  let rail_props =
-    Ui_components.Prop.inset_left 0. :: guide_props
-    @ (if native_controls then Tree.native_collapse_rail_props
-       else [Ui_components.Prop.z_index 1])
-  in
-  (* Native stacking compares siblings. Raise the guide because the rail
-     overlaps the nested block's left edge. *)
-  let guide_props =
-    if native_controls then Ui_components.Prop.z_index 1 :: guide_props
-    else guide_props
-  in
-  let rail_radius = if native_controls then Some 2 else None in
+  let hovered_guide = state.Outline_viewport_state.hovered_guide in
+  let segment ~connector guide = Lui_elements.scoped (fun ctx ->
+    let initial_guide = Signal.get guide in
+    let key = guide_key initial_guide in
+    let target = Some (key, initial.row_key) in
+    (* Collapsing can remove the hovered row before it receives PointerLeave. *)
+    let clear () =
+      if Signal.get_state hovered_guide = target then Signal.set hovered_guide None in
+    Signal.on_dispose ctx.ui_scope clear;
+    let toggle _ =
+      let ancestor = (Signal.get guide).ancestor in
+      Editor_actions.toggle_open_block_children ~flat:true ~scope:ancestor.ancestor_scope
+        ~persist:true ancestor.ancestor_block in
+    let width (config : Plugin_protocol.bullet_threading_config) =
+      if config.threading_enabled then
+        max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
+      else 1 in
+    let color (config : Plugin_protocol.bullet_threading_config) chain guide =
+      let uuid = guide.ancestor.ancestor_block.Model.block_uuid in
+      if config.threading_enabled && Option.exists (fun u -> List.mem u chain) uuid then
+        Option.value config.threading_color ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+      else "var(--lx-gray-04-alpha, var(--ls-guideline-color))" in
+    let highlight hovered =
+      if Option.exists (fun (owner, _) -> owner = key) hovered then "var(--lx-gray-10, var(--ls-primary-text-color))"
+      else "transparent" in
+    let absolute = Ui_components.Prop.position `absolute in
+    let bottom = Ui_components.Prop.inset_bottom 0. in
+    let plain_dot block =
+      block.Model.block_order_list <> Some "number" && Tree.node_icon ~library block = None in
+    let line =
+      Ui_components.with_props [absolute; bottom]
+        (Ui_parts.float_prop Lui_protocol.InsetLeft
+          ~value:(reactive (fun config -> 2. -. float_of_int (width config) /. 2.) threading)
+          (Ui_parts.int_prop Lui_protocol.WidthValue ~value:(reactive width threading)
+            (box ~key:"guide-line" ~style_class:"block-children-indent-guide"
+               ~background:(reactive color threading active_chain guide) []))) in
+    let line =
+      if connector then
+        Ui_parts.hit_transparent
+          (Ui_parts.float_prop Lui_protocol.InsetTop
+            ~value:(reactive (fun b -> if plain_dot b then -9. else 0.) block_source) line)
+      else Ui_components.with_props [Ui_components.Prop.inset_top 0.] line in
+    let tip =
+      if_ ~test:(reactive plain_dot block_source)
+      (Ui_parts.hit_transparent
+        (Ui_components.with_props [absolute; Ui_components.Prop.inset_top (-5.)]
+          (box ~key:"guide-tip" ~width:4 ~height:5 ~opacity:0.7
+             ~background:(reactive highlight (Signal.value hovered_guide)) []))) in
+    let rail =
+      Ui_components.with_props
+        [absolute; bottom; Ui_components.Prop.inset_top 0.; Ui_components.Prop.inset_left 0.
+        ; Ui_components.Prop.z_index 1; Ui_components.Prop.cursor `pointer
+        ; Ui_components.Prop.pressed_opacity 1.]
+        (Ui_parts.pressable ~on_press:toggle
+          (box ~key:"guide-rail" ~width:4 ~corner_radius:0 ~opacity:0.7
+            ~style_class:"block-children-left-border"
+            ~on_pointer_enter:(fun () -> Runtime.signal_set hovered_guide target)
+            ~on_pointer_leave:(fun () -> clear (); Runtime.flush ())
+            ~background:(reactive highlight (Signal.value hovered_guide))
+            ~data_attrs:["data-guide-owner", P.block_identity initial_guide.ancestor.ancestor_block]
+            [])) in
+    (* Native stacking compares siblings, so raise the guide itself. *)
+    let props = if native_controls then [Ui_components.Prop.z_index 1] else [] in
+    let offset block = Tree.web_heading_offset "margin-top" (Tree.block_heading_lvl block) in
+    let element =
+      Ui_components.with_props (absolute :: bottom :: props)
+        (Ui_parts.float_prop Lui_protocol.InsetLeft
+          ~value:(reactive (fun guide -> float_of_int (guide.inset - 2)) guide)
+          (if connector then
+             box ~key ~width:4 ~data_attrs:(reactive offset block_source) [line; tip; rail]
+           else box ~key ~width:4 [line; rail])) in
+    if connector then
+      Ui_parts.float_prop Lui_protocol.InsetTop
+        ~value:(reactive (fun block ->
+          let offset = Tree.heading_control_offset (Tree.block_heading_lvl block) in
+          let half_height = float_of_int (Tree.bullet_height ~library block) /. 2. in
+          14. +. half_height +. float_of_int (Option.value offset ~default:0)) block_source)
+        element
+    else Ui_components.with_props [Ui_components.Prop.inset_top 0.] element) in
+  let connector row =
+    let {P.scope; block; _} = block_of_row row in
+    { ancestor = {P.ancestor_scope = scope; ancestor_block = block}
+    ; inset = indent row + Tree.children_indent + Tree.guide_offset ~library block } in
   let projected_row page_title =
-    Tree.projected_block_row ~page_title ~extras ~scope:initial.scope ~library
+    Tree.projected_block_row ~page_title ~setup ~scope:initial.scope ~library
       ~threading ~active_chain
       ~depth:(reactive (fun row -> (block_of_row row).depth) source)
       ~inherited_query:(reactive (fun row ->
         List.find_map (fun ancestor -> Tree.query_owner ancestor.P.ancestor_block)
           (block_of_row row).ancestors) source)
-      ~source:(reactive (fun (block : Model.block) count ->
-        if block.block_ref_count = count then block
-        else {block with block_ref_count=count})
-        block_source (Signal.value count)) in
+      ~source:block_source in
   let route = (Signal.get state.Outline_viewport_state.model).Model.route in
   let projection = state.Outline_viewport_state.projection in
   let embed_page_title row projection =
@@ -416,101 +493,19 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
       ; Outline_viewport_state.row_occurrence state ~key:(P.key (P.Block initial))
         (keyed ~source:(reactive (fun row -> guides ~library (block_of_row row)) source)
           ~key:guide_key ~cmp:String.compare
-          ~mount:(fun guide ->
-            Ui_components.with_props guide_props
-              (Ui_parts.float_prop Lui_protocol.InsetLeft
-                ~value:(reactive (fun guide -> float_of_int (guide.inset - 2)) guide)
-                (box ~key:(guide_key (Signal.get guide)) ~width:4
-                  (* Keep the line outside the translucent hover and click rail. *)
-                  [ Ui_components.with_props
-                      [ Ui_components.Prop.position `absolute
-                      ; Ui_components.Prop.inset_top 0.
-                      ; Ui_components.Prop.inset_bottom 0. ]
-                      (Ui_parts.float_prop Lui_protocol.InsetLeft
-                        ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
-                          (* center the line on the bullet centerline: the box
-                             starts at inset - 2, so the inner offset is
-                             2 - width/2 — a fixed 1.5 was only right for 1px
-                             lines and drifted as threading widened them *)
-                          let width = if config.threading_enabled then
-                              max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
-                            else 1 in
-                          2. -. float_of_int width /. 2.) threading)
-                        (Ui_parts.int_prop Lui_protocol.WidthValue
-                          ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
-                            if config.threading_enabled then
-                              max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
-                            else 1) threading)
-                          (Ui_parts.string_prop Lui_protocol.BackgroundValue
-                            ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain guide ->
-                              let ancestor_uuid = guide.ancestor.ancestor_block.Model.block_uuid in
-                              let active = config.threading_enabled
-                                && (match ancestor_uuid with Some u -> List.mem u chain | None -> false) in
-                              if active then
-                                Option.value config.threading_color
-                                  ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
-                              else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
-                              threading active_chain guide)
-                            (box ~key:"guide-line" ~width:1
-                              ~style_class:"block-children-indent-guide"
-                              ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))
-                  ; Ui_components.with_props rail_props
-                      (box ~key:"guide-rail" ~width:4 ?corner_radius:rail_radius
-                        ~style_class:"block-children-left-border"
-                        ~data_attrs:(reactive (fun guide ->
-                          ("data-cid", guide.ancestor.ancestor_scope) ::
-                          (match guide.ancestor.ancestor_block.Model.block_uuid with
-                           | Some uuid -> ["data-blockid", uuid]
-                           | None -> [])) guide)
-                        []) ]))))
+          ~mount:(segment ~connector:false))
       ; threading_elbow ~library ~threading ~active_chain ~source
-      ; (* parent-child connector: child rows paint their ancestor guides only
-           within their own row height — without this segment the line breaks
-           between the parent bullet bottom and the first child row top *)
-        (let own_uuid = initial.block.Model.block_uuid in
-         if_ ~test:(reactive (fun row collapse ->
-             let row = block_of_row row in
-             S.children_of row.block <> []
-             && match row.block.block_uuid with
-                | Some uuid ->
-                    not (S.effective_collapsed_in_view ~scope:row.scope
-                           uuid row.block.block_default_collapsed collapse)
-                | None -> not row.block.block_default_collapsed)
-             source (S.collapse_sig ()))
-           (Ui_parts.float_prop Lui_protocol.InsetTop
-             ~value:(reactive (fun block ->
-               let offset = Tree.heading_control_offset (Tree.block_heading_lvl block) in
-               13. +. float_of_int (Option.value offset ~default:0)) block_source)
-           (Ui_components.with_props
-             [ Ui_components.Prop.position `absolute
-             ; Ui_components.Prop.inset_bottom 0. ]
-             (Ui_parts.float_prop Lui_protocol.InsetLeft
-               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) row ->
-                 (* where this row's children will paint their innermost guide:
-                    one more indent level plus this block's own guide offset,
-                    then the width-aware centering the guide lines use *)
-                 let width = if config.threading_enabled then
-                     max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
-                   else 1 in
-                 let center = indent row + Tree.children_indent
-                   + Tree.guide_offset ~library (block_of_row row).block in
-                 float_of_int center -. float_of_int width /. 2.) threading source)
-               (Ui_parts.int_prop Lui_protocol.WidthValue
-                 ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
-                   if config.threading_enabled then
-                     max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
-                   else 1) threading)
-                 (Ui_parts.string_prop Lui_protocol.BackgroundValue
-                   ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain ->
-                     let active = config.threading_enabled
-                       && (match own_uuid with Some u -> List.mem u chain | None -> false) in
-                     if active then
-                       Option.value config.threading_color
-                         ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
-                     else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
-                     threading active_chain)
-                   (box ~key:"parent-child-connector" ~width:1
-                     ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" [])))))))
+      ; if_ ~test:(reactive (fun row collapse ->
+          let row = block_of_row row in
+          S.children_of row.block <> []
+          && match row.block.block_uuid with
+             | Some uuid ->
+                 not (S.effective_collapsed_in_view ~scope:row.scope
+                        uuid row.block.block_default_collapsed collapse)
+             | None -> not row.block.block_default_collapsed)
+          source (S.collapse_sig ()))
+          (Lui_elements.scoped (fun ctx ->
+             segment ~connector:true (Logseq_el.own ctx (Signal.map connector source))))
       ; content ]))))
 
 let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_min_height
@@ -572,11 +567,12 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
           | _ -> 0) (Lazy.force state.rows)))))
     | _ -> None in
   let journals = Option.is_some section_minimum_height in
+  let setup = reference_rows ctx in
   let mount ?measured source =
     let initial = Signal.get source in
     let content = match initial with
     | P.Block row ->
-        let block = block_row ~state ~library ~threading ~active_chain ~source in
+        let block = block_row ~setup ~state ~library ~threading ~active_chain ~source in
         let block = match block_minimum with
           | Some minimum -> Ui_parts.int_prop Lui_protocol.MinHeight ~value_signal:minimum block
           | None -> block in

@@ -335,6 +335,17 @@ let is_code_editor store id =
   Lui_store.kind store id = "textarea"
   && Lui_query.data_attr store id "data-native-code-editor" = Some "true"
 
+(* Calc output rows align with logical source lines; wrapping the input
+   would break that correspondence. *)
+let nowrap_code_editor store id =
+  is_code_editor store id
+  && Lui_query.data_attr store id "data-lang" = Some "calc"
+
+(* The per-instance wrap override and user config resolve inside the
+   CodeMirror runtime; a disabled wrap keeps the host layout unwrapped. *)
+let wrap_disabled store id =
+  is_code_editor store id && Logseq_codemirror.wraps id = Some false
+
 let gutter_inset store id =
   if not (is_code_editor store id) then 0.
   else
@@ -1008,6 +1019,50 @@ let flow_surface t id rect =
      surface_ranges=body.flow_range_table})
     (shaped_flow_in_rect t id rect)
 
+(* A wrapped range's union can cover unrelated text. Use the same shaped
+   units as selection_rects to exclude those holes from the hit walk. *)
+let flow_hit_filter t root rect ~x ~y =
+  match flow_surface t root rect with
+  | Some surface when Array.length surface.surface_layout.lay_lines > 1 ->
+      let scale = t.scale () in
+      let px = (x -. surface.surface_x) /. scale
+      and py = (y -. surface.surface_y) /. scale in
+      let unit_at_point =
+        Array.find_map (fun (line : Lui_text.line_layout) ->
+          if py < line.ll_top || py >= line.ll_top +. line.ll_height then None
+          else Array.find_opt (fun u -> px >= u.Lui_text.cx0 && px < u.cx1) line.ll_units)
+          surface.surface_layout.lay_lines in
+      Some (fun node ->
+        match Hashtbl.find_opt surface.surface_ranges node with
+        | None -> false
+        | Some range ->
+            not (Option.exists (fun u ->
+              u.Lui_text.cs < range.flow_hi && u.ce > range.flow_lo) unit_at_point))
+  | _ -> None
+
+(* The center of a wrapped link's union can fall between fragments.
+   Accessibility presses still go through the ordinary hit and overlay checks. *)
+let flow_press_rect t ~rect_of id visible =
+  let store = t.store () in
+  let rec find_root node =
+    Option.bind (Lui_store.parent store node) (fun parent ->
+      if is_flow_root store parent then flow_surface t parent (rect_of parent)
+      else find_root parent) in
+  match find_root id with
+  | Some surface when Array.length surface.surface_layout.lay_lines > 1 ->
+      (match Hashtbl.find_opt surface.surface_ranges id with
+       | None -> visible
+       | Some range ->
+           let scale = t.scale () in
+           flow_span_rects surface.surface_layout range.flow_lo range.flow_hi
+           |> List.find_map (fun (r : Lui_text.rect) ->
+             let clipped = Lui_scene.rect_intersect visible
+               { x = surface.surface_x +. r.rx *. scale; y = surface.surface_y +. r.ry *. scale;
+                 w = r.rw *. scale; h = r.rh *. scale } in
+             if Lui_scene.rect_empty clipped then None else Some clipped)
+           |> Option.value ~default:visible)
+  | _ -> visible
+
 (* Building caret units scans all glyphs for each cluster in an unwrapped
    line. Measurements and inactive code paint only need the shaped lines.
    Keep the regular cache for short strings and all interactive layouts. *)
@@ -1037,7 +1092,8 @@ let text_layout ?(display_only = false) t id (r : Lui_scene.rect) s =
   let wrap_w =
     if r.w <= 0. || inherited_str store id "white-space" = Some "nowrap" then 0.
     else match Lui_store.kind store id with
-    | "textarea" when not (is_code_editor store id) -> w' /. scale
+    | "textarea" when nowrap_code_editor store id || wrap_disabled store id -> 0.
+    | "textarea" -> w' /. scale
     | "text" | "label" | "paragraph" | "heading" | "dialog" | "sheet" | "drawer"
     | "popover" | "alert" ->
       text_fit_width w' /. scale
@@ -1414,7 +1470,8 @@ let measure_text ?(width = 0.) t id s =
   else
     let scale = t.scale () in
     let width =
-      if code || inherited_str store id "white-space" = Some "nowrap" then 0.
+      if inherited_str store id "white-space" = Some "nowrap"
+         || nowrap_code_editor store id || wrap_disabled store id then 0.
       else if Float.is_finite width && width > 0. then width /. scale else 0.
     in
     let layout = layout_string t store id ~width ~display_only:true s in
@@ -1918,6 +1975,132 @@ let input_fill color region =
       fwide = 0;
       fopacity = 1.;
     }
+
+(* The displayed title can be a single shaped paragraph or independent
+   styled runs. Keep offsets in visual text, never in Markdown source. *)
+type read_run = { node : int; start : int; displayed : string }
+type read_selection = { runs : read_run list; anchor : int; head : int }
+
+let read_nodes selection f = List.iter (fun run -> f run.node) selection.runs
+
+let read_geometry t box run =
+  let store = t.store () in
+  if not (Lui_store.mem store run.node) || rect_empty box then None
+  else
+    let g = input_layout t run.node box (Lui_query.text_of store run.node) in
+    if g.shaped.lay_text = run.displayed then Some g else None
+
+let read_hit t rect_of runs ~x ~y =
+  let distance run =
+    let r = rect_of run.node in
+    let dx = max 0. (max (r.x -. x) (x -. r.x -. r.w))
+    and dy = max 0. (max (r.y -. y) (y -. r.y -. r.h)) in
+    dy, dx
+  in
+  match runs with
+  | [] -> None
+  | first :: rest ->
+      let run = List.fold_left (fun best run ->
+        if distance run < distance best then run else best) first rest in
+      Option.map (fun g -> run.start + input_hit t g ~pan:0. ~x ~y)
+        (read_geometry t (rect_of run.node) run)
+
+let read_press t root rect_of ~x ~y =
+  let store = t.store () in
+  let runs = ref [] and offset = ref 0 in
+  let rec visit node =
+    let box = rect_of node in
+    if not (rect_empty box) && Lui_store.string_prop store node "display" <> Some "none" then
+      match flow_surface t node box, Lui_query.text_of store node with
+      | None, "" -> List.iter visit (Lui_store.child_ids store node)
+      | flow, text ->
+          let displayed = match flow with
+            | Some surface -> surface.surface_layout.lay_text
+            | None -> text in
+          runs := {node; start = !offset; displayed} :: !runs;
+          offset := !offset + String.length displayed
+  in
+  visit root;
+  let runs = List.rev !runs in
+  Option.map (fun anchor -> {runs; anchor; head = anchor}) (read_hit t rect_of runs ~x ~y)
+
+let read_move t rect_of selection ~x ~y =
+  Option.map (fun head -> {selection with head}) (read_hit t rect_of selection.runs ~x ~y)
+
+let read_select_all selection =
+  let head = List.fold_left (fun _ run -> run.start + String.length run.displayed) 0 selection.runs in
+  {selection with anchor = 0; head}
+
+let read_range selection run =
+  let first = max 0 (min selection.anchor selection.head - run.start)
+  and last = min (String.length run.displayed) (max selection.anchor selection.head - run.start) in
+  if first < last then Some (first, last) else None
+
+(* Only flow pieces carry content. Gaps contain synthetic padding and
+   word joiners, which must stay out of the clipboard. *)
+let append_read_text t buffer run first last =
+  match flow_body t run.node with
+  | None -> Buffer.add_substring buffer run.displayed first (last - first)
+  | Some body ->
+      Array.iter (fun piece ->
+        let lo = max first piece.piece_lo and hi = min last piece.piece_hi in
+        if lo < hi then
+          if List.exists (fun obj -> obj.range_node = piece.piece_node) body.flow_objects
+          then Buffer.add_string buffer (Lui_query.text_of (t.store ()) piece.piece_node)
+          else Buffer.add_substring buffer run.displayed lo (hi - lo))
+        body.flow_pieces
+
+let read_text ?at ?(copy = false) t rect_of selection =
+  let store = t.store () in
+  let rec source_of node =
+    match Lui_query.data_attr store node "data-block-title" with
+    | Some source -> Some source
+    | None -> Option.bind (Lui_store.parent store node) source_of
+  in
+  let before = Buffer.create 64 and selected = Buffer.create 64 and after = Buffer.create 64 in
+  let hit = ref (Option.is_none at) in
+  let valid = List.for_all (fun run ->
+    let len = String.length run.displayed in
+    if not (Lui_store.mem store run.node) then false
+    else match read_range selection run with
+    | None when not copy -> true
+    | None ->
+        let outside = if run.start < min selection.anchor selection.head then before else after in
+        append_read_text t outside run 0 len;
+        true
+    | Some (first, last) ->
+        match read_geometry t (rect_of run.node) run with
+        | None -> false
+        | Some g ->
+            Option.iter (fun (x,y) ->
+              if List.exists (fun r -> rect_contains r x y) (input_selection t g first last)
+              then hit := true) at;
+            if copy && first > 0 then append_read_text t before run 0 first;
+            append_read_text t selected run first last;
+            if copy && last < len then append_read_text t after run last len;
+            true) selection.runs in
+  if not (valid && !hit) || Buffer.length selected = 0 then None
+  else
+    let selected = Buffer.contents selected in
+    if not copy then Some selected else
+    match source_of (List.hd selection.runs).node with
+    | None -> Some selected
+    | Some source -> Some (Edit_runs.rendered_copy ~source ~selected
+        ~before:(Buffer.contents before) ~after:(Buffer.contents after))
+
+let read_highlight t node box selection =
+  let regions =
+    let ( let* ) = Option.bind in
+    let* run = List.find_opt (fun run -> run.node = node) selection.runs in
+    let* first, last = read_range selection run in
+    let* g = read_geometry t box run in
+    Some (input_selection t g first last)
+  in
+  match regions with
+  | None -> []
+  | Some rects ->
+      let color = Option.get (Theme_vars.color_of "var(--ls-selection-background-color)") in
+      List.map (input_fill color) rects
 
 let code_ink_token variable solarized =
   if !Theme_vars.code_uses_radix then "var(" ^ variable ^ ", " ^ solarized ^ ")"

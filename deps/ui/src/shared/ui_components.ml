@@ -280,27 +280,27 @@ let button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~press_feedback:neutral_press ~has_text:(text <> "" || Option.is_some text_signal)
     (Lui_elements.button ?on_frame:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
-       ?label ?size:(web_button_default size))
+       ?label ?label_signal:None ?accessibility_hint:None ?size:(web_button_default size))
     ~size:(size :> control_size)
 
 let icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~press_feedback:neutral_press ~has_text:false
     (Lui_elements.icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement
-       ~label ?size:(web_button_default size)) ~size
+       ~label ?label_signal:None ?accessibility_hint:None ?size:(web_button_default size)) ~size
 
 let toolbar_button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~has_text:(text <> "" || Option.is_some text_signal)
     (Lui_elements.toolbar_button ?on_frame:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
-       ?label ?size:(web_button_default size))
+       ?label ?label_signal:None ?accessibility_hint:None ?size:(web_button_default size))
     ~size:(size :> control_size)
 
 let toolbar_icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~has_text:false
     (Lui_elements.toolbar_icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement
-       ~label ?size:(web_button_default size)) ~size
+       ~label ?label_signal:None ?accessibility_hint:None ?size:(web_button_default size)) ~size
 
 let chrome_button element =
   with_props [Prop.opacity 0.7; Prop.hover_opacity 1.; Prop.pressed_opacity 1.;
@@ -1395,8 +1395,8 @@ let calendar_grid ~week_starts_on ~month_label ~day_label ~year ~month ~day ~tab
   let cell ~outside y m d =
     let focused = (not outside) && day = Some d in
     let is_today = (y * 10000) + (m * 100) + d = today in
-    let active_bg = "hsl(var(--foreground))" in
-    let active_fg = "hsl(var(--background))" in
+    let active_bg = "hsl(var(--primary))" in
+    let active_fg = "hsl(var(--primary-foreground))" in
     with_props
       ([ Prop.font_size "0.875rem"; Prop.font_weight 400 ]
        @ if focused then

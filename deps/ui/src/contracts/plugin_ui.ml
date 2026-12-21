@@ -342,8 +342,6 @@ let decode_number key obj =
   | Some (Json.Number value) when value = value -> Ok value
   | _ -> Error (Invalid_field key)
 
-let keys obj = List.map fst obj
-
 let unknown_keys allowed obj =
   List.filter_map (fun (k, _) -> if List.mem k allowed then None else Some k) obj
 

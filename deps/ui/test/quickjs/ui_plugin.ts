@@ -24,6 +24,12 @@ void logseq.ready(async () => {
       void logseq.UI.exportSurfaceSvg('main', 'probe.svg')
     }
   )
+  for (let i = 2; i <= 8; i++) {
+    await logseq.App.registerToolbarItem(
+      { key: 'tool-' + i, label: 'Tool ' + i, icon: 'star' },
+      () => {}
+    )
+  }
   await logseq.App.registerShortcut(
     { key: 'probe-shortcut', label: 'Probe shortcut', binding: 'ctrl+alt+a' },
     () => {

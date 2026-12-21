@@ -1097,25 +1097,9 @@ let preview_row_extras ~open_in_sidebar ~render_references context counts : Tree
   let rows = List.fold_left (fun rows (uuid,count) ->
     if count <= 0 then rows else
     let expanded = Signal.state context.Lui_ui.ui_scheduler false in
-    let activate shift =
-      if shift then open_in_sidebar uuid
-      else (Signal.set expanded (not (Runtime.signal_get expanded)); Runtime.flush ())
-    in
-    let right =
-      Ui_components.with_props [Ui_components.Prop.opacity 0.7; Ui_components.Prop.hover_opacity 1.]
-        (button ~text:"" ~key:("preview-count-" ^ uuid) ~variant:`ghost ~size:`sm
-          ~accessibility_identifier:("preview-reference-count-" ^ uuid)
-          ~label:(U.t "block/open-block-references")
-          ~width:20 ~height:20 ~padding_horizontal:4 ~padding_vertical:0
-          ~tooltip:(U.t "block/open-block-references")
-          ~on_press_detail:(fun detail -> activate (detail.P.modifiers land 2 <> 0))
-          [text ~font_size:"14px" ~value:(string_of_int count) []]) in
-    let below =
-      if_ ~test:(Signal.value expanded)
-        (column ~key:("preview-references-" ^ uuid)
-          ~margin_left:42 ~margin_vertical:8 ~padding_horizontal:16 ~padding_vertical:8
-          ~border_width:1 ~border_color:"hsl(var(--border))" ~corner_radius:4
-          [render_references uuid]) in
+    let right = Tree.reference_button ~uuid ~count ~expanded ~open_in_sidebar
+      ~accessibility_identifier:("preview-reference-count-" ^ uuid) () in
+    let below = Tree.reference_panel ~uuid ~expanded (render_references uuid) in
     Preview_rows.add uuid (right,below) rows) Preview_rows.empty counts in
   let find b = Option.bind b.Model.block_uuid (fun uuid -> Preview_rows.find_opt uuid rows) in
   { Tree.right_of_block = (fun b -> Option.map fst (find b))
@@ -1131,6 +1115,12 @@ let pv_open st (wrap : Ui_services.el) =
     | Some uuid when uuid <> "" -> Some uuid
     | _ -> el.Ui_services.attr "data-ref"
   in
+  let is_current () =
+    generation = !pv_generation
+    && graph = Router.repo ()
+    && Option.exists (fun el -> el == wrap) !pv_pending
+    && wrap.Ui_services.connected ()
+  in
   match
     if wrap.Ui_services.connected () then
       match ref_value wrap with
@@ -1140,28 +1130,13 @@ let pv_open st (wrap : Ui_services.el) =
   with
   | None -> ()
   | Some name ->
-      let rx, ry, rw, rh = wrap.Ui_services.rect () in
-      (* cljs popover anchors align=center at the trigger: the 610px card
-         centers under the ref link, opening at its bottom edge *)
-      let x = rx +. (rw /. 2.0) -. 305.0
-      and y = ry +. rh in
       ignore
-        ((let* content =
-            S.fetch_preview graph name
-        in
-        (match !pv_pending with
-         | Some el
-           when generation = !pv_generation && graph = Router.repo ()
-                && el == wrap
-                && wrap.Ui_services.connected () ->
-             S.set_pv st
-               (Some
-                  { S.pv_x = x
-                  ; S.pv_y = y
-                  ; S.pv_content = content
-                  });
-         | _ -> ());
-        Js.Promise.resolve ())
+        ((let* content = S.fetch_preview graph name in
+          if not (is_current ()) then Js.Promise.resolve ()
+          else
+            let* pv_rect = Subs_state.promise_of_task (Ui_services.dom_measure_element wrap) in
+            if is_current () then S.set_pv st (Some { S.pv_rect; pv_content = content });
+            Js.Promise.resolve ())
         |> Js.Promise.catch (fun error ->
           Ui_services.log_error ("preview loading failed",error);
           if generation = !pv_generation && graph = Router.repo () then
@@ -1218,12 +1193,14 @@ let pv_popover (st : S.t) (p : S.pv) : t =
   (* same hover-reveal contract as the page title: actions only show
      while the pointer is over the title's content wrapper *)
   let hover = Signal.state context.Lui_ui.ui_scheduler false in
+  let x, y, width, height = p.S.pv_rect in
+  let target = Anchor { side = `below; source = Rect { x; y; width; height };
+                        align = `center; offset = 0.; align_offset = 0. } in
   (Ui_components.with_props [ Ui_components.card_shadow; Ui_components.Prop.padding_left 24 ]
-     (popover ~transition:Ui_components.popover_transition ~key:"pv-pop" ~target:(let x, y = (p.S.pv_x, p.S.pv_y) in At (x, y)) ~min_width:128
+     (popover ~transition:Ui_components.popover_transition ~key:"pv-pop" ~target ~min_width:128
         ~padding:4
         ~border_color:"hsl(var(--border))" ~border_width:1
         ~corner_radius:6
-        ~available_height:(available_below p.S.pv_y)
         ~style_class:"ui__popover-content ls-preview-popup"
         ~on_dismiss:(fun _ -> close_pv st)
     [ Ui_components.with_props
@@ -1557,6 +1534,17 @@ let handle_contextmenu st (ev : Ui_services.ev) =
         | Some slot -> slot.Ui_services.attr "data-plugin-macro-type"
         | None -> None
       in
+      (* A right-click inside a rendered selection belongs to the text,
+         including when the selected glyphs are part of a reference. *)
+      match el.Ui_services.closest ".block-content[data-blockid]" with
+      | Some content when Option.is_some (Ui_services.dom_text_selection ~at:(ev.x, ev.y) ()) ->
+          if Ui_services.env_native_block_controls () then (
+            ev.prevent_default ();
+            ev.stop_propagation ();
+            let ax, atop, abot = S.anchor_at_point ~x:ev.x ~y:ev.y in
+            let block_id = Option.get (content.attr "data-blockid") in
+            S.open_cm_read st ~scope ~ax ~atop ~abot ~block_id)
+      | _ ->
       match Logseq_katex.source_of_element el with
       | Some (tex, _) ->
           ev.Ui_services.prevent_default ();
@@ -1668,12 +1656,8 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                 ~multi:(List.length (selected ()) >= 2)
           | None -> ())
       | None -> (
-          (* cljs: right-click inside a selection shows the selection menu;
-             a single selected block gets its own block menu. On hosts with
-             no native context menu (the native host), any right-click
-             inside a block
-             row that isn't on an editable target opens the block menu —
-             .bullet-container's hit area is too small to be the only entry *)
+          (* Right-click inside a block selection shows the selection menu.
+             A single selected block gets its own block menu. *)
           match el.Ui_services.closest ".ls-block[data-blockid]" with
           | Some blk -> (
               match
@@ -1688,9 +1672,7 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                   (* right-click on selected text inside the editing
                      surface *)
                   if Ui_services.env_native_block_controls () then (
-                    (* the native host has no OS context menu — the LUI
-                       edit menu is
-                       its native equivalent *)
+                    (* macOS handles hits inside the selection in the host. *)
                     ev.Ui_services.prevent_default ();
                     ev.Ui_services.stop_propagation ();
                     place_editor_caret_at_point id ev.Ui_services.x ev.Ui_services.y;

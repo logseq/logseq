@@ -38,6 +38,7 @@ type t =
   ; rows : Outliner_projection.row list Signal.signal Lazy.t
   ; row_count : int Signal.signal
   ; editing_target : string Signal.signal
+  ; hovered_guide : (string * string) option Signal.state
   ; navigation_target : string option Signal.state
   ; scroll_token : int Signal.state
   ; request_scroll : key:string -> int
@@ -293,6 +294,7 @@ let create ctx (model : Model.t Signal.signal) =
           Option.iter (fun cancel -> cancel ()) !cancel_navigation) in
     ignore (Signal.own ctx.Lui_ui.ui_scope subscription)) native;
   {native; native_windowed;
+   hovered_guide = Signal.state ctx.Lui_ui.ui_scheduler None;
    model; projection; rows; row_count; editing_target; navigation_target; scroll_token; request_scroll;
    scroll_target; scroll_completed; row_roots = Hashtbl.create 1;
    scroll_targets = Hashtbl.create 16;

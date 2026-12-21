@@ -102,7 +102,9 @@ type env = {
 let env : env option ref = ref None
 external word_segment : string -> int -> int * int = "logseq_word_segment"
 
-let install e =
+let test_download_dir = ref None
+let install ?test_dir e =
+  test_download_dir := test_dir;
   env := Some e;
   if Host_platform.is_macos then Edit_input.word_segmenter := Some word_segment
 
@@ -1518,7 +1520,12 @@ let accept_filters accept =
 
 let save_download ~binary parsed =
   let name = Option.value (jstr_opt "name" parsed) ~default:"download" in
-  match Lui_shell.save_dialog ~default_name:name () with
+  (* The offscreen host saves real exports in the validated test directory. *)
+  let destination =
+    match !test_download_dir with
+    | Some dir -> Some (Filename.concat dir (Filename.basename name))
+    | None -> Lui_shell.save_dialog ~default_name:name () in
+  match destination with
   | None -> ()
   | Some path -> (
       Random.self_init ();

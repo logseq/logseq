@@ -312,10 +312,10 @@ let get_path_refs db (e : entity) : entity list =
        end)
     refs
 
-(* reference/get-ref-pages-count — [(title, count)] desc by count;
+(* reference/get-ref-pages-count — [((id, title), count)] desc by count;
    nil when ref-blocks is empty *)
 let get_ref_pages_count db (id : entity_id) (ref_blocks : entity list)
-    (children_ids : entity_id list) : (string option * int) list option =
+    (children_ids : entity_id list) : ((entity_id * string option) * int) list option =
   match ref_blocks with
   | [] -> None
   | _ ->
@@ -343,7 +343,7 @@ let get_ref_pages_count db (id : entity_id) (ref_blocks : entity list)
                  && ref_e.id <> id
                  && Ldb.ident_of ref_e <> Some "block/tags"
                  && not (hidden_ref ref_e)
-               then Some (Ldb.string_value ref_e "block/title", size)
+               then Some ((eid, Ldb.string_value ref_e "block/title"), size)
                else None
            | None -> None)
         |> List.stable_sort (fun (_, a) (_, b) -> compare b a))
@@ -400,10 +400,8 @@ let allowed_subtree_refs_fn db eff (excludes : entity_id list)
         let res =
           if blocked eid then []
           else
-            List.fold_left
-              (fun acc c -> List.sort_uniq compare (acc @ sub c))
-              (own_refs db eid)
-              (child_ids db eid)
+            List.sort_uniq compare
+              (own_refs db eid @ List.concat_map sub (child_ids db eid))
         in
         Hashtbl.replace memo eid res;
         res
@@ -435,7 +433,7 @@ let filter_matched_ref_blocks db (top_ref_block_ids : entity_id list)
       if not (class_ok eid) then push_all (child_ids db eid)
       else if can_satisfy_includes eff_refs eid then begin
         let include_set =
-          List.sort_uniq compare (eff_refs @ allowed_subrefs eid)
+          if includes = [] then [] else eff_refs @ allowed_subrefs eid
         in
         if
           matches_filters ~include_set ~exclude_set:eff_refs ~includes
@@ -536,7 +534,7 @@ type linked_reference_result =
   ; ref_matched_children_ids : entity_id list option
   (* outer option = key presence for cljs select-keys; inner = the
      nil-able (get-ref-pages-count ...) result *)
-  ; ref_pages_count : (string option * int) list option option }
+  ; ref_pages_count : ((entity_id * string option) * int) list option option }
 
 let linked_reference_ids db id entity =
   let ids = dedupe_ids (id :: get_block_alias db id) in
@@ -670,15 +668,22 @@ let id_uuid_map_wire (e : entity) : Wire.t =
          | Some (Uuid u) -> [ (Wire.Keyword "block/uuid", Wire.Uuid u) ]
          | _ -> []) )
 
-(* common-util/distinct-by on the wire-encoded :label *)
-let distinct_by_label_seq maps =
+let prop_type_kw (property : entity option) : string option =
+  Option.bind property (fun p ->
+      match Ldb.value p "logseq.property/type" with
+      | Some (Keyword t) -> Some t
+      | _ -> None)
+
+(* Node titles can be shared across pages. Keep distinct node identities. *)
+let distinct_choices ~property maps =
+  let field = if prop_type_kw property = Some "node" then "value" else "label" in
   let seen = Hashtbl.create 7 in
   Seq.filter
     (fun w ->
        let k =
          match w with
          | Wire.Map _ ->
-             (match Wire.get "label" w with
+             (match Wire.get field w with
               | Some l -> l
               | None -> Wire.Nil)
          | _ -> Wire.Nil
@@ -689,8 +694,6 @@ let distinct_by_label_seq maps =
          true
        end)
     maps
-
-let distinct_by_label maps = List.of_seq (distinct_by_label_seq (List.to_seq maps))
 
 let exclude_tbl (exclude_ids : entity_id list) =
   let tbl = Hashtbl.create (List.length exclude_ids) in
@@ -863,7 +866,6 @@ let get_view_property_values db (property_ident : attr) ~view_id ~query_entity_i
                       (Wire.Map
                          [ (Wire.Keyword "label", Wire.String label_s)
                          ; (Wire.Keyword "value", value_w) ])))
-  |> distinct_by_label
 
 (* view/get-property-values *)
 let property_values_seq db (property_ident : attr) ~view_id
@@ -948,7 +950,7 @@ let property_values_seq db (property_ident : attr) ~view_id
           ; (Wire.Keyword "value", id_uuid_map_wire dv) ]) values
     | _ -> values
   in
-  distinct_by_label_seq values
+  distinct_choices ~property values
 
 let get_property_values_impl db property_ident ~view_id ~query_entity_ids =
   List.of_seq (property_values_seq db property_ident ~view_id ~query_entity_ids)
@@ -994,12 +996,6 @@ let valid_type_for_sort (v : value) : bool =
   match v with
   | Int64 _ | Float _ | Instant _ | String _ | Bool _ -> true
   | _ -> false
-
-let prop_type_kw (property : entity option) : string option =
-  Option.bind property (fun p ->
-      match Ldb.value p "logseq.property/type" with
-      | Some (Keyword t) -> Some t
-      | _ -> None)
 
 (* JS ToNumber for relational operators: strings parse to numbers (or
    NaN), booleans/null to 0/1. Non-convertible → None (NaN). *)
@@ -3134,7 +3130,7 @@ let linked_references_page_list_view_data db (view : entity option)
         @ [ ( Wire.Keyword "ref-pages-count",
               Wire.Array
                 (List.map
-                   (fun (t, n) ->
+                   (fun ((_, t), n) ->
                       Wire.Array
                         [ (match t with Some s -> Wire.String s | None -> Wire.Nil)
                         ; Wire.Int n ])
@@ -3609,7 +3605,7 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
                       @ [ ( Wire.Keyword "ref-pages-count",
                             Wire.Array
                               (List.map
-                                 (fun (t, n) ->
+                                 (fun ((_, t), n) ->
                                     Wire.Array
                                       [ (match t with
                                          | Some s -> Wire.String s

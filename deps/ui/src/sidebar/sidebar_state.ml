@@ -1577,17 +1577,26 @@ let page_ref_destination el =
       | Some u when u <> "" -> Some u
       | _ -> el.Ui_services.attr "data-ref"
 
+let open_ref_in_tab ref_ =
+  Page_ops.cancel_title_navigation ();
+  Option.iter (fun lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_))
+    !Layout_state.st_ref
+
+let on_doc_auxclick (ev : Ui_services.ev) =
+  if ev.button = 1 && not ev.default_prevented && click_target "[data-cmdk-owner]" ev = None then
+    let target =
+      match page_ref_target ev with
+      | Some el -> page_ref_destination el
+      | None -> Option.bind (click_target "[data-lp-ref]" ev) (fun el -> el.Ui_services.attr "data-lp-ref")
+    in
+    Option.iter (fun ref_ -> prevent_default ev; open_ref_in_tab ref_) target
+
 (* workspace tab gesture vocabulary — aligned with browsers/Obsidian:
    plain click navigates in place, mod+click opens a new tab, shift+click
    opens the right sidebar (long-standing Logseq vocabulary) *)
 let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt:_ ref_ =
   let mod_ = if Ui_services.env_is_mac () then meta else ctrl in
-  if mod_ then begin
-    Page_ops.cancel_title_navigation ();
-    (match !Layout_state.st_ref with
-     | Some lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_)
-     | None -> ())
-  end
+  if mod_ then open_ref_in_tab ref_
   else if shift then begin
     Page_ops.cancel_title_navigation ();
     open_ref st ref_
@@ -1618,11 +1627,9 @@ let on_doc_click st ev =
   (match click_target "a[href='#']" ev with
    | Some _ -> prevent_default ev
    | None -> ());
-  match page_ref_target ev with
-  | Some el when closest el "[data-property-chip]" <> None ->
-      (* property value chips carry their own press handling with the
-           same gesture vocabulary; the delegation must not double-dispatch *)
-      prevent_default ev
+  (* Property chips own their gestures, including inside a page title. *)
+  if click_target "[data-property-chip]" ev <> None then prevent_default ev
+  else match page_ref_target ev with
   | Some el ->
       prevent_default ev;
       Option.iter (activate_page_ref st ev) (page_ref_destination el)
@@ -1711,31 +1718,26 @@ let on_doc_keydown st (ev : Ui_services.ev) =
       | _ -> ())
   | None -> ()
 
-(* Truncated-title tooltip measurement. Rows render their full title
-   into a clipped nowrap span; whether it actually overflows is layout
-   knowledge only the host has. Measure on hover in the capture phase —
-   capture runs before the tooltip service's bubble mousemove listener,
-   so data-tooltip is correct before trigger discovery reads it. Hosts
-   without DOM queries (native snapshots) no-op through closest. *)
+(* Measure before the delegated tooltip handlers read data-tooltip. A keyboard
+   user focuses the row, while a pointer can land on the title itself. *)
+let measure_title (title : Ui_services.el) =
+  match title.attr "data-full-title" with
+  | Some full when full <> "" ->
+      let truncated = title.scroll_width () > title.offset_width () +. 1. in
+      let current = title.attr "data-tooltip" in
+      if truncated && current <> Some full then title.set_attr "data-tooltip" full
+      else if not truncated && current <> None then title.rm_attr "data-tooltip"
+  | _ -> ()
+
 let on_measure_mousemove (ev : Ui_services.ev) =
-  match ev.Ui_services.target with
-  | Some el -> (
-      match el.Ui_services.closest "#left-sidebar .page-title" with
-      | Some title -> (
-          match title.Ui_services.attr "data-full-title" with
-          | Some full when full <> "" ->
-              let truncated =
-                title.Ui_services.scroll_width ()
-                > title.Ui_services.offset_width () +. 1.
-              in
-              let current = title.Ui_services.attr "data-tooltip" in
-              if truncated && current <> Some full then
-                title.Ui_services.set_attr "data-tooltip" full
-              else if (not truncated) && current <> None then
-                title.Ui_services.rm_attr "data-tooltip"
-          | _ -> ())
-      | None -> ())
-  | None -> ()
+  Option.bind ev.target (fun el -> el.closest "#left-sidebar .page-title")
+  |> Option.iter measure_title
+
+let on_measure_focus (ev : Ui_services.ev) =
+  match ev.target with
+  | Some el when el.closest "#left-sidebar :is(.favorite-item,.recent-item):focus-visible" <> None ->
+      Option.iter measure_title (el.query ".page-title")
+  | _ -> ()
 
 let init (ms : Model.t Signal.signal) : t =
   match !st_ref with
@@ -1780,9 +1782,11 @@ let init (ms : Model.t Signal.signal) : t =
           | Some u -> open_uuid st u
           | None -> ());
       Ui_services.dom_on_document_event "click" (on_doc_click st);
+      Ui_services.dom_on_document_event "auxclick" on_doc_auxclick;
       Ui_services.dom_on_document_event ~capture:true "contextmenu" (on_doc_contextmenu st);
       Ui_services.dom_on_document_event "keydown" (on_doc_keydown st);
       Ui_services.dom_on_document_event ~capture:true "mousemove" on_measure_mousemove;
+      Ui_services.dom_on_document_event ~capture:true "focusin" on_measure_focus;
       Ui_services.dom_on_document_event "touchstart" on_doc_touchstart;
       Ui_services.dom_on_document_event "touchmove" on_doc_touchmove;
       Ui_services.dom_on_document_event "touchend" on_doc_touchend;

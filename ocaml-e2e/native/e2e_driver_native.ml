@@ -448,7 +448,7 @@ let of_fixture fixture =
   let search_open_in_right_sidebar title =
     let* () = search title in
     let* _ = find_search_result ~nodes_only:true title in
-    press_key "Shift+Enter"
+    press_key "Alt+Enter"
   in
   let wait_for_right_sidebar_block ~block_text =
     let* _ = find_scoped_node ("right sidebar block " ^ block_text)

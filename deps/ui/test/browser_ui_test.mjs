@@ -28,6 +28,13 @@ const open = () => {
   browser('wait', '--fn', "document.querySelector('.cp__graphs-selector .item')?.textContent.includes('Demo') === true");
 };
 const button = name => browser('find', 'role', 'button', 'click', '--name', name, '--exact');
+const openWithSidebar = () => {
+  open();
+  if (!evaluate("document.querySelector('#left-sidebar').classList.contains('is-open')")) {
+    button('Toggle left sidebar');
+  }
+  browser('wait', '--fn', "document.querySelector('#left-sidebar.is-open')?.offsetWidth > 0");
+};
 const clickInView = selector => {
   evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center',behavior:'instant'})`);
   browser('click', selector);
@@ -547,7 +554,7 @@ test('export dialog keeps theme typography and card-relative close placement', (
 });
 
 test('graph switch keeps the shared trailing indicator geometry', () => {
-  open();
+  openWithSidebar();
   assertGraphSwitch(evaluate(`(${measureGraphSwitch.toString()})(document.querySelector('.cp__graphs-selector > .item'))`));
 });
 
@@ -557,7 +564,7 @@ test('web chrome omits native-only performance controls', () => {
 });
 
 test('graph switch focuses its first action so Enter opens graph creation', () => {
-  open();
+  openWithSidebar();
   browser('click', '.cp__graphs-selector > .item');
   browser('wait', '--fn', "document.activeElement?.textContent === 'Create db graph'");
   browser('press', 'Enter');
@@ -567,7 +574,7 @@ test('graph switch focuses its first action so Enter opens graph creation', () =
 });
 
 test('graph menu Escape returns focus through the popup lifecycle', () => {
-  open();
+  openWithSidebar();
   browser('click', '.cp__graphs-selector > .item');
   browser('wait', '--fn', "document.activeElement?.textContent === 'Create db graph'");
   browser('press', 'Escape');
@@ -639,13 +646,60 @@ const appendBlock = text => {
   return uuid;
 };
 
-test('sidebar group headings match the reference and collapse their content', () => {
+test('middle-click opens one workspace and closes it from the tab strip', () => {
   open();
-  if (evaluate("document.querySelector('#left-sidebar').getBoundingClientRect().width") === 0) {
-    button('Toggle left sidebar');
-  }
-  assert.deepEqual(evaluate("[...document.querySelectorAll('#left-sidebar .wrap-th')].map(e => getComputedStyle(e).opacity)"),
-    ['0.75', '0.75', '0.75']);
+  const tab = '.ls-tab-strip [data-workspace-id]';
+  const count = () => evaluate(`document.querySelectorAll('${tab}').length`);
+  const middleClick = selector => evaluate(`document.querySelector('${selector}').dispatchEvent(
+    new MouseEvent('auxclick', {button: 1, bubbles: true, cancelable: true}))`);
+  const newTabCount = () => evaluate("document.querySelectorAll('.ls-tab-strip #ws-new').length");
+  assert.equal(count(), 0);
+  assert.equal(newTabCount(), 0);
+  const uuid = appendBlock('See [[Wheel fixture]]');
+  browser('press', 'Escape');
+  const ref = `#ls-block-${uuid} a.page-ref`;
+  browser('wait', '--fn', `document.querySelector('${ref}') !== null`);
+  const checkOpenAndClose = (selector, title) => {
+    assert.equal(middleClick(selector), false, 'Cancel the browser default for an in-app target');
+    browser('wait', '--fn', `document.querySelectorAll('${tab}').length === 2`);
+    assert.equal(newTabCount(), 1);
+    const opened = `${tab}[data-tooltip="${title}"]`;
+    browser('wait', '--fn', `document.querySelector('${opened}') !== null`);
+    middleClick(opened);
+    browser('wait', '--fn', `document.querySelectorAll('${tab}').length === 0`);
+    assert.equal(newTabCount(), 0);
+    browser('wait', '--fn', `document.querySelector('${ref}') !== null`);
+  };
+  checkOpenAndClose(ref, 'Wheel fixture');
+  browser('click', '#search-button');
+  browser('fill', '.cp__cmdk-search-input', 'Wheel fixture');
+  const result = `[data-cmdk-item][data-item-key*="${uuid}"]`;
+  browser('wait', '--fn', `document.querySelector('${result}') !== null`);
+  checkOpenAndClose(result, 'See Wheel fixture');
+});
+
+test('sidebar group headings stay legible and disclose their content by keyboard or pointer', () => {
+  openWithSidebar();
+  const headings = evaluate(`[...document.querySelectorAll('#left-sidebar .hd')].map(e => {
+    const label = getComputedStyle(e.querySelector('.lui-text'));
+    return [e.offsetHeight, label.fontSize, label.opacity];
+  })`);
+  assert.deepEqual(headings, Array(3).fill([28, '12px', '1']));
+  const carets = evaluate(`[...document.querySelectorAll('#left-sidebar .hd[aria-expanded]')].map(e => {
+    const label = e.querySelector('.lui-text').getBoundingClientRect();
+    const caret = e.querySelector('.sidebar-caret').getBoundingClientRect();
+    return [caret.width, caret.height, caret.left - label.right,
+      caret.top + caret.height / 2 - (label.top + label.height / 2)];
+  })`);
+  assert.deepEqual(carets, Array(2).fill([16, 16, 2, 0]));
+  const disclosure = '.sidebar-content-group.recent .hd';
+  browser('focus', disclosure);
+  browser('press', 'Enter');
+  browser('wait', '--fn', "document.querySelector('.recent .hd').getAttribute('aria-expanded') === 'false'");
+  assert.equal(evaluate("document.querySelector('.recent .bd').inert"), true);
+  browser('press', 'Space');
+  browser('wait', '--fn', "document.querySelector('.recent .hd').getAttribute('aria-expanded') === 'true'");
+  assert.equal(evaluate("document.activeElement === document.querySelector('.recent .hd')"), true);
   for (let cycle = 0; cycle < 2; cycle += 1) {
     browser('click', '.sidebar-content-group.recent .hd');
     browser('wait', '--fn', "!document.querySelector('.sidebar-content-group.recent').classList.contains('is-expand')");
@@ -656,6 +710,47 @@ test('sidebar group headings match the reference and collapse their content', ()
     browser('wait', '--fn', "document.querySelector('.sidebar-content-group.recent .bd:not([inert])')?.offsetHeight > 0");
   }
 });
+
+test('sidebar navigation keeps label width and distinguishes keyboard focus from the current route', () => {
+  openWithSidebar();
+  browser('wait', '--fn', "document.querySelector('.journals-nav .item.active') !== null");
+  assert.equal(evaluate("document.querySelector('.journals-nav').getAttribute('aria-current')"), 'page');
+  assert.doesNotMatch(evaluate("getComputedStyle(document.querySelector('.journals-nav .item')).boxShadow"), /inset/);
+  assert.notEqual(evaluate("getComputedStyle(document.querySelector('.journals-nav .item')).backgroundColor"),
+    evaluate("getComputedStyle(document.querySelector('.all-pages-nav .item')).backgroundColor"));
+  const widths = evaluate(`['.journals-nav', '.flashcards-nav', '.all-pages-nav'].map(selector =>
+    document.querySelector(selector + ' .item .lui-text').offsetWidth)`);
+  assert.ok(widths[0] > 0);
+  assert.deepEqual(widths, [widths[2], widths[2], widths[2]]);
+  const columns = evaluate(`['.journals-nav', '.flashcards-nav', '.all-pages-nav']
+    .map(selector => {
+      const row = document.querySelector(selector);
+      const left = document.querySelector('#left-sidebar').getBoundingClientRect().left;
+      const icon = row.querySelector('.ui__icon').getBoundingClientRect();
+      const label = row.querySelector('.lui-text');
+      return [icon.left - left, icon.width, label.getBoundingClientRect().left - left,
+        row.offsetHeight, getComputedStyle(label).fontSize];
+    })`);
+  assert.deepEqual(columns, Array(3).fill([20, 14, 40, 28, '13px']));
+  const graph = evaluate(`(() => {
+    const row = document.querySelector('.cp__graphs-selector .item');
+    const tile = row.querySelector('.thumb').getBoundingClientRect();
+    const name = row.querySelector('.lui-text');
+    return [tile.width, name.getBoundingClientRect().left - tile.right, getComputedStyle(name).fontSize];
+  })()`);
+  assert.deepEqual(graph, [20, 8, '13px']);
+  browser('focus', '.journals-nav');
+  browser('press', 'Tab');
+  browser('wait', '--fn', "document.querySelector('.flashcards-nav button') === document.activeElement");
+  assert.equal(evaluate("getComputedStyle(document.activeElement).outlineStyle"), 'solid');
+  browser('wait', '--fn', "document.querySelector('#lui-tooltip')?.textContent.includes('Flashcards') === true");
+  assert.deepEqual(evaluate("[...document.querySelectorAll('#lui-tooltip .lui-kbd')].map(k => k.textContent)"), ['G', 'F']);
+  browser('press', 'Escape');
+  assert.equal(evaluate("document.querySelector('#lui-tooltip')?.textContent ?? null"), null);
+  assert.equal(evaluate("document.activeElement === document.querySelector('.flashcards-nav button')"), true);
+  assert.equal(evaluate("document.querySelector('.journals-nav .item.active') !== null"), true);
+});
+
 const assertExited = () => {
   browser('wait', '250');
   assert.equal(evaluate("document.querySelectorAll('.editor-wrapper').length"), 0);

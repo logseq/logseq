@@ -441,17 +441,20 @@ let query_selector_all_scoped ~(scope : element) ~(els : element list)
    providers returning element snapshots (same shape the Swift
    LogseqDOMSnapshot emits: tag/class/id/attrs/node-id + ancestors) so the
    selector engine works unchanged. *)
-(* Injected by the native host at startup: render a page/block subtree
-   offscreen and return (png bytes, width, height). *)
+(* Injected by the native host at startup: materialize the target rows,
+   render the page/block subtree offscreen, and complete with
+   (png bytes, width, height) after the host leaves the UI input critical
+   section. *)
 type export_target =
   [ `Page
   | `Page_uuid of string
   | `Block of string
   | `Blocks of string list ]
 
-let export_png_hook
-    : (export_target -> transparent:bool -> (string * int * int) option) ref =
-  ref (fun _ ~transparent:_ -> None)
+let request_png_export
+    : (export_target -> transparent:bool -> current:(unit -> bool)
+        -> complete:(((string * int * int) option, exn) result -> unit) -> unit) ref =
+  ref (fun _ ~transparent:_ ~current:_ ~complete -> complete (Ok None))
 
 type export_pdf_page_size = A4_pdf | Letter_pdf
 
@@ -665,15 +668,17 @@ let note_measurement table key =
 
 let next_rect_request = ref 0
 
-let measure_rect identifier =
+let measure_rect target =
+  let reference = match target with
+    | `Id identifier -> "#ref", Js.Json.string identifier
+    | `Element el -> "node-id", prop "node-id" el in
   incr next_rect_request;
   let id = !next_rect_request in
   Ui_task.create ~cancel:(fun () -> Hashtbl.remove rect_requests id)
     (fun ~resolve ~reject ->
       Hashtbl.add rect_requests id {resolve_rect=resolve; reject_rect=reject};
       Host.dom_op "measure-node" (Js.Json.stringify (Js.Json.JObject
-        [("ref", Js.Json.JObject [("#ref", Js.Json.string identifier);
-                                  ("measurement-id", Js.Json.number (float_of_int id))])])) )
+        [("ref", Js.Json.JObject [reference; ("measurement-id", Js.Json.number (float_of_int id))])])) )
 
 let note_node_rect (j : Js.Json.t) : bool =
   Option.iter

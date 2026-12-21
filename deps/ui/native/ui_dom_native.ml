@@ -352,12 +352,18 @@ let ops : Ui_services.dom =
   ; query = (fun sel -> Option.map el_of (Dom_ext.doc_query_selector sel))
   ; query_all =
       (fun sel -> List.map el_of (Dom_ext.doc_query_selector_all sel))
-  ; measure_rect = Dom_ext.measure_rect
+  ; measure_rect = (function
+      | `Id id -> Dom_ext.measure_rect (`Id id)
+      | `Element el -> Dom_ext.measure_rect (`Element (token_el el)))
   ; by_id = (fun id -> Option.map el_of (Dom_ext.by_id id))
   ; active_element =
       (fun () -> Option.map el_of (Dom_ext.active_element ()))
   ; element_at =
       (fun x y -> Option.map el_of (!Platform.dom_target_at x y))
+  ; center_x = (fun el -> !Platform.center_x (int_of_float (jnum "node-id" (token_el el))))
+  ; text_selection = (fun at -> !Platform.text_selection at)
+  ; select_all_text = (fun () -> !Platform.select_all_text ())
+  ; clear_text_selection = (fun () -> !Platform.clear_text_selection ())
   ; doc_root = (fun () -> el_of Dom_ext.document_el)
   ; body = (fun () -> el_of Dom_ext.document_el)
   ; viewport_width = Host.inner_width

@@ -15,9 +15,9 @@ let repo () =
    :logseq.property.journal/title-format before export callers read it. *)
 let default_date_formatter = "MMM do, yyyy"
 
-let date_formatter () =
+let date_formatter graph =
   let* w =
-    Runtime.invoke3 "thread-api/pull" (W.String (repo ()))
+    Runtime.invoke3 "thread-api/pull" (W.String graph)
       (W.String "[:logseq.property.journal/title-format]")
       (W.Keyword "logseq.class/Journal")
   in
@@ -27,7 +27,7 @@ let date_formatter () =
      | _ -> default_date_formatter)
 
 let content_config () =
-  let* formatter = date_formatter () in
+  let* formatter = date_formatter (repo ()) in
   Js.Promise.resolve
     (W.Map
        [ (W.kw "export-bullet-indentation", W.String "\t")
@@ -120,6 +120,7 @@ let export_edn (st : S.t) =
   Js.Promise.resolve (Edn.pretty w)
 
 let preview_path = ref ""
+let generation = ref 0
 
 (* cljs get-image-blob — page export captures #main-content-container,
    a block export its top-level block. The native host re-lays out the
@@ -128,7 +129,7 @@ let preview_path = ref ""
    target rect — matching the html2canvas fresh-layout semantics. *)
 let png_export_supported = true
 
-let export_png (st : S.t Signal.state) =
+let export_png (st : S.t Signal.state) ~current =
   S.mutate st (fun s ->
       { s with png = None; png_url = None; png_ready = false; png_bytes = None });
   Runtime.flush ();
@@ -138,27 +139,30 @@ let export_png (st : S.t Signal.state) =
     | u :: _ -> `Block u
     | [] -> `Page
   in
-  match
-    !Dom_ext.export_png_hook target ~transparent:cur.S.png_transparent
-  with
-  | Some (bytes, _w, _h) ->
-      let path =
-        Printf.sprintf "%s/logseq-export-preview-%d.png"
-          (Filename.get_temp_dir_name ())
-          (int_of_float (Js.Date.now ()))
-      in
-      let fd =
-        Unix.openfile path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o600
-      in
-      let oc = Unix.out_channel_of_descr fd in
-      output_string oc bytes;
-      close_out oc;
-      preview_path := path;
-      S.mutate st (fun s ->
-          { s with png_url = Some ("file://" ^ path); png_ready = true; png_bytes = Some bytes });
-      Runtime.flush ()
-  | None ->
-      Toast.error (I18n.t1 "file/format-not-supported" "PNG")
+  !Dom_ext.request_png_export target ~transparent:cur.S.png_transparent ~current
+    ~complete:(fun result ->
+      if current () then match result with
+      | Ok (Some (bytes, _w, _h)) ->
+          let path =
+            Printf.sprintf "%s/logseq-export-preview-%d.png"
+              (Filename.get_temp_dir_name ())
+              (int_of_float (Js.Date.now ()))
+          in
+          let fd =
+            Unix.openfile path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o600
+          in
+          let oc = Unix.out_channel_of_descr fd in
+          output_string oc bytes;
+          close_out oc;
+          preview_path := path;
+          S.mutate st (fun s ->
+              { s with png_url = Some ("file://" ^ path); png_ready = true; png_bytes = Some bytes });
+          Runtime.flush ()
+      | Ok None ->
+          Toast.error (I18n.t1 "file/format-not-supported" "PNG")
+      | Error error ->
+          Ui_services.log_error ("Page export failed", error);
+          Toast.error (I18n.t1 "ui/error-boundary-error" "page-export:failed"))
 
 let pdf_export_supported = Platform.is_mac ()
 
@@ -212,14 +216,6 @@ let export_pdf (st : S.t Signal.state) ~current (cur : S.t) =
           Ui_services.log_error ("Page export failed", error);
           Toast.error (I18n.t1 "ui/error-boundary-error" "page-export:failed"))
 
-let set_png_transparent (st : S.t Signal.state) =
-  S.mutate st (fun s ->
-      { s with png_transparent = not s.png_transparent });
-  Runtime.flush ();
-  export_png st
-
-let generation = ref 0
-
 (* cljs reset-export-content! — refetch when tab/options change *)
 let regen (st : S.t Signal.state) =
   let cur = S.cur st in
@@ -228,7 +224,7 @@ let regen (st : S.t Signal.state) =
   let current () = request = !generation && graph = Runtime.repo () in
   S.mutate st (fun s -> { s with copied = false; content = None });
   match cur.fmt with
-  | S.Png -> export_png st
+  | S.Png -> export_png st ~current:(fun () -> current () && Dialogs_state.is_open "export-page")
   | S.Pdf -> export_pdf st ~current:(fun () -> current () && Dialogs_state.is_open "export-page") cur
   | _ ->
       let p =
@@ -249,6 +245,12 @@ let regen (st : S.t Signal.state) =
                Toast.error (I18n.t1 "ui/error-boundary-error" "page-export:failed"));
              Js.Promise.resolve ())
       |> ignore
+
+let set_png_transparent (st : S.t Signal.state) =
+  S.mutate st (fun s ->
+      { s with png_transparent = not s.png_transparent });
+  Runtime.flush ();
+  regen st
 
 let set_fmt (st : S.t Signal.state) fmt =
   S.mutate st (fun s ->

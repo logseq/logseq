@@ -174,6 +174,7 @@ type env = {
      (native); the shared overlay caret must not double-draw. *)
   component_menus : unit -> bool;
   (* Use standard LUI menu components instead of the web's custom popover. *)
+  reduced_motion : unit -> bool;
   css_animations : unit -> bool;
   (* True on web hosts that run stylesheet animations, false on native
      hosts. Shared caret timers run only when both capabilities are false;
@@ -346,9 +347,13 @@ type dom = {
   query : string -> el option;
   query_all : string -> el list;
   by_id : string -> el option;
-  measure_rect : string -> (float * float * float * float) Ui_task.t;
+  measure_rect : [ `Id of string | `Element of el ] -> (float * float * float * float) Ui_task.t;
   active_element : unit -> el option;
   element_at : float -> float -> el option;
+  center_x : el -> float;
+  text_selection : [ `Current | `At of float * float | `Copy ] -> string option;
+  select_all_text : unit -> unit;
+  clear_text_selection : unit -> unit;
   doc_root : unit -> el;
   body : unit -> el;
   viewport_width : unit -> float;
@@ -470,6 +475,7 @@ val env_open_url : string -> unit
 val env_resource_url : string -> string
 val env_paints_caret : unit -> bool
 val env_component_menus : unit -> bool
+val env_reduced_motion : unit -> bool
 val env_css_animations : unit -> bool
 
 val dom_on_document_event : ?capture:bool -> string -> (ev -> unit) -> unit
@@ -487,9 +493,15 @@ val dom_by_id : string -> el option
 (** Measure a mounted retained identifier in viewport logical pixels.
     Native completion waits for the host; cancellation releases the request. *)
 val dom_measure_rect : string -> (float * float * float * float) Ui_task.t
+val dom_measure_element : el -> (float * float * float * float) Ui_task.t
 
 val dom_active_element : unit -> el option
 val dom_element_at : float -> float -> el option
+val dom_center_x : el -> float
+val dom_text_selection : ?at:(float * float) -> unit -> string option
+val dom_selection_copy : unit -> string option
+val dom_select_all_text : unit -> unit
+val dom_clear_text_selection : unit -> unit
 val dom_root : unit -> el
 val dom_body : unit -> el
 val dom_viewport_width : unit -> float

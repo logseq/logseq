@@ -141,31 +141,7 @@ let journal_title_of_int (day : int) (fmt : string) : string =
 (* ---------- ldb/page-exists? — returns candidate ids ---------- *)
 let page_exists_ids db (page_name : string) (tag_idents : string list)
     : entity_id list =
-  if page_name = "" then []
-  else
-    let only_class_tags =
-      tag_idents <> []
-      && List.for_all
-           (fun t -> t = "logseq.class/Tag" || t = "logseq.class/Property")
-           tag_idents
-    in
-    let name_v =
-      if only_class_tags then page_name else page_name_sanity_lc page_name
-    in
-    let attr = if only_class_tags then "block/title" else "block/name" in
-    Ds_timed.q_string ~caller:__FUNCTION__ db
-      ~inputs:
-        [ Arg_scalar (Result_value (String name_v))
-        ; Arg_collection
-            (List.map (fun t -> Result_value (Keyword t)) tag_idents) ]
-      (Printf.sprintf
-         "[:find [?p ...] :in $ ?name [?tag-ident ...] :where \
-          [?p %s ?name] [?p :block/tags ?tag] [?tag :db/ident ?tag-ident]]"
-         attr)
-    |> List.filter_map (function
-         | [ Result_entity id ] -> Some id
-         | [ Result_value (Int64 id) ] -> Datascript.Util.int64_to_int id
-         | _ -> None)
+  if page_name = "" then [] else Ldb.page_exists_ids db page_name tag_idents
 
 (* ---------- gp-block page-name->map ---------- *)
 
@@ -451,23 +427,15 @@ let get_page_by_parent_name db (parent_title : string) (child_title : string)
   let attr =
     if class_ then "logseq.property.class/extends" else "block/parent"
   in
-  Ds_timed.q_string ~caller:__FUNCTION__ db
-    ~inputs:
-      [ Arg_scalar (Result_value (Keyword attr))
-      ; Arg_scalar (Result_value (String (page_name_sanity_lc parent_title)))
-      ; Arg_scalar (Result_value (String (page_name_sanity_lc child_title))) ]
-    "[:find [?b ...] :in $ ?attribute ?parent-name ?child-name :where \
-     [?b ?attribute ?p] [?b :block/name ?child-name] \
-     [?p :block/name ?parent-name]]"
-  |> List.find_map (function
-       | [ Result_entity id ] ->
-           (match Ldb.ent_of_id db id with
-            | Some page when class_
-                || (not (Ldb.expired_recycled_page page)
-                    && Option.is_none (Ldb.some_parent page (fun parent ->
-                        if Ldb.expired_recycled_page parent then Some () else None))) ->
-                Some page
-            | _ -> None)
+  let matches_parent = Ldb.page_name_matches db parent_title in
+  Ldb.pages_by_name db child_title
+  |> List.find_map (fun d ->
+       match Ldb.ent_of_id db d.e with
+       | Some page when List.exists matches_parent (Ldb.ref_ents page attr)
+           && (class_ || (not (Ldb.expired_recycled_page page)
+               && Option.is_none (Ldb.some_parent page (fun parent ->
+                    if Ldb.expired_recycled_page parent then Some () else None)))) ->
+           Some page
        | _ -> None)
 
 (* outliner-page/page-with-parent-and-order *)

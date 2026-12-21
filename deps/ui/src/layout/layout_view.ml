@@ -47,38 +47,71 @@ let ensure_source ~scope ~repo (blocks_list : Model.block list) =
 
 (* ---------- payload labels ---------- *)
 
-(* page titles for uuid payloads resolve asynchronously — panes of
-   background workspaces never mount items, so without this cache their
-   workspace tabs would label themselves with raw uuids. the cache fills
-   once per uuid and the generation bump re-renders the tab strip *)
-let title_cache : (string, string) Hashtbl.t = Hashtbl.create 16
-let title_pending : (string, unit) Hashtbl.t = Hashtbl.create 16
+(* Resolve references before clipping. A referenced block may itself contain
+   references, including a cycle back to the page that owns the tab. *)
+let display_title lookup title =
+  if String.length title < 36 then title else
+  let result = Buffer.create (String.length title) in
+  (* Repeated references can multiply at every level. Bound expansion
+     across the whole title, while leaving the original text intact. *)
+  let remaining = ref 128 in
+  let rec expand path source =
+    let n = String.length source in
+    let rec scan start i =
+      if i + 36 > n then Buffer.add_substring result source start (n - start)
+      else if source.[i + 8] = '-' && Wire.is_canonical_uuid_string (String.sub source i 36) then begin
+        let uuid = String.sub source i 36 in
+        let stop = i + 36 in
+        let wrapped =
+          i >= start + 2 && stop + 2 <= n &&
+          (match String.sub source (i - 2) 2, String.sub source stop 2 with
+           | "[[", "]]" | "((", "))" -> true
+           | _ -> false) in
+        let edge = if wrapped then 2 else 0 in
+        Buffer.add_substring result source start (i - edge - start);
+        (if !remaining = 0 || List.mem uuid path || List.length path >= 8 then
+           Buffer.add_string result {js|…|js}
+         else begin
+           decr remaining;
+           match lookup uuid with
+           | Some name when name <> "" -> expand (uuid :: path) name
+           | _ -> Buffer.add_string result {js|…|js}
+         end);
+        scan (stop + edge) (stop + edge)
+      end else scan start (i + 1)
+    in
+    scan 0 0
+  in
+  expand [] title;
+  Buffer.contents result
 
-let resolve_uuid_title name =
-  match Hashtbl.find_opt title_cache name with
-  | Some title -> title
-  | None ->
-      (match !Layout_state.st_ref with
-       | Some st when not (Hashtbl.mem title_pending name) ->
-           Hashtbl.replace title_pending name ();
-           (match st.Layout_state.repo with
-            | Some repo ->
-                let (_ : unit Js.Promise.t) =
-                  let open Js.Promise in
-                  Sidebar_state.pull_entity repo name
-                  |> then_ (fun ent ->
-                      (match Wire.get ent "block/title" with
-                       | Some (Wire.String title) when title <> "" ->
-                           Hashtbl.replace title_cache name title
-                       | _ -> ());
-                      Runtime.signal_set st.Layout_state.gen
-                        (Runtime.signal_get st.Layout_state.gen + 1);
-                      resolve ())
-                in
-                ()
-            | None -> ())
-       | _ -> ());
-      name
+(* Share the renderer's graph-scoped, invalidated metadata cache. Several
+   workspaces can request the same background page in a single render. *)
+let title_pending = Hashtbl.create 16
+
+let lookup_title uuid =
+  match !Layout_state.st_ref with
+  | Some ({ Layout_state.repo = Some repo; _ } as st) ->
+      (match Hashtbl.find_opt (Render_inline.repo_cache repo).c_uuid_meta uuid with
+       | Some meta -> Some meta.title
+       | None ->
+           let key = repo, uuid in
+           if not (Hashtbl.mem title_pending key) then begin
+             Hashtbl.add title_pending key ();
+             let open Js.Promise in
+             ignore (Render_inline.ref_meta_for_edit repo uuid
+               |> then_ (fun result ->
+                 Hashtbl.remove title_pending key;
+                 if Option.is_some result && st.repo = Some repo then
+                   Runtime.signal_set st.gen (Runtime.signal_get st.gen + 1);
+                 resolve ())
+               |> catch (fun error ->
+                 Hashtbl.remove title_pending key;
+                 Ui_services.log_error ("Workspace title lookup failed", error);
+                 resolve ()))
+           end;
+           None)
+  | _ -> None
 
 let payload_title item payload =
   (* fixed payloads label themselves; only entity payloads defer to the
@@ -89,19 +122,16 @@ let payload_title item payload =
   | L.Home -> Dates.today ()
   | L.Terminal _ -> "terminal"
   | L.Browser url -> url
-  | L.Search q -> if q = "" then t "nav/search" else q
-  | _ -> (
-      match item with
-      | Some it when it.Sidebar_state.title <> "" -> it.Sidebar_state.title
-      | _ -> (
-          match payload with
-          | L.Plugin (id, _) -> id
-          | L.Sidebar_item key -> key
-          | L.Page name ->
-              if Wire.is_uuid_string name then resolve_uuid_title name else name
-          | L.Block u ->
-              if Wire.is_uuid_string u then resolve_uuid_title u else u
-          | _ -> "..."))
+  | L.Search q -> if q = "" then t "nav/search" else display_title lookup_title q
+  | L.Page name | L.Block name ->
+      let raw = match item with
+        | Some it when it.Sidebar_state.title <> "" -> it.title
+        | _ -> name in
+      display_title lookup_title raw
+  | L.Plugin (id, _) | L.Sidebar_item id ->
+      (match item with
+       | Some it when it.Sidebar_state.title <> "" -> it.title
+       | _ -> id)
 
 let close_btn ~key ~on_press =
   Ui_components.icon_button ~key ~variant:`ghost ~size:`icon
@@ -113,26 +143,16 @@ let close_btn ~key ~on_press =
 (* tab titles clip to a fixed budget: weighted length with CJK
    counting double — fixed-width clipping rather than measurement *)
 let truncate_title title =
-  let len = String.length title in
-  if len <= 40 then title
-  else begin
-    (* byte-weighted scan: count non-ASCII as two columns *)
-    let cols = ref 0 and last = ref 0 in
-    let i = ref 0 in
-    while !i < len && !cols < 26 do
-      let c = Char.code title.[!i] in
-      let w, size =
-        if c < 0x80 then 1, 1
-        else if c land 0xE0 = 0xC0 then 2, 2
-        else if c land 0xF0 = 0xE0 then 2, 3
-        else 2, 4
-      in
-      cols := !cols + w;
-      i := !i + size;
-      last := !i
-    done;
-    if !i >= len then title else String.sub title 0 !last ^ "…"
-  end
+  let length = String.length title in
+  let rec loop offset columns cut =
+    if columns > 40 then String.sub title 0 cut ^ {js|…|js}
+    else if offset = length then title
+    else
+      let next = Edit_model.next_caret_off Editor_state.edit_units title offset in
+      let width = if Char.code title.[offset] < 0x80 then 1 else 2 in
+      loop next (columns + width) (if columns < 26 then next else cut)
+  in
+  if length < 21 then title else loop 0 0 0
 
 (* ---------- pane body ---------- *)
 
@@ -437,23 +457,42 @@ let the_ws_drag = {
   wd_measuring = false; wd_latest_x = 0.; wd_last_before = min_int;
 }
 
-(* each header tab is a workspace: click switches, drag reorders
-   (Rex-style live reorder against slots frozen at drag start), × closes
-   (except the last one), middle-click closes. Dia-style: the active tab
-   always shows its ×, background tabs reveal it only on hover with no
-   width reserved while hidden, so inactive tabs pack tight *)
-let workspace_tab st (w : L.workspace) ~active =
+let hover_opacity context hover =
+  let target over = if over then 1. else 0. in
+  if Ui_services.env_css_animations () then Logseq_el.own context (Signal.map target hover)
+  else Ui_effect.transition_progress context ~duration_ms:140 ~target hover
+
+(* The drag surface switches workspaces on press and reorders them
+   against the positions measured when the drag started. *)
+let workspace_title (w : L.workspace) =
+  match L.leaves w.root with
+  | l :: _ -> payload_title (Pane_items.find_item l.leaf_id) l.payload
+  | [] -> {js|…|js}
+
+let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~visible ~limit =
   let key = Printf.sprintf "ws-%d" w.ws_id in
-  let title =
-    (* a workspace names itself after its main leaf's payload — the
-       first leaf in tree order *)
-    match L.leaves w.L.root with
-    | l :: _ ->
-        truncate_title (payload_title (Pane_items.find_item l.L.leaf_id) l.L.payload)
-    | [] -> "…"
-  in
+  let title = workspace_title w in
   Lui_elements.scoped (fun context ->
-    let hovered = Signal.state context.Lui_ui.ui_scheduler false in
+    let hover = Logseq_el.own context
+      (Signal.map (( = ) (Some w.ws_id)) (Signal.value hovered_tab)) in
+    let surface =
+      if active then "var(--ls-primary-background-color, hsl(var(--background)))"
+      else "var(--lx-gray-04)" in
+    let opacity = hover_opacity context hover in
+    (* Fade a solid fill with the close affordance. Interpolating from
+       transparent black darkens the surface halfway through the fade. *)
+    let background =
+      if active then Logseq_el.nothing else
+        Ui_components.with_props
+          [ Ui_components.Prop.position `absolute
+          ; Ui_components.Prop.inset_top 0.
+          ; Ui_components.Prop.inset_bottom 0.
+          ; Ui_components.Prop.inset_left 0.
+          ; Ui_components.Prop.inset_right 0.
+          ; Ui_components.Prop.pointer_enabled false ]
+          (box ~key:"hover" ~corner_radius:13 ~background:surface
+             ~opacity:(reactive Fun.id opacity) ~transition:"opacity 140ms ease-out" [])
+    in
     let rec live_reorder () =
       let x = the_ws_drag.wd_latest_x in
       let commit slots =
@@ -467,8 +506,8 @@ let workspace_tab st (w : L.workspace) ~active =
         let layout = Runtime.signal_get st.Layout_state.layout in
         let others = List.filter (fun (ow : L.workspace) -> ow.ws_id <> w.ws_id) layout.L.workspaces in
         let before_id =
-          if !insert_at >= List.length others then -1
-          else (List.nth others !insert_at).L.ws_id
+          if first + !insert_at >= List.length others then -1
+          else (List.nth others (first + !insert_at)).L.ws_id
         in
         if before_id <> the_ws_drag.wd_last_before then begin
           the_ws_drag.wd_last_before <- before_id;
@@ -484,8 +523,7 @@ let workspace_tab st (w : L.workspace) ~active =
            drag: extra move events only refresh wd_latest_x, and the
            completion commits that latest position *)
         the_ws_drag.wd_measuring <- true;
-        let layout = Runtime.signal_get st.Layout_state.layout in
-        let others0 = List.filter (fun (ow : L.workspace) -> ow.ws_id <> w.ws_id) layout.L.workspaces in
+        let others0 = List.filter (fun (ow : L.workspace) -> ow.ws_id <> w.ws_id) visible in
         let tasks =
           List.map (fun (ow : L.workspace) ->
             Ui_services.dom_measure_rect (Printf.sprintf "ws-%d" ow.ws_id)) others0
@@ -509,15 +547,15 @@ let workspace_tab st (w : L.workspace) ~active =
          ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:13
          ~border_width:1
          ~border_color:"hsl(var(--foreground) / 0.09)"
-         ~max_width:180 ~shrink:1. ~min_width:0
-         ~transition:"background-color 180ms ease-out, layout 180ms ease-out"
-         ~background:(reactive (fun l hov ->
-           if l.L.active_ws = w.ws_id then "var(--ls-primary-background-color, hsl(var(--background)))"
-           else if hov then "hsl(var(--foreground) / 0.06)"
-           else "transparent") (Signal.value st.Layout_state.layout) (Signal.value hovered))
-         ~on_pointer_enter:(fun _ -> Signal.set hovered true)
-         ~on_pointer_leave:(fun _ -> Signal.set hovered false)
-         [ (* the drag/activation surface is its own row: the close button
+         ~max_width:limit ~shrink:0. ~min_width:48
+         ~data_attrs:["data-tooltip", title; "data-workspace-id", string_of_int w.ws_id]
+         ~transition:"layout 300ms ease-in-out"
+         ~background:(if active then surface else "transparent")
+         ~on_pointer_enter:(fun _ -> Signal.set hovered_tab (Some w.ws_id))
+         ~on_pointer_leave:(fun _ ->
+           Signal.update hovered_tab (fun id -> if id = Some w.ws_id then None else id))
+         [ background
+         ; (* the drag/activation surface is its own row: the close button
               must stay OUTSIDE it, because the capture row retargets the
               whole pointer sequence to itself and the button's press would
               never complete *)
@@ -546,7 +584,6 @@ let workspace_tab st (w : L.workspace) ~active =
                  if the_ws_drag.wd_dragged then live_reorder ()
                end)
              ~on_pointer_up:(fun (d : pointer_detail) ->
-               if d.button = 1 then Layout_state.close_workspace st w.ws_id;
                if d.button = 0 then begin
                  the_ws_drag.wd_origin <- None;
                  the_ws_drag.wd_ws <- 0
@@ -554,63 +591,148 @@ let workspace_tab st (w : L.workspace) ~active =
              ~on_pointer_cancel:(fun _ ->
                the_ws_drag.wd_origin <- None;
                the_ws_drag.wd_ws <- 0)
-             [ text ~key:"t" ~value:title
+             [ text ~key:"t" ~value:(truncate_title title)
                  ~font_size:"0.75rem" ~line_height:"1.125rem" ~white_space:`nowrap
                  ~truncate:true ~min_width:0 ~text_overflow:`ellipsis
                  ~transition:"color 180ms ease-out"
                  ~foreground:"var(--ls-primary-text-color)"
                  []
-             ; box ~key:"spc" ~grow:1. ~width:2 ~height:0 [] ]
-         ; reactive
-             (fun (l : L.t) hov ->
-               (* Dia: the × overlays the tab's right end — it reserves
-                  no width, so neither its appearance nor hover reflows
-                  the strip; visible on the active tab or under the
-                  pointer. The overlay is exactly the button's footprint:
-                  anything larger would swallow drags starting on the
-                  tab's right edge *)
-               if List.length l.L.workspaces <= 1 || (not active && not hov) then
-                 box ~key:"wx-no" ~width:0 ~height:0 []
-               else
-                 Ui_components.with_props
-                   [ Ui_components.Prop.position `absolute
-                   ; Ui_components.Prop.inset_right 2.
-                     (* (26-16)/2 = 5 less the tab's 1px border: inset
-                        measures inside the padding box *)
-                   ; Ui_components.Prop.inset_top 4. ]
-                   (row ~key:"wxw" ~width:16 ~height:16 ~main:`center ~cross:`center
-                     [ Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
-                         ~label:(t "ui/close-tab") ~tooltip:(t "ui/close-tab")
-                         ~padding:0 ~width:16 ~height:16 ~min_width:16 ~min_height:16
-                         ~main:`center ~cross:`center ~corner_radius:8
-                         ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id)
-                         [ icon ~key:"wxi" ~name:(`app "x") ~point_size:13
-                             ~foreground:"hsl(var(--muted-foreground))" [] ] ]))
-             (Signal.value st.Layout_state.layout)
-             (Signal.value hovered) ]))
+             ]
+         ; (if not closable then Logseq_el.nothing else
+              (* Overlay the title edge so hover never moves another tab.
+                 Keep the control mounted for both directions of the fade. *)
+              Ui_components.with_props
+                [ Ui_components.Prop.position `absolute
+                ; Ui_components.Prop.inset_right 2.
+                ; Ui_components.Prop.inset_top 4. ]
+                (box ~key:"wxw" ~width:18 ~height:16 ~main:`center ~cross:`center
+                   ~inert:(reactive not hover)
+                   ~opacity:(reactive Fun.id opacity)
+                   ~transition:"opacity 140ms ease-out"
+                   [ Ui_components.with_props
+                       [ Ui_components.Prop.position `absolute
+                       ; Ui_components.Prop.inset_right 0.
+                       ; Ui_components.Prop.pointer_enabled false ]
+                       (row ~width:30 ~height:16 ~cross:`center
+                         [ box ~width:12 ~height:16
+                             ~background:("linear-gradient(90deg, transparent, " ^ surface ^ ")") []
+                         ; box ~width:18 ~height:16 ~background:surface [] ])
+                   ; Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
+                       ~accessibility_identifier:(key ^ "-close")
+                       ~label:(t "ui/close-tab") ~tooltip:(t "ui/close-tab")
+                       ~padding:0 ~width:16 ~height:16 ~min_width:16 ~min_height:16
+                       ~main:`center ~cross:`center ~corner_radius:8
+                       ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id)
+                       [ icon ~key:"wxi" ~name:(`app "x") ~point_size:13
+                           ~foreground:"hsl(var(--muted-foreground))" [] ] ])) ]))
 
-(* the workspace strip, mounted in the window header. Dia: the + button
-   stays hidden until the pointer enters the window header *)
-let main_tab_strip st ~(hovered : bool Signal.state) : t =
-  reactive
-    (fun (layout : L.t) _gen hov ->
-      row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~gap:2
-        ~padding_horizontal:4 ~shrink:1. ~min_width:0
-        ~style_class:"ls-tab-strip"
-        (List.map
-           (fun (w : L.workspace) -> workspace_tab st w ~active:(w.ws_id = layout.L.active_ws))
-           layout.L.workspaces
-         @ [ box ~key:"ws-new-wrap" ~shrink:0. ~cross:`center
-               ~opacity:(if hov then 1.0 else 0.0)
-               ~transition:"opacity 180ms ease-out"
-               [ Ui_components.icon_button ~key:"ws-new" ~variant:`ghost ~size:`icon
-                   ~width:20 ~height:20 ~padding:2 ~corner_radius:4
-                   ~label:(t "ui/new-tab") ~icon:(`app "plus")
-                   ~foreground:"hsl(var(--muted-foreground))"
-                   ~on_press:(fun _ -> Layout_state.new_workspace st) [] ] ]))
-    (Signal.value st.Layout_state.layout)
-    (Signal.value st.Layout_state.gen)
-    (Signal.value hovered)
+let workspace_menu st layout dismiss =
+  let row_height = 32 in
+  let item (w : L.workspace) =
+    let key = Printf.sprintf "ws-item-%d" w.ws_id in
+    let title = workspace_title w in
+    Ui_components.menu_item ~key ~accessibility_identifier:key ~text:title
+      ~selection_placement:`leading ~checked:(w.ws_id = layout.L.active_ws)
+      ~style_class:"ui__dropdown-menu-item" ~height:row_height
+      ~on_press:(fun _ -> dismiss (); Layout_state.switch_workspace st w.ws_id) [] in
+  Ui_components.menu_surface
+    (popover ~key:"ws-list" ~role:`menu ~min_width:220 ~max_width:360
+       ~target:(Anchor { source = Target "ws-more"; side = `below;
+                         align = `end_; offset = 4.; align_offset = 0. })
+       ~on_dismiss:dismiss ~transition:Ui_components.popover_transition
+       [ scroll ~orientation:`vertical ~max_height:(11 * row_height)
+           [ column (List.map item layout.L.workspaces) ] ])
+
+let tab_gap = 2
+let strip_padding = 4
+let control_size = 20
+
+type tab_window = {
+  first : int;
+  visible : L.workspace list;
+  limit : int;
+  show_more : bool;
+  show_new : bool;
+}
+
+(* Reserve buttons before dividing the available width. Until the first
+   frame arrives only mount the active tab. *)
+let tab_window (layout : L.t) width previous =
+  let total = List.length layout.workspaces in
+  let active = List.find_index (fun (w : L.workspace) -> w.ws_id = layout.active_ws)
+      layout.workspaces |> Option.get in
+  let minimum = 92 + tab_gap in
+  let control = control_size + tab_gap in
+  let count, limit, show_more, show_new = match width with
+    | None -> 1, 180, false, true
+    | Some width ->
+        let room = width - 2 * strip_padding + tab_gap in
+        let overflow = total * minimum + control > room in
+        let available = room - (if overflow then 2 else 1) * control in
+        let count = min total (max 0 (available / minimum)) in
+        let limit = if count = 0 then 180 else min 180 (available / count - tab_gap) in
+        count, limit, overflow && room >= control, available >= 0 in
+  (* Move the window only as far as needed to reveal the active tab. *)
+  let first = min (total - count) (max (active - count + 1) (min active previous)) in
+  { first; visible = List.take count (List.drop first layout.workspaces);
+    limit; show_more; show_new }
+
+let main_tab_strip ms : t =
+  let st = Layout_state.ensure ms in
+  Lui_elements.scoped (fun context ->
+    let scheduler = context.Lui_ui.ui_scheduler in
+    Ui_services.dom_subscribe_document_event ~scope:context.Lui_ui.ui_scope "auxclick" (fun ev ->
+      if ev.button = 1 && not ev.default_prevented then
+        let tab = Option.bind ev.target (fun el -> el.closest "[data-workspace-id]") in
+        Option.iter (fun id ->
+          ev.prevent_default ();
+          Layout_state.close_workspace st (int_of_string id))
+          (Option.bind tab (fun el -> el.Ui_services.attr "data-workspace-id")));
+    let journals = Logseq_el.own context (Signal.cutoff Bool.equal
+      (Logseq_el.own context (Signal.map (fun (model : Model.t) ->
+        match model.route with Model.Home | Model.Journals -> true | _ -> false) ms))) in
+    let hovered_tab = Signal.state scheduler None in
+    let width = Signal.state scheduler None in
+    let menu = Signal.state scheduler false in
+    let dismiss () = Signal.set menu false in
+    let measure (frame : frame) =
+      (* The web host reports zero before attaching the strip. Replacing
+         children during that mount leaves a duplicate set of controls. *)
+      let next = Some (int_of_float frame.width) in
+      if frame.width > 0. && next <> Signal.get_state width then Signal.set width next in
+    let start = ref 0 in
+    let window = Logseq_el.own context (Signal.map2 (fun layout width ->
+      let window = tab_window layout width !start in
+      start := window.first;
+      layout, window)
+      (Signal.value st.Layout_state.layout) (Signal.value width)) in
+    let new_tab () =
+      Ui_components.icon_button ~key:"ws-new" ~accessibility_identifier:"ws-new"
+        ~variant:`ghost ~size:`icon ~transition:"layout 300ms ease-in-out"
+        ~width:control_size ~height:control_size ~padding:2 ~corner_radius:4
+        ~label:(t "ui/new-tab") ~icon:(`app "plus")
+        ~foreground:"hsl(var(--muted-foreground))"
+        ~on_press:(fun _ -> Layout_state.new_workspace st) [] in
+    let more layout =
+      [ Ui_components.icon_button ~key:"ws-more" ~accessibility_identifier:"ws-more"
+          ~variant:`ghost ~size:`icon ~width:control_size ~height:control_size
+          ~padding:2 ~corner_radius:4 ~label:(t "header/more") ~icon:(`app "chevron-down")
+          ~on_press:(fun _ -> Signal.update menu not) []
+      ; reactive (fun show -> if show then workspace_menu st layout dismiss
+          else Logseq_el.nothing) (Signal.value menu) ] in
+    row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~min_width:0
+      ~grow:1. ~width:0 ~on_frame:measure ~style_class:"ls-tab-strip"
+      [ reactive (fun (layout, window) _gen on_journals ->
+          let closable = List.length layout.L.workspaces > 1 in
+          if on_journals && not closable then Logseq_el.nothing else
+          let tab (w : L.workspace) =
+            workspace_tab st w ~first:window.first ~visible:window.visible ~limit:window.limit
+              ~closable ~hovered_tab ~active:(w.ws_id = layout.active_ws) in
+          row ~key:"ws-items" ~cross:`center ~gap:tab_gap ~padding_horizontal:strip_padding ~min_width:0
+            (List.map tab window.visible
+             @ (if window.show_new then [new_tab ()] else [])
+             @ (if window.show_more then more layout else [])))
+          window (Signal.value st.Layout_state.gen) journals ])
 
 (* public entry: render the whole tiling area. [main_content] is the
    route-driven view chrome already builds; it is embedded as the main

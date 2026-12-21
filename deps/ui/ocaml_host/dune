@@ -63,6 +63,21 @@
  (copy host_webview_playback.m host_webview_playback.c))
 
 (rule
+ (copy host_text_menu.m host_text_menu.c))
+
+(rule
+ (target host_text_menu_test.exe)
+ (enabled_if (= %{system} macosx))
+ (action
+  (run cc -fobjc-arc -framework AppKit
+   %{dep:host_text_menu.m} %{dep:host_text_menu_test.m} -o %{target})))
+
+(rule
+ (alias runtest)
+ (enabled_if (= %{system} macosx))
+ (action (run %{dep:host_text_menu_test.exe})))
+
+(rule
  (target host_http_video_test.exe)
  (enabled_if (= %{system} macosx))
  (deps host_http_video.h)
@@ -222,7 +237,7 @@
   (flags (:standard (:include host_c_flags.sexp))))
  (foreign_stubs
   (language c)
-  (names host_updater host_http_video host_avif host_webview_playback)
+  (names host_updater host_http_video host_avif host_webview_playback host_text_menu)
   (flags (:standard (:include host_video_flags.sexp)))))
 
 (test

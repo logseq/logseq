@@ -2851,7 +2851,7 @@ let decode_block_clipboard ~repo data =
             Wire.Map (List.filter (fun (k, _) -> clipboard_attr k) (clipboard_attrs block))) blocks))
   | _ | exception Edn.Parse_error _ -> None
 
-let block_clipboard ~repo ~cut ids =
+let block_clipboard ?(include_page_content = false) ~repo ~cut ids =
   let uuids = Wire.List (List.map (fun u -> Wire.Uuid u) ids) in
   let children_opts = Wire.Map (List.map (fun key -> Wire.kw key, Wire.Bool true)
       ["all?"; "children?"; "include-collapsed-children?"; "include-property-block?"]) in
@@ -2863,14 +2863,16 @@ let block_clipboard ~repo ~cut ids =
        Wire.kw "date-formatter", Wire.String "MMM do, yyyy";
        Wire.kw "encode-highlight-as-mark?", Wire.Bool true] in
   let export = Export_state.defaults () in
+  let options fields =
+    Wire.Map ((Wire.kw "include-page-content?", Wire.Bool include_page_content) :: fields) in
   let text = Runtime.invoke "thread-api/export-blocks-as-format"
       [ Wire.String repo; uuids; Wire.Keyword "markdown";
-        Wire.Map [Wire.kw "indent-style", Wire.String export.indent_style;
-                  Wire.kw "remove-options",
-                    Wire.Set (List.map Wire.kw export.remove_options)]; config ] in
+        options [Wire.kw "indent-style", Wire.String export.indent_style;
+                 Wire.kw "remove-options", Wire.Set (List.map Wire.kw export.remove_options)];
+        config ] in
   let html = Runtime.invoke "thread-api/export-blocks-as-format"
       [ Wire.String repo; uuids; Wire.Keyword "html";
-        Wire.Map []; config ] in
+        options []; config ] in
   Subs_state.task_of_promise
     (let* entities = entities in
      let* text = text in
@@ -3713,6 +3715,38 @@ let toggle_collapse_block ~scope ~persist (b : Model.block) =
       if collapse then apply () else reveal_children ~scope uuid b apply
   | _ -> ()
 
+let toggle_open_block_children ~flat ~scope ~persist (root : Model.block) =
+  let rec collect parent_scope (opened, closed as acc) (block : Model.block) =
+    let row_scope, block =
+      if flat then Outliner_projection.displayed_block ~scope:parent_scope block
+      else parent_scope, block in
+    let acc =
+      match block.block_uuid with
+      | Some uuid when S.can_fold_block block ->
+          Hashtbl.remove pending_expansions (S.collapse_key scope uuid);
+          (* Hidden embeds have no registered occurrence until their parent opens. *)
+          let view = if row_scope = scope || Option.is_some (S.block_source row_scope)
+            then row_scope else scope in
+          if S.effective_collapsed ~scope:view block then opened, S.String_set.add uuid closed
+          else S.String_set.add uuid opened, closed
+      | _ -> acc
+    in
+    List.fold_left (collect row_scope) acc (S.children_of block)
+  in
+  let opened, closed = List.fold_left (collect scope)
+      (S.String_set.empty, S.String_set.empty) (S.children_of root) in
+  let collapse = not (S.String_set.is_empty opened) in
+  let pairs = S.String_set.elements (if collapse then opened else closed)
+    |> List.map (fun uuid -> uuid, collapse) in
+  if pairs <> [] then begin
+    S.set (fun st ->
+        List.fold_left
+          (fun st (uuid, collapsed) -> S.collapsed_ui_transform ~scope uuid collapsed st)
+          st pairs);
+    if persist && not (Ui_services.env_publishing ()) then
+      ignore (Ops.apply [ Ops.collapse_expand pairs ])
+  end
+
 let toggle_collapse ?(scope = "main") uuid =
   match find_outliner_block ~scope uuid with
   | Some b -> toggle_collapse_block ~scope ~persist:true b
@@ -4079,7 +4113,19 @@ let route_of uuid : Edit_input.route =
   ; outdent = (fun () -> if Option.is_none (draft ()) then indent_or_outdent ~indent:false)
   ; cancel = (fun () -> match draft () with
       | Some e -> dismiss_draft e
-      | None -> exit_edit ~select:(not (submit_on_enter ())))
+      | None ->
+          (* Master: the first Esc in a live code surface persists and
+             re-enters the plain block editor in raw mode; a second Esc
+             (raw mode, no cm instance) selects. On web the cm keymap
+             consumes Esc before this path; on native the shared keydown
+             is the only dispatch. *)
+          if !(S.code_instance_live) uuid && not (S.is_raw_code uuid) then begin
+            S.pending_raw_reenter := Some uuid;
+            exit_edit ~select:false
+          end
+          else begin
+            exit_edit ~select:(not (submit_on_enter ()))
+          end)
   ; focused =
       (fun b ->
         S.focused_block := (if b then Some uuid else None))

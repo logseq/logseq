@@ -2044,16 +2044,7 @@ let () =
         let* () = Page.new_page env "Ordinary sidebar page" in
         let* () = B.new_blocks env [ "ordinary page block" ] in
         let* () = Page.new_page env "Sidebar search source" in
-        let* () = Util.search env "Ordinary sidebar page" in
-        let result =
-          Playwright.locator_first
-            (Pw.get_by_test_id env "Ordinary sidebar page")
-        in
-        let* _ = Assert.is_visible_l result in
-        let* () = Pw.hover_l result in
-        let* () = Pw.fill_l (Pw.q env ".cp__cmdk-search-input") "" |> fun _ -> Js.Promise.resolve () in
-        let* () = Pw.click_l (Pw.q env ".cp__cmdk-search-input") in
-        let* () = K.press env "Shift+Enter" in
+        let* () = E2e_driver_web.search_open_in_right_sidebar env "Ordinary sidebar page" in
         Assert.is_visible env
           ".cp__right-sidebar .sidebar-item :text('Ordinary sidebar page')");
 
@@ -2866,11 +2857,11 @@ let () =
             |]
         in
         let* () =
-          Pw.click env (Printf.sprintf ".ls-page-blocks #control-%s" uuid)
+          Pw.click env (Printf.sprintf "#main-content-container #control-%s" uuid)
         in
         let* _ =
           Assert.is_hidden_l
-            (Loc.filter env (Printf.sprintf "#ls-block-%s" uuid)
+            (Loc.filter env "#main-content-container .block-title-wrap"
                ~has_text:"collapse child")
         in
         let* _ =
@@ -2907,7 +2898,7 @@ let () =
         let* () = Pw.refresh env in
         let* _ = Assert.is_hidden env ".ui__loading, .loading-graph" in
         Assert.is_visible env
-          (Printf.sprintf ".ls-page-blocks #ls-block-%s" uuid));
+          (Printf.sprintf "#main-content-container #ls-block-%s" uuid));
 
     t "collapsed-subtree-stays-collapsed-after-bullet-zoom-back-test"
       (fun env ->
@@ -2918,7 +2909,7 @@ let () =
         in
         let uuid = Option.value ~default:"" (Api.get_string parent "uuid") in
         let child_in_parent =
-          Loc.filter env (Printf.sprintf ".ls-page-blocks #ls-block-%s" uuid)
+          Loc.filter env "#main-content-container .block-title-wrap"
             ~has_text:"zoom collapse child"
         in
         Fest.deep_equal (uuid <> "") true Fest.expect;
@@ -2930,7 +2921,7 @@ let () =
             |]
         in
         let* () =
-          Pw.click env (Printf.sprintf ".ls-page-blocks #control-%s" uuid)
+          Pw.click env (Printf.sprintf "#main-content-container #control-%s" uuid)
         in
         let* _ = Assert.is_hidden_l child_in_parent in
         let* () =
@@ -2953,7 +2944,7 @@ let () =
         let* _ = Playwright.go_back (Env.page env) in
         let* _ =
           Assert.is_visible_l
-            (Loc.filter env ".ls-page-blocks"
+            (Loc.filter env "#main-content-container .block-title-wrap"
                ~has_text:"zoom collapse parent")
         in
         let* _ = Assert.is_hidden_l child_in_parent in

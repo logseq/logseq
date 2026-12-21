@@ -127,21 +127,7 @@ let decode s =
           | 'b' -> Buffer.add_char buf '\b'; loop ()
           | 'f' -> Buffer.add_char buf '\012'; loop ()
           | 'u' ->
-              if !pos + 4 > n then raise Parse_error;
-              let code = int_of_string ("0x" ^ String.sub s !pos 4) in
-              pos := !pos + 4;
-              (* encode the BMP code point as UTF-8 *)
-              if code < 0x80 then Buffer.add_char buf (Char.chr code)
-              else if code < 0x800 then begin
-                Buffer.add_char buf (Char.chr (0xC0 lor (code lsr 6)));
-                Buffer.add_char buf (Char.chr (0x80 lor (code land 0x3F)))
-              end
-              else begin
-                Buffer.add_char buf (Char.chr (0xE0 lor (code lsr 12)));
-                Buffer.add_char buf
-                  (Char.chr (0x80 lor ((code lsr 6) land 0x3F)));
-                Buffer.add_char buf (Char.chr (0x80 lor (code land 0x3F)))
-              end;
+              Ui_unicode.add_json_escape buf s pos Parse_error;
               loop ()
           | c -> Buffer.add_char buf c; loop ())
       | c -> Buffer.add_char buf c; loop ()

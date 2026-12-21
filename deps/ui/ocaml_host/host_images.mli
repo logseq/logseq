@@ -20,6 +20,7 @@ val owner_url : t -> int -> string option
 val owner_count : t -> int
 val resource_count : t -> int
 val dispose : t -> unit
+val sync_image_node : t -> Lui_store.t -> int -> unit
 val sync_subtree : t -> Lui_store.t -> int -> unit
 val pump : t -> unit
 val loading_count : t -> int
