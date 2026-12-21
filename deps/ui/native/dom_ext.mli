@@ -67,7 +67,7 @@ type rect_measurement = {
   mutable rect_completed : int;
   mutable rect_consumed : int;
 }
-val measure_rect : string -> (float * float * float * float) Ui_task.t
+val measure_rect : [ `Id of string | `Element of element ] -> (float * float * float * float) Ui_task.t
 val note_node_rect : Js.Json.t -> bool
 val bounding_rect : element -> rect
 val rect_pending : element -> bool

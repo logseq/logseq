@@ -1,10 +1,61 @@
-/* Vendored from logseq/lui at 4cd54451a495d45cd0b5d016a60c8f4c5a61392d. */
+/* Vendored from logseq/lui at 082d0020e8a31cb9c03859586f41c7c6bed11f3d. */
 @import "tailwindcss" source(none);
 
 @custom-variant dark (&:where(.dark, .dark *, [data-kb-theme=dark], [data-kb-theme=dark] *));
 
 :root {
   --lui-radius: 0.5rem;
+  --lui-space-none: 0px;
+  --lui-space-xs: 4px;
+  --lui-space-sm: 8px;
+  --lui-space-md: 12px;
+  --lui-space-lg: 16px;
+  --lui-space-xl: 24px;
+  --lui-space-page: 24px;
+  --lui-radius-none: 0px;
+  --lui-radius-sm: calc(var(--lui-radius) - 4px);
+  --lui-radius-md: calc(var(--lui-radius) - 2px);
+  --lui-radius-lg: var(--lui-radius);
+  --lui-radius-xl: calc(var(--lui-radius) + 4px);
+  --lui-radius-full: 9999px;
+}
+
+:root, .dark, [data-kb-theme] {
+  --color-accent-ink: var(--lui-accent-ink);
+  --lui-surface: var(--lui-secondary);
+  --lui-surface-raised: var(--lui-card);
+  --lui-muted: var(--lui-secondary);
+  --lui-info: var(--lui-accent);
+  --lui-info-foreground: var(--lui-accent-foreground);
+  --lui-surface-foreground: var(--lui-foreground);
+  --lui-surface-raised-foreground: var(--lui-card-foreground);
+  --lui-glass: color-mix(in srgb, var(--lui-background) 80%, transparent);
+  --lui-bar: var(--lui-glass);
+  --lui-transparent: transparent;
+  --color-surface: var(--lui-surface);
+  --color-surface-raised: var(--lui-surface-raised);
+  --color-surface-foreground: var(--lui-surface-foreground);
+  --color-surface-raised-foreground: var(--lui-surface-raised-foreground);
+  --color-muted: var(--lui-muted);
+  --color-info: var(--lui-info);
+  --color-info-foreground: var(--lui-info-foreground);
+  --color-glass: var(--lui-glass);
+  --color-bar: var(--lui-bar);
+  --color-glass-foreground: var(--lui-foreground);
+  --color-bar-foreground: var(--lui-foreground);
+}
+
+@layer utilities {
+  .display { font-size: 2.25rem; line-height: 1.2; font-weight: 600; }
+  .title, .title2 { font-size: 1.375rem; line-height: 1.3; font-weight: 600; }
+  .headline { font-size: 1.0625rem; line-height: 1.4; font-weight: 600; }
+  .subheadline { font-size: 0.9375rem; line-height: 1.4; font-weight: 600; }
+  .body { font-size: 1rem; line-height: 1.5; }
+  .caption { font-size: 0.75rem; line-height: 1.4; }
+  .footnote { font-size: 0.8125rem; line-height: 1.4; }
+  .code, .mono { font-family: ui-monospace, monospace; }
+  .semibold { font-weight: 600; }
+  .single-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 
 :root,
@@ -20,6 +71,7 @@
   --lui-secondary: oklch(0.97 0 0);
   --lui-secondary-foreground: oklch(0.205 0 0);
   --lui-accent: oklch(0.97 0 0);
+  --lui-accent-ink: #1d4ed8;
   --lui-accent-foreground: oklch(0.205 0 0);
   --lui-muted-foreground: oklch(0.556 0 0);
   --lui-destructive: oklch(0.577 0.245 27.325);
@@ -49,6 +101,7 @@
   --lui-secondary: oklch(0.269 0 0);
   --lui-secondary-foreground: oklch(0.985 0 0);
   --lui-accent: oklch(0.269 0 0);
+  --lui-accent-ink: #93c5fd;
   --lui-accent-foreground: oklch(0.985 0 0);
   --lui-muted-foreground: oklch(0.708 0 0);
   --lui-destructive: oklch(0.396 0.141 25.723);
@@ -78,6 +131,7 @@
     --lui-secondary: oklch(0.269 0 0);
     --lui-secondary-foreground: oklch(0.985 0 0);
     --lui-accent: oklch(0.269 0 0);
+    --lui-accent-ink: #93c5fd;
     --lui-accent-foreground: oklch(0.985 0 0);
     --lui-muted-foreground: oklch(0.708 0 0);
     --lui-destructive: oklch(0.396 0.141 25.723);
@@ -154,6 +208,17 @@ body {
 }
 
 @theme {
+  --color-surface: var(--lui-surface);
+  --color-surface-raised: var(--lui-surface-raised);
+  --color-surface-foreground: var(--lui-surface-foreground);
+  --color-surface-raised-foreground: var(--lui-surface-raised-foreground);
+  --color-muted: var(--lui-muted);
+  --color-info: var(--lui-info);
+  --color-info-foreground: var(--lui-info-foreground);
+  --color-glass: var(--lui-glass);
+  --color-bar: var(--lui-bar);
+  --color-glass-foreground: var(--lui-foreground);
+  --color-bar-foreground: var(--lui-foreground);
   --color-background: var(--lui-background);
   --color-foreground: var(--lui-foreground);
   --color-card: var(--lui-card);
@@ -225,6 +290,14 @@ body {
 
   .lui-column {
     @apply flex flex-col;
+  }
+
+  .lui-row.hstack > * {
+    min-width: 0;
+  }
+
+  .lui-column.vstack > * {
+    min-height: 0;
   }
 
   .lui-grid {
@@ -471,8 +544,6 @@ body {
   }
 
   .lui-stack,
-  .lui-panel,
-  .lui-card,
   .lui-resizable {
     @apply grid;
   }
@@ -531,7 +602,7 @@ body {
   /* edge-inset: first child is the scrollable content; pinned children
      group at the named edge (flex order, no per-child overlap). */
   .lui-edge-inset {
-    @apply flex flex-col;
+    @apply flex min-h-0 min-w-0 flex-col;
   }
 
   .lui-edge-inset > :first-child {
@@ -563,6 +634,9 @@ body {
      absolutely positioned so they never contribute intrinsic size. */
   .lui-overlay {
     @apply relative inline-grid;
+  }
+  .lui-overlay:has(> [data-overlay-layer]) {
+    isolation: isolate;
   }
 
   .lui-overlay > :not(:first-child) {
@@ -612,6 +686,48 @@ body {
   .lui-overlay > [data-alignment='bottom-trailing'],
   .lui-overlay[data-alignment='bottom-trailing'] > :not(:first-child):not([data-alignment]) {
     @apply top-auto bottom-0 left-auto right-0 translate-x-0 translate-y-0;
+  }
+
+  .lui-overlay > [data-overlay-layer] {
+    z-index: var(--lui-overlay-layer) !important; /* takes precedence over legacy inline z-index */
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .lui-overlay > [data-overlay-motion]:is([data-overlay-x], [data-overlay-y]) {
+      transition-property: left, top;
+      transition-duration: var(--lui-position-time);
+      transition-timing-function: var(--lui-position-curve);
+    }
+  }
+
+  /* Use the content grid area (not the padding box) as the containing
+     block. Explicit placement wins over alignment on either side. */
+  .lui-overlay:has(> :is([data-overlay-x], [data-overlay-y])) {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  .lui-overlay.lui-overlay.lui-overlay > :is([data-overlay-x], [data-overlay-y]) {
+    position: absolute;
+    grid-area: 1 / 1 / 2 / 2;
+    --lui-overlay-x: 0px;
+    --lui-overlay-y: 0px;
+    left: var(--lui-overlay-x);
+    top: var(--lui-overlay-y);
+    right: auto;
+    bottom: auto;
+    translate: none;
+    /* z-index: 0 gives every positioned child its own stacking context,
+       so a descendant's z-index can never escape it and cover a raised
+       sibling panel. max-content keeps an auto-sized child at its
+       natural size instead of shrink-wrapping to the space remaining
+       on its row/column; inline width/height (when authored) always
+       win over these. */
+    z-index: 0;
+    width: max-content;
+    height: max-content;
+  }
+  .lui-overlay.lui-overlay.lui-overlay > [data-overlay-clamp]:is([data-overlay-x], [data-overlay-y]) {
+    left: clamp(0px, var(--lui-overlay-x), 100% - var(--lui-child-w, 0px));
+    top: clamp(0px, var(--lui-overlay-y), 100% - var(--lui-child-h, 0px));
   }
 
   .lui-view-that-fits {
@@ -758,8 +874,6 @@ body {
   }
 
   .lui-stack > *,
-  .lui-panel > *,
-  .lui-card > *,
   .lui-resizable > * {
     grid-area: 1 / 1;
     /* Equal stacking contexts preserve child order when a child is positioned. */
@@ -772,11 +886,11 @@ body {
   }
 
   .lui-panel {
-    @apply rounded-xl border bg-card text-card-foreground shadow-sm;
+    @apply flex flex-col items-stretch gap-3 rounded-xl border bg-card p-3 text-card-foreground shadow-sm;
   }
 
   .lui-card {
-    @apply rounded-xl border bg-card p-6 text-card-foreground;
+    @apply flex flex-col items-stretch gap-3 rounded-xl border bg-card p-4 text-card-foreground;
   }
 
   .lui-alert {
@@ -1183,15 +1297,6 @@ body {
     pointer-events: none;
   }
 
-  /* Closing surfaces release their icon props before the exit animation
-     finishes in the currently pinned LUI renderer; without this the
-     unmasked icons paint as solid squares through the fade. Remove this
-     together with the typed-slot LUI pin upgrade that includes upstream
-     popup icon retention. */
-  :is(.lui-dropdown-menu, .lui-context-menu, .lui-popover)[data-ending-style] .lui-icon {
-    display: none !important;
-  }
-
   .lui-dropdown-menu[data-starting-style],
   .lui-dropdown-menu[data-ending-style] {
     opacity: 0;
@@ -1299,6 +1404,11 @@ body {
     @apply relative flex w-full cursor-default select-none items-center gap-2 px-2 py-1.5 text-left text-sm outline-none;
     min-height: 2rem;
     border-radius: 0;
+  }
+
+  /* Keep the authored resting fill below the menu's highlight styles. */
+  .lui-menu-item[style*="--lui-menu-trigger-bg"] {
+    background: var(--lui-menu-trigger-bg);
   }
 
   .lui-menu-item[data-selected]:not([data-highlighted]) {
@@ -1492,7 +1602,21 @@ body {
     @apply pointer-events-none inline-flex h-5 select-none items-center gap-1 rounded border bg-secondary px-1.5 font-mono text-[10px] font-medium text-muted-foreground;
   }
 
-  .lui-progress {
+  .lui-paint {
+  position: relative;
+  overflow: hidden;
+}
+
+.lui-paint > svg {
+  /* in-flow, not absolute: the svg fills the content box so authored
+     coordinates start at the content-box origin and padding insets the
+     drawing area, matching the native backends */
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.lui-progress {
     @apply h-2 w-full overflow-hidden rounded-full bg-secondary;
   }
 
@@ -1537,7 +1661,7 @@ body {
   }
 
   .lui-icon {
-    @apply size-[18px] shrink-0;
+    @apply size-[18px] shrink-0 bg-current;
     mask-image: var(--lui-icon-image);
     mask-position: center;
     mask-repeat: no-repeat;
@@ -1548,7 +1672,6 @@ body {
     -webkit-mask-size: contain;
   }
 
-  .lui-icon[data-name] { @apply bg-current; }
   .lui-icon[data-size="sm"] { @apply size-4; }
   .lui-icon[data-size="lg"] { @apply size-6; }
   .lui-icon[data-size="icon"] { @apply size-[18px]; }
@@ -2546,31 +2669,38 @@ body {
     border-color: var(--lui-focus-within-border, var(--lui-current-hover-border, revert-layer));
   }
 
-  /* Default menu highlight is the Base UI inverted row. An authored
-     hover-background stays in the inline style and keeps the ordinary
-     fallback text color, so a custom light highlight does not turn white. */
+  /* Default menu highlight is the Base UI inverted row. Each authored
+     appearance channel overrides its own fallback independently. */
   .lui-menu-item:is([data-highlighted], :focus-visible):not(:disabled, [data-disabled], [aria-disabled="true"], [style*="--lui-hover-bg"]) {
-    background-color: var(--lui-foreground);
-    color: var(--lui-background);
+    background-color: var(--lui-current-focus-within-bg, var(--lui-foreground));
+    color: var(--lui-current-hover-fg, var(--lui-background));
   }
 
   @media (hover: hover) {
     .lui-menu-item:hover:not(:disabled, [data-disabled], [aria-disabled="true"], [style*="--lui-hover-bg"]) {
-      background-color: var(--lui-foreground);
-      color: var(--lui-background);
+      background-color: var(--lui-current-focus-within-bg, var(--lui-foreground));
+      color: var(--lui-current-hover-fg, var(--lui-background));
     }
   }
 
   .lui-menu-item[data-variant="destructive"]:is([data-highlighted], :focus-visible):not(:disabled, [data-disabled], [aria-disabled="true"], [style*="--lui-hover-bg"]) {
-    background-color: var(--color-destructive);
-    color: var(--color-destructive-foreground);
+    background-color: var(--lui-current-focus-within-bg, var(--color-destructive));
+    color: var(--lui-current-hover-fg, var(--color-destructive-foreground));
   }
 
   @media (hover: hover) {
     .lui-menu-item[data-variant="destructive"]:hover:not(:disabled, [data-disabled], [aria-disabled="true"], [style*="--lui-hover-bg"]) {
-      background-color: var(--color-destructive);
-      color: var(--color-destructive-foreground);
+      background-color: var(--lui-current-focus-within-bg, var(--color-destructive));
+      color: var(--lui-current-hover-fg, var(--color-destructive-foreground));
     }
+  }
+
+  .lui-menu-item:focus-within[style*="--lui-focus-within-bg"]:not(:disabled, [data-disabled], [aria-disabled="true"]) {
+    color: var(--lui-current-hover-fg, inherit);
+  }
+
+  .lui-menu-item[data-variant="destructive"]:focus-within[style*="--lui-focus-within-bg"]:not(:disabled, [data-disabled], [aria-disabled="true"]) {
+    color: var(--lui-current-hover-fg, var(--color-destructive));
   }
 
 }

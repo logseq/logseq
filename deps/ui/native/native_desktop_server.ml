@@ -237,6 +237,10 @@ let rec start t config =
       (fun req res -> route t req res)
   in
   match Http_server.listen server ~port:config.Native_server_config.port ~host:config.host with
+  | Error (Unix.Unix_error (error, _, _)) ->
+      Http_server.close server;
+      Error
+        (Printf.sprintf "%s:%d: %s" config.host config.port (Unix.error_message error))
   | Error exn ->
       Http_server.close server;
       Error (Printexc.to_string exn)
