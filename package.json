@@ -45,7 +45,7 @@
     "ws": "^8.22.0"
   },
   "scripts": {
-    "watch": "run-p gulp:watch ui:dune-watch ui:vite-watch app:serve css:watch",
+    "watch": "sh scripts/stage-webview-plugins.sh && run-p gulp:watch ui:dune-watch ui:vite-watch app:serve css:watch",
     "release": "run-s gulp:build db-worker:build ui:build",
     "clean": "gulp clean",
     "test": "run-s test:db-worker test:ui",
