@@ -433,7 +433,7 @@ let run_file_graph_import repo config files =
          (match import_issue_details result with
           | Some details ->
               Dialogs_state.ask ~title:(T.t "import/partial-import-warning")
-                ~desc:"" ~details ~autofocus_confirm:false
+                ~desc:"" ~details ~destructive:false ~autofocus_confirm:false
                 ~on_confirm:(fun () -> ()) ()
           | None -> ())
      | Import_failure ->
@@ -452,7 +452,7 @@ let run_file_graph_import repo config files =
          (match import_issue_details result with
           | Some details ->
               Dialogs_state.ask ~title:(T.t "import/import-error")
-                ~desc:"" ~details ~autofocus_confirm:false
+                ~desc:"" ~details ~destructive:false ~autofocus_confirm:false
                 ~on_confirm:(fun () -> ()) ()
           | None -> ());
          import_error "Directory import did not complete");
@@ -772,7 +772,7 @@ let preview_file_graph (first : Ui_services.file) files =
         let default_value = Option.bind (directory_root_name first) suggested_graph_name in
         stop_scanning ();
         Dialogs_state.ask ~title:(T.t "import/scan-title") ~desc
-          ~details:(directory_preview_details report ignored) ~autofocus_confirm:false
+          ~details:(directory_preview_details report ignored) ~destructive:false ~autofocus_confirm:false
           ~on_confirm:(fun () ->
             ask_name_and_run ~restored:true ?default_value (fun repo ->
                 import_file_graph repo config entries)) ();

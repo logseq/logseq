@@ -168,7 +168,7 @@ let () =
            "[role='menuitem']")
     in
     let* () =
-      Pw.click env "[role='alertdialog'] button:has-text('Confirm')"
+      Pw.click env "[role='alertdialog'] button:has-text('Convert Tag to Page')"
     in
     let* () =
       E2e_assert.have_count env "button:text('Add tag property')" 0
@@ -300,7 +300,7 @@ let () =
     let* _ = E2e_assert.is_visible env ".ls-view-body:has-text('one')" in
     let* () = Pw.click env ".toolbar-dots-btn" in
     let* () = Pw.click env "[role=menuitem]:has-text('Convert Tag to Page')" in
-    let* () = Pw.click env "[role=alertdialog] button:has-text('Confirm')" in
+    let* () = Pw.click env "[role=alertdialog] button:has-text('Convert Tag to Page')" in
     let* () = E2e_assert.have_count env ".page-tabs .ls-view-body" 0 in
     let* _ = Pw.navigate env journal in
     let* _ = E2e_assert.is_visible env "a.page-ref:has-text('Alpha')" in

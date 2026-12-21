@@ -198,7 +198,7 @@ let close_all () =
    | None -> ());
   set (fun _ -> initial)
 
-let ask ~title ~desc ?warning ?(details = "") ?(destructive = false)
+let ask ~title ~desc ?warning ?(details = "") ~destructive
     ?autofocus_confirm ?(confirm_label = I18n.t "ui/confirm")
     ?(cancel_label = I18n.t "ui/cancel") ?checkbox ~on_confirm () =
   let autofocus_confirm = Option.value autofocus_confirm ~default:(not destructive) in

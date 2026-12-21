@@ -4247,10 +4247,23 @@ let run_views ~registry ~profile ~finish =
       | `Pending -> Js.Promise.make (fun ~resolve ~reject:_ -> unlink_done := Some resolve)
       | `Success -> Js.Promise.resolve Wire.Nil
       | `Error -> Js.Promise.resolve (Wire.Tagged ("error", Wire.String "locked"))
-      | `Reject -> Js.Promise.make (fun ~resolve:_ ~reject -> reject (Failure "locked") [@u]));
+      | `Reject -> Js.Promise.make (fun ~resolve:_ ~reject -> reject (Failure "locked") [@u])
+      | `Redirect_reject ->
+          if name = "thread-api/create-or-open-db" then
+            Js.Promise.make (fun ~resolve:_ ~reject -> reject (Failure "open failed") [@u])
+          else Js.Promise.resolve Wire.Nil);
       on_message = (fun _ _ -> ()); dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
     let success_text name =
       List.exists (fun (toast : Model.toast) -> toast.toast_text = I18n.removed name) (!state).toasts in
+    let redirect_success_text name next =
+      List.exists
+        (fun (toast : Model.toast) -> toast.toast_text = I18n.removed_redirecting name next)
+        (!state).toasts in
+    let delete_error_visible () =
+      List.exists
+        (fun (toast : Model.toast) ->
+          toast.toast_text = I18n.t "graph/delete-local-error" && toast.toast_kind = "error")
+        (!state).toasts in
     let open Promise_ext in
     ignore (
       let deletion = Graphs_ops.delete_graph first in
@@ -4273,9 +4286,10 @@ let run_views ~registry ~profile ~finish =
             mode := failure;
             state := { !state with toasts = [] };
             let* () = Graphs_ops.delete_graph last in
-            check "Failed graph deletion restores membership and retains metadata without a success toast"
+            check "Failed graph deletion restores membership and retains metadata"
               ((!state).repos = [last] && Graphs_meta.uuid_of last = Some last
-               && (!state).toasts = []);
+               && not (success_text "Last fixture"));
+            check "Failed graph deletion reports failure" (delete_error_visible ());
             failures rest
       in
       let* () = failures [`Error;`Reject] in
@@ -4283,6 +4297,14 @@ let run_views ~registry ~profile ~finish =
       let* () = Graphs_ops.delete_graph last in
       check "Deleting the final listed graph leaves an empty list and uses its display name"
         ((!state).repos = [] && success_text "Last fixture" && Graphs_meta.uuid_of last = None);
+      Graphs_meta.remember_uuid last last;
+      state := { !state with repos = [last; first]; repo = Some last; toasts = [] };
+      mode := `Redirect_reject;
+      let* () = Graphs_ops.delete_graph last in
+      check "A redirect failure does not misreport successful deletion"
+        ((!state).repos = [first]
+         && redirect_success_text "Last fixture" "Delete fixture"
+         && not (delete_error_visible ()));
       Runtime.worker := previous_worker;
       Runtime.read_model := previous_model;
       Runtime.app_send := previous_send;
@@ -8276,7 +8298,7 @@ let dialogs () =
   check "close-all clears named dialogs without a pending request"
     ((Dialogs_state.value ()).dialogs = []);
   Dialogs_state.open_ "layer-parent";
-  Dialogs_state.ask ~title:"Confirm" ~desc:"Question" ~on_confirm:(fun () -> ()) ();
+  Dialogs_state.ask ~title:"Confirm" ~desc:"Question" ~destructive:false ~on_confirm:(fun () -> ()) ();
   Dialogs_state.open_ "layer-child";
   Dialogs_state.close_top ();
   check "closing the newest named dialog preserves its older confirmation"

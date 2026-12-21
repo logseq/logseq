@@ -186,6 +186,7 @@ let export_edn = with_graph (fun graph ->
     Dialogs_state.ask
       ~title:(T.t "export/validation-repair-title")
       ~desc:(T.t "export/validation-repair-required")
+      ~destructive:false
       ~confirm_label:(T.t "export/validation-repair-action")
       ~on_confirm:(fun () -> repair_graph_before_export graph)
       ();
