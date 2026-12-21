@@ -1470,9 +1470,14 @@ let () =
     | Some _, Some _ -> invalid_arg "A window cannot be both Settings and Quick Capture"
   in
   let capture_window = Option.is_some quick_capture_window in
-  if Host_platform.platform_code = 4 && capture_window then begin
-    Capture_service.lock_editor ();
-    sdl_ok (Sdl3.Sdl.Hint.set "SDL_APP_ID" "LogseqQuickCapture")
+  if Host_platform.platform_code = 4 then begin
+    if capture_window then begin
+      (match Capture_service.try_lock_editor () with
+       | None -> exit 0
+       | Some release -> at_exit release);
+      let priority = Sdl3.T.(hint_priority_to_enum HINT_OVERRIDE) in
+      sdl_ok (Sdl3.Sdl.Hint.set_with_priority "SDL_APP_ID" "LogseqQuickCapture" priority)
+    end else Quick_add_state.try_lock_editor := Some Capture_service.try_lock_editor
   end;
   let mac_main_window = Host_platform.is_macos && not capture_window &&
     not Settings_window.is_child && not offscreen_test in

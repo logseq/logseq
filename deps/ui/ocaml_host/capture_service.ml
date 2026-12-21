@@ -33,16 +33,19 @@ let launch_editor () =
     Unix.execv editor args
   end
 
-(* A second launch can race the compositor's first window map. Only one
-   standalone editor may own the profile's draft at a time. *)
-let lock_editor () =
+(* The standalone panel can switch graphs, so both entry points claim
+   the profile before reading any draft. *)
+let try_lock_editor () =
   let directory = Platform_native.app_support_dir () in
   Platform_native.mkdir_p directory;
   let fd = Unix.openfile (Filename.concat directory "quick-capture-editor.lock")
     [Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC] 0o600 in
   match Unix.lockf fd Unix.F_TLOCK 0 with
-  | () -> at_exit (fun () -> Unix.close fd)
-  | exception Unix.Unix_error ((Unix.EACCES | Unix.EAGAIN), _, _) -> exit 0
+  | () -> Some (fun () -> Unix.close fd)
+  | exception Unix.Unix_error ((Unix.EACCES | Unix.EAGAIN), _, _) ->
+      Unix.close fd;
+      None
+  | exception error -> Unix.close fd; raise error
 
 let install () =
   let directory = Platform_native.app_support_dir () in
