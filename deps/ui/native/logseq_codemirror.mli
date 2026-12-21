@@ -13,6 +13,7 @@ val layout :
   scale:float -> viewport_size:float * float -> focused:int -> bool
 val unfold_placeholder : node:int -> first:int -> unit
 val line_count : int -> int option
+val wraps : int -> bool option
 val accessibility_snapshot :
   Lui_store.t ->
   int -> (Native_code_backend.accessibility_snapshot * bool) option

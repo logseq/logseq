@@ -16,14 +16,22 @@ let on_native_event uuid ~name ~value ~key =
          | Some editing when editing.uuid = uuid -> ()
          | _ -> Editor_actions.enter_edit uuid (String.length (Editor_actions.model_title uuid)))
     | "blur", _ ->
+        (* The raw-mode reenter unmounts the cm surface, which blurs it as a
+           side effect; that blur must not exit the session it just created. *)
         (match Editor_state.editing () with
-        | Some editing when editing.uuid = uuid -> Editor_actions.blur_commit ()
+        | Some editing when editing.uuid = uuid
+            && not (Editor_state.is_raw_code uuid
+                    || !(Editor_state.pending_raw_reenter) = Some uuid) ->
+            Editor_actions.blur_commit ()
         | _ -> ())
     | "key", Some source ->
         (match key with
          | Some "Escape" ->
+             (* Master: persist, arm raw-mode, re-enter the plain block editor
+                at end (via exit_edit finish). A second Esc selects. *)
              Editor_actions.sync_buffer uuid source;
-             Editor_actions.exit_edit ~select:true
+             Editor_state.pending_raw_reenter := Some uuid;
+             Editor_actions.exit_edit ~select:false
          | Some "Shift-Enter" ->
              Editor_actions.sync_buffer uuid source;
              Editor_actions.insert_sibling_after ~force_sibling:true ~source uuid
@@ -44,7 +52,13 @@ let focus_block ~caret uuid =
       true
   | _ -> false
 
-let install () = Editor_state.code_focus := focus_block
+let install () =
+  Editor_state.code_focus := focus_block;
+  Editor_state.code_instance_live :=
+    (fun uuid ->
+      match Native_code_backend.current () with
+      | Some backend -> backend.has_instance uuid
+      | None -> false)
 
 (* -- copy button — block source is the stored block_title, no editor
    instance needed -- *)
@@ -86,14 +100,15 @@ let open_lang_picker uuid =
         ~languages:(languages ()) ~on_choose:(pick_lang uuid)
   | None -> ()
 
-(* Temporary wrapping toggles are currently part of the web CodeMirror 6
-   surface. The shared renderer hides the control on native hosts, so reaching
-   these stubs means the host check regressed. *)
-let configured_line_wrapping_in_model _ ~lang:_ =
-  invalid_arg "line wrapping configuration is web-only"
+(* Line wrapping configuration is shared semantics; the native editor
+   runtime applies it through compartment reconfiguration. *)
+let configured_line_wrapping_in_model model ~lang =
+  Code_mirror_options.configured_line_wrapping_in_model model ~lang
 
-let set_line_wrap_override _ _ =
-  invalid_arg "line wrapping overrides are web-only"
+let set_line_wrap_override instance_key value =
+  match Native_code_backend.current () with
+  | Some backend -> backend.set_line_wrap_override ~instance_key value
+  | None -> ()
 
 (* file route: CM5 is web-only; logseq-codemirror owns the native editor
    surface and its blur submit contract. *)

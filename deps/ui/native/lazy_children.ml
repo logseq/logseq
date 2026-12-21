@@ -80,25 +80,6 @@ let track_mounted ~scope ~uuid child : t =
   child)
 
 
-let forced : (string, unit) Hashtbl.t = Hashtbl.create 8
-let waiting : (string, (unit -> unit) list) Hashtbl.t = Hashtbl.create 8
-
-let force uuid =
-  Hashtbl.replace forced uuid ();
-  List.iter (fun mount -> mount ())
-    (Option.value (Hashtbl.find_opt waiting uuid) ~default:[]);
-  Runtime.flush ()
-
-let register_force ctx uuid near =
-  let mount () = Signal.set near true in
-  Hashtbl.replace waiting uuid
-    (mount :: Option.value (Hashtbl.find_opt waiting uuid) ~default:[]);
-  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
-    let rest = List.filter (fun f -> f != mount)
-        (Option.value (Hashtbl.find_opt waiting uuid) ~default:[]) in
-    if rest = [] then Hashtbl.remove waiting uuid
-    else Hashtbl.replace waiting uuid rest)
-
 (* TODO(component): the lazy-mount dom-event is a host-side contract
    (onAppear triggers the mount); the attr half could ride ~data_attrs
    but no component kind carries a custom event channel, so the
@@ -107,11 +88,9 @@ let register_force ctx uuid near =
 let lazy_children ~key ~uuid ~min_height ~render : t =
  Lui_elements.scoped (fun ctx ->
   let near =
-    Signal.state ctx.Lui_ui.ui_scheduler
-      (Hashtbl.mem forced uuid || not (Virt_list.lazy_spine ctx))
+    Signal.state ctx.Lui_ui.ui_scheduler (not (Virt_list.lazy_spine ctx))
   in
   let near_sig = (Signal.value (near)) in
-  register_force ctx uuid near;
   (Virt_list.lazy_row ~node_key:key ~style_class:"block-children" ~key:uuid
     ~estimate_size:(fun _ -> min_height) near near_sig render))
 
@@ -178,7 +157,7 @@ let lazy_rows ?on_end ?(on_scroll_target = fun _ _ _ -> ()) ?(initial_rows = 0)
              let eager = !warmup > 0 in
              if eager then decr warmup;
              (* An editor can become active before its new row is registered. *)
-             let near = Signal.state sched (eager || Hashtbl.mem forced uuid || pinned uuid) in
+             let near = Signal.state sched (eager || pinned uuid) in
              Hashtbl.replace near_states uuid near;
              Signal.on_dispose row_ctx.Lui_ui.ui_scope (fun () ->
                match Hashtbl.find_opt near_states uuid with

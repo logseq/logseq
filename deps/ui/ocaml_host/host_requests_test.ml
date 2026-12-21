@@ -2521,12 +2521,20 @@ let () =
   let region = Lui_scene.rect 0. 0. 500. 100. in
   let paint = Text_engine.input_layout ~display_only:true engine 4 region source in
   let edit = Text_engine.input_layout engine 4 region source in
+  (* Code editors wrap at the padded width, so the shaped line count is
+     the wrapped row count rather than the logical line count; the exact
+     count is font-metric dependent. Inactive and editing geometry must
+     agree, only the editing layout computes every caret, and the
+     unconstrained measure stays unwrapped (intrinsic measure has no
+     width to wrap at). *)
+  let measure_w, measure_h = Text_engine.measure_text engine 4 source in
   check "Inactive code keeps editing geometry without computing every caret"
-    (Array.length paint.shaped.lay_lines = 2 &&
+    (Array.length paint.shaped.lay_lines > 2 &&
      Array.length paint.shaped.lay_breaks = 0 &&
      Array.length edit.shaped.lay_breaks > 3000 &&
+     Array.length paint.shaped.lay_lines = Array.length edit.shaped.lay_lines &&
      paint.origin_x = edit.origin_x && paint.origin_y = edit.origin_y &&
-     Text_engine.measure_text engine 4 source = (edit.shaped.lay_width, edit.shaped.lay_height));
+     measure_w >= edit.shaped.lay_width && measure_h < edit.shaped.lay_height);
   let height () = snd (Text_engine.measure_text engine 1 "Text") in
   let initial_height = height () in
   Theme_vars.install_snapshot (Yojson.Safe.to_string (`Assoc
@@ -4365,21 +4373,28 @@ let () = with_test_entry (fun () ->
     (List.mem "Other" (popup_texts ()) && not (List.mem "Demo" (popup_texts ()))
       && List.mem (I18n.t "graph.switch/prompt") (popup_texts ()));
   let graph_popup_id=find_class "repos-list" in
-  let native_items =
+  let menu_items () =
     match Host_interaction.native_menu_spec store graph_popup_id ~x:12. ~y:80. with
     | Some (`Assoc spec) ->
         (match List.assoc_opt "items" spec with Some (`List items) -> items | _ -> [])
     | _ -> [] in
-  let actions = List.filter_map (function
+  let native_items = menu_items () in
+  let separator = `Assoc ["t", `String "sep"] in
+  check "The AppKit menu separates graph names from graph actions"
+    (match native_items with
+     | _heading :: _graph :: divider :: commands ->
+         divider = separator && List.length commands = List.length quick_action_labels
+     | _ -> false);
+  let actions items = List.filter_map (function
     | `Assoc item ->
         (match List.assoc_opt "label" item, List.assoc_opt "enabled" item,
                List.assoc_opt "tag" item with
          | Some (`String name), Some (`Bool true), Some (`Int tag)
            when Lui_store.bool_prop store tag "press-enabled" -> Some name
          | _ -> None)
-    | _ -> None) native_items in
+    | _ -> None) items in
   check "The AppKit graph menu exposes the graph switch and all quick actions"
-    (actions = "Other" :: quick_action_labels);
+    (actions native_items = "Other" :: quick_action_labels);
   ignore (Lui_app.send app {graph_model with repos=graph_model.repos@["logseq_db_Added"]});
   ignore (Lui_app.flush app);
   check "An open native graph switch must follow graph-list updates"
@@ -4392,6 +4407,10 @@ let () = with_test_entry (fun () ->
     (not (List.mem "Other" (popup_texts ()))
       && not (List.mem "Added" (popup_texts ()))
       && not (List.mem (I18n.t "graph.switch/prompt") (popup_texts ())));
+  let single_graph_items = menu_items () in
+  check "A single graph keeps all AppKit actions without a leading separator"
+    (actions single_graph_items = quick_action_labels
+     && not (List.mem separator single_graph_items));
   Signal.set sidebar_state.open_menu "";
   ignore (Lui_app.flush app);
   let previous_auth = !Platform.auth_tokens

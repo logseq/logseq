@@ -1,12 +1,15 @@
 type pfs
-external pfs_read : pfs -> string -> Js.Typed_array.Uint8Array.t Js.Promise.t
-  = "readFile"
+external pfs_read
+  :  pfs
+  -> string
+  -> Js.Typed_array.Uint8Array.t Js.Promise.t = "readFile" [@@mel.send]
 external pfs_unlink : pfs -> string -> unit Js.Promise.t = "unlink"
-external subtle_digest :
-  Js.Json.t ->
-  string ->
-  Js.Typed_array.ArrayBuffer.t -> Js.Typed_array.ArrayBuffer.t Js.Promise.t
-  = "digest"
+  [@@mel.send]
+external subtle_digest
+  :  Js.Json.t
+  -> string
+  -> Js.Typed_array.ArrayBuffer.t
+  -> Js.Typed_array.ArrayBuffer.t Js.Promise.t = "digest" [@@mel.send]
 type text_encoder
 val utf8_bytes : string -> Js.Typed_array.Uint8Array.t
 val utf16_length : string -> int

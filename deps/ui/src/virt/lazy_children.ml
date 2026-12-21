@@ -2,10 +2,7 @@
    parity: inside :virtualize? pages, an offscreen children container
    renders an estimated-height placeholder; an IntersectionObserver with
    a 1200px root margin mounts the real children as it approaches the
-   viewport. Mount is a one-way latch — once mounted the subtree stays.
-
-   Uuids of subtrees that must mount immediately (an anchor's ancestor
-   chain on scroll-to-block) go through [forced]. *)
+   viewport. Mount is a one-way latch — once mounted the subtree stays. *)
 
 open Lui_elements
 
@@ -127,19 +124,6 @@ let lazy_feasible : bool =
 
 let margin = 1200.
 
-let forced : (string, unit) Hashtbl.t = Hashtbl.create 8
-let waiting : (string, (unit -> unit) list) Hashtbl.t = Hashtbl.create 8
-
-let register_force ctx uuid near =
-  let mount () = Signal.set near true in
-  Hashtbl.replace waiting uuid
-    (mount :: Option.value (Hashtbl.find_opt waiting uuid) ~default:[]);
-  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
-    let rest = List.filter (fun f -> f != mount)
-        (Option.value (Hashtbl.find_opt waiting uuid) ~default:[]) in
-    if rest = [] then Hashtbl.remove waiting uuid
-    else Hashtbl.replace waiting uuid rest)
-
 let near_viewport el =
   let r = bounding_rect el in
   let vh = inner_height in
@@ -158,8 +142,8 @@ let attach ctx el_id near =
     end
   in
   match get_by_id el_id with
-  (* cljs: (or forced? (nil? ref) (near?)) -> mount — a missing element
-     mounts immediately rather than staying a placeholder forever *)
+  (* A missing element mounts immediately rather than staying a
+     placeholder forever. *)
   | None -> mount ()
   | Some el ->
       if near_viewport el then mount ()
@@ -175,18 +159,14 @@ let attach ctx el_id near =
         io_observe io el
       end
 
-let lazy_children ~key ~uuid ~min_height ~render : t =
+let lazy_children ~key ~uuid:(_ : string) ~min_height ~render : t =
  Lui_elements.scoped (fun ctx ->
-  let near =
-    Signal.state ctx.Lui_ui.ui_scheduler
-      (Hashtbl.mem forced uuid || not lazy_feasible)
-  in
+  let near = Signal.state ctx.Lui_ui.ui_scheduler (not lazy_feasible) in
   let near_sig = (Signal.value (near)) in
-  register_force ctx uuid near;
   let alive = ref true in
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> alive := false);
   let el_id = "lazy-" ^ key in
-  if lazy_feasible && not (Hashtbl.mem forced uuid) then
+  if lazy_feasible then
     set_timeout (fun () ->
       if !alive && not (Signal.get near_sig) then attach ctx el_id near) 0;
   (column ~key ~accessibility_identifier:el_id ~style_class:"block-children"

@@ -8,13 +8,14 @@ type loc
 external published_db : string option = "logseq_db"
   [@@mel.scope "globalThis"] [@@mel.return nullable]
 external published_state : string option = "logseq_state"
+  [@@mel.scope "globalThis"] [@@mel.return nullable]
 val publishing : unit -> bool
 val desktop : bool
 val global_config_contents : unit -> 'a option Js.Promise.t
 val text_width :
   font_family:string -> font_size:string -> string list -> float option
 val load_dict_file : string -> string Js.Promise.t
-external set_hash : loc -> string -> unit = "hash"
+external set_hash : loc -> string -> unit = "hash" [@@mel.set]
 val set_location_hash : string -> unit
 val location_hash : unit -> string
 val location_search : unit -> string
@@ -33,16 +34,18 @@ val storage_quote : string -> string
 val session_storage_get : string -> string option
 val session_storage_set : string -> string -> unit
 external console_log : 'a -> unit = "log" [@@mel.scope "console"]
-external console_error : 'a -> unit = "error"
+external console_error : 'a -> unit = "error" [@@mel.scope "console"]
 external date_now_ms : unit -> float = "now" [@@mel.scope "Date"]
 val edit_units : [> `U16 ]
 external date_to_string : Js.Json.t -> string = "toLocaleString"
+  [@@mel.send]
 val date_to_localedate : Js.Json.t -> string
 external make_date : float -> Js.Json.t = "Date" [@@mel.new]
 val fmt_time : float -> string
 val perf_mark : string -> unit
 val perf_time : string -> (unit -> 'a) -> 'a
-external error_message : Js.Promise.error -> string Js.Nullable.t = "message"
+external error_message :
+  Js.Promise.error -> string Js.Nullable.t = "message" [@@mel.get]
 external error_inner : Js.Promise.error -> 'a = "_1" [@@mel.get]
 external error_obj : Js.Promise.error -> Js.Json.t = "%identity"
 type url_search_params
@@ -54,22 +57,24 @@ val on_hash_change : (unit -> unit) -> unit
 external add_window_listener : string -> (Js.Json.t -> unit) -> unit
   = "addEventListener" [@@mel.scope "window"]
 val replace_url_fragment : string -> unit
-external remove_window_listener :
-  string -> (Js.Json.t -> unit) -> unit = "removeEventListener"
-  [@@mel.scope "window"]
-external history_back : unit -> unit = "back"
+external remove_window_listener : string -> (Js.Json.t -> unit) -> unit
+  = "removeEventListener" [@@mel.scope "window"]
+external history_back : unit -> unit = "back" [@@mel.scope "history"]
 external history_forward : unit -> unit = "forward" [@@mel.scope "history"]
 val clipboard_write_blob : Webapi.Blob.t -> unit Js.Promise.t
 external clipboard_write_text : string -> unit Js.Promise.t = "writeText"
   [@@mel.scope ("navigator", "clipboard")]
 external clipboard_read_text : unit -> string Js.Promise.t = "readText"
+  [@@mel.scope ("navigator", "clipboard")]
 type clipboard_item
-external clipboard_item_constructor : clipboard_item Js.Undefined.t
-  = "ClipboardItem"
+external clipboard_item_constructor : clipboard_item Js.Undefined.t = "ClipboardItem"
+  [@@mel.scope "globalThis"]
 external has_supports : (string -> bool) Js.Undefined.t = "supports"
+  [@@mel.scope "ClipboardItem"]
 external clipboard_read : unit -> clipboard_item array Js.Promise.t = "read"
+  [@@mel.scope ("navigator", "clipboard")]
 external clipboard_blob : string array -> string Js.Dict.t -> Webapi.Blob.t
-  = "Blob"
+  = "Blob" [@@mel.new]
 val has_clipboard_item : unit -> bool
 val supports_logseq_clipboard : unit -> bool
 val clipboard_write_blocks :
@@ -85,9 +90,9 @@ val json_prop : Js.Json.t -> string -> Js.Json.t
 val emit_event : string -> Js.Json.t -> unit
 type text_encoder
 type text_decoder
-external text_encoder : unit -> text_encoder = "TextEncoder"
-external encode_text : text_encoder -> string -> Js.Typed_array.Uint8Array.t
-  = "encode"
+external text_encoder : unit -> text_encoder = "TextEncoder" [@@mel.new]
+external encode_text : text_encoder -> string -> Js.Typed_array.Uint8Array.t =
+  "encode" [@@mel.send]
 val encode_utf8_bytes : string -> string
 val decode_utf8_bytes : ?preserve_bom:bool -> string -> string
 val register_dom_handler :
@@ -101,7 +106,7 @@ val is_mac : unit -> bool
 val user_agent : unit -> string
 val language : unit -> string
 val desktop_os : unit -> bool
-external json_parse : string -> Js.Json.t = "parse"
+external json_parse : string -> Js.Json.t = "parse" [@@mel.scope "JSON"]
 val payload_str : string option -> string -> string
 val payload_str_opt : string option -> Js.Dict.key -> string option
 val payload_bool : string option -> string -> bool
@@ -109,18 +114,17 @@ val payload_num : string option -> string -> float
 val rtc_test_mode : unit -> bool
 val online : unit -> bool
 external random_uuid : unit -> string = "randomUUID"
+  [@@mel.scope "crypto"]
 type pfs
 val pfs_handle : unit -> pfs option
 external pfs_write_file :
-  pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t
-  = "writeFile"
+  pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t =
+  "writeFile" [@@mel.send]
 type subtle
-external crypto_subtle : subtle = "subtle"
+external crypto_subtle : subtle = "subtle" [@@mel.scope "crypto"]
 external crypto_digest :
-  subtle ->
-  string ->
-  Js.Typed_array.Uint8Array.t -> Js.Typed_array.ArrayBuffer.t Js.Promise.t
-  = "digest"
+  subtle -> string -> Js.Typed_array.Uint8Array.t
+  -> Js.Typed_array.ArrayBuffer.t Js.Promise.t = "digest" [@@mel.send]
 val pfs_ensure_dir : pfs -> string -> unit Js.Promise.t
 val sha256_hex : Js.Typed_array.Uint8Array.t -> string Js.Promise.t
 val strip_db_prefix : string -> string

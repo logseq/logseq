@@ -4070,7 +4070,19 @@ let route_of uuid : Edit_input.route =
   ; outdent = (fun () -> if Option.is_none (draft ()) then indent_or_outdent ~indent:false)
   ; cancel = (fun () -> match draft () with
       | Some e -> dismiss_draft e
-      | None -> exit_edit ~select:(not (submit_on_enter ())))
+      | None ->
+          (* Master: the first Esc in a live code surface persists and
+             re-enters the plain block editor in raw mode; a second Esc
+             (raw mode, no cm instance) selects. On web the cm keymap
+             consumes Esc before this path; on native the shared keydown
+             is the only dispatch. *)
+          if !(S.code_instance_live) uuid && not (S.is_raw_code uuid) then begin
+            S.pending_raw_reenter := Some uuid;
+            exit_edit ~select:false
+          end
+          else begin
+            exit_edit ~select:(not (submit_on_enter ()))
+          end)
   ; focused =
       (fun b ->
         S.focused_block := (if b then Some uuid else None))

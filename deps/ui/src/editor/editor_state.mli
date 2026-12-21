@@ -310,6 +310,7 @@ val clear_overrides : ?through:int -> unit -> unit
 val prune_overrides : String.t list -> unit
 val code_buffer_of : (string -> string option) ref
 val code_focus : (caret:int -> string -> bool) ref
+val code_instance_live : (string -> bool) ref
 val pending_raw_reenter : string option ref
 val set_raw_code : string option -> unit
 val is_raw_code : string -> bool

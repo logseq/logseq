@@ -1131,6 +1131,12 @@ let pv_open st (wrap : Ui_services.el) =
     | Some uuid when uuid <> "" -> Some uuid
     | _ -> el.Ui_services.attr "data-ref"
   in
+  let is_current () =
+    generation = !pv_generation
+    && graph = Router.repo ()
+    && Option.exists (fun el -> el == wrap) !pv_pending
+    && wrap.Ui_services.connected ()
+  in
   match
     if wrap.Ui_services.connected () then
       match ref_value wrap with
@@ -1140,28 +1146,21 @@ let pv_open st (wrap : Ui_services.el) =
   with
   | None -> ()
   | Some name ->
-      let rx, ry, rw, rh = wrap.Ui_services.rect () in
-      (* cljs popover anchors align=center at the trigger: the 610px card
-         centers under the ref link, opening at its bottom edge *)
-      let x = rx +. (rw /. 2.0) -. 305.0
-      and y = ry +. rh in
       ignore
-        ((let* content =
-            S.fetch_preview graph name
-        in
-        (match !pv_pending with
-         | Some el
-           when generation = !pv_generation && graph = Router.repo ()
-                && el == wrap
-                && wrap.Ui_services.connected () ->
-             S.set_pv st
-               (Some
-                  { S.pv_x = x
-                  ; S.pv_y = y
-                  ; S.pv_content = content
-                  });
-         | _ -> ());
-        Js.Promise.resolve ())
+        ((let* content = S.fetch_preview graph name in
+          if not (is_current ()) then Js.Promise.resolve ()
+          else
+            let* rx, ry, rw, rh =
+              Subs_state.promise_of_task (Ui_services.dom_measure_element wrap) in
+            (* Center the 610px card below the measured link. *)
+            if is_current () then
+              S.set_pv st
+                (Some
+                   { S.pv_x = rx +. (rw /. 2.) -. 305.
+                   ; S.pv_y = ry +. rh
+                   ; S.pv_content = content
+                   });
+            Js.Promise.resolve ())
         |> Js.Promise.catch (fun error ->
           Ui_services.log_error ("preview loading failed",error);
           if generation = !pv_generation && graph = Router.repo () then

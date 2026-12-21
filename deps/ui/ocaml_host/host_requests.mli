@@ -47,8 +47,7 @@ val accessibility_bounds :
   env ->
   ed_ctx ->
   clip:Lui_scene.rect -> caret:int -> (int * int * Lui_scene.rect) list
-external native_menu_selected_modifiers : unit -> int
-  = "logseq_native_menu_selected_modifiers"
+external native_menu_selected_modifiers : unit -> int = "logseq_native_menu_selected_modifiers"
 val editor_caret_key : unit -> (string * int) option
 val editor_caret_window_rect : Lui_ime.state -> Lui_scene.rect option
 val editor_ime_rects : Lui_ime.state -> string * float array

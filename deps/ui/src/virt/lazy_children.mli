@@ -68,7 +68,7 @@ val track_mounted :
 type element = V.element
 type intersection_observer
 type io_opts
-external entry_intersecting : Js.Json.t -> bool = "isIntersecting"
+external entry_intersecting : Js.Json.t -> bool = "isIntersecting" [@@mel.get]
 val main_rows :
   preview:'a ->
   mount:(measured:'b option ->
