@@ -861,6 +861,23 @@ let () =
     let* () = Util.press_seq env "Outside" in
     let* () = Util.exit_edit env in
     let* _ = Pw.wait_for env (block_q "Outside" ^ "[data-level='0']") in
+    (* Moving past the end of the linked source puts the row under Before.
+       The embed editor must not jump to a different copy on the page. *)
+    let* () = Pw.click env (".ls-block[data-cid^='embed:'] #block-content-" ^ moved) in
+    let* () = focus "embed:" moved in
+    let* () = K.press env (if Config.mac then "Meta+Shift+ArrowDown" else "Alt+Shift+ArrowDown") in
+    let* _ = Playwright.wait_for_function (Pw.page env)
+      (Printf.sprintf {|() => {
+        const rows = document.querySelectorAll(".ls-block[data-blockid='%s']");
+        return rows.length === 1 && rows[0].dataset.cid === 'main' &&
+          rows[0].dataset.level === '1' && rows[0].previousElementSibling?.dataset.blockid === '%s';
+      }|} moved before) in
+    let* (editing : bool) = Pw.eval_js_arg env {|
+      async id => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return document.activeElement.id === 'edit-block-' + id;
+      }|} moved in
+    Fest.deep_equal editing false Fest.expect;
     Fixtures.validate_graph env)
 
 let () =

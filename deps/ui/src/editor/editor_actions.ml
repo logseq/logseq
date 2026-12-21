@@ -1267,26 +1267,26 @@ let follow_move ~scope ~destination ~original ~owner uuid =
           | None -> row.scope = destination
           | Some (_, host) -> host = destination) candidates in
         match target, candidates with
-        | Some row, _ | None, [row] when row.scope <> scope -> Some row.scope
+        | Some row, _ when row.scope <> scope -> Some (row.scope, true)
+        | None, [row] when row.scope <> scope -> Some (row.scope, false)
         | _ -> None) in
-      Option.iter (fun destination ->
+      Option.iter (fun (destination, in_target) ->
         match editing, S.editing () with
         | Some old, Some current when current.S.epoch == old.S.epoch
             && current.scope = scope && current.uuid = uuid ->
-            S.set (fun st -> {st with S.editing = Some {current with scope = destination};
-              selection_scope = destination});
-            request_focus uuid current.model.caret
+            (* A selection can follow the only remaining copy. An editor
+               belongs to its container and must not jump back to the source. *)
+            if not in_target then exit_edit ~select:false
+            else begin
+              S.set (fun st -> {st with S.editing = Some {current with scope = destination};
+                selection_scope = destination});
+              request_focus uuid current.model.caret
+            end
         | None, None when S.selection_scope () = scope && S.selected () == selected ->
             S.set (fun st -> {st with S.selection_scope = destination})
         | _ -> ()) moved_scope
     end
 
-let apply_indent_outdent ~focus uuids indent =
-  let scope = S.interaction_scope () in
-  let original, owner = S.original_owner_in_scope ~scope focus in
-  let parent_original, destination =
-    if indent then
-      match S.prev_sibling ~scope:owner original with
 (* Only predict a single run of siblings. The worker resolves physical
    ancestry for mixed selections, which can include other copies in embeds. *)
 let indent_sibling_run ~scope = function
@@ -1302,6 +1302,12 @@ let indent_sibling_run ~scope = function
             | _, [] -> false in
           matches uuids (List.drop index siblings)
 
+let apply_indent_outdent ~focus uuids indent =
+  let scope = S.interaction_scope () in
+  let original, owner = S.original_owner_in_scope ~scope focus in
+  let parent_original, destination =
+    if indent then
+      match S.prev_sibling ~scope:owner original with
       | Some ({Model.block_link = Some _; _} as link) ->
           None, Outliner_projection.embedded_scope ~scope:owner link
       | _ -> None, owner
