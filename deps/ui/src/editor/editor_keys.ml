@@ -3110,7 +3110,8 @@ let on_mousedown (ev : Ui_services.ev) =
                     || (matches ".block-content" "data-blockid" e.S.uuid
                         && matches ".block-content" "data-edit-scope" e.S.scope)
                     || matches ".ls-comments-label" "data-area-uuid" e.S.uuid
-                    || matches "[data-field-editor-scope]" "data-field-editor-scope" e.S.scope
+                    || (matches "[data-field-editor-scope]" "data-field-editor-scope" e.S.scope
+                        && matches "[data-field-editor-uuid]" "data-field-editor-uuid" e.S.uuid)
               in
               if not activating_editor then A.schedule_blur_commit ()
             end)
