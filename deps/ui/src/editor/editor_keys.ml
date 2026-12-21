@@ -55,8 +55,14 @@ let selection_bar_arrow ev =
   && closest "button" ev.Ui_services.target <> None
   && closest ".selection-action-bar" ev.Ui_services.target <> None
 
+let selected_property_target target =
+  S.ready () && S.selection_active () && S.editing () = None
+  && match closest "button[data-field-editor-scope]" target with
+     | Some button -> button.Ui_services.attr "data-field-editor-scope" = Some (S.selection_scope ())
+     | None -> false
+
 let control_target ev =
-  non_editor_control_target ev.Ui_services.target && not (selection_bar_arrow ev)
+  non_editor_control_target ev.Ui_services.target && not (selection_bar_arrow ev || selected_property_target ev.target)
 
 let control_owned_key ev =
   not (mods ev || ev.Ui_services.alt)
@@ -2572,7 +2578,7 @@ let on_keydown ev =
              (properties_value.ml) — the block-editor dispatch below must
              leave their keys alone *)
           match closest ".property-value-container" target with
-          | Some _ when closest ".ed-input" target = None -> ()
+          | Some _ when closest ".ed-input" target = None && not (selected_property_target target) -> ()
           | _ -> (
           match (S.editing (), !S.pending_focus) with
           | Some e, Some request
