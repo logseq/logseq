@@ -277,27 +277,49 @@ let render_standalone_page (db : db) (page : entity) : string =
   | None -> ""
   | Some uuid ->
       Worker_export.export_blocks_as_format db (Uuid uuid)
-        Worker_export.Format_html (Map []) (Map [Keyword "link-attachments?", Bool true])
+        Worker_export.Format_html (Map [Keyword "include-page-properties?", Bool true])
+        (Map [Keyword "link-attachments?", Bool true])
+
+(* Resolve UUID references and navigation against the same names. The
+   disambiguated titles exist only in this immutable publishing snapshot. *)
+let unique_page_titles db pages =
+  let used = Hashtbl.create 32 in
+  let titles = List.filter_map (fun (page : entity) ->
+      Option.map (fun title -> page.id, title) (Ldb.string_value page "block/title")) pages in
+  List.iter (fun (_, title) -> Hashtbl.replace used title 0) titles;
+  let updates = List.filter_map (fun (id, title) ->
+    let rec available n =
+      let label = Printf.sprintf "%s (%d)" title n in
+      if Hashtbl.mem used label then available (n + 1)
+      else (Hashtbl.add used label 1; Hashtbl.replace used title n; label) in
+    match Hashtbl.find used title with
+    | 0 -> Hashtbl.replace used title 1; None
+    | count -> Some (Add (Entity_id id, "block/title", String (available (count + 1))))) titles in
+  if updates = [] then db else Datascript.db_with updates db
 
 let standalone_document (db : db) ~(graph : string) : string =
   let pages = standalone_pages db in
-  let seen = Hashtbl.create 32 in
+  let db = unique_page_titles db pages in
+  let aliases = Hashtbl.create 16 in
+  let visible = Hashtbl.create 32 in
+  List.iter (fun (page : entity) -> Hashtbl.add visible page.id ()) pages;
   let titled =
-    List.filter_map
-      (fun (page : entity) ->
-        match Ldb.string_value page "block/title" with
-        | Some title when Unicode.trim title <> "" ->
-            let anchor =
-              if Hashtbl.mem seen title then "/id/" ^ string_of_int page.id
-              else standalone_anchor title in
-            Hashtbl.replace seen title ();
-            Some (page, title, anchor)
-        | _ -> None)
-      pages
+    List.filter_map (fun (page : entity) ->
+      let page = Option.get (Ldb.ent_of_id db page.id) in
+      match Ldb.string_value page "block/title" with
+      | Some title when Unicode.trim title <> "" ->
+          let anchor = standalone_anchor title in
+          (match Ldb.get_alias_source_page db page.id with
+           | Some source when Hashtbl.mem visible source.id && Ldb.get_children page = []
+                              && Ldb.get_alias_source_page db source.id = None ->
+               Hashtbl.add aliases source.id anchor;
+               None
+           | _ -> Some (page, title, anchor))
+      | _ -> None) pages
   in
   let b = Buffer.create 8192 in
   Buffer.add_string b
-    "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\"/>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>\n<title>";
+    "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\"/>\n<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'\"/>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>\n<title>";
   escape_text b graph;
   Buffer.add_string b "</title>\n<style>";
   Buffer.add_string b standalone_css;
@@ -314,7 +336,11 @@ let standalone_document (db : db) ~(graph : string) : string =
     titled;
   Buffer.add_string b "</ul>\n</nav>\n</header>\n<main>\n";
   List.iter
-    (fun (page, title, anchor) ->
+    (fun ((page : entity), title, anchor) ->
+      List.iter (fun alias ->
+        Buffer.add_string b "<span id=\"";
+        escape_attr b alias;
+        Buffer.add_string b "\"></span>\n") (Hashtbl.find_all aliases page.id);
       Buffer.add_string b "<section id=\"";
       escape_attr b anchor;
       Buffer.add_string b "\">\n<h2><a href=\"#";

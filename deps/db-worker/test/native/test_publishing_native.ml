@@ -358,8 +358,54 @@ let test_recycled_page () =
     check "Recycle hides their children" (block_by_title filtered "Deleted child" = None))
     [Publishing_db.clean_export; Publishing_db.filter_only_public_pages_and_blocks]
 
+let test_standalone_links () =
+  let conn = conn_with_blocks
+    [ pab (page "Home" ~properties:
+          [ kw "block/alias", Set [Vector [kw "build/page"; Map [kw "block/title", String "Nickname"]]]
+          ; kw "logseq.property/description", String "Page property marker" ])
+        [block "Linked targets"]
+    ; pab (page "One") [block "First target"]
+    ; pab (page "Two") [block "Second target"] ] in
+  let find title = Option.get (block_by_title (db_of conn) title) in
+  let reference title = "[[" ^ Option.get (Ldb.uuid_value (find title) "block/uuid") ^ "]]" in
+  let refs = reference "One" ^ " " ^ reference "Two" in
+  ignore (Datascript.transact_conn conn
+    [ Add (Entity_id (find "Linked targets").id, "block/title", String refs)
+    ; Add (Entity_id (find "One").id, "block/title", String "Same")
+    ; Add (Entity_id (find "Two").id, "block/title", String "Same") ]);
+  let html = Publishing_html.standalone_document (db_of conn) ~graph:"Demo" in
+  check "Aliases target the owning section"
+    (contains html "<span id=\"/page/Nickname\"></span>\n<section id=\"/page/Home\">");
+  check "Same-title references resolve to separate pages"
+    (contains html "href=\"#/page/Same\">[[Same]]</a>"
+     && contains html ("href=\"#" ^ Publishing_html.standalone_anchor "Same (2)" ^ "\">[[Same (2)]]</a>"));
+  check "Standalone pages include page properties" (contains html "Page property marker");
+  check "Standalone exports disable scripts" (contains html "script-src 'none'")
+
+let test_public_downloads () =
+  let conn = publishing_fixture_conn () in
+  let repo = "logseq_db_Public_downloads" in
+  let graph_id = Db_test_util.gen_uuid () in
+  Sync_download.set_graph_sync_metadata conn graph_id false;
+  let remote title =
+    let asset = Option.get (block_by_title (db_of conn) title) in
+    Add (Entity_id asset.id, "logseq.property.asset/remote-metadata", Map []) in
+  ignore (Datascript.transact_conn conn [remote "Private asset"; remote "Public asset"]);
+  let previous = !Sync_assets.download_remote_assets_if_missing_fn in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect ~finally:(fun () ->
+    Worker_state.drop_datascript_conn repo;
+    Sync_assets.download_remote_assets_if_missing_fn := previous) (fun () ->
+      let requested = ref [] in
+      Sync_assets.download_remote_assets_if_missing_fn := (fun _ _ candidates ->
+        requested := candidates; Db_worker_effect.pure Wire.Nil);
+      ignore (await (Endpoint_export.build_publishing_html
+        [Wire.String repo; Wire.kw_map ["standalone?", Wire.Bool true;
+          "repo-config", Wire.kw_map ["publishing/all-pages-public?", Wire.Bool true]] ]));
+      check "Only public synced attachments are requested"
+        (!requested = ["11111111-1111-4111-8111-111111111111", "png"]))
+
 let test_standalone_frontend () =
-  test_recycled_page ();
   let conn = publishing_fixture_conn () in
   let result =
     Publishing_html.build_html (db_of conn)
@@ -556,6 +602,9 @@ let () =
       , [ Alcotest.test_case "memory publishing API" `Quick test_memory_api
         ; Alcotest.test_case "memory publishing search" `Quick test_memory_search
         ; Alcotest.test_case "LUI publishing frontend" `Quick test_publishing_frontend
+        ; Alcotest.test_case "deleted pages" `Quick test_recycled_page
+        ; Alcotest.test_case "standalone page links" `Quick test_standalone_links
+        ; Alcotest.test_case "public attachment downloads" `Quick test_public_downloads
         ; Alcotest.test_case "standalone publishing export" `Quick test_standalone_frontend
         ; Alcotest.test_case "portable export artifact" `Quick test_export_artifact
         ; Alcotest.test_case "export failure" `Quick test_export_failure
