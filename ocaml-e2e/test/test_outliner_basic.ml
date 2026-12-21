@@ -943,31 +943,31 @@ let () =
 let () =
   if Util.is_main "test_outliner_basic.js" then
   Fest.Promise.test "node-embed-journal-boundary-keeps-focus" (fun () ->
-    let* env = env in
-    let* (ids : string array) = Pw.eval_js env {|
-      (async () => {
-        const api = logseq.api, day = new Date();
-        const today = await api.create_journal_page(day.getTime());
-        day.setDate(day.getDate() - 1);
-        const yesterday = await api.create_journal_page(day.getTime());
-        const previous = await api.insert_block(yesterday.uuid, 'Previous day', {sibling: false});
-        const host = await api.append_block_in_page(today.name, '');
-        const root = await api.insert_block(host.uuid, 'Source', {sibling: true});
-        const child = await api.insert_block(root.uuid, 'Text', {sibling: false});
-        return [host.uuid, root.uuid, child.uuid, previous.uuid];
-      })()
-    |} in
-    let* () = Util.goto_journals env in
-    let* _ = Pw.wait_for env ("#journals #block-content-" ^ ids.(3)) in
-    let* () = paste_embed env ids.(1) ids.(0) in
-    let embed = ".ls-block[data-cid^='embed:'] " in
-    let* () = Pw.click env (embed ^ "#block-content-" ^ ids.(2)) in
-    let* () = K.press env "Home" in
-    let* () = K.press env (if Config.mac then "Meta+Shift+ArrowDown" else "Alt+Shift+ArrowDown") in
-    let* () = Util.press_seq env "x" in
-    let* () = wait_for_block_content env ids.(2) "xText" in
-    let* _ = Pw.wait_for ~timeout:3000. env (embed ^ "#edit-block-" ^ ids.(2) ^ ":focus") in
-    Fixtures.validate_graph env)
+    (* The other journal tests expect a fresh daily page. *)
+    Fixtures.with_page_open (fun env ->
+      let* (ids : string array) = Pw.eval_js env {|
+        (async () => {
+          const api = logseq.api, day = new Date();
+          const today = await api.create_journal_page(day.getTime());
+          day.setDate(day.getDate() - 1);
+          const yesterday = await api.create_journal_page(day.getTime());
+          const previous = await api.insert_block(yesterday.uuid, 'Previous day', {sibling: false});
+          const host = await api.append_block_in_page(today.name, '');
+          const root = await api.insert_block(host.uuid, 'Source', {sibling: true});
+          const child = await api.insert_block(root.uuid, 'Text', {sibling: false});
+          return [host.uuid, root.uuid, child.uuid, previous.uuid];
+        })()
+      |} in
+      let* _ = Pw.wait_for env ("#journals #block-content-" ^ ids.(3)) in
+      let* () = paste_embed env ids.(1) ids.(0) in
+      let embed = ".ls-block[data-cid^='embed:'] " in
+      let* () = Pw.click env (embed ^ "#block-content-" ^ ids.(2)) in
+      let* () = K.press env "Home" in
+      let* () = K.press env (if Config.mac then "Meta+Shift+ArrowDown" else "Alt+Shift+ArrowDown") in
+      let* () = Util.press_seq env "x" in
+      let* () = wait_for_block_content env ids.(2) "xText" in
+      let* _ = Pw.wait_for ~timeout:3000. env (embed ^ "#edit-block-" ^ ids.(2) ^ ":focus") in
+      Fixtures.validate_graph env))
 
 let () =
   if Util.is_main "test_outliner_basic.js" then
