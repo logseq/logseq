@@ -56,6 +56,8 @@ Browser and worker bundles are intentionally excluded: their npm dependencies ar
 | `js/require "pkg"` | `js-require` | direct runtime `require()` |
 | `dynamic-import "pkg"` | `dynamic-import` | asynchronous ESM `import()` |
 
+nbb export suffixes such as `fs-extra$default` are normalized to the real module specifier (`fs-extra`) before metadata lookup and probing.
+
 ## Risk levels
 
 | Risk | Meaning | Action |

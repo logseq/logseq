@@ -125,6 +125,14 @@ function basePackageName(name) {
   return name.split('/')[0];
 }
 
+function runtimeModuleName(name) {
+  // nbb uses a `$export` suffix in the module specifier (for example
+  // `fs-extra$default`) to select a non-default export shape. The suffix is
+  // not part of the npm package or subpath being loaded.
+  const exportSeparator = name.lastIndexOf('$');
+  return exportSeparator === -1 ? name : name.slice(0, exportSeparator);
+}
+
 function collectUsages(files) {
   const usages = [];
 
@@ -594,8 +602,9 @@ function main() {
       continue;
     }
 
-    if (isNodeBuiltin(usage.packageName)) {
-      const baseName = basePackageName(usage.packageName);
+    const moduleName = runtimeModuleName(usage.packageName);
+    if (isNodeBuiltin(moduleName)) {
+      const baseName = basePackageName(moduleName);
       if (!findPackageJson(baseName, cfg.packageDirs)) {
         results.push({
           ...usage,
@@ -615,12 +624,12 @@ function main() {
       }
     }
 
-    const baseName = basePackageName(usage.packageName);
+    const baseName = basePackageName(moduleName);
     const meta = packageMeta(baseName, cfg.packageDirs);
     const requireProbe = usage.kind === 'dynamic-import'
       ? 'skip=SKIP:dynamic-import-callsite'
-      : formatProbeResults('require', usage.packageName, cfg.requireCwds);
-    const importProbe = formatProbeResults('import', usage.packageName, cfg.requireCwds);
+      : formatProbeResults('require', moduleName, cfg.requireCwds);
+    const importProbe = formatProbeResults('import', moduleName, cfg.requireCwds);
 
     const entry = {
       ...usage,
