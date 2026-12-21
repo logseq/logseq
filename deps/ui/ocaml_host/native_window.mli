@@ -7,39 +7,27 @@ external reduced_motion : unit -> bool = "logseq_native_reduced_motion"
 external prefers_dark : unit -> bool option = "logseq_native_prefers_dark"
 external presentable : int -> bool = "logseq_native_window_presentable"
 external is_wayland : unit -> bool = "logseq_native_wayland_video"
-external set_icon_png : int -> string -> string option
-  = "logseq_native_set_icon_png"
+external set_icon_png : int -> string -> string option = "logseq_native_set_icon_png"
 external cpu_presenter_create : int -> int -> int -> string option
   = "logseq_native_cpu_presenter_create"
 external cpu_presenter_resize : int -> int -> int -> string option
   = "logseq_native_cpu_presenter_resize"
-external cpu_presenter_update :
-  int -> int * int * int * int -> bytes -> int -> string option
+external cpu_presenter_update : int -> int * int * int * int -> bytes -> int -> string option
   = "logseq_native_cpu_presenter_update"
-external cpu_presenter_present : int -> unit
-  = "logseq_native_cpu_presenter_present"
-external set_metal_layer_style :
-  int -> float -> int * int * int * int -> unit
+external cpu_presenter_present : int -> unit = "logseq_native_cpu_presenter_present"
+external set_metal_layer_style : int -> float -> int * int * int * int -> unit
   = "logseq_native_set_metal_layer_style"
-external memory_usage : unit -> int * int * int
-  = "logseq_native_memory_usage"
-external software_begin : int -> int * int * int -> unit
-  = "logseq_native_software_begin"
-external software_tile : int -> int * int * int * bytes -> unit
-  = "logseq_native_software_tile"
+external memory_usage : unit -> int * int * int = "logseq_native_memory_usage"
+external software_begin : int -> int * int * int -> unit = "logseq_native_software_begin"
+external software_tile : int -> int * int * int * bytes -> unit = "logseq_native_software_tile"
 external software_present : int -> unit = "logseq_native_software_present"
-external software_owned_bytes : int -> int
-  = "logseq_native_software_owned_bytes"
+external software_owned_bytes : int -> int = "logseq_native_software_owned_bytes"
 external software_read : int -> bytes = "logseq_native_software_read"
 external software_hit : int -> bool = "logseq_native_software_hit"
-external install_accessibility : int -> nativeint * bool
-  = "logseq_native_install_accessibility"
-external remove_accessibility : nativeint -> unit
-  = "logseq_native_remove_accessibility"
-external accessibility_publishing : bool -> unit
-  = "logseq_native_accessibility_publishing"
-external set_ime_character_rects : int -> string -> float array -> unit
-  = "logseq_native_set_ime_character_rects"
+external install_accessibility : int -> nativeint * bool = "logseq_native_install_accessibility"
+external remove_accessibility : nativeint -> unit = "logseq_native_remove_accessibility"
+external accessibility_publishing : bool -> unit = "logseq_native_accessibility_publishing"
+external set_ime_character_rects : int -> string -> float array -> unit = "logseq_native_set_ime_character_rects"
 type text_input = {
   window : Lui_sdl3.window;
   mutable held : bool;

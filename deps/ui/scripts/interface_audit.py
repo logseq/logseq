@@ -24,6 +24,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fix_external_attrs
 BUILD = ROOT / "_build" / "default"
 AUDIT = ROOT / "_build" / "interface-audit"
 
@@ -240,6 +242,55 @@ def check_copy_rules(dune_files: list[Path]) -> list[str]:
     return problems
 
 
+def type_attr_blocks(text: str) -> list[str]:
+    attrs: list[str] = []
+    i = 0
+    while i < len(text):
+        if text.startswith("(*", i):
+            i = fix_external_attrs._skip_comment(text, i)
+        elif text[i] == '"':
+            i = fix_external_attrs._skip_string(text, i)
+        elif text.startswith("[@", i):
+            end = fix_external_attrs._skip_brackets(text, i)
+            attrs.append(re.sub(r"\s+", " ", text[i:end].strip()))
+            i = end
+        else:
+            i += 1
+    return attrs
+
+
+def check_external_attributes(mlis: list[Path]) -> list[str]:
+    """Every .mli external must keep the runtime attributes and payload
+    strings of its .ml counterpart: they are the JS codegen contract."""
+    problems: list[str] = []
+    for mli in mlis:
+        ml = mli.with_suffix(".ml")
+        if not ml.is_file():
+            continue
+        impls = {e.qname: e for e in fix_external_attrs.parse_externals(ml.read_text())}
+        for ext in fix_external_attrs.parse_externals(mli.read_text()):
+            impl = impls.get(ext.qname)
+            if impl is None:
+                continue
+            missing = [a for a in impl.attrs if a not in ext.attrs]
+            if missing:
+                problems.append(
+                    f"{mli.relative_to(ROOT)}: {ext.qname} lost external attribute(s): {', '.join(missing)}"
+                )
+            if ext.strings != impl.strings:
+                problems.append(
+                    f"{mli.relative_to(ROOT)}: {ext.qname} external payload differs from implementation"
+                )
+            impl_type_attrs = type_attr_blocks(impl.type_text)
+            mli_type_attrs = type_attr_blocks(ext.type_text)
+            missing_type_attrs = [a for a in impl_type_attrs if a not in mli_type_attrs]
+            if missing_type_attrs:
+                problems.append(
+                    f"{mli.relative_to(ROOT)}: {ext.qname} lost type attribute(s): {', '.join(missing_type_attrs)}"
+                )
+    return problems
+
+
 def check(args: argparse.Namespace) -> int:
     problems: list[str] = []
     missing = production_targets()
@@ -255,6 +306,7 @@ def check(args: argparse.Namespace) -> int:
         if hits:
             dupes += len(hits)
             problems.append(f"{mli.relative_to(ROOT)}: {len(hits)} duplicated external payload(s)")
+    problems += check_external_attributes([p for p in source_files if p.suffix == ".mli"])
     if problems:
         for line in problems:
             print(line)

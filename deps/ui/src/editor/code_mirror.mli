@@ -4,26 +4,18 @@ module A = Editor_actions
 module Ops = Outliner_ops
 type cm_module
 type t
-external destroy : t -> unit = "destroy"
-external apply_options : t -> Js.Json.t -> unit = "applyOptions"
-external refresh : t -> unit = "refresh"
-external get_wrapper : t -> D.el = "getWrapperElement"
+external destroy : t -> unit = "destroy" [@@mel.send]
+external apply_options : t -> Js.Json.t -> unit = "applyOptions" [@@mel.send]
+external refresh : t -> unit = "refresh" [@@mel.send]
+external get_wrapper : t -> D.el = "getWrapperElement" [@@mel.send]
 external window_obj : Js.Json.t = "window"
+  [@@mel.scope "globalThis"]
 val on_native_event : 'a -> name:string -> value:'b option -> key:'c -> unit
 val focused_client : D.el -> bool
 val set_controlled_value : string -> string -> unit
 val configured_line_wrapping_in_model : Model.t -> lang:string -> bool
 val core_load : unit Js.Promise.t lazy_t
-type editor_options = {
-  line_wrapping : bool;
-  line_numbers : bool;
-  read_only : bool;
-  auto_close_brackets : bool;
-  match_brackets : bool;
-  style_active_line : bool;
-  tab_size : int;
-  indent_unit : int;
-}
+type editor_options = Code_mirror_options.editor_options
 type composition = { mutable cancelled : bool; }
 type block_instance = {
   uuid : string;

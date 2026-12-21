@@ -741,6 +741,31 @@ let test_mcp_disabled () =
           check (mcp.status = 404) "disabled /mcp status was %d" mcp.status);
   pass "API-only mode disables MCP route"
 
+let test_port_in_use () =
+  let holder = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Fun.protect
+    ~finally:(fun () -> Unix.close holder)
+    (fun () ->
+      Unix.bind holder (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+      Unix.listen holder 1;
+      let port =
+        match Unix.getsockname holder with
+        | Unix.ADDR_INET (_, port) -> port
+        | _ -> failwith "holder socket has no port"
+      in
+      let server = Native_desktop_server.create fake_invoke in
+      let config = { Native_server_config.default with host = "127.0.0.1"; port } in
+      match Native_desktop_server.start server config with
+      | Ok _ ->
+          Native_desktop_server.stop server;
+          failwith "server started on a port that is already in use"
+      | Error error ->
+          let expected =
+            Printf.sprintf "127.0.0.1:%d: %s" port (Unix.error_message Unix.EADDRINUSE)
+          in
+          check (error = expected) "port-in-use error was %S, expected %S" error expected);
+  pass "port-in-use error names the address"
+
 let () =
   test_method_mapping ();
   test_config ();
@@ -748,4 +773,5 @@ let () =
   test_mcp_transport ();
   test_http_integration ();
   test_mcp_disabled ();
+  test_port_in_use ();
   print_endline "native_desktop_server_test: all tests passed"

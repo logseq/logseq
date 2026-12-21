@@ -346,7 +346,7 @@ type dom = {
   query : string -> el option;
   query_all : string -> el list;
   by_id : string -> el option;
-  measure_rect : string -> (float * float * float * float) Ui_task.t;
+  measure_rect : [ `Id of string | `Element of el ] -> (float * float * float * float) Ui_task.t;
   active_element : unit -> el option;
   element_at : float -> float -> el option;
   doc_root : unit -> el;
@@ -491,6 +491,7 @@ val dom_by_id : string -> el option
 (** Measure a mounted retained identifier in viewport logical pixels.
     Native completion waits for the host; cancellation releases the request. *)
 val dom_measure_rect : string -> (float * float * float * float) Ui_task.t
+val dom_measure_element : el -> (float * float * float * float) Ui_task.t
 
 val dom_active_element : unit -> el option
 val dom_element_at : float -> float -> el option

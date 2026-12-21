@@ -665,15 +665,17 @@ let note_measurement table key =
 
 let next_rect_request = ref 0
 
-let measure_rect identifier =
+let measure_rect target =
+  let reference = match target with
+    | `Id identifier -> "#ref", Js.Json.string identifier
+    | `Element el -> "node-id", prop "node-id" el in
   incr next_rect_request;
   let id = !next_rect_request in
   Ui_task.create ~cancel:(fun () -> Hashtbl.remove rect_requests id)
     (fun ~resolve ~reject ->
       Hashtbl.add rect_requests id {resolve_rect=resolve; reject_rect=reject};
       Host.dom_op "measure-node" (Js.Json.stringify (Js.Json.JObject
-        [("ref", Js.Json.JObject [("#ref", Js.Json.string identifier);
-                                  ("measurement-id", Js.Json.number (float_of_int id))])])) )
+        [("ref", Js.Json.JObject [reference; ("measurement-id", Js.Json.number (float_of_int id))])])) )
 
 let note_node_rect (j : Js.Json.t) : bool =
   Option.iter

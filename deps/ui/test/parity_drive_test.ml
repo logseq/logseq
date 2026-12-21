@@ -2377,7 +2377,18 @@ let test_preview_lifetime st ~finish =
              | None -> false);
           run rest)
   in
-  run ["Preview page"; "00000000-0000-0000-0000-000000000123"]
+  let link = trigger "Cancelled preview" in
+  let measured = ref false in
+  let rect () =
+    measured := true;
+    Popups_view.close_pv st;
+    (120., 240., 80., 20.)
+  in
+  Popups_view.pv_open st {link with rect};
+  after 40 (fun () ->
+    check "A measurement completed after pointer exit cannot reopen the preview"
+      (!measured && (P.get st).P.pv = None);
+    run ["Preview page"; "00000000-0000-0000-0000-000000000123"])
 
 let run ~finish =
   ignore (Fake_worker.install worker_handler);

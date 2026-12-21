@@ -1,4 +1,5 @@
 external emoji_data : Js.Json.t Js.Undefined.t = "__emojiData"
+  [@@mel.scope "window"]
 val mart_categories : Js.Json.t lazy_t
 val mart_aliases : Js.Json.t lazy_t
 val install : unit -> unit

@@ -40,7 +40,9 @@ type touch
 type touches
 type listener_options
 external set_timeout_id : (unit -> unit) -> int -> int = "setTimeout"
+  [@@mel.scope "window"]
 external clear_timeout : int -> unit = "clearTimeout"
+  [@@mel.scope "window"]
 type vrow = {
   v_index : int;
   v_key : string;

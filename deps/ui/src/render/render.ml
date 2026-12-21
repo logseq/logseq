@@ -323,7 +323,7 @@ let line_wrap_override_slot : bool option Signal.state_slot =
 (* cljs components/block.cljs src-cp actions bar — .code-block-actions
    with a language picker button + copy button. Handlers live in
    Code_mirror (open_lang_picker/copy_button). *)
-let code_block_actions ~self ~instance_key ~calc ~native lang =
+let code_block_actions ~self ~instance_key ~calc lang =
  Lui_elements.scoped (fun outer_context ->
   let context =
     Lui_ui.child_context outer_context ("code-actions:" ^ instance_key)
@@ -340,7 +340,7 @@ let code_block_actions ~self ~instance_key ~calc ~native lang =
     | None -> Code_mirror.configured_line_wrapping_in_model model ~lang
   in
   let wrap_button =
-    if native || calc || self = "" then Logseq_el.fragment []
+    if calc || self = "" then Logseq_el.fragment []
     else
       Ui_components.icon_button ~key:"wrap" ~variant:`ghost ~size:`sm
         ~width:28 ~height:28 ~padding:0
@@ -415,7 +415,7 @@ let code_block ?(self = "") ?(extra = []) ?(editable = true)
   let native = Lui_ui.host context = Lui_protocol.GenericHost in
   Render_code.block ~self ~lang ~native ~editable ~extra ~source_role:"block"
     ~actions:(fun ~instance_key ~calc ->
-      code_block_actions ~self ~instance_key ~calc ~native lang)
+      code_block_actions ~self ~instance_key ~calc lang)
     ~on_event:(fun ~name ~value ~key ->
       Code_mirror.on_native_event self ~name ~value:(Option.map save_source value) ~key)
     code)
