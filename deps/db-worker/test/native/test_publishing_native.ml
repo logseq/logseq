@@ -158,7 +158,9 @@ let test_filter_only_public_pages_and_blocks () =
                ; ( kw "block/alias"
                  , Set [ Vector [ kw "build/page"
                                 ; Map [ kw "block/title"
-                                      , String "page2-alias" ] ] ] ) ])
+                                      , String "page2-alias" ] ]
+                       ; Vector [ kw "build/page"
+                                ; Map [ kw "block/title", String "page1" ] ] ] ) ])
           [ block "b21"
           ; block "![thumb-on-fire.PNG](../assets/thumb-on-fire_1648822523866_0.PNG)" ]
       ; pab
@@ -211,6 +213,7 @@ let publishing_fixture_conn () =
   let conn = conn_with_blocks
     [ pab (page "Home")
         [ block "Published **bold** [[Other]] and $x^2$"
+        ; block "Public document"
         ; block "Public asset"
         ; query "Published query" "Linked page content"
         ; query "Empty published query" "No published block matches this title"
@@ -223,14 +226,15 @@ let publishing_fixture_conn () =
         ; block "Private asset" ] ]
   in
   let asset_class = Option.get (Datascript.entity (db_of conn) (Ident "logseq.class/Asset")) in
-  List.iter (fun (title, uuid) ->
+  List.iter (fun (title, uuid, ext) ->
     let asset = Option.get (block_by_title (db_of conn) title) in
     ignore (Datascript.transact_conn conn
       [ Add (Entity_id asset.id, "block/uuid", Uuid uuid)
       ; Add (Entity_id asset.id, "block/tags", Ref asset_class.id)
-      ; Add (Entity_id asset.id, "logseq.property.asset/type", String "png") ]))
-    [ "Public asset", "11111111-1111-4111-8111-111111111111"
-    ; "Private asset", "22222222-2222-4222-8222-222222222222" ];
+      ; Add (Entity_id asset.id, "logseq.property.asset/type", String ext) ]))
+    [ "Public asset", "11111111-1111-4111-8111-111111111111", "png"
+    ; "Private asset", "22222222-2222-4222-8222-222222222222", "png"
+    ; "Public document", "33333333-3333-4333-8333-333333333333", "pdf" ];
   conn
 
 let publishing_fixture () =
@@ -334,6 +338,71 @@ let test_publishing_frontend () =
         && (String.sub html i (String.length needle) = needle || contains (i + 1)) in
       contains 0)))
 
+let contains s needle =
+  let n = String.length needle in
+  let rec go i =
+    i + n <= String.length s
+    && (String.sub s i n = needle || go (i + 1))
+  in
+  n = 0 || go 0
+
+let test_recycled_page () =
+  let conn = conn_with_blocks
+    [ pab (page "Formerly public" ~properties:[kw "logseq.property/publishing-public?", Bool true])
+        [block "Deleted child"] ] in
+  let page = Option.get (block_by_title (db_of conn) "Formerly public") in
+  ignore (Db_tx.transact conn (Outliner_recycle.recycle_page_tx_data (db_of conn) page ()));
+  List.iter (fun export ->
+    let filtered, _ = export (db_of conn) in
+    check "Recycle hides previously public pages" (block_by_title filtered "Formerly public" = None);
+    check "Recycle hides their children" (block_by_title filtered "Deleted child" = None))
+    [Publishing_db.clean_export; Publishing_db.filter_only_public_pages_and_blocks]
+
+let test_standalone_frontend () =
+  test_recycled_page ();
+  let conn = publishing_fixture_conn () in
+  let result =
+    Publishing_html.build_html (db_of conn)
+      (Map
+        [ kw "repo", String "logseq_db_Published"
+        ; kw "standalone?", Bool true
+        ; kw "repo-config", Map
+            [ kw "publishing/all-pages-public?", Bool true ] ])
+  in
+  let html = match result with
+    | Map fields -> (match List.assoc_opt (kw "html") fields with
+        | Some (String s) -> s | _ -> failwith "HTML missing")
+    | _ -> failwith "export result missing"
+  in
+  let asset_filenames = match result with
+    | Map fields -> (match List.assoc_opt (kw "asset-filenames") fields with
+        | Some (Vector names) ->
+            List.filter_map (function String s -> Some s | _ -> None) names
+        | _ -> [])
+    | _ -> []
+  in
+  check "Standalone export renders public block content"
+    (contains html "<b>bold</b>");
+  check "Standalone export keeps the public image asset reference"
+    (contains html "../assets/11111111-1111-4111-8111-111111111111.png");
+  check "Standalone export lists only public assets"
+    (List.sort String.compare asset_filenames =
+        [ "11111111-1111-4111-8111-111111111111.png"; "33333333-3333-4333-8333-333333333333.pdf" ]);
+  check "Standalone export links non-image attachments"
+    (contains html "href=\"../assets/33333333-3333-4333-8333-333333333333.pdf\"");
+  check "Standalone export never includes private content"
+    (not (contains html "Private content must not ship"));
+  check "Standalone export never references private assets"
+    (not (contains html "22222222-2222-4222-8222-222222222222"));
+  check "Standalone export anchors each public page"
+    (contains html "<section id=\"/page/Other\">");
+  check "Standalone page references resolve to in-page anchors"
+    (contains html "href=\"#/page/Other\"");
+  check "Standalone export ships no JavaScript"
+    (not (contains html "<script"));
+  check "Standalone export does not reference the app shell"
+    (not (contains html "static/js/main.js"))
+
 let test_memory_api () =
   let conn = conn_with_blocks
       [ pab (page "Home") [ block "Visible block" ]
@@ -411,8 +480,8 @@ let test_memory_api () =
     | Some w -> Alcotest.(check (option int)) ("Default " ^ feature ^ " rows")
         (Some count) (Option.bind (Wire.get "count" w) Wire.as_int)
     | None -> failwith ("Missing " ^ feature))
-    [ "property-objects", "logseq.property.asset/type", 2, []
-    ; "class-objects", "logseq.class/Asset", 2,
+    [ "property-objects", "logseq.property.asset/type", 3, []
+    ; "class-objects", "logseq.class/Asset", 3,
         [ "group-by-property-ident", Wire.Keyword "block/page" ] ];
   let _, error = call "thread-api/apply-outliner-ops" [ Wire.String repo; Wire.Array [] ] in
   check "Publishing rejects graph mutations" (error <> None);
@@ -487,6 +556,7 @@ let () =
       , [ Alcotest.test_case "memory publishing API" `Quick test_memory_api
         ; Alcotest.test_case "memory publishing search" `Quick test_memory_search
         ; Alcotest.test_case "LUI publishing frontend" `Quick test_publishing_frontend
+        ; Alcotest.test_case "standalone publishing export" `Quick test_standalone_frontend
         ; Alcotest.test_case "portable export artifact" `Quick test_export_artifact
         ; Alcotest.test_case "export failure" `Quick test_export_failure
         ; Alcotest.test_case "clean-export!" `Quick test_clean_export

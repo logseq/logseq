@@ -52,6 +52,7 @@ let context_of_value (v : value) : Export_file.context =
   ; export_default_property_values_as_blocks =
       b "export-default-property-values-as-blocks?"
   ; preserve_block_refs = b "preserve-block-refs?"
+  ; link_attachments = b "link-attachments?"
   ; date_formatter = s "date-formatter"
   ; encode_highlight_as_mark = b "encode-highlight-as-mark?" }
 

@@ -26,4 +26,5 @@ type footnote_definition = {
 val footnote_parts : string -> string * footnote_definition list
 val replace_all : string -> pat:string -> rep:string -> string
 val strip_trailing_slashes : string -> string
+val base64_encode : string -> string
 val binary_to_u8 : string -> Js.Typed_array.Uint8Array.t

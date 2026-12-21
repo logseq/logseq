@@ -7,6 +7,7 @@ type context =
   ; export_node_property_values_as_page_refs : bool
   ; export_default_property_values_as_blocks : bool
   ; preserve_block_refs : bool
+  ; link_attachments : bool
   ; date_formatter : string option
   ; encode_highlight_as_mark : bool
   }

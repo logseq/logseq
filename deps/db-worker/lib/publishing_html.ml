@@ -217,6 +217,117 @@ let publishing_html (transit_db : string) (app_state : value)
   in
   "<!DOCTYPE html>\n" ^ html (Hseq [ head; body ])
 
+(* ---------- standalone single-file export ----------
+
+   Static rendering of the already privacy-filtered db: no scripts, no
+   external runtime, pages as anchored sections. Page references inside
+   block content serialize to "#/page/<encoded>" links (the Export_markup_impl
+   fallback prefix when no graph-name option is set), so emitting the same
+   encoded anchor as each section id makes internal navigation work over
+   file:// without JavaScript. Asset references stay ../assets/<name>; the
+   host embeds the public asset bytes before saving the file. *)
+
+let escape_text (b : Buffer.t) (s : string) : unit =
+  String.iter
+    (function
+      | '&' -> Buffer.add_string b "&amp;"
+      | '<' -> Buffer.add_string b "&lt;"
+      | '>' -> Buffer.add_string b "&gt;"
+      | c -> Buffer.add_char b c)
+    s
+
+let escape_attr (b : Buffer.t) (s : string) : unit =
+  String.iter
+    (function
+      | '&' -> Buffer.add_string b "&amp;"
+      | '<' -> Buffer.add_string b "&lt;"
+      | '>' -> Buffer.add_string b "&gt;"
+      | '"' -> Buffer.add_string b "&quot;"
+      | c -> Buffer.add_char b c)
+    s
+
+(* System colors inside color-scheme adapt to light and dark mode without
+   per-theme rules. *)
+let standalone_css =
+  ":root{color-scheme:light dark}body{font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Helvetica,Arial,sans-serif;line-height:1.65;max-width:44rem;margin:0 auto;padding:2rem 1.25rem}img,video{max-width:100%;height:auto}pre{overflow-x:auto;padding:.75rem 1rem}code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em}blockquote{margin-inline-start:0;padding-inline-start:1rem;border-inline-start:3px solid ButtonBorder}.site-nav ul{list-style:none;padding-inline-start:0;columns:2}.site-nav li{break-inside:avoid}section{border-top:1px solid ButtonBorder;margin-top:1.5rem;padding-top:.5rem}a{text-decoration:none}a:hover{text-decoration:underline}"
+
+let standalone_anchor (title : string) : string =
+  "/page/" ^ Common_util.encode_uri_component title
+
+(* Pages rendered as sections: entities with block/name, minus built-in
+   pages other than the user-facing ones — the same selection rule as
+   Export_file.get_all_page_content. The db is already privacy-filtered,
+   so every page found here is public content. *)
+let standalone_pages (db : db) : entity list =
+  datoms db Avet ~a:"block/name" ()
+  |> Seq.filter_map (fun (d : datom) -> Ldb.ent_of_id db d.e)
+  |> List.of_seq
+  |> List.filter (fun ent ->
+       (not (Ldb.built_in ent))
+       || List.mem
+            (Option.value ~default:"" (Ldb.string_value ent "block/title"))
+            Ldb.built_in_pages_names)
+  |> List.stable_sort (fun (a : entity) (b : entity) ->
+       compare
+         (Option.value ~default:"" (Ldb.string_value a "block/name"))
+         (Option.value ~default:"" (Ldb.string_value b "block/name")))
+
+let render_standalone_page (db : db) (page : entity) : string =
+  match Ldb.uuid_value page "block/uuid" with
+  | None -> ""
+  | Some uuid ->
+      Worker_export.export_blocks_as_format db (Uuid uuid)
+        Worker_export.Format_html (Map []) (Map [Keyword "link-attachments?", Bool true])
+
+let standalone_document (db : db) ~(graph : string) : string =
+  let pages = standalone_pages db in
+  let seen = Hashtbl.create 32 in
+  let titled =
+    List.filter_map
+      (fun (page : entity) ->
+        match Ldb.string_value page "block/title" with
+        | Some title when Unicode.trim title <> "" ->
+            let anchor =
+              if Hashtbl.mem seen title then "/id/" ^ string_of_int page.id
+              else standalone_anchor title in
+            Hashtbl.replace seen title ();
+            Some (page, title, anchor)
+        | _ -> None)
+      pages
+  in
+  let b = Buffer.create 8192 in
+  Buffer.add_string b
+    "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\"/>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>\n<title>";
+  escape_text b graph;
+  Buffer.add_string b "</title>\n<style>";
+  Buffer.add_string b standalone_css;
+  Buffer.add_string b "</style>\n</head>\n<body>\n<header>\n<h1>";
+  escape_text b graph;
+  Buffer.add_string b "</h1>\n<nav class=\"site-nav\">\n<ul>\n";
+  List.iter
+    (fun (_, title, anchor) ->
+      Buffer.add_string b "<li><a href=\"#";
+      escape_attr b anchor;
+      Buffer.add_string b "\">";
+      escape_text b title;
+      Buffer.add_string b "</a></li>\n")
+    titled;
+  Buffer.add_string b "</ul>\n</nav>\n</header>\n<main>\n";
+  List.iter
+    (fun (page, title, anchor) ->
+      Buffer.add_string b "<section id=\"";
+      escape_attr b anchor;
+      Buffer.add_string b "\">\n<h2><a href=\"#";
+      escape_attr b anchor;
+      Buffer.add_string b "\">";
+      escape_text b title;
+      Buffer.add_string b "</a></h2>\n";
+      Buffer.add_string b (render_standalone_page db page);
+      Buffer.add_string b "\n</section>\n")
+    titled;
+  Buffer.add_string b "</main>\n</body>\n</html>\n";
+  Buffer.contents b
+
 (* cljs build-html *)
 let build_html (db : db) (options : value) : value =
   let m = Sqlite_build.bm_of_value options in
@@ -240,26 +351,38 @@ let build_html (db : db) (options : value) : value =
       (List.length (List.of_seq (datoms db' Eavt ())))
       (List.length (List.of_seq (datoms db Eavt ())))
       (List.length asset_filenames);
-  let db_str =
-    Transit_codec.to_string
-      (Ds_wire.transit_of_serializable_db (Datascript.serializable db'))
+  let raw_html =
+    if Sqlite_build.truthy (Sqlite_build.bm_get m "standalone?") then
+      (* Single-file export for the UI download path — the transit shell
+         and app state belong only to the interactive CLI site. *)
+      let graph =
+        match repo with
+        | Some r -> Common_config.strip_leading_db_version_prefix r
+        | None -> "Logseq"
+      in
+      standalone_document db' ~graph
+    else
+      let db_str =
+        Transit_codec.to_string
+          (Ds_wire.transit_of_serializable_db (Datascript.serializable db'))
+      in
+      (* cljs (assoc app-state :git/current-repo repo :config {repo repo-config}) *)
+      let state =
+        let m' = Sqlite_build.bm_of_value app_state in
+        let m' =
+          match repo with
+          | Some r ->
+              let m' =
+                Sqlite_build.BM.put m' "git/current-repo" (String r)
+              in
+              Sqlite_build.BM.put m' "config"
+                (Map [ String r, Sqlite_build.map_of_bm repo_config ])
+          | None -> m'
+        in
+        Sqlite_build.map_of_bm m'
+      in
+      publishing_html db_str state html_options
   in
-  (* cljs (assoc app-state :git/current-repo repo :config {repo repo-config}) *)
-  let state =
-    let m' = Sqlite_build.bm_of_value app_state in
-    let m' =
-      match repo with
-      | Some r ->
-          let m' =
-            Sqlite_build.BM.put m' "git/current-repo" (String r)
-          in
-          Sqlite_build.BM.put m' "config"
-            (Map [ String r, Sqlite_build.map_of_bm repo_config ])
-      | None -> m'
-    in
-    Sqlite_build.map_of_bm m'
-  in
-  let raw_html = publishing_html db_str state html_options in
   Map
     [ Keyword "html", String raw_html
     ; Keyword "asset-filenames",
