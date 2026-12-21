@@ -5033,7 +5033,7 @@ let () = with_test_entry (fun () ->
   expect "An empty expanded Recent retains its list body" (body ());
   expect "The disclosure uses the muted sidebar ink"
     (Lui_store.string_prop store header "foreground"
-     = Some "var(--ls-left-sidebar-muted-color, var(--lx-gray-11))");
+     = Some "var(--ls-left-sidebar-text-color)");
   expect "The group label stays at full opacity"
     (Lui_store.float_prop store label "opacity" = None
      && Lui_store.string_prop store label "font-size" = Some "0.75rem");
@@ -5112,9 +5112,9 @@ let () = with_test_entry (fun () ->
   let label = List.find (fun id -> Lui_store.string_prop store id "text" = Some "Flashcards")
       (Lui_store.preorder store) in
   let nav = List.find (fun id -> Lui_store.kind store id = "button") (Lui_store.preorder store) in
-  check "Navigation matches the 32px page row and 14px sidebar type"
-    (Lui_store.int_prop store nav "height" = Some 32
-     && Lui_store.string_prop store nav "font-size" = Some "var(--lx-sidebar-item-size, 0.875rem)");
+  check "Navigation matches the 28px page row and 13px sidebar type"
+    (Lui_store.int_prop store nav "height" = Some 28
+     && Lui_store.string_prop store nav "font-size" = Some "var(--lx-sidebar-item-size, 0.8125rem)");
   check "Native navigation provides a keyboard focus ring"
     (Option.exists (fun shadow -> Str_util.contains shadow "var(--ls-left-sidebar-focus-color")
        (Lui_store.string_prop store nav "focus-shadow"));
@@ -16476,11 +16476,15 @@ let () =
         Theme_vars.set_accent accent;
         expect (Printf.sprintf "Sidebar CSS surface is missing for %s/%S"
           (if mode=Ui_theme.Dark then "dark" else "light") accent)
-          (match Theme_vars.color_of "var(--left-sidebar-bg-color)" with
-           | Some color -> color.a=255 | None -> false)) Ui_theme_css.accents)
+          (Theme_vars.color_of "var(--left-sidebar-bg-color)" =
+           Some (if mode=Ui_theme.Dark then Lui_scene.color 8 8 9 255 else Lui_scene.color 239 239 240 255));
+        expect ("Sidebar text color must be independent of the accent: " ^ accent)
+          (Theme_vars.color_of "var(--ls-left-sidebar-text-color)" =
+           Some (if mode=Ui_theme.Dark then Lui_scene.color 145 146 148 255 else Lui_scene.color 89 89 91 255)))
+        Ui_theme_css.accents)
       [Ui_theme.Light;Ui_theme.Dark];
     Theme_vars.set_accent "tomato";Theme_vars.set_dark false;
-    install Ui_theme.Light ["--rx-mauve-02","hsl(120 100% 25%)"];
+    install Ui_theme.Light ["--ls-left-sidebar-background","hsl(120 100% 25%)"];
     expect "Application CSS aliases must inherit the computed body custom properties"
       (Theme_vars.color_of "var(--left-sidebar-bg-color)"=Some (Lui_scene.color 0 128 0 255)));
   List.iter prerr_endline (List.rev !failures);

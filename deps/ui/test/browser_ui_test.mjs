@@ -690,14 +690,23 @@ test('sidebar navigation keeps label width and distinguishes keyboard focus from
     document.querySelector(selector + ' .item .lui-text').offsetWidth)`);
   assert.ok(widths[0] > 0);
   assert.deepEqual(widths, [widths[2], widths[2], widths[2]]);
-  const columns = evaluate(`['.cp__graphs-selector', '.journals-nav', '.flashcards-nav', '.all-pages-nav']
+  const columns = evaluate(`['.journals-nav', '.flashcards-nav', '.all-pages-nav']
     .map(selector => {
       const row = document.querySelector(selector);
       const left = document.querySelector('#left-sidebar').getBoundingClientRect().left;
       const icon = row.querySelector('.ui__icon').getBoundingClientRect();
-      return [icon.left - left, icon.width, row.querySelector('.lui-text').getBoundingClientRect().left - left];
+      const label = row.querySelector('.lui-text');
+      return [icon.left - left, icon.width, label.getBoundingClientRect().left - left,
+        row.offsetHeight, getComputedStyle(label).fontSize];
     })`);
-  assert.deepEqual(columns, Array(4).fill([20, 16, 40]));
+  assert.deepEqual(columns, Array(3).fill([20, 14, 40, 28, '13px']));
+  const graph = evaluate(`(() => {
+    const row = document.querySelector('.cp__graphs-selector .item');
+    const tile = row.querySelector('.thumb').getBoundingClientRect();
+    const name = row.querySelector('.lui-text');
+    return [tile.width, name.getBoundingClientRect().left - tile.right, getComputedStyle(name).fontSize];
+  })()`);
+  assert.deepEqual(graph, [20, 8, '13px']);
   browser('focus', '.journals-nav');
   browser('press', 'Tab');
   browser('wait', '--fn', "document.querySelector('.flashcards-nav button') === document.activeElement");

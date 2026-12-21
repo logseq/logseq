@@ -17,16 +17,15 @@ module P = Lui_protocol
 let t = Sidebar_state.t
 
 (* Navigation and authored pages share the same icon and text columns. *)
-let sidebar_link_font_size = "var(--lx-sidebar-item-size, 0.875rem)"
-let sidebar_text = "var(--ls-left-sidebar-text-color, hsl(var(--foreground)))"
-let sidebar_muted = "var(--ls-left-sidebar-muted-color, var(--lx-gray-11))"
-let sidebar_current = "var(--ls-left-sidebar-current-background, var(--lx-gray-05))"
-let sidebar_strong = "var(--ls-left-sidebar-current-color, var(--lx-gray-12))"
-let sidebar_hover = "var(--ls-left-sidebar-hover-background, var(--lx-gray-04))"
-let sidebar_hover_text = "var(--ls-left-sidebar-hover-color, var(--lx-gray-12))"
-let sidebar_row_height = 32
+let sidebar_link_font_size = "var(--lx-sidebar-item-size, 0.8125rem)"
+let sidebar_text = "var(--ls-left-sidebar-text-color)"
+let sidebar_current = "var(--ls-left-sidebar-current-background)"
+let sidebar_strong = "var(--ls-left-sidebar-current-color)"
+let sidebar_hover = "var(--ls-left-sidebar-hover-background)"
+let sidebar_row_height = 28
 let sidebar_padding = 8
-let sidebar_icon_gap = 4
+let sidebar_icon_size = 14
+let sidebar_icon_gap = 6
 
 let sidebar_focus element =
   if Ui_services.env_native_block_controls () then
@@ -38,8 +37,8 @@ let sidebar_focus element =
 let sidebar_row_style ~active =
   let open Ui_components.Prop in
   [ cursor `pointer; font_size sidebar_link_font_size; font_weight 500
-  ; line_height "1.25rem"; foreground (if active then sidebar_strong else sidebar_text)
-  ; hover_foreground (if active then sidebar_strong else sidebar_hover_text)
+  ; line_height "1rem"; foreground (if active then sidebar_strong else sidebar_text)
+  ; hover_foreground sidebar_strong
   ; hover_background (if active then sidebar_current else sidebar_hover) ]
 
 (* Container activation must opt into Press as well as pointer details;
@@ -444,7 +443,7 @@ let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?h
   let children =
     [ Ui_components.with_props
         [ Ui_components.Prop.margin_left 0; Ui_components.Prop.margin_right sidebar_icon_gap ]
-        (icon_ icon_name)
+        (icon_ ~size:sidebar_icon_size icon_name)
     ; Ui_components.with_props [Ui_components.Prop.overflow `hidden]
         (text ~grow:1. ~min_width:0 ~white_space:`nowrap ~text_overflow:`ellipsis ~value:title [])
     ; more ]
@@ -603,9 +602,9 @@ let nav_group ms st =
             ?on_pointer_leave:(if native then Some (fun () -> Runtime.signal_set hovered false) else None)
             ~style_class:"hd non-collapsable"
             [ text ~margin_left:sidebar_padding ~font_size:"0.75rem" ~line_height:"1rem"
-                ~font_weight:500 ~foreground:sidebar_muted
+                ~font_weight:500 ~foreground:sidebar_text
                 ~value:(t "sidebar.left/navigations") []
-            ; show_edit (sidebar_focus (button ~key:"nav-more" ~style_class:"as-edit" ~foreground:sidebar_muted
+            ; show_edit (sidebar_focus (button ~key:"nav-more" ~style_class:"as-edit" ~foreground:sidebar_text
                 ~accessibility_identifier:"nav-edit-trigger"
                 ~label:(t "ui/edit") ~text:"" ~variant:`ghost
                 ~main:`center ~cross:`center ~gap:0
@@ -721,9 +720,8 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
     lp_menu_items st ~target:lp_ref ~recent ~close:(fun () -> ())
   in
   let css_transform = Ui_services.env_css_transform_icons () in
-  (* Web measures the 75%-scaled trigger. In native, inset the menu
-     anchor by half the 8px difference from the 32px hit box. *)
-  let menu_offset = if css_transform then 0. else -4. in
+  (* The web anchor already includes the trigger scale. *)
+  let menu_offset = if css_transform then 0. else -. (float sidebar_row_height /. 8.) in
   let native = Ui_services.env_native_block_controls () in
   let page_action hovered =
     let trigger =
@@ -775,7 +773,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
       (row ~style_class:"sidebar-page-actions-mask"
          [ box ~width:16 ~height:sidebar_row_height
              ~background:("linear-gradient(90deg, transparent, " ^ sidebar_hover ^ ")") []
-         ; box ~width:32 ~height:sidebar_row_height ~background:sidebar_hover [] ])
+         ; box ~width:sidebar_row_height ~height:sidebar_row_height ~background:sidebar_hover [] ])
   in
   let mask =
     if native then
@@ -807,7 +805,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
              [ ("data-lp-ref", lp_ref)
              ; ("data-lp-recent", if recent then "1" else "0") ]
            [ row ~cross:`center ~style_class:"page-icon" ~margin_right:sidebar_icon_gap ~shrink:0.
-               [ Icon_picker.page_icon_el ~size:16. p ]
+               [ Icon_picker.page_icon_el ~size:(float sidebar_icon_size) p ]
            ; Ui_components.with_props
                [ Ui_components.Prop.overflow `hidden ]
                (text ~style_class:"page-title" ~value:(Model.navigation_title p)
@@ -830,7 +828,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                      ; Ui_components.Prop.hover_foreground
                          "hsl(var(--secondary-foreground))" ]
                    else [])
-                  (box ~width:32 ~height:32 [page_action (Signal.value hovered)]) ])
+                  (box ~width:sidebar_row_height ~height:sidebar_row_height [page_action (Signal.value hovered)]) ])
         ] @ (if recent then [] else
           Drag_drop.marker ~source:(Signal.value st.Sidebar_state.favorite_drop) (function
             | Some drop when p.Model.page_uuid = Some drop.Sidebar_state.drop_target ->
@@ -885,7 +883,7 @@ let disclosure_triangle progress =
   let c = cos angle and s = sin angle in
   let point x y = (8. +. c *. x -. s *. y, 8. +. s *. x +. c *. y) in
   let x, y = point (-2.) (-3.) and u, v = point 3. 0. and a, b = point (-2.) 3. in
-  [fill_path ~color:sidebar_muted
+  [fill_path ~color:sidebar_text
      ~commands:[Move_to (x, y); Line_to (u, v); Line_to (a, b); Close]]
 
 let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_class
@@ -903,13 +901,12 @@ let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_c
               ; Ui_components.Prop.padding_bottom 8 ]
               (text ~key:(key ^ "-empty") ~value:empty_label
                  ~font_size:"0.75rem" ~line_height:"1rem"
-                 ~foreground:sidebar_muted [])
+                 ~foreground:sidebar_text [])
           else
             list ~key:(key ^ "-ul") ~style_class:ul_class
               ~data_attrs:
                 [ ( "style"
-                  , "list-style:none;padding:0;margin:0;\
-                    font-size:0.875rem" ) ]
+                  , "list-style:none;padding:0;margin:0" ) ]
               [ keyed ~source:items_sig
                   ~key:sidebar_page_key ~cmp:Stdlib.compare
                   ~mount:(fun page_sig ->
@@ -963,11 +960,11 @@ let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_c
                ; Ui_components.Prop.padding_left sidebar_padding
                ; Ui_components.Prop.padding_right sidebar_padding
                ; Ui_components.Prop.hover_background sidebar_hover
-               ; Ui_components.Prop.hover_foreground sidebar_hover_text ]
+               ; Ui_components.Prop.hover_foreground sidebar_strong ]
                (button ~key:(key ^ "-hd") ~variant:`ghost ~text:"" ~label
                   ~main:`start ~cross:`center ~gap:2 ~height:28 ~corner_radius:6
                   ~border_width:0 ~padding:0 ~background:"var(--left-sidebar-bg-color)"
-                  ~foreground:sidebar_muted ~style_class:"hd"
+                  ~foreground:sidebar_text ~style_class:"hd"
                   ~data_attrs:(reactive (fun c ->
                     ["aria-expanded", string_of_bool (not c); "data-tooltip", ""]) collapsed)
                   ~on_press:(fun _ -> Sidebar_state.toggle_group_collapsed st class_)
@@ -1146,15 +1143,13 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
             [ Ui_components.Prop.position `relative
             ; Ui_components.Prop.overflow `hidden
             ; Ui_components.Prop.padding_right 16
-            ; Ui_components.Prop.opacity 0.9
-            ; Ui_components.Prop.hover_opacity 0.9
-            ; Ui_components.Prop.hover_background "var(--lx-gray-04)"
-            ; Ui_components.Prop.hover_foreground "hsl(var(--foreground))"
+            ; Ui_components.Prop.hover_background sidebar_hover
+            ; Ui_components.Prop.hover_foreground sidebar_strong
             ; Ui_components.Prop.pressed_opacity 0.7 ]
             (sidebar_focus (Ui_components.button ~text:"" ~key:"gsel-a" ~accessibility_identifier:"graph-selector"
-               ~variant:`ghost ~grow:1. ~height:sidebar_row_height ~gap:0
+               ~variant:`ghost ~grow:1. ~height:32 ~gap:8
                ~label:(t "graph.switch/select-prompt")
-               ~foreground:"hsl(var(--foreground))"
+               ~foreground:sidebar_strong
                ~main:`start ~cross:`center
                ~padding_horizontal:4 ~padding_vertical:4 ~corner_radius:6
                ~style_class:"item"
@@ -1174,8 +1169,8 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
                   [ Ui_components.with_props
                         [ Ui_components.Prop.overflow `hidden ]
                       (row ~key:"gsel-th" ~cross:`center ~main:`center
-                          ~width:24 ~min_width:24 ~height:24 ~opacity:0.8
-                          ~background:"var(--lx-gray-04)" ~corner_radius:2
+                          ~width:20 ~min_width:20 ~height:20
+                          ~background:sidebar_current ~corner_radius:5
                           ~style_class:"thumb"
                           [ Ui_components.with_props
                               [ Ui_components.Prop.margin_right 0
@@ -1188,8 +1183,8 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
                       ; Ui_components.Prop.min_width 0 ]
                       (text ~key:"gsel-n"
                           ~white_space:`nowrap ~text_overflow:`ellipsis
-                          ~font_weight:500 ~font_size:"0.875rem"
-                          ~line_height:"1.25rem"
+                          ~font_weight:500 ~font_size:sidebar_link_font_size
+                          ~line_height:"1rem"
                           ~value:(reactive name_of ms) ~grow:1. [])
                   ; Ui_components.with_props
                           [ Ui_components.Prop.position `absolute

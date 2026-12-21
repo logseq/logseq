@@ -38,6 +38,24 @@ html[data-theme='light'] {
   --color-level-6: var(--rx-gray-07);
 }
 
+html[data-theme=light] {
+  --ls-left-sidebar-background: #efeff0;
+  --ls-left-sidebar-text-color: #59595b;
+  --ls-left-sidebar-focus-color: #0369a1;
+  --ls-left-sidebar-hover-background: #e7e7e8;
+  --ls-left-sidebar-current-background: #e1e1e2;
+  --ls-left-sidebar-current-color: #1a1a1a;
+}
+
+html[data-theme=dark] {
+  --ls-left-sidebar-background: #080809;
+  --ls-left-sidebar-text-color: #919294;
+  --ls-left-sidebar-focus-color: #9bd3d4;
+  --ls-left-sidebar-hover-background: #18181a;
+  --ls-left-sidebar-current-background: #232325;
+  --ls-left-sidebar-current-color: #ffffff;
+}
+
 html[data-theme=light][data-color=logseq] {
   --ls-primary-background-color: #ffffff;
   --ls-secondary-background-color: #f7f7f7;
@@ -91,13 +109,6 @@ html[data-theme=light][data-color=logseq] {
 
   --ls-focus-ring-color: rgba(66, 133, 244, 0.5);
   --ls-header-button-background: rgba(15, 20, 25, 1);
-  --ls-left-sidebar-text-color: #555962;
-  --ls-left-sidebar-focus-color: #0369a1;
-  --ls-left-sidebar-muted-color: #6f6f6f;
-  --ls-left-sidebar-hover-background: #ededed;
-  --ls-left-sidebar-hover-color: #171717;
-  --ls-left-sidebar-current-background: #e8e8e8;
-  --ls-left-sidebar-current-color: #171717;
   --ls-button-background-hsl: 200 98% 35%;
   --ls-button-background: hsl(var(--ls-button-background-hsl));
 }
@@ -155,13 +166,6 @@ html[data-theme=dark][data-color=logseq] {
 
   --ls-focus-ring-color: rgba(18, 98, 119, 0.5);
   --ls-header-button-background: #dee4ea;
-  --ls-left-sidebar-text-color: var(--ls-primary-text-color);
-  --ls-left-sidebar-focus-color: #9bd3d4;
-  --ls-left-sidebar-muted-color: #94adb2;
-  --ls-left-sidebar-hover-background: var(--ls-tertiary-background-color);
-  --ls-left-sidebar-hover-color: var(--ls-secondary-text-color);
-  --ls-left-sidebar-current-background: var(--ls-quaternary-background-color);
-  --ls-left-sidebar-current-color: #f2f2f2;
   --ls-button-background-hsl: 200 98% 35%;
   --ls-button-background: hsl(var(--ls-button-background-hsl));
   --color-level-1: var(--ls-secondary-background-color);
