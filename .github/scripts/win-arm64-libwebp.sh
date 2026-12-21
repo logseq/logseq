@@ -41,5 +41,10 @@ for pair in "webp.lib libwebp.a" "webpdemux.lib libwebpdemux.a" "sharpyuv.lib li
   [ -f "$PREFIX/lib/$1" ] && cp "$PREFIX/lib/$1" "$PREFIX/lib/$2"
 done
 
+# build.py uses the mingw SDK layout, including the license payload that
+# CMake does not install.
+mkdir -p "$PREFIX/share/licenses/libwebp"
+cp src/COPYING "$PREFIX/share/licenses/libwebp/COPYING"
+
 ls "$PREFIX/lib" | head -10
 echo "libwebp arm64 installed"

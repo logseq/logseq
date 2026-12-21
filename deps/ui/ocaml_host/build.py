@@ -424,13 +424,28 @@ def build(output, lui_source=None, build_root=None, identity=None):
             shutil.copy2(sdl_dir / "share/licenses/SDL3/LICENSE.txt", resources / "SDL3-LICENSE.txt")
             opam_root = Path(subprocess.check_output(
                 ["opam", "var", "root"], text=True, env=build_environment).strip())
-            mingw_bin = opam_root / ".cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"
-            for library in ("libffi-6.dll", "libgmp-10.dll", "libsqlite3-0.dll"):
-                shutil.copy2(mingw_bin / library, binaries)
-            strip = opam_root / ".cygwin/root/bin/x86_64-w64-mingw32-strip.exe"
-            if not strip.is_file():
-                raise ValueError("The Windows release strip tool is missing from the opam MinGW toolchain")
-            run(strip, "--strip-all", host, worker, env=build_environment)
+            ocaml_architecture = subprocess.check_output(
+                ["opam", "exec", "--", "ocamlc", "-config-var", "architecture"],
+                text=True, env=build_environment).strip().lower()
+            windows_arm64 = ocaml_architecture in {"arm64", "aarch64"}
+            if windows_arm64:
+                # The MSVC arm64 worker links sqlite statically. GMP remains a
+                # vcpkg-built DLL staged in the switch; GNU strip neither
+                # understands nor is needed for the MSVC PE binaries.
+                switch_bin = opam_root / "arm64/bin"
+                gmp_runtimes = sorted(switch_bin.glob("gmp*.dll"))
+                if not gmp_runtimes:
+                    raise ValueError("The arm64 switch is missing the vcpkg GMP runtime")
+                for library in gmp_runtimes:
+                    shutil.copy2(library, binaries)
+            else:
+                mingw_bin = opam_root / ".cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"
+                for library in ("libffi-6.dll", "libgmp-10.dll", "libsqlite3-0.dll"):
+                    shutil.copy2(mingw_bin / library, binaries)
+                strip = opam_root / ".cygwin/root/bin/x86_64-w64-mingw32-strip.exe"
+                if not strip.is_file():
+                    raise ValueError("The Windows release strip tool is missing from the opam MinGW toolchain")
+                run(strip, "--strip-all", host, worker, env=build_environment)
             patch_windows_gui_subsystem(host)
             patch_windows_gui_subsystem(worker)
         for path in (HERE.parent / "assets").glob("*.json"):
