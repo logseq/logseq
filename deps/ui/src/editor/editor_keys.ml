@@ -1766,6 +1766,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
        stroke submits Quick Add from its dialog. *)
     A.quick_add ()
   else
+  let physical_input = ev in
   let ev =
     match ev with
     | Edit_input.Key (key, repeat)
@@ -1803,7 +1804,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   if queued_vertical then ()
   else if settle_vertical <> None then begin
     Option.iter finish_vertical settle_vertical;
-    apply_input ?frame uuid ev
+    apply_input ?frame uuid physical_input
   end else
   (* Popup-owned keys must yield before the structure queue. Replaying
      Enter after autocomplete has closed would split the block even
