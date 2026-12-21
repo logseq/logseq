@@ -33,6 +33,8 @@ val cell_id : V.inst -> group_key:string option -> string -> string -> string
 val selected_uuids : V.inst -> string list
 val set_column_hidden : V.inst -> V.column -> bool -> unit
 val hideable_column : V.column -> bool
+val gallery_configuration : V.inst -> V.vstate -> string option * string list
+val gallery_dimensions : V.vstate -> string option * string list -> int * int
 val ref_view : V.inst -> bool
 val retains_flat_table : V.inst -> V.vstate -> bool
 val error_el : title:string -> content:string -> Lui_elements.t

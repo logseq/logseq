@@ -11,9 +11,12 @@ type block_node =
   ; children : block_node list
   }
 
-type query_view = Table | List
+type query_view = Table | List | Gallery
 
-let query_view_label = function Table -> "Table View" | List -> "List View"
+let query_view_label = function
+  | Table -> "Table View"
+  | List -> "List View"
+  | Gallery -> "Gallery View"
 
 let query_result_count_label count =
   Printf.sprintf "Live query (%d)" count

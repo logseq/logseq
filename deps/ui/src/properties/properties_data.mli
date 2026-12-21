@@ -18,6 +18,7 @@ val row_prop : W.t -> W.t
 val row_value : W.t -> W.t
 val row_title : W.t -> string
 val row_type : W.t -> string
+val value_type_icon : string -> string option
 val property_type_icon : string -> string -> string option
 val row_many : W.t -> bool
 val row_supports_many : W.t -> bool

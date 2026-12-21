@@ -6997,14 +6997,11 @@ let run_views ~registry ~profile ~finish =
   let tab = List.find (fun n -> class_has n "ls-view-tab") (nodes sorting) in
   check "Pages preserves the default All view title"
     (M.string_prop tab "accessibility-label" = Some (I18n.t "view/all"));
-  check "view tabs use the reference's unpadded text button"
-    (Hashtbl.find_opt tab.M.props "padding-horizontal" = Some (P.IntValue 0)
-     && Hashtbl.find_opt tab.M.props "padding-vertical" = Some (P.IntValue 0));
+  check "Current view is marked selected and padded on both sides"
+    (Hashtbl.find_opt tab.M.props "selected" = Some (P.BoolValue true)
+     && Hashtbl.find_opt tab.M.props "padding-horizontal" = Some (P.IntValue 7));
   let tab_children = M.children sorting.S.tree tab.M.id in
-  let icon_wrap = List.find (fun n -> class_has n "ls-icon-color-wrap") tab_children in
-  check "view icon spacing belongs to the button gap alone"
-    (not (Hashtbl.mem icon_wrap.M.props "margin-right"));
-  let view_icon = List.hd (M.children sorting.S.tree icon_wrap.M.id) in
+  let view_icon = List.find (fun n -> n.M.kind = "icon") tab_children in
   check "view tabs match the reference's fifteen-point icon"
     (Hashtbl.find_opt view_icon.M.props "width" = Some (P.IntValue 15)
      && Hashtbl.find_opt view_icon.M.props "height" = Some (P.IntValue 15));
@@ -7015,8 +7012,8 @@ let run_views ~registry ~profile ~finish =
   check "view counts use the current theme's valid muted foreground"
     (M.string_prop count "foreground" = Some "hsl(var(--muted-foreground))");
   let tabs = List.find (fun n -> class_has n "views") (nodes sorting) in
-  check "view tabs and Add view use the reference's eight-point row gap"
-    (Hashtbl.find_opt tabs.M.props "gap" = Some (P.IntValue 8));
+  check "Padded view tabs keep the add button close"
+    (Hashtbl.find_opt tabs.M.props "gap" = Some (P.IntValue 4));
   let add_view = List.find (fun n -> class_has n "ls-add-view") (nodes sorting) in
   check "Add view uses the same semantic muted foreground as the reference"
     (M.string_prop add_view "foreground" = Some "hsl(var(--muted-foreground))");

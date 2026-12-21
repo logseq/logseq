@@ -8,8 +8,7 @@ let has_text env text sel =
   Ls_locator.filter env ~has_text:text sel
 
 let select_view_type env view_type =
-  let* () = Pw.click env "button[aria-label='View Type']" in
-  Pw.click_l (Pw.get_by_role env ~name:view_type "button")
+  Pw.click env (Printf.sprintf ".view-layouts button[aria-label='%s']" view_type)
 
 let seed_table_view ?(status = "Open") env tag_name =
   let* container_page = Ls_page.get_page_name env in
@@ -518,6 +517,64 @@ let () =
       Fixtures.validate_graph env))
 
 let () =
+  Fest.Promise.test "gallery-display-properties-persist-after-reload" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = seed_table_view env "gallery-display-properties" in
+      let* () = select_view_type env "Gallery View" in
+      let* () = E2e_assert.have_count env ".ls-card-item" 2 in
+      let* () = open_view_more_actions env in
+      let* () = Pw.hover_l (Util.get_by_text env "Display properties" true) in
+      let* () =
+        Pw.click_l
+          (has_text env "Status" "[role='menuitemcheckbox']")
+      in
+      let* () = Util.double_esc env in
+      let assert_status_values () =
+        let* _ =
+          E2e_assert.is_visible_l
+            (has_text env "Open" ".ls-card-item .ls-gallery-card-property")
+        in
+        E2e_assert.is_visible_l
+          (has_text env "Closed" ".ls-card-item .ls-gallery-card-property")
+      in
+      let* _ = assert_status_values () in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* () = Pw.click_l (has_text env "New view" ".views > button") in
+      let* _ = assert_status_values () in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "gallery-short-cards-keep-the-title-and-fields-accessible" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = seed_table_view env "gallery-short-cards" in
+      let* () = select_view_type env "Gallery View" in
+      let* () = Pw.click_l (view_action_button env "Display properties") in
+      let show name = Pw.click_l (has_text env name "[role='menuitemcheckbox']") in
+      let* () = show "Status" in
+      let* () = show "Priority" in
+      let* () = show "Created At" in
+      let* () = Util.double_esc env in
+      let* () = open_view_more_actions env in
+      let* () = Pw.hover_l (Util.get_by_text env "Card size" true) in
+      let* () = Pw.fill_l (Pw.get_by_role env ~name:"Height" "slider") "100" in
+      let* _ = Playwright.wait_for_function_value (Env.page env)
+        {|(() => {
+          const card = document.querySelector('.ls-card-item');
+          if (card?.offsetHeight !== 100) return false;
+          const title = card.querySelector('.ls-gallery-card-title');
+          const open = title?.closest('button');
+          if (!open || open.offsetHeight < 36) return false;
+          const fields = card.querySelectorAll('.ls-gallery-card-property');
+          return fields.length === 3 && fields[0].getBoundingClientRect().top >=
+            title.getBoundingClientRect().bottom;
+        })()|} in
+      let* () = Util.double_esc env in
+      let* () = Pw.click_l (Playwright.locator_first (Pw.q env ".ls-card-item button[aria-label^='Open ']")) in
+      E2e_assert.have_count env ".ls-card-item" 0))
+
+let () =
   Fest.Promise.test "table-row-selection-shows-action-bar-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
@@ -822,14 +879,14 @@ let () =
     in
     let* () = Util.double_esc env in
     let* () = select_view_type env "List View" in
-    let* _ = E2e_assert.is_visible env "button[aria-label='View Type'] [data-name='app:list']" in
+    let* _ = E2e_assert.is_visible env ".view-layouts button[aria-label='List View'][aria-pressed=true]" in
     let* _ =
       E2e_assert.is_visible_l
         (has_text env object_title ".ls-view-body .ls-block")
     in
     let* () = select_view_type env "Gallery View" in
     let* _ =
-      E2e_assert.is_visible env "button[aria-label='View Type'] [data-name='app:layout-grid']"
+      E2e_assert.is_visible env ".view-layouts button[aria-label='Gallery View'][aria-pressed=true]"
     in
     let* _ =
       E2e_assert.is_visible_l
@@ -839,10 +896,10 @@ let () =
     let* _ =
       E2e_assert.is_visible_l (has_text env view_title ".views > button")
     in
-    let* _ = E2e_assert.is_visible env "button[aria-label='View Type'] [data-name='app:table']" in
+    let* _ = E2e_assert.is_visible env ".view-layouts button[aria-label='Table View'][aria-pressed=true]" in
     let* () = Pw.click_l (has_text env view_title ".views > button") in
     let* _ =
-      E2e_assert.is_visible env "button[aria-label='View Type'] [data-name='app:layout-grid']"
+      E2e_assert.is_visible env ".view-layouts button[aria-label='Gallery View'][aria-pressed=true]"
     in
     let* _ =
       E2e_assert.is_visible_l
@@ -1137,6 +1194,10 @@ let () =
     let* () =
       assert_body_text_order env "Alpha table object" "Beta table object"
     in
+    let* () = Pw.click_l (Pw.get_by_role env ~name:"Reverse sort for Name" "button") in
+    let* () = assert_body_text_order env "Beta table object" "Alpha table object" in
+    let* () = Pw.click_l (Pw.get_by_role env ~name:"Reverse sort for Name" "button") in
+    let* () = assert_body_text_order env "Alpha table object" "Beta table object" in
     let* _v = sort_table_column env "Priority" "Sort ascending" in
     let* () =
       assert_body_text_order env "Beta table object" "Alpha table object"
@@ -1184,6 +1245,13 @@ let () =
     in
     let* packed = packing 60 in
     Fest.equal packed true Fest.expect;
+    let* aligned = Pw.eval_js env
+      {|(() => {
+        const cards = [...document.querySelectorAll('.ls-card-item')].map(el => el.getBoundingClientRect());
+        return cards[0].height < 140 && cards.slice(3).every((card, i) =>
+          Math.abs(card.left - cards[i % 3].left) < 1 && card.width === cards[i % 3].width);
+      })()|} in
+    Fest.equal aligned true Fest.expect;
     let first = Playwright.locator_first cards in
     let* () = Playwright.hover first in
     let* _ = Pw.click_l (Playwright.locator_locator first "[aria-label='Select row']") in
@@ -1272,3 +1340,18 @@ let () =
         })()|} in
       Fest.deep_equal copies [| true; true; true |] Fest.expect;
       Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "narrow-view-switch-keeps-the-current-layout" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* _ = seed_table_view env "narrow-switch" in
+      let page = Pw.page env in
+      let* () = set_viewport_size page [%mel.obj {width = 420; height = 740}] in
+      let* () = Pw.click env "button[aria-label='View Type']" in
+      let* () = Pw.click_l (Pw.get_by_role env ~name:"Gallery View" "button") in
+      let* _ = E2e_assert.have_count env ".ls-card-item" 2 in
+      let* () = set_viewport_size page [%mel.obj {width = 1080; height = 740}] in
+      let* _ = E2e_assert.is_visible env ".view-layouts button[aria-label='Gallery View'][aria-pressed=true]" in
+      let* () = select_view_type env "Table View" in
+      E2e_assert.is_visible_l (has_text env "Beta table object" ".ls-view-body .ls-table-row")))

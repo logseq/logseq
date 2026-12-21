@@ -1058,10 +1058,11 @@ let toggle_checkbox ctx row =
   let checked = match D.row_value row with W.Bool b -> b | _ -> false in
   write_checkbox ctx row (not checked)
 
-let checkbox_view ?(register_control = true) ctx row : t =
+let checkbox_view ~table_view ?(register_control = true) ctx row : t =
   let checked = match D.row_value row with W.Bool b -> b | _ -> false in
   let activate () = toggle_checkbox ctx row in
   value_control ctx row ~enabled:register_control ~activate (Ui_components.checkbox ~checked
+    ?border_color:(if table_view then Some "hsl(var(--muted-foreground))" else None)
     ~label:(D.row_title row) ~data_attrs:["data-table-edit", "true"]
     ~on_toggle:(write_checkbox ctx row)
     [])
@@ -1751,13 +1752,14 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
             ~style_class:"select-item block-tag"
             ~data_attrs:(["data-tag-title",title]
               @ (match D.ref_uuid r with Some uuid -> ["data-tag-uuid",uuid] | None -> []))
-            [Ui_components.tag_link_appearance @@
+            [Ui_components.chrome_button @@
              Ui_components.with_props [Ui_components.Prop.white_space `nowrap] @@
              (link ~style_class:"tag" ~text:("#" ^ title) ~on_press_detail:note_press ~on_press:navigate
               ~data_attrs:(["tabindex","0";"draggable","true";
                 "data-ref",String.lowercase_ascii title] @ uuid_attrs @ menu_attrs) [])]
         else if table_view then
-          link ~style_class:"page-ref" ~text:((if class_p then "#" else "") ^ title)
+          link ~style_class:"page-ref" ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
+            ~text:((if class_p then "#" else "") ^ title)
             ~on_press_detail:note_press ~on_press:navigate ~data_attrs:menu_attrs []
         else
           let chip = Ui_components.button ~variant:`secondary ~size:`sm
@@ -2438,7 +2440,7 @@ let rec view ?bind_edit ?panel_active ?(register_control = true) ?(positioned = 
     many_text_values_view ~register_control ~panel_indent ctx row
   else
     match ty with
-    | "checkbox" -> checkbox_view ~register_control ctx row'
+    | "checkbox" -> checkbox_view ~table_view ~register_control ctx row'
     | "number" ->
         if D.row_many row then many_number_values_view ~register_control ctx row'
         else scalar_edit_cell ?bind_edit ~register_control ~bottom_pill ~table_view ctx row'

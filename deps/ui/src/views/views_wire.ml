@@ -235,7 +235,7 @@ let gallery_dimensions view =
   | _ -> 220, 320
 
 let gallery_column_gap = 16
-let gallery_row_gap = 32
+let gallery_row_gap = gallery_column_gap
 
 let gallery_columns ~width ~card_width =
   max 1 ((width + gallery_column_gap) / (card_width + gallery_column_gap))

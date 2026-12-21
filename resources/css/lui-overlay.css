@@ -1636,6 +1636,11 @@ select.form-select {
   background-color: hsl(var(--muted));
 }
 
+/* The web checkbox paints its checked face on the inner input. */
+:is(.ls-table-cell:not([data-table-row-select]), .ls-gallery-card-property) .lui-checkbox-control:checked {
+  background-color: hsl(var(--muted-foreground));
+}
+
 /* cljs table text is text-sm (14px/20px) — LUI rows inherited the
    16px/24px body default */
 .ls-table-rows .ls-table-row,
