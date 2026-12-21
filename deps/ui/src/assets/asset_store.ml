@@ -183,6 +183,12 @@ let desktop_assets repo args =
   | Ok response -> Js.Promise.resolve (Transit.of_string response)
   | Error error -> Js.Promise.reject (Failure error.Lui_command.message)
 
+let validate_restore_paths ~repo paths =
+  if paths <> [] && Lui_web_desktop.available () then
+    let* _ = desktop_assets repo [Wire.Array (List.map (fun path -> Wire.String path) paths)] in
+    Js.Promise.resolve ()
+  else Js.Promise.resolve ()
+
 let write_asset_path ~repo ~path ~u8 =
   if not (Str_util.valid_relative_path path) then
     Js.Promise.reject (Invalid_argument "Invalid graph asset path")

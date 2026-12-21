@@ -64,3 +64,24 @@ let restore dir path payload =
         write (Filename.concat dir name) rest
   in
   write dir (components path)
+
+(* Probe names on the actual destination volume. Case folding and Unicode
+   equivalence vary by volume, even on the same operating system. Empty
+   directories stand in for files so no asset payloads need to be copied. *)
+let validate_paths root paths =
+  if paths <> [] then begin
+    let probe = Filename.temp_dir ~temp_dir:root ".asset-names-" "" in
+    let created = ref [probe] and dirs = Hashtbl.create 32 in
+    let rec check dir = function
+      | [] -> ()
+      | part :: rest ->
+          let path = Filename.concat dir part in
+          if rest = [] || not (Hashtbl.mem dirs path) then (
+            Unix.mkdir path 0o700;
+            created := path :: !created;
+            if rest <> [] then Hashtbl.add dirs path ());
+          check path rest
+    in
+    Fun.protect ~finally:(fun () -> List.iter Unix.rmdir !created) (fun () ->
+        List.iter (fun path -> check probe (components path)) paths)
+  end

@@ -1316,7 +1316,7 @@ let runtime_base repo options =
   | Some base when base <> "" -> Js.Promise.resolve base
   | _ -> Js.Promise.reject (Failure ("db-worker-runtime returned no base-url for " ^ repo))
 
-let attach_download_worker repo =
+let attach_staging_worker repo =
   let complete, resolve, reject = Js.Promise.pending () in
   ignore (Thread.create (fun () ->
       try
@@ -1456,29 +1456,7 @@ let post_account_request ?(interactive = false) t name args =
        ());
   handle
 
-let import_graph t repo method_name args =
-  if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo || graph_db_exists repo then
-    Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
-  else begin
-    let background = Wire.Map [Wire.kw "background?", Wire.Bool true] in
-    (* Keep the current graph's worker attached until the imported graph opens. *)
-    Hashtbl.add t.importing repo None;
-    (let* _ = ipc [ Wire.String "createGraph"; Wire.String repo ] in
-     let* base = runtime_base repo background in
-     if graph_db_exists repo then failwith ("Import target is already in use: " ^ repo);
-     Hashtbl.replace t.importing repo (Some base);
-     let* result = post_invoke base method_name args in
-     (match result with
-      | Wire.Tagged (("error" | "js/Error"), _) -> failwith "Could not import graph"
-      | _ -> ());
-     Hashtbl.remove t.importing repo;
-     Js.Promise.resolve result)
-    |> Js.Promise.catch (fun error ->
-           Hashtbl.remove t.importing repo;
-           Js.Promise.reject error)
-  end
-
-let shutdown_download_worker base exited =
+let shutdown_staging_worker base exited =
   let complete, resolve, reject = Js.Promise.pending () in
   let host, port = host_port base in
   ignore (Thread.create (fun () ->
@@ -1497,8 +1475,38 @@ let shutdown_download_worker base exited =
         Host.enqueue (fun () -> resolve ())
       with error -> Host.enqueue (fun () -> reject error)) ());
   Js.Promise.catch (fun error ->
-      prerr_endline ("[daemon] download worker cleanup failed: " ^ Printexc.to_string error);
+      prerr_endline ("[daemon] staging worker cleanup failed: " ^ Printexc.to_string error);
       Js.Promise.resolve ()) complete
+
+let cleanup_staging_worker repo = function
+  | Some (base, exited) when not (graph_db_exists repo) ->
+      shutdown_staging_worker base exited
+  | _ -> Js.Promise.resolve ()
+
+let import_graph t repo method_name args =
+  if Option.is_none (listed_graph_name (encode_graph repo)) then
+    Js.Promise.reject (Failure "Graph name is reserved or hidden")
+  else if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo || graph_db_exists repo then
+    Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
+  else begin
+    let spawned = ref None in
+    (* Keep the current graph's worker attached until the imported graph opens. *)
+    Hashtbl.add t.importing repo None;
+    (let* base, exited = attach_staging_worker repo in
+     spawned := Option.map (fun flag -> base, flag) exited;
+     if graph_db_exists repo then failwith ("Import target is already in use: " ^ repo);
+     Hashtbl.replace t.importing repo (Some base);
+     let* result = post_invoke base method_name args in
+     (match result with
+      | Wire.Tagged (("error" | "js/Error"), _) -> failwith "Could not import graph"
+      | _ -> ());
+     Hashtbl.remove t.importing repo;
+     Js.Promise.resolve result)
+    |> Js.Promise.catch (fun error ->
+           let* () = cleanup_staging_worker repo !spawned in
+           Hashtbl.remove t.importing repo;
+           Js.Promise.reject error)
+  end
 
 let download_remote_graph t repo uuid e2ee app_state config schema =
   if Option.is_some t.download_requests then
@@ -1526,12 +1534,9 @@ let download_remote_graph t repo uuid e2ee app_state config schema =
     in
     let cleanup_failed_worker () =
       Option.iter stop_events !events;
-      match !spawned_worker with
-      | Some (base, exited) when not (graph_db_exists repo) ->
-          shutdown_download_worker base exited
-      | _ -> Js.Promise.resolve ()
+      cleanup_staging_worker repo !spawned_worker
     in
-    (let* base, exited = attach_download_worker repo in
+    (let* base, exited = attach_staging_worker repo in
      spawned_worker := Option.map (fun exited -> base, exited) exited;
      (* The active graph keeps its event stream. Replies to password
         and Keychain requests go back to the daemon that asked. *)

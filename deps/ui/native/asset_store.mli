@@ -19,3 +19,4 @@ val delete_asset : repo:string -> name:string -> unit Js.Promise.t
 val install_image_variant_encoder : (mime:string -> size:int -> bytes -> (int * bytes) option) -> unit
 val sdk_graph_path : string -> string
 val graph_dir : string -> string
+val validate_restore_paths : repo:string -> string list -> unit Js.Promise.t
