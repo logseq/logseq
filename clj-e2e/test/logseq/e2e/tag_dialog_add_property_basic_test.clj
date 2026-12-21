@@ -769,6 +769,77 @@
           (k/esc)
           (w/wait-for-not-visible dialog))))))
 
+(def ^:private ghost-selector ".ls-add-property-morph-ghost")
+
+(def ^:private ghost-a11y-js
+  "What the still copy of the closing combobox shows to assistive tech and to
+  automation: the ids, roles and ARIA relationships it carries (on its root and
+  in its subtree), its root's `aria-hidden`, `inert` and `pointer-events`,
+  and the dialogs and ids in the page, in and out of it."
+  (str "() => {
+          const ghost = document.querySelector('" ghost-selector "');
+          if (!ghost) return null;
+          const attrs = ['id', 'role', 'aria-controls', 'aria-activedescendant', 'aria-labelledby',
+                         'aria-describedby', 'aria-expanded', 'aria-selected', 'aria-modal', 'aria-haspopup'];
+          const label = el => el.tagName.toLowerCase() + '.' + (el.getAttribute('class') || '').split(/\\s+/)[0];
+          const carried = [ghost, ...ghost.querySelectorAll('*')].flatMap(el =>
+            attrs.filter(a => el.hasAttribute(a)).map(a => label(el) + '[' + a + '=' + el.getAttribute(a) + ']'));
+          const ids = [...document.querySelectorAll('[id]')].map(e => e.id);
+          const dialogs = [...document.querySelectorAll('[role=dialog]')];
+          return {
+            carried,
+            rootAttributes: Object.fromEntries([...ghost.attributes].filter(a => a.name !== 'style' && a.name !== 'class')
+                                                                    .map(a => [a.name, a.value])),
+            ariaHidden: ghost.getAttribute('aria-hidden'),
+            inert: ghost.inert,
+            pointerEvents: getComputedStyle(ghost).pointerEvents,
+            inlinePointerEvents: ghost.style.pointerEvents,
+            duplicateIds: ids.filter((id, i) => ids.indexOf(id) !== i),
+            dialogsInGhost: dialogs.filter(d => ghost.contains(d)).length,
+            dialogsOutside: dialogs.filter(d => !ghost.contains(d)).map(label)
+          };
+        }"))
+
+(deftest add-property-still-copy-is-invisible-to-assistive-tech-at-1596x918
+  (testing "while the closing combobox's still copy fades, it has no id, role or ARIA relationship, is hidden and inert, and the page has one dialog"
+    (with-viewport
+      1596 918
+      (fn []
+        (let [sfx "Ar"
+              property (str "Start date " sfx)]
+          (setup! sfx)
+          (bring-add-button-into-view!)
+          (w/eval-js record-frames-js)
+          (w/click add-button)
+          (w/wait-for combobox-input)
+          (util/wait-timeout 700)
+          (util/press-seq property {:delay 20})
+          (w/click (str popup " .menu-link:has-text('New option')"))
+          (w/wait-for ".ls-property-type-options [role=option]")
+          (util/wait-timeout 800)
+          (w/click ".ls-property-type-options .ls-property-type-option-name:text-is('Date')")
+          (w/wait-for ghost-selector)
+          (let [seen (w/eval-js ghost-a11y-js)
+                dialogs (.count (.getByRole (w/get-page) com.microsoft.playwright.options.AriaRole/DIALOG))
+                still-there (w/eval-js ghost-a11y-js)]
+            (is (some? seen) "the still copy shows")
+            (is (some? still-there) "and is still there for the checks that follow")
+            (is (empty? (get seen "carried"))
+                (str "no id, role or ARIA relationship in the still copy, its root carried "
+                     (pr-str (get seen "rootAttributes")) ", all: " (pr-str (get seen "carried"))))
+            (is (= "true" (get seen "ariaHidden")) "the still copy is aria-hidden")
+            (is (true? (get seen "inert")) "the still copy is inert")
+            (is (= "none" (get seen "pointerEvents"))
+                (str "the still copy takes no pointer events, its own style says " (pr-str (get seen "inlinePointerEvents"))))
+            (is (empty? (get seen "duplicateIds")) (str "no id twice in the page, " (pr-str (get seen "duplicateIds"))))
+            (is (zero? (get seen "dialogsInGhost")) "no dialog role in the still copy")
+            (is (= ["div.ui__dialog-content"] (get seen "dialogsOutside"))
+                (str "the only dialog outside the still copy is the real one, " (pr-str (get seen "dialogsOutside"))))
+            (is (= 1 dialogs) "assistive tech finds one dialog while the still copy shows"))
+          (w/wait-for-not-visible ghost-selector)
+          (k/esc)
+          (w/wait-for-not-visible dialog))))))
+
 (deftest add-property-closed-while-it-is-created-at-1440x900
   (testing "Esc, or Cmd K closing, while a tag's new property is still being created: it joins the tag once created, none is left off it"
     (with-viewport
