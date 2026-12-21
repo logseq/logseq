@@ -346,17 +346,15 @@ and retry_focus () =
        | Some _ | None -> ());
     schedule_focus_retry (retry_delay_ms !focus_attempts)
   end
-  else if waiting_for_click then (
-    if !focus_attempts = 50 then
-      Ui_services.log_error "initial click position unavailable; input remains queued until geometry arrives or editing is cancelled")
   else (
+    (* Geometry may never arrive after a remount. Keep the model caret
+       and release the queue, including clicks targeting other blocks. *)
     S.pending_focus := None;
     focus_attempts := 0;
     last_focus_emitted := None;
-    (* one line per exhausted arm — never mounting is a bug worth
-       seeing, just not 50 PERF lines per click *)
     Ui_services.log_error
-      {js|focus retry budget exhausted — editor sink never mounted|js};
+      (if waiting_for_click then "initial click position unavailable; keeping the current caret"
+       else {js|focus retry budget exhausted — editor sink never mounted|js});
     drain_pending_focus_actions ())
 
 and schedule_focus_retry delay =
