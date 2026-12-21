@@ -375,15 +375,6 @@ let set_shortcut_tooltip on =
   poke ()
 
 
-(* developer-mode storage read is inverted: stored flag disables instrumentation *)
-let instrument_disabled () =
-  storage_bool "instrument-disabled" ~default:false
-
-let set_usage_diagnostics on =
-  storage_set_bool "instrument-disabled" (not on);
-  poke ()
-
-
 let developer_mode () = storage_bool "developer-mode" ~default:false
 let set_developer_mode on =
   storage_set_bool "developer-mode" on;

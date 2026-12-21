@@ -1513,8 +1513,6 @@
  :settings.advanced/auto-updater "Automatyczne aktualizacje"
  :settings.advanced/developer-mode "Tryb programisty"
  :settings.advanced/developer-mode-desc "Tryb programisty pomaga kontrybutorom i programistom rozszerzeń lepiej przetestować ich integracje w Logseq."
- :settings.advanced/disable-sentry "Wyślij statystyki użycia aplikacji do Logseq"
- :settings.advanced/disable-sentry-desc "Logseq nigdy nie zbiera danych Twoich lokalnych grafów i nie sprzedaje twoich danych."
  :settings.advanced/network-proxy "Ustawienia proxy"
  :settings.advanced/server-url-warning "Twoje tokeny uwierzytelniające Logseq będą wysyłane na ten serwer, więc używaj tylko zaufanego URL."
 

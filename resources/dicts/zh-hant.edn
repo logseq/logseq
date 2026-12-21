@@ -1629,8 +1629,6 @@
  :settings.advanced/auto-updater "自動更新"
  :settings.advanced/developer-mode "開發者模式"
  :settings.advanced/developer-mode-desc "開發者模式可以協助貢獻者及擴充套件開發人員更有效率地測試 Logseq。"
- :settings.advanced/disable-sentry "寄送資料和診斷書給 Logseq"
- :settings.advanced/disable-sentry-desc "Logseq 永遠不會收集你的圖譜資料或出售你的數據。"
  :settings.advanced/network-proxy "網路代理"
  :settings.advanced/server-url-warning "你的 Logseq 驗證權杖會傳送到此伺服器，因此只應使用可信任的 URL。"
 

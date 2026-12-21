@@ -1630,8 +1630,6 @@
  :settings.advanced/auto-updater "Авто-оновлювач"
  :settings.advanced/developer-mode "Режим розробника"
  :settings.advanced/developer-mode-desc "Режим розробника допомагає учасникам і розробникам розширень ефективніше тестувати свою інтеграцію з Logseq."
- :settings.advanced/disable-sentry "Надсилати дані про використання та діагностику в Logseq"
- :settings.advanced/disable-sentry-desc "Logseq ніколи не збиратиме вашу локальну графову базу даних і не продаватиме ваші дані."
  :settings.advanced/network-proxy "Мережевий проксі"
  :settings.advanced/server-url-warning "Ваші токени автентифікації Logseq будуть надсилатися на цей сервер, тож використовуйте лише довірений URL."
 

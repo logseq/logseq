@@ -2,7 +2,7 @@
 
 Logseq application logic is OCaml. Web compiles through Melange to the LUI
 DOM backend. `native/` contains the embeddable OCaml application library and
-its service adapters, not a renderer. The native database worker and Electron
+its service adapters, not a renderer. The native database worker and native
 desktop release path remain available. The Web DOM contract is documented in
 `docs/e2e-contract.md`.
 
@@ -148,9 +148,9 @@ lines untouched. Full inventory: `docs/e2e-contract.md`.
 `ocaml_host/` links the current native application library directly and receives
 typed patch batches from `native/native_embed.ml`. The previous SwiftUI desktop
 host and its C/dylib ABI have been removed. The self-drawn renderer remains
-experimental; WebView and Electron releases retain their own entry points.
-Electron releases retain their existing macOS, Windows and Linux build jobs.
+experimental; WebView retains its own entry point for the Windows-on-Arm
+package. Desktop releases use the native host on macOS, Windows and Linux.
 
 Boundary gate: `scripts/check-shared-boundaries.sh` (wired into `dune runtest test/contracts` on Unix) rejects `Js.*`/`Webapi`/`Web_dom`/`Unix`/`Thread`/`Yojson`/`Platform.*` in `src/shared`+`src/contracts`+`subs`. Tracked exceptions (must shrink to zero): `subs/promise_ext.ml` (Js.Promise `let*` still opened by src files), `subs_state` promise↔task adapters.
 
-Retained platform code is by ownership, not name: `native/js.ml`/`webapi.ml`/`fetch.ml`/`sdk_*`/`daemon_client.ml`/`worker_client.ml`/`pdf*` are real host adapters (mailbox, SDK bridge, worker client, pdf FFI). The DOM-simulation cluster (`native/web_dom`/`vdom`/`imperative_dom`/`editor_dom`/`properties_dom`/`views_dom`) is *legacy emulation* retained only because ~71 `src/` files still call it through the source-copy build — its deletion is tracked in the shared-UI plan (batch 6c).
+Retained platform code is by ownership, not name: `native/js.ml`/`webapi.ml`/`fetch.ml`/`sdk_*`/`daemon_client.ml`/`worker_client.ml`/`pdf*` are real host adapters (mailbox, SDK bridge, worker client, pdf FFI). The former native DOM-simulation cluster has been removed; shared code uses the contracts/LUI boundary rather than native DOM emulation.

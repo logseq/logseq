@@ -108,8 +108,6 @@ val apply_wide_mode : bool -> unit
 val set_wide_mode : bool -> unit
 val toggle_wide_mode : unit -> unit
 val set_shortcut_tooltip : bool -> unit
-val instrument_disabled : unit -> bool
-val set_usage_diagnostics : bool -> unit
 val developer_mode : unit -> bool
 val set_developer_mode : bool -> unit
 val plugin_system : unit -> bool
