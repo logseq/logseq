@@ -258,7 +258,7 @@ const linked = await until('the second journal block', async () => {
   const {editing} = await request('state');
   return editing && editing.uuid !== editor.uuid && editing;
 });
-const marker = 'native semantic smoke λ [[Preview example]]';
+const marker = 'native semantic smoke λ [[Preview example]]' + ' trailing text'.repeat(20);
 await request('type', { text: marker });
 const typed = await until('the committed editor text', async () => {
   const { editing } = await request('state');
