@@ -42,6 +42,16 @@ let u32 b (n : int32) =
 
 type entry = { name : string; data : string; crc : int32; offset : int; flags : int }
 
+let zip32_limit = 4294967295L
+
+let ensure_u16 field n =
+  if n < 0 || n > 0xFFFF then
+    invalid_arg ("ZIP export exceeds the classic ZIP limit for " ^ field)
+
+let ensure_u32 field n =
+  if n < 0 || Int64.of_int n > zip32_limit then
+    invalid_arg ("ZIP export exceeds the classic ZIP limit for " ^ field)
+
 let filename_flags name =
   (* ZIP general-purpose bit 11 identifies a UTF-8 filename. *)
   if String.exists (fun ch -> Char.code ch >= 0x80) name
@@ -50,12 +60,16 @@ let filename_flags name =
   else 0
 
 let build (files : (string * string) list) : string =
+  ensure_u16 "entry count" (List.length files);
   let body = Buffer.create 4096 in
   let entries =
     List.map
       (fun (name, data) ->
         let name = Platform.encode_utf8_bytes name in
+        ensure_u16 "entry name length" (String.length name);
+        ensure_u32 "entry size" (String.length data);
         let offset = Buffer.length body in
+        ensure_u32 "archive size" offset;
         let crc = crc32 data in
         let flags = filename_flags name in
         (* local file header *)
@@ -98,6 +112,8 @@ let build (files : (string * string) list) : string =
       Buffer.add_string cd e.name)
     entries;
   let cd_offset = Buffer.length body in
+  ensure_u32 "archive size" cd_offset;
+  ensure_u32 "central directory size" (Buffer.length cd);
   Buffer.add_buffer body cd;
   u32 body 0x06054b50l;
   u16 body 0;
