@@ -35,6 +35,15 @@ WEBVIEW2_SDK = "1.0.3405.78"
 WEBVIEW2_SHA256 = "d035807b2aaba871e8c014759626f566e96934e6ce6f0587056ee81d5228c373"
 
 
+def machine_architecture():
+    machine = platform.machine().lower()
+    if sys.platform == "win32":
+        machine = (os.environ.get("PROCESSOR_ARCHITEW6432")
+                   or os.environ.get("PROCESSOR_ARCHITECTURE")
+                   or machine).lower()
+    return machine
+
+
 def run(*arguments, **kwargs):
     return subprocess.run([str(value) for value in arguments], check=True, **kwargs)
 
@@ -141,7 +150,7 @@ def sparkle_sdk():
 
 
 def configure_updates(metadata):
-    arch = {"arm64": "arm64", "x86_64": "x64"}[platform.machine()]
+    arch = {"arm64": "arm64", "x86_64": "x64"}[machine_architecture()]
     channel = os.environ.get("LOGSEQ_NATIVE_CHANNEL", "beta")
     if channel not in ("nightly", "beta", "stable"):
         raise ValueError("Unknown native update channel")
@@ -171,7 +180,7 @@ def bundle_sparkle(frameworks, resources, sign):
 
 
 def pdfium_archive(archives):
-    machine = platform.machine().lower()
+    machine = machine_architecture()
     if machine not in archives:
         raise ValueError(f"No pinned PDFium {PDFIUM_RELEASE} archive for {sys.platform} {machine}")
     name, digest = archives[machine]
@@ -271,7 +280,7 @@ def bundle_webview2_loader(binaries, resources):
     licenses = resources / "licenses/webview2"
     licenses.mkdir(parents=True)
     with zipfile.ZipFile(archive) as sdk:
-        webview2_arch = {"amd64": "x64", "arm64": "arm64"}[platform.machine().lower()]
+        webview2_arch = {"amd64": "x64", "arm64": "arm64"}[machine_architecture()]
         (binaries / "WebView2Loader.dll").write_bytes(
             sdk.read(f"build/native/{webview2_arch}/WebView2Loader.dll"))
         for name in ("LICENSE.txt", "NOTICE.txt"):
