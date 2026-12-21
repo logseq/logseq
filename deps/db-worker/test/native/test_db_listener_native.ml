@@ -330,6 +330,21 @@ let test_builds_one_delta () =
                          (tm_get "outliner-op" = Some (Wire.Keyword "save-block"))
                    | _ -> check "tx-meta" false);
                   check "payload delta" (match get "delta" with Some (Wire.Map _) -> true | _ -> false);
+                  (* QuickJS DB subscriptions consume a bounded copy of the
+                     transaction datoms. The renderer payload still must not
+                     expose legacy marker fields, but tx-data is now part of
+                     the wire contract as normalized datom tuples. *)
+                  check "payload tx-data"
+                    (match get "tx-data" with
+                     | Some (Wire.Array (_ :: _ as datoms)) ->
+                         List.for_all
+                           (function
+                             | Wire.Array
+                                 [ Wire.Int _; Wire.Keyword _; _; Wire.Int _
+                                 ; Wire.Bool _ ] -> true
+                             | _ -> false)
+                           datoms
+                     | _ -> false);
                   let rt_get k =
                     match rt with
                     | Wire.Map rkvs ->
@@ -354,8 +369,7 @@ let test_builds_one_delta () =
                     ; "deleted-block-uuids"; "editor-row-uuids"
                     ; "entity-updated-block-uuids"; "pages"
                     ; "render-invalidated-block-uuids"; "result"
-                    ; "structural-parent-uuids"; "tx-data"
-                    ; "updated-blocks" ]
+                    ; "structural-parent-uuids"; "updated-blocks" ]
                   in
                   let keys =
                     List.filter_map
