@@ -775,13 +775,21 @@ let portable_chrome_items () =
 
 (* Use the same partition for the header, overflow actions and popup
    anchors. Keep registration order within each plugin. *)
+let toolbar_limit = ref 7
+
+let set_toolbar_limit count =
+  let count = max 0 (min 7 count) in
+  if count <> !toolbar_limit then begin
+    toolbar_limit := count;
+    bump ()
+  end
+
 let toolbar_groups () =
   let items = portable_chrome_items ()
     |> List.filter (fun item ->
         Plugin_protocol.chrome_kind_of item.chrome_descriptor = Plugin_protocol.Chrome_toolbar)
     |> List.stable_sort (fun a b -> String.compare a.chrome_plugin_id b.chrome_plugin_id) in
-  let limit = 7 in
-  List.take limit items, List.drop limit items
+  List.take !toolbar_limit items, List.drop !toolbar_limit items
 
 let chrome_instance id =
   match Hashtbl.find_opt command_plugins id with

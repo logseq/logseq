@@ -1577,17 +1577,26 @@ let page_ref_destination el =
       | Some u when u <> "" -> Some u
       | _ -> el.Ui_services.attr "data-ref"
 
+let open_ref_in_tab ref_ =
+  Page_ops.cancel_title_navigation ();
+  Option.iter (fun lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_))
+    !Layout_state.st_ref
+
+let on_doc_auxclick (ev : Ui_services.ev) =
+  if ev.button = 1 && not ev.default_prevented && click_target "[data-cmdk-owner]" ev = None then
+    let target =
+      match page_ref_target ev with
+      | Some el -> page_ref_destination el
+      | None -> Option.bind (click_target "[data-lp-ref]" ev) (fun el -> el.Ui_services.attr "data-lp-ref")
+    in
+    Option.iter (fun ref_ -> prevent_default ev; open_ref_in_tab ref_) target
+
 (* workspace tab gesture vocabulary — aligned with browsers/Obsidian:
    plain click navigates in place, mod+click opens a new tab, shift+click
    opens the right sidebar (long-standing Logseq vocabulary) *)
 let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt:_ ref_ =
   let mod_ = if Ui_services.env_is_mac () then meta else ctrl in
-  if mod_ then begin
-    Page_ops.cancel_title_navigation ();
-    (match !Layout_state.st_ref with
-     | Some lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_)
-     | None -> ())
-  end
+  if mod_ then open_ref_in_tab ref_
   else if shift then begin
     Page_ops.cancel_title_navigation ();
     open_ref st ref_
@@ -1775,6 +1784,7 @@ let init (ms : Model.t Signal.signal) : t =
           | Some u -> open_uuid st u
           | None -> ());
       Ui_services.dom_on_document_event "click" (on_doc_click st);
+      Ui_services.dom_on_document_event "auxclick" on_doc_auxclick;
       Ui_services.dom_on_document_event ~capture:true "contextmenu" (on_doc_contextmenu st);
       Ui_services.dom_on_document_event "keydown" (on_doc_keydown st);
       Ui_services.dom_on_document_event ~capture:true "mousemove" on_measure_mousemove;

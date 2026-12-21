@@ -646,6 +646,35 @@ const appendBlock = text => {
   return uuid;
 };
 
+test('middle-click opens one workspace and closes it from the tab strip', () => {
+  open();
+  const tab = '.ls-tab-strip [data-workspace-id]';
+  const count = () => evaluate(`document.querySelectorAll('${tab}').length`);
+  const middleClick = selector => evaluate(`document.querySelector('${selector}').dispatchEvent(
+    new MouseEvent('auxclick', {button: 1, bubbles: true, cancelable: true}))`);
+  assert.equal(evaluate("document.querySelectorAll('.ls-tab-strip #ws-new').length"), 1);
+  const before = count();
+  const uuid = appendBlock('See [[Wheel fixture]]');
+  browser('press', 'Escape');
+  const ref = `#ls-block-${uuid} a.page-ref`;
+  browser('wait', '--fn', `document.querySelector('${ref}') !== null`);
+  const checkOpenAndClose = (selector, title) => {
+    assert.equal(middleClick(selector), false, 'Cancel the browser default for an in-app target');
+    browser('wait', '--fn', `document.querySelectorAll('${tab}').length === ${before + 1}`);
+    const opened = `${tab}[data-tooltip="${title}"]`;
+    browser('wait', '--fn', `document.querySelector('${opened}') !== null`);
+    middleClick(opened);
+    browser('wait', '--fn', `document.querySelectorAll('${tab}').length === ${before}`);
+    browser('wait', '--fn', `document.querySelector('${ref}') !== null`);
+  };
+  checkOpenAndClose(ref, 'Wheel fixture');
+  browser('click', '#search-button');
+  browser('fill', '.cp__cmdk-search-input', 'Wheel fixture');
+  const result = `[data-cmdk-item][data-item-key*="${uuid}"]`;
+  browser('wait', '--fn', `document.querySelector('${result}') !== null`);
+  checkOpenAndClose(result, 'See Wheel fixture');
+});
+
 test('sidebar group headings stay legible and disclose their content by keyboard or pointer', () => {
   openWithSidebar();
   const headings = evaluate(`[...document.querySelectorAll('#left-sidebar .hd')].map(e => {

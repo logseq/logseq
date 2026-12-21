@@ -381,15 +381,8 @@ let item_row svs (st : S.t) (item_sig : S.item Signal.signal) : t =
   in
   box ~key:(S.item_dom_key (Signal.get item_sig))
     ~data_attrs:(reactive (fun it -> wrapper_attrs it) item_sig)
-    [ (* pressable: the delegated document click can't see inside the
-         native tree — on_press routes row clicks to the item directly *)
-      Ui_parts.pressable
-        ~on_press:(fun _ ->
-          if (S.get st).open_ then S.run_item st (Signal.get item_sig))
-        ((* state-channel signals bound on the item column: kb highlight
-            paints the chosen-row tokens; a mouse hover paints the same
-            bg plus the light ring (cleared in dark via the --lx-cmdk-*
-            tokens) *)
+    [ (* PressDetail enables presses and carries modifiers. A second
+         Press handler would replay the action in a pinned search. *)
          Ui_components.cmdk_item_row ~key:"item"
            ~on_press_detail:(function
              | detail when (S.get st).open_ ->
@@ -482,7 +475,7 @@ let item_row svs (st : S.t) (item_sig : S.item Signal.signal) : t =
                         ]
                     ]
                 ; shortcut_slot svs item_sig
-                ]))
+                ])
     ]
 
 (* -- group ----------------------------------------------------------- *)
@@ -760,16 +753,7 @@ let hints svs st : t =
         (action_hints svs st)
         (Signal.map
            (fun v ->
-             let selected = S.highlighted_item v in
-             let item =
-               match selected, S.flat_items v with
-               | Some { S.act = (S.Create_page _ | S.Create_tag _); _ }, items
-                 when Array.length items > 0 ->
-                   (match items.(0).S.act with
-                    | S.Open_page _ | S.Open_block _ -> Some items.(0)
-                    | _ -> selected)
-               | _ -> selected in
-             Option.map (hint_action_of ~move_mode:v.S.move_mode) item)
+             Option.map (hint_action_of ~move_mode:v.S.move_mode) (S.highlighted_item v))
            (Signal.value (st.S.vs)))
     ]))
 
@@ -883,6 +867,21 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
     | _ -> no
   else no
 
+let item_by_key v key =
+  Array.find_opt (fun (it : S.item) -> it.ikey = key) (S.flat_items v)
+
+let subscribe_middle_click ~scope ~root st =
+  Ui_services.dom_subscribe_document_event ~scope ~capture:true "auxclick" (fun ev ->
+    let v = S.get st in
+    if ev.button = 1 && not ev.default_prevented && v.open_ && not v.move_mode then
+      let row = Option.bind ev.target (fun el -> el.closest (root ^ " [data-cmdk-item]")) in
+      let key = Option.bind row (fun el -> el.Ui_services.attr "data-item-key") in
+      match Option.bind key (item_by_key v) with
+      | Some ({ act = Open_page _ | Open_block _; _ } as item) ->
+          ev.prevent_default ();
+          S.run_item ~destination:`Tab st item
+      | _ -> ())
+
 let sidebar_counter = ref 0
 
 (* Allocate in the keyed pane's scope, outside its index/item rendering.
@@ -913,6 +912,7 @@ let make_sidebar ~services ~query ~is_collapsed ctx =
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
     Signal.dispose_subscription subscription);
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> S.cancel_requests state);
+  subscribe_middle_click ~scope:ctx.Lui_ui.ui_scope ~root state;
   services.Svs.install_listeners ctx.Lui_ui.ui_scope
     { Svs.key =
         (fun ev ->
@@ -942,11 +942,7 @@ let handle_click st (ev : Svs.click_ev) =
     match ev.Svs.item_key with
     | Some key ->
         let v = S.get st in
-        (match
-           List.find_opt
-             (fun (it : S.item) -> it.S.ikey = key)
-             (Array.to_list (S.flat_items v))
-         with
+        (match item_by_key v key with
          | Some it -> click_item st ~mod_key:ev.Svs.mod_key ~shift:ev.Svs.shift it
          | None -> ())
     | None -> ())
@@ -972,6 +968,7 @@ let modal_shell svs st =
 let render ~(services : Svs.t) (_ms : 'a Signal.signal) : t =
  Lui_elements.scoped (fun context ->
   let st = S.make context.Lui_ui.ui_scheduler services in
+  subscribe_middle_click ~scope:context.Lui_ui.ui_scope ~root:"[data-cmdk-owner=\"modal\"]" st;
   services.Svs.install_listeners context.Lui_ui.ui_scope
     { Svs.key = handle_keydown st
     ; click = handle_click st

@@ -7511,20 +7511,32 @@ let run_views ~registry ~profile ~finish =
     S.press pointer target.M.id;
     check "the following plain press cannot replay a closed cmdk result"
       (!footer_effects = effects);
+    select [item 0 action] 0;
+    Cmdk_state.set footer_st { (Cmdk_state.get footer_st) with sidebar=true; input="pinned"; results_query="pinned" };
+    S.dispatch pointer (P.PressDetail (target.M.id,
+      {x=0.;y=0.;modifiers;button=0;target_class=""}));
+    S.press pointer target.M.id;
+    check "pinned search dispatches one destination and keeps its query"
+      (!footer_effects = [expected] && (Cmdk_state.get footer_st).open_
+       && (Cmdk_state.get footer_st).input = "pinned");
     ignore (Lui_app.dispose pointer.S.app))
     [Open_page "first-page", 4, "tab:first-page";
      Open_block "first-block", 4, "tab:first-block";
      Open_page "first-page", 2, "sidebar:first-page";
      Open_page "first-page", 0, "#/page/first-page";
      Run "ui/toggle-left-sidebar", 2, "toggle-sidebar"];
-  select [item 0 (Open_page "first-page"); item 1 (Create_page "New page")] 1;
-  let fallback_open = List.find_opt (fun n ->
-    M.string_prop n "accessibility-label" = Some (I18n.t "cmdk.action/open")) (nodes footer) in
-  check "a create selection keeps the matched-result footer actions" (fallback_open <> None);
-  Option.iter (fun button -> S.press footer button.M.id;
-    check "fallback footer actions dispatch the live create selection"
-      (List.mem "page:New page" !footer_effects
-       && not (Cmdk_state.get footer_st).open_)) fallback_open;
+  List.iter (fun (action, expected) ->
+    select [item 0 (Open_page "first-page"); item 1 action] 1;
+    check "creation hides all destination actions even after a page match"
+      (not (List.exists (fun n ->
+        List.exists (fun key -> M.string_prop n "accessibility-label" = Some (I18n.t key))
+          ["cmdk.action/open";"cmdk.action/open-in-new-tab";
+           "cmdk.action/open-in-sidebar";"cmdk.action/copy-ref"]) (nodes footer)));
+    press_footer "cmdk.action/create";
+    check "Create dispatches only the highlighted creation action"
+      (List.filter ((=) expected) !footer_effects = [expected]
+       && not (Cmdk_state.get footer_st).open_))
+    [Create_page "New page","page:New page"; Create_tag "New tag","tag:New tag"];
   select pages 0;
   let open_id = (footer_button "cmdk.action/open").M.id in
   select pages 1;

@@ -16335,7 +16335,7 @@ let () = with_test_entry (fun () ->
   let expect message condition=if not condition then failures:=message::!failures in
   Fun.protect ~finally:(fun () ->
     Host.set_window_size previous_width previous_height;Runtime.app_flush:=previous_flush) (fun () ->
-    List.iter (fun scale -> List.iter (fun action ->
+    List.iter (fun mac -> List.iter (fun scale -> List.iter (fun action ->
       Host.set_window_size 1280. 720.;
       let listeners ()=List.length
         (Option.value (Hashtbl.find_opt Platform.window_listeners "resize") ~default:[]) in
@@ -16346,6 +16346,9 @@ let () = with_test_entry (fun () ->
       let services=Cmdk_host.services () in
       let registry=Lui_extension.registry () in
       Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;Logseq_editor.register registry;
+      (* Text keycaps take more space than modifier glyphs. Exercise
+         both layouts even on hosts where only one is the default. *)
+      let services = { services with Cmdk_services.is_mac = (fun () -> mac) } in
       let selected : Cmdk_state.item =
         {ikey="responsive-hint";idx=0;gid=G_nodes;ititle="Matched title";info=None;header=None;
          iicon=None;inline_icon=None;isc="";ibadge=No_badge;act=action;
@@ -16407,7 +16410,7 @@ let () = with_test_entry (fun () ->
           [1280.;360.;600.;767.;768.;800.;360.;1280.]);
       expect "Search hint disposal leaks a viewport subscription" (listeners ()=before))
       [Cmdk_state.Open_page "page";Cmdk_state.Open_block "block";Cmdk_state.Open_file "logseq/config.edn";
-       Cmdk_state.Create_page "New";Cmdk_state.Set_filter G_nodes;Cmdk_state.Run "go/home"]) [1.;2.]);
+       Cmdk_state.Create_page "New";Cmdk_state.Set_filter G_nodes;Cmdk_state.Run "go/home"]) [1.;2.]) [true;false]);
   List.iter prerr_endline (List.rev !failures);
   check "Native responsive search hint visibility and ownership" (!failures=[]);
   print_endline "native responsive search hint visibility and ownership: OK")

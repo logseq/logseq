@@ -975,13 +975,13 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
     (fun _dirty ->
       (* portable chrome: one toolbar button per contribution, press
          fires the owning plugin's registered callback *)
-      let portable_toolbar, _ = Plugin_host.toolbar_groups () in
+      let portable_toolbar, overflow = Plugin_host.toolbar_groups () in
       match
         ( Plugin_host.toolbar_items () <> []
         , Plugin_host.has_installed_plugins ()
-        , portable_toolbar )
+        , portable_toolbar = [] && overflow = [] )
       with
-      | false, false, [] -> Logseq_el.nothing
+      | false, false, true -> Logseq_el.nothing
       | _ ->
           (* same chrome button component and sizing as every other
              topbar trailing icon — plugin UI must be indistinguishable
@@ -1042,7 +1042,13 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
                   ~flip:(Plugin_protocol.chrome_flip_of descriptor)
                   ~label ~owner:item.Plugin_host.chrome_plugin_id on_press
           in
-          row ~key:"ui-items" ~cross:`center
+          (* Size the slot by all eligible actions, independent of which
+             ones fit, so widening the window restores hidden buttons. *)
+          let slots = 1 + min 7 (List.length portable_toolbar + List.length overflow) in
+          row ~key:"ui-items" ~cross:`center ~main:`end_ ~width:(32 * slots)
+            ~shrink:1. ~min_width:32
+            ~on_frame:(fun (frame : frame) ->
+              Plugin_host.set_toolbar_limit (int_of_float frame.width / 32 - 1))
             (List.map portable_button portable_toolbar
              @ [ chrome_icon_button ~key:"plugins-manager" ~icon_name:"puzzle"
                    ~label:(I18n.t "nav/plugins")

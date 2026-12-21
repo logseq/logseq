@@ -4177,7 +4177,7 @@ let () =
     | Input.Middle -> 4
     | Input.Other n -> 1 lsl (n - 1)
   in
-  let dom_down_node = ref 0 in
+  let dom_down = ref None in
   let dom_down_clicks = ref 0 in
   let cancel_captured_pointer () =
     Option.iter (fun (node, detail) ->
@@ -4249,7 +4249,7 @@ let () =
   in
   let on_dom_button_down ~x ~y ~btn ~clicks ~mods =
     let node = dom_hit ~x ~y () in
-    dom_down_node := node;
+    dom_down := Some (btn, node);
     dom_down_clicks := clicks;
     dom_buttons := !dom_buttons lor dom_button_bit btn;
     let button = Input.button_to_int btn in
@@ -4298,7 +4298,7 @@ let () =
     emit_dom "pointerup" node (fields ~detail:0);
     (match btn with
      | Input.Left ->
-       if node <> 0 && node = !dom_down_node then begin
+       if node <> 0 && !dom_down = Some (btn, node) then begin
          let clicks = max 1 !dom_down_clicks in
          let title_end =
            if click_after_title ~node ~x ~y then [ "afterBlockTitle", "true" ] else []
@@ -4306,9 +4306,11 @@ let () =
          emit_dom "click" node (fields ~detail:clicks @ title_end);
          if clicks >= 2 then emit_dom "dblclick" node (fields ~detail:clicks)
        end
+     | Input.Middle when node <> 0 && !dom_down = Some (btn, node) ->
+         emit_dom "auxclick" node (fields ~detail:1)
      | Input.Right -> emit_dom_context_menu node ~x ~y ~mods
      | _ -> ());
-    dom_down_node := 0;
+    dom_down := None;
     dom_down_clicks := 0
   in
   (* Mouse cursor: SDL never sets one, so the window inherited the X
