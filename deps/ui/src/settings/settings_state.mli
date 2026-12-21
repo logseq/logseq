@@ -122,6 +122,7 @@ val quick_capture_failed : unit -> Keymap_data.global_hotkey option
 val current_accent : unit -> string
 val set_accent : string -> unit
 type font_cfg = { ftype : string; fglobal : bool; }
+val cjk_font_family : lang:string -> string -> string option
 val editor_font_family : ?apple:bool -> string -> string
 val current_editor_font : unit -> font_cfg
 val application_font_family : apple:bool -> unit -> string

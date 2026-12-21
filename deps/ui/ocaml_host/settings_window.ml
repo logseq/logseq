@@ -19,6 +19,10 @@ let read_lines channel ~line ~closed =
     Fun.protect ~finally:(fun () -> close_in_noerr channel; Host.enqueue closed)
       (fun () -> try while true do
         let value = input_line channel in
+        (* Windows text-mode writers terminate pipe messages with CRLF. *)
+        let value =
+          if String.ends_with ~suffix:"\r" value then String.sub value 0 (String.length value - 1)
+          else value in
         Host.enqueue (fun () -> line value)
       done with End_of_file -> ())) ())
 

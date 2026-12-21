@@ -231,6 +231,7 @@ let vertical ?(by_paragraph = false) ~conduit ~extend m d =
       in
       let target =
         match row, d with
+        | Some (lo, hi), _ when lo = hi -> Some lo
         | Some (lo, _), _ ->
             Option.bind (conduit.caret_rect lo) (fun tr ->
               conduit.offset_at ~x:goal_x ~y:(tr.y + (tr.h / 2)))

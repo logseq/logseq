@@ -710,7 +710,7 @@ let scope_of_uuid uuid =
    the editor that accepted it still owns the buffer. *)
 let drain_navigation_input = ref (fun () -> ())
 
-let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
+let enter_edit_at ?scope ?(submit_on_enter = false) uuid position =
   if S.editing_uuid () <> Some uuid then !drain_navigation_input ();
   if Ui_services.env_publishing () then () else
   let context = Runtime.repo (), Runtime.route () in
@@ -775,7 +775,7 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
             (let* buffer = Ops.title_on_entry uuid read_source in
             if current () then (
             (* Resolve the end position after title/reference conversion. *)
-            let caret = if caret = -1 then String.length buffer else caret in
+            let caret = position buffer in
             let read_offset =
               match read_hit with
               | Some (S.Math_hit hit) ->
@@ -823,6 +823,10 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
 
   | None -> ())
   in enter ()
+
+let enter_edit ?scope ?submit_on_enter uuid caret =
+  enter_edit_at ?scope ?submit_on_enter uuid (fun buffer ->
+    if caret = -1 then String.length buffer else caret)
 
 (* Re-entering a still-live session must not reset its caret, but an
    explicit caller can still request focus for it. *)
@@ -4321,15 +4325,35 @@ type arrow_nav_target =
   | Arrow_nav_block of string
   | Arrow_nav_title of string
 
+(* A source offset includes all earlier rows. Carry a grapheme column
+   across blocks and resolve it in the converted destination title. *)
+let boundary_position ~up (m : Edit_model.t) =
+  let rec column off count =
+    if off >= m.caret then count
+    else column (Edit_model.next_caret_off m.units m.source off) (count + 1)
+  in
+  let goal = column (fst (Edit_model.line_bounds m)) 0 in
+  let units = m.units in
+  fun buffer ->
+    let len = String.length buffer in
+    let lo, hi =
+      if up then 1 + Option.value (String.rindex_opt buffer '\n') ~default:(-1), len
+      else 0, Option.value (String.index_opt buffer '\n') ~default:len
+    in
+    let rec advance off remaining =
+      if remaining = 0 || off >= hi then min off hi
+      else advance (Edit_model.next_caret_off units buffer off) (remaining - 1)
+    in
+    advance lo goal
+
 (* Move through the rendered properties between the owner and its first
    child. Horizontal movement reaches here only at an empty selection on
    a buffer edge. enter_edit saves the old draft and clamps the caret
    against the resolved title, including expanded page references. *)
-let move_boundary ~horizontal ~up ~caret origin =
+let move_to_neighbor ~horizontal ~up ~position origin =
   let module N = Property_navigation in
-  let caret = if horizontal then (if up then max_int else 0) else caret in
   let edit ~scope ~field uuid =
-    enter_edit ~scope ~submit_on_enter:field uuid caret;
+    enter_edit_at ~scope ~submit_on_enter:field uuid position;
     Some (Arrow_nav_block uuid) in
   let title () =
     if page_title_focusable () then (
@@ -4390,8 +4414,18 @@ let move_boundary ~horizontal ~up ~caret origin =
           | Some stop -> visit stop
           | None -> neighbor ~scope uuid
 
+let move_boundary ~horizontal ~up ~caret origin =
+  let position buffer =
+    if horizontal then (if up then String.length buffer else 0) else caret
+  in
+  move_to_neighbor ~horizontal ~up ~position origin
+
 let arrow_nav uuid up =
-  move_boundary ~horizontal:false ~up ~caret:(caret_of uuid)
+  let position = match edit_model uuid with
+    | Some model -> boundary_position ~up model
+    | None -> fun _ -> 0
+  in
+  move_to_neighbor ~horizontal:false ~up ~position
     (`Block (S.interaction_scope (), uuid))
 
 let arrow_edge uuid up =
