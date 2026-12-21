@@ -22,11 +22,15 @@
             [promesa.core :as p]))
 
 (def ^:private snapshot-download-batch-size 10000)
+(def ^:private snapshot-upload-max-frame-bytes 1000000)
 (def ^:private kvs-collection-interval 256)
 ;; (def ^:private snapshot-cache-control "private, max-age=300")
 (def ^:private snapshot-content-type "application/transit+json")
 (def ^:private snapshot-content-encoding "gzip")
 (def ^:private snapshot-uploading-meta-key :snapshot-uploading?)
+(def ^:private snapshot-staging-receipt-key :snapshot-staging-receipt)
+(def ^:private snapshot-staging-attempt-key :snapshot-staging-attempt)
+(def ^:private snapshot-upload-receipt-key :snapshot-upload-receipt)
 (def ^:private large-tx-min-items 500)
 (def ^:private large-tx-max-chunk-items 500)
 ;; 10m
@@ -67,12 +71,12 @@
   (ensure-schema! self)
   (storage/get-meta (.-sql self) snapshot-uploading-meta-key))
 
+(defn snapshot-upload-finished? [^js self]
+  (and (some? (.-sql self)) (not (contains? #{"true" "publishing"} (snapshot-upload-phase self)))))
+
 (defn current-checksum [^js self]
   (ensure-schema! self)
   (storage/get-checksum (.-sql self)))
-
-(defn snapshot-upload-finished? [^js self]
-  (and (some? (.-sql self)) (not= "true" (snapshot-upload-phase self))))
 
 (defn- maybe-collect-index-rows! [^js self t]
   (let [previous-t (or (.-last-kvs-collection-t self) 0)
@@ -132,100 +136,6 @@
         (release!)
         (throw error)))))
 
-(defn- store-verified-graph!
-  [sql conn change-mode? checksum]
-  (let [before @conn]
-    (try
-      (storage/with-sql-transaction!
-        sql
-        (fn []
-          (when change-mode?
-            (d/transact! conn [{:db/ident :logseq.kv/graph-rtc-e2ee?
-                                :kv/value true}]
-                          {:db-sync/skip-tx-log? true}))
-          (when checksum
-            (storage/set-verified-checksum! sql checksum))))
-      (catch :default error
-        (reset! conn before)
-        (throw error)))))
-
-(defn- <verify-stored-checksum!
-  [^js self expected-e2ee?]
-  (let [sql (.-sql self)
-        phase (snapshot-upload-phase self)
-        head (storage/get-t sql)
-        stored-checksum (storage/get-checksum sql)
-        has-history? (or (pos? head)
-                         (some? stored-checksum)
-                         (and (= "false" phase) (storage/snapshot-index-complete? sql)))
-        verify-checksum? (and has-history? (not (storage/verified-checksum? sql)))]
-    (if-not (or expected-e2ee? verify-checksum?)
-      (p/resolved true)
-      (do
-        (ensure-conn! self)
-        (let [conn (.-conn self)
-              before @conn
-              current-e2ee? (ldb/get-graph-rtc-e2ee? before)
-              e2ee? (or expected-e2ee? current-e2ee?)
-              change-mode? (and expected-e2ee? (not current-e2ee?))]
-          (cond
-            ;; Plaintext clients hash the original title before replacing it with an asset reference.
-            (and stored-checksum (not e2ee?)
-                 (seq (d/datoms before :aevt :logseq.property.sync/large-title-object)))
-            (p/resolved true)
-
-            (or verify-checksum? (and has-history? change-mode?))
-            ;; Revalidate digests inherited from older snapshots once.
-            ;; The bounded scan releases weakly held index nodes between turns.
-            (let [validation (js/AbortController.)
-                  signal (.-signal validation)
-                  release! (retain-graph-reader! self)]
-              (set! (.-admission-checksum-validation self) validation)
-              (-> (p/let [checksum (sync-checksum/<recompute-checksum-in-mode
-                                    before e2ee? signal)]
-                    (if (and checksum
-                             (not (.-aborted signal))
-                             (identical? conn (.-conn self))
-                             (identical? before @conn)
-                             (= phase (snapshot-upload-phase self))
-                             (= head (storage/get-t sql)))
-                      (do (store-verified-graph! sql conn change-mode? checksum)
-                          true)
-                      false))
-                  (p/finally (fn []
-                               (set! (.-admission-checksum-validation self) nil)
-                               (release!)))))
-
-            :else
-            (do
-              (when change-mode? (store-verified-graph! sql conn true nil))
-              (p/resolved true))))))))
-
-(defn- <ready-published-graph?
-  [^js self graph-id]
-  (if-let [db (some-> self .-env (aget "DB"))]
-    (p/let [{:keys [graph-ready-for-use? graph-e2ee?]} (index/<graph-sync-settings db graph-id)]
-      (if (and (not (false? graph-ready-for-use?)) (snapshot-upload-finished? self))
-        (<verify-stored-checksum! self graph-e2ee?)
-        false))
-    (<verify-stored-checksum! self false)))
-
-(defn <ready-for-sync?
-  [^js self graph-id]
-  ;; Concurrent HTTP requests and sockets waking from hibernation share
-  ;; the same admission check and any required checksum repair.
-  (if-let [admission (.-sync-admission self)]
-    (if (= graph-id (:graph-id admission))
-      (:task admission)
-      (p/resolved false))
-    (let [task (-> (p/resolved nil)
-                   (p/then (fn [_] (if (snapshot-upload-finished? self)
-                                      (<ready-published-graph? self graph-id)
-                                      false)))
-                   (p/finally #(set! (.-sync-admission self) nil)))]
-      (set! (.-sync-admission self) {:graph-id graph-id :task task})
-      task)))
-
 (defn- <set-graph-ready-for-use!
   [^js self graph-id graph-ready-for-use?]
   (if-let [db (some-> self .-env (aget "DB"))]
@@ -255,6 +165,127 @@
                          {:type :db-sync/missing-db-binding
                           :graph-id graph-id
                           :graph-ready-for-use? graph-ready-for-use?}))))
+
+(defn- with-snapshot-upload-request [^js self busy-result f]
+  ;; Serialize snapshot writes and publication retries without retaining request bodies.
+  (if (.-snapshot-upload-request-active self)
+    (p/resolved busy-result)
+    (do
+      (set! (.-snapshot-upload-request-active self) true)
+      (-> (p/then (p/resolved nil) (fn [_] (f)))
+          (p/finally #(set! (.-snapshot-upload-request-active self) false))))))
+
+(defn- <complete-snapshot-publication!
+  [^js self graph-id]
+  (p/let [_ (<set-graph-ready-for-use! self graph-id true)]
+    (if (and (not (.-admin-reset-task self))
+             (= "publishing" (snapshot-upload-phase self)))
+      (do (storage/set-meta! (.-sql self) snapshot-uploading-meta-key false)
+          true)
+      false)))
+
+(defn- store-verified-graph!
+  [sql conn change-mode? checksum]
+  (let [before @conn]
+    (try
+      (storage/with-sql-transaction!
+        sql
+        (fn []
+          (when change-mode?
+            (d/transact! conn [{:db/ident :logseq.kv/graph-rtc-e2ee?
+                                :kv/value true}]
+                          {:db-sync/skip-tx-log? true}))
+          (when checksum
+            (storage/set-verified-checksum! sql checksum))))
+      (catch :default error
+        (reset! conn before)
+        (throw error)))))
+
+(defn- <verify-stored-checksum!
+  [^js self expected-e2ee?]
+  (let [sql (.-sql self)
+        phase (snapshot-upload-phase self)
+        head (storage/get-t sql)
+        has-history? (or (pos? head)
+                         (some? (storage/get-checksum sql))
+                         (and (= "false" phase) (storage/snapshot-index-complete? sql)))
+        verify-checksum? (and has-history? (not (storage/verified-checksum? sql)))]
+    (if-not (or expected-e2ee? verify-checksum?)
+      (p/resolved true)
+      (do
+        (ensure-conn! self)
+        (let [conn (.-conn self)
+              before @conn
+              current-e2ee? (ldb/get-graph-rtc-e2ee? before)
+              change-mode? (and expected-e2ee? (not current-e2ee?))]
+          (if (or verify-checksum? (and has-history? change-mode?))
+            ;; Revalidate digests inherited from older snapshots once.
+            ;; The bounded scan releases weakly held index nodes between turns.
+            (let [validation (js/AbortController.)
+                  signal (.-signal validation)
+                  release! (retain-graph-reader! self)]
+              (set! (.-admission-checksum-validation self) validation)
+              (-> (p/let [checksum (sync-checksum/<recompute-checksum-in-mode
+                                    before (or expected-e2ee? current-e2ee?) signal)]
+                    (if (and checksum
+                             (not (.-aborted signal))
+                             (not (.-admin-reset-task self))
+                             (identical? conn (.-conn self))
+                             (identical? before @conn)
+                             (= phase (snapshot-upload-phase self))
+                             (= head (storage/get-t sql)))
+                      (do (store-verified-graph! sql conn change-mode? checksum)
+                          true)
+                      false))
+                  (p/finally (fn []
+                               (set! (.-admission-checksum-validation self) nil)
+                               (release!)))))
+            (do
+              (when change-mode? (store-verified-graph! sql conn true nil))
+              (p/resolved true))))))))
+
+(defn- <ready-published-graph?
+  [^js self graph-id]
+  (if-let [db (some-> self .-env (aget "DB"))]
+    (p/let [{:keys [graph-ready-for-use? graph-e2ee?]} (index/<graph-sync-settings db graph-id)]
+      (cond
+        (or (false? graph-ready-for-use?)
+            (not (snapshot-upload-finished? self))
+            (.-admin-reset-task self))
+        false
+
+        :else (<verify-stored-checksum! self graph-e2ee?)))
+    (<verify-stored-checksum! self false)))
+
+(defn- <check-ready-for-sync?
+  [^js self graph-id]
+  (case (snapshot-upload-phase self)
+    "true" (p/resolved false)
+    "publishing"
+    (with-snapshot-upload-request
+      self false
+      (fn []
+        (p/catch (p/let [published? (<complete-snapshot-publication! self graph-id)]
+                   (if published? (<ready-published-graph? self graph-id) false))
+                 (fn [error]
+                   (log/warn :db-sync/snapshot-publication-retry-failed
+                             {:graph-id graph-id :error error})
+                   false))))
+    (<ready-published-graph? self graph-id)))
+
+(defn <ready-for-sync?
+  [^js self graph-id]
+  ;; Concurrent HTTP requests and sockets waking from hibernation share
+  ;; the same admission check and any required checksum repair.
+  (if-let [admission (.-sync-admission self)]
+    (if (= graph-id (:graph-id admission))
+      (:task admission)
+      (p/resolved false))
+    (let [task (-> (p/resolved nil)
+                   (p/then (fn [_] (<check-ready-for-sync? self graph-id)))
+                   (p/finally #(set! (.-sync-admission self) nil)))]
+      (set! (.-sync-admission self) {:graph-id graph-id :task task})
+      task)))
 
 (defn- import-snapshot-rows!
   [sql table rows]
@@ -414,35 +445,28 @@
 ;;                      (.abort upload)
 ;;                      (throw error)))))))
 
-(declare import-snapshot!)
-(defn- import-snapshot-stream! [^js self stream reset?]
+(defn- read-snapshot-stream! [stream on-rows!]
   (let [reader (.getReader stream)
-        reset-pending? (volatile! reset?)
-        total-count (volatile! 0)]
-    (p/let [buffer nil]
-      (p/catch
-       (p/loop [buffer buffer]
-         (p/let [chunk (.read reader)]
-           (if (.-done chunk)
-             (let [rows (snapshot/finalize-framed-buffer buffer)
-                   rows-count (count rows)
-                   reset? (and @reset-pending? true)]
-               (when (or reset? (seq rows))
-                 (import-snapshot! self rows reset?)
-                 (vreset! reset-pending? false))
-               (vswap! total-count + rows-count)
-               @total-count)
-             (let [value (.-value chunk)
-                   {:keys [rows buffer]} (snapshot/parse-framed-chunk buffer value)
-                   rows-count (count rows)
-                   reset? (boolean (and @reset-pending? (seq rows)))]
-               (when (seq rows)
-                 (import-snapshot! self rows reset?)
-                 (vreset! reset-pending? false))
-               (vswap! total-count + rows-count)
-               (p/recur buffer)))))
-       (fn [error]
-         (throw error))))))
+        total-count (volatile! 0)
+        {:keys [feed! finish!]}
+        (snapshot/framed-reader snapshot-upload-max-frame-bytes
+                                (fn [rows]
+                                  (when (seq rows)
+                                    (on-rows! rows)
+                                    (vswap! total-count + (count rows)))))]
+    (-> (p/loop []
+          (p/let [chunk (.read reader)]
+            (if (.-done chunk)
+              (do
+                (finish!)
+                @total-count)
+              (do
+                (feed! (.-value chunk))
+                (p/recur)))))
+        (p/finally #(.releaseLock reader)))))
+
+(defn- import-snapshot-stream! [sql stream]
+  (read-snapshot-stream! stream #(import-snapshot-rows! sql "kvs" %)))
 
 (defn pull-response [^js self since]
   (let [sql (.-sql self)
@@ -633,14 +657,6 @@
   [tx-data]
   (>= (count tx-data) large-tx-min-items))
 
-(defn- import-snapshot! [^js self rows reset?]
-  (let [sql (.-sql self)]
-    (ensure-schema! self)
-    (when reset?
-      (set! (.-conn self) nil)
-      (reset-import! sql))
-    (import-snapshot-rows! sql "kvs" rows)))
-
 (defn- apply-client-tx-meta
   [db request-context {:keys [outliner-op tx-id]}]
   (cond-> (merge {:op :apply-client-tx}
@@ -731,7 +747,7 @@
                                                                                              outliner-op)
                                           :retract-touched-descendants? (contains? delete-outliner-ops outliner-op)})]
     {:input-tx-data input-tx-data
-     :tx-data tx-data
+     :tx-data (tx-sanitize/remove-replaced-title-objects db tx-data)
      :tx-entry tx-entry}))
 
 (defn- confirm-empty-tx!
@@ -855,6 +871,7 @@
        (not (snapshot-upload-finished? self))
        {:type "tx/reject"
         :reason "snapshot upload in progress"
+        :retryable true
         :t current-t}
 
        (or (not (number? t-before)) (neg? t-before))
@@ -982,8 +999,10 @@
                           (assoc "content-encoding" snapshot-content-encoding)
                           checksum
                           (assoc "x-snapshot-checksum" checksum))]
+            ;; CompressionStream already encoded the body. Workers otherwise gzip it again.
             (js/Response. stream
                           #js {:status 200
+                               :encodeBody "manual"
                                :headers (js/Object.assign
                                          (clj->js headers)
                                          #js {"x-snapshot-row-count" (str row-count)
@@ -1014,14 +1033,12 @@
                                   content-encoding
                                   (assoc :content-encoding content-encoding)))))))))
 
-(defn- handle-sync-admin-reset
+(defn- <reset-graph-storage!
   [^js self]
   (let [^js state (.-state self)
         ^js storage (.-storage state)
         delete-all (.-deleteAll storage)
         delete-alarm (.-deleteAlarm storage)]
-    (when-let [^js validation (.-admission-checksum-validation self)]
-      (.abort validation))
     (doseq [^js ws (.getWebSockets state)]
       (.close ws 1000 "graph deleted"))
     (p/let [_ (when (fn? delete-alarm)
@@ -1039,6 +1056,18 @@
           (set! (.-schema-ready self) true)
           (set! (.-conn self) nil)
           (http/json-response :sync/admin-reset {:ok true}))))))
+
+(defn- handle-sync-admin-reset [^js self]
+  (or (.-admin-reset-task self)
+      (do
+        (set! (.-ws-admitted? self) false)
+        (doseq [^js validation [(.-snapshot-checksum-validation self)
+                                (.-admission-checksum-validation self)]
+                :when validation]
+          (.abort validation))
+        (let [task (p/do! (<reset-graph-storage! self))]
+          (set! (.-admin-reset-task self) task)
+          (p/finally task #(set! (.-admin-reset-task self) nil))))))
 
 (defn- handle-sync-tx-batch
   [^js self request]
@@ -1084,6 +1113,169 @@
         (string/includes? message "string or blob too big")
         (string/includes? message "statement too long"))))
 
+(defn- legacy-offloaded-title? [db]
+  ;; Released clients hash the inline title before replacing it with a file.
+  (and (not (ldb/get-graph-rtc-e2ee? db))
+       (some (fn [{:keys [e v]}]
+               (and (= "txt" (:asset-type v))
+                    (nil? (:title-checksum v))
+                    (= "" (:v (first (d/datoms db :eavt e :block/title))))))
+             (d/datoms db :aevt :logseq.property.sync/large-title-object))))
+
+(defn- <finish-snapshot-upload!
+  [^js self graph-id {:keys [checksum receipt]} count]
+  (let [sql (.-sql self)
+        ;; Restore from the final staged rows. A rejected finalization can
+        ;; be retried with different rows under the same receipt.
+        conn (storage/open-conn sql)
+        validation (js/AbortController.)]
+    (set! (.-snapshot-checksum-validation self) validation)
+    (-> (p/let [computed (sync-checksum/<recompute-checksum @conn (.-signal validation))]
+          (cond
+            (or (nil? computed)
+                (.-aborted (.-signal validation))
+                (not= "true" (snapshot-upload-phase self)))
+            (http/error-response "snapshot publication interrupted" 409)
+
+            (and (seq checksum)
+                 (not= (string/lower-case checksum) computed)
+                 (or receipt (not (legacy-offloaded-title? @conn))))
+            (http/bad-request "snapshot checksum mismatch")
+
+            :else
+            (do
+              (storage/with-sql-transaction!
+                sql
+                (fn []
+                  (storage/set-initial-checksum! sql computed)
+                  (when receipt
+                    (storage/set-meta! sql snapshot-upload-receipt-key receipt))
+                  (storage/set-meta! sql snapshot-uploading-meta-key "publishing")))
+              (set! (.-conn self) conn)
+              (p/let [published? (<complete-snapshot-publication! self graph-id)]
+                (if published?
+                  (http/json-response :sync/snapshot-upload {:ok true :count count})
+                  (http/error-response "snapshot publication interrupted" 409))))))
+        (p/finally #(set! (.-snapshot-checksum-validation self) nil)))))
+
+(defn- <retry-snapshot-publication!
+  [^js self graph-id receipt stream]
+  (p/let [_ (read-snapshot-stream! stream
+                                   (fn [_]
+                                     (throw (ex-info "snapshot publication retry contains rows"
+                                                     {:type ::publication-retry-with-rows}))))
+          published? (when (and (not (.-admin-reset-task self))
+                                (= receipt (storage/get-meta (.-sql self) snapshot-upload-receipt-key)))
+                       (case (snapshot-upload-phase self)
+                         "publishing" (<complete-snapshot-publication! self graph-id)
+                         "false" true
+                         false))]
+    (if published?
+      (http/json-response :sync/snapshot-upload {:ok true :count 0})
+      (http/error-response "snapshot publication interrupted" 409))))
+
+(defn- <resume-legacy-upload! [^js self graph-id]
+  ;; Earlier workers cleared the uploading marker when importing the first batch.
+  (let [sql (.-sql self)
+        db (some-> self .-env (aget "DB"))]
+    (when (and db
+               (nil? (snapshot-upload-phase self))
+               (nil? (storage/get-checksum sql))
+               (zero? (storage/get-t sql))
+               (seq (common/get-sql-rows (common/sql-exec sql "select 1 from kvs limit 1"))))
+      (p/let [{:keys [graph-ready-for-use?]} (index/<graph-sync-settings db graph-id)]
+        (when (and (false? graph-ready-for-use?)
+                   (not (.-admin-reset-task self))
+                   (identical? sql (.-sql self))
+                   (zero? (storage/get-t sql))
+                   (nil? (snapshot-upload-phase self)))
+          (storage/set-meta! sql snapshot-uploading-meta-key true))))))
+
+(defn- receive-snapshot-upload!
+  [^js self graph-id stream {:keys [reset? finished? checksum encoding receipt attempt]}]
+  (p/let [_ (when (and (not reset?) (nil? receipt))
+              (<resume-legacy-upload! self graph-id))
+          phase (snapshot-upload-phase self)
+          sql (.-sql self)
+          staging-receipt (storage/get-meta sql snapshot-staging-receipt-key)
+          staging-attempt (parse-int (storage/get-meta sql snapshot-staging-attempt-key))]
+    (cond
+      (.-admin-reset-task self)
+      (http/error-response "graph reset in progress" 409)
+
+      (and (not reset?) finished? receipt
+           (contains? #{"publishing" "false"} phase)
+           (= receipt (storage/get-meta sql snapshot-upload-receipt-key)))
+      ;; This receipt already identifies a verified snapshot. The current
+      ;; checksum can belong to a newer journal position.
+      (<retry-snapshot-publication! self graph-id receipt (maybe-decompress-stream stream encoding))
+
+      (or (= "false" phase) (pos? (storage/get-t sql)))
+      (http/error-response "snapshot already published" 409)
+
+      (= "publishing" phase)
+      (http/error-response "snapshot publication in progress" 409)
+
+      (and (not reset?) (not= "true" phase))
+      (http/error-response "snapshot upload has not started" 409)
+
+      (or (and reset? staging-attempt (or (nil? attempt) (<= attempt staging-attempt)))
+          (and (not reset?) (not= staging-receipt receipt)))
+      (http/error-response "snapshot upload attempt has changed" 409)
+
+      :else
+      (p/let [_ (when reset?
+                  (storage/with-sql-transaction!
+                    sql
+                    (fn []
+                      (reset-import! sql)
+                      (storage/set-meta! sql snapshot-uploading-meta-key true)
+                      (when receipt
+                        (storage/set-meta! sql snapshot-staging-receipt-key receipt))
+                      (when attempt
+                        (storage/set-meta! sql snapshot-staging-attempt-key attempt))))
+                  (set! (.-conn self) nil)
+                  (<set-graph-ready-for-use! self graph-id false))
+              count (import-snapshot-stream! sql (maybe-decompress-stream stream encoding))]
+        (cond
+          (.-admin-reset-task self)
+          (http/error-response "graph reset in progress" 409)
+
+          (not finished?)
+          (http/json-response :sync/snapshot-upload {:ok true :count count})
+
+          (not (storage/snapshot-index-complete? sql))
+          (http/bad-request "incomplete snapshot index")
+
+          :else
+          (<finish-snapshot-upload! self graph-id {:checksum checksum :receipt receipt} count))))))
+
+(defn- snapshot-upload-receipt [^js url]
+  (when-let [receipt (.get (.-searchParams url) "receipt")]
+    (when (re-matches #"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" receipt)
+      receipt)))
+
+(defn- handle-sync-snapshot-upload-status [^js self request url]
+  (let [graph-id (graph-id-from-request request)
+        receipt (snapshot-upload-receipt url)]
+    (p/let [response
+            (cond
+              (or (not (seq graph-id)) (nil? receipt))
+              (http/bad-request "missing or invalid snapshot receipt")
+
+              :else
+              (do
+                (ensure-schema! self)
+                (let [receipt-matches? #(= receipt (storage/get-meta (.-sql self) snapshot-upload-receipt-key))]
+                  (if (not (receipt-matches?))
+                    (http/not-found)
+                    (p/let [ready? (<ready-for-sync? self graph-id)]
+                      (if (and ready? (= "false" (snapshot-upload-phase self)) (receipt-matches?))
+                        (http/json-response nil {:receipt receipt})
+                        (http/error-response "graph not ready" 409)))))))]
+      (.set (.-headers response) "cache-control" "no-store")
+      response)))
+
 (defn- handle-sync-snapshot-upload
   [^js self request url]
   (let [graph-id (graph-id-from-request request)
@@ -1092,7 +1284,12 @@
         finished-param (.get (.-searchParams url) "finished")
         finished? (parse-finished-param finished-param)
         checksum-param (.get (.-searchParams url) "checksum")
-        req-encoding (.get (.-headers request) "content-encoding")]
+        req-encoding (.get (.-headers request) "content-encoding")
+        receipt (snapshot-upload-receipt url)
+        attempt-param (.get (.-searchParams url) "attempt")
+        attempt (when (and attempt-param (re-matches #"[1-9][0-9]*" attempt-param))
+                  (let [value (js/Number attempt-param)]
+                    (when (js/Number.isSafeInteger value) value)))]
     (cond
       (not (seq graph-id))
       (http/bad-request "missing graph id")
@@ -1100,32 +1297,39 @@
       (nil? (.-body request))
       (http/bad-request "missing body")
 
+      (and (.has (.-searchParams url) "receipt") (nil? receipt))
+      (http/bad-request "invalid snapshot receipt")
+
+      (and attempt-param (not (and attempt receipt reset?)))
+      (http/bad-request "invalid snapshot staging attempt")
+
       :else
       (let [stream (.-body request)
             encoding (or req-encoding "")]
         (if (and (= encoding snapshot-content-encoding)
                  (not (exists? js/DecompressionStream)))
           (http/error-response "gzip not supported" 500)
-          (p/catch
-           (p/let [_ (ensure-schema! self)
-                   _ (when reset?
-                       (storage/set-meta! (.-sql self) snapshot-uploading-meta-key true))
-                   _ (when reset?
-                       (<set-graph-ready-for-use! self graph-id false))
-                   stream (maybe-decompress-stream stream encoding)
-                   count (import-snapshot-stream! self stream reset?)
-                   _ (when finished?
-                       (storage/set-meta! (.-sql self) snapshot-uploading-meta-key false))
-                   _ (when finished?
-                       (when (seq checksum-param)
-                         (storage/set-initial-checksum! (.-sql self) checksum-param)))
-                   _ (when finished?
-                       (<set-graph-ready-for-use! self graph-id true))]
-             (http/json-response :sync/snapshot-upload {:ok true
-                                                        :count count}))
+          (.catch
+           (js/Promise.resolve
+            (with-snapshot-upload-request
+             self
+             (http/error-response "snapshot upload request in progress" 409)
+             #(receive-snapshot-upload! self graph-id stream
+                                        {:reset? reset? :finished? finished?
+                                         :checksum checksum-param :encoding encoding
+                                         :receipt receipt :attempt attempt})))
            (fn [error]
-             (if (sqlite-too-big-error? error)
+             (cond
+               (= ::publication-retry-with-rows (:type (ex-data error)))
+               (http/error-response "snapshot publication retry contains rows" 409)
+
+               (= ::snapshot/frame-too-large (:type (ex-data error)))
+               (http/error-response "snapshot frame too large" 413)
+
+               (sqlite-too-big-error? error)
                (http/error-response "snapshot row too large" 413)
+
+               :else
                (throw error)))))))))
 
 (defn handle [{:keys [^js self request url route]}]
@@ -1156,6 +1360,9 @@
 
     :sync/snapshot-upload
     (handle-sync-snapshot-upload self request url)
+
+    :sync/snapshot-upload-status
+    (handle-sync-snapshot-upload-status self request url)
 
     (http/not-found)))
 

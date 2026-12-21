@@ -114,3 +114,17 @@
                  (is (empty? (.readdirSync fs (node-path/join dir "graph")))))
                (p/catch #(is false (str %)))
                (p/finally (fn [] (.rmSync fs dir #js {:recursive true :force true}) (done)))))))
+
+(deftest graph-close-cancels-snapshot-validation
+  (let [dir (temp-dir)
+        registry (atom {})
+        deps {:config {:data-dir dir}}
+        ^js ctx (graph/get-or-create-graph registry deps (str (random-uuid)))
+        validation (js/AbortController.)]
+    (try
+      (set! (.-snapshot-checksum-validation ctx) validation)
+      (graph/close-graphs! registry)
+      (is (.-aborted ^js (.-signal validation)))
+      (is (nil? (.-sql ctx)))
+      (finally
+        (.rmSync fs dir #js {:recursive true :force true})))))
