@@ -9,14 +9,10 @@
 
 module Svs = Cmdk_services
 
-(* tiling layout installs per-pane history navigation here at startup;
+(* tiling layout installs workspace history navigation here at startup;
    the default falls back to browser-style route history — cmdk_state
    sits below layout_state in the dependency graph *)
 let nav_back_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_back ())
-(* page navigation from cmdk: the tiling layout claims it when the
-   focused pane is not the route-driven main leaf — returning true means
-   handled, false falls back to the route hash *)
-let page_nav_hook : (string -> bool) ref = ref (fun _ -> false)
 let nav_fwd_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_forward ())
 (* installed by Layout_state.init — header-tab workspace commands *)
 let workspace_new_hook : (unit -> unit) ref = ref (fun () -> ())
@@ -1384,8 +1380,7 @@ let goto_page ?anchor st _repo uuid =
     | Some anchor -> hash ^ (if String.contains hash '?' then "&" else "?")
         ^ "anchor=" ^ anchor
     | None -> hash in
-  if !page_nav_hook uuid then ()
-  else if Ui_services.nav_hash () = hash then
+  if Ui_services.nav_hash () = hash then
     Option.iter st.svs.Svs.jump_to_anchor anchor
   else Ui_services.nav_set_hash hash
 

@@ -1,6 +1,5 @@
 module Svs = Cmdk_services
 val nav_back_hook : (unit -> unit) ref
-val page_nav_hook : (string -> bool) ref
 val nav_fwd_hook : (unit -> unit) ref
 val workspace_new_hook : (unit -> unit) ref
 val workspace_close_hook : (unit -> unit) ref
