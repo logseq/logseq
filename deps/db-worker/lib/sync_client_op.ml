@@ -68,6 +68,29 @@ let sync_conflicts_sql =
 let sync_conflicts_index_sql =
   "create index if not exists idx_sync_conflicts_block_uuid on sync_conflicts(block_uuid, created_at)"
 
+let history_tx_sql =
+  "create table if not exists history_tx ("
+  ^ "source text not null,"
+  ^ "version integer not null,"
+  ^ "created_at integer not null,"
+  ^ "outliner_op text,"
+  ^ "tx_id text,"
+  ^ "username text,"
+  ^ "reverse_tx text not null,"
+  ^ "primary key (source, version)"
+  ^ ")"
+
+let history_page_sql =
+  "create table if not exists history_page ("
+  ^ "source text not null,"
+  ^ "page_uuid text not null,"
+  ^ "version integer not null,"
+  ^ "primary key (source, page_uuid, version)"
+  ^ ")"
+
+let history_created_at_index_sql =
+  "create index if not exists idx_history_tx_created_at on history_tx(created_at)"
+
 (* Readiness is per-connection: pooled browser dbs share the relative
    filename "client-ops-/db.sqlite" across repos, and ":memory:" shares
    its filename across dbs, so keying by filename would wrongly mark a
@@ -119,6 +142,13 @@ let ensure_schema (db : Sqlite.db) =
           {|update client_ops set pending = 0, failed = 1, history_blocked = 1, history_id = tx_id
               where pending = 1 and history_id is null and undo_redo in ('undo', 'redo')|};
         Sqlite.exec db ~sql:sync_conflicts_sql ~bind:[||];
+        Sqlite.exec db ~sql:history_tx_sql ~bind:[||];
+        if Sqlite.query db
+             ~sql:"select 1 from pragma_table_info('history_tx') where name = 'username'"
+             ~bind:[||] = [] then
+          Sqlite.exec db ~sql:"alter table history_tx add column username text" ~bind:[||];
+        Sqlite.exec db ~sql:history_page_sql ~bind:[||];
+        Sqlite.exec db ~sql:history_created_at_index_sql ~bind:[||];
         Sqlite.exec db ~sql:pending_index_sql ~bind:[||];
         Sqlite.exec db ~sql:failed_index_sql ~bind:[||];
         Sqlite.exec db ~sql:asset_index_sql ~bind:[||];
@@ -394,6 +424,8 @@ let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum
                  run db "delete from history_receipts" [];
                  run db "delete from sync_upload_fragments" [];
                  run db "delete from sync_conflicts" [];
+                 run db "delete from history_tx" [];
+                 run db "delete from history_page" [];
                  run db "delete from sync_meta" []
              | Some receipts ->
                  if get_meta db "graph-uuid" <> Some graph_id then failwith "Snapshot repair graph changed";
@@ -424,7 +456,10 @@ let reset_local_tx_state db generation =
      replacement journal, even when the graph keeps its UUID. *)
   set_meta db "journal-generation" generation;
   set_meta db "local-tx" "0";
-  run db "delete from sync_upload_fragments" []
+  run db "delete from sync_upload_fragments" [];
+  run db "delete from history_tx" [];
+  run db "delete from history_page" [];
+  run db "delete from sync_meta where key in ('history-local-start-version', 'history-last-prune-at')" []
 
 let reset_local_tx repo =
   let db = store repo in

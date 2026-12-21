@@ -94,6 +94,7 @@ let init () =
     Endpoint_transaction.init ();
     Endpoint_flashcard.init ();
     Render_resource.init ();
+    Endpoint_history.init ();
     Sync_crypt.init ();
     initialized := true
   end
