@@ -1927,11 +1927,14 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
                    send_refresh ?owner (Action.Journals_spliced journals);
                    if current () then begin
                      S.prune_overrides touched;
-                     if props then
-                       ignore (Runtime.hooks.refresh_property_areas_affected affected);
                      request_side_refresh (List.map (Array.get arr) !owners)
                    end
                  end;
+                 (* Text properties live outside journal.page_blocks. Their
+                    transactions can leave every journal record unchanged,
+                    including when the caller must reload an unmatched day. *)
+                 if props && current () then
+                   ignore (Runtime.hooks.refresh_property_areas_affected affected);
                  Ui_task.resolve ok
                end
          in attempt ()))

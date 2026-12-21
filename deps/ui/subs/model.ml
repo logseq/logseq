@@ -713,54 +713,47 @@ let outdent_blocks ~logical (page : page) (uuids : string list) : page option =
   Option.map (fun blocks -> {page with page_blocks = blocks})
     (outdent_in_blocks ~logical page.page_blocks uuids)
 
-(* optimistic reorder for move-up/down: only handles the common case of a
-   contiguous run of top-level blocks; anything else is left for the worker
-   refresh to reconcile *)
-let move_selected_top_in_blocks (blocks : block list) (uuids : string list) (up : bool)
-    : block list =
-  let sel = List.sort_uniq compare uuids in
-  let idx =
-    List.mapi (fun i b -> (b, i)) blocks
-    |> List.filter_map (fun (b, i) ->
-           match b.block_uuid with
-           | Some u when List.mem u sel -> Some (i, b)
-           | _ -> None)
-  in
-  match idx with
-  | [] -> blocks
-  | _ ->
-      let positions = List.map fst idx in
-      let contiguous =
-        match positions with
-        | first :: rest ->
-            snd
-              (List.fold_left
-                 (fun (expected, ok) i -> (expected + 1, ok && i = expected))
-                 (first + 1, true) rest)
-        | [] -> false
-      in
-      if not contiguous then blocks
-      else
-        let first = List.hd positions in
-        let n = List.length positions in
-        if up && first = 0 then blocks
-        else if (not up) && first + n >= List.length blocks then blocks
-        else
-          let arr = Array.of_list blocks in
-          if up then (
-            let pivot = arr.(first - 1) in
-            Array.blit arr first arr (first - 1) n;
-            arr.(first - 1 + n) <- pivot)
-          else (
-            let pivot = arr.(first + n) in
-            Array.blit arr first arr (first + 1) n;
-            arr.(first) <- pivot);
-          Array.to_list arr
+let selected_blocks uuids =
+  let ids = Hashtbl.create (List.length uuids) in
+  List.iter (fun id -> Hashtbl.replace ids id ()) uuids;
+  (fun b -> Option.exists (Hashtbl.mem ids) b.block_uuid), Hashtbl.length ids
 
-let move_selected_top_blocks (page : page) (uuids : string list) (up : bool)
-    : page =
-  let blocks = move_selected_top_in_blocks page.page_blocks uuids up in
-  if blocks == page.page_blocks then page else {page with page_blocks = blocks}
+let delete_selected_in_blocks blocks uuids =
+  let selected, _ = selected_blocks uuids in
+  map_list_where selected (List.filter (Fun.negate selected)) blocks
+
+(* Project only a single contiguous run within its sibling list. The
+   worker resolves cross-parent moves and noncontiguous selections. *)
+let reorder_in_blocks blocks uuids position =
+  let selected, count = selected_blocks uuids in
+  let rec split predicate prefix = function
+    | b :: tail when predicate b -> split predicate (b :: prefix) tail
+    | rest -> prefix, rest in
+  let reorder parent siblings =
+    let prefix, from_first = split (Fun.negate selected) [] siblings in
+    let reversed, suffix = split selected [] from_first in
+    if List.length reversed <> count then siblings else
+    let moving = List.rev reversed in
+    let next = match position, prefix, suffix with
+      | `Up, prev :: earlier, _ -> List.rev_append earlier (moving @ (prev :: suffix))
+      | `Down, _, next :: later -> List.rev_append prefix (next :: moving @ later)
+      | (`Before target | `After target), _, _ ->
+          let before, rest = split (Fun.negate (block_has_uuid target)) []
+              (List.rev_append prefix suffix) in
+          (match position, rest with
+           | `Before _, _ :: _ -> List.rev_append before (moving @ rest)
+           | `After _, b :: tail -> List.rev_append (b :: before) (moving @ tail)
+           | _ -> siblings)
+      | _ -> siblings in
+    if next == siblings || List.for_all2 (==) siblings next then siblings
+    else renumber_siblings ?parent next
+  in
+  map_siblings_where selected reorder blocks
+
+let move_selected_top_blocks (page : page) uuids up =
+  match reorder_in_blocks page.page_blocks uuids (if up then `Up else `Down) with
+  | None -> page
+  | Some page_blocks -> {page with page_blocks}
 
 (* Preserve record identity across refresh decodes: a re-fetched block
    that is structurally unchanged keeps its previous record (and

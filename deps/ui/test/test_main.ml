@@ -315,7 +315,27 @@ let test_move () =
   (* dedup: same uuid twice behaves like once *)
   let dup = Model.move_selected_top_blocks p [ "b"; "b" ] true in
   eq "dup selection deduped" [ "2"; "1"; "3"; "4" ] (titles dup)
-    (String.concat ",")
+    (String.concat ",");
+  let first = block "a" "First" in
+  let children = [first; block "b" "Second"; block "c" "Third"; block "d" "Fourth"] in
+  let outline = [block ~children "value" "Description"] in
+  let order label expected result =
+    let parent = List.hd (Option.get result) in
+    eq label expected (List.map (fun b -> b.Model.block_title) parent.Model.block_children)
+      (String.concat ",")
+  in
+  let move ids placement = Model.reorder_in_blocks outline ids placement in
+  order "nested pair up" ["First"; "Third"; "Fourth"; "Second"] (move ["c"; "d"] `Up);
+  order "nested pair down" ["First"; "Fourth"; "Second"; "Third"] (move ["b"; "c"] `Down);
+  order "drop at top" ["Fourth"; "First"; "Second"; "Third"] (move ["d"] (`Before "a"));
+  order "drop after sibling" ["First"; "Third"; "Second"; "Fourth"] (move ["b"] (`After "c"));
+  check "skip partial sibling moves" (move ["value"; "b"] `Up = None);
+  check "skip cross-parent drops" (move ["b"] (`After "value") = None);
+  check "skip non-contiguous drops" (move ["a"; "c"] (`After "d") = None);
+  let result = Model.delete_selected_in_blocks outline ["b"; "d"] in
+  order "delete nested selection" ["First"; "Third"] result;
+  check "preserve unrelated row identity"
+    (List.hd (List.hd (Option.get result)).Model.block_children == first)
 
 (* ---- Update.update ---- *)
 

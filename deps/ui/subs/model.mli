@@ -251,7 +251,9 @@ val indent_blocks : page -> string list -> page option
 val outdent_in_blocks :
   logical:bool -> block list -> string list -> block list option
 val outdent_blocks : logical:bool -> page -> string list -> page option
-val move_selected_top_in_blocks :
-  block list -> string list -> bool -> block list
+val delete_selected_in_blocks : block list -> string list -> block list option
+val reorder_in_blocks :
+  block list -> string list ->
+  [ `Up | `Down | `Before of string | `After of string ] -> block list option
 val move_selected_top_blocks : page -> string list -> bool -> page
 val merge_blocks : block list -> block list -> block list
