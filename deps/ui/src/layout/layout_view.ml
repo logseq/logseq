@@ -452,7 +452,8 @@ type tab_drag = {
   scope : Signal.scope;
   workspace : L.id;
   source : int;
-  first : int;
+  window : tab_window;
+  viewport_width : float;
   origin : float;
   mutable x : float;
   mutable slots : (float * float * float * float) array option;
@@ -489,9 +490,12 @@ let tab_offset index = function
 
 type tab_gestures = {
   preview : tab_preview option Signal.signal;
+  width : int option Signal.signal;
+  measure : frame -> unit;
   start : L.id -> int -> tab_window -> float -> unit;
   move : L.id -> float -> unit;
   drop : L.id -> float -> unit;
+  check_window : tab_window -> unit;
   cancel : unit -> unit;
 }
 
@@ -500,15 +504,37 @@ type tab_gestures = {
 let tab_gestures context st =
   let drag = ref None in
   let preview = Signal.state context.Lui_ui.ui_scheduler None in
+  let width = Signal.state context.ui_scheduler None in
+  let measured = ref None in
+  let publish_width () =
+    if !measured <> Signal.get_state width then Signal.set width !measured in
   let cancel () =
     Option.iter (fun d -> Signal.dispose_scope d.scope) !drag;
     drag := None;
-    Signal.set preview None in
+    Signal.set preview None;
+    publish_width () in
+  (* Activation can hide a toolbar button. Keep the measured slots stable
+     until release unless the window itself resizes. Ignore pre-mount frames. *)
+  let measure (frame : frame) =
+    if frame.width > 0. then begin
+      measured := Some (int_of_float frame.width);
+      match !drag with
+      | Some d when d.viewport_width <> Ui_services.dom_viewport_width () -> cancel ()
+      | Some _ -> ()
+      | None -> publish_width ()
+    end in
+  let check_window window =
+    let same_tab (a : L.workspace) (b : L.workspace) = a.ws_id = b.ws_id in
+    match !drag with
+    | Some d when d.window.first <> window.first
+               || not (List.equal same_tab d.window.visible window.visible) -> cancel ()
+    | _ -> () in
   let show d slots = Signal.set preview (Some (tab_preview d slots)) in
   let start workspace source (window : tab_window) origin =
     if Option.is_some !drag then cancel ();
     let scope = Signal.child_scope "tab-drag" context.ui_scope in
-    let d = { scope; workspace; source; first = window.first; origin; x = origin; slots = None } in
+    let d = { scope; workspace; source; window; origin; x = origin; slots = None;
+              viewport_width = Ui_services.dom_viewport_width () } in
     drag := Some d;
     let measure (w : L.workspace) =
       Ui_services.dom_measure_rect (Printf.sprintf "ws-%d" w.ws_id) in
@@ -534,12 +560,13 @@ let tab_gestures context st =
             let layout = Runtime.signal_get st.Layout_state.layout in
             let others = List.filter (fun (w : L.workspace) -> w.ws_id <> workspace)
                 layout.L.workspaces in
-            let before = match List.nth_opt others (d.first + p.to_index) with
+            let before = match List.nth_opt others (d.window.first + p.to_index) with
               | Some tab -> tab.ws_id | None -> -1 in
             Layout_state.reorder_workspace st workspace before
           end) d.slots
     | _ -> () in
-  { preview = Signal.value preview; start; move; drop; cancel }
+  { preview = Signal.value preview; width = Signal.value width; measure;
+    start; move; drop; check_window; cancel }
 
 let tab_motion index motion tab =
   let lifted = function
@@ -719,23 +746,15 @@ let main_tab_strip ms : t =
         match model.route with Model.Home | Model.Journals -> true | _ -> false) ms))) in
     let gestures = tab_gestures context st in
     let hovered_tab = Signal.state scheduler None in
-    let width = Signal.state scheduler None in
     let menu = Signal.state scheduler false in
     let dismiss () = Signal.set menu false in
-    let measure (frame : frame) =
-      (* The web host reports zero before attaching the strip. Replacing
-         children during that mount leaves a duplicate set of controls. *)
-      let next = Some (int_of_float frame.width) in
-      if frame.width > 0. && next <> Signal.get_state width then begin
-        gestures.cancel ();
-        Signal.set width next
-      end in
     let start = ref 0 in
     let window = Logseq_el.own context (Signal.map2 (fun layout width ->
       let window = tab_window layout width !start in
+      gestures.check_window window;
       start := window.first;
       layout, window)
-      (Signal.value st.Layout_state.layout) (Signal.value width)) in
+      (Signal.value st.Layout_state.layout) gestures.width) in
     let new_tab () =
       Ui_components.icon_button ~key:"ws-new" ~accessibility_identifier:"ws-new"
         ~variant:`ghost ~size:`icon ~transition:"layout 300ms ease-in-out"
@@ -752,7 +771,7 @@ let main_tab_strip ms : t =
       ; reactive (fun show -> if show then workspace_menu st layout dismiss
           else Logseq_el.nothing) (Signal.value menu) ] in
     row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~min_width:0
-      ~grow:1. ~width:0 ~on_frame:measure ~style_class:"ls-tab-strip"
+      ~grow:1. ~width:0 ~on_frame:gestures.measure ~style_class:"ls-tab-strip"
       [ reactive (fun (layout, window) _gen on_journals ->
           let closable = List.length layout.L.workspaces > 1 in
           if on_journals && not closable then Logseq_el.nothing else
