@@ -17,6 +17,13 @@ curl -fsSL -o libwebp.tgz "https://github.com/webmproject/libwebp/archive/refs/t
 echo "$SHA256  libwebp.tgz" | sha256sum -c -
 mkdir src && tar xzf libwebp.tgz -C src --strip-components=1
 
+# libwebp only treats the Microsoft cl driver as MSVC. clang-cl therefore
+# falls into the GNU flag table and NEON objects receive -mfpu=neon, which
+# does not exist for aarch64-pc-windows-msvc (NEON is baseline there).
+# Treat every MSVC-driver compiler alike; detected SIMD then uses no flag.
+sed -i 's/if(MSVC AND CMAKE_C_COMPILER_ID STREQUAL "MSVC")/if(MSVC)/' \
+  src/cmake/cpu.cmake
+
 opam exec --switch=arm64 -- env bash -c '
   set -eu
   cd "$1"
