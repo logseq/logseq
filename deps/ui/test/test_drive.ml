@@ -405,18 +405,22 @@ let test_cmdk_restored_split search =
   Fun.protect ~finally:(fun () ->
     Runtime.signal_set layout saved;
     Platform.set_location_hash hash) (fun () ->
-    (* A saved split can retain focus outside the only pane the tab renders. *)
     let tab = L.of_page (L.Page "previous") in
     let main = (L.active tab).focus in
     let tab = L.navigate tab main (L.Page "start") in
-    let split = L.split_leaf tab main L.H (L.Page "hidden") in
-    Runtime.signal_set layout (L.navigate split (L.active split).focus (L.Page "other"));
+    Runtime.signal_set layout tab;
     Cmdk_state.dispatch_id "go/backward";
     eqs "Back follows the visible tab history" (Runtime.nav_hash "#/page/previous")
       (Platform.location_hash ());
     Cmdk_state.dispatch_id "go/forward";
     eqs "Forward follows the visible tab history" (Runtime.nav_hash "#/page/start")
       (Platform.location_hash ());
+    (* A saved split can retain focus outside the only pane the tab renders. *)
+    let split = L.split_leaf tab main L.H (L.Page "hidden") in
+    let restored = L.navigate split (L.active split).focus (L.Page "other") in
+    Runtime.signal_set layout restored;
+    Cmdk_state.dispatch_id "go/backward";
+    check "Window Back leaves both split histories untouched" (Runtime.signal_get layout = restored);
     Shared_scenarios_cmdk.open_palette (shared_host ());
     let row = Wire.Map [ Wire.kw "block/uuid", Wire.Uuid "target";
                          Wire.kw "block/title", Wire.String "Target";
