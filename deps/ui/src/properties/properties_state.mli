@@ -143,6 +143,8 @@ val area_state :
   Lui_ui.ui_context ->
   key:String_set.elt ->
   fetch:((area_data -> unit) -> unit Js.Promise.t) -> area_data Signal.state
+val block_key : string -> string
+val block_data : Lui_ui.ui_context -> string -> area
 val refresh_key : string -> unit
 val drop_row : owner_uuid:string -> title:string -> unit
 val refresh_entity : string -> unit

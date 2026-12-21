@@ -2580,9 +2580,15 @@ and table_many_text_values_view ~compact ctx row : t =
              ~modal:true ~padding:4 ~width:(width + 16) anchor
              (Lui_elements.scoped (fun popup_context ->
                 Signal.on_dispose popup_context.Lui_ui.ui_scope close_popup_edit;
+                let area = S.block_data popup_context ctx.block_uuid in
+                let current_row (data : S.area_data) =
+                  List.find_opt (fun item -> D.row_ident item = Some ident)
+                    (data.rows @ data.hidden @ data.left @ data.right @ data.below)
+                  |> Option.value ~default:row in
                 column ~width ~max_width:width ~min_width:0 ~padding_vertical:2
                   ~style_class:"ls-table-block"
-                  [ view ~table_view:false ~hover:None ctx row ])))))
+                  [ (reactive (fun data -> view ~table_view:false ~hover:None ctx (current_row data))
+                       (Signal.value area.a_state)) ])))))
       (Ui_services.dom_by_id anchor_id)
   in
   let comma () =
