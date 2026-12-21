@@ -6058,7 +6058,7 @@ let run_views ~registry ~profile ~finish =
     (not (List.mem "ui/goto-plugins" catalog_ids));
   check "Keymap catalog omits removed go/graph-view"
     (not (List.mem "go/graph-view" catalog_ids));
-  eqi "Keymap All filter matches the catalog count" 118
+  eqi "Keymap All filter matches the catalog count" 127
     (Keymap_data.count Keymap_data.All);
   let chord_binding id =
     match Keymap_data.default_shortcut id with
@@ -7680,12 +7680,12 @@ let run_views ~registry ~profile ~finish =
     S.press binding_settings refresh.M.id
   in
   Ui_services.storage_set "ls-shortcuts"
-    {|{:ui/toggle-left-sidebar ["meta+8"] :ui/toggle-brackets ["q"]}|};
+    {|{:ui/toggle-left-sidebar ["meta+shift+8"] :ui/toggle-brackets ["q"]}|};
   refresh_bindings ();
   type_text "q";
   eqi "Custom single-letter bindings yield to text input" 1 !bracket_toggles;
   let before_meta = !shortcut_actions in
-  Editor_keys.on_global_key (key_event ~meta:true "8");
+  Editor_keys.on_global_key (key_event ~meta:true ~shift:true "8");
   eqi "A recorded Command binding invokes the action" (before_meta + 1) !shortcut_actions;
   Ui_services.storage_set "ls-shortcuts" {|{:ui/toggle-left-sidebar ["f8"]}|};
   refresh_bindings ();
