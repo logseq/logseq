@@ -2862,6 +2862,16 @@ let test_import_graph_with_timestamps () =
     (tname ^ ": No diff between original datom export and export after importing into a new graph")
     (Sqlite_export.diff_exports export_map imported_graph = None)
 
+let create_conn_with_ontology (original_data : value) : conn =
+  create_conn_with_blocks
+    (mmap
+       [ ( "properties",
+           update_vals (map_dissoc "build/properties")
+             (map_get_or_nil "properties" original_data) )
+       ; ( "classes",
+           update_vals (map_dissoc "build/properties")
+             (map_get_or_nil "classes" original_data) ) ])
+
 let test_import_graph_with_exclude_namespaces () =
   let tname = "import-graph-with-exclude-namespaces" in
   let original_data = build_original_graph_data ~exclude_namespaces:true () in
@@ -2874,14 +2884,7 @@ let test_import_graph_with_exclude_namespaces () =
   (* :graph-human drops the excluded namespace from the export *)
   let conn2 =
     if graph_export_type = "graph-human" then
-      create_conn_with_blocks
-        (mmap
-           [ ( "properties",
-               update_vals (map_dissoc "build/properties")
-                 (map_get_or_nil "properties" original_data) )
-           ; ( "classes",
-               update_vals (map_dissoc "build/properties")
-                 (map_get_or_nil "classes" original_data) ) ])
+      create_conn_with_ontology original_data
     else Sqlite_export.create_conn ()
   in
   let imported_graph =
@@ -2949,6 +2952,90 @@ let test_import_graph_with_exclude_namespaces () =
             false
           with Sqlite_export.Export_error _ -> true)
        unrepresentable)
+
+let test_import_graph_human_exclude_namespaces_preserves_metadata () =
+  let tname = "import-graph-human-exclude-namespaces-preserves-metadata" in
+  let original_data = build_original_graph_data ~exclude_namespaces:true () in
+  let source = create_conn_with_import_map original_data in
+  let block_uuid =
+    match find_block_by_content (db_of source) "b1" with
+    | Some e -> ent_uuid e
+    | None -> failwith "b1 missing"
+  in
+  let proof_kv = "logseq.kv/proof-metadata" in
+  ignore
+    (transact_vals source
+       [ mmap [ "db/ident", kw proof_kv; "kv/value", String "proof-value" ]
+       ; mmap
+           [ "block/uuid", Uuid (Db_test_util.gen_uuid ())
+           ; "block/created-at", Int64 1782000000000L
+           ; "logseq.property.history/block", uuid_ref block_uuid
+           ; "logseq.property.history/property", kw "user.property/num"
+           ; "logseq.property.history/scalar-value", Int64 42L ] ]);
+  let input_control =
+    build_export (db_of source) [ "export-type", kw "graph-human" ]
+  in
+  let input_filtered =
+    build_export (db_of source)
+      [ "export-type", kw "graph-human"
+      ; "graph-options", mmap [ "exclude-namespaces", Set [ kw "user" ] ] ]
+  in
+  check
+    (tname ^ ": filtered input carries auto-include marker")
+    (v_eq
+       (map_get_or_nil Sqlite_export.k_auto_include_namespaces input_filtered)
+       (Set [ kw "user" ]));
+  let source_files = map_get_or_nil Sqlite_export.k_graph_files input_control in
+  check
+    (tname ^ ": fixture has nonempty config file")
+    (List.exists
+       (fun f ->
+         map_get "file/path" f = Some (String "logseq/config.edn")
+         && map_get "file/content" f = Some (String "{:foo :bar}"))
+       (coll_items' source_files));
+  let check_case label ~filtered input =
+    let dest =
+      if filtered then create_conn_with_ontology original_data
+      else Sqlite_export.create_conn ()
+    in
+    (match Sqlite_export.build_import input (db_of dest) None with
+     | Ok txs -> ignore (transact_vals dest (Sqlite_export.import_tx_data txs))
+     | Error e -> failwith e);
+    validate_db tname (db_of dest);
+    let reexport =
+      build_export (db_of dest) [ "export-type", kw "graph-human" ]
+    in
+    check
+      (tname ^ ": " ^ label ^ " preserves exact graph-files")
+      (v_eq (map_get_or_nil Sqlite_export.k_graph_files reexport) source_files);
+    check
+      (tname ^ ": " ^ label ^ " persists proof kv value")
+      (match ent_at_ident (db_of dest) proof_kv with
+       | Some e -> Ldb.string_value e "kv/value" = Some "proof-value"
+       | None -> false);
+    check
+      (tname ^ ": " ^ label ^ " preserves property history value and property")
+      (match
+         coll_items' (map_get_or_nil Sqlite_export.k_property_history reexport)
+       with
+       | [ h ] ->
+           map_get "logseq.property.history/scalar-value" h = Some (Int64 42L)
+           && map_get "logseq.property.history/property" h
+              = Some (kw "user.property/num")
+       | _ -> false);
+    check
+      (tname ^ ": " ^ label ^ " retains user.property/num type")
+      (match map_get "properties" reexport with
+       | Some (Map props) ->
+           List.exists
+             (fun (k, v) ->
+               Util.value_equal k (kw "user.property/num")
+               && map_get "logseq.property/type" v = Some (kw "number"))
+             props
+       | _ -> false)
+  in
+  check_case "control" ~filtered:false input_control;
+  check_case "filtered" ~filtered:true input_filtered
 
 let test_graph_is_idempotent_across_import_and_export () =
   let tname = "graph-is-idempotent-across-import-and-export" in
@@ -3738,6 +3825,9 @@ let () = run "export-selected-nodes-with-missing-node" test_export_selected_node
 let () = run "import-graph" test_import_graph
 let () = run "import-graph-with-timestamps" test_import_graph_with_timestamps
 let () = run "import-graph-with-exclude-namespaces" test_import_graph_with_exclude_namespaces
+let () =
+  run "import-graph-human-exclude-namespaces-preserves-metadata"
+    test_import_graph_human_exclude_namespaces_preserves_metadata
 let () = run "graph-is-idempotent-across-import-and-export" test_graph_is_idempotent_across_import_and_export
 let () = run "export-graph-human-nested-children" test_export_graph_human_nested_children
 let () = run "graph-with-property-alias-is-idempotent" test_graph_with_property_alias_is_idempotent

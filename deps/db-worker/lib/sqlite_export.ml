@@ -3814,10 +3814,7 @@ let build_import_gen ~(validate_only : bool) (export_map : value) (db : db)
         let added =
           add_ontology_for_include_namespaces db export_map
         in
-        map_of_bm
-          (bm_of_value
-             (merge_export_maps
-                [ map_of_bm base; added ]))
+        Clj_value.map_merge (map_of_bm base) added
       else export_map
     in
     let property_conflicts = ref [] in
