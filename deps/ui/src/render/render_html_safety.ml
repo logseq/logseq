@@ -135,7 +135,6 @@ let compact_ascii_controls s =
   Buffer.contents b
 
 let scheme_of value =
-  let value = decode_entities value in
   match String.index_opt value ':' with
   | None -> None
   | Some colon ->
@@ -147,8 +146,16 @@ let starts_with s prefix =
   let n = String.length prefix in
   String.length s >= n && String.sub s 0 n = prefix
 
+let trim_ascii_controls value =
+  let control c = Char.code c <= 32 || Char.code c = 127 in
+  let n = String.length value in
+  let rec first i = if i < n && control value.[i] then first (i + 1) else i in
+  let rec last i = if i >= 0 && control value.[i] then last (i - 1) else i in
+  let start = first 0 and stop = last (n - 1) in
+  if stop < start then "" else String.sub value start (stop - start + 1)
+
 let data_payload value =
-  let value = String.lowercase_ascii (decode_entities value) in
+  let value = String.lowercase_ascii (trim_ascii_controls value) in
   if starts_with value "data:" then
     let media_type =
       let rest = String.sub value 5 (String.length value - 5) in
@@ -193,7 +200,7 @@ let safe_uri ~tag value =
   | _ -> true
 
 let compact_scheme_text s =
-  compact_ascii_controls (String.lowercase_ascii (decode_entities s))
+  compact_ascii_controls (String.lowercase_ascii s)
 
 let contains_sub s sub =
   let n = String.length s and m = String.length sub in
@@ -228,14 +235,15 @@ let event_attr name =
   String.length name > 2 && name.[0] = 'o' && name.[1] = 'n'
 
 let sanitize_attr ~tag (raw_name, raw_value) =
-  let name = String.lowercase_ascii (String.trim raw_name) in
+  let trimmed_name = String.trim raw_name in
+  let name = String.lowercase_ascii trimmed_name in
   let value = decode_entities raw_value in
   if
     valid_attr_name name && not (event_attr name) && name <> "srcdoc"
     && (not (uri_attr name) || safe_uri ~tag value)
     && (name <> "srcset" || safe_srcset value)
     && (name <> "style" || safe_style value)
-  then Some (name, value)
+  then Some (trimmed_name, value)
   else None
 
 let sanitize_attrs ~tag attrs =
