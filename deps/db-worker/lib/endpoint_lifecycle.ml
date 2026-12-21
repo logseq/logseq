@@ -412,6 +412,16 @@ let initialize_db ~ensure_open ~before_restore args =
                     | None -> failwith "SQLite import is missing its DataScript root")
                | _ -> Common_sqlite.get_storage_conn storage (Db_schema.schema ())
              in
+             (match Wire.get "import-type" opts with
+              | Some (Wire.Keyword "sqlite-db") ->
+                  let preserved_uuid =
+                    match Wire.get "import-preserved-local-uuid" opts with
+                    | Some (Wire.String uuid) -> Some uuid
+                    | None -> None
+                    | _ -> invalid_arg "import-preserved-local-uuid must be a string"
+                  in
+                  Graph_import_identity.normalize conn ~preserved_uuid
+              | _ -> ());
              (* cljs <create-or-open-db!: the datascript conn is registered
                 before the initial transact so sync bookkeeping (local-tx
                 seed, handle-local-tx!) can see it. *)
