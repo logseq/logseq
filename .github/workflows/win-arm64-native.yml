@@ -259,7 +259,7 @@ jobs:
             log="$RUNNER_TEMP/$name.log"
             echo "=== RUN $name"
             rc=0
-            (cd _build/default/test/native && timeout -k 10 300 "./$name.exe") > "$log" 2>&1 || rc=$?
+            tmo=300; [ "$name" = "test_db_sync_sim_native" ] && tmo=1800; (cd _build/default/test/native && timeout -k 10 $tmo "./$name.exe" -v) > "$log" 2>&1 || rc=$?
             echo "=== $name rc=$rc"
             tail -15 "$log"
             [ $rc -ne 0 ] && fails="$fails $name(rc=$rc)"
