@@ -202,14 +202,18 @@
         (throw error)))))
 
 (defn- <verify-stored-checksum!
-  [^js self expected-e2ee?]
+  [^js self expected-e2ee? mismatch?]
   (let [sql (.-sql self)
         phase (snapshot-upload-phase self)
         head (storage/get-t sql)
+        stored (storage/get-checksum sql)
         has-history? (or (pos? head)
-                         (some? (storage/get-checksum sql))
+                         (some? stored)
                          (and (= "false" phase) (storage/snapshot-index-complete? sql)))
-        verify-checksum? (and has-history? (not (storage/verified-checksum? sql)))]
+        ;; Existing digests stay usable until a client reports a difference at this head.
+        verify-checksum? (and has-history?
+                              (or (not (sync-checksum/valid-checksum? stored))
+                                  (and mismatch? (not (storage/verified-checksum? sql)))))]
     (if-not (or expected-e2ee? verify-checksum?)
       (p/resolved true)
       (do
@@ -219,7 +223,6 @@
               current-e2ee? (ldb/get-graph-rtc-e2ee? before)
               change-mode? (and expected-e2ee? (not current-e2ee?))]
           (if (or verify-checksum? (and has-history? change-mode?))
-            ;; Revalidate digests inherited from older snapshots once.
             ;; The bounded scan releases weakly held index nodes between turns.
             (let [validation (js/AbortController.)
                   signal (.-signal validation)
@@ -232,7 +235,9 @@
                              (not (.-admin-reset-task self))
                              (identical? conn (.-conn self))
                              (identical? before @conn)
+                             (identical? sql (.-sql self))
                              (= phase (snapshot-upload-phase self))
+                             (= stored (storage/get-checksum sql))
                              (= head (storage/get-t sql)))
                       (do (store-verified-graph! sql conn change-mode? checksum)
                           true)
@@ -254,8 +259,8 @@
             (.-admin-reset-task self))
         false
 
-        :else (<verify-stored-checksum! self graph-e2ee?)))
-    (<verify-stored-checksum! self false)))
+        :else (<verify-stored-checksum! self graph-e2ee? false)))
+    (<verify-stored-checksum! self false false)))
 
 (defn- <check-ready-for-sync?
   [^js self graph-id]
@@ -276,7 +281,7 @@
 (defn <ready-for-sync?
   [^js self graph-id]
   ;; Concurrent HTTP requests and sockets waking from hibernation share
-  ;; the same admission check and any required checksum repair.
+  ;; the same admission check.
   (if-let [admission (.-sync-admission self)]
     (if (= graph-id (:graph-id admission))
       (:task admission)
@@ -286,6 +291,14 @@
                    (p/finally #(set! (.-sync-admission self) nil)))]
       (set! (.-sync-admission self) {:graph-id graph-id :task task})
       task)))
+
+(defn- <verify-reported-mismatch! [^js self]
+  ;; Share the scan, not the HTTP response. Each caller checks its own cursor.
+  (or (.-checksum-repair self)
+      (let [task (-> (<verify-stored-checksum! self false true)
+                     (p/finally #(set! (.-checksum-repair self) nil)))]
+        (set! (.-checksum-repair self) task)
+        task)))
 
 (defn- import-snapshot-rows!
   [sql table rows]
@@ -964,6 +977,26 @@
       (update :blocks (fn [blocks]
                         (mapv normalize-diagnostic-block blocks)))))
 
+(defn- handle-checksum-verify [^js self request]
+  (p/let [body (p/catch (common/read-json request) (fn [_] nil))
+          {:keys [t checksum server-checksum]} (js->clj body :keywordize-keys true)]
+    (if-not (and (js/Number.isSafeInteger t) (not (neg? t))
+                 (sync-checksum/valid-checksum? checksum)
+                 (sync-checksum/valid-checksum? server-checksum))
+      (http/bad-request "invalid checksum report")
+      (p/let [ready? (<ready-for-sync? self (graph-id-from-request request))
+              server (string/lower-case server-checksum)
+              current? #(and (not (.-admin-reset-task self))
+                             (snapshot-upload-finished? self)
+                             (= t (t-now self)))]
+        (if-not (and ready? (current?) (= server (some-> (current-checksum self) string/lower-case)))
+          (http/error-response "stale checksum report" 409)
+          (p/let [verified? (or (= server (string/lower-case checksum))
+                                (<verify-reported-mismatch! self))]
+            (if (and verified? (current?))
+              (http/json-response nil {:t t :checksum (current-checksum self)})
+              (http/error-response "graph changed during checksum verification" 409))))))))
+
 (defn- handle-sync-checksum-diagnostics
   [^js self request]
   (let [graph-id (graph-id-from-request request)]
@@ -1339,6 +1372,9 @@
 
     :sync/pull
     (handle-sync-pull self request url)
+
+    :sync/checksum-verify
+    (handle-checksum-verify self request)
 
     :sync/checksum-diagnostics
     (handle-sync-checksum-diagnostics self request)
