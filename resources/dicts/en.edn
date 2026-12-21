@@ -256,6 +256,7 @@
  :cmdk.action/create "Create"
  :cmdk.action/filter "Filter"
  :cmdk.action/open "Open"
+ :cmdk.action/open-in-new-tab "New tab"
  :cmdk.action/open-in-sidebar "Open in sidebar"
  :cmdk.action/search "Search"
  :cmdk.action/trigger "Trigger"

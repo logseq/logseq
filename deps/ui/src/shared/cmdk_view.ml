@@ -349,6 +349,10 @@ let shortcut_slot svs (item_sig : S.item Signal.signal) : t =
            item_sig
        ])
 
+let click_item st ~mod_key ~shift item =
+  let destination = if mod_key then `Tab else if shift then `Sidebar else `Current in
+  S.run_item ~destination st item
+
 (* data-item-index / data-item-key drive the delegated click +
    mousemove dispatch; [data-cmdk-item][data-hoverable][data-highlighted]
    [data-kb-highlighted] is the lui-overlay.css row contract (and the
@@ -389,11 +393,9 @@ let item_row svs (st : S.t) (item_sig : S.item Signal.signal) : t =
          Ui_components.cmdk_item_row ~key:"item"
            ~on_press_detail:(function
              | detail when (S.get st).open_ ->
-                 let item = Signal.get item_sig in
-                 if detail.modifiers land 2 <> 0 then begin
-                   S.set_hl st item.S.idx true;
-                   S.run_highlighted_sidebar st
-                 end else S.run_item st item
+                 let primary = if svs.Svs.is_mac () then 4 else 1 in
+                 click_item st ~mod_key:(detail.modifiers land primary <> 0)
+                   ~shift:(detail.modifiers land 2 <> 0) (Signal.get item_sig)
              | _ -> ())
            ~data_attrs:(reactive row_data_attrs item_sig)
            ~background:
@@ -670,15 +672,11 @@ let hint_button svs label keys on_press =
         (text ~key:"t" ~style_class:"cp__cmdk-hint-label" ~value:label [])
     ; hint_shortcut svs keys ]
 
-(* cljs tip: random per mount between "Press / to filter search
-   results" and "Press ⌘⏎ to open search in the sidebar"; clear-filter
-   tip while a filter is active. The {1} slot renders as a kbd
-   shortcut. *)
 let tip_el svs (filtered, tip) =
   let key, keys, combo =
     if filtered then ("cmdk.tip/clear-filter", [ "esc" ], false)
     else if tip = 0 then ("cmdk.tip/filter-results", [ "/" ], false)
-    else ("cmdk.tip/open-sidebar", [ "mod"; "return" ], true)
+    else ("cmdk.tip/open-sidebar", [ "mod"; "shift"; "return" ], true)
   in
   let text_ = svs.Svs.i18n key in
   let parts = String.split_on_char '{' text_ in
@@ -720,14 +718,15 @@ let action_hints svs st action =
     | Some action -> (
         match action with
         | `open_, has_ref ->
-            [ primary "cmdk.action/open"
-            ; hint_button svs
-                (svs.Svs.i18n "cmdk.action/open-in-sidebar")
-                [ "shift"; "return" ]
-                (fun () -> S.run_highlighted_sidebar st)
-            ]
+            [ primary "cmdk.action/open" ]
             @ (if has_ref then
-                 [ hint_button svs (svs.Svs.i18n "cmdk.action/copy-ref")
+                 [ hint_button svs (svs.Svs.i18n "cmdk.action/open-in-new-tab")
+                     [ "mod"; "return" ]
+                     (fun () -> S.run_highlighted ~destination:`Tab st)
+                 ; hint_button svs (svs.Svs.i18n "cmdk.action/open-in-sidebar")
+                     [ "alt"; "return" ]
+                     (fun () -> S.run_highlighted ~destination:`Sidebar st)
+                 ; hint_button svs (svs.Svs.i18n "cmdk.action/copy-ref")
                      [ "mod"; "c" ]
                      (fun () -> ignore (S.copy_highlighted_ref st)) ]
                else [])
@@ -861,17 +860,14 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
         else S.move_hl st (-1);
         { Svs.prevent = true; stop = true }
     | "Enter" ->
-        (* cljs consume-open-search-sidebar-keydown! binds mod+enter
-           before the highlighted-item action *)
         let press_filter_close =
           v.S.sidebar && not mod_key
           && Option.exists (fun el ->
             el.Ui_services.closest ".cp__cmdk-search-only-clear" <> None)
             (Ui_services.dom_active_element ()) in
-        if mod_key then
-          S.open_search_sidebar st
-        else if ev.Svs.alt && not ev.Svs.shift then S.run_highlighted_tab st
-        else if ev.Svs.shift then S.run_highlighted_sidebar st
+        if mod_key && ev.Svs.shift then S.open_search_sidebar st
+        else if mod_key then S.run_highlighted ~destination:`Tab st
+        else if ev.Svs.alt then S.run_highlighted ~destination:`Sidebar st
         else S.run_highlighted st;
         (* Master runs the result action and allows the focused button's
            default press to clear the filter. *)
@@ -951,11 +947,7 @@ let handle_click st (ev : Svs.click_ev) =
              (fun (it : S.item) -> it.S.ikey = key)
              (Array.to_list (S.flat_items v))
          with
-         | Some it ->
-             if ev.Svs.shift then begin
-               S.set_hl st it.S.idx true;
-               S.run_highlighted_sidebar st
-             end else S.run_item st it
+         | Some it -> click_item st ~mod_key:ev.Svs.mod_key ~shift:ev.Svs.shift it
          | None -> ())
     | None -> ())
 

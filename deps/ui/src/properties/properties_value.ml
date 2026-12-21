@@ -1954,6 +1954,19 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
   in
   let label = if display = "" then I18n.t "ui/empty" else display in
   let icon_only = positioned && not bottom_pill && (not many || display = "") && Option.is_some icon_id in
+  let inline_status =
+    icon_only && ident = "logseq.property/status" && not table_view && display <> "" in
+  let interaction =
+    if not inline_status then property_button_hover ~icon_only ~empty:(display = "")
+    else
+      let module P = Ui_components.Prop in
+      let inset = max 0 ((24 - int_of_float icon_size) / 2) in
+      (* Let the hit area extend into the row gap without padding the glyph. *)
+      [ P.min_width 24; P.margin_left (-inset); P.margin_right (-inset)
+      ; P.hover_background "transparent"; P.pressed_background "transparent" ]
+      @ (match Option.bind icon_id Icons.status_colors with
+         | None -> [P.hover_foreground Ui_theme.application_foreground]
+         | Some (rest, hover) -> [P.foreground rest; P.hover_foreground hover]) in
   let show_text = display <> "" &&
     not (positioned && Option.is_some icon_id) in
   let height = if bottom_pill then 20 else 24 in
@@ -2046,7 +2059,7 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
   (column ~gap:0 ~grow:1.0
      [ Ui_components.with_props
          ([ Ui_components.Prop.font_weight 400; Ui_components.Prop.line_height "20px" ]
-          @ property_button_hover ~icon_only ~empty:(display = ""))
+          @ interaction)
          (Ui_components.button ~text:"" ~variant:`ghost ~label
             ~accessibility_identifier:anchor_id
             ?height:(if many then None else Some height) ~min_height:height
@@ -2061,7 +2074,11 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
                   @ (if positioned && Option.is_some (closed_value_icon_id item) then []
                      else [text ~value:(D.value_display item) []]))
                   (List.mapi (fun index item -> index, item) (D.value_elems value))
-              else (match icon_id with None -> [] | Some id -> [ Icons.icon ~size:icon_size id ])
+              else (match icon_id with
+                | None -> []
+                | Some id when inline_status ->
+                    [icon ~name:(Icons.app_ref_of_id id) ~point_size:(int_of_float icon_size) []]
+                | Some id -> [Icons.icon ~size:icon_size id])
                 @ if show_text then [ text ~value:display [] ] else []) ])
      ])))
 

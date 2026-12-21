@@ -27,7 +27,7 @@ let leading_controls_width = 64
 
 (* ---- native topbar (web .cp__header parity) ----
 
-   Single ~48px row: leading group [sidebar toggle, search]; trailing
+   Single ~48px row: leading group [sidebar toggle, search], workspace tabs, trailing
    group [rtc, home, back/forward, page-menu dots, right-sidebar toggle].
    The native `toolbar` kind renders in-canvas — two stacked placement
    toolbars produced doubled bars/borders — so one plain row is the
@@ -171,20 +171,22 @@ let graph_transfer ~download (ms : Model.t Signal.signal) : t =
 let leading_controls () =
   [ left_menu_btn (); search_btn () ]
 
-(* The header lives inside the center pane like web. Keep its leading
-   controls fixed at the window corner so they do not slide while the
-   left dock animates; reserve their width in the center header only
-   when the dock is closed and the center pane starts at x=0. *)
+(* Keep the search control fixed. Only a docked sidebar pushes tabs
+   beyond it. The narrow overlay does not occupy header space. *)
 let leading_spacer (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun context ->
+  let st = Sidebar_state.ensure ms in
   let inset = Host.titlebar_left_signal
     ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
-  (Ui_parts.int_prop Lui_protocol.WidthValue
-    ~value:(reactive
-       (fun (m : Model.t) inset ->
-          leading_controls_width + if m.left_sidebar_open then 0 else inset)
-       ms inset)
-    (spacer ~key:"head-leading" ~height:header_height ~min_height:header_height [])))
+  let reserved (m : Model.t) left width viewport =
+    let controls = left + leading_controls_width in
+    if Sidebar_state.left_docked m.left_sidebar_open viewport then
+      max controls (Float.to_int (Float.round width))
+    else controls in
+  Ui_parts.int_prop Lui_protocol.WidthValue
+    ~value:(reactive reserved ms inset (Signal.value st.Sidebar_state.left_width)
+      (Signal.value st.Sidebar_state.viewport_w))
+    (box ~key:"head-leading" ~shrink:0. ~height:header_height ~min_height:header_height []))
 
 let leading_overlay inset : t =
  Lui_elements.scoped (fun context ->
@@ -255,14 +257,15 @@ let local_graph_sync_button (ms : Model.t Signal.signal) : t =
       | _ -> hidden) local_repo auth)
 
 let topbar (ms : Model.t Signal.signal) : t =
- Lui_elements.scoped (fun context ->
-  (row ~key:"head" ~accessibility_identifier:"head"
+  row ~key:"head" ~accessibility_identifier:"head"
       ~style_class:"cp__header" ~cross:`center ~main:`space_between
       ~height:header_height ~min_height:header_height
       ~data_attrs:[ ("data-window-titlebar", "true") ]
       [ leading_spacer ms
+      ; row ~key:"head-tabs" ~width:0 ~main:`start ~grow:1. ~shrink:1. ~min_width:0 ~cross:`center
+          [ Layout_view.main_tab_strip (Layout_state.ensure ms) ]
       ; Ui_components.with_props [Ui_components.Prop.overflow `hidden;Ui_components.Prop.padding_right 6]
-          (row ~key:"head-acts" ~cross:`center ~grow:1. ~min_width:0 ~main:`end_
+          (row ~key:"head-acts" ~cross:`center ~shrink:0. ~min_width:0 ~main:`end_
             ~style_class:"cp__header-r"
             [ Collaborators.widget ms
             ; graph_transfer ~download:true ms
@@ -274,7 +277,7 @@ let topbar (ms : Model.t Signal.signal) : t =
             ; Settings_server_view.server_indicator ()
             ; Left_sidebar_view.plugins_toolbar ms
             ; dots_btn
-            ; right_toggle_btn ms ]) ]))
+            ; right_toggle_btn ms ]) ]
 
 let performance_bar_height = 29
 
@@ -407,10 +410,7 @@ let left_sidebar (ms : Model.t Signal.signal) : t =
        ~min_width:(reactive Sidebar_state.left_inner_width (Signal.value st.Sidebar_state.left_width) viewport)
        ~max_width:(reactive Sidebar_state.left_inner_width (Signal.value st.Sidebar_state.left_width) viewport)
        ~background:"var(--left-sidebar-bg-color)" ~style_class:"left-sidebar-inner as-container"
-       [row ~key:"ls-top" ~height:48 ~min_height:48 ~cross:`center
-          ~style_class:"left-sidebar-top"
-          ~data_attrs:[ ("data-window-titlebar", "true") ]
-          [ spacer ~key:"sidebar-leading" [] ]
+       [box ~key:"ls-top" ~style_class:"left-sidebar-top" ~height:header_height ~min_height:header_height []
        ; column ~key:"ls-wrap" ~grow:1. ~min_height:0 ~margin_top:4
           [column ~key:"ls-head" ~gap:4 ~margin_bottom:4 ~style_class:"sidebar-header-container"
              [Left_sidebar_view.graphs_selector st ms;Left_sidebar_view.nav_group ms st];
@@ -543,7 +543,7 @@ let detail_column (ms : Model.t Signal.signal) : t =
             document events through this extension node *)
          Logseq_el.carrier
        ; hidden_chrome ms
-       ; topbar ms
+       ; box ~key:"head-space" ~height:header_height ~min_height:header_height []
        ; reactive ~equal:(fun a b -> uploading a = uploading b)
            (fun transfer ->
              if uploading transfer then
@@ -662,6 +662,19 @@ let shell_contents (ms : Model.t Signal.signal) : t =
   let toolbar_left =
     Logseq_el.own context (Signal.map (fun left -> left + leading_controls_width) inset) in
   let pdf = Pdf.container_el ~key:"asc" ~id:"app-single-container" ~toolbar_left in
+  let workspace () =
+    let panes = Ui_components.with_props [Ui_components.Prop.position `relative]
+      (column ~key:"workspace" ~grow:1. ~min_width:0 ~min_height:0
+        [ left_split ms st (detail_column ms)
+        ; Ui_components.with_props
+            [ Ui_components.Prop.position `absolute
+            ; Ui_components.Prop.inset_top 0.
+            ; Ui_components.Prop.inset_left 0.
+            ; Ui_components.Prop.inset_right 0.
+            ; Ui_components.Prop.z_index 2 ]
+            (topbar ms) ]) in
+    right_split ms st panes (right_sidebar ms)
+  in
   (stack ~key:"shell-content"
     [ leading_overlay inset
     ; Ui_components.with_props [Ui_components.Prop.width_viewport 1.;Ui_components.Prop.height_viewport 1.]
@@ -670,11 +683,11 @@ let shell_contents (ms : Model.t Signal.signal) : t =
                (if Pdf.popout_mode () then
                   [pdf;
                    if_ ~test:(reactive (fun asset -> asset = None) (Pdf.asset_signal context))
-                     (right_split ms st (left_split ms st (detail_column ms)) (right_sidebar ms));
+                     (workspace ());
                    Host_metrics.panel ()]
                 else
                   [pdf;
-                   right_split ms st (left_split ms st (detail_column ms)) (right_sidebar ms);
+                   workspace ();
                    Host_metrics.panel ()])
            ; performance_bar () ])
     ; overlays ms

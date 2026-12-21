@@ -231,6 +231,7 @@
  :cmdk.action/create "建立"
  :cmdk.action/filter "篩選"
  :cmdk.action/open "開啟"
+ :cmdk.action/open-in-new-tab "在新分頁開啟"
  :cmdk.action/open-in-sidebar "在側邊欄開啟"
  :cmdk.action/search "搜尋"
  :cmdk.action/trigger "觸發"

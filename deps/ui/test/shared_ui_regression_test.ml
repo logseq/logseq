@@ -4872,6 +4872,23 @@ let run_views ~registry ~profile ~finish =
           Wire.kw "value",Wire.Nil])) in
     check_icon_hover node;
     ignore (Lui_app.dispose node.S.app);
+    let status = Wire.kw "logseq.property/status" in
+    let todo = Wire.Map [Wire.kw "db/id", Wire.Int 80; Wire.kw "block/title", Wire.String "Todo";
+      Wire.kw "logseq.property/icon", Wire.Map [Wire.kw "id", Wire.String "todo"]] in
+    let task = mount (fun _ -> Properties_value.view ~positioned:true ~hover:None ctx
+      (Wire.Map [Wire.kw "property-id", status;
+        Wire.kw "property", Wire.Map [Wire.kw "db/ident", status;
+          Wire.kw "logseq.property/type", Wire.kw "default";
+          Wire.kw "property/closed-values", Wire.Array [todo]];
+        Wire.kw "value", todo])) in
+    let trigger = List.find (fun n -> n.M.kind = "button") (nodes task) in
+    check "Inline task status highlights the glyph without painting the hit area"
+      (M.string_prop trigger "hover-background" = Some "transparent"
+       && M.string_prop trigger "hover-foreground" = Some "var(--lx-gray-12, var(--rx-gray-12))"
+       && M.string_prop trigger "accessibility-label" = Some "Todo"
+       && Hashtbl.find_opt trigger.M.props "min-width" = Some (P.IntValue 24)
+       && Hashtbl.find_opt trigger.M.props "min-height" = Some (P.IntValue 24));
+    ignore (Lui_app.dispose task.S.app);
     List.iter (fun (positioned,many,icon) ->
       let value=Wire.Map ([Wire.kw "db/id",Wire.Int 80;Wire.kw "block/title",Wire.String "High"]
         @ if icon then [Wire.kw "logseq.property/icon",Wire.Map
@@ -7207,6 +7224,7 @@ let run_views ~registry ~profile ~finish =
     ; create_class_op = (fun title -> record_effect ("tag:" ^ title); Wire.Nil)
     ; nav_hash = (fun hash -> record_effect hash; hash)
     ; sidebar_open_uuid = (fun uuid -> record_effect ("sidebar:" ^ uuid))
+    ; layout_open_tab_uuid = (fun uuid -> record_effect ("tab:" ^ uuid))
     ; toggle_left_sidebar = (fun () -> record_effect "toggle-sidebar")
     ; editor_ready = (fun () -> true)
     ; selected_uuids = (fun () -> ["moving-block"])
@@ -7446,23 +7464,34 @@ let run_views ~registry ~profile ~finish =
     check "Reopening the palette cancels pending Escape body focus"
       ((Cmdk_state.get search_st).open_
        && Stub_dom.get_field document "activeElement" == input)) in
-  List.iter (fun (action, shift, expected) ->
-    select [item 0 action] 0;
+  List.iter (fun (action, mod_key, shift, expected) ->
+    select [item 0 action; item 1 (Open_page "other")] 1;
     Cmdk_view.handle_click footer_st
-      {search_button=false; inside_modal=true; item_key=Some "0"; shift};
-    check "Document capture preserves pointer navigation modifiers"
+      {search_button=false; inside_modal=true; mod_key; item_key=Some "0"; shift};
+    check "Document click opens the clicked result regardless of keyboard highlight"
       (!footer_effects = [expected] && not (Cmdk_state.get footer_st).open_))
-    [Open_page "first-page", true, "sidebar:first-page";
-     Open_block "first-block", true, "sidebar:first-block";
-     Open_page "first-page", false, "#/page/first-page"];
+    [Open_page "first-page", true, false, "tab:first-page";
+     Open_block "first-block", true, false, "tab:first-block";
+     Open_page "first-page", false, true, "sidebar:first-page";
+     Open_block "first-block", false, true, "sidebar:first-block";
+     Open_page "first-page", false, false, "#/page/first-page"];
+  List.iter (fun (meta, alt, expected) ->
+    select pages 1;
+    let answer = Cmdk_view.handle_keydown footer_st
+      {key="Enter"; meta; ctrl=false; shift=false; alt; composing=false; query_text_selected=false} in
+    check "Enter uses the requested destination for the highlighted search result"
+      (answer.prevent && answer.stop && !footer_effects=[expected]
+       && not (Cmdk_state.get footer_st).open_))
+    [true, false, "tab:second-page"; false, true, "sidebar:second-page";
+     false, false, "#/page/second-page"];
   select [] (-1);
   Cmdk_view.handle_click footer_st
-    {search_button=false; inside_modal=true; item_key=Some "0"; shift=true};
+    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "0"; shift=true};
   check "An empty palette cannot dispatch a stale pointer result"
     (!footer_effects=[] && (Cmdk_state.get footer_st).open_);
   select pages 0;
   Cmdk_view.handle_click footer_st
-    {search_button=false; inside_modal=true; item_key=Some "absent"; shift=true};
+    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "absent"; shift=true};
   check "Unknown document result keys do not navigate"
     (!footer_effects=[] && (Cmdk_state.get footer_st).open_);
   List.iter (fun (action, modifiers, expected) ->
@@ -7476,14 +7505,16 @@ let run_views ~registry ~profile ~finish =
         (M.string_prop node "data-attrs")) (nodes pointer) in
     S.dispatch pointer (P.PressDetail (target.M.id,
       {x=0.;y=0.;modifiers;button=0;target_class=""}));
-    check "cmdk pointer activation respects Shift without changing command actions"
+    check "Result presses respect navigation modifiers without changing commands"
       (List.mem expected !footer_effects && not (Cmdk_state.get footer_st).open_);
     let effects = !footer_effects in
     S.press pointer target.M.id;
     check "the following plain press cannot replay a closed cmdk result"
       (!footer_effects = effects);
     ignore (Lui_app.dispose pointer.S.app))
-    [Open_page "first-page", 2, "sidebar:first-page";
+    [Open_page "first-page", 4, "tab:first-page";
+     Open_block "first-block", 4, "tab:first-block";
+     Open_page "first-page", 2, "sidebar:first-page";
      Open_page "first-page", 0, "#/page/first-page";
      Run "ui/toggle-left-sidebar", 2, "toggle-sidebar"];
   select [item 0 (Open_page "first-page"); item 1 (Create_page "New page")] 1;
@@ -7510,6 +7541,10 @@ let run_views ~registry ~profile ~finish =
     (!footer_effects = ["moving-block->second-page"]
      && not (Cmdk_state.get footer_st).open_);
   List.iter (fun action ->
+    select [item 0 action] 0;
+    press_footer "cmdk.action/open-in-new-tab";
+    check "footer opens the selected page or block in a new tab once"
+      (!footer_effects = ["tab:sidebar-target"] && not (Cmdk_state.get footer_st).open_);
     select [item 0 action] 0;
     press_footer "cmdk.action/open-in-sidebar";
     check "footer sidebar action opens the selected page or block once"

@@ -773,6 +773,16 @@ let portable_chrome_items () =
           (Plugin_runner.chrome plugin.runner) @ result
     | Some _ | None -> result) command_plugins []
 
+(* Use the same partition for the header, overflow actions and popup
+   anchors. Keep registration order within each plugin. *)
+let toolbar_groups () =
+  let items = portable_chrome_items ()
+    |> List.filter (fun item ->
+        Plugin_protocol.chrome_kind_of item.chrome_descriptor = Plugin_protocol.Chrome_toolbar)
+    |> List.stable_sort (fun a b -> String.compare a.chrome_plugin_id b.chrome_plugin_id) in
+  let limit = 7 in
+  List.take limit items, List.drop limit items
+
 let chrome_instance id =
   match Hashtbl.find_opt command_plugins id with
   | Some slot -> (
@@ -913,33 +923,15 @@ let toggle_popup ?chrome_key id =
        | _ -> ())
 
 let popup_anchor_target id chrome_key =
-  (* the toolbar button that opened the popup when known; otherwise the
-     plugin's first toolbar contribution — popup plugins realistically
-     always have one *)
-  let key =
+  let visible, _ = toolbar_groups () in
+  let matches item =
+    item.chrome_plugin_id = id &&
     match chrome_key with
-    | Some key -> Some key
-    | None -> (
-        match Hashtbl.find_opt command_plugins id with
-        | Some slot -> (
-            match !slot with
-            | Some plugin ->
-                Plugin_runner.chrome plugin.runner
-                |> List.filter_map (fun descriptor ->
-                  if Plugin_protocol.chrome_kind_of descriptor = Plugin_protocol.Chrome_toolbar
-                  then Some (Plugin_protocol.chrome_key descriptor) else None)
-                |> (fun keys -> (match keys with key :: _ -> Some key | [] -> None))
-            | None -> None)
-        | None -> None) in
-  match key with
-  | Some key -> Some ("plugin-toolbar-" ^ id ^ "-" ^ key)
-  | None ->
-      (* a plugin without a toolbar contribution anchors to the
-         plugins-manager button — always present in the topbar — so the
-         popup stays a dismissible anchored popover instead of
-         degrading to a modal cover *)
-      Some "plugin-toolbar-plugins-manager"
-
+    | None -> true
+    | Some key -> Plugin_protocol.chrome_key item.chrome_descriptor = key in
+  match List.find_opt matches visible with
+  | Some item -> Some ("plugin-toolbar-" ^ id ^ "-" ^ Plugin_protocol.chrome_key item.chrome_descriptor)
+  | None -> Some "plugin-toolbar-plugins-manager"
 
 let invoke_chrome_toolbar_now ~id ~key =
   match Plugin_protocol.plugin_id id with

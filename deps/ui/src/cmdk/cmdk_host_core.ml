@@ -171,6 +171,7 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
                 h.click
                   { search_button =
                       el.Ui_services.closest "#search-button" <> None
+                  ; mod_key = (if env.is_mac () then ev.Ui_services.meta else ev.Ui_services.ctrl)
                   ; shift = ev.Ui_services.shift
                   ; inside_modal =
                       el.Ui_services.closest root <> None

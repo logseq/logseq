@@ -30,5 +30,6 @@ val icon :
 val raw : ?size:float -> ?cls:string -> string -> Lui_elements.t
 val font : string -> Lui_elements.t
 val extension_icons : (string * string) list
+val status_colors : string -> (string * string) option
 val status_icons : (string * string) list
 val priority_icons : (string * string) list

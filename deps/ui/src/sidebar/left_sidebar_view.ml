@@ -68,13 +68,6 @@ let icon_ ?key ?(cls = "") ?(size = 16) ?(attrs = []) ?transition name =
 
 (* Popovers own outside dismissal, Escape and focus return through their
    shared layer lifecycle. Sidebar state only handles the dismiss action. *)
-let menu_box ~key ~at ?min_width ~extra_cls ~dismiss children =
-  Ui_components.menu_surface (popover ~key ~target:(let x, y = at in At (x, y)) ~role:`menu ?min_width ~on_dismiss:dismiss
-    ~data_attrs:["data-app-menu", "true"]
-    ~transition:Ui_components.popover_transition
-    ~style_class:("ui__dropdown-menu-content" ^ extra_cls)
-    children)
-
 (* combo shortcut inside a menu item (ui/dropdown-shortcut):
    .shui-shortcut-combo.shui-shortcut-glow > kbd*, pushed to the row end
    (cljs ml-auto pl-2) *)
@@ -145,16 +138,12 @@ let plugins_menu st =
   let owner =
     (Signal.signal_owner (Signal.value st.Sidebar_state.open_menu))
   in
-  let extra_item key label icn f =
-    Ui_parts.pressable
-      ~on_press:(fun _ ->
-        Sidebar_state.close_menu st;
-        f ())
-      (row ~key:("pm-x-" ^ key) ~cross:`center ~gap:4
-         ~style_class:"ui__dropdown-menu-item"
-         ~data_attrs:[ ("role", "menuitem") ]
-         [ icon_ icn; text ~value:label [] ])
-  in
+  let action identifier label glyph run =
+    Ui_components.menu_item ~key:identifier ~accessibility_identifier:identifier
+      ~style_class:"ui__dropdown-menu-item" ~gap:8 ~height:32
+      ~on_press:(fun _ -> Sidebar_state.close_menu st; run ())
+      [box ~width:16 ~cross:`center [glyph]; text ~value:label []] in
+  let extra_item key label icn = action ("pm-x-" ^ key) label (icon_ icn) in
   let pinned = Plugin_host.pinned () in
   let item_row (it : Plugin_host.ui_item) =
     let key = Plugin_host.jstr it.it_opts "key" in
@@ -178,17 +167,34 @@ let plugins_menu st =
              ]
          ])
   in
+  let overflow_item item =
+    let descriptor = item.Plugin_host.chrome_descriptor in
+    let id = item.chrome_plugin_id and key = Plugin_protocol.chrome_key descriptor in
+    let identifier = "plugin-overflow-" ^ id ^ "-" ^ key in
+    let glyph = match Plugin_protocol.chrome_text_of descriptor with
+      | Some value -> text ~value []
+      | None ->
+          let name = Option.value (Plugin_protocol.chrome_icon_of descriptor) ~default:"puzzle" in
+          icon ~point_size:16 ~name:(if Plugin_protocol.chrome_flip_of descriptor
+            then Icons.name_ref_flip_h name else Icons.name_ref name) [] in
+    action identifier (Plugin_protocol.chrome_label_of descriptor) glyph
+      (fun () -> Plugin_host.invoke_chrome_toolbar_click ~id ~key) in
   box ~key:"plugins-menu"
-    [ menu_box ~key:"menu-box" ~extra_cls:"toolbar-plugins-manager-content"
-        ~min_width:200 ~dismiss:(fun _ -> Sidebar_state.close_menu st)
-        (* cljs anchors right:16px; ~at is left-edge so place it at
-           viewport-right - 16 - min-width (the positioner clamps wider
-           content against the right edge the same way right:16 did) *)
-        ~at:(Ui_services.dom_viewport_width () -. 216., 64.)
+    [ Ui_components.menu_surface (popover ~key:"menu-box" ~role:`menu
+        ~target:(Anchor { source = Target "plugin-toolbar-plugins-manager";
+                          side = `below; align = `end_; offset = 4.; align_offset = 0. })
+        ~style_class:"ui__dropdown-menu-content toolbar-plugins-manager-content"
+        ~data_attrs:["data-app-menu", "true"]
+        ~transition:Ui_components.popover_transition
+        ~min_width:200 ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)
         (reactive
            (fun _dirty ->
+             let _, overflow = Plugin_host.toolbar_groups () in
              column ~key:"pm-body"
-               (List.map item_row (Plugin_host.toolbar_items ())))
+               ((if overflow = [] then [] else
+                   [scroll ~orientation:`vertical ~max_height:320
+                      [column (List.map overflow_item overflow)]])
+                @ List.map item_row (Plugin_host.toolbar_items ())))
            (Plugin_host.dirty_value owner)
         :: [ extra_item "plugins" (t "nav/plugins") "apps"
                (fun () -> Dialogs_state.open_ "plugins")
@@ -196,7 +202,7 @@ let plugins_menu st =
                (fun () -> Dialogs_state.open_ "plugins")
            ; extra_item "settings" (t "nav/settings") "adjustments"
                (fun () -> Sidebar_state.open_dialog "settings")
-           ])
+           ]))
     ]
 
 (* cljs left_sidebar.cljs x-menu-content: dropdown at the pointer with
@@ -842,42 +848,6 @@ let sidebar_page_key (p : Model.page) =
   , Model.navigation_title p
   , Model.page_node_icon p )
 
-(* The native caret and list share a clock. Start a reversal at the
-   displayed position so repeated clicks never jump to the other end. *)
-let disclosure_progress (ctx : Lui_ui.ui_context) collapsed =
-  let target closed = if closed then 0. else 1. in
-  let progress = Signal.state ctx.ui_scheduler (target (Signal.get collapsed)) in
-  let timer = ref None in
-  let cancel () =
-    Option.iter Ui_services.timers_clear_timeout !timer;
-    timer := None in
-  let animate closed =
-    cancel ();
-    let from = Runtime.signal_get progress and goal = target closed in
-    let start = Ui_services.time_now () in
-    let duration = 150. *. abs_float (goal -. from) in
-    let rec tick () =
-      let elapsed = Ui_services.time_now () -. start in
-      if elapsed >= duration || Ui_services.env_reduced_motion () then begin
-        timer := None;
-        Signal.set progress goal
-      end else begin
-        (* CSS ease, cubic-bezier(.25, .1, .25, 1). *)
-        let time = elapsed /. duration in
-        let rec solve lo hi steps =
-          let u = (lo +. hi) /. 2. in
-          let x = u *. (0.75 +. u *. (u -. 0.75)) in
-          if steps = 0 then u *. (0.3 +. u *. (2.4 -. 1.7 *. u))
-          else if x < time then solve u hi (steps - 1)
-          else solve lo u (steps - 1) in
-        Signal.set progress (from +. (goal -. from) *. solve 0. 1. 12);
-        timer := Some (Ui_services.timers_timeout (fun () -> tick (); Runtime.flush ()) 16)
-      end in
-    tick () in
-  ignore (Signal.own ctx.ui_scope (Signal.subscribe ~emit_initial:false collapsed animate));
-  Signal.on_dispose ctx.ui_scope cancel;
-  Signal.value progress
-
 let disclosure_triangle progress =
   let angle = progress *. Float.pi /. 2. in
   let c = cos angle and s = sin angle in
@@ -927,7 +897,8 @@ let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_c
          (box ~key:(key ^ "-bd") ~inert:(reactive Fun.id collapsed)
             [ box ~min_width:0 ~min_height:0 contents ]))
     else
-      let progress = disclosure_progress ctx collapsed in
+      let progress = Ui_effect.transition_progress ctx ~duration_ms:150
+        ~target:(fun closed -> if closed then 0. else 1.) collapsed in
       let height pages fraction =
         let full = match pages with
           | [] -> 28
@@ -1004,13 +975,7 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
     (fun _dirty ->
       (* portable chrome: one toolbar button per contribution, press
          fires the owning plugin's registered callback *)
-      let portable_toolbar =
-        List.filter
-          (fun item ->
-            Plugin_protocol.chrome_kind_of item.Plugin_host.chrome_descriptor
-            = Plugin_protocol.Chrome_toolbar)
-          (Plugin_host.portable_chrome_items ())
-      in
+      let portable_toolbar, _ = Plugin_host.toolbar_groups () in
       match
         ( Plugin_host.toolbar_items () <> []
         , Plugin_host.has_installed_plugins ()
@@ -1032,7 +997,7 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
           let chrome_icon_button ~key ~icon_name ?(flip = false) ~label ?owner on_press =
             let identifier = chrome_identifier ~key ?owner () in
             Ui_components.chrome_button
-              (Ui_components.icon_button ~key ~label
+              (Ui_components.icon_button ~key:identifier ~label
                  ~icon:(if flip then Icons.name_ref_flip_h icon_name else Icons.name_ref icon_name)
                  ~variant:`ghost ~size:`icon ~width:32 ~height:32
                  ~padding:4 ~corner_radius:6
@@ -1045,7 +1010,7 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
           let chrome_text_button ~key ~glyph ~label ?owner on_press =
             let identifier = chrome_identifier ~key ?owner () in
             Ui_components.chrome_button
-              (Ui_components.button ~key ~text:glyph ~label
+              (Ui_components.button ~key:identifier ~text:glyph ~label
                  ~variant:`ghost ~width:32 ~height:32
                  ~padding:4 ~corner_radius:6
                  ~main:`center ~cross:`center
