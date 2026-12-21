@@ -800,7 +800,7 @@ let () =
     let* () = Fixtures.new_logseq_page env in
     let* () = Util.goto_journals env in
     let* _ =
-      Pw.wait_for env "#journals .journal-item .ls-page-blocks"
+      Pw.wait_for env "#journals .page-blocks-inner .ls-page-blocks"
     in
     let* () = B.open_last_block env in
     let* () = indent_into_collapsed_block_while_editing env in
@@ -843,7 +843,7 @@ let () =
     let* () = Util.move_cursor_to_end env in
     let* () = Keyboard.enter_in_editor env in
     let* () = K.tab env in
-    let* () = Util.type_in_editor env "new child" in
+    let* () = Keyboard.type_in_editor env "new child" in
     let* _ =
       assert_expanded_parent env "collapsed parent" "hidden child"
     in
@@ -1411,10 +1411,29 @@ let () =
     let x = Playwright.box_x title and y = middle title in
     let* () = drag ~margin:false (x +. Playwright.box_width title -. 1.) y x y in
     let* () = check first 0 in
+    let check_browser_menu selector expected =
+      let* () = Pw.eval_js env
+        "document.addEventListener('contextmenu', event => { window.selectionMenuEvent = event; }, \
+         {capture: true, once: true})" in
+      let* () = Pw.click_right env selector in
+      let* allowed = Pw.eval_js env
+        "(() => { const event = window.selectionMenuEvent; delete window.selectionMenuEvent; \
+         return !event.defaultPrevented; })()" in
+      Fest.deep_equal allowed true Fest.expect;
+      let* text = Pw.eval_js env "window.getSelection().toString()" in
+      Fest.deep_equal text expected Fest.expect;
+      Js.Promise.resolve ()
+    in
+    let* () = check_browser_menu (block_q first ^ " .block-title-wrap") first in
     let* () = drag ~margin:false (x +. 2.) y (x +. 22.) (middle tail) in
     let* () = check "" 3 in
     let* () = Pw.click env (block_q last ^ " .block-title-wrap") in
     let* _ = Assert.is_visible env ".block-editor" in
+    let text_run = ".block-editor .ed-r:not(.ed-pad)" in
+    let* run = box text_run in
+    let x = Playwright.box_x run and y = middle run in
+    let* () = drag ~margin:false (x +. 1.) y (x +. Playwright.box_width run -. 1.) y in
+    let* () = check_browser_menu text_run last in
     let* () = Util.exit_edit env in
     Fixtures.validate_graph env)
 
