@@ -246,7 +246,7 @@ val editor_start_pos : int option ref
 val clear_editor_start_pos : unit -> unit
 val note_editor_start_pos_from_arrow : int -> unit
 val history_editing : editing -> Wire.t
-val history_cursor : unit -> Wire.t
+val history_cursor : ?scope:string -> unit -> Wire.t
 val history_input_before : Wire.t option ref
 val record_history_start : ?force:bool -> editing -> unit
 val consume_history_before_editing : editing -> Wire.t

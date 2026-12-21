@@ -1247,6 +1247,30 @@ let outline_rows ~scope =
         Outliner_projection.rows projection in
   Some (List.filter_map (function Outliner_projection.Block row -> Some row | _ -> None) rows)
 
+(* Structural edits are sent while the editor is still mounted at the
+   origin. Redo must restore the destination, including the link's own
+   nested scope when moving an embed root. *)
+let move_history_opts ~scope ~destination ~original ~owner opts =
+  if destination = owner then Ops.current_history_opts opts
+  else
+    let scope =
+      if scope = owner then destination
+      else
+        let link = Option.get (S.find_in (S.blocks_in_scope owner) original) in
+        Outliner_projection.embedded_scope ~scope:destination link in
+    let before, _ = S.consume_history_before () in
+    Ops.history_opts ~opts ~before ~after:(S.history_cursor ~scope ()) ()
+
+(* Some moves are resolved by the worker against siblings on a different
+   page. After refresh, only a unique occurrence can disambiguate a missing
+   target, both for the original move and for history replay. *)
+let visible_scope ~scope ~matches ~target =
+  Option.bind (outline_rows ~scope) (fun rows ->
+    let candidates = List.filter matches rows in
+    match List.find_opt target candidates, candidates with
+    | Some row, _ | None, [row] -> Some row.Outliner_projection.scope
+    | _ -> None)
+
 (* Follow a moved row only while the original editor or selection still owns
    it. Check the refreshed outline because a rejected or no-op move stays put. *)
 let follow_move ~scope ~destination ~original ~owner uuid =
@@ -1254,24 +1278,20 @@ let follow_move ~scope ~destination ~original ~owner uuid =
   let outline = S.selection_owner_scope scope in
   fun () ->
     if destination <> owner || scope <> outline then begin
-      let moved_scope = Option.bind (outline_rows ~scope:outline) (fun rows ->
-        let matches row =
-          let block = row.Outliner_projection.block in
-          Model.block_has_uuid uuid block &&
-          match block.block_original with
-          | None -> original = uuid
-          | Some (link, _) -> original = link in
-        let candidates = List.filter matches rows in
-        let target = List.find_opt (fun row ->
-          match row.Outliner_projection.block.block_original with
-          | None -> row.scope = destination
-          | Some (_, host) -> host = destination) candidates in
-        (* A move out of an embed can leave just one visible occurrence
-           under the source's sibling. Never guess between multiple copies. *)
-        match target, candidates with
-        | Some row, _ | None, [row] when row.scope <> scope -> Some row.scope
-        | _ -> None) in
-      Option.iter (fun destination ->
+      let matches row =
+        let block = row.Outliner_projection.block in
+        Model.block_has_uuid uuid block &&
+        match block.block_original with
+        | None -> original = uuid
+        | Some (link, _) -> original = link in
+      let target row =
+        match row.Outliner_projection.block.block_original with
+        | None -> row.scope = destination
+        | Some (_, host) -> host = destination in
+      match visible_scope ~scope:outline ~matches ~target with
+      | None -> ()
+      | Some destination when destination = scope -> ()
+      | Some destination ->
         match editing, S.editing () with
         | Some old, Some current when current.S.epoch == old.S.epoch
             && current.scope = scope && current.uuid = uuid ->
@@ -1280,7 +1300,7 @@ let follow_move ~scope ~destination ~original ~owner uuid =
             request_focus uuid current.model.caret
         | None, None when S.selection_scope () = scope && S.selected () == selected ->
             S.set (fun st -> {st with S.selection_scope = destination})
-        | _ -> ()) moved_scope
+        | _ -> ()
     end
 
 (* Only predict a single run of siblings. The worker resolves physical
@@ -1317,7 +1337,7 @@ let apply_indent_outdent ~focus uuids indent =
   (match S.editing (), !S.editor_start_pos with
    | Some e, None -> S.note_editor_start_pos_from_arrow e.S.model.Edit_model.caret
    | _ -> ());
-  let opts = Ops.current_history_opts (Wire.Map []) in
+  let opts = move_history_opts ~scope ~destination ~original ~owner (Wire.Map []) in
   let logical =
     match Wire.get (Runtime.model ()).Model.graph_config "editor/logical-outdenting?" with
     | None -> false
@@ -2480,12 +2500,15 @@ let move_destination ~scope uuid up =
   match S.find_parent_in_scope ~scope uuid with
   | Some (Some ({Model.block_uuid = Some parent; _} as block), index)
     when (if up then index = 0 else index + 1 = List.length block.block_children) ->
-      (match S.find_siblings_in_scope ~scope parent with
+      (* Leaving a linked root moves relative to the source's siblings. *)
+      let host = match block.block_original with Some (_, host) -> host | None -> scope in
+      (match S.find_siblings_in_scope ~scope:host parent with
        | Some (siblings, i) when not up || i > 0 ->
            (match List.nth_opt siblings (if up then i - 1 else i + 1) with
             | Some ({Model.block_link = Some _; _} as link) ->
-                Outliner_projection.embedded_scope ~scope link
-            | _ -> scope)
+                Outliner_projection.embedded_scope ~scope:host link
+            | Some _ -> host
+            | None -> scope)
        | _ -> scope)
   | _ -> scope
 
@@ -2513,6 +2536,8 @@ let move_blocks_up_down ?uuid up =
           let edge = if up then original else List.hd (List.rev uuids) in
           let destination = move_destination ~scope:owner edge up in
           let follow = follow_move ~scope ~destination ~original ~owner focus in
+          let opts = move_history_opts ~scope ~destination ~original ~owner
+              (Ops.op_opts "move-blocks-up-down") in
           optimistic_structure_edit (fun blocks ->
               let blocks' = Model.move_selected_top_in_blocks blocks uuids up in
               if blocks' == blocks then None else Some blocks');
@@ -2525,7 +2550,7 @@ let move_blocks_up_down ?uuid up =
           in
           (* Selection is UUIDs plus container scope, not DOM rows: keep
              it intact across refresh, never reselect over a click/Escape. *)
-          let* () = Ops.apply_and_refresh ~opts:(Ops.op_opts "move-blocks-up-down")
+          let* () = Ops.apply_and_refresh ~opts
             (saves @ [ Ops.move_up_down uuids up ]) in
           follow ();
           Js.Promise.resolve ()
@@ -4079,6 +4104,14 @@ module History_ui = struct
     | Some _ -> invalid_arg "Navigation history must contain a Transit string"
 end
 
+let history_scope scope uuid =
+  let outline = S.selection_owner_scope scope in
+  if outline = scope then scope
+  else
+    let matches row = Model.block_has_uuid uuid row.Outliner_projection.block in
+    let target row = row.Outliner_projection.scope = scope in
+    Option.value (visible_scope ~scope:outline ~matches ~target) ~default:scope
+
 let restore_history result =
   if History_ui.restore result then !(History_ui.restore_task) else
   let context = action_context () in
@@ -4097,7 +4130,7 @@ let restore_history result =
       S.click_point := None;
       (match Wire.map_get_uuid cursor "block-uuid" with
        | Some uuid ->
-           let scope = Option.get (Wire.map_get_string cursor "scope") in
+           let scope = history_scope (Option.get (Wire.map_get_string cursor "scope")) uuid in
            let restored =
              match Wire.map_get_string result "block-content" with
              | Some content ->
@@ -4136,7 +4169,8 @@ let restore_history result =
                    | _ -> invalid_arg "history selection must contain UUIDs") S.String_set.empty xs
              | _ -> invalid_arg "history cursor must contain editing or selection state" in
            let anchor = Wire.map_get_uuid cursor "selection-anchor" in
-           let selection_scope = Option.get (Wire.map_get_string cursor "scope") in
+           let scope = Option.get (Wire.map_get_string cursor "scope") in
+           let selection_scope = Option.fold ~none:scope ~some:(history_scope scope) anchor in
            S.set (fun st -> { st with S.editing = None; selected; anchor;
              selection_scope; action_bar = false });
            (match Wire.map_get_uuid cursor "page-title", (Runtime.model ()).Model.route_page with

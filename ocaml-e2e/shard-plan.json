@@ -218,10 +218,11 @@
         "drag-rejects-parent-into-descendant-test",
         "enter-then-tab-on-collapsed-block-expands-it-test",
         "node-embed-reorder-keeps-source-focus",
+        "node-embed-history-between-siblings",
         "delete-concat-test-with-tag",
         "delete-concat-test-2-blocks"
       ],
-      "namePattern": "^(drag-rejects-parent-into-descendant-test|enter-then-tab-on-collapsed-block-expands-it-test|node-embed-reorder-keeps-source-focus|delete-concat-test-with-tag|delete-concat-test-2-blocks)$",
+      "namePattern": "^(drag-rejects-parent-into-descendant-test|enter-then-tab-on-collapsed-block-expands-it-test|node-embed-reorder-keeps-source-focus|node-embed-history-between-siblings|delete-concat-test-with-tag|delete-concat-test-2-blocks)$",
       "slow": false,
       "estSecs": 41.78009205900002
     },
@@ -231,6 +232,7 @@
       "shardNames": [
         "indent-outdent-embed-page-test",
         "node-embed-keyboard-boundaries",
+        "node-embed-mixed-history",
         "indent-selected-block-into-collapsed-block-expands-it-test",
         "drag-reorders-once-and-is-undoable-test",
         "backspace-at-parent-start-keeps-children-test",
@@ -239,7 +241,7 @@
         "delete-concat-test-3-blocks",
         "delete-end-test"
       ],
-      "namePattern": "^(indent-outdent-embed-page-test|node-embed-keyboard-boundaries|indent-selected-block-into-collapsed-block-expands-it-test|drag-reorders-once-and-is-undoable-test|backspace-at-parent-start-keeps-children-test|move-up-down-test|focused-root-block-cannot-indent-or-move-test|delete-concat-test-3-blocks|delete-end-test)$",
+      "namePattern": "^(indent-outdent-embed-page-test|node-embed-keyboard-boundaries|node-embed-mixed-history|indent-selected-block-into-collapsed-block-expands-it-test|drag-reorders-once-and-is-undoable-test|backspace-at-parent-start-keeps-children-test|move-up-down-test|focused-root-block-cannot-indent-or-move-test|delete-concat-test-3-blocks|delete-end-test)$",
       "slow": false,
       "estSecs": 41.307527288
     },
