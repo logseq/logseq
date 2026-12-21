@@ -120,8 +120,13 @@ def main():
         "--frontend", frontend, "--output", app,
         "--ocaml-source", (HERE / "windows" if windows else HERE) / "process_id.ml",
         "--ocaml-package", "re",
+        "--ocaml-package", "melange-transit-core",
+        "--ocaml-package", "ptime",
         "--ocaml-source", ROOT / "deps/db-worker/runtime/native/regexp.ml",
         "--ocaml-source", ROOT / "deps/db-worker/spec/platform/graph_dir.ml",
+        "--ocaml-source", ROOT / "deps/ui/src/contracts/wire.ml",
+        "--ocaml-source", ROOT / "deps/ui/native/transit.ml",
+        "--ocaml-source", ROOT / "deps/ui/native/graph_assets.ml",
         "--ocaml-source", HERE.parent / "src/core/desktop_commands.ml",
         "--commands", HERE / "desktop_app.ml")
     if windows:

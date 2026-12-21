@@ -260,7 +260,14 @@ let () =
       let cur = Export_state.cur st in
       check "The current PNG export completion updates the preview state"
         (cur.png_ready && cur.png_bytes = Some "fresh-png"
-         && Option.is_some cur.png_url))
+         && Option.is_some cur.png_url);
+      let url = Option.get cur.png_url in
+      let path = String.sub url 7 (String.length url - 7) in
+      check "The current preview exists while the dialog is open" (Sys.file_exists path);
+      Export_state.dispose_preview ();
+      complete 0 "late-png";
+      check "Disposing a preview releases its file and ignores late completions"
+        (not (Sys.file_exists path) && (Export_state.cur st).png_bytes = Some "fresh-png"))
 
 let () =
   check

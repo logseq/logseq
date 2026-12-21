@@ -27,3 +27,5 @@ val footnote_parts : string -> string * footnote_definition list
 val replace_all : string -> pat:string -> rep:string -> string
 val strip_trailing_slashes : string -> string
 val binary_to_u8 : string -> Js.Typed_array.Uint8Array.t
+
+val valid_relative_path : string -> bool

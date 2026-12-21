@@ -232,16 +232,36 @@ let importing_pools = Hashtbl.create 4
 let import_into_fresh_pool ~repo ~name import =
   let open Db_worker_effect.Infix in
   let busy () = Db_worker_effect.error (Failure "Import target is already in use") in
+  let occupied () =
+    if Sqlite.pooled_runtime () then Sqlite.db_exists ~repo
+    else
+      (* The worker may already be writing its own log before the first request. *)
+      let dir = Endpoint_lifecycle.db_dir repo in
+      File_sys.exists dir >>= function
+      | false -> Db_worker_effect.pure false
+      | true -> File_sys.readdir dir >>= fun files -> Db_worker_effect.pure (List.exists ((<>) "log") files)
+  in
+  let rollback () =
+    if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
+    else
+      let dir = Endpoint_lifecycle.db_dir repo in
+      File_sys.readdir dir >>= fun entries ->
+      let generated = ["db.sqlite"; "db.sqlite-wal"; "db.sqlite-shm"; "db.sqlite-journal"; "client-ops-"] in
+      List.filter (fun file -> List.mem file generated) entries
+      |> List.map (fun file -> File_sys.remove (Filename.concat dir file))
+      |> Db_worker_effect.all |> Db_worker_effect.map (fun _ -> ())
+  in
   if Hashtbl.mem importing_pools name then busy ()
   else begin
     Hashtbl.add importing_pools name ();
     Db_worker_effect.finally
-      (Sqlite.db_exists ~repo >>= fun exists ->
+      (occupied () >>= fun exists ->
        if exists then busy ()
        else
          Sqlite.prepare_pool ~name >>= fun () ->
          Db_worker_effect.catch (import ()) (fun exn ->
-             Sqlite.remove_vfs ~repo >>= fun () -> Db_worker_effect.error exn))
+             Endpoint_lifecycle.close_db_aux repo;
+             rollback () >>= fun () -> Db_worker_effect.error exn))
       (fun () ->
          Hashtbl.remove importing_pools name;
          Db_worker_effect.pure ())
@@ -260,7 +280,7 @@ let import_db_binary args =
   in
   let open Db_worker_effect.Infix in
   let name = Graph_dir.pool_name repo in
-  let pooled = Sqlite.pooled_runtime () in
+  let fresh = Sqlite.pooled_runtime () || Option.bind (arg args 2) (Wire.get "fresh?") = Some (Wire.Bool true) in
   let import () =
     Sqlite.import_db ~name ~dir:(Endpoint_lifecycle.db_dir repo) ~path:"/db.sqlite" data
     >>= fun () ->
@@ -268,12 +288,12 @@ let import_db_binary args =
       [ Wire.String repo
       ; Wire.Map
           [ Wire.Keyword "import-type", Wire.Keyword "sqlite-db"
-          ; Wire.Keyword "close-other-db?", Wire.Bool (not pooled) ] ]
+          ; Wire.Keyword "close-other-db?", Wire.Bool (not fresh) ] ]
     >>= fun _ -> Db_worker_effect.pure Wire.Nil
   in
   if Unicode.trim repo = "" then Db_worker_effect.pure Wire.Nil
   (* In the browser, keep the current graph editable until navigation. *)
-  else if pooled then import_into_fresh_pool ~repo ~name import
+  else if fresh then import_into_fresh_pool ~repo ~name import
   else begin
     Endpoint_lifecycle.close_db_aux repo;
     Sqlite.prepare_pool ~name >>= import
@@ -351,6 +371,38 @@ let import_edn_endpoint args =
                 (Wire.Map
                    [ ( Wire.keyword "tx-count"
                      , Wire.Int (List.length validation.valid_tx_data) ) ])))
+
+(* File imports stage a fresh graph without switching the active graph.
+   Existing-graph EDN paste continues to use the outliner operation. *)
+let import_graph args =
+  let open Db_worker_effect.Infix in
+  let repo = repo_arg0 args in
+  let options, edn =
+    match arg args 1 with
+    | Some (Wire.Map _ as opts) ->
+        (match Wire.get "debug-transit-raw" opts, Wire.get "edn" opts, Wire.get "config" opts with
+         | Some (Wire.String _ as raw), None, None ->
+             [ Wire.keyword "import-type", Wire.keyword "debug-transit"
+             ; Wire.keyword "debug-transit-raw", raw ], None
+         | None, Some (Wire.Map _ as data), Some config ->
+             [ Wire.keyword "config", config ], Some data
+         | _ -> invalid_arg "Expected a graph export")
+    | _ -> invalid_arg "Missing graph import options"
+  in
+  let import () =
+    Endpoint_lifecycle.create_or_open_db
+      [ Wire.String repo; Wire.Map ((Wire.keyword "close-other-db?", Wire.Bool false) :: options) ]
+    >>= fun _ ->
+    match edn with
+    | None -> Db_worker_effect.pure (Wire.Bool true)
+    | Some data ->
+        import_edn_endpoint [Wire.String repo; data] >>= fun result ->
+        (match Wire.get "error" result with
+         | Some (Wire.String error) -> Db_worker_effect.error (Failure error)
+         | _ -> Db_worker_effect.pure (Wire.Bool true))
+  in
+  if Unicode.trim repo = "" then invalid_arg "Missing graph import target";
+  import_into_fresh_pool ~repo ~name:(Graph_dir.pool_name repo) import
 
 (* outliner-op import-edn-data — installed as Sync_deps.batch_import_edn_fn
    so "batch-import-edn" ops work through the same code path. *)
@@ -454,6 +506,7 @@ let init () =
   Dispatcher.register "thread-api/import-db-binary" import_db_binary;
   Dispatcher.register "thread-api/export-edn" export_edn_endpoint;
   register_validate_export ();
+  Dispatcher.register "thread-api/import-graph" import_graph;
   Dispatcher.register "thread-api/import-edn" import_edn_endpoint;
   Sync_deps.batch_import_edn_fn := Some import_edn_data;
   register_build_publishing_html ()

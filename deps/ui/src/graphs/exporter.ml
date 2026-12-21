@@ -13,18 +13,6 @@ let task_of = Subs_state.task_of_promise
 
 let ( let$ ) = Ui_task.bind
 
-let repo () =
-  match (Runtime.model ()).Model.repo with
-  | Some r -> r
-  | None -> "logseq_db_Demo"
-
-let short_repo () =
-  let r = repo () in
-  let p = "logseq_db_" in
-  if String.starts_with ~prefix:p r then
-    String.sub r (String.length p) (String.length r - String.length p)
-  else r
-
 let export_name graph =
   let rec start i =
     if i < String.length graph && (graph.[i] = '/' || graph.[i] = '\\') then start (i + 1)
@@ -49,14 +37,14 @@ let export_command kind uuid =
           (Wire.String graph)) (function
           | Wire.Binary data ->
               Ui_services.files_download_binary
-                ~filename:(Printf.sprintf "%s_client_ops_%d.sqlite" (export_name (short_repo ())) (secs ()))
+                ~filename:(Printf.sprintf "%s_client_ops_%d.sqlite" (export_name (Graphs_ops.short_name graph)) (secs ()))
                 ~mime:"application/octet-stream" data
           | _ -> Toast.error (T.t "export/error-unexpected"))
     | "dev/recompute-checksum", _ ->
         then_keep (Runtime.invoke1 "thread-api/recompute-checksum-diagnostics"
           (Wire.String graph)) (fun data ->
           Ui_services.files_download_text
-            ~filename:(Printf.sprintf "%s_checksum_%d.edn" (export_name (short_repo ())) (secs ()))
+            ~filename:(Printf.sprintf "%s_checksum_%d.edn" (export_name (Graphs_ops.short_name graph)) (secs ()))
             ~mime:"application/edn" (Edn.to_string data))
     | _ ->
         let target = match kind, uuid with
@@ -140,32 +128,36 @@ let show_data command uuid =
             Ui_services.log_info body;
             Js.Promise.resolve ())
 
-let export_binary () =
-  let* w = Runtime.invoke1 "thread-api/export-db-binary" (Wire.String (repo ())) in
-  match w with
-  | Wire.Binary data ->
-      Ui_services.files_download_binary
-        ~filename:
-          (Printf.sprintf "%s_%d.sqlite" (export_name (short_repo ())) (secs ()))
-        ~mime:"application/octet-stream" data;
-      Js.Promise.resolve ()
-  | _ -> Js.Promise.resolve ()
-
-let export_zip () =
-  let graph = repo () in
-  let filename = Printf.sprintf "%s_%d.zip" (export_name (short_repo ())) (secs ()) in
-  (let* w = Runtime.invoke1 "thread-api/export-db-binary" (Wire.String graph) in
-   match w with
-   | Wire.Binary data ->
-       let* assets = Asset_store.backup_entries ~repo:graph in
-       let archive = Zip.build (("db.sqlite", data) :: assets) in
-       Ui_services.files_download_binary ~filename ~mime:"application/zip" archive;
-       Js.Promise.resolve ()
-   | _ -> Js.Promise.reject (Failure "Could not export the database snapshot"))
+let with_graph ?(error_key="export/error-unexpected") f () =
+  let graph = Runtime.repo () in
+  (let* () = Js.Promise.resolve () in
+   if graph = "" then failwith "Export requires an open graph";
+   f graph)
   |> Js.Promise.catch (fun error ->
-       Ui_services.log_error ("Graph ZIP export failed", error);
-       Toast.error (T.t "export/zip-error");
+       Ui_services.log_error ("Graph export failed", error);
+       Toast.error (T.t error_key);
        Js.Promise.resolve ())
+
+let snapshot graph =
+  let* w = Runtime.invoke1 "thread-api/export-db-binary" (Wire.String graph) in
+  match w with
+  | Wire.Binary data -> Js.Promise.resolve data
+  | _ -> Js.Promise.reject (Failure "Could not export the database snapshot")
+
+let export_binary = with_graph (fun graph ->
+  let* data = snapshot graph in
+  Ui_services.files_download_binary
+    ~filename:(Printf.sprintf "%s_%d.sqlite" (export_name (Graphs_ops.short_name graph)) (secs ()))
+    ~mime:"application/octet-stream" data;
+  Js.Promise.resolve ())
+
+let export_zip = with_graph ~error_key:"export/zip-error" (fun graph ->
+  let* data = snapshot graph in
+  let* assets = Asset_store.backup_entries ~repo:graph in
+  let archive = Zip.build (("db.sqlite", data) :: assets) in
+  let filename = Printf.sprintf "%s_%d.zip" (export_name (Graphs_ops.short_name graph)) (secs ()) in
+  Ui_services.files_download_binary ~filename ~mime:"application/zip" archive;
+  Js.Promise.resolve ())
 
 let validation_has_errors validation =
   match Wire.get validation "errors" with
@@ -184,12 +176,12 @@ let repair_graph_before_export graph =
          Toast.error (T.t "export/validation-repair-failed");
          Js.Promise.resolve ()))
 
-let export_edn () =
-  let graph = repo () in
+let export_edn = with_graph (fun graph ->
   let* validation =
     Runtime.invoke2 "thread-api/validate-db" (Wire.String graph)
       (Wire.Map [ Wire.kw "fix", Wire.Bool false ])
   in
+  if Rtc_error.is_error validation then failwith "Graph validation failed";
   if validation_has_errors validation then begin
     Dialogs_state.ask
       ~title:(T.t "export/validation-repair-title")
@@ -207,16 +199,16 @@ let export_edn () =
            , Wire.Map [ (Wire.kw "include-timestamps?", Wire.Bool true) ] )
          ])
   in
-  if Wire.get w "export-edn-error" <> None then Js.Promise.resolve () else
-  let text =
-    try Edn.pretty w with _ -> Transit.to_string w
-  in
+  if Wire.get w "export-edn-error" <> None then failwith "Could not export the graph as EDN";
+  let text = match w with
+    | Wire.Map _ -> Edn.pretty w
+    | _ -> failwith "Invalid EDN export response" in
   Ui_services.files_download_text
     ~filename:(Printf.sprintf "%s_%d.edn" (export_name graph) (secs ()))
     ~mime:"application/edn" text;
-  Js.Promise.resolve ()
+  Js.Promise.resolve ())
 
-let export_markdown () =
+let export_markdown = with_graph (fun graph ->
   let config = (Runtime.model ()).Model.graph_config in
   let indentation =
     match Wire.get config "export/bullet-indentation" with
@@ -228,7 +220,7 @@ let export_markdown () =
   in
   let* w =
     Runtime.invoke2 "thread-api/export-get-all-markdown-files"
-      (Wire.String (repo ()))
+      (Wire.String graph)
       (Wire.Map [Wire.kw "export-bullet-indentation", Wire.String indentation])
   in
   match w with
@@ -239,7 +231,7 @@ let export_markdown () =
         let i = first 0 in
         String.sub name i (n - i)
       in
-      let zip_base = Printf.sprintf "%s_markdown_%d" (export_name (short_repo ())) (secs ()) in
+      let zip_base = Printf.sprintf "%s_markdown_%d" (export_name (Graphs_ops.short_name graph)) (secs ()) in
       let files =
         List.filter_map
           (fun p ->
@@ -251,7 +243,7 @@ let export_markdown () =
                   Some
                     ( zip_base ^ "/" ^ strip_leading_slashes name
                     , Platform.encode_utf8_bytes content )
-            | _ -> None)
+            | _ -> failwith "Invalid Markdown file")
           pairs
       in
       let z = Zip.build files in
@@ -259,22 +251,22 @@ let export_markdown () =
         ~filename:(zip_base ^ ".zip")
         ~mime:"application/zip" z;
       Js.Promise.resolve ()
-  | _ -> Js.Promise.resolve ()
+  | _ -> failwith "Invalid Markdown export response")
 
-let export_transit () =
+let export_transit = with_graph (fun graph ->
   let* w =
     Runtime.invoke1 "thread-api/export-get-debug-datoms"
-      (Wire.String (repo ()))
+      (Wire.String graph)
   in
-  let text =
-    try Transit.to_string w with _ -> Edn.to_string w
-  in
+  let text = match w with
+    | Wire.Array (_ :: _) -> Transit.to_string w
+    | _ -> failwith "Invalid debug datoms" in
   Ui_services.files_download_text
     ~filename:
-      (Printf.sprintf "%s-debug-datoms_%d.transit" (export_name (short_repo ()))
+      (Printf.sprintf "%s-debug-datoms_%d.transit" (export_name (Graphs_ops.short_name graph))
          (secs ()))
     ~mime:"application/transit+json" text;
-  Js.Promise.resolve ()
+  Js.Promise.resolve ())
 
 (* Browser downloads the embedded HTML; desktop installs its existing
    asset-copy bridge at boot. *)
@@ -327,46 +319,31 @@ let link ~key label_ desc on_click =
                ~foreground:"var(--ls-primary-text-color)"
                ~value:desc []) ]))
 
-(* cljs components/export.cljs auto-backup — File System Access folder
-   picker, folder name persisted under :logseq.kv/graph-backup-folder,
-   hourly writes of <graph-dir>/db.sqlite with the old file rotated into
-   <graph-dir>/backups/. *)
+(* A folder name persisted in a graph cannot authorize a filesystem write.
+   Keep the live directory grant and its timer together for this graph session. *)
+type backup = {
+  graph : string;
+  dir : Ui_services.fs_dir;
+  scope : Signal.scope;
+  mutable writing : bool;
+}
 
-let backup_folder_key = "logseq.kv/graph-backup-folder"
-
-let handle_ref : Ui_services.fs_dir option ref = ref None
-
-let interval_ref : int option ref = ref None
-
-let folder_sig : string option Signal.state option ref = ref None
+let folder_sig : backup option Signal.state option ref = ref None
 
 let folder_st ctx =
   match !folder_sig with
-  | Some s -> s
+  | Some state -> state
   | None ->
-      let s = Signal.state ctx.Lui_ui.ui_scheduler None in
-      folder_sig := Some s;
-      s
+      let state = Signal.state ctx.Lui_ui.ui_scheduler None in
+      folder_sig := Some state;
+      state
 
-let set_folder ctx v =
-  Signal.set (folder_st ctx) v;
-  Runtime.flush ()
+let clear_folder state =
+  Option.iter (fun backup -> Signal.dispose_scope backup.scope) (Signal.get_state state);
+  Signal.set state None
 
-let kv_transact tx =
-  Runtime.invoke "thread-api/transact"
-    [ Wire.String (repo ()); Wire.Array tx; Wire.Nil; Wire.Nil ]
-
-let write_kv name =
-  kv_transact
-    [ Wire.Map
-        [ (Wire.kw "db/ident", Wire.Keyword backup_folder_key)
-        ; (Wire.kw "kv/value", Wire.String name) ] ]
-
-let retract_kv () =
-  kv_transact
-    [ Wire.Array
-        [ Wire.Keyword "db/retractEntity"; Wire.Keyword backup_folder_key ]
-    ]
+let current backup =
+  Ui_effect.alive backup.scope && Runtime.repo () = backup.graph
 
 let backup_notify ok =
   match ok with
@@ -374,97 +351,67 @@ let backup_notify ok =
   | `written -> Toast.success (T.t "export/backup-successful")
   | `err -> Toast.error (T.t "export/db-backup-error")
 
-let backup_now () : [ `unchanged | `written | `err ] Ui_task.t =
-  match !handle_ref with
-  | None -> Ui_task.resolve `err
-  | Some dir ->
-      let repo_name = short_repo () in
-      Ui_task.catch
-        (let$ graph_dir = dir.Ui_services.get_dir repo_name in
-         let$ backups = graph_dir.Ui_services.get_dir "backups" in
-         let$ fh = graph_dir.Ui_services.get_file "db.sqlite" in
-         let$ f = fh.Ui_services.fh_file () in
-         let$ fbin = f.Ui_services.file_binary () in
-         let$ w =
-           task_of
-             (Runtime.invoke1 "thread-api/export-db-binary"
-                (Wire.String (repo ())))
-         in
-         match w with
-         | Wire.Binary data ->
-             if fbin = data then Ui_task.resolve `unchanged
-             else
-               let$ () =
-                 if f.Ui_services.file_size > 0. then
-                   fh.Ui_services.fh_move backups
-                     (Printf.sprintf "%.0f.db.sqlite"
-                        (Ui_services.time_now ()))
-                 else Ui_task.resolve ()
-               in
-               let$ fh2 = graph_dir.Ui_services.get_file "db.sqlite" in
-               let$ wr = fh2.Ui_services.fh_writable () in
-               let$ () = wr.Ui_services.w_write data in
-               let$ () = wr.Ui_services.w_close () in
-               let$ () = Ui_task.catch (backups.Ui_services.truncate_old_versions ())
-                 (fun error ->
-                   Ui_services.log_error ("Graph backup pruning failed", error);
-                   Ui_task.resolve ()) in
-               Ui_task.resolve `written
-         | _ -> Ui_task.resolve `err)
-        (fun _ ->
-          (* access expired — repick like cljs verifyPermission *)
-          Ui_task.resolve `err)
+let write_backup backup =
+  let dir = backup.dir in
+  let repo_name = Graphs_ops.short_name backup.graph in
+  Ui_task.catch
+    (let$ graph_dir = dir.Ui_services.get_dir repo_name in
+     let$ backups = graph_dir.Ui_services.get_dir "backups" in
+     let$ fh = graph_dir.Ui_services.get_file "db.sqlite" in
+     let$ f = fh.Ui_services.fh_file () in
+     let$ fbin = f.Ui_services.file_binary () in
+     if not (current backup) then Ui_task.resolve `err else
+     let$ data = task_of (snapshot backup.graph) in
+     if not (current backup) then Ui_task.resolve `err
+     else if fbin = data then Ui_task.resolve `unchanged
+     else
+       let$ () =
+         if f.Ui_services.file_size > 0. then
+           fh.Ui_services.fh_move backups
+             (Printf.sprintf "%.0f.db.sqlite"
+                (Ui_services.time_now ()))
+         else Ui_task.resolve ()
+       in
+       let$ fh2 = graph_dir.Ui_services.get_file "db.sqlite" in
+       let$ wr = fh2.Ui_services.fh_writable () in
+       let$ () = wr.Ui_services.w_write data in
+       let$ () = wr.Ui_services.w_close () in
+       let$ () = Ui_task.catch (backups.Ui_services.truncate_old_versions ())
+         (fun error ->
+           Ui_services.log_error ("Graph backup pruning failed", error);
+           Ui_task.resolve ()) in
+       Ui_task.resolve `written)
+    (fun _ ->
+      (* access expired — repick like cljs verifyPermission *)
+      Ui_task.resolve `err)
 
-let auto_backup_interval () =
-  (match !interval_ref with
-   | Some i -> Ui_services.timers_clear_interval i
-   | None -> ());
-  interval_ref :=
-    Some
-      (Ui_services.timers_interval
-         (fun () ->
-           ignore
-             (Ui_task.bind (backup_now ()) (fun r ->
-                  backup_notify r;
-                  Ui_task.resolve ())))
-         (60 * 60 * 1000))
 
-let choose_folder ctx =
-  ignore
-    (Ui_task.catch
-       (let$ dir = Ui_services.files_show_dir_picker () in
-        handle_ref := Some dir;
-        let$ _ = task_of (write_kv dir.Ui_services.dir_name) in
-        set_folder ctx (Some dir.Ui_services.dir_name);
-        auto_backup_interval ();
-        Ui_task.resolve ())
-       (fun _ -> Ui_task.resolve ()))
+let backup_now backup =
+  if current backup && not backup.writing then begin
+    backup.writing <- true;
+    ignore (Ui_task.bind (write_backup backup) (fun result ->
+        backup.writing <- false;
+        if current backup then backup_notify result;
+        Ui_task.resolve ()))
+  end
 
-let clear_folder ctx =
-  handle_ref := None;
-  (match !interval_ref with
-   | Some i -> Ui_services.timers_clear_interval i; interval_ref := None
-   | None -> ());
-  ignore
-    (Ui_task.bind (task_of (retract_kv ())) (fun _ ->
-         set_folder ctx None;
-         Ui_task.resolve ()))
-
-let load_folder ctx =
-  try
-    (let* w =
-       Runtime.invoke "thread-api/get-key-value"
-         [ Wire.String (repo ()); Wire.Keyword backup_folder_key ]
-     in
-     (match w with
-      | Wire.String name ->
-          Signal.set (folder_st ctx) (Some name);
+let choose_folder ctx state =
+  let graph = Runtime.repo () in
+  if graph <> "" then
+    Ui_effect.task ~scope:ctx.Lui_ui.ui_scope (Ui_services.files_show_dir_picker ())
+      ~error:(fun _ -> ())
+      ~ok:(fun dir ->
+        if Runtime.repo () = graph then begin
+          clear_folder state;
+          let scope = Signal.scope "graph-backup" in
+          let backup = { graph; dir; scope; writing = false } in
+          Signal.set state (Some backup);
+          ignore (Signal.own scope (Signal.subscribe ~emit_initial:false
+            (Runtime.model_signal ()) (fun model ->
+              if model.Model.repo <> Some graph then clear_folder state)));
+          ignore (Ui_effect.interval ~scope (60 * 60 * 1000) (fun () -> backup_now backup));
           Runtime.flush ()
-      | _ -> ());
-     Js.Promise.resolve ())
-    |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())
-    |> ignore
-  with _ -> ()
+        end)
 
 let auto_backup ctx =
   column ~key:"ab" ~gap:16
@@ -484,7 +431,8 @@ let auto_backup ctx =
                     |> I18n.replace_all ~pat:"}}" ~rep:"")
                [] ]
        else
-         let folder_sig = Signal.value ((folder_st ctx)) in
+         let state = folder_st ctx in
+         let folder_sig = Signal.value state in
          Logseq_el.fragment
            [ Lui_elements.if_
                ~test:
@@ -497,14 +445,14 @@ let auto_backup ctx =
                           (text ~key:"ab-l" ~value:(T.t "export.backup/folder") [])
                       ; text ~key:"ab-n"
                           ~value:(reactive (function
-                            | Some name -> name | None -> "")
+                            | Some backup -> backup.dir.dir_name | None -> "")
                             folder_sig)
                           []
                       ; Ui_components.icon_button ~key:"ab-x" ~size:`icon ~icon:(`app "x") ~variant:`ghost
                           ~autofocus:true
                           ~style_class:"ui__button as-ghost"
                           ~label:(T.t "export.backup/cancel")
-                          ~on_press:(fun _ -> clear_folder ctx)
+                          ~on_press:(fun _ -> clear_folder state; Runtime.flush ())
                           [] ]
                   ; Ui_components.with_props [Ui_components.Prop.opacity 0.5]
                       (text ~key:"ab-note" ~font_size:"0.875rem" ~line_height:"1.25rem"
@@ -513,11 +461,7 @@ let auto_backup ctx =
                       ~variant:`primary
                       ~text:(T.t "export.backup/backup-now")
                       ~on_press:(fun _ ->
-                        ignore
-                          (Ui_task.bind (backup_now ()) (fun r ->
-                               backup_notify r;
-                               Ui_task.resolve ()));
-                        auto_backup_interval ()) [] ])
+                        Option.iter backup_now (Signal.get_state state)) [] ])
            ; Lui_elements.if_
                ~test:
                  (Logseq_el.own ctx
@@ -527,7 +471,7 @@ let auto_backup ctx =
                       ~autofocus:true
                       ~variant:`primary
                       ~text:(T.t "export.backup/set-folder-first")
-                      ~on_press:(fun _ -> choose_folder ctx) []
+                      ~on_press:(fun _ -> choose_folder ctx state) []
                    ; Ui_components.with_props [Ui_components.Prop.opacity 0.5]
                        (text ~key:"ab-note" ~font_size:"0.875rem" ~line_height:"1.25rem"
                          ~value:(T.t "export.backup/hourly-note") []) ])
@@ -536,7 +480,6 @@ let auto_backup ctx =
 
 let body (_ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
-  load_folder ctx;
   (column ~key:"export" ~style_class:"export"
     [ Ui_components.page_heading ~key:"ex-h" ~margin_bottom:32
         ~value:(T.t "export/title") ()

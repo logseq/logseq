@@ -337,6 +337,45 @@ let test_db_wal_synchronous_normal () =
       check "client-ops synchronous=NORMAL"
         (pragma_value ops_db "synchronous" = "1"))
 
+let test_graph_import_reserves_a_fresh_target () =
+  with_repo_env (fun () ->
+    let source = "import-source" and target = "import-copy" in
+    ignore (invoke "thread-api/create-or-open-db" [Wire.String source]);
+    let original = Option.get (Worker_state.datascript_conn source) in
+    let options = Wire.Map [kw "export-type", kw "graph"] in
+    let export = invoke "thread-api/export-edn" [Wire.String source; options] in
+    let args = [Wire.String target;
+                Wire.Map [kw "edn", export; kw "config", Wire.String "{}"]] in
+    let restore () = Dispatcher.invoke "thread-api/import-graph" args in
+    check "fresh EDN import succeeds" (await (restore ()) = Wire.Bool true);
+    let copy = Option.get (Worker_state.datascript_conn target) in
+    check "import keeps source attached"
+      (Option.get (Worker_state.datascript_conn source) == original);
+    ignore (await_error (restore ()));
+    check "second import leaves the existing connection alone"
+      (Option.get (Worker_state.datascript_conn target) == copy);
+    ignore (invoke "thread-api/close-db" [Wire.String target]);
+    ignore (await_error (restore ()));
+    check "closed target was not deleted" (await (Sqlite.db_exists ~repo:target));
+    let fresh repo = Dispatcher.invoke "thread-api/import-db-binary"
+      [Wire.String repo; Wire.Binary "bad"; Wire.Map [kw "fresh?", Wire.Bool true]] in
+    let occupied = "assets-only" in
+    let dir = Endpoint_lifecycle.db_dir occupied in
+    Unix.mkdir dir 0o700;
+    let asset = Filename.concat dir "assets" in
+    Unix.mkdir asset 0o700;
+    ignore (await_error (fresh occupied));
+    check "preserve existing assets without a database" (Sys.file_exists asset);
+    ignore (await_error (fresh "invalid-sqlite"));
+    check "failed fresh SQLite import removes partial database"
+      (not (await (Sqlite.db_exists ~repo:"invalid-sqlite")));
+    let broken = "broken-transit" in
+    ignore (await_error (Dispatcher.invoke "thread-api/import-graph"
+      [Wire.String broken; Wire.Map [kw "debug-transit-raw", Wire.String "bad"]]));
+    check "failed import removes only its own database"
+      (not (await (Sqlite.db_exists ~repo:broken))
+       && Option.get (Worker_state.datascript_conn source) == original))
+
 let test_binary_import_requires_graph_root () =
   with_repo_env (fun () ->
       let repo = "empty-import" in
@@ -1360,7 +1399,8 @@ let expected_db_core_thread_apis =
   ; "thread-api/export-get-debug-datoms"
   ; "thread-api/export-get-all-page->content"; "thread-api/validate-db"
   ; "thread-api/recompute-checksum-diagnostics"; "thread-api/export-edn"
-  ; "thread-api/import-edn"; "thread-api/get-fsrs-due-card-block-ids"
+  ; "thread-api/validate-export"; "thread-api/import-edn"; "thread-api/import-graph"
+  ; "thread-api/get-fsrs-due-card-block-ids"
   ; "thread-api/get-fsrs-card-block-ids"; "thread-api/get-view-data"; "thread-api/get-class-objects"
   ; "thread-api/validate-block-tag"; "thread-api/convert-tag-to-page"
   ; "thread-api/convert-page-to-tag"; "thread-api/set-page-favorite"
@@ -1397,6 +1437,23 @@ let test_registers_all_thread_apis () =
     (fun n ->
        check ("registered " ^ n) (List.mem n registered))
     expected_db_core_thread_apis
+
+let test_validate_export_graph_independent () =
+  check "validate-export transport does not require a repo arg"
+    (Db_worker_node.repo_error ~method_str:"thread-api/validate-export"
+       (Wire.Array [ Wire.Map [] ]) "bound-repo"
+     = None);
+  let export_conn = Sqlite_export.create_conn () in
+  let export_edn =
+    Ds_wire.transit_of_value
+      (Sqlite_export.build_export (Datascript.db export_conn)
+         (Map [ Keyword "export-type", Keyword "graph" ]))
+  in
+  match invoke "thread-api/validate-export" [ export_edn ] with
+  | Wire.Map _ as result ->
+      check "validate-export runs without an open graph"
+        (Wire.get "error" result = None)
+  | _ -> check "validate-export returns a result map" false
 
 (* ---------- db-sync thread-api delegation ---------- *)
 
@@ -1710,6 +1767,8 @@ let cases : unit Alcotest.test_case list =
       `Quick test_client_ops_cleanup_timer_lifecycle
   ; Alcotest.test_case "db-wal-synchronous-normal-test" `Quick
       test_db_wal_synchronous_normal
+  ; Alcotest.test_case "graph-import-reserves-a-fresh-target" `Quick
+      test_graph_import_reserves_a_fresh_target
   ; Alcotest.test_case "binary-import-requires-graph-root" `Quick
       test_binary_import_requires_graph_root
   ; Alcotest.test_case
@@ -1785,6 +1844,8 @@ let cases : unit Alcotest.test_case list =
       `Quick test_export_client_ops_normalized_path
   ; Alcotest.test_case "thread-api-db-core-registers-all-thread-apis-test"
       `Quick test_registers_all_thread_apis
+  ; Alcotest.test_case "validate-export-is-graph-independent-test"
+      `Quick test_validate_export_graph_independent
   ; Alcotest.test_case "thread-api-db-sync-wrappers-delegate-core-ops-test"
       `Quick test_db_sync_delegate_core_ops
   ; Alcotest.test_case

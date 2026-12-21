@@ -29,6 +29,14 @@ let apply_storage_env () =
 (* Pick the graph requested by a new native window or a graph-id deep link.
    Then try the last graph in this tab, then the first existing graph. *)
 let pick_graph repos =
+  let tab_target =
+    match Ui_services.session_get "ls-tab-repo" with
+    | Some repo when repo <> "" && List.mem repo repos -> Some repo
+    | _ -> (
+        match Ui_services.session_get "ls-tab-graph-id" with
+        | Some gid when gid <> "" -> Graphs_meta.repo_of_uuid gid
+        | _ -> None)
+  in
   let url_target =
     let window_repo =
       if Ui_services.env_native_drag () then
@@ -37,15 +45,13 @@ let pick_graph repos =
     in
     match window_repo with
     | Some repo when List.mem repo repos -> Some repo
-    | _ -> Option.bind (Ui_services.nav_hash_query_param "graph-id") Graphs_meta.repo_of_uuid
-  in
-  let tab_target =
-    match Ui_services.session_get "ls-tab-repo" with
-    | Some repo when repo <> "" && List.mem repo repos -> Some repo
-    | _ -> (
-        match Ui_services.session_get "ls-tab-graph-id" with
-        | Some gid when gid <> "" -> Graphs_meta.repo_of_uuid gid
-        | _ -> None)
+    | _ ->
+        (* A restored SQLite snapshot and its source share a graph UUID.
+           Keep the tab's selected copy when it matches the deep link. *)
+        Option.bind (Ui_services.nav_hash_query_param "graph-id") (fun uuid ->
+          match tab_target with
+          | Some repo when Graphs_meta.uuid_of repo = Some uuid -> Some repo
+          | _ -> Graphs_meta.repo_of_uuid uuid)
   in
   let persisted_target =
     match Ui_services.storage_get "ls-last-repo" with
