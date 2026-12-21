@@ -17,9 +17,11 @@
    - db-listener-builds-one-render-delta-for-origin-and-broadcast →
      same wiring; cljs spied on invoke-hooks/render-delta internals —
      not injectable in OCaml, so assertions cover the observable surface
-     (one broadcast, payload = {repo, tx-meta, delta}, origin delta
-     retained via take_outliner_op_delta, transit roundtrip, forbidden
-     renderer keys absent)
+     (one broadcast per transaction, payload = {repo, tx-data, tx-meta,
+     delta}, broadcast tx-data five-tuples for an inserted block title and
+     for a rename's retracted old title and added new title, origin delta
+     retained via take_outliner_op_delta, transit roundtrip, unrelated
+     renderer-only keys absent)
    - canonical-replacements-omit-entities-deleted-in-the-same-transaction
      → Db_listener.canonical_replacements
    - canonical-replacements-override-same-uuid-tombstones →
@@ -149,6 +151,35 @@ let wire_keys = function
   | _ -> []
 
 let wire_map_get m k = Wire.get k m
+
+let keyword_get m k =
+  match m with
+  | Wire.Map kvs -> List.assoc_opt (Wire.Keyword k) kvs
+  | _ -> None
+
+let payload_of_broadcast (b : captured) =
+  match Transit_codec.of_string b.payload with
+  | Wire.Array [ _kind; data ] -> data
+  | other -> other
+
+let title_datom eid title tx added =
+  Wire.Array
+    [ Wire.Int eid; Wire.Keyword "block/title"; Wire.String title
+    ; Wire.Int tx; Wire.Bool added ]
+
+let check_tx_data label payload expected =
+  match keyword_get payload "tx-data" with
+  | Some (Wire.Array datoms) ->
+      check (label ^ ": tx-data datoms are five-tuples")
+        (List.for_all
+           (function Wire.Array [ _; _; _; _; _ ] -> true | _ -> false)
+           datoms);
+      List.iter
+        (fun datom ->
+          check (label ^ ": tx-data contains expected datom")
+            (List.mem datom datoms))
+        expected
+  | _ -> check (label ^ ": tx-data is datom array") false
 
 (* ---- restore helpers for Db_listener refs ---- *)
 
@@ -285,6 +316,12 @@ let test_builds_one_delta () =
           (Printf.sprintf
              "[{:db/id -1 :block/uuid %s :block/title \"hello\" :block/tx-id 1}]"
              (uuid_lit block_uuid));
+        let block_eid =
+          match entity_at_uuid (db_of conn) block_uuid with
+          | Some (e : entity) -> e.id
+          | None -> failwith "no block"
+        in
+        let insert_tx = (db_of conn).max_tx in
         let broadcasts = sync_db_broadcasts captured in
         check "one broadcast" (List.length broadcasts = 1);
         (match broadcasts with
@@ -293,54 +330,24 @@ let test_builds_one_delta () =
                 `data` argument directly. The native spy sits at the
                 post-message boundary, whose payload is the transit-encoded
                 [kind data] array; unwrap the data element. *)
-             let payload =
-               match Transit_codec.of_string b.payload with
-               | Wire.Array [ _kind; data ] -> data
-               | other -> other
-             in
+             let payload = payload_of_broadcast b in
              (* transit roundtrip: cljs compares (:delta roundtripped)
                 — compare the delta field, not whole-payload equality
                 (sets may decode in different order) *)
              let rt = Transit_codec.of_string (Transit_codec.to_string payload) in
              (match payload with
               | Wire.Map kvs ->
-                  let get k =
-                    List.find_map
-                      (fun (k2, v) ->
-                        match k2 with
-                        | Wire.Keyword k2 when k2 = k -> Some v
-                        | _ -> None)
-                      kvs
-                  in
+                  let get k = keyword_get payload k in
                   check "payload repo"
                     (get "repo" = Some (Wire.String test_repo));
                   (match get "tx-meta" with
-                   | Some (Wire.Map tm) ->
-                       let tm_get k =
-                         List.find_map
-                           (fun (k2, v) ->
-                             match k2 with
-                             | Wire.Keyword k2 when k2 = k -> Some v
-                             | _ -> None)
-                           tm
-                       in
+                   | Some ((Wire.Map _) as tm) ->
                        check "tx-meta client-id"
-                         (tm_get "client-id" = Some (Wire.String "client"));
+                         (keyword_get tm "client-id" = Some (Wire.String "client"));
                        check "tx-meta outliner-op"
-                         (tm_get "outliner-op" = Some (Wire.Keyword "save-block"))
+                         (keyword_get tm "outliner-op" = Some (Wire.Keyword "save-block"))
                    | _ -> check "tx-meta" false);
                   check "payload delta" (match get "delta" with Some (Wire.Map _) -> true | _ -> false);
-                  let rt_get k =
-                    match rt with
-                    | Wire.Map rkvs ->
-                        List.find_map
-                          (fun (k2, v) ->
-                            match k2 with
-                            | Wire.Keyword k2 when k2 = k -> Some v
-                            | _ -> None)
-                          rkvs
-                    | _ -> None
-                  in
                   (* Engine-owned failure: native transit_codec decode
                      wrongly-resolves Normal-mode read-cache refs (^@, ^:,
                      ^G …) — repeated keyword/uuid values inside
@@ -348,14 +355,13 @@ let test_builds_one_delta () =
                      transit roundtrip corrupts the delta. Documented
                      in the header; assertion kept real. *)
                   check "delta survives transit roundtrip"
-                    (rt_get "delta" = get "delta");
+                    (keyword_get rt "delta" = get "delta");
                   let forbidden =
                     [ "affected-keys"; "blocks"; "deleted-assets"
                     ; "deleted-block-uuids"; "editor-row-uuids"
                     ; "entity-updated-block-uuids"; "pages"
                     ; "render-invalidated-block-uuids"; "result"
-                    ; "structural-parent-uuids"; "tx-data"
-                    ; "updated-blocks" ]
+                    ; "structural-parent-uuids"; "updated-blocks" ]
                   in
                   let keys =
                     List.filter_map
@@ -366,11 +372,26 @@ let test_builds_one_delta () =
                   check "no forbidden keys"
                     (List.for_all
                        (fun fk -> not (List.mem fk keys))
-                       forbidden)
+                       forbidden);
+                  check_tx_data "insert" payload
+                    [ title_datom block_eid "hello" insert_tx true ]
               | _ -> check "payload is map" false)
          | _ -> check "payload" false);
         check "origin delta retained"
-          (Db_listener.take_outliner_op_delta (Some perf_id) <> None)))
+          (Db_listener.take_outliner_op_delta (Some perf_id) <> None);
+        transact conn
+          (Printf.sprintf
+             "[[:db/add %d :block/title \"hello-renamed\"]]" block_eid);
+        let rename_tx = (db_of conn).max_tx in
+        let broadcasts = sync_db_broadcasts captured in
+        check "one broadcast per committed tx"
+          (List.length broadcasts = 2);
+        (match broadcasts with
+         | latest :: _ ->
+             check_tx_data "rename" (payload_of_broadcast latest)
+               [ title_datom block_eid "hello" rename_tx false
+               ; title_datom block_eid "hello-renamed" rename_tx true ]
+         | [] -> check "rename broadcast present" false)))
 
 (* (deftest canonical-replacements-omit-entities-deleted-in-the-same-transaction-test) *)
 let test_canonical_omit_deleted () =
