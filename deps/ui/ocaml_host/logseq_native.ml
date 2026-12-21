@@ -2806,16 +2806,31 @@ let () =
      under, so a matching index means the inputs are unchanged. *)
   let last_hit = ref None in
   let hit_path ?spatial store rects ~x ~y =
+    let walk () =
+      let path = Lui_query.hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
+      match path with
+      | [] -> []
+      | target :: ancestors ->
+          let filter = List.find_map (fun root ->
+            if Text_engine.is_flow_root store root then
+              Text_engine.flow_hit_filter text_engine root (Rects.get rects root) ~x ~y
+            else None) ancestors in
+          match filter with
+          | Some outside when outside target ->
+              Lui_query.hit_path ?spatial ~hidden:(fun id -> fit_child_hidden id || outside id)
+                store rects ~x ~y
+          | _ -> path
+    in
     match spatial with
     | Some idx ->
       (match !last_hit with
        | Some (prev_idx, prev_x, prev_y, path)
          when prev_idx == idx && prev_x = x && prev_y = y -> path
        | _ ->
-         let path = hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
+         let path = walk () in
          last_hit := Some (idx, x, y, path);
          path)
-    | None -> hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
+    | None -> walk () in
   Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
     ~fit_child_hidden
     ~reveal_below_sticky:(Lui_host.reveal_below_sticky host)
@@ -6509,6 +6524,7 @@ let () =
     reveal_ax_node id;
     populate_rects ();
     let r = bounds id in
+    let r = if link then Text_engine.flow_press_rect text_engine ~rect_of:shifted_rect id r else r in
     let x = r.x +. r.w /. 2. and y = r.y +. r.h /. 2. in
     let path = hit_path ~spatial:(spatial_index ()) store rects ~x ~y in
     let target =
@@ -7148,9 +7164,9 @@ let () =
          | Lui_ax.Press when Host_platform.is_macos || Sys.win32 ->
            (match ax_edit_target node with
             | Some target -> enter_editor id target
-            | None when Sys.win32 && node.role = Link ->
+            | None when node.role = Link ->
               ignore (press_ax_node ~link:true ~bounds:visible_press_rect id)
-            | None -> ignore (press_ax_node ~link:(node.role = Link) id))
+            | None -> ignore (press_ax_node id))
          | Lui_ax.Press -> ignore (press_ax_node id)
          | Scroll_to_visible -> reveal id
          | Focus when node.state.focusable || Option.is_some (editor_block id) ->
