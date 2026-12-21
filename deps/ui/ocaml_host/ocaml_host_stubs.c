@@ -4940,6 +4940,11 @@ CAMLprim value logseq_native_reduced_motion(value unit_v) {
       sel_registerName("sharedWorkspace"));
   return Val_bool(((bool (*)(id, SEL))objc_msgSend)(workspace,
       sel_registerName("accessibilityDisplayShouldReduceMotion")));
+#elif defined(_WIN32)
+  BOOL enabled;
+  if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0))
+    return Val_true;
+  return Val_bool(!enabled);
 #else
   return Val_false;
 #endif

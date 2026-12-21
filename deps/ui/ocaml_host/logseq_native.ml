@@ -2397,11 +2397,14 @@ let () =
     | Some host ->
         let store = Lui_host.store host in
         let state = Ui.state_of ui store id in
-        (* Raw button primitives also get the platform's default ring. Keep
-           focus and keyboard dispatch intact, including for non-buttons. *)
+        (* Keyboard focus reveals hover actions. Only draw a ring when
+           the button provides one explicitly. *)
         if state.focus_visible then
           match Lui_store.kind store id with
-          | "button" | "toggle-button" -> {state with focus_visible = false; hovered = true}
+          | "button" | "toggle-button" ->
+              (match Lui_store.string_prop store id "focus-shadow" with
+               | Some shadow when shadow <> "none" -> {state with hovered = true}
+               | _ -> {state with focus_visible = false; hovered = true})
           | _ -> state
         else state
     | None -> Lui_paint.state_neutral in
@@ -5205,6 +5208,9 @@ let () =
                 Js.Promise.resolve ())))
     end
   in
+  (* Keep disclosures immediate on hosts without a motion preference. *)
+  if Host_platform.is_macos || Sys.win32 then
+    Platform_native.reduced_motion := Native_window.reduced_motion;
   Platform_native.document_restart := Some restart_renderer;
 
   let menu_command tag =

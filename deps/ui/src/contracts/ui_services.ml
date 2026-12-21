@@ -236,6 +236,7 @@ type env = {
      (native); the shared overlay caret must not double-draw. *)
   component_menus : unit -> bool;
   (* Use standard LUI menu components instead of the web's custom popover. *)
+  reduced_motion : unit -> bool;
   css_animations : unit -> bool;
   (* The host runs stylesheet animations. Without them, a shared editor
      caret owns its scoped blink timer unless the host paints the caret. *)
@@ -584,6 +585,7 @@ let env_open_url u = (get ()).env.open_url u
 let env_resource_url path = (get ()).env.resource_url path
 let env_paints_caret () = (get ()).env.paints_caret ()
 let env_component_menus () = (get ()).env.component_menus ()
+let env_reduced_motion () = (get ()).env.reduced_motion ()
 let env_css_animations () = (get ()).env.css_animations ()
 
 let dom_on_document_event ?capture name f = (get ()).dom.on_document_event ?capture name f

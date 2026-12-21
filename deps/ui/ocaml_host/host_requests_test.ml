@@ -5038,12 +5038,16 @@ let () = with_test_entry (fun () ->
     | None -> false in
   let body () = List.exists (fun id -> has_class id "bd") (Lui_store.preorder store) in
   let header = List.find (fun id -> has_class id "hd") (Lui_store.preorder store) in
-  let label = List.find (fun id -> has_class id "wrap-th") (Lui_store.preorder store) in
+  let label = List.find (fun id -> Lui_store.string_prop store id "text" = Some "Recent") (Lui_store.preorder store) in
   let failures = ref [] in
   let expect message value = if not value then failures := message :: !failures in
   expect "An empty expanded Recent retains its list body" (body ());
-  expect "Sidebar group labels match the reference opacity"
-    (Lui_store.float_prop store label "opacity" = Some 0.75);
+  expect "The group header uses the sidebar text color"
+    (Lui_store.string_prop store header "foreground"
+     = Some "var(--ls-left-sidebar-text-color)");
+  expect "The group label stays at full opacity"
+    (Lui_store.float_prop store label "opacity" = None
+     && Lui_store.string_prop store label "font-size" = Some "0.75rem");
   for _ = 1 to 2 do
     ignore (Lui_app.dispatch_event app (Press header)); ignore (Lui_app.flush app);
     expect "Collapsed native sidebar groups must remove their content" (not (body ()));
@@ -5061,15 +5065,70 @@ let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
   let backend = {backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let nav title shortcut ?on_shift_click () =
+    Left_sidebar_view.nav_link ~key:title ~class_:"test-nav" ~active:true
+      ~title ~icon_name:"home" ~shortcut ?on_shift_click ~on_click:ignore () in
   let app = Lui_app.create backend Model.initial (fun model _ -> model)
-      (fun context _ _ ->
-        Left_sidebar_view.nav_link ~sched:context.Lui_ui.ui_scheduler
+      (fun _ _ _ -> Lui_elements.column
+        [ nav "Journals" "go/journals" ~on_shift_click:ignore ()
+        ; nav "Home" "go/home" ()
+        ; Left_sidebar_view.nav_route ~class_:"all-pages-nav" ~active:false
+            ~title:"Pages" ~icon_name:"files" ~shortcut:"go/all-pages" "#/all-pages" ]) in
+  let saved = Ui_services.storage_get "ls-shortcuts" in
+  let attr = Lui_query.data_attr store in
+  let trigger title =
+    match List.find_opt (fun id -> attr id "data-tooltip" = Some title)
+        (Lui_store.preorder store) with
+    | Some id -> id
+    | None -> failwith ("Missing native navigation hint for " ^ title) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    (match saved with
+     | Some value -> Ui_services.storage_set "ls-shortcuts" value
+     | None -> Ui_services.storage_remove "ls-shortcuts");
+    Keymap_data.reload_shortcuts ()) (fun () ->
+      Ui_services.storage_set "ls-shortcuts" "{}";
+      Keymap_data.reload_shortcuts ();
+      ignore (Lui_app.start app);
+      ignore (Lui_app.flush app);
+      List.iter (fun (title, keys) ->
+        let id = trigger title in
+        check "Native pressable rows expose their shortcut without web keyboard dispatch"
+          (attr id "data-tooltip-keys" = Some keys && attr id "aria-current" = Some "page"
+           && attr id "tabindex" = None && attr id "data-kb-action" = None))
+        ["Journals", "G J"; "Home", "G H"];
+      let pages = trigger "Pages" in
+      let update value expected =
+        Ui_services.storage_set "ls-shortcuts" value;
+        Keymap_data.reload_shortcuts ();
+        ignore (Lui_app.flush app);
+        check "Shortcut edits update the mounted navigation link in place"
+          (trigger "Pages" = pages && attr pages "data-tooltip-keys" = expected) in
+      update {|{:go/all-pages false}|} None;
+      update {|{:go/all-pages ["g z"]}|} (Some "G Z");
+      update "{}" (Some "G A"));
+  print_endline "native sidebar navigation shortcuts: OK")
+
+let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+      (fun _ _ _ ->
+        Left_sidebar_view.nav_link
           ~key:"resize-nav" ~class_:"test-nav" ~active:false ~title:"Flashcards"
-          ~icon_name:"cards" ~on_click:(fun () -> ()) ()) in
+          ~icon_name:"cards" ~opens_dialog:true ~on_click:(fun () -> ()) ()) in
   ignore (Lui_app.start app);
   ignore (Lui_app.flush app);
   let label = List.find (fun id -> Lui_store.string_prop store id "text" = Some "Flashcards")
       (Lui_store.preorder store) in
+  let nav = List.find (fun id -> Lui_store.kind store id = "button") (Lui_store.preorder store) in
+  check "Navigation matches the 28px page row and 13px sidebar type"
+    (Lui_store.int_prop store nav "height" = Some 28
+     && Lui_store.string_prop store nav "font-size" = Some "var(--lx-sidebar-item-size, 0.8125rem)");
+  check "Native navigation provides a keyboard focus ring"
+    (Option.exists (fun shadow -> Str_util.contains shadow "var(--ls-left-sidebar-focus-color")
+       (Lui_store.string_prop store nav "focus-shadow"));
   let scene = Lui_scene.create
       ~mask_atlas:(Lui_scene.Atlas.create ~bpp:1 ~w:64 ~h:64)
       ~color_atlas:(Lui_scene.Atlas.create ~bpp:4 ~w:64 ~h:64) in
@@ -16428,11 +16487,18 @@ let () =
         Theme_vars.set_accent accent;
         expect (Printf.sprintf "Sidebar CSS surface is missing for %s/%S"
           (if mode=Ui_theme.Dark then "dark" else "light") accent)
-          (match Theme_vars.color_of "var(--left-sidebar-bg-color)" with
-           | Some color -> color.a=255 | None -> false)) Ui_theme_css.accents)
+          (Theme_vars.color_of "var(--left-sidebar-bg-color)" =
+           Some (if mode=Ui_theme.Dark then Lui_scene.color 8 8 9 255 else Lui_scene.color 239 239 240 255));
+        expect ("Sidebar text color must be independent of the accent: " ^ accent)
+          (Theme_vars.color_of "var(--ls-left-sidebar-text-color)" =
+           Some (if mode=Ui_theme.Dark then Lui_scene.color 145 146 148 255 else Lui_scene.color 89 89 91 255));
+        expect ("Sidebar carets use the quieter shade for each theme: " ^ accent)
+          (Theme_vars.color_of "var(--ls-left-sidebar-caret-color)" =
+           Some (if mode=Ui_theme.Dark then Lui_scene.color 82 82 84 255 else Lui_scene.color 150 151 153 255)))
+        Ui_theme_css.accents)
       [Ui_theme.Light;Ui_theme.Dark];
     Theme_vars.set_accent "tomato";Theme_vars.set_dark false;
-    install Ui_theme.Light ["--rx-mauve-02","hsl(120 100% 25%)"];
+    install Ui_theme.Light ["--ls-left-sidebar-background","hsl(120 100% 25%)"];
     expect "Application CSS aliases must inherit the computed body custom properties"
       (Theme_vars.color_of "var(--left-sidebar-bg-color)"=Some (Lui_scene.color 0 128 0 255)));
   List.iter prerr_endline (List.rev !failures);

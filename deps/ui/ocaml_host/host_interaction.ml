@@ -269,8 +269,15 @@ let apply_event_batch host event batch =
   Lui_host.apply_batch ~animate_resize:(not direct_resize) host batch
 
 let prepare_paint ui host =
-  let hard, soft = Lui_window.Ui.paint_hints ui (Lui_host.store host) in
-  Hashtbl.iter (fun id () -> Lui_host.note_paint host id) hard;
+  let store = Lui_host.store host in
+  let hard, soft = Lui_window.Ui.paint_hints ui store in
+  (* Crossing a row's padding changes its hover state even when the pointer
+     never touches the labels and icons that inherit its foreground. *)
+  let repaint = Lui_host.note_paint host in
+  Hashtbl.iter (fun id () ->
+    if Lui_store.mem_prop store id "hover-foreground" then
+      Lui_store.iter_preorder ~root:id store repaint
+    else repaint id) hard;
   Hashtbl.iter (fun id () -> Lui_host.note_moved host id) soft
 
 let rec attribute_matches payload name i j =
