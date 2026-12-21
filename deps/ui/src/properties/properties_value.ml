@@ -886,17 +886,21 @@ let occurrence ctx uuid = {ctx with owner_key=ctx.owner_key ^ "-" ^ uuid}
    can have child blocks even when the property is single-valued. *)
 let text_outline ctx row =
   let many = D.row_many row in
-  let rec walk depth acc (uuid, value) =
-    let owner = if depth = 0 && not many then ctx else occurrence ctx uuid in
-    let acc = (owner, uuid, value, depth) :: acc in
+  let rec walk ancestors acc (uuid, value) =
+    let owner = if ancestors = [] && not many then ctx else occurrence ctx uuid in
+    let acc = (owner, uuid, value, ancestors) :: acc in
     match D.getf (D.untag value) "block/children" with
     | None -> acc
-    | Some children -> List.fold_left (walk (depth + 1)) acc (D.text_value_blocks children)
+    | Some children -> List.fold_left (walk (uuid :: ancestors)) acc (D.text_value_blocks children)
   in
-  List.rev (List.fold_left (walk 0) [] (D.text_value_blocks (D.row_value row)))
+  List.rev (List.fold_left (walk []) [] (D.text_value_blocks (D.row_value row)))
 
 let text_outline_enabled ctx ident =
   not ctx.class_schema && ident <> "logseq.property/default-value"
+
+let text_row_visible scope ancestors collapse =
+  not (List.exists (fun uuid ->
+    Editor_state.effective_collapsed_in_view ~scope uuid false collapse) ancestors)
 
 let navigation_stops ctx row =
   let open Property_navigation in
@@ -908,9 +912,10 @@ let navigation_stops ctx row =
   else if ty = "default" || ty = "url" then
     match text_outline ctx row with
     | [] -> control (D.value_empty_p (D.row_value row))
-    | values -> List.map (fun (owner, uuid, _, _) ->
+    | values -> List.filter_map (fun (owner, uuid, _, ancestors) ->
         let scope = text_editor_scope (if text_outline_enabled ctx ident then ctx else owner) ident in
-        Field {scope; uuid}) values
+        if ancestors = [] || text_row_visible scope ancestors (Signal.get (Editor_state.collapse_sig ()))
+        then Some (Field {scope; uuid}) else None) values
   else control (ty = "number" && not many)
 
 let editable_press ~scope detail =
@@ -2520,12 +2525,18 @@ and many_text_values_view ~jump_target ~panel_indent ctx row : t =
             (Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
                ~successor_scope:(fun _ -> scope) ?focused_root (fun () -> !blocks));
           Some scope) in
-      let render (owner, uuid, value, depth) =
+      let render (owner, uuid, value, ancestors) =
         let block = Option.map (fun scope -> scope, uuid) outline_scope in
         let cell = block_value_wrap ~panel_indent ?block
             (text_edit_cell ~jump_target ?outline_scope owner (D.row_with_value row value)) in
-        if depth = 0 then cell
-        else column ~margin_left:(depth * 30) ~min_width:0 [cell] in
+        match ancestors, outline_scope with
+        | [], _ -> cell
+        | _, scope ->
+            let display collapse =
+              if Option.for_all (fun scope -> text_row_visible scope ancestors collapse) scope
+              then `block else `none in
+            column ~margin_left:(List.length ancestors * 30) ~min_width:0
+              ~display:(reactive display (Editor_state.collapse_sig ())) [cell] in
       match values with
       | [single] -> render single
       | _ -> column ~gap:0 ~grow:1. ~min_width:0 (List.map render values))
