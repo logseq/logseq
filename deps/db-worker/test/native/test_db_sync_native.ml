@@ -12231,6 +12231,386 @@ let test_reverse_tx_data_delete_recreate_same_uuid_reversible () =
             (Option.map ent_block_uuid (Ldb.ref_ent restored "block/parent")
              = Some page_uuid))
 
+(* Production local page-history integration: transaction-time reverse rows
+   are persisted, indexed by page, and replayed without touching live conn. *)
+let test_page_history_local_replay_endpoint () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn =
+        Db_test_util.create_conn_with_blocks
+          ~pages_and_blocks:
+            [ { Db_test_util.page =
+                  { Db_test_util.default_page with pg_title = Some "page 1" }
+              ; blocks =
+                  [ { Db_test_util.default_block with b_title = Some "v0" } ] } ]
+          ()
+      in
+      let ops = new_client_ops_db () in
+      let block =
+        Option.get
+          (Db_test_util.find_block_by_content (Datascript.db conn) "v0")
+      in
+      let block_uuid = ent_block_uuid block in
+      let page_uuid =
+        ent_block_uuid (Option.get (Ldb.ref_ent block "block/page"))
+      in
+      with_datascript_conns conn (Some ops) (fun () ->
+          let edit title =
+            Option.get
+              (Db_transact.transact conn
+                 [ db_add
+                     (block_uuid_lookup (Wire.Uuid block_uuid))
+                     "block/title" (Wire.String title) ]
+                 [ "outliner-op", Keyword "save-block" ])
+          in
+          let report1 = edit "v1" in
+          let report2 = edit "v2" in
+          let target = report1.db_after.max_tx in
+          let head = report2.db_after.max_tx in
+          let versions =
+            await_wire
+              (Endpoint_history.list_page_history
+                 [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Nil; Wire.Int 20 ])
+          in
+          let version_numbers =
+            List.filter_map (wire_get_int "t") (wire_list versions)
+          in
+          check "versions include edits"
+            (List.mem target version_numbers && List.mem head version_numbers);
+          let result =
+            await_wire
+              (Endpoint_history.get_page_history_version
+                 [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Int target ])
+          in
+          let tree = Option.value (Wire.get "tree" result) ~default:Wire.Nil in
+          let rec contains_text needle w =
+            match w with
+            | Wire.String s -> s = needle
+            | Wire.Array xs | Wire.List xs | Wire.Set xs ->
+                List.exists (contains_text needle) xs
+            | Wire.Map kvs ->
+                List.exists
+                  (fun (k, v) -> contains_text needle k || contains_text needle v)
+                  kvs
+            | _ -> false
+          in
+          check "historical title" (contains_text "v1" tree);
+          check "later title absent" (not (contains_text "v2" tree));
+          check "live title unchanged"
+            (Ldb.value
+               (Option.get (ent_by_block_uuid (Datascript.db conn) block_uuid))
+               "block/title"
+             = Some (String "v2"))))
+
+(* SCRATCH history probe retained by user request. *)
+let test_scratch_history_reverse_random_access () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn =
+        Db_test_util.create_conn_with_blocks
+          ~pages_and_blocks:
+            [ { Db_test_util.page =
+                  { Db_test_util.default_page with pg_title = Some "page 1" }
+              ; blocks =
+                  [ { Db_test_util.default_block with b_title = Some "a" } ] }
+            ; { Db_test_util.page =
+                  { Db_test_util.default_page with pg_title = Some "page 2" }
+              ; blocks = [] } ]
+          ()
+      in
+      let db0 = Datascript.db conn in
+      let page1 =
+        Option.get (Db_test_util.find_page_by_title db0 "page 1")
+      in
+      let page2 =
+        Option.get (Db_test_util.find_page_by_title db0 "page 2")
+      in
+      let block_a =
+        Option.get (Db_test_util.find_block_by_content db0 "a")
+      in
+      let block_a_uuid = ent_block_uuid block_a in
+      let block_a_ref = block_uuid_lookup (Wire.Uuid block_a_uuid) in
+      let page1_uuid = ent_block_uuid page1 in
+      let page2_uuid = ent_block_uuid page2 in
+      let page1_ref = block_uuid_lookup (Wire.Uuid page1_uuid) in
+      let page2_ref = block_uuid_lookup (Wire.Uuid page2_uuid) in
+      let block_uuid = fresh_uuid () in
+      let block_ref = block_uuid_lookup (Wire.Uuid block_uuid) in
+      let versions = ref [ db0 ] in
+      let reverse_rows = ref [] in
+      let apply_history_tx items =
+        let report =
+          Option.get
+            (Db_transact.transact conn items
+               [ "persist-op?", Bool false; "skip-validate-db?", Bool true ])
+        in
+        reverse_rows :=
+          !reverse_rows
+          @ [ Sync_apply.reverse_tx_data report.db_before report.db_after
+                report.tx_data ];
+        versions := !versions @ [ Datascript.db conn ]
+      in
+      let now = Wire.Int 1700000000000 in
+      apply_history_tx
+        [ db_add (Wire.Int (-1)) "block/uuid" (Wire.Uuid block_uuid)
+        ; db_add (Wire.Int (-1)) "block/title" (Wire.String "created")
+        ; db_add (Wire.Int (-1)) "block/page" page1_ref
+        ; db_add (Wire.Int (-1)) "block/parent" page1_ref
+        ; db_add (Wire.Int (-1)) "block/order" (Wire.String "a1")
+        ; db_add (Wire.Int (-1)) "block/created-at" now
+        ; db_add (Wire.Int (-1)) "block/updated-at" now ];
+      apply_history_tx
+        [ db_add block_ref "block/title" (Wire.String "edited") ];
+      apply_history_tx
+        [ db_add block_ref "block/page" page2_ref
+        ; db_add block_ref "block/parent" page2_ref ];
+      apply_history_tx
+        [ db_retract_entity block_ref
+        ; db_add (Wire.Int (-2)) "block/uuid" (Wire.Uuid block_uuid)
+        ; db_add (Wire.Int (-2)) "block/title" (Wire.String "recreated")
+        ; db_add (Wire.Int (-2)) "block/page" page2_ref
+        ; db_add (Wire.Int (-2)) "block/parent" page2_ref
+        ; db_add (Wire.Int (-2)) "block/order" (Wire.String "a1")
+        ; db_add (Wire.Int (-2)) "block/created-at" now
+        ; db_add (Wire.Int (-2)) "block/updated-at" now ];
+      apply_history_tx [ db_retract_entity block_ref ];
+      for index = 1 to 200 do
+        apply_history_tx
+          [ db_add block_a_ref "block/title"
+              (Wire.String (Printf.sprintf "a-%d" index)) ]
+      done;
+      let history_versions = !versions in
+      let reverse_rows = !reverse_rows in
+      let tx_count = List.length reverse_rows in
+      check "205 history txs" (tx_count = 205);
+      check "206 versions" (List.length history_versions = 206);
+      let state db =
+        match ent_by_block_uuid db block_uuid with
+        | None -> None
+        | Some block ->
+            let title =
+              match Ldb.value block "block/title" with
+              | Some (String s) -> Some s
+              | _ -> None
+            in
+            let parent_uuid =
+              Option.map ent_block_uuid (Ldb.ref_ent block "block/parent")
+            in
+            let page_uuid =
+              Option.map ent_block_uuid (Ldb.ref_ent block "block/page")
+            in
+            Some (title, parent_uuid, page_uuid)
+      in
+      let expected = List.map state history_versions in
+      let expected_checksums =
+        List.map Db_sync_checksum.recompute_checksum history_versions
+      in
+      check "deleted head state" (List.nth expected 5 = None);
+      let rec take n xs =
+        match n, xs with
+        | 0, _ | _, [] -> []
+        | n, x :: rest -> x :: take (n - 1) rest
+      in
+      let rows_backwards = List.rev reverse_rows in
+      let head_db = Datascript.db conn in
+      let live_head_state = state head_db in
+      let replay_per_row target_version =
+        let row_count = tx_count - target_version in
+        List.fold_left db_after_of head_db (take row_count rows_backwards)
+      in
+      let replay_merged target_version =
+        let row_count = tx_count - target_version in
+        db_after_of head_db
+          (List.concat (take row_count rows_backwards))
+      in
+      for target = 0 to 4 do
+        let per_row = replay_per_row target in
+        let merged = replay_merged target in
+        check
+          (Printf.sprintf "per-row v%d" target)
+          (state per_row = List.nth expected target);
+        check
+          (Printf.sprintf "per-row checksum v%d" target)
+          (Db_sync_checksum.recompute_checksum per_row
+           = List.nth expected_checksums target);
+        check
+          (Printf.sprintf "merged v%d" target)
+          (state merged = state per_row);
+        check
+          (Printf.sprintf "merged checksum v%d" target)
+          (Db_sync_checksum.recompute_checksum merged
+           = Db_sync_checksum.recompute_checksum per_row)
+      done;
+      check "reverse leaves v0 without probe block"
+        (state (replay_per_row 0) = None);
+      check "live db unchanged"
+        (state (Datascript.db conn) = live_head_state))
+
+(* SCRATCH large-history benchmark — retained for history validation. *)
+let test_scratch_history_large_year_benchmark () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let int_env name default =
+        match Sys.getenv_opt name with
+        | Some value -> int_of_string value
+        | None -> default
+      in
+      let page_count = int_env "HISTORY_BENCH_PAGES" 100 in
+      let blocks_per_page = int_env "HISTORY_BENCH_BLOCKS_PER_PAGE" 100 in
+      let edited_block_count = int_env "HISTORY_BENCH_EDITED_BLOCKS" 200 in
+      let days = 365 in
+      let txs_per_day = 200 in
+      let uuid_of index =
+        Printf.sprintf "22222222-3333-4444-5555-%012d" (index + 1)
+      in
+      let pages_and_blocks =
+        List.init page_count (fun page_index ->
+            { Db_test_util.page =
+                { Db_test_util.default_page with
+                  pg_title = Some (Printf.sprintf "large-page-%d" page_index) }
+            ; blocks =
+                List.init blocks_per_page (fun block_index ->
+                    let index = page_index * blocks_per_page + block_index in
+                    { Db_test_util.default_block with
+                      b_title = Some (Printf.sprintf "large-block-%d" index)
+                    ; b_uuid = Some (uuid_of index)
+                    ; b_order = Some (Printf.sprintf "a%06d" block_index) }) })
+      in
+      let setup_start = now_ms () in
+      let conn =
+        Db_test_util.create_conn_with_blocks ~pages_and_blocks ()
+      in
+      let initial_db = Datascript.db conn in
+      let setup_ms = now_ms () - setup_start in
+      let checksum_start = now_ms () in
+      let initial_checksum = Db_sync_checksum.recompute_checksum initial_db in
+      let initial_checksum_ms = now_ms () - checksum_start in
+      let refs =
+        Array.init edited_block_count (fun index ->
+            block_uuid_lookup (Wire.Uuid (uuid_of index)))
+      in
+      let tx_datom_count = ref 0 in
+      let apply_pure db items =
+        let report =
+          Datascript.with_tx db ~tx_meta:[]
+            (Db_transact.tx_ops_of_tx_data db items)
+        in
+        tx_datom_count := !tx_datom_count + List.length report.tx_data;
+        let reverse =
+          Sync_apply.reverse_tx_data report.db_before report.db_after
+            report.tx_data
+        in
+        (report.db_after, reverse)
+      in
+      let generation_start = now_ms () in
+      let db = ref initial_db in
+      let rows_backwards = ref [] in
+      let checkpoints = ref [ 0, initial_checksum ] in
+      for day = 1 to days do
+        for tx_index = 0 to txs_per_day - 1 do
+          let block_index =
+            ((day - 1) * txs_per_day + tx_index) mod edited_block_count
+          in
+          let block_ref = refs.(block_index) in
+          let title =
+            Wire.String (Printf.sprintf "large-block-%d-day-%d" block_index day)
+          in
+          let db_after, reverse =
+            apply_pure !db [ db_add block_ref "block/title" title ]
+          in
+          rows_backwards := reverse :: !rows_backwards;
+          db := db_after
+        done;
+        if day = days - 1 || day = days - 30 || day = days then
+          checkpoints :=
+            (day, Db_sync_checksum.recompute_checksum !db) :: !checkpoints
+      done;
+      let generation_ms = now_ms () - generation_start in
+      let row_count = List.length !rows_backwards in
+      let reverse_item_count =
+        List.fold_left (fun count row -> count + List.length row) 0
+          !rows_backwards
+      in
+      check "one year row count" (row_count = days * txs_per_day);
+      let head_db = !db in
+      let rec take n xs =
+        match n, xs with
+        | 0, _ | _, [] -> []
+        | n, x :: rest -> x :: take (n - 1) rest
+      in
+      let timed f =
+        let start_wall = now_ms () in
+        let start_cpu = Unix.times () in
+        let result = f () in
+        let end_cpu = Unix.times () in
+        let cpu_ms =
+          int_of_float
+            ((end_cpu.tms_utime +. end_cpu.tms_stime
+              -. start_cpu.tms_utime -. start_cpu.tms_stime)
+             *. 1000.)
+        in
+        (result, now_ms () - start_wall, cpu_ms)
+      in
+      let checksum_of_label day =
+        match List.assoc_opt day !checkpoints with
+        | Some checksum -> checksum
+        | None -> failwith (Printf.sprintf "missing day checkpoint %d" day)
+      in
+      let mode =
+        match Sys.getenv_opt "HISTORY_BENCH_MODE" with
+        | Some mode -> mode
+        | None -> "all"
+      in
+      let run_mode expected = mode = "all" || mode = expected in
+      let split_at n xs =
+        let rec loop n acc xs =
+          match n, xs with
+          | 0, _ | _, [] -> (List.rev acc, xs)
+          | n, x :: rest -> loop (n - 1) (x :: acc) rest
+        in
+        loop n [] xs
+      in
+      let rec replay_chunked size db rows =
+        match rows with
+        | [] -> db
+        | _ ->
+            let chunk, rest = split_at size rows in
+            replay_chunked size (db_after_of db (List.concat chunk)) rest
+      in
+      let run_target label row_count target_day =
+        let rows = take row_count !rows_backwards in
+        let expected_checksum = checksum_of_label target_day in
+        let measure replay replay_label =
+          Gc.full_major ();
+          let replayed, replay_ms, replay_cpu_ms = timed replay in
+          check (label ^ " " ^ replay_label ^ " checksum")
+            (Db_sync_checksum.recompute_checksum replayed = expected_checksum);
+          Printf.printf "history-bench %s rows=%d %s_ms=%d %s_cpu_ms=%d\n%!"
+            label row_count replay_label replay_ms replay_label replay_cpu_ms
+        in
+        if run_mode "per" then
+          measure
+            (fun () -> List.fold_left db_after_of head_db rows)
+            "per-row";
+        if run_mode "merged" then
+          measure
+            (fun () -> db_after_of head_db (List.concat rows))
+            "merged";
+        if run_mode "chunk" then
+          let chunk_size = int_env "HISTORY_BENCH_CHUNK_SIZE" 500 in
+          measure
+            (fun () -> replay_chunked chunk_size head_db rows)
+            (Printf.sprintf "chunk%d" chunk_size)
+      in
+      Printf.printf
+        "history-bench setup blocks=%d edited_blocks=%d setup_ms=%d initial_checksum_ms=%d generation_rows=%d tx_datoms=%d reverse_items=%d generation_ms=%d\n%!"
+        (page_count * blocks_per_page) edited_block_count setup_ms
+        initial_checksum_ms row_count !tx_datom_count reverse_item_count
+        generation_ms;
+      run_target "1d" txs_per_day (days - 1);
+      run_target "30d" (30 * txs_per_day) (days - 30);
+      run_target "365d" row_count 0)
+
 (* cljs rebase-preserves-title-when-reversed-tx-ids-change-test *)
 let test_rebase_preserves_title_when_reversed_tx_ids_change () =
   preserve_state (fun () ->
@@ -20697,6 +21077,15 @@ let () =
         ; Alcotest.test_case
             "reverse-tx-data-delete-recreate-same-uuid-reversible" `Quick
             test_reverse_tx_data_delete_recreate_same_uuid_reversible
+        ; Alcotest.test_case
+            "page-history-local-replay-endpoint" `Quick
+            test_page_history_local_replay_endpoint
+        ; Alcotest.test_case
+            "scratch-history-reverse-random-access" `Quick
+            test_scratch_history_reverse_random_access
+        ; Alcotest.test_case
+            "scratch-history-large-year-benchmark" `Slow
+            test_scratch_history_large_year_benchmark
         ; Alcotest.test_case
             "rebase-preserves-title-when-reversed-tx-ids-change" `Quick
             test_rebase_preserves_title_when_reversed_tx_ids_change

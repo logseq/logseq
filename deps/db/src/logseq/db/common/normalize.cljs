@@ -197,3 +197,17 @@
        (remove-retract-entity-ref db-after)
        reorder-retract-entity
        distinct))
+
+(defn reverse-tx-data
+  "Exact inverse transaction items for replaying tx-data backwards.
+
+  This must be derived from the raw tx-report datoms before forward journal
+  normalization drops redundant deletion facts. Entity ids are resolved against
+  the states in the opposite direction of the forward transaction."
+  [db-before db-after tx-data]
+  (->> tx-data
+       reverse
+       (keep (fn [[e a v t added]]
+               (normalize-datom db-before db-after [e a v t (not added)])))
+       (replace-attr-retract-with-retract-entity-v2 db-after)
+       reorder-retract-entity))
