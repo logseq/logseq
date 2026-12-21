@@ -2602,6 +2602,9 @@ let run_views ~registry ~profile ~finish =
   let day = find_day editor_calendar 2024 1 31 in
   check "Editor calendars share complete date labels"
     (M.string_prop day "accessibility-label"=Some "Wednesday, January 31st, 2024");
+  check "The selected calendar day uses the accent primary token like the web calendar"
+    (M.string_prop day "background"=Some "hsl(var(--primary))"
+     && M.string_prop day "foreground"=Some "hsl(var(--primary-foreground))");
   navigate editor_calendar day (P.NavigationKey (day.M.id,"ArrowRight",false));
   calendar_structure editor_calendar "February 2024";
   check "Editor calendar navigation updates the day exactly once"

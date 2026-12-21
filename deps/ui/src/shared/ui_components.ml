@@ -1395,8 +1395,8 @@ let calendar_grid ~week_starts_on ~month_label ~day_label ~year ~month ~day ~tab
   let cell ~outside y m d =
     let focused = (not outside) && day = Some d in
     let is_today = (y * 10000) + (m * 100) + d = today in
-    let active_bg = "hsl(var(--foreground))" in
-    let active_fg = "hsl(var(--background))" in
+    let active_bg = "hsl(var(--primary))" in
+    let active_fg = "hsl(var(--primary-foreground))" in
     with_props
       ([ Prop.font_size "0.875rem"; Prop.font_weight 400 ]
        @ if focused then
