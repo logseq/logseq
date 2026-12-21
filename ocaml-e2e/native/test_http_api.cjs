@@ -390,3 +390,36 @@ test('App.relaunch restores HTTP access to the same graph until App.quit', () =>
   });
   await assert.rejects(post('App.getCurrentGraph', []), error => error.cause?.code === 'ECONNREFUSED');
 }));
+
+test('exitEditingMode preserves unsaved edits to an existing comment', () => withApi(async ({ api, post, fixture, state }) => {
+  const page = await api('Editor.createPage', 'Comment drafts');
+  await waitFor('comment page', 5000, async () => (await api('Editor.getCurrentPage'))?.uuid === page.uuid);
+  const block = await api('Editor.insertBlock', page.uuid, 'Review schedule');
+  await api('Editor.selectBlock', block.uuid);
+  await api('App.invokeExternalCommand', 'logseq.editor/add-comment');
+  const click = target => request(fixture, 'click', { target });
+  const type = text => request(fixture, 'type', { text });
+  const editing = async text => (await state()).editing?.text === text;
+  await waitFor('new comment editor', 5000, () => editing(''));
+  await type('Review Friday');
+  await waitFor('comment text', 5000, () => editing('Review Friday'));
+  await click({ label: 'Submit' });
+  const edit = await waitFor('saved comment', 5000, async () => {
+    const { nodes } = await request(fixture, 'tree', { visible: true });
+    return nodes.find(node => node.identifier?.startsWith('ce-'));
+  });
+  await click({ identifier: edit.identifier });
+  await waitFor('existing comment editor', 5000, () => editing('Review Friday'));
+  const uuid = (await state()).editing.uuid;
+  await type(' afternoon');
+  const updated = 'Review Friday afternoon';
+  await waitFor('unsaved edit', 5000, () => editing(updated));
+  const response = await post('Editor.exitEditingMode', []);
+  assert.equal(response.status, 500);
+  assert.match(await response.text(), /submit or cancel/i);
+  assert.ok(await editing(updated));
+  assert.equal((await api('Editor.getBlock', uuid)).title, 'Review Friday');
+  await click({ label: 'Submit' });
+  await waitFor('submitted edit', 5000, async () =>
+    (await api('Editor.getBlock', uuid)).title === updated);
+}));
