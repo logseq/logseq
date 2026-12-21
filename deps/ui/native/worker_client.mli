@@ -6,7 +6,6 @@ type t = {
   dead : string Js.Promise.t;
 }
 val register_api : string -> (Wire.t list -> Wire.t Js.Promise.t) -> unit
-val scan_read_import_file : (string -> Wire.t Js.Promise.t) option ref
 val invoke : t -> string -> Wire.t list -> Wire.t Js.Promise.t
 val await_idle : unit -> unit Js.Promise.t
 val recover_validation_error :

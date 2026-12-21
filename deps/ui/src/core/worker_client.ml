@@ -114,8 +114,8 @@ let onmessage (sink : sink) worker event =
 (* invoke qkw (e.g. "thread-api/init") with decoded wire args *)
 let invoke t name args =
   match name, args with
-  (* The SDL transport alone holds a staging reservation. *)
-  | "ui/finish-file-graph-import", _ -> Js.Promise.resolve Wire.Nil
+  | "ui/finish-file-graph-import", _ when not (Lui_web_desktop.available ()) ->
+      Js.Promise.resolve Wire.Nil
   | "ui/download-remote-graph", [ repo; uuid; e2ee; app_state; config; schema ] ->
       let* _ = t.invoke_fn "thread-api/sync-app-state" [ app_state ] in
       let* _ = t.invoke_fn "thread-api/set-db-sync-config" [ config ] in
@@ -169,78 +169,6 @@ let memory_invoke name args =
 external finally : 'a Js.Promise.t -> ((unit -> unit)[@mel.uncurry]) -> 'a Js.Promise.t
   = "finally" [@@mel.send]
 
-(* registered by the graphs importer — the scan worker reads file contents
-   lazily, and its ui-requests must be resolved on the scan worker itself;
-   answering through the main transport would never reach it *)
-let scan_read_import_file : (string -> Wire.t Js.Promise.t) option ref = ref None
-
-(* Desktop graph workers are bound to a graph. The scan uses the in-memory
-   endpoint from a short-lived worker even when the graph list is empty. *)
-let invoke_desktop invoke name args =
-  if name <> "thread-api/scan-file-graph" then invoke name args
-  else
-    let worker = Comlink.new_module_worker (db_worker_url ()) (Comlink.module_worker_opts ()) in
-    let failure = Js.Promise.make (fun ~resolve:_ ~reject ->
-        let fail _ = reject (Failure "Directory scan worker failed") [@u] in
-        Comlink.set_onerror worker fail;
-        Comlink.set_onmessageerror worker fail)
-    in
-    (* the scan worker reads file contents lazily through ui-requests —
-       resolve them on the scan worker itself or every read times out *)
-    let proxy = Comlink.wrap worker in
-    let scan_invoke n a =
-      Comlink.remote_invoke proxy n (Transit.to_string (Wire.Array a))
-    in
-    let reject_scan id =
-      ignore
-        (scan_invoke "thread-api/reject-ui-request"
-           [ Wire.String id
-           ; Wire.Map [ Wire.kw "code", Wire.kw "ui-request-rejected" ] ])
-    in
-    let scan_sink =
-      { emit =
-          (fun kind payload ->
-            if kind = "db-worker/ui-request" then
-              match
-                ( Wire.map_get_string payload "request-id"
-                , Option.bind (Wire.get payload "action") Wire.as_keyword )
-              with
-              | Some id, Some "read-import-file" -> (
-                  let path =
-                    match Wire.get payload "payload" with
-                    | Some p -> (
-                        match Wire.map_get_string p "path" with
-                        | Some x -> x
-                        | None -> "")
-                    | None -> ""
-                  in
-                  match !scan_read_import_file with
-                  | None -> reject_scan id
-                  | Some handler ->
-                    ignore
-                      ((let* result = handler path in
-                        let* _ =
-                          scan_invoke "thread-api/resolve-ui-request"
-                            [ Wire.String id; result ]
-                        in
-                        Js.Promise.resolve ())
-                       |> Js.Promise.catch (fun _ ->
-                            reject_scan id;
-                            Js.Promise.resolve ())))
-              | Some id, _ -> reject_scan id
-              | _ -> ())
-      }
-    in
-    Comlink.set_onmessage worker (fun event -> onmessage scan_sink worker event);
-    let request =
-      Comlink.remote_invoke proxy name (Transit.to_string (Wire.Array args))
-    in
-    let* result =
-      finally (Js.Promise.race [| request; failure |])
-        (fun () -> Comlink.worker_terminate worker)
-    in
-    Js.Promise.resolve (Transit.of_string result)
-
 (* A race against a shared worker-lifetime promise would retain one
    reaction per completed call until the worker crashes. *)
 module Pending_calls = struct
@@ -282,7 +210,7 @@ let create () =
   if Lui_web_desktop.available () then (
     let transport = Desktop_client.create_transport () in
     let client = {
-      invoke_fn = invoke_desktop (Desktop_client.invoke transport);
+      invoke_fn = Desktop_client.invoke transport;
       on_message = (fun _ _ -> ()); dead = transport.Desktop_client.dead } in
     transport.sink <- (fun kind payload -> client.on_message kind payload);
     Desktop_client.start_events transport ~on_failure:(fun () -> !notify_worker_failure ());

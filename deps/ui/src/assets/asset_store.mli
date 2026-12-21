@@ -29,6 +29,9 @@ val on_asset_written : (repo:string -> name:string -> unit) ref
 val write_asset :
   repo:string ->
   name:string -> u8:Js.Typed_array.Uint8Array.t -> unit Js.Promise.t
+val write_asset_path :
+  repo:string ->
+  path:string -> u8:Js.Typed_array.Uint8Array.t -> unit Js.Promise.t
 val list_assets : repo:string -> path:string -> string array Js.Promise.t
 val read_asset :
   repo:string -> name:string -> Js.Typed_array.Uint8Array.t Js.Promise.t
@@ -37,3 +40,4 @@ val delete_asset : repo:string -> name:string -> unit Js.Promise.t
 val sha256_hex : Js.Typed_array.Uint8Array.t -> string Js.Promise.t
 val object_url :
   repo:string -> name:string -> mime:string -> string Js.Promise.t
+val validate_restore_paths : repo:string -> string list -> unit Js.Promise.t

@@ -22,6 +22,17 @@ type t = {
   pdf_status : pdf_status;
   pdf_preview_url : string option;
 }
+module Request : sig
+  val default_date_formatter : string
+  val date_formatter : string -> string Js.Promise.t
+  val content_config_wire : string -> Wire.t
+  val blocks_args : string -> t -> string -> Wire.t -> Wire.t list
+  val edn_args : string -> t -> Wire.t list
+  val edn_content : serialize:(Wire.t -> string) -> Wire.t -> (string, string) result
+  val export_text : string -> t -> string Js.Promise.t
+  val export_structured : string -> t -> string Js.Promise.t
+  val export_edn : string -> t -> serialize:(Wire.t -> string) -> string Js.Promise.t
+end
 val defaults : unit -> t
 val persist : t -> unit
 type pending_target =
@@ -40,3 +51,11 @@ val st : Lui_ui.ui_context -> t Signal.state
 val cur : t Signal.state -> t
 val mutate : t Signal.state -> (t -> t) -> unit
 val open_ : Lui_ui.ui_context -> unit
+val own_preview : (unit -> unit) -> unit
+val dispose_preview : unit -> unit
+val regenerate :
+  serialize:(Wire.t -> string) ->
+  png:(t Signal.state -> current:(unit -> bool) -> unit) ->
+  pdf:(t Signal.state -> current:(unit -> bool) -> t -> unit) ->
+  t Signal.state -> unit
+val save_text : t -> unit

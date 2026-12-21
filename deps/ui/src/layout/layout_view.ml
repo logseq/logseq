@@ -609,7 +609,7 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~vi
           ; Ui_components.Prop.inset_left 0.
           ; Ui_components.Prop.inset_right 0.
           ; Ui_components.Prop.pointer_enabled false ]
-          (box ~key:"hover" ~corner_radius:13 ~background:surface
+          (box ~key:"hover" ~inert:true ~corner_radius:13 ~background:surface
              ~opacity:(reactive Fun.id opacity) ~transition:"opacity 140ms ease-out" [])
     in
     let rec live_reorder () =
@@ -678,7 +678,8 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~vi
               must stay OUTSIDE it, because the capture row retargets the
               whole pointer sequence to itself and the button's press would
               never complete *)
-           row ~key:"drag" ~grow:1. ~cross:`center ~min_width:0
+           Ui_components.with_props [Ui_components.Prop.position `relative]
+           (row ~key:"drag" ~grow:1. ~cross:`center ~min_width:0
              ~pointer_capture:true
              ~on_pointer_down:(fun (d : pointer_detail) ->
                if d.button = 0 then begin
@@ -716,7 +717,7 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~vi
                  ~transition:"color 180ms ease-out"
                  ~foreground:"var(--ls-primary-text-color)"
                  []
-             ]
+             ])
          ; (if not closable then Logseq_el.nothing else
               (* Overlay the title edge so hover never moves another tab.
                  Keep the control mounted for both directions of the fade. *)
@@ -732,18 +733,17 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~vi
                        [ Ui_components.Prop.position `absolute
                        ; Ui_components.Prop.inset_right 0.
                        ; Ui_components.Prop.pointer_enabled false ]
-                       (row ~width:30 ~height:16 ~cross:`center
-                         [ box ~width:12 ~height:16
-                             ~background:("linear-gradient(90deg, transparent, " ^ surface ^ ")") []
-                         ; box ~width:18 ~height:16 ~background:surface [] ])
-                   ; Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
+                       (box ~inert:true ~width:30 ~height:16
+                          ~background:("linear-gradient(90deg, transparent, " ^ surface ^ " 12px)") [])
+                   ; Ui_components.with_props [Ui_components.Prop.position `relative]
+                     (Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
                        ~accessibility_identifier:(key ^ "-close")
                        ~label:(t "ui/close-tab") ~tooltip:(t "ui/close-tab")
                        ~padding:0 ~width:16 ~height:16 ~min_width:16 ~min_height:16
                        ~main:`center ~cross:`center ~corner_radius:8
                        ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id)
                        [ icon ~key:"wxi" ~name:(`app "x") ~point_size:13
-                           ~foreground:"hsl(var(--muted-foreground))" [] ] ])) ]))
+                           ~foreground:"hsl(var(--muted-foreground))" [] ]) ])) ]))
 
 let workspace_menu st layout dismiss =
   let row_height = 32 in

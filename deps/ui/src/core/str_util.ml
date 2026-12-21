@@ -229,3 +229,10 @@ let binary_to_u8 (s : string) : Js.Typed_array.Uint8Array.t =
     (fun i c -> Js.Typed_array.Uint8Array.unsafe_set u8 i (Char.code c))
     s;
   u8
+
+(* Relative to a selected directory or the assets root of a backup. *)
+let valid_relative_path path =
+  not (String.exists (function '\\' | '\000' -> true | _ -> false) path)
+  && not (String.length path > 1 && path.[1] = ':')
+  && List.for_all (fun part -> part <> "" && part <> "." && part <> "..")
+       (String.split_on_char '/' path)

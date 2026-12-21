@@ -308,6 +308,79 @@ let kw_namespace (s : string) : string option =
   | Some i -> Some (String.sub s 0 i)
   | None -> None
 
+(* Extra token-terminating cases that Edn_parser's single-keyword roundtrip
+   does not reject: Clojure reader macros, non-EDN Java whitespace, and
+   keyword token colons (trailing or "::", already using UTF-16/code points). *)
+let invalid_marker_units (units : int array) : bool =
+  let len = Array.length units in
+  let is_reader_macro u =
+    u = Char.code '@' || u = Char.code '^' || u = Char.code '`'
+    || u = Char.code '~' || u = Char.code '\\'
+  in
+  let is_whitespace u =
+    u = 0x0B || u = 0x0C || (u >= 0x1C && u <= 0x1F)
+    || u = 0x1680
+    || (u >= 0x2000 && u <= 0x2006)
+    || (u >= 0x2008 && u <= 0x200A)
+    || u = 0x2028 || u = 0x2029 || u = 0x205F || u = 0x3000
+  in
+  let rec loop i =
+    if i = len then false
+    else
+      let u = units.(i) in
+      let colon =
+        u = Char.code ':'
+        && (i + 1 = len || units.(i + 1) = Char.code ':')
+      in
+      is_reader_macro u || is_whitespace u || colon || loop (i + 1)
+  in
+  loop 0
+
+(* A name emitted in :auto-include-namespaces as a bare keyword must parse
+   back in Clojure EDN as that exact single keyword with no namespace. *)
+let marker_keyword_name (name : string) : string option =
+  if kw_namespace name <> None then None
+  else if invalid_marker_units (Unicode.utf16_units name) then None
+  else
+    try
+      match Edn_parser.of_edn_string_all (":" ^ name) with
+      | [ Edn_parser.Any (Edn_parser.Keyword k) ]
+        when Edn_parser.keyword_to_string k = name ->
+          Some name
+      | _ -> None
+    with Edn_parser.Parse_error _ -> None
+
+(* cljs `(map name exclude-namespaces)` accepts keywords and literal strings;
+   reject names that cannot roundtrip to the keyword-only marker protocol. *)
+let export_namespace_exclusions (v : value) : string list =
+  List.filter_map
+    (function Keyword k -> Some (kw_name k) | String s -> Some s | _ -> None)
+    (coll_items v)
+  |> List.map (fun name ->
+         match marker_keyword_name name with
+         | Some name -> name
+         | None ->
+             fail
+               ("Cannot represent :exclude-namespaces entry \""
+              ^ name
+              ^ "\" as an :auto-include-namespaces keyword marker"))
+  |> dedup_values_str
+
+(* Literal parent namespace match: exact name or a dot-delimited child. *)
+let ns_literal_match (names : string list) (ns : string) : bool =
+  List.exists
+    (fun name ->
+      name <> "" && (ns = name || String.starts_with ~prefix:(name ^ ".") ns))
+    names
+
+let ident_ns_literal_match (names : string list) (ident : string) : bool =
+  match names with
+  | [] -> false
+  | _ -> (
+      match kw_namespace ident with
+      | Some ns -> ns_literal_match names ns
+      | None -> false)
+
 (* Parse EDN options into export_options; [entity_of] resolves
    :current-block / :page-entity idents+ids. Extra top-level keys
    (:export-type etc.) stay in the raw map — callers read them off the
@@ -354,10 +427,13 @@ let export_options_of_value (db : db) (v : value) : export_options =
   ; exclude_ontology = opt_bool v "exclude-ontology?"
   ; ontology_page = opt_bool v "ontology-page?"
   ; property_value_uuids = opt_bool v "property-value-uuids?"
-  ; include_children = opt_bool v "include-children?"
+  ; include_children =
+      (match bm_get_opt m "include-children?" with
+       | Some value -> truthy value
+       | None -> o.include_children)
   ; handle_block_uuids = opt_bool v "handle-block-uuids?"
   ; exclude_namespaces =
-      List.map kw_name (kw_set_of_value (bm_get m "exclude-namespaces"))
+      export_namespace_exclusions (bm_get m "exclude-namespaces")
   ; exclude_built_in_pages = opt_bool v "exclude-built-in-pages?"
   ; exclude_files = opt_bool v "exclude-files?"
   ; group_by = opt_bool v "group-by?"
@@ -2282,17 +2358,8 @@ let build_selected_nodes_export ~epuuids (db : db) (eids : value list) : value =
 
 (* cljs build-graph-ontology-export *)
 let build_graph_ontology_export ~epuuids (db : db) (options : export_options) : value =
-  let exclude_regex =
-    match options.exclude_namespaces with
-    | [] -> None
-    | names ->
-        Some
-          (Regexp.compile ("^(" ^ String.concat "|" names ^ ")(\\.|$)"))
-  in
   let ns_excluded (ident : string) : bool =
-    match (exclude_regex, kw_namespace ident) with
-    | Some re, Some ns -> Regexp.test re ns
-    | _ -> false
+    ident_ns_literal_match options.exclude_namespaces ident
   in
   let user_property_idents =
     Ds_timed.q_string ~caller:__FUNCTION__ db
@@ -2636,9 +2703,10 @@ let remove_uuids_if_not_ref (export_map : value) (all_ref_uuids : string list) :
               let pm = bm_of_value pab in
               let page = clean (bm_of_value (bm_get pm "page")) in
               let blocks =
-                List.map
-                  (fun b -> map_of_bm (clean (bm_of_value b)))
-                  (coll_items (bm_get pm "blocks"))
+                List.map map_of_bm
+                  (Sqlite_build.update_each_block
+                     (List.map bm_of_value (coll_items (bm_get pm "blocks")))
+                     clean)
               in
               (* walk nested block-property-value maps too *)
               let page_map =
@@ -2682,12 +2750,16 @@ let get_used_property_idents_from_options (m : value) : string list =
             (Sqlite_build.items_of_set_or_one v))
         props
     in
-    match nested_pvalue_pages with
-    | [] -> props
-    | _ ->
-        props
-        @ List.concat_map node_props_of_node
-            (List.map bm_of_value nested_pvalue_pages)
+    let children_props =
+      List.concat_map
+        (fun child -> node_props_of_node (bm_of_value child))
+        (coll_items (bm_get bm "build/children"))
+    in
+    let pvalue_props =
+      List.concat_map node_props_of_node
+        (List.map bm_of_value nested_pvalue_pages)
+    in
+    props @ pvalue_props @ children_props
   in
   let page_block_properties =
     List.concat_map
@@ -2745,9 +2817,6 @@ let add_ontology_for_include_namespaces (db : db) (graph_export : value) : value
       (kw_set_of_value
          (bm_get (bm_of_value graph_export) k_auto_include_namespaces))
   in
-  let include_regex =
-    Regexp.compile ("^(" ^ String.concat "|" auto_include ^ ")(\\.|$)")
-  in
   let used_idents = get_used_property_idents_from_options graph_export in
   let used =
     List.filter
@@ -2755,7 +2824,7 @@ let add_ontology_for_include_namespaces (db : db) (graph_export : value) : value
       used_idents
     |> List.filter_map (fun k ->
            match kw_namespace k with
-           | Some ns when Regexp.test include_regex ns ->
+           | Some ns when ns_literal_match auto_include ns ->
                (match entity db (Ident k) with
                 | Some e ->
                     Some
@@ -2936,7 +3005,8 @@ let build_graph_export (db : db) (options : export_options) : value =
   in
   let all_ref_uuids =
     dedup_values_str
-      (content_ref_uuids
+      (SSet.elements !epuuids
+       @ content_ref_uuids
        @ ontology_pvalue_uuids @ pages_pvalue_uuids
        @ property_history_ref_uuids)
   in
@@ -3700,10 +3770,21 @@ let build_datom_import (export_map : value) (db : db) : import_txs =
   in
   { init_tx = retract @ adds; block_props_tx = []; misc_tx = [] }
 
+let targetless_block_export (export_map : value) (current_block : entity option) :
+    bool =
+  match bm_get_opt (bm_of_value export_map) k_block, current_block with
+  | Some b, None when truthy b -> true
+  | _ -> false
+
+let targetless_block_import_error =
+  "Cannot import a block export without a target block"
+
 (* cljs build-import -> Ok txs | Error msg *)
-let build_import (export_map : value) (db : db) (current_block : entity option) :
-    (import_txs, string) Result.t =
+let build_import_gen ~(validate_only : bool) (export_map : value) (db : db)
+    (current_block : entity option) : (import_txs, string) Result.t =
   if datom_export export_map then Ok (build_datom_import export_map db)
+  else if (not validate_only) && targetless_block_export export_map current_block then
+    Error targetless_block_import_error
   else begin
     let mm = bm_of_value export_map in
     let block_import =
@@ -3739,10 +3820,7 @@ let build_import (export_map : value) (db : db) (current_block : entity option) 
         let added =
           add_ontology_for_include_namespaces db export_map
         in
-        map_of_bm
-          (bm_of_value
-             (merge_export_maps
-                [ map_of_bm base; added ]))
+        Clj_value.map_merge (map_of_bm base) added
       else export_map
     in
     let property_conflicts = ref [] in
@@ -3767,9 +3845,15 @@ let build_import (export_map : value) (db : db) (current_block : entity option) 
       let init_tx, block_props_tx =
         Sqlite_build.build_blocks_tx (remove_namespaced_keys export_map)
       in
+      let is_local_graph_uuid kv =
+        match bm_get_opt (bm_of_value kv) "db/ident" with
+        | Some (Keyword "logseq.kv/local-graph-uuid") -> true
+        | _ -> false
+      in
       let misc =
         coll_items (bm_get (bm_of_value export_map) k_graph_files)
-        @ coll_items (bm_get (bm_of_value export_map) k_kv_values)
+        @ (coll_items (bm_get (bm_of_value export_map) k_kv_values)
+           |> List.filter (fun kv -> not (is_local_graph_uuid kv)))
         @ coll_items (bm_get (bm_of_value export_map) k_property_history)
       in
       Ok { init_tx; block_props_tx; misc_tx = misc }
@@ -3779,6 +3863,10 @@ let build_import (export_map : value) (db : db) (current_block : entity option) 
       in
       Ok { init_tx; block_props_tx; misc_tx = [] }
   end
+
+let build_import (export_map : value) (db : db) (current_block : entity option) :
+    (import_txs, string) Result.t =
+  build_import_gen ~validate_only:false export_map db current_block
 
 (* cljs import-tx-data *)
 let import_tx_data (txs : import_txs) : value list =
@@ -3935,7 +4023,7 @@ let validate_export (export_edn : value) : validate_result =
   try
     let conn = create_conn () in
     let db = Datascript.db conn in
-    let txs = build_import export_edn db None in
+    let txs = build_import_gen ~validate_only:true export_edn db None in
     validate_import_txs ~edn_label:"Exported EDN" txs db
   with e ->
     { valid_db = None

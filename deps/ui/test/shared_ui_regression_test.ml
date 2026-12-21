@@ -1446,6 +1446,130 @@ let property_area_wire_sharing () =
 
 let () = property_area_wire_sharing ()
 
+let export_request_contract () =
+  let graph = "logseq_db_demo" in
+  let page_uuid = "00000000-0000-4000-8000-000000000101" in
+  let block_a = "00000000-0000-4000-8000-000000000102" in
+  let block_b = "00000000-0000-4000-8000-000000000103" in
+  let base =
+    { Export_state.page_uuid = Some page_uuid
+    ; page_db_id = Some 42
+    ; block_uuids = []
+    ; has_top_level = false
+    ; fmt = Export_state.Text
+    ; content = None
+    ; copied = false
+    ; indent_style = "spaces"
+    ; remove_options = [ "page-ref"; "tag" ]
+    ; newline_after_block = true
+    ; open_blocks_only = true
+    ; level_lte = Some 2
+    ; png = None
+    ; png_url = None
+    ; png_transparent = false
+    ; png_ready = false
+    ; png_bytes = None
+    ; pdf_bytes = None
+    ; pdf_status = Export_state.Pdf_idle
+    ; pdf_preview_url = None }
+  in
+  let rec canonical_wire wire =
+    let sort_key value = Edn.to_string value in
+    let sorted values =
+      values
+      |> List.map (fun value -> (sort_key value, value))
+      |> List.sort (fun (a, _) (b, _) -> String.compare a b)
+      |> List.map snd
+    in
+    match wire with
+    | Wire.Map entries ->
+        let entries =
+          List.map (fun (key, value) -> (key, canonical_wire value)) entries
+        in
+        Wire.Map
+          (List.sort
+             (fun (a, _) (b, _) -> String.compare (sort_key a) (sort_key b))
+             entries)
+    | Wire.Array values -> Wire.Array (List.map canonical_wire values)
+    | Wire.List values -> Wire.List (List.map canonical_wire values)
+    | Wire.Set values -> Wire.Set (sorted (List.map canonical_wire values))
+    | Wire.Tagged (tag, value) -> Wire.Tagged (tag, canonical_wire value)
+    | value -> value
+  in
+  let same_wire actual expected = canonical_wire actual = canonical_wire expected in
+  let rec same_args actual expected =
+    match actual, expected with
+    | [], [] -> true
+    | a :: actual_rest, e :: expected_rest ->
+        same_wire a e && same_args actual_rest expected_rest
+    | _ -> false
+  in
+  let config = Export_state.Request.content_config_wire "yyyy-MM-dd" in
+  check "Page export content config keeps the shared worker contract"
+    (same_wire config
+       (Wire.Map
+          [ (Wire.kw "export-bullet-indentation", Wire.String "\t")
+          ; (Wire.kw "date-formatter", Wire.String "yyyy-MM-dd")
+          ; (Wire.kw "encode-highlight-as-mark?", Wire.Bool true)
+          ; (Wire.kw "export-default-property-values-as-blocks?", Wire.Bool true) ]));
+  let options =
+    Wire.Map
+      [ ( Wire.kw "remove-options"
+        , Wire.Set [ Wire.Keyword "page-ref"; Wire.Keyword "tag" ] )
+      ; (Wire.kw "indent-style", Wire.String "spaces")
+      ; ( Wire.kw "other-options"
+        , Wire.Map
+            [ (Wire.kw "newline-after-block", Wire.Bool true)
+            ; (Wire.kw "open-blocks-only", Wire.Bool true)
+            ; (Wire.kw "keep-only-level<=N", Wire.Int 2) ] ) ]
+  in
+  check "Page markdown export keeps graph, target, format, options and config"
+    (same_args
+       (Export_state.Request.blocks_args graph base "markdown" config)
+       [ Wire.String graph
+       ; Wire.List [ Wire.Uuid page_uuid ]
+       ; Wire.Keyword "markdown"
+       ; options
+       ; config ]);
+  let uuid_ref uuid = Wire.List [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ] in
+  let expect_edn label st expected_options =
+    check label
+      (same_args (Export_state.Request.edn_args graph st)
+         [ Wire.String graph; expected_options ])
+  in
+  expect_edn "Page EDN export targets the page lookup ref" base
+    (Wire.Map
+       [ (Wire.kw "export-type", Wire.Keyword "page")
+       ; (Wire.kw "page-id", uuid_ref page_uuid) ]);
+  expect_edn "Single-block EDN export targets the block lookup ref"
+    { base with Export_state.block_uuids = [ block_a ] }
+    (Wire.Map
+       [ (Wire.kw "export-type", Wire.Keyword "block")
+       ; (Wire.kw "block-id", uuid_ref block_a) ]);
+  expect_edn "Multiple-root EDN export targets every selected node"
+    { base with Export_state.block_uuids = [ block_a; block_b ] }
+    (Wire.Map
+       [ (Wire.kw "export-type", Wire.Keyword "selected-nodes")
+       ; (Wire.kw "node-ids", Wire.List [ uuid_ref block_a; uuid_ref block_b ]) ]);
+  let serialized = ref false in
+  let error_result =
+    Export_state.Request.edn_content
+      ~serialize:(fun _ -> serialized := true; "serialized")
+      (Wire.Map
+         [ (Wire.kw "export-edn-error", Wire.String "Missing :block-id") ])
+  in
+  check "Resolved EDN export errors are not serialized as content"
+    (error_result = Error "Missing :block-id" && not !serialized);
+  check "Transport failures cannot be saved as EDN"
+    (Result.is_error (Export_state.Request.edn_content ~serialize:Edn.to_string
+       (Wire.Tagged ("js/Error", Wire.Map []))));
+  let valid =
+    Wire.Map [ (Wire.kw "export-body", Wire.String "{:x 1}") ]
+  in
+  check "Valid EDN export responses use the host serializer"
+    (Export_state.Request.edn_content ~serialize:(fun _ -> "host-serialized") valid
+     = Ok "host-serialized")
+
 let bottom_pills_rows () =
   let row uuid ident title ty value = Wire.Map [
     Wire.kw "property-id", Wire.kw ident;
@@ -1926,6 +2050,7 @@ let button_style_overrides ~registry ~profile =
       ["Outline"; "Border"])
 
 let run_views ~registry ~profile ~finish =
+  export_request_contract ();
   button_style_overrides ~registry ~profile;
   jump_hint_lifetime ~registry ~profile;
   hidden_property_scope ();

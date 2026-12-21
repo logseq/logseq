@@ -2142,6 +2142,57 @@ let test_validate_export_rejects_invalid_graph_datoms () =
     (tname ^ ": Invalid export validation should not return a transient DB snapshot")
     (validation.Sqlite_export.valid_db = None)
 
+let test_block_import_requires_target_but_validation_and_targeted_paste_pass () =
+  let tname = "block-import-requires-target" in
+  let source_data =
+    mmap
+      [ ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", mmap [ "block/title", String "source page" ]
+                ; "blocks", Vector [ mmap [ "block/title", String "exported" ] ] ] ] ) ]
+  in
+  let source_conn = create_conn_with_blocks source_data in
+  let export_block = Option.get (find_block_by_content (db_of source_conn) "exported") in
+  let exported =
+    build_export (db_of source_conn)
+      [ "export-type", kw "block"; "block-id", uuid_ref (ent_uuid export_block) ]
+  in
+  check (tname ^ ": validate-export accepts a valid block export")
+    ((Sqlite_export.validate_export exported).Sqlite_export.error = None);
+  let target_data =
+    mmap
+      [ ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", mmap [ "block/title", String "target page" ]
+                ; "blocks", Vector [ mmap [ "block/title", String "target" ] ] ] ] ) ]
+  in
+  let target_conn = create_conn_with_blocks target_data in
+  let export_wire = Ds_wire.transit_of_value exported in
+  let before_count = attr_datom_count (db_of target_conn) "block/title" in
+  let targetless =
+    Endpoint_export.import_edn_data target_conn export_wire (Wire.Map [])
+  in
+  check (tname ^ ": targetless block batch import is rejected")
+    (match targetless with
+     | Some result ->
+         Wire.get "error" result
+         = Some (Wire.String Sqlite_export.targetless_block_import_error)
+     | None -> false);
+  check (tname ^ ": rejected import leaves db unchanged")
+    (attr_datom_count (db_of target_conn) "block/title" = before_count);
+  let target_block = Option.get (find_block_by_content (db_of target_conn) "target") in
+  let target_options =
+    Wire.Map
+      [ ( Wire.Keyword "current-block"
+        , Wire.Map [ Wire.Keyword "block/uuid", Wire.Uuid (ent_uuid target_block) ] ) ]
+  in
+  let targeted = Endpoint_export.import_edn_data target_conn export_wire target_options in
+  check (tname ^ ": targeted block paste succeeds") (targeted = None);
+  check (tname ^ ": targeted paste imports the exported title")
+    (find_block_by_content (db_of target_conn) "exported" <> None)
+
 let test_graph_datom_export_resolves_lookup_ref_values () =
   let tname = "graph-datom-export-resolves-lookup-ref-values" in
   let conn = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
@@ -2811,6 +2862,16 @@ let test_import_graph_with_timestamps () =
     (tname ^ ": No diff between original datom export and export after importing into a new graph")
     (Sqlite_export.diff_exports export_map imported_graph = None)
 
+let create_conn_with_ontology (original_data : value) : conn =
+  create_conn_with_blocks
+    (mmap
+       [ ( "properties",
+           update_vals (map_dissoc "build/properties")
+             (map_get_or_nil "properties" original_data) )
+       ; ( "classes",
+           update_vals (map_dissoc "build/properties")
+             (map_get_or_nil "classes" original_data) ) ])
+
 let test_import_graph_with_exclude_namespaces () =
   let tname = "import-graph-with-exclude-namespaces" in
   let original_data = build_original_graph_data ~exclude_namespaces:true () in
@@ -2823,14 +2884,7 @@ let test_import_graph_with_exclude_namespaces () =
   (* :graph-human drops the excluded namespace from the export *)
   let conn2 =
     if graph_export_type = "graph-human" then
-      create_conn_with_blocks
-        (mmap
-           [ ( "properties",
-               update_vals (map_dissoc "build/properties")
-                 (map_get_or_nil "properties" original_data) )
-           ; ( "classes",
-               update_vals (map_dissoc "build/properties")
-                 (map_get_or_nil "classes" original_data) ) ])
+      create_conn_with_ontology original_data
     else Sqlite_export.create_conn ()
   in
   let imported_graph =
@@ -2839,7 +2893,198 @@ let test_import_graph_with_exclude_namespaces () =
   in
   check
     (tname ^ ": Graph export with :exclude-namespaces roundtrips exactly")
-    (Sqlite_export.diff_exports export_map imported_graph = None)
+    (Sqlite_export.diff_exports export_map imported_graph = None);
+  let leak_data =
+    update_in original_data [ GK "properties" ] (fun v ->
+        map_put "userXproperty.property/leak"
+          (mmap
+             [ "logseq.property/type", kw "default"
+             ; "db/cardinality", kw "db.cardinality/one" ])
+          v)
+  in
+  let leak_conn = create_conn_with_import_map leak_data in
+  let human_export entries =
+    build_export (db_of leak_conn)
+      [ "export-type", kw "graph-human"
+      ; "graph-options", mmap [ "exclude-namespaces", Set entries ] ]
+  in
+  let props export =
+    match map_get "properties" export with
+    | Some (Map kvs) -> List.map fst kvs
+    | _ -> []
+  in
+  let keyword = human_export [ kw "user.property" ] in
+  let literal_string = human_export [ String "user.property" ] in
+  let mixed = human_export [ kw "schema"; String "user.property" ] in
+  check (tname ^ ": graph-human literal string equals keyword")
+    (v_eq literal_string keyword);
+  check (tname ^ ": graph-human literal marker is a bare keyword")
+    (v_eq
+       (map_get_or_nil Sqlite_export.k_auto_include_namespaces keyword)
+       (Set [ kw "user.property" ]));
+  check (tname ^ ": graph-human literal dot matching is not a regex")
+    (List.mem (kw "userXproperty.property/leak") (props keyword)
+     && List.mem (kw "userXproperty.property/leak") (props literal_string)
+     && not (List.mem (kw "user.property/num") (props literal_string)));
+  check (tname ^ ": graph-human mixed string and keyword marker")
+    (v_eq
+       (map_get_or_nil Sqlite_export.k_auto_include_namespaces mixed)
+       (Set [ kw "schema"; kw "user.property" ])
+     && not (List.mem (kw "user.property/num") (props mixed)));
+  let marker_strings = [ "a'b"; "a#b"; "a:b"; "café.property" ] in
+  check (tname ^ ": valid unfamiliar and Unicode strings emit exact markers")
+    (List.for_all
+       (fun name ->
+          v_eq
+            (map_get_or_nil Sqlite_export.k_auto_include_namespaces
+               (human_export [ String name ]))
+            (Set [ kw name ]))
+       marker_strings);
+  let unrepresentable =
+    [ "a b"; "a\\b"; "a@b"; "a~b"; "a`b"; "a^b"; "a:"; "a::b"; "a[b"; "a;b"
+    ; "a,b"; "foo/user"; ""; "a\xe2\x80\x80b" ]
+  in
+  check (tname ^ ": graph-human unrepresentable strings are explicit errors")
+    (List.for_all
+       (fun name ->
+          try
+            ignore (human_export [ String name ]);
+            false
+          with Sqlite_export.Export_error _ -> true)
+       unrepresentable)
+
+let test_import_graph_human_exclude_namespaces_preserves_metadata () =
+  let tname = "import-graph-human-exclude-namespaces-preserves-metadata" in
+  let original_data = build_original_graph_data ~exclude_namespaces:true () in
+  let source = create_conn_with_import_map original_data in
+  let block_uuid =
+    match find_block_by_content (db_of source) "b1" with
+    | Some e -> ent_uuid e
+    | None -> failwith "b1 missing"
+  in
+  let proof_kv = "logseq.kv/proof-metadata" in
+  ignore
+    (transact_vals source
+       [ mmap [ "db/ident", kw proof_kv; "kv/value", String "proof-value" ]
+       ; mmap
+           [ "block/uuid", Uuid (Db_test_util.gen_uuid ())
+           ; "block/created-at", Int64 1782000000000L
+           ; "logseq.property.history/block", uuid_ref block_uuid
+           ; "logseq.property.history/property", kw "user.property/num"
+           ; "logseq.property.history/scalar-value", Int64 42L ] ]);
+  let source_uuid = "00000000-1234-4123-8123-000000000001" in
+  ignore
+    (transact_vals source
+       [ mmap
+           [ "db/ident", kw "logseq.kv/local-graph-uuid"
+           ; "kv/value", Uuid source_uuid ] ]);
+  let local_uuid conn =
+    match Ldb.get_graph_local_uuid (db_of conn) with
+    | Some (Uuid u) -> Some u
+    | _ -> None
+  in
+  let kv_value_in export uuid =
+    List.exists
+      (fun kv ->
+        map_get "db/ident" kv = Some (kw "logseq.kv/local-graph-uuid")
+        && map_get "kv/value" kv = Some (Uuid uuid))
+      (coll_items' (map_get_or_nil Sqlite_export.k_kv_values export))
+  in
+  let input_control =
+    build_export (db_of source) [ "export-type", kw "graph-human" ]
+  in
+  let input_filtered =
+    build_export (db_of source)
+      [ "export-type", kw "graph-human"
+      ; "graph-options", mmap [ "exclude-namespaces", Set [ kw "user" ] ] ]
+  in
+  check
+    (tname ^ ": source owns explicit synthetic local UUID")
+    (local_uuid source = Some source_uuid);
+  List.iter
+    (fun (label, input) ->
+      check
+        (tname ^ ": " ^ label ^ " input carries source local UUID")
+        (kv_value_in input source_uuid))
+    [ "control", input_control; "filtered", input_filtered ];
+  check
+    (tname ^ ": filtered input carries auto-include marker")
+    (v_eq
+       (map_get_or_nil Sqlite_export.k_auto_include_namespaces input_filtered)
+       (Set [ kw "user" ]));
+  let source_files = map_get_or_nil Sqlite_export.k_graph_files input_control in
+  check
+    (tname ^ ": fixture has nonempty config file")
+    (List.exists
+       (fun f ->
+         map_get "file/path" f = Some (String "logseq/config.edn")
+         && map_get "file/content" f = Some (String "{:foo :bar}"))
+       (coll_items' source_files));
+  let check_case label ~filtered input =
+    let dest =
+      if filtered then create_conn_with_ontology original_data
+      else Sqlite_export.create_conn ()
+    in
+    let dest_uuid = local_uuid dest in
+    check
+      (tname ^ ": " ^ label ^ " destination has distinct nonmissing UUID before import")
+      (match dest_uuid with
+       | Some u -> u <> "" && u <> source_uuid
+       | None -> false);
+    (match Sqlite_export.build_import input (db_of dest) None with
+     | Ok txs -> ignore (transact_vals dest (Sqlite_export.import_tx_data txs))
+     | Error e -> failwith e);
+    validate_db tname (db_of dest);
+    let reexport =
+      build_export (db_of dest) [ "export-type", kw "graph-human" ]
+    in
+    check
+      (tname ^ ": " ^ label ^ " destination keeps its own local UUID after import")
+      (local_uuid dest = dest_uuid && dest_uuid <> Some source_uuid);
+    check
+      (tname ^ ": " ^ label ^ " reexport carries destination local UUID")
+      (match dest_uuid with
+       | Some u -> kv_value_in reexport u && not (kv_value_in reexport source_uuid)
+       | None -> false);
+    check
+      (tname ^ ": " ^ label ^ " source keeps its own local UUID")
+      (local_uuid source = Some source_uuid);
+    check
+      (tname ^ ": " ^ label ^ " preserves exact graph-files")
+      (v_eq (map_get_or_nil Sqlite_export.k_graph_files reexport) source_files);
+    check
+      (tname ^ ": " ^ label ^ " persists proof kv value")
+      (match ent_at_ident (db_of dest) proof_kv with
+       | Some e -> Ldb.string_value e "kv/value" = Some "proof-value"
+       | None -> false);
+    check
+      (tname ^ ": " ^ label ^ " preserves property history value and property")
+      (match
+         coll_items' (map_get_or_nil Sqlite_export.k_property_history reexport)
+       with
+       | [ h ] ->
+           map_get "logseq.property.history/scalar-value" h = Some (Int64 42L)
+           && map_get "logseq.property.history/property" h
+              = Some (kw "user.property/num")
+       | _ -> false);
+    check
+      (tname ^ ": " ^ label ^ " retains user.property/num type")
+      (match map_get "properties" reexport with
+       | Some (Map props) ->
+           List.exists
+             (fun (k, v) ->
+               Util.value_equal k (kw "user.property/num")
+               && map_get "logseq.property/type" v = Some (kw "number"))
+             props
+       | _ -> false)
+  in
+  check_case "control" ~filtered:false input_control;
+  check_case "filtered" ~filtered:true input_filtered;
+  check
+    (tname ^ ": source export unchanged after both imports")
+    (v_eq
+       input_control
+       (build_export (db_of source) [ "export-type", kw "graph-human" ]))
 
 let test_graph_is_idempotent_across_import_and_export () =
   let tname = "graph-is-idempotent-across-import-and-export" in
@@ -2857,6 +3102,185 @@ let test_graph_is_idempotent_across_import_and_export () =
        check
          (tname ^ ": No diff between original export and export after importing into a new graph")
          (Sqlite_export.diff_exports export_map export_map2 = None))
+
+let test_export_graph_human_nested_children () =
+  let tname = "export-graph-human-nested-children" in
+  let original_data = build_original_graph_data () in
+  let conn = create_conn_with_import_map original_data in
+  let root_blocks export =
+    coll_items' (map_get_or_nil "pages-and-blocks" export)
+    |> List.concat_map (fun pab -> coll_items' (map_get_or_nil "blocks" pab))
+  in
+  let find_block export title =
+    match
+      List.find_opt
+        (fun block -> map_get "block/title" block = Some (String title))
+        (root_blocks export)
+    with
+    | Some block -> block
+    | None -> failwith (Printf.sprintf "%s: missing block %S" tname title)
+  in
+  let child_titles block =
+    match map_get "build/children" block with
+    | None -> []
+    | Some children ->
+        List.map
+          (fun child ->
+            match map_get "block/title" child with
+            | Some (String title) -> title
+            | _ -> failwith (tname ^ ": child block has no title"))
+          (coll_items' children)
+  in
+  let check_parent_children export parent_title =
+    let expected = child_titles (find_block original_data parent_title) in
+    check
+      (Printf.sprintf "%s: fixture %s has authored children" tname parent_title)
+      (expected <> []);
+    check
+      (Printf.sprintf "%s: %s exports authored children in order" tname parent_title)
+      (child_titles (find_block export parent_title) = expected)
+  in
+  let exported =
+    build_export (db_of conn) [ "export-type", kw "graph-human" ]
+  in
+  check_parent_children exported "ref blocks";
+  check_parent_children exported "class block1";
+  let no_children =
+    build_export (db_of conn)
+      [ "export-type", kw "graph-human"
+      ; "graph-options", mmap [ "include-children?", Bool false ] ]
+  in
+  let parent = find_block no_children "ref blocks" in
+  check
+    (tname ^ ": explicit :include-children? false still omits build/children")
+    (map_get "build/children" parent = None)
+
+let test_export_graph_human_nested_cleanup () =
+  let tname = "export-graph-human-nested-cleanup" in
+  (* Hand-written synthetic :graph-human seed with fixed UUIDs. *)
+  let u1 = "10000000-0000-4000-8000-000000000001" in
+  let u2 = "10000000-0000-4000-8000-000000000002" in
+  let score = "user.property/Score" in
+  let block title fields = mmap (("block/title", String title) :: fields) in
+  let with_uuid u = [ "block/uuid", Uuid u; "build/keep-uuid?", Bool true ] in
+  let child title u n =
+    block title (with_uuid u @ [ "build/properties", mmap [ score, Int64 n ] ])
+  in
+  let linker_title = Printf.sprintf "Linker [[%s]]" u2 in
+  let parent =
+    block "Parent"
+      [ ( "build/children",
+          Vector [ child linker_title u1 11L; child "Target" u2 12L ] ) ]
+  in
+  let authored =
+    mmap
+      [ ( "properties",
+          mmap
+            [ ( score,
+                mmap
+                  [ "block/title", String "Score"
+                  ; "db/cardinality", kw "db.cardinality/one"
+                  ; "logseq.property/type", kw "number" ] ) ] )
+      ; ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", block "ProbePage" []; "blocks", Vector [ parent ] ] ] )
+      ; Sqlite_export.k_export_type, kw "graph-human" ]
+  in
+  let conn = create_conn_with_import_map authored in
+  let exported = build_export (db_of conn) [ "export-type", kw "graph-human" ] in
+  let blocks =
+    coll_items' (map_get_or_nil "pages-and-blocks" exported)
+    |> List.concat_map (fun pab -> coll_items' (map_get_or_nil "blocks" pab))
+  in
+  let parent =
+    match
+      List.find_opt
+        (fun b -> map_get "block/title" b = Some (String "Parent"))
+        blocks
+    with
+    | Some b -> b
+    | None -> failwith (tname ^ ": Parent missing from export")
+  in
+  let first, second =
+    match coll_items' (map_get_or_nil "build/children" parent) with
+    | [ a; b ] -> (a, b)
+    | _ -> failwith (tname ^ ": expected two nested children")
+  in
+  let prop n = [ "build/properties", mmap [ score, Int64 n ] ] in
+  check
+    (tname ^ ": unreferenced child drops UUID/keep flag and has scalar Score")
+    (v_eq (block linker_title (prop 11L)) first);
+  check
+    (tname ^ ": referenced child keeps UUID/keep flag and has scalar Score")
+    (v_eq (block "Target" (with_uuid u2 @ prop 12L)) second)
+
+let test_import_graph_human_preseeded_property_on_grandchild () =
+  let tname = "import-graph-human-preseeded-property-on-grandchild" in
+  (* Hand-authored :graph-human EDN: excluded :user namespace, number property
+     used only on a grandchild under :build/children, no :properties map. *)
+  let leaf =
+    mmap
+      [ "block/title", String "Leaf"
+      ; ( "build/properties",
+          mmap
+            [ ( "user.property/ProofScore",
+                mmap [ "build/property-value", kw "block"; "block/title", Int64 7L ] )
+            ] ) ]
+  in
+  let child =
+    mmap [ "block/title", String "Child"; "build/children", Vector [ leaf ] ]
+  in
+  let parent =
+    mmap [ "block/title", String "Parent"; "build/children", Vector [ child ] ]
+  in
+  let authored_input =
+    mmap
+      [ Sqlite_export.k_export_type, kw "graph-human"
+      ; Sqlite_export.k_auto_include_namespaces, Set [ kw "user" ]
+      ; ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", mmap [ "block/title", String "Page" ]
+                ; "blocks", Vector [ parent ] ] ] ) ]
+  in
+  let number_property =
+    mmap
+      [ "logseq.property/type", kw "number"
+      ; "db/cardinality", kw "db.cardinality/one" ]
+  in
+  let import_into ~preseed =
+    let conn =
+      create_conn_with_blocks
+        (if preseed then
+           mmap [ "properties", mmap [ "user.property/ProofScore", number_property ] ]
+         else mmap [])
+    in
+    let txs = Sqlite_export.build_import authored_input (db_of conn) None in
+    let validation =
+      Sqlite_export.validate_import_txs ~edn_label:"Authored graph-human EDN"
+        txs (db_of conn)
+    in
+    (conn, validation)
+  in
+  let conn, validation = import_into ~preseed:true in
+  check (tname ^ ": preseeded import validates") (validation.Sqlite_export.error = None);
+  (match validation.Sqlite_export.error with
+   | None -> ignore (transact_vals conn validation.Sqlite_export.valid_tx_data)
+   | Some _ -> ());
+  validate_db tname (db_of conn);
+  (match find_block_by_content (db_of conn) "Leaf" with
+   | Some e ->
+       check (tname ^ ": grandchild persists numeric property value 7")
+         (match List.assoc_opt "user.property/ProofScore" (readable_properties e) with
+          | Some (Int64 n) -> n = 7L
+          | _ -> false)
+   | None -> check (tname ^ ": grandchild exists after import") false);
+  let _, missing = import_into ~preseed:false in
+  check (tname ^ ": missing property definition is rejected")
+    (missing.Sqlite_export.error <> None
+     && missing.Sqlite_export.valid_db = None
+     && missing.Sqlite_export.valid_tx_data = [])
 
 let test_graph_with_property_alias_is_idempotent () =
   let tname = "graph-with-property-alias-is-idempotent" in
@@ -3537,6 +3961,113 @@ let test_graph_datoms_export_emits_epoch_ms_as_number () =
    | Some vdb -> validate_db tname vdb
    | None -> ())
 
+let test_nested_pvalue_child_node_ref_preserves_target_uuid () =
+  let tname = "nested-pvalue-child-node-ref" in
+  (* Hand-written synthetic :graph-human seed with fixed UUIDs. *)
+  let target_u = "40000000-0000-4000-8000-000000000004" in
+  let text_u = "40000000-0000-4000-8000-000000000005" in
+  let holder_u = "40000000-0000-4000-8000-000000000006" in
+  let child_u = "40000000-0000-4000-8000-000000000007" in
+  let orphan_u = "40000000-0000-4000-8000-000000000008" in
+  let keep u = [ "block/uuid", Uuid u; "build/keep-uuid?", Bool true ] in
+  let block title fields = mmap (("block/title", String title) :: fields) in
+  let note = "user.property/Note" in
+  let rel = "user.property/Rel" in
+  let pvchild =
+    block "PVChild"
+      (keep child_u
+       @ [ ( "build/properties",
+             mmap
+               [ rel, Vector [ Keyword "block/uuid"; Uuid target_u ] ] ) ])
+  in
+  let text_val =
+    block "TextValue"
+      (keep text_u
+       @ [ "build/property-value", kw "block"
+         ; "build/children", Vector [ pvchild ] ])
+  in
+  let holder =
+    block "TextHolder"
+      (keep holder_u @ [ "build/properties", mmap [ note, text_val ] ])
+  in
+  let parent =
+    block "Parent"
+      (keep "40000000-0000-4000-8000-000000000002"
+       @ [ ( "build/children",
+             Vector
+               [ block "Target" (keep target_u)
+               ; holder
+               ; block "Orphan" (keep orphan_u) ] ) ])
+  in
+  let seed =
+    mmap
+      [ ( "properties",
+          mmap
+            [ note, mmap [ "block/title", String "Note"
+                         ; "db/cardinality", kw "db.cardinality/one"
+                         ; "logseq.property/type", kw "default" ]
+            ; rel, mmap [ "block/title", String "Rel"
+                        ; "db/cardinality", kw "db.cardinality/one"
+                        ; "logseq.property/type", kw "node" ] ] )
+      ; ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", block "ProbePage" (keep "40000000-0000-4000-8000-000000000001")
+                ; "blocks", Vector [ parent ] ] ] )
+      ; Sqlite_export.k_export_type, kw "graph-human" ]
+  in
+  let conn = create_conn_with_import_map seed in
+  let exported = build_export (db_of conn) [ "export-type", kw "graph-human" ] in
+  let find_named v name =
+    let rec walk x =
+      match x with
+      | Map kvs ->
+          if map_get "block/title" x = Some (String name) then Some x
+          else List.find_map (fun (_, c) -> walk c) kvs
+      | Vector xs | List xs | Set xs -> List.find_map walk xs
+      | _ -> None
+    in
+    match walk v with
+    | Some m -> m
+    | None -> failwith (tname ^ ": missing " ^ name)
+  in
+  let target = find_named exported "Target" in
+  let orphan = find_named exported "Orphan" in
+  let pvchild_out = find_named exported "PVChild" in
+  let rel_ref =
+    match map_get "build/properties" pvchild_out with
+    | Some props -> map_get rel props
+    | None -> None
+  in
+  check (tname ^ ": PVChild emits lookup vector to target")
+    (rel_ref = Some (Vector [ Keyword "block/uuid"; Uuid target_u ]));
+  check (tname ^ ": exported Target keeps referenced UUID")
+    (map_get "block/uuid" target = Some (Uuid target_u));
+  check (tname ^ ": exported Target keeps keep-uuid flag")
+    (map_get "build/keep-uuid?" target = Some (Bool true));
+  check (tname ^ ": unreferenced Orphan still loses UUID and keep flag")
+    (map_get "block/uuid" orphan = None && map_get "build/keep-uuid?" orphan = None);
+  let valid = Sqlite_export.validate_export exported in
+  check (tname ^ ": export validates") (valid.Sqlite_export.error = None);
+  let dest = Sqlite_export.create_conn () in
+  (match Sqlite_export.build_import exported (db_of dest) None with
+   | Ok txs -> ignore (transact_vals dest (Sqlite_export.import_tx_data txs))
+   | Error e -> failwith (tname ^ ": import error " ^ e));
+  let ddb = db_of dest in
+  let ent_title title =
+    List.of_seq (Datascript.datoms ddb Avet ~a:"block/title" ~v:(String title) ())
+    |> List.filter_map (fun d -> Ldb.ent_of_id ddb d.e)
+  in
+  (match ent_title "Target", ent_title "PVChild" with
+   | [ tgt ], pvc :: _ ->
+       check (tname ^ ": reimported PVChild Rel points at actual Target entity")
+         (List.mem tgt.id (Ldb.ref_ids pvc "user.property/Rel"))
+   | _ -> check (tname ^ ": reimported Target and PVChild exist") false);
+  let reexport = build_export (db_of dest) [ "export-type", kw "graph-human" ] in
+  let target2 = find_named reexport "Target" in
+  check (tname ^ ": reexported Target still has UUID")
+    (map_get "block/uuid" target2 = Some (Uuid target_u))
+
 (* ---------- runner ---------- *)
 
 let () = run "merge-export-maps" test_merge_export_maps
@@ -3567,6 +4098,7 @@ let () = run "graph-datom-import-replaces-seeded-data" test_graph_datom_import_r
 let () = run "graph-datom-import-applies-schema-datoms-before-values" test_graph_datom_import_applies_schema_datoms_before_values
 let () = run "graph-datom-import-applies-lookup-ref-targets-before-values" test_graph_datom_import_applies_lookup_ref_targets_before_values
 let () = run "validate-export-rejects-invalid-graph-datoms" test_validate_export_rejects_invalid_graph_datoms
+let () = run "block-import-requires-target" test_block_import_requires_target_but_validation_and_targeted_paste_pass
 let () = run "graph-datom-export-resolves-lookup-ref-values" test_graph_datom_export_resolves_lookup_ref_values
 let () = run "import-supports-legacy-structured-graph-edn" test_import_supports_legacy_structured_graph_edn
 let () = run "import-view-blocks" test_import_view_blocks
@@ -3576,7 +4108,16 @@ let () = run "export-selected-nodes-with-missing-node" test_export_selected_node
 let () = run "import-graph" test_import_graph
 let () = run "import-graph-with-timestamps" test_import_graph_with_timestamps
 let () = run "import-graph-with-exclude-namespaces" test_import_graph_with_exclude_namespaces
+let () =
+  run "import-graph-human-exclude-namespaces-preserves-metadata"
+    test_import_graph_human_exclude_namespaces_preserves_metadata
 let () = run "graph-is-idempotent-across-import-and-export" test_graph_is_idempotent_across_import_and_export
+let () = run "nested-pvalue-child-node-ref" test_nested_pvalue_child_node_ref_preserves_target_uuid
+let () = run "export-graph-human-nested-children" test_export_graph_human_nested_children
+let () = run "export-graph-human-nested-cleanup" test_export_graph_human_nested_cleanup
+let () =
+  run "import-graph-human-preseeded-property-on-grandchild"
+    test_import_graph_human_preseeded_property_on_grandchild
 let () = run "graph-with-property-alias-is-idempotent" test_graph_with_property_alias_is_idempotent
 let () = run "import-graph-preserves-property-history" test_import_graph_preserves_property_history
 let () = run "import-graph-preserves-class-properties-order-with-built-in" test_import_graph_preserves_class_properties_order_with_built_in

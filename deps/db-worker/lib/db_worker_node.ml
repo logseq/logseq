@@ -336,6 +336,7 @@ let close_bound_repo (proxy : proxy) (repo : string) : string E.t =
 
 let non_repo_methods =
   [ "thread-api/init"
+  ; "thread-api/validate-export"
   ; "thread-api/set-db-sync-config"
   ; "thread-api/get-db-sync-config"
   ; "thread-api/db-sync-stop"

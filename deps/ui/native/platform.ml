@@ -287,7 +287,6 @@ let load_dict_file file =
 
 (* ---------- console / perf ---------- *)
 
-let console_error (_ : 'a) : unit = ()
 let date_now_ms () = Unix.gettimeofday () *. 1000.
 
 (* editor model unit system: Bytes — native OCaml strings are UTF-8

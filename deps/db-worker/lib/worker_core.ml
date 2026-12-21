@@ -278,6 +278,9 @@ let remote_invoke (method_str : string) (transit_args : string)
                  [ Wire.Keyword "client-id", Wire.String service.client_id ]);
             via_proxy service
         | None -> invoke method_str transit_args)
+  else if method_str = "thread-api/import-graph" then
+    (* Stage locally, like the binary SQLite path, even before a first graph opens. *)
+    E.bind (Sqlite.init ()) (fun () -> invoke method_str transit_args)
   else if method_str = "thread-api/sync-app-state" then
     invoke method_str transit_args
   else

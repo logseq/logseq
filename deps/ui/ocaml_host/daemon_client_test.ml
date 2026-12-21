@@ -65,7 +65,33 @@ let check_failure body =
     check_closed socket;
     close_in ic)
 
+let check_asset_restore () =
+  let root = Filename.temp_file "graph-assets" "" in
+  Sys.remove root;
+  let file = "中+😀.bin" and payload = "\000\128\255" in
+  let paths = ["a/" ^ file; "b/" ^ file] in
+  Fun.protect ~finally:(fun () ->
+    List.iter (fun path -> Sys.remove (Filename.concat root path)) paths;
+    List.iter (fun name -> Unix.rmdir (Filename.concat root name)) ["a"; "b"];
+    Unix.rmdir root) (fun () ->
+    assert (Graph_assets.backup root = []);
+    List.iter (fun path -> Graph_assets.restore root path payload) paths;
+    Graph_assets.validate_paths root paths;
+    let case_insensitive = Sys.file_exists (Filename.concat root "A") in
+    let rejected paths =
+      try Graph_assets.validate_paths root paths; false
+      with Unix.Unix_error (Unix.EEXIST, _, _) -> true in
+    assert (rejected ["x/item"; "x/ITEM"] = case_insensitive);
+    assert (rejected ["x"; "X/item"] = case_insensitive);
+    assert (rejected ["x"; "x/item"]);
+    (match Graph_assets.restore root (List.hd paths) "replacement" with
+     | exception Sys_error _ -> ()
+     | () -> failwith "restore overwrote a file");
+    List.iter (fun path -> assert (Graph_assets.read root path = payload)) paths;
+    assert (Graph_assets.backup root = List.map (fun path -> "assets/" ^ path, payload) paths))
+
 let () =
+  check_asset_restore ();
   check_failure "Transfer-Encoding: chunked\r\n\r\na\r\n[";
   check_failure "Transfer-Encoding: chunked\r\n\r\n4\r\nnull\r\n";
   check_failure "Content-Length: 1\r\n\r\n[";

@@ -15,47 +15,24 @@ let promise_of = Subs_state.promise_of_task
 let then_keep promise f =
   ignore (let* value = promise in f value; Js.Promise.resolve ())
 
-let import_data () =
-  let graph = Runtime.repo () in
-  if graph <> "" then
-    Dialogs_state.prompt ~title:(T.t "command.misc/import-edn-data")
-      ~multiline:true ~placeholder:"{}" ~submit_label:(T.t "import/title")
-      ~on_submit:(fun source ->
-        match (try Some (Edn.parse source) with _ -> None) with
-        | Some (Wire.Map _ as data) ->
-            Dialogs_state.close_prompt ();
-            let run current =
-              if Runtime.repo () = graph then
-                let target = Wire.Map (match current with
-                  | Some block -> [Wire.kw "current-block", block]
-                  | None -> []) in
-                then_keep (Outliner_ops.apply_and_refresh_result
-                  [Outliner_ops.op "batch-import-edn" [data; target]]) (function
-                  | None -> ()
-                  | Some data ->
-                    match Option.bind (Wire.get data "result")
-                        (fun result -> Wire.get result "error") with
-                    | Some (Wire.String message) -> Toast.error message
-                    | Some error -> Toast.error (Edn.to_string error)
-                    | None -> Toast.success (T.t "import/successful")) in
-            if (match Wire.get data "logseq.db.sqlite.export/block" with
-                | Some (Wire.Map _) -> true | _ -> false) then
-              let current = match Editor_state.editing () with
-                | Some editing -> Some editing.Editor_state.uuid
-                | None -> List.nth_opt (Editor_actions.selected_uuids ()) 0 in
-              (match current with
-               | None -> Toast.warning (T.t "block/not-found-warning"); run None
-               | Some uuid ->
-                   then_keep (Runtime.invoke3 "thread-api/pull" (Wire.String graph)
-                     (Wire.String "[:block/uuid {:block/page [:block/uuid]}]")
-                     (Wire.Array [Wire.kw "block/uuid"; Wire.Uuid uuid]))
-                     (fun block -> match Wire.get block "block/page" with
-                       | Some (Wire.Map _ as page) ->
-                           run (Some (Wire.Map [Wire.kw "block/uuid", Wire.Uuid uuid;
-                             Wire.kw "block/page", page]))
-                       | _ -> Toast.error (T.t "import/cannot-import-block-into-non-block-entity")))
-            else run None
-        | _ -> Toast.warning (T.t "import/submitted-edn-invalid")) ()
+let block_export_payload data =
+  Wire.get data "logseq.db.sqlite.export/block" <> None
+
+(* The worker accepts optional build instructions. A graph file must
+   actually contain graph data, not just an arbitrary EDN options map. *)
+let graph_export_payload data =
+  match Wire.get data "logseq.db.sqlite.export/graph-format" with
+  | Some (Wire.Keyword "datoms") ->
+      (match Wire.get data "datoms" with
+       | Some (Wire.Array (_ :: _) | Wire.List (_ :: _)) -> true
+       | _ -> false)
+  | _ ->
+      let pages = Wire.get data "pages-and-blocks" in
+      let classes = Wire.get data "classes" and properties = Wire.get data "properties" in
+      let map = function Some (Wire.Map _) | None -> true | _ -> false in
+      (pages <> None || classes <> None || properties <> None)
+      && map classes && map properties
+      && (match pages with Some (Wire.Array _ | Wire.List _) | None -> true | _ -> false)
 
 let finish_import repo =
   Toast.success (T.t "import/file-finished");
@@ -141,9 +118,9 @@ let ask_name_and_run ?(restored=false) ?default_value run =
 let import_sqlite_binary repo payload =
   let* result =
     Editor_actions.after_pending_input (fun () ->
-     Runtime.invoke2 "thread-api/import-db-binary"
+     Runtime.invoke3 "thread-api/import-db-binary"
        (Wire.String repo)
-       (Wire.Binary payload))
+       (Wire.Binary payload) (Wire.Map [Wire.kw "fresh?", Wire.Bool true]))
   in
   if Rtc_error.is_error result then failwith "Could not import the SQLite database";
   Js.Promise.resolve ()
@@ -153,36 +130,81 @@ let import_sqlite_db repo (file : Ui_services.file) =
   let* () = import_sqlite_binary repo payload in
   Js.Promise.resolve true
 
+let import_graph repo options =
+  let* result = Editor_actions.after_pending_input (fun () ->
+    Runtime.invoke2 "thread-api/import-graph" (Wire.String repo) (Wire.Map options)) in
+  if result <> Wire.Bool true then failwith "Graph import failed";
+  Js.Promise.resolve true
+
+let import_edn_graph repo data =
+  let* validation = Runtime.invoke1 "thread-api/validate-export" data in
+  (match validation, Wire.get validation "error" with
+   | _, Some (Wire.String message) ->
+       Toast.error message;
+       Js.Promise.resolve false
+   | Wire.Map _, None ->
+       import_graph repo [ Wire.kw "edn", data; Wire.kw "config", Wire.String Graph.default_config ]
+   | _ -> failwith "Invalid EDN validation response")
+
+let import_data () =
+  let graph = Runtime.repo () in
+  if graph <> "" then
+    Dialogs_state.prompt ~title:(T.t "command.misc/import-edn-data")
+      ~multiline:true ~placeholder:"{}" ~submit_label:(T.t "import/title")
+      ~on_submit:(fun source ->
+        match (try Some (Edn.parse_exact source) with _ -> None) with
+        | Some (Wire.Map _ as data)
+          when Wire.get data "logseq.db.sqlite.export/graph-format" = Some (Wire.Keyword "datoms")
+               && graph_export_payload data ->
+            (* A datom snapshot replaces the entire database. Never submit it
+               as a batch edit against the user's current graph. *)
+            Dialogs_state.close_prompt ();
+            ask_name_and_run (fun repo -> import_edn_graph repo data)
+        | Some (Wire.Map _ as data) when block_export_payload data || graph_export_payload data ->
+            Dialogs_state.close_prompt ();
+            let run current =
+              if Runtime.repo () = graph then
+                let target = Wire.Map (match current with
+                  | Some block -> [Wire.kw "current-block", block]
+                  | None -> []) in
+                then_keep (Outliner_ops.apply_and_refresh_result
+                  [Outliner_ops.op "batch-import-edn" [data; target]]) (function
+                  | None -> ()
+                  | Some data ->
+                    match Option.bind (Wire.get data "result")
+                        (fun result -> Wire.get result "error") with
+                    | Some (Wire.String message) -> Toast.error message
+                    | Some error -> Toast.error (Edn.to_string error)
+                    | None -> Toast.success (T.t "import/successful")) in
+            if block_export_payload data then
+              let current = match Editor_state.editing () with
+                | Some editing -> Some editing.Editor_state.uuid
+                | None -> List.nth_opt (Editor_actions.selected_uuids ()) 0 in
+              (match current with
+               | None -> Toast.warning (T.t "block/not-found-warning")
+               | Some uuid ->
+                   then_keep (Runtime.invoke3 "thread-api/pull" (Wire.String graph)
+                     (Wire.String "[:block/uuid {:block/page [:block/uuid]}]")
+                     (Wire.Array [Wire.kw "block/uuid"; Wire.Uuid uuid]))
+                     (fun block -> match Wire.get block "block/page" with
+                       | Some (Wire.Map _ as page) ->
+                           run (Some (Wire.Map [Wire.kw "block/uuid", Wire.Uuid uuid;
+                             Wire.kw "block/page", page]))
+                       | _ -> Toast.error (T.t "import/cannot-import-block-into-non-block-entity")))
+            else run None
+        | _ -> Toast.warning (T.t "import/submitted-edn-invalid")) ()
+
 let import_edn repo (file : Ui_services.file) =
   let* text = promise_of (file.Ui_services.file_text ()) in
-  match (try Some (Edn.parse text) with _ -> None) with
-  | None ->
+  match (try Some (Edn.parse_exact text) with _ -> None) with
+  | Some (Wire.Map _ as data) when block_export_payload data ->
+      Toast.error (T.t "import/cannot-import-block-into-non-block-entity");
+      Js.Promise.resolve false
+  | Some (Wire.Map _ as data) when graph_export_payload data ->
+      import_edn_graph repo data
+  | _ ->
       Toast.error (T.t "import/invalid-edn-file");
       Js.Promise.resolve false
-  | Some w ->
-      let error_text = function
-        | Wire.String message -> message | error -> Edn.to_string error in
-      let* validation = Runtime.invoke1 "thread-api/validate-export" w in
-      (match Wire.get validation "error" with
-       | Some error when error <> Wire.Nil ->
-           Toast.error (error_text error);
-           Js.Promise.resolve false
-       | _ ->
-           let* _ = Graph.create_graph (Graphs_ops.short_name repo) in
-           let* outcome =
-             (let* result = Runtime.invoke2 "thread-api/import-edn" (Wire.String repo) w in
-              Js.Promise.resolve (match Wire.get result "error" with
-                | Some error when error <> Wire.Nil -> Error (error_text error)
-                | _ -> Ok ()))
-             |> Js.Promise.catch (fun error ->
-               Ui_services.log_error ("EDN import failed", error);
-               Js.Promise.resolve (Error (T.t "import/import-error"))) in
-           match outcome with
-           | Ok () -> Js.Promise.resolve true
-           | Error message ->
-               let* _ = Runtime.invoke1 "thread-api/unsafe-unlink-db" (Wire.String repo) in
-               Toast.error message;
-               Js.Promise.resolve false)
 
 let import_error message =
   Ui_services.log_error_message ("directory import: " ^ message);
@@ -190,11 +212,7 @@ let import_error message =
 
 let import_path (file : Ui_services.file) =
   match file.file_relative_path with
-  | Some path
-    when not (String.contains path '\\')
-         && not (String.length path > 1 && path.[1] = ':')
-         && List.for_all (fun part -> part <> "" && part <> "." && part <> "..")
-              (String.split_on_char '/' path) -> path
+  | Some path when Str_util.valid_relative_path path -> path
   | _ -> import_error "Directory import requires a selected-root-relative file path"
 
 let is_import_asset path = String.starts_with ~prefix:"assets/" path
@@ -296,10 +314,6 @@ let read_import_file_content (path : string) =
             Ui_task.resolve Wire.Nil))
 
 let () = Ui_requests.register_read_import_file read_import_file_content
-(* the desktop scan runs in a short-lived worker outside the main transport;
-   its lazy reads are resolved on that worker directly *)
-let () = Worker_client.scan_read_import_file := Some read_import_file_content
-
 type import_terminal = Import_success | Import_warning | Import_failure
 
 let import_terminal result =
@@ -399,8 +413,8 @@ let run_file_graph_import repo config files =
     let* repos = Graph.list_graphs () in
     if List.mem repo repos then import_error "Target graph already exists";
     stage := "create graph";
-    attaching := true;
     let* _ = Graph.create_graph ~background:true (Graphs_ops.short_name repo) in
+    attaching := true;
     if Hashtbl.mem import_cancellations repo then
       import_error "Import cancelled";
     stage := "import worker files";
@@ -503,7 +517,7 @@ let import_file_graph repo config files =
   end
 
 (* cljs import.cljs zip helpers: entry names lowercase with "+" as "/";
-   the db is the shortest path ending in "db.sqlite", assets are any
+   the db is the shortest db.sqlite outside the assets tree, assets are any
    file under an assets/ dir *)
 let zip_norm name =
   String.lowercase_ascii (Str_util.replace_all name ~pat:"+" ~rep:"/")
@@ -511,7 +525,11 @@ let zip_norm name =
 let sqlite_zip_entry (es : Zip.zip_entry list) =
   let cands =
     List.filter
-      (fun e -> Str_util.ends_with (zip_norm e.Zip.e_name) "db.sqlite")
+      (fun e ->
+        let components = String.split_on_char '/' (zip_norm e.Zip.e_name) in
+        match List.rev components with
+        | "db.sqlite" :: dirs -> not (List.mem "assets" dirs)
+        | _ -> false)
       es
   in
   match
@@ -523,19 +541,35 @@ let sqlite_zip_entry (es : Zip.zip_entry list) =
   | [] -> None
 
 let named_zip_asset (entry : Zip.zip_entry) =
-  let under_assets path =
-    let path = String.lowercase_ascii path in
-    Str_util.starts_with path "assets/" || Str_util.contains path "/assets/"
+  let rec under_assets = function
+    | [] -> None
+    | dir :: rest when String.lowercase_ascii dir = "assets" ->
+        Some (String.concat "/" rest)
+    | _ :: rest -> under_assets rest
   in
   let name = entry.e_name in
-  let path =
-    if under_assets name then name
-    else Str_util.replace_all name ~pat:"+" ~rep:"/"
+  (* Only legacy archives use "+" as a separator. Keep literal plus signs
+     and nested directories named "assets" in ordinary ZIP entries. *)
+  let path = match under_assets (String.split_on_char '/' name) with
+    | Some _ as path -> path
+    | None -> under_assets (String.split_on_char '+' name)
   in
-  if not (Str_util.ends_with name "/") && not (Str_util.ends_with path "/")
-     && under_assets path then
-    Some (Filename.basename path, entry)
-  else None
+  match path with
+  | Some path when path <> "" && not (Str_util.ends_with path "/") -> Some (path, entry)
+  | _ -> None
+
+let validate_asset_restore assets =
+  let files = Hashtbl.create 17 in
+  List.iter (fun (path, _) ->
+    if not (Str_util.valid_relative_path path) || Hashtbl.mem files path then
+      invalid_arg ("Invalid or duplicate asset path: " ^ path);
+    Hashtbl.add files path ()) assets;
+  let rec check_parent path =
+    let parent = Filename.dirname path in
+    if Hashtbl.mem files parent then invalid_arg ("Asset directory is a file: " ^ parent);
+    if parent <> "." then check_parent parent
+  in
+  List.iter (fun (path, _) -> check_parent path) assets
 
 let zip_entry_checksum data =
   let size = String.length data in
@@ -569,69 +603,54 @@ let zip_entry_data buf (e : Zip.zip_entry) : string Js.Promise.t =
   if crc = e.e_crc then Js.Promise.resolve data
   else Js.Promise.reject (Failure "ZIP entry checksum mismatch")
 
-let rec copy_zip_assets repo buf assets copied failed =
-  match assets with
-  | [] -> Js.Promise.resolve (copied, List.rev failed)
-  | (name, e) :: rest -> (
-      let* written =
-        (let* data = zip_entry_data buf e in
-         let* () =
-            Asset_store.write_asset ~repo ~name ~u8:(Str_util.binary_to_u8 data)
-         in
-         Js.Promise.resolve true)
-        |> Js.Promise.catch (fun error ->
-          Ui_services.log_error ("Could not restore a ZIP asset", error);
-          Js.Promise.resolve false)
-      in
-      if written then copy_zip_assets repo buf rest (copied + 1) failed
-      else copy_zip_assets repo buf rest copied (name :: failed))
+let restore_with_assets repo ~database ~read assets =
+  (* Validate the full destination tree before creating a graph. *)
+  let* () = Js.Promise.resolve () in
+  validate_asset_restore assets;
+  let* () = Asset_store.validate_restore_paths ~repo (List.map fst assets) in
+  let* sqlite = database () in
+  let* () = import_sqlite_binary repo sqlite in
+  let rec copy copied failed = function
+    | [] ->
+        if copied > 0 then Toast.success (T.import_assets_imported copied);
+        if failed > 0 then Toast.warning (T.import_assets_skipped failed);
+        Js.Promise.resolve true
+    | (path, source) :: rest ->
+        let* written =
+          (let* data = read source in
+           let* () = Asset_store.write_asset_path ~repo ~path ~u8:(Str_util.binary_to_u8 data) in
+           Js.Promise.resolve true)
+          |> Js.Promise.catch (fun error ->
+               Ui_services.log_error ("Could not restore a graph asset", error);
+               Js.Promise.resolve false)
+        in
+        if written then copy (copied + 1) failed rest
+        else copy copied (failed + 1) rest
+  in
+  copy 0 0 assets
 
-(* cljs <import-from-sqlite-zip!: unzip, import the db.sqlite entry via
-   import-db-binary, then copy every assets/ file into the repo *)
 let import_sqlite_zip repo (file : Ui_services.file) =
   let* buf = promise_of (file.Ui_services.file_binary ()) in
-  let es = Zip.entries buf in
-  match sqlite_zip_entry es with
+  let entries = Zip.entries buf in
+  match sqlite_zip_entry entries with
   | None ->
       Toast.warning (T.t "import/zip-missing-db-sqlite");
       Js.Promise.resolve false
-  | Some entry -> (
-      let* sqlite = zip_entry_data buf entry in
-      let* () = import_sqlite_binary repo sqlite in
-      let assets = List.filter_map named_zip_asset es in
-      let* copied, failed = copy_zip_assets repo buf assets 0 [] in
-      if copied > 0 then Toast.success (T.import_assets_imported copied);
-      if failed <> [] then
-        Toast.warning (T.import_assets_skipped (List.length failed));
-      let total = List.length assets in
-      if total > 0 && total <> copied + List.length failed then
-        Toast.warning (T.import_assets_partial copied total);
-      Js.Promise.resolve true)
+  | Some entry ->
+      restore_with_assets repo ~database:(fun () -> zip_entry_data buf entry)
+        ~read:(zip_entry_data buf) (List.filter_map named_zip_asset entries)
 
 let restore_sqlite ?default_value database files =
   ask_name_and_run ?default_value (fun repo ->
-        let* imported = import_sqlite_db repo database in
-        let assets = List.filter_map (fun (file : Ui_services.file) ->
-          let path = import_path file in
-          if is_import_asset path then Some (Filename.basename path, file)
-          else None) files in
-        let rec copy failed = function
-          | [] -> Js.Promise.resolve failed
-          | (name, (file : Ui_services.file)) :: rest ->
-              let* failed =
-                (let* data = promise_of (file.file_binary ()) in
-                 let* () = Asset_store.write_asset ~repo ~name
-                     ~u8:(Str_util.binary_to_u8 data) in
-                 Js.Promise.resolve failed)
-                |> Js.Promise.catch (fun error ->
-                  Ui_services.log_error ("Could not restore a graph asset", error);
-                  Js.Promise.resolve (failed + 1))
-              in
-              copy failed rest
-        in
-        let* failed = copy 0 assets in
-        if failed > 0 then Toast.warning (T.import_assets_skipped failed);
-        Js.Promise.resolve imported)
+    let* () = Js.Promise.resolve () in
+    let assets = List.filter_map (fun file ->
+      let path = import_path file in
+      if is_import_asset path then
+        let offset = String.length "assets/" in
+        Some (String.sub path offset (String.length path - offset), file)
+      else None) files in
+    let read (file : Ui_services.file) = promise_of (file.file_binary ()) in
+    restore_with_assets repo ~database:(fun () -> read database) ~read assets)
 
 (* Directory picks: file_parent_name is the immediate parent folder
    (pages/assets/...), not the selected root. Deriving the root from
@@ -801,19 +820,9 @@ let existing_graph_body () =
     ; source ~key:"add-existing-file" ~directory:false "graph.add-existing/file-action"
     ]
 
-(* cljs <import-from-debug-transit!: create the graph with the raw
-   transit payload as an open opt — the worker bootstrap-transacts the
-   decoded datoms instead of seed data *)
 let import_debug_transit repo (file : Ui_services.file) =
   let* raw = promise_of (file.Ui_services.file_text ()) in
-  let* _ =
-    Editor_actions.after_pending_input (fun () ->
-    Runtime.invoke2 "thread-api/create-or-open-db" (Wire.String repo)
-      (Wire.Map
-         [ (Wire.kw "import-type", Wire.Keyword "debug-transit")
-         ; (Wire.kw "debug-transit-raw", Wire.String raw) ]))
-  in
-  Js.Promise.resolve true
+  import_graph repo [ Wire.kw "debug-transit-raw", Wire.String raw ]
 
 let run_files kind files =
   match (kind, files) with

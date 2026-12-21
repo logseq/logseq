@@ -136,6 +136,10 @@ let copy_paste_preserves_structure (d : E2e_driver.t) =
       let* () = d.press_key "End" in
       let* () = d.press_key "Enter" in
       let* () = d.paste () in
+      (* Structured paste is asynchronous on native hosts. Wait until its
+         documented focus handoff reaches the last inserted block before
+         closing the editor. *)
+      let* () = assert_editing_text_eventually d (Some "copy two") in
       let* () = d.exit_edit () in
       let* () =
         assert_contents_eventually d
@@ -162,6 +166,7 @@ let undo_redo_restores_structure (d : E2e_driver.t) =
       let* () = d.press_key "End" in
       let* () = d.press_key "Enter" in
       let* () = d.paste () in
+      let* () = assert_editing_text_eventually d (Some "undo two") in
       let* () = d.wait_ms 400. in
       let* () = d.undo () in
       let* () = d.exit_edit () in

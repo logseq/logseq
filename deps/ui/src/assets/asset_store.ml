@@ -8,10 +8,14 @@ type pfs
 
 external window_pfs : pfs Js.Undefined.t = "pfs" [@@mel.scope "window"]
 
+type pfs_stat_result = {
+  type_ : string [@mel.as "type"];
+}
+
 external pfs_stat
   :  pfs
   -> string
-  -> < size : float ; type_ : string > Js.t Js.Promise.t = "stat"
+  -> pfs_stat_result Js.Promise.t = "stat"
   [@@mel.send]
 
 external pfs_mkdir : pfs -> string -> unit Js.Promise.t = "mkdir"
@@ -34,6 +38,9 @@ external pfs_unlink : pfs -> string -> unit Js.Promise.t = "unlink"
 external pfs_readdir
   : pfs -> string -> string array Js.Promise.t = "readdir"
   [@@mel.send]
+
+(* MagicPortal forwards LightningFS errors as "CODE: /path" strings. *)
+external error_value : Js.Promise.error -> Js.Json.t = "%identity"
 
 external crypto_subtle : Js.Json.t = "subtle" [@@mel.scope "crypto"]
 
@@ -169,6 +176,28 @@ let write_asset ~repo ~name ~u8 =
       !on_asset_written ~repo ~name;
       Js.Promise.resolve ()
 
+let desktop_assets repo args =
+  let request = Transit.to_string (Wire.Array (Wire.String repo :: args)) in
+  let* result = Lui_web_desktop.invoke Desktop_commands.assets request in
+  match result with
+  | Ok response -> Js.Promise.resolve (Transit.of_string response)
+  | Error error -> Js.Promise.reject (Failure error.Lui_command.message)
+
+let validate_restore_paths ~repo paths =
+  if paths <> [] && Lui_web_desktop.available () then
+    let* _ = desktop_assets repo [Wire.Array (List.map (fun path -> Wire.String path) paths)] in
+    Js.Promise.resolve ()
+  else Js.Promise.resolve ()
+
+let write_asset_path ~repo ~path ~u8 =
+  if not (Str_util.valid_relative_path path) then
+    Js.Promise.reject (Invalid_argument "Invalid graph asset path")
+  else if Lui_web_desktop.available () then
+    let* _ = desktop_assets repo
+        [Wire.String path; Wire.Binary (Bytes.to_string (Web_dom.u8_to_bytes u8))] in
+    Js.Promise.resolve ()
+  else write_asset ~repo ~name:path ~u8
+
 (* directory listing inside the assets tree; [path] is assets-relative,
    "" lists the assets root. Rejects when the directory does not exist —
    callers treating absence as empty catch at the promise boundary *)
@@ -180,35 +209,56 @@ let list_assets ~repo ~path =
       pfs_readdir p dir
 
 let read_asset ~repo ~name =
-  match Js.Undefined.toOption window_pfs with
+  if Lui_web_desktop.available () then
+    let* result = desktop_assets repo [Wire.String name] in
+    match result with
+    | Wire.Binary data -> Js.Promise.resolve (Str_util.binary_to_u8 data)
+    | _ -> failwith "Invalid native asset"
+  else match Js.Undefined.toOption window_pfs with
   | None -> Js.Promise.reject (Failure "window.pfs is not available")
   | Some p -> pfs_read p (asset_path repo name)
 
 let backup_entries ~repo =
-  match Js.Undefined.toOption window_pfs with
+  if Lui_web_desktop.available () then
+    let* result = desktop_assets repo [] in
+    match result with
+    | Wire.Array entries ->
+        Js.Promise.resolve (List.map (function
+          | Wire.Array [Wire.String name; Wire.Binary data] -> name, data
+          | _ -> failwith "Invalid native asset entry") entries)
+    | _ -> failwith "Invalid native assets"
+  else match Js.Undefined.toOption window_pfs with
   | None -> Js.Promise.reject (Failure "window.pfs is not available")
   | Some p ->
       let dir = assets_dir repo in
-      let* exists =
-        (let* _ = pfs_stat p dir in Js.Promise.resolve true)
-        |> Js.Promise.catch (fun _ -> Js.Promise.resolve false)
+      let* missing =
+        (let* stat = pfs_stat p dir in
+         if stat.type_ = "dir" then Js.Promise.resolve false
+         else Js.Promise.reject (Failure "Graph assets path is not a directory"))
+        |> Js.Promise.catch (fun error ->
+          match Js.Json.decodeString (error_value error) with
+          | Some message when message = "ENOENT: " ^ dir -> Js.Promise.resolve true
+          | _ ->
+              Ui_services.log_error ("Could not inspect graph assets", error);
+              Js.Promise.reject (Failure "Could not inspect graph assets"))
       in
-      if not exists then Js.Promise.resolve []
+      if missing then Js.Promise.resolve []
       else
         (* recursive walk: plugin asset files can live in subdirectories
            (whiteboards/x.excalidraw) and must be included in backups *)
         let rec collect rel =
           let full = if rel = "" then dir else asset_path repo rel in
           let* names = pfs_readdir p full in
+          Array.sort String.compare names;
           let* entries = Js.Promise.all (Array.map (fun name ->
               let child_rel = if rel = "" then name else rel ^ "/" ^ name in
               let* stat = pfs_stat p (asset_path repo child_rel) in
-              if stat##type_ = "file" then
+              if stat.type_ = "file" then
                 let* data = pfs_read p (asset_path repo child_rel) in
                 let payload = String.init (Js.Typed_array.Uint8Array.length data)
                     (fun i -> Char.chr (Js.Typed_array.Uint8Array.unsafe_get data i)) in
                 Js.Promise.resolve ["assets/" ^ child_rel, payload]
-              else if stat##type_ = "directory" then collect child_rel
+              else if stat.type_ = "dir" then collect child_rel
               else Js.Promise.resolve []) names)
           in
           Js.Promise.resolve (List.concat (Array.to_list entries))

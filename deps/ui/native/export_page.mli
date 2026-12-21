@@ -1,4 +1,3 @@
-module W = Wire
 module S = Export_state
 val default_date_formatter : string
 val date_formatter : string -> string Js.Promise.t

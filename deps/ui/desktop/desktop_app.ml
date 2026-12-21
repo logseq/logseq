@@ -41,6 +41,9 @@ let create_graph repo =
 
 type worker = {pid : int; port : int}
 let workers : (string, worker) Hashtbl.t = Hashtbl.create 4
+let importing : (string, unit) Hashtbl.t = Hashtbl.create 4
+let graph_db_exists repo = Sys.file_exists (Filename.concat (graph_path repo) "db.sqlite")
+let release_import repo = locked (fun () -> Hashtbl.remove importing repo)
 let events = Queue.create ()
 let event_bytes = ref 0
 let stream_error = ref None
@@ -52,10 +55,10 @@ let queue_event payload = with_events (fun () ->
     stream_error := Some "Native database event queue exceeded its limit"
   else (Queue.add payload events; event_bytes := !event_bytes + String.length payload))
 
-let connection ?(stream = false) port path method_ body =
+let connection ?(wait_for_result = false) port path method_ body =
   let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.set_close_on_exec fd;
-  if not stream then Unix.setsockopt_float fd Unix.SO_RCVTIMEO 60.;
+  if not wait_for_result then Unix.setsockopt_float fd Unix.SO_RCVTIMEO 60.;
   Unix.setsockopt_float fd Unix.SO_SNDTIMEO 15.;
   try
     Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
@@ -73,10 +76,10 @@ let connection ?(stream = false) port path method_ body =
     input, output, status, chunked
   with error -> Unix.close fd; raise error
 
-let body input chunked =
+let body ~limit input chunked =
   let buffer = Buffer.create 4096 in
   let add length =
-    if length < 0 || length > 16_777_216 - Buffer.length buffer then failwith "Native HTTP response is too large";
+    if length < 0 || length > limit - Buffer.length buffer then failwith "Native HTTP response is too large";
     Buffer.add_string buffer (really_input_string input length) in
   if chunked then (
     let rec chunks () =
@@ -88,29 +91,50 @@ let body input chunked =
     let bytes = Bytes.create 65536 in
     let rec read () = let count = Stdlib.input input bytes 0 (Bytes.length bytes) in
       if count > 0 then (
-        if count > 16_777_216 - Buffer.length buffer then failwith "Native HTTP response is too large";
+        if count > limit - Buffer.length buffer then failwith "Native HTTP response is too large";
         Buffer.add_subbytes buffer bytes 0 count; read ()) in
     read ());
   Buffer.contents buffer
 
-let request port path method_ payload =
-  let input, output, status, chunked = connection port path method_ payload in
+let request ?wait_for_result ?(limit = 16_777_216) port path method_ payload =
+  let input, output, status, chunked = connection ?wait_for_result port path method_ payload in
   Fun.protect ~finally:(fun () -> close_in_noerr input; close_out_noerr output) (fun () ->
-    let result = body input chunked in
+    let result = body ~limit input chunked in
     if status < 200 || status >= 300 then failwith ("Native worker HTTP " ^ string_of_int status ^ ": " ^ result);
     result)
+
+type account_output = { output : out_channel; write_mutex : Mutex.t }
+type reply_target = Scan of account_output | Graph of worker
+let ui_requests : (string, reply_target) Hashtbl.t = Hashtbl.create 8
+let request_mutex = Mutex.create ()
+let with_requests f = Mutex.lock request_mutex; Fun.protect ~finally:(fun () -> Mutex.unlock request_mutex) f
+let event_frame = function
+  | Wire.Array (Wire.Keyword kind :: rest) | Wire.List (Wire.Keyword kind :: rest) ->
+      let payload = match rest with [payload] -> payload | values -> Wire.Array values in
+      Some (kind, payload)
+  | _ -> None
+
+let remember_request id target =
+  with_requests (fun () -> Hashtbl.replace ui_requests id target)
 
 let start_events worker =
   ignore (Thread.create (fun () ->
     try
-      let input, output, status, _ = connection ~stream:true worker.port "/v1/events" "GET" "" in
+      let input, output, status, _ = connection ~wait_for_result:true worker.port "/v1/events" "GET" "" in
       Fun.protect ~finally:(fun () -> close_in_noerr input; close_out_noerr output) (fun () ->
         if status <> 200 then failwith "Native event stream was refused";
         while true do
           let line = input_line input |> String.trim in
           if String.starts_with ~prefix:"data:" line then (
             let data = String.sub line 5 (String.length line - 5) |> String.trim |> Yojson.Basic.from_string in
-            queue_event (text "payload" data))
+            let frame = text "payload" data in
+            if text "type" data = "db-worker/ui-request" then (
+              match event_frame (Transit.of_string frame) with
+              | Some (_, payload) ->
+                  Option.iter (fun id -> remember_request id (Graph worker))
+                    (Wire.map_get_string payload "request-id")
+              | None -> ());
+            queue_event frame)
         done)
     with error -> with_events (fun () -> stream_error := Some (Printexc.to_string error))) ())
 
@@ -126,9 +150,12 @@ let port_for_pid pid =
       | exception End_of_file -> None in
     find ())
 
+let worker_binary () =
+  Filename.concat (Filename.dirname Sys.executable_name)
+    (if Sys.win32 then "logseq-db-worker.exe" else "logseq-db-worker")
+
 let spawn repo =
-  let binary = Filename.concat (Filename.dirname Sys.executable_name)
-      (if Sys.win32 then "logseq-db-worker.exe" else "logseq-db-worker") in
+  let binary = worker_binary () in
   let log = Unix.openfile (Filename.concat (root ()) (graph_key repo ^ ".log"))
       [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND] 0o600 in
   let null = Unix.openfile Filename.null [Unix.O_RDONLY] 0 in
@@ -153,11 +180,22 @@ let open_graph encoded = locked (fun () ->
   let request = Yojson.Basic.from_string encoded in
   let repo = text "repo" request in
   let creating = Json.member "create" request |> Json.to_bool in
-  if creating then create_graph repo
-  else if not (Sys.file_exists (graph_path repo)) then failwith "Native graph does not exist"
-  else create_graph repo;
-  if not (Hashtbl.mem workers repo) then (
-    let worker = spawn repo in Hashtbl.add workers repo worker; start_events worker))
+  let import_open = match Json.member "import" request with
+    | `Bool value -> value
+    | _ -> false in
+  if Hashtbl.mem importing repo || (creating && graph_db_exists repo)
+     || (import_open && Graph_assets.occupied (graph_path repo)) then
+    failwith "Native graph already exists";
+  if import_open then Hashtbl.replace importing repo ();
+  (try
+    if creating || import_open then create_graph repo
+    else if not (Sys.file_exists (graph_path repo)) then failwith "Native graph does not exist"
+    else create_graph repo;
+    if not (Hashtbl.mem workers repo) then (
+      let worker = spawn repo in Hashtbl.add workers repo worker; start_events worker)
+  with error ->
+    if import_open then Hashtbl.remove importing repo;
+    raise error))
 
 let url_encode s =
   let is_unreserved = function
@@ -169,22 +207,135 @@ let url_encode s =
     else Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c))) s;
   Buffer.contents buf
 
+let nil_transit = Transit.to_string Wire.Nil
+
+let account_request_frame name args_transit =
+  match Transit.of_string args_transit with
+  | Wire.Array args -> Transit.to_string (Wire.Array [Wire.String name; Wire.Array args])
+  | _ -> invalid_arg "Native account worker arguments must be a Transit array"
+
+let write_account_output account frame =
+  Mutex.lock account.write_mutex;
+  Fun.protect ~finally:(fun () -> Mutex.unlock account.write_mutex) (fun () ->
+    output_string account.output (frame ^ "\n");
+    flush account.output)
+
+let route_ui_reply method_ args_transit =
+  if method_ <> "thread-api/resolve-ui-request" && method_ <> "thread-api/reject-ui-request" then None
+  else
+    match Transit.of_string args_transit with
+    | Wire.Array (Wire.String id :: _) ->
+        (match with_requests (fun () ->
+           match Hashtbl.find_opt ui_requests id with
+           | Some account -> Hashtbl.remove ui_requests id; Some account
+           | None -> None) with
+         | None -> None
+         | Some (Graph worker) ->
+             Some (request worker.port ("/v1/invoke?method=" ^ url_encode method_) "POST" args_transit)
+         | Some (Scan account) ->
+             write_account_output account (account_request_frame method_ args_transit);
+             Some nil_transit)
+    | _ -> None
+
+let finish_ui_requests ids owner =
+  let finished = with_requests (fun () ->
+    List.filter_map (fun id ->
+      match Hashtbl.find_opt ui_requests id with
+      | Some (Scan existing) when existing == owner ->
+          Hashtbl.remove ui_requests id;
+          Some id
+      | _ -> None) ids) in
+  List.iter (fun id ->
+    queue_event (Transit.to_string (Wire.Array [
+      Wire.Keyword "db-worker/account-ui-request-ended"; Wire.String id]))) finished
+
+let drain_errors input =
+  ignore (Thread.create (fun () ->
+    try while true do ignore (input_line input) done with _ -> ()) ())
+
+let account_invoke method_ args_transit =
+  let binary = worker_binary () in
+  let mode = if method_ = "thread-api/scan-file-graph" then "--scan-file-graph" else "--account-auth" in
+  let input, output, errors =
+    Unix.open_process_args_full binary [|binary; mode|] (Unix.environment ()) in
+  let account = { output; write_mutex = Mutex.create () } in
+  let ids = ref [] in
+  let cleaned = ref false in
+  let cleanup () =
+    if not !cleaned then begin
+      cleaned := true;
+      finish_ui_requests !ids account;
+      (try ignore (Unix.close_process_full (input, output, errors)) with _ -> ())
+    end in
+  drain_errors errors;
+  try
+    write_account_output account (account_request_frame method_ args_transit);
+    let rec read_result () =
+      let line = input_line input in
+      let wire = Transit.of_string line in
+      match event_frame wire with
+      | Some ("db-worker/ui-request", payload) ->
+          (match Wire.map_get_string payload "request-id" with
+           | Some id ->
+               ids := id :: !ids;
+               remember_request id (Scan account)
+           | None -> ());
+          queue_event line;
+          read_result ()
+      | Some (_kind, _payload) ->
+          queue_event line;
+          read_result ()
+      | None ->
+          if wire = Wire.Nil then failwith ("Native account worker does not support " ^ method_);
+          line in
+    let result = read_result () in
+    cleanup ();
+    result
+  with error ->
+    cleanup ();
+    raise error
+
 let invoke encoded =
   let input = Yojson.Basic.from_string encoded in
   let repo = text "repo" input and method_ = text "method" input in
-  if not (String.starts_with ~prefix:"thread-api/" method_) then invalid_arg "Invalid native worker method";
-  let worker = locked (fun () -> Hashtbl.find workers repo) in
-  (* the invoke wire speaks bare transit: the method travels as a
-     percent-encoded query parameter, the body is exactly the argsTransit
-     string, and a success body is exactly the result transit *)
-  request worker.port ("/v1/invoke?method=" ^ url_encode method_) "POST" (text "argsTransit" input)
+  let args_transit = text "argsTransit" input in
+  match route_ui_reply method_ args_transit with
+  | Some result -> result
+  | None when method_ = "thread-api/scan-file-graph" || method_ = "thread-api/validate-export" ->
+      account_invoke method_ args_transit
+  | None when method_ = "ui/finish-file-graph-import" ->
+      release_import repo;
+      nil_transit
+  | None ->
+      if not (String.starts_with ~prefix:"thread-api/" method_) then invalid_arg "Invalid native worker method";
+      let worker = locked (fun () -> Hashtbl.find workers repo) in
+      let snapshot_import = method_ = "thread-api/import-db-binary" || method_ = "thread-api/import-graph" in
+      if snapshot_import && not (locked (fun () -> Hashtbl.mem importing repo)) then
+        failwith "Graph import target is not reserved";
+      let run () =
+        (* the invoke wire speaks bare transit: the method travels as a
+           percent-encoded query parameter, the body is exactly the argsTransit
+           string, and a success body is exactly the result transit *)
+        (* Transit encodes binary snapshots as base64. A graph can exceed
+           the ordinary RPC response budget even before that expansion. *)
+        let limit = if String.starts_with ~prefix:"thread-api/export-" method_
+                       || method_ = "thread-api/build-publishing-html"
+          then Sys.max_string_length else 16_777_216 in
+        (* Folder progress and lazy reads use the event stream. The result
+           connection stays idle until the worker finishes or is cancelled. *)
+        let wait_for_result = snapshot_import || method_ = "thread-api/import-file-graph" in
+        request ~wait_for_result ~limit worker.port ("/v1/invoke?method=" ^ url_encode method_) "POST" args_transit in
+      if snapshot_import || method_ = "thread-api/unsafe-unlink-db" then
+        Fun.protect ~finally:(fun () -> release_import repo) run
+      else run ()
 
 let list_graphs () =
   mkdir (graphs ());
   Sys.readdir (graphs ()) |> Array.to_list |> List.filter_map (fun name ->
     if (Unix.lstat (Filename.concat (graphs ()) name)).Unix.st_kind <> Unix.S_DIR then None
     else match Graph_dir.decode_canonical_graph_dir_key name with
-      | Some decoded when decoded <> "backup" && decoded <> "Unlinked graphs" -> Some (`String ("logseq_db_" ^ decoded))
+      | Some decoded when decoded <> "backup" && decoded <> "Unlinked graphs"
+                          && graph_db_exists ("logseq_db_" ^ decoded) -> Some (`String ("logseq_db_" ^ decoded))
       | Some _ | None -> None)
   |> fun names -> Yojson.Basic.to_string (`List names)
 
@@ -203,6 +354,29 @@ let poll_events () =
     done;
     Yojson.Basic.to_string (`List (List.rev !result)))
 
+let graph_assets encoded =
+  let dir repo =
+    if not (locked (fun () -> Hashtbl.mem workers repo)) || not (graph_db_exists repo)
+    then failwith "No attached native graph";
+    Filename.concat (graph_path repo) "assets" in
+  match Transit.of_string encoded with
+  | Wire.Array [Wire.String _; Wire.Array paths] ->
+      mkdir (graphs ());
+      Graph_assets.validate_paths (graphs ()) (List.map (function
+          | Wire.String path -> path
+          | _ -> invalid_arg "Expected an asset path") paths);
+      nil_transit
+  | Wire.Array [Wire.String repo] ->
+      Graph_assets.backup (dir repo)
+      |> List.map (fun (name, data) -> Wire.Array [Wire.String name; Wire.Binary data])
+      |> fun entries -> Transit.to_string (Wire.Array entries)
+  | Wire.Array [Wire.String repo; Wire.String path] ->
+      Transit.to_string (Wire.Binary (Graph_assets.read (dir repo) path))
+  | Wire.Array [Wire.String repo; Wire.String path; Wire.Binary data] ->
+      Graph_assets.restore (dir repo) path data;
+      nil_transit
+  | _ -> invalid_arg "Invalid graph asset command"
+
 let handler f request =
   try Ok (f request) with error ->
     Error (Lui_command.error Command_failed (Printexc.to_string error))
@@ -215,5 +389,6 @@ let commands () =
   [ Lui_desktop_commands.handle Desktop_commands.list_graphs (handler list_graphs)
   ; Lui_desktop_commands.handle Desktop_commands.open_graph (handler open_graph)
   ; Lui_desktop_commands.handle Desktop_commands.invoke (handler invoke)
+  ; Lui_desktop_commands.handle Desktop_commands.assets (handler graph_assets)
   ; Lui_desktop_commands.handle Desktop_commands.events (handler poll_events)
   ]

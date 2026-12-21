@@ -154,7 +154,7 @@ let run_create_graph_mode root_dir graphs_dir repo =
 
 (* The desktop host uses a private pipe for account requests without a
    graph daemon. This process opens no graph or port. *)
-let run_account_auth keys_root =
+let run_account_auth ?(scan=false) keys_root =
   let interactive = Option.is_some keys_root in
   Worker_core.init ();
   let read_frame () = Transit_codec.of_string (input_line stdin) in
@@ -167,8 +167,8 @@ let run_account_auth keys_root =
         read_ui_replies ()
     | _ | exception End_of_file -> exit 1
   in
-  if interactive then begin
-    (* The UI handles password prompts and OS keychain requests. *)
+  if interactive || scan then begin
+    (* The UI handles interactive prompts and lazy directory reads. *)
     Unix.putenv "LOGSEQ_OWNER_SOURCE" "electron";
     Sync_platform.post_message_fn := print_endline
   end;
@@ -188,15 +188,19 @@ let run_account_auth keys_root =
       when not interactive ->
         Worker_core.invoke name (Transit_codec.to_string (Wire.Array args))
         |> E.map Transit_codec.of_string
+    | Wire.Array
+        [ Wire.String ("thread-api/validate-export" as name); Wire.Array args ]
+      when not interactive ->
+        E.catch (Dispatcher.invoke name args)
+          (fun error -> E.pure (Dispatcher.encode_error name error))
     | _ -> E.pure Wire.Nil
   in
   let rec serve () =
     match read_frame () with
     | exception End_of_file -> ()
     | request ->
-        (* Only the reply reader uses stdin until the one-shot keys worker
-           exits. The worker's existing UI-request timer still runs. *)
-        if interactive then ignore (Thread.create read_ui_replies ());
+        (* Only the reply reader uses stdin until this one-shot worker exits. *)
+        if interactive || scan then ignore (Thread.create read_ui_replies ());
         let ready = Semaphore.Binary.make false in
         let result = ref Wire.Nil in
         let complete value =
@@ -209,7 +213,7 @@ let run_account_auth keys_root =
           print_endline (Transit_codec.to_string !result)
         in
         match keys_root with
-        | None -> respond (); serve ()
+        | None -> respond (); if not scan then serve ()
         | Some root ->
             (* Native windows have separate processes. Keep the lock through the
                initial server check, password prompt, and upload so the next
@@ -227,6 +231,7 @@ let () =
   (match Array.to_list Sys.argv with
    | [_; "--create-graph"; "--root-dir"; root_dir; "--graphs-dir"; graphs_dir; "--repo"; repo] ->
        run_create_graph_mode root_dir graphs_dir repo
+   | [_; "--scan-file-graph"] -> run_account_auth ~scan:true None; exit 0
    | [_; "--account-auth"] -> run_account_auth None; exit 0
    | [_; "--account-keys"; root] -> run_account_auth (Some root); exit 0
    | _ -> ());
