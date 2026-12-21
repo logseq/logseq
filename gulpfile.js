@@ -67,7 +67,7 @@ const common = {
         'node_modules/photoswipe/dist/umd/*.js',
         'node_modules/marked/lib/marked.umd.js',
         'node_modules/@highlightjs/cdn-assets/highlight.min.js',
-        'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm',
+        'deps/db-worker/node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm',
         'node_modules/dompurify/dist/purify.js',
       ]).pipe(gulp.dest(path.join(outputPath, 'js'))),
       () => rawCopySrc([

@@ -1513,8 +1513,6 @@
  :settings.advanced/auto-updater "Automatische updates"
  :settings.advanced/developer-mode "Ontwikkelaar modus"
  :settings.advanced/developer-mode-desc "De ontwikkelaarsmodus helpt bijdragers en extensie-ontwikkelaars om hun integratie met Logseq efficiënter te testen."
- :settings.advanced/disable-sentry "Gebruiksgegevens en diagnostiek naar Logseq sturen"
- :settings.advanced/disable-sentry-desc "Crashrapportage uitschakelen"
  :settings.advanced/network-proxy "Netwerk proxy"
  :settings.advanced/server-url-warning "Je Logseq-authenticatietokens worden naar deze server gestuurd, dus gebruik alleen een vertrouwde URL."
 

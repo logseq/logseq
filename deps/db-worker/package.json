@@ -3,6 +3,10 @@
   "private": true,
   "description": "npm dependencies for running melange-emitted node tests (see test/dune).",
   "dependencies": {
+    "@isomorphic-git/lightning-fs": "4.10.3",
+    "@sqlite.org/sqlite-wasm": "3.51.2-build9",
+    "comlink": "4.4.2",
+    "mldoc": "1.6.0",
     "transit-js": "^0.8.874"
   },
   "devDependencies": {

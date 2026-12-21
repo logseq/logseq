@@ -1597,8 +1597,6 @@
  :settings.advanced/auto-updater "Pembaruan otomatis"
  :settings.advanced/developer-mode "Mode pengembang"
  :settings.advanced/developer-mode-desc "Mode pengembang membantu kontributor dan pengembang ekstensi menguji integrasi mereka dengan Logseq dengan lebih efisien."
- :settings.advanced/disable-sentry "Kirim data penggunaan dan diagnosa ke Logseq"
- :settings.advanced/disable-sentry-desc "Logseq tidak akan pernah mengumpulkan database grafik lokal Anda atau menjual data Anda."
  :settings.advanced/network-proxy "Proxy jaringan"
  :settings.advanced/server-url-warning "Token autentikasi Logseq Anda akan dikirim ke server ini, jadi gunakan hanya URL yang tepercaya."
 

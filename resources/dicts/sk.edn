@@ -1513,8 +1513,6 @@
  :settings.advanced/auto-updater "Automatická aktualizácia"
  :settings.advanced/developer-mode "Režim pre vývojárov"
  :settings.advanced/developer-mode-desc "Režim pre vývojárov pomáha prispievateľom a vývojárom doplnkov efektívnejšie testovať integráciu s Logseq."
- :settings.advanced/disable-sentry "Odoslať údaje o používaní a diagnostiku do Logseq"
- :settings.advanced/disable-sentry-desc "Logseq nebude nikdy zhromažďovať vašu lokálnu databázu grafov ani predávať vaše údaje."
  :settings.advanced/network-proxy "Sieťová proxy"
  :settings.advanced/server-url-warning "Vaše autentifikačné tokeny Logseq budú odoslané na tento server, preto používajte iba dôveryhodnú URL."
 

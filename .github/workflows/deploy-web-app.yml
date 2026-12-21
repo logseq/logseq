@@ -75,6 +75,10 @@ jobs:
         working-directory: deps/ui
         run: sh scripts/install-opam-deps.sh
 
+      - name: Fetch ui pnpm deps
+        working-directory: deps/ui
+        run: pnpm install --frozen-lockfile
+
       - name: Save opam switch cache
         uses: actions/cache/save@v4
         if: steps.opam-cache.outputs.cache-hit != 'true'
