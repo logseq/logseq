@@ -3656,7 +3656,7 @@ let run_views ~registry ~profile ~finish =
     and updated=Wire.Map [Wire.kw "start-of-week",Wire.Int 5] in
     let mutation_preservation_check finish =
       let repo="config-mutation-fixture" in
-      let stored="{:start-of-week 99 :ui/enable-tooltip? false :commands [[\"good\" \"echo\"] [1 \"bad\"]] :macros {cm-symbol \"x\"}}" in
+      let stored="{:start-of-week 2.0 :ui/enable-tooltip? false :commands [[\"good\" \"echo\"] [1 \"bad\"]] :macros {cm-symbol \"x\"}}" in
       let written=ref "" in
       let state=ref {Model.initial with repo=Some repo} in
       Runtime.read_model:=(fun () -> !state);
@@ -3693,7 +3693,7 @@ let run_views ~registry ~profile ~finish =
            end else begin
              let config=Edn.parse !written in
              finish_restore
-               (Wire.get config "start-of-week"=Some (Wire.Int 99)
+               (Wire.get config "start-of-week"=Some (Wire.Float 2.)
                 && Wire.get config "commands"
                    =(let parsed=Edn.parse stored in Wire.get parsed "commands")
                 && Wire.get config "macros"

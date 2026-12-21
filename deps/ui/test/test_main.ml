@@ -786,6 +786,7 @@ let test_edn2 () =
     (Edn.to_string (Wire.List [ Wire.Int 1; Wire.kw "a" ]));
   eqs "print int64" "42" (Edn.to_string (Wire.Int64 42L));
   eqs "print float" "2.5" (Edn.to_string (Wire.Float 2.5));
+  eqs "print whole float" "2.0" (Edn.to_string (Wire.Float 2.));
   check "EDN rejects odd map"
     (try ignore (Edn.parse "{:a 1 :dangling}"); false with Edn.Parse_error _ -> true);
   check "exact EDN accepts trailing discard"
