@@ -7,12 +7,14 @@
   there the list is sized to the room left, down to 5 rows, and only for 5
   rows does it scroll past the heading. The type list and the tag chooser
   after it are sized to the room left, the body scrolling for their first 5
-  rows alone. It never scrolls back, and the popups opened from the row move
-  with it in every frame it scrolls in. A new property's toolbar sits on a row
-  of its own, the row it adds (its band), from the first frame it shows; its
-  still copy takes over from it in the same place, never alongside it; and
-  the property lands where the toolbar was. Closed while the property is
-  still being created, the toolbar leaves it to join the tag once it is."
+  rows alone: by the same px whichever frame of its zoom-in a list is
+  measured in, and not as a list is scrolled. It never scrolls back, and the
+  popups opened from the row move with it in every frame it scrolls in. A new
+  property's toolbar sits on a row of its own, the row it adds (its band),
+  from the first frame it shows; its still copy takes over from it in the
+  same place, never alongside it; and the property lands where the toolbar
+  was. Closed while the property is still being created, the toolbar leaves
+  it to join the tag once it is."
   (:require [clojure.string :as string]
             [clojure.test :refer [deftest testing is use-fixtures]]
             [logseq.e2e.assert :as assert]
@@ -530,10 +532,14 @@
                   opts)))
 
 (defn- add-node-property!
+  "Adds `property` as a Node property tagged `tag`, as `add-property!` does;
+  `(on-type-list)`, if given, once its type list has made room, before Node
+  is picked."
   ([property tag] (add-node-property! property tag {}))
-  ([property tag opts]
+  ([property tag {:keys [on-type-list] :as opts}]
    (add-property! property
                   (fn [instant?]
+                    (when on-type-list (on-type-list))
                     (let [tags (open-list! (str property ", tag chooser") instant? ".ls-property-tag-filter .menu-link"
                                            #(w/click ".ls-property-type-options .ls-property-type-option-name:text-is('Node')"))]
                       (util/press-seq tag {:delay 20})
@@ -671,6 +677,73 @@
   (testing "with reduced motion the body makes room in one frame"
     (with-reduced-motion
       #(with-viewport 1280 800 (fn [] (repro! "Rm" {:instant? true}))))))
+
+(def ^:private type-list-viewport ".ls-property-type-options [data-radix-select-viewport]")
+
+(defn- type-list-scroll
+  []
+  (w/eval-js (str "() => document.querySelector(\"" type-list-viewport "\").scrollTop")))
+
+(deftest add-property-type-list-scrolled-at-1596x918
+  (testing "scrolling the type list scrolls neither the body nor the list back, and the tag chooser after it has the body scroll only for its first 5 rows"
+    (with-viewport
+      1596 918
+      (fn []
+        (let [sfx "Ws"
+              person (setup! sfx)]
+          ;; It opens the ordinary way, below the row: no room to check
+          (add-date-property! (str "Start date " sfx) {:check-room? false})
+          (add-node-property!
+           (str "Mentor " sfx) person
+           {:on-type-list
+            (fn []
+              (let [scroll (get (flow) "scroll")]
+                (.hover (w/-query type-list-viewport))
+                (.wheel (.mouse (w/get-page)) 0 120)
+                (util/wait-timeout 800)
+                (is (= scroll (get (flow) "scroll"))
+                    (str "the body stays where the type list took it, " (pr-str {:then scroll :now (get (flow) "scroll")})))
+                (is (pos? (type-list-scroll)) "the type list stays scrolled")
+                ;; Scrolled down, a select shows a button to scroll back up
+                (is (w/visible? ".ls-property-type-options .ui__select-up-button")
+                    "the type list shows its button to scroll back up")))})
+          (k/esc)
+          (w/wait-for-not-visible dialog))))))
+
+(defn- with-type-list-zoom
+  "Does `(f)` with the type list held at `zoom` (a scale) all the time it
+  shows, as it is drawn in one frame of its zoom-in; 1: none, as once its
+  zoom has ended (a busy page measures it then)."
+  [zoom f]
+  (w/eval-js "(zoom) => {
+                const s = document.createElement('style');
+                s.id = 'e2e-type-list-zoom';
+                s.textContent = '.ls-property-type-options.ui__select-content { animation: none !important; transform: scale(' + zoom + ') !important; }';
+                document.head.appendChild(s);
+              }"
+             (str zoom))
+  (try
+    (f)
+    (finally
+      (w/eval-js "() => document.getElementById('e2e-type-list-zoom')?.remove()"))))
+
+(deftest add-property-type-list-room-whatever-its-zoom-at-1440x900
+  (testing "the body scrolls for the type list's first 5 rows by the same px whichever frame of its zoom-in it is measured in"
+    (with-viewport
+      1440 900
+      (fn []
+        (let [scrolls (mapv (fn [[i zoom]]
+                              (with-type-list-zoom
+                                zoom
+                                #(let [sfx (str "Z" i)
+                                       _person (setup! sfx)
+                                       {:keys [type]} (add-date-property! (str "Start date " sfx))]
+                                   (k/esc)
+                                   (w/wait-for-not-visible dialog)
+                                   [zoom (scrolled type)])))
+                            (map-indexed vector [1 0.95 0.95568]))]
+          (is (pos? (second (first scrolls))) (str "the type list scrolls the body, " (pr-str scrolls)))
+          (is (apply = (map second scrolls)) (str "by the same px at each zoom, " (pr-str scrolls))))))))
 
 (defn- painted-scrolls
   "Does `(f)`, recording the painted frames: the body's scrolls in them, as
