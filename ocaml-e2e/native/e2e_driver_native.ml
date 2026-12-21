@@ -351,11 +351,8 @@ let of_fixture fixture =
       Js.Promise.resolve (if List.exists matches nodes then Some () else None))
   in
   let add_query_text_filter text =
-    let* () = click_node "query builder Filter button" (fun () ->
-      let* nodes = tree ["kind", Json.string "button"; "label", Json.string "Filter"] in
-      Js.Promise.resolve (List.find_opt (identifier_starts_with "qba-") nodes))
-    in
-    let* () = click_text "Full text search" in
+    let* () = click_unique "full text search shortcut"
+      ["kind", Json.string "button"; "label", Json.string "Full text search"] in
     let* () = click_unique "query text filter input"
       ["identifier", Json.string "query-builder-search"] in
     let* () = type_text text in

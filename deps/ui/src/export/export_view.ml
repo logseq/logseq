@@ -277,9 +277,8 @@ let body (_ms : Model.t Signal.signal) : t =
               ([ fmt_btn ctx "ft-text" (I18n.t "export/format-text") S.Text
                ; fmt_btn ctx "ft-opml" "OPML" S.Opml
                ; fmt_btn ctx "ft-html" "HTML" S.Html ]
-               (* PNG snapshots one target through the host offscreen
-                  pipeline — web keeps the tab hidden because html2canvas
-                  cannot capture windowed-outliner content faithfully *)
+               (* PNG snapshots one target through the native host offscreen
+                  pipeline; web keeps the tab hidden because PNG export is native-only *)
                @ (if P.png_export_supported then
                     match ((S.cur (S.st ctx)).S.block_uuids, (S.cur (S.st ctx)).S.page_uuid) with
                     | [ _ ], None -> [ fmt_btn ctx "ft-png" "PNG" S.Png ]
