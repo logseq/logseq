@@ -646,12 +646,13 @@ const appendBlock = text => {
   return uuid;
 };
 
+const middleClick = selector => evaluate(`document.querySelector('${selector}').dispatchEvent(
+  new MouseEvent('auxclick', {button: 1, bubbles: true, cancelable: true}))`);
+
 test('middle-click opens one workspace and closes it from the tab strip', () => {
   open();
   const tab = '.ls-tab-strip [data-workspace-id]';
   const count = () => evaluate(`document.querySelectorAll('${tab}').length`);
-  const middleClick = selector => evaluate(`document.querySelector('${selector}').dispatchEvent(
-    new MouseEvent('auxclick', {button: 1, bubbles: true, cancelable: true}))`);
   const newTabCount = () => evaluate("document.querySelectorAll('.ls-tab-strip #ws-new').length");
   assert.equal(count(), 0);
   assert.equal(newTabCount(), 0);
@@ -676,6 +677,38 @@ test('middle-click opens one workspace and closes it from the tab strip', () => 
   const result = `[data-cmdk-item][data-item-key*="${uuid}"]`;
   browser('wait', '--fn', `document.querySelector('${result}') !== null`);
   checkOpenAndClose(result, 'See Wheel fixture');
+});
+
+test('workspace tabs follow the grab point through a reversal and drop into the previewed gap', () => {
+  open();
+  const tab = '.ls-tab-strip [data-workspace-id]';
+  const positions = () => evaluate(`[...document.querySelectorAll('${tab}')].map(el => {
+    const {x, y, width, height} = el.getBoundingClientRect();
+    return {id: el.id, x, y, width, height};
+  })`);
+  browser('press', process.platform === 'darwin' ? 'Meta+t' : 'Control+t');
+  browser('click', '#ws-new');
+  browser('wait', '--fn', `document.querySelectorAll('${tab}').length === 3 &&
+    !document.querySelector('.ls-tab-strip').getAnimations({subtree:true}).length`);
+  const [first, second, third] = positions();
+  const move = dx => browser('mouse', 'move', String(Math.round(first.x + first.width / 3) + dx),
+    String(Math.round(first.y + first.height / 2)));
+  move(0);
+  browser('mouse', 'down');
+  try {
+    for (const dx of [12, Math.round(third.x - first.x - 8), 18, Math.round(second.width * 0.75)]) {
+      move(dx);
+      const current = positions().find(t => t.id === first.id);
+      assert.ok(Math.abs(current.x - first.x - dx) < 1,
+        `Pointer moved ${dx}px, tab moved ${current.x - first.x}px`);
+    }
+    browser('wait', '--fn', `Math.abs(document.getElementById('${second.id}').getBoundingClientRect().x - ${first.x}) < 1`);
+  } finally {
+    browser('mouse', 'up');
+  }
+  assert.deepEqual(positions().map(t => t.id), [second.id, first.id, third.id]);
+  middleClick(`#${third.id}`);
+  middleClick(`#${second.id}`);
 });
 
 test('sidebar group headings stay legible and disclose their content by keyboard or pointer', () => {
