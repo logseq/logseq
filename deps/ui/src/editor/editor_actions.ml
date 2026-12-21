@@ -1510,7 +1510,7 @@ let can_split_optimistically uuid =
       (let parent = lazy (S.find_parent uuid) in
        not (ordered_block b || drop_own_order_list uuid b e.S.buffer parent)
        && match Lazy.force parent with
-       | Some (Some parent, idx) -> idx <> List.length parent.Model.block_children - 1
+       | Some (Some parent, idx) -> not (can_outdent_empty uuid parent idx)
        | _ -> true)
   | _ -> false
 
@@ -1518,8 +1518,6 @@ let split_at_cursor uuid =
   match (S.editing (), S.find uuid) with
   | Some e, Some b when e.uuid = uuid ->
       let parent = lazy (S.find_parent uuid) in
-      let successor_scope =
-        Option.bind (S.block_source e.scope) (fun source -> source.S.successor_scope) in
       let perf = Sys.getenv_opt "LOGSEQ_PERF" <> None in
       let t_last = ref (if perf then Ui_services.time_now () else 0.) in
       let mark name =
@@ -1532,7 +1530,7 @@ let split_at_cursor uuid =
       mark "entry";
       let buf = e.S.buffer
       and pos, selection_end = sel_span_of e.S.model in
-      if blank_library_entry e b buf || (Option.is_some successor_scope && String.trim buf = "") then
+      if blank_library_entry e b buf then
         exit_edit ~select:false
       else if (ordered_block b && String.trim buf = "")
               || drop_own_order_list uuid b buf parent then (
@@ -1561,14 +1559,10 @@ let split_at_cursor uuid =
           then S.original_owner_in_scope ~scope:e.S.scope uuid
           else uuid, e.S.scope in
         let library = library_context ~scope:source_scope () in
-        let sibling = not focused_root &&
-          (Option.is_some successor_scope || above || library || collapsed_or_leaf) in
-        let insert_scope = match successor_scope with
-          | Some scope -> scope new_uuid
-          | None -> source_scope in
-        let submit_on_enter = Option.is_some successor_scope in
+        let sibling = not focused_root && (above || library || collapsed_or_leaf) in
         let expand_parent =
-          if focused_root && submit_on_enter && S.effective_collapsed ~scope:e.scope b then (
+          if focused_root && Option.is_some (Property_navigation.field_owner e.scope)
+             && S.effective_collapsed ~scope:e.scope b then (
             S.set_collapsed ~scope:e.scope uuid false;
             [Ops.collapse_expand [uuid, false]])
           else [] in
@@ -1576,8 +1570,7 @@ let split_at_cursor uuid =
         let opts = Ops.history_opts ~opts:(Ops.op_opts "insert-blocks")
             ~before:(S.consume_history_before_editing e)
             ~after:(S.history_editing
-              (S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope ~base:after
-                 ~submit_on_enter ())) () in
+              (S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:source_scope ~base:after ())) () in
         (* Capture this block's debounce now, before the next editor can
            schedule a save for a UUID the worker has not inserted yet. *)
         let context = Runtime.model () in
@@ -1600,21 +1593,12 @@ let split_at_cursor uuid =
               Js.Promise.resolve [Ops.op "save-block" [block; Wire.Map []]] in
           let* source_ops = prepare_source in
           let* next = prepare_next in
-          let* response = Ops.submit_result ~current context opts
+          Ops.submit_result ~current context opts
             (source_ops @ expand_parent @ [Ops.insert_blocks [next] insert_target ~sibling]
-            @ if above then [ Ops.move_blocks [ insert_target ] new_uuid ~sibling:true ] else []) in
-          (* Field editors live outside the optimistic page splice. Mount the
-             successor before refocusing, without waiting for a journal refresh. *)
-          let* () =
-            if Option.is_some successor_scope && current () then
-              Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas_affected
-                [Subs_state.watch_key_uuid "entity" uuid])
-            else Js.Promise.resolve () in
-          Js.Promise.resolve response
+            @ if above then [ Ops.move_blocks [ insert_target ] new_uuid ~sibling:true ] else [])
         in
         mark "ops";
-        let editing = S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope
-            ~base:after ~submit_on_enter () in
+        let editing = S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:source_scope ~base:after () in
         let set_editor set =
           (* Paint the saved title during the handoff to the new editor. *)
           if not insert_only then S.override_title uuid (Ops.normalized_title uuid before);
@@ -4237,15 +4221,9 @@ let route_of uuid : Edit_input.route =
   let submit_on_enter () = match S.editing () with
     | Some e when e.S.uuid = uuid -> e.S.submit_on_enter
     | _ -> false in
-  let field_can_split () =
-    match S.editing () with
-    | Some e when e.S.uuid = uuid ->
-        Option.exists (fun source -> Option.is_some source.S.successor_scope)
-          (S.block_source e.S.scope)
-    | _ -> false in
   { Edit_input.split_block = (fun () ->
       if Option.is_some (draft ()) then submit_draft uuid
-      else if submit_on_enter () && not (field_can_split ()) then exit_edit ~select:false
+      else if submit_on_enter () then exit_edit ~select:false
       else split_at_cursor uuid)
   ; merge_prev = (fun () -> if Option.is_none (draft ()) then merge_prev uuid)
   ; indent = (fun () -> if Option.is_none (draft ()) then indent_or_outdent ~indent:true)
@@ -4263,7 +4241,7 @@ let route_of uuid : Edit_input.route =
             exit_edit ~select:false
           end
           else begin
-            exit_edit ~select:(not (submit_on_enter ()) || field_can_split ())
+            exit_edit ~select:(not (submit_on_enter ()))
           end)
   ; focused =
       (fun b ->
@@ -4359,7 +4337,10 @@ let move_boundary ~horizontal ~up ~caret origin =
       Option.map (fun target -> Arrow_nav_title target) (focus_page_title ()))
     else None in
   let visit = function
-    | N.Field {scope; uuid} -> edit ~scope ~field:true uuid
+    | N.Field {scope; uuid} ->
+        let field = Option.exists (fun source -> source.S.source_kind = S.Field_editor)
+            (S.block_source scope) in
+        edit ~scope ~field uuid
     | N.Control {id; edit} ->
         exit_edit ~select:false;
         !(S.close_property_editor) ();

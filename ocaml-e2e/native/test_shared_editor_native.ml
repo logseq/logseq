@@ -102,4 +102,12 @@ let () =
       let* () = press "Backspace" in
       let* remaining = order ["First"; "Second"] in
       Fest.deep_equal (List.assoc "First" remaining) first Fest.expect;
-      Js.Promise.resolve ()))
+      let* _ = until "focus on the previous child" (fun () ->
+        let* text = driver.editing_text () in
+        Js.Promise.resolve (if text = Some "Second" then Some () else None)) in
+      let* () = press "Enter" in
+      let* () = press "Enter" in
+      let* _ = request "type" ["text", Json.string "Continued"] in
+      until "typing after consecutive Enter presses" (fun () ->
+        let* text = driver.editing_text () in
+        Js.Promise.resolve (if text = Some "Continued" then Some () else None))))
