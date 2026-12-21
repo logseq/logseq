@@ -3046,6 +3046,9 @@ let on_mousedown (ev : Ui_services.ev) =
                        , now, stale )
                    | None -> ("", now, stale)))));
     (match !last_block_mousedown with
+     (* Zoom can reopen the same UUID. The bullet is outside its text runs. *)
+     | _ when closest ".bullet-container" ev.Ui_services.target <> None ->
+         S.click_point := None
      | u, _, stale when u <> "" && u <> "*"
                         && (u <> stale || closest ".editor-wrapper" ev.Ui_services.target = None) ->
          let read_hit =
