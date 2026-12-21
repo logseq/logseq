@@ -19,7 +19,7 @@ let write_preview payload =
    a block export its top-level block. The native host re-lays out the
    retained subtree offscreen at the target's live width with
    virtualization disabled, paints and rasterizes it, then crops the
-   target rect — matching the html2canvas fresh-layout semantics. *)
+   target rect using fresh-layout export semantics. *)
 let png_export_supported = true
 
 let export_png (st : S.t Signal.state) ~current =

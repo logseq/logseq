@@ -71,6 +71,7 @@ type t =
   {
     (* -- host facts -------------------------------------------------- *)
     publishing : unit -> bool
+  ; breadcrumb_titles : refs:Wire.t option -> Wire.t -> string list
   ; is_mac : unit -> bool
   ; matches_shortcut : string -> key_ev -> bool
   ; dev_build : unit -> bool

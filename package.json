@@ -88,7 +88,6 @@
     "emoji-mart": "^5.6.0",
     "fs": "0.0.1-security",
     "fs-extra": "^11.4.1",
-    "html2canvas": "^1.4.1",
     "inter-ui": "^4.1.1",
     "interactjs": "^1.10.28",
     "jszip": "3.10.2",

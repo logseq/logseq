@@ -1671,37 +1671,6 @@ let macros_sig context =
 
 (* ---------- inline hiccup (cljs Inline_Hiccup + hiccup->html) ---------- *)
 
-(* mldoc syntax/raw_html known_tags — the tag whitelist is checked at
-   parse time before the vector is emitted *)
-let hiccup_known_tags =
-  [ "a"; "abbr"; "address"; "area"; "article"; "aside"; "audio"; "b"
-  ; "base"; "bdi"; "bdo"; "blockquote"; "body"; "br"; "button"; "canvas"
-  ; "caption"; "cite"; "code"; "col"; "colgroup"; "data"; "datalist"
-  ; "dd"; "del"; "dfn"; "div"; "dl"; "dt"; "em"; "embed"; "fieldset"
-  ; "figcaption"; "figure"; "footer"; "form"; "h1"; "h2"; "h3"; "h4"
-  ; "h5"; "h6"; "head"; "header"; "hr"; "html"; "i"; "iframe"; "img"
-  ; "input"; "ins"; "kbd"; "keygen"; "label"; "legend"; "li"; "link"
-  ; "main"; "map"; "mark"; "meta"; "meter"; "nav"; "noscript"; "object"
-  ; "ol"; "optgroup"; "option"; "output"; "p"; "param"; "pre"; "progress"
-  ; "q"; "rb"; "rp"; "rt"; "rtc"; "ruby"; "s"; "samp"; "script"
-  ; "section"; "select"; "small"; "source"; "span"; "strong"; "style"
-  ; "sub"; "sup"; "table"; "tbody"; "td"; "template"; "textarea"
-  ; "tfoot"; "th"; "thead"; "time"; "title"; "tr"; "track"; "u"; "ul"
-  ; "var"; "video"; "details"; "summary"; "wbr" ]
-
-(* cljs runs the emitted html through security/sanitize-html — the
-   metadata/script-capable tags never come out *)
-let hiccup_banned_tags =
-  [ "script"; "style"; "link"; "meta"; "base"; "object"; "embed"
-  ; "head"; "html"; "body"; "title"; "template"; "keygen"; "param" ]
-
-let is_event_attr n =
-  String.length n > 2 && n.[0] = 'o' && n.[1] = 'n'
-
-let bad_url_attr n v =
-  (n = "href" || n = "src" || n = "xlink:href" || n = "formaction")
-  && Str_util.starts_with_ci (String.trim v) "javascript:"
-
 (* 'tag#id.cls1.cls2' — hiccup id/class sugar *)
 let split_tag_spec spec =
   let n = String.length spec in
@@ -1763,7 +1732,7 @@ let hiccup_style (kvs : (Wire.t * Wire.t) list) =
     kvs;
   Buffer.contents buf
 
-let hiccup_attr_map kvs =
+let hiccup_attr_map tag kvs =
   let id = ref "" and cls = ref "" and attrs = ref [] in
   List.iter
     (fun (k, v) ->
@@ -1771,8 +1740,6 @@ let hiccup_attr_map kvs =
       | Wire.Keyword raw_name | Wire.String raw_name | Wire.Symbol raw_name -> (
           let n = String.lowercase_ascii raw_name in
           match n, v with
-          | _, _ when is_event_attr n -> ()
-          | _, Wire.String s when bad_url_attr n s -> ()
           | "id", Wire.String s -> id := s
           | "class", (Wire.String s | Wire.Keyword s | Wire.Symbol s) ->
               cls := s
@@ -1789,7 +1756,7 @@ let hiccup_attr_map kvs =
           | _ -> ())
       | _ -> ())
     kvs;
-  (!id, !cls, List.rev !attrs)
+  (!id, !cls, Render_html_safety.sanitize_attrs ~tag (List.rev !attrs))
 
 let css_declarations style =
   let parts = ref [] and start = ref 0 in
@@ -1911,15 +1878,13 @@ let embedded_dimensions tag attrs =
 
 let rec hiccup_node ?(data_attrs = []) spec rest =
   let tag, spec_id, spec_cls = split_tag_spec spec in
-  if
-    (not (List.mem tag hiccup_known_tags))
-    || List.mem tag hiccup_banned_tags
-  then None
+  let tag = String.lowercase_ascii tag in
+  if not (Render_html_safety.allowed_tag tag) then None
   else
     let rest, map_id, map_cls, attrs =
       match rest with
       | Wire.Map kvs :: tl ->
-          let i, c, a = hiccup_attr_map kvs in
+          let i, c, a = hiccup_attr_map tag kvs in
           (tl, i, c, a)
       | _ -> (rest, "", "", [])
     in
@@ -2376,7 +2341,7 @@ let media_preview_dimensions title =
         let tag, _, _ = split_tag_spec spec in
         if List.mem tag ["img"; "iframe"; "audio"; "video"] then
           let attrs = match rest with
-            | Wire.Map kvs :: _ -> let _, _, attrs = hiccup_attr_map kvs in attrs
+            | Wire.Map kvs :: _ -> let _, _, attrs = hiccup_attr_map tag kvs in attrs
             | _ -> [] in
           Some (embedded_dimensions tag attrs)
         else None
@@ -2920,10 +2885,7 @@ and try_hiccup s i =
   | te when te > i + 2 -> (
       let spec = sub s (i + 2) (te - i - 2) in
       let tag, _, _ = split_tag_spec spec in
-      if
-        List.mem tag hiccup_known_tags
-        && not (List.mem tag hiccup_banned_tags)
-      then
+      if Render_html_safety.allowed_tag (String.lowercase_ascii tag) then
         match hiccup_close s i with
         | j when j > i ->
             let literal = sub s i (j + 1 - i) in

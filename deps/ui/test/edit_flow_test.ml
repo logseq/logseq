@@ -990,7 +990,16 @@ let test_reference_preview (h : host) =
     | "thread-api/get-blocks",_ ->
         Js.Promise.resolve (W.Array [W.Map [W.kw "block",summary target "Target block";
           W.kw "children",W.Array []]])
-    | "thread-api/get-block-parents",_ -> Js.Promise.resolve (W.Array [])
+    | "thread-api/get-render-snapshots",[_;request]
+      when W.get request "resources" =
+        Some (W.Array [W.Array [W.kw "block-breadcrumb"; W.Uuid target; W.Int 8]]) ->
+        let key = List.hd (W.elems (Option.get (W.get request "resources"))) in
+        let path = W.Map [W.kw "ancestors", W.Array [summary parent "Containing Page"];
+                          W.kw "ref-titles", W.Map []] in
+        Js.Promise.resolve (W.Map [W.kw "slots", W.Map
+          [W.Array [W.kw "resource"; key], W.Map [W.kw "value", path;
+             W.kw "watch", W.Map [W.kw "all?", W.Bool false;
+               W.kw "keys", W.Array [Subs_state.watch_key_uuid "entity" parent]]]]])
     | "thread-api/get-page-blocks-tree",_ ->
         if !failed_tree then h.reject_promise "preview tree transport"
         else Js.Promise.resolve (if !empty then W.Array [] else body)
@@ -1047,8 +1056,11 @@ let test_reference_preview (h : host) =
   let* restored = Sidebar_state.refresh_item h.repo saved_item in
   check "Restored block-reference panes retain their kind and their visible target block"
     (restored.kind="block-ref" && restored.title="Target block"
-     && restored.key=saved_item.key
+     && restored.breadcrumb=["Containing Page"] && restored.key=saved_item.key
      && List.map (fun block -> block.Model.block_uuid) restored.blocks=[Some target]);
+  check "pinned breadcrumbs refresh for watched ancestors only"
+    (Sidebar_state.item_hits [Subs_state.watch_key_uuid "entity" parent] restored &&
+     not (Sidebar_state.item_hits [Subs_state.watch_key_uuid "entity" "other"] restored));
   empty := true;
   let batches = List.length !requested_counts in
   let* blank = Popups_state.fetch_preview h.repo "Containing Page" in

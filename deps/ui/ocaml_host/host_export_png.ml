@@ -2,8 +2,8 @@
    target's live width with virtualization disabled (every virtual-list
    viewport covers the full content extent), paint the whole tree into a
    fresh scene, rasterize the CPU renderer and crop the target rect.
-   This mirrors the web html2canvas semantics — fresh layout at export
-   dimensions, zero scroll, full content height — instead of cropping
+   This uses fresh-layout export semantics — export dimensions, zero
+   scroll, full content height — instead of cropping
    the window, which would clip scrolled-off content. *)
 
 type env = {
@@ -186,8 +186,7 @@ let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface o
       match env.live_rect node_id with
       | None -> None
       | Some live ->
-        (* web parity: html2canvas runs at scale 1, so the export
-           resolution is logical px regardless of the window scale *)
+        (* export resolution is logical px regardless of the window scale *)
         let scale = 1. in
         let logical_w = live.Lui_scene.w /. env.scale () in
         if logical_w < 1. then None
@@ -277,7 +276,7 @@ let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface o
             in
             (* the container stretches to the export canvas; the real
                content height is the bottom of its deepest descendant —
-               the html2canvas scrollHeight equivalent *)
+               the exported scrollHeight equivalent *)
             let content_bottom = ref (target_r.Lui_scene.y +. target_r.Lui_scene.h) in
             (match block_scope with
              | Some scope ->
@@ -397,7 +396,7 @@ let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface o
               ~width:scene_w ~height:scene_h ~scale ~clear;
             (* ops are in forward paint order here; everything before
                the target subtree's entry is ancestor/sibling chrome
-               that html2canvas never includes in an element snapshot *)
+               that an element snapshot never includes *)
             if !target_entry_ops > 0 then begin
               let rec drop n xs =
                 if n <= 0 then xs

@@ -6,6 +6,7 @@ type item = {
   title : string;
   icon : Node_icon.t option;
   breadcrumb : string list;
+  breadcrumb_watch : Wire.t list * bool;
   blocks : Model.block list;
   linked_refs : Model.block list;
   page_ref : string option;

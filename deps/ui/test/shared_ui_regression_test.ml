@@ -5689,9 +5689,10 @@ let run_views ~registry ~profile ~finish =
     (List.exists (fun node -> M.string_prop node "text" = Some (I18n.t "reference/blocks"))
       (nodes reference_panel));
   check "Block-reference sidebar bodies retain the target's breadcrumb context"
-    (List.for_all (fun title -> List.exists (fun node ->
-      class_has node "breadcrumb-item" && M.string_prop node "text" = Some title)
-      (nodes reference_panel)) ["Source parent"; "Source child"]);
+    (List.exists (fun node ->
+      class_has node "breadcrumb-item"
+      && M.string_prop node "text" = Some "Source parent / Source child")
+      (nodes reference_panel));
   check "Block-reference sidebar bodies show the target rather than only a page reference list"
     (List.exists (fun node -> M.string_prop node "accessibility-identifier"
       = Some "ls-block-sidebar-reference-target") (nodes reference_panel));
