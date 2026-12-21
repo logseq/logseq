@@ -119,9 +119,16 @@ if (!process.argv.includes('--scenario') && !process.argv.includes('--reload')) 
     } else if (name === 'failed-save-does-not-change-read-and-can-retry'
         || name === 'partial-write-keeps-persisted-values') {
       const before = fs.readFileSync(file, 'utf8');
+      const originalOpen = fs.openSync;
       const originalWrite = fs.writeFileSync;
+      let replacementFd;
+      fs.openSync = function (target, flags, ...args) {
+        const fd = originalOpen.call(this, target, flags, ...args);
+        if (flags === 'wx' && path.dirname(String(target)) === dir) replacementFd = fd;
+        return fd;
+      };
       fs.writeFileSync = function (target, ...args) {
-        if (path.dirname(String(target)) === dir) {
+        if (target === replacementFd) {
           if (name === 'partial-write-keeps-persisted-values') originalWrite.call(this, target, 'partial');
           throw new Error('synthetic-kv-write-failure');
         }
@@ -129,7 +136,10 @@ if (!process.argv.includes('--scenario') && !process.argv.includes('--reload')) 
       };
       try {
         await assert.rejects(awaitTask(Secret.save('existing-secret', 'failed-replacement')));
-      } finally { fs.writeFileSync = originalWrite; }
+      } finally {
+        fs.openSync = originalOpen;
+        fs.writeFileSync = originalWrite;
+      }
       assert.equal(fs.readFileSync(file, 'utf8'), before, 'failed save preserves persisted file');
       await checkMixed();
       reopened();
