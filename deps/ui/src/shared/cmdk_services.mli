@@ -12,6 +12,7 @@ val url_pattern : string
 type click_ev = {
   search_button : bool;
   shift : bool;
+  mod_key : bool;
   inside_modal : bool;
   item_key : string option;
 }

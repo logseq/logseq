@@ -4257,6 +4257,9 @@ let () = with_test_entry (fun () ->
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
   let menu_rect = Option.get (Lui_layout.rect layout left_menu) in
   let sidebar_rect = Option.get (Lui_layout.rect layout sidebar) in
+  let first_tab () = Option.get (Lui_layout.rect layout (toggle "ws-1")) in
+  check "Workspace tabs follow the docked sidebar"
+    (abs_float ((first_tab ()).x -. sidebar_rect.x -. sidebar_rect.w -. 8.) <= 1.);
   check (Printf.sprintf "Native titlebar toggle x=%.0f w=%.0f exceeds sidebar x=%.0f w=%.0f" menu_rect.x menu_rect.w sidebar_rect.x sidebar_rect.w)
     (menu_rect.x >= 160. && menu_rect.x +. menu_rect.w <= sidebar_rect.x +. sidebar_rect.w);
   Host.set_titlebar_left 0.;
@@ -4270,6 +4273,9 @@ let () = with_test_entry (fun () ->
   check (Printf.sprintf "Zero titlebar inset must leave controls at the window origin, got %.2f" closed_menu_rect.x)
     (abs_float closed_menu_rect.x <= 0.01);
   let closed_scroll = Option.get (Lui_layout.rect layout scroll) in
+  let search = Option.get (Lui_layout.rect layout (toggle "search-button")) in
+  check "Workspace tabs follow search when the sidebar closes"
+    (abs_float ((first_tab ()).x -. search.x -. search.w -. 8.) <= 1.);
   check "Closed native docks must release their divider widths"
     (abs_float (closed_scroll.w -. 2880.) <= 0.01);
   Host.set_titlebar_left 80.;
@@ -4305,10 +4311,10 @@ let () = with_test_entry (fun () ->
     (contracted >= expanded -. 2.);
   Lui_store.apply_op store (SetProp (left_split,FirstPaneWidth,FloatValue expanded_value));
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
-  let right_split = Option.get (Lui_store.parent store left_split) in
   let right_sidebar = List.find (fun id ->
     Lui_store.string_prop store id "accessibility-identifier" = Some "right-sidebar")
     (Lui_store.preorder store) in
+  let right_split = List.find (fun id -> Lui_store.parent store right_sidebar=Some id) splits in
   ignore (Lui_app.send app {initial with right_sidebar_open=true});
   ignore (Lui_app.flush app);
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
@@ -13385,7 +13391,8 @@ let () = with_test_entry (fun () ->
         apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
       let app = Lui_app.create backend () (fun () () -> ()) (fun _ _ _ ->
         Properties_select.view ~compact ~placeholder:"Appearance fixture"
-          [Properties_select.item "Alpha" ignore;Properties_select.item "Beta" ignore]) in
+          [Properties_select.item ~icon:"todo" "Alpha" ignore;
+           Properties_select.item ~icon:"x" "Beta" ignore]) in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
         ignore (Lui_app.start app);ignore (Lui_app.flush app);
         Runtime.app_flush := (fun () -> ignore (Lui_app.flush app));
@@ -13400,6 +13407,18 @@ let () = with_test_entry (fun () ->
           List.iter (fun scale ->
             let layout = Lui_layout.create () in
             Lui_layout.sync ~scale ~width:(400.*.scale) ~height:(500.*.scale) layout store;
+            if compact then begin
+              let rect prop value =
+                let id = List.find (fun id -> Lui_store.string_prop store id prop = Some value)
+                  (Lui_store.preorder store) in
+                Option.get (Lui_layout.rect layout id) in
+              let center name =
+                let r = rect "name" name in r.x +. r.w /. 2. in
+              check "Clear and status icons share a center line"
+                (abs_float (center "app:x" -. center "app:todo") < 0.01);
+              check "Clear and status labels share a starting position"
+                ((rect "text" "Alpha").x = (rect "text" "Beta").x)
+            end;
             let scene = Lui_scene.create
               ~mask_atlas:(Lui_scene.Atlas.create ~bpp:1 ~w:1 ~h:1)
               ~color_atlas:(Lui_scene.Atlas.create ~bpp:4 ~w:1 ~h:1) in
@@ -16059,7 +16078,7 @@ let () = with_test_entry (fun () ->
           let group : Cmdk_state.group={gid=G_nodes;gtitle="Results";gitems=[item];gtotal=1;
             glimit=10;gexpanded=false;gfilter_active=false} in
           Cmdk_state.set st {Cmdk_state.initial_view with open_=true;hl=0;groups=[group]};
-          opened:=[];Cmdk_state.run_highlighted_sidebar st;
+          opened:=[];Cmdk_state.run_highlighted ~destination:`Sidebar st;
           expect (label^" keyboard sidebar action retains entity identity") (!opened=["search-icon-owner"])) cases))
       [1.;2.]);
   node_icon_regression_failures := List.rev_append !failures !node_icon_regression_failures;

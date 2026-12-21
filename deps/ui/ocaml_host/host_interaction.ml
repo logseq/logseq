@@ -303,6 +303,7 @@ let titlebar_node store id =
 
 let window_control store id =
   Lui_store.kind store id = "button" || Lui_store.bool_prop store id "press-enabled"
+  || Lui_store.bool_prop store id "pointer-capture"
 
 module Node_ids = Set.Make (Int)
 module Node_map = Map.Make (Int)
@@ -374,8 +375,9 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
     | SetExtensionProp (id, "data-attrs", _) | RemoveExtensionProp (id, "data-attrs") ->
         classify_drag id; classify_viewport id
     | SetExtensionProp (id, "attrs", _) | RemoveExtensionProp (id, "attrs") -> classify_viewport id
-    | SetProp (id, PressEnabled, _) | RemoveProp (id, PressEnabled)
-    | SetExtensionProp (id, "press-enabled", _) | RemoveExtensionProp (id, "press-enabled") ->
+    | SetProp (id, (PressEnabled | PointerCapture), _) | RemoveProp (id, (PressEnabled | PointerCapture))
+    | SetExtensionProp (id, ("press-enabled" | "pointer-capture"), _)
+    | RemoveExtensionProp (id, ("press-enabled" | "pointer-capture")) ->
         classify_drag id
     | SetProp (id, Autofocus, _) | RemoveProp (id, Autofocus)
     | SetExtensionProp (id, "autofocus", _) | RemoveExtensionProp (id, "autofocus") ->

@@ -7327,6 +7327,18 @@ let () =
       let event = Sdl.Event.make ~timestamp_ns:(Sdl.get_ticks_ns ())
         ~window_id:(Sdl.get_window_id !win) kind in
       Queue.add (Sdl.Event.of_event event) test_events in
+    let modifier_key = function
+      | "Ctrl" -> Sdl3.Sdl.scancode_lctrl, Sdl.Kmod.lctrl
+      | "Shift" -> Sdl3.Sdl.scancode_lshift, Sdl.Kmod.lshift
+      | "Alt" -> Sdl3.Sdl.scancode_lalt, Sdl.Kmod.lalt
+      | "Meta" -> Sdl3.Sdl.scancode_lgui, Sdl.Kmod.lgui
+      | _ -> invalid "Unknown modifier" in
+    let test_key scancode modifiers : Sdl.Event.key =
+      let module Scancode = Sdl3.Categories.Keyboard.Scancode in
+      let keymod = List.fold_left (fun mask m -> mask lor snd (modifier_key m)) 0 modifiers in
+      { scancode; keymod; repeat = false;
+        keycode = Scancode.get_key_from scancode keymod true;
+        modified_keycode = Scancode.get_key_from scancode keymod false } in
     let input_reply = `Assoc ["frame", `Int !frame] in
     function
     | Tree (target, visible) ->
@@ -7336,7 +7348,7 @@ let () =
         Native_embed.with_entry_lock (fun () ->
           let app = Option.get !Native_embed.current_app in
           Some (state (Lui_app.model app) ~route:(Router.route_path ()) ~frame:!frame))
-    | Click (target, mouse_button) ->
+    | Click (target, mouse_button, modifiers) ->
         let matching = Lui_store.preorder store |> List.filter_map (fun id ->
           if matches store target id then
             Option.map (fun rect -> id, rect) (visible_rect_in_viewport id)
@@ -7351,9 +7363,15 @@ let () =
           fail "target_obscured" "Target center is outside its current hit path";
         let x = x /. !backing_scale and y = y /. !backing_scale in
         let button : Sdl.Event.button = { x; y; button = mouse_button; clicks = 1 } in
+        let modifier = match modifiers with
+          | [] -> None
+          | first :: _ -> Some (test_key (fst (modifier_key first)) modifiers) in
+        Option.iter (fun key -> enqueue (Key_down key)) modifier;
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
         enqueue (Mouse_button_down button);
         enqueue (Mouse_button_up button);
+        Option.iter (fun (key : Sdl.Event.key) ->
+          enqueue (Key_up { key with keymod = Sdl.get_mod_state () })) modifier;
         Some input_reply
     | Type text ->
         enqueue (Text_input text);
@@ -7364,20 +7382,9 @@ let () =
         enqueue Drop_complete;
         Some input_reply
     | Keypress (name, modifiers) ->
-        let module Scancode = Sdl3.Categories.Keyboard.Scancode in
-        let scancode = Scancode.get_from_name name in
+        let scancode = Sdl3.Categories.Keyboard.Scancode.get_from_name name in
         if scancode = 0 then invalid ("Unknown SDL key: " ^ name);
-        let keymod = List.fold_left (fun mask modifier ->
-          mask lor (match modifier with
-          | "Ctrl" -> Sdl.Kmod.lctrl
-          | "Shift" -> Sdl.Kmod.lshift
-          | "Alt" -> Sdl.Kmod.lalt
-          | "Meta" -> Sdl.Kmod.lgui
-          | _ -> invalid ("Unknown modifier: " ^ modifier))) 0 modifiers in
-        let key : Sdl.Event.key = {
-          scancode; keymod; repeat = false;
-          keycode = Scancode.get_key_from scancode keymod true;
-          modified_keycode = Scancode.get_key_from scancode keymod false } in
+        let key = test_key scancode modifiers in
         enqueue (Key_down key);
         enqueue (Key_up { key with keymod = Sdl.get_mod_state () });
         Some input_reply

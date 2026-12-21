@@ -7,7 +7,7 @@ type selector = Id of int | Kind of string | Identifier of string
 type command =
   | Tree of selector list * bool
   | State
-  | Click of selector list * int
+  | Click of selector list * int * string list
   | Type of string
   | Keypress of string * string list
   | Navigate of string
@@ -116,6 +116,10 @@ let parse line =
   let required name = match field name with
     | Some value -> value
     | None -> invalid ("Missing field: " ^ name) in
+  let modifiers () = match field "modifiers" with
+    | None -> []
+    | Some (`List values) -> List.map string values
+    | Some _ -> invalid "Expected an array of modifiers" in
   if field "v" <> Some (`Int 1) then fail "unsupported_version" "Expected v = 1";
   match string (required "op") with
   | "tree" ->
@@ -133,14 +137,10 @@ let parse line =
         | None -> 1
         | Some (`Int i) when i >= 1 && i <= 3 -> i
         | Some _ -> invalid "Expected a mouse button number of 1 through 3" in
-      Click (target, button)
+      Click (target, button, modifiers ())
   | "type" -> Type (string (required "text"))
   | "key" ->
-      let modifiers = match field "modifiers" with
-        | None -> []
-        | Some (`List values) -> List.map string values
-        | Some _ -> invalid "Expected an array of modifiers" in
-      Keypress (string (required "key"), modifiers)
+      Keypress (string (required "key"), modifiers ())
   | "navigate" -> Navigate (string (required "path"))
   | "scroll" ->
       let num name = match required name with

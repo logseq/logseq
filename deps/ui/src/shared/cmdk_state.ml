@@ -1314,8 +1314,7 @@ let make_sidebar scheduler svs q : t =
   refresh st;
   st
 
-(* cljs mod+enter -> consume-open-search-sidebar-keydown!: close the
-   palette and pin the current query as a sidebar search pane *)
+(* Pin the whole query independently of the highlighted result. *)
 let open_search_sidebar st =
   let v = get st in
   close st;
@@ -1743,14 +1742,20 @@ let shortcut_action cid : (unit -> unit) option =
   | _ -> editor_action st cid
   )
 
-let rec run_item st it =
+let rec run_item ?(destination = `Current) st it =
   st.pending_enter := None;
   let v = get st in
   if current_item v it then begin
   let reveal_gen = Ui_effect.issue st.reveal_req in
   let repo = st.svs.Svs.repo () in
-  (match v.move_mode, it.act with
-   | true, (Open_page target | Open_block target) -> run_move st target
+  (match v.move_mode, destination, it.act with
+   | true, _, (Open_page target | Open_block target) -> run_move st target
+   | false, `Tab, (Open_page uuid | Open_block uuid) ->
+       close st;
+       st.svs.Svs.layout_open_tab_uuid uuid
+   | false, `Sidebar, (Open_page uuid | Open_block uuid) ->
+       close st;
+       st.svs.Svs.sidebar_open_uuid uuid
    | _ -> (
    match it.act with
    | Create_page title ->
@@ -2058,12 +2063,12 @@ and run_with_lifecycle st repo (cid : string) =
 let results_pending v =
   not (query_is_blank v.input) && v.results_query <> v.input
 
-let rec run_highlighted st =
+let rec run_highlighted ?(destination = `Current) st =
   let v = get st in
   let defer () =
     if v.open_ && not !(st.composing) then
       st.pending_enter := Some
-        { enter_input = v.input; enter_fire = (fun () -> run_highlighted st) }
+        { enter_input = v.input; enter_fire = (fun () -> run_highlighted ~destination st) }
   in
   let wait_for_results it =
     results_pending v
@@ -2074,7 +2079,7 @@ let rec run_highlighted st =
   in
   match highlighted_item v with
   | Some it when wait_for_results it -> defer ()
-  | Some it -> run_item st it
+  | Some it -> run_item ~destination st it
   | None when results_pending v -> defer ()
   | None -> ()
 
@@ -2130,33 +2135,6 @@ let dispatch_id (cid : string) =
           if not (get st).open_ then open_palette st;
           run_with_lifecycle st (st.svs.Svs.repo ()) cid
       | _ -> run_with_lifecycle st (st.svs.Svs.repo ()) cid)
-  | None -> ()
-
-(* Shift opens pages and blocks in the sidebar during ordinary search.
-   Move destinations still run the move action. *)
-let run_highlighted_sidebar st =
-  let v = get st in
-  match actionable_highlight v with
-  | Some it -> (
-      match it.act with
-      | (Open_page uuid | Open_block uuid) when not v.move_mode ->
-          close st;
-          st.svs.Svs.sidebar_open_uuid uuid
-      | _ -> run_item st it)
-  | None -> ()
-
-(* keyboard-first tiling gesture — backend-neutral counterpart of the
-   modifier-click dispatcher: alt+enter opens the highlighted page in a
-   new tab of the main column *)
-let run_highlighted_tab st =
-  let v = get st in
-  match highlighted_item v with
-  | Some it -> (
-      match it.act with
-      | (Open_page uuid | Open_block uuid) when not v.move_mode ->
-          close st;
-          st.svs.Svs.layout_open_tab_uuid uuid
-      | _ -> run_item st it)
   | None -> ()
 
 (* group of the currently highlighted item (for mod+down expand) *)

@@ -299,8 +299,38 @@ const dismissPreview = async () => {
 };
 await openPreview(firstLink);
 await dismissPreview();
+
+const tabs = async () => (await nodes({})).filter(node => /^ws-\d+$/.test(node.identifier));
+const [journalTab] = await tabs();
+assert.ok(journalTab, 'The journal has a workspace tab');
+await request('click', {target: link, modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl']});
+await until('the reference to open in a tab', async () => (await request('state')).page?.title === link.text);
+const opened = await tabs();
+assert.equal(opened.length, 2, 'One modified click opens exactly one new tab');
+const [{rect: searchRect}] = await nodes({identifier: 'search-button'});
+const [{rect: contentRect}] = await nodes({identifier: 'main-content-container'});
+const searchEnd = searchRect.x + searchRect.width;
+assert.equal(opened[0].rect.x, Math.max(searchEnd, contentRect.x) + 4 * scale,
+  'Workspace tabs start after the search control or docked sidebar');
+const closeTab = {identifier: opened[1].identifier + '-close'};
+await request('click', {target: {identifier: journalTab.identifier}});
+await until('the original journal tab', async () => !(await request('state')).page && (await nodes(link)).length);
+await request('click', {target: {identifier: opened[1].identifier}});
+await until('the linked tab', async () => (await request('state')).page?.title === link.text);
+await move(opened[1], 0);
+await request('wait');
+assert.deepEqual((await tabs()).map(tab => tab.rect), opened.map(tab => tab.rect),
+  'Hover must not shift workspace tabs');
+assert.ok(opened[1].dataAttrs.includes('data-tooltip\x1f' + link.text),
+  'The tab tooltip must carry the page title instead of its UUID');
+await until('the tab tooltip', async () => (await nodes({identifier: 'lui-tooltip'})).length);
+await request('click', {target: closeTab});
+await until('closing the tab to restore the journal', async () =>
+  (await tabs()).length === 1 && (await nodes(link)).length);
+
 await request('click', {target: link});
 const targetPage = await until('the linked page', async () => (await request('state')).page);
+assert.equal((await tabs()).length, 1, 'Plain clicks navigate in the active tab');
 await request('wait');
 const collapsed = {identifier: 'view-tab-urefs'};
 await until('collapsed unlinked references', async () => (await nodes(collapsed)).length);
@@ -383,3 +413,56 @@ const edited = await until('the scrolled edit to save', async () => {
 const line = edited.split('\n').findIndex(row => row.includes(';; edited ')) + 1;
 assert.ok(line > lines.length / 2, 'Expected to edit the second half of config.edn, got line ' + line);
 assert.equal(edited.replace(';; edited ', ''), content);
+
+await request('navigate', {path: '#/journals'});
+await until('the journal before filling the tab strip', async () => (await nodes(link)).length);
+await request('scroll', {x: 540, y: 240, dy: 0});
+const newTab = {identifier: 'ws-new'};
+assert.equal((await nodes(newTab)).length, 1, 'New tab is visible outside header hover');
+await request('click', {target: newTab});
+await until('new tab button to create a workspace', async () => (await tabs()).length === 2);
+const moreTabs = {identifier: 'ws-more'};
+const tabModifier = process.platform === 'darwin' ? 'Meta' : 'Ctrl';
+const menuRows = async () => (await nodes({})).filter(n => n.identifier?.startsWith('ws-item-'));
+for (let count = 3; count <= 26; count++) {
+  await request('key', {key: 't', modifiers: [tabModifier]});
+  if (count === 9 && (await nodes(moreTabs)).length) {
+    await request('click', {target: moreTabs});
+    await until('nine tab choices', async () => (await menuRows()).length === count);
+    const rows = await menuRows();
+    assert.equal(rows.at(-1).rect.height, rows[0].rect.height, 'The final menu row fits in full');
+    await request('click', {target: {id: rows.at(-1).id}});
+    await until('tab list to close', async () => !(await menuRows()).length);
+  }
+}
+await until('the tab overflow menu button', async () => (await nodes(moreTabs)).length);
+const checkStrip = async () => {
+  const visible = await tabs();
+  const [{rect: content}] = await nodes({identifier: 'main-content-container'});
+  assert.ok(visible.length > 0 && visible.length < 26);
+  assert.equal(visible[0].rect.x, Math.max(searchEnd, content.x) + 4 * scale);
+  assert.ok(visible.every(tab => tab.rect.width > 60 * scale),
+    'Crowded journal tabs keep a readable title');
+};
+await request('wait');
+await checkStrip();
+await request('click', {target: {identifier: 'left-menu'}});
+await request('wait');
+await checkStrip();
+await request('click', {target: moreTabs});
+const firstWorkspace = {identifier: journalTab.identifier.replace('ws-', 'ws-item-')};
+await until('the first workspace in the overflow menu', async () => (await nodes(firstWorkspace)).length);
+await request('click', {target: firstWorkspace});
+await until('the chosen workspace back in the strip', async () =>
+  (await tabs())[0]?.identifier === journalTab.identifier);
+
+await request('click', {target: moreTabs});
+const menu = await until('the long tab list', async () => (await nodes({kind: 'popover'}))[0]);
+const rowHeight = (await menuRows())[0].rect.height;
+await move(menu, -1000);
+await request('wait');
+const lastChoice = (await menuRows()).at(-1);
+assert.equal(lastChoice.rect.height, rowHeight, 'The last choice is fully visible after scrolling');
+await request('click', {target: {id: lastChoice.id}});
+await until('the last workspace selected', async () =>
+  (await tabs()).at(-1)?.identifier === lastChoice.identifier.replace('ws-item-', 'ws-'));

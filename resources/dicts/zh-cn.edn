@@ -254,6 +254,7 @@
  :cmdk.action/create "创建"
  :cmdk.action/filter "筛选"
  :cmdk.action/open "打开"
+ :cmdk.action/open-in-new-tab "在新标签页打开"
  :cmdk.action/open-in-sidebar "在侧边栏打开"
  :cmdk.action/search "搜索"
  :cmdk.action/trigger "触发"
