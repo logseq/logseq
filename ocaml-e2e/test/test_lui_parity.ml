@@ -435,6 +435,30 @@ let () =
       let* () = Pw.press env "Escape" in
       text env ".bottom-property-pill:visible:has-text('Points') .pv-scalar" "123");
 
+  t "property-interaction-pill-and-text-value" (fun env ->
+      let* page = create_page env "mixed-properties" in
+      let* block = append env page "Owner" in
+      let* _ = Api.ls_api_call env "editor.upsertProperty"
+          [| Api.str "Points"; Api.obj ["type", Api.str "number"] |] in
+      let set name value = Api.ls_api_call env "editor.upsertBlockProperty"
+          [| Api.str (uuid block); Api.str name; value |] in
+      let* _ = set "Points" (Api.num 42.) in
+      let* _ = set "Description" (Api.str "Details") in
+      let* next = append env page "Next row" in
+      let pill = ".bottom-property-pill:focus:has-text('Points')" in
+      let field = ".property-value-panel .ls-block[data-block-title='Details'] .ed-input:focus" in
+      let* () = edit env block in
+      let* () = Pw.press_all env ["End"; "ArrowDown"] in
+      let* () = Pw.wait_for env pill in
+      let* () = Pw.press env "ArrowDown" in
+      let* () = Pw.wait_for env field in
+      let* () = Pw.press env "ArrowDown" in
+      let* () = Pw.wait_for env (".ed-input:focus[data-block-id='" ^ uuid next ^ "']") in
+      let* () = Pw.press env "ArrowUp" in
+      let* () = Pw.wait_for env field in
+      let* () = Pw.press env "ArrowUp" in
+      Pw.wait_for env pill);
+
   t "property-interaction-collapse-fitting-pill" (fun env ->
       let* page = create_page env "fitting-pill" in
       let* block = append env page "Review estimate" in

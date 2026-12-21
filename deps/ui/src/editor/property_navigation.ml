@@ -86,7 +86,11 @@ let adjacent owner ~horizontal ~up matches =
          | [] when in_pills -> `Stay
          | [] -> `Leave)
     | _ :: rest -> find rest in
-  if in_pills && not horizontal then (if up then `Owner_end else `Leave)
+  if in_pills && not horizontal then
+    if up then `Owner_end
+    else match section_stops owner Panel with
+      | first :: _ -> `Visit first
+      | [] -> `Leave
   else
     let rows = if in_pills then pills else vertical_stops owner pills in
     find (if up then List.rev rows else rows)
