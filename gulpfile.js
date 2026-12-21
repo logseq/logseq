@@ -51,6 +51,11 @@ const browserGlobalConfig = (mode, outputDir, entry, externals = {}) => ({
     clean: false,
   },
 })
+// react-dom/client takes react-dom from the global ReactDOM, loaded before it,
+// instead of bundling a copy of its own: the roots it creates then share the
+// internals of the ReactDOM everything else calls, so `ReactDOM.flushSync`
+// (floating-ui, Radix) flushes them.
+const reactDOMClientExternals = { react: 'React', 'react-dom': 'ReactDOM' }
 const bundleBrowserGlobals = (outputDir) =>
   Promise.all([
     runWebpack(browserGlobalConfig('production', outputDir, {
@@ -61,17 +66,21 @@ const bundleBrowserGlobals = (outputDir) =>
     })),
     runWebpack(browserGlobalConfig('production', outputDir, {
       'react-dom.production.min': browserGlobalEntryPath('react-dom.js'),
-      'react-dom-client.production.min': browserGlobalEntryPath('react-dom-client.js'),
       'react-jsx-runtime.production.min': browserGlobalEntryPath('react-jsx-runtime.js'),
       'react-jsx-dev-runtime.production.min': browserGlobalEntryPath('react-jsx-dev-runtime.js'),
       'tabler-icons-react.min': browserGlobalEntryPath('tabler-icons-react.js'),
     }, { react: 'React' })),
+    runWebpack(browserGlobalConfig('production', outputDir, {
+      'react-dom-client.production.min': browserGlobalEntryPath('react-dom-client.js'),
+    }, reactDOMClientExternals)),
     runWebpack(browserGlobalConfig('development', outputDir, {
       'react-dom.development': browserGlobalEntryPath('react-dom.js'),
-      'react-dom-client.development': browserGlobalEntryPath('react-dom-client.js'),
       'react-jsx-runtime.development': browserGlobalEntryPath('react-jsx-runtime.js'),
       'react-jsx-dev-runtime.development': browserGlobalEntryPath('react-jsx-dev-runtime.js'),
     }, { react: 'React' })),
+    runWebpack(browserGlobalConfig('development', outputDir, {
+      'react-dom-client.development': browserGlobalEntryPath('react-dom-client.js'),
+    }, reactDOMClientExternals)),
   ])
 const removeUnsupportedIOSFontSources = (cssText) =>
   cssText.
