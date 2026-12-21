@@ -1013,6 +1013,29 @@ test('right-sidebar panel headings use neutral disclosure chrome', () => {
   assert.equal(evaluate("(()=>{const heading=document.querySelector('[id^=sidebar-panel-header-]');return getComputedStyle(heading).backgroundColor})()"), 'rgba(0, 0, 0, 0)');
 });
 
+const assertPositionedIconHover = (uuid, name) => {
+  const selector = `#ls-block-${uuid} .positioned-properties [data-name="app:${name}"]`;
+  const paint = () => evaluate(`(() => {
+    const icon = document.querySelector('${selector}');
+    const button = icon.closest('button');
+    return {
+      color: getComputedStyle(icon).color,
+      background: getComputedStyle(button).backgroundColor,
+      hitWidth: button.offsetWidth,
+      slotWidth: button.closest('.property-value-inner').offsetWidth,
+      iconWidth: icon.getBoundingClientRect().width,
+    };
+  })()`);
+  browser('hover', '#head');
+  const rest = paint();
+  browser('hover', selector);
+  const hover = paint();
+  assert.equal(hover.hitWidth, 24, name + ' keeps its click target');
+  assert.equal(hover.slotWidth, hover.iconWidth, name + ' adds no space around the icon');
+  assert.equal(hover.background, 'rgba(0, 0, 0, 0)', name + ' keeps the hit area transparent');
+  assert.notEqual(hover.color, rest.color, name + ' highlights the icon');
+};
+
 test('task status stays before the block text', () => {
   open();
   appendBlock('Task scrolling fixture');
@@ -1029,40 +1052,45 @@ test('task status stays before the block text', () => {
   const metrics = evaluate(`(() => {const block=document.querySelector('#ls-block-${uuid}');const status=block.querySelector('.positioned-properties.block-left').getBoundingClientRect();const title=block.querySelector('.block-content').getBoundingClientRect();return {statusRight:status.right,titleLeft:title.left};})()`);
   assert.ok(metrics.statusRight<=metrics.titleLeft, 'task status must precede the title instead of following the full-width content');
   assert.equal(evaluate(`document.querySelector('#ls-block-${uuid} .positioned-properties.block-left [data-name="app:todo"]') !== null`), true, 'the task status uses its configured icon');
+  assertPositionedIconHover(uuid, 'todo');
   evaluate(`(()=>{const trigger=document.querySelector('#ls-block-${uuid} .pv-closed-value');trigger.click();trigger.click();})()`);
   browser('wait', '300');
-  assert.equal(evaluate("document.querySelectorAll('.ls-property-select-popup').length"), 0, 'an asynchronous option load must not reopen a canceled picker');
+  assert.equal(evaluate("document.querySelectorAll('.ls-property-select-compact').length"), 0, 'an asynchronous option load must not reopen a canceled picker');
   browser('click', `#ls-block-${uuid} .pv-closed-value`);
   assert.equal(evaluate("document.querySelectorAll('input[placeholder=\"Set Status\"]').length > 0"), true);
-  browser('wait', '--fn', "document.querySelector('.ls-property-select-popup')?.textContent.includes('Todo') === true");
-  const picker = evaluate("(()=>{const popup=document.querySelector('.ls-property-select-popup');return {color:getComputedStyle(popup).backgroundColor,rowHeight:popup.querySelector('.lui-list-item').getBoundingClientRect().height,chosen:popup.querySelectorAll('.ls-property-select-check').length};})()");
+  browser('wait', '--fn', "document.querySelector('.ls-property-select-compact')?.textContent.includes('Todo') === true");
+  const picker = evaluate("(()=>{const popup=document.querySelector('.ls-property-select-compact').closest('[role=dialog]');return {color:getComputedStyle(popup).backgroundColor,rowHeight:popup.querySelector('.lui-list-item').offsetHeight,chosen:popup.querySelectorAll('[data-name=\"app:check\"]').length};})()");
   assert.notEqual(picker.color, 'rgba(0, 0, 0, 0)', 'the status picker has an opaque card background');
   assert.equal(picker.rowHeight, 32);
   assert.equal(picker.chosen, 1, 'the current value has a check mark');
   browser('click', `#ls-block-${uuid} .pv-closed-value`);
-  assert.equal(evaluate("document.querySelectorAll('input[placeholder=\"Set Status\"]').length"), 0, 'a second trigger press closes the status picker');
+  browser('wait', '--fn', "document.querySelector('input[placeholder=\"Set Status\"]') === null");
   browser('click', `#ls-block-${uuid} .pv-closed-value`);
-  browser('wait', '--fn', "document.querySelector('.ls-property-select-popup')?.textContent.includes('Done') === true");
+  browser('wait', '--fn', "document.querySelector('.ls-property-select-compact')?.textContent.includes('Done') === true");
   browser('find', 'text', 'Done', 'click', '--exact');
   browser('wait', '--fn', `document.querySelector('#ls-block-${uuid} .positioned-properties.block-left [data-name="app:done"]') !== null`);
   browser('reload');
   browser('wait', '--fn', `document.querySelector('#ls-block-${uuid} .positioned-properties.block-left [data-name="app:done"]') !== null`);
   clickInView(`#ls-block-${uuid} .pv-closed-value`);
-  browser('wait', '--fn', "document.querySelector('.ls-property-select-popup')?.textContent.includes('Clear') === true");
+  browser('wait', '--fn', "document.querySelector('.ls-property-select-compact')?.textContent.includes('Clear') === true");
   browser('find', 'text', 'Clear', 'click', '--exact');
   browser('wait', '--fn', `document.querySelector('#ls-block-${uuid} .positioned-properties.block-left') === null`);
 });
 
 test('task priority has its icon and persists picker changes', () => {
+  // Start with a fresh journal so the preceding scrolling fixture cannot dismiss the slash menu.
+  browser('close');
   open();
   const uuid = appendBlock('Priority parity /priority high');
+  browser('wait', '--fn', "document.querySelector('.ls-ac-slash-icon [data-name=\"app:priority-lvl-high\"]') !== null");
   browser('press', 'Enter');
   browser('wait', '--fn', `document.querySelector('#ls-block-${uuid} .pv-closed-value[aria-label="High"]') !== null`);
   browser('press', 'Escape');
   assertExited();
   assert.equal(evaluate(`document.querySelector('#ls-block-${uuid} [data-name="app:priority-lvl-high"]') !== null`), true);
+  assertPositionedIconHover(uuid, 'priority-lvl-high');
   browser('click', `#ls-block-${uuid} .pv-closed-value[aria-label="High"]`);
-  browser('wait', '--fn', "document.querySelector('.ls-property-select-popup')?.textContent.includes('Urgent') === true");
+  browser('wait', '--fn', "document.querySelector('.ls-property-select-compact')?.textContent.includes('Urgent') === true");
   browser('find', 'text', 'Urgent', 'click', '--exact');
   browser('reload');
   browser('wait', '--fn', `document.querySelector('#ls-block-${uuid} [data-name="app:priority-lvl-urgent"]') !== null`);
