@@ -10,8 +10,6 @@ external global_this : global = "globalThis"
 type sink = { mutable emit : message_handler; }
 val notify_worker_failure : (unit -> unit) ref
 val set_global : string -> 'a -> unit
-val scan_read_import_file :
-  (string -> Wire.t Js.Promise.t) option ref
 val register_api :
   string -> (Wire.t list -> Wire.t Js.Promise.t) -> unit
 val invoke : t -> string -> Wire.t list -> Wire.t Js.Promise.t

@@ -722,6 +722,12 @@ let test_edn2 () =
     check "EDN rejects invalid tagged values"
       (try ignore (Edn.parse source); false with Edn.Parse_error _ -> true))
     ["#uuid nil"; "#inst \"not a date\""];
+  check "EDN combines escaped surrogate pairs and keeps the next character"
+    (Edn.parse_exact {|"\u4e2d\ud83d\ude00x"|} = Wire.String {js|中😀x|js});
+  List.iter (fun source ->
+    check "EDN rejects malformed escapes and unterminated strings"
+      (try ignore (Edn.parse_exact source); false with Edn.Parse_error _ -> true))
+    [{|"\ud83dx"|}; {|"\ude00"|}; {|"\u000z"|}; {|"text|}];
   (* string escapes, both directions *)
   let s = "a\"b\\c\nd\te" in
   check "string escapes decode"

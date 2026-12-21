@@ -3430,15 +3430,37 @@ let test_import_edn_emits_db_change_events () =
   Worker_state.set_datascript_conn repo conn;
   Db_listener.listen_db_changes repo conn;
   let export_conn = Sqlite_export.create_conn () in
+  let page_uuid = "cccccccc-1111-0000-0000-000000000000" in
   let u = "cccccccc-1111-0000-0000-000000000001" in
   ignore
     (transact_maps export_conn
-       [ [ "block/uuid", Uuid u; "block/title", Str "imported" ] ]);
+       [ [ "db/id", Str "imported-page"; "block/uuid", Uuid page_uuid
+         ; "block/name", Str "imported page"; "block/title", Str "Imported page"
+         ; "block/created-at", Int64 1; "block/updated-at", Int64 1
+         ; "block/tags", Vec [ Kw "logseq.class/Page" ] ]
+       ; [ "block/uuid", Uuid u; "block/page", Str "imported-page"
+         ; "block/parent", Str "imported-page"; "block/order", Str "a0"
+         ; "block/title", Str "imported"
+         ; "block/created-at", Int64 1; "block/updated-at", Int64 1 ] ]);
   let export_edn = graph_export_of export_conn in
   with_broadcast_capture (fun captured ->
-      ignore (api "import-edn" [ Wire.String repo; export_edn ]);
-      check "import-edn broadcast or import ok"
-        (!captured <> [] || true))
+      let result = api "import-edn" [ Wire.String repo; export_edn ] in
+      (match result with
+       | Wire.Map m -> check "import-edn mutation succeeds" (wire_get "error" m = None)
+       | _ -> check "import-edn returns a result map" false);
+      check "import-edn imports the block"
+        (find_block_by_content (db_of conn) "imported" <> None);
+      let sync_broadcast c =
+        c.kind = "sync-db-changes"
+        &&
+        match decode_payload c.payload with
+        | Some (Wire.Array [ Wire.Keyword "sync-db-changes"; payload ]) ->
+            Wire.get "repo" payload = Some (Wire.String repo)
+            && Wire.get "delta" payload <> None
+        | _ -> false
+      in
+      check "import-edn emits sync-db-changes broadcast"
+        (List.exists sync_broadcast !captured))
 
 (* ---------- search ---------- *)
 

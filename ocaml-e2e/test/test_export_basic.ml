@@ -23,7 +23,7 @@ let download env ?timeout label =
   let dl_p = Playwright.wait_for_event ?timeout (Env.page env) "download" in
   let* () =
     Pw.click_l
-      (Ls_locator.filter env ~has_text:label ".export a")
+      (Util.get_by_text env label true)
   in
   dl_p
 
@@ -178,9 +178,7 @@ let () =
     let* () = open_export env in
     let* _ =
       E2e_assert.is_visible_l
-        (Ls_locator.filter env
-           ~has_text:"Export SQLite DB"
-           ".export a")
+        (Util.get_by_text env "Export SQLite DB" true)
     in
     let rec go = function
       | [] -> Js.Promise.resolve ()
@@ -191,7 +189,8 @@ let () =
           go rest
     in
     let* () =
-      go [ "Export EDN file"; "Export as standard Markdown"
+      go [ "Export SQLite DB"; "Export EDN file"
+         ; "Export as standard Markdown (no block properties)"
          ; "Export debug transit file" ]
     in
     let* dl = download env ~timeout:60000. "Export both SQLite DB and assets" in

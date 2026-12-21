@@ -2142,6 +2142,57 @@ let test_validate_export_rejects_invalid_graph_datoms () =
     (tname ^ ": Invalid export validation should not return a transient DB snapshot")
     (validation.Sqlite_export.valid_db = None)
 
+let test_block_import_requires_target_but_validation_and_targeted_paste_pass () =
+  let tname = "block-import-requires-target" in
+  let source_data =
+    mmap
+      [ ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", mmap [ "block/title", String "source page" ]
+                ; "blocks", Vector [ mmap [ "block/title", String "exported" ] ] ] ] ) ]
+  in
+  let source_conn = create_conn_with_blocks source_data in
+  let export_block = Option.get (find_block_by_content (db_of source_conn) "exported") in
+  let exported =
+    build_export (db_of source_conn)
+      [ "export-type", kw "block"; "block-id", uuid_ref (ent_uuid export_block) ]
+  in
+  check (tname ^ ": validate-export accepts a valid block export")
+    ((Sqlite_export.validate_export exported).Sqlite_export.error = None);
+  let target_data =
+    mmap
+      [ ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", mmap [ "block/title", String "target page" ]
+                ; "blocks", Vector [ mmap [ "block/title", String "target" ] ] ] ] ) ]
+  in
+  let target_conn = create_conn_with_blocks target_data in
+  let export_wire = Ds_wire.transit_of_value exported in
+  let before_count = attr_datom_count (db_of target_conn) "block/title" in
+  let targetless =
+    Endpoint_export.import_edn_data target_conn export_wire (Wire.Map [])
+  in
+  check (tname ^ ": targetless block batch import is rejected")
+    (match targetless with
+     | Some result ->
+         Wire.get "error" result
+         = Some (Wire.String Sqlite_export.targetless_block_import_error)
+     | None -> false);
+  check (tname ^ ": rejected import leaves db unchanged")
+    (attr_datom_count (db_of target_conn) "block/title" = before_count);
+  let target_block = Option.get (find_block_by_content (db_of target_conn) "target") in
+  let target_options =
+    Wire.Map
+      [ ( Wire.Keyword "current-block"
+        , Wire.Map [ Wire.Keyword "block/uuid", Wire.Uuid (ent_uuid target_block) ] ) ]
+  in
+  let targeted = Endpoint_export.import_edn_data target_conn export_wire target_options in
+  check (tname ^ ": targeted block paste succeeds") (targeted = None);
+  check (tname ^ ": targeted paste imports the exported title")
+    (find_block_by_content (db_of target_conn) "exported" <> None)
+
 let test_graph_datom_export_resolves_lookup_ref_values () =
   let tname = "graph-datom-export-resolves-lookup-ref-values" in
   let conn = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
@@ -3567,6 +3618,7 @@ let () = run "graph-datom-import-replaces-seeded-data" test_graph_datom_import_r
 let () = run "graph-datom-import-applies-schema-datoms-before-values" test_graph_datom_import_applies_schema_datoms_before_values
 let () = run "graph-datom-import-applies-lookup-ref-targets-before-values" test_graph_datom_import_applies_lookup_ref_targets_before_values
 let () = run "validate-export-rejects-invalid-graph-datoms" test_validate_export_rejects_invalid_graph_datoms
+let () = run "block-import-requires-target" test_block_import_requires_target_but_validation_and_targeted_paste_pass
 let () = run "graph-datom-export-resolves-lookup-ref-values" test_graph_datom_export_resolves_lookup_ref_values
 let () = run "import-supports-legacy-structured-graph-edn" test_import_supports_legacy_structured_graph_edn
 let () = run "import-view-blocks" test_import_view_blocks

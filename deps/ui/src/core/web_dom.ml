@@ -1178,7 +1178,7 @@ let download_binary ~filename ~mime payload =
   download_blob ~filename ~mime (binary_to_u8 payload)
 
 let download_text ~filename ~mime text =
-  download_binary ~filename ~mime text
+  download_blob ~filename ~mime (Platform.encode_text (Platform.text_encoder ()) text)
 
 (* ---------- File System Access (cljs auto-backup) ---------- *)
 

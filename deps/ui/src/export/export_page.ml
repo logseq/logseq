@@ -4,7 +4,6 @@
    :thread-api/export-edn. *)
 
 open Promise_ext
-module W = Wire
 module S = Export_state
 
 (* html2canvas vendored UMD — cljs export.cljs get-image-blob *)
@@ -32,127 +31,12 @@ let load_html2canvas () =
           Js.Promise.resolve ()));
         p
 
-let repo () =
-  match (Runtime.model ()).Model.repo with
-  | Some r -> r
-  | None -> failwith "Page export requires an open graph"
-
-(* cljs export-common/get-content-config defaults. The date formatter is
-   graph state, not a constant: master restores
-   :logseq.property.journal/title-format before export callers read it. *)
-let default_date_formatter = "MMM do, yyyy"
-
-let date_formatter () =
-  let* w =
-    Runtime.invoke3 "thread-api/pull" (W.String (repo ()))
-      (W.String "[:logseq.property.journal/title-format]")
-      (W.Keyword "logseq.class/Journal")
-  in
-  Js.Promise.resolve
-    (match W.get w "logseq.property.journal/title-format" with
-     | Some (W.String s) -> s
-     | _ -> default_date_formatter)
-
-let content_config () =
-  let* formatter = date_formatter () in
-  Js.Promise.resolve
-    (W.Map
-       [ (W.kw "export-bullet-indentation", W.String "\t")
-       ; (W.kw "date-formatter", W.String formatter)
-       ; (W.kw "encode-highlight-as-mark?", W.Bool true)
-       ; (W.kw "export-default-property-values-as-blocks?", W.Bool true) ])
-
-let uuids_v st =
-  match st.S.block_uuids with
-  | [] -> (
-      match st.S.page_uuid with
-      | Some u -> W.List [ W.Uuid u ]
-      | None -> W.List [])
-  | us -> W.List (List.map (fun u -> W.Uuid u) us)
-
-let options_v (st : S.t) =
-  W.Map
-    [ ( W.kw "remove-options"
-      , W.Set (List.map (fun k -> W.Keyword k) st.remove_options) )
-    ; (W.kw "indent-style", W.String st.indent_style)
-    ; ( W.kw "other-options"
-      , W.Map
-          [ (W.kw "newline-after-block", W.Bool st.newline_after_block)
-          ; (W.kw "open-blocks-only", W.Bool st.open_blocks_only)
-          ; ( W.kw "keep-only-level<=N"
-            , match st.level_lte with
-              | None -> W.Keyword "all"
-              | Some n -> W.Int n ) ] ) ]
-
-let export_text (st : S.t) =
-  let* config = content_config () in
-  let* w =
-    Runtime.invoke "thread-api/export-blocks-as-format"
-      [ W.String (repo ())
-      ; uuids_v st
-      ; W.Keyword "markdown"
-      ; options_v st
-      ; config ]
-  in
-  Js.Promise.resolve (Option.value ~default:"" (W.as_string w))
-
-let export_structured (st : S.t) =
-  let* config = content_config () in
-  let format =
-    match st.fmt with
-    | S.Opml -> "opml"
-    | S.Html -> "html"
-    | _ -> invalid_arg "export_structured expects OPML or HTML"
-  in
-  let* w =
-    Runtime.invoke "thread-api/export-blocks-as-format"
-      [ W.String (repo ())
-      ; uuids_v st
-      ; W.Keyword format
-      ; options_v st
-      ; config ]
-  in
-  Js.Promise.resolve (Option.value ~default:"" (W.as_string w))
-
-let export_edn (st : S.t) =
-  let uuid_id u = W.List [ W.Keyword "block/uuid"; W.Uuid u ] in
-  let options_v =
-    match st.block_uuids with
-    | [ u ] ->
-        (* cljs <export-edn-helper :block — no validation *)
-        W.Map
-          [ (W.kw "export-type", W.Keyword "block")
-          ; (W.kw "block-id", uuid_id u) ]
-    | _ :: _ as us ->
-        W.Map
-          [ (W.kw "export-type", W.Keyword "selected-nodes")
-          ; (W.kw "node-ids", W.List (List.map uuid_id us)) ]
-    | [] ->
-        let page_id =
-          match st.page_uuid with
-          | Some u -> uuid_id u
-          | None -> (
-              match st.page_db_id with
-              | Some id -> W.Int id
-              | None -> W.Nil)
-        in
-        W.Map
-          [ (W.kw "export-type", W.Keyword "page")
-          ; (W.kw "page-id", page_id) ]
-  in
-  let* w =
-    Runtime.invoke2 "thread-api/export-edn" (W.String (repo ()))
-      options_v
-  in
-  Js.Promise.resolve (Edn.to_string w)
-
 (* cljs get-image-blob — page export snapshots #main-content-container;
    a block export snapshots [blockid='<top-level-id>'] (windowHeight is
    page-only in cljs). *)
 let png_export_supported = false
 
-let export_png (st : S.t Signal.state) =
-  S.mutate st (fun s -> { s with png = None; png_ready = false });
+let export_png (st : S.t Signal.state) ~current =
   Runtime.flush ();
   let cur = S.cur st in
   let selector =
@@ -198,13 +82,9 @@ let export_png (st : S.t Signal.state) =
        canvas_to_blob cv
          (fun blob ->
            match Js.Nullable.toOption blob with
-           | Some blob ->
-               (match (S.cur st).png_url with
-                | Some old -> Web_dom.revoke_object_url old
-                | None -> ());
-               let url =
-                 Web_dom.create_object_url blob
-               in
+           | Some blob when current () ->
+               let url = Web_dom.create_object_url blob in
+               S.own_preview (fun () -> Web_dom.revoke_object_url url);
                S.mutate st (fun s ->
                    { s with png = Some blob; png_url = Some url; png_ready = true });
                Runtime.flush ();
@@ -217,52 +97,19 @@ let export_png (st : S.t Signal.state) =
                 with
                 | Some img -> Web_dom.el_set_attr img "src" url
                 | None -> ())
-           | None -> ())
+           | Some _ | None -> ())
          "image/png";
        Js.Promise.resolve ())
       |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())
       |> ignore
 
-let set_png_transparent (st : S.t Signal.state) =
-  S.mutate st (fun s ->
-      { s with png_transparent = not s.png_transparent });
-  Runtime.flush ();
-  export_png st
-
 let pdf_export_supported = false
-let export_pdf (_st : S.t Signal.state) = ()
+let regen = S.regenerate ~serialize:Edn.to_string ~png:export_png ~pdf:(fun _ ~current:_ _ -> ())
 
-let generation = ref 0
-
-(* cljs reset-export-content! — refetch when tab/options change *)
-let regen (st : S.t Signal.state) =
-  let cur = S.cur st in
-  incr generation;
-  let request = !generation and graph = Runtime.repo () in
-  let current () = request = !generation && graph = Runtime.repo () in
-  S.mutate st (fun s -> { s with copied = false; content = None });
-  match cur.fmt with
-  | S.Png -> export_png st
-  | S.Pdf -> (match cur.fmt with S.Pdf -> export_pdf st | _ -> ())
-  | _ ->
-      let p =
-        match cur.fmt with
-        | S.Text -> export_text cur
-        | S.Opml | S.Html -> export_structured cur
-        | S.Edn -> export_edn cur
-        | S.Png | S.Pdf -> Js.Promise.resolve ""
-      in
-      (let* content = p in
-      if current () then (
-        S.mutate st (fun s -> { s with content = Some content });
-        Runtime.flush ());
-      Js.Promise.resolve ())
-      |> Js.Promise.catch (fun error ->
-             if current () then (
-               Ui_services.log_error ("Page export failed", error);
-               Toast.error (I18n.t1 "ui/error-boundary-error" "page-export:failed"));
-             Js.Promise.resolve ())
-      |> ignore
+let set_png_transparent (st : S.t Signal.state) =
+  S.mutate st (fun s -> { s with png_transparent = not s.png_transparent });
+  Runtime.flush ();
+  regen st
 
 let set_fmt (st : S.t Signal.state) fmt =
   S.mutate st (fun s -> { s with fmt; copied = false; pdf_bytes = None });
@@ -321,26 +168,4 @@ let save_to_file (st : S.t Signal.state) =
         ~filename:(Export_filename.filename (Ui_services.time_now ()) "png")
         blob
   | S.Png, _, None -> ()
-  | _, Some content, _ ->
-      let ext =
-        match cur.fmt with
-        | S.Text -> "txt"
-        | S.Opml -> "opml"
-        | S.Html -> "html"
-        | S.Edn -> "edn"
-        | S.Pdf -> "pdf"
-        | S.Png -> "png"
-      in
-      let mime =
-        match cur.fmt with
-        | S.Text -> "text/plain"
-        | S.Opml -> "text/xml"
-        | S.Html -> "text/html"
-        | S.Edn -> "text/plain"
-        | S.Pdf -> "application/pdf"
-        | S.Png -> "image/png"
-      in
-      Web_dom.download_text
-        ~filename:(Export_filename.filename (Ui_services.time_now ()) ext)
-        ~mime content
-  | _, None, _ -> ()
+  | _ -> S.save_text cur

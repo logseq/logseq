@@ -1,3 +1,4 @@
+val default_config : string
 val db_version_prefix : string
 val full_graph_name : string -> string
 val boot_trace : bool ref

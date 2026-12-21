@@ -267,6 +267,7 @@ let lower_options ctx =
 
 let body (_ms : Model.t Signal.signal) : t =
   Lui_elements.scoped (fun ctx ->
+    Signal.on_dispose ctx.ui_scope S.dispose_preview;
     S.open_ ctx;
     P.regen (S.st ctx);
     (column ~key:"export-page" ~style_class:"export"

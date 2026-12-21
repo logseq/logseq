@@ -81,22 +81,7 @@ let backup_entries ~repo =
   ignore (Thread.create (fun () ->
       let result =
         try
-          let dir = asset_dir repo in
-          let names =
-            match Unix.lstat dir with
-            | { Unix.st_kind = Unix.S_DIR; _ } -> Some (Sys.readdir dir)
-            | _ -> failwith "Graph assets path is not a directory"
-            | exception Unix.Unix_error (Unix.ENOENT, _, _) -> None
-          in
-          Ok (match names with
-              | None -> []
-              | Some names ->
-                  Array.sort String.compare names;
-                  Array.to_list names |> List.filter_map (fun name ->
-                      let path = asset_path repo name in
-                      if (Unix.lstat path).Unix.st_kind <> Unix.S_REG then None
-                      else Some ("assets/" ^ name,
-                        In_channel.with_open_bin path In_channel.input_all)))
+          Ok (Graph_assets.backup (asset_dir repo))
         with exn -> Error exn
       in
       Host.enqueue (fun () ->
@@ -147,6 +132,13 @@ let write_asset ~repo ~name ~u8 =
   output_bytes oc u8;
   close_out oc;
   Js.Promise.resolve ()
+
+let write_asset_path ~repo ~path ~u8 =
+  try
+    if repo = "" || not (Str_util.valid_relative_path path) then invalid_arg "Invalid graph asset path";
+    Graph_assets.restore (asset_dir repo) path (Bytes.unsafe_to_string u8);
+    Js.Promise.resolve ()
+  with error -> Js.Promise.reject error
 
 let delete_asset ~(repo : string) ~(name : string) : unit Js.Promise.t =
   let path = asset_path repo name in

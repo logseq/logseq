@@ -3700,10 +3700,21 @@ let build_datom_import (export_map : value) (db : db) : import_txs =
   in
   { init_tx = retract @ adds; block_props_tx = []; misc_tx = [] }
 
+let targetless_block_export (export_map : value) (current_block : entity option) :
+    bool =
+  match bm_get_opt (bm_of_value export_map) k_block, current_block with
+  | Some b, None when truthy b -> true
+  | _ -> false
+
+let targetless_block_import_error =
+  "Cannot import a block export without a target block"
+
 (* cljs build-import -> Ok txs | Error msg *)
-let build_import (export_map : value) (db : db) (current_block : entity option) :
-    (import_txs, string) Result.t =
+let build_import_gen ~(validate_only : bool) (export_map : value) (db : db)
+    (current_block : entity option) : (import_txs, string) Result.t =
   if datom_export export_map then Ok (build_datom_import export_map db)
+  else if (not validate_only) && targetless_block_export export_map current_block then
+    Error targetless_block_import_error
   else begin
     let mm = bm_of_value export_map in
     let block_import =
@@ -3779,6 +3790,10 @@ let build_import (export_map : value) (db : db) (current_block : entity option) 
       in
       Ok { init_tx; block_props_tx; misc_tx = [] }
   end
+
+let build_import (export_map : value) (db : db) (current_block : entity option) :
+    (import_txs, string) Result.t =
+  build_import_gen ~validate_only:false export_map db current_block
 
 (* cljs import-tx-data *)
 let import_tx_data (txs : import_txs) : value list =
@@ -3935,7 +3950,7 @@ let validate_export (export_edn : value) : validate_result =
   try
     let conn = create_conn () in
     let db = Datascript.db conn in
-    let txs = build_import export_edn db None in
+    let txs = build_import_gen ~validate_only:true export_edn db None in
     validate_import_txs ~edn_label:"Exported EDN" txs db
   with e ->
     { valid_db = None

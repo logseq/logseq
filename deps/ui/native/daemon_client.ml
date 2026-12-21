@@ -1456,7 +1456,7 @@ let post_account_request ?(interactive = false) t name args =
        ());
   handle
 
-let import_db_binary t repo args =
+let import_graph t repo method_name args =
   if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo || graph_db_exists repo then
     Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
   else begin
@@ -1467,25 +1467,13 @@ let import_db_binary t repo args =
      let* base = runtime_base repo background in
      if graph_db_exists repo then failwith ("Import target is already in use: " ^ repo);
      Hashtbl.replace t.importing repo (Some base);
-     let* result = post_invoke base "thread-api/import-db-binary" args in
+     let* result = post_invoke base method_name args in
      (match result with
-      | Wire.Tagged (("error" | "js/Error"), _) -> failwith "Could not import SQLite"
+      | Wire.Tagged (("error" | "js/Error"), _) -> failwith "Could not import graph"
       | _ -> ());
      Hashtbl.remove t.importing repo;
      Js.Promise.resolve result)
     |> Js.Promise.catch (fun error ->
-           let* () =
-             match Hashtbl.find t.importing repo with
-             | None -> Js.Promise.resolve ()
-             | Some base ->
-                 (let* _ = post_invoke base "thread-api/unsafe-unlink-db"
-                     [Wire.String repo; background] in
-                  Js.Promise.resolve ())
-                 |> Js.Promise.catch (fun cleanup_error ->
-                        prerr_endline ("[daemon] SQLite import cleanup failed: "
-                          ^ Printexc.to_string cleanup_error);
-                        Js.Promise.resolve ())
-           in
            Hashtbl.remove t.importing repo;
            Js.Promise.reject error)
   end
@@ -1639,14 +1627,17 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
   | None, "thread-api/db-sync-list-remote-graphs", [_; _] ->
       if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request t name args
       else post_invoke t.base_url name args
+  | None, "thread-api/validate-export", [_] -> post_account_request t name args
   | None, "thread-api/scan-file-graph", _ -> post_account_request t name args
   | None, "thread-api/list-db", _ -> list_graphs t
-  | None, "thread-api/import-db-binary", [Wire.String repo; Wire.Binary _] ->
-      import_db_binary t repo args
+  | None, "thread-api/import-db-binary", [Wire.String repo; Wire.Binary _; Wire.Map _] ->
+      import_graph t repo name args
+  | None, "thread-api/import-graph", [Wire.String repo; Wire.Map _] ->
+      import_graph t repo name args
   | None, "thread-api/create-or-open-db", Wire.String repo :: options :: _
     when Wire.get options "background?" = Some (Wire.Bool true) ->
         if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo
-           || graph_db_exists repo
+           || Graph_assets.occupied (Filename.concat (graphs_dir ()) (encode_graph repo))
         then Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
         else begin
           (* Only import and rollback use this worker until normal activation.

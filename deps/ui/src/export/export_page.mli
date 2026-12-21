@@ -1,4 +1,3 @@
-module W = Wire
 module S = Export_state
 type canvas
 val png_export_supported : bool
