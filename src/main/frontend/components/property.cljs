@@ -1209,6 +1209,10 @@
         (.setProperty "width" (str (.-width rect) "px"))
         (.setProperty "height" (str (.-height rect) "px")))
       (.appendChild js/document.body ghost)
+      ;; The copy takes over in the frame it appears in: the combobox goes
+      ;; when its popup unmounts, which can come a frame later. Not hidden,
+      ;; which would drop its focus before it hands it back.
+      (.setProperty (.-style content) "opacity" "0" "important")
       ;; Its row hands it back within the settle time; should the row go first
       ;; (a route change), it goes by itself.
       (js/setTimeout #(clear-add-property-morph-ghost! ghost)
