@@ -5031,7 +5031,7 @@ let () = with_test_entry (fun () ->
   let failures = ref [] in
   let expect message value = if not value then failures := message :: !failures in
   expect "An empty expanded Recent retains its list body" (body ());
-  expect "The disclosure uses the muted sidebar ink"
+  expect "The group header uses the sidebar text color"
     (Lui_store.string_prop store header "foreground"
      = Some "var(--ls-left-sidebar-text-color)");
   expect "The group label stays at full opacity"
@@ -16480,7 +16480,10 @@ let () =
            Some (if mode=Ui_theme.Dark then Lui_scene.color 8 8 9 255 else Lui_scene.color 239 239 240 255));
         expect ("Sidebar text color must be independent of the accent: " ^ accent)
           (Theme_vars.color_of "var(--ls-left-sidebar-text-color)" =
-           Some (if mode=Ui_theme.Dark then Lui_scene.color 145 146 148 255 else Lui_scene.color 89 89 91 255)))
+           Some (if mode=Ui_theme.Dark then Lui_scene.color 145 146 148 255 else Lui_scene.color 89 89 91 255));
+        expect ("Sidebar carets use the quieter shade for each theme: " ^ accent)
+          (Theme_vars.color_of "var(--ls-left-sidebar-caret-color)" =
+           Some (if mode=Ui_theme.Dark then Lui_scene.color 82 82 84 255 else Lui_scene.color 150 151 153 255)))
         Ui_theme_css.accents)
       [Ui_theme.Light;Ui_theme.Dark];
     Theme_vars.set_accent "tomato";Theme_vars.set_dark false;

@@ -883,7 +883,7 @@ let disclosure_triangle progress =
   let c = cos angle and s = sin angle in
   let point x y = (8. +. c *. x -. s *. y, 8. +. s *. x +. c *. y) in
   let x, y = point (-2.) (-3.) and u, v = point 3. 0. and a, b = point (-2.) 3. in
-  [fill_path ~color:sidebar_text
+  [fill_path ~color:"var(--ls-left-sidebar-caret-color)"
      ~commands:[Move_to (x, y); Line_to (u, v); Line_to (a, b); Close]]
 
 let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_class

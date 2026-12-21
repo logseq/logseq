@@ -41,6 +41,7 @@ html[data-theme='light'] {
 html[data-theme=light] {
   --ls-left-sidebar-background: #efeff0;
   --ls-left-sidebar-text-color: #59595b;
+  --ls-left-sidebar-caret-color: #969799;
   --ls-left-sidebar-focus-color: #0369a1;
   --ls-left-sidebar-hover-background: #e7e7e8;
   --ls-left-sidebar-current-background: #e1e1e2;
@@ -50,6 +51,7 @@ html[data-theme=light] {
 html[data-theme=dark] {
   --ls-left-sidebar-background: #080809;
   --ls-left-sidebar-text-color: #919294;
+  --ls-left-sidebar-caret-color: #525254;
   --ls-left-sidebar-focus-color: #9bd3d4;
   --ls-left-sidebar-hover-background: #18181a;
   --ls-left-sidebar-current-background: #232325;
