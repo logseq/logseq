@@ -30,6 +30,10 @@ let fake_invoke method_name args =
            , (if Array.length args > 0 then args.(0) else Js.Json.JNull)
            ; "blocks", Js.Json.JArray [||]
            ])
+  | "show_msg" | "close_msg" | "get_state_from_store"
+  | "get_current_graph" | "get_user_configs" | "get_app_info" | "get_info"
+  | "check_current_is_db_graph" | "insert_block" | "datascript_query" | "q" ->
+      Ok (Js.Json.JArray [| Js.Json.JString method_name; Js.Json.JArray args |])
   | "search" -> Ok (Js.Json.JArray [||])
   | "upsert_nodes" | "move_blocks" ->
       Ok (Js.Json.JObject [ "moved", Js.Json.JBoolean false ])
@@ -629,39 +633,54 @@ let test_http_integration () =
           check
             (response_header oversized "access-control-allow-origin" = Some "*")
             "oversized /api response omitted CORS allow-origin";
-          let authorized =
+          let request_api body =
             http_request ~port ~meth:"POST" ~path:"/api"
-              ~headers:
-                [ "Content-Type", "application/json"
-                ; "Authorization", "Bearer token"
-                ]
-              ~body:{|{"method":"logseq.cli.listPages","args":[{}]}|} ()
-          in
-          check (authorized.status = 200) "authenticated /api status was %d" authorized.status;
-          check
-            (try ignore (Str.search_forward (Str.regexp_string "fake-page") authorized.body 0); true
-             with Not_found -> false)
-            "/api response did not include fake page: %s" authorized.body;
+              ~headers:[ "Content-Type", "application/json"; "Authorization", "Bearer token" ]
+              ~body:(Yojson.Safe.to_string (`Assoc body)) () in
+          let method_field = "method", `String "logseq.App.getCurrentGraph" in
+          check ((request_api [method_field]).status = 200) "omitted args should mean zero arguments";
+          check ((request_api [method_field; "args", `Null]).status = 400) "null args should be invalid";
+          let api method_ args =
+            request_api ["method", `String method_; "args", `List args] in
+          let result method_ args =
+            let response = api method_ args in
+            check (response.status = 200) "%s returned %d: %s" method_ response.status response.body;
+            Yojson.Safe.from_string response.body in
+          check (result "logseq.cli.listPages" [`Assoc []] = `List [`Assoc ["name", `String "fake-page"]])
+            "listPages did not return the expected page";
+          List.iter (fun (method_, leaf, args) ->
+            check (result method_ args = `List [`String leaf; `List args])
+              "%s did not forward the expected SDK name and arguments" method_)
+            [ "logseq.App.getCurrentGraph", "get_current_graph", []
+            ; "logseq.App.getStateFromStore", "get_state_from_store", [`String "ui/theme"]
+            ; "logseq.App.getAppInfo", "get_app_info", []
+            ; "logseq.App.getInfo", "get_info", [`String "version"]
+            ; "logseq.App.checkCurrentIsDBGraph", "check_current_is_db_graph", []
+            ; "logseq.App.getUserConfigs", "get_user_configs", []
+            ; "logseq.Editor.insertBlock", "insert_block",
+              [`String "00000000-0000-0000-0000-000000000000"; `String "Hello λ"; `Assoc ["sibling", `Bool true]]
+            ; "logseq.DB.datascriptQuery", "datascript_query", [`String "[:find ?e :where [?e :block/title]]"]
+            ; "logseq.UI.showMsg", "show_msg", [`String "Hello"]
+            ; "logseq.UI.closeMsg", "close_msg", [`String "key"]
+            ; "logseq.DB.q", "q", [`String "(page \"Task\")"]
+            ];
+          check (result "logseq.Editor.search" [`String "Task"] = `List [])
+            "Editor and App should share search";
+          last_insert_dry_run := None;
+          ignore (result "logseq.cli.insertBlockTree" [`Assoc []; `Assoc ["dry-run", `Bool true]]);
+          check (!last_insert_dry_run = Some true) "HTTP insertBlockTree dropped dry-run";
           Native_desktop_server.update_config server { config with tokens = [] };
-          let revoked =
-            http_request ~port ~meth:"POST" ~path:"/api"
-              ~headers:
-                [ "Content-Type", "application/json"
-                ; "Authorization", "Bearer token"
-                ]
-              ~body:{|{"method":"logseq.cli.listPages","args":[{}]}|} ()
-          in
+          let revoked = api "logseq.cli.listPages" [`Assoc []] in
           check (revoked.status = 401) "deleted bearer token retained /api access";
           Native_desktop_server.update_config server config;
-          let unknown =
-            http_request ~port ~meth:"POST" ~path:"/api"
-              ~headers:
-                [ "Content-Type", "application/json"
-                ; "Authorization", "Bearer token"
-                ]
-              ~body:{|{"method":"logseq.cli.unknownMethod","args":[]}|} ()
-          in
-          check (unknown.status = 500) "unknown /api method status was %d" unknown.status;
+          List.iter (fun method_ ->
+            let response = api method_ [] in
+            check (response.status = 500 &&
+              string_value (assoc "error" (Yojson.Safe.from_string response.body))
+                = Some ("Unknown desktop API method: " ^ method_))
+              "Expected unknown method for %s, got %s" method_ response.body)
+            [ "logseq.App.queryElementRect"; "logseq.Editor.queryElementById"
+            ; "logseq.App.registerPluginUiItem"; "logseq.UI.checkSlotValid"; "logseq.Unknown.showMsg"; "logseq.cli.unknownMethod" ];
           let initialize =
             http_request ~port ~meth:"POST" ~path:"/mcp"
               ~headers:
