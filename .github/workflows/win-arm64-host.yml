@@ -6,6 +6,8 @@ name: Windows ARM64 host
 
 on:
   workflow_dispatch:
+  push:
+    branches: [win-arm64-native]
 
 defaults:
   run:
