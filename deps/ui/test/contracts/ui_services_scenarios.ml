@@ -276,6 +276,10 @@ let run () =
          ; measure_rect = (fun _ -> Ui_task.resolve (320., 240., 208., 20.))
          ; active_element = (fun () -> None)
          ; element_at = (fun _ _ -> None)
+         ; center_x = (fun el -> let x, _, w, _ = el.Ui_services.rect () in x +. w /. 2.)
+         ; text_selection = (fun _ -> None)
+         ; select_all_text = ignore
+         ; clear_text_selection = ignore
          ; doc_root = fake_el
          ; body = fake_el
          ; viewport_width = (fun () -> 1024.)

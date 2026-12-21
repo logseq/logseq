@@ -3188,4 +3188,4 @@ let install_once () =
     Ui_services.dom_on_document_event ~capture:true "pointermove"
       (fun ev -> if not (Ui_services.env_publishing ()) && S.ready () then Block_selection.pointermove ev);
     Ui_services.dom_on_document_event ~capture:true "pointerup"
-      (fun _ev -> Block_selection.pointerup ()))
+      Block_selection.pointerup)

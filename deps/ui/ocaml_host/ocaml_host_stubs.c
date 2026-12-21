@@ -1838,6 +1838,7 @@ enum {
 };
 
 static id logseq_menu_target = nil;
+static void *text_edit_items[3];
 
 static bool logseq_menu_key_equivalent(id sender, id event) {
   if (event == nil || ((unsigned long(*)(id, SEL))objc_msgSend)(
@@ -1986,10 +1987,10 @@ CAMLprim void logseq_native_install_menus(void) {
     menu_add_item(edit, "Undo", "z", modCmd, kMenuUndo);
     menu_add_item(edit, "Redo", "z", modCmd | modShift, kMenuRedo);
     menu_add_sep(edit);
-    menu_add_item(edit, "Cut", "x", modCmd, kMenuCut);
+    text_edit_items[0] = menu_add_item(edit, "Cut", "x", modCmd, kMenuCut);
     menu_add_item(edit, "Copy", "c", modCmd, kMenuCopy);
-    menu_add_item(edit, "Paste", "v", modCmd, kMenuPaste);
-    menu_add_item(edit, "Select All", "a", modCmd, kMenuSelectAll);
+    text_edit_items[1] = menu_add_item(edit, "Paste", "v", modCmd, kMenuPaste);
+    text_edit_items[2] = menu_add_item(edit, "Select All", "a", modCmd, kMenuSelectAll);
 
     id view = menu_add_submenu(main, "View");
     /* AppKit injects its own stateful fullscreen item for fullscreen-capable
@@ -4518,6 +4519,25 @@ static int mp_popup(jsv *root) {
   return (int)mp_sel;
 }
 
+extern void logseq_popup_text_menu(void *, double, double, CFStringRef, void **);
+
+CAMLprim value logseq_native_text_menu(value window_v, value x, value y, value text, value editing) {
+  CAMLparam5(window_v, x, y, text, editing);
+  id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(window_v)));
+  if (!window) caml_invalid_argument("Text menu requires a live window");
+  id view = ((id (*)(id, SEL))objc_msgSend)(window, sel_registerName("contentView"));
+  mp_pt point = mp_win_pt(view, Double_val(x), Double_val(y));
+  CFStringRef selection = CFStringCreateWithBytes(NULL, Bytes_val(text),
+      caml_string_length(text), kCFStringEncodingUTF8, false);
+  if (!selection) caml_invalid_argument("Invalid UTF-8 in text selection");
+  void **items = Bool_val(editing) && text_edit_items[0] ? text_edit_items : NULL;
+  caml_enter_blocking_section();
+  logseq_popup_text_menu(window, point.x, point.y, selection, items);
+  CFRelease(selection);
+  caml_leave_blocking_section();
+  CAMLreturn(Val_unit);
+}
+
 /* OCaml entry: json spec string -> selected tag (or -1) */
 CAMLprim value logseq_native_menu_popup(value spec_v) {
   CAMLparam1(spec_v);
@@ -4690,6 +4710,11 @@ CAMLprim value logseq_native_install_menus(value unit) {
 CAMLprim value logseq_native_app_op(value tag) {
   (void)tag;
   caml_failwith("logseq_native: AppKit application actions require macOS");
+}
+
+CAMLprim value logseq_native_text_menu(value window_v, value x, value y, value text, value editing) {
+  (void)window_v; (void)x; (void)y; (void)text; (void)editing;
+  caml_invalid_argument("AppKit text menus require macOS");
 }
 
 CAMLprim value logseq_native_menu_popup(value spec) {

@@ -3183,10 +3183,8 @@ let multi_entries ~delete_label ?(allow_cut = true) ?(allow_delete = true) () =
   ]
 ;;
 
-(* text-edit context menu — right-click inside .block-editor with a live
-   model selection. One menu on every host: web drops the inconsistent
-   per-browser native menus, the native host gets the same edit
-   commands *)
+(* Editing commands for hosts without a system text menu and clicks
+   outside the active selection. *)
 let edit_entries () =
   let mod_ = mod_cap () in
   [ Ci_item (U.t "editor/cut", Some ("meta+x", [ mod_; "X" ]), "edit-cut")
@@ -3238,9 +3236,9 @@ let anchor_at_point ~x ~y = (x, y, y)
 let icon_of_cmd = function
   | "cut" | "edit-cut" -> "scissors"
   | "delete" -> "trash"
-  | "copy" | "edit-copy" -> "copy"
+  | "copy" | "edit-copy" | "read-copy" -> "copy"
   | "edit-paste" -> "clipboard"
-  | "edit-select-all" -> "select-all"
+  | "edit-select-all" | "read-select-all" -> "select-all"
   | "copy-ref" | "copy-block-url" -> "link"
   | "copy-export-as" -> "export"
   | "open-in-sidebar" -> "layout-sidebar-right"
@@ -3331,6 +3329,12 @@ let open_cm_edit ?math_tex t ~scope ~ax ~atop ~abot ~block_id =
   open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id
     ~entries ~highlighted:None
 ;;
+
+let open_cm_read t ~scope ~ax ~atop ~abot ~block_id =
+  open_cm_for_block t ~scope ~ax ~atop ~abot ~block_id ~highlighted:None
+    ~entries:
+      [ Ci_item (U.t "ui/copy", Some ("meta+c", [mod_cap (); "C"]), "read-copy")
+      ; Ci_item (U.t "editor/select-all", None, "read-select-all") ]
 
 let open_cm_link_block t ~scope ~ax ~atop ~abot ~block_id =
   open_cm_for_block t ~scope ~ax ~atop ~abot ~block_id
@@ -3427,6 +3431,12 @@ let cm_sub_at t index =
 
 let run_cm_item t label =
   match (get t).cm with
+  | Some _ when label = "read-copy" ->
+      Option.iter Ui_services.clipboard_copy (Ui_services.dom_text_selection ());
+      close_cm t
+  | Some _ when label = "read-select-all" ->
+      Ui_services.dom_select_all_text ();
+      close_cm t
   | Some cm when label = "edit-block" ->
       close_cm t;
       Editor_actions.enter_edit ~scope:cm.scope cm.block_id (-1)

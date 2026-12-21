@@ -286,6 +286,27 @@ const link = {kind: 'link', text: 'Preview example'};
 const firstLink = await until('the page link', async () => (await nodes(link))[0]);
 const header = (await nodes({identifier: 'head'}))[0];
 const scale = header.rect.height / 48;
+const drag = async (x1, y1, x2, y2) => {
+  await request('drag', {x1, y1, x2, y2, steps: 8, holdMs: 25});
+  await request('wait');
+  return request('state');
+};
+const title = (await nodes({identifier: 'block-content-' + firstBlock.uuid}))[0].rect;
+const firstRow = (await nodes({identifier: 'ls-block-' + firstBlock.uuid}))[0].rect;
+const y = title.y + 12 * scale;
+const endY = firstLink.rect.y + firstLink.rect.height / 2;
+const left = firstRow.x - 8 * scale;
+const selectedRows = await drag(left, y, left, endY);
+assert.equal(selectedRows.editing, null);
+assert.deepEqual(selectedRows.selected.sort(), [firstBlock.uuid, linked.uuid].sort(),
+  'A drag in the blank margin selects the rows it passes');
+const selectedText = await drag(title.x + title.width - 2 * scale, y, title.x, y);
+assert.equal(selectedText.editing, null, 'Dragging a rendered title should not open the editor');
+assert.deepEqual(selectedText.selected, []);
+assert.equal(selectedText.selectedText, 'A plain mention of Preview example');
+await request('key', {key: 'Escape'});
+await request('wait');
+assert.equal((await request('state')).selectedText, null);
 const move = ({rect}, dy) => request('scroll', {
   x: (rect.x + rect.width / 2) / scale, y: (rect.y + rect.height / 2) / scale, dy,
 });

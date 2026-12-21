@@ -691,6 +691,7 @@ let shell_contents (ms : Model.t Signal.signal) : t =
                    Host_metrics.panel ()])
            ; performance_bar () ])
     ; overlays ms
+    ; Block_selection.marquee
     ; Drag_drop.Preview.view ~flush:Runtime.flush
     ; Lui_elements.scoped (fun popup_ctx -> Right_sidebar_view.plugin_popup_overlay popup_ctx)
     ; help_area ms

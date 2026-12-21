@@ -1917,6 +1917,58 @@ let input_fill color region =
       fopacity = 1.;
     }
 
+(* Read-mode offsets belong to the displayed layout, including any shaped
+   inline runs. Never apply them to the block's Markdown source. *)
+type read_selection = {
+  node : int;
+  displayed : string;
+  anchor : int;
+  head : int;
+}
+
+let read_layout t node box =
+  let store = t.store () in
+  if not (Lui_store.mem store node) || rect_empty box then None
+  else
+    let text = Lui_query.text_of store node in
+    if text = "" && not (is_flow_root store node) then None
+    else Some (input_layout t node box text)
+
+let read_press t node box ~x ~y =
+  Option.map (fun g ->
+    let anchor = input_hit t g ~pan:0. ~x ~y in
+    {node; displayed = g.shaped.lay_text; anchor; head = anchor})
+    (read_layout t node box)
+
+let read_geometry t box selection =
+  Option.bind (read_layout t selection.node box) (fun g ->
+    if g.shaped.lay_text = selection.displayed then Some g else None)
+
+let read_move t rect_of selection ~x ~y =
+  Option.map (fun g -> {selection with head = input_hit t g ~pan:0. ~x ~y})
+    (read_geometry t (rect_of selection.node) selection)
+
+let read_select_all selection =
+  {selection with anchor = 0; head = String.length selection.displayed}
+
+let read_text ?at t rect_of selection =
+  let first = min selection.anchor selection.head in
+  let length = abs (selection.head - selection.anchor) in
+  if length = 0 then None
+  else Option.bind (read_geometry t (rect_of selection.node) selection) (fun g ->
+    match at with
+    | Some (x, y) when not (List.exists (fun r -> rect_contains r x y)
+        (input_selection t g selection.anchor selection.head)) -> None
+    | _ -> Some (String.sub selection.displayed first length))
+
+let read_highlight t box selection =
+  if selection.anchor = selection.head then []
+  else match read_geometry t box selection with
+  | None -> []
+  | Some g ->
+      let color = Option.get (Theme_vars.color_of "var(--ls-selection-background-color)") in
+      List.map (input_fill color) (input_selection t g selection.anchor selection.head)
+
 let code_ink_token variable solarized =
   if !Theme_vars.code_uses_radix then "var(" ^ variable ^ ", " ^ solarized ^ ")"
   else solarized

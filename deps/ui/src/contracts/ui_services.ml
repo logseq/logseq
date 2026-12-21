@@ -431,6 +431,10 @@ type dom = {
   measure_rect : [ `Id of string | `Element of el ] -> (float * float * float * float) Ui_task.t;
   active_element : unit -> el option;
   element_at : float -> float -> el option;
+  center_x : el -> float;
+  text_selection : (float * float) option -> string option;
+  select_all_text : unit -> unit;
+  clear_text_selection : unit -> unit;
   doc_root : unit -> el;
   body : unit -> el;
   viewport_width : unit -> float;
@@ -645,6 +649,10 @@ let dom_measure_rect id = (get ()).dom.measure_rect (`Id id)
 let dom_measure_element el = (get ()).dom.measure_rect (`Element el)
 let dom_active_element () = (get ()).dom.active_element ()
 let dom_element_at x y = (get ()).dom.element_at x y
+let dom_center_x el = (get ()).dom.center_x el
+let dom_text_selection ?at () = (get ()).dom.text_selection at
+let dom_select_all_text () = (get ()).dom.select_all_text ()
+let dom_clear_text_selection () = (get ()).dom.clear_text_selection ()
 let dom_root () = (get ()).dom.doc_root ()
 let dom_body () = (get ()).dom.body ()
 let dom_viewport_width () = (get ()).dom.viewport_width ()

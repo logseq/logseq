@@ -1534,6 +1534,17 @@ let handle_contextmenu st (ev : Ui_services.ev) =
         | Some slot -> slot.Ui_services.attr "data-plugin-macro-type"
         | None -> None
       in
+      (* A right-click inside a rendered selection belongs to the text,
+         including when the selected glyphs are part of a reference. *)
+      match el.Ui_services.closest ".block-content[data-blockid]" with
+      | Some content when Option.is_some (Ui_services.dom_text_selection ~at:(ev.x, ev.y) ()) ->
+          if Ui_services.env_native_block_controls () then (
+            ev.prevent_default ();
+            ev.stop_propagation ();
+            let ax, atop, abot = S.anchor_at_point ~x:ev.x ~y:ev.y in
+            let block_id = Option.get (content.attr "data-blockid") in
+            S.open_cm_read st ~scope ~ax ~atop ~abot ~block_id)
+      | _ ->
       match Logseq_katex.source_of_element el with
       | Some (tex, _) ->
           ev.Ui_services.prevent_default ();
@@ -1645,12 +1656,8 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                 ~multi:(List.length (selected ()) >= 2)
           | None -> ())
       | None -> (
-          (* cljs: right-click inside a selection shows the selection menu;
-             a single selected block gets its own block menu. On hosts with
-             no native context menu (the native host), any right-click
-             inside a block
-             row that isn't on an editable target opens the block menu —
-             .bullet-container's hit area is too small to be the only entry *)
+          (* Right-click inside a block selection shows the selection menu.
+             A single selected block gets its own block menu. *)
           match el.Ui_services.closest ".ls-block[data-blockid]" with
           | Some blk -> (
               match
@@ -1665,9 +1672,7 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                   (* right-click on selected text inside the editing
                      surface *)
                   if Ui_services.env_native_block_controls () then (
-                    (* the native host has no OS context menu — the LUI
-                       edit menu is
-                       its native equivalent *)
+                    (* macOS handles hits inside the selection in the host. *)
                     ev.Ui_services.prevent_default ();
                     ev.Ui_services.stop_propagation ();
                     place_editor_caret_at_point id ev.Ui_services.x ev.Ui_services.y;
