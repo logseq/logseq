@@ -99,7 +99,7 @@ let capture_scrolls st =
   let l3 = List.fold_left read l2 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating) in
   if l3 != layout then Runtime.signal_set st.layout l3
 
-let apply ?(save = persist) st (f : L.t -> L.t) =
+let apply_with_save ~save st (f : L.t -> L.t) =
   capture_scrolls st;
   let before = (L.active (Runtime.signal_get st.layout)).L.focus in
   Runtime.signal_set st.layout (f (Runtime.signal_get st.layout));
@@ -118,6 +118,8 @@ let apply ?(save = persist) st (f : L.t -> L.t) =
                | _ -> ())
              80)
     | None -> ()
+
+let apply st f = apply_with_save ~save:persist st f
 
 let restore st repo =
   st.repo <- Some repo;
@@ -178,7 +180,7 @@ let sync_pane_from_route st (r : Model.route) =
          | Some leaf when leaf.L.payload <> payload ->
              (* Restore follows the saved main pane even when the URL is
                 newer. Persist navigation before a reload can revert it. *)
-             apply ~save:flush_persist st (fun l -> L.navigate l mid payload)
+             apply_with_save ~save:flush_persist st (fun l -> L.navigate l mid payload)
          | _ -> ())
     | None -> ()
   end
