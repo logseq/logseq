@@ -10,7 +10,8 @@
   rows alone. It never scrolls back. A new property's toolbar sits on a row
   of its own, the row it adds (its band), from the first frame it shows; its
   still copy takes over from it in the same place, never alongside it; and
-  the property lands where the toolbar was."
+  the property lands where the toolbar was. Closed while the property is
+  still being created, the toolbar leaves it to join the tag once it is."
   (:require [clojure.string :as string]
             [clojure.test :refer [deftest testing is use-fixtures]]
             [logseq.e2e.assert :as assert]
@@ -463,6 +464,77 @@
     (extend! person company)
     person))
 
+(def ^:private hold-creation-js
+  "Holds a new property's creation (`upsert-property!` with no property yet)
+  for `ms`, as a slow save would; `window.__e2eCreated` counts the ones
+  done. `release-creation-js` puts it back."
+  "(ms) => {
+     const h = frontend.handler.db_based.property;
+     const orig = window.__e2eUpsertProperty || h.upsert_property_BANG_;
+     window.__e2eUpsertProperty = orig;
+     window.__e2eCreated = 0;
+     h.upsert_property_BANG_ = function (id, schema, opts) {
+       if (id != null) return orig.call(this, id, schema, opts);
+       return new Promise(r => setTimeout(r, ms))
+         .then(() => orig.call(this, id, schema, opts))
+         .then(res => { window.__e2eCreated++; return res; });
+     };
+   }")
+
+(def ^:private release-creation-js
+  "() => {
+     if (window.__e2eUpsertProperty) {
+       frontend.handler.db_based.property.upsert_property_BANG_ = window.__e2eUpsertProperty;
+       delete window.__e2eUpsertProperty;
+     }
+   }")
+
+(defn- q-titles
+  "The titles a Datalog `query` (a string, finding `[?t ...]`) gives."
+  [query]
+  (set (w/eval-js "async (q) => (await logseq.api.datascript_query(q)) || []" query)))
+
+(defn- tag-properties
+  "The titles of the properties the tag titled `tag` has of its own."
+  [tag]
+  (q-titles (str "[:find [?t ...] :where [?c :block/title \"" tag "\"]"
+                 " [?c :logseq.property.class/properties ?p] [?p :block/title ?t]]")))
+
+(defn- properties-titled
+  "The titles of the properties whose title ends with `sfx`."
+  [sfx]
+  (set (filter #(string/ends-with? % sfx)
+               (q-titles "[:find [?t ...] :where [?p :block/tags :logseq.class/Property] [?p :block/title ?t]]"))))
+
+(defn- exit-while-created!
+  "Names `property` from + Add property and picks `type` while its creation
+  is held (`hold-creation-js`), then `(exit!)` before it is created. Returns
+  once it has been, and has had time to join the tag."
+  [property type exit!]
+  (bring-add-button-into-view!)
+  (w/click add-button)
+  (w/wait-for combobox-input)
+  (util/wait-timeout 300)
+  (util/press-seq property {:delay 20})
+  (w/click (str popup " .menu-link:has-text('New option')"))
+  (w/wait-for ".ls-property-type-options [role=option]")
+  (w/eval-js hold-creation-js (int 1500))
+  (try
+    (w/click (str ".ls-property-type-options .ls-property-type-option-name:text-is('" type "')"))
+    (util/wait-timeout 300)
+    (exit!)
+    (w/wait-for-not-visible ".ls-property-add.is-toolbar")
+    (is (zero? (w/eval-js "() => window.__e2eCreated"))
+        (str property ": its toolbar closed while it was being created"))
+    (loop [n 0]
+      (when (and (zero? (w/eval-js "() => window.__e2eCreated")) (< n 60))
+        (util/wait-timeout 100)
+        (recur (inc n))))
+    (is (= 1 (w/eval-js "() => window.__e2eCreated")) (str property ": created"))
+    (util/wait-timeout 1000)
+    (finally
+      (w/eval-js release-creation-js))))
+
 (defn- scrolled
   [{:keys [before after]}]
   (Math/round (double (- (get after "scroll") (get before "scroll")))))
@@ -572,6 +644,29 @@
             (is (pos? (scrolled (:open b))) "the second Add property scrolls the body to fit"))
           (k/esc)
           (w/wait-for-not-visible dialog))))))
+
+(deftest add-property-closed-while-it-is-created-at-1440x900
+  (testing "Esc, or Cmd K closing, while a tag's new property is still being created: it joins the tag once created, none is left off it"
+    (with-viewport
+      1440 900
+      (fn []
+        (let [sfx "Cx"
+              tag (str "Intern" sfx)
+              person (setup! sfx)
+              date (str "Start date " sfx)
+              mentor (str "Mentor " sfx)
+              left-off #(apply disj (properties-titled sfx)
+                               (concat (tag-properties tag) (tag-properties person)))]
+          (exit-while-created! date "Date" k/esc)
+          (is (= #{date} (tag-properties tag))
+              "Esc: the Date property is on the tag")
+          (is (empty? (left-off)) "Esc: no property left off the tag")
+          ;; Esc twice: the toolbar, then Cmd K
+          (exit-while-created! mentor "Node" #(do (k/esc) (util/wait-timeout 100) (k/esc)))
+          (w/wait-for-not-visible dialog)
+          (is (= #{date mentor} (tag-properties tag))
+              "Cmd K closing: the Node property is on the tag, unfiltered")
+          (is (empty? (left-off)) "Cmd K closing: no property left off the tag"))))))
 
 (deftest add-property-keeps-its-keyboard-in-the-tag-dialog-at-1440x900
   (testing "focus in the search input, ↓ moves the choice in view, Esc closes only the combobox and returns focus to the row"
