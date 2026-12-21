@@ -318,6 +318,10 @@ let run () =
     (stroke_with "_" "Slash" false false false true = Some "shift+-");
   check "Removing a character binding does not rebind it to its physical position"
     (stroke_with ";" "Comma" false true false false = Some "mod+;");
+  Ui_services.storage_set "ls-shortcuts" "[:invalid-shortcuts]";
+  Keymap_data.reload_shortcuts ();
+  check "Malformed stored shortcuts fall back to defaults"
+    (not (Keymap_data.has_custom_shortcuts ()));
   (match previous_shortcuts with
    | Some value -> Ui_services.storage_set "ls-shortcuts" value
    | None -> Ui_services.storage_remove "ls-shortcuts");

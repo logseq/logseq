@@ -1345,9 +1345,8 @@ let apply_indent_outdent ~focus uuids indent =
   let opts = move_history_opts ~scope ~destination ~original ~owner (Wire.Map []) in
   let logical =
     match Wire.get (Runtime.model ()).Model.graph_config "editor/logical-outdenting?" with
-    | None -> false
     | Some (Wire.Bool b) -> b
-    | Some _ -> failwith "Logical outdenting configuration must be boolean"
+    | _ -> false
   in
   if parent_original = None && indent_sibling_run ~scope:owner uuids then
     optimistic_structure_edit (fun blocks ->
