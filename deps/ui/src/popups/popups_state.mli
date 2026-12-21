@@ -129,6 +129,7 @@ type tag_choice = {
 type t = {
   vs : view Signal.state;
   gen : int ref;
+  pending_embed : (ac -> unit) option ref;
   session : int ref;
   cm_epoch : int ref;
   cm_space_epoch : int option ref;

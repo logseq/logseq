@@ -255,6 +255,7 @@ type tag_choice =
 type t =
   { vs : view Signal.state
   ; gen : int ref (* stale-response guard *)
+  ; pending_embed : (ac -> unit) option ref
   ; session : int ref
   ; cm_epoch : int ref
   ; cm_space_epoch : int option ref
@@ -280,6 +281,7 @@ let make scheduler : t =
   let t =
     { vs = Signal.state scheduler { ac = None; cm = None; pv = None }
   ; gen = ref 0
+  ; pending_embed = ref None
   ; session = ref 0
   ; cm_epoch = ref 0
   ; cm_space_epoch = ref None
@@ -413,8 +415,13 @@ let restore_cm_focus () =
   match target with
   | Some el when el.Ui_services.connected () -> el.Ui_services.focus ()
   | _ -> ()
+
+let invalidate_query t =
+  t.pending_embed := None;
+  incr t.gen
+
 let invalidate_ac t =
-  incr t.gen;
+  invalidate_query t;
   incr t.session
 
 let ac_keys = Keymap_data.chord ()
@@ -1227,11 +1234,16 @@ let run_node_search t ac =
           let next =
             if wrapped_page a then wrapped_page_results a items
             else { a with items = renumber items; chosen = 0; previous_results = None } in
-          set_ac t (Some next)
+          let pending = !(t.pending_embed) in
+          t.pending_embed := None;
+          set_ac t (Some next);
+          Option.iter (fun complete -> complete next) pending
       | None -> ());
      Js.Promise.resolve ())
      |> Js.Promise.catch (fun e ->
-            Option.iter (fun a -> set_ac t (Some { a with previous_results = None })) (current ());
+            Option.iter (fun a ->
+              t.pending_embed := None;
+              set_ac t (Some { a with previous_results = None })) (current ());
             Ui_services.log_error ("popups node search failed", e);
             Js.Promise.resolve ()))
 ;;
@@ -1502,7 +1514,7 @@ let position_ac t ac =
 ;;
 
 let ac_update t ac q =
-  incr t.gen;
+  invalidate_query t;
   if ac.kind = Emoji_search && q <> "" then begin
     let gen = !(t.gen) in
     let previous_results = Some (displayed_results ac) in
@@ -2970,8 +2982,25 @@ let set_chosen t i =
   | None -> ()
 ;;
 
+let defer_embed t ac complete =
+  let model = edit_model ac.auuid in
+  t.pending_embed := Some (fun fresh ->
+    match model, edit_model fresh.auuid with
+    | Some before, Some after when before == after && not (Edit_model.composing after) ->
+        complete fresh
+    | _ -> ())
+
 let apply_index t i =
-  match selectable_ac t with
+  match (get t).ac with
+  | Some ({ kind = Embed_ref; previous_results = Some (_, rows); _ } as ac) ->
+      (match List.nth_opt rows i with
+       | Some { ai_act = Embed_target id; _ } ->
+           (* The clicked node can move or disappear in the new results. *)
+           defer_embed t ac (fun fresh ->
+             List.find_opt (fun it -> it.ai_act = Embed_target id) fresh.items
+             |> Option.iter (apply_item t fresh ~meta:false))
+       | _ -> ())
+  | Some { previous_results = Some _; _ } -> ()
   | Some ac ->
       Option.iter (fun it -> apply_item t ac ~meta:false it)
         (List.nth_opt ac.items i)
@@ -3040,12 +3069,16 @@ let ac_keydown t ev =
            no item matched. shift+enter shares enter: no AC supplies
            on-shift-chosen. Tab is not an ac binding; master's active
            editor action leaves browser focus traversal intact. *)
-        | Keymap_data.Command command -> (
-            let inline = command = "auto-complete/meta-complete" in
-            (match List.nth_opt ac.items ac.chosen with
-             | Some it -> apply_item t ac ~meta:inline it
-             | None -> ac_on_enter t ac);
-            true)
+        | Keymap_data.Command command ->
+            let complete ac =
+              match List.nth_opt ac.items ac.chosen with
+              | Some it -> apply_item t ac ~meta:(command = "auto-complete/meta-complete") it
+              | None -> ac_on_enter t ac
+            in
+            if ac.kind = Embed_ref && Option.is_some ac.previous_results then
+              defer_embed t ac complete
+            else complete ac;
+            true
         | Keymap_data.Prefix -> true
         | Keymap_data.No_match when ev.Ui_services.key = Some "Escape" ->
             (* cljs: Escape only dismisses the popup — the block stays
