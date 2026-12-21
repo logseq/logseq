@@ -1069,11 +1069,11 @@
    }")
 
 (def ^:private ghost-fade-js
-  "The last still copy's fade: ms from `is-leaving` to leaving the page, the
-  opacity of the last frame it was in the page for, the frames it faded
-  over, and the page's errors so far."
-  "() => {
-     const w = window.__e2eGhosts[window.__e2eGhosts.length - 1];
+  "The fade of the `n`th still copy since the probe was set up: ms from
+  `is-leaving` to leaving the page, the opacity of the last frame it was in
+  the page for, the frames it faded over, and the page's errors so far."
+  "(n) => {
+     const w = window.__e2eGhosts[n];
      if (!w) return null;
      const os = w.opacities;
      return {
@@ -1104,6 +1104,16 @@
   (when (== 1 rate)
     (.send cdp "Animation.disable")))
 
+(defn- reload-page!
+  "Reloads the page as `settings/refresh-test-env!` does, waiting as long as
+  a busy machine takes for it."
+  []
+  (let [page (w/get-page)]
+    (.reload page (doto (com.microsoft.playwright.Page$ReloadOptions.) (.setTimeout 60000.0)))
+    (.waitFor (.first (w/get-by-test-id "page title"))
+              (doto (com.microsoft.playwright.Locator$WaitForOptions.) (.setTimeout 60000.0)))
+    (settings/wait-test-env-ready!)))
+
 (defn- add-date-property-to-ghost!
   "Adds `property` as a Date property, waits for its still copy to leave the
   page and returns how it faded (`ghost-fade-js`)."
@@ -1117,15 +1127,15 @@
   (w/click (str popup " .menu-link:has-text('New option')"))
   (w/wait-for ".ls-property-type-options [role=option]")
   (util/wait-timeout 1500)
-  (w/click ".ls-property-type-options .ls-property-type-option-name:text-is('Date')")
-  (w/wait-for (str dialog " .property-pair:has-text('" property "')"))
-  (.waitFor (.locator (w/get-page) ghost-selector)
-            (doto (com.microsoft.playwright.Locator$WaitForOptions.)
-              (.setState com.microsoft.playwright.options.WaitForSelectorState/DETACHED)
-              (.setTimeout (double (+ add-property-morph-ghost-linger-ms 3000)))))
-  ;; A late second removal would show here
-  (util/wait-timeout 300)
-  (w/eval-js ghost-fade-js))
+  (let [n (w/eval-js "() => window.__e2eGhosts.length")]
+    (w/click ".ls-property-type-options .ls-property-type-option-name:text-is('Date')")
+    (w/wait-for (str dialog " .property-pair:has-text('" property "')"))
+    ;; Its own still copy has left the page, as the probe saw it, however
+    ;; long the page took: the probe times it.
+    (wait-for-js "(n) => { const w = window.__e2eGhosts[n]; return !!w && w.removedAt != null; }" n 30000)
+    ;; A late second removal would show here
+    (util/wait-timeout 300)
+    (w/eval-js ghost-fade-js n)))
 
 (deftest add-property-still-copy-goes-when-its-fade-ends-at-1596x918
   (testing "the still copy leaves the page when its fade ends, at whatever rate animations run, at once with no fade, and by itself should the fade never end"
@@ -1166,13 +1176,16 @@
                     (is removed (str "the still copy left, " (pr-str fade)))
                     (is (and ms (< ms 50)) (str "at once, with no fade to wait for, after " (pr-str ms) "ms"))
                     (is (empty? errors) (str "no error, " (pr-str errors)))))))
+            (k/esc)
+            (w/wait-for-not-visible dialog)
             (finally
-              (set-animation-rate! cdp 1)
-              (.detach cdp)))
-          (k/esc)
-          (w/wait-for-not-visible dialog)
-          ;; A new timeline, and no probe, for the tests after this one
-          (settings/refresh-test-env!))))))
+              (try
+                (set-animation-rate! cdp 1)
+                (.detach cdp)
+                (finally
+                  ;; A new timeline, and no probe, for the tests after this
+                  ;; one, should the test have thrown or not
+                  (reload-page!))))))))))
 
 (deftest add-property-closed-while-it-is-created-at-1440x900
   (testing "Esc, or Cmd K closing, while a tag's new property is still being created: it joins the tag once created, none is left off it"
