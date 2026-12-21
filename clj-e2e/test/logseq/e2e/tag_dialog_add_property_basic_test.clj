@@ -18,6 +18,7 @@
             [logseq.e2e.assert :as assert]
             [logseq.e2e.fixtures :as fixtures]
             [logseq.e2e.keyboard :as k]
+            [logseq.e2e.settings :as settings]
             [logseq.e2e.util :as util]
             [wally.main :as w])
   (:import (com.microsoft.playwright Page$EmulateMediaOptions)
@@ -839,6 +840,164 @@
           (w/wait-for-not-visible ghost-selector)
           (k/esc)
           (w/wait-for-not-visible dialog))))))
+
+(def ^:private ghost-fade-probe-js
+  "Records each still copy of the closing combobox: when it starts to fade
+  (`is-leaving`) and when it leaves the page (exact, from mutations), and its
+  computed opacity every animation frame in between. With `stall?`, every
+  copy's fade is made to last 1000s, as a fade that never ends. Also counts
+  the page's errors and unhandled rejections."
+  "(stall) => {
+     window.__e2eGhostStall = stall;
+     if (window.__e2eGhosts) return;
+     const ghosts = window.__e2eGhosts = [];
+     const errors = window.__e2eGhostErrors = [];
+     addEventListener('error', e => errors.push(String(e.message)));
+     addEventListener('unhandledrejection', e => errors.push(String(e.reason)));
+     const seen = new Map();
+     const track = g => {
+       if (!seen.has(g)) {
+         const w = {opacities: []};
+         seen.set(g, w);
+         ghosts.push(w);
+         if (window.__e2eGhostStall) g.style.setProperty('transition-duration', '1000s');
+       }
+       return seen.get(g);
+     };
+     const isGhost = n => n.classList && n.classList.contains('ls-add-property-morph-ghost');
+     new MutationObserver(records => {
+       for (const r of records) {
+         if (r.type === 'attributes') {
+           if (isGhost(r.target) && r.target.classList.contains('is-leaving')) {
+             const w = track(r.target);
+             if (w.leavingAt == null) w.leavingAt = performance.now();
+           }
+         } else {
+           r.addedNodes.forEach(n => isGhost(n) && track(n));
+           r.removedNodes.forEach(n => {
+             if (isGhost(n)) {
+               const w = track(n);
+               w.removedAt = performance.now();
+               w.removes = (w.removes || 0) + 1;
+             }
+           });
+         }
+       }
+     }).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class']});
+     const frame = () => {
+       for (const [g, w] of seen) {
+         if (g.isConnected && w.leavingAt != null) w.opacities.push(parseFloat(getComputedStyle(g).opacity));
+       }
+       requestAnimationFrame(frame);
+     };
+     requestAnimationFrame(frame);
+   }")
+
+(def ^:private ghost-fade-js
+  "The last still copy's fade: ms from `is-leaving` to leaving the page, the
+  opacity of the last frame it was in the page for, the frames it faded
+  over, and the page's errors so far."
+  "() => {
+     const w = window.__e2eGhosts[window.__e2eGhosts.length - 1];
+     if (!w) return null;
+     const os = w.opacities;
+     return {
+       leaving: w.leavingAt != null,
+       removed: w.removedAt != null,
+       removes: w.removes || 0,
+       ms: w.removedAt != null && w.leavingAt != null ? w.removedAt - w.leavingAt : null,
+       lastOpacity: os.length ? os[os.length - 1] : null,
+       fadeFrames: os.filter(o => o > 0.02 && o < 0.98).length,
+       errors: window.__e2eGhostErrors
+     };
+   }")
+
+(def ^:private add-property-morph-ghost-linger-ms
+  "How long a still copy whose fade never ends stays at most (property.cljs)."
+  2000)
+
+(defn- set-animation-rate!
+  "Runs the page's CSS animations and transitions at `rate`, through the
+  DevTools protocol, as the video recorder does (it leaves timers be); at 1
+  the protocol's animation domain is off again. The document's timeline stays
+  behind the clock by the time it ran slow: reload the page after."
+  [^com.microsoft.playwright.CDPSession cdp rate]
+  (.send cdp "Animation.enable")
+  (.send cdp "Animation.setPlaybackRate"
+         (doto (com.google.gson.JsonObject.)
+           (.addProperty "playbackRate" ^Number (double rate))))
+  (when (== 1 rate)
+    (.send cdp "Animation.disable")))
+
+(defn- add-date-property-to-ghost!
+  "Adds `property` as a Date property, waits for its still copy to leave the
+  page and returns how it faded (`ghost-fade-js`)."
+  [property stall?]
+  (w/eval-js ghost-fade-probe-js stall?)
+  (bring-add-button-into-view!)
+  (w/click add-button)
+  (w/wait-for combobox-input)
+  (util/wait-timeout 700)
+  (util/press-seq property {:delay 20})
+  (w/click (str popup " .menu-link:has-text('New option')"))
+  (w/wait-for ".ls-property-type-options [role=option]")
+  (util/wait-timeout 1500)
+  (w/click ".ls-property-type-options .ls-property-type-option-name:text-is('Date')")
+  (w/wait-for (str dialog " .property-pair:has-text('" property "')"))
+  (.waitFor (.locator (w/get-page) ghost-selector)
+            (doto (com.microsoft.playwright.Locator$WaitForOptions.)
+              (.setState com.microsoft.playwright.options.WaitForSelectorState/DETACHED)
+              (.setTimeout (double (+ add-property-morph-ghost-linger-ms 3000)))))
+  ;; A late second removal would show here
+  (util/wait-timeout 300)
+  (w/eval-js ghost-fade-js))
+
+(deftest add-property-still-copy-goes-when-its-fade-ends-at-1596x918
+  (testing "the still copy leaves the page when its fade ends, at whatever rate animations run, at once with no fade, and by itself should the fade never end"
+    (with-viewport
+      1596 918
+      (fn []
+        (let [sfx "Qz"
+              page (w/get-page)
+              cdp (.newCDPSession (.context page) page)]
+          (try
+            (setup! sfx)
+            (testing "animations at 0.2x, as the video recorder runs them"
+              (set-animation-rate! cdp 0.2)
+              (let [{:strs [leaving removed removes ms lastOpacity fadeFrames errors] :as fade}
+                    (add-date-property-to-ghost! (str "Start date " sfx) false)]
+                (set-animation-rate! cdp 1)
+                (is (and leaving removed) (str "the still copy faded and left, " (pr-str fade)))
+                (is (and lastOpacity (<= lastOpacity 0.02))
+                    (str "the last frame shows it faded out, not at " (pr-str lastOpacity) " opacity, " (pr-str fade)))
+                (is (>= fadeFrames 10) (str "it faded over frames, at 0.2x, " (pr-str fade)))
+                (is (and ms (< ms add-property-morph-ghost-linger-ms))
+                    (str "it was gone within the safety timeout, after " (pr-str ms) "ms"))
+                (is (= 1 removes) "it left once")
+                (is (empty? errors) (str "no error, " (pr-str errors)))))
+            (testing "a fade that never ends"
+              (let [{:strs [removed removes ms errors] :as fade}
+                    (add-date-property-to-ghost! (str "End date " sfx) true)]
+                (is removed (str "the still copy left all the same, " (pr-str fade)))
+                (is (and ms (<= (- add-property-morph-ghost-linger-ms 100) ms (+ add-property-morph-ghost-linger-ms 1000)))
+                    (str "at the safety timeout, after " (pr-str ms) "ms"))
+                (is (= 1 removes) "it left once")
+                (is (empty? errors) (str "no error, " (pr-str errors)))))
+            (testing "reduced motion"
+              (with-reduced-motion
+                (fn []
+                  (let [{:strs [removed ms errors] :as fade}
+                        (add-date-property-to-ghost! (str "Due date " sfx) false)]
+                    (is removed (str "the still copy left, " (pr-str fade)))
+                    (is (and ms (< ms 50)) (str "at once, with no fade to wait for, after " (pr-str ms) "ms"))
+                    (is (empty? errors) (str "no error, " (pr-str errors)))))))
+            (finally
+              (set-animation-rate! cdp 1)
+              (.detach cdp)))
+          (k/esc)
+          (w/wait-for-not-visible dialog)
+          ;; A new timeline, and no probe, for the tests after this one
+          (settings/refresh-test-env!))))))
 
 (deftest add-property-closed-while-it-is-created-at-1440x900
   (testing "Esc, or Cmd K closing, while a tag's new property is still being created: it joins the tag once created, none is left off it"
