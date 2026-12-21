@@ -5054,6 +5054,54 @@ let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
   let backend = {backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let nav title shortcut ?on_shift_click () =
+    Left_sidebar_view.nav_link ~key:title ~class_:"test-nav" ~active:true
+      ~title ~icon_name:"home" ~shortcut ?on_shift_click ~on_click:ignore () in
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+      (fun _ _ _ -> Lui_elements.column
+        [ nav "Journals" "go/journals" ~on_shift_click:ignore ()
+        ; nav "Home" "go/home" ()
+        ; Left_sidebar_view.nav_route ~class_:"all-pages-nav" ~active:false
+            ~title:"Pages" ~icon_name:"files" ~shortcut:"go/all-pages" "#/all-pages" ]) in
+  let saved = Ui_services.storage_get "ls-shortcuts" in
+  let attr = Lui_query.data_attr store in
+  let trigger title =
+    match List.find_opt (fun id -> attr id "data-tooltip" = Some title)
+        (Lui_store.preorder store) with
+    | Some id -> id
+    | None -> failwith ("Missing native navigation hint for " ^ title) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    (match saved with
+     | Some value -> Ui_services.storage_set "ls-shortcuts" value
+     | None -> Ui_services.storage_remove "ls-shortcuts");
+    Keymap_data.reload_shortcuts ()) (fun () ->
+      Ui_services.storage_set "ls-shortcuts" "{}";
+      Keymap_data.reload_shortcuts ();
+      ignore (Lui_app.start app);
+      ignore (Lui_app.flush app);
+      List.iter (fun (title, keys) ->
+        let id = trigger title in
+        check "Native pressable rows expose their shortcut without web keyboard dispatch"
+          (attr id "data-tooltip-keys" = Some keys && attr id "aria-current" = Some "page"
+           && attr id "tabindex" = None && attr id "data-kb-action" = None))
+        ["Journals", "G J"; "Home", "G H"];
+      let pages = trigger "Pages" in
+      let update value expected =
+        Ui_services.storage_set "ls-shortcuts" value;
+        Keymap_data.reload_shortcuts ();
+        ignore (Lui_app.flush app);
+        check "Shortcut edits update the mounted navigation link in place"
+          (trigger "Pages" = pages && attr pages "data-tooltip-keys" = expected) in
+      update {|{:go/all-pages false}|} None;
+      update {|{:go/all-pages ["g z"]}|} (Some "G Z");
+      update "{}" (Some "G A"));
+  print_endline "native sidebar navigation shortcuts: OK")
+
+let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
   let app = Lui_app.create backend Model.initial (fun model _ -> model)
       (fun _ _ _ ->
         Left_sidebar_view.nav_link

@@ -430,10 +430,17 @@ let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?h
     ?(more = Logseq_el.nothing) () =
  Lui_elements.scoped (fun context ->
   let act = if active then " active" else "" in
-  let hint = match shortcut with
-    | None -> []
-    | Some id -> ["data-tooltip", title; "data-tooltip-side", "right"] @ Keymap_data.tooltip_attrs id in
-  let current = if active then ["aria-current", "page"] else [] in
+  let revision_state = Signal.state context.ui_scheduler (Keymap_data.revision ()) in
+  if Option.is_some shortcut then
+    Keymap_data.on_shortcuts_changed ~scope:context.ui_scope (Runtime.signal_set revision_state);
+  let revision = Signal.value revision_state in
+  let attributes _ =
+    let current = if active then ["aria-current", "page"] else [] in
+    match shortcut with
+    | None -> current
+    | Some id ->
+        current @ ["data-tooltip", title; "data-tooltip-side", "right"]
+        @ Keymap_data.tooltip_attrs id in
   let children =
     [ Ui_components.with_props
         [ Ui_components.Prop.margin_left 0; Ui_components.Prop.margin_right sidebar_icon_gap ]
@@ -448,7 +455,7 @@ let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?h
       button ~text:"" ~label:title ~variant:`ghost ~main:`start ~cross:`center
         ~container_relative_frame:`horizontal ~text_alignment:`start
         ~padding:0 ~gap:0 ~border_width:0 ~corner_radius:6 ~height:sidebar_row_height
-        ~data_attrs:hint ~style_class ~on_press:(fun _ -> on_click ()) children
+        ~data_attrs:(reactive attributes revision) ~style_class ~on_press:(fun _ -> on_click ()) children
     else
       row ~cross:`center ~corner_radius:6 ~height:sidebar_row_height
         ?container_relative_frame:(Option.map (fun _ -> `horizontal) href)
@@ -476,9 +483,15 @@ let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?h
       match shift, on_shift_click with
       | true, Some shift_click -> shift_click ()
       | _ -> on_click ());
+  (* Links and buttons own their hints. Pressable rows use the wrapper
+     on both hosts, with keyboard dispatch attributes only on the web. *)
+  let wrapper_attrs rev =
+    if needs_kb then
+      ["tabindex", "0"; "data-kb-action", key; "role", "link"] @ attributes rev
+    else if Option.is_none href && not opens_dialog then attributes rev
+    else [] in
   (box ~key ~style_class:(class_ ^ act)
-    ~data_attrs:(if needs_kb then
-        [ ("tabindex", "0"); ("data-kb-action", key); ("role", "link") ] @ current @ hint else [])
+    ~data_attrs:(reactive wrapper_attrs revision)
     [ (match href, on_shift_click with
        | Some url, _ -> (fun content ->
            (* cljs sidebar-item always navigates via the SPA path; web
@@ -487,7 +500,7 @@ let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?h
               a default href would bypass the title save in on_click. *)
            let url = if Lui_ui.host context = Lui_protocol.GenericHost
              then None else Some url in
-           sidebar_focus (link ?url ?accessibility_identifier:link_id ~target:`self_ ~data_attrs:(current @ hint)
+           sidebar_focus (link ?url ?accessibility_identifier:link_id ~target:`self_ ~data_attrs:(reactive attributes revision)
              ~container_relative_frame:`horizontal
              ~on_press:(fun _ -> on_click ()) [content]))
        | None, None when opens_dialog -> sidebar_focus

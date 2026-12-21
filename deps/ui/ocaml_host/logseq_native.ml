@@ -5207,7 +5207,9 @@ let () =
                 Js.Promise.resolve ())))
     end
   in
-  Platform_native.reduced_motion := Native_window.reduced_motion;
+  (* Keep disclosures immediate on hosts without a motion preference. *)
+  if Host_platform.is_macos || Sys.win32 then
+    Platform_native.reduced_motion := Native_window.reduced_motion;
   Platform_native.document_restart := Some restart_renderer;
 
   let menu_command tag =
