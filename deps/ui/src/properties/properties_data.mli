@@ -113,6 +113,7 @@ val upsert_closed_value :
   ident:string ->
   ?choice_id:string ->
   value:string ->
+  ?icon:W.t ->
   ?description:string -> ?scoped_class_id:int -> unit -> Wire.t Js.Promise.t
 val delete_closed_value :
   ident:string -> choice_uuid:string -> Wire.t Js.Promise.t

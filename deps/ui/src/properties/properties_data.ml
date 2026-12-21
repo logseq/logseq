@@ -686,7 +686,7 @@ let class_add_property ~class_uuid ~ident =
 let class_remove_property ~class_uuid ~ident =
   apply "class-remove-property" [ W.Uuid class_uuid; W.Keyword ident ]
 
-let upsert_closed_value ~ident ?choice_id ~value ?description
+let upsert_closed_value ~ident ?choice_id ~value ?icon ?description
     ?scoped_class_id () =
   let kv acc k v = (W.Keyword k, v) :: acc in
   let opts =
@@ -696,6 +696,7 @@ let upsert_closed_value ~ident ?choice_id ~value ?description
          | Some id -> kv acc "id" (W.Uuid id)
          | None -> acc)
     |> (fun acc -> kv acc "value" (W.String value))
+    |> (fun acc -> Option.fold ~none:acc ~some:(kv acc "icon") icon)
     |> (fun acc ->
          match description with
          | Some d -> kv acc "description" (W.String d)
