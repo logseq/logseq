@@ -92,8 +92,10 @@ val ref_meta_for_edit :
 val uuid_meta_state :
   Lui_ui.ui_context ->
   string ->
-  fallback:ref_meta -> ?miss:ref_meta option -> unit -> ref_meta Signal.state
-val name_uuid_state : Lui_ui.ui_context -> string -> string Signal.state
+  fallback:ref_meta ->
+  ?miss:ref_meta option ->
+  ?owner:string -> unit -> ref_meta Signal.state
+val name_uuid_state : Lui_ui.ui_context -> ?owner:string -> string -> string Signal.state
 val external_link :
   ?label:string -> string -> Lui_elements.t list -> Lui_elements.t
 val pdf_link_press : (src:string -> unit) ref
@@ -198,3 +200,8 @@ val video_embed_shell : macro_name:string -> macro_id:string -> uuid:string -> a
 val invalidated_gens : int Uuid_gens.t ref
 val minted_meta : (string, ref_meta) Hashtbl.t
 val zotero_setting : Wire.t option -> string -> string option
+val prime_temporal_ref_meta : string -> Wire.t -> unit
+val prime_temporal_ref_placeholder : string -> unit
+val prime_temporal_name_placeholder : string -> unit
+val prime_temporal_owner : string -> unit
+val clear_temporal_ref_metas : unit -> unit

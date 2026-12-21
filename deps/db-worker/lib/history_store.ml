@@ -12,7 +12,6 @@ type row =
   ; outliner_op : string option
   ; tx_id : string option
   ; username : string option
-  ; reverse_tx : Wire.t list
   ; page_uuids : string list
   }
 
@@ -24,14 +23,6 @@ type version_info =
   ; version_username : string option
   }
 
-let write_payload items = Transit_codec.to_string (Wire.Array items)
-
-let read_payload (payload : string) : Wire.t list =
-  match Transit_codec.of_string payload with
-  | Wire.Array xs | Wire.List xs -> xs
-  | Wire.Nil -> []
-  | other -> [ other ]
-
 let db repo = Sync_client_op.store repo
 
 let insert_row_txn db (row : row) =
@@ -42,17 +33,16 @@ let insert_row_txn db (row : row) =
     <> None
   in
   Sync_client_op.run db
-    ( "insert into history_tx (source, version, created_at, outliner_op, tx_id, username, reverse_tx) "
-    ^ "values (?, ?, ?, ?, ?, ?, ?) on conflict(source, version) do update set "
+    ( "insert into history_tx (source, version, created_at, outliner_op, tx_id, username) "
+    ^ "values (?, ?, ?, ?, ?, ?) on conflict(source, version) do update set "
     ^ "created_at = excluded.created_at, outliner_op = excluded.outliner_op, "
-    ^ "tx_id = excluded.tx_id, username = excluded.username, reverse_tx = excluded.reverse_tx" )
+    ^ "tx_id = excluded.tx_id, username = excluded.username" )
     [ Sqlite.Text row.source
     ; Sqlite.Integer (Int64.of_int row.version)
     ; Sqlite.Integer row.created_at
     ; Sync_client_op.text_opt row.outliner_op
     ; Sync_client_op.text_opt row.tx_id
-    ; Sync_client_op.text_opt row.username
-    ; Sqlite.Text (write_payload row.reverse_tx) ];
+    ; Sync_client_op.text_opt row.username ];
   if replacing then
     Sync_client_op.run db "delete from history_page where source = ? and version = ?"
       [ Sqlite.Text row.source; Sqlite.Integer (Int64.of_int row.version) ];
@@ -84,7 +74,7 @@ let recorded_local_start_version repo =
   | Some value -> (try Some (int_of_string value) with _ -> None)
   | None -> None
 
-let record_local_tx ?(index_pages = true) repo (tx_report : tx_report) (reversed : Wire.t list) =
+let record_local_tx ?(index_pages = true) repo (tx_report : tx_report) =
   ignore (local_start_version repo ~current_version:tx_report.db_before.max_tx);
   let tx_meta = tx_report.tx_meta in
   let tx_id =
@@ -112,84 +102,12 @@ let record_local_tx ?(index_pages = true) repo (tx_report : tx_report) (reversed
     ; outliner_op
     ; tx_id
     ; username
-    ; reverse_tx = reversed
     ; page_uuids =
         (if index_pages then
            History.tx_page_uuids ~db_before:tx_report.db_before
              ~db_after:tx_report.db_after ~tx_data:tx_report.tx_data
          else [])
     }
-
-let string_list_wire w =
-  match w with
-  | Wire.Array xs | Wire.List xs ->
-      List.filter_map (function Wire.String s -> Some s | _ -> None) xs
-  | _ -> []
-
-let int64_field w name =
-  match Wire.get name w with
-  | Some (Wire.Int n) -> Some (Int64.of_int n)
-  | Some (Wire.Int64 n) -> Some n
-  | Some (Wire.Float f) -> Some (Int64.of_float f)
-  | _ -> None
-
-let row_of_wire w : row option =
-  match Wire.get "t" w, Wire.get "reverse-tx" w with
-  | Some (Wire.Int version), Some (Wire.String reverse_payload) ->
-      Some
-        { source = source_server
-        ; version
-        ; created_at = Option.value (int64_field w "created-at") ~default:0L
-        ; outliner_op =
-            (match Wire.get "outliner-op" w with
-             | Some (Wire.String s) -> Some s
-             | Some (Wire.Keyword s) -> Some s
-             | _ -> None)
-        ; tx_id =
-            (match Wire.get "tx-id" w with
-             | Some (Wire.String s) -> Some s
-             | Some (Wire.Uuid s) -> Some s
-             | _ -> None)
-        ; username =
-            (match Wire.get "username" w with
-             | Some (Wire.String s) when String.trim s <> "" -> Some s
-             | _ -> None)
-        ; reverse_tx = read_payload reverse_payload
-        ; page_uuids =
-            (match Wire.get "page-uuids" w with
-             | Some pages -> string_list_wire pages
-             | None -> [])
-        }
-  | _ -> None
-
-let insert_server_rows repo rows =
-  let db = db repo in
-  Sqlite.transaction db (fun () ->
-      List.iter
-        (fun w ->
-          match row_of_wire w with
-          | Some row -> insert_row_txn db row
-          | None -> ())
-        rows)
-
-let row_of_sqlite source (r : Sqlite.row) : row =
-  { source
-  ; version = Sync_client_op.col_int r 0
-  ; created_at = Sync_client_op.col_int64 r 1
-  ; outliner_op = Sync_client_op.col_text_opt r 2
-  ; tx_id = Sync_client_op.col_text_opt r 3
-  ; username = Sync_client_op.col_text_opt r 4
-  ; reverse_tx = read_payload (Sync_client_op.col_text r 5)
-  ; page_uuids = []
-  }
-
-let reverse_rows_newest repo ~source ~before ~limit : row list =
-  let db = db repo in
-  Sync_client_op.rows db
-    ( "select version, created_at, outliner_op, tx_id, username, reverse_tx from history_tx "
-    ^ "where source = ? and version <= ? order by version desc limit ?" )
-    [ Sqlite.Text source; Sqlite.Integer (Int64.of_int before); Sqlite.Integer (Int64.of_int limit) ]
-  |> List.map (row_of_sqlite source)
 
 let max_version repo ~source : int option =
   let db = db repo in
@@ -211,10 +129,12 @@ let page_versions repo ~source ~page_uuid ~before ~limit : version_info list =
     ^ "from history_page join history_tx on history_tx.source = history_page.source "
     ^ "and history_tx.version = history_page.version "
     ^ "where history_page.source = ? and history_page.page_uuid = ? and history_page.version <= ? "
+    ^ "and history_page.version >= coalesce((select min(version) from history_entity_version where source = ?), 9223372036854775807) "
     ^ "order by history_page.version desc limit ?" )
     [ Sqlite.Text source
     ; Sqlite.Text page_uuid
     ; Sqlite.Integer (Int64.of_int before)
+    ; Sqlite.Text source
     ; Sqlite.Integer (Int64.of_int limit) ]
   |> List.map (fun r ->
          { version = Sync_client_op.col_int r 0
@@ -232,13 +152,25 @@ let prune_before repo ~created_before =
         ^ "(select 1 from history_tx where history_tx.source = history_page.source "
         ^ "and history_tx.version = history_page.version and history_tx.created_at < ?)" )
         [ Sqlite.Integer created_before ];
+      Sync_client_op.run db
+        ( "delete from history_entity_version where exists "
+        ^ "(select 1 from history_tx where history_tx.source = history_entity_version.source "
+        ^ "and history_tx.version = history_entity_version.version and history_tx.created_at < ?)" )
+        [ Sqlite.Integer created_before ];
       Sync_client_op.run db "delete from history_tx where created_at < ?"
         [ Sqlite.Integer created_before ])
+
+let prune_entity_versions_through repo ~source ~version =
+  if version > 0 then
+    Sync_client_op.run (db repo)
+      "delete from history_entity_version where source = ? and version <= ?"
+      [ Sqlite.Text source; Sqlite.Integer (Int64.of_int version) ]
 
 let clear repo =
   let db = db repo in
   Sqlite.transaction db (fun () ->
       Sync_client_op.run db "delete from history_page" [];
+      Sync_client_op.run db "delete from history_entity_version" [];
       Sync_client_op.run db "delete from history_tx" [])
 
 

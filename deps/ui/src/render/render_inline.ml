@@ -255,6 +255,41 @@ type pull_cache =
 
 let pull_caches : (string, pull_cache) Hashtbl.t = Hashtbl.create 4
 
+(* Temporal history metadata is authoritative only for the currently mounted
+   Time Machine version. Keep it outside the live pull caches so preview or
+   historical placeholder entries can never make live references stale. *)
+let temporal_uuid_meta : (string, ref_meta) Hashtbl.t = Hashtbl.create 256
+let temporal_name_uuid : (string, string) Hashtbl.t = Hashtbl.create 256
+let temporal_owner_uuids : (string, unit) Hashtbl.t = Hashtbl.create 256
+
+let clear_temporal_ref_metas () =
+  Hashtbl.reset temporal_uuid_meta;
+  Hashtbl.reset temporal_name_uuid;
+  Hashtbl.reset temporal_owner_uuids
+
+let prime_temporal_ref_meta uuid wire =
+  (match Wire.get wire "block/name" with
+   | Some (Wire.String name) when String.trim name <> "" ->
+       Hashtbl.replace temporal_name_uuid (String.lowercase_ascii name) uuid
+   | _ -> ());
+  match ref_meta_of_wire wire with
+  | Some meta -> Hashtbl.replace temporal_uuid_meta uuid meta
+  | None -> ()
+
+let prime_temporal_ref_placeholder uuid =
+  if not (Hashtbl.mem temporal_uuid_meta uuid) then
+    Hashtbl.replace temporal_uuid_meta uuid (plain_ref_meta uuid true false)
+
+let prime_temporal_name_placeholder name =
+  let key = String.lowercase_ascii name in
+  if key <> "" && not (Hashtbl.mem temporal_name_uuid key) then
+    Hashtbl.replace temporal_name_uuid key ""
+
+let prime_temporal_owner uuid = Hashtbl.replace temporal_owner_uuids uuid ()
+
+let temporal_owner owner =
+  owner <> "" && Hashtbl.mem temporal_owner_uuids owner
+
 let name_generation = ref 0
 
 (* A name can be arbitrary inline text. Limit negative entries without
@@ -404,11 +439,16 @@ let first_line title =
 (* resolved-meta signal behind [c_uuid_meta]: initialized synchronously
    on a cache hit (plain set — the mount's own flush publishes it), the
    pull fills + publishes on a miss *)
-let uuid_meta_state context uuid ~fallback ?(miss = None) () =
+let uuid_meta_state context uuid ~fallback ?(miss = None) ?(owner = "") () =
   let st = Signal.state context.Lui_ui.ui_scheduler fallback in
   let sync = ref true in
   Render_state.with_repo (fun repo ->
       let cache = repo_cache repo in
+      match (if temporal_owner owner then Hashtbl.find_opt temporal_uuid_meta uuid else None) with
+      | Some meta ->
+          if !sync then Signal.set st meta
+          else Runtime.signal_set st meta
+      | None -> (
       match Hashtbl.find_opt cache.c_uuid_meta uuid with
       | Some meta ->
           if !sync then Signal.set st meta
@@ -437,13 +477,13 @@ let uuid_meta_state context uuid ~fallback ?(miss = None) () =
                | Some m, None -> Runtime.signal_set st m
                | _ -> ()));
           Js.Promise.resolve ())
-          |> ignore);
+          |> ignore));
   sync := false;
   st
 
 (* name-based ref -> resolved entity uuid via thread-api/pull (empty string
    until the pull returns; cljs resolves through a react subscription) *)
-let name_uuid_state context name =
+let name_uuid_state context ?(owner = "") name =
   let initial = ref "" and state = ref None in
   let resolve u =
     match !state with Some st -> Runtime.signal_set st u | None -> initial := u
@@ -451,6 +491,9 @@ let name_uuid_state context name =
   Render_state.with_repo (fun repo ->
       let cache = repo_cache repo in
       let key = String.lowercase_ascii name in
+      match (if temporal_owner owner then Hashtbl.find_opt temporal_name_uuid key else None) with
+      | Some u -> resolve u
+      | None -> (
       match Hashtbl.find_opt cache.c_name_uuid key with
       | Some u -> resolve u
       | None ->
@@ -484,7 +527,7 @@ let name_uuid_state context name =
                      Hashtbl.replace cache.c_name_uuid key u;
                      resolve u
                  | None -> if w = Wire.Nil then remember_missing cache generation key);
-                Js.Promise.resolve ())));
+                Js.Promise.resolve ()))));
   let st = Signal.state context.Lui_ui.ui_scheduler !initial in
   state := Some st;
   st
@@ -2552,7 +2595,7 @@ and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
   else
     (* cljs data-ref is the resolved entity uuid, not the written name *)
     Lui_elements.custom (fun context parent ->
-    let st = name_uuid_state context name in
+    let st = name_uuid_state context ~owner:self name in
     let uuid_sig = (Signal.value st) in
     if tag then
       Lui_elements.mount context ?parent (page_link ~tag:true ~uuid_sig ~preview:true name)
@@ -2582,7 +2625,7 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
  Lui_elements.scoped (fun context ->
   let st =
     uuid_meta_state context uuid ~fallback:(plain_ref_meta "" true false)
-      ~miss:(Some (plain_ref_meta uuid true false)) ()
+      ~miss:(Some (plain_ref_meta uuid true false)) ~owner:self ()
   in
   let alias_label = label in
   let model_source = Runtime.model_signal () in
@@ -2670,7 +2713,7 @@ and resolved_tag_ref ~refs ~self ?(table = false) ?(preview = false) uuid : t =
  Lui_elements.scoped (fun context ->
   ignore (refs, self);
   let st =
-    uuid_meta_state context uuid ~fallback:(plain_ref_meta uuid false false) ()
+    uuid_meta_state context uuid ~fallback:(plain_ref_meta uuid false false) ~owner:self ()
   in
   let title_sig = (Signal.value st) in
   if table then
@@ -2983,7 +3026,7 @@ and try_hash ~refs ~self ~table s i =
         let tag =
           if table then text ~value:("#" ^ name) []
           else (Lui_elements.scoped (fun context ->
-            let st = name_uuid_state context name in
+            let st = name_uuid_state context ~owner:self name in
             page_link ~tag:true ~uuid_sig:(Signal.value st) ~preview:true name))
         in
         Some (tag, k + 1, Rs_atomic ("#" ^ name, "ed-tag"))

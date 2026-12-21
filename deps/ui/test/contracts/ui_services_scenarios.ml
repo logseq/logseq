@@ -356,6 +356,8 @@ let run () =
          ; confirm = (fun _ -> false)
          ; scroll_row_into_view = (fun ~scroller:_ ~row:_ -> ())
          ; scroll_table_cell_into_view = (fun _ -> ())
+         ; select_contents = (fun _ -> ())
+         ; clear_selection = (fun () -> ())
          ; ensure_fixups = (fun () -> ())
          })
     ; timers =

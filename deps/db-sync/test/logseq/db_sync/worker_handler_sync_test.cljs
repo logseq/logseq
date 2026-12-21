@@ -122,34 +122,116 @@
               (is (= "retryable user content"
                      (:block/title (d/entity @(storage/open-conn sql) [:block/uuid failed-uuid])))))))))))
 
-(deftest history-journal-stores-reverse-and-page-index-test
+(deftest history-journal-stores-page-index-and-temporal-projection-test
   (with-memory-sql
     (fn [sql]
       (let [conn (storage/open-conn sql)
             page-uuid (random-uuid)
+            page2-uuid (random-uuid)
             block-uuid (random-uuid)
+            property-value-uuid (random-uuid)
+            target-uuid (random-uuid)
+            property-uuid (random-uuid)
+            property-ident :user.property/ref
             page-ref [:block/uuid page-uuid]
-            block-ref [:block/uuid block-uuid]]
+            page2-ref [:block/uuid page2-uuid]
+            block-ref [:block/uuid block-uuid]
+            property-value-ref [:block/uuid property-value-uuid]]
         (d/transact! conn [{:block/uuid page-uuid
                             :block/name "history-page"
                             :block/title "history page"}
+                           {:block/uuid page2-uuid
+                            :block/name "history-page-2"
+                            :block/title "history page 2"}
                            {:block/uuid block-uuid
                             :block/title "v1"
                             :block/page page-ref
                             :block/parent page-ref
                             :block/order "a1"}])
+        ;; Simulate enabling the temporal projection after the graph already
+        ;; exists: the first later change must carry the pre-change baseline.
+        (common/sql-exec sql "delete from history_entity_version")
+        (is (empty? (storage/fetch-page-history-versions sql (str page-uuid) 4 0 10)))
         (d/transact! conn [[:db/add block-ref :block/title "v2"]] {:username "alice"})
-        (let [entries (storage/fetch-history-page sql 2 0 10)
-              versions (storage/fetch-page-history-versions sql (str page-uuid) 2 0 10)]
-          (is (= [2 1] (mapv :t entries)))
-          (is (= "alice" (:username (first entries))))
-          (is (every? (fn [entry]
-                        (and (string? (:reverse-tx entry))
-                             (seq (common/read-transit (:reverse-tx entry)))
-                             (contains? (set (:page-uuids entry)) (str page-uuid))))
-                      entries))
-          (is (= [2 1] (mapv :t versions)))
-          (is (= "alice" (:username (first versions)))))))))
+        (d/transact! conn [[:db/add block-ref :block/page page2-ref]
+                           [:db/add block-ref :block/parent page2-ref]])
+        (d/transact! conn [[:db/add block-ref :block/page page-ref]
+                           [:db/add block-ref :block/parent page-ref]])
+        (d/transact! conn [{:block/uuid property-value-uuid
+                            :block/title "generated property value"
+                            :block/page page-ref
+                            :block/parent block-ref
+                            :block/order "a0"
+                            :logseq.property/created-from-property page-ref}])
+        (d/transact! conn [{:block/uuid target-uuid
+                            :block/title "referenced target"}])
+        (d/transact! conn [{:block/uuid property-uuid
+                            :db/ident property-ident
+                            :block/title "referenced property"
+                            :logseq.property/type :node}])
+        (d/transact! conn [[:db/add block-ref property-ident [:block/uuid target-uuid]]])
+        (d/transact! conn [[:db/add page-ref :block/title "renamed history page"]])
+        (let [versions (storage/fetch-page-history-versions sql (str page-uuid) 4 0 10)
+              page-eid (:db/id (d/entity @conn page-ref))
+              page2-eid (:db/id (d/entity @conn page2-ref))
+              block-eid (:db/id (d/entity @conn block-ref))]
+          (is (= [4 3 2] (mapv :t versions)))
+          (is (= "alice" (:username (nth versions 2))))
+          (let [projection-rows (storage/fetch-page-projection-rows sql (str page-uuid) 0)
+                rows-by-version (into {} (map (juxt :version identity)) projection-rows)
+                edit-row (get rows-by-version 2)
+                moved-out-row (get rows-by-version 3)
+                moved-back-row (get rows-by-version 4)]
+            (is (seq projection-rows))
+            (is (some #(and (= (str page-uuid) (:uuid %))
+                            (= "renamed history page" (:title %)))
+                      projection-rows))
+            (is (every? #(and (number? (:version %)) (number? (:eid %))) projection-rows))
+            (is (= block-eid (:eid edit-row)))
+            (is (= page-eid (:baseline-page-eid edit-row)))
+            (is (= (str page-uuid) (:baseline-page-uuid edit-row)))
+            (is (= "v1" (:block/title (common/read-transit (:baseline-payload edit-row)))))
+            (is (= "v2" (:block/title (common/read-transit (:payload edit-row)))))
+            (is (= page-uuid
+                   (get-in (common/read-transit (:payload edit-row))
+                           [:block/page :block/uuid])))
+            (is (= "v1" (:baseline-title edit-row)))
+            (is (= "v2" (:title edit-row)))
+            (is (= "a1" (:baseline-block-order edit-row)))
+            (is (= "a1" (:block-order edit-row)))
+            (is (zero? (:outline-excluded edit-row)))
+            (is (zero? (:baseline-outline-excluded edit-row)))
+            (is (= page2-eid (:page-eid moved-out-row)))
+            (is (= page-eid (:page-eid moved-back-row)))
+            (let [property-edit-row (get rows-by-version 8)
+                  property-payload (common/read-transit (:payload property-edit-row))
+                  property-refs (:logseq.temporal/property-refs property-payload)]
+              (is (some #(and (= property-ident (:db/ident %))
+                              (= property-uuid (:block/uuid %)))
+                        property-refs)))
+            (let [target-rows (storage/fetch-entity-projection-rows sql [(str target-uuid)] 0)]
+              (is (seq target-rows))
+              (is (every? #(= (str target-uuid) (:uuid %)) target-rows)))
+            (let [property-row (some #(when (= (str property-value-uuid) (:uuid %)) %) projection-rows)]
+              (is (some? property-row))
+              (is (= 1 (:outline-excluded property-row)))
+              (is (zero? (:baseline-outline-excluded property-row))))))))))
+
+(deftest history-prune-expires-legacy-reverse-payloads-test
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            page-uuid (random-uuid)]
+        (d/transact! conn [{:block/uuid page-uuid
+                            :block/name "history-page"
+                            :block/title "history page"}])
+        (common/sql-exec sql "alter table tx_log add column reverse_tx TEXT")
+        (common/sql-exec sql "update tx_log set reverse_tx = ?, created_at = ?" "legacy-reverse" 1000)
+        (storage/prune-history-before! sql 2000)
+        (is (seq (common/get-sql-rows (common/sql-exec sql "select t from tx_log"))))
+        (is (every? nil?
+                    (map #(aget % "reverse_tx")
+                         (common/get-sql-rows (common/sql-exec sql "select reverse_tx from tx_log")))))))))
 
 
 (deftest rejected-write-does-not-reappear-after-an-unrelated-write-and-reopen

@@ -2467,8 +2467,10 @@ and persist_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
         ~reversed_tx_data:(Wire.Array reversed) ()
     in
     History_store.prune_if_due repo;
-    if Ldb.get_key_value tx_report.db_after "logseq.kv/graph-remote?" <> Some (Bool true) then
-      History_store.record_local_tx repo tx_report reversed;
+    if Ldb.get_key_value tx_report.db_after "logseq.kv/graph-remote?" <> Some (Bool true) then begin
+      History_store.record_local_tx repo tx_report;
+      History_temporal.record_tx_report repo tx_report
+    end;
     if tracked then
       Sync_client_op.record_history repo ~tx_id ~source
         (List.rev_append (history_anchors tx_report)
@@ -2518,15 +2520,11 @@ let record_unpersisted_local_history repo (tx_report : tx_report) : unit =
   if tx_report.tx_data <> []
      && tx_meta_outliner_op tx_report.tx_meta = Some (Keyword "recycle-gc")
      && Ldb.get_key_value tx_report.db_after "logseq.kv/graph-remote?" <> Some (Bool true)
-  then
-    match
-      reverse_tx_data ~memo:(Db_normalize.create_memo ())
-        tx_report.db_before tx_report.db_after tx_report.tx_data
-    with
-    | [] -> ()
-    | reversed ->
-        History_store.prune_if_due repo;
-        History_store.record_local_tx ~index_pages:false repo tx_report reversed
+  then begin
+    History_store.prune_if_due repo;
+    History_store.record_local_tx ~index_pages:false repo tx_report;
+    History_temporal.record_tx_report repo tx_report
+  end
 
 let handle_local_tx_impl ~after_commit repo (tx_report : tx_report) : unit =
   if tx_report.tx_data <> [] && not !Sync_state.pending_replay then begin

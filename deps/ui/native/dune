@@ -37,6 +37,8 @@
 (rule
  (copy ../src/pages/history_view.ml history_view.ml))
 (rule
+ (copy ../src/pages/history_blocks.ml history_blocks.ml))
+(rule
  (copy ../src/pages/page_menu.mli page_menu.mli))
 (rule
  (copy ../subs/decode.ml decode.ml))
@@ -280,6 +282,8 @@
  (copy ../src/editor/editor_sink.mli editor_sink.mli))
 (rule
  (copy ../src/editor/editor_state.ml editor_state.ml))
+(rule
+ (copy ../src/editor/history_selection.ml history_selection.ml))
 (rule
  (copy ../src/editor/editor_state.mli editor_state.mli))
 (rule

@@ -1928,7 +1928,8 @@ let prop_ctx : Properties_value.ctx =
   ; block_id = None
   ; refresh = (fun () -> ())
   ; is_page = false
-  ; class_schema = false }
+  ; class_schema = false
+  ; read_only = false }
 
 let prop_row ~ident ~ty ?(many = false) ?(value = W.Nil) () : W.t =
   let property =

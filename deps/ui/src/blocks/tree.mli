@@ -22,11 +22,15 @@ val hidden_tag_ident : string -> bool
 val query_owner : Model.block -> string option
 val tag_chip :
   key:string ->
+  editable:bool ->
   owner_uuid:string ->
   tag:string -> tuuid:string -> ident:string -> dbid:int -> Lui_elements.t
 val positioned_line :
+  ?static_area_data:Properties_state.area_data ->
+  ?include_live_data:bool ->
   Lui_ui.ui_context ->
   scope:string ->
+  editable:bool ->
   uuid:Properties_area.S.String_set.elt ->
   key:string ->
   extras:Lui_elements.t list ->
@@ -45,6 +49,9 @@ val block_row_sig :
   ?virtualize:bool ->
   ?depth_signal:int Signal.signal ->
   ?flat:bool ->
+  ?on_toggle:(unit -> unit) ->
+  ?static_area_data:Properties_state.area_data ->
+  ?include_live_data:bool ->
   ?page_title:string ->
   ?extras:row_extras ->
   ?inherited_query:string option Signal.signal ->

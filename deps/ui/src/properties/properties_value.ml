@@ -41,6 +41,7 @@ type ctx =
   ; refresh : unit -> unit
   ; is_page : bool
   ; class_schema : bool
+  ; read_only : bool
   }
 
 let property_control_id ctx ident =
@@ -2380,7 +2381,9 @@ let rec view ?bind_edit ?panel_active ?(jump_target = true) ?(positioned = false
   (* Internal properties remain queryable, but their values are owned by
      the worker. Do not mount an editor for these cells in tables or galleries. *)
   let read_only =
-    if table_view then read_only_in_table (D.row_prop row') else Ui_services.env_publishing () in
+    ctx.read_only
+    || if table_view then read_only_in_table (D.row_prop row') else Ui_services.env_publishing ()
+  in
   if read_only then
     let rec display value =
       match value with

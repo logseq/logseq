@@ -483,8 +483,8 @@ let retry_pending () =
       ready_sigs
 
 (* record asset/width+height once the img decodes — cljs measure-image! *)
-let measure_on_load uuid (b : Model.block) =
-  if Ui_services.env_publishing () then () else
+let measure_on_load ~editable uuid (b : Model.block) =
+  if (not editable) || Ui_services.env_publishing () then () else
   match b.Model.block_asset_width, b.Model.block_asset_height with
   | Some _, Some _ -> ()
   | _ -> (
@@ -506,7 +506,7 @@ let measure_on_load uuid (b : Model.block) =
                    (W.Int (int_of_float (B.el_nat_height img))) ])
       | _ -> ())
 
-let asset_img uuid (b : Model.block) file : t =
+let asset_img ~editable uuid (b : Model.block) file : t =
   let src =
     (* url_cache keys are repo|name — see Asset_store.cache_key *)
     match Hashtbl.find_opt A.url_cache (A.cache_key (repo ()) file) with
@@ -522,7 +522,7 @@ let asset_img uuid (b : Model.block) file : t =
     ~url:src ~alt:b.Model.block_title ~loading:`lazy_
     ~referrer_policy:`no_referrer ~width:w ~height:h
     ~corner_radius:2
-    ~on_load:(fun _ -> measure_on_load uuid b)
+    ~on_load:(fun _ -> measure_on_load ~editable uuid b)
     []
 
 let lightbox_trigger uuid child : t =
@@ -554,7 +554,7 @@ let resize_handle ~scope ~hovered ~height uuid side : t =
          | d ->
              start_drag ~scope ~side ~uuid ~start_x:d.Lui_protocol.x) [])
 
-let asset_container uuid (b : Model.block) : t =
+let asset_container ~editable uuid (b : Model.block) : t =
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let file = uuid ^ "." ^ ext in
   Lui_elements.scoped (fun context ->
@@ -574,17 +574,17 @@ let asset_container uuid (b : Model.block) : t =
                  ~style_class:"ls-resize-image"
                  ~on_pointer_enter:(fun _ -> hover true)
                  ~on_pointer_leave:(fun _ -> hover false)
-                 (lightbox_trigger uuid (asset_img uuid b file)
-                  :: if Ui_services.env_publishing () then [] else
+                 (lightbox_trigger uuid (asset_img ~editable uuid b file)
+                  :: if (not editable) || Ui_services.env_publishing () then [] else
                     let height = max 30 (h * 15 / 100) in
                     List.map (resize_handle ~scope:context.ui_scope
                       ~hovered:(Signal.value hovered) ~height uuid)
                       [`Left; `Right])
              else box ~key:"acph" ~width:w ~height:h [])
            (Signal.value (ready))
-       ] @ (if Ui_services.env_publishing () then [] else [ action_bar uuid b ]))))
+       ] @ (if (not editable) || Ui_services.env_publishing () then [] else [ action_bar uuid b ]))))
 
-let image_block = asset_container
+let image_block ~editable = asset_container ~editable
 
 (* resolved object URL for assets/<file> — shared by the pdf/media/
    asset-ref branches (attrs_signal_v so the patch lands in place) *)
@@ -754,7 +754,7 @@ let pdf_block ?(captioned = false) uuid (b : Model.block) : t =
 let whiteboard_plugin_lookup : (string -> string option) ref = ref (fun _ -> None)
 let whiteboard_plugin ext = !whiteboard_plugin_lookup ext
 
-let whiteboard_block uuid ext (b : Model.block) : t =
+let whiteboard_block ~editable uuid ext (b : Model.block) : t =
   match whiteboard_plugin ext with
   | None -> file_block uuid b
   | Some plugin_id ->
@@ -830,34 +830,39 @@ let whiteboard_block uuid ext (b : Model.block) : t =
               [ img; overlay ]
         | None -> placeholder_static ("wbph-" ^ uuid)
       in
-      Ui_parts.pressable ~on_press:open_editor
-        (box ~key:("wb-" ^ uuid) ~style_class:"whiteboard-preview" [ body ]))
+      let preview = box ~key:("wb-" ^ uuid) ~style_class:"whiteboard-preview" [ body ] in
+      if editable then Ui_parts.pressable ~on_press:open_editor preview else preview)
 
-let content_view ?(captioned = false) uuid (b : Model.block) : t =
+let content_view ?(captioned = false) ?(editable = true) uuid (b : Model.block) : t =
   match b.Model.block_asset_type with
-  | Some ext when is_image ext -> image_block uuid b
+  | Some ext when is_image ext -> image_block ~editable uuid b
   | Some "pdf" -> pdf_block ~captioned uuid b
-  | Some ext when whiteboard_plugin ext <> None -> whiteboard_block uuid ext b
+  | Some ext when whiteboard_plugin ext <> None -> whiteboard_block ~editable uuid ext b
   | _ -> file_block ~captioned uuid b
 
 (* whole asset branch — .asset-block-wrap replaces .block-content inside
    .block-content-wrapper (cljs block.cljs asset render path). PDF and
    generic file links already show the title once; a second
    .block-title-wrap duplicated "doc" / the filename. *)
-let block_view uuid (b : Model.block) : t =
+let block_view ?(editable = true) uuid (b : Model.block) : t =
   let title_row =
     match b.Model.block_asset_type with
     | Some "pdf" -> []
     | Some ext when not (is_image ext) -> []
     | _ ->
-        [ Ui_parts.pressable
-            ~on_press:(fun _ -> Editor_actions.enter_edit uuid 0)
-            (box ~key:("abt-" ^ uuid) ~min_height:24
-               [ text ~key:("abtt-" ^ uuid) ~value:b.Model.block_title
-                   ~style_class:"block-title-wrap" [] ]) ]
+        let title =
+          box ~key:("abt-" ^ uuid) ~min_height:24
+            [ text ~key:("abtt-" ^ uuid) ~value:b.Model.block_title
+                ~style_class:"block-title-wrap" [] ]
+        in
+        [ if editable then
+            Ui_parts.pressable
+              ~on_press:(fun _ -> Editor_actions.enter_edit uuid 0)
+              title
+          else title ]
   in
   column ~key:("abw-" ^ uuid) ~style_class:"asset-block-wrap" ~grow:1.
-    ([ box ~key:("abcc-" ^ uuid) ~grow:1. [ content_view uuid b ] ] @ title_row)
+    ([ box ~key:("abcc-" ^ uuid) ~grow:1. [ content_view ~editable uuid b ] ] @ title_row)
 
 let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : t =
   let block = Decode.block_of_wire value in

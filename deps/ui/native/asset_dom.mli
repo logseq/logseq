@@ -69,8 +69,8 @@ val open_image_lightbox :
   clicked:int option -> source:string -> alt:string -> unit
 val gallery_cover :
   ?captioned:bool -> width:int -> height:int -> W.t -> Lui_elements.t
-val block_view : string -> Model.block -> Lui_elements.t
-val content_view : string -> Model.block -> Lui_elements.t
+val block_view : ?editable:bool -> string -> Model.block -> Lui_elements.t
+val content_view : ?editable:bool -> string -> Model.block -> Lui_elements.t
 val install : unit -> unit
 val delete_asset : String.t -> unit
 val local_media_source : string -> bool
