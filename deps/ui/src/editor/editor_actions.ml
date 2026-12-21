@@ -3635,6 +3635,11 @@ let splice_clipboard_text uuid text =
       Ops.schedule_save uuid (live_buffer uuid)
   | None -> ()
 
+let source_edit_block uuid =
+  match S.find uuid with
+  | Some block -> Ops.is_source_block block
+  | None -> false
+
 (* in-editor paste: when the event text matches what our copy/cut wrote,
    paste the stored trees (cljs internal paste); otherwise the external
    branch — html→markdown wins over plain text, block-shaped text
@@ -3684,26 +3689,27 @@ let paste_into_editor ~clipboard ev =
       if text <> "" then (
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ();
-        if String.trim text = "" then splice_clipboard_text e.uuid text
+        if String.trim text = "" || source_edit_block e.uuid then
+          splice_clipboard_text e.uuid text
         else
-        let text =
-          if markdown_blocks text then text
-          else if has_paragraph_break text then
-            segmented_markdown text
-          else text
-        in
-        if markdown_blocks text then
-          let replace_empty =
-            String.trim e.S.buffer = ""
-            &&
-            match S.find e.uuid with
-            | Some b -> String.trim b.Model.block_title = ""
-            | None -> false
+          let text =
+            if markdown_blocks text then text
+            else if has_paragraph_break text then
+              segmented_markdown text
+            else text
           in
-          ignore
-            (paste_markdown_blocks ~scope:e.scope e.uuid text ~replace_empty
-               ~sibling:true)
-        else splice_clipboard_text e.uuid text)
+          if markdown_blocks text then
+            let replace_empty =
+              String.trim e.S.buffer = ""
+              &&
+              match S.find e.uuid with
+              | Some b -> String.trim b.Model.block_title = ""
+              | None -> false
+            in
+            ignore
+              (paste_markdown_blocks ~scope:e.scope e.uuid text ~replace_empty
+                 ~sibling:true)
+          else splice_clipboard_text e.uuid text)
   | None, _ -> ()
 
 (* text or html → the extracted-block paste path when the clipboard is
