@@ -1,0 +1,108 @@
+name: Windows ARM64 host
+
+# Phase 2: LogseqNative.exe host build on aarch64-pc-windows. Depends on
+# the opam deps cache populated by win-arm64-native.yml (phase 1).
+# Manually triggered until the chain is validated end to end.
+
+on:
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash -eo pipefail -o igncr {0}
+
+env:
+  OCAML_VERSION: '5.5.2'
+  OPAMROOT: 'D:\opamroot'
+  OPAMSWITCH: 'arm64'
+
+jobs:
+  host:
+    runs-on: windows-11-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore Cygwin package cache
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\cygwin-packages
+          key: cygwin-packages-v1
+
+      - name: Install Cygwin
+        uses: cygwin/cygwin-install-action@v3
+        with:
+          packages: make,rsync,unzip,diffutils,patch,curl,pkgconf
+          install-dir: 'D:\cygwin'
+
+      - name: Save Cygwin package cache
+        uses: actions/cache/save@v4
+        with:
+          path: C:\cygwin-packages
+          key: cygwin-packages-v1
+
+      - name: Shim pkg-config from pkgconf
+        run: |
+          cp /usr/bin/pkgconf.exe /usr/bin/pkg-config.exe
+          /usr/bin/pkg-config --version
+
+      - name: python3 shim
+        shell: pwsh
+        run: |
+          $python = (Get-Command python.exe).Source
+          $python3 = Join-Path (Split-Path $python) 'python3.exe'
+          if (!(Test-Path $python3)) { New-Item -ItemType HardLink -Path $python3 -Target $python }
+
+      - name: Restore opam deps cache
+        id: opam-deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: D:\opamroot
+          key: win-arm64-opam-deps-${{ env.OCAML_VERSION }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh') }}
+
+      - name: Verify cached switch
+        run: |
+          opam exec --switch=arm64 -- ocamlc -version
+          opam exec --switch=arm64 -- ocamlfind query sqlite3 2>&1 | head -2 || true
+
+      - name: Build SDL3 arm64
+        run: sh .github/scripts/win-arm64-sdl3.sh
+
+      - name: Build libwebp arm64
+        run: sh .github/scripts/win-arm64-libwebp.sh
+
+      - name: Install UI dependencies
+        working-directory: deps/ui
+        env:
+          OPAMYES: '1'
+          SDL3_DIR: 'D:\sdl3-arm64'
+          LIBWEBP_DIR: 'D:\libwebp-arm64'
+        run: |
+          export PATH="/usr/bin:$PATH"
+          sdl_pkg_config_path=$(python3 ocaml_host/build.py --windows-sdl-pkg-config-path)
+          export PKG_CONFIG_PATH="$sdl_pkg_config_path:/cygdrive/d/libwebp-arm64/lib/pkgconfig"
+          sh scripts/install-opam-deps.sh 2>&1 | tail -30
+
+      - name: Build LogseqNative.exe
+        env:
+          SDL3_DIR: 'D:\sdl3-arm64'
+          LIBWEBP_DIR: 'D:\libwebp-arm64'
+        run: |
+          export PATH="/usr/bin:$PATH"
+          python deps/ui/ocaml_host/build.py --build-root "$RUNNER_TEMP/native-build" 2>&1 | tail -30
+
+      - name: Inspect host artifacts
+        run: |
+          ls deps/ui/_build/native-experimental/logseq-native/bin/ 2>/dev/null || \
+            find "$RUNNER_TEMP/native-build" -name "LogseqNative.exe" 2>/dev/null | head -2 || \
+            echo "no host binary found"
+
+      - name: Upload opam failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opam-build-logs-host
+          path: |
+            D:\opamroot\arm64\.opam-switch\build\*\log
+          if-no-files-found: ignore
+          compression-level: 0
