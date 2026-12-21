@@ -613,11 +613,12 @@ let history_editing (e : editing) =
         (match e.model.Edit_model.anchor with Some a -> Wire.Int a | None -> Wire.Nil)
     ]
 
-let history_cursor () =
+let history_cursor ?scope () =
   match editing () with
-  | Some e when not (is_draft e) -> history_editing e
+  | Some e when not (is_draft e) ->
+      history_editing (match scope with None -> e | Some scope -> {e with scope})
   | _ -> Wire.Map
-      [ Wire.Keyword "scope", Wire.String (selection_scope ())
+      [ Wire.Keyword "scope", Wire.String (Option.value scope ~default:(selection_scope ()))
       ; Wire.Keyword "selected-blocks", Wire.List
           (List.map (fun u -> Wire.Uuid u) (String_set.elements (selected ())))
       ; Wire.Keyword "selection-anchor",
