@@ -9,6 +9,14 @@ Animated GIF playback uses the distribution's GdkPixbuf GIF loader
 (`libgdk-pixbuf-2.0-0` on Debian and Ubuntu). Without it, GIFs display
 their first frame.
 
+## Omarchy themes
+
+With the system appearance selected, the native app reads Omarchy's generated
+`~/.local/state/omarchy/current/theme/colors.toml` and follows live palette
+changes, including switches between two dark themes. A manually selected
+appearance or an installed custom theme takes precedence. If no usable
+palette is present, the app uses the desktop appearance reported by SDL.
+
 ## Pasting files
 
 In a block editor, paste a copied file from a Linux file manager and

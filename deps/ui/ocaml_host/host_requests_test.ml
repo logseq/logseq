@@ -18704,3 +18704,38 @@ let () =
     ; "https://twitter.com/jack/status/20", "twitter"
     ; "https://x.com/jack/status/20", "twitter" ];
   print_endline "native media paste: OK"
+
+let () =
+  let palette mode accent = Printf.sprintf {|mode = "%s"
+background = "#1a1b26"
+foreground = "#a9b1d6"
+lighter_background = "#24283b"
+muted = "#414868"
+selection = "#292e42"
+accent = "%s"
+red = "#ff0000"
+|} mode accent in
+  let dark = palette "dark" "#7aa2f7" in
+  List.iter (fun input ->
+    check "Invalid Omarchy palettes do not override system colors" (Omarchy_theme.parse input = None))
+    ["mode = \"dark\""; palette "dark" "#zzzzzz"; palette "dark" "#fff"; dark ^ "mode = \"light\""];
+  let path = Filename.temp_file "omarchy" ".toml" in
+  let write source = Out_channel.with_open_text path (fun out -> output_string out source) in
+  let poll = Omarchy_theme.watch path in
+  write dark;
+  check "Load the initial dark palette" (poll 0. && Omarchy_theme.prefers_dark (fun () -> false));
+  let base = Ui_theme.to_service (Ui_theme.base_snapshot Ui_theme.Dark) in
+  let select = Omarchy_theme.select in
+  check "Manual and portable themes take priority"
+    (select ~system:false ~custom:false base == base && select ~system:true ~custom:true base == base);
+  let accent () = List.assoc "--ls-link-text-color"
+    (select ~system:true ~custom:false base).palette_overrides in
+  check "Use the desktop accent for links" (accent () = "#7aa2f7");
+  write (palette "dark" "#c0caf5" ^ "\n");
+  check "Refresh colors even when the appearance stays dark"
+    (not (poll 0.5) && poll 1. && accent () = "#c0caf5");
+  write (palette "light" "#1e66f5" ^ "\n");
+  check "Honor an explicit light appearance" (poll 2. && not (Omarchy_theme.prefers_dark (fun () -> true)));
+  Sys.remove path;
+  check "Return to SDL after removal" (poll 3. && Omarchy_theme.prefers_dark (fun () -> true)
+    && select ~system:true ~custom:false base == base)
