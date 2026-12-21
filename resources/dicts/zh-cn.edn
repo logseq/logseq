@@ -1081,6 +1081,7 @@
  :keymap/press-a-global-shortcut "按下新的全局快捷键"
  :keymap/press-a-shortcut "按下快捷键"
  :keymap/press-keys-to-filter "按下按键以筛选"
+ :keymap/quick-capture-shortcut-in-use "{1} 已被占用，可能有其他应用正在使用它。请在 Logseq 设置 → 快捷键中更改“全局快速添加”的快捷键。"
  :keymap/reassign "重新分配"
  :keymap/reassign-tooltip "将其快捷键重新分配给此命令"
  :keymap/reassigned-from "已从 {1} 重新分配"

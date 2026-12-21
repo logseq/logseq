@@ -938,10 +938,18 @@ CAMLprim value logseq_native_configure_capture(value name_v, value request_v) {
   SInt32 status = CFMessagePortSendRequest(port, request, NULL, 0.1, 0.1,
                                           kCFRunLoopDefaultMode, &result);
   CFRelease(port);
-  bool ok = status == kCFMessagePortSuccess && result && CFDataGetLength(result) == 1 &&
-            *CFDataGetBytePtr(result);
+  int reply = 0;
+  if (status == kCFMessagePortSuccess && result) {
+    CFIndex length = CFDataGetLength(result);
+    if (length == 1) reply = *CFDataGetBytePtr(result) != 0;
+    else if (length == sizeof(OSStatus)) {
+      OSStatus error;
+      CFDataGetBytes(result, CFRangeMake(0, length), (UInt8 *)&error);
+      if (error == eventHotKeyExistsErr) reply = 2;
+    }
+  }
   if (result) CFRelease(result);
-  return Val_int(ok);
+  return Val_int(reply);
 #else
   return Val_int(-1);
 #endif
