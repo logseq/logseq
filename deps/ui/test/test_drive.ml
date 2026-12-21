@@ -398,6 +398,37 @@ let test_block_edit () =
 
 let cmdk_items () = find_attr "data-cmdk-item" "true"
 
+let test_cmdk_restored_split search =
+  let module L = Layout_model in
+  let layout = (Layout_state.get ()).layout in
+  let saved = Runtime.signal_get layout and hash = Platform.location_hash () in
+  Fun.protect ~finally:(fun () ->
+    Runtime.signal_set layout saved;
+    Platform.set_location_hash hash) (fun () ->
+    (* A saved split can retain focus outside the only pane the tab renders. *)
+    let tab = L.of_page (L.Page "previous") in
+    let main = (L.active tab).focus in
+    let tab = L.navigate tab main (L.Page "start") in
+    let split = L.split_leaf tab main L.H (L.Page "hidden") in
+    Runtime.signal_set layout (L.navigate split (L.active split).focus (L.Page "other"));
+    Cmdk_state.dispatch_id "go/backward";
+    eqs "Back follows the visible tab history" (Runtime.nav_hash "#/page/previous")
+      (Platform.location_hash ());
+    Cmdk_state.dispatch_id "go/forward";
+    eqs "Forward follows the visible tab history" (Runtime.nav_hash "#/page/start")
+      (Platform.location_hash ());
+    Shared_scenarios_cmdk.open_palette (shared_host ());
+    let row = Wire.Map [ Wire.kw "block/uuid", Wire.Uuid "target";
+                         Wire.kw "block/title", Wire.String "Target";
+                         Wire.kw "page?", Wire.Bool true ] in
+    Cmdk_state.on_input search "Target";
+    Cmdk_state.apply_results search "Target" false [] [Cmdk_state.item_of_row row 0] 1;
+    Stub_dom.keydown ~meta:false "Enter";
+    flush ();
+    check "Enter closes search and opens the page in the visible tab"
+      (not (Cmdk_state.get search).open_
+       && Platform.location_hash () = Runtime.nav_hash "#/page/target"))
+
 let test_cmdk () =
   Shared_scenarios.palette (shared_host ());
   Shared_scenarios_cmdk.run (shared_host ());
@@ -419,9 +450,10 @@ let test_cmdk () =
   check "Opening search dismisses the property picker"
     ((Cmdk_state.get search).open_ && not (Properties_state.view_overlay_open ()));
   check "Opening search ends block editing" (Editor_state.editing () = None);
-  drive_model := previous_model;
   Cmdk_state.close search;
-  flush ()
+  flush ();
+  test_cmdk_restored_split search;
+  drive_model := previous_model
 
 (* the native host can report a shift-held keystroke with the flag
    folded into the
