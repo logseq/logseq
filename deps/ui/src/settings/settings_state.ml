@@ -43,7 +43,7 @@ let invalid_preference_warnings = Hashtbl.create 4
 let report_invalid_preference key =
   if not (Hashtbl.mem invalid_preference_warnings key) then begin
     Hashtbl.add invalid_preference_warnings key ();
-    Toast.warning (I18n.tf "settings.preference/invalid-ignored" [ key ])
+    Toast.warning_when_ready (I18n.tf "settings.preference/invalid-ignored" [ key ])
   end
 
 let ensure ctx =

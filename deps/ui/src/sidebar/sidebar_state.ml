@@ -312,7 +312,7 @@ let fraction_of_storage ~key ~default =
       match Float.of_string_opt s with
       | Some f when f > 0. && f < 1. -> f
       | _ ->
-          Toast.warning (I18n.tf "settings.preference/invalid-ignored" [ key ]);
+          Toast.warning_when_ready (I18n.tf "settings.preference/invalid-ignored" [ key ]);
           default)
   | None -> default
 
@@ -1770,7 +1770,7 @@ let init (ms : Model.t Signal.signal) : t =
                           && width <= float left_width_max ->
                        width
                    | _ ->
-                       Toast.warning
+                       Toast.warning_when_ready
                          (I18n.tf "settings.preference/invalid-ignored"
                             [ left_width_key ]);
                        left_width_default))

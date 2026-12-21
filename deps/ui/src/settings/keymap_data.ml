@@ -121,7 +121,7 @@ let invalid_shortcuts_warning_reported = ref false
 let report_invalid_preference key =
   if not !invalid_shortcuts_warning_reported then begin
     invalid_shortcuts_warning_reported := true;
-    Toast.warning (I18n.tf "settings.preference/invalid-ignored" [ key ])
+    Toast.warning_when_ready (I18n.tf "settings.preference/invalid-ignored" [ key ])
   end
 
 let parse_user_shortcuts wire =
