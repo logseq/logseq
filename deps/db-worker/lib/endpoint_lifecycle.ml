@@ -369,6 +369,7 @@ let initialize_db ~ensure_open ~before_restore args =
                  in
                  Worker_state.set_sqlite_conn repo db;
                  Common_sqlite.enable_wal ~manual_checkpoint:true db;
+                 Wal_checkpoint.enable db ~with_graph_access:Sync_state.with_graph_access;
                  (db, true)
            in
            (* cljs get-dbs opens the client-ops sqlite beside the graph
@@ -579,8 +580,7 @@ let initialize_db ~ensure_open ~before_restore args =
    state, clear the client-ops cleanup timer, drop all per-repo state.
    cljs db-core/close-db-aux! — each step is attempted independently
    and collected errors are thrown together at the end (AggregateError).
-   On browser the cljs wal-checkpoint timer has no counterpart here;
-   the OPFS pool pause/drop applies only on the pooled runtime. *)
+   The OPFS pool pause/drop applies only on the pooled runtime. *)
 let remove_file_if_present path =
   Db_worker_effect.bind (File_sys.exists path) (fun exists ->
       if not exists then Db_worker_effect.pure ()

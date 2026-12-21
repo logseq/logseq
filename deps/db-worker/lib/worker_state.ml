@@ -48,7 +48,9 @@ let drop_datascript_conn repo =
 
 let sqlite_conn_of repo kind = Hashtbl.find_opt sqlite_conns (repo, kind)
 let set_sqlite_conn_of repo kind db = Hashtbl.replace sqlite_conns (repo, kind) db
-let drop_sqlite_conn_of repo kind = Hashtbl.remove sqlite_conns (repo, kind)
+let drop_sqlite_conn_of repo kind =
+  if kind = Db then Option.iter Wal_checkpoint.disable (sqlite_conn_of repo kind);
+  Hashtbl.remove sqlite_conns (repo, kind)
 
 let sqlite_conn repo = sqlite_conn_of repo Db
 let set_sqlite_conn repo db = set_sqlite_conn_of repo Db db

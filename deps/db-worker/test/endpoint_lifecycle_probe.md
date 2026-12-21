@@ -22,8 +22,6 @@ synthetic handles. Exit status is nonzero for a failed assertion or a timeout.
 `test_worker_native.ml` also exercises invalid open, retry, and initialization
 through the native worker's Transit endpoints.
 
-The probe explicitly exits after recording all results because the existing
-Graph_store storage closure keeps a private idle checkpoint timeout alive for
-2 seconds after writes. Its interface does not expose cancellation; vector
-indexes likewise have no close operation in the current platform interface.
-These two resource-release boundaries are outside this regression's guarantees.
+The probe tracks idle WAL checkpoint timers across writes, failed opens,
+and graph close. Vector index cleanup remains outside its guarantees because
+the platform interface has no close operation for vector indexes.
