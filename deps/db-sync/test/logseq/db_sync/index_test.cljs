@@ -93,8 +93,9 @@
                        changed-ready (index/<create-graph! db "graph-1" "Graph" "owner-1" "65" false true)
                        graphs (index/<index-list db "owner-1")
                        unrelated (index/<index-list db "owner-2")]
-                 (is (= [true true false false false false false]
-                        [first-create retry other-id other-owner changed-name changed-e2ee changed-ready]))
+                 (is (= {:graph-id "graph-1" :graph-e2ee? false :graph-ready-for-use? false}
+                        first-create retry))
+                 (is (every? nil? [other-id other-owner changed-name changed-e2ee changed-ready]))
                  (is (= [{:graph-id "graph-1" :graph-name "Graph" :role "manager"
                           :graph-e2ee? false :graph-ready-for-use? false}]
                         (mapv #(select-keys % [:graph-id :graph-name :role :graph-e2ee? :graph-ready-for-use?]) graphs)))
@@ -104,6 +105,54 @@
                (p/finally (fn []
                             (.close raw)
                             (done)))))))
+
+(deftest published-and-retired-graph-reservation-retries-test
+  (async done
+    (let [raw (new node-storage/sqlite ":memory:" nil)
+          db (#'node-storage/wrap-db raw)
+          id "dc4981ed-79e8-8ff3-aa9f-2480bde4538f"
+          create #(index/<create-graph! db % "Graph" "owner" "65" false false)]
+      (-> (p/let [_ (index/<index-init! db)
+                  initial (create id)
+                  _ (index/<graph-ready-for-use-set! db id true)
+                  published (create id)
+                  _ (index/<graph-delete-metadata! db id)
+                  deleting (create id)
+                  _ (index/<graph-delete-index-entry! db id)
+                  deleted (create id)
+                  replacement (create "0e18dfba-125c-8d38-a66c-0b33705950c3")]
+            (is (false? (:graph-ready-for-use? initial)))
+            (is (= (assoc initial :graph-ready-for-use? true) published))
+            (is (nil? deleting))
+            (is (nil? deleted))
+            (is (empty? (.all (.prepare raw "select * from graph_members where graph_id = ?") id)))
+            (is (some? replacement)))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn [] (.close raw) (done)))))))
+
+(deftest partial-profile-claims-preserve-invitations-and-scope-verification-to-email-test
+  (async done
+    (let [raw (new node-storage/sqlite ":memory:" nil)
+          db (#'node-storage/wrap-db raw)
+          id (str (random-uuid))
+          email "owner@example.org"
+          profile #(js->clj (.get (.prepare raw "select email, email_verified, username from users where id = ?") id)
+                            :keywordize-keys true)]
+      (-> (p/let [_ (index/<index-init! db)
+                  _ (index/<user-upsert! db #js {"sub" id "email" email "email_verified" true "cognito:username" "owner"})
+                  _ (index/<user-upsert! db #js {:sub id})
+                  invited (index/<user-id-by-email db email)
+                  retained (profile)
+                  _ (index/<user-upsert! db #js {:sub id :email email :email_verified false})
+                  unverified (profile)
+                  _ (index/<user-upsert! db #js {:sub id :email email :email_verified true})
+                  _ (index/<user-upsert! db #js {:sub id :email "new@example.org"})]
+            (is (= id invited))
+            (is (= {:email email :email_verified 1 :username "owner"} retained))
+            (is (= 0 (:email_verified unverified)))
+            (is (= {:email "new@example.org" :email_verified nil :username "owner"} (profile))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn [] (.close raw) (done)))))))
 
 (deftest user-upsert-binds-absent-profile-claims-as-sql-null-test
   (async done

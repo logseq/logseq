@@ -158,6 +158,7 @@
                         ");"))
    (<ensure-graph-e2ee-column! db)
    (<ensure-graph-ready-for-use-column! db)
+   (common/<d1-run db "create table if not exists retired_graph_reservations (graph_id text primary key)")
    (common/<d1-run db
                    (str "create table if not exists users ("
                         "id TEXT primary key,"
@@ -437,31 +438,38 @@
   (let [now (common/now-ms)
         e2ee (graph-e2ee-bool->sql graph-e2ee?)
         ready (graph-ready-for-use-bool->sql graph-ready-for-use?)
-        match-graph "where graph_id = ? and graph_name = ? and user_id = ? and graph_e2ee = ? and graph_ready_for_use = ?"
+        ;; A snapshot may have been published since the original reservation.
+        match-graph (str "where graph_id = ? and graph_name = ? and user_id = ? and graph_e2ee = ? "
+                         "and graph_ready_for_use >= ? "
+                         "and not exists (select 1 from retired_graph_reservations r where r.graph_id = graphs.graph_id)")
         insert (.bind (.prepare db
                                 (str "insert into graphs (graph_id, graph_name, user_id, schema_version, graph_e2ee, graph_ready_for_use, created_at, updated_at) "
                                      "select ?, ?, ?, ?, ?, ?, ?, ? "
                                      "where not exists (select 1 from graphs where graph_name = ? and user_id = ?) "
+                                     "and not exists (select 1 from retired_graph_reservations where graph_id = ?) "
                                      "on conflict(graph_id) do nothing"))
-                      graph-id graph-name user-id schema-version e2ee ready now now graph-name user-id)
+                      graph-id graph-name user-id schema-version e2ee ready now now graph-name user-id graph-id)
         membership (.bind (.prepare db
                                     (str "insert into graph_members (user_id, graph_id, role, invited_by, created_at) "
                                          "select user_id, graph_id, 'manager', user_id, ? from graphs "
                                          match-graph " on conflict(user_id, graph_id) do nothing"))
                           now graph-id graph-name user-id e2ee ready)
-        lookup (.bind (.prepare db (str "select graph_id from graphs " match-graph))
+        lookup (.bind (.prepare db (str "select graph_ready_for_use from graphs " match-graph))
                       graph-id graph-name user-id e2ee ready)]
-    ;; Create the graph and its owner membership in one database transaction.
-    ;; A retry only acknowledges a matching ID and never overwrites a row.
-    (if (fn? (.-transaction db))
-      (p/resolved
-       (.transaction db
-                     (fn []
-                       (.run insert)
-                       (.run membership)
-                       (boolean (seq (.all lookup))))))
-      (p/let [results (.batch db #js [insert membership lookup])]
-        (boolean (seq (common/get-sql-rows (aget results 2))))))))
+    ;; Create the graph and owner membership atomically. Return current readiness
+    ;; so a late retry cannot mistake a published graph for an empty staging area.
+    (p/let [rows (if (fn? (.-transaction db))
+                   (.transaction db
+                                 (fn []
+                                   (.run insert)
+                                   (.run membership)
+                                   (.all lookup)))
+                   (p/let [results (.batch db #js [insert membership lookup])]
+                     (common/get-sql-rows (aget results 2))))]
+      (when-let [row (first rows)]
+        {:graph-id graph-id
+         :graph-e2ee? graph-e2ee?
+         :graph-ready-for-use? (graph-ready-for-use-sql->bool (aget row "graph_ready_for_use"))}))))
 
 (defn <graph-sync-settings
   [db graph-id]
@@ -493,6 +501,10 @@
 
 (defn <graph-delete-metadata! [db graph-id]
   (p/do!
+   ;; Block reservation retries before removing membership or resetting storage.
+   (common/<d1-run db (str "insert or ignore into retired_graph_reservations (graph_id) "
+                           "select graph_id from graphs where graph_id = ? and substr(graph_id, 15, 1) = '8'")
+                   graph-id)
    (common/<d1-run db "delete from personal_access_tokens where graph_id = ?" graph-id)
    (common/<d1-run db "delete from graph_aes_keys where graph_id = ?" graph-id)
    (common/<d1-run db "delete from graph_members where graph_id = ?" graph-id)))
@@ -523,9 +535,12 @@
                                          (str "insert into users (id, email, email_verified, username, created_at) "
                                               "values (?, ?, ?, ?, ?) "
                                               "on conflict(id) do update set "
-                                              "email = excluded.email, "
-                                              "email_verified = excluded.email_verified, "
-                                              "username = excluded.username, "
+                                              "email = coalesce(excluded.email, users.email), "
+                                              "email_verified = case "
+                                              "when excluded.email is null then users.email_verified "
+                                              "when excluded.email is not users.email then excluded.email_verified "
+                                              "else coalesce(excluded.email_verified, users.email_verified) end, "
+                                              "username = coalesce(excluded.username, users.username), "
                                               "created_at = coalesce(users.created_at, excluded.created_at)")
                                          user-id
                                          email
