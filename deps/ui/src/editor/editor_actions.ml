@@ -1266,22 +1266,18 @@ let follow_move ~scope ~destination ~original ~owner uuid =
           match row.Outliner_projection.block.block_original with
           | None -> row.scope = destination
           | Some (_, host) -> host = destination) candidates in
+        (* A move out of an embed can leave just one visible occurrence
+           under the source's sibling. Never guess between multiple copies. *)
         match target, candidates with
-        | Some row, _ when row.scope <> scope -> Some (row.scope, true)
-        | None, [row] when row.scope <> scope -> Some (row.scope, false)
+        | Some row, _ | None, [row] when row.scope <> scope -> Some row.scope
         | _ -> None) in
-      Option.iter (fun (destination, in_target) ->
+      Option.iter (fun destination ->
         match editing, S.editing () with
         | Some old, Some current when current.S.epoch == old.S.epoch
             && current.scope = scope && current.uuid = uuid ->
-            (* A selection can follow the only remaining copy. An editor
-               belongs to its container and must not jump back to the source. *)
-            if not in_target then exit_edit ~select:false
-            else begin
-              S.set (fun st -> {st with S.editing = Some {current with scope = destination};
-                selection_scope = destination});
-              request_focus uuid current.model.caret
-            end
+            S.set (fun st -> {st with S.editing = Some {current with scope = destination};
+              selection_scope = destination});
+            request_focus uuid current.model.caret
         | None, None when S.selection_scope () = scope && S.selected () == selected ->
             S.set (fun st -> {st with S.selection_scope = destination})
         | _ -> ()) moved_scope
