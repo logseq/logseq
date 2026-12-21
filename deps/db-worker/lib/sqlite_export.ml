@@ -2703,9 +2703,10 @@ let remove_uuids_if_not_ref (export_map : value) (all_ref_uuids : string list) :
               let pm = bm_of_value pab in
               let page = clean (bm_of_value (bm_get pm "page")) in
               let blocks =
-                List.map
-                  (fun b -> map_of_bm (clean (bm_of_value b)))
-                  (coll_items (bm_get pm "blocks"))
+                List.map map_of_bm
+                  (Sqlite_build.update_each_block
+                     (List.map bm_of_value (coll_items (bm_get pm "blocks")))
+                     clean)
               in
               (* walk nested block-property-value maps too *)
               let page_map =
