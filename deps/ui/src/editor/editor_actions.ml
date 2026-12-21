@@ -1287,6 +1287,21 @@ let apply_indent_outdent ~focus uuids indent =
   let parent_original, destination =
     if indent then
       match S.prev_sibling ~scope:owner original with
+(* Only predict a single run of siblings. The worker resolves physical
+   ancestry for mixed selections, which can include other copies in embeds. *)
+let indent_sibling_run ~scope = function
+  | [] -> false
+  | [_] -> true
+  | first :: _ as uuids ->
+      match S.find_siblings_in_scope ~scope first with
+      | None -> false
+      | Some (siblings, index) ->
+          let rec matches ids rows = match ids, rows with
+            | [], _ -> true
+            | id :: ids, row :: rows -> Model.block_has_uuid id row && matches ids rows
+            | _, [] -> false in
+          matches uuids (List.drop index siblings)
+
       | Some ({Model.block_link = Some _; _} as link) ->
           None, Outliner_projection.embedded_scope ~scope:owner link
       | _ -> None, owner
@@ -1307,7 +1322,7 @@ let apply_indent_outdent ~focus uuids indent =
     | Some (Wire.Bool b) -> b
     | Some _ -> failwith "Logical outdenting configuration must be boolean"
   in
-  if parent_original = None then
+  if parent_original = None && indent_sibling_run ~scope:owner uuids then
     optimistic_structure_edit (fun blocks ->
         if indent then Model.indent_in_blocks blocks uuids
         else Model.outdent_in_blocks ~logical blocks uuids);

@@ -3796,6 +3796,28 @@ let test_scoped_collapse_commands (h : host) =
         "selected collapse", "editor/collapse-block-children", false, false, true, None;
         "selected expand", "editor/expand-block-children", false, true, false, None ]
 
+let test_indent_selected_descendant (h : host) =
+  let* () = settle h 40 in
+  let first = Test_check.block "first" "First" in
+  let last = Test_check.block "last" "Last" in
+  let parent = Test_check.block ~children:[first; last] "parent" "Parent" in
+  stage_page h [Test_check.block "target" "Target"; parent];
+  install_worker ~repo:h.repo h;
+  reset_editor ();
+  A.select_single_in ~scope:"main" "parent";
+  S.set (fun st -> {st with S.selected = S.String_set.add "last" st.S.selected});
+  A.indent_or_outdent ~indent:true;
+  check "Indenting a parent and its selected descendant leaves ancestry to the worker"
+    (match (Option.get !Runtime.current_page).Model.page_blocks with
+     | [_; current] -> current = parent
+     | _ -> false);
+  let* () = settle h 40 in
+  check "The worker receives the entire selection in document order"
+    (List.mem (Ops.indent_outdent ~logical:false ["parent"; "last"] true) !ops);
+  A.clear_selection ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_scoped_indent_target (h : host) =
   let* () = settle h 40 in
   let main = Test_check.block "main-parent" "main" in
@@ -5090,6 +5112,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   test_selection_direction h;
   let* () = test_selected_open h in
   let* () = test_scoped_collapse_commands h in
+  let* () = test_indent_selected_descendant h in
   let* () = test_scoped_indent_target h in
   let* () = test_move_block_chord h in
   let* () = test_platform_delete h in
