@@ -872,7 +872,10 @@ let read_and_copy_asset ~(asset_ids : string list ref) (file : BM.t)
 let get_file_stat_of_dir (dir : string) (path : string)
     : File_sys.file_stat option Eff.t =
   let abs =
-    if Gp_node_path.is_absolute path then path
+    if
+      Gp_node_path.is_absolute path
+      || (Sys.win32 && Gp.windows_drive_path (Some path))
+    then path
     else Common_path.path_join dir [ path ]
   in
   Eff.pure
@@ -2495,6 +2498,12 @@ let write_linked_pdf_annotation_graph (graph_dir : string)
 let uri_encode_spaces s =
   Common_util.str_replace_all s " " "%20"
 
+let canonical_file_uri_of_path path =
+  let path = String.map (fun c -> if c = '\\' then '/' else c) path in
+  let encoded = uri_encode_spaces path in
+  if Gp.windows_drive_path (Some path) then "file:///" ^ encoded
+  else "file://" ^ encoded
+
 let test_import_linked_file_pdf_annotations () =
   let annotation_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" in
   let area_annotation_id = "cccccccc-cccc-cccc-cccc-cccccccccccc" in
@@ -2502,7 +2511,7 @@ let test_import_linked_file_pdf_annotations () =
   let external_pdf_path = Filename.concat dir "external/Linked Paper.pdf" in
   let graph_dir = Filename.concat dir "graph" in
   let area_image_stamp = "area-stamp" in
-  let encoded_pdf_uri = "file://" ^ uri_encode_spaces external_pdf_path in
+  let encoded_pdf_uri = canonical_file_uri_of_path external_pdf_path in
   ignore (await (File_sys.mkdir_p (Filename.dirname external_pdf_path)));
   await (File_sys.write_text external_pdf_path "pdf");
   ignore
@@ -2577,7 +2586,7 @@ let test_import_linked_file_pdf_annotations_with_uppercase_extension () =
   let dir = Filename.temp_dir "logseq-graph-parser-test-" "" in
   let external_pdf_path = Filename.concat dir "external/Linked Paper.PDF" in
   let graph_dir = Filename.concat dir "graph" in
-  let encoded_pdf_uri = "file://" ^ uri_encode_spaces external_pdf_path in
+  let encoded_pdf_uri = canonical_file_uri_of_path external_pdf_path in
   ignore (await (File_sys.mkdir_p (Filename.dirname external_pdf_path)));
   await (File_sys.write_text external_pdf_path "pdf");
   ignore
@@ -2633,7 +2642,7 @@ let test_import_linked_pdf_annotations_with_missing_attributes_without_log_fn ()
   let dir = Filename.temp_dir "logseq-graph-parser-test-" "" in
   let external_pdf_path = Filename.concat dir "external/Sparse Paper.pdf" in
   let graph_dir = Filename.concat dir "graph" in
-  let encoded_pdf_uri = "file://" ^ uri_encode_spaces external_pdf_path in
+  let encoded_pdf_uri = canonical_file_uri_of_path external_pdf_path in
   ignore (await (File_sys.mkdir_p (Filename.dirname external_pdf_path)));
   await (File_sys.write_text external_pdf_path "pdf");
   ignore
