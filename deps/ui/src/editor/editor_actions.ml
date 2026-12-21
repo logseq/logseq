@@ -3685,11 +3685,15 @@ let paste_into_editor ~clipboard ev =
   | Some e, _ ->
       (* external paste while editing (no stored trees, or the event
          text differs from what our copy wrote) *)
-      let text = paste_editor_text e.S.model ~text:clip_text ~html:clip_html in
+      let source_edit = source_edit_block e.uuid in
+      let text =
+        if source_edit then normalize_clipboard_newlines clip_text
+        else paste_editor_text e.S.model ~text:clip_text ~html:clip_html
+      in
       if text <> "" then (
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ();
-        if String.trim text = "" || source_edit_block e.uuid then
+        if String.trim text = "" || source_edit then
           splice_clipboard_text e.uuid text
         else
           let text =

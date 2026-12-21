@@ -960,9 +960,9 @@ let test_editor_paste_source_block () =
   let ev = key_event "" in
   Editor_actions.paste_into_editor ~clipboard:None
     { ev with Ui_services.clipboard_get =
-        (function "text/plain" -> "- pasted" | _ -> "") };
-  check "Markdown-shaped paste inside a source block stays source text"
-    (Editor_actions.live_buffer "b1" = "$x$- pasted");
+        (function "text/plain" -> "root\n\tchild" | _ -> "") };
+  check "Paste inside a source block keeps the copied source text"
+    (Editor_actions.live_buffer "b1" = "$x$root\n\tchild");
   clear_editing ()
 
 let test_editor_paste_newline_normalization () =
