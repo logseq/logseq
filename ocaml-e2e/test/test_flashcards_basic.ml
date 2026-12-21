@@ -13,17 +13,26 @@ let open_flashcards env =
       Pw.wait_for env ".flashcards-nav"
     else Js.Promise.resolve ()
   in
-  let* _ =
-    Pw.eval_js_arg env
-      "selector => document.querySelector(selector)?.click()"
-      ".flashcards-nav a"
+  let* (ready : bool) =
+    Pw.eval_js env
+      {|new Promise(resolve => {
+          const observer = new MutationObserver(() => {
+            const modal = document.querySelector('#cards-modal');
+            if (!modal) return;
+            observer.disconnect();
+            resolve(modal.querySelector('[role="combobox"]')?.innerText === 'All cards'
+              && /\d+\/\d+/.test(modal.innerText) && !!modal.querySelector('#card-answers'));
+          });
+          observer.observe(document.body, {subtree: true, childList: true});
+          document.querySelector('.flashcards-nav button').click();
+        })|}
   in
+  Fest.equal ready true Fest.expect;
   E2e_assert.is_visible env "#cards-modal"
 
 let select_cards_option env label =
   let* () = Pw.click env "#cards-modal [role='combobox']" in
-  Pw.click_l
-    (Ls_locator.filter env ~has_text:label "[role='option']")
+  Pw.click_l (Pw.get_by_role env ~name:label "option")
 
 let click_flashcards_plus env = Pw.click env "#ls-cards-add"
 
@@ -114,14 +123,13 @@ let assert_card_tag_suggestions env query enabled =
   in
   let* () = Util.move_cursor_to_end env in
   let* () = Util.press_seq ~delay:20. env (" #" ^ query) in
-  let* _ =
-    E2e_assert.is_visible_l
-      (Ls_locator.filter env "#ui__ac a.menu-link span" ~has_text:"Card sample")
-  in
+  let sample = Ls_locator.filter env "#ui__ac a.menu-link" ~has_text:"Card sample" in
+  let* _ = E2e_assert.is_visible_l sample in
   let* card_visible = exact_menu_option_visible env "Card" in
   let* cards_visible = exact_menu_option_visible env "Cards" in
   Fest.equal card_visible enabled Fest.expect;
   Fest.equal cards_visible enabled Fest.expect;
+  let* () = Pw.click_l sample in
   Util.double_esc env
 
 let flashcards_feature_flag_body env =
@@ -219,7 +227,7 @@ let () =
     let* _ =
       E2e_assert.is_visible_l
         (Ls_locator.filter env ~has_text:"1/1"
-           "#cards-modal .text-sm.opacity-50")
+           "#cards-modal .ls-desc")
     in
     let* () = select_cards_option env "Cards B" in
     let* _ =
@@ -234,13 +242,13 @@ let () =
     let* _ =
       E2e_assert.is_visible_l
         (Ls_locator.filter env ~has_text:"1/1"
-           "#cards-modal .text-sm.opacity-50")
+           "#cards-modal .ls-desc")
     in
     let* () = select_cards_option env "All cards" in
     let* _ =
       E2e_assert.is_visible_l
         (Ls_locator.filter env ~has_text:"1/2"
-           "#cards-modal .text-sm.opacity-50")
+           "#cards-modal .ls-desc")
     in
     Fixtures.validate_graph env)
 
@@ -306,6 +314,6 @@ let () =
     let* _ =
       E2e_assert.is_visible_l
         (Ls_locator.filter env ~has_text:"1/1"
-           "#cards-modal .text-sm.opacity-50")
+           "#cards-modal .ls-desc")
     in
     Fixtures.validate_graph env)
