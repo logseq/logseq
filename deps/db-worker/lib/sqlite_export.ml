@@ -3365,6 +3365,68 @@ let update_existing_properties (db : db)
       | None -> (k, v))
     properties
 
+let rec collect_recursive_block_uuids acc (bm : BM.t) : SSet.t =
+  List.fold_left
+    (fun acc child ->
+      if is_map child then
+        let child_bm = bm_of_value child in
+        let acc =
+          match bm_get_opt child_bm "block/uuid" with
+          | Some (Uuid u) | Some (String u) -> SSet.add u acc
+          | _ -> acc
+        in
+        collect_recursive_block_uuids acc child_bm
+      else acc)
+    acc
+    (coll_items (bm_get bm "build/children"))
+
+let recursive_block_uuids (export_map : value) : SSet.t =
+  match bm_get_opt (bm_of_value export_map) k_block with
+  | Some block when is_map block ->
+      collect_recursive_block_uuids SSet.empty (bm_of_value block)
+  | _ -> SSet.empty
+
+let remap_block_uuid_references (replacements : (string * string) list)
+    (export_map : value) : value =
+  let remapped = Hashtbl.create 16 in
+  List.iter (fun (u, nu) -> Hashtbl.replace remapped u nu) replacements;
+  if replacements = [] then export_map
+  else
+    postwalk
+      (fun v ->
+        match v with
+        | Vector [ Keyword "block/uuid"; Uuid u ]
+        | Vector [ Keyword "block/uuid"; String u ] -> (
+            match Hashtbl.find_opt remapped u with
+            | Some nu -> uuid_vec nu
+            | None -> v)
+        | Vector [ Keyword "block/title"; String s ] ->
+            let s' =
+              List.fold_left
+                (fun acc (u, nu) -> Common_util.str_replace_all acc u nu)
+                s replacements
+            in
+            if s' = s then v else Vector [ Keyword "block/title"; String s' ]
+        | _ -> v)
+      export_map
+
+(* Recursive descendants belong to the copied structure. When their UUIDs
+   already exist in the destination graph, copy them under fresh UUIDs instead
+   of reparenting the source blocks; rewrite references inside the export to
+   point at those copies. *)
+let remap_existing_recursive_blocks (db : db) (export_map : value)
+    (uuids : SSet.t) : value =
+  let replacements =
+    SSet.fold
+      (fun u acc ->
+        match entity db (Lookup_ref ("block/uuid", Uuid u)) with
+        | Some ent when not (is_page_e ent) ->
+            (u, Common_uuid.new_block_id ()) :: acc
+        | _ -> acc)
+      uuids []
+  in
+  remap_block_uuid_references replacements export_map
+
 (* cljs check-for-existing-entities *)
 let check_for_existing_entities (db : db) (export_map : value)
     (import_options : export_options) ~(preserve_existing_blocks : bool)
@@ -3648,6 +3710,13 @@ let build_import (export_map : value) (db : db) (current_block : entity option) 
       match bm_get_opt mm k_block, current_block with
       | Some b, Some _ when truthy b -> true
       | _ -> false
+    in
+    let recursive_uuids =
+      if block_import then recursive_block_uuids export_map else SSet.empty
+    in
+    let export_map =
+      if block_import then remap_existing_recursive_blocks db export_map recursive_uuids
+      else export_map
     in
     let export_map =
       match bm_get_opt mm k_block, current_block with
