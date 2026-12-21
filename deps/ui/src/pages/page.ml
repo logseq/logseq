@@ -1340,14 +1340,7 @@ let library_page_picker ~repo ~library_uuid ~anchor ~close =
         Js.Promise.resolve (List.filter_map (fun result ->
           match Wire.map_get_uuid result "block/uuid", Wire.map_get_string result "block/title" with
           | Some uuid, Some title ->
-              let path = Option.map (fun path ->
-                match Wire.get result "block.temp/breadcrumb-ref-titles" with
-                | Some (Wire.Map entries) ->
-                    let refs = List.filter_map (function
-                      | Wire.Uuid id, Wire.String name -> Some (id, name)
-                      | _ -> None) entries in
-                    Title_refs.rewrite_page_refs path refs
-                | _ -> path) (Cmdk_state.breadcrumb_of result) in
+              let path = Cmdk_state.breadcrumb_of result in
               let label = match path with None -> title | Some parent -> parent ^ " / " ^ title in
               Some (Properties_select.item ~key:uuid ?detail:path title (toggle uuid label))
           | _ -> None) (Wire.elems results)) in

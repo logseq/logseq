@@ -36,6 +36,7 @@ type icon_choice =
   | Icon_tabler of string * string option
 type t = {
   publishing : unit -> bool;
+  breadcrumb_titles : refs:Wire.t option -> Wire.t -> string list;
   is_mac : unit -> bool;
   matches_shortcut : string -> key_ev -> bool;
   dev_build : unit -> bool;

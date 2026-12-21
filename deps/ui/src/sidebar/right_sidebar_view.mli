@@ -3,7 +3,7 @@ module P = Lui_protocol
 val topbar_btn : string -> string -> (unit -> unit) -> Lui_elements.t
 val item_title :
   ?search:Cmdk_view.sidebar_instance ->
-  Sidebar_state.item -> [< `general ] Lui_elements.el
+  Sidebar_state.item -> Lui_elements.t
 val help_trigger : on_press:(unit -> unit) -> unit -> Lui_elements.t
 val help_menu :
   close:(unit -> unit) ->

@@ -2197,7 +2197,7 @@ let test_toggle_contents_and_clear () =
     Runtime.send Action.Toggle_right_sidebar;
   let contents : Sidebar_state.item =
     { key = "contents"; kind = "contents"; uuid = None; title = "Contents"
-    ; icon = None; breadcrumb = []; blocks = []; linked_refs = []
+    ; icon = None; breadcrumb = []; breadcrumb_watch = ([], false); blocks = []; linked_refs = []
     ; page = None; props_collapsed = true; collapsed = false; page_ref = None }
   in
   Signal.set sidebar.items [ contents ];

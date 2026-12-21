@@ -1871,6 +1871,26 @@ let test_cmdk_rows () =
   in
   eqs "breadcrumb joined" "P / C"
     (Option.value (Cmdk_state.breadcrumb_of crumb) ~default:"");
+  let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" in
+  let ancestors = Wire.Array
+      [wmap ["block/title", Wire.String {js|旅行|js}];
+       wmap ["block/title", Wire.String ({js|서울 [[“東京”]] [[|js} ^ id ^ "]]")]] in
+  let refs = Wire.Map [Wire.Uuid id, Wire.String {js|京都|js}] in
+  let result = wmap ["block.temp/breadcrumb", ancestors;
+                     "block.temp/breadcrumb-ref-titles", refs] in
+  eqs "search shows resolved page titles in multilingual paths"
+    {js|旅行 / 서울 [[“東京”]] [[京都]]|js}
+    (Option.get (Cmdk_state.breadcrumb_of result));
+  let leaf = "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee" in
+  let nested entries = Title_refs.breadcrumb_titles ~refs:(Some (Wire.Map entries))
+      (Wire.Array [wmap ["block/title", Wire.String ("[[" ^ id ^ "]]")]]) in
+  let outer = Wire.Uuid id, Wire.String ("[[" ^ leaf ^ "]] bar") in
+  let inner = Wire.Uuid leaf, Wire.String "foo" in
+  List.iter (fun refs ->
+    check "nested breadcrumbs are independent of reference map order"
+      (nested refs = ["[[[[foo]] bar]]"])) [[inner; outer]; [outer; inner]];
+  check "cyclic breadcrumb references stop at the repeated target"
+    (nested [Wire.Uuid id, Wire.String ("[[" ^ id ^ "]]")] = ["[[[[" ^ id ^ "]]]]"]);
   check "breadcrumb absent"
     (Cmdk_state.breadcrumb_of (wmap []) = None);
   let row =
@@ -4635,13 +4655,16 @@ let test_sidebar_state () =
   eqs "page_key dbid" "d:5"
     (Sidebar_state.page_key
        { p with Model.page_uuid = None; page_db_id = Some 5 });
-  check "breadcrumb_titles"
+  let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" in
+  check "sidebar resolves page references and preserves unknown references"
     (Sidebar_state.breadcrumb_titles
-       (Wire.List
-          [ wmap [ "block/title", Wire.String "T1" ]
-          ; wmap [ "block/name", Wire.String "n2" ]
-          ; Wire.Int 3 ])
-     = [ "T1"; "n2" ]);
+       (wmap ["ancestors", Wire.Array
+          [wmap ["block/title", Wire.String "T1"];
+           wmap ["block/name", Wire.String "n2"];
+           wmap ["block/title", Wire.String ({js|서울 [[|js} ^ id ^ "]] [[unknown]]")];
+           Wire.Int 3];
+         "ref-titles", Wire.Map [Wire.Uuid id, Wire.String {js|京都|js}]])
+     = ["T1"; "n2"; {js|서울 [[京都]] [[unknown]]|js}]);
   check "is_page_entity class"
     (Sidebar_state.is_page_entity
        (wmap

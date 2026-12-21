@@ -142,7 +142,7 @@ let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
              uuid = None;
              title = q;
              icon = Some (Node_icon.tabler ~color:"gray" "search");
-             breadcrumb = [];
+             breadcrumb = []; breadcrumb_watch = ([], false);
              blocks = [];
              linked_refs = [];
              page = None;
