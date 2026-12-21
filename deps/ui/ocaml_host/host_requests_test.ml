@@ -18734,3 +18734,38 @@ red = "#ff0000"
   Sys.remove path;
   check "Return to SDL after removal" (poll 3. && Omarchy_theme.prefers_dark (fun () -> true)
     && select ~system:true ~custom:false base == base)
+
+let () =
+  let generated background = Printf.sprintf {|accent = "#3366ff"
+selection = "#eeeeee"
+background = "%s"
+foreground = "#eeeeee"
+color0 = "#222222"
+color8 = "#888888"
+|} background in
+  let dark = generated "#101010" in
+  let palette = Option.get (Omarchy_theme.parse dark) in
+  let color key = List.assoc key (Ui_theme.to_service palette).palette_overrides in
+  check "Import an Alacritty-generated Omarchy palette"
+    (palette.mode = Ui_theme.Dark && color "--ls-secondary-background-color" = "#222222"
+     && color "--ls-border-color" = "#888888" && color "--ls-selection-text-color" = "#101010");
+  check "Infer light appearance from the background"
+    ((Option.get (Omarchy_theme.parse (generated "#fefefe"))).mode = Ui_theme.Light);
+  check "Reject invalid named fields even when indexed colors are present"
+    (Omarchy_theme.parse (dark ^ "muted = \"#bad\"") = None);
+  let dir = Filename.temp_dir "omarchy" "" in
+  let path = Filename.concat dir "colors.toml" and marker = Filename.concat dir "light.mode" in
+  Fun.protect ~finally:(fun () ->
+    List.iter (fun file -> if Sys.file_exists file then Sys.remove file) [path; marker];
+    Unix.rmdir dir) (fun () ->
+    let poll = Omarchy_theme.watch path in
+    let write source = Out_channel.with_open_text path (fun out -> output_string out source) in
+    write dark;
+    check "Start without an appearance marker" (poll 0. && Omarchy_theme.prefers_dark (fun () -> false));
+    Out_channel.with_open_text marker ignore;
+    check "Notice a marker added without changing the colors"
+      (poll 1. && not (Omarchy_theme.prefers_dark (fun () -> true)));
+    write (dark ^ "mode = \"dark\"");
+    check "Explicit mode takes priority over light.mode" (poll 2. && Omarchy_theme.prefers_dark (fun () -> false));
+    Sys.remove path;
+    ignore (poll 3.))
