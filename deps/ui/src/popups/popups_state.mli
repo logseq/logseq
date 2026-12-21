@@ -116,7 +116,7 @@ type preview_content = {
   pc_blocks : Model.block list;
   pc_ref_counts : (string * int) list option;
 }
-type pv = { pv_x : float; pv_y : float; pv_content : preview_content; }
+type pv = { pv_rect : float * float * float * float; pv_content : preview_content; }
 type view = { ac : ac option; cm : cm option; pv : pv option; }
 type tag_choice = {
   label : string;

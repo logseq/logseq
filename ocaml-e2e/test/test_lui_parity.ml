@@ -44,6 +44,11 @@ let t name body =
           let* _ = E2e_assert.graph_loaded env in
           body env))
 
+external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
+  "setViewportSize" [@@mel.send]
+external expect_in_viewport : Playwright.assertion -> 'a Js.t -> unit Js.Promise.t =
+  "toBeInViewport" [@@mel.send]
+
 type pdf_bytes
 external print_pdf : Playwright.page -> pdf_bytes Js.Promise.t = "pdf" [@@mel.send]
 external encode : pdf_bytes -> string -> string = "toString" [@@mel.send]
@@ -180,11 +185,21 @@ let () =
       let* _ = append env source ("See [[" ^ name ^ "]] here") in
       let* () = visit env target in
       let heading = Pw.q env (Printf.sprintf ".references a.page-ref[data-uuid='%s']" (uuid source)) in
-      let* () = Pw.hover_l heading in
-      let* () = E2e_assert.is_visible_l
-          (Ls_locator.filter env ".ls-preview-popup" ~has_text:"Only on the source page") in
-      let* () = Pw.hover_l (Pw.q env "[data-testid='page title']") in
-      E2e_assert.have_count env ".ls-preview-popup" 0);
+      let page = Env.page env in
+      let check_preview () =
+        let* () = Pw.hover_l heading in
+        let block = Playwright.locator_get_by_text ~exact:true
+            (Pw.q env ".ls-preview-popup") "Only on the source page" in
+        let* () = expect_in_viewport (Playwright.expect block) [%mel.obj { ratio = 1. }] in
+        let* () = Playwright.mouse_move (Playwright.page_mouse page) 0. 0. in
+        E2e_assert.have_count env ".ls-preview-popup" 0
+      in
+      let* () = check_preview () in
+      let* bounds = Playwright.bounding_box heading in
+      let box = Option.get (Js.Nullable.toOption bounds) in
+      let height = int_of_float (ceil (Playwright.box_y box +. Playwright.box_height box)) + 6 in
+      let* () = set_viewport_size page [%mel.obj { width = 1280; height }] in
+      check_preview ());
 
   t "page-self-mentions-are-excluded-from-references" (fun env ->
       let* page = create_page env "self-ref-page" in
