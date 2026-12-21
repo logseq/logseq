@@ -278,6 +278,9 @@ let wait_overlays_closed env =
   loop 10
 
 let rec search ?(tries = 3) env text =
+  (* The outgoing dialog stays visible during its exit animation. Wait for
+     it to unmount before deciding whether to reuse the search input. *)
+  let* () = Pw.wait_for_hidden env ".ls-dialog-cmdk[inert]" in
   let* already = Pw.visible env ".cp__cmdk-search-input" in
   let open_step () =
     let* opened = cmdk_open env in
