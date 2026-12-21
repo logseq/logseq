@@ -964,22 +964,26 @@ let choices_pane_view m hover ~close_menu : t =
           let existing_titles = Keys.of_list (List.map D.ref_title choices) in
           let candidates' = List.filter_map (fun entry ->
             match D.getf entry "label", Option.bind (D.getf entry "value") D.entity_uuid_of with
+            | Some W.Nil, _ -> None
             | Some value, Some uuid ->
                 let label = D.value_display value in
-                if String.trim label <> ""
-                   && not (Keys.mem uuid existing_ids || Keys.mem label existing_titles)
-                then Some (label, uuid) else None
+                if Keys.mem uuid existing_ids || Keys.mem label existing_titles then None
+                else Some (value, uuid)
             | _ -> None) (W.elems values) in
           Runtime.signal_set candidates (Some candidates'));
         Js.Promise.resolve ());
       reactive (function
         | None -> column []
-        | Some [] -> column [edit_choice_view m hover (W.Map []) ~close ~refresh]
+        (* A blank text block is a held value, unlike a nil placeholder. Include
+           it in a conversion, but leave the first-choice form available when
+           there are no named values. *)
+        | Some values when List.for_all (fun (value, _) -> D.value_empty_p value) values ->
+            column [edit_choice_view m hover (W.Map []) ~close ~refresh]
         | Some values ->
             column ~gap:8 ~padding:8
               [ text ~value:(I18n.t "property/existing-values") []
               ; scroll ~max_height:220
-                  [ column ~gap:4 (List.map (fun (label, _) -> text ~value:label []) values) ]
+                  [ column ~gap:4 (List.map (fun (value, _) -> text ~value:(D.choice_label value) []) values) ]
               ; row ~main:`end_
                   [ Ui_components.button ~variant:`primary ~text:(I18n.t "property/add-choices")
                       ~on_press:(fun _ ->

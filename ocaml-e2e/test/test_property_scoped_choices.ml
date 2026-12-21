@@ -250,3 +250,23 @@ let () =
     let* () = E2e_assert.is_visible_l (Util.get_by_text env "Show hidden choices" true) in
     let* () = E2e_assert.have_count env "[data-choice-id]:has-text('Local')" 0 in
     Fixtures.validate_graph env)
+
+let () =
+  test "convert-blank-and-named-text-together" (fun env ->
+    let property_name = "connection" in
+    let* () = seed_property env property_name "" in
+    let* page = Ls_page.get_page_name env in
+    let* _ = Api.ls_api_call env "editor.insertBlock"
+        [| Api.str page; Api.str "Monitor";
+           Api.obj ["properties", Api.obj [property_name, Api.str "Wired"]] |] in
+    let* () = E2e_assert.have_count env ".property-k:visible:has-text('connection')" 2 in
+    let* () = open_choices_pane env property_name in
+    let* () = Pw.click_l (Util.get_by_text env "Add choice" true) in
+    let* _ = E2e_assert.is_visible env "[role=dialog] :text-is('Empty')" in
+    let* _ = E2e_assert.is_visible env "[role=dialog] :text-is('Wired')" in
+    let* () = Pw.click_l (Util.get_by_text env "Add choices" true) in
+    let* () = Pw.wait_for_hidden env "[role=menuitem]:has-text('Available choices')" in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* () = E2e_assert.have_count env ".bottom-properties-pills-strip .pv-closed-value:has-text('Empty')" 1 in
+    let* () = E2e_assert.have_count env ".bottom-properties-pills-strip .pv-closed-value:has-text('Wired')" 1 in
+    Fixtures.validate_graph env)
