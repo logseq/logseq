@@ -25,12 +25,22 @@ let assert_entry_owner () =
   if !entry_owner <> Some (Thread.id (Thread.self ())) then
     invalid_arg "UI services require ownership of the application entry"
 
-let with_entry_lock f =
-  Mutex.lock entry_lock;
+let with_held_entry_lock f =
   entry_owner := Some (Thread.id (Thread.self ()));
   match f () with
   | x -> entry_owner := None; Mutex.unlock entry_lock; x
   | exception e -> entry_owner := None; Mutex.unlock entry_lock; raise e
+
+let with_entry_lock f =
+  Mutex.lock entry_lock;
+  with_held_entry_lock f
+
+(* Test-control state reads must not freeze the frame loop behind an
+   in-flight app pump: report the request as pending until the entry lock
+   is available instead of blocking the loop on it. *)
+let try_with_entry_lock f =
+  if Mutex.try_lock entry_lock then Some (with_held_entry_lock f)
+  else None
 
 (* Keyboard input is synchronous while pointer and other platform events
    use the host mailbox. Drain that mailbox inside the same serialized

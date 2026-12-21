@@ -7380,9 +7380,12 @@ let () =
         Some (tree store ~visible_rect:visible_rect_in_viewport
           ~focused:(Ui.focused ui) ~frame:!frame target visible)
     | State ->
-        Native_embed.with_entry_lock (fun () ->
-          let app = Option.get !Native_embed.current_app in
-          Some (state (Lui_app.model app) ~route:(Router.route_path ()) ~frame:!frame))
+        (match Native_embed.try_with_entry_lock (fun () ->
+           Option.map (fun app ->
+             state (Lui_app.model app) ~route:(Router.route_path ()) ~frame:!frame)
+             !Native_embed.current_app) with
+         | Some result -> result
+         | None -> None)
     | Click (target, mouse_button, modifiers) ->
         let matching = Lui_store.preorder store |> List.filter_map (fun id ->
           if matches store target id then

@@ -281,7 +281,7 @@ let tick server ~now ~run =
                 let cmd = parse (Buffer.contents buffer) in
                 let timeout = match cmd with
                   | Wait (_, _, timeout) -> timeout
-                  | Invoke _ -> 10.
+                  | State | Invoke _ -> 10.
                   | Drag (_, _, _, _, steps, hold_ms, _) ->
                       (* press hold + one move per frame at the fastest paint
                          cadence, plus slack for a busy host *)
