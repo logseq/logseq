@@ -287,6 +287,13 @@ let fetch_props (state : V.vstate) ~reload ~fresh ~on_error f =
         f all_props
       end)
 
+let ensure_builder_properties inst =
+  let state = V.get inst in
+  if not state.V.props_loaded && not state.V.is_advanced then
+    fetch_props state ~reload:false ~fresh:(V.current_context ())
+      ~on_error:(fun () -> Toast.error (I.t "query/error"))
+      (fun all_props -> V.update inst (fun s -> { s with V.all_props; props_loaded = true }))
+
 let toggle_query_settings inst =
   let opening = not (V.get inst).V.query_editor_open in
   V.update inst (fun s -> { s with V.query_editor_open = opening });
@@ -294,11 +301,7 @@ let toggle_query_settings inst =
     (* A folded query has no result view to load its value block. *)
     if not (V.get inst).V.query_has_settings && not (Views_query.has_results_owner inst) then
       Views_query.refresh_block inst (fun () -> ());
-    let state = V.get inst in
-    if not state.V.props_loaded && not state.V.is_advanced then
-      fetch_props state ~reload:false ~fresh:(V.current_context ())
-        ~on_error:(fun () -> Toast.error (I.t "query/error"))
-        (fun all_props -> V.update inst (fun s -> { s with V.all_props; props_loaded = true }))
+    ensure_builder_properties inst
   end
 
 let query_setting_el inst (s : V.vstate) : t =
@@ -329,6 +332,12 @@ let query_builder_el inst ~active (s : V.vstate) : t =
   | Ok _ when s.V.query_editor_open -> untitled
   | Error _ -> D.nothing
   | Ok _ ->
+      let rec needs_properties = function
+        | Views_builder.CItem (("task" | "priority" | "property" | "private-property"), _) -> true
+        | Views_builder.COp (_, children) -> List.exists needs_properties children
+        | _ -> false in
+      if not s.V.props_loaded && not s.V.loading && needs_properties !tree then
+        ensure_builder_properties inst;
       row ~key:"query-builder-header" ~style_class:"block-head-wrap"
         ~cross:`center ~gap:4 ~min_width:0 ~flex_wrap:`wrap
         [ Views_builder.builder_el inst ~tree ~active:current ]
@@ -1834,6 +1843,7 @@ let query_title_on_page ~page_title ~block_uuid ~(title : t option) : t =
        | None -> reactive ~equal:(fun a b ->
            a.V.query_builder_revision = b.V.query_builder_revision
            && a.V.query_editor_open = b.V.query_editor_open
+           && a.V.props_loaded = b.V.props_loaded
            && body_eq a b)
            (query_builder_el inst ~active)
            (sig_of inst))

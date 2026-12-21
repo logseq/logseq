@@ -33,7 +33,7 @@ type editor =
   ; active : unit -> bool
   ; ref_title : string -> string option
   ; property_title : string -> string option
-  ; task_label : string -> string
+  ; choice : string -> string -> W.t option
   ; remember_ref : string -> string -> unit
   ; save : clause -> unit
   }
@@ -282,39 +282,86 @@ let strip_ref s =
 (* stored sources keep [[uuid]] id-refs; display the page title like
    cljs' (page-title (second clause)) via the refs table refresh_block
    collects from the query value block *)
-let disp_args inst args =
-  List.map
-    (fun a ->
-      let d = strip_ref a.a_disp in
-      match inst.ref_title d with
-      | Some t -> t
-      | None -> d)
-    args
+let disp_arg inst a =
+  let d = strip_ref a.a_disp in
+  Option.value (inst.ref_title d) ~default:d
 
-let task_labels properties =
-  let labels = lazy (
-    let labels = Hashtbl.create 8 in
-    Option.bind (Hashtbl.find_opt properties "logseq.property/status")
-      (fun property -> W.get property "property/closed-values")
-    |> Option.iter (fun choices ->
-         List.iter (fun choice ->
-           Option.iter (fun title ->
-             Hashtbl.replace labels title (Properties_data.ref_title choice))
-             (W.map_get_string choice "block/title"))
-           (W.elems choices));
-    labels)
-  in
-  fun title -> Option.value ~default:title (Hashtbl.find_opt (Lazy.force labels) title)
+let closed_filters =
+  [ "task", "logseq.property/status"; "priority", "logseq.property/priority" ]
+
+let choice properties ident title =
+  Option.bind (Hashtbl.find_opt properties ident) (fun property ->
+    Option.bind (W.get property "property/closed-values") (fun values ->
+      List.find_opt (fun cv -> W.map_get_string cv "block/title" = Some title) (W.elems values)))
+
+let choice_label inst ident value =
+  match inst.choice ident value with
+  | Some cv -> Properties_data.ref_title cv
+  | None -> value
+
+let icon_color = function
+  | `app id -> (match id with
+      | "circle-check" -> Some "var(--rx-green-11)"
+      | "flag" | "priority-lvl-high" -> Some "var(--rx-orange-11)"
+      | "priority-lvl-urgent" -> Some "var(--rx-red-11)"
+      | "priority-lvl-medium" -> Some "var(--rx-yellow-11)"
+      | "priority-lvl-low" | "link" -> Some "var(--rx-blue-11)"
+      | "tag" | "hash" -> Some "var(--rx-violet-11)"
+      | "adjustments-horizontal" | "number" | "checkbox" -> Some "var(--rx-teal-11)"
+      | "file" | "page" -> Some "var(--rx-indigo-11)"
+      | "search" -> Some "var(--rx-cyan-11)"
+      | "calendar" -> Some "var(--rx-crimson-11)"
+      | "dice" -> Some "var(--rx-plum-11)"
+      | _ -> Option.map snd (Icons.status_colors id))
+  | _ -> None
+
+(* Journal ranges include both endpoints. Keep presets relative in the source. *)
+let journal_ranges =
+  [ "today", "query.builder/today"; "-6d", "query.builder/last-seven-days"
+  ; "-29d", "query.builder/last-thirty-days" ]
+
+let relative_day s =
+  let now = Dates.date_now () in
+  match s with
+  | "today" -> Some now
+  | "yesterday" -> Some (Dates.shift_day now (-1))
+  | "tomorrow" -> Some (Dates.shift_day now 1)
+  | _ ->
+      let n = String.length s in
+      if n < 2 then None else
+      Option.bind (int_of_string_opt (String.sub s 0 (n - 1))) (fun count ->
+        match s.[n - 1] with
+        | 'd' -> Some (Dates.shift_day now count)
+        | 'w' -> Some (Dates.shift_day now (7 * count))
+        | 'm' -> Some (Dates.shift_month now count)
+        | 'y' -> Some (Dates.shift_year now count)
+        | _ -> None)
+
+let journal_date inst arg =
+  if is_ref arg.a_dsl then
+    Option.map (fun (year, month, day) -> Dates.make ~year ~month ~day ())
+      (Dates.journal_title_parts (disp_arg inst arg))
+  else relative_day arg.a_disp
+
+let date_label inst arg =
+  match relative_day arg.a_disp with
+    | Some day -> Dates.journal_title_of day
+    | None -> disp_arg inst arg
 
 let clause_label inst (c : clause) : string =
   match c with
   | CText s -> I.builder_search s
   | CInvalid message -> message
+  | CItem ("between", [a; b]) -> (
+      match List.assoc_opt a.a_disp journal_ranges with
+      | Some key when b.a_disp = "today" -> I.t key
+      | _ -> I.builder_between_journal (date_label inst a) (date_label inst b))
   | CItem (f, args) -> (
-      match f, disp_args inst args with
+      match f, List.map (disp_arg inst) args with
       | "task", vs ->
-          I.t "class.built-in/task" ^ ": " ^ String.concat " | " (List.map inst.task_label vs)
-      | "priority", vs -> f ^ ": " ^ String.concat " | " vs
+          I.t "class.built-in/task" ^ ": " ^ String.concat " | " (List.map (choice_label inst "logseq.property/status") vs)
+      | "priority", vs -> I.t "property.built-in/priority" ^ ": " ^
+          String.concat " | " (List.map (choice_label inst "logseq.property/priority") vs)
       | ("property" | "private-property"), k :: vs -> (
           let title =
             match inst.property_title k with
@@ -326,228 +373,235 @@ let clause_label inst (c : clause) : string =
                 | _ -> k)
           in
           match vs with
-          | [] -> title ^ ": " ^ (I.t "query.builder/all-values-label")
-          | vs -> title ^ ": " ^ String.concat " " vs)
+          | [] -> title ^ ": " ^ (I.t "query.builder/any-value")
+          | vs -> title ^ ": " ^ String.concat " " (List.map (choice_label inst k) vs))
       | "page-ref", [ t ] -> "[[" ^ t ^ "]]"
-      | "tags", [ t ] -> "#" ^ t
-      | ("page" | "tags"), v :: _ -> f ^ ": " ^ v
-      | "between", [ a; b ] -> I.builder_between_journal a b
-      | "sample", [ n ] -> "sample: " ^ n
+      | "page", [v] -> I.t "query.builder/filter-page-label" ^ ": " ^ v
+      | "tags", (_ :: _ as vs) -> String.concat " " (List.map (fun v -> "#" ^ v) vs)
+      | "sample", [ n ] -> I.t "query.builder/filter-sample-label" ^ ": " ^ n
       | _ -> to_dsl c)
   | COp (op, _) -> String.uppercase_ascii op
 
 (* ---------- pickers ---------- *)
 
-let commit inst ~tree () =
-  if inst.active () then inst.save !tree
+let commit inst ~tree next =
+  if inst.active () then begin
+    tree := next;
+    inst.save next
+  end
 
-(* value picker for a chosen property ident *)
-let value_picker inst ~tree ~loc ~anchor ~head ident =
-  let add_clause args =
-    let clause = CItem (head, { a_dsl = ":" ^ ident; a_disp = ident } :: args) in
-    tree := append_at !tree loc clause;
-    commit inst ~tree ()
+let choose inst ~tree ~loc clause =
+  let update = match get_at !tree loc with
+    | Some (COp _) -> append_at
+    | Some _ -> replace_at
+    | None -> invalid_arg "Missing query filter"
   in
-  Db.get_closed_values ident (fun cvs -> if inst.active () then
-      let items =
-        if cvs <> [] then
-          List.filter_map (fun cv ->
-              match W.get cv "logseq.property/value", W.get cv "block/title" with
-              | Some ((W.Int _ | W.Int64 _ | W.Float _) as number), _ -> Some number
-              | _, Some (W.String _ as title) -> Some title
-              | (None | Some (W.Nil | W.Bool false)), _ -> None
-              | Some (W.String _ as text), _ -> Some text
-              | Some value, _ -> Some (W.String (Edn.to_string value))) cvs
-        else []
-      in
-      let open_select its =
-        ignore
-          (P.show_select ~anchor ~placeholder:ident
-             ~wrap_cls:"query-builder-picker"
-             ~items:
-               (P.fixed_items
-                ({ P.si_label = I.t "view.table/select-all"
-                 ; si_value = "all"; si_extra = None }
-                :: List.mapi
-                  (fun index value ->
-                    { P.si_label = (arg_of_wire value).a_disp
-                    ; si_value = "value-" ^ string_of_int index
-                    ; si_extra = Some value
-                    })
-                  its))
-             ~on_chosen:(fun it _ _ ->
-               match it.P.si_extra with
-               | None -> add_clause []
-               | Some value -> add_clause [ arg_of_wire value ])
-             ())
-      in
-      if cvs <> [] then open_select items
-      else
-        Db.get_property_values ident (fun vs -> if inst.active () then
-            let its =
-              List.filter_map
-                (fun v -> match W.get v "label" with
-                  | Some W.Nil | None -> None
-                  | Some label -> Some label)
-                (Wr.W.elems vs)
-            in
-            open_select its))
+  commit inst ~tree (update !tree loc clause)
 
-(* property picker: list of props + "Show built-in properties" toggle *)
+let popup_items load context =
+  let items = Signal.state context.Lui_ui.ui_scheduler [] in
+  load (fun values ->
+    if Ui_effect.alive context.Lui_ui.ui_scope then begin
+      Signal.set items values;
+      Runtime.flush ()
+    end);
+  Signal.value items
+
+let property_value cv =
+  match W.get cv "logseq.property/value", W.get cv "block/title" with
+  | Some ((W.Int _ | W.Int64 _ | W.Float _) as number), _ -> Some number
+  | _, Some (W.String _ as title) -> Some title
+  | (None | Some W.Nil), _ -> None
+  | Some ((W.String _ | W.Bool _) as value), _ -> Some value
+  | Some value, _ -> Some (W.String (Edn.to_string value))
+
+let value_picker inst ~tree ~loc ~anchor ~head ~title ident =
+  let selected_values = match get_at !tree loc with
+    | Some (CItem (("property" | "private-property"), key :: args)) when key.a_disp = ident ->
+        (match args with [] -> [""] | [v] -> [v.a_dsl] | _ -> [])
+    | _ -> [] in
+  let items = popup_items (fun show ->
+    let present options =
+      show ({ P.si_label = I.t "query.builder/any-value"; si_value = ""; si_extra = None }
+        :: options) in
+    let item record value =
+      let arg = arg_of_wire value in
+      let label = match value, W.get record "block/title" with
+        | W.String _, Some _ -> Properties_data.ref_title record
+        | _ -> disp_arg inst arg in
+      { P.si_label = label; si_value = arg.a_dsl; si_extra = Some record } in
+    Db.get_closed_values ident (function
+      | [] -> Db.get_property_values ident (fun values ->
+          present (List.filter_map (fun v -> match W.get v "label" with
+            | None | Some W.Nil -> None
+            | Some label -> Some (item v label)) (W.elems values)))
+      | choices ->
+          present (List.filter_map (fun cv -> Option.map (item cv) (property_value cv)) choices))) in
+  let item_icon item = match item.P.si_extra with
+    | None -> Some (Icons.name_ref "asterisk")
+    | Some record -> (
+        match W.get record "label" with
+        | Some (W.Bool true) -> Some (Icons.name_ref "checkbox")
+        | Some (W.Bool false) -> Some (Icons.name_ref "square")
+        | _ -> Option.map Icons.name_ref (Properties_value.closed_value_icon_id record)) in
+  ignore (P.show_select ~anchor ~items ~wrap_cls:"query-builder-picker"
+    ~placeholder:(I.t1 "query.builder/find-property-value" title)
+    ~icon_color ~item_icon ~prefer_exact_match:true ~selected_values ~show_check:true
+    ~on_chosen:(fun it _ _ ->
+      let args = match it.P.si_extra with
+        | None -> []
+        | Some record ->
+            let value = match W.get record "label" with
+              | Some label -> label
+              | None -> Option.get (property_value record) in
+            [arg_of_wire value] in
+      choose inst ~tree ~loc (CItem (head, arg_of_wire (W.Keyword ident) :: args)))
+    ())
+
 let rec property_picker inst ~tree ~loc ~anchor ~include_builtin =
-  Db.get_all_properties ~remove_non_queryable:true (fun props -> if inst.active () then
-      let items =
-        List.filter_map
-          (fun p ->
-            match
-              Wr.ident_of_value
-                (Option.value (W.get p "db/ident") ~default:W.Nil)
-            with
-            | Some ident when
-                include_builtin
-                || (String.length ident <= 7
-                    || String.sub ident 0 7 <> "logseq.") ->
-                Some
-                  { P.si_label =
-                      Option.value (W.map_get_string p "block/title")
-                        ~default:ident
-                  ; si_value = ident
-                  ; si_extra = None
-                  }
-            | _ -> None)
-          props
-      in
-      let head () =
-        Some
-          (row ~main:`space_between ~cross:`center ~gap:4 ~padding:4
-             [ Ui_components.checkbox
-                 ~label:(I.t "query.builder/show-built-in-properties")
-                 ~text:(I.t "query.builder/show-built-in-properties")
-                 ~checked:include_builtin
-                 ~on_toggle:(function
-                   | checked ->
-                       P.close_all ();
-                       property_picker inst ~tree ~loc ~anchor ~include_builtin:checked) [] ])
-      in
-      ignore
-        (P.show_select ~anchor ~placeholder:(I.t "select/default-prompt") ~items:(P.fixed_items items)
-           ~extra:(fun () -> head ())
-           ~wrap_cls:"query-builder-picker"
-           ~on_chosen:(fun it _ _ ->
-             value_picker inst ~tree ~loc ~anchor
-               ~head:(if include_builtin then "private-property" else "property") it.P.si_value)
-           ()))
+  let items = popup_items (fun show ->
+    Db.get_all_properties ~remove_non_queryable:true (fun props ->
+      show (List.filter_map (fun prop ->
+        match Option.bind (W.get prop "db/ident") Wr.ident_of_value with
+        | Some ident when include_builtin || not (String.starts_with ~prefix:"logseq." ident) ->
+            Some { P.si_label = Properties_data.ref_title prop; si_value = ident; si_extra = Some prop }
+        | _ -> None) props))) in
+  let extra () =
+    let label = I.t "query.builder/show-built-in-properties" in
+    Some (row ~cross:`center ~padding:4
+      [Ui_components.checkbox ~label ~text:label ~checked:include_builtin
+         ~on_toggle:(fun checked ->
+           property_picker inst ~tree ~loc ~anchor ~include_builtin:checked) []]) in
+  let item_icon it =
+    let typ = Option.bind it.P.si_extra (fun prop -> Properties_data.getk prop "logseq.property/type") in
+    let icon = Option.bind typ (Properties_data.property_type_icon it.si_value) in
+    Some (Icons.name_ref (Option.value icon ~default:"adjustments-horizontal")) in
+  ignore (P.show_select ~anchor ~placeholder:(I.t "query.builder/find-property") ~items
+    ~extra ~wrap_cls:"query-builder-picker" ~prefer_exact_match:true ~icon_color ~item_icon
+    ~on_chosen:(fun it _ _ ->
+      value_picker inst ~tree ~loc ~anchor ~title:it.P.si_label
+        ~head:(if include_builtin then "private-property" else "property") it.si_value)
+    ())
 
-let closed_value_multi inst ~tree ~loc ~anchor ident name =
-  Db.get_closed_values ident (fun cvs -> if inst.active () then
-      let items =
-        List.filter_map
-          (fun cv ->
-            Option.map (fun title ->
-              { P.si_label = Properties_data.ref_title cv; si_value = title; si_extra = None })
-              (W.map_get_string cv "block/title"))
-          cvs
-      in
-      ignore
-        (P.show_select ~anchor ~placeholder:(I.t "select/default-select-multiple") ~multiple:true
-         ~wrap_cls:"query-builder-picker"
-           ~items:(P.fixed_items items)
-           ~on_apply:(fun vs ->
-             if vs <> [] then begin
-               let args =
-                 List.map
-                   (fun v -> { a_dsl = Edn.to_string (W.String v); a_disp = v })
-                   vs
-               in
-               tree := append_at !tree loc (CItem (name, args));
-               commit inst ~tree ()
-             end)
-           ~on_chosen:(fun _ _ _ -> ())
-           ()))
+let choice_item cv =
+  Option.map (fun title ->
+      { P.si_label = Properties_data.ref_title cv; si_value = title; si_extra = Some cv })
+    (W.map_get_string cv "block/title")
 
-let page_picker inst ~tree ~loc ~anchor kind =
-  Db.get_all_page_titles (fun titles -> if inst.active () then
-      let items =
-        List.map
-          (fun t ->
-            { P.si_label = t; si_value = t; si_extra = None })
-          titles
-      in
-      ignore
-        (P.show_select ~anchor ~placeholder:(I.t "select/default-prompt") ~items:(P.fixed_items items)
-           ~wrap_cls:"query-builder-picker" ~limit:100
-           ~on_chosen:(fun it _ _ ->
-             let v = it.P.si_value in
-             let clause =
-               match kind with
-               | "page" -> CItem ("page", [ { a_dsl = "[[" ^ v ^ "]]"; a_disp = v } ])
-               | _ ->
-                   CItem ("page-ref", [ { a_dsl = "[[" ^ v ^ "]]"; a_disp = v } ])
-             in
-             tree := append_at !tree loc clause;
-             commit inst ~tree ())
-           ()))
+let choice_icon item =
+  Option.bind item.P.si_extra Properties_value.closed_value_icon_id
+  |> Option.map Icons.name_ref
 
-let tag_picker inst ~tree ~loc ~anchor =
-  Db.get_all_classes (fun classes -> if inst.active () then
-      let items =
-        List.filter_map
-          (fun c ->
-            match
-              ( W.map_get_string c "block/title"
-              , W.map_get_uuid c "block/uuid" )
-            with
-            | Some t, Some u ->
-                Some
-                  { P.si_label = t; si_value = u; si_extra = None }
-            | _ -> None)
-          classes
-      in
-      ignore
-        (P.show_select ~anchor ~placeholder:(I.t "select/default-prompt") ~items:(P.fixed_items items)
-           ~wrap_cls:"query-builder-picker"
-           ~on_chosen:(fun it _ _ ->
-             (* seed uuid -> title so a re-parsed [[uuid]] clause still
-                resolves before refresh_block re-reads the value block's
-                block/refs (async) *)
-             inst.remember_ref it.P.si_value it.si_label;
-             tree :=
-               append_at !tree loc
-                 (CItem ("tags", [ { a_dsl = "[[" ^ it.P.si_value ^ "]]"; a_disp = it.si_label } ]));
-             commit inst ~tree ())
-           ()))
+let closed_clause name values =
+  let arg v = { a_dsl = Edn.to_string (W.String v); a_disp = v } in
+  CItem (name, List.map arg values)
+
+let closed_value_multi inst ~tree ~loc ~anchor ~selected_values ident name =
+  let items = popup_items (fun show ->
+    Db.get_closed_values ident (fun cvs ->
+      let choices = List.filter_map choice_item cvs in
+      let missing = List.filter_map (fun value ->
+        if List.exists (fun it -> it.P.si_value = value) choices then None
+        else Some { P.si_label = value; si_value = value; si_extra = None }) selected_values in
+      show (choices @ missing))) in
+  ignore
+    (P.show_select ~anchor ~placeholder:(I.t (if name = "task" then "query.builder/find-status"
+       else "query.builder/find-priority")) ~multiple:true ~prefer_exact_match:true ~surface:`popover ~fit_results:true
+       ~icon_color ~item_icon:choice_icon
+       ~wrap_cls:"query-builder-picker" ~selected_values ~items
+       ~on_apply:(fun vs ->
+         if vs <> [] then choose inst ~tree ~loc (closed_clause name vs))
+       ~on_chosen:(fun _ _ _ -> ())
+       ())
+
+let reference_picker inst ~tree ~loc ~anchor kind =
+  let placeholder, icon, load = match kind with
+    | "tags" ->
+        "query.builder/find-tag", "hash", (fun show ->
+          Db.get_all_classes (fun classes ->
+            show (List.filter_map (fun c ->
+              match W.map_get_string c "block/title", W.map_get_uuid c "block/uuid" with
+              | Some t, Some u -> Some { P.si_label = t; si_value = t; si_extra = Some (W.String u) }
+              | _ -> None) classes)))
+    | "page" | "page-ref" ->
+        let label, glyph = if kind = "page" then "query.builder/find-page", "file"
+          else "query.builder/find-reference", "link" in
+        label, glyph, (fun show ->
+          Db.get_all_page_titles (fun titles ->
+            show (List.map (fun t ->
+              { P.si_label = t; si_value = t; si_extra = None }) titles)))
+    | _ -> invalid_arg "Unknown reference filter" in
+  let selected_values = match get_at !tree loc with
+    | Some (CItem (current, [arg])) when current = kind ->
+        [disp_arg inst arg]
+    | _ -> [] in
+  let items = popup_items (fun show -> load (fun choices ->
+    match selected_values with
+    | [] -> show choices
+    | _ ->
+        let selected, rest = List.partition (fun it -> List.mem it.P.si_value selected_values) choices in
+        show (selected @ rest))) in
+  ignore
+    (P.show_select ~anchor ~placeholder:(I.t placeholder) ~items ~show_check:true
+       ~selected_values ~icon_color ~item_icon:(fun _ -> Some (Icons.name_ref icon))
+       ~wrap_cls:"query-builder-picker" ~limit:100
+       ~on_chosen:(fun it _ _ ->
+         if inst.active () then begin
+           let target = match it.P.si_extra with
+             | Some (W.String uuid) -> inst.remember_ref uuid it.si_label; uuid
+             | _ -> it.si_value in
+           let arg = {a_dsl = "[[" ^ target ^ "]]"; a_disp = it.si_label} in
+           choose inst ~tree ~loc (CItem (kind, [arg]))
+         end)
+       ())
 
 let between_picker inst ~tree ~loc ~anchor =
   if inst.active () then
     ignore (P.show_custom ~anchor ~cls:"query-builder-picker"
       (Lui_elements.scoped (fun context ->
-        let start = Signal.state context.Lui_ui.ui_scheduler None
-        and finish = Signal.state context.Lui_ui.ui_scheduler None in
+        let first, last = match get_at !tree loc with
+          | Some (CItem ("between", [a; b])) -> Some a, Some b
+          | _ -> None, None in
+        let start = Signal.state context.Lui_ui.ui_scheduler first
+        and finish = Signal.state context.Lui_ui.ui_scheduler last in
         let picking = Signal.state context.Lui_ui.ui_scheduler None in
         let close_calendar () = Signal.set picking None; Runtime.flush () in
+        let save a b =
+          if inst.active () then begin
+            P.close_all ();
+            choose inst ~tree ~loc (CItem ("between", [a; b]))
+          end in
+        let preset (offset, key) =
+          Ui_components.button ~variant:`secondary ~size:`sm ~text:(I.t key)
+            ~foreground:(reactive (fun a b -> match a,b with
+              | Some a, Some b when a.a_disp = offset && b.a_disp = "today" -> "var(--lx-accent-11)"
+              | _ -> "var(--ls-primary-text-color)") (Signal.value start) (Signal.value finish))
+            ~on_press:(fun () ->
+              save (arg_of_wire (W.Keyword offset)) (arg_of_wire (W.Keyword "today"))) [] in
         let field first label value =
           let key = if first then "start" else "end" in
           let id = inst.key ^ "-between-" ^ key in
-          Ui_components.button ~variant:`secondary ~size:`sm
+          Ui_components.button ~variant:`secondary ~size:`sm ~padding_horizontal:6
             ~accessibility_identifier:id
-            ~text:(reactive (fun date -> Option.value date ~default:label) (Signal.value value))
+            ~text:(reactive (function
+              | Some arg -> date_label inst arg
+              | None -> label) (Signal.value value))
             ~on_press:(fun _ ->
               if inst.active () then
                 begin Signal.set picking (Some first); Runtime.flush () end) []
         in
-        (column ~padding:16 ~gap:8 ~cross:`start
-          [row ~cross:`center ~gap:8
+        (column ~width:292 ~padding:10 ~gap:8 ~cross:`stretch
+          [row ~cross:`center ~main:`space_between ~gap:2 ~flex_wrap:`wrap (List.map preset journal_ranges);
+           row ~cross:`center ~main:`center ~gap:6 ~flex_wrap:`wrap
             [field true (I.t "query.builder/between-start-label") start;
-             text ~value:"~" [];
+             icon ~name:(Icons.name_ref "arrow-right") ~point_size:14 [];
              field false (I.t "query.builder/between-end-label") finish];
            Ui_components.button ~variant:`primary ~size:`sm ~text:(I.t "ui/submit")
+             ~disabled:(reactive (fun a b -> Option.is_none a || Option.is_none b)
+               (Signal.value start) (Signal.value finish))
              ~on_press:(fun _ ->
                match Signal.get_state start, Signal.get_state finish with
-               | Some start, Some finish when inst.active () ->
-                   let arg title = { a_dsl = "[[" ^ title ^ "]]"; a_disp = title } in
-                   tree := append_at !tree loc (CItem ("between", [arg start;arg finish]));
-                   P.close_all ();
-                   commit inst ~tree ()
+               | Some a, Some b -> save a b
                | _ -> ()) [];
            reactive (function
              | None -> spacer ~height:0 []
@@ -557,51 +611,69 @@ let between_picker inst ~tree ~loc ~anchor =
                  P.anchored_popover ~key:(id ^ "-calendar") ~id:(id ^ "-calendar")
                    ~anchor:(P.Target id) ~align_end:false ~cls:"query-builder-picker" ~card:true
                    ~on_dismiss:(fun _ -> close_calendar ())
-                   [Ui_components.date_picker
+                   [Ui_components.calendar
+                     ?initial:(Option.bind (Signal.get_state value) (journal_date inst))
                      ~week_starts_on:(Sdk_config.calendar_week_starts_on ())
                      ~month_label:I.calendar_month_label ~day_label:I.calendar_day_label
                      ~translate:I.t
                      ~on_pick:(fun ms ->
-                       if inst.active () then
-                         Signal.set value (Some (Dates.journal_title_of ms));
-                       close_calendar ())]) (Signal.value picking)]))))
+                       if inst.active () then begin
+                         let title = Dates.journal_title_of ms in
+                         Signal.set value (Some {a_dsl = "[[" ^ title ^ "]]"; a_disp = title})
+                       end;
+                       close_calendar ()) ()]) (Signal.value picking)]))))
+
+let input_picker inst ~tree ~loc ~anchor ~id ~placeholder ~initial ~presets ~parse =
+  ignore (P.show_custom ~anchor ~cls:"query-builder-picker"
+    (Lui_elements.scoped (fun context ->
+      let value = Signal.state context.Lui_ui.ui_scheduler initial in
+      let save raw = match parse (String.trim raw) with
+        | Some clause when inst.active () ->
+            P.close_all ();
+            choose inst ~tree ~loc clause
+        | _ -> () in
+      let submit () = save (Runtime.signal_get value) in
+      let preset n =
+        Ui_components.button ~variant:`secondary ~size:`sm ~text:n
+          ~on_press:(fun () -> save n) [] in
+      let invalid input = Option.is_none (parse (String.trim input)) in
+      column ~width:284 ~cross:`stretch ~padding:10 ~gap:8
+        ((if presets = [] then [] else
+            [row ~gap:4 ~main:`space_between (List.map preset presets)])
+         @ [row ~cross:`center ~gap:6
+              [ Ui_components.with_props
+                  [ Ui_components.Prop.font_size "0.875rem"
+                  ; Ui_components.Prop.line_height "1.25rem" ]
+                  (Ui_components.input ~style_class:"form-input" ~grow:1. ~min_width:0
+                    ~height:32 ~padding_horizontal:8 ~accessibility_identifier:id
+                    ~placeholder ~label:placeholder ~autofocus:true
+                    ~text:(reactive Fun.id (Signal.value value))
+                    ~on_input:(Signal.set value) ~on_submit:submit [])
+              ; Ui_components.button ~variant:`primary ~size:`sm ~height:32 ~text:(I.t "ui/apply")
+                  ~disabled:(reactive invalid (Signal.value value))
+                  ~on_press:submit [] ] ]
+         @ (if presets = [] then [] else
+              [if_ ~test:(reactive (fun v -> v <> "" && invalid v) (Signal.value value))
+                 (text ~foreground:"var(--rx-red-11)" ~font_size:"0.8125rem" ~value:placeholder [])])))))
 
 let full_text_picker inst ~tree ~loc ~anchor =
-  ignore
-    (P.show_custom ~anchor ~cls:"query-builder-picker"
-       (Lui_elements.scoped (fun context ->
-        let value = Signal.state context.Lui_ui.ui_scheduler "" in
-        (Ui_components.with_props
-          [ Ui_components.Prop.font_size "0.875rem"
-          ; Ui_components.Prop.line_height "1.25rem" ]
-        (Ui_components.input ~style_class:"form-input"
-          ~accessibility_identifier:"query-builder-search"
-          ~placeholder:(I.t "view.filter/type-to-search") ~label:(I.t "view.filter/type-to-search")
-          ~autofocus:true
-          ~text:(reactive Fun.id (Signal.value value))
-          ~on_input:(function
-            | s -> Signal.set value s)
-          ~on_submit:(fun _ ->
-            let v = String.trim (Runtime.signal_get value) in
-            if v <> "" then begin
-              P.close_all ();
-              tree := append_at !tree loc (CText v);
-              commit inst ~tree ()
-            end)
-          [])))))
+  let initial = match get_at !tree loc with Some (CText s) -> s | _ -> "" in
+  input_picker inst ~tree ~loc ~anchor ~id:"query-builder-search" ~initial
+    ~placeholder:(I.t "query.builder/find-text") ~presets:[]
+    ~parse:(function "" -> None | s -> Some (CText s))
 
 let sample_picker inst ~tree ~loc ~anchor =
-  ignore
-    (P.show_select ~anchor ~placeholder:(I.t "select/default-prompt")
-       ~items:
-         (P.fixed_items (List.init 100 (fun i ->
-              let n = string_of_int (i + 1) in
-              { P.si_label = n; si_value = n; si_extra = None })))
-       ~wrap_cls:"query-builder-picker"
-       ~on_chosen:(fun it _ _ ->
-         tree := append_at !tree loc (CItem ("sample", [ { a_dsl = it.P.si_value; a_disp = it.si_value } ]));
-         commit inst ~tree ())
-       ())
+  let initial = match get_at !tree loc with
+    | Some (CItem ("sample", [n])) -> n.a_disp
+    | _ -> "" in
+  input_picker inst ~tree ~loc ~anchor ~id:"query-builder-sample" ~initial
+    ~placeholder:(I.t "query.builder/sample-count") ~presets:["5"; "10"; "20"; "50"; "100"]
+    ~parse:(fun s ->
+      if String.for_all (function '0'..'9' -> true | _ -> false) s then
+        match int_of_string_opt s with
+        | Some n when n >= 1 && n <= 100 -> Some (CItem ("sample", [arg_of_wire (W.Int n)]))
+        | _ -> None
+      else None)
 
 (* cljs filter-label — en.edn keys *)
 let item_label = function
@@ -612,226 +684,250 @@ let item_label = function
   | "priority" -> I.t "property.built-in/priority"
   | "page" -> I.t "query.builder/filter-page-label"
   | "full text search" -> I.t "query.builder/filter-full-text-search-label"
-  | "between" -> I.t "view.filter/operator-between"
+  | "between" -> I.t "query.builder/filter-between-label"
   | "sample" -> I.t "query.builder/filter-sample-label"
   | "and" -> I.t "query.builder/operator-and-label"
-  | "or" -> I.t "view.filter/or"
+  | "or" -> I.t "query.builder/operator-or-label"
   | "not" -> I.t "query.builder/operator-not-label"
   | other -> other
 
-(* first-level picker: filter names + operators *)
+let operator_label op = String.uppercase_ascii (item_label op)
+
+let operator_description = function
+  | "and" -> I.t "query.builder/match-all"
+  | "or" -> I.t "query.builder/match-any"
+  | "not" -> I.t "query.builder/exclude-group"
+  | _ -> invalid_arg "Unknown query operator"
+
+let filter_icon = function
+  | "task" -> "circle-check"
+  | "priority" -> "flag"
+  | "tags" -> "hash"
+  | "property" -> "adjustments-horizontal"
+  | "page" -> "file"
+  | "page reference" -> "link"
+  | "full text search" -> "search"
+  | "between" -> "calendar"
+  | "sample" -> "dice"
+  | "and" | "or" | "not" -> "brackets"
+  | _ -> invalid_arg "Unknown query filter"
+
+let open_filter inst ~tree ~loc ~anchor = function
+  | "property" -> property_picker inst ~tree ~loc ~anchor ~include_builtin:false
+  | ("task" | "priority") as f ->
+      closed_value_multi inst ~tree ~loc ~anchor ~selected_values:[] (List.assoc f closed_filters) f
+  | ("page" | "tags") as f -> reference_picker inst ~tree ~loc ~anchor f
+  | "page reference" -> reference_picker inst ~tree ~loc ~anchor "page-ref"
+  | "full text search" -> full_text_picker inst ~tree ~loc ~anchor
+  | "between" -> between_picker inst ~tree ~loc ~anchor
+  | "sample" -> sample_picker inst ~tree ~loc ~anchor
+  | op when is_op op -> choose inst ~tree ~loc (COp (op, []))
+  | _ -> invalid_arg "Unknown query filter"
+
 let picker inst ~tree ~loc ~anchor =
-  let items =
-    List.map
-      (fun f -> { P.si_label = item_label f; si_value = f; si_extra = None })
-      (filters @ operators)
+  let items context =
+    let categories = List.map (fun f ->
+        { P.si_label = (if is_op f then operator_description f else item_label f);
+          si_value = f; si_extra = None }) (filters @ operators) in
+    let choices = Signal.state context.Lui_ui.ui_scheduler categories in
+    List.iter (fun (f, ident) ->
+      Db.get_closed_values ident (fun values ->
+        if Ui_effect.alive context.Lui_ui.ui_scope then begin
+          let shortcuts = List.filter_map choice_item values |> List.map (fun (item : P.select_item) ->
+            { item with si_value = f }) in
+          Signal.update choices (fun current -> current @ shortcuts);
+          Runtime.flush ()
+        end)) closed_filters;
+    Signal.value choices
   in
   ignore
     (P.show_select ~anchor ~placeholder:(I.t "query.builder/add-filter-or-operator-placeholder")
-       ~items:(P.fixed_items items) ~wrap_cls:"query-builder-picker"
-       ~width:260 ~fit_results:true
+       ~items ~wrap_cls:"query-builder-picker" ~width:260 ~fit_results:true
+       ~icon_color ~item_icon:(fun it -> match choice_icon it with
+         | Some _ as icon -> icon
+         | None -> Some (`app (filter_icon it.P.si_value)))
+       ~search_only:(fun it -> Option.is_some it.P.si_extra)
+       ~prefer_exact_match:true
        ~on_chosen:(fun it _ _ ->
-         match it.P.si_value with
-         | op when is_op op ->
-             tree := append_at !tree loc (COp (op, []));
-             commit inst ~tree ()
-         | "property" -> property_picker inst ~tree ~loc ~anchor ~include_builtin:false
-         | "task" -> closed_value_multi inst ~tree ~loc ~anchor "logseq.property/status" "task"
-         | "priority" -> closed_value_multi inst ~tree ~loc ~anchor "logseq.property/priority" "priority"
-         | "page" -> page_picker inst ~tree ~loc ~anchor "page"
-         | "page reference" -> page_picker inst ~tree ~loc ~anchor "page-ref"
-         | "tags" -> tag_picker inst ~tree ~loc ~anchor
-         | "full text search" -> full_text_picker inst ~tree ~loc ~anchor
-         | "between" -> between_picker inst ~tree ~loc ~anchor
-         | "sample" -> sample_picker inst ~tree ~loc ~anchor
-         | _ -> ())
+         match it.P.si_extra with
+         | Some cv ->
+             let value = Option.get (W.map_get_string cv "block/title") in
+             choose inst ~tree ~loc (closed_clause it.si_value [value])
+         | None -> open_filter inst ~tree ~loc ~anchor it.si_value)
        ())
 
-(* clause click popup: delete + wrap + unwrap/replace for operators *)
-let clause_popup inst ~tree ~loc ~anchor ~is_op_clause =
-  let items =
-    [ P.MItem ((I.t "ui/delete"), fun () ->
-          (* cljs: operator delete drops the trailing 0 (butlast loc) *)
-          let loc' =
-            if is_op_clause then
-              match List.rev loc with _ :: rest -> List.rev rest | [] -> loc
-            else loc
-          in
-          tree := remove_at !tree loc';
-          commit inst ~tree ()) ]
-    @ (if is_op_clause then
-         [ P.MItem
-             ( (I.t "query.builder/unwrap-operator")
-             , fun () ->
-                 tree := unwrap_at !tree loc;
-                 commit inst ~tree ()) ]
-       else [])
-    @ [ P.MSub
-          ( (I.t "query.builder/wrap-filter-with-label")
-          , List.map
-              (fun op ->
-                P.MItem
-                  ( String.uppercase_ascii op
-                  , fun () ->
-                      tree := wrap_op !tree loc op;
-                      commit inst ~tree () ))
-              operators )
-      ]
-  in
-  let items =
-    if is_op_clause then
-      items @ [ P.MSub
-        ( I.t "query.builder/replace-with-label"
-        , List.map (fun op -> P.MItem (String.uppercase_ascii op, fun () ->
-            match get_at !tree loc with
-            | Some (COp (_, children)) ->
-                tree := replace_at !tree loc (COp (op, children));
-                commit inst ~tree ()
-            | _ -> ())) operators ) ]
-    else
-      let replace () =
-        let draft = ref (COp ("and", [])) in
-        let editor = { inst with save = (fun value ->
-            match value with
-            | COp ("and", [ clause ]) ->
-                tree := replace_at !tree loc clause;
-                commit inst ~tree ()
-            | _ -> invalid_arg "Query replacement requires one clause") } in
-        picker editor ~tree:draft ~loc:[ 0 ] ~anchor
-      in
-      items @ [ P.MItem (I.t "query.builder/replace-with-label", replace) ]
-  in
-  ignore (P.show_menu ~anchor items)
+let wrap_menu inst ~tree ~loc =
+  P.MSub (I.t "query.builder/wrap-filter-with-label",
+    List.map (fun op -> P.MItem (operator_description op, fun () ->
+      commit inst ~tree (wrap_op !tree loc op))) operators)
 
-(* ---------- clause tree rendering (declarative) ---------- *)
+let group_menu inst ~tree ~loc ~anchor kind =
+  let switch op =
+    P.MCheck (operator_description op, kind = op, fun _ ->
+      P.close_all ();
+      if kind <> op then
+        match get_at !tree loc with
+        | Some (COp (_, children)) ->
+            commit inst ~tree (replace_at !tree loc (COp (op, children)))
+        | _ -> invalid_arg "Missing query group") in
+  let path = List.rev (List.tl (List.rev loc)) in
+  P.show_menu ~anchor
+    (List.map switch operators @
+      [ P.MSep; wrap_menu inst ~tree ~loc
+      ; P.MItem (I.t "query.builder/unwrap-operator", fun () -> commit inst ~tree (unwrap_at !tree loc))
+      ; P.MSep
+      ; P.MItem (I.t "ui/delete", fun () -> commit inst ~tree (remove_at !tree path)) ])
 
-let loc_key loc =
-  match loc with [] -> "0" | _ -> String.concat "-" (List.map string_of_int loc)
-
-let clause_id inst loc = "qbc-" ^ inst.key ^ "-" ^ loc_key loc
-let op_id inst loc = "qbo-" ^ inst.key ^ "-" ^ loc_key loc
-let add_id inst loc = "qba-" ^ inst.key ^ "-" ^ loc_key loc
-
-let clause_bracket ~key value =
-  Ui_components.with_props
-    [Ui_components.Prop.font_weight 700; Ui_components.Prop.opacity 0.5]
-    (text ~key ~value [])
-
-let rec clause_el inst ~tree ~loc (c : clause) : t =
+let edit_filter inst ~tree ~loc ~anchor c =
+  let open_kind = open_filter inst ~tree ~loc ~anchor in
   match c with
-  | COp (op, xs) ->
-      box ~key:("qc-" ^ loc_key loc) ~min_width:0
-        [ row ~key:"oc" ~cross:`center ~min_width:0
-            [ clause_bracket ~key:"bl" "("
-            ; clauses_group inst ~tree ~loc:(loc @ [ 0 ]) ~kind:op ~clauses:xs
-            ; clause_bracket ~key:"br" ")"
-            ]
-        ]
-  | _ ->
-      let id = clause_id inst loc in
-      box ~key:("qc-" ^ loc_key loc) ~min_width:0
-        [ row ~key:"btn" ~gap:8 ~padding_horizontal:4 ~cross:`center ~min_width:0
-            ~border_width:1 ~border_color:"var(--ls-border-color)"
-            ~corner_radius:4 ~min_height:22
-            [ Ui_components.with_props
-                [ Ui_components.Prop.hover_background "transparent"
-                ; Ui_components.Prop.hover_foreground "var(--ls-secondary-text-color)"
-                ; Ui_components.Prop.font_weight 400
-                ; Ui_components.Prop.white_space `normal
-                ; Ui_components.Prop.height_auto ] @@
-              Ui_components.button ~variant:`ghost ~size:`sm ~height:20
-                ~foreground:"var(--ls-primary-text-color)"
-                ~padding_horizontal:0 ~padding_vertical:0 ~corner_radius:0
-                ~key:"a" ~accessibility_identifier:id ~disabled:inst.disabled
-                ~style_class:"query-clause" ~text:(clause_label inst c)
-                ~label:(clause_label inst c)
-                ~on_press:(fun _ ->
-                  match Ui_services.dom_by_id id with
-                  | Some anchor ->
-                      clause_popup inst ~tree ~loc ~anchor ~is_op_clause:false
-                  | None -> ())
-                []
-            ]
-        ]
+  | CText _ -> open_kind "full text search"
+  | CItem ("page-ref", [_]) -> open_kind "page reference"
+  | CItem (("tags" | "page" | "sample") as f, [_]) -> open_kind f
+  | CItem ("between", [a; _]) when is_ref a.a_dsl || Option.is_some (relative_day a.a_disp) ->
+      open_kind "between"
+  | CItem (("task" | "priority") as f, args) ->
+      let selected_values = List.map (fun a -> a.a_disp) args in
+      closed_value_multi inst ~tree ~loc ~anchor ~selected_values (List.assoc f closed_filters) f
+  | CItem (("property" | "private-property") as head, key :: _) -> (
+      match inst.property_title key.a_disp with
+      | Some title -> value_picker inst ~tree ~loc ~anchor ~head ~title key.a_disp
+      | None -> open_kind "property")
+  | _ -> picker inst ~tree ~loc ~anchor
 
-and op_label_el inst ~tree ~loc kind : t =
-  let id = op_id inst loc in
+let loc_key loc = String.concat "-" (List.map string_of_int loc)
+let control_id inst loc prefix = prefix ^ "-" ^ inst.key ^ "-" ^ loc_key loc
+
+let anchored id show () = Option.iter show (Ui_services.dom_by_id id)
+
+let query_button =
   Ui_components.with_props
-    [ Ui_components.Prop.font_weight 400
-    ; Ui_components.Prop.hover_background "transparent"
-    ; Ui_components.Prop.hover_foreground "var(--ls-secondary-text-color)"
-    ; Ui_components.Prop.height_auto ]
-  (Ui_components.button ~variant:`ghost ~size:`sm
-    ~foreground:"var(--ls-primary-text-color)"
-    ~padding_horizontal:0 ~padding_vertical:0
-    ~key:("qbo-" ^ loc_key loc) ~accessibility_identifier:id ~disabled:inst.disabled
-    ~style_class:"query-clause"
-    ~text:(String.uppercase_ascii kind) ~label:(String.uppercase_ascii kind)
-    ~on_press:(fun _ ->
-      match Ui_services.dom_by_id id with
-      | Some anchor -> clause_popup inst ~tree ~loc ~anchor ~is_op_clause:true
-      | None -> ())
-    [])
+    [ Ui_components.Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))" ]
 
-and add_filter_btn inst ~tree ~loc ~with_label : t =
-  let id = add_id inst loc in
-  let label = I.t "view.filter/filter" in
-  let on_press () =
-      match Ui_services.dom_by_id id with
-      | Some anchor -> picker inst ~tree ~loc ~anchor
-      | None -> () in
-  if with_label then
-    Ui_components.button ~variant:`outline ~key:("qba-" ^ loc_key loc)
-      ~accessibility_identifier:id ~disabled:inst.disabled
-      ~text:label ~label ~icon:(`app "plus") ~size:`sm ~height:24 ~padding_horizontal:4
-      ~foreground:"muted-foreground" ~min_width:0 ~style_class:"query-add-filter" ~on_press []
-  else
-    Ui_components.icon_button ~variant:`outline ~key:("qba-" ^ loc_key loc)
-      ~accessibility_identifier:id ~disabled:inst.disabled
-      ~label ~icon:(`app "plus") ~size:`sm ~height:24 ~padding_horizontal:4
-      ~foreground:"muted-foreground" ~min_width:0 ~style_class:"query-add-filter" ~on_press []
+let add_filter_btn inst ~tree ~loc =
+  let id = control_id inst loc "qba" in
+  let label = I.t "query.builder/filter" in
+  query_button @@
+  Ui_components.button ~variant:`ghost ~key:id ~size:`sm
+    ~height:28 ~padding_horizontal:6 ~corner_radius:6
+    ~foreground:"var(--ls-secondary-text-color)" ~style_class:"query-add-filter"
+    ~accessibility_identifier:id ~disabled:inst.disabled
+    ~icon:(`app "plus") ~text:label ~label
+    ~on_press:(anchored id (fun anchor -> picker inst ~tree ~loc ~anchor)) []
+
+let quick_filter inst ~tree ~loc f =
+  let id = control_id inst loc ("qb-" ^ filter_icon f) in
+  let label = item_label f in
+  query_button @@
+  Ui_components.button ~key:id ~size:`sm ~variant:`outline
+    ~height:28 ~corner_radius:7 ~padding_horizontal:8 ~gap:5
+    ~text:"" ~label
+    ~accessibility_identifier:id ~disabled:inst.disabled
+    ~on_press:(anchored id (fun anchor -> open_filter inst ~tree ~loc ~anchor f))
+    [ icon ~name:(`app (filter_icon f)) ~point_size:15
+        ?foreground:(icon_color (`app (filter_icon f))) []
+    ; text ~value:label [] ]
+
+let filter_el inst ~tree ~loc c =
+  let id = control_id inst loc "qbc" in
+  let more = id ^ "-more" in
+  let label = clause_label inst c in
+  let icon, value = match c with
+    | CText s when s <> "" -> "search", s
+    | CItem (("task" | "priority") as f, [arg]) ->
+        let glyph = Option.bind (inst.choice (List.assoc f closed_filters) arg.a_disp)
+          Properties_value.closed_value_icon_id in
+        Option.value glyph ~default:(filter_icon f), label
+    | CItem (("task" | "priority" | "page" | "sample") as f, _) -> filter_icon f, label
+    | CItem ("tags", _) -> "tag", label
+    | CItem ("page-ref", _) -> "link", label
+    | CItem (("property" | "private-property"), [key; value]) ->
+        let glyph = Option.bind (inst.choice key.a_disp value.a_disp)
+          Properties_value.closed_value_icon_id in
+        Option.value glyph ~default:"adjustments-horizontal", label
+    | CItem (("property" | "private-property"), _) -> "adjustments-horizontal", label
+    | CItem ("between", _) -> "calendar", label
+    | _ -> "dots", label in
+  let actions anchor =
+    P.show_menu ~anchor
+      [ P.MItem (I.t "query.builder/replace-with-label", fun () ->
+          picker inst ~tree ~loc ~anchor)
+      ; wrap_menu inst ~tree ~loc ] in
+  let icon_button id icon label tooltip on_press =
+    let icon = Icons.name_ref icon in
+    let color = icon_color icon in
+    query_button @@ Ui_components.with_props
+      [Ui_components.Prop.opacity (if Option.is_some color then 1. else 0.62);
+       Ui_components.Prop.hover_opacity 1.] @@
+    Ui_components.icon_button ~variant:`ghost ~size:`sm ~key:id ~width:24 ~min_width:24 ~height:26
+      ~padding:0 ~corner_radius:5 ~icon ~label ~tooltip
+      ~foreground:(Option.value color ~default:"var(--ls-secondary-text-color)") ~accessibility_identifier:id
+      ~disabled:inst.disabled ~on_press [] in
+  row ~key:id ~min_width:0 ~cross:`center ~corner_radius:7
+    ~border_width:1 ~border_color:"var(--ls-border-color)" ~background:"var(--lx-gray-02)"
+    [ icon_button more icon (I.t1 "query.builder/filter-actions" label)
+        (I.t "ui/more-actions") (anchored more actions)
+    ; (query_button @@ Ui_components.with_props
+        [ Ui_components.Prop.white_space `normal; Ui_components.Prop.height_auto ] @@
+       Ui_components.button ~variant:`ghost ~size:`sm ~key:"value"
+         ~foreground:"var(--ls-primary-text-color)" ~text_alignment:`start
+         ~min_height:26 ~padding_horizontal:4 ~padding_vertical:4 ~corner_radius:5
+         ~min_width:0 ~style_class:"query-clause" ~accessibility_identifier:id
+         ~disabled:inst.disabled ~text:value ~label
+         ~on_context_menu:(fun _ -> anchored id actions ())
+         ~on_press:(anchored id (fun anchor -> edit_filter inst ~tree ~loc ~anchor c)) [])
+    ; icon_button (id ^ "-remove") "x" (I.t1 "query.builder/remove-filter" label) (I.t "ui/delete")
+        (fun () -> commit inst ~tree (remove_at !tree loc)) ]
+
+let op_label_el inst ~tree ~loc kind =
+  let id = control_id inst loc "qbo" in
+  let label = operator_label kind in
+  query_button @@ Ui_components.with_props
+    [ Ui_components.Prop.font_weight 600
+    ; Ui_components.Prop.hover_background "var(--lx-accent-04)" ] @@
+  Ui_components.button ~variant:`ghost ~size:`sm ~key:id
+    ~foreground:"var(--lx-accent-11)" ~background:"var(--lx-accent-03)"
+    ~height:28 ~gap:3 ~padding_horizontal:7 ~corner_radius:6
+    ~icon:(`app "chevron-down") ~icon_placement:`trailing
+    ~style_class:"query-clause" ~accessibility_identifier:id
+    ~disabled:inst.disabled ~text:label ~label ~tooltip:(operator_description kind)
+    ~on_press:(anchored id (fun anchor -> group_menu inst ~tree ~loc ~anchor kind)) []
+
+let rec clause_el inst ~tree ~loc = function
+  | COp (op, xs) -> clauses_group inst ~tree ~loc:(loc @ [0]) ~kind:op ~clauses:xs
+  | c -> filter_el inst ~tree ~loc c
 
 and clauses_group inst ~tree ~loc ~kind ~clauses : t =
-  let parens = loc = [ 0 ] && (kind <> "and" || List.length clauses > 1) in
-  Ui_components.with_props
-    [ Ui_components.Prop.flex_wrap `wrap
-    ; Ui_components.Prop.font_size "0.875rem"
-    ; Ui_components.Prop.line_height "1.25rem" ]
-  (row ~key:("qg-" ^ loc_key loc) ~gap:4 ~cross:`center ~min_width:0
-    ( (if parens then
-         [ clause_bracket ~key:"pl" "(" ]
-       else [])
-    @ (if not (loc = [ 0 ] && kind = "and" && List.length clauses <= 1) then
-         [ op_label_el inst ~tree ~loc kind ]
-       else [])
-    @ List.mapi (fun i c -> clause_el inst ~tree ~loc:(loc @ [ i + 1 ]) c) clauses
-    @ (if parens then
-         [ clause_bracket ~key:"pr" ")" ]
-       else [])
-    @ (if loc <> [ 0 ] then
-         [ add_filter_btn inst ~tree ~loc ~with_label:false ]
-       else []) ))
+  let key = "qg-" ^ loc_key loc in
+  let items =
+    List.mapi (fun i c -> clause_el inst ~tree ~loc:(loc @ [i + 1]) c) clauses
+    @ [add_filter_btn inst ~tree ~loc] in
+  let has_groups = List.exists (function COp _ -> true | _ -> false) clauses in
+  let compact = loc = [0] && kind = "and" && not has_groups && List.length clauses <= 1 in
+  let inline key = row ~key ~min_width:0 ~cross:`start ~flex_wrap:`wrap ~gap:5 items in
+  if compact then inline key
+  else
+    let op = op_label_el inst ~tree ~loc kind in
+    if has_groups then
+      column ~key ~min_width:0 ~gap:5 ~cross:`start
+        [ op
+        ; Ui_components.with_props [Ui_components.Prop.padding_left 12; Ui_components.Prop.shadow "inset 1px 0 var(--ls-border-color)"]
+            (column ~key:"children" ~cross:`start ~min_width:0 ~gap:5 ~margin_left:10 items) ]
+    else
+      row ~key ~min_width:0 ~gap:6 ~cross:`start [op; inline "children"]
 
 let editor_el inst ~tree : t =
-  match !tree with
-  | CInvalid message ->
-      column ~style_class:"cp__query-builder" ~gap:4
-        [ text ~value:(I.t "query/error") []
-        ; text ~value:message [] ]
-  | _ ->
-  column ~style_class:"cp__query-builder"
-    [ row ~key:"f" ~gap:4 ~cross:`start ~flex_wrap:`wrap
-        ( (match !tree with
-           | COp ("and", []) -> []
-           | t ->
-               let kind, clauses =
-                 match t with
-                 | COp (op, xs) -> (op, xs)
-                 | c -> ("and", [ c ])
-               in
-               [ clauses_group inst ~tree ~loc:[ 0 ] ~kind ~clauses ])
-        @ [ add_filter_btn inst ~tree ~loc:[ 0 ] ~with_label:true ] )
-    ]
+  let loc = [0] in
+  column ~style_class:"cp__query-builder" ~min_width:0 ~gap:4
+    (match !tree with
+     | CInvalid message -> [ text ~value:(I.t "query/error") []; text ~value:message [] ]
+     | COp ("and", []) ->
+         [row ~min_width:0 ~cross:`center ~flex_wrap:`wrap ~gap:6
+            (List.map (quick_filter inst ~tree ~loc)
+              ["task"; "tags"; "page reference"; "full text search"]
+             @ [add_filter_btn inst ~tree ~loc])]
+     | COp (kind, clauses) -> [clauses_group inst ~tree ~loc ~kind ~clauses]
+     | c -> [clauses_group inst ~tree ~loc ~kind:"and" ~clauses:[c]])
 
 (* Per-instance clause drafts are re-parsed when source changes externally. *)
 let trees : (int, clause ref * string * string) Hashtbl.t = Hashtbl.create 8
@@ -843,7 +939,7 @@ let editor_of_inst inst ~active =
     ; disabled = false
     ; active
     ; ref_title = (fun uuid -> Hashtbl.find_opt (V.get inst).V.ref_titles uuid)
-    ; task_label = task_labels (V.get inst).V.all_props
+    ; choice = choice (V.get inst).V.all_props
     ; property_title = (fun ident ->
         Option.map
           (fun p ->

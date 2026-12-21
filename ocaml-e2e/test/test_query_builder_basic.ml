@@ -187,6 +187,40 @@ let () =
       Fixtures.validate_graph env))
 
 let () =
+  Fest.Promise.test "query-builder-add-to-nested-or-keeps-outer-filter" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* page = Api.ls_api_call env "editor.createPage" [| Api.str "Trees" |] in
+      let blocks =
+        Array.map (fun title -> Api.obj [ "content", Api.str title ])
+          [| "Oak #Task"; "Elm #Task"; "Pine #Task"; "Birch #Task"; "Pine" |] in
+      let* _ = Api.ls_api_call env "editor.insertBatchBlock"
+          [| Api.get_raw page "uuid"; Api.arr blocks |] in
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.new_block env {|(and (tags [[Task]]) (or "Oak" "Elm"))|} in
+      let* () = Util.input_command env "query" in
+      let rows = ".custom-query-results .ls-table-row" in
+      let* () = E2e_assert.have_count env rows 2 in
+      let actions = ".cp__query-builder .query-add-filter:has-text('Filter')" in
+      let* () = E2e_assert.have_count env actions 2 in
+      let nested = Playwright.locator_first (Pw.q env actions) in
+      let* () = Playwright.locator_press nested "Space" in
+      let* () = Pw.wait_for env ".query-builder-picker .cp__select-input:focus" in
+      let* () = Keyboard.esc env in
+      let* () = Pw.wait_for env (actions ^ ":focus") in
+      let* () = Pw.wait_for_hidden env ".query-builder-picker" in
+      let* () = Keyboard.enter env in
+      let* () = click_query_option env "Full text search" in
+      let* () = Pw.fill env "#query-builder-search" "Pine" in
+      let* () = Keyboard.enter env in
+      let check () =
+        let* () = E2e_assert.have_count env rows 3 in
+        E2e_assert.is_visible_l (Ls_locator.filter env ~has_text:"Pine #Task" rows) in
+      let* () = check () in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* () = check () in
+      Fixtures.validate_graph env))
+
+let () =
   Fest.Promise.test "query-builder-unknown-property-ending-in-slash" (fun () ->
     Fixtures.with_page_open (fun env ->
       let* () = Fixtures.new_logseq_page env in
@@ -240,4 +274,133 @@ let () =
       let* _ = check () in
       let* _ = Util.refresh_until_graph_loaded env in
       let* _ = check () in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "query-builder-edits-full-text-in-place" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.new_block env "" in
+      let* () = Util.input_command env "query" in
+      let* () =
+        Pw.click env ".cp__query-builder button[aria-label='Full text search']"
+      in
+      let input = "#query-builder-search:focus" in
+      let* () = Pw.fill env input "release" in
+      let* () = Keyboard.enter env in
+      let clause = ".cp__query-builder .query-clause" in
+      let* () = Pw.click env clause in
+      let* value = Pw.input_value env input in
+      Fest.equal value "release" Fest.expect;
+      let* () = Pw.fill env input "release draft" in
+      let* () = Keyboard.esc env in
+      let unchanged =
+        Ls_locator.filter env ~has_text:"release" ~has_not_text:"release draft" clause
+      in
+      let* _ = E2e_assert.is_visible_l unchanged in
+      let* () = Pw.click env clause in
+      let* () = Pw.fill env input "release final" in
+      let* () = Keyboard.enter env in
+      let modified = Ls_locator.filter env ~has_text:"release final" clause in
+      let* () = E2e_assert.have_count_l modified 1 in
+      let* () = E2e_assert.have_count env clause 1 in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* () = Pw.click env ".ls-query-setting" in
+      let* () = E2e_assert.have_count_l modified 1 in
+      let* () = E2e_assert.have_count env clause 1 in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "query-builder-search-values-switch-group-and-remove" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = start_query_filter env in
+      let search value =
+        let* () = Pw.fill env ".query-builder-picker .cp__select-input:focus" value in
+        let* () = Pw.wait_for env
+            (Printf.sprintf ".query-builder-picker button[aria-label='%s']" value) in
+        Keyboard.enter env in
+      let* () = search "Todo" in
+      let* () = Pw.click env ".query-clause[aria-label='Task: Todo']" in
+      let* () = Pw.wait_for env ".query-builder-picker input[aria-label='Todo'][aria-checked=true]" in
+      let* () = Keyboard.esc env in
+      let* () = Pw.wait_for_hidden env ".query-builder-picker" in
+      let* () = Pw.click env ".cp__query-builder .query-add-filter" in
+      let* () = search "Urgent" in
+      let* () = Pw.click env ".query-clause[aria-label=AND]" in
+      let* () = Pw.click_l (Util.get_by_text env {js|OR · Match any|js} true) in
+      let* () = Pw.wait_for env ".query-clause[aria-label=OR]" in
+      let* () = Pw.click env ".cp__query-builder button[aria-label='Remove Task: Todo']" in
+      let* () = E2e_assert.have_count env ".query-clause[aria-label='Task: Todo']" 0 in
+      let* () = Pw.wait_for env ".query-clause[aria-label='Priority: Urgent']" in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "query-builder-can-deselect-an-unavailable-status" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.new_block env {|(task "Retired")|} in
+      let* () = Util.input_command env "query" in
+      let* () = Pw.click env ".query-clause[aria-label='Task: Retired']" in
+      let* () = click_query_option env "Retired" in
+      let* () = click_query_option env "Doing" in
+      let* () = Pw.click env ".cp__select-apply button" in
+      let* () = Pw.wait_for env ".query-clause[aria-label='Task: Doing']" in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "query-builder-sample-and-date-range-quick-presets" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = start_query_filter env in
+      let* () = click_query_option env "Sample" in
+      let input = "#query-builder-sample:focus" in
+      let* () = Pw.wait_for env input in
+      let* () = Pw.fill env input "0" in
+      let* () = Keyboard.enter env in
+      let* () = Pw.wait_for env input in
+      let* () = E2e_assert.have_count env ".cp__query-builder .query-clause" 0 in
+      let* () = Pw.fill env input "17" in
+      let* () = Keyboard.enter env in
+      let clause17 = ".cp__query-builder .query-clause[aria-label='Sample: 17']" in
+      let* () = Pw.wait_for env clause17 in
+      let* () = Pw.wait_for_hidden env ".query-builder-picker" in
+      let* () = Pw.click env clause17 in
+      let* () = Pw.wait_for env input in
+      let* value = Pw.input_value env input in
+      Fest.equal value "17" Fest.expect;
+      let* () = Pw.click_l (Util.get_by_text env "50" true) in
+      let clause50 = ".cp__query-builder .query-clause[aria-label='Sample: 50']" in
+      let* () = Pw.wait_for env clause50 in
+      let* () = E2e_assert.have_count env ".cp__query-builder .query-clause" 1 in
+      let* () = Pw.click env ".cp__query-builder .query-add-filter" in
+      let* () = click_query_option env "Date range" in
+      let* () = Pw.click_l (Util.get_by_text env "Last 7 days" true) in
+      let last_week =
+        Ls_locator.filter env ~has_text:"Last 7 days" ".cp__query-builder .query-clause"
+      in
+      let* () = E2e_assert.have_count_l last_week 1 in
+      let* () = E2e_assert.have_count env clause50 1 in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* () = Pw.click env ".ls-query-setting" in
+      let* () = E2e_assert.have_count_l last_week 1 in
+      let* () = E2e_assert.have_count env clause50 1 in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "query-builder-edits-empty-result-property-without-reselecting-field" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = start_query_filter env in
+      let* () = click_query_option env "Property" in
+      let* () = Pw.click_l (Util.get_by_text env "Show built-in properties" true) in
+      let* () = click_query_option env "Status" in
+      let* () = click_query_option env "Doing" in
+      let clause = ".cp__query-builder .query-clause" in
+      let* () = Pw.wait_for env (clause ^ "[aria-label='Status: Doing']") in
+      let* () = Pw.wait_for_hidden env ".query-builder-picker" in
+      let* () = Pw.click env clause in
+      let* () = click_query_option env "Any value" in
+      let* () = Pw.wait_for env (clause ^ "[aria-label='Status: Any value']") in
+      let* () = E2e_assert.have_count env clause 1 in
       Fixtures.validate_graph env))
