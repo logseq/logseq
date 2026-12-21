@@ -1020,7 +1020,7 @@ let text_edit_cell ?(jump_target = true) ?(compact = false) ?outline_scope ctx r
            when editing_uuid = uuid && editing_scope = scope ->
              Editor_surface.mount uuid scope
          | _ ->
-             let data_attrs = ["data-field-editor-scope", scope] in
+             let data_attrs = ["data-field-editor-scope", scope; "data-field-editor-uuid", uuid] in
              let title = match latest_block with
                | Some block -> !block.Model.block_title
                | None -> initial in
