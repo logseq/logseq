@@ -63,7 +63,7 @@ function observe(child) {
   running.done = new Promise(resolve => {
     const finish = status => {
       running.status = status;
-      resolve();
+      resolve(status);
     };
     child.once('error', error => finish(error.message));
     child.once('exit', (code, signal) => finish(signal ?? `exit ${code}`));
@@ -194,7 +194,7 @@ function platformLaunch() {
   }
 }
 
-async function withHost(run) {
+async function withHost(run, { prepare } = {}) {
   const launch = platformLaunch();
   const hostBin = resolve(launch.hostBin);
   const workerBin = resolve(process.env.LOGSEQ_DB_WORKER_BIN ??
@@ -228,6 +228,7 @@ async function withHost(run) {
         },
       }));
       fixture.hostPid = host.child.pid;
+      fixture.hostExit = host.done;
     } finally {
       closeSync(logFd);
     }
@@ -260,6 +261,7 @@ async function withHost(run) {
         'sync-server-url': process.env.LOGSEQ_NATIVE_E2E_SYNC_URL,
       }), { mode: 0o600 });
     }
+    if (prepare) Object.assign(hostEnv, await prepare(dir));
     await start();
     return await run(fixture);
   } catch (error) {
@@ -286,5 +288,5 @@ async function withHost(run) {
 }
 
 module.exports = {
-  request, restart: fixture => fixture.restart(), withHost, readClipboard, writeClipboard, writeClipboardPng,
+  request, waitFor, restart: fixture => fixture.restart(), withHost, readClipboard, writeClipboard, writeClipboardPng,
 };

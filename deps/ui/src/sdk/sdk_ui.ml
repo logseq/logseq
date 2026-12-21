@@ -32,6 +32,7 @@ let push_state a b _c _d =
   | None -> resolved_nil
 
 let exit_editing_mode _a _b _c _d =
+  Editor_actions.blur_commit ();
   Ui_services.dom_dispatch_json "ls:exit-editing" (Json.Object []);
   resolved_nil
 

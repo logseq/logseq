@@ -558,6 +558,16 @@ jobs:
             --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart|page-reference-appears-in-linked-references)|native-(code-block-opens-editor|search-result-keys))$' \
             ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
 
+      - name: Test native HTTP API and relaunch on a disposable graph
+        env:
+          LOGSEQ_NATIVE_E2E_OPEN_URL: "1"
+        timeout-minutes: 5
+        run: |
+          app="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents"
+          LOGSEQ_NATIVE_HOST_BIN="$app/MacOS/LogseqNative" \
+          LOGSEQ_DB_WORKER_BIN="$app/Resources/logseq-db-worker" \
+          LUI_GPU=metal node --test ocaml-e2e/native/test_http_api.cjs
+
       - name: Archive native application
         run: ditto -c -k --sequesterRsrc --keepParent deps/ui/_build/native-experimental/LogseqNative.app deps/ui/_build/native-experimental/LogseqNative-macos-arm64.zip
 
