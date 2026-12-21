@@ -237,7 +237,7 @@ val move_boundary :
    | `Control of Property_navigation.owner * string
    | `Page of Property_navigation.owner ] ->
   arrow_nav_target option
-val arrow_nav : String.t -> bool -> arrow_nav_target option
+val arrow_nav : ?model:Edit_model.t -> String.t -> bool -> arrow_nav_target option
 val arrow_edge : String.t -> bool -> unit
 val append_block :
   ?for_page:string -> ?scope:string -> ?library:bool -> unit -> unit

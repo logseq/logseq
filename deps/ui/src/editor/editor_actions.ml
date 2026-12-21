@@ -4420,8 +4420,10 @@ let move_boundary ~horizontal ~up ~caret origin =
   in
   move_to_neighbor ~horizontal ~up ~position origin
 
-let arrow_nav uuid up =
-  let position = match edit_model uuid with
+let arrow_nav ?model uuid up =
+  (* A key can measure fresh wrap boundaries before publishing its model. *)
+  let model = match model with Some _ -> model | None -> edit_model uuid in
+  let position = match model with
     | Some model -> boundary_position ~up model
     | None -> fun _ -> 0
   in
