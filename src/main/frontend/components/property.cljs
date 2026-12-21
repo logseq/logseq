@@ -127,6 +127,26 @@
              [])]
     [boundary ref]))
 
+(defn- add-pending-class-property!
+  "Joins a tag's new `property` to the tag `block`, as its toolbar closes
+   (`property-input`), or as it is created should the toolbar have closed
+   first."
+  [block property]
+  (when-let [ident (:db/ident property)]
+    (pv/<add-property! block ident "" {:class-schema? true :exit-edit? false})))
+
+(defn- close-pending-class-property!
+  "As a tag's new property's toolbar closes (Esc, a click outside, the dialog
+   closing, a route change): joins the property it set up to the tag, or,
+   while that is still being created, has it join once it is
+   (`property-type-select`). `*pending`: see `property-input`."
+  [*pending block]
+  (let [pending @*pending]
+    (cond
+      (= ::creating pending) (reset! *pending ::closed)
+      (and pending (not (keyword? pending))) (do (reset! *pending nil)
+                                                 (add-pending-class-property! block pending)))))
+
 (hsx/defc property-type-select
   "The type select on a new property's toolbar: each type with its icon and a
    line on what it holds. Choosing one creates the property."
@@ -166,36 +186,47 @@
                defer-class-add? class-property?]
            (when *show-new-property-config?
              (reset! *show-new-property-config? :adding-property))
+           (when defer-class-add? (reset! *pending-class-property ::creating))
            (p/let [property' (when block (<add-property-from-dropdown block property-name schema
                                                                       (assoc opts :defer-class-add? defer-class-add?)))
-                   property (or property' property)]
+                   property (or property' property)
+                   ;; The toolbar closed while the property was created: it
+                   ;; joins the tag here instead, and there is no toolbar
+                   ;; left to go on with.
+                   closed? (and defer-class-add? (= ::closed @*pending-class-property))]
              (when *property (reset! *property property))
-             (when defer-class-add? (reset! *pending-class-property property))
+             (when defer-class-add?
+               (reset! *pending-class-property (when-not closed? property)))
              (p/do!
               ;; Done: the toolbar keeps the chosen type until it closes.
               (when (and *show-new-property-config? (not= step :done))
                 (reset! *show-new-property-config? false))
-              (when (= step :choose-tag) (reset! *show-class-select? true))
+              (when (and (= step :choose-tag) (not closed?)) (reset! *show-class-select? true))
               (db-property-handler/upsert-property!
                (:db/ident property)
                schema
                {})
-              (case step
-                :done
-                (shui/popup-hide!)
+              (if closed?
+                (add-pending-class-property! block property)
+                (case step
+                  :done
+                  ;; Unless it closed meanwhile, the property joining the tag
+                  ;; as it did (`close-pending-class-property!`).
+                  (when (identical? property @*pending-class-property)
+                    (shui/popup-hide!))
 
-                :add-checkbox
-                (p/do!
-                 (ui/hide-popups-until-preview-popup!)
-                 (let [value (if-some [value (:logseq.property/scalar-default-value property)]
-                               value
-                               false)]
-                   (pv/<add-property! block (:db/ident property) value {:exit-edit? true})))
+                  :add-checkbox
+                  (p/do!
+                   (ui/hide-popups-until-preview-popup!)
+                   (let [value (if-some [value (:logseq.property/scalar-default-value property)]
+                                 value
+                                 false)]
+                     (pv/<add-property! block (:db/ident property) value {:exit-edit? true})))
 
-                :edit-block
-                (pv/<create-new-block! block property "" {:batch-op? true})
+                  :edit-block
+                  (pv/<create-new-block! block property "" {:batch-op? true})
 
-                nil)))))}
+                  nil))))))}
       (shui/select-trigger
        {:ref trigger-ref
         :class "ls-property-toolbar-select"}
@@ -628,8 +659,10 @@
         *show-new-property-config? (hooks/use-memo #(atom false) [])
         *show-class-select? (hooks/use-memo #(atom false) [])
         *property-schema (hooks/use-memo #(atom {}) [])
-        ;; A tag's new property, created but kept off the tag until its
-        ;; toolbar closes (see `new-property-next-step`)
+        ;; A tag's new property, kept off the tag until its toolbar closes
+        ;; (see `new-property-next-step`): nil, `::creating` while it is
+        ;; created, `::closed` should the toolbar close meanwhile, then the
+        ;; property (`close-pending-class-property!`)
         *pending-class-property (hooks/use-memo #(atom nil) [])
         latest-args-ref (hooks/use-ref nil)
         [property] (hooks/use-atom *property)
@@ -675,9 +708,9 @@
               ;; A tag's new property joins the tag once the toolbar
               ;; closes: on choosing its type, or for a node property its
               ;; tag filter (or skipping it), and also on Esc or a click
-              ;; outside, unfiltered then.
-              (when-let [property @*pending-class-property]
-                (pv/<add-property! block (:db/ident property) "" {:class-schema? true :exit-edit? false}))
+              ;; outside, unfiltered then; or once it has been created,
+              ;; should the toolbar close before.
+              (close-pending-class-property! *pending-class-property block)
               (when *property-key (reset! *property-key nil))
               (when (and original-block edit-original-block)
                 (edit-original-block {:editing-default-property? editing-default-property?})))
