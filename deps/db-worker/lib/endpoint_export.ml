@@ -153,18 +153,16 @@ let register_export_blocks_as_format () =
 
 let repo_arg0 = repo_of
 
-(* cljs checkpoint-db! — WAL checkpoint, errors are only logged. *)
-let checkpoint_quietly (db : Sqlite.db) =
-  try Sqlite.checkpoint db
-  with e ->
-    Worker_log.warn "db-worker/wal-checkpoint-failed"
-      [ "error", Printexc.to_string e ]
+(* A snapshot taken before a successful checkpoint can silently omit the
+   newest WAL commits. Export must fail rather than produce that partial
+   snapshot. *)
+let checkpoint_before_export (db : Sqlite.db) = Sqlite.checkpoint db
 
 (* :thread-api/export-db-binary [repo] *)
 let export_db_binary args =
   let repo = repo_arg0 args in
   (match Worker_state.sqlite_conn repo with
-   | Some db -> checkpoint_quietly db
+   | Some db -> checkpoint_before_export db
    | None -> ());
   Db_worker_effect.bind
     (Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo))
@@ -179,7 +177,7 @@ let export_db_binary args =
 let export_client_ops_db_binary args =
   let repo = repo_arg0 args in
   (match Sync_state.client_ops_conn_opt repo with
-   | Some db -> checkpoint_quietly db
+   | Some db -> checkpoint_before_export db
    | None -> ());
   Db_worker_effect.bind
     (Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo))
