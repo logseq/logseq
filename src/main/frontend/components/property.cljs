@@ -1325,6 +1325,23 @@
     (.add (.-classList ghost) "is-leaving")
     (js/setTimeout #(.remove ghost) add-property-morph-fade-ms)))
 
+(def ^:private add-property-morph-ghost-stripped-attrs
+  "What the still copy of the combobox must not carry, whatever Radix put there:
+   the copy's root and everything in it stay out of the page's ids (the
+   combobox is still mounted) and the accessibility tree."
+  ["id" "role" "aria-labelledby" "aria-describedby" "aria-controls"
+   "aria-activedescendant" "aria-expanded" "aria-selected" "aria-modal"
+   "aria-haspopup"])
+
+(defn- strip-add-property-morph-ghost-semantics!
+  "Takes the ids, roles and ARIA relationships and states off the still copy,
+   its root included (`querySelectorAll` leaves the element it is called on
+   out). Its `aria-hidden` and `inert` are set after."
+  [^js ghost]
+  (doseq [attr add-property-morph-ghost-stripped-attrs
+          ^js el (cons ghost (array-seq (.querySelectorAll ghost (str "[" attr "]"))))]
+    (.removeAttribute el attr)))
+
 (defn- leave-add-property-morph-ghost!
   "Leaves a still copy of the closing combobox where it was. The combobox closes
    a moment before the property it added lands in the list (that write is
@@ -1338,12 +1355,13 @@
       ;; A clone copies attributes, not what was typed.
       (dotimes [i (.-length inputs)]
         (set! (.-value (aget ghost-inputs i)) (.-value (aget inputs i))))
-      (doseq [^js el (array-seq (.querySelectorAll ghost "[id]"))]
-        (.removeAttribute el "id"))
+      (strip-add-property-morph-ghost-semantics! ghost)
       (.add (.-classList ghost) "ls-add-property-morph-ghost")
       (.setAttribute ghost "aria-hidden" "true")
       (set! (.-inert ghost) true)
       (doto (.-style ghost)
+        ;; Radix gives its content `pointer-events: auto` of its own.
+        (.setProperty "pointer-events" "none")
         ;; Where the combobox was, margin and all: the toolbar's margin
         ;; (add_property_morph.css) would move it.
         (.setProperty "margin" "0")
