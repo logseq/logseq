@@ -37,6 +37,14 @@ The native dispatcher resolves the same desktop method surface as the existing A
 - `logseq.cli.insertBlockTree`
 - `logseq.cli.moveBlocks`
 - `logseq.app.search`
+- `logseq.App.getCurrentGraph`
+- `logseq.Editor.getCurrentPage`
+- `logseq.Editor.getPage`
+- `logseq.Editor.getBlock`
+- `logseq.Editor.getAllPages`
+- `logseq.Editor.getPageBlocksTree`
+- `logseq.DB.datascriptQuery`
+- `logseq.DB.q`
 
 Calls are executed through the native `Sdk_api` implementation on the app main thread. Transport threads never touch UI or model state directly.
 

@@ -73,6 +73,14 @@ let internal_method = function
   | "cli@insert_block_tree" -> Some "insert_block_tree"
   | "cli@move_blocks" -> Some "move_blocks"
   | "app@search" -> Some "search"
+  | "app@get_current_graph" -> Some "get_current_graph"
+  | "editor@get_current_page" -> Some "get_current_page"
+  | "editor@get_page" -> Some "get_page"
+  | "editor@get_block" -> Some "get_block"
+  | "editor@get_all_pages" -> Some "get_all_pages"
+  | "editor@get_page_blocks_tree" -> Some "get_page_blocks_tree"
+  | "db@datascript_query" -> Some "datascript_query"
+  | "db@q" -> Some "q"
   | _ -> None
 
 let invoke invoke_fn ~method_ ~args =

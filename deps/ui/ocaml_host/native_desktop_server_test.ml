@@ -54,6 +54,26 @@ let test_method_mapping () =
   check
     (Native_api_dispatcher.internal_method "cli@unknown" = None)
     "unknown cli method was exposed";
+  List.iter
+    (fun (external_method, sdk_method) ->
+      check
+        (Option.bind
+           (Native_api_dispatcher.resolve_real_api_method external_method)
+           Native_api_dispatcher.internal_method
+         = Some sdk_method)
+        "read-only SDK method %s was not exposed" external_method)
+    [ "logseq.App.getCurrentGraph", "get_current_graph"
+    ; "logseq.Editor.getCurrentPage", "get_current_page"
+    ; "logseq.Editor.getPage", "get_page"
+    ; "logseq.Editor.getBlock", "get_block"
+    ; "logseq.Editor.getAllPages", "get_all_pages"
+    ; "logseq.Editor.getPageBlocksTree", "get_page_blocks_tree"
+    ; "logseq.DB.datascriptQuery", "datascript_query"
+    ; "logseq.DB.q", "q"
+    ];
+  check
+    (Native_api_dispatcher.internal_method "editor@insert_block" = None)
+    "SDK write method was exposed outside the planned cli write methods";
   check
     (Native_api_dispatcher.resolve_real_api_method "logseq.cli.XMLHttp"
      = Some "cli@xml_http")
