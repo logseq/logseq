@@ -320,19 +320,23 @@ let raise_floating st flo_id = apply st (fun l -> L.raise_floating l flo_id)
 
 let toggle_zoom st leaf_id = apply st (fun l -> L.toggle_zoom l leaf_id)
 
-(* Tabs render only the main leaf. A saved split can still have focus
-   on a hidden leaf with its own history. *)
+(* Global Back/Forward use pane history only when the visible main leaf
+   is focused; otherwise route history owns them. *)
+let focused_visible_main_leaf layout =
+  let mid = main_leaf_id layout in
+  if (L.active layout).L.focus = mid then Some mid else None
+
 let nav_back st =
   let layout = Runtime.signal_get st.layout in
-  let mid = main_leaf_id layout in
-  if L.can_back layout mid then go_back st mid
-  else Ui_services.nav_back ()
+  match focused_visible_main_leaf layout with
+  | Some mid when L.can_back layout mid -> go_back st mid
+  | _ -> Ui_services.nav_back ()
 
 let nav_fwd st =
   let layout = Runtime.signal_get st.layout in
-  let mid = main_leaf_id layout in
-  if L.can_fwd layout mid then go_fwd st mid
-  else Ui_services.nav_forward ()
+  match focused_visible_main_leaf layout with
+  | Some mid when L.can_fwd layout mid -> go_fwd st mid
+  | _ -> Ui_services.nav_forward ()
 
 (* ---------- workspaces ---------- *)
 

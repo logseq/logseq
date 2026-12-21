@@ -21,11 +21,14 @@ function prepare(dir) {
 test('native-search-enter-after-restoring-split', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const visible = async () => (await send('tree', { visible: true })).nodes;
+  const shortcut = async key => {
+    await send('key', { key, modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl'] });
+    await send('wait');
+  };
   await waitFor('the restored Contents page', 15000,
     async () => (await send('state')).page?.title === 'Contents');
   await send('wait');
-  await send('key', { key: 'k', modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl'] });
-  await send('wait');
+  await shortcut('k');
   await send('type', { text: 'Task' });
   await send('wait', { cmdkQuery: 'Task' });
   assert.ok((await visible()).some(node => node.cmdkItemKey?.startsWith('node-')));
@@ -40,4 +43,18 @@ test('native-search-enter-after-restoring-split', () => withHost(async fixture =
   assert.ok(nodes.some(node => node.identifier === `page-menu-title-${page.uuid}`),
     'The page title should be visible');
   assert.deepEqual(nodes.map(node => node.identifier).filter(id => /^ws-\d+$/.test(id)), ['ws-1']);
+
+  await send('navigate', { path: '#/all-pages' });
+  await send('wait');
+  await waitFor('All Pages', 10000, async () => (await send('state')).route === '/all-pages');
+  await shortcut('[');
+  await waitFor('Back from All Pages to Task', 10000, async () => (await send('state')).page?.uuid === page.uuid);
+  await shortcut('[');
+  await waitFor('Back to Contents', 10000, async () => (await send('state')).page?.title === 'Contents');
+  await shortcut('[');
+  assert.equal((await send('state')).page?.title, 'Contents', 'Back stops at the first page');
+  await send('click', { target: { identifier: 'nav-fwd' } });
+  await waitFor('toolbar Forward to Task', 10000, async () => (await send('state')).page?.uuid === page.uuid);
+  await shortcut(']');
+  await waitFor('Forward to All Pages', 10000, async () => (await send('state')).route === '/all-pages');
 }, { prepare }));
