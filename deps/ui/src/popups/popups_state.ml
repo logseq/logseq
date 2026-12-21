@@ -1880,7 +1880,7 @@ let on_caret_move uuid =
   | Some t ->
       (match (get t).ac with
        | Some ac when ac.auuid = uuid &&
-           (ac.kind = Page_ref || ac.kind = Emoji_search || bracketed_tag ac) -> close_ac t
+           (ac.kind = Page_ref || ac.kind = Embed_ref || ac.kind = Emoji_search || bracketed_tag ac) -> close_ac t
        | _ -> ())
   | None -> ()
 

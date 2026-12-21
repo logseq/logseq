@@ -734,10 +734,10 @@ let test_pending_embed_selection (h : host) =
            W.kw "db/id", W.Int id]
   in
   let first = row 197 "Target" and second = row 198 "Target Page" in
-  let run choose results =
+  let run ?(suffix = "") choose results =
     let* () = settle h 40 in
-    stage_page h [ Test_check.block "b1" "" ];
-    set_editing ~uuid:"b1" ~buffer:"Tar" ~caret:3 ~base:"";
+    stage_page h [ Test_check.block "b1" suffix ];
+    set_editing ~uuid:"b1" ~buffer:("Tar" ^ suffix) ~caret:3 ~base:suffix;
     install_worker ~repo:h.repo h;
     let worker = Option.get !Runtime.worker in
     let finish = ref None in
@@ -783,6 +783,12 @@ let test_pending_embed_selection (h : host) =
   check "Typing cancels a pending embed" (result = ([], true, "Targe"));
   let* links, _, text = run (fun () -> enter (); A.set_caret "b1" 2) [first] in
   check "Moving the caret cancels a pending embed" (links = [] && text = "Targ");
+  let suffix = "Keep this" in
+  let* result = run ~suffix (fun () ->
+    A.set_caret "b1" (String.length ("Targ" ^ suffix));
+    enter ()) [first] in
+  check "End before Enter preserves the text following an embed query"
+    (result = ([], false, "Targ" ^ suffix));
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
