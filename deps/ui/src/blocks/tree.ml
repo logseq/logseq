@@ -204,7 +204,7 @@ let positioned_properties_line b =
 (* Library keeps default page controls as bullets; explicit, inherited
    and PDF icons remain visible. Type precedence is shared with search. *)
 let node_icon ~(library : bool) (b : Model.block) : Model.icon option =
-  if b.block_original <> None then Some (Node_icon.tabler "arrow-narrow-right")
+  if b.block_original <> None then Some (Node_icon.tabler ~color:Ui_components.block_bullet_color "arrow-narrow-right")
   else
   let cls name = List.mem ("logseq.class/" ^ name) b.block_tag_idents in
   let has_default = cls "Tag" || cls "Property" || cls "Page" || cls "Journal" in
