@@ -489,7 +489,7 @@ let show_custom_rect ~rect ~cls content =
 
 let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
     ?(surface = `menu)
-    ?(item_icon = fun _ -> None)
+    ?(item_icon = fun _ -> None) ?(icon_color = fun _ -> None)
     ?(show_check = false)
     ?(selected_values = [])
     ?(input_padding_horizontal = 8)
@@ -497,7 +497,7 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
     ?on_apply ?(extra : (unit -> t option) option)
     ?(wrap_cls = "") ?(align_end = false) ?(footer = [])
     ?(custom_content = fun _ -> None) ?(toggle = false)
-    ?(prefer_exact_match = false) ~on_chosen () =
+    ?search_only ?(prefer_exact_match = false) ~on_chosen () =
   let anchor_target = anchor_identifier anchor in
   let toggled_closed = toggle && close_if_anchor_open anchor_target in
   if not toggled_closed then close_all ();
@@ -512,6 +512,9 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
     and csig = Signal.value (chosen)
     and ssig = (Signal.value (sel_values)) in
     let filter q choices =
+      let choices = match search_only with
+        | Some hidden when q = "" -> List.filter (fun item -> not (hidden item)) choices
+        | _ -> choices in
       match limit with
       | Some n when q = "" -> List.take n choices
       | Some limit -> Fuzzy.fuzzy_search ~extract:(fun it -> it.si_label) ~limit choices q
@@ -592,7 +595,8 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
                    ~checked:(reactive (fun sel -> List.mem it.si_value sel) ssig)
                    ~on_toggle:(fun _ -> choose i it) [] ]
              else [])
-            @ Option.fold ~none:[] ~some:(fun name -> [icon ~name ~point_size:16 []]) (item_icon it)
+            @ Option.fold ~none:[] ~some:(fun name -> [icon ~name ~point_size:16
+                ?foreground:(icon_color name) []]) (item_icon it)
             @ [ text ~key:"label" ~value:it.si_label ~grow:1. ~min_width:0 [] ]
             @ (if show_check && not multiple && List.mem it.si_value selected_values then
                  [icon ~name:(Icons.name_ref "check") ~point_size:16 []] else [])) ]))
@@ -600,7 +604,7 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
     let results =
       reactive (fun visible ->
         if visible = [] then
-          if multiple then spacer ~height:0 []
+          if multiple && Option.is_none on_apply then spacer ~height:0 []
           else text ~style_class:"ls-ac-empty" ~value:(I.t "search/no-result")
             ~padding_vertical:6 ~padding_horizontal:8 []
         else
@@ -642,10 +646,12 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
                 ?min_height:(if fit_results then Some 0 else None) [ results ] ]
             @ (match multiple,on_apply with
               | true,Some apply ->
-              [ column ~style_class:"cp__select-apply" ~padding:16
-                  [ Ui_components.button ~variant:`outline
+              [ Lui_elements.row ~style_class:"cp__select-apply" ~padding:8 ~cross:`center ~main:`space_between
+                  [ text ~foreground:"var(--ls-secondary-text-color)"
+                      ~value:(reactive (fun vs -> I.t1 "select/selected-count" (string_of_int (List.length vs))) ssig) []
+                  ; Ui_components.button ~variant:`primary ~size:`sm
                       ~key:("vpsel-a-" ^ string_of_int id) ~text:(I.t "ui/apply")
-                      ~padding_vertical:8 ~padding_horizontal:16
+                      ~disabled:(reactive (fun vs -> vs = []) ssig)
                       ~on_press:(fun _ ->
                         close_all ();
                         apply (Signal.get_state sel_values)) [] ] ]

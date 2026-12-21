@@ -2959,10 +2959,10 @@ let run_views ~registry ~profile ~finish =
               S.flush selector;
               let options = nodes selector |> List.filter (fun n -> n.M.kind="list-item")
                 |> List.filter_map button_label |> List.sort String.compare in
-              let select_all = I18n.t "view.table/select-all" in
+              let select_all = I18n.t "query.builder/any-value" in
               let expected = if used=None then [] else
                 select_all :: Option.to_list label |> List.sort String.compare in
-              check "Query property choices prefer presets over used values and include Select all"
+              check "Query property choices prefer presets over used values and include Any value"
                 (options=expected);
               if used=None then
                 check "Failed property choices cannot save a query clause" (!saved=[])
@@ -6877,28 +6877,22 @@ let run_views ~registry ~profile ~finish =
      && Hashtbl.find_opt handle.M.props "inset-right"=Some (P.FloatValue (-1.)));
   let operator = List.find (fun n -> class_has n "query-clause"
     && M.string_prop n "text"=Some "AND") (nodes sorting) in
-  let group = parent operator in
-  check "The first clause line is not lowered by the taller adjacent Filter control"
-    (M.string_prop (parent group) "cross"=Some "start");
-  check "Query operators have no button padding or inline-wrapper baseline gap"
-    (Hashtbl.find_opt operator.M.props "padding-horizontal"=Some (P.IntValue 0)
-     && Hashtbl.find_opt operator.M.props "padding-vertical"=Some (P.IntValue 0)
-     && M.string_prop operator "height"=Some "auto"
-     && group.M.kind="row");
-  check "Query groups share Master's fourteen-pixel text and twenty-pixel line height"
-    (M.string_prop group "font-size"=Some "0.875rem"
-     && M.string_prop group "line-height"=Some "1.25rem");
+  check "Query groups expose a separate operator control before the wrapping filters"
+    (M.string_prop operator "icon-placement"=Some "trailing"
+     && M.string_prop (parent operator) "cross"=Some "start"
+     && M.string_prop operator "foreground"=Some "var(--lx-accent-11)");
   let clause = List.find (fun n -> Option.fold ~none:false ~some:(fun text ->
     Str_util.contains text "Wrapping clause fixture") (M.string_prop n "text")) (nodes sorting) in
-  check "Operator and clause text use Master's theme-aware primary and hover colors"
-    (List.for_all (fun node ->
-       M.string_prop node "foreground"=Some "var(--ls-primary-text-color)"
-       && M.string_prop node "hover-foreground"=Some "var(--ls-secondary-text-color)")
-       [operator;clause]);
-  check "Query clause text uses normal weight and wraps without a fixed line height"
-    (Hashtbl.find_opt clause.M.props "font-weight"=Some (P.IntValue 400)
+  check "Filter text wraps with theme-aware color and can grow taller than one line"
+    (M.string_prop clause "foreground"=Some "var(--ls-primary-text-color)"
      && M.string_prop clause "white-space"=Some "normal"
      && M.string_prop clause "height"=Some "auto");
+  let controls = M.children sorting.S.tree (parent clause).M.id in
+  check "Filter values have separate accessible menu and removal actions"
+    (List.for_all (fun key ->
+       let label = I18n.t1 key (I18n.builder_search "Wrapping clause fixture") in
+       List.exists (fun n -> M.string_prop n "accessibility-label"=Some label) controls)
+       ["query.builder/filter-actions"; "query.builder/remove-filter"]);
   let tab = List.find (fun n -> class_has n "ls-view-tab") (nodes sorting) in
   check "Pages preserves the default All view title"
     (M.string_prop tab "accessibility-label" = Some (I18n.t "view/all"));
@@ -7235,7 +7229,14 @@ let run_views ~registry ~profile ~finish =
       | Some input -> S.text_changed sorting input.M.id "2026-11-19";S.submit sorting input.M.id
       | None -> check "Between date field opens a retained calendar" false
     in
-    open_range ();
+    List.iter (fun (key, expected) ->
+      saved:=[]; open_range (); press (I18n.t key);
+      check ("Rolling journal preset saves inclusive bounds " ^ expected)
+        (!saved=[expected] && !Views_popup.open_popups=[]))
+      ["query.builder/today", "(between :today :today)";
+       "query.builder/last-seven-days", "(between :-6d :today)";
+       "query.builder/last-thirty-days", "(between :-29d :today)"];
+    saved:=[];open_range ();
     check "Between opens Start / End / Submit without forcing a calendar"
       (List.for_all (fun label -> List.exists (fun n -> M.string_prop n "text"=Some label) (nodes sorting))
         [I18n.t "query.builder/between-start-label";I18n.t "query.builder/between-end-label";I18n.t "ui/submit"]
@@ -7300,8 +7301,8 @@ let run_views ~registry ~profile ~finish =
       let early_query = Hashtbl.find Views_view.query_insts cache_key in
       Views_state.update early_query (fun s ->
         {s with loading=true});
-      press (I18n.t "view.filter/filter");
-      let filter = List.find (fun n -> button_label n=Some (I18n.t "view.filter/filter")) (nodes owner) in
+      press (I18n.t "query.builder/filter");
+      let filter = List.find (fun n -> button_label n=Some (I18n.t "query.builder/filter")) (nodes owner) in
       List.iter (fun (rows,error) ->
         Views_state.update early_query (fun s ->
           {s with query_block_uuid="00000000-0000-0000-0000-000000000092";
@@ -7335,7 +7336,7 @@ let run_views ~registry ~profile ~finish =
       check "A stale Between form cannot overwrite a newer query source"
         ((Views_state.get query).qsrc="\"replacement\"");
       Views_popup.close_all ();
-      press (I18n.t "view.filter/filter");
+      press (I18n.t "query.builder/filter");
       Signal.set (Option.get !title_revision) [1];
       S.flush owner;
       press (Views_builder.item_label "between");
