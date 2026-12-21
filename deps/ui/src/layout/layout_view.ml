@@ -613,18 +613,17 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~vi
                        [ Ui_components.Prop.position `absolute
                        ; Ui_components.Prop.inset_right 0.
                        ; Ui_components.Prop.pointer_enabled false ]
-                       (row ~width:30 ~height:16 ~cross:`center
-                         [ box ~width:12 ~height:16
-                             ~background:("linear-gradient(90deg, transparent, " ^ surface ^ ")") []
-                         ; box ~width:18 ~height:16 ~background:surface [] ])
-                   ; Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
+                       (box ~inert:true ~width:30 ~height:16
+                          ~background:("linear-gradient(90deg, transparent, " ^ surface ^ " 12px)") [])
+                   ; Ui_components.with_props [Ui_components.Prop.position `relative]
+                     (Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
                        ~accessibility_identifier:(key ^ "-close")
                        ~label:(t "ui/close-tab") ~tooltip:(t "ui/close-tab")
                        ~padding:0 ~width:16 ~height:16 ~min_width:16 ~min_height:16
                        ~main:`center ~cross:`center ~corner_radius:8
                        ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id)
                        [ icon ~key:"wxi" ~name:(`app "x") ~point_size:13
-                           ~foreground:"hsl(var(--muted-foreground))" [] ] ])) ]))
+                           ~foreground:"hsl(var(--muted-foreground))" [] ]) ])) ]))
 
 let workspace_menu st layout dismiss =
   let row_height = 32 in
