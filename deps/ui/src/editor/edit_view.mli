@@ -12,6 +12,7 @@ type frag = {
   display : string;
   shown : bool;
   opening : bool;
+  code_padding : (int * int) option;
 }
 type line = { lidx : int; lo : int; hi : int; frags : frag list; }
 val lines_of : Edit_model.t -> line list
