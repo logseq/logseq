@@ -1627,11 +1627,9 @@ let on_doc_click st ev =
   (match click_target "a[href='#']" ev with
    | Some _ -> prevent_default ev
    | None -> ());
-  match page_ref_target ev with
-  | Some el when closest el "[data-property-chip]" <> None ->
-      (* property value chips carry their own press handling with the
-           same gesture vocabulary; the delegation must not double-dispatch *)
-      prevent_default ev
+  (* Property chips own their gestures, including inside a page title. *)
+  if click_target "[data-property-chip]" ev <> None then prevent_default ev
+  else match page_ref_target ev with
   | Some el ->
       prevent_default ev;
       Option.iter (activate_page_ref st ev) (page_ref_destination el)
