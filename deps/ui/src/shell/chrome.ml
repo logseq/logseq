@@ -1051,6 +1051,7 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
              else spacer ~key:"ls-overlay-none" [])
            ms (Signal.value st.Sidebar_state.viewport_w))
     ; overlays ms
+    ; (if Ui_services.env_publishing () then Logseq_el.nothing else Block_selection.marquee)
     ; (if Ui_services.env_publishing () then Logseq_el.nothing
        else Drag_drop.Preview.view ~flush:Runtime.flush)
     ; Layout_view.render_floating (Layout_state.ensure ms)

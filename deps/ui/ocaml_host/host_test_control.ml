@@ -381,7 +381,7 @@ let page (page : Model.page) =
     "title", `String page.page_title;
     "blocks", `List (List.map block page.page_blocks)]
 
-let state (model : Model.t) ~route ~frame =
+let state (model : Model.t) ~route ~frame ~selected_text =
   let editing = json_option (fun (e : Editor_state.editing) -> `Assoc [
     "uuid", `String e.uuid; "scope", `String e.scope;
     "text", `String e.buffer; "caret", `Int e.model.caret;
@@ -406,5 +406,6 @@ let state (model : Model.t) ~route ~frame =
     "journalsStatus", `String journals_status;
     "leftSidebarOpen", `Bool model.left_sidebar_open;
     "rightSidebarOpen", `Bool model.right_sidebar_open;
+    "selectedText", json_option json_string selected_text;
     "selected", `List (List.map json_string (Editor_state.String_set.elements (Editor_state.selected ())));
     "editing", editing]

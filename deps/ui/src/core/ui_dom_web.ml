@@ -138,6 +138,51 @@ external active_element_js : Js.Json.t option = "activeElement"
 external element_at_js : float -> float -> Js.Json.t option =
   "elementFromPoint" [@@mel.scope "document"] [@@mel.return nullable]
 
+external get_selection : unit -> Js.Json.t = "getSelection" [@@mel.scope "window"]
+let title_selection : Js.Json.t -> string array = [%mel.raw {|
+  selection => {
+    const range = selection.getRangeAt(0);
+    const start = range.startContainer;
+    const title = (start.nodeType === 1 ? start : start.parentElement)?.closest('.block-title-wrap');
+    if (!title?.contains(range.endContainer)) return [];
+    const source = title.closest('.ls-block[data-block-title]')?.dataset.blockTitle;
+    if (!source) return [];
+    const part = document.createRange();
+    part.selectNodeContents(title);
+    part.setEnd(range.startContainer, range.startOffset);
+    const before = part.toString();
+    part.selectNodeContents(title);
+    part.setStart(range.endContainer, range.endOffset);
+    return [source, before, range.toString(), part.toString()];
+  }
+|}]
+
+let text_selection query =
+  let selection = get_selection () in
+  let contains : Js.Json.t -> float -> float -> bool = [%mel.raw {|
+    (selection, x, y) => Array.from(selection.getRangeAt(0).getClientRects())
+      .some(r => x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+  |}] in
+  if j_bool selection "isCollapsed" then None
+  else match query with
+    | `At (x,y) when not (contains selection x y) -> None
+    | `At _ | `Current -> Some (Js.String.make selection)
+    | `Copy ->
+        match title_selection selection with
+        | [|source; before; selected; after|] ->
+            Some (Edit_runs.rendered_copy ~source ~before ~selected ~after)
+        | _ -> None
+
+let select_all_text : unit -> unit = [%mel.raw {|
+  () => {
+    const selection = window.getSelection();
+    const title = selection.anchorNode?.parentElement?.closest('.block-title-wrap, .block-body');
+    if (title) selection.selectAllChildren(title);
+  }
+|}]
+
+external clear_selection : Js.Json.t -> unit = "removeAllRanges" [@@mel.send]
+
 external confirm_js : string -> bool = "confirm" [@@mel.scope "window"]
 
 external add_window_listener_js : string -> (Js.Json.t -> unit) -> unit
@@ -550,6 +595,10 @@ let ops : Ui_services.dom =
         match element_at_js x y with
         | Some e when node_type e = 1. -> Some (el_of e)
         | _ -> None)
+  ; center_x = (fun el -> let x, _, w, _ = el.Ui_services.rect () in x +. w /. 2.)
+  ; text_selection
+  ; select_all_text
+  ; clear_text_selection = (fun () -> clear_selection (get_selection ()))
   ; body = (fun () -> el_of body_js)
   ; viewport_height = (fun () -> inner_height_js)
   ; document_visible = (fun () -> visibility_state = "visible")

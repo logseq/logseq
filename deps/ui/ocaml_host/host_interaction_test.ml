@@ -3,6 +3,15 @@ open Lui_protocol
 let check message condition = if not condition then failwith message
 
 let () =
+  let allowed = Host_interaction.read_copy_allowed in
+  check "A rendered block can supply Copy on the document" (allowed ~target:"text" ~focused:"");
+  List.iter (fun kind ->
+    check "The focused field owns Copy even during shared shortcut handling"
+      (not (allowed ~target:"column" ~focused:kind)
+       && not (allowed ~target:kind ~focused:"")))
+    ["search-field"; "input"; "textarea"; "extension:logseq-editor"]
+
+let () =
   let module Ime = Host_interaction.Editor_ime in
   let session = Ime.create () in
   let feed = Ime.feed session ~sink:12 in

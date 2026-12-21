@@ -94,9 +94,7 @@ let assert_expanded_parent env parent child =
       (block_q parent ^ " > .block-main-container .bullet-closed")
   in
   Assert.is_visible env
-    (block_q parent
-     ^ " .ls-block "
-     ^ Printf.sprintf ".block-title-wrap:text-is('%s')" child)
+    (block_q child ^ "[data-level='1']")
 
 let indent_into_collapsed_block_while_editing env =
   let* () =
@@ -108,7 +106,7 @@ let indent_into_collapsed_block_while_editing env =
   let* _ = assert_expanded_parent env "collapsed parent" "hidden child" in
   let* _ =
     Assert.is_visible env
-      (block_q "collapsed parent" ^ " .ls-block .editor-wrapper textarea")
+      ".ls-block[data-level='1'] .editor-wrapper textarea"
   in
   let* content = Util.get_edit_content env in
   Fest.deep_equal content (Some "indent me") Fest.expect;
@@ -183,8 +181,9 @@ let visible_outline_content_tree env =
   let* (relations : Js.Json.t) =
     Pw.eval_js env
       "(() => {\n\
-      \  const nodes = [...document.querySelectorAll('.ls-page-blocks \
-       .ls-block')]\n\
+      \  const parents = [];\n\
+      \  const nodes = [...document.querySelectorAll('#main-content-container \
+       .page-blocks-inner > .ls-block[data-level]')]\n\
       \    .filter(node => !node.closest('.is-comments-area, \
        .ls-comments-area, .ls-comment-row'));\n\
       \  return nodes\n\
@@ -197,8 +196,9 @@ let visible_outline_content_tree env =
       \                     ? editor.value\n\
       \                     : content?.innerText || node.dataset.blockTitle \
        || '').trim();\n\
-      \      const parent = node.parentElement.closest('.ls-block');\n\
-      \      return [index, title, parent ? nodes.indexOf(parent) : null];\n\
+      \      const depth = Number(node.dataset.level);\n\
+      \      parents[depth] = index;\n\
+      \      return [index, title, parents[depth - 1] ?? null];\n\
       \    })\n\
       \    .filter(([_index, title]) => title);\n\
       })()"
@@ -369,12 +369,12 @@ let move_editor_cursor_to_end env =
 let drag_block env source_title target_title placement =
   let source_block =
     Pw.q env
-      (Printf.sprintf ".ls-page-blocks .ls-block[data-block-title='%s']"
+      (Printf.sprintf "#main-content-container .page-blocks-inner > .ls-block[data-block-title='%s']"
          source_title)
   in
   let target_block =
     Pw.q env
-      (Printf.sprintf ".ls-page-blocks .ls-block[data-block-title='%s']"
+      (Printf.sprintf "#main-content-container .page-blocks-inner > .ls-block[data-block-title='%s']"
          target_title)
   in
   let* box = Playwright.bounding_box target_block in
@@ -800,7 +800,7 @@ let () =
     let* () = Fixtures.new_logseq_page env in
     let* () = Util.goto_journals env in
     let* _ =
-      Pw.wait_for env "#journals .journal-item .ls-page-blocks"
+      Pw.wait_for env "#journals .page-blocks-inner .ls-page-blocks"
     in
     let* () = B.open_last_block env in
     let* () = indent_into_collapsed_block_while_editing env in
@@ -825,8 +825,7 @@ let () =
     in
     let* _ =
       Assert.is_visible env
-        (block_q "collapsed parent"
-         ^ " .ls-block.selected :text('select me')")
+        (block_q "select me" ^ ".selected[data-level='1']")
     in
     Fixtures.validate_graph env)
 
@@ -844,13 +843,13 @@ let () =
     let* () = Util.move_cursor_to_end env in
     let* () = Keyboard.enter_in_editor env in
     let* () = K.tab env in
-    let* () = Util.type_in_editor env "new child" in
+    let* () = Keyboard.type_in_editor env "new child" in
     let* _ =
       assert_expanded_parent env "collapsed parent" "hidden child"
     in
     let* _ =
       Assert.is_visible env
-        (block_q "collapsed parent" ^ " .ls-block .editor-wrapper textarea")
+        ".ls-block[data-level='1'] .editor-wrapper textarea"
     in
     let* content = Util.get_edit_content env in
     Fest.deep_equal content (Some "new child") Fest.expect;
@@ -1363,6 +1362,79 @@ let () =
     let* () = undo_and_wait_for_content_tree env after_enter in
     let* () = undo_and_wait_for_content_tree env after_backspace in
     let* () = undo_and_wait_for_content_tree env initial in
+    Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "drag-selects-rendered-text-or-blocks-from-margin" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let first = "A😀中文 selection" and last = "last row" in
+    let* () = B.new_blocks env [first; "middle row"; last] in
+    let* () = Util.exit_edit env in
+    let box selector =
+      let* bounds = Playwright.bounding_box (Pw.q env selector) in
+      Js.Promise.resolve (Option.get (Js.Nullable.toOption bounds))
+    in
+    let* row = box (block_q first) in
+    let* title = box (block_q first ^ " .block-title-wrap") in
+    let* tail = box (block_q last) in
+    let middle box = Playwright.box_y box +. Playwright.box_height box /. 2. in
+    let mouse = Playwright.page_mouse (Pw.page env) in
+    let marquee_visible () =
+      Pw.eval_js env
+        "(() => { const m = document.getElementById('block-selection-marquee'); \
+         return getComputedStyle(m).opacity !== '0' && m.getBoundingClientRect().height > 2; })()"
+    in
+    let drag ~margin x y tx ty =
+      let* () = Playwright.mouse_move mouse x y in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_move_opts mouse tx ty [%mel.obj { steps = 10 }] in
+      let* visible = marquee_visible () in
+      Fest.deep_equal visible margin Fest.expect;
+      Playwright.mouse_up mouse
+    in
+    let check text count =
+      let* visible = marquee_visible () in
+      Fest.deep_equal visible false Fest.expect;
+      let* (selection : string) = Pw.eval_js env "window.getSelection().toString()" in
+      Fest.deep_equal selection text Fest.expect;
+      let* selected = Pw.count env ".ls-block.selected" in
+      Fest.deep_equal selected count Fest.expect;
+      let* editors = Pw.count env ".block-editor" in
+      Fest.deep_equal editors 0 Fest.expect;
+      Js.Promise.resolve ()
+    in
+    let left = Playwright.box_x row -. 18. in
+    let* () = drag ~margin:true left (middle tail) left (middle row) in
+    let* () = check "" 3 in
+    let x = Playwright.box_x title and y = middle title in
+    let* () = drag ~margin:false (x +. Playwright.box_width title -. 1.) y x y in
+    let* () = check first 0 in
+    let check_browser_menu selector expected =
+      let* () = Pw.eval_js env
+        "document.addEventListener('contextmenu', event => { window.selectionMenuEvent = event; }, \
+         {capture: true, once: true})" in
+      let* () = Pw.click_right env selector in
+      let* allowed = Pw.eval_js env
+        "(() => { const event = window.selectionMenuEvent; delete window.selectionMenuEvent; \
+         return !event.defaultPrevented; })()" in
+      Fest.deep_equal allowed true Fest.expect;
+      let* text = Pw.eval_js env "window.getSelection().toString()" in
+      Fest.deep_equal text expected Fest.expect;
+      Js.Promise.resolve ()
+    in
+    let* () = check_browser_menu (block_q first ^ " .block-title-wrap") first in
+    let* () = drag ~margin:false (x +. 2.) y (x +. 22.) (middle tail) in
+    let* () = check "" 3 in
+    let* () = Pw.click env (block_q last ^ " .block-title-wrap") in
+    let* _ = Assert.is_visible env ".block-editor" in
+    let text_run = ".block-editor .ed-r:not(.ed-pad)" in
+    let* run = box text_run in
+    let x = Playwright.box_x run and y = middle run in
+    let* () = drag ~margin:false (x +. 1.) y (x +. Playwright.box_width run -. 1.) y in
+    let* () = check_browser_menu text_run last in
+    let* () = Util.exit_edit env in
     Fixtures.validate_graph env)
 
 let () =

@@ -24,24 +24,64 @@ let shift_page_title_uuid (ev : Ui_services.ev) =
          | _ -> None)
     | None -> None
 
-let down = ref false
+type origin = Title | Margin | Row
+
+(* Keep per-pixel feedback independent of the editor state. Rows only
+   need to update when the range gains or loses a block. *)
+module Marquee = State_cell.Make (struct
+  type t = (float * float * int * int) option
+  let name = "block selection marquee"
+end)
+
+let marquee =
+  let open Lui_elements in
+  scoped (fun ctx ->
+    Marquee.mount ctx None;
+    let bounds = Marquee.signal () in
+    let accent = "var(--ls-link-text-color)" in
+    let rect =
+      box ~key:"block-marquee" ~accessibility_identifier:"block-selection-marquee"
+        ~inert:true ~border_width:1 ~border_color:accent ~corner_radius:2
+        [ Ui_components.with_props
+            [Ui_components.Prop.position `absolute; Ui_components.Prop.inset 0.]
+            (box ~background:accent ~opacity:0.1 [] |> Ui_parts.hit_transparent) ]
+    in
+    let rect = Ui_parts.int_prop Lui_protocol.WidthValue
+           ~value:(reactive (function Some (_, _, w, _) -> w | None -> 0) bounds) rect
+    in
+    let rect = Ui_parts.int_prop Lui_protocol.HeightValue
+           ~value:(reactive (function Some (_, _, _, h) -> h | None -> 0) bounds) rect
+    in
+    let rect = Ui_parts.float_prop Lui_protocol.Opacity
+           ~value:(reactive (function Some _ -> 0.8 | None -> 0.) bounds) rect
+    in
+    Ui_components.with_props
+      [ Ui_components.Prop.position `fixed; Ui_components.Prop.z_index 10000
+      ; Ui_components.Prop.pointer_enabled false ]
+      (Ui_parts.float_prop Lui_protocol.InsetLeft
+         ~value:(reactive (function Some (x, _, _, _) -> x | None -> 0.) bounds)
+         (Ui_parts.float_prop Lui_protocol.InsetTop
+            ~value:(reactive (function Some (_, y, _, _) -> y | None -> 0.) bounds) rect)))
+
+let press = ref None
 let gesture_context = ref None
 
-(* the press moved beyond its anchor block — the click the browser still
-   dispatches on release must not start an edit *)
+(* Once a drag crosses rows it stays a block gesture, even on returning
+   to the anchor. A text drag also consumes the release click. *)
 let dragged = ref false
 let drag_head = ref None
 let suppress_click = ref false
 
 let reset_gesture () =
-  down := false;
+  if Marquee.ready () && Marquee.value () <> None then Marquee.set (Fun.const None);
+  press := None;
   dragged := false;
   drag_head := None;
   gesture_context := None
 
 let is_down () =
   if
-    !down
+    Option.is_some !gesture_context
     && !gesture_context
        <> Some
             ( Runtime.repo (),
@@ -49,7 +89,7 @@ let is_down () =
               S.selection_scope (),
               S.anchor () )
   then reset_gesture ();
-  !down
+  Option.is_some !gesture_context
 
 let listeners_installed = State_cell.Once.make ()
 
@@ -60,6 +100,8 @@ let install_listeners () =
         suppress_click := false
       in
       Ui_services.dom_on_document_event ~capture:true "pointercancel" cancel;
+      Ui_services.dom_on_document_event ~capture:true "keydown" (fun ev ->
+        if ev.Ui_services.key = Some "Escape" && !press <> None then cancel ev);
       Ui_services.dom_on_window_event "blur" cancel)
 
 let consume_suppress () =
@@ -164,6 +206,44 @@ let modifier_select ev uuid =
     ev.Ui_services.prevent_default ();
     true)
 
+(* Use the same hit test as the outliner at this height. The horizontal
+   center is inside the centered column even with either sidebar open. *)
+let margin_row ev =
+  match closest "#main-content-container" ev.Ui_services.target with
+  | None -> None
+  | Some scroll ->
+      let hit = Ui_services.dom_element_at (Ui_services.dom_center_x scroll) ev.y in
+      if closest "#main-content-container" hit = None
+         || closest ".ls-page-title" hit <> None then None
+      else closest ".ls-block" hit
+
+let arm ev origin (block_el : Ui_services.el) =
+  match block_el.Ui_services.attr "data-blockid" with
+  | Some uuid ->
+      let scope = Editor_actions.scope_of_el block_el in
+      S.set (fun st ->
+          if st.S.selection_scope = scope
+             || ((ev.Ui_services.shift || ev.Ui_services.meta || ev.Ui_services.ctrl)
+                 && S.selection_owner_scope st.selection_scope = S.selection_owner_scope scope)
+          then st
+          else
+            {
+              st with
+              S.selection_scope = scope;
+              selected = S.String_set.empty;
+              anchor = None;
+              action_bar = false;
+            });
+      (* the row's control band (collapse arrow, bullet) runs its
+         own shift-click behaviors — the selection modifiers only
+         apply to the content area *)
+      if not (modifier_select ev uuid) then (
+        if origin <> Row && S.selection_active () then Editor_actions.clear_selection ();
+        set_anchor uuid;
+        gesture_context :=
+          Some (Runtime.repo (), Runtime.route (), scope, Some uuid))
+  | None -> ()
+
 let pointerdown ev =
   install_listeners ();
   reset_gesture ();
@@ -179,66 +259,67 @@ let pointerdown ev =
          ev.Ui_services.target
        = None
   then
-    match closest ".ls-block" ev.Ui_services.target with
-    | Some block_el -> (
-        match block_el.Ui_services.attr "data-blockid" with
-        | Some uuid ->
-            let scope = Editor_actions.scope_of_el block_el in
-            S.set (fun st ->
-                if st.S.selection_scope = scope
-                   || ((ev.Ui_services.shift || ev.Ui_services.meta || ev.Ui_services.ctrl)
-                       && S.selection_owner_scope st.selection_scope = S.selection_owner_scope scope)
-                then st
-                else
-                  {
-                    st with
-                    S.selection_scope = scope;
-                    selected = S.String_set.empty;
-                    anchor = None;
-                    action_bar = false;
-                  });
-            (* the row's control band (collapse arrow, bullet) runs its
-               own shift-click behaviors — the selection modifiers only
-               apply to the content area *)
-            if not (modifier_select ev uuid) then (
-              down := true;
-              set_anchor uuid;
-              gesture_context :=
-                Some (Runtime.repo (), Runtime.route (), scope, Some uuid))
-        | None -> ())
+    match closest ".ls-block" ev.target with
+    | Some block ->
+        let origin = if closest ".block-title-wrap,.block-body" ev.target <> None
+          then Title else Row in
+        press := Some (origin, ev.x, ev.y);
+        arm ev origin block
+    | None when not (ev.shift || ev.meta || ev.ctrl || ev.alt)
+                && closest "#main-content-container" ev.target <> None ->
+        press := Some (Margin, ev.x, ev.y);
+        Option.iter (arm ev Margin) (margin_row ev)
     | None -> ()
+
+let moved ev =
+  match !press with
+  | Some (_, x, y) -> abs_float (ev.Ui_services.x -. x) >= 3. || abs_float (ev.y -. y) >= 3.
+  | None -> false
 
 let pointermove ev =
   if ev.Ui_services.buttons land 1 = 0 then reset_gesture ()
-  else if is_down () then
-    match S.anchor () with
-    | Some anchor -> (
-        match closest ".ls-block" ev.Ui_services.target with
-        | Some block_el
-          when S.selection_owner_scope (Editor_actions.scope_of_el block_el)
-               = S.selection_owner_scope (S.selection_scope ()) -> (
-            match block_el.Ui_services.attr "data-blockid" with
-            | Some uuid when uuid <> anchor || !dragged ->
-                let head = uuid, (Runtime.model ()).Model.context_revision in
-                if !drag_head <> Some head then begin
-                  let range = Editor_actions.range_between anchor uuid in
-                  if range <> [] then (
-                    drag_head := Some head;
-                    if List.length range > 1 then dragged := true;
-                    S.set (fun st ->
-                        { st with S.selected = S.String_set.of_list range; action_bar = false }))
-                end
-            | _ -> ())
-        | _ -> ())
-    | None -> ()
+  else if moved ev || !dragged then (
+    let margin = match !press with
+      | Some (Margin, x, y) ->
+          let span a b = max 3 (Float.to_int (Float.round (abs_float (a -. b)))) in
+          Marquee.set (fun _ -> Some (min x ev.x, min y ev.y, span x ev.x, span y ev.y));
+          true
+      | _ -> false in
+    let row = match closest ".ls-block" ev.target with
+      | Some _ as hit -> hit
+      | None -> margin_row ev in
+    (* The initial press can also be above or below the outline. *)
+    if margin && Option.is_none !gesture_context then Option.iter (arm ev Margin) row;
+    if is_down () then
+      match S.anchor (), row with
+      | Some anchor, Some block_el
+        when S.selection_owner_scope (Editor_actions.scope_of_el block_el)
+             = S.selection_owner_scope (S.selection_scope ()) -> (
+          match block_el.Ui_services.attr "data-blockid" with
+          | Some uuid when margin || uuid <> anchor || !dragged ->
+              let head = uuid, (Runtime.model ()).Model.context_revision in
+              if !drag_head <> Some head then begin
+                let range = Editor_actions.range_between anchor uuid in
+                if range <> [] then (
+                  drag_head := Some head;
+                  dragged := true;
+                  Ui_services.dom_clear_text_selection ();
+                  S.set (fun st ->
+                      { st with S.selected = S.String_set.of_list range; action_bar = false }))
+              end
+          | _ -> ())
+      | _ -> ())
 
-let pointerup () =
-  if is_down () && !dragged then (
-    suppress_click := true;
-    (* cljs raises the multi-select action bar on pointerup *)
-    match S.selected () |> S.String_set.elements with
-    | _ :: _ -> Editor_actions.show_action_bar ()
-    | [] -> ());
+let pointerup ev =
+  if is_down () then (
+    if !dragged then (
+      suppress_click := true;
+      Ui_services.dom_clear_text_selection ();
+      if S.selection_active () then Editor_actions.show_action_bar ())
+    else match !press with
+      | Some (Title, _, _) when moved ev && Option.is_some (Ui_services.dom_text_selection ()) ->
+          suppress_click := true
+      | _ -> ());
   reset_gesture ()
 
 (* virtual-scroll row appeared/disappeared while the pointer is down:

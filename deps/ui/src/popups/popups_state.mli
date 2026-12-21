@@ -278,6 +278,10 @@ val open_cm_edit :
   t ->
   scope:string ->
   ax:float -> atop:float -> abot:float -> block_id:string -> unit
+val open_cm_read :
+  t ->
+  scope:string ->
+  ax:float -> atop:float -> abot:float -> block_id:string -> unit
 val open_cm_link_block :
   t ->
   scope:string ->

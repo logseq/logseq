@@ -58,6 +58,24 @@ let run_desc (r : R.run) =
 
 let show_runs rs = String.concat " " (List.map run_desc rs)
 
+let test_rendered_copy () =
+  let link = "[site](https://example.org)" in
+  let source = "中文😀 " ^ link ^ " and **bold** with `code`" in
+  let copy = R.rendered_copy ~source in
+  eqs "Full title preserves Markdown" source
+    (copy ~before:"" ~selected:"中文😀 site and bold with code" ~after:"");
+  eqs "Complete link and emphasis retain delimiters" (link ^ " and **bold**")
+    (copy ~before:"中文😀 " ~selected:"site and bold" ~after:" with code");
+  eqs "Partial link uses the selected letters" "it"
+    (copy ~before:"中文😀 s" ~selected:"it" ~after:"e and bold with code");
+  eqs "Repeated labels retain the selected destination" link
+    (R.rendered_copy ~source:("[site](https://other.org) vs " ^ link)
+       ~before:"site vs " ~selected:"site" ~after:"");
+  eqs "Nested formatting retains complete inner spans" "b _c_"
+    (R.rendered_copy ~source:"**a b _c_**" ~before:"a " ~selected:"b c" ~after:"");
+  eqs "A subview cannot copy hidden block content" "visible"
+    (R.rendered_copy ~source:"visible hidden" ~before:"" ~selected:"visible" ~after:"")
+
 let test_run_kinds () =
   (* [[x]] is one atomic run *)
   (match R.runs "[[x]]" with
@@ -394,6 +412,7 @@ let run () =
   test_double_click ();
   test_byte_exact ();
   test_run_kinds ();
+  test_rendered_copy ();
   test_page_alias_autocomplete_range ();
   test_reveal ();
   test_utf8 ();

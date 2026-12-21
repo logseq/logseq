@@ -135,6 +135,10 @@ val request_prevent : unit -> unit
 val dom_parent_of : (int -> int option) ref
 val dom_handler_aliases : (int -> int list) ref
 val event_target_of : (int -> Js.Json.t option) ref
+val center_x : (int -> float) ref
+val text_selection : ([ `Current | `At of float * float | `Copy ] -> string option) ref
+val select_all_text : (unit -> unit) ref
+val clear_text_selection : (unit -> unit) ref
 val dom_target_at : (float -> float -> Js.Json.t option) ref
 val scroll_top_of : (string -> float option) ref
 val native_drag : unit -> bool

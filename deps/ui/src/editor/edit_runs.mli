@@ -10,6 +10,7 @@ type run = {
   page_ref_range : (int * int) option;
 }
 val runs : string -> run list
+val rendered_copy : source:string -> before:string -> selected:string -> after:string -> string
 type math_hit = {
   tex : string;
   display : bool;
