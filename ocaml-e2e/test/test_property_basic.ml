@@ -395,6 +395,14 @@ let () =
     let* _ = ordered "First" "Second" in
     let* _ = Util.refresh_until_graph_loaded env in
     let* _ = ordered "First" "Second" in
+    let* () = Pw.click env (child "Second" ^ " .block-title-wrap") in
+    let* () = Util.move_cursor_to_end env in
+    let* () = Pw.press_all env ["Enter"; "Enter"; "x"; "y"] in
+    let* _ = E2e_assert.is_visible env (root ^ " .ed-input:focus") in
+    let* () = Keyboard.esc env in
+    let* _ = ordered "" "xy" in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* _ = ordered "" "xy" in
     Fixtures.validate_graph env)
 
 let () =

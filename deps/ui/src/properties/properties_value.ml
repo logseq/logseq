@@ -2531,7 +2531,7 @@ and many_text_values_view ~register_control ~panel_indent ctx row : t =
         context.ui_scope scope ctx.navigation_owner;
       Signal.on_dispose context.ui_scope
         (Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
-           ~successor_scope:(fun _ -> scope) ?focused_root
+           ?focused_root
            ~publish_blocks:(Runtime.signal_set blocks) (fun () -> Runtime.signal_get blocks));
       let activate uuid = Editor_actions.enter_edit ~scope uuid (-1) in
       List.iter (fun (owner, uuid, _, _) ->

@@ -207,7 +207,6 @@ type block_source = {
   source_scope : string;
   source_kind : block_source_kind;
   source_blocks : unit -> Model.block list;
-  successor_scope : (string -> string) option;
   focused_root : string option;
   publish_blocks : (Model.block list -> unit) option;
   source_page_is_library : bool;
@@ -216,14 +215,12 @@ val extra_sources : block_source list ref
 val make_block_source :
   scope:string ->
   kind:block_source_kind ->
-  ?successor_scope:(string -> string) ->
   ?focused_root:string ->
   ?publish_blocks:(Model.block list -> unit) ->
   ?page_is_library:bool -> (unit -> Model.block list) -> block_source
 val add_block_source :
   scope:string ->
   kind:block_source_kind ->
-  ?successor_scope:(string -> string) ->
   ?focused_root:string ->
   ?publish_blocks:(Model.block list -> unit) ->
   ?page_is_library:bool -> (unit -> Model.block list) -> unit
@@ -262,7 +259,6 @@ val remove_block_source : scope:string -> unit
 val register_block_source :
   scope:string ->
   kind:block_source_kind ->
-  ?successor_scope:(string -> string) ->
   ?focused_root:string ->
   ?publish_blocks:(Model.block list -> unit) ->
   ?page_is_library:bool -> (unit -> Model.block list) -> unit -> unit
