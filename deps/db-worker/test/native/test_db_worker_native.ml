@@ -1936,7 +1936,25 @@ let test_import_normalizes_graph_identity () =
         (local_uuid edn_existing = existing_uuid);
       check "whole-graph EDN import clears stale sync state"
         (Sync_client_op.get_graph_uuid edn_existing = None
-         && Sync_client_op.get_local_tx edn_existing = None))
+         && Sync_client_op.get_local_tx edn_existing = None);
+      let edn_remote = "identity-edn-remote" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String edn_remote ]);
+      let remote_conn = Option.get (Worker_state.datascript_conn edn_remote) in
+      ignore
+        (Datascript.transact_conn_string remote_conn
+           "[{:db/ident :logseq.kv/graph-remote? :kv/value true}]");
+      let remote_uuid = local_uuid edn_remote in
+      Sync_client_op.update_graph_uuid edn_remote (Some "live-remote-graph");
+      Sync_client_op.update_local_tx edn_remote 13;
+      let remote_result =
+        invoke "thread-api/import-edn" [ Wire.String edn_remote; export_edn ]
+      in
+      check "whole-graph EDN import rejects a synced graph"
+        (Wire.get "error" remote_result <> None);
+      check "rejecting a synced import preserves graph and sync state"
+        (local_uuid edn_remote = remote_uuid
+         && Sync_client_op.get_graph_uuid edn_remote = Some "live-remote-graph"
+         && Sync_client_op.get_local_tx edn_remote = Some 13))
 
 (* ---------- case list ---------- *)
 

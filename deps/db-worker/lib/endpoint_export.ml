@@ -451,23 +451,30 @@ let import_edn_endpoint args =
           | Some e ->
               Db_worker_effect.pure (Wire.Map [ Wire.keyword "error", Wire.String e ])
           | None ->
-              let tx_ops =
-                Sqlite_build.tx_ops_of_values db validation.valid_tx_data
-                @
-                if whole_graph then Graph_import_identity.tx_ops db ~preserved_uuid
-                else []
-              in
-              ignore
-                (Db_tx.transact
-                   ~tx_meta:
-                     (("logseq.db.sqlite.export/imported-data?", Bool true)
-                      :: if whole_graph then [ "persist-op?", Bool false ] else [])
-                   conn tx_ops);
-              if whole_graph then reset_detached_import_side_stores repo;
-              Db_worker_effect.pure
-                (Wire.Map
-                   [ ( Wire.keyword "tx-count"
-                     , Wire.Int (List.length validation.valid_tx_data) ) ])))
+              if whole_graph && Sync_client.graph_remote db then
+                Db_worker_effect.pure
+                  (Wire.Map
+                     [ Wire.keyword "error"
+                     , Wire.String "Cannot replace a synced graph with a whole-graph EDN import" ])
+              else begin
+                let tx_ops =
+                  Sqlite_build.tx_ops_of_values db validation.valid_tx_data
+                  @
+                  if whole_graph then Graph_import_identity.tx_ops db ~preserved_uuid
+                  else []
+                in
+                ignore
+                  (Db_tx.transact
+                     ~tx_meta:
+                       (("logseq.db.sqlite.export/imported-data?", Bool true)
+                        :: if whole_graph then [ "persist-op?", Bool false ] else [])
+                     conn tx_ops);
+                if whole_graph then reset_detached_import_side_stores repo;
+                Db_worker_effect.pure
+                  (Wire.Map
+                     [ ( Wire.keyword "tx-count"
+                       , Wire.Int (List.length validation.valid_tx_data) ) ])
+              end))
 
 (* File imports stage a fresh graph without switching the active graph.
    Existing-graph EDN paste continues to use the outliner operation. *)
