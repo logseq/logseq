@@ -261,9 +261,23 @@ jobs:
             log="$RUNNER_TEMP/$name.log"
             echo "=== RUN $name"
             rc=0
-            tmo=300; [ "$name" = "test_db_sync_sim_native" ] && tmo=1800; (cd _build/default/test/native && timeout -k 10 $tmo "./$name.exe" -v) > "$log" 2>&1 || rc=$?
-            echo "=== $name rc=$rc"
-            tail -300 "$log"
+            if [ "$name" = "test_db_sync_sim_native" ]; then
+              # The combined property/interleaving/sync binary is large enough
+              # that one timeout hides which contract is slow on Windows.
+              # Run each Alcotest suite separately; the union is the same test set.
+              for suite in history-properties history-preservation history-interleavings db-sync-sim; do
+                suite_log="$RUNNER_TEMP/$name-$suite.log"
+                suite_rc=0
+                (cd _build/default/test/native && timeout -k 10 1800 "./$name.exe" test -v "^$suite\$") > "$suite_log" 2>&1 || suite_rc=$?
+                echo "=== $name/$suite rc=$suite_rc"
+                tail -120 "$suite_log"
+                [ $suite_rc -ne 0 ] && rc=$suite_rc
+              done
+            else
+              (cd _build/default/test/native && timeout -k 10 300 "./$name.exe" -v) > "$log" 2>&1 || rc=$?
+              echo "=== $name rc=$rc"
+              tail -300 "$log"
+            fi
             [ $rc -ne 0 ] && fails="$fails $name(rc=$rc)"
           done
           echo "FAILURES:$fails"

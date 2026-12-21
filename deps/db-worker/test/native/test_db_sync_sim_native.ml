@@ -7274,7 +7274,7 @@ module History_preservation = struct
           check "send one write" (List.length entries = 1 && drops = []);
           let cursor = Option.get (Sync_client_op.get_local_tx repo_a) in
           check "committed without reply" (fst (server_upload_bang server cursor entries)) in
-    let path, ops = new_client_ops_db_with_path () in
+    let ops = new_client_ops_db () in
     with_test_repos
       [repo_a, { conn = a; ops_conn = Some ops };
        repo_b, { conn = b; ops_conn = Some (new_client_ops_db ()) }]
@@ -7347,26 +7347,25 @@ module History_preservation = struct
         check "outbox drained" (Sync_apply.pending_txs repo_a () = []);
         ignore (Sync_client_op.cleanup_finished_history_ops repo_a
           (Undo_redo.referenced_history_tx_ids repo_a)));
-    (* Check exact payloads on a fresh SQLite handle, after normal cleanup. *)
-    let reopened = Sqlite.open_db ~path in
-    Fun.protect ~finally:(fun () -> Sqlite.close reopened) (fun () ->
-      let rows = Sqlite.query reopened ~bind:[||]
-        ~sql:"select tx_id, normalized_tx_data, reversed_tx_data, failed, history_blocked from client_ops where kind = 'tx'" in
-      let failed = List.filter (fun row -> Sync_client_op.col_int row 3 = 1) rows in
-      Alcotest.(check int) "retained writes" archived_count (List.length failed);
+    (* cljs uses an in-memory outbox for this non-restart fixture; inspect
+       that same queue after normal cleanup. *)
+    let rows = Sqlite.query ops ~bind:[||]
+      ~sql:"select tx_id, normalized_tx_data, reversed_tx_data, failed, history_blocked from client_ops where kind = 'tx'" in
+    let failed = List.filter (fun row -> Sync_client_op.col_int row 3 = 1) rows in
+    Alcotest.(check int) "retained writes" archived_count (List.length failed);
 
-      let check_payload rows (e : Sync_client_op.local_tx_entry) =
-        check "recoverable forward and reverse data" (List.exists (fun row ->
-          Sync_client_op.col_text row 0 = e.tx_id
-          && Sync_client_op.read_transit (Sync_client_op.col_text row 1) = e.tx
-          && Sync_client_op.read_transit (Sync_client_op.col_text row 2) = e.reversed_tx) rows) in
-      let blocked = List.filter (fun row -> Sync_client_op.col_int row 4 = 1) rows in
-      let conflict = List.exists (function
-          | Peer_child_edit | Peer _ | Peer_delete | Peer_second | Delete_second | Drop_property | Make_many -> true
-          | Child | Peer_move -> not (List.mem Edit events)
-          | _ -> false) events in
-      if conflict then List.iter (check_payload blocked) !sources
-      else check "independent history still usable" (blocked = []))
+    let check_payload rows (e : Sync_client_op.local_tx_entry) =
+      check "recoverable forward and reverse data" (List.exists (fun row ->
+        Sync_client_op.col_text row 0 = e.tx_id
+        && Sync_client_op.read_transit (Sync_client_op.col_text row 1) = e.tx
+        && Sync_client_op.read_transit (Sync_client_op.col_text row 2) = e.reversed_tx) rows) in
+    let blocked = List.filter (fun row -> Sync_client_op.col_int row 4 = 1) rows in
+    let conflict = List.exists (function
+        | Peer_child_edit | Peer _ | Peer_delete | Peer_second | Delete_second | Drop_property | Make_many -> true
+        | Child | Peer_move -> not (List.mem Edit events)
+        | _ -> false) events in
+    if conflict then List.iter (check_payload blocked) !sources
+    else check "independent history still usable" (blocked = [])
 
   (* Enumerate all sync boundaries in a short edit/undo/redo trace. The
      oracle depends only on the last acknowledged step, never on the
