@@ -180,7 +180,8 @@ let wait_for_block_content env block_id expected =
 let visible_outline_content_tree env =
   let* (relations : Js.Json.t) =
     Pw.eval_js env
-      "(() => {\n\
+      "(async () => {\n\
+      \  const editing = await logseq.api.get_editing_block_content();\n\
       \  const parents = [];\n\
       \  const nodes = [...document.querySelectorAll('#main-content-container \
        .page-blocks-inner > .ls-block[data-level]')]\n\
@@ -193,14 +194,14 @@ let visible_outline_content_tree env =
       \      const editor = own('.editor-wrapper textarea');\n\
       \      const content = own('.block-content');\n\
       \      const title = (editor && editor.offsetParent !== null\n\
-      \                     ? editor.value\n\
+      \                     ? editing\n\
       \                     : content?.innerText || node.dataset.blockTitle \
        || '').trim();\n\
       \      const depth = Number(node.dataset.level);\n\
       \      parents[depth] = index;\n\
       \      return [index, title, parents[depth - 1] ?? null];\n\
       \    })\n\
-      \    .filter(([_index, title]) => title);\n\
+      \    .filter(([_index, title]) => title && title !== '\\u200b');\n\
       })()"
   in
   let rows =
@@ -256,6 +257,7 @@ let wait_for_content_tree env expected =
       Fest.deep_equal (trees_equal expected actual2) true Fest.expect;
       Js.Promise.resolve ())
     else if attempts = 0 then (
+      Js.log2 "actual tree" (Pw.json_stringify actual);
       Js.log2 "expected tree" (Pw.json_stringify expected);
       Fest.deep_equal (trees_equal expected actual) true Fest.expect;
       Js.Promise.resolve ())
@@ -302,69 +304,17 @@ let click_block_by_uuid env uuid =
        (Pw.q env ("#block-content-" ^ uuid ^ ":visible")))
 
 let click_block_by_title env title =
-  let* (target_selector : string) =
-    Pw.eval_js env
-      (Printf.sprintf
-         "(() => {\n\
-         \  const root = document.querySelector(\".ls-block[data-block-title='%s']\");\n\
-         \  const own = selector => [...root.querySelectorAll(selector)]\n\
-         \    .find(node => node.closest('.ls-block') === root);\n\
-         \  const editor = own('textarea');\n\
-         \  const target = editor && editor.offsetParent !== null\n\
-         \    ? editor\n\
-         \    : own('.block-content');\n\
-         \  return `#${CSS.escape(target.id)}`;\n\
-         })()"
-         title)
-  in
-  let* () = Pw.click env target_selector in
-  let* _ =
-    Pw.eval_js env
-      (Printf.sprintf
-         "(() => new Promise((resolve, reject) => {\n\
-         \  let attempts = 40;\n\
-         \  const waitForTarget = () => {\n\
-         \    const root = document.querySelector(\".ls-block[data-block-title='%s']\");\n\
-         \    const target = [...root.querySelectorAll('textarea')]\n\
-         \      .find(node => node.closest('.ls-block') === root && \
-          node.offsetParent !== null);\n\
-         \    if (target) {\n\
-         \      target.focus();\n\
-         \      resolve(true);\n\
-         \    } else if (attempts-- === 0) {\n\
-         \      reject(new Error('Target block editor did not become active'));\n\
-         \    } else {\n\
-         \      setTimeout(waitForTarget, 50);\n\
-         \    }\n\
-         \  };\n\
-         \  waitForTarget();\n\
-         }))()"
-         title)
-  in
+  let selector = ".ls-block[data-block-title='" ^ title ^ "']" in
+  let editor = selector ^ " textarea:focus" in
+  let* focused = Pw.count env editor in
+  let* () =
+    if focused = 1 then Js.Promise.resolve ()
+    else Pw.click env (selector ^ " .block-content") in
+  let* _ = Pw.wait_for env editor in
   Js.Promise.resolve ()
 
-let editor_pick_js =
-  "const editor = document.activeElement?.matches('.editor-wrapper textarea')\n\
-  \  ? document.activeElement\n\
-  \  : [...document.querySelectorAll('.editor-wrapper textarea')]\n\
-  \    .find(node => node.offsetParent !== null);"
-
-let move_editor_cursor_to_start env =
-  Pw.eval_js env
-    ("(() => {\n" ^ editor_pick_js
-   ^ "\n  editor.focus();\n  editor.setSelectionRange(0, 0);\n})();")
-
-let move_editor_cursor_to env position =
-  Pw.eval_js env
-    (Printf.sprintf
-       "(() => {\n%s\n  editor.focus();\n  editor.setSelectionRange(%d, %d);\n})();"
-       editor_pick_js position position)
-
-let move_editor_cursor_to_end env =
-  Pw.eval_js env
-    ("(() => {\n" ^ editor_pick_js
-   ^ "\n  editor.focus();\n  editor.setSelectionRange(editor.value.length, \
-      editor.value.length);\n})();")
+let editing_caret env =
+  Pw.eval_js env "(async () => (await logseq.api.get_editing_cursor_position()).pos)()"
 
 let drag_block env source_title target_title placement =
   let source_block =
@@ -1119,9 +1069,7 @@ let () =
    fails honestly. *)
 let delete_merge_wait env expected =
   let probe_js =
-    "(async () => { const st = \
-     logseq.api.get_state_from_store('editor/block'); const u = st && \
-     st.uuid; if (!u) return JSON.stringify({t:null}); const b = await \
+    "(async () => { const u = await logseq.api.check_editing(); if (!u) return JSON.stringify({t:null}); const b = await \
      logseq.api.get_block(u); const t = b ? (b.title || b.content || '') \
      : null; return JSON.stringify({t: t}); })()"
   in
@@ -1515,36 +1463,21 @@ let () =
       click_block_by_uuid env (Option.get (Api.get_string right "uuid"))
     in
     let* () = Util.wait_editor_visible env in
-    let* _ = move_editor_cursor_to_start env in
+    let* () = K.press env "Home" in
     let* () = K.backspace env in
     let* () = assert_tree after_backspace in
     let* _ = Util.wait_edit_content env "bc" in
-    let* (sel_start : int) =
-      Pw.eval_js env
-        "(() => document.querySelector('.editor-wrapper \
-         textarea').selectionStart)()"
-    in
+    let* (sel_start : int) = editing_caret env in
     Fest.deep_equal sel_start 1 Fest.expect;
     let* () = undo_and_wait_for_content_tree env initial in
     let* () = redo_and_wait_for_content_tree env after_backspace in
     let* () = click_block_by_title env "bc" in
     let* () = Util.wait_editor_visible env in
-    let* _ = move_editor_cursor_to env 1 in
-    let* (state : Js.Json.t) =
-      Pw.eval_js env
-        "(() => {\n\
-        \  const editor = document.activeElement;\n\
-        \  return [editor.value, editor.selectionStart];\n\
-        })();"
-    in
-    let got =
-      match Js.Json.decodeArray state with
-      | Some [| v; s |] ->
-          ( Option.get (Js.Json.decodeString v),
-            int_of_float (Option.get (Js.Json.decodeNumber s)) )
-      | _ -> ("?", -1)
-    in
-    Fest.deep_equal got ("bc", 1) Fest.expect;
+    let* () = K.press env "Home" in
+    let* () = K.press env "ArrowRight" in
+    let* content = Util.edit_content env in
+    let* (caret : int) = editing_caret env in
+    Fest.deep_equal (content, caret) ("bc", 1) Fest.expect;
     let* () = Keyboard.enter_in_editor env in
     let* () = Util.wait_timeout env 1000. in
     let* () = assert_tree after_enter in
@@ -1552,17 +1485,17 @@ let () =
     let* () = redo_and_wait_for_content_tree env after_enter in
     let* () = click_block_by_title env "e" in
     let* () = Util.wait_editor_visible env in
-    let* _ = move_editor_cursor_to_start env in
+    let* () = K.press env "Home" in
     let* () = K.backspace env in
     let* () = assert_tree after_enter in
     let* () = click_block_by_title env "d" in
     let* () = Util.wait_editor_visible env in
-    let* _ = move_editor_cursor_to_end env in
+    let* () = K.press env "End" in
     let* () = K.delete env in
     let* () = assert_tree after_enter in
     let* () = click_block_by_title env "f" in
     let* () = Util.wait_editor_visible env in
-    let* _ = move_editor_cursor_to_end env in
+    let* () = K.press env "End" in
     let* () = K.delete env in
     let* () = assert_tree after_delete in
     let* gone =
