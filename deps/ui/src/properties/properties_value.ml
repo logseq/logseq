@@ -1657,6 +1657,7 @@ let asset_value uuid ext value =
 let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
     ?(bottom_expanded = false) ?(asset_panel = false) ?on_activate row : t list =
   let value = D.row_value row in
+  let picker_chip = Option.is_some on_activate in
   let tag = table_view && D.row_ident row = Some "block/tags" in
   let chips = List.filter_map
     (fun r ->
@@ -1668,23 +1669,21 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
         let class_p = D.ref_is_class r in
         (* modifiers travel on the press detail, which fires before the
            plain press (the pointer-events click listener attaches at
-           element construction, the kind-specific one at sync time).
-           Gesture vocabulary shared with outliner refs: mod opens the
-           page in a workspace tab, shift in the right sidebar, plain
-           navigates in place *)
+           element construction, the kind-specific one at sync time). *)
         let mods = ref 0 in
         let note_press (d : pointer_detail) = mods := d.modifiers in
         let navigate _ =
+          let m = !mods in
+          mods := 0;
+          let ctrl = m land 1 <> 0 in
+          let shift = m land 2 <> 0 in
+          let meta = m land 4 <> 0 in
+          let modified = ctrl || shift || meta in
           match on_activate with
-          | Some activate -> activate ()
-          | None -> (match D.ref_uuid r with
+          | Some activate when bottom_pill || not modified -> activate ()
+          | _ -> (match D.ref_uuid r with
             | Some u ->
-                let m = !mods in
-                mods := 0;
-                let ctrl = m land 1 <> 0 in
-                let shift = m land 2 <> 0 in
-                let meta = m land 4 <> 0 in
-                if ctrl || shift || meta then
+                if modified then
                   !Render_inline.page_ref_gesture_press ~ctrl ~shift ~meta ~alt:false u
                 else begin
                   Runtime.mark_nav ();
@@ -1719,31 +1718,38 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
           let is_tag = D.row_ident row = Some "block/tags" || class_p in
           let foreground = if is_tag then Ui_components.tag_link_foreground
             else "var(--lx-accent-11, var(--ls-link-text-color, hsl(var(--primary)/.8)))" in
+          let display = (if is_tag then "#" else "") ^ title in
+          let ref_attrs =
+            if bottom_pill then menu_attrs
+            else
+              let target = match D.ref_uuid r with
+                | Some uuid when picker_chip -> ["data-uuid",uuid; "data-lp-ref",uuid]
+                | Some uuid -> ["data-uuid",uuid]
+                | None -> [] in
+              ["tabindex","0"; "draggable","true"; "data-ref",String.lowercase_ascii title]
+              @ target @ menu_attrs in
           let chip = Ui_components.with_props
-            [ Ui_components.Prop.font_size (if is_tag || bottom_pill then "0.875rem" else "1rem")
+            [ Ui_components.Prop.font_size (if is_tag || picker_chip then "0.875rem" else "1rem")
             ; Ui_components.Prop.line_height "1.25rem"
             ; Ui_components.Prop.font_weight 400
             ; Ui_components.Prop.hover_foreground
                 "var(--lx-accent-11, var(--ls-link-text-color, hsl(var(--primary))))" ]
-            ((if bottom_pill then (fun children ->
-                Ui_components.with_props [Ui_components.Prop.height_auto]
-                (Lui_elements.button ~text:"" ~variant:`ghost ~style_class:"bottom-property-node-value"
-                  ~min_width:0 ~min_height:20 ~padding_horizontal:0 ~padding_vertical:0
-                  ~border_width:0 ~gap:0 ~main:`start ~background:"transparent"
-                  ~foreground ~text_alignment:`start ~label:title ~on_press_detail:note_press ~on_press:navigate
-                  ~data_attrs:(value_attrs menu_attrs) children))
-              else (fun children -> link ~style_class:(if is_tag then "tag" else "page-ref")
-               ~min_width:0
-               ~foreground ~text:((if is_tag then "#" else "") ^ title) ~on_press_detail:note_press ~on_press:navigate
-               ~data_attrs:(["tabindex","0";"draggable","true";
-                 "data-ref",String.lowercase_ascii title]
-                 @ (match D.ref_uuid r with Some uuid -> ["data-uuid",uuid] | None -> [])
-                 @ menu_attrs) children))
-               (if bottom_pill then [text ~value:((if is_tag then "#" else "") ^ title)
-                  ~min_width:0 ~font_size:"0.875rem" ~line_height:"20px"
-                  ?line_clamp:(if bottom_expanded then None else Some 1)
-                  ~white_space:(if bottom_expanded then `normal else `nowrap)
-                  ~text_overflow:`ellipsis ~overflow:`hidden []] else [])) in
+            (if picker_chip then
+               Ui_components.with_props [Ui_components.Prop.height_auto]
+                 (Lui_elements.button ~text:"" ~variant:`ghost
+                    ?style_class:(if bottom_pill then Some "bottom-property-node-value" else None)
+                    ~min_width:0 ~min_height:20 ~padding_horizontal:0 ~padding_vertical:0
+                    ~border_width:0 ~gap:0 ~main:`start ~background:"transparent"
+                    ~foreground ~text_alignment:`start ~label:title ~on_press_detail:note_press ~on_press:navigate
+                    ~data_attrs:(value_attrs ref_attrs)
+                    [text ~value:display ~min_width:0 ~font_size:"0.875rem" ~line_height:"20px"
+                       ?line_clamp:(if bottom_expanded then None else Some 1)
+                       ~white_space:(if bottom_expanded then `normal else `nowrap)
+                       ~text_overflow:`ellipsis ~overflow:`hidden []])
+             else
+               link ~style_class:(if is_tag then "tag" else "page-ref") ~min_width:0
+                 ~foreground ~text:display ~on_press_detail:note_press ~on_press:navigate
+                 ~data_attrs:ref_attrs []) in
           if is_tag then Ui_components.tag_link_appearance chip else chip
         else if tag then
           let uuid_attrs = match D.ref_uuid r with
@@ -2232,8 +2238,9 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
             end;
             Js.Promise.resolve ())))) (Ui_services.dom_by_id anchor_id)
   in
+  let positioned_node = positioned && D.row_type row = "node" in
   let chips = ref_chips ~asset_panel ~table_view:table_many ~plain ~bottom_pill ~bottom_expanded
-    ?on_activate:(if bottom_pill then Some activate else None) row in
+    ?on_activate:(if bottom_pill || positioned_node then Some activate else None) row in
   let table_value_height = if table_tags && chips <> [] then 20 else 24 in
   let picker_button =
     if plain then
@@ -2277,7 +2284,16 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
         (if many || chips = [] then [] else chips)
   in
   let trigger_row =
-    if plain then
+    if positioned_node && chips <> [] then
+      let right = D.row_position row = "block-right" in
+      let module P = Ui_components.Prop in
+      Ui_components.with_props
+        ([ P.font_size "0.875rem"; P.line_height "1.25rem"; P.font_weight 400 ]
+         @ if right then [ P.opacity 0.7; P.hover_opacity 1. ] else [])
+        (Lui_elements.row ~gap:4 ~cross:`center ~height:24 ~min_width:0
+           ~padding_horizontal:(if right then 4 else 0)
+           ~accessibility_identifier:anchor_id chips)
+    else if plain then
       Ui_components.with_props
         [Ui_components.Prop.font_size (if bottom_pill then "0.875rem" else "1rem");
          Ui_components.Prop.line_height (if bottom_pill then "20px" else "1.5rem");
