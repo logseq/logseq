@@ -234,6 +234,17 @@ let valid_attr_name name =
 let event_attr name =
   String.length name > 2 && name.[0] = 'o' && name.[1] = 'n'
 
+let output_attr_name name =
+  (* HTML parsing adjusts these SVG attribute names to their canonical
+     mixed-case spelling; other HTML/native consumers expect lowercase. *)
+  match name with
+  | "viewbox" -> "viewBox"
+  | "preserveaspectratio" -> "preserveAspectRatio"
+  | "pathlength" -> "pathLength"
+  | "textlength" -> "textLength"
+  | "lengthadjust" -> "lengthAdjust"
+  | _ -> name
+
 let sanitize_attr ~tag (raw_name, raw_value) =
   let trimmed_name = String.trim raw_name in
   let name = String.lowercase_ascii trimmed_name in
@@ -243,7 +254,7 @@ let sanitize_attr ~tag (raw_name, raw_value) =
     && (not (uri_attr name) || safe_uri ~tag value)
     && (name <> "srcset" || safe_srcset value)
     && (name <> "style" || safe_style value)
-  then Some (trimmed_name, value)
+  then Some (output_attr_name name, value)
   else None
 
 let sanitize_attrs ~tag attrs =
