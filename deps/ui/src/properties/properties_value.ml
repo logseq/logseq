@@ -891,7 +891,9 @@ let text_outline ctx row =
     let acc = (owner, uuid, value, ancestors) :: acc in
     match D.getf (D.untag value) "block/children" with
     | None -> acc
-    | Some children -> List.fold_left (walk (uuid :: ancestors)) acc (D.text_value_blocks children)
+    | Some children ->
+        let parent = uuid, D.getb (D.untag value) "block/collapsed?" in
+        List.fold_left (walk (parent :: ancestors)) acc (D.text_value_blocks children)
   in
   List.rev (List.fold_left (walk []) [] (D.text_value_blocks (D.row_value row)))
 
@@ -899,8 +901,8 @@ let text_outline_enabled ctx ident =
   not ctx.class_schema && ident <> "logseq.property/default-value"
 
 let text_row_visible scope ancestors collapse =
-  not (List.exists (fun uuid ->
-    Editor_state.effective_collapsed_in_view ~scope uuid false collapse) ancestors)
+  not (List.exists (fun (uuid, persisted) ->
+    Editor_state.effective_collapsed_in_view ~scope uuid persisted collapse) ancestors)
 
 let navigation_stops ctx row =
   let open Property_navigation in
@@ -2509,7 +2511,17 @@ and many_text_values_view ~jump_target ~panel_indent ctx row : t =
         else (
           let scope = text_editor_scope ctx ident in
           let roots = D.text_value_blocks (D.row_value row) in
-          let blocks = ref (List.map (fun (_, value) -> Decode.block_of_wire value) roots) in
+          let decode (_, value) =
+            let collapsed = Outliner_ops.collect_collapsed Editor_state.String_set.empty value in
+            let rec mark (block : Model.block) =
+              { block with
+                block_default_collapsed = Option.exists
+                  (fun uuid -> Editor_state.String_set.mem uuid collapsed) block.block_uuid;
+                block_children = List.map mark block.block_children }
+            in
+            mark (Decode.block_of_wire value)
+          in
+          let blocks = ref (List.map decode roots) in
           (* A committed edit can precede the property panel refresh. Keep
              subsequent commands on the same title as the rendered cell. *)
           List.iter (fun (_, uuid, _, _) ->

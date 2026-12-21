@@ -144,7 +144,11 @@ let text_outline db (property : entity) value =
       else Some (descend child (Plain_value.ref_value_summary db child.id))) in
     match children with
     | [] -> summary
-    | _ -> Wire.Map (field "block/children" (Wire.Array children) :: Wire.as_map summary)
+    | _ ->
+        let fields = field "block/children" (Wire.Array children) :: Wire.as_map summary in
+        if Ldb.truthy (Ldb.value block "block/collapsed?") then
+          Wire.Map (field "block/collapsed?" (Wire.Bool true) :: fields)
+        else Wire.Map fields
   in
   let root summary =
     match Plain_value.ref_db_id summary with
