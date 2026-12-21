@@ -2461,7 +2461,8 @@ let indent_or_outdent ~indent =
    adjacent parent's linked target. Keep the exact destination occurrence. *)
 let move_destination ~scope uuid up =
   match S.find_parent_in_scope ~scope uuid with
-  | Some (Some {Model.block_uuid = Some parent; _}, _) ->
+  | Some (Some ({Model.block_uuid = Some parent; _} as block), index)
+    when (if up then index = 0 else index + 1 = List.length block.block_children) ->
       (match S.find_siblings_in_scope ~scope parent with
        | Some (siblings, i) when not up || i > 0 ->
            (match List.nth_opt siblings (if up then i - 1 else i + 1) with
@@ -2491,9 +2492,10 @@ let move_blocks_up_down ?uuid up =
       | [] -> Js.Promise.resolve ()
       | focus :: _ ->
           let original, owner = S.original_owner_in_scope ~scope focus in
-          let destination = move_destination ~scope:owner original up in
-          let follow = follow_move ~scope ~destination ~original ~owner focus in
           let uuids = List.map (structural_uuid ~scope) uuids in
+          let edge = if up then original else List.hd (List.rev uuids) in
+          let destination = move_destination ~scope:owner edge up in
+          let follow = follow_move ~scope ~destination ~original ~owner focus in
           optimistic_structure_edit (fun blocks ->
               let blocks' = Model.move_selected_top_in_blocks blocks uuids up in
               if blocks' == blocks then None else Some blocks');

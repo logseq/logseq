@@ -865,6 +865,30 @@ let () =
 
 let () =
   if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "node-embed-reorder-keeps-source-focus" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* host = append_parent env "" in
+    let* source = append_parent env "Source" in
+    let* first = add_child env source "First" in
+    let* next = Api.ls_api_call env "editor.insertBlock"
+      [| Api.str first; Api.str "Second"; Api.obj ["sibling", Api.bool true] |] in
+    let second = Option.get (Api.get_string next "uuid") in
+    let* () = paste_embed env source host in
+    let main = ".ls-block[data-cid='main'] " in
+    let* () = Pw.click env (main ^ "#block-content-" ^ second) in
+    let* () = Util.wait_editor_visible env in
+    let* () = K.press env (if Config.mac then "Meta+Shift+ArrowUp" else "Alt+Shift+ArrowUp") in
+    let* _ = Playwright.wait_for_function (Pw.page env)
+      (Printf.sprintf {|() => {
+        const children = document.querySelectorAll(".ls-block[data-cid='main'][data-level='1']");
+        return children[0]?.dataset.blockid === '%s' && children[1]?.dataset.blockid === '%s';
+      }|} second first) in
+    let* _ = Pw.wait_for env ~timeout:3000. (main ^ "#edit-block-" ^ second ^ ":focus") in
+    Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
   Fest.Promise.test "child-guide-preserves-bullet-zoom-targets" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
