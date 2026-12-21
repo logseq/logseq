@@ -283,6 +283,13 @@ and value_display w =
   | W.Tagged (_, inner) -> value_display inner
   | other -> Option.value ~default:"" (W.as_string other)
 
+let choice_label choice =
+  let title = match untag choice with
+    | W.Map _ -> ref_title choice
+    | value -> value_display value
+  in
+  if String.trim title = "" then I18n.t "ui/empty" else title
+
 let property_value_options values =
   List.filter_map (fun option ->
     Option.bind (getf option "value") (fun value ->

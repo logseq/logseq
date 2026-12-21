@@ -640,18 +640,29 @@ let name_pane_view m hover ~update : t =
 let edit_choice_view m hover choice ~close ~refresh =
   let choice_id = D.entity_uuid_of choice in
   let old_icon = Node_icon.own choice in
+  let title = match D.entity_title_of choice with
+    | Some title -> title
+    | None -> Option.fold ~none:"" ~some:D.value_display (D.getf choice "logseq.property/value")
+  in
+  let old_description = description choice in
   let form extra_fields scope =
-    text_form_view ~title_v:(D.ref_title choice) ~desc_v:(description choice)
+    text_form_view ~title_v:title ~desc_v:old_description
       ~title_placeholder:(I18n.t "property/title-placeholder")
       ~desc_placeholder:(I18n.t "property/description-placeholder")
       ~extra_fields ~icon_field:(hover, I18n.t "property/set-icon", old_icon)
       (fun value description image ->
-        let icon =
-          if image = old_icon then None
-          else Some (Option.fold ~none:W.Nil ~some:icon_wire image)
+        let* result =
+          match choice_id with
+          | Some uuid when value = String.trim title && description = String.trim old_description ->
+              save_icon uuid image
+          | _ ->
+              let icon =
+                if image = old_icon then None
+                else Some (Option.fold ~none:W.Nil ~some:icon_wire image)
+              in
+              D.upsert_closed_value ~ident:(prop_ident m)
+                ?choice_id ~value ?icon ~description ?scoped_class_id:(scope ()) ()
         in
-        let* result = D.upsert_closed_value ~ident:(prop_ident m)
-          ?choice_id ~value ?icon ~description ?scoped_class_id:(scope ()) () in
         Outliner_ops.check_loader_result result;
         close ();
         refresh ();
@@ -832,7 +843,7 @@ let choices_pane_view m hover ~close_menu : t =
                 Ui_services.log_error_message "[properties] choice reorder failed";
                 settled ()))
       in
-      Drag_drop.Pointer.start pointer ~distance:5. ~x:detail.x ~y:detail.y ~label:(D.ref_title choice)
+      Drag_drop.Pointer.start pointer ~distance:5. ~x:detail.x ~y:detail.y ~label:(D.choice_label choice)
         ~move:(fun event ->
           hover.set_child (Some (fun () -> Drag_drop.Pointer.cancel pointer));
           publish (Option.map (fun (target, _, side) -> target, side) (candidate event)))
@@ -845,10 +856,10 @@ let choices_pane_view m hover ~close_menu : t =
     let cid = D.entity_id_of choice in
     let scoped_ids = choice_scope_ids choice in
     let owner_scoped = Option.fold ~none:false ~some:(fun id -> List.mem id scoped_ids) m.owner_id in
-    let scoped_elsewhere = m.owner_is_tag && scoped_ids <> [] && not owner_scoped in
+    let scoped_elsewhere = scoped_ids <> [] && not owner_scoped in
     let deletable =
-      not scoped_elsewhere
-      && (not m.owner_is_tag || scoped_ids <> [] || String.trim (D.ref_title choice) = "")
+      not m.owner_is_tag || owner_scoped
+      || (scoped_ids = [] && String.trim (D.ref_title choice) = "")
     in
     let owner_excluded =
       match cid with
@@ -925,7 +936,7 @@ let choices_pane_view m hover ~close_menu : t =
                  let repo = Runtime.repo () in
                  close ();
                  Dialogs_state.ask ~destructive:true
-                   ~title:(I18n.t1 "property.choice/delete-confirm-title" (D.ref_title choice))
+                   ~title:(I18n.t1 "property.choice/delete-confirm-title" (D.choice_label choice))
                    ~desc:(I18n.t1 "property.choice/delete-confirm-desc" (prop_title m))
                    ~confirm_label:(I18n.t "ui/delete")
                    ~on_confirm:(fun () ->
@@ -1003,7 +1014,7 @@ let choices_pane_view m hover ~close_menu : t =
         ; icon_control ~on_chosen:change_icon hover ~label:(I18n.t "property/set-icon") icon
         ; box ~grow:1.
             [ choice_editor choice (fun toggle ->
-                Ui_components.menu_item ~text:(D.ref_title choice)
+                Ui_components.menu_item ~text:(D.choice_label choice)
                   ~on_press:(fun _ -> toggle ()) []) ]
         ; nested_popup hover ~align:`end_ ~role:`menu ~width:190
             (fun toggle ->
@@ -1028,7 +1039,7 @@ let choices_pane_view m hover ~close_menu : t =
           else column [])
         (Signal.value choices_st) (Signal.value scope_ctx_st)
         (Signal.value show_hidden_st)
-    ; scroll ~max_height:240
+    ; scroll ~style_class:"ls-property-choices" ~max_height:240
         [ column ~key:"choices"
             [ keyed
                 ~source:(reactive
@@ -1232,13 +1243,13 @@ let checkbox_mapping_item coordinator m =
               ; nested_popup hover ~role:`menu ~width:160
                   (fun toggle ->
                     select ~text:(reactive (Option.fold ~none:(I18n.t "property/select-choice")
-                      ~some:D.ref_title) (Signal.value selected))
+                      ~some:D.choice_label) (Signal.value selected))
                       ~container_relative_frame:`horizontal ~height:32
                       ~corner_radius:6 ~background:"hsl(var(--background))"
                       ~border_width:1 ~border_color:"hsl(var(--input))"
                       ~on_press:(fun _ -> toggle ()) [])
                   (fun close -> column ~gap:0 (List.map (fun choice ->
-                    Ui_components.menu_item ~text:(D.ref_title choice)
+                    Ui_components.menu_item ~text:(D.choice_label choice)
                       ~checked:(Runtime.signal_get selected = Some choice)
                       ~on_press:(fun _ -> pick choice close) []) choices)) ]
           in

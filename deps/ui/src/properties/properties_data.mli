@@ -42,6 +42,7 @@ val value_elems : W.t -> W.t list
 val number_of_text : string -> float option
 val ref_title : W.t -> string
 val value_display : W.t -> string
+val choice_label : W.t -> string
 val property_value_options : W.t list -> (int * string) list
 val empty_placeholder_p : W.t -> bool
 val value_empty_p : W.t -> bool
