@@ -430,6 +430,19 @@ let reset_local_tx repo =
   let db = store repo in
   Sqlite.transaction db (fun () -> reset_local_tx_state db (Uuid_gen.uuid ()))
 
+(* A whole-graph import deliberately detaches the imported content from
+   both its source sync identity and the target graph being replaced. Rows
+   or metadata left in the per-repo sync store would otherwise be replayed
+   or uploaded against the replacement content. *)
+let reset_detached_graph_state repo =
+  let db = store repo in
+  Sqlite.transaction db (fun () ->
+      List.iter
+        (fun table -> run db ("delete from " ^ table) [])
+        [ "client_ops"; "history_dependencies"; "history_receipts"
+        ; "sync_upload_fragments"; "sync_conflicts"; "sync_meta" ]);
+  Worker_state.drop_pending_local_tx_count repo
+
 (* cljs update-local-checksum — stores the checksum together with the
    graph commit (:max-tx) it covers. The checksum is written post-commit
    to the client-ops sqlite file, separate from the graph store, so
