@@ -276,7 +276,29 @@ const saved = await until('the edited title in the journal model', async () => {
 console.log(JSON.stringify({ block: saved.uuid, title: saved.title, caret: typed.caret }));
 
 const link = {kind: 'link', text: 'Preview example'};
-await until('the page link', async () => (await nodes(link)).length);
+const firstLink = await until('the page link', async () => (await nodes(link))[0]);
+const header = (await nodes({identifier: 'head'}))[0];
+const scale = header.rect.height / 48;
+const move = ({rect}, dy) => request('scroll', {
+  x: (rect.x + rect.width / 2) / scale, y: (rect.y + rect.height / 2) / scale, dy,
+});
+const openPreview = async ref => {
+  await move(ref, 0);
+  const card = await until('the page preview', async () => (await nodes({kind: 'popover'}))[0]);
+  await request('wait');
+  assert.ok(card.rect.y >= ref.rect.y + ref.rect.height,
+    'The preview should open below the journal link without covering it');
+  const center = ref.rect.x + ref.rect.width / 2;
+  assert.ok(card.rect.x <= center && center <= card.rect.x + card.rect.width,
+    'The preview should line up with the hovered link');
+  return card;
+};
+const dismissPreview = async () => {
+  await move(header, 0);
+  await until('the preview to close on pointer exit', async () => !(await nodes({kind: 'popover'})).length);
+};
+await openPreview(firstLink);
+await dismissPreview();
 await request('click', {target: link});
 const targetPage = await until('the linked page', async () => (await request('state')).page);
 await request('wait');
@@ -310,23 +332,9 @@ await request('key', {key: 'Escape'});
 await request('wait');
 await request('navigate', {path: '#/journals'});
 const ref = await until('the journal link', async () => !(await request('state')).page && (await nodes(link))[0]);
-const header = (await nodes({identifier: 'head'}))[0];
-const scale = header.rect.height / 48;
-const move = ({rect}, dy) => request('scroll', {
-  x: (rect.x + rect.width / 2) / scale, y: (rect.y + rect.height / 2) / scale, dy,
-});
-const openPreview = async () => {
-  await move(ref, 0);
-  const card = await until('the page preview', async () => (await nodes({kind: 'popover'}))[0]);
-  await request('wait');
-  assert.ok(card.rect.y >= ref.rect.y + ref.rect.height,
-    'The preview should open below the journal link without covering it');
-  return card;
-};
-await openPreview();
-await move(header, 0);
-await until('the preview to close on pointer exit', async () => !(await nodes({kind: 'popover'})).length);
-const card = await openPreview();
+await openPreview(ref);
+await dismissPreview();
+const card = await openPreview(ref);
 const row = async i => (await nodes({text: prefix(i)}))[0]?.rect;
 const [end] = await nodes({text: suffix(1)});
 assert.ok(end.rect.y + end.rect.height <= (await row(2)).y, 'Wrapped preview rows must not overlap');
