@@ -74,17 +74,14 @@ type target_scope = {
 
 (* Projected native rows are siblings rather than descendants of their
    parent row, but they remain a preorder forest: once the next row at the
-   root's depth or above appears, the root subtree has ended. Bound that
-   scan to the owning projection section so rows from another outliner can
-   never be mistaken for children. *)
-let projection_context store id =
+   root's depth or above appears, the root subtree has ended. Embeds use a
+   different projection owner while retaining the same projection section
+   and global visual depth, so the section is the boundary that keeps rows
+   from another outliner out without stopping at embedded rows. *)
+let projection_section store id =
   let rec climb current =
     match data_attr store current "data-projection-key" with
-    | Some _ -> (
-        match data_attr store current "data-projection-owner",
-              data_attr store current "data-projection-section" with
-        | Some owner, Some section -> Some (owner, section)
-        | _ -> None)
+    | Some _ -> data_attr store current "data-projection-section"
     | None -> (
         match Lui_store.parent store current with
         | Some parent -> climb parent
@@ -101,8 +98,8 @@ let scope_for_block_target store node_id : target_scope =
         if is_block_row_node store id then Hashtbl.replace rows id ())
   in
   add_subtree node_id;
-  (match int_data_attr store node_id "data-level", projection_context store node_id with
-   | Some root_level, Some (root_owner, root_section) ->
+  (match int_data_attr store node_id "data-level", projection_section store node_id with
+   | Some root_level, Some root_section ->
        let after_target = ref false in
        let stopped = ref false in
        Lui_store.iter_preorder store (fun id ->
@@ -111,9 +108,8 @@ let scope_for_block_target store node_id : target_scope =
              (* Rows inside the target subtree (embeds, reference panels)
                 must not terminate the scan before projected sibling rows. *)
              if not (Hashtbl.mem target_nodes id) && is_block_row_node store id then
-               match projection_context store id with
-               | Some (owner, section)
-                 when owner = root_owner && section = root_section -> (
+               match projection_section store id with
+               | Some section when section = root_section -> (
                    match int_data_attr store id "data-level" with
                    | Some level when level > root_level -> add_subtree id
                    | Some _ -> stopped := true
