@@ -27,6 +27,8 @@ opam exec --switch=arm64 -- env bash -c '
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER=clang-cl \
     -DCMAKE_C_COMPILER_TARGET=aarch64-pc-windows-msvc \
+    -DCMAKE_CXX_COMPILER=clang-cl \
+    -DCMAKE_CXX_COMPILER_TARGET=aarch64-pc-windows-msvc \
     -DSDL_SHARED=ON -DSDL_STATIC=OFF \
     -DCMAKE_INSTALL_PREFIX="D:/sdl3-arm64"
   cmake --build build --parallel
