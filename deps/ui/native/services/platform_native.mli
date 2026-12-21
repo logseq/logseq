@@ -10,6 +10,7 @@ val file_uri_path : Uri.t -> string
 val host_request : (string -> unit) ref
 val request_host : string -> string -> unit
 val update_native_performance : Ui_services.native_performance_sample -> unit
+val console_error : 'a -> unit
 val app_support_dir : unit -> string
 val state_file : unit -> string
 val deferred_preferences_file : unit -> string

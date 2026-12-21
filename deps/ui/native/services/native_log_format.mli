@@ -1,0 +1,1 @@
+val format : 'a -> string
