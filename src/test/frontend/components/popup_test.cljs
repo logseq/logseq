@@ -378,7 +378,9 @@
                             (reset! *observer {:callback callback :observed observed})
                             #js {:observe #(swap! observed conj %)
                                  :disconnect #(swap! *observer assoc :disconnected? true)}))
-       "document" #js {:querySelector (fn [_] content)}
+       "MutationObserver" (fn [_] #js {:observe (fn [_ _]) :disconnect (fn [])})
+       "document" #js {:querySelector (fn [_] content)
+                       :querySelectorAll (fn [_] #js [])}
        "CSS" #js {:escape identity}}
       (fn []
         (let [cleanup (watch-room! id)]
@@ -425,6 +427,50 @@
             (is (:disconnected? @*observer))
             (is (empty? (get @(.-listeners boundary) "scroll")))))))
     (shui-popup/hide! id)))
+
+(deftest refresh-popup-positions-test
+  (let [refresh! #'shui-popup/refresh-popup-positions!
+        *events (atom [])
+        *frames (atom [])
+        *observer (atom nil)
+        wrapper #js {:getAttribute (fn [_] "transform: translate(8px, 300px);")}
+        moved! (fn [old-style]
+                 (let [{:keys [callback observer]} @*observer]
+                   (callback #js [#js {:target wrapper :oldValue old-style}] observer)))]
+    (with-globals
+      {"window" #js {:visualViewport #js {:dispatchEvent
+                                          (fn [^js e] (swap! *events conj (.-type e)))}}
+       "document" #js {:querySelectorAll (fn [_] #js [wrapper])}
+       "requestAnimationFrame" (fn [f] (swap! *frames conj f))
+       "MutationObserver" (fn [callback]
+                            (let [observer #js {:observed #js [] :disconnected false}]
+                              (aset observer "observe" (fn [el _] (.push (.-observed observer) el)))
+                              (aset observer "disconnect" (fn [] (aset observer "disconnected" true)))
+                              (reset! *observer {:callback callback :observer observer})
+                              observer))}
+      (fn []
+        (refresh!)
+        (let [^js observer (:observer @*observer)]
+          (testing "the open popups measure again, watched as they move"
+            (is (= ["scroll"] @*events))
+            (is (= [wrapper] (vec (.-observed observer)))))
+          (testing "a popup moving has them measure again: one anchored in it follows"
+            (moved! "transform: translate(8px, 326px);")
+            (is (= ["scroll" "scroll"] @*events)))
+          (testing "a style set to what it was is no move"
+            (moved! "transform: translate(8px, 300px);")
+            (is (= 2 (count @*events))))
+          (testing "as deep as `popup-nesting` popups within each other, then it stops"
+            (moved! "transform: translate(8px, 310px);")
+            (is (= 3 (count @*events)))
+            (is (false? (.-disconnected observer)))
+            (moved! "transform: translate(8px, 320px);")
+            (is (= 3 (count @*events)))
+            (is (true? (.-disconnected observer)))))
+        (testing "or once the frame is painted"
+          (aset (:observer @*observer) "disconnected" false)
+          (doseq [f @*frames] (f 16))
+          (is (true? (.-disconnected ^js (:observer @*observer)))))))))
 
 (def ^:private in-popper (fake-el {"[data-radix-popper-content-wrapper]" #js {}}))
 

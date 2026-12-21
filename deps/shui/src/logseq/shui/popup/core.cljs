@@ -466,15 +466,40 @@
     (let [rect (.getBoundingClientRect el)]
       [(.-left rect) (.-top rect)])))
 
+(def ^:private popup-nesting
+  "How many popups anchored within each other `refresh-popup-positions!` has
+  follow each other within the frame: two for a property's toolbar and the
+  list of the select in it, and one more."
+  3)
+
 (defn- refresh-popup-positions!
   "Has floating-ui place the open popups again. It measures a popup's
   collision boundary only as the popup's anchor moves, the popup resizes, or
   the window or the visual viewport scrolls or resizes. A dialog body easing
   to its new height after the window resized does none of those, so its
   popups would keep the room they had then; a scroll of the visual viewport,
-  which floating-ui listens to for every popup, has them measure it again."
+  which floating-ui listens to for every popup, has them measure it again.
+  They move within the frame (`ReactDOM.flushSync`), each where its anchor
+  was as they measured: a popup anchored in another one, as a select in a
+  property's toolbar is, would stay where that one was until something else
+  had it measure again. So until the frame is painted, as any popup moves,
+  they all measure again, for up to `popup-nesting` popups within each other."
   []
-  (some-> js/window .-visualViewport (.dispatchEvent (js/Event. "scroll"))))
+  (when-let [^js viewport (.-visualViewport js/window)]
+    (let [refresh! #(.dispatchEvent viewport (js/Event. "scroll"))
+          *rounds (volatile! 0)
+          moved? (fn [^js record]
+                   (not= (.-oldValue record) (.getAttribute (.-target record) "style")))
+          observer (js/MutationObserver.
+                    (fn [records ^js observer]
+                      (when (some moved? records)
+                        (if (< (vswap! *rounds inc) popup-nesting)
+                          (refresh!)
+                          (.disconnect observer)))))]
+      (doseq [^js wrapper (array-seq (.querySelectorAll js/document "[data-radix-popper-content-wrapper]"))]
+        (.observe observer wrapper #js {:attributeFilter #js ["style"] :attributeOldValue true}))
+      (refresh!)
+      (js/requestAnimationFrame #(.disconnect observer)))))
 
 (defn making-room?
   "Whether a `scroll-making-room!` is under way in `boundary`."
