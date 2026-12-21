@@ -618,14 +618,14 @@ let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
         Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
         Vertical_inside
     else if up && first then (
-      let target = A.arrow_nav uuid true in
+      let target = A.arrow_nav ~model:m uuid true in
       Edit_model.clear_vertical_goal m,
       (match target with
        | Some (A.Arrow_nav_block target) -> Vertical_navigate target
        | Some (A.Arrow_nav_title target) -> Vertical_title target
        | None -> Vertical_noop))
     else if (not up) && last then (
-      let target = A.arrow_nav uuid false in
+      let target = A.arrow_nav ~model:m uuid false in
       Edit_model.clear_vertical_goal m,
       (match target with
        | Some (A.Arrow_nav_block target) -> Vertical_navigate target
