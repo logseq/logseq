@@ -4249,7 +4249,7 @@ let route_of uuid : Edit_input.route =
             exit_edit ~select:false
           end
           else begin
-            exit_edit ~select:(not (submit_on_enter ()))
+            exit_edit ~select:(not (submit_on_enter ()) || field_can_split ())
           end)
   ; focused =
       (fun b ->

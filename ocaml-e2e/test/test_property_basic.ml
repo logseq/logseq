@@ -209,6 +209,7 @@ let () =
         (Printf.sprintf ".property-pair:has-text('%s'):has-text('Initial value')"
            property_name)
     in
+    let* _ = E2e_assert.selected_block_text env "Initial value" in
     let* () = Ls_page.goto_page env property_name in
     let* _ =
       E2e_assert.is_visible_l
