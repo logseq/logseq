@@ -7,7 +7,8 @@
   there the list is sized to the room left, down to 5 rows, and only for 5
   rows does it scroll past the heading. The type list and the tag chooser
   after it are sized to the room left, the body scrolling for their first 5
-  rows alone. It never scrolls back. A new property's toolbar sits on a row
+  rows alone. It never scrolls back, and the popups opened from the row move
+  with it in every frame it scrolls in. A new property's toolbar sits on a row
   of its own, the row it adds (its band), from the first frame it shows; its
   still copy takes over from it in the same place, never alongside it; and
   the property lands where the toolbar was. Closed while the property is
@@ -169,6 +170,92 @@
      }
      return out;
    }")
+
+(def ^:private record-painted-frames-js
+  "Records each painted frame: how far the dialog body is scrolled, and how
+  far each popup opened from + Add property (its combobox, then the toolbar;
+  the type list; the tag chooser) is from that row. Sampled in a
+  ResizeObserver callback, which runs after the frame's animation frame
+  callbacks (and the microtasks they queue) and its layout, before paint: an
+  element resized in every frame has it run in every frame."
+  (str "() => {
+          const probe = document.createElement('div');
+          probe.style.cssText = 'position:fixed;left:-40px;top:0;width:1px;height:1px;pointer-events:none';
+          document.body.appendChild(probe);
+          const kinds = [['type list', '.ls-property-type-options'], ['tag chooser', '.ls-property-tag-filter'],
+                         ['combobox or toolbar', '.ls-property-dialog']];
+          window.__paintedFrames = [];
+          window.__paintedStop = false;
+          const sample = () => {
+            const d = document.querySelector(\"" dialog "\");
+            const body = d && d.querySelector('[data-popup-boundary]');
+            const row = d && d.querySelector('.ls-new-property');
+            if (!body || !row) return;
+            const rowTop = row.getBoundingClientRect().top;
+            const popups = {};
+            for (const w of document.querySelectorAll('[data-radix-popper-content-wrapper]')) {
+              const kind = kinds.find(([_, sel]) => w.querySelector(sel));
+              const b = w.getBoundingClientRect();
+              // Placed: Radix holds a popup above the window until then
+              if (kind && b.bottom > 0) popups[kind[0]] = b.top - rowTop;
+            }
+            window.__paintedFrames.push({scroll: body.scrollTop, popups});
+          };
+          const observer = new ResizeObserver(sample);
+          observer.observe(probe);
+          let n = 0;
+          const tick = () => {
+            if (window.__paintedStop) { observer.disconnect(); probe.remove(); return; }
+            probe.style.width = (++n % 2 + 1) + 'px';
+            requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+        }"))
+
+(def ^:private painted-scrolls-js
+  "Stops `record-painted-frames-js`. For each scroll of the dialog body (its
+  painted frames, a few still ones apart at most): how far it went, in how
+  many frames, and for each popup open in the frame before it, how far it
+  was from where it was against the row then, in each frame the body
+  scrolled in and the 2 after."
+  "() => {
+     window.__paintedStop = true;
+     const fs = window.__paintedFrames;
+     const runs = [];
+     for (let i = 1; i < fs.length; i++) {
+       if (Math.abs(fs[i].scroll - fs[i - 1].scroll) < 0.5) continue;
+       const run = runs[runs.length - 1];
+       if (run && i - run.end <= 3) run.end = i; else runs.push({start: i, end: i});
+     }
+     return runs.map(({start, end}) => {
+       const before = fs[start - 1];
+       const frames = fs.slice(start, Math.min(fs.length, end + 3));
+       const off = {};
+       for (const kind of Object.keys(before.popups)) {
+         off[kind] = frames.map(f => f.popups[kind] == null ? null : +(f.popups[kind] - before.popups[kind]).toFixed(2));
+       }
+       return {scrolled: fs[end].scroll - before.scroll, frames: end - start + 1,
+               scrolls: frames.map(f => f.scroll), off};
+     });
+   }")
+
+(defn- assert-popups-move-with-the-row
+  "Each popup opened from + Add property kept as far from the row as it was
+  when the body began to scroll, within half a pixel, in every painted frame
+  of the scroll: it moved with the row, in the same frame. `runs` are
+  `painted-scrolls-js`'s."
+  [what instant? runs]
+  (let [with-popups (filter #(seq (get % "off")) runs)]
+    (is (seq with-popups) (str what ": the body scrolled with a popup open, " (pr-str runs)))
+    (doseq [{:strs [scrolled frames scrolls off]} with-popups
+            [kind offs] off]
+      (is (every? #(or (nil? %) (<= (Math/abs (double %)) 0.5)) offs)
+          (str what ": the " kind " moved with its row as the body scrolled " scrolled "px in "
+               frames " frames; px off the row in each frame: " (pr-str offs)
+               ", the body's scrollTop: " (pr-str scrolls))))
+    (when-not instant?
+      (is (some #(>= (get % "frames") 2) with-popups)
+          (str what ": the body eased over frames with a popup open, " (pr-str (map #(get % "frames") with-popups)))))))
 
 (defn- assert-no-frame-out-of-place
   [what]
@@ -583,6 +670,43 @@
   (testing "with reduced motion the body makes room in one frame"
     (with-reduced-motion
       #(with-viewport 1280 800 (fn [] (repro! "Rm" {:instant? true}))))))
+
+(defn- painted-scrolls
+  "Does `(f)`, recording the painted frames: the body's scrolls in them, as
+  `painted-scrolls-js` gives them."
+  [f]
+  (w/eval-js record-painted-frames-js)
+  (f)
+  (w/eval-js painted-scrolls-js))
+
+(defn- assert-popups-move-with-the-row-eased-and-at-once
+  "`(flow! sfx opts)`, as `repro!`, eased, then with reduced motion (`sfx`
+  ending in e and i): the popups opened from + Add property move with the row
+  in each painted frame the body scrolls in."
+  [sfx flow!]
+  (assert-popups-move-with-the-row "eased" false (painted-scrolls #(flow! (str sfx "e") {})))
+  (with-reduced-motion
+    #(assert-popups-move-with-the-row "at once" true
+                                      (painted-scrolls (fn [] (flow! (str sfx "i") {:instant? true}))))))
+
+(deftest add-property-popups-move-with-their-row-at-1596x918
+  (testing "as the body scrolls for the second Add property and its type list, the combobox and the type list move with the row in the same frame"
+    (with-viewport
+      1596 918
+      (fn []
+        (assert-popups-move-with-the-row-eased-and-at-once
+         "G"
+         (fn [sfx opts]
+           (let [person (setup! sfx)]
+             ;; It opens the ordinary way, below the row: no room to check
+             (add-date-property! (str "Start date " sfx) (assoc opts :check-room? false))
+             (add-node-property! (str "Mentor " sfx) person opts)
+             (k/esc)
+             (w/wait-for-not-visible dialog))))))))
+
+(deftest add-property-popups-move-with-their-row-at-1280x800
+  (testing "as the body scrolls for Add property and the type lists, the combobox, the toolbar and the type list move with the row in the same frame"
+    (with-viewport 1280 800 #(assert-popups-move-with-the-row-eased-and-at-once "F" repro!))))
 
 (deftest add-property-unchanged-at-1596x1200
   (testing "with room enough, the body doesn't scroll"
