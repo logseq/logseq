@@ -21,6 +21,7 @@ type tip = {
   tip_x : float; (* bubble left, viewport coords *)
   tip_y : float; (* bubble top *)
   tip_visible : bool;
+  tip_hover_area : (float * float * float * float) option;
 }
 
 let state : tip option Signal.state option ref = ref None
@@ -28,7 +29,7 @@ let armed_on : Ui_services.el option ref = ref None
 let timer = ref (-1)
 let generation = ref 0
 let delay_ms = 550
-let gap = 6.
+let default_gap = 6.
 let installed = ref false
 
 (* Inspect retained layer ownership on both hosts; tooltip surfaces and
@@ -115,6 +116,10 @@ let label_for (trig : Ui_services.el) =
           | Some _ as label -> label
         else None
 
+let sidebar_hint (trig : Ui_services.el) =
+  trig.attr "data-tooltip-side" = Some "right"
+  && trig.closest ".sidebar-navigations" <> None
+
 (* Measure the tooltip before showing it, then clamp its placement to
    the viewport and flip it when there is no room on the preferred side. *)
 let show_for (trig : Ui_services.el) =
@@ -128,6 +133,8 @@ let show_for (trig : Ui_services.el) =
   | Some label ->
       hide ();
       armed_on := Some trig;
+      let sidebar = sidebar_hint trig in
+      let gap = if sidebar then 8. else default_gap in
       let keys =
         Option.value (trig.Ui_services.attr "data-tooltip-keys") ~default:""
       in
@@ -155,6 +162,7 @@ let show_for (trig : Ui_services.el) =
                    tip_x = trig_cx;
                    tip_y = trig_bottom;
                    tip_visible = false;
+                   tip_hover_area = None;
                  });
             let rec place tries =
               if !layer_blocks_tip () || not (trig.Ui_services.connected ()) || label_for trig <> Some label
@@ -204,6 +212,10 @@ let show_for (trig : Ui_services.el) =
                              tip_x = x;
                              tip_y = y;
                              tip_visible = true;
+                             (* Include the gap so the pointer can reach the bubble. *)
+                             tip_hover_area = if sidebar then
+                               Some (x -. gap, y, x +. w +. gap, y +. h)
+                               else None;
                            })
             in
             schedule 16 (fun () -> place 8)
@@ -235,6 +247,7 @@ let tip_view (tip : tip) : t =
   in
   let label =
     text ~key:"lbl" ~font_size:"12px" ~line_height:"16px" ~font_weight:500
+      ?style_class:(Option.map (fun _ -> "sidebar-shortcut") tip.tip_hover_area)
       ~min_width:0 ~value:tip.tip_label [] in
   let body = match groups with
     | [] -> label
@@ -258,6 +271,12 @@ let el : t =
          (function None -> Logseq_el.nothing | Some tip -> tip_view tip)
          (Signal.value s)))
 
+let over_hint (ev : Ui_services.ev) =
+  match Option.bind !state Runtime.signal_get with
+  | Some { tip_hover_area = Some (left, top, right, bottom); _ } ->
+      ev.x >= left && ev.x <= right && ev.y >= top && ev.y <= bottom
+  | _ -> false
+
 (* mousemove rather than mouseover: the native host feeds document
    mousemove only
    (no per-element enter/leave), and on web the armed_on guard makes
@@ -270,7 +289,8 @@ let on_mousemove (ev : Ui_services.ev) =
        appear, so armed timers must not survive merely because the pointer
        keeps moving. *)
     hide ()
-  else if !layer_blocks_tip () then hide () else
+  else if !layer_blocks_tip () then hide ()
+  else if over_hint ev then () else
   match ev.Ui_services.target with
   | None -> hide ()
   | Some el -> (
@@ -281,20 +301,50 @@ let on_mousemove (ev : Ui_services.ev) =
           | _ ->
               hide ();
               armed_on := Some trig;
-              schedule delay_ms (fun () ->
+              schedule (if sidebar_hint trig then 500 else delay_ms) (fun () ->
                   if trig.Ui_services.connected () then show_for trig
                   else hide ()))
       | Some _ | None -> hide ())
 
 let on_dismiss _ = hide ()
 
+let on_keydown (ev : Ui_services.ev) =
+  (* Keep Escape from handing focus back to the trigger and reopening its hint. *)
+  (match ev.key, !armed_on, Option.bind !state Runtime.signal_get with
+   | Some "Escape", Some trig, Some { tip_visible = true; _ }
+     when trig.closest "#left-sidebar" <> None -> ev.prevent_default ()
+   | _ -> ());
+  hide ()
+
+let on_focus (ev : Ui_services.ev) =
+  match ev.target with
+  | Some el when el.closest "#left-sidebar :focus-visible" <> None ->
+      if sidebar_hint el then show_for el
+      else Option.iter show_for (el.query ".page-title[data-tooltip]")
+  | _ -> ()
+
+(* The native host delivers Tab release to the new focus owner. *)
+let on_native_keyup (ev : Ui_services.ev) =
+  match ev.key, ev.target with
+  | Some "Tab", Some el when sidebar_hint el -> show_for el
+  | _ -> ()
+
+let on_blur (ev : Ui_services.ev) =
+  match ev.target, !armed_on with
+  | Some el, Some trig when el.closest "#left-sidebar" <> None && el.contains trig -> hide ()
+  | _ -> ()
+
 let install ~scheduler =
   if not !installed then begin
     installed := true;
     state := Some (Signal.state scheduler None);
     Ui_services.dom_on_document_event "mousemove" on_mousemove;
+    if Ui_services.env_native_block_controls () then
+      Ui_services.dom_on_document_event "keyup" on_native_keyup;
+    Ui_services.dom_on_document_event "focusin" on_focus;
+    Ui_services.dom_on_document_event "focusout" on_blur;
     Ui_services.dom_on_document_event ~capture:true "pointerdown" on_dismiss;
-    Ui_services.dom_on_document_event ~capture:true "keydown" on_dismiss;
+    Ui_services.dom_on_document_event ~capture:true "keydown" on_keydown;
     (* tooltips die with their anchor's scroll like the tippy instance *)
     Ui_services.dom_on_document_event ~capture:true "wheel" on_dismiss;
     Ui_services.dom_on_document_event ~capture:true "scroll" on_dismiss;

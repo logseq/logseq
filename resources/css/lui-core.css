@@ -642,31 +642,9 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
     }
   }
 
-  /* cljs container.css a.item — LUI nav rows are .lui-row.item
-     (pressable divs), not anchors */
   .item {
-    display: flex;
-    align-items: center;
-    padding-left: 0.375rem;
-    padding-right: 0.125rem;
-    height: 2rem;
     user-select: none;
-    line-height: 1rem;
-    font-size: 0.875rem;
-    font-weight: 500;
     cursor: pointer;
-
-    > .ui__icon {
-      align-items: center;
-      height: 1rem;
-      flex-shrink: 0;
-      line-height: 1;
-    }
-
-    &.active,
-    > .thumb {
-      background-color: var(--lx-gray-04, var(--ls-quaternary-background-color));
-    }
   }
 
   .ui__icon {
@@ -706,21 +684,26 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 }
 
 
-.left-sidebar-inner .item.active {
-  border-radius: 6px;
-  background-color: var(--lx-gray-04, var(--ls-quaternary-background-color));
-}
-
-/* A linked LUI navigation row already applies opacity on its .item. */
 #left-sidebar {
-  a:not(:has(.item)),
-  .item {
-    opacity: 0.8;
-    color: hsl(var(--foreground));
+  --sidebar-focus: var(--ls-left-sidebar-focus-color, var(--ls-focus-ring-color));
 
-    &:hover {
-      opacity: 1;
+  :is(.sidebar-navigations .item, .page-icon) > .ui__icon {
+    opacity: 1;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .hd:not(:hover, :focus-within) .as-edit {
+      opacity: 0;
     }
+  }
+
+  /* Keyboard focus follows the interactive host, independently of selection. */
+  :is(.sidebar-navigations :focus-visible, button.hd:focus-visible, .as-edit:focus-visible,
+      .cp__graphs-selector button:focus-visible, .favorite-item:focus-visible,
+      .recent-item:focus-visible, .sidebar-page-actions:focus-visible) {
+    outline: 2px solid var(--sidebar-focus);
+    outline-offset: -2px;
+    border-radius: 6px;
   }
 
   :is(.favorite-item, .recent-item):not(:hover):not(:focus-within)
@@ -728,8 +711,9 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
     opacity: 0;
   }
 
-  :is(.favorite-item, .recent-item):not(:hover) > .sidebar-page-navigation {
-    opacity: 0.8;
+  /* Leave both edges of the focus ring visible under the trailing fade. */
+  :is(.favorite-item, .recent-item):focus-visible .sidebar-page-actions-mask {
+    clip-path: inset(2px 0);
   }
 
   /* Match Chromium master's 12px glyph viewport and row-relative
@@ -757,6 +741,16 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  #lui-tooltip:has(.sidebar-shortcut) {
+    animation: sidebar-hint-in 100ms ease-out;
+  }
+}
+
+@keyframes sidebar-hint-in {
+  from { opacity: 0; }
+}
+
 .rotating-arrow.not-collapsed svg,
 .rotating-arrow.not-collapsed .lui-icon {
   transform: rotate(90deg);
@@ -764,33 +758,6 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 
 @media (hover: hover) and (pointer: fine) {
   .left-sidebar-inner {
-    .item:hover {
-      background-color: var(--lx-gray-04, var(--ls-quaternary-background-color));
-    }
-
-    .sidebar-navigations .item:hover .keyboard-shortcut {
-      visibility: visible;
-      opacity: 1;
-      transition: opacity 1s;
-      transition-delay: 2s;
-    }
-
-    .sidebar-content-group-inner > .hd:not(.non-collapsable):hover {
-      * {
-        opacity: 1 !important;
-      }
-
-      .more {
-        opacity: 0.8;
-      }
-    }
-
-    .sidebar-content-group-inner
-      > .hd.enter-show-more:hover
-      > .b {
-      opacity: 0.8;
-    }
-
     .sidebar-content-group-inner > .bd a.link-item:hover {
       background-color: var(--lx-gray-04, var(--ls-quaternary-background-color));
       opacity: 1;
@@ -855,15 +822,8 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 }
 
 .sidebar-navigations {
-  gap: 0.125rem;
-  margin-top: 0.25rem;
-
-  /* LUI renders .lui-row.item, not a */
-  .item .keyboard-shortcut {
-    opacity: 0;
-    visibility: hidden;
-    margin-left: 0.25rem;
-    margin-right: 0.5rem;
+  .item > .ui__icon {
+    flex-shrink: 0;
   }
 }
 
@@ -873,12 +833,6 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
     flex-direction: column;
 
     > .hd {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding-left: 0.5rem;
-      padding-right: 0.25rem;
-      height: 32px;
       user-select: none;
       position: sticky;
       top: -4px;
@@ -888,57 +842,6 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 
       &.non-collapsable {
         cursor: default;
-      }
-
-      .ui__icon {
-        display: flex;
-        justify-content: center;
-        width: 20px;
-      }
-
-      .wrap-th {
-        display: flex;
-        align-items: center;
-        font-size: 0.875rem;
-        line-height: 1.25rem;
-        font-weight: 500;
-        opacity: 0.5;
-
-        > .ui__icon {
-          position: relative;
-          top: -1px;
-        }
-
-        /* cljs .wrap-th > strong (LUI renders span.lui-text):
-           sm:text-xs → 12px/16px at >=640px, 14px below */
-        > .lui-text {
-          font-weight: 500;
-
-          @media (min-width: 640px) {
-            font-size: 0.75rem;
-            line-height: 1rem;
-          }
-        }
-      }
-
-      /* cljs .hd .ui__icon keeps a 20px slot with the glyph centered;
-       LUI icons size the element to the glyph (inline width), so the
-       same slot is reproduced with symmetric margins */
-
-      .as-edit {
-        opacity: 0.6;
-        position: relative;
-        top: -2px;
-        right: -2px;
-
-        &:hover {
-          opacity: 0.8;
-        }
-
-      }
-
-      &.enter-show-more > .b {
-        opacity: 0;
       }
     }
 
@@ -1011,17 +914,17 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
     }
   }
 
-  &.is-expand .hd .more {
+  .hd[aria-expanded="true"] .sidebar-caret {
     transform: rotate(90deg);
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .hd .more {
-      transition: transform 0.2s ease-in-out;
+    .sidebar-caret {
+      transition: transform 150ms ease;
     }
 
-    .bd {
-      transition: grid-template-rows 0.2s ease-in-out;
+    .bd.ls-foldable-content {
+      transition: grid-template-rows 150ms ease;
     }
   }
 }

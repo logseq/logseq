@@ -14,7 +14,7 @@ let set_navigation env ~label ~checked =
   let* () = open_navigation_filter env in
   let item =
     Pw.q env
-      (Printf.sprintf "[role='menuitemcheckbox']:text-is('%s')" label)
+      (Printf.sprintf "[role='menu'] [aria-checked]:has-text('%s')" label)
   in
   let* aria = Pw.attr_l item "aria-checked" in
   let* () =
@@ -119,7 +119,8 @@ let () =
     (fun () ->
     let* env = env in
     let suffix = Util.random_uuid () in
-    let page_a = "kb-target-" ^ suffix in
+    (* The short title must fit in the default sidebar, even with page actions. *)
+    let page_a = "kb-" ^ List.hd (String.split_on_char '-' suffix) in
     let page_b = "kb-away-" ^ suffix in
     let long_page =
       "kb-truncated-" ^ suffix
@@ -180,6 +181,13 @@ let () =
     let* nav_hash_after = wait_hash_change () in
     if nav_hash_after = nav_hash_before then
       failwith "nav row Enter did not navigate";
+    (* Keyboard navigation must reveal a clipped name before any pointer visit. *)
+    let* (focused : string) = Pw.eval_js env (focus_row_js long_page) in
+    Fest.equal focused "focused" Fest.expect;
+    let* () = Pw.wait_for env "#lui-tooltip" in
+    let* (hint : string) = Pw.eval_js env "document.querySelector('#lui-tooltip').textContent" in
+    Fest.equal hint long_page Fest.expect;
+    let* () = Keyboard.esc env in
     (* hover measurement: only the truncated title earns data-tooltip *)
     let hover_title_js name =
       Printf.sprintf

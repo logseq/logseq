@@ -5027,12 +5027,16 @@ let () = with_test_entry (fun () ->
     | None -> false in
   let body () = List.exists (fun id -> has_class id "bd") (Lui_store.preorder store) in
   let header = List.find (fun id -> has_class id "hd") (Lui_store.preorder store) in
-  let label = List.find (fun id -> has_class id "wrap-th") (Lui_store.preorder store) in
+  let label = List.find (fun id -> Lui_store.string_prop store id "text" = Some "Recent") (Lui_store.preorder store) in
   let failures = ref [] in
   let expect message value = if not value then failures := message :: !failures in
   expect "An empty expanded Recent retains its list body" (body ());
-  expect "Sidebar group labels match the reference opacity"
-    (Lui_store.float_prop store label "opacity" = Some 0.75);
+  expect "The disclosure uses the muted sidebar ink"
+    (Lui_store.string_prop store header "foreground"
+     = Some "var(--ls-left-sidebar-muted-color, var(--lx-gray-11))");
+  expect "The group label stays at full opacity"
+    (Lui_store.float_prop store label "opacity" = None
+     && Lui_store.string_prop store label "font-size" = Some "0.75rem");
   for _ = 1 to 2 do
     ignore (Lui_app.dispatch_event app (Press header)); ignore (Lui_app.flush app);
     expect "Collapsed native sidebar groups must remove their content" (not (body ()));
@@ -5051,14 +5055,21 @@ let () = with_test_entry (fun () ->
   let backend = {backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
   let app = Lui_app.create backend Model.initial (fun model _ -> model)
-      (fun context _ _ ->
-        Left_sidebar_view.nav_link ~sched:context.Lui_ui.ui_scheduler
+      (fun _ _ _ ->
+        Left_sidebar_view.nav_link
           ~key:"resize-nav" ~class_:"test-nav" ~active:false ~title:"Flashcards"
-          ~icon_name:"cards" ~on_click:(fun () -> ()) ()) in
+          ~icon_name:"cards" ~opens_dialog:true ~on_click:(fun () -> ()) ()) in
   ignore (Lui_app.start app);
   ignore (Lui_app.flush app);
   let label = List.find (fun id -> Lui_store.string_prop store id "text" = Some "Flashcards")
       (Lui_store.preorder store) in
+  let nav = List.find (fun id -> Lui_store.kind store id = "button") (Lui_store.preorder store) in
+  check "Navigation matches the 32px page row and 14px sidebar type"
+    (Lui_store.int_prop store nav "height" = Some 32
+     && Lui_store.string_prop store nav "font-size" = Some "var(--lx-sidebar-item-size, 0.875rem)");
+  check "Native navigation provides a keyboard focus ring"
+    (Option.exists (fun shadow -> Str_util.contains shadow "var(--ls-left-sidebar-focus-color")
+       (Lui_store.string_prop store nav "focus-shadow"));
   let scene = Lui_scene.create
       ~mask_atlas:(Lui_scene.Atlas.create ~bpp:1 ~w:64 ~h:64)
       ~color_atlas:(Lui_scene.Atlas.create ~bpp:4 ~w:64 ~h:64) in
