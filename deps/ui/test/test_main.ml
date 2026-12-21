@@ -4684,7 +4684,7 @@ let test_cards_state () =
          Wire.Map [ Wire.kw "feature/enable-flashcards?", Wire.Bool false ]};
        Cards_state.open_cards None;
        check "disabled flashcards block the modal entry point"
-         (not (Runtime.signal_get cards.Cards_state.open_)))
+         (Runtime.signal_get cards.Cards_state.status = Cards_state.Closed))
 
 let test_cards_retry ~finish =
   let saved = !model_stub and previous_cards = !Cards_state.st_ref
@@ -4699,23 +4699,27 @@ let test_cards_retry ~finish =
         Js.Promise.reject (Failure "deck fixture unavailable")
       else worker.invoke_fn name args)};
   Cards_state.open_cards None;
+  check "Flashcards waits for the first result before showing the modal"
+    (Runtime.signal_get cards.Cards_state.status = Cards_state.Opening);
   ignore (Js.Global.setTimeout ~f:(fun () ->
     check "A rejected deck load leaves Flashcards open with a retry state"
-      (Runtime.signal_get cards.Cards_state.open_
-       && Runtime.signal_get cards.Cards_state.failed
-       && not (Runtime.signal_get cards.Cards_state.loading));
+      (Runtime.signal_get cards.Cards_state.status = Cards_state.Failed);
     fail_decks := false;
     Cards_state.reload cards;
     ignore (Js.Global.setTimeout ~f:(fun () ->
       check "Retry distinguishes an empty deck from a failed load"
-        (not (Runtime.signal_get cards.Cards_state.failed)
-         && not (Runtime.signal_get cards.Cards_state.loading)
+        (Runtime.signal_get cards.Cards_state.status = Cards_state.Ready
          && Runtime.signal_get cards.Cards_state.all_cards = []);
       Cards_state.close cards;
-      Cards_state.st_ref := previous_cards;
-      Runtime.worker := previous_worker;
-      model_stub := saved;
-      finish ()) 0)) 0)
+      Cards_state.open_cards None;
+      model_stub := {Model.initial with repo=Some "another-graph"};
+      ignore (Js.Global.setTimeout ~f:(fun () ->
+        check "A pending flashcard session closes when the graph changes"
+          (Runtime.signal_get cards.Cards_state.status = Cards_state.Closed);
+        Cards_state.st_ref := previous_cards;
+        Runtime.worker := previous_worker;
+        model_stub := saved;
+        finish ()) 0)) 0)) 0)
 
 let test_graphs_ops () =
   check "invalid_chars"

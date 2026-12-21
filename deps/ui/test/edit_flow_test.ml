@@ -717,6 +717,81 @@ let test_suggestion_selection_commits_pending_save (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let popup_key key =
+  { Ui_services.x=0.;y=0.;shift=false;meta=false;ctrl=false;alt=false;
+    composing=false;key=Some key;key_char=Some key;buttons=0;button=0;repeat=false;
+    movement_x=0.;movement_y=0.;default_prevented=false;target=None;touches=[];
+    detail=(fun _ -> None);detail_json=(fun _ -> None);clipboard_get=(fun _ -> "");
+    clipboard_snapshot=(fun () -> Ui_services.empty_clipboard_snapshot);
+    clipboard_set=(fun _ _ -> ());data_transfer_get=(fun _ -> "");files=[];has_files=false;
+    prevent_default=(fun () -> ());stop_propagation=(fun () -> ());stop_immediate=(fun () -> ()) }
+
+let test_pending_embed_selection (h : host) =
+  let popup = Option.get !Popups_state.active in
+  let row id title =
+    W.Map [W.kw "block/uuid", W.Uuid (string_of_int id);
+           W.kw "block/title", W.String title; W.kw "page?", W.Bool true;
+           W.kw "db/id", W.Int id]
+  in
+  let first = row 197 "Target" and second = row 198 "Target Page" in
+  let run ?(suffix = "") choose results =
+    let* () = settle h 40 in
+    stage_page h [ Test_check.block "b1" suffix ];
+    set_editing ~uuid:"b1" ~buffer:("Tar" ^ suffix) ~caret:3 ~base:suffix;
+    install_worker ~repo:h.repo h;
+    let worker = Option.get !Runtime.worker in
+    let finish = ref None in
+    Runtime.worker := Some { worker with invoke_fn = (fun name args ->
+      match name, args with
+      | "thread-api/search-blocks", [_; W.String "Tar"; _] ->
+          Js.Promise.resolve (W.List [first; second])
+      | "thread-api/search-blocks", [_; W.String "Targ"; _] ->
+          Js.Promise.make (fun ~resolve ~reject:_ ->
+            finish := Some (fun () -> resolve (W.List results) [@u]))
+      | _ -> worker.invoke_fn name args) };
+    Popups_state.open_ac ~tpos:0 ~autopair:false ~query:"Tar" popup Popups_state.Embed_ref;
+    let* () = h.wait_ms 25 in
+    Editor_keys.apply_input "b1" (EI.Insert "g");
+    let* () = h.wait_ms 180 in
+    let resolve = Option.get !finish in
+    choose ();
+    resolve ();
+    let* () = h.wait_ms 40 in
+    let links = List.filter_map (function
+      | W.Array [W.Keyword "insert-blocks"; W.Array (W.List [block] :: _)] ->
+          W.map_get_int block "block/link"
+      | _ -> None) !ops in
+    let open_ = Option.is_some (Popups_state.get popup).ac in
+    let text = A.live_buffer "b1" in
+    Popups_state.close_ac popup;
+    reset_editor ();
+    Js.Promise.resolve (links, open_, text)
+  in
+  let key name = ignore (Popups_state.ac_keydown popup (popup_key name)) in
+  let enter () = key "Enter" and click () = Popups_state.apply_index popup 1 in
+  let* links, _, _ = run enter [second] in
+  check "Enter embeds the first fresh match once" (links = [198]);
+  let* links, _, _ = run click [second] in
+  check "A pending click follows its node to a different row" (links = [198]);
+  let* result = run click [first] in
+  check "A vanished embed target leaves the search open" (result = ([], true, "Targ"));
+  let* result = run enter [] in
+  check "Enter dismisses an empty embed search" (result = ([], false, "Targ"));
+  let* result = run (fun () -> enter (); key "Escape") [first] in
+  check "Escape cancels a pending embed" (result = ([], false, "Targ"));
+  let* result = run (fun () -> enter (); Editor_keys.apply_input "b1" (EI.Insert "e")) [first] in
+  check "Typing cancels a pending embed" (result = ([], true, "Targe"));
+  let* links, _, text = run (fun () -> enter (); A.set_caret "b1" 2) [first] in
+  check "Moving the caret cancels a pending embed" (links = [] && text = "Targ");
+  let suffix = "Keep this" in
+  let* result = run ~suffix (fun () ->
+    A.set_caret "b1" (String.length ("Targ" ^ suffix));
+    enter ()) [first] in
+  check "End before Enter preserves the text following an embed query"
+    (result = ([], false, "Targ" ^ suffix));
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
 let test_node_reference_suggestions (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "" ];
@@ -3047,14 +3122,6 @@ let test_calculator_exit_structure (h : host) =
 let test_query_selection_conversion (h : host) =
   let previous_popup = !Popups_state.active in
   let popup = Option.get previous_popup in
-  let popup_key key =
-    { Ui_services.x=0.;y=0.;shift=false;meta=false;ctrl=false;alt=false;
-      composing=false;key=Some key;key_char=Some key;buttons=0;button=0;repeat=false;
-      movement_x=0.;movement_y=0.;default_prevented=false;target=None;touches=[];
-      detail=(fun _ -> None);detail_json=(fun _ -> None);clipboard_get=(fun _ -> "");
-      clipboard_snapshot=(fun () -> Ui_services.empty_clipboard_snapshot);
-      clipboard_set=(fun _ _ -> ());data_transfer_get=(fun _ -> "");files=[];has_files=false;
-      prevent_default=(fun () -> ());stop_propagation=(fun () -> ());stop_immediate=(fun () -> ()) } in
   let rec run ?selection ?(filter_query=true) = function
     | [] -> Popups_state.active := previous_popup;
         reset_editor (); install_worker ~repo:h.repo h; Js.Promise.resolve ()
@@ -3728,6 +3795,28 @@ let test_scoped_collapse_commands (h : host) =
         "editing absent collapse flag", "Meta+;", true, false, true, Some None;
         "selected collapse", "editor/collapse-block-children", false, false, true, None;
         "selected expand", "editor/expand-block-children", false, true, false, None ]
+
+let test_indent_selected_descendant (h : host) =
+  let* () = settle h 40 in
+  let first = Test_check.block "first" "First" in
+  let last = Test_check.block "last" "Last" in
+  let parent = Test_check.block ~children:[first; last] "parent" "Parent" in
+  stage_page h [Test_check.block "target" "Target"; parent];
+  install_worker ~repo:h.repo h;
+  reset_editor ();
+  A.select_single_in ~scope:"main" "parent";
+  S.set (fun st -> {st with S.selected = S.String_set.add "last" st.S.selected});
+  A.indent_or_outdent ~indent:true;
+  check "Indenting a parent and its selected descendant leaves ancestry to the worker"
+    (match (Option.get !Runtime.current_page).Model.page_blocks with
+     | [_; current] -> current = parent
+     | _ -> false);
+  let* () = settle h 40 in
+  check "The worker receives the entire selection in document order"
+    (List.mem (Ops.indent_outdent ~logical:false ["parent"; "last"] true) !ops);
+  A.clear_selection ();
+  reset_editor ();
+  Js.Promise.resolve ()
 
 let test_scoped_indent_target (h : host) =
   let* () = settle h 40 in
@@ -4965,6 +5054,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_pending_save_order h in
   let* () = test_fast_switch_waits_for_submitted_text h in
   let* () = test_suggestion_selection_commits_pending_save h in
+  let* () = test_pending_embed_selection h in
   let* () = test_node_reference_suggestions h in
   let* () = test_tag_alias_completion h in
   let* () = test_tag_creation_failure h in
@@ -5022,6 +5112,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   test_selection_direction h;
   let* () = test_selected_open h in
   let* () = test_scoped_collapse_commands h in
+  let* () = test_indent_selected_descendant h in
   let* () = test_scoped_indent_target h in
   let* () = test_move_block_chord h in
   let* () = test_platform_delete h in

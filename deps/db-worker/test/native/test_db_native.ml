@@ -750,10 +750,77 @@ let test_get_class_extends () =
     | None -> failwith "class page z not found"
   in
   let titles =
-    sort_uniq
-      (List.filter_map ent_title (Db_class.get_class_extends z))
+    List.filter_map ent_title (Db_class.get_class_extends z)
   in
   check "get-class-extends" (titles = [ "x"; "y" ])
+
+let test_get_class_extends_cycle_terminates () =
+  let conn = Db_test_util.create_conn () in
+  let class_entity title uuid =
+    Entity
+      { db_id = None
+      ; attrs =
+          [ "block/tags", One_value (Ref_to (Ident "logseq.class/Tag"))
+          ; "block/title", One_value (String title)
+          ; "block/name", One_value (String title)
+          ; "block/uuid", One_value (Uuid uuid) ] }
+  in
+  let uuid_a = "6c353967-f79b-4785-b804-a39b81d72461"
+  and uuid_b = "7008db08-ba0c-4aa9-afc6-7e4783e40a99" in
+  ignore
+    (Datascript.transact_conn conn
+       [ class_entity "cycle-a" uuid_a; class_entity "cycle-b" uuid_b ]);
+  let db = db_of conn in
+  let get title =
+    match Ldb.get_page db (String title) with
+    | Some e -> e
+    | None -> failwith ("class page not found: " ^ title)
+  in
+  let a = get "cycle-a" and b = get "cycle-b" in
+  ignore
+    (Datascript.transact_conn conn
+       [ Entity
+           { db_id = None
+           ; attrs =
+               [ "block/tags", One_value (Ref a.id)
+               ; "block/title", One_value (String "cycle-object")
+               ; "block/name", One_value (String "cycle-object")
+               ; "block/uuid",
+                 One_value (Uuid "043f1c90-bd4f-4f12-bf3d-1a2aa6cbfe99") ] }
+       ; Add (Entity_id a.id, "logseq.property.class/extends", Ref b.id)
+       ; Add (Entity_id b.id, "logseq.property.class/extends", Ref a.id) ]);
+  let db = db_of conn in
+  let a =
+    match Ldb.get_page db (String "cycle-a") with
+    | Some e -> e
+    | None -> failwith "class page cycle-a not found"
+  in
+  let titles nodes = sort_uniq (List.filter_map (fun f -> f) nodes) in
+  check "get-class-extends terminates on a cycle"
+    (titles
+       (List.map ent_title (Db_class.get_class_extends a))
+     = [ "cycle-b" ]);
+  check "entity-view get-class-extends terminates on a cycle"
+    (titles
+       (List.map Entity_view.title
+          (Entity_view.get_class_extends (Entity_view.of_entity a)))
+     = [ "cycle-b" ]);
+  let b =
+    match Ldb.get_page db (String "cycle-b") with
+    | Some e -> e
+    | None -> failwith "class page cycle-b not found"
+  and obj =
+    match Ldb.get_page db (String "cycle-object") with
+    | Some e -> e
+    | None -> failwith "cycle object not found"
+  in
+  check "markdown mirror class-instance terminates on a cycle"
+    (Markdown_mirror.class_instance b obj);
+  let descendants =
+    List.sort compare (Db_class.get_structured_children db a.id)
+  in
+  check "recursive class-extends query terminates on a cycle"
+    (List.mem b.id descendants)
 
 (* (deftest q-returns-nil-for-nonexistent-conn ...) *)
 let test_q_returns_nil_for_nonexistent_conn () =
@@ -4246,6 +4313,7 @@ let db_test_cases : unit Alcotest.test_case list =
     Alcotest.test_case "read-only-graph-retention" `Quick test_read_only_graph_retention;
     Alcotest.test_case "q-executes-datascript-query" `Quick test_q_executes_datascript_query;
     Alcotest.test_case "get-class-extends" `Quick test_get_class_extends;
+    Alcotest.test_case "get-class-extends-cycle-terminates" `Quick test_get_class_extends_cycle_terminates;
     Alcotest.test_case "q-returns-nil-for-nonexistent-conn" `Quick test_q_returns_nil_for_nonexistent_conn;
     Alcotest.test_case "datoms-returns-formatted-datoms" `Quick test_datoms_returns_formatted_datoms;
     Alcotest.test_case "pull-returns-entity-data" `Quick test_pull_returns_entity_data;

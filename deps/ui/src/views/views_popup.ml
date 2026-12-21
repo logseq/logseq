@@ -565,12 +565,15 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
       | Some it -> choose i it
       | None -> ()
     in
+    let select_typography =
+      [ Ui_components.Prop.font_size "14px"
+      ; Ui_components.Prop.line_height "20px" ]
+    in
     let row count i (it : select_item) =
       Ui_components.with_props
-        [ Ui_components.Prop.font_size "14px"
-        ; Ui_components.Prop.line_height "20px"
-        ; Ui_components.Prop.hover_background "var(--lx-select-active-bg)"
-        ; Ui_components.Prop.selected_background "var(--lx-select-active-bg)" ]
+        (Ui_components.Prop.hover_background "var(--lx-select-active-bg)"
+         :: Ui_components.Prop.selected_background "var(--lx-select-active-bg)"
+         :: select_typography)
         (Ui_parts.string_prop Lui_protocol.AccessibilityLabel ~value:it.si_label
         (list_item ~key:("ac-" ^ string_of_int i)
            ~accessibility_identifier:("ac-" ^ string_of_int i)
@@ -613,15 +616,11 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
     in
     let select_col =
       Ui_components.with_props
-        [ Ui_components.Prop.max_height_viewport 0.75
-        ; Ui_components.Prop.font_size "14px"
-        ; Ui_components.Prop.line_height "20px" ]
+        (Ui_components.Prop.max_height_viewport 0.75 :: select_typography)
         (column ~key:("vpsel-" ^ string_of_int id)
            ~style_class:"cp__select cp__select-main" ~width ~cross:`stretch
            ([ Ui_components.with_props
-                [ Ui_components.Prop.font_size "16px"
-                ; Ui_components.Prop.line_height "24px"
-                ; Ui_components.Prop.focus_shadow "none" ]
+                (Ui_components.Prop.focus_shadow "none" :: select_typography)
                 (Ui_components.input ~key:input_id ~accessibility_identifier:input_id
                    ~style_class:"cp__select-input" ~placeholder
                    ~text:(reactive Fun.id qsig)

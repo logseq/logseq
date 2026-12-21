@@ -19710,6 +19710,85 @@ let test_desktop_snapshot_assets_do_not_block () =
                   complete 0;
                   check "successful retry clears marker" (pending () = None)))))
 
+let test_snapshot_checksum_report () =
+  preserve_state (fun () ->
+      let conn, _, _, _, _, _ = setup_parent_child () in
+      let db = Conn.db conn in
+      let actual = Db_sync_checksum.recompute_checksum db in
+      let expected = "1111111111111111" in
+      let calls = ref 0 in
+      let reply = ref (7, actual) in
+      Sync_deps.fetch_json := Some (fun url ?meth ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
+          incr calls;
+          check "report endpoint" (url = "https://sync.test/sync/graph-1/checksum/verify");
+          check "report method" (meth = Some "POST");
+          let report = Json_codec.parse (Option.get body) in
+          check "report compares the same position"
+            (wire_get_int "t" report = Some 7 && wire_get_str "server-checksum" report = Some expected
+             && wire_get_str "checksum" report = Some actual);
+          let t, digest = !reply in
+          Db_worker_effect.pure (wire_map [ "t", Wire.Int t; "checksum", Wire.String digest ]));
+      let verify checksum =
+        Sync_download.verify_snapshot_checksum ~base:"https://sync.test" ~graph_id:"graph-1" ~t:7 db checksum
+      in
+      check "no advertised digest" (await_task (verify None) = None);
+      check "matching digest" (await_task (verify (Some actual)) = Some (actual, db.max_tx));
+      check "no ordinary report" (!calls = 0);
+      check "verified staged rows are kept" (await_task (verify (Some expected)) = Some (actual, db.max_tx));
+      check "one report" (!calls = 1);
+      reply := (8, actual);
+      ignore (await_error (verify (Some expected)));
+      reply := (7, expected);
+      let check_mismatch () =
+        let error = await_error (verify (Some expected)) in
+        check "unverified rows are rejected"
+          (Sync_util.ex_message error = "snapshot checksum mismatch")
+      in
+      check_mismatch ();
+      let reject status =
+        Sync_deps.fetch_json := Some (fun _ ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+            Db_worker_effect.error (Sync_util.ex_info "db-sync request failed"
+              [ Wire.keyword "status", Wire.Int status ]))
+      in
+      reject 404;
+      check_mismatch ();
+      reject 409;
+      let stale = await_error (verify (Some expected)) in
+      check "stale report requires a fresh snapshot"
+        (wire_get_int "status" (Sync_util.ex_data stale) = Some 409))
+
+let test_confirmed_checksum_report ~disconnect () =
+  preserve_state (fun () ->
+      let conn, ops, _, child1, _, _ = setup_parent_child () in
+      mark_graph_remote conn;
+      Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String "https://sync.test" ]);
+      with_datascript_conns conn (Some ops) (fun () ->
+          let sent = ref 0 in
+          let ws = fake_ws ~on_send:(fun _ -> incr sent) () in
+          let client = mk_client ~ws () in
+          Sync_deps.graph_e2ee := Some (fun _ -> false);
+          Sync_client_op.update_local_tx test_repo 0;
+          seed_client_op_txs test_repo
+            [ seed_tx ~created_at:1 ~outliner_op:"save-block"
+                ~tx_data_v:(Wire.Array [ db_add (block_uuid_lookup (entity_block_uuid child1))
+                         "block/title" (Wire.String "pending upload test") ]) (fresh_uuid ()) ];
+          Sync_state.db_sync_client := Some client;
+          let expected = "1111111111111111" in
+          Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo 0;
+          Hashtbl.replace Sync_apply.repo_latest_remote_checksum test_repo expected;
+          let actual = Db_sync_checksum.recompute_checksum (Conn.db (Option.get (Sync_state.server_conn test_repo))) in
+          let requests = ref [] in
+          Sync_deps.fetch_json := Some (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+              requests := url :: !requests;
+              if disconnect then incr client.conn_gen;
+              Db_worker_effect.pure (wire_map [ "t", Wire.Int 0; "checksum", Wire.String actual ]));
+          await_unit (Sync_apply.flush_pending ~repair:Sync_client.repair_upload_base test_repo client);
+          await_unit !(client.send_queue);
+          check "one resumed upload only" (!sent = if disconnect then 0 else 1);
+          check "no snapshot download" (!requests = [ "https://sync.test/sync/graph-1/checksum/verify" ]);
+          check "only the original connection can accept the corrected digest"
+            (Sync_apply.latest_remote_checksum test_repo = Some (if disconnect then expected else actual))))
+
 let () =
   Alcotest.run "db-sync-native"
     [ ( "checksum-invariants"
@@ -19727,6 +19806,12 @@ let () =
             test_checksum_and_covered_commit_write_atomically
         ; Alcotest.test_case "checksum-follows-page-tag-eligibility" `Quick
             test_checksum_follows_tag_eligibility_after_ident_change ] )
+    ; ( "checksum-verification"
+      , [ Alcotest.test_case "snapshot verifies a mismatch at its own cursor" `Quick test_snapshot_checksum_report
+        ; Alcotest.test_case "server correction avoids snapshot replacement" `Quick
+            (test_confirmed_checksum_report ~disconnect:false)
+        ; Alcotest.test_case "stale correction cannot change a new connection" `Quick
+            (test_confirmed_checksum_report ~disconnect:true) ] )
     ; ( "large-title-invariants"
       , [ Alcotest.test_case "late-download-keeps-newer-inline-title" `Quick
             test_large_title_download_keeps_newer_inline_edit

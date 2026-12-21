@@ -194,6 +194,8 @@ val paste_from_clipboard :
   cached:Ui_services.block_clipboard option -> Ui_services.ev -> unit
 val toggle_collapse_block :
   scope:string -> persist:bool -> Model.block -> unit
+val toggle_open_block_children :
+  flat:bool -> scope:string -> persist:bool -> Model.block -> unit
 val toggle_collapse : ?scope:string -> String.t -> unit
 val set_collapsed : ?scope:string -> String.t -> bool -> unit
 val collapse_expand : collapse:bool -> unit -> unit

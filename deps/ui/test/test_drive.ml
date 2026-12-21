@@ -2130,9 +2130,10 @@ let test_journal_reorder_move_collapse () =
         (M.all_nodes (tree ())) in
     let row = Option.get block.M.parent in
     List.find_map (fun n ->
-      let prop = Hashtbl.find_opt n.M.props in
-      match prop "inset-top", prop "inset-bottom", prop "inset-left" with
-      | Some (Wv.FloatValue 13.), Some (Wv.FloatValue 0.), Some (Wv.FloatValue left) -> Some left
+      let connector = List.exists (fun child -> attr_val child "data-guide-owner" = Some "r2")
+          (M.children (tree ()) n.M.id) in
+      match connector, Hashtbl.find_opt n.M.props "inset-left" with
+      | true, Some (Wv.FloatValue left) -> Some left
       | _ -> None) (M.children (tree ()) row)
   in
   let original = connector_left () in

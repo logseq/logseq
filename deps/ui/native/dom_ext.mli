@@ -32,8 +32,13 @@ type export_target =
     | `Blocks of string list
     | `Page
     | `Page_uuid of string ]
-val export_png_hook :
-  (export_target -> transparent:bool -> (string * int * int) option) ref
+val request_png_export :
+  (export_target ->
+   transparent:bool ->
+   current:(unit -> bool) ->
+   complete:(((string * int * int) option, exn) result -> unit) ->
+   unit)
+  ref
 type export_pdf_page_size = A4_pdf | Letter_pdf
 val request_pdf_export :
   (export_target ->

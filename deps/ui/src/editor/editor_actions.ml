@@ -716,7 +716,16 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
   if S.editing_uuid () <> Some uuid then !drain_navigation_input ();
   if Ui_services.env_publishing () then () else
   let context = Runtime.repo (), Runtime.route () in
-  let scope = match scope with Some sc -> sc | None -> scope_of_uuid uuid in
+  let scope, uuid = match scope with
+    | Some scope -> scope, uuid
+    | None ->
+        (* Programmatic edits can name the link, which has no editor of its own. *)
+        let scope = scope_of_uuid uuid in
+        match S.find uuid with
+        | Some ({Model.block_link = Some _; _} as link) ->
+            let scope, root = Outliner_projection.displayed_block ~scope link in
+            scope, Option.get root.block_uuid
+        | _ -> scope, uuid in
   let click, read_hit = match !S.click_point with
     | (Some (u, ms, x, y, read_hit) as point) when u = uuid && Ui_services.time_now () -. ms < 1500. ->
         if !S.click_point == point then S.click_point := None;
@@ -1221,23 +1230,128 @@ let within_focused_root ~outdent uuid =
              | _ -> true)
   | _ -> true
 
-let apply_indent_outdent ?parent_original uuids indent =
+let outline_rows ~scope =
+  let scope = S.selection_owner_scope scope in
+  let main_scope = match Runtime.route () with Model.Block_zoom uuid -> "zoom-" ^ uuid | _ -> "main" in
+  if scope <> main_scope then None else
+  let model = Runtime.model () in
+  let rows = match Outline_viewport_state.current_rows model with
+    | Some rows -> rows
+    | None ->
+        let pages = match model.Model.route_page with Some page -> [page] | None -> model.journals in
+        let sections = List.mapi (fun index page ->
+          {Outliner_projection.section_key = string_of_int index; repository = model.repo;
+            scope; page; is_last = false}) pages in
+        let projection = Outliner_projection.create ~children_of:S.children_of
+            ~expanded:(fun ~scope block -> not (S.effective_collapsed ~scope block)) sections in
+        Outliner_projection.rows projection in
+  Some (List.filter_map (function Outliner_projection.Block row -> Some row | _ -> None) rows)
+
+(* Structural edits are sent while the editor is still mounted at the
+   origin. Redo must restore the destination, including the link's own
+   nested scope when moving an embed root. *)
+let move_history_opts ~scope ~destination ~original ~owner opts =
+  if destination = owner then Ops.current_history_opts opts
+  else
+    let scope =
+      if scope = owner then destination
+      else
+        let link = Option.get (S.find_in (S.blocks_in_scope owner) original) in
+        Outliner_projection.embedded_scope ~scope:destination link in
+    let before, _ = S.consume_history_before () in
+    Ops.history_opts ~opts ~before ~after:(S.history_cursor ~scope ()) ()
+
+(* Some moves are resolved by the worker against siblings on a different
+   page. After refresh, only a unique occurrence can disambiguate a missing
+   target, both for the original move and for history replay. *)
+let visible_scope ~scope ~matches ~target =
+  Option.bind (outline_rows ~scope) (fun rows ->
+    let candidates = List.filter matches rows in
+    match List.find_opt target candidates, candidates with
+    | Some row, _ | None, [row] -> Some row.Outliner_projection.scope
+    | _ -> None)
+
+(* Follow a moved row only while the original editor or selection still owns
+   it. Check the refreshed outline because a rejected or no-op move stays put. *)
+let follow_move ~scope ~destination ~original ~owner uuid =
+  let editing = S.editing () and selected = S.selected () in
+  let outline = S.selection_owner_scope scope in
+  fun () ->
+    if destination <> owner || scope <> outline then begin
+      let matches row =
+        let block = row.Outliner_projection.block in
+        Model.block_has_uuid uuid block &&
+        match block.block_original with
+        | None -> original = uuid
+        | Some (link, _) -> original = link in
+      let target row =
+        match row.Outliner_projection.block.block_original with
+        | None -> row.scope = destination
+        | Some (_, host) -> host = destination in
+      match visible_scope ~scope:outline ~matches ~target with
+      | None -> ()
+      | Some destination when destination = scope -> ()
+      | Some destination ->
+        match editing, S.editing () with
+        | Some old, Some current when current.S.epoch == old.S.epoch
+            && current.scope = scope && current.uuid = uuid ->
+            S.set (fun st -> {st with S.editing = Some {current with scope = destination};
+              selection_scope = destination});
+            request_focus uuid current.model.caret
+        | None, None when S.selection_scope () = scope && S.selected () == selected ->
+            S.set (fun st -> {st with S.selection_scope = destination})
+        | _ -> ()
+    end
+
+(* Only predict a single run of siblings. The worker resolves physical
+   ancestry for mixed selections, which can include other copies in embeds. *)
+let indent_sibling_run ~scope = function
+  | [] -> false
+  | [_] -> true
+  | first :: _ as uuids ->
+      match S.find_siblings_in_scope ~scope first with
+      | None -> false
+      | Some (siblings, index) ->
+          let rec matches ids rows = match ids, rows with
+            | [], _ -> true
+            | id :: ids, row :: rows -> Model.block_has_uuid id row && matches ids rows
+            | _, [] -> false in
+          matches uuids (List.drop index siblings)
+
+let apply_indent_outdent ~focus uuids indent =
+  let scope = S.interaction_scope () in
+  let original, owner = S.original_owner_in_scope ~scope focus in
+  let parent_original, destination =
+    if indent then
+      match S.prev_sibling ~scope:owner original with
+      | Some ({Model.block_link = Some _; _} as link) ->
+          None, Outliner_projection.embedded_scope ~scope:owner link
+      | _ -> None, owner
+    else
+      match S.find_parent_in_scope ~scope:owner original with
+      | Some (Some {Model.block_original = Some (link, host); _}, _) -> Some link, host
+      | Some (Some p, _) when p.Model.block_link <> None -> p.block_uuid, owner
+      | _ -> None, owner in
+  let follow = follow_move ~scope ~destination ~original ~owner focus in
+  let uuids = List.map (structural_uuid ~scope) uuids in
   (match S.editing (), !S.editor_start_pos with
    | Some e, None -> S.note_editor_start_pos_from_arrow e.S.model.Edit_model.caret
    | _ -> ());
-  let opts = Ops.current_history_opts (Wire.Map []) in
+  let opts = move_history_opts ~scope ~destination ~original ~owner (Wire.Map []) in
   let logical =
     match Wire.get (Runtime.model ()).Model.graph_config "editor/logical-outdenting?" with
     | None -> false
     | Some (Wire.Bool b) -> b
     | Some _ -> failwith "Logical outdenting configuration must be boolean"
   in
-  if parent_original = None then
+  if parent_original = None && indent_sibling_run ~scope:owner uuids then
     optimistic_structure_edit (fun blocks ->
         if indent then Model.indent_in_blocks blocks uuids
         else Model.outdent_in_blocks ~logical blocks uuids);
-  Ops.apply_and_refresh ~opts
-    [ Ops.indent_outdent ?parent_original ~logical uuids indent ]
+  let* () = Ops.apply_and_refresh ~opts
+    [ Ops.indent_outdent ?parent_original ~logical uuids indent ] in
+  follow ();
+  Js.Promise.resolve ()
 
 (* cljs keydown-new-block: Enter on an empty last child outdents it
    instead of inserting a sibling (when no right sibling exists) *)
@@ -1247,7 +1361,7 @@ let outdent_empty_last_child uuid e parent =
     match Lazy.force parent with
     | Some (Some parent, idx) when can_outdent_empty uuid parent idx ->
         with_focus_after ~restore:(Some e) uuid e.S.model.Edit_model.caret
-          (apply_indent_outdent [ uuid ] false);
+          (apply_indent_outdent ~focus:uuid [uuid] false);
         true
     | _ -> false
 (* cljs compute-fst-snd-block-text: the new block's half is triml'd *)
@@ -1658,12 +1772,19 @@ let merge_source left right =
   let prefix = left ^ (if separator then " " else "") in
   prefix ^ right, String.length prefix
 
+let page_embed scope =
+  not (S.is_page_scope scope) && S.is_page_scope (S.selection_owner_scope scope)
+
+let remove_embedded_leaf scope (block : Model.block) uuid =
+  if page_embed scope && block.block_children = [] && block.block_link = None then
+    optimistic_structure_edit (fun blocks -> Model.delete_in_blocks blocks uuid)
+
 let with_empty_previous editing (previous : Model.block) previous_uuid f =
   let uuid = editing.S.uuid in
   let route_scope = match Runtime.route () with
     | Model.Block_zoom id -> "zoom-" ^ id
     | _ -> "main" in
-  if Ui_services.env_paints_caret () && editing.S.scope = route_scope
+  if Ui_services.env_paints_caret () && S.selection_owner_scope editing.S.scope = route_scope
      && previous.block_children = [] && previous.block_link = None
      && not (preserve_empty_title previous)
      && String.trim (S.title_for previous_uuid previous.block_title) = "" then
@@ -1761,7 +1882,8 @@ let merge_prev uuid =
                       && not (Ops.is_source_block b || Ops.is_source_block prev)
                       && Ops.pending_autosave_revision uuid = None
                       && Ops.pending_autosave_revision prev_uuid = None
-                      && e.scope = "main" && Ui_services.env_paints_caret ()
+                      && ((e.scope = "main" && Ui_services.env_paints_caret ())
+                          || page_embed e.scope)
                       && not (String.contains prev.block_title '[')
                       && S.title_for prev_uuid prev.block_title = prev.block_title ->
               (* Backspace on an empty leaf only removes the leaf. Keep
@@ -1807,6 +1929,7 @@ let merge_prev uuid =
                       Some
                         (S.mk_editing ~caret ~uuid:prev_uuid ~buffer:merged
                            ~scope:e.scope ~base:merged ()) });
+              remove_embedded_leaf e.scope b uuid;
               request_focus prev_uuid caret;
               Ops.apply_and_refresh
                 ~opts:(Ops.history_opts ~opts:(Ops.op_opts "delete-blocks")
@@ -1877,6 +2000,7 @@ let merge_next_now uuid =
                       Some
                         (S.mk_editing ~uuid:next_uuid ~buffer:nbuf
                            ~scope:e.scope ~base:nbuf ()) });
+              remove_embedded_leaf e.scope b uuid;
               request_focus next_uuid 0;
               Ops.apply_and_refresh
                 ~opts:(Ops.history_opts ~opts:(Ops.op_opts "delete-blocks")
@@ -1904,6 +2028,7 @@ let merge_next_now uuid =
                         (S.mk_editing ~caret ~uuid
                            ~buffer:merged ~scope:e.scope ~base:merged ())
                   });
+              remove_embedded_leaf e.scope next next_uuid;
               request_focus uuid caret;
               Ops.apply_parsed_and_refresh
                    ~opts:(Ops.history_opts ~opts:(Ops.op_opts "delete-blocks")
@@ -1942,30 +2067,13 @@ let merge_next uuid =
 
 (* ---- selection ---- *)
 
-let selection_projection ~scope =
-  let scope = S.selection_owner_scope scope in
-  let main_scope = match Runtime.route () with Model.Block_zoom uuid -> "zoom-" ^ uuid | _ -> "main" in
-  if scope <> main_scope then None else
-  let model = Runtime.model () in
-  let rows = match Outline_viewport_state.current_rows model with
-    | Some rows -> rows
-    | None ->
-        let pages = match model.Model.route_page with Some page -> [page] | None -> model.journals in
-        let sections = List.mapi (fun index page ->
-          {Outliner_projection.section_key = string_of_int index; repository = model.repo;
-            scope; page; is_last = false}) pages in
-        let projection = Outliner_projection.create ~children_of:S.children_of
-            ~expanded:(fun ~scope block -> not (S.effective_collapsed ~scope block)) sections in
-        Outliner_projection.rows projection in
-  Some (List.filter_map (function Outliner_projection.Block row -> Some row | _ -> None) rows)
-
 let flat_uuids_from ~scope = function
   | Some rows -> List.filter_map (fun row -> row.Outliner_projection.block.Model.block_uuid) rows
   | None -> List.filter_map (fun b -> b.Model.block_uuid) (S.flat_visible ~scope ())
 
 let flat_uuids () =
   let scope = S.interaction_scope () in
-  flat_uuids_from ~scope (selection_projection ~scope)
+  flat_uuids_from ~scope (outline_rows ~scope)
 
 let selection_forest () =
   let model = Runtime.model () in
@@ -2123,10 +2231,10 @@ let extend_selection up =
   | None -> ()
   | Some anchor -> (
       let scope = S.selection_scope () and interaction_scope = S.interaction_scope () in
-      let projection = selection_projection ~scope in
+      let projection = outline_rows ~scope in
       let interaction_projection =
         if S.selection_owner_scope scope = S.selection_owner_scope interaction_scope then projection
-        else selection_projection ~scope:interaction_scope in
+        else outline_rows ~scope:interaction_scope in
       let uuids = flat_uuids_from ~scope:interaction_scope interaction_projection in
       let visible = S.String_set.of_list uuids in
       let ordered = List.filter
@@ -2287,6 +2395,26 @@ let select_parent () =
           | None -> select_all ())
       | _ -> select_all ())
   | [] -> select_all ()
+
+(* A visible row belongs to an occurrence. A link and the title it displays
+   have different UUIDs, and two links can display the same title. *)
+let visible_neighbor ~scope ~selection uuid up =
+  match outline_rows ~scope with
+  | Some rows ->
+      let matches row = Model.block_has_uuid uuid row.Outliner_projection.block in
+      let target = match List.find_opt (fun row -> matches row && row.scope = scope) rows with
+        | None when selection -> List.find_opt matches rows
+        | found -> found in
+      let rec scan previous = function
+        | [] -> None
+        | row :: rest when Option.exists ((==) row) target ->
+            if up then previous else List.nth_opt rest 0
+        | row :: rest -> scan (Some row) rest in
+      Option.map (fun row -> row.Outliner_projection.block, row.scope) (scan None rows)
+  | None ->
+      Option.map (fun block -> block, scope)
+        ((if up then S.prev_visible ~scope else S.next_visible ~scope) uuid)
+
 (* move selection up/down one block (single-block arrow nav in normal
    mode, plain move for shift-extend callers) *)
 let move_selection_focus up =
@@ -2294,24 +2422,7 @@ let move_selection_focus up =
   match (if up then uuids else List.rev uuids) with
   | cur :: _ -> (
       let scope = S.selection_scope () in
-      let nb =
-        match selection_projection ~scope with
-        | Some rows ->
-            let matches row = row.Outliner_projection.block.Model.block_uuid = Some cur in
-            let target = match List.find_opt (fun row -> matches row && row.Outliner_projection.scope = scope) rows with
-              | Some row -> Some row
-              | None -> List.find_opt matches rows in
-            let rec scan previous = function
-              | [] -> None
-              | row :: rest when Some row = target ->
-                  if up then previous
-                  else List.nth_opt rest 0
-              | row :: rest -> scan (Some row) rest in
-            Option.map (fun row -> row.Outliner_projection.block, row.scope) (scan None rows)
-        | None ->
-            Option.map (fun block -> block, scope)
-              ((if up then S.prev_visible ~scope else S.next_visible ~scope) cur)
-      in
+      let nb = visible_neighbor ~scope ~selection:true cur up in
       match nb with
       | Some (b, scope) -> (
           match b.Model.block_uuid with
@@ -2373,28 +2484,33 @@ let indent_or_outdent ~indent =
                 | None -> ())
             | None -> ())
           uuids;
-      (* outdent of a block rendered inside a page embed must move it next
-         to the embed block, not inside the linked page — cljs
-         get-first-block-original reads data-originalblockid off the ancestor
-         .ls-block; the model parent is the embed block *)
-      let parent_original =
-        let original, scope = S.original_owner_in_scope ~scope:(S.interaction_scope ()) focus in
-        match S.find_parent_in_scope ~scope original with
-        | Some (Some {Model.block_original = Some (original, _); _}, _) -> Some original
-        | Some (Some p, _) when p.Model.block_link <> None ->
-            p.Model.block_uuid
-        | _ -> None
-      in
       let caret = match S.editing () with
         | Some e when e.S.uuid = focus -> e.S.model.Edit_model.caret
         | _ -> 0
       in
       let restore = S.editing () in
-      let operation = apply_indent_outdent ?parent_original
-        (List.map (structural_uuid ~scope:(S.interaction_scope ())) uuids) indent in
+      let operation = apply_indent_outdent ~focus uuids indent in
       match restore with
       | Some _ -> with_focus_after ~restore focus caret operation
       | None -> run_structure ~restore operation (fun () -> ())
+
+(* At the first or last child, the worker can move the run into the
+   adjacent parent's linked target. Keep the exact destination occurrence. *)
+let move_destination ~scope uuid up =
+  match S.find_parent_in_scope ~scope uuid with
+  (* The host may show other journals or copies of the source. Only the
+     refreshed outline knows whether a move left this linked root. *)
+  | Some (Some {Model.block_original = Some _; _}, _) -> scope
+  | Some (Some ({Model.block_uuid = Some parent; _} as block), index)
+    when (if up then index = 0 else index + 1 = List.length block.block_children) ->
+      (match S.find_siblings_in_scope ~scope parent with
+       | Some (siblings, i) when not up || i > 0 ->
+           (match List.nth_opt siblings (if up then i - 1 else i + 1) with
+            | Some ({Model.block_link = Some _; _} as link) ->
+                Outliner_projection.embedded_scope ~scope link
+            | _ -> scope)
+       | _ -> scope)
+  | _ -> scope
 
 let move_up_down_tail = ref (Js.Promise.resolve ())
 
@@ -2412,10 +2528,16 @@ let move_blocks_up_down ?uuid up =
         | None, _ -> selected_uuids ()
       in
       let uuids = List.filter (within_focused_root ~outdent:false) uuids in
-      let uuids = List.map (structural_uuid ~scope) uuids in
       match uuids with
       | [] -> Js.Promise.resolve ()
-      | uuids ->
+      | focus :: _ ->
+          let original, owner = S.original_owner_in_scope ~scope focus in
+          let uuids = List.map (structural_uuid ~scope) uuids in
+          let edge = if up then original else List.hd (List.rev uuids) in
+          let destination = move_destination ~scope:owner edge up in
+          let follow = follow_move ~scope ~destination ~original ~owner focus in
+          let opts = move_history_opts ~scope ~destination ~original ~owner
+              (Ops.op_opts "move-blocks-up-down") in
           optimistic_structure_edit (fun blocks ->
               let blocks' = Model.move_selected_top_in_blocks blocks uuids up in
               if blocks' == blocks then None else Some blocks');
@@ -2428,8 +2550,10 @@ let move_blocks_up_down ?uuid up =
           in
           (* Selection is UUIDs plus container scope, not DOM rows: keep
              it intact across refresh, never reselect over a click/Escape. *)
-          Ops.apply_and_refresh ~opts:(Ops.op_opts "move-blocks-up-down")
-            (saves @ [ Ops.move_up_down uuids up ])
+          let* () = Ops.apply_and_refresh ~opts
+            (saves @ [ Ops.move_up_down uuids up ]) in
+          follow ();
+          Js.Promise.resolve ()
   in
   let pending =
     Js.Promise.then_ move !move_up_down_tail
@@ -3711,6 +3835,38 @@ let toggle_collapse_block ~scope ~persist (b : Model.block) =
       if collapse then apply () else reveal_children ~scope uuid b apply
   | _ -> ()
 
+let toggle_open_block_children ~flat ~scope ~persist (root : Model.block) =
+  let rec collect parent_scope (opened, closed as acc) (block : Model.block) =
+    let row_scope, block =
+      if flat then Outliner_projection.displayed_block ~scope:parent_scope block
+      else parent_scope, block in
+    let acc =
+      match block.block_uuid with
+      | Some uuid when S.can_fold_block block ->
+          Hashtbl.remove pending_expansions (S.collapse_key scope uuid);
+          (* Hidden embeds have no registered occurrence until their parent opens. *)
+          let view = if row_scope = scope || Option.is_some (S.block_source row_scope)
+            then row_scope else scope in
+          if S.effective_collapsed ~scope:view block then opened, S.String_set.add uuid closed
+          else S.String_set.add uuid opened, closed
+      | _ -> acc
+    in
+    List.fold_left (collect row_scope) acc (S.children_of block)
+  in
+  let opened, closed = List.fold_left (collect scope)
+      (S.String_set.empty, S.String_set.empty) (S.children_of root) in
+  let collapse = not (S.String_set.is_empty opened) in
+  let pairs = S.String_set.elements (if collapse then opened else closed)
+    |> List.map (fun uuid -> uuid, collapse) in
+  if pairs <> [] then begin
+    S.set (fun st ->
+        List.fold_left
+          (fun st (uuid, collapsed) -> S.collapsed_ui_transform ~scope uuid collapsed st)
+          st pairs);
+    if persist && not (Ui_services.env_publishing ()) then
+      ignore (Ops.apply [ Ops.collapse_expand pairs ])
+  end
+
 let toggle_collapse ?(scope = "main") uuid =
   match find_outliner_block ~scope uuid with
   | Some b -> toggle_collapse_block ~scope ~persist:true b
@@ -3948,6 +4104,14 @@ module History_ui = struct
     | Some _ -> invalid_arg "Navigation history must contain a Transit string"
 end
 
+let history_scope scope uuid =
+  let outline = S.selection_owner_scope scope in
+  if outline = scope then scope
+  else
+    let matches row = Model.block_has_uuid uuid row.Outliner_projection.block in
+    let target row = row.Outliner_projection.scope = scope in
+    Option.value (visible_scope ~scope:outline ~matches ~target) ~default:scope
+
 let restore_history result =
   if History_ui.restore result then !(History_ui.restore_task) else
   let context = action_context () in
@@ -3966,7 +4130,7 @@ let restore_history result =
       S.click_point := None;
       (match Wire.map_get_uuid cursor "block-uuid" with
        | Some uuid ->
-           let scope = Option.get (Wire.map_get_string cursor "scope") in
+           let scope = history_scope (Option.get (Wire.map_get_string cursor "scope")) uuid in
            let restored =
              match Wire.map_get_string result "block-content" with
              | Some content ->
@@ -4005,7 +4169,8 @@ let restore_history result =
                    | _ -> invalid_arg "history selection must contain UUIDs") S.String_set.empty xs
              | _ -> invalid_arg "history cursor must contain editing or selection state" in
            let anchor = Wire.map_get_uuid cursor "selection-anchor" in
-           let selection_scope = Option.get (Wire.map_get_string cursor "scope") in
+           let scope = Option.get (Wire.map_get_string cursor "scope") in
+           let selection_scope = Option.fold ~none:scope ~some:(history_scope scope) anchor in
            S.set (fun st -> { st with S.editing = None; selected; anchor;
              selection_scope; action_bar = false });
            (match Wire.map_get_uuid cursor "page-title", (Runtime.model ()).Model.route_page with
@@ -4187,9 +4352,8 @@ let move_boundary ~horizontal ~up ~caret origin =
           (Ui_services.dom_by_id id);
         None in
   let neighbor ~scope uuid =
-    let next = (if up then S.prev_visible else S.next_visible) ~scope uuid in
-    match Option.bind next (fun b -> b.Model.block_uuid) with
-    | Some target ->
+    match visible_neighbor ~scope ~selection:false uuid up with
+    | Some ({Model.block_uuid = Some target; _}, scope) ->
         (match if up then N.edge (Jump_state.owner ~scope ~container:target) ~up else None with
          | Some stop -> visit stop
          | None -> edit ~scope ~field:false target)
@@ -4198,7 +4362,7 @@ let move_boundary ~horizontal ~up ~caret origin =
          | Some stop -> visit stop
          | None when S.is_page_scope scope -> title ()
          | None -> None)
-    | None -> None in
+    | _ -> None in
   let leave (owner : N.owner) =
     let scope = owner.scope in
     let roots = S.outliner_blocks_in_scope scope in

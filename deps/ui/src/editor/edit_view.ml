@@ -59,6 +59,7 @@ type frag =
   ; display : string (* pill label *)
   ; shown : bool (* delim: caret/selection inside the construct *)
   ; opening : bool (* delim: opens the construct *)
+  ; code_padding : (int * int) option
   }
 
 (* order tag — also the kind marker in the `runs` prop *)
@@ -98,7 +99,7 @@ let src_bytes s =
 let sub_of sb a n = Bytes.unsafe_to_string (Bytes.sub sb a n)
 
 (* clip one run to the line range; kind resolves against reveal state *)
-let frag_of_run m sb (r : Edit_runs.run) lo hi idx : frag option =
+let frag_of_run m sb (r : Edit_runs.run) lo hi idx prev next : frag option =
   let a = max r.start_off lo and b = min r.end_off hi in
   if a >= b then None
   else
@@ -109,6 +110,20 @@ let frag_of_run m sb (r : Edit_runs.run) lo hi idx : frag option =
       | Edit_runs.Atomic ->
           if Edit_model.atomic_expanded m r then Frag_raw else Frag_pill
     in
+    let opening = r.kind = Edit_runs.Delim && r.start_off = fst r.reveal in
+    let classes = if r.cls = "" then [] else String.split_on_char ' ' r.cls in
+    let code_padding =
+      if not (List.mem "ed-code" classes) then None
+      else if kind = Frag_delim then Some (if opening then 5, 0 else 0, 5)
+      else
+        let left = match prev with
+          | { opening = true; shown = true; _ } :: _ -> 0
+          | _ -> 5 in
+        let right = match next with
+          | d :: _ when d.Edit_runs.start_off < hi && Edit_model.delim_shown m d -> 0
+          | _ -> 5 in
+        Some (left, right)
+    in
     Some
       { idx
       ; start_off = a
@@ -116,10 +131,11 @@ let frag_of_run m sb (r : Edit_runs.run) lo hi idx : frag option =
       ; kind
       ; cls = r.cls
       ; text = sub_of sb a (b - a)
-      ; display = if List.mem "ed-page-ref" (String.split_on_char ' ' r.cls)
+      ; display = if List.mem "ed-page-ref" classes
                   then "[[" ^ r.display ^ "]]" else r.display
       ; shown = Edit_model.delim_shown m r
-      ; opening = r.kind = Edit_runs.Delim && r.start_off = fst r.reveal
+      ; opening
+      ; code_padding
       }
 
 type line =
@@ -146,7 +162,7 @@ let line_frags m sb idx0 rs lo hi : frag list =
   let rec go idx rs acc =
     match rs with
     | (r : Edit_runs.run) :: tl when r.start_off < hi -> (
-        match frag_of_run m sb r lo hi idx with
+        match frag_of_run m sb r lo hi idx acc tl with
         | Some f -> go (idx + 1) tl (f :: acc)
         | None -> go (idx + 1) tl acc)
     | _ -> List.rev acc
@@ -397,8 +413,7 @@ let frag_binds cls =
           ; ( Ui_components.Prop.foreground
                 "var(--lx-gray-11, var(--ls-page-inline-code-color))" )
           ; Ui_components.Prop.line_height "1.45"
-          ; Ui_components.Prop.padding_vertical 3
-          ; Ui_components.Prop.padding_horizontal 5 ]
+          ; Ui_components.Prop.padding_vertical 3 ]
       | "ed-hl" ->
           [ ( Ui_components.Prop.background "var(--ls-page-mark-bg-color, #fef3ac)" )
           ; ( Ui_components.Prop.foreground "var(--ls-page-mark-color, #262626)" )
@@ -417,12 +432,22 @@ let frag_binds cls =
    the mounted node) *)
 let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
   let initial = Signal.sample frag_s in
+  let pad_code element =
+    match initial.code_padding with
+    | None -> element
+    | Some _ ->
+        Ui_parts.int_prop PaddingLeft
+          ~value:(reactive (fun f -> fst (Option.get f.code_padding)) frag_s)
+          (Ui_parts.int_prop PaddingRight
+             ~value:(reactive (fun f -> snd (Option.get f.code_padding)) frag_s) element)
+  in
   match initial.kind with
   | Frag_plain ->
       Ui_components.with_props
         (frag_binds initial.cls)
         (text ~value:(reactive (fun f -> f.text) frag_s)
            ~style_class:("ed-r" ^ cls_suffix initial) [])
+      |> pad_code
   | Frag_delim ->
       Ui_parts.string_prop DisplayValue
         ~value:(reactive (fun f -> if f.shown then "inline" else "none") frag_s)
@@ -439,6 +464,7 @@ let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
                 ])
            (text ~value:(reactive (fun f -> f.text) frag_s)
               ~style_class:"ed-r ed-delim" [])))
+      |> pad_code
   | Frag_raw ->
       Ui_parts.class_signal frag_s
         (fun f -> "ed-r ed-raw" ^ cls_suffix f)
@@ -507,6 +533,7 @@ let same_rendered_frags before after =
     | f :: fs, g :: gs ->
         f.idx = g.idx && f.kind = g.kind && f.cls = g.cls
         && f.text = g.text && f.display = g.display && f.shown = g.shown
+        && f.code_padding = g.code_padding
         && equal fs gs
     | _ -> false
   in

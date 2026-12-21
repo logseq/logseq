@@ -210,29 +210,34 @@ let get_structured_children db (eid : entity_id) : entity_id list =
 (* db-class/get-class-extends — breadth-first walk of
    :logseq.property.class/extends, reverse of the deduped result. *)
 let get_class_extends (class_ : entity) : entity list =
-  let rec loop extends result =
-    match extends with
-    | [] -> result
-    | _ ->
+  (* Visit each class at most once: imported or repaired graphs can already
+     contain an extends cycle even though ordinary writes reject new ones.
+     result_rev is already the reverse of the deduped breadth-first result,
+     matching cljs (reverse (distinct result)). *)
+  let seen = Hashtbl.create 7 in
+  Hashtbl.replace seen class_.id ();
+  let rec loop frontier result_rev =
+    let fresh_rev =
+      List.fold_left
+        (fun acc (e : entity) ->
+           if Hashtbl.mem seen e.id then acc
+           else begin
+             Hashtbl.replace seen e.id ();
+             e :: acc
+           end)
+        [] frontier
+    in
+    match List.rev fresh_rev with
+    | [] -> result_rev
+    | fresh ->
         let next =
           List.concat_map
             (fun (e : entity) -> Ldb.ref_ents e "logseq.property.class/extends")
-            extends
+            fresh
         in
-        loop next (result @ extends)
+        loop next (List.rev_append fresh result_rev)
   in
-  let result = loop (Ldb.ref_ents class_ "logseq.property.class/extends") [] in
-  (* cljs (reverse (distinct result)) — distinct keeps first occurrence. *)
-  let seen = Hashtbl.create 7 in
-  List.rev
-    (List.filter
-       (fun (e : entity) ->
-          if Hashtbl.mem seen e.id then false
-          else begin
-            Hashtbl.replace seen e.id ();
-            true
-          end)
-       result)
+  loop (Ldb.ref_ents class_ "logseq.property.class/extends") []
 
 (* logseq.db.frontend.db/get-classes-parents *)
 let get_classes_parents (tags : entity list) : entity list =

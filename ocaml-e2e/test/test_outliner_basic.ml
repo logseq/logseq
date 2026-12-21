@@ -124,7 +124,7 @@ let current_editing_block_id env =
   Pw.eval_js env
     "(() => {\n\
     \  const editor = document.querySelector('.editor-wrapper textarea');\n\
-    \  return editor?.closest('[blockid]')?.getAttribute('blockid') ?? null;\n\
+    \  return editor?.closest('.ls-block')?.dataset.blockid ?? null;\n\
     })();"
 
 let block_tree env page_name =
@@ -180,7 +180,8 @@ let wait_for_block_content env block_id expected =
 let visible_outline_content_tree env =
   let* (relations : Js.Json.t) =
     Pw.eval_js env
-      "(() => {\n\
+      "(async () => {\n\
+      \  const editing = await logseq.api.get_editing_block_content();\n\
       \  const parents = [];\n\
       \  const nodes = [...document.querySelectorAll('#main-content-container \
        .page-blocks-inner > .ls-block[data-level]')]\n\
@@ -193,14 +194,14 @@ let visible_outline_content_tree env =
       \      const editor = own('.editor-wrapper textarea');\n\
       \      const content = own('.block-content');\n\
       \      const title = (editor && editor.offsetParent !== null\n\
-      \                     ? editor.value\n\
+      \                     ? editing\n\
       \                     : content?.innerText || node.dataset.blockTitle \
        || '').trim();\n\
       \      const depth = Number(node.dataset.level);\n\
       \      parents[depth] = index;\n\
       \      return [index, title, parents[depth - 1] ?? null];\n\
       \    })\n\
-      \    .filter(([_index, title]) => title);\n\
+      \    .filter(([_index, title]) => title && title !== '\\u200b');\n\
       })()"
   in
   let rows =
@@ -256,6 +257,7 @@ let wait_for_content_tree env expected =
       Fest.deep_equal (trees_equal expected actual2) true Fest.expect;
       Js.Promise.resolve ())
     else if attempts = 0 then (
+      Js.log2 "actual tree" (Pw.json_stringify actual);
       Js.log2 "expected tree" (Pw.json_stringify expected);
       Fest.deep_equal (trees_equal expected actual) true Fest.expect;
       Js.Promise.resolve ())
@@ -302,69 +304,17 @@ let click_block_by_uuid env uuid =
        (Pw.q env ("#block-content-" ^ uuid ^ ":visible")))
 
 let click_block_by_title env title =
-  let* (target_selector : string) =
-    Pw.eval_js env
-      (Printf.sprintf
-         "(() => {\n\
-         \  const root = document.querySelector(\".ls-block[data-block-title='%s']\");\n\
-         \  const own = selector => [...root.querySelectorAll(selector)]\n\
-         \    .find(node => node.closest('.ls-block') === root);\n\
-         \  const editor = own('textarea');\n\
-         \  const target = editor && editor.offsetParent !== null\n\
-         \    ? editor\n\
-         \    : own('.block-content');\n\
-         \  return `#${CSS.escape(target.id)}`;\n\
-         })()"
-         title)
-  in
-  let* () = Pw.click env target_selector in
-  let* _ =
-    Pw.eval_js env
-      (Printf.sprintf
-         "(() => new Promise((resolve, reject) => {\n\
-         \  let attempts = 40;\n\
-         \  const waitForTarget = () => {\n\
-         \    const root = document.querySelector(\".ls-block[data-block-title='%s']\");\n\
-         \    const target = [...root.querySelectorAll('textarea')]\n\
-         \      .find(node => node.closest('.ls-block') === root && \
-          node.offsetParent !== null);\n\
-         \    if (target) {\n\
-         \      target.focus();\n\
-         \      resolve(true);\n\
-         \    } else if (attempts-- === 0) {\n\
-         \      reject(new Error('Target block editor did not become active'));\n\
-         \    } else {\n\
-         \      setTimeout(waitForTarget, 50);\n\
-         \    }\n\
-         \  };\n\
-         \  waitForTarget();\n\
-         }))()"
-         title)
-  in
+  let selector = ".ls-block[data-block-title='" ^ title ^ "']" in
+  let editor = selector ^ " textarea:focus" in
+  let* focused = Pw.count env editor in
+  let* () =
+    if focused = 1 then Js.Promise.resolve ()
+    else Pw.click env (selector ^ " .block-content") in
+  let* _ = Pw.wait_for env editor in
   Js.Promise.resolve ()
 
-let editor_pick_js =
-  "const editor = document.activeElement?.matches('.editor-wrapper textarea')\n\
-  \  ? document.activeElement\n\
-  \  : [...document.querySelectorAll('.editor-wrapper textarea')]\n\
-  \    .find(node => node.offsetParent !== null);"
-
-let move_editor_cursor_to_start env =
-  Pw.eval_js env
-    ("(() => {\n" ^ editor_pick_js
-   ^ "\n  editor.focus();\n  editor.setSelectionRange(0, 0);\n})();")
-
-let move_editor_cursor_to env position =
-  Pw.eval_js env
-    (Printf.sprintf
-       "(() => {\n%s\n  editor.focus();\n  editor.setSelectionRange(%d, %d);\n})();"
-       editor_pick_js position position)
-
-let move_editor_cursor_to_end env =
-  Pw.eval_js env
-    ("(() => {\n" ^ editor_pick_js
-   ^ "\n  editor.focus();\n  editor.setSelectionRange(editor.value.length, \
-      editor.value.length);\n})();")
+let editing_caret env =
+  Pw.eval_js env "(async () => (await logseq.api.get_editing_cursor_position()).pos)()"
 
 let drag_block env source_title target_title placement =
   let source_block =
@@ -697,7 +647,7 @@ let () =
       else if tries <= 1 then
         let* (dbg : string) =
           Pw.eval_js env
-            "(() => JSON.stringify({hash: location.hash, editing: document.querySelector('.editor-wrapper textarea')?.closest('[blockid]')?.getAttribute('blockid') ?? null, active: document.activeElement?.tagName}))()"
+            "(() => JSON.stringify({hash: location.hash, editing: document.querySelector('.editor-wrapper textarea')?.closest('.ls-block')?.dataset.blockid ?? null, active: document.activeElement?.tagName}))()"
         in
         Js.Promise.reject
           (Failure
@@ -781,6 +731,368 @@ let () =
     Fest.deep_equal hash before_hash Fest.expect;
     let* blocks = Util.get_page_blocks_contents env in
     Fest.deep_equal blocks before_blocks Fest.expect;
+    Fixtures.validate_graph env)
+
+let append_parent env title =
+  let* page = Page.get_page_name env in
+  let* block = Api.ls_api_call env "editor.appendBlockInPage"
+      [| Api.str page; Api.str title |] in
+  Js.Promise.resolve (Option.get (Api.get_string block "uuid"))
+
+let add_child env uuid title =
+  let* block = Api.ls_api_call env "editor.insertBlock"
+      [| Api.str uuid; Api.str title; Api.obj ["sibling", Api.bool false] |] in
+  Js.Promise.resolve (Option.get (Api.get_string block "uuid"))
+
+let paste_embed env source host =
+  let* () = Pw.click env ("#block-content-" ^ host) in
+  let* () = Util.wait_editor_visible env in
+  let* _ = Pw.eval_js_arg env {|
+    async uuid => {
+      const graph = (await logseq.api.get_current_graph()).url;
+      const data = new DataTransfer();
+      data.setData('text/plain', '[[' + uuid + ']]');
+      data.setData('application/logseq', '{:graph ' + JSON.stringify(graph) +
+        ' :embed-block? true :blocks [{:block/uuid #uuid "' + uuid + '"}]}');
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste',
+        {clipboardData: data, bubbles: true, cancelable: true}));
+    }
+  |} source in
+  let* _ = Pw.wait_for env (".ls-block[data-embed][data-blockid='" ^ source ^ "']") in
+  K.esc env
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "node-embed-keyboard-boundaries" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* source = append_parent env "Source" in
+    let* child = add_child env source "Child" in
+    let* before = append_parent env "Before" in
+    let* host = append_parent env "" in
+    let* after = append_parent env "After" in
+    let* moved = add_child env after "Move me" in
+    let* () = paste_embed env source host in
+    let focus scope uuid =
+      let* _ = Pw.wait_for ~timeout:5000. env
+        (".ls-block[data-cid^='" ^ scope ^ "'] #edit-block-" ^ uuid ^ ":focus") in
+      Js.Promise.resolve () in
+    let press key scope uuid =
+      let* () = K.press env key in
+      focus scope uuid in
+    let* () = Pw.click env ("#block-content-" ^ before) in
+    let* () = focus "main" before in
+    let* () = press "ArrowDown" "embed:" source in
+    let* () = press "ArrowDown" "embed:" child in
+    let* () = press "ArrowDown" "main" after in
+    let* () = press "ArrowUp" "embed:" child in
+    let* () = press "ArrowUp" "embed:" source in
+    let* () = press "ArrowUp" "main" before in
+    let* () = K.press env "End" in
+    let* () = press "ArrowRight" "embed:" source in
+    let* () = K.press env "Home" in
+    let* () = press "ArrowLeft" "main" before in
+    let* () = Pw.click env ("#block-content-" ^ moved) in
+    let* () = focus "main" moved in
+    let up = if Config.mac then "Meta+Shift+ArrowUp" else "Alt+Shift+ArrowUp" in
+    let* () = press up "embed:" moved in
+    let* () = press "ControlOrMeta+z" "main" moved in
+    let* () = press "ControlOrMeta+y" "embed:" moved in
+    let* () = press "Shift+Tab" "main" moved in
+    let* () = press "Tab" "embed:" moved in
+    let* () = K.press env "End" in
+    let* () = K.press env "Enter" in
+    let fresh = ".ls-block[data-cid^='embed:'] textarea:focus:not(#edit-block-" ^ moved ^ ")" in
+    let* _ = Pw.wait_for env fresh in
+    let* () = press "Backspace" "embed:" moved in
+    let* () = K.press env "Enter" in
+    let* _ = Pw.wait_for env fresh in
+    let* draft = Pw.attr env fresh "id" in
+    let* () = K.press env "Enter" in
+    let* _ = Pw.wait_for env (".ls-block[data-cid='main'] #" ^ Option.get draft ^ ":focus") in
+    let* () = Util.press_seq env "Outside" in
+    let* () = Util.exit_edit env in
+    let* _ = Pw.wait_for env (block_q "Outside" ^ "[data-level='0']") in
+    (* Moving past the linked source leaves one copy under Before.
+       Continue typing there at the original caret. *)
+    let* () = Pw.click env (".ls-block[data-cid^='embed:'] #block-content-" ^ moved) in
+    let* () = focus "embed:" moved in
+    let* () = K.press env "Home" in
+    let* () = K.press env "ArrowRight" in
+    let down = if Config.mac then "Meta+Shift+ArrowDown" else "Alt+Shift+ArrowDown" in
+    let* () = press down "main" moved in
+    let* _ = Playwright.wait_for_function (Pw.page env)
+      (Printf.sprintf {|() => {
+        const rows = document.querySelectorAll(".ls-block[data-blockid='%s']");
+        return rows.length === 1 && rows[0].dataset.cid === 'main' &&
+          rows[0].dataset.level === '1' && rows[0].previousElementSibling?.dataset.blockid === '%s';
+      }|} moved before) in
+    let* () = press "ControlOrMeta+z" "embed:" moved in
+    let* () = press "ControlOrMeta+y" "main" moved in
+    let* () = Util.press_seq env "x" in
+    let* () = Util.exit_edit env in
+    let* _ = Pw.wait_for env (block_q "Mxove me") in
+    Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "node-embed-mixed-history" (fun () ->
+    let* env = env in
+    let* name = Fixtures.create_page env in
+    let* page = Api.ls_api_call env "editor.getBlock" [|Api.str name|] in
+    let* page_child = append_parent env "Papa" in
+    let* () = Fixtures.new_logseq_page env in
+    let* source = append_parent env "Source" in
+    let* child = add_child env source "Bravo" in
+    let* page_host = append_parent env "" in
+    let* middle = append_parent env "Middle" in
+    let* block_host = append_parent env "" in
+    let* last = append_parent env "Last" in
+    let* () = paste_embed env (Option.get (Api.get_string page "uuid")) page_host in
+    let* () = paste_embed env source block_host in
+    let row scope uuid =
+      ".ls-block[data-cid^='" ^ scope ^ "'][data-blockid='" ^ uuid ^ "']" in
+    let focus scope uuid text offset =
+      let* _ = Pw.wait_for ~timeout:5000. env (row scope uuid ^ " textarea:focus") in
+      let* _ = Util.wait_edit_content env text in
+      let* (caret : int) = editing_caret env in
+      Fest.deep_equal caret offset Fest.expect;
+      Js.Promise.resolve () in
+    let edit (scope, uuid, _, changed) =
+      let* () = Pw.click env (row scope uuid ^ " .block-content") in
+      let* () = K.press env "Home" in
+      let* () = K.press env "ArrowRight" in
+      let* () = Util.press_seq env "x" in
+      let* () = Util.exit_edit env in
+      wait_for_block_content env uuid changed in
+    let rows = ["embed:", page_child, "Papa", "Pxapa"; "main", middle, "Middle", "Mxiddle";
+                "embed:", child, "Bravo", "Bxravo"; "main", last, "Last", "Lxast"] in
+    let rec each f = function
+      | [] -> Js.Promise.resolve ()
+      | item :: rest -> let* () = f item in each f rest in
+    let* () = each edit rows in
+    let* () = each (fun (scope, uuid, old, _) ->
+      let* () = B.undo env in focus scope uuid old 1) (List.rev rows) in
+    let* () = each (fun (scope, uuid, _, changed) ->
+      let* () = B.redo env in focus scope uuid changed 2) rows in
+    let move uuid text =
+      let* () = Pw.click env (row "main" uuid ^ " .block-content") in
+      let* () = K.press env "Home" in
+      let* () = K.press env "ArrowRight" in
+      let press key scope =
+        let* () = K.press env key in focus scope uuid text 1 in
+      let* () = press "Tab" "embed:" in
+      let* () = press "Shift+Tab" "main" in
+      let* () = press "ControlOrMeta+z" "embed:" in
+      let* () = press "ControlOrMeta+z" "main" in
+      let* () = press "ControlOrMeta+y" "embed:" in
+      press "ControlOrMeta+y" "main" in
+    let* () = move middle "Mxiddle" in
+    let* () = move last "Lxast" in
+    let* () = Util.press_seq env "y" in
+    let* () = Util.exit_edit env in
+    let* () = wait_for_block_content env last "Lyxast" in
+    Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "node-embed-history-between-siblings" (fun () ->
+    let* env = env in
+    let check ~page_embed =
+      let* name = Fixtures.create_page env in
+      let* left = append_parent env "Left" in
+      let* child = add_child env left "Text" in
+      let* right = append_parent env "Right" in
+      let* _ = add_child env right "Other" in
+      let* () = Fixtures.new_logseq_page env in
+      let* first = append_parent env "" in
+      let* second = append_parent env "" in
+      let* target =
+        if page_embed then
+          let* page = Api.ls_api_call env "editor.getBlock" [|Api.str name|] in
+          Js.Promise.resolve (Option.get (Api.get_string page "uuid"))
+        else Js.Promise.resolve right in
+      let* () = paste_embed env target first in
+      let* () = paste_embed env left second in
+      let container uuid =
+        let* scope = Pw.attr env (".ls-block[data-embed][data-blockid='" ^ uuid ^ "']") "data-cid" in
+        Js.Promise.resolve (Option.get scope) in
+      let* origin = container left in
+      let* destination = container target in
+      let* () = Pw.click env (".ls-block[data-cid='" ^ origin ^ "'] #block-content-" ^ child) in
+      let* () = K.press env "Home" in
+      let* () = K.press env "ArrowRight" in
+      let press key scope =
+        let* () = K.press env key in
+        let* _ = Pw.wait_for ~timeout:5000. env
+          (".ls-block[data-cid='" ^ scope ^ "'] #edit-block-" ^ child ^ ":focus") in
+        let* (caret : int) = editing_caret env in
+        Fest.deep_equal caret 1 Fest.expect;
+        Js.Promise.resolve () in
+      let down = if Config.mac then "Meta+Shift+ArrowDown" else "Alt+Shift+ArrowDown" in
+      let* () = press down destination in
+      let* () = press "ControlOrMeta+z" origin in
+      let* () = press "ControlOrMeta+y" destination in
+      let* () = Util.press_seq env "x" in
+      let* () = Util.exit_edit env in
+      wait_for_block_content env child "Txext" in
+    let* () = check ~page_embed:false in
+    let* () = check ~page_embed:true in
+    Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "node-embed-journal-boundary-keeps-focus" (fun () ->
+    (* The other journal tests expect a fresh daily page. *)
+    Fixtures.with_page_open (fun env ->
+      let* (ids : string array) = Pw.eval_js env {|
+        (async () => {
+          const api = logseq.api, day = new Date();
+          const today = await api.create_journal_page(day.getTime());
+          day.setDate(day.getDate() - 1);
+          const yesterday = await api.create_journal_page(day.getTime());
+          const previous = await api.insert_block(yesterday.uuid, 'Previous day', {sibling: false});
+          const host = await api.append_block_in_page(today.name, '');
+          const root = await api.insert_block(host.uuid, 'Source', {sibling: true});
+          const child = await api.insert_block(root.uuid, 'Text', {sibling: false});
+          return [host.uuid, root.uuid, child.uuid, previous.uuid];
+        })()
+      |} in
+      let* _ = Pw.wait_for env ("#journals #block-content-" ^ ids.(3)) in
+      let* () = paste_embed env ids.(1) ids.(0) in
+      let embed = ".ls-block[data-cid^='embed:'] " in
+      let* () = Pw.click env (embed ^ "#block-content-" ^ ids.(2)) in
+      let* () = K.press env "Home" in
+      let* () = K.press env (if Config.mac then "Meta+Shift+ArrowDown" else "Alt+Shift+ArrowDown") in
+      let* () = Util.press_seq env "x" in
+      let* () = wait_for_block_content env ids.(2) "xText" in
+      let* _ = Pw.wait_for ~timeout:3000. env (embed ^ "#edit-block-" ^ ids.(2) ^ ":focus") in
+      Fixtures.validate_graph env))
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "node-embed-reorder-keeps-source-focus" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* host = append_parent env "" in
+    let* source = append_parent env "Source" in
+    let* first = add_child env source "First" in
+    let* next = Api.ls_api_call env "editor.insertBlock"
+      [| Api.str first; Api.str "Second"; Api.obj ["sibling", Api.bool true] |] in
+    let second = Option.get (Api.get_string next "uuid") in
+    let* () = paste_embed env source host in
+    let main = ".ls-block[data-cid='main'] " in
+    let* () = Pw.click env (main ^ "#block-content-" ^ second) in
+    let* () = Util.wait_editor_visible env in
+    let* () = K.press env (if Config.mac then "Meta+Shift+ArrowUp" else "Alt+Shift+ArrowUp") in
+    let* _ = Playwright.wait_for_function (Pw.page env)
+      (Printf.sprintf {|() => {
+        const children = document.querySelectorAll(".ls-block[data-cid='main'][data-level='1']");
+        return children[0]?.dataset.blockid === '%s' && children[1]?.dataset.blockid === '%s';
+      }|} second first) in
+    let* _ = Pw.wait_for env ~timeout:3000. (main ^ "#edit-block-" ^ second ^ ":focus") in
+    Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "child-guide-preserves-bullet-zoom-targets" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let check_target uuid =
+      let* _ = add_child env uuid "Nested" in
+      let* _ = Pw.wait_for env ("[data-guide-owner='" ^ uuid ^ "']") in
+      let* (clear : bool) = Pw.eval_js_arg env {|
+        id => {
+          const dot = document.getElementById('dot-' + id);
+          const rect = dot.getBoundingClientRect();
+          const guide = document.querySelector('[data-guide-owner="' + id + '"]');
+          return Math.abs(guide.getBoundingClientRect().top - rect.bottom) < 1 &&
+            [rect.y + rect.height / 2, rect.bottom - 1].every(y =>
+              dot.contains(document.elementFromPoint(rect.x + rect.width / 2, y)));
+        }
+      |} uuid in
+      Fest.deep_equal clear true Fest.expect;
+      Js.Promise.resolve ()
+    in
+    let* first = append_parent env "# First heading" in
+    let* () = check_target first in
+    let* second = append_parent env "## Second heading" in
+    let* () = check_target second in
+    let* numbered = append_parent env "" in
+    let* () = Pw.click env ("#block-content-" ^ numbered) in
+    let* () = Util.wait_editor_visible env in
+    let* () = Util.press_seq ~delay:20. env "1. Numbered item" in
+    let* _ = Assert.is_visible env ("#dot-" ^ numbered ^ ".as-order-list") in
+    let* () = Util.exit_edit env in
+    let* () = check_target numbered in
+    let* () = Pw.click env ("#dot-" ^ first) in
+    let* hash = current_location_hash env in
+    Fest.deep_equal (Js.String.includes ~search:first hash) true Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "child-guide-toggles-displayed-embed" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* source = append_parent env "Embed source" in
+    let* _ = add_child env source "Source child" in
+    let* parent = append_parent env "Host" in
+    let* host = add_child env parent "" in
+    let* () = paste_embed env source host in
+    let embed = ".ls-block[data-embed]" in
+    let* link = Pw.attr env embed "data-originalblockid" in
+    let* () = Pw.click env (embed ^ " .block-control") in
+    let* _ = Assert.is_visible env (embed ^ " .bullet-closed") in
+    let guide = Pw.q env ("[data-guide-owner='" ^ parent ^ "']") in
+    let* () = Pw.click_l (Playwright.locator_first guide) in
+    let* _ = Assert.is_visible env (block_q "Source child" ^ "[data-level='2']") in
+    let* saved = Api.ls_api_call env "editor.getBlock" [| Api.str (Option.get link) |] in
+    Fest.deep_equal (Api.get_bool saved "collapsed?") (Some false) Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "child-guide-toggles-descendants-only" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = B.new_blocks env [ "Parent"; "Child A" ] in
+    let* () = B.indent env in
+    let* () = B.new_block env "Child B" in
+    let* () = B.new_block env "Grandchild" in
+    let* () = B.indent env in
+    let* () = Util.exit_edit env in
+    let* (uuid : string) =
+      Pw.eval_js env "document.querySelector('.bullet-container').dataset.blockid" in
+    let guides = Pw.q env (Printf.sprintf ".block-children-left-border[data-guide-owner='%s']" uuid) in
+    let top = Playwright.locator_first guides and bottom = Playwright.locator_last guides in
+    let* () = Pw.hover_l bottom in
+    let* (highlighted : bool) = Pw.eval_js env {|
+      (() => {
+        const rails = [...document.querySelectorAll('.block-children-left-border')];
+        const color = el => getComputedStyle(el).backgroundColor;
+        const dot = document.querySelector('.bullet-container').getBoundingClientRect();
+        const top = rails[0].getBoundingClientRect();
+        return Math.abs(top.top - dot.bottom) < 1 && color(rails[0]) !== 'rgba(0, 0, 0, 0)' &&
+          rails.every(el => (color(el) === color(rails[0])) ===
+            (el.dataset.guideOwner === rails[0].dataset.guideOwner));
+      })()
+    |} in
+    Fest.deep_equal highlighted true Fest.expect;
+    let* () = Pw.click_l bottom in
+    let* _ = Assert.is_hidden env (block_q "Grandchild") in
+    let* _ = Assert.is_visible env (block_q "Child A") in
+    let* _ = Assert.is_visible env (block_q "Child B") in
+    let* () = Pw.hover_l (Pw.q env (block_q "Child A")) in
+    let* (cleared : bool) = Pw.eval_js env {|
+      [...document.querySelectorAll('.block-children-left-border')].every(
+        el => getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)')
+    |} in
+    Fest.deep_equal cleared true Fest.expect;
+    let* () = Pw.click_l top in
+    let* _ = Assert.is_visible env (block_q "Grandchild") in
+    let* () = collapse_block_by_arrow env "Parent" in
+    let* _ = Assert.is_hidden env (block_q "Child A") in
     Fixtures.validate_graph env)
 
 let () =
@@ -896,9 +1208,7 @@ let () =
    fails honestly. *)
 let delete_merge_wait env expected =
   let probe_js =
-    "(async () => { const st = \
-     logseq.api.get_state_from_store('editor/block'); const u = st && \
-     st.uuid; if (!u) return JSON.stringify({t:null}); const b = await \
+    "(async () => { const u = await logseq.api.check_editing(); if (!u) return JSON.stringify({t:null}); const b = await \
      logseq.api.get_block(u); const t = b ? (b.title || b.content || '') \
      : null; return JSON.stringify({t: t}); })()"
   in
@@ -1130,15 +1440,7 @@ let () =
             Pw.click env ("#block-content-" ^ parent_uuid)
           in
           let* () = Util.wait_editor_visible env in
-          let* _ =
-            Pw.eval_js env
-              "(() => {\n\
-              \  const editor = document.querySelector('.editor-wrapper \
-               textarea');\n\
-              \  editor.focus();\n\
-              \  editor.setSelectionRange(0, 0);\n\
-              })();"
-          in
+          let* () = K.press env "Home" in
           let* () = K.backspace env in
           let* () = Util.wait_timeout env 200. in
           let* content = Util.get_edit_content env in
@@ -1300,36 +1602,21 @@ let () =
       click_block_by_uuid env (Option.get (Api.get_string right "uuid"))
     in
     let* () = Util.wait_editor_visible env in
-    let* _ = move_editor_cursor_to_start env in
+    let* () = K.press env "Home" in
     let* () = K.backspace env in
     let* () = assert_tree after_backspace in
     let* _ = Util.wait_edit_content env "bc" in
-    let* (sel_start : int) =
-      Pw.eval_js env
-        "(() => document.querySelector('.editor-wrapper \
-         textarea').selectionStart)()"
-    in
+    let* (sel_start : int) = editing_caret env in
     Fest.deep_equal sel_start 1 Fest.expect;
     let* () = undo_and_wait_for_content_tree env initial in
     let* () = redo_and_wait_for_content_tree env after_backspace in
     let* () = click_block_by_title env "bc" in
     let* () = Util.wait_editor_visible env in
-    let* _ = move_editor_cursor_to env 1 in
-    let* (state : Js.Json.t) =
-      Pw.eval_js env
-        "(() => {\n\
-        \  const editor = document.activeElement;\n\
-        \  return [editor.value, editor.selectionStart];\n\
-        })();"
-    in
-    let got =
-      match Js.Json.decodeArray state with
-      | Some [| v; s |] ->
-          ( Option.get (Js.Json.decodeString v),
-            int_of_float (Option.get (Js.Json.decodeNumber s)) )
-      | _ -> ("?", -1)
-    in
-    Fest.deep_equal got ("bc", 1) Fest.expect;
+    let* () = K.press env "Home" in
+    let* () = K.press env "ArrowRight" in
+    let* content = Util.edit_content env in
+    let* (caret : int) = editing_caret env in
+    Fest.deep_equal (content, caret) ("bc", 1) Fest.expect;
     let* () = Keyboard.enter_in_editor env in
     let* () = Util.wait_timeout env 1000. in
     let* () = assert_tree after_enter in
@@ -1337,17 +1624,17 @@ let () =
     let* () = redo_and_wait_for_content_tree env after_enter in
     let* () = click_block_by_title env "e" in
     let* () = Util.wait_editor_visible env in
-    let* _ = move_editor_cursor_to_start env in
+    let* () = K.press env "Home" in
     let* () = K.backspace env in
     let* () = assert_tree after_enter in
     let* () = click_block_by_title env "d" in
     let* () = Util.wait_editor_visible env in
-    let* _ = move_editor_cursor_to_end env in
+    let* () = K.press env "End" in
     let* () = K.delete env in
     let* () = assert_tree after_enter in
     let* () = click_block_by_title env "f" in
     let* () = Util.wait_editor_visible env in
-    let* _ = move_editor_cursor_to_end env in
+    let* () = K.press env "End" in
     let* () = K.delete env in
     let* () = assert_tree after_delete in
     let* gone =

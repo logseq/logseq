@@ -16,8 +16,10 @@ type deck =
   ; deck_label : string
   }
 
+type status = Closed | Opening | Loading | Ready | Failed
+
 type t =
-  { open_ : bool Signal.state
+  { status : status Signal.state
   ; decks : deck list Signal.state
   ; sel : int Signal.state (* -1 = All cards *)
   ; selected_deck_eid : int option ref
@@ -34,11 +36,6 @@ type t =
   ; due_labels : string list Signal.state (* per-rating "in <time>" hints *)
   ; info_open : bool Signal.state
   ; grading : bool Signal.state
-  ; loading : bool Signal.state
-      (* cljs *loading? — empty/no-due/finished paint only when false *)
-  ; failed : bool Signal.state
-      (* a deck/card fetch rejected — the body shows a retry state
-         instead of staying blank *)
   ; session : int ref
   }
 
@@ -47,7 +44,15 @@ let st_ref : t option ref = ref None
 let repo = Runtime.repo
 
 let active st graph session =
-  Runtime.signal_get st.open_ && repo () = graph && !(st.session) = session
+  Runtime.signal_get st.status <> Closed && repo () = graph && !(st.session) = session
+
+let accept_load st graph session =
+  if !(st.session) <> session then false
+  else if repo () <> graph then (Runtime.signal_set st.status Closed; false)
+  else Runtime.signal_get st.status <> Closed
+
+let begin_load st =
+  if Runtime.signal_get st.status <> Opening then Runtime.signal_set st.status Loading
 
 let restart st =
   incr st.session;
@@ -158,7 +163,7 @@ let load_decks st repo =
          (Wire.String repo) (Wire.Int cid)
    in
    let* decks = decks_of_wire repo w in
-   if active st repo session then Runtime.signal_set st.decks decks;
+   if accept_load st repo session then Runtime.signal_set st.decks decks;
    Js.Promise.resolve ()
 
 let ids_of_wire w =
@@ -195,12 +200,11 @@ let load_current st repo =
   Runtime.signal_set st.due_labels [];
   let pos = Runtime.signal_get st.pos in
   let session = !(st.session) in
-  let current () = active st repo session && Runtime.signal_get st.pos = pos in
+  let current () = accept_load st repo session && Runtime.signal_get st.pos = pos in
   match List.nth_opt (Runtime.signal_get st.cards) pos with
-  | None -> Runtime.signal_set st.loading false
+  | None -> Runtime.signal_set st.status Ready
   | Some eid ->
-      Runtime.signal_set st.loading true;
-      Runtime.signal_set st.failed false;
+      begin_load st;
       (let blocks =
          Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
            (Wire.Array
@@ -243,7 +247,7 @@ let load_current st repo =
        if current () then Runtime.publish_together (fun () ->
          Signal.set st.crumbs crumbs;
          Signal.set st.cur (Some blk);
-         Signal.set st.loading false);
+         Signal.set st.status Ready);
        (* due hints on the rating buttons — cljs btn-with-shortcut shows
           util/human-time of each rating's next :due *)
        let* w =
@@ -274,44 +278,31 @@ let load_current st repo =
        Js.Promise.resolve ())
       |> Js.Promise.catch (fun error ->
            Ui_services.log_error ("flashcard card load failed", error);
-           if current () then Runtime.publish_together (fun () ->
-             Signal.set st.loading false;
-             Signal.set st.failed true);
+           if current () then Runtime.signal_set st.status Failed;
            Js.Promise.resolve ())
       |> ignore
 
 let load_cards st repo =
   restart st;
   let session = !(st.session) in
-  Runtime.signal_set st.loading true;
-  Runtime.signal_set st.failed false;
+  begin_load st;
   Runtime.signal_set st.cur None;
-  (* Clear both lists up front so a mid-fetch paint cannot show the
-     no-due empty state from a stale all_cards while cards is already [].
-     cljs keeps *block-ids / *all-block-ids nil until both loads finish. *)
   Runtime.signal_set st.cards [];
   Runtime.signal_set st.all_cards [];
   (let sel_arg = sel_arg st in
-   let* due_w = card_ids repo sel_arg ~due_only:true in
-   let* all_w = card_ids repo sel_arg ~due_only:false in
-   if active st repo session then (
-     (* Stage both lists before painting empty/no-due — cljs sets
-        *block-ids / *all-block-ids then flips *loading? false. *)
+   let* due_w, all_w = Js.Promise.all2
+     (card_ids repo sel_arg ~due_only:true, card_ids repo sel_arg ~due_only:false) in
+   if accept_load st repo session then (
      let due = ids_of_wire due_w and all = ids_of_wire all_w in
      Runtime.signal_set st.all_cards all;
      Runtime.signal_set st.cards due;
      Runtime.signal_set st.pos 0;
      set_phase st "init";
-     load_current st repo)
-   else if !(st.session) = session then
-     Runtime.signal_set st.loading false;
+     load_current st repo);
    Js.Promise.resolve ())
   |> Js.Promise.catch (fun error ->
        Ui_services.log_error ("flashcard session load failed", error);
-       if active st repo session then begin
-         Runtime.signal_set st.loading false;
-         Runtime.signal_set st.failed true
-       end;
+       if accept_load st repo session then Runtime.signal_set st.status Failed;
        Js.Promise.resolve ())
   |> ignore
 
@@ -320,18 +311,17 @@ let load_cards st repo =
 let reload st =
   restart st;
   Runtime.publish_together (fun () ->
-    Signal.set st.failed false;
+    begin_load st;
     Signal.set st.decks [];
     Signal.set st.sel (-1);
     Signal.set st.opts_open false);
   let r = repo () in
-  if r = "" then Runtime.signal_set st.loading false
+  if r = "" then Runtime.signal_set st.status Ready
   else begin
-    Runtime.signal_set st.loading true;
     let session = !(st.session) in
     ignore
       ((let* () = load_decks st r in
-        if active st r session then begin
+        if accept_load st r session then begin
           let index =
             match !(st.selected_deck_eid) with
             | None -> -1
@@ -339,16 +329,11 @@ let reload st =
                 (Runtime.signal_get st.decks) |> Option.value ~default:(-1) in
           Runtime.signal_set st.sel index;
           load_cards st r
-        end
-        else if !(st.session) = session then
-          Runtime.signal_set st.loading false;
+        end;
         Js.Promise.resolve ())
        |> Js.Promise.catch (fun error ->
             Ui_services.log_error ("flashcard deck load failed", error);
-            if active st r session then begin
-              Runtime.signal_set st.loading false;
-              Runtime.signal_set st.failed true
-            end;
+            if accept_load st r session then Runtime.signal_set st.status Failed;
             Js.Promise.resolve ()))
   end
 
@@ -459,7 +444,7 @@ let card_keys = Keymap_data.chord ()
 let close st =
   Keymap_data.reset_chord card_keys;
   restart st;
-  Runtime.signal_set st.open_ false;
+  Runtime.signal_set st.status Closed;
   Render_inline.cloze_reveal_all := false;
   Runtime.signal_set st.info_open false;
   !refresh_due_count ()
@@ -501,13 +486,7 @@ let add_cards_block st =
            Js.Promise.resolve ())
 
 let open_enabled_modal st eid_opt =
-  restart st;
-  Render_inline.cloze_reveal_all := false;
-  (* Clear due/all before opening so stale all_cards cannot paint
-     flashcard.empty/no-due-title on a first open (cljs *loading?). *)
-  Runtime.signal_set st.loading true;
-  Runtime.signal_set st.failed false;
-  Runtime.signal_set st.opts_open false;
+  Runtime.signal_set st.status Opening;
   Runtime.signal_set st.info_open false;
   Runtime.signal_set st.cards [];
   Runtime.signal_set st.all_cards [];
@@ -515,7 +494,6 @@ let open_enabled_modal st eid_opt =
   Runtime.signal_set st.cur None;
   Runtime.signal_set st.crumbs [];
   set_phase st "init";
-  Runtime.signal_set st.open_ true;
   !refresh_due_count ();
   st.selected_deck_eid := eid_opt;
   reload st
@@ -542,7 +520,7 @@ let open_modal st eid_opt =
   if Model.flashcards_enabled (Runtime.model ()) then open_enabled_modal st eid_opt
 
 let toggle_modal st eid_opt =
-  if Runtime.signal_get st.open_ then close st
+  if Runtime.signal_get st.status <> Closed then close st
   else open_modal st eid_opt
 
 let open_cards eid_opt =
@@ -591,7 +569,10 @@ let on_keydown ev st =
                     ".ls-cards-select, .ls-dialog-flashcards" = None))
          ev.Ui_services.target
   in
-  if editing || ev.Ui_services.composing || not (Runtime.signal_get st.open_)
+  let status = Runtime.signal_get st.status in
+  if not ev.Ui_services.composing && status = Opening && ev.Ui_services.key = Some "Escape"
+  then close st
+  else if editing || ev.Ui_services.composing || status = Closed
   then Keymap_data.reset_chord card_keys
   else
     let matched = Keymap_data.match_event card_keys
@@ -599,6 +580,7 @@ let on_keydown ev st =
     let consume () = ev.Ui_services.prevent_default (); ev.Ui_services.stop_immediate () in
     match matched with
     | Keymap_data.No_match when ev.Ui_services.key = Some "Escape" -> consume (); close st
+    | _ when status <> Ready -> Keymap_data.reset_chord card_keys
     | Keymap_data.Command "cards/toggle-answers" -> consume (); advance_phase st
     | Keymap_data.Command command ->
         consume ();
@@ -622,7 +604,7 @@ let init (ms : Model.t Signal.signal) : t =
   | None ->
       let owner = (Signal.signal_owner (ms)) in
       let st =
-        { open_ = Signal.state owner false
+        { status = Signal.state owner Closed
         ; decks = Signal.state owner []
         ; sel = Signal.state owner (-1)
         ; selected_deck_eid = ref None
@@ -636,8 +618,6 @@ let init (ms : Model.t Signal.signal) : t =
         ; due_labels = Signal.state owner []
         ; info_open = Signal.state owner false
         ; grading = Signal.state owner false
-        ; loading = Signal.state owner false
-        ; failed = Signal.state owner false
         ; session = ref 0
         }
       in

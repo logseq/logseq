@@ -572,14 +572,10 @@ let class_instance (cls : entity) (obj : entity) : bool =
   if List.exists (fun (t : entity) -> t.id = cls.id) tags then true
   else begin
     let is_class e = Ldb.has_tag e "logseq.class/Tag" in
-    let rec extends_all acc = function
-      | [] -> acc
-      | c :: rest ->
-          let ext = Ldb.ref_ents c "logseq.property.class/extends" in
-          extends_all (acc @ ext) (rest @ ext)
-    in
     let parents =
-      List.filter is_class tags |> extends_all [] |> List.map (fun e -> e.id)
+      List.filter is_class tags
+      |> List.concat_map Db_class.get_class_extends
+      |> List.map (fun e -> e.id)
     in
     List.exists (fun id -> id = cls.id) parents
   end

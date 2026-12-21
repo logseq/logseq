@@ -15,6 +15,8 @@ val block_heading_lvl : Model.block -> int option
 val block_heading_tag : Model.block -> string option
 val node_icon : library:bool -> Model.block -> Model.icon option
 val icon_el : string -> Model.icon -> Lui_elements.t
+val bullet_height : library:bool -> Model.block -> int
+val web_heading_offset : string -> int option -> (string * string) list
 val children_indent : int
 val collapse_control_width : int
 val guide_offset : library:bool -> Model.block -> int

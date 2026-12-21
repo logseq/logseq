@@ -425,29 +425,42 @@ let empty_block ~uuid ~title ~is_page : block =
   ; block_hl_image = None
   }
 
-(* spine-only transform: apply [f] to the deepest siblings list where
-   [here] holds for some member, rebuilding records only along that
-   list's ancestor spine. Untouched blocks keep their record identity so
-   keyed compare / row [==] checks take the fast path. Returns None when
-   no list matches — pure search, no allocation *)
-let map_siblings_where (here : block -> bool) f
-    (blocks : block list) : block list option =
-  let rec map_list parent (blocks : block list) : block list option =
-    if List.exists here blocks then Some (f parent blocks)
-    else
-      let rec seek acc = function
-        | [] -> None
-        | b :: rest -> (
-            match map_list (Some b) b.block_children with
-            | Some children' ->
-                Some
-                  (List.rev_append acc
-                     ({ b with block_children = children' } :: rest))
-            | None -> seek (b :: acc) rest)
-      in
-      seek [] blocks
+(* A source can also appear under several links. Update each copy in the
+   same publication and retain unrelated records for keyed row comparison.
+   Only the linked root belongs under a link, never its new siblings. *)
+let map_siblings_where (here : block -> bool) f blocks =
+  let rec map_list parent = function
+    | [] -> []
+    | blocks ->
+        let updated = if List.exists here blocks then f parent blocks else blocks in
+        let rec walk acc tail = function
+          | [] -> List.rev_append acc tail
+          | (b :: rest as current) ->
+              let children = match b.block_children with
+                | [] -> []
+                | children -> map_list (Some b) children in
+              let embeds = match b.block_embed_children with
+                | [root] as roots ->
+                    let next = map_list None roots in
+                    if next == roots then roots
+                    else (match List.find_opt (fun b -> b.block_uuid = root.block_uuid) next with
+                      | Some fresh when fresh == root -> roots
+                      | Some fresh -> [fresh]
+                      | None -> [])
+                | roots -> roots in
+              if children == b.block_children && embeds == b.block_embed_children then
+                walk acc tail rest
+              else
+                let rec prefix acc = function
+                  | (h :: t as remaining) when remaining != current -> prefix (h :: acc) t
+                  | _ -> acc in
+                let fresh = {b with block_children = children; block_embed_children = embeds} in
+                walk (fresh :: prefix acc tail) rest rest
+        in
+        walk [] updated updated
   in
-  map_list None blocks
+  let next = map_list None blocks in
+  if next == blocks then None else Some next
 
 let map_list_where here f = map_siblings_where here (fun _ -> f)
 
@@ -468,7 +481,10 @@ let block_followed_by page ~before uuid =
   let rec find blocks =
     match after_block blocks with
     | Some _ as found -> found
-    | None -> List.find_map (fun block -> find block.block_children) blocks in
+    | None -> List.find_map (fun block ->
+        match find block.block_children with
+        | Some _ as found -> found
+        | None -> find block.block_embed_children) blocks in
   match find page.page_blocks with
   | Some (next :: _) when block_has_uuid before next -> Some next
   | _ -> None

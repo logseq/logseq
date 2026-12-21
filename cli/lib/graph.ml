@@ -1076,6 +1076,17 @@ let execute_graph_create mode graph repo opts config =
                       ^ "\""))))
     | Some _ -> execute_graph_create_invoke mode graph repo config
 
+let graph_export_rejection result =
+  match Edn_util.get result "export-edn-error" with
+  | Some error when not (Edn_util.is_null error) ->
+      let message =
+        Edn_util.worker_error_message
+          ~default_message:(Melange_edn_melange.to_edn_string error)
+          error
+      in
+      Some (Error.make Error.Graph_validation_failed message)
+  | _ -> None
+
 let execute_graph_export mode _graph repo opts config =
   let open Cli_effect in
   let output_path =
@@ -1097,20 +1108,26 @@ let execute_graph_export mode _graph repo opts config =
                    (Edn_util.expect_map_t "graph export options"
                       (export_payload opts)))
               (fun exported ->
-                bind
-                  (if opts.pretty_print then
-                     write_pretty_edn output_path exported
-                   else
-                     Transport.write_output
-                       ~format:(export_format opts.export_type)
-                       ~path:output_path ~data:exported)
-                  (function
-                    | Ok () ->
-                        pure (graph_export_message mode config output_path)
-                    | Error err ->
-                        pure
-                          (Cli_result.error ~command:Command_id.Graph_export
-                             mode err)))
+                match graph_export_rejection exported with
+                | Some err ->
+                    pure
+                      (Cli_result.error ~command:Command_id.Graph_export mode
+                         err)
+                | None ->
+                    bind
+                      (if opts.pretty_print then
+                         write_pretty_edn output_path exported
+                       else
+                         Transport.write_output
+                           ~format:(export_format opts.export_type)
+                           ~path:output_path ~data:exported)
+                      (function
+                        | Ok () ->
+                            pure (graph_export_message mode config output_path)
+                        | Error err ->
+                            pure
+                              (Cli_result.error ~command:Command_id.Graph_export
+                                 mode err)))
         | Sqlite ->
             bind
               (Transport.thread_api_backup_db_sqlite invoke_config ~repo

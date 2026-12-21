@@ -217,10 +217,13 @@
       "shardNames": [
         "drag-rejects-parent-into-descendant-test",
         "enter-then-tab-on-collapsed-block-expands-it-test",
+        "node-embed-reorder-keeps-source-focus",
+        "node-embed-history-between-siblings",
+        "node-embed-journal-boundary-keeps-focus",
         "delete-concat-test-with-tag",
         "delete-concat-test-2-blocks"
       ],
-      "namePattern": "^(drag-rejects-parent-into-descendant-test|enter-then-tab-on-collapsed-block-expands-it-test|delete-concat-test-with-tag|delete-concat-test-2-blocks)$",
+      "namePattern": "^(drag-rejects-parent-into-descendant-test|enter-then-tab-on-collapsed-block-expands-it-test|node-embed-reorder-keeps-source-focus|node-embed-history-between-siblings|node-embed-journal-boundary-keeps-focus|delete-concat-test-with-tag|delete-concat-test-2-blocks)$",
       "slow": false,
       "estSecs": 41.78009205900002
     },
@@ -229,6 +232,8 @@
       "shard": "4/4",
       "shardNames": [
         "indent-outdent-embed-page-test",
+        "node-embed-keyboard-boundaries",
+        "node-embed-mixed-history",
         "indent-selected-block-into-collapsed-block-expands-it-test",
         "drag-reorders-once-and-is-undoable-test",
         "backspace-at-parent-start-keeps-children-test",
@@ -237,7 +242,7 @@
         "delete-concat-test-3-blocks",
         "delete-end-test"
       ],
-      "namePattern": "^(indent-outdent-embed-page-test|indent-selected-block-into-collapsed-block-expands-it-test|drag-reorders-once-and-is-undoable-test|backspace-at-parent-start-keeps-children-test|move-up-down-test|focused-root-block-cannot-indent-or-move-test|delete-concat-test-3-blocks|delete-end-test)$",
+      "namePattern": "^(indent-outdent-embed-page-test|node-embed-keyboard-boundaries|node-embed-mixed-history|indent-selected-block-into-collapsed-block-expands-it-test|drag-reorders-once-and-is-undoable-test|backspace-at-parent-start-keeps-children-test|move-up-down-test|focused-root-block-cannot-indent-or-move-test|delete-concat-test-3-blocks|delete-end-test)$",
       "slow": false,
       "estSecs": 41.307527288
     },

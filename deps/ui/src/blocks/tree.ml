@@ -204,7 +204,7 @@ let positioned_properties_line b =
 (* Library keeps default page controls as bullets; explicit, inherited
    and PDF icons remain visible. Type precedence is shared with search. *)
 let node_icon ~(library : bool) (b : Model.block) : Model.icon option =
-  if b.block_original <> None then Some (Node_icon.tabler "arrow-narrow-right")
+  if b.block_original <> None then Some (Node_icon.tabler ~color:Ui_components.block_bullet_color "arrow-narrow-right")
   else
   let cls name = List.mem ("logseq.class/" ^ name) b.block_tag_idents in
   let has_default = cls "Tag" || cls "Property" || cls "Page" || cls "Journal" in
@@ -238,6 +238,9 @@ let bullet_size ~library (b : Model.block) =
     | Some 1 -> 28 | Some 2 -> 24 | Some 3 -> 20
     | Some 4 -> 16 | Some 5 -> 13 | Some 6 -> 12
     | _ -> 16
+
+let bullet_height ~library (b : Model.block) =
+  if b.block_order_list = Some "number" then 24 else bullet_size ~library b
 
 let children_indent = 30
 let collapse_control_width = 22
@@ -280,7 +283,7 @@ let threading_inputs owner =
   let config = Plugin_host.bullet_threading_value owner in
   (config, Signal.value (threading_chain_state owner))
 
-let children_container ?on_toggle ~library uuid
+let children_container ~scope ~persist ~library uuid
     (bs : Model.block Signal.signal) content =
  Lui_elements.scoped (fun ctx ->
   let threading_config, threading_chain = threading_inputs ctx.Lui_ui.ui_scheduler in
@@ -289,18 +292,10 @@ let children_container ?on_toggle ~library uuid
     float_of_int (guide_offset ~library b)
     +. float_of_int size /. 2. -. float_of_int (size / 2) +. 0.5 in
   let rail =
-    box ~key:("border-" ^ uuid) ~style_class:"block-children-left-border"
-      ~width:4 ~corner_radius:2
-      ~data_attrs:
-        ([ "data-blockid", uuid ]
-        @ if Option.is_some on_toggle then [ "data-collapse-owned", "true" ] else [])
-      []
-  in
-  let rail =
-    Option.fold ~none:rail
-      ~some:(fun on_toggle ->
-        Ui_parts.pressable ~on_press:(fun _ -> on_toggle ()) rail)
-      on_toggle
+    Ui_parts.pressable ~on_press:(fun _ ->
+      Editor_actions.toggle_open_block_children ~flat:false ~scope ~persist (Signal.get bs))
+      (box ~key:("border-" ^ uuid) ~style_class:"block-children-left-border"
+         ~width:4 ~corner_radius:2 ~data_attrs:["data-blockid", uuid] [])
   in
   (Ui_components.with_props
     [ Ui_components.Prop.position `relative; Ui_components.Prop.padding_top 2
@@ -396,6 +391,13 @@ let heading_control_offset heading =
   if Ui_services.env_native_block_controls () then
     match heading with Some 1 -> Some 16 | Some 2 -> Some 10 | _ -> None
   else None
+
+let web_heading_offset property heading =
+  if Ui_services.env_native_block_controls () then []
+  else match heading with
+    | Some 1 -> ["style", property ^ ":1rem"]
+    | Some 2 -> ["style", property ^ ":0.625rem"]
+    | _ -> []
 
 (* Motion previews share the marker geometry without drag, focus or menu handlers. *)
 let preview_marker ~library ~scope uuid (b : Model.block) =
@@ -546,7 +548,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
   let control_size =
     if order_list && wide_order_gutter then marker_width + list_icon_width
     else bullet_size ~library b in
-  let bullet_height = if order_list then 24 else control_size in
+  let bullet_height = bullet_height ~library b in
   let accessible_preview_bullet =
     scope = "preview" && Ui_services.env_native_block_controls ()
     && Ui_services.env_is_mac () in
@@ -790,10 +792,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
   (row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
     ?margin_top:native_heading_offset ?margin_bottom:(Option.map Int.neg native_heading_offset)
     ~style_class:"block-control-wrap"
-    ~data_attrs:(match heading, native_heading_offset with
-      | Some 1, None -> ("style", "top:1rem") :: heading_attrs
-      | Some 2, None -> ("style", "top:0.625rem") :: heading_attrs
-      | _ -> heading_attrs)
+    ~data_attrs:(web_heading_offset "top" heading @ heading_attrs)
     [ threading_elbow
     ; (if b.Model.block_is_page then Logseq_el.fragment []
        else
@@ -1675,7 +1674,7 @@ and child_list ?setup ?inherited_query ~depth ~editable ~library ~virtualize uui
 and children_dom ?setup ~inherited_query ~depth ~editable ~library ~virtualize uuid scope
     (bs : Model.block Signal.signal) : t =
   let b = Signal.get bs in
-  children_container ~library uuid bs
+  children_container ~scope ~persist:true ~library uuid bs
     (if virtualize then
        column ~grow:1. ~min_width:0
          [ Lazy_children.lazy_children ~key:("clist-" ^ uuid) ~uuid
@@ -1853,17 +1852,17 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
         (Properties_area.block_area ~scope:"reference" ~uuid)
     ; (if has_children then
          children_static_el ~depth ~library ?highlight ~collapse_scope
-           ~persist_collapse ~on_toggle uuid b
+           ~persist_collapse uuid b
        else Logseq_el.nothing)
     ])))))
 
 and children_static_el ~depth ~library ?highlight ~collapse_scope
-    ~persist_collapse ~on_toggle uuid (b : Model.block) : t =
+    ~persist_collapse uuid (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   let bs = Signal.constant ctx.Lui_ui.ui_scheduler b in
   let collapsed = Logseq_el.own ctx (collapsed_sig ~scope:collapse_scope b) in
   (if_ ~test:(reactive not collapsed)
-    (children_container ~on_toggle ~library uuid bs
+    (children_container ~scope:collapse_scope ~persist:persist_collapse ~library uuid bs
        (column ~key:("clist-" ^ uuid) ~style_class:"block-children" ~grow:1. ~min_width:0
           (let wide_order_gutter = List.exists (uses_wide_order_gutter ~library) b.block_children in
            List.map

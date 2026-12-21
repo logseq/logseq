@@ -1,6 +1,8 @@
 type deck = { deck_eid : int; deck_uuid : string; deck_label : string; }
+type status = Closed | Opening | Loading | Ready | Failed
+
 type t = {
-  open_ : bool Signal.state;
+  status : status Signal.state;
   decks : deck list Signal.state;
   sel : int Signal.state;
   selected_deck_eid : int option ref;
@@ -14,8 +16,6 @@ type t = {
   due_labels : string list Signal.state;
   info_open : bool Signal.state;
   grading : bool Signal.state;
-  loading : bool Signal.state;
-  failed : bool Signal.state;
   session : int ref;
 }
 val st_ref : t option ref
