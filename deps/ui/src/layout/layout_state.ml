@@ -137,22 +137,6 @@ let restore st repo =
   st.route_follow_once <- true;
   persist st
 
-
-(* the focused leaf when it lives in the main tiling tree; strip cards
-   own their leaf records too, so focus pointing at one falls back to
-   the main leaf *)
-let target_leaf_id layout =
-  let w = L.active layout in
-  let in_main =
-    let rec walk node =
-      match node with
-      | L.Leaf lf -> lf.L.leaf_id = w.L.focus
-      | L.Split sp -> walk sp.L.a || walk sp.L.b
-    in
-    walk w.L.root
-  in
-  if in_main then w.L.focus else main_leaf_id layout
-
 let payload_of_route (r : Model.route) =
   match r with
   (* route page names are already decoded by Router.parse_path —
@@ -232,10 +216,6 @@ let anchor_leaf st leaf_id =
   match L.find_leaf_in (Runtime.signal_get st.layout) leaf_id with
   | Some leaf -> anchor_scroll st leaf_id leaf.L.scroll
   | None -> ()
-
-let navigate st leaf_id payload =
-  apply st (fun l -> L.navigate l leaf_id payload);
-  anchor_leaf st leaf_id
 
 let go_back st leaf_id =
   apply st (fun l -> L.go_back l leaf_id);
@@ -340,21 +320,18 @@ let raise_floating st flo_id = apply st (fun l -> L.raise_floating l flo_id)
 
 let toggle_zoom st leaf_id = apply st (fun l -> L.toggle_zoom l leaf_id)
 
-(* unified back/forward entry: the focused pane's own history when it
-   has entries, otherwise the browser-style route history (settings
-   pages and other non-pane navigation still live there). The keymap
-   (cmd+[ / cmd+]), the header buttons and the mouse X1/X2 platform
-   events all funnel here *)
+(* Tabs render only the main leaf. A saved split can still have focus
+   on a hidden leaf with its own history. *)
 let nav_back st =
   let layout = Runtime.signal_get st.layout in
-  let focus = (L.active layout).L.focus in
-  if L.can_back layout focus then go_back st focus
+  let mid = main_leaf_id layout in
+  if L.can_back layout mid then go_back st mid
   else Ui_services.nav_back ()
 
 let nav_fwd st =
   let layout = Runtime.signal_get st.layout in
-  let focus = (L.active layout).L.focus in
-  if L.can_fwd layout focus then go_fwd st focus
+  let mid = main_leaf_id layout in
+  if L.can_fwd layout mid then go_fwd st mid
   else Ui_services.nav_forward ()
 
 (* ---------- workspaces ---------- *)
@@ -452,18 +429,6 @@ let init (ms : Model.t Signal.signal) : t =
       Cmdk_state.workspace_close_hook := (fun () -> close_active_workspace st);
       Cmdk_state.workspace_cycle_hook := (fun dir -> cycle_workspace st dir);
       Cmdk_state.workspace_index_hook := (fun i -> select_workspace_index st i);
-      Cmdk_state.page_nav_hook :=
-        (fun uuid ->
-          let layout = Runtime.signal_get st.layout in
-          let mid = main_leaf_id layout in
-          let target = target_leaf_id layout in
-          if target <> mid && target >= 0 then begin
-            (* the focused tiling pane owns navigation; the route-driven
-               main leaf keeps the route in sync instead *)
-            navigate st target (L.Page uuid);
-            true
-          end
-          else false);
       (* follow graph switches: restore the per-graph layout document *)
       ignore
         (Signal.subscribe ~emit_initial:true ms (fun (m : Model.t) ->

@@ -10,10 +10,6 @@ let install () =
   (* Mouse X1/X2 navigation buttons arrive as dedicated platform events
      rather than key events, so keymap shortcut recording cannot capture
      them as keystrokes. *)
-  (* mouse X1/X2 navigation: per-pane history of the focused leaf when
-     it has entries (the tiling model owns navigation inside panes);
-     otherwise the browser-style route history still handles non-pane
-     navigation *)
   let pane_nav backward =
     match !Layout_state.st_ref with
     | Some lst ->
