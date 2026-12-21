@@ -181,8 +181,7 @@ let set_text_property env ~name ~value =
   Playwright.locator_press editor "Enter"
 
 let add_query_text_filter env text =
-  let* () = Pw.click env ".cp__query-builder button[aria-label='Filter']" in
-  let* () = Pw.click_l (Playwright.get_by_text ~exact:true (Pw.page env) "Full text search") in
+  let* () = Pw.click env ".cp__query-builder button[aria-label='Full text search']" in
   let input = Pw.q env "#query-builder-search" in
   let* () = Pw.fill_l input text in
   Playwright.locator_press input "Enter"

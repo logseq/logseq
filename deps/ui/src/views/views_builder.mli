@@ -17,7 +17,7 @@ type editor = {
   active : unit -> bool;
   ref_title : string -> string option;
   property_title : string -> string option;
-  task_label : string -> string;
+  choice : string -> string -> W.t option;
   remember_ref : string -> string -> unit;
   save : clause -> unit;
 }
@@ -34,7 +34,8 @@ val replace_at : clause -> int list -> clause -> clause
 val get_at : clause -> int list -> clause option
 val wrap_op : clause -> int list -> string -> clause
 val strip_ref : string -> string
-val task_labels : (string, W.t) Hashtbl.t -> string -> string
+val choice : (string, W.t) Hashtbl.t -> string -> string -> W.t option
+val relative_day : ?now:Dates.t -> string -> Dates.t option
 val between_picker :
   editor -> tree:clause ref -> loc:int list -> anchor:P.U.el -> unit
 val full_text_picker :

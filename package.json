@@ -109,7 +109,6 @@
     "fs": "0.0.1-security",
     "fs-extra": "^11.4.1",
     "graphology": "0.20.0",
-    "html2canvas": "^1.4.1",
     "https-proxy-agent": "7.0.6",
     "inter-ui": "^4.1.1",
     "interactjs": "^1.10.28",

@@ -163,31 +163,12 @@ let item_menu_host st (it : Sidebar_state.item) =
 
 (* ---------- item header / breadcrumb ---------- *)
 
-let breadcrumb crumbs =
-  let rec loop acc = function
-    | [] -> List.rev acc
-    | c :: rest ->
-        loop
-          (Ui_components.with_props
-             [ Ui_components.Prop.opacity 0.7
-             ; Ui_components.Prop.hover_opacity 1. ]
-             (text ~key:("bc-" ^ c)
-                ~style_class:"breadcrumb-item" ~value:c [])
-           :: text ~key:("bcsep-" ^ c) ~value:"/" ~padding_horizontal:4 []
-           :: acc)
-          rest
-  in
-  match crumbs with
-  | [] -> spacer ~key:"bc-empty" []
-  | first :: rest ->
-      row ~key:"bc" ~style_class:"breadcrumb" ~cross:`center
-        ~data_attrs:[ ("style", "margin:0;text-align:left") ]
-        (Ui_components.with_props
-           [ Ui_components.Prop.opacity 0.7
-           ; Ui_components.Prop.hover_opacity 1. ]
-           (text ~key:("bc-" ^ first)
-              ~style_class:"breadcrumb-item" ~value:first [])
-         :: List.rev (loop [] rest))
+let breadcrumb ?text_overflow crumbs =
+  Ui_components.with_props
+    [Ui_components.Prop.opacity 0.7; Ui_components.Prop.hover_opacity 1.]
+    (text ~key:"bc" ~style_class:"breadcrumb breadcrumb-item"
+       ~min_width:0 ~grow:1. ~truncate:(Option.is_some text_overflow) ?text_overflow
+       ~value:(String.concat " / " crumbs) [])
 
 let search_title query =
   if Cmdk_state.query_is_blank query then t "search/blank-input" else query
@@ -225,7 +206,7 @@ let item_title ?search (it : Sidebar_state.item) =
         [ icon_ "search"
         ; text ~text_overflow:`ellipsis ~value:(reactive search_title query) [] ]
   | [], _ -> text ~key:"pt-plain" ~value:it.title []
-  | crumbs, _ -> breadcrumb crumbs
+  | crumbs, _ -> breadcrumb ~text_overflow:`ellipsis crumbs
 
 let close_on_middle st key (detail : pointer_detail) =
   if detail.button = 1 then
@@ -362,7 +343,7 @@ let item_header ?search st idx (it : Sidebar_state.item) =
            the browser's 20px line box. *)
         row ~key ~grow:1. ~cross:`center ~gap:8 ~min_height:20
           [ icon_ "list-details"; text ~value:(t "page/contents") [] ]
-    | _ -> box ~key ~grow:1. [ item_title ?search it ]
+    | _ -> row ~key ~grow:1. ~min_width:0 ~cross:`center [ item_title ?search it ]
   in
   Ui_components.with_props [Ui_components.Prop.padding_left 8]
     (row ~key:("hd-" ^ it.key) ~main:`space_between ~cross:`center

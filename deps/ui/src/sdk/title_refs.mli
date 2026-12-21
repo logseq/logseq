@@ -21,6 +21,7 @@ val tag_name_at : string -> int -> resolved list -> resolved option
 val rewrite_page_refs :
   ?ranges:(string -> (int * int) list) ->
   string -> (string * string) list -> string
+val breadcrumb_titles : refs:Wire.t option -> Wire.t -> string list
 val rewrite_title :
   ?ranges:(string -> (int * int) list) -> string -> resolved list -> string
 type parsed = { title : string; refs : Wire.t list; tags : Wire.t list; }
