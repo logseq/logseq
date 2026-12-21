@@ -710,8 +710,11 @@ let scope_of_uuid uuid =
    the editor that accepted it still owns the buffer. *)
 let drain_navigation_input = ref (fun () -> ())
 
-let enter_edit_at ?scope ?(submit_on_enter = false) uuid position =
-  if S.editing_uuid () <> Some uuid then !drain_navigation_input ();
+let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = false) uuid position =
+  (* A measured arrow owns the queued keystrokes until its destination
+     is ready. Draining here would replay them against the source block. *)
+  if not vertical_navigation && S.editing_uuid () <> Some uuid then
+    !drain_navigation_input ();
   if Ui_services.env_publishing () then () else
   let context = Runtime.repo (), Runtime.route () in
   let scope, uuid = match scope with
@@ -4350,10 +4353,10 @@ let boundary_position ~up (m : Edit_model.t) =
    child. Horizontal movement reaches here only at an empty selection on
    a buffer edge. enter_edit saves the old draft and clamps the caret
    against the resolved title, including expanded page references. *)
-let move_to_neighbor ~horizontal ~up ~position origin =
+let move_to_neighbor ?(vertical_navigation = false) ~horizontal ~up ~position origin =
   let module N = Property_navigation in
   let edit ~scope ~field uuid =
-    enter_edit_at ~scope ~submit_on_enter:field uuid position;
+    enter_edit_at ~vertical_navigation ~scope ~submit_on_enter:field uuid position;
     Some (Arrow_nav_block uuid) in
   let title () =
     if page_title_focusable () then (
@@ -4399,9 +4402,12 @@ let move_to_neighbor ~horizontal ~up ~position origin =
       | Some _ -> neighbor ~scope owner.container in
   let adjacent owner matches =
     match N.adjacent owner ~horizontal ~up matches with
-    | Some (Some stop) -> visit stop
-    | Some None -> leave owner
-    | None -> None in
+    | `Visit stop -> visit stop
+    | `Owner_end ->
+        enter_edit ~scope:owner.scope owner.container (-1);
+        Some (Arrow_nav_block owner.container)
+    | `Leave -> leave owner
+    | `Stay -> None in
   match origin with
   | `Control (owner, id) -> adjacent owner (function N.Control c -> c.id = id | _ -> false)
   | `Page owner -> Option.bind (N.edge owner ~up) visit
@@ -4427,7 +4433,7 @@ let arrow_nav ?model uuid up =
     | Some model -> boundary_position ~up model
     | None -> fun _ -> 0
   in
-  move_to_neighbor ~horizontal:false ~up ~position
+  move_to_neighbor ~vertical_navigation:true ~horizontal:false ~up ~position
     (`Block (S.interaction_scope (), uuid))
 
 let arrow_edge uuid up =

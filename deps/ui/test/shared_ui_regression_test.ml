@@ -1720,6 +1720,12 @@ let bottom_pills ~profile =
        && check_prop (find "bottom-properties-row") "max-height" (P.IntValue 32)
        && button_label (control ())=Some (I18n.t "property/expand-bottom-pills"));
     let ids = List.filter_map (fun n -> M.string_prop n "accessibility-identifier") (nodes session) in
+    check "Every pill requests a visible keyboard focus ring"
+      (List.for_all (fun node ->
+          let attrs = P.data_attrs_decode (Option.get (M.string_prop node "data-attrs")) in
+          List.assoc_opt "data-bottom-row-nav" attrs = Some "true"
+          && M.string_prop node "focus-shadow" = Some "inset 0 0 0 1px var(--ls-link-text-color)")
+         (List.filter (fun node -> class_has node "bottom-property-pill") (nodes session)));
     check "Adaptive pill candidates have distinct property and value-picker targets"
       (List.length ids=List.length (List.sort_uniq String.compare ids));
     check "Long bottom node values truncate inside their own content instead of covering the key"
@@ -1790,7 +1796,11 @@ let bottom_pills_commit ~profile ~finish =
   Properties_value.active_editor:=None;
   Runtime.read_model:=(fun () -> {Model.initial with repo=Some "bottom-commit-fixture"});
   Runtime.hooks.refresh_after_ops<-(fun () -> Ui_task.resolve ());
-  let source = ref (bottom_pills_rows ()) and operations = ref [] and navigated = ref false in
+  let source = ref (List.map (fun row ->
+    if Properties_data.row_type row = "number"
+    then Properties_data.row_with_value row (Wire.Float 1.2345678901234567)
+    else row) (bottom_pills_rows ())) in
+  let operations = ref [] and navigated = ref false in
   ignore (Fake_worker.install (fun name args ->
     if name="thread-api/apply-outliner-ops" then begin
       let ops=Wire.elems (List.nth args 1) in
@@ -1827,6 +1837,9 @@ let bottom_pills_commit ~profile ~finish =
     Properties_value.close_editor:=previous_close;Properties_value.active_editor:=previous_active;
     Runtime.hooks.refresh_after_ops<-previous_refresh;finish () in
   S.press session (find "bottom-property-expand-btn").M.id;
+  S.press session (numeric ()).M.id;
+  S.submit session (field ()).M.id;
+  check "Closing an untouched number never rewrites its display precision" (!operations = []);
   commit "89";
   ignore (Js.Global.setTimeout ~f:(fun () ->
     S.flush session;
@@ -4892,7 +4905,7 @@ let run_views ~registry ~profile ~finish =
           let previous_focus : Js.Json.t = Stub_dom.get_field document "activeElement" in
           let set : string -> string -> unit = Stub_dom.get_field target "setAttribute" in
           set "id" (Option.get (M.string_prop input "accessibility-identifier"));
-          Stub_dom.set_field target "value" draft;
+          Stub_dom.set_field target "value" "";
           Stub_dom.set_field target "contains" (fun other -> other == target);
           Stub_dom.set_field document "activeElement" target;
           let listener = List.find (fun listener -> listener.Stub_dom.l_name="keydown")
@@ -4903,10 +4916,13 @@ let run_views ~registry ~profile ~finish =
           ignore (Js.Global.setTimeout ~f:(fun () ->
             check (ty ^ " Escape exits only its active property cell")
               (not (List.exists (fun n -> n.M.kind="text-field") (nodes editor)));
-            check (ty ^ " Escape cancels without writing") (!operations=[]);
+            (if ty = "string" then check "String Escape cancels without writing" (!operations=[])
+             else check "Number Escape commits the draft once" (match !operations with
+               | [Wire.Array [Wire.Keyword "set-block-property"; Wire.Array [_;_;Wire.Float 23.]]] -> true
+               | _ -> false));
             S.press editor (List.find (fun n -> n.M.kind="button") (nodes editor)).M.id;
-            let original = if ty="string" then "seed" else "7" in
-            check ("Reopening a cancelled " ^ ty ^ " edit restores its original value")
+            let original = if ty="string" then "seed" else draft in
+            check ("Reopening the " ^ ty ^ " edit shows the retained value")
               (List.exists (fun n -> n.M.kind="text-field" && M.string_prop n "text"=Some original) (nodes editor));
             ignore (Lui_app.dispose editor.S.app);
             Properties_value.active_editor := None;

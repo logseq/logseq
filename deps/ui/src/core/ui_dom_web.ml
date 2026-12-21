@@ -355,6 +355,9 @@ let rec el_of (e : Js.Json.t) : Ui_services.el =
       (fun () ->
         let r = bounding_rect e in
         (num r "x", num r "y", num r "width", num r "height"))
+  ; has_layout_box = (fun () ->
+      let r = bounding_rect e in
+      num r "width" > 0.5 && num r "height" > 0.5)
   ; rect_pending = (fun () -> false)
       (* getBoundingClientRect is synchronous — a zero rect is a real
          zero, never a pending measurement *)

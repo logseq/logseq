@@ -83,7 +83,8 @@ val set_pending_edit :
 val block_value_wrap :
   ?panel_indent:bool -> Lui_elements.t -> Lui_elements.t
 val close_editor : (unit -> unit) ref
-val active_editor : (string * string * string) option ref
+type active_edit
+val active_editor : active_edit option ref
 val pending_edit : (string option * string * string * string) option ref
 val scalar_edit_cell : ?bind_edit:(Signal.scope -> (unit -> unit) -> unit) -> ?register_control:bool -> ?bottom_pill:bool -> ?table_view:bool -> ctx -> D.W.t -> Lui_elements.t
 val set_picker_value : ctx -> ident:string -> value:W.t -> unit

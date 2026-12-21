@@ -172,6 +172,8 @@ let inspect_clipboard data () =
    clipboard_files=List.map (fun file -> field "name" file,
      Option.value (jstr "type" file) ~default:"",jnum "size" file) (entries "files")}
 
+let node_has_layout_box : (int -> bool) ref = ref (fun _ -> false)
+
 let rec el_of (e : Js.Json.t) : Ui_services.el =
   let result = { Ui_services.token = next_token ()
   ; closest = (fun sel -> Option.map el_of (Dom_ext.closest e sel))
@@ -183,6 +185,7 @@ let rec el_of (e : Js.Json.t) : Ui_services.el =
         , Dom_ext.rect_top r
         , Dom_ext.rect_width r
         , Dom_ext.rect_height r ))
+  ; has_layout_box = (fun () -> Option.exists !node_has_layout_box (Dom_ext.node_id_of e))
   ; rect_pending = (fun () -> Dom_ext.rect_pending e)
   ; set_style = (fun name v -> Dom_ext.style_set_property e name v)
   ; add_class = (fun c -> Dom_ext.el_class_add e c)

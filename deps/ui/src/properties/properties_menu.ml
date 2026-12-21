@@ -758,7 +758,7 @@ let displayed_choices ctx show_hidden choices =
   let visible, hidden = partition_choices ctx choices in
   visible @ if show_hidden then hidden else []
 
-let choices_pane_view m hover : t =
+let choices_pane_view m hover ~close_menu : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let choices_st : W.t list Signal.state = Signal.state sched (closed_values m) in
@@ -975,8 +975,10 @@ let choices_pane_view m hover : t =
                         ignore (let* result = D.add_existing_to_closed_values
                           ~ident:(prop_ident m) (List.map snd values) in
                           Outliner_ops.check_loader_result result;
-                          close ();
-                          refresh ();
+                          (* Conversion can replace the property key with a choice pill,
+                             removing the anchor of the entire configuration menu. *)
+                          close_menu ();
+                          S.refresh_all ();
                           Js.Promise.resolve ())) [] ] ])
         (Signal.value candidates))
   in
@@ -1374,7 +1376,9 @@ let main_items coordinator context m ~update ~close =
           ~desc:(match closed_values m with
                  | [] -> ""
                  | vs -> I18n.t1 "property/choices-count" (string_of_int (List.length vs)))
-          (fun hover -> [choices_pane_view m hover]) ] else [])
+          (fun hover ->
+            let close_menu () = if Ui_effect.alive context.ui_scope then close () in
+            [choices_pane_view m hover ~close_menu]) ] else [])
     @ (if D.row_supports_choices m.row
           && List.length (closed_values m) >= 2 then
       [ checkbox_mapping_item coordinator m ] else [])
