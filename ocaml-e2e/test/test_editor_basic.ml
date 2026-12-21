@@ -1240,10 +1240,10 @@ let () =
         let target_page = "alias-target-" ^ Util.random_uuid () in
         let source_page = "alias-source-" ^ Util.random_uuid () in
         let target_result =
-          Printf.sprintf ".property-select :text-is('%s')" target_page
+          Printf.sprintf ".lui-list-item :text-is('%s')" target_page
         in
         let target_value =
-          Loc.filter env ".ls-page-properties .property-value"
+          Loc.filter env ".ls-page-properties .property-value-panel"
             ~has_text:target_page
         in
         let* () = Page.new_page env target_page in
@@ -1252,17 +1252,17 @@ let () =
         let* () = Page.new_page env source_page in
         let* () = B.save_block env "alias source content" in
         let* () = Util.exit_edit env in
-        let* () = Pw.click env "button:text('Set property')" in
+        let* _ = Page.wait_page_name env source_page in
         let* () =
-          Pw.click_l
-            (Loc.and_l (Pw.q env "strong")
-               (Util.get_by_text env "Alias" true))
+          Pw.click env ".ls-page-title-actions button[aria-label='Set property']"
         in
+        let* () = Pw.click env ".ls-property-dialog :text-is('Alias')" in
         let* () =
           Pw.fill env "input[placeholder='Set Alias']" target_page
         in
         let* () = Pw.click env target_result in
         let* () = K.esc env in
+        let* _ = Assert.have_count env ".ls-property-dialog" 0 in
         let* page = Api.ls_api_call env "editor.getPage" [| Api.str source_page |] in
         let alias_titles =
           match Api.get_list page "alias" with
@@ -1274,12 +1274,7 @@ let () =
         in
         Fest.deep_equal alias_titles [ target_page ] Fest.expect;
         let* _ = Assert.is_visible_l target_value in
-        let* () =
-          Playwright.locator_press
-            (Playwright.locator_locator target_value
-               ".multi-values")
-            "Enter"
-        in
+        let* () = Playwright.locator_press target_value "Enter" in
         let* () =
           Pw.fill env "input[placeholder='Set Alias']" target_page
         in
