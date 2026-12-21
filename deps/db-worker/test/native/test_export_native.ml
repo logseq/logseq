@@ -767,6 +767,79 @@ let test_import_block_in_different_graph () =
        (expand_classes (map_get_or_nil "classes" original_data))
        (map_get_or_nil "classes" imported_block2))
 
+let test_export_block_includes_child_blocks () =
+  let tname = "export-block-includes-child-blocks" in
+  let original_data =
+    mmap
+      [ ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", mmap [ "block/title", String "page1" ]
+                ; ( "blocks",
+                    Vector
+                      [ mmap
+                          [ "block/title", String "export"
+                          ; ( "build/children",
+                              Vector
+                                [ mmap
+                                    [ "block/title", String "child"
+                                    ; ( "build/children",
+                                        Vector
+                                          [ mmap
+                                              [ "block/title", String "grandchild" ] ] ) ] ]
+                            ) ]
+                      ; mmap [ "block/title", String "import" ] ]
+                  ) ] ] ) ]
+  in
+  let conn = create_conn_with_blocks original_data in
+  let export_block = find_block_by_content (db_of conn) "export" in
+  let exported =
+    build_export (db_of conn)
+      [ "export-type", kw "block"
+      ; "block-id", uuid_ref (ent_uuid (Option.get export_block)) ]
+  in
+  let exported_block = map_get_or_nil Sqlite_export.k_block exported in
+  let children = coll_items' (map_get_or_nil "build/children" exported_block) in
+  let child_titles =
+    List.filter_map
+      (fun child ->
+        match map_get "block/title" child with
+        | Some (String title) -> Some title
+        | _ -> None)
+      children
+  in
+  check (tname ^ ": export includes direct child") (child_titles = [ "child" ]);
+  let grandchild_titles =
+    match children with
+    | [ child ] ->
+        coll_items' (map_get_or_nil "build/children" child)
+        |> List.filter_map (fun grandchild ->
+               match map_get "block/title" grandchild with
+               | Some (String title) -> Some title
+               | _ -> None)
+    | _ -> []
+  in
+  check (tname ^ ": export includes nested grandchild")
+    (grandchild_titles = [ "grandchild" ]);
+  let imported_block =
+    export_block_and_import_to_another_block tname conn conn (`Str "export") "import"
+  in
+  let imported_children =
+    coll_items'
+      (map_get_or_nil "build/children"
+         (map_get_or_nil Sqlite_export.k_block imported_block))
+  in
+  let imported_titles =
+    List.filter_map
+      (fun child ->
+        match map_get "block/title" child with
+        | Some (String title) -> Some title
+        | _ -> None)
+      imported_children
+  in
+  check (tname ^ ": recursive export imports child blocks")
+    (imported_titles = [ "child" ])
+
 let test_import_block_with_different_ref_types () =
   let tname = "import-block-with-different-ref-types" in
   let page_uuid = Db_test_util.gen_uuid () in
@@ -3264,6 +3337,7 @@ let test_graph_datoms_export_emits_epoch_ms_as_number () =
 let () = run "merge-export-maps" test_merge_export_maps
 let () = run "import-block-in-same-graph" test_import_block_in_same_graph
 let () = run "import-block-in-different-graph" test_import_block_in_different_graph
+let () = run "export-block-includes-child-blocks" test_export_block_includes_child_blocks
 let () = run "import-block-with-different-ref-types" test_import_block_with_different_ref_types
 let () = run "import-page-with-different-blocks" test_import_page_with_different_blocks
 let () = run "import-page-with-different-ref-types" test_import_page_with_different_ref_types

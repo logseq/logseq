@@ -35,6 +35,7 @@ type painted = {
   text_events : Text_engine.vector_text_event list;
   store_nodes : Lui_store.t;
   target_node : int;
+  scope_rows : int list;
 }
 
 let find_printable_main_content store =
@@ -83,6 +84,11 @@ let paint env ~target ~layout_width () : painted option =
   match node_id with
   | None -> None
   | Some node_id -> (
+      let block_scope =
+        match target with
+        | `Block _ -> Some (Host_export_png.scope_for_block_target store node_id)
+        | `Page | `Page_uuid _ | `Blocks _ -> None
+      in
       let live =
         match env.live_rect node_id with
         | Some _ as live -> live
@@ -160,7 +166,14 @@ let paint env ~target ~layout_width () : painted option =
                   | None -> None)
               | None -> Host_images.image_of env.images id
             in
-            Host_images.sync_subtree export_images store node_id;
+            (match block_scope with
+             | Some scope ->
+                 Hashtbl.iter
+                   (fun id () ->
+                     if Lui_store.kind store id = "image" then
+                       Host_images.sync_image_node export_images store id)
+                   scope.Host_export_png.target_nodes
+             | None -> Host_images.sync_subtree export_images store node_id);
             let deadline = Unix.gettimeofday () +. 10. in
             while Host_images.loading_count export_images > 0
                   && Unix.gettimeofday () < deadline do
@@ -204,17 +217,26 @@ let paint env ~target ~layout_width () : painted option =
               | `Page | `Block _ | `Blocks _ -> target_r, None
             in
             let content_bottom = ref (Option.value scoped_bottom ~default:(target_r.Lui_scene.y +. target_r.Lui_scene.h)) in
-            let inner_bottom = ref 0. in
-            Lui_store.iter_preorder ~root:node_id store (fun id ->
-                if id <> node_id then
-                  match Lui_layout.rect engine id with
-                  | Some r ->
-                      let b = r.Lui_scene.y +. r.Lui_scene.h in
-                      if b > !inner_bottom then inner_bottom := b
-                  | None -> ());
-            if !inner_bottom > target_r.Lui_scene.y
-               && !inner_bottom < !content_bottom
-            then content_bottom := !inner_bottom;
+            (match block_scope with
+             | Some scope ->
+                 let inner_bottom =
+                   Host_export_png.scoped_bottom scope ~exclude:node_id
+                     (fun id -> Lui_layout.rect engine id)
+                 in
+                 if inner_bottom > target_r.Lui_scene.y then
+                   content_bottom := inner_bottom
+             | None ->
+                 let inner_bottom = ref 0. in
+                 Lui_store.iter_preorder ~root:node_id store (fun id ->
+                     if id <> node_id then
+                       match Lui_layout.rect engine id with
+                       | Some r ->
+                           let b = r.Lui_scene.y +. r.Lui_scene.h in
+                           if b > !inner_bottom then inner_bottom := b
+                       | None -> ());
+                 if !inner_bottom > target_r.Lui_scene.y
+                    && !inner_bottom < !content_bottom
+                 then content_bottom := !inner_bottom);
             let clear =
               match Theme_vars.color_of "--ls-primary-background-color" with
               | Some c -> c
@@ -228,17 +250,28 @@ let paint env ~target ~layout_width () : painted option =
             scene.Lui_scene.text <- Text_engine.scene_text_params;
             scene_cell := Some scene;
             let target_entry_ops = ref (-1) in
-            let target_nodes = Hashtbl.create 128 in
-            Lui_store.iter_preorder ~root:node_id store (fun id ->
-                Hashtbl.replace target_nodes id ());
+            let target_nodes =
+              match block_scope with
+              | Some scope -> scope.Host_export_png.target_nodes
+              | None ->
+                  let nodes = Hashtbl.create 128 in
+                  Lui_store.iter_preorder ~root:node_id store (fun id ->
+                      Hashtbl.replace nodes id ());
+                  nodes
+            in
             let target_ancestors = Hashtbl.create 16 in
             let rec mark_ancestor id =
-              Hashtbl.replace target_ancestors id ();
-              match Lui_store.parent store id with
-              | Some parent -> mark_ancestor parent
-              | None -> ()
+              if not (Hashtbl.mem target_ancestors id) then begin
+                Hashtbl.replace target_ancestors id ();
+                match Lui_store.parent store id with
+                | Some parent -> mark_ancestor parent
+                | None -> ()
+              end
             in
             mark_ancestor node_id;
+            (match block_scope with
+             | Some scope -> List.iter mark_ancestor scope.Host_export_png.row_nodes
+             | None -> ());
             let rec hooks =
               Lui_paint.
                 { color_of = Theme_vars.color_of
@@ -296,6 +329,10 @@ let paint env ~target ~layout_width () : painted option =
               ; text_events = Text_engine.vector_text_events text_engine
               ; store_nodes = store
               ; target_node = node_id
+              ; scope_rows =
+                  (match block_scope with
+                   | Some scope -> scope.Host_export_png.row_nodes
+                   | None -> [])
               }
           end
         end)
@@ -474,34 +511,43 @@ type block_row = {
   row_bottom : float;
 }
 
+let scoped_row_ids painted =
+  match painted.scope_rows with
+  | [] ->
+      let rows = ref [] in
+      Lui_store.iter_preorder ~root:painted.target_node painted.store_nodes (fun id ->
+          if is_block_row_node painted.store_nodes id then rows := id :: !rows);
+      List.rev !rows
+  | rows -> rows
+
 let block_rows painted =
   let rows = ref [] in
-  Lui_store.iter_preorder ~root:painted.target_node painted.store_nodes (fun id ->
-      let is_block = is_block_row_node painted.store_nodes id in
-      if is_block then
-        match painted.rect_of id with
-        | Some r when r.Lui_scene.h > 1. ->
-            rows :=
-              { row_x = r.Lui_scene.x
-              ; row_top = r.y
-              ; row_w = r.w
-              ; row_bottom = r.y +. r.h
-              }
-            :: !rows
-        | _ -> ());
+  List.iter
+    (fun id ->
+      match painted.rect_of id with
+      | Some r when r.Lui_scene.h > 1. ->
+          rows :=
+            { row_x = r.Lui_scene.x
+            ; row_top = r.y
+            ; row_w = r.w
+            ; row_bottom = r.y +. r.h
+            }
+          :: !rows
+      | _ -> ())
+    (scoped_row_ids painted);
   List.sort_uniq
     (fun a b -> compare (a.row_top, a.row_bottom) (b.row_top, b.row_bottom))
     !rows
 
 let block_bottom painted =
   let bottom = ref 0. in
-  Lui_store.iter_preorder ~root:painted.target_node painted.store_nodes (fun id ->
-      let is_block = is_block_row_node painted.store_nodes id in
-      if is_block then
-        match painted.rect_of id with
-        | Some r when r.Lui_scene.h > 1. ->
-            bottom := Float.max !bottom (r.Lui_scene.y +. r.Lui_scene.h)
-        | _ -> ());
+  List.iter
+    (fun id ->
+      match painted.rect_of id with
+      | Some r when r.Lui_scene.h > 1. ->
+          bottom := Float.max !bottom (r.Lui_scene.y +. r.Lui_scene.h)
+      | _ -> ())
+    (scoped_row_ids painted);
   !bottom
 
 let page_starts ~top ~bottom ~span rows =

@@ -13,6 +13,7 @@ type painted = {
   text_events : Text_engine.vector_text_event list;
   store_nodes : Lui_store.t;
   target_node : int;
+  scope_rows : int list;
 }
 type block_row = {
   row_x : float;
@@ -20,6 +21,7 @@ type block_row = {
   row_w : float;
   row_bottom : float;
 }
+val with_materialized_rows : (unit -> 'a) -> 'a
 val render :
   env ->
   target:[< `Block of string

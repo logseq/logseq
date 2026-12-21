@@ -2857,24 +2857,24 @@ let () =
   in
   let code_editor_window_focused = ref true in
   Lui_host.set_anchor_shift host (Ui.anchor_shift ui store);
-  Dom_ext.export_png_hook :=
-    (fun target ~transparent ->
-      let png_target =
-        (* PDF gained page-uuid scoping and multi-root selection first. PNG
-           keeps its previous page/first-block behavior until its renderer
-           grows the same target algebra. *)
-        match target with
-        | `Page | `Page_uuid _ | `Blocks [] -> `Page
-        | `Block uuid -> `Block uuid
-        | `Blocks (uuid :: _) -> `Block uuid
-      in
+  let render_png target ~transparent =
+    let png_target =
+      (* PDF gained page-uuid scoping and multi-root selection first. PNG
+         keeps its previous page/first-block behavior until its renderer
+         grows the same target algebra. *)
+      match target with
+      | `Page | `Page_uuid _ | `Blocks [] -> `Page
+      | `Block uuid -> `Block uuid
+      | `Blocks (uuid :: _) -> `Block uuid
+    in
+    Host_export_pdf.with_materialized_rows (fun () ->
       Host_webviews.with_passive_paints webviews (fun () ->
         Host_export_png.render
           { Host_export_png.store = store_of
           ; scale = (fun () -> !scale_cell)
           ; images
           ; live_rect = (fun id -> Lui_host.layout_rect host id) }
-          ~target:(png_target :> [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent ()));
+          ~target:(png_target :> [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent ())) in
   let render_pdf target ~page_size =
       Host_webviews.with_passive_paints webviews (fun () ->
         Host_export_pdf.render
@@ -2885,12 +2885,21 @@ let () =
           ~target
           ~page_size:(match page_size with Dom_ext.A4_pdf -> Host_export_pdf.A4 | Dom_ext.Letter_pdf -> Host_export_pdf.Letter)
           ()) in
+  let pending_png_export = Atomic.make None in
+  Dom_ext.request_png_export := (fun target ~transparent ~current ~complete ->
+    Atomic.set pending_png_export (Some (target, transparent, current, complete)));
   let pending_pdf_export = Atomic.make None in
   Dom_ext.request_pdf_export := (fun target ~page_size ~current ~complete ->
     Atomic.set pending_pdf_export (Some (target, page_size, current, complete)));
-  let service_pdf_export () =
+  let service_png_export () =
     (* UI input owns the application lock. Materializing outline rows for
-       PDF needs that lock, so the host runs the export after dispatch. *)
+       export needs that lock, so the host runs the export after dispatch. *)
+    Option.iter (fun (target, transparent, current, complete) ->
+      if Native_embed.with_entry_lock current then begin
+        let result = try Ok (render_png target ~transparent) with error -> Error error in
+        Host.enqueue (fun () -> complete result)
+      end) (Atomic.exchange pending_png_export None) in
+  let service_pdf_export () =
     Option.iter (fun (target, page_size, current, complete) ->
       if Native_embed.with_entry_lock current then begin
         let result = try Ok (render_pdf target ~page_size) with error -> Error error in
@@ -8193,6 +8202,7 @@ let () =
     (* platform_request envelopes the app emitted are serviced here. *)
     let requests_started = perf_s () in
     Host_requests.drain ();
+    service_png_export ();
     service_pdf_export ();
     Renderer_metrics.record_phase metrics Requests ((perf_s () -. requests_started) *. 1000.);
     let rev_now = Lui_store.revision store in
