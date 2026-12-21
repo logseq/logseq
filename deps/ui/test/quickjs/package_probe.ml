@@ -350,6 +350,21 @@ let run command_source read_source url_base =
   check "scan empty after uninstall" (Plugin_packages.scan () = []);
   check "plugin dir removed"
     (not (Sys.file_exists (Filename.concat (Plugin_packages.plugins_dir ()) "lifecycle-probe")));
+
+  (* uninstall must remove only the package symlink, never its target *)
+  let outside = Filename.concat (Sys.getenv "LOGSEQ_ROOT_DIR") "symlink-target" in
+  (try Unix.mkdir outside 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+  let kept = Filename.concat outside "keep.txt" in
+  write_file kept "keep";
+  let plugins_dir = Plugin_packages.plugins_dir () in
+  (try Unix.mkdir plugins_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+  let link = Filename.concat plugins_dir "symlink-probe" in
+  Unix.symlink outside link;
+  Plugin_packages.uninstall "symlink-probe";
+  check "uninstall preserves symlink target" (Sys.file_exists kept);
+  check "uninstall removes package symlink" (not (Sys.file_exists link));
+  Unix.unlink kept;
+  Unix.rmdir outside;
   Printf.printf "package probe ok\n%!"
 
 let () =

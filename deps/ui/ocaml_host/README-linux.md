@@ -9,6 +9,14 @@ Animated GIF playback uses the distribution's GdkPixbuf GIF loader
 (`libgdk-pixbuf-2.0-0` on Debian and Ubuntu). Without it, GIFs display
 their first frame.
 
+## Omarchy themes
+
+With the system appearance selected, the native app reads Omarchy's generated
+`~/.local/state/omarchy/current/theme/colors.toml` and follows live palette
+changes, including switches between two dark themes. A manually selected
+appearance or an installed custom theme takes precedence. If no usable
+palette is present, the app uses the desktop appearance reported by SDL.
+
 ## Pasting files
 
 In a block editor, paste a copied file from a Linux file manager and
@@ -90,3 +98,21 @@ options can change the applicable license. H.264 and AAC patent rights
 are a separate question and depend on the intended distribution and
 jurisdictions.
 [GStreamer licensing](https://gstreamer.freedesktop.org/documentation/frequently-asked-questions/licensing.html) · [FFmpeg legal](https://ffmpeg.org/legal.html)
+
+## Global Quick Capture
+
+Bind `/absolute/path/to/bin/LogseqNative --quick-capture` in your desktop's
+shortcut settings. The shortcut works while the main window is closed.
+The panel uses the last capture graph and keeps a separate draft per graph.
+Use **Add to today** to save to the journal. Closing the window keeps the draft.
+
+On Omarchy with Lua configuration, add the following to
+`~/.config/hypr/bindings.lua`. Adjust the bundle path and choose an unused
+shortcut. The window rule floats only the capture panel. Repeating the
+shortcut focuses the existing panel without submitting its contents.
+
+```lua
+o.window("LogseqQuickCapture", { float = true, center = true })
+o.bind("SUPER + SHIFT + L", "Logseq Quick Capture",
+  "omarchy-launch-or-focus LogseqQuickCapture -- ~/.local/opt/logseq-native/bin/LogseqNative --quick-capture")
+```
