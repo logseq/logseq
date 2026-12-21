@@ -6518,6 +6518,7 @@ let () =
     reveal_ax_node id;
     populate_rects ();
     let r = bounds id in
+    let r = if link then Text_engine.flow_press_rect text_engine ~rect_of:shifted_rect id r else r in
     let x = r.x +. r.w /. 2. and y = r.y +. r.h /. 2. in
     let path = hit_path ~spatial:(spatial_index ()) store rects ~x ~y in
     let target =
@@ -7157,9 +7158,9 @@ let () =
          | Lui_ax.Press when Host_platform.is_macos || Sys.win32 ->
            (match ax_edit_target node with
             | Some target -> enter_editor id target
-            | None when Sys.win32 && node.role = Link ->
+            | None when node.role = Link ->
               ignore (press_ax_node ~link:true ~bounds:visible_press_rect id)
-            | None -> ignore (press_ax_node ~link:(node.role = Link) id))
+            | None -> ignore (press_ax_node id))
          | Lui_ax.Press -> ignore (press_ax_node id)
          | Scroll_to_visible -> reveal id
          | Focus when node.state.focusable || Option.is_some (editor_block id) ->

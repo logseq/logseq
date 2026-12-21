@@ -159,6 +159,7 @@ val control_text_ops :
   color_of:(string -> Lui_scene.color option) ->
   int -> Lui_scene.rect -> Lui_scene.color -> string -> Lui_scene.op list
 val shaped_flow : t -> int -> float -> (flow_body * Lui_text.layout) option
+val flow_press_rect : t -> rect_of:(int -> Lui_scene.rect) -> int -> Lui_scene.rect -> Lui_scene.rect
 val flow_hit_filter : t -> int -> Lui_scene.rect -> x:float -> y:float -> (int -> bool) option
 val flow_surface : t -> int -> Lui_scene.rect -> flow_surface option
 val text_layout : ?display_only:bool -> t -> int -> Lui_scene.rect -> string -> Lui_text.layout * float * float

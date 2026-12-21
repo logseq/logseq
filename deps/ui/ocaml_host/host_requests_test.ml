@@ -186,6 +186,26 @@ let () =
   let link = List.assoc 3 flow.flow_rects in
   check "A prefix shares the first baseline of a wrapped link"
     (abs_float (label.y -. link.y) < 0.01 && label.h < link.h);
+  List.iter (Lui_store.apply_op store)
+    [ SetProp (2, TextValue, StringValue "a long prefix before the link ")
+    ; SetProp (3, StyleClass, StringValue "page-ref")
+    ; SetProp (4, TextValue, StringValue "one two") ];
+  let wide = Option.get (Text_engine.text_flow engine 1 1000.) in
+  let width = (List.assoc 2 wide.flow_rects).w +. (List.assoc 3 wide.flow_rects).w *. 0.65 in
+  let flow = Option.get (Text_engine.text_flow engine 1 width) in
+  let root = Lui_scene.{ x = 0.; y = 0.; w = width; h = flow.flow_height } in
+  let wrapped = List.assoc 3 flow.flow_rects in
+  let misses (r : Lui_scene.rect) =
+    let outside = Option.get (Text_engine.flow_hit_filter engine 1 root
+      ~x:(r.x +. r.w /. 2.) ~y:(r.y +. r.h /. 2.)) in
+    outside 3 in
+  check "The bounding center between two short link fragments misses both" (misses wrapped);
+  let press = Text_engine.flow_press_rect engine ~rect_of:(fun _ -> root) 3 in
+  check "Accessibility activation hits a visible link fragment" (not (misses (press wrapped)));
+  let bottom = { wrapped with y = wrapped.y +. wrapped.h /. 2.; h = wrapped.h /. 2. } in
+  check "A clipped first row leaves the second link fragment accessible"
+    (not (misses (press bottom)));
+  Lui_store.apply_op store (SetProp (2, TextValue, StringValue prefix));
   let suffix = ": Navigating left in a link pasted into the modal moves the cursor" in
   List.iter (Lui_store.apply_op store)
     [ SetProp (3, StyleClass, StringValue "page-ref")
