@@ -67,7 +67,8 @@
                                                                        :encrypted-private-key "enc"}))
                                index/<create-graph! (fn [& args]
                                                       (swap! d1-runs conj args)
-                                                      (p/resolved true))]
+                                                      (p/resolved {:graph-id "created" :graph-e2ee? true
+                                                                   :graph-ready-for-use? true}))]
                  (p/let [resp (index-handler/handle {:db :db
                                                      :env #js {}
                                                      :request request
@@ -153,7 +154,8 @@
                                                           (p/resolved nil))
                                index/<create-graph! (fn [& _]
                                                       (swap! index-upsert-calls* inc)
-                                                      (p/resolved true))]
+                                                      (p/resolved {:graph-id "created" :graph-e2ee? false
+                                                                   :graph-ready-for-use? true}))]
                  (p/let [resp (index-handler/handle {:db :db
                                                      :env #js {}
                                                      :request request
@@ -185,7 +187,8 @@
                                                           (p/resolved nil))
                                index/<create-graph! (fn [& _]
                                                       (swap! index-upsert-calls* inc)
-                                                      (p/resolved true))]
+                                                      (p/resolved {:graph-id "created" :graph-e2ee? false
+                                                                   :graph-ready-for-use? true}))]
                  (p/let [resp (index-handler/handle {:db :db
                                                      :env #js {}
                                                      :request request
