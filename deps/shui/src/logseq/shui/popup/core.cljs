@@ -492,11 +492,13 @@
   content runs out, as `:make-room?` popups do: for a popup that makes its own
   room, instead of `:make-room?`. Eases out over `room-scroll-ms`, or goes at
   once with reduced motion. After each step it calls `on-step`, then has the
-  open popups place themselves, so a popup following the content keeps up
-  within the frame. It holds the room until it gets there; afterwards the
-  room goes only as the boundary scrolls back (`trim-room!`), so the content
-  stays where it was taken. Starting another on the same boundary stops this
-  one where it is. Returns a fn that stops it."
+  open popups place themselves: they measure their room within the frame,
+  and move when React next renders them (a frame later here, as
+  `ReactDOM.flushSync` is not the app root's). It holds the room until it
+  gets there; afterwards the room goes only as the boundary scrolls back
+  (`trim-room!`), so the content stays where it was taken. Starting another
+  on the same boundary stops this one where it is. Returns a fn that stops
+  it."
   [^js boundary delta on-step]
   (some-> (.get *room-scrolls boundary) (apply []))
   (let [from (.-scrollTop boundary)
