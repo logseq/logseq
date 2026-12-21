@@ -101,6 +101,7 @@ val block_identity : Model.block -> string
 val key : row -> string
 val same_row : row -> row -> bool
 val embedded_scope : scope:string -> Model.block -> string
+val displayed_block : scope:string -> Model.block -> string * Model.block
 val find_path :
   children_of:(Model.block -> Model.block list) ->
   scope:string -> uuid:string -> section list -> ancestor list option

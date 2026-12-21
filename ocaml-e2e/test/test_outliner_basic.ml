@@ -781,6 +781,89 @@ let () =
     Fest.deep_equal blocks before_blocks Fest.expect;
     Fixtures.validate_graph env)
 
+let append_parent env title =
+  let* page = Page.get_page_name env in
+  let* block = Api.ls_api_call env "editor.appendBlockInPage"
+      [| Api.str page; Api.str title |] in
+  Js.Promise.resolve (Option.get (Api.get_string block "uuid"))
+
+let add_child env uuid title =
+  let* block = Api.ls_api_call env "editor.insertBlock"
+      [| Api.str uuid; Api.str title; Api.obj ["sibling", Api.bool false] |] in
+  Js.Promise.resolve (Option.get (Api.get_string block "uuid"))
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "child-guide-preserves-bullet-zoom-targets" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let check_target uuid =
+      let* _ = add_child env uuid "Nested" in
+      let* _ = Pw.wait_for env ("[data-guide-owner='" ^ uuid ^ "']") in
+      let* (clear : bool) = Pw.eval_js_arg env {|
+        id => {
+          const dot = document.getElementById('dot-' + id);
+          const rect = dot.getBoundingClientRect();
+          const guide = document.querySelector('[data-guide-owner="' + id + '"]');
+          return Math.abs(guide.getBoundingClientRect().top - rect.bottom) < 1 &&
+            [rect.y + rect.height / 2, rect.bottom - 1].every(y =>
+              dot.contains(document.elementFromPoint(rect.x + rect.width / 2, y)));
+        }
+      |} uuid in
+      Fest.deep_equal clear true Fest.expect;
+      Js.Promise.resolve ()
+    in
+    let* first = append_parent env "# First heading" in
+    let* () = check_target first in
+    let* second = append_parent env "## Second heading" in
+    let* () = check_target second in
+    let* numbered = append_parent env "" in
+    let* () = Pw.click env ("#block-content-" ^ numbered) in
+    let* () = Util.wait_editor_visible env in
+    let* () = Util.press_seq ~delay:20. env "1. Numbered item" in
+    let* _ = Assert.is_visible env ("#dot-" ^ numbered ^ ".as-order-list") in
+    let* () = Util.exit_edit env in
+    let* () = check_target numbered in
+    let* () = Pw.click env ("#dot-" ^ first) in
+    let* hash = current_location_hash env in
+    Fest.deep_equal (Js.String.includes ~search:first hash) true Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "child-guide-toggles-displayed-embed" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* source = append_parent env "Embed source" in
+    let* _ = add_child env source "Source child" in
+    let* parent = append_parent env "Host" in
+    let* host = add_child env parent "" in
+    let* () = Pw.click env ("#block-content-" ^ host) in
+    let* () = Util.wait_editor_visible env in
+    let* _ = Pw.eval_js_arg env {|
+      async uuid => {
+        const graph = (await logseq.api.get_current_graph()).url;
+        const data = new DataTransfer();
+        data.setData('text/plain', '[[' + uuid + ']]');
+        data.setData('application/logseq', '{:graph ' + JSON.stringify(graph) +
+          ' :embed-block? true :blocks [{:block/uuid #uuid "' + uuid + '"}]}');
+        document.activeElement.dispatchEvent(new ClipboardEvent('paste',
+          {clipboardData: data, bubbles: true, cancelable: true}));
+      }
+    |} source in
+    let embed = ".ls-block[data-embed]" in
+    let* _ = Pw.wait_for env embed in
+    let* () = K.esc env in
+    let* link = Pw.attr env embed "data-originalblockid" in
+    let* () = Pw.click env (embed ^ " .block-control") in
+    let* _ = Assert.is_visible env (embed ^ " .bullet-closed") in
+    let guide = Pw.q env ("[data-guide-owner='" ^ parent ^ "']") in
+    let* () = Pw.click_l (Playwright.locator_first guide) in
+    let* _ = Assert.is_visible env (block_q "Source child" ^ "[data-level='2']") in
+    let* saved = Api.ls_api_call env "editor.getBlock" [| Api.str (Option.get link) |] in
+    Fest.deep_equal (Api.get_bool saved "collapsed?") (Some false) Fest.expect;
+    Fixtures.validate_graph env)
+
 let () =
   if Util.is_main "test_outliner_basic.js" then
   Fest.Promise.test "child-guide-toggles-descendants-only" (fun () ->
