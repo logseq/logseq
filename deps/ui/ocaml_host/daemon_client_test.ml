@@ -76,6 +76,14 @@ let check_asset_restore () =
     Unix.rmdir root) (fun () ->
     assert (Graph_assets.backup root = []);
     List.iter (fun path -> Graph_assets.restore root path payload) paths;
+    Graph_assets.validate_paths root paths;
+    let case_insensitive = Sys.file_exists (Filename.concat root "A") in
+    let rejected paths =
+      try Graph_assets.validate_paths root paths; false
+      with Unix.Unix_error (Unix.EEXIST, _, _) -> true in
+    assert (rejected ["x/item"; "x/ITEM"] = case_insensitive);
+    assert (rejected ["x"; "X/item"] = case_insensitive);
+    assert (rejected ["x"; "x/item"]);
     (match Graph_assets.restore root (List.hd paths) "replacement" with
      | exception Sys_error _ -> ()
      | () -> failwith "restore overwrote a file");

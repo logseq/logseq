@@ -607,6 +607,7 @@ let restore_with_assets repo ~database ~read assets =
   (* Validate the full destination tree before creating a graph. *)
   let* () = Js.Promise.resolve () in
   validate_asset_restore assets;
+  let* () = Asset_store.validate_restore_paths ~repo (List.map fst assets) in
   let* sqlite = database () in
   let* () = import_sqlite_binary repo sqlite in
   let rec copy copied failed = function

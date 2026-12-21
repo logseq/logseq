@@ -76,6 +76,17 @@ let read_asset ~repo ~name =
     Js.Promise.resolve (Bytes.unsafe_of_string data)
   with Sys_error _ | Invalid_argument _ as exn -> Js.Promise.reject exn
 
+let validate_restore_paths ~repo:_ paths =
+  let promise, resolve, reject = Js.Promise.pending () in
+  ignore (Thread.create (fun () ->
+      let result = try
+        let root = graphs_dir () in
+        Daemon_client.mkdir_p root;
+        Ok (Graph_assets.validate_paths root paths)
+      with error -> Error error in
+      Host.enqueue (fun () -> match result with Ok () -> resolve () | Error e -> reject e)) ());
+  promise
+
 let backup_entries ~repo =
   let promise, resolve, reject = Js.Promise.pending () in
   ignore (Thread.create (fun () ->

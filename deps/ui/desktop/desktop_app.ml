@@ -55,10 +55,10 @@ let queue_event payload = with_events (fun () ->
     stream_error := Some "Native database event queue exceeded its limit"
   else (Queue.add payload events; event_bytes := !event_bytes + String.length payload))
 
-let connection ?(stream = false) port path method_ body =
+let connection ?(wait_for_result = false) port path method_ body =
   let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.set_close_on_exec fd;
-  if not stream then Unix.setsockopt_float fd Unix.SO_RCVTIMEO 60.;
+  if not wait_for_result then Unix.setsockopt_float fd Unix.SO_RCVTIMEO 60.;
   Unix.setsockopt_float fd Unix.SO_SNDTIMEO 15.;
   try
     Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
@@ -96,8 +96,8 @@ let body ~limit input chunked =
     read ());
   Buffer.contents buffer
 
-let request ?(limit = 16_777_216) port path method_ payload =
-  let input, output, status, chunked = connection port path method_ payload in
+let request ?wait_for_result ?(limit = 16_777_216) port path method_ payload =
+  let input, output, status, chunked = connection ?wait_for_result port path method_ payload in
   Fun.protect ~finally:(fun () -> close_in_noerr input; close_out_noerr output) (fun () ->
     let result = body ~limit input chunked in
     if status < 200 || status >= 300 then failwith ("Native worker HTTP " ^ string_of_int status ^ ": " ^ result);
@@ -120,7 +120,7 @@ let remember_request id target =
 let start_events worker =
   ignore (Thread.create (fun () ->
     try
-      let input, output, status, _ = connection ~stream:true worker.port "/v1/events" "GET" "" in
+      let input, output, status, _ = connection ~wait_for_result:true worker.port "/v1/events" "GET" "" in
       Fun.protect ~finally:(fun () -> close_in_noerr input; close_out_noerr output) (fun () ->
         if status <> 200 then failwith "Native event stream was refused";
         while true do
@@ -321,7 +321,10 @@ let invoke encoded =
         let limit = if String.starts_with ~prefix:"thread-api/export-" method_
                        || method_ = "thread-api/build-publishing-html"
           then Sys.max_string_length else 16_777_216 in
-        request ~limit worker.port ("/v1/invoke?method=" ^ url_encode method_) "POST" args_transit in
+        (* Folder progress and lazy reads use the event stream. The result
+           connection stays idle until the worker finishes or is cancelled. *)
+        let wait_for_result = snapshot_import || method_ = "thread-api/import-file-graph" in
+        request ~wait_for_result ~limit worker.port ("/v1/invoke?method=" ^ url_encode method_) "POST" args_transit in
       if snapshot_import || method_ = "thread-api/unsafe-unlink-db" then
         Fun.protect ~finally:(fun () -> release_import repo) run
       else run ()
@@ -357,6 +360,12 @@ let graph_assets encoded =
     then failwith "No attached native graph";
     Filename.concat (graph_path repo) "assets" in
   match Transit.of_string encoded with
+  | Wire.Array [Wire.String _; Wire.Array paths] ->
+      mkdir (graphs ());
+      Graph_assets.validate_paths (graphs ()) (List.map (function
+          | Wire.String path -> path
+          | _ -> invalid_arg "Expected an asset path") paths);
+      nil_transit
   | Wire.Array [Wire.String repo] ->
       Graph_assets.backup (dir repo)
       |> List.map (fun (name, data) -> Wire.Array [Wire.String name; Wire.Binary data])
