@@ -346,10 +346,12 @@ let header (ms : Model.t Signal.signal) =
     ~main:`space_between ~cross:`center
     ~height:48 ~min_height:48
     ~data_attrs:[ ("style", "line-height:1;white-space:nowrap") ]
-    [ (* the menu/search controls live in the fixed leading_overlay so
-         they never move while the sidebar animates (cljs keeps them in
-         its full-width header); this spacer reserves their 80x48 box *)
-      spacer ~key:"head-leading" ~width:80 ~height:48 ~min_height:48 []
+    [ (* A docked sidebar already contains the fixed menu/search overlay. *)
+      Ui_parts.int_prop Lui_protocol.WidthValue
+        ~value:(reactive (fun (m : Model.t) viewport ->
+          if Sidebar_state.left_docked m.left_sidebar_open viewport then 0 else 80)
+          ms (Signal.value (Sidebar_state.ensure ms).Sidebar_state.viewport_w))
+        (spacer ~key:"head-leading" ~height:48 ~min_height:48 [])
     ; Ui_components.with_props [ Ui_components.Prop.padding_right 6 ]
       (row ~key:"head-r" ~grow:1. ~min_width:0 ~main:`space_between ~cross:`center
         ~gap:8 ~style_class:"r"
