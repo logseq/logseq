@@ -226,13 +226,19 @@ let config_schema_rules =
        ; ("prettify-url?", is_bool) ],
      "a valid quick-capture-options map") ]
 
+let non_empty_array values =
+  match values with
+  | [] -> None
+  | _ -> Some (Wire.Array values)
+
 let filter_map_entries key_pred value_pred entries =
-  List.filter (fun (key, value) -> key_pred key && value_pred value) entries
+  match List.filter (fun (key, value) -> key_pred key && value_pred value) entries with
+  | [] -> None
+  | entries -> Some (Wire.Map entries)
 
 let sanitize_string_or_string_vector = function
   | Wire.String _ as value -> Some value
-  | Wire.Array values ->
-      Some (Wire.Array (List.filter is_string values))
+  | Wire.Array values -> non_empty_array (List.filter is_string values)
   | _ -> None
 
 let sanitize_optional_entry entries_spec (key, value) =
@@ -247,9 +253,11 @@ let sanitize_optional_entry entries_spec (key, value) =
                Option.map (fun value -> key, value)
                  (sanitize_string_or_string_vector value)
            | "journals", Wire.Array rows ->
-               Some (key, Wire.Array (List.filter is_map rows))
+               Option.map (fun value -> key, value)
+                 (non_empty_array (List.filter is_map rows))
            | "gestures/disabled-in-block-with-tags", Wire.Array values ->
-               Some (key, Wire.Array (List.filter is_string values))
+               Option.map (fun value -> key, value)
+                 (non_empty_array (List.filter is_string values))
            | _ -> None))
   | _ -> Some (key, value)
 
@@ -261,15 +269,15 @@ let sanitize_optional_map entries_spec entries =
 let sanitize_schema_value name value =
   match name, value with
   | "commands", Wire.Array rows ->
-      Some (Wire.Array (List.filter command_tuple rows))
+      non_empty_array (List.filter command_tuple rows)
   | "shortcuts", Wire.Map entries ->
-      Some (Wire.Map (filter_map_entries is_keyword string_or_false_or_string_vector entries))
+      filter_map_entries is_keyword string_or_false_or_string_vector entries
   | "query/views", Wire.Map entries ->
-      Some (Wire.Map (filter_map_entries is_keyword sequential_or_symbol entries))
+      filter_map_entries is_keyword sequential_or_symbol entries
   | "query/result-transforms", Wire.Map entries ->
-      Some (Wire.Map (filter_map_entries is_keyword sequential_or_symbol entries))
+      filter_map_entries is_keyword sequential_or_symbol entries
   | "macros", Wire.Map entries ->
-      Some (Wire.Map (filter_map_entries string_keyword_or_symbol is_string entries))
+      filter_map_entries string_keyword_or_symbol is_string entries
   | "default-home", Wire.Map entries ->
       sanitize_optional_map
         [ ("page", is_string); ("sidebar", string_or_string_vector) ]

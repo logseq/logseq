@@ -3596,7 +3596,7 @@ let run_views ~registry ~profile ~finish =
       previous_send action);
     let configs =
       [ "malformed-config-fixture", "[:invalid-config]"
-      ; "invalid-schema-config-fixture", "{:start-of-week 99 :ui/show-brackets? \"false\" :ui/enable-tooltip? false :commands [[\"good\" \"echo\"] [1 \"bad\"]] :macros {cm-symbol \"x\"} :query/result-transforms {:plain sort-by} :default-home {:page \"Home\" :sidebar [\"Valid\" 42]}}"
+      ; "invalid-schema-config-fixture", "{:start-of-week 99 :ui/show-brackets? \"false\" :ui/enable-tooltip? false :commands [[\"good\" \"echo\"] [1 \"bad\"]] :macros {cm-symbol \"x\"} :query/result-transforms {:plain sort-by} :default-queries {:journals [\"bad\"]} :default-home {:page \"Home\" :sidebar [\"Valid\" 42]}}"
       ; "calendar-config-fixture", "{:start-of-week 0}" ]
     in
     Sdk_config.published_config:=None;
@@ -3631,11 +3631,19 @@ let run_views ~registry ~profile ~finish =
               | Some transforms -> Wire.get transforms "plain"=Some (Wire.Symbol "sort-by")
               | None -> false)
         in
+        let default_queries_survive =
+          match Wire.get sanitized "default-queries" with
+          | Some queries -> (
+              match Wire.get queries "journals" with
+              | Some (Wire.Array (_ :: _)) -> true
+              | _ -> false)
+          | None -> false
+        in
         check "Invalid graph config entries are ignored without hiding valid entries"
           (Wire.get sanitized "start-of-week"=None
            && Wire.get sanitized "ui/show-brackets?"=None
            && Wire.get sanitized "ui/enable-tooltip?"=Some (Wire.Bool false)
-           && nested_values_preserved);
+           && nested_values_preserved && default_queries_survive);
         ignore (open_case "calendar-config-fixture" (fun config ->
           check "Graph opening loads its own calendar configuration"
             (Wire.get config "start-of-week"=Some (Wire.Int 0));
