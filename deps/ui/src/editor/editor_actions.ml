@@ -1221,8 +1221,8 @@ let optimistic_structure_edit ?owner ?(before_publish = fun () -> ()) transform 
 
 (* The worker knows the graph hierarchy, not the UI's focused root. *)
 let within_focused_root ~outdent uuid =
-  match Runtime.route () with
-  | Model.Block_zoom root ->
+  match focused_outliner_root (S.interaction_scope ()) with
+  | Some root ->
       uuid <> root
       && (not outdent
           || match S.find_parent uuid with
@@ -4384,11 +4384,10 @@ let move_boundary ~horizontal ~up ~caret origin =
   | `Control (owner, id) -> adjacent owner (function N.Control c -> c.id = id | _ -> false)
   | `Page owner -> Option.bind (N.edge owner ~up) visit
   | `Block (scope, uuid) ->
-      match S.block_source scope with
-      | Some {source_kind = S.Field_editor; _} ->
-          Option.bind (N.field_owner scope) (fun owner ->
-            adjacent owner (function N.Field f -> f.scope = scope && f.uuid = uuid | _ -> false))
-      | _ ->
+      match N.field_owner scope with
+      | Some owner ->
+          adjacent owner (function N.Field f -> f.scope = scope && f.uuid = uuid | _ -> false)
+      | None ->
           match if up then None else N.edge (Jump_state.owner ~scope ~container:uuid) ~up with
           | Some stop -> visit stop
           | None -> neighbor ~scope uuid

@@ -895,6 +895,9 @@ let text_outline ctx row =
   in
   List.rev (List.fold_left (walk 0) [] (D.text_value_blocks (D.row_value row)))
 
+let text_outline_enabled ctx ident =
+  not ctx.class_schema && ident <> "logseq.property/default-value"
+
 let navigation_stops ctx row =
   let open Property_navigation in
   let ident = Option.get (D.row_ident row) in
@@ -906,7 +909,8 @@ let navigation_stops ctx row =
     match text_outline ctx row with
     | [] -> control (D.value_empty_p (D.row_value row))
     | values -> List.map (fun (owner, uuid, _, _) ->
-        Field {scope = text_editor_scope owner ident; uuid}) values
+        let scope = text_editor_scope (if text_outline_enabled ctx ident then ctx else owner) ident in
+        Field {scope; uuid}) values
   else control (ty = "number" && not many)
 
 let editable_press ~scope detail =
@@ -924,12 +928,13 @@ let editable_press ~scope detail =
          | None -> true)
   | None -> true
 
-let text_edit_cell ?(jump_target = true) ?(compact = false) ?successor_scope ?focused_root ctx row : t =
+let text_edit_cell ?(jump_target = true) ?(compact = false) ?outline_scope ctx row : t =
  Lui_elements.scoped (fun context ->
   Editor_state.ensure context;
   let ident = Option.get (D.row_ident row) in
-  let scope = text_editor_scope ctx ident in
-  Property_navigation.register_field context.ui_scope scope ctx.jump_owner;
+  let scope = Option.value outline_scope ~default:(text_editor_scope ctx ident) in
+  if Option.is_none outline_scope then
+    Property_navigation.register_field context.ui_scope scope ctx.jump_owner;
   let value = D.row_value row in
   let initial = match D.row_effective_value row with
     | W.String s -> s
@@ -945,10 +950,10 @@ let text_edit_cell ?(jump_target = true) ?(compact = false) ?successor_scope ?fo
        Signal.on_dispose context.Lui_ui.ui_scope
          (Editor_state.on_committed_title source_uuid (fun title ->
             latest_block := {!latest_block with Model.block_title = title}));
-       Signal.on_dispose context.Lui_ui.ui_scope
-         (Editor_state.register_block_source ~scope ~kind:Editor_state.Field_editor
-            ?successor_scope ?focused_root
-            (fun () -> [!latest_block]));
+       if Option.is_none outline_scope then
+         Signal.on_dispose context.Lui_ui.ui_scope
+           (Editor_state.register_block_source ~scope ~kind:Editor_state.Field_editor
+              (fun () -> [!latest_block]));
        latest_block) uuid
   in
   let creating = ref false in
@@ -2490,25 +2495,40 @@ let rec view ?bind_edit ?panel_active ?(jump_target = true) ?(positioned = false
 and many_text_values_view ~jump_target ~panel_indent ctx row : t =
   match text_outline ctx row with
   | [] -> text_edit_cell ~jump_target ctx (D.row_with_value row W.Nil)
-  | values ->
+  | ((_, first_uuid, _, _) :: _ as values) -> Lui_elements.scoped (fun context ->
+      Editor_state.ensure context;
       let ident = Option.get (D.row_ident row) in
-      (* Schema descriptions and configured defaults expose only the root.
-         Splitting there would hide the suffix in an unrendered child. *)
-      let successor_scope =
-        if ctx.class_schema || ident = "logseq.property/default-value" then None
-        else Some (fun uuid -> text_editor_scope (occurrence ctx uuid) ident) in
+      (* Schema descriptions and configured defaults expose only the root. *)
+      let outline_scope =
+        if not (text_outline_enabled ctx ident) then None
+        else (
+          let scope = text_editor_scope ctx ident in
+          let roots = D.text_value_blocks (D.row_value row) in
+          let blocks = ref (List.map (fun (_, value) -> Decode.block_of_wire value) roots) in
+          (* A committed edit can precede the property panel refresh. Keep
+             subsequent commands on the same title as the rendered cell. *)
+          List.iter (fun (_, uuid, _, _) ->
+            Signal.on_dispose context.ui_scope
+              (Editor_state.on_committed_title uuid (fun title ->
+                let rec update (b : Model.block) =
+                  if b.block_uuid = Some uuid then {b with block_title = title}
+                  else {b with block_children = List.map update b.block_children} in
+                blocks := List.map update !blocks))) values;
+          let focused_root = if D.row_many row then None else Some first_uuid in
+          Property_navigation.register_field context.ui_scope scope ctx.jump_owner;
+          Signal.on_dispose context.ui_scope
+            (Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+               ~successor_scope:(fun _ -> scope) ?focused_root (fun () -> !blocks));
+          Some scope) in
       let render (owner, uuid, value, depth) =
-        (* A single text value is the root of its own outline. Multiple
-           values and ordinary descendants can have siblings. *)
-        let focused_root =
-          if depth = 0 && not (D.row_many row) then Some uuid else None in
-        let cell = block_value_wrap ~panel_indent
-            (text_edit_cell ~jump_target ?successor_scope ?focused_root owner (D.row_with_value row value)) in
+        let block = Option.map (fun scope -> scope, uuid) outline_scope in
+        let cell = block_value_wrap ~panel_indent ?block
+            (text_edit_cell ~jump_target ?outline_scope owner (D.row_with_value row value)) in
         if depth = 0 then cell
         else column ~margin_left:(depth * 30) ~min_width:0 [cell] in
       match values with
       | [single] -> render single
-      | _ -> column ~gap:0 ~grow:1. ~min_width:0 (List.map render values)
+      | _ -> column ~gap:0 ~grow:1. ~min_width:0 (List.map render values))
 
 (* Master renders many-valued text properties as one inline, comma-separated
    table cell. The full vertical block editors live in the cell editor popup;
@@ -2646,12 +2666,21 @@ and icon_view ?(jump_target = true) ctx row : t =
    control-wrap (hidden fold arrow + bullet) + a non-flex content wrap
    so inline values (links) keep inline layout and line-box height.
    In panels, the nested block hangs 20px left under the bullet column. *)
-and block_value_wrap ?(panel_indent = false) (inner : t) : t =
+and block_value_wrap ?(panel_indent = false) ?block (inner : t) : t =
+  let attrs = match block with
+    | None -> []
+    | Some (scope, uuid) -> ["data-cid", scope; "data-blockid", uuid] in
+  let row_class selection = match block with
+    | Some (scope, uuid) when Editor_state.is_selected_in_view ~scope uuid selection ->
+        "selected ls-block"
+    | _ -> "ls-block" in
   Ui_components.with_props
     [ Ui_components.Prop.font_weight 400 ]
   (Lui_elements.column ~min_width:0 ~grow:1. ~padding_vertical:2
     ~style_class:"property-block-container content"
-    [ Lui_elements.column ~min_width:0 ~grow:1. ~style_class:"ls-block"
+    [ Ui_parts.string_prop Lui_protocol.StyleClass
+        ~value:(reactive row_class (Editor_state.selection_sig ()))
+        (Lui_elements.column ~min_width:0 ~grow:1. ~data_attrs:attrs
         ~transition:Ui_components.block_transition
         [ Lui_elements.row ~gap:4 ~cross:`start ~grow:1.0 ~min_width:0
             ~style_class:"block-main-container"
@@ -2671,7 +2700,7 @@ and block_value_wrap ?(panel_indent = false) (inner : t) : t =
                           ~main:`center ~cross:`center ~style_class:"bullet-container"
                           [ Ui_components.block_bullet ~font_size:14. () ]) ] ])
             ; Lui_elements.column ~grow:1.0 ~min_width:0
-                [ inner ] ] ] ])
+                [ inner ] ] ]) ])
 
 and url_view ~jump_target ~panel_indent ctx row : t =
   let value = D.row_value row in

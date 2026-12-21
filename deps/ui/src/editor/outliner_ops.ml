@@ -2248,7 +2248,8 @@ let block_for_editor_resync (context : Model.t) (e : S.editing) =
          the pre-save title when autosave advances the editor's base. *)
       fetch_block_by_uuid repo e.uuid
   | scope, Some repo
-    when Option.exists (fun source -> source.S.source_kind = S.Field_editor)
+    when Option.is_some (Property_navigation.field_owner scope)
+         || Option.exists (fun source -> source.S.source_kind = S.Field_editor)
            (S.block_source scope) ->
       (* Field-editor snapshots are presentation data, not a live canonical
          block source. A filtered table row can even disappear while its
