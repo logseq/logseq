@@ -63,9 +63,8 @@ let reference_brackets =
 
 let show_brackets model =
   match Wire.get model.Model.graph_config "ui/show-brackets?" with
-  | None -> true
   | Some (Wire.Bool show) -> show
-  | Some _ -> invalid_arg "Expected boolean graph config: ui/show-brackets?"
+  | _ -> true
 
 let bracket_if_shown model_source bracket =
   if_ ~test:(reactive

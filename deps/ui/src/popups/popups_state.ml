@@ -572,22 +572,30 @@ let configured_slash_items () =
   let optional_text = function
     | None | Some Wire.Nil -> None
     | Some (Wire.String text) | Some (Wire.Keyword text) -> Some text
-    | _ -> invalid_arg "Slash command metadata must be text" in
+    | _ -> None
+  in
   match Wire.get (Runtime.model ()).Model.graph_config "commands" with
   | None | Some Wire.Nil -> []
   | Some (Wire.Array rows) ->
-      List.mapi (fun index -> function
-        | Wire.Array (Wire.String label :: output :: rest) when List.length rest <= 3 ->
-            let doc = optional_text (List.nth_opt rest 0) in
-            let icon = match List.nth_opt rest 1 with
-              | Some (Wire.Map _ as options) -> optional_text (Wire.get options "icon")
-              | icon -> optional_text icon in
-            let group = optional_text (List.nth_opt rest 2) in
-            mk_item ~key:("configured:" ^ string_of_int index) ~label ?icon ?group
-              ~desc:(match doc with Some text -> Desc_custom text | None -> Desc_none)
-              (Configured output)
-        | _ -> invalid_arg "Slash command must be [label output doc? icon? group?]") rows
-  | _ -> invalid_arg "Configured commands must be a vector"
+      List.filter_map
+        (fun (index, row) ->
+           match row with
+           | Wire.Array (Wire.String label :: output :: rest)
+             when List.length rest <= 3 ->
+               let doc = optional_text (List.nth_opt rest 0) in
+               let icon =
+                 match List.nth_opt rest 1 with
+                 | Some (Wire.Map _ as options) -> optional_text (Wire.get options "icon")
+                 | icon -> optional_text icon
+               in
+               let group = optional_text (List.nth_opt rest 2) in
+               Some
+                 (mk_item ~key:("configured:" ^ string_of_int index) ~label ?icon ?group
+                    ~desc:(match doc with Some text -> Desc_custom text | None -> Desc_none)
+                    (Configured output))
+           | _ -> None)
+        (List.mapi (fun index row -> index, row) rows)
+  | _ -> []
 
 let slash_value_label translate value =
   let title = Properties_data.ref_title value in

@@ -247,14 +247,11 @@ let show_brackets_rendering ~registry ~profile =
         (is_page_alias "Atlas alias" && is_page_alias "UUID alias");
       check "Show brackets on retains reference link identities"
         (reference_link_ids () = link_ids);
-      check "Show brackets rejects a non-boolean graph setting"
-        (try
-           ignore (Lui_app.send session.S.app
-             (Action.Graph_config_loaded
-               (repo, Wire.Map [Wire.kw "ui/show-brackets?", Wire.String "false"])));
-           S.flush session;
-           false
-         with Invalid_argument _ -> true))
+      ignore (Lui_app.send session.S.app
+        (Action.Graph_config_loaded
+          (repo, Wire.Map [Wire.kw "ui/show-brackets?", Wire.String "false"])));
+      S.flush session;
+      check_brackets 12 "Show brackets ignores a non-boolean graph setting")
 
 let settings_config ~registry ~profile ~finish =
   let previous_settings = !Settings_state.st and previous_model = !Runtime.read_model
@@ -3589,33 +3586,136 @@ let run_views ~registry ~profile ~finish =
     Runtime.worker:=previous_worker;Runtime.read_model:=previous_model
   in
   let config_boot_check done_ =
-    let previous_worker = !Runtime.worker and previous_published = !Sdk_config.published_config in
-    let requests=ref [] in
+    let previous_worker = !Runtime.worker and previous_published = !Sdk_config.published_config
+    and previous_send = !Runtime.app_send in
+    let requests=ref [] and error_toasts=ref 0 in
+    Runtime.app_send:=(fun action ->
+      (match action with
+       | Action.Toast_push {Model.toast_kind="error";_} -> incr error_toasts
+       | _ -> ());
+      previous_send action);
+    let configs =
+      [ "malformed-config-fixture", "[:invalid-config]"
+      ; "invalid-schema-config-fixture", "{:start-of-week 99 :ui/show-brackets? \"false\" :ui/enable-tooltip? false :commands [[\"good\" \"echo\"] [1 \"bad\"]] :macros {cm-symbol \"x\"} :query/result-transforms {:plain sort-by} :default-queries {:journals [\"bad\"]} :default-home {:page \"Home\" :sidebar [\"Valid\" 42]}}"
+      ; "calendar-config-fixture", "{:start-of-week 0}" ]
+    in
     Sdk_config.published_config:=None;
     Runtime.worker:=Some {Worker_client.invoke_fn=(fun method_ args ->
       requests:=(method_,args)::!requests;
-      Js.Promise.resolve (match method_ with
-        | "thread-api/get-file-content" -> Wire.String "{:start-of-week 0}"
-        | "thread-api/create-or-open-db" -> Wire.Map [Wire.kw "schema",Wire.Map []]
+      Js.Promise.resolve (match method_,args with
+        | "thread-api/get-file-content",[Wire.String repo;Wire.String "logseq/config.edn"] ->
+            Wire.String (List.assoc repo configs)
+        | "thread-api/create-or-open-db",_ -> Wire.Map [Wire.kw "schema",Wire.Map []]
         | _ -> failwith ("Unexpected config boot request: " ^ method_)));
       on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
-    ignore (Js.Promise.then_ (fun config ->
-      check "Graph opening loads its own calendar configuration"
-        (Wire.get config "start-of-week"=Some (Wire.Int 0));
-      check "Graph config is read from the opened repo"
-        (List.exists (fun (name,args) -> name="thread-api/get-file-content"
-          && args=[Wire.String "calendar-config-fixture";Wire.String "logseq/config.edn"]) !requests);
-      Runtime.worker:=previous_worker;Sdk_config.published_config:=previous_published;
-      done_ ();Js.Promise.resolve ()) (Graph.open_graph "calendar-config-fixture"))
+    let open_case repo next =
+      Js.Promise.then_ next (Graph.open_graph repo)
+    in
+    ignore (Js.Promise.then_ (fun malformed ->
+      check "A malformed graph config does not prevent graph startup"
+        (Wire.get malformed "start-of-week"=None);
+      check "A malformed graph config reports a user-facing error" (!error_toasts > 0);
+      ignore (open_case "invalid-schema-config-fixture" (fun sanitized ->
+        let nested_values_preserved =
+          (match Wire.get sanitized "default-home" with
+           | Some home ->
+               Wire.get home "page"=Some (Wire.String "Home")
+               && Wire.get home "sidebar"=Some (Wire.Array [Wire.String "Valid"])
+           | None -> false)
+          && Wire.get sanitized "commands"
+             =Some (Wire.Array [Wire.Array [Wire.String "good";Wire.String "echo"]])
+          && (match Wire.get sanitized "macros" with
+              | Some macros -> Wire.get macros "cm-symbol"=Some (Wire.String "x")
+              | None -> false)
+          && (match Wire.get sanitized "query/result-transforms" with
+              | Some transforms -> Wire.get transforms "plain"=Some (Wire.Symbol "sort-by")
+              | None -> false)
+        in
+        let default_queries_survive =
+          match Wire.get sanitized "default-queries" with
+          | Some queries -> (
+              match Wire.get queries "journals" with
+              | Some (Wire.Array (_ :: _)) -> true
+              | _ -> false)
+          | None -> false
+        in
+        check "Invalid graph config entries are ignored without hiding valid entries"
+          (Wire.get sanitized "start-of-week"=None
+           && Wire.get sanitized "ui/show-brackets?"=None
+           && Wire.get sanitized "ui/enable-tooltip?"=Some (Wire.Bool false)
+           && nested_values_preserved && default_queries_survive);
+        ignore (open_case "calendar-config-fixture" (fun config ->
+          check "Graph opening loads its own calendar configuration"
+            (Wire.get config "start-of-week"=Some (Wire.Int 0));
+          check "Graph config is read from the opened repo"
+            (List.exists (fun (name,args) -> name="thread-api/get-file-content"
+              && args=[Wire.String "calendar-config-fixture";Wire.String "logseq/config.edn"]) !requests);
+          Runtime.worker:=previous_worker;Sdk_config.published_config:=previous_published;
+          Runtime.app_send:=previous_send;
+          Runtime.send Action.Toasts_clear;
+          done_ ();Js.Promise.resolve ()));
+        Js.Promise.resolve ()));
+      Js.Promise.resolve ()) (Graph.open_graph "malformed-config-fixture"))
   in
   let config_save_check done_ =
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
     and previous_send = !Runtime.app_send in
     let original=Wire.Map [Wire.kw "start-of-week",Wire.Int 0]
     and updated=Wire.Map [Wire.kw "start-of-week",Wire.Int 5] in
+    let mutation_preservation_check finish =
+      let repo="config-mutation-fixture" in
+      let stored="{:start-of-week 2.0 :ui/enable-tooltip? false :commands [[\"good\" \"echo\"] [1 \"bad\"]] :macros {cm-symbol \"x\"}}" in
+      let written=ref "" in
+      let state=ref {Model.initial with repo=Some repo} in
+      Runtime.read_model:=(fun () -> !state);
+      Runtime.app_send:=(fun action -> state:=Update.update !state action;true);
+      Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
+        match name,args with
+        | "thread-api/get-file-content",[Wire.String _;Wire.String "logseq/config.edn"] ->
+            Js.Promise.resolve (Wire.String stored)
+        | "thread-api/transact",[Wire.String _;Wire.Array txs;_;_] ->
+            (match txs with
+             | file :: _ -> (
+                 match Wire.get file "file/content" with
+                 | Some (Wire.String content) -> written:=content
+                 | _ -> ())
+             | [] -> ());
+            Js.Promise.resolve Wire.Nil
+        | _ -> failwith ("Unexpected config mutation request: " ^ name));
+        on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+      let write=Sdk_config.mutate_config repo (fun cfg ->
+        match cfg with
+        | Wire.Map kvs -> Wire.Map ((Wire.kw "ui/hide-empty-properties?",Wire.Bool true)::kvs)
+        | _ -> invalid_arg "Graph configuration must be an EDN map") in
+      let finish_restore passed =
+        check "Config mutations preserve unexecutable user entries" passed;
+        Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
+        Runtime.app_send:=previous_send;
+        finish ()
+      in
+      ignore
+        (Js.Promise.then_ (fun () ->
+           if !written="" then begin
+             finish_restore false;
+             Js.Promise.resolve ()
+           end else begin
+             let config=Edn.parse !written in
+             finish_restore
+               (Wire.get config "start-of-week"=Some (Wire.Float 2.)
+                && Wire.get config "commands"
+                   =(let parsed=Edn.parse stored in Wire.get parsed "commands")
+                && Wire.get config "macros"
+                   =(let parsed=Edn.parse stored in Wire.get parsed "macros")
+                && Wire.get config "ui/hide-empty-properties?"=Some (Wire.Bool true));
+             Js.Promise.resolve ()
+           end) write
+         |> Js.Promise.catch (fun _ ->
+           finish_restore false;
+           Js.Promise.resolve ()))
+    in
     let rec next = function
       | [] -> Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
-          Runtime.app_send:=previous_send;done_ ()
+          Runtime.app_send:=previous_send;mutation_preservation_check done_
       | (file,stale,invalid)::rest ->
           let state=ref {Model.initial with repo=Some "calendar-save-fixture";graph_config=original}
           and complete=ref (fun () -> ()) in
