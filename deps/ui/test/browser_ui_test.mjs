@@ -691,24 +691,82 @@ test('workspace tabs follow the grab point through a reversal and drop into the 
   browser('wait', '--fn', `document.querySelectorAll('${tab}').length === 3 &&
     !document.querySelector('.ls-tab-strip').getAnimations({subtree:true}).length`);
   const [first, second, third] = positions();
+  const waitAt = (id, x) => browser('wait', '--fn',
+    `Math.abs(document.getElementById('${id}').getBoundingClientRect().x - ${x}) < 1`);
   const move = dx => browser('mouse', 'move', String(Math.round(first.x + first.width / 3) + dx),
     String(Math.round(first.y + first.height / 2)));
   move(0);
   browser('mouse', 'down');
   try {
-    for (const dx of [12, Math.round(third.x - first.x - 8), 18, Math.round(second.width * 0.75)]) {
+    const acrossBoth = Math.round(third.x - first.x - 8);
+    for (const dx of [12, acrossBoth, 18, Math.round(second.width * 0.75)]) {
       move(dx);
       const current = positions().find(t => t.id === first.id);
       assert.ok(Math.abs(current.x - first.x - dx) < 1,
         `Pointer moved ${dx}px, tab moved ${current.x - first.x}px`);
+      if (dx === acrossBoth) waitAt(third.id, second.x);
     }
-    browser('wait', '--fn', `Math.abs(document.getElementById('${second.id}').getBoundingClientRect().x - ${first.x}) < 1`);
+    waitAt(second.id, first.x);
+    waitAt(third.id, third.x);
   } finally {
     browser('mouse', 'up');
   }
   assert.deepEqual(positions().map(t => t.id), [second.id, first.id, third.id]);
+  // Removing the grabbed tab also removes the element holding pointer capture.
+  move(0);
+  browser('mouse', 'down');
+  try {
+    move(Math.round(second.width * 0.75));
+    waitAt(first.id, first.x);
+    middleClick(`#${second.id}`);
+  } finally {
+    browser('mouse', 'up');
+  }
+  waitAt(first.id, first.x);
+  waitAt(third.id, second.x);
   middleClick(`#${third.id}`);
-  middleClick(`#${second.id}`);
+  browser('wait', '--fn', `document.querySelectorAll('${tab}').length === 0`);
+  browser('wait', '--fn', `Object.entries(localStorage).some(([key, value]) =>
+    key.startsWith('ls-layout-state-v2-') && JSON.parse(value).workspaces.length === 1)`);
+});
+
+test('dragging the home tab continues when activation hides the Home button', () => {
+  open();
+  const home = '#home-default-page';
+  const setHome = title => {
+    openSettings();
+    button('Features');
+    const previous = evaluate(`document.querySelector('${home}').value`);
+    browser('fill', home, title);
+    browser('press', 'Enter');
+    browser('wait', '--fn', `!document.querySelector('${home}').disabled`);
+    button('Close');
+    return previous;
+  };
+  const previous = setHome('Task');
+  try {
+    browser('reload');
+    const tab = '.ls-tab-strip [data-workspace-id]';
+    browser('wait', '--fn', `document.querySelector('${tab}')?.dataset.tooltip === 'Task'`);
+    browser('click', '#ws-new');
+    evaluate("location.hash = '#/page/Property'");
+    browser('wait', '--fn', `document.querySelectorAll('${tab}')[1]?.dataset.tooltip === 'Property'`);
+    const width = evaluate("document.querySelector('.ls-tab-strip').offsetWidth");
+    const {x, y} = evaluate(`document.querySelector('${tab}').getBoundingClientRect().toJSON()`);
+    browser('mouse', 'move', String(Math.round(x + 16)), String(Math.round(y + 13)));
+    browser('mouse', 'down');
+    try {
+      browser('wait', '--fn', `document.querySelector('.ls-tab-strip').offsetWidth > ${width}`);
+      browser('mouse', 'move', String(Math.round(x + 100)), String(Math.round(y + 13)));
+    } finally {
+      browser('mouse', 'up');
+    }
+    assert.deepEqual(evaluate(`[...document.querySelectorAll('${tab}')].map(t => t.dataset.tooltip)`),
+      ['Property', 'Task']);
+    middleClick(`${tab}[data-tooltip="Property"]`);
+  } finally {
+    setHome(previous);
+  }
 });
 
 test('sidebar group headings stay legible and disclose their content by keyboard or pointer', () => {
