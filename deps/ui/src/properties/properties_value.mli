@@ -80,7 +80,7 @@ val set_pending_edit :
   block_uuid:string ->
   ident:string -> value_uuid:string -> unit -> unit
 val block_value_wrap :
-  ?panel_indent:bool -> Lui_elements.t -> Lui_elements.t
+  ?panel_indent:bool -> ?block:(string * string) -> Lui_elements.t -> Lui_elements.t
 val close_editor : (unit -> unit) ref
 val active_editor : (string * string * string) option ref
 val pending_edit : (string option * string * string * string) option ref

@@ -1944,6 +1944,13 @@ let property_panel_navigation ~registry ~profile =
         Control {edit=false;_}; Control {edit=false;_}] ->
          a.uuid = uuid 1 && b.uuid = uuid 2 && c.uuid = uuid 3
          && field_owner b.scope = Some ctx.jump_owner
+         && a.scope = b.scope && b.scope = c.scope
+         && (match Editor_state.outliner_blocks_in_scope a.scope with
+             | Some [first; last] ->
+                 first.Model.block_uuid = Some a.uuid
+                 && List.map (fun child -> child.Model.block_uuid) first.block_children = [Some b.uuid]
+                 && last.Model.block_uuid = Some c.uuid
+             | _ -> false)
      | _ -> false);
   check "Nested text values mount one editor per visible block"
     (List.length (matching "property-block-container") = 3);
@@ -4807,11 +4814,7 @@ let run_views ~registry ~profile ~finish =
        block_id=Some 79;refresh=(fun () -> ());is_page=false;class_schema=false} in
     let editor = mount (fun _ -> Properties_value.view ~hover:None ctx row) in
     let beta_entry session =
-      let owner_key = ctx.owner_key ^ "-22222222-2222-4222-8222-222222222222" in
-      let scope = Properties_value.text_editor_scope { ctx with owner_key } "fixture/text" in
-      List.find_opt (fun n ->
-        let attrs = Option.value (M.string_prop n "data-attrs") ~default:"" in
-        List.assoc_opt "data-field-editor-scope" (P.data_attrs_decode attrs) = Some scope)
+      List.find_opt (fun n -> class_has n "pv-scalar" && button_label n = Some "beta")
         (nodes session)
     in
     let beta = beta_entry editor in
