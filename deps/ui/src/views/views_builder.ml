@@ -176,7 +176,11 @@ let rec clause_of_wire (w : W.t) : clause option =
         let children = List.map clause_of_wire args in
         if List.exists Option.is_none children then None
         else Some (COp (f, List.filter_map Fun.id children))
-      else Some (CItem (f, List.map arg_of_wire args))
+      else
+        let values = match f, args with
+          | ("task" | "priority"), [W.Array xs | W.List xs | W.Set xs] -> xs
+          | _ -> args in
+        Some (CItem (f, List.map arg_of_wire values))
   | W.String s when is_ref s -> Some (CItem ("page-ref", [ arg_of_wire w ]))
   | W.String s -> Some (CText s)
   | W.Array [ W.Array _ ] | W.List [ W.List _ ] ->
@@ -289,10 +293,15 @@ let disp_arg inst a =
 let closed_filters =
   [ "task", "logseq.property/status"; "priority", "logseq.property/priority" ]
 
+let same_choice a b = a = b || Fuzzy.lowercase a = Fuzzy.lowercase b
+
 let choice properties ident title =
+  let matches = if List.exists (fun (_, id) -> id = ident) closed_filters
+    then same_choice title else String.equal title in
   Option.bind (Hashtbl.find_opt properties ident) (fun property ->
     Option.bind (W.get property "property/closed-values") (fun values ->
-      List.find_opt (fun cv -> W.map_get_string cv "block/title" = Some title) (W.elems values)))
+      List.find_opt (fun cv -> Option.fold ~none:false ~some:matches
+        (W.map_get_string cv "block/title")) (W.elems values)))
 
 let choice_label inst ident value =
   match inst.choice ident value with
@@ -320,8 +329,12 @@ let journal_ranges =
   [ "today", "query.builder/today"; "-6d", "query.builder/last-seven-days"
   ; "-29d", "query.builder/last-thirty-days" ]
 
-let relative_day s =
-  let now = Dates.date_now () in
+let relative_day ?(now = Dates.date_now ()) s =
+  let shift_months delta =
+    let current = Dates.fields now in
+    let target = Dates.fields (Dates.make ~year:current.year ~month:(current.month + delta) ~day:1 ()) in
+    let last_day = Dates.days_in_month ~y:target.year ~m:target.month in
+    Dates.make ~year:target.year ~month:target.month ~day:(min current.day last_day) () in
   match s with
   | "today" -> Some now
   | "yesterday" -> Some (Dates.shift_day now (-1))
@@ -333,13 +346,13 @@ let relative_day s =
         match s.[n - 1] with
         | 'd' -> Some (Dates.shift_day now count)
         | 'w' -> Some (Dates.shift_day now (7 * count))
-        | 'm' -> Some (Dates.shift_month now count)
-        | 'y' -> Some (Dates.shift_year now count)
+        | 'm' -> Some (shift_months count)
+        | 'y' -> Some (shift_months (12 * count))
         | _ -> None)
 
 let journal_date inst arg =
   if is_ref arg.a_dsl then
-    Option.map (fun (year, month, day) -> Dates.make ~year ~month ~day ())
+    Option.map (fun (day, month, year) -> Dates.make ~year ~month ~day ())
       (Dates.journal_title_parts (disp_arg inst arg))
   else relative_day arg.a_disp
 
@@ -499,7 +512,10 @@ let closed_clause name values =
 let closed_value_multi inst ~tree ~loc ~anchor ~selected_values ident name =
   let items = popup_items (fun show ->
     Db.get_closed_values ident (fun cvs ->
-      let choices = List.filter_map choice_item cvs in
+      let choices = List.filter_map choice_item cvs |> List.map (fun (it : P.select_item) ->
+        match List.find_opt (same_choice it.si_value) selected_values with
+        | Some stored -> { it with si_value = stored }
+        | None -> it) in
       let missing = List.filter_map (fun value ->
         if List.exists (fun it -> it.P.si_value = value) choices then None
         else Some { P.si_label = value; si_value = value; si_extra = None }) selected_values in
@@ -787,7 +803,8 @@ let edit_filter inst ~tree ~loc ~anchor c =
   | CItem ("between", [a; _]) when is_ref a.a_dsl || Option.is_some (relative_day a.a_disp) ->
       open_kind "between"
   | CItem (("task" | "priority") as f, args) ->
-      let selected_values = List.map (fun a -> a.a_disp) args in
+      let selected_values = List.fold_right (fun arg acc ->
+        if List.exists (same_choice arg.a_disp) acc then acc else arg.a_disp :: acc) args [] in
       closed_value_multi inst ~tree ~loc ~anchor ~selected_values (List.assoc f closed_filters) f
   | CItem (("property" | "private-property") as head, key :: _) -> (
       match inst.property_title key.a_disp with
