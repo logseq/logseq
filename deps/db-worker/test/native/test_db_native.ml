@@ -3254,6 +3254,51 @@ let test_upsert_closed_value () =
         | None -> check "upsert-closed-value! update choice content" false)
    | _ -> check "upsert-closed-value! added choice is closed value" false)
 
+let test_rename_choice_preserves_icon () =
+  let uuid = "aaaaaaaa-0000-4000-8000-00000000c010" in
+  let choice = Db_test_util.{ cv_uuid = Some uuid; cv_value = "Red"; cv_ident = None;
+                               cv_icon = Some ["type", Kw "emoji"; "id", Str "heart"];
+                               cv_properties = [] } in
+  let conn = Db_test_util.create_conn_with_blocks
+      ~properties:["color", { Db_test_util.default_property with p_closed_values = [choice] }] () in
+  let icon () = Ldb.value (Option.get (ent_uuid (db_of conn) uuid)) "logseq.property/icon" in
+  let before = Option.get (icon ()) in
+  Outliner_property.upsert_closed_value conn "user.property/color" ~id:(Some uuid)
+    ~value:(Wire.String "Rose") ~description:None ~scoped_class_id:Wire.Nil;
+  check "renamed choice keeps its icon" (icon () = Some before);
+  let edit_icon image =
+    ignore (Outliner_op.apply_op conn (Wire.Map []) "upsert-closed-value"
+      [kw "user.property/color";
+       kw_map ["id", Wire.Uuid uuid; "value", Wire.String "Rose"; "icon", image]])
+  in
+  edit_icon (kw_map ["type", kw "emoji"; "id", Wire.String "rose"]);
+  check "changing only the icon updates the choice" (Option.get (icon ()) <> before);
+  edit_icon Wire.Nil;
+  check "explicit removal clears the icon" (icon () = None)
+
+let test_matching_choice_keeps_nested_default () =
+  let conn = Db_test_util.create_conn_with_blocks
+      ~properties:["color", Db_test_util.default_property; "note", Db_test_util.default_property]
+      ~pages_and_blocks:
+        [ Db_test_util.{ page = { default_page with pg_title = Some "page" };
+                         blocks = [ { default_block with b_title = Some "A" } ] } ] () in
+  let ident = "user.property/color" in
+  let property () = Option.get (ent_ident (db_of conn) ident) in
+  let holder () = Option.get (Db_test_util.find_block_by_content (db_of conn) "A") in
+  ignore (Outliner_property.create_property_text_block conn
+    ~block_id:(Some (Wire.Int (property ()).id)) "logseq.property/default-value" (Wire.String "blue") ());
+  let default () = Option.get (Ldb.ref_ent (property ()) "logseq.property/default-value") in
+  let default_id = (default ()).id in
+  Outliner_property.set_block_property conn (Wire.Int (holder ()).id) ident (Wire.Int default_id);
+  Outliner_property.set_block_property conn (Wire.Int default_id) "user.property/note" (Wire.String "keep");
+  Outliner_property.upsert_closed_value conn ident ~id:None ~value:(Wire.String "blue")
+    ~description:None ~scoped_class_id:Wire.Nil;
+  check "explicit holder now points at the choice"
+    (Ldb.closed_value (Option.get (Ldb.ref_ent (holder ()) ident)));
+  check "the configured default and its child stay intact"
+    ((default ()).id = default_id
+     && List.map prop_value_content (prop_value_ents (default ()) "user.property/note") = ["keep"])
+
 let test_reorder_property_closed_value () =
   let ident = "user.property/reorder" in
   let alpha = "aaaaaaaa-0000-4000-8000-00000000c011" in
@@ -4265,6 +4310,8 @@ let endpoint_cases : unit Alcotest.test_case list =
     Alcotest.test_case "sibling-drop-on-single-value-moves-to-owner-outline" `Quick test_sibling_drop_on_single_value_moves_to_owner_outline;
     Alcotest.test_case "add-existing-generated-value-to-closed-values-reparents-to-property" `Quick test_add_existing_generated_value_to_closed_values_reparents_to_property;
     Alcotest.test_case "upsert-closed-value" `Quick test_upsert_closed_value;
+    Alcotest.test_case "rename-choice-preserves-icon" `Quick test_rename_choice_preserves_icon;
+    Alcotest.test_case "matching-choice-keeps-nested-default" `Quick test_matching_choice_keeps_nested_default;
     Alcotest.test_case "reorder-property-closed-value" `Quick test_reorder_property_closed_value;
     Alcotest.test_case "delete-closed-value" `Quick test_delete_closed_value;
     Alcotest.test_case "class-add-property" `Quick test_class_add_property;

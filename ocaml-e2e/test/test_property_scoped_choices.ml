@@ -29,8 +29,8 @@ let add_tag_property env property_name =
   E2e_assert.is_visible_l (Ls_locator.filter env ~has_text:property_name ".ls-table-header-cell")
 
 let open_choices_pane env property_name =
-  let* () = Pw.click_l (Ls_locator.filter env ~has_text:property_name
-      ".ls-table-header-cell:visible, .property-k:visible") in
+  let* () = Pw.click_l (Playwright.locator_first (Ls_locator.filter env ~has_text:property_name
+      ".ls-table-header-cell:visible, .property-k:visible")) in
   let trigger = Pw.get_by_role env ~name:"Available choices" "menuitem" in
   let rec open_menu tries =
     let* () = Playwright.focus trigger in
@@ -49,29 +49,25 @@ let add_choice env property_name choice =
   let* _ = E2e_assert.is_hidden env "input[placeholder='title']" in
   Keyboard.esc env
 
+let choice_settings env choice =
+  Pw.click env
+    (Printf.sprintf "[data-choice-id]:has-text('%s') button[aria-label='More settings']" choice)
+
 let hide_choice_for_tag env property_name choice tag =
   let* _ = Util.refresh_until_graph_loaded env in
   let* () = open_choices_pane env property_name in
-  let* () =
-    Pw.click env
-      (Printf.sprintf
-         "[data-choice-id]:has-text('%s') button[aria-label='More settings']"
-         choice)
-  in
-  let* () = Util.wait_timeout env 100. in
-  let* () =
-    Pw.click_l
-      (Ls_locator.filter env
-         ~has_text:("Hide for #" ^ tag)
-         "[role='menuitem']")
-  in
+  let* () = choice_settings env choice in
+  let hide = Util.get_by_text env ("Hide for #" ^ tag) true in
+  let* () = E2e_assert.is_visible_l hide in
+  let* () = E2e_assert.have_count_l (Util.get_by_text env "Delete" true) 0 in
+  let* () = Pw.click_l hide in
   Keyboard.esc env
 
 let open_property_value_select env property_name =
   let* () =
     Pw.click env
       (Printf.sprintf
-         ".bottom-property-pill:has(.property-k:has-text('%s')) \
+         ".bottom-properties-pills-strip .bottom-property-pill:has(.property-k:has-text('%s')) \
           .property-value-container .pv-closed-value:visible"
          property_name)
   in
@@ -175,4 +171,77 @@ let () =
            ".lui-popup-portal .lui-list-item")
         0
     in
+    Fixtures.validate_graph env)
+
+let () =
+  test "convert-duplicate-text-to-choices" (fun env ->
+    let property_name = "connection" in
+    let wireless = {js|无线😀|js} in
+    let* page = Ls_page.get_page_name env in
+    let insert title value =
+      Api.ls_api_call env "editor.insertBlock"
+        [| Api.str page; Api.str title;
+           Api.obj ["properties", Api.obj [property_name, Api.str value]] |]
+    in
+    let* _ = insert "Headset" wireless in
+    let* _ = insert "Speaker" wireless in
+    let* _ = insert "Monitor" "Wired" in
+    let* () = E2e_assert.have_count env ".property-k:visible:has-text('connection')" 3 in
+    let* () = open_choices_pane env property_name in
+    let* () = Pw.click_l (Util.get_by_text env "Add choice" true) in
+    let* () = E2e_assert.have_count env
+        (Printf.sprintf "[role=dialog] :text-is('%s')" wireless) 1 in
+    let* () = Pw.click_l (Util.get_by_text env "Add choices" true) in
+    let holders value count =
+      E2e_assert.have_count env
+        (Printf.sprintf ".bottom-properties-pills-strip .pv-closed-value:has-text('%s')" value)
+        count
+    in
+    let* () = holders wireless 2 in
+    let* () = holders "Wired" 1 in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* () = holders wireless 2 in
+    let* () = holders "Wired" 1 in
+    let* () = open_choices_pane env property_name in
+    let* () = E2e_assert.have_count env "[data-choice-id]" 2 in
+    Fixtures.validate_graph env)
+
+let () =
+  test "share-a-choice-across-tags" (fun env ->
+    let property_name = "connection" in
+    let* _ = Api.ls_api_call env "editor.upsertProperty"
+        [| Api.str property_name; Api.obj ["type", Api.str "default"] |] in
+    let* () = create_tag env "Device" in
+    let* _ = add_tag_property env property_name in
+    let* () = add_choice env property_name "Local" in
+    let* () = Util.double_esc env in
+    let* () = open_choices_pane env property_name in
+    let* () = Pw.click_l (Util.get_by_text env "Add choice" true) in
+    let* () = Pw.fill env "input[placeholder='title']" "Bluetooth" in
+    let* () = Pw.click_l (Util.get_by_text env "Only for #Device" true) in
+    let* () = Pw.click env "[role=dialog] button[aria-label='Set Icon']" in
+    let* () = Pw.click_l (Util.get_by_text env {js|😀|js} true) in
+    let* () = Pw.click env "button:has-text('Save')" in
+    let* _ = E2e_assert.is_hidden env "input[placeholder='title']" in
+    let* () = Keyboard.esc env in
+    let* () = create_tag env "Accessory" in
+    let* _ = add_tag_property env property_name in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* () = open_choices_pane env property_name in
+    let* _ = E2e_assert.is_visible env {js|[data-choice-id]:has-text('Bluetooth'):has-text('😀')|js} in
+    let* () = E2e_assert.have_count env "[data-choice-id]" 1 in
+    let* () = Pw.click_l (Util.get_by_text env "Show hidden choices" true) in
+    let* () = choice_settings env "Local" in
+    let use = Util.get_by_text env "Use in #Accessory" true in
+    let* () = E2e_assert.is_visible_l use in
+    let* () = E2e_assert.have_count_l (Util.get_by_text env "Delete" true) 0 in
+    let* () = Pw.click_l use in
+    let* _ = E2e_assert.is_hidden env "button:has-text('Hide hidden choices')" in
+    let* () = choice_settings env "Local" in
+    let* () = E2e_assert.is_visible_l (Util.get_by_text env "Delete" true) in
+    let* () = Pw.click_l (Util.get_by_text env "Remove scope for #Accessory" true) in
+    let* () = Util.double_esc env in
+    let* () = open_choices_pane env property_name in
+    let* () = E2e_assert.is_visible_l (Util.get_by_text env "Show hidden choices" true) in
+    let* () = E2e_assert.have_count env "[data-choice-id]:has-text('Local')" 0 in
     Fixtures.validate_graph env)
