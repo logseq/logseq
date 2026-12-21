@@ -1991,11 +1991,24 @@ let append_read_text t buffer run first last =
           else Buffer.add_substring buffer run.displayed lo (hi - lo))
         body.flow_pieces
 
-let read_text ?at t rect_of selection =
-  let buffer = Buffer.create 64 and hit = ref (Option.is_none at) in
+let read_text ?at ?(copy = false) t rect_of selection =
+  let store = t.store () in
+  let rec source_of node =
+    match Lui_query.data_attr store node "data-block-title" with
+    | Some source -> Some source
+    | None -> Option.bind (Lui_store.parent store node) source_of
+  in
+  let before = Buffer.create 64 and selected = Buffer.create 64 and after = Buffer.create 64 in
+  let hit = ref (Option.is_none at) in
   let valid = List.for_all (fun run ->
-    match read_range selection run with
-    | None -> true
+    let len = String.length run.displayed in
+    if not (Lui_store.mem store run.node) then false
+    else match read_range selection run with
+    | None when not copy -> true
+    | None ->
+        let outside = if run.start < min selection.anchor selection.head then before else after in
+        append_read_text t outside run 0 len;
+        true
     | Some (first, last) ->
         match read_geometry t (rect_of run.node) run with
         | None -> false
@@ -2003,9 +2016,18 @@ let read_text ?at t rect_of selection =
             Option.iter (fun (x,y) ->
               if List.exists (fun r -> rect_contains r x y) (input_selection t g first last)
               then hit := true) at;
-            append_read_text t buffer run first last;
+            if copy && first > 0 then append_read_text t before run 0 first;
+            append_read_text t selected run first last;
+            if copy && last < len then append_read_text t after run last len;
             true) selection.runs in
-  if valid && !hit && Buffer.length buffer > 0 then Some (Buffer.contents buffer) else None
+  if not (valid && !hit) || Buffer.length selected = 0 then None
+  else
+    let selected = Buffer.contents selected in
+    if not copy then Some selected else
+    match source_of (List.hd selection.runs).node with
+    | None -> Some selected
+    | Some source -> Some (Edit_runs.rendered_copy ~source ~selected
+        ~before:(Buffer.contents before) ~after:(Buffer.contents after))
 
 let read_highlight t node box selection =
   let regions =

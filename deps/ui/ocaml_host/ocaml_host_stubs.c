@@ -4526,7 +4526,7 @@ static int mp_popup(jsv *root) {
   return (int)mp_sel;
 }
 
-extern void logseq_popup_text_menu(void *, double, double, CFStringRef, void *);
+extern int logseq_popup_text_menu(void *, double, double, CFStringRef, void *);
 
 CAMLprim value logseq_native_text_menu(value window_v, value x, value y, value text, value editing) {
   CAMLparam5(window_v, x, y, text, editing);
@@ -4546,11 +4546,11 @@ CAMLprim value logseq_native_text_menu(value window_v, value x, value y, value t
     menu_add_edit_items(edit, false);
   }
   caml_enter_blocking_section();
-  logseq_popup_text_menu(window, point.x, point.y, selection, edit);
+  int copy = logseq_popup_text_menu(window, point.x, point.y, selection, edit);
   if (edit) ((void (*)(id, SEL))objc_msgSend)(edit, sel_registerName("release"));
   CFRelease(selection);
   caml_leave_blocking_section();
-  CAMLreturn(Val_unit);
+  CAMLreturn(Val_bool(copy));
 }
 
 /* OCaml entry: json spec string -> selected tag (or -1) */

@@ -3432,7 +3432,7 @@ let cm_sub_at t index =
 let run_cm_item t label =
   match (get t).cm with
   | Some _ when label = "read-copy" ->
-      Option.iter Ui_services.clipboard_copy (Ui_services.dom_text_selection ());
+      Option.iter Ui_services.clipboard_copy (Ui_services.dom_selection_copy ());
       close_cm t
   | Some _ when label = "read-select-all" ->
       Ui_services.dom_select_all_text ();

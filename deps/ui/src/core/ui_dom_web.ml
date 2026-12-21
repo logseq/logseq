@@ -139,16 +139,39 @@ external element_at_js : float -> float -> Js.Json.t option =
   "elementFromPoint" [@@mel.scope "document"] [@@mel.return nullable]
 
 external get_selection : unit -> Js.Json.t = "getSelection" [@@mel.scope "window"]
-let text_selection at =
+let title_selection : Js.Json.t -> string array = [%mel.raw {|
+  selection => {
+    const range = selection.getRangeAt(0);
+    const start = range.startContainer;
+    const title = (start.nodeType === 1 ? start : start.parentElement)?.closest('.block-title-wrap');
+    if (!title?.contains(range.endContainer)) return [];
+    const source = title.closest('.ls-block[data-block-title]')?.dataset.blockTitle;
+    if (!source) return [];
+    const part = document.createRange();
+    part.selectNodeContents(title);
+    part.setEnd(range.startContainer, range.startOffset);
+    const before = part.toString();
+    part.selectNodeContents(title);
+    part.setStart(range.endContainer, range.endOffset);
+    return [source, before, range.toString(), part.toString()];
+  }
+|}]
+
+let text_selection query =
   let selection = get_selection () in
   let contains : Js.Json.t -> float -> float -> bool = [%mel.raw {|
     (selection, x, y) => Array.from(selection.getRangeAt(0).getClientRects())
       .some(r => x >= r.left && x < r.right && y >= r.top && y < r.bottom)
   |}] in
   if j_bool selection "isCollapsed" then None
-  else match at with
-    | Some (x,y) when not (contains selection x y) -> None
-    | _ -> Some (Js.String.make selection)
+  else match query with
+    | `At (x,y) when not (contains selection x y) -> None
+    | `At _ | `Current -> Some (Js.String.make selection)
+    | `Copy ->
+        match title_selection selection with
+        | [|source; before; selected; after|] ->
+            Some (Edit_runs.rendered_copy ~source ~before ~selected ~after)
+        | _ -> None
 
 let select_all_text : unit -> unit = [%mel.raw {|
   () => {

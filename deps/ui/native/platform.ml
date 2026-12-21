@@ -386,7 +386,7 @@ let dom_handler_aliases : (int -> int list) ref = ref (fun _ -> [])
 let event_target_of : (int -> Js.Json.t option) ref = ref (fun _ -> None)
 
 let center_x : (int -> float) ref = ref (fun _ -> invalid_arg "No layout host")
-let text_selection : ((float * float) option -> string option) ref = ref (fun _ -> None)
+let text_selection : ([ `Current | `At of float * float | `Copy ] -> string option) ref = ref (fun _ -> None)
 let select_all_text : (unit -> unit) ref = ref ignore
 let clear_text_selection : (unit -> unit) ref = ref ignore
 
