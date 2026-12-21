@@ -156,6 +156,11 @@ let () =
         0
     in
     let* () = Keyboard.esc env in
+    let* () = open_choices_pane env property_name in
+    let* () = choice_settings env choice_a in
+    let* () = E2e_assert.is_visible_l (Util.get_by_text env "Delete" true) in
+    let* () = E2e_assert.have_count_l (Util.get_by_text env "Set as default choice" true) 0 in
+    let* () = Util.double_esc env in
     let* () = Ls_page.new_page env "scoped-choices-vehicle" in
     let* () = Block.new_block env "Vehicle item" in
     let* _ = Util.set_tag env tag_b in
