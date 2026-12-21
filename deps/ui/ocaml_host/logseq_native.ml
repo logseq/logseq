@@ -2973,6 +2973,13 @@ let () =
       (Lui_store.d_input lor Lui_store.d_paint))
     ["caret"; "composition"; "runs"; "block-id"];
 
+  (* A key press must see the current fitting choice on its first frame.
+     The asynchronous DOM measurement cache can still describe the old row. *)
+  Ui_dom_native.node_has_layout_box := (fun id ->
+    Lui_store.mem store id
+    && Lui_focus.chain_visible ~hidden:fit_child_hidden store id
+    && not (Lui_store.inert_in_chain store id)
+    && not (Lui_scene.rect_empty (shifted_rect id)));
   Lui_host.set_hidden host (Some (fun id -> Ui.hidden ui store id));
   Lui_host.set_ctx_anchor host
     (Some (fun () ->

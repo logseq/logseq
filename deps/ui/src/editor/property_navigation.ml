@@ -46,12 +46,14 @@ let section_stops owner section =
   | Some read -> read ()
   | None -> []
 
-(* The pill row is one vertical stop. Only horizontal movement enters it. *)
-let stops owner =
+(* Vertical navigation lands on the first visible pill in the row. *)
+let vertical_stops owner pills =
   let panel = section_stops owner Panel in
-  match section_stops owner Pills with
+  match pills with
   | first :: _ -> first :: panel
   | [] -> panel
+
+let stops owner = vertical_stops owner (section_stops owner Pills)
 
 (* Fitting alternatives stay mounted while the SDK hides the unselected
    ones. Resolve keyboard stops against the painted candidate at key time. *)
@@ -59,10 +61,8 @@ let control_visible id =
   match Ui_services.dom_by_id id with
   | None -> false
   | Some el ->
-      if not (el.Ui_services.connected ()) then false
-      else
-        let _, _, width, height = el.Ui_services.rect () in
-        width > 0.5 && height > 0.5
+      el.Ui_services.connected ()
+        && el.Ui_services.has_layout_box ()
         && el.Ui_services.closest "[inert]" = None
         && el.Ui_services.closest "[aria-hidden='true']" = None
         && (match el.Ui_services.style_prop "visibility" with
@@ -77,17 +77,19 @@ let edge owner ~up =
 
 let adjacent owner ~horizontal ~up matches =
   let pills = section_stops owner Pills in
-  let pills, matches = match pills with
-    | first :: _ when not horizontal ->
-        [first], (if List.exists matches pills then (( = ) first) else matches)
-    | _ -> pills, matches in
+  let in_pills = List.exists matches pills in
   let rec find = function
-    | [] -> None
+    | [] -> `Stay
     | current :: rest when matches current ->
-        Some (match rest with next :: _ -> Some next | [] -> None)
+        (match rest with
+         | next :: _ -> `Visit next
+         | [] when in_pills -> `Stay
+         | [] -> `Leave)
     | _ :: rest -> find rest in
-  let rows = pills @ section_stops owner Panel in
-  find (if up then List.rev rows else rows)
+  if in_pills && not horizontal then (if up then `Owner_end else `Leave)
+  else
+    let rows = if in_pills then pills else vertical_stops owner pills in
+    find (if up then List.rev rows else rows)
 
 let fields : (string, owner * string option) Hashtbl.t = Hashtbl.create 8
 let register_field ?many_property lifetime scope owner =

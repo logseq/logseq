@@ -4399,9 +4399,12 @@ let move_to_neighbor ~horizontal ~up ~position origin =
       | Some _ -> neighbor ~scope owner.container in
   let adjacent owner matches =
     match N.adjacent owner ~horizontal ~up matches with
-    | Some (Some stop) -> visit stop
-    | Some None -> leave owner
-    | None -> None in
+    | `Visit stop -> visit stop
+    | `Owner_end ->
+        enter_edit ~scope:owner.scope owner.container (-1);
+        Some (Arrow_nav_block owner.container)
+    | `Leave -> leave owner
+    | `Stay -> None in
   match origin with
   | `Control (owner, id) -> adjacent owner (function N.Control c -> c.id = id | _ -> false)
   | `Page owner -> Option.bind (N.edge owner ~up) visit

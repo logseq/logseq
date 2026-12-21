@@ -227,6 +227,7 @@ let run () =
            ; closest = (fun _ -> None)
            ; attr = (fun _ -> None)
            ; rect = (fun () -> (0., 0., 0., 0.))
+           ; has_layout_box = (fun () -> false)
            ; rect_pending = (fun () -> false)
            ; set_style = (fun _ _ -> ())
            ; add_class = (fun _ -> ())
