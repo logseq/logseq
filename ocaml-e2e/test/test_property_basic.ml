@@ -384,11 +384,15 @@ let () =
     let* () = Keyboard.esc env in
     let* _ = E2e_assert.is_visible env (child "First" ^ ".selected") in
     let* () = Keyboard.esc env in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* _ = ordered "Second" "First" in
     let bullet name = Pw.q env (child name ^ " .bullet-container") in
     let* () = Pw.drag_to ~steps:16 (bullet "Second") (bullet "First") in
     let* _ = ordered "First" "Second" in
     let* () = Pw.click env (root ^ " .block-control >> nth=0") in
     let* () = E2e_assert.have_count env (child "First") 0 in
     let* () = Pw.click env (root ^ " .block-control >> nth=0") in
+    let* _ = ordered "First" "Second" in
+    let* _ = Util.refresh_until_graph_loaded env in
     let* _ = ordered "First" "Second" in
     Fixtures.validate_graph env)
