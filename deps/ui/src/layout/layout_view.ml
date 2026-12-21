@@ -476,6 +476,9 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
 let floating_drag_origins : (int, float * float * float * float) Hashtbl.t =
   Hashtbl.create 4
 
+let floating_resize_origins : (int, float * float * float * float) Hashtbl.t =
+  Hashtbl.create 4
+
 let floating_card st (f : L.floating) : t =
   let leaf = f.L.flo_leaf in
   let title = payload_title (Pane_items.find_item leaf.leaf_id) leaf.L.payload in
@@ -522,7 +525,32 @@ let floating_card st (f : L.floating) : t =
             ~on_press:(fun () -> Layout_state.close_floating st f.flo_id) ]
     ; box ~key:(Printf.sprintf "flob-%d" f.flo_id) ~grow:1. ~min_height:0
         ~data_attrs:[ ("style", "overflow:hidden") ]
-        [ pane_body st leaf ] ])
+        [ pane_body st leaf ]
+    ; Ui_components.with_props
+        [ Ui_components.Prop.position `absolute
+        ; Ui_components.Prop.inset_right 0.
+        ; Ui_components.Prop.inset_bottom 0. ]
+        (row ~key:(Printf.sprintf "flor-%d" f.flo_id) ~width:20 ~height:20
+           ~main:`end_ ~cross:`end_ ~padding:3
+           ~pointer_capture:true
+           ~data_attrs:[ ("style", "cursor:nwse-resize;touch-action:none") ]
+           ~on_pointer_down:(fun (d : pointer_detail) ->
+             if d.button = 0 then
+               Hashtbl.replace floating_resize_origins f.flo_id (d.x, d.y, f.w, f.h))
+           ~on_pointer_move:(fun (d : pointer_detail) ->
+             match Hashtbl.find_opt floating_resize_origins f.flo_id with
+             | Some (ox, oy, fw, fh) ->
+                 let nw = Float.max 320. (fw +. (d.x -. ox)) in
+                 let nh = Float.max 220. (fh +. (d.y -. oy)) in
+                 if nw <> f.w || nh <> f.h then
+                   Layout_state.apply st (fun l ->
+                     L.resize_floating l f.flo_id ~w:nw ~h:nh)
+             | None -> ())
+           ~on_pointer_up:(fun _ -> Hashtbl.remove floating_resize_origins f.flo_id)
+           ~on_pointer_cancel:(fun _ -> Hashtbl.remove floating_resize_origins f.flo_id)
+           [ icon ~key:(Printf.sprintf "flori-%d" f.flo_id)
+               ~name:(Icons.name_ref "resize") ~point_size:11
+               ~foreground:"hsl(var(--muted-foreground))" [] ]) ])
 
 let floating_overlay st (w : L.workspace) : t list =
   List.map (floating_card st) w.L.floating
