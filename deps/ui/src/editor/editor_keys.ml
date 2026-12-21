@@ -1793,17 +1793,11 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     | _ -> (
     match !pending_vertical, vertical_retry with
     | Some p, false when p.vr_active ->
-        (* A retry timer is only a fallback for asynchronous focus and
-           measurement. When the target is already ready by the time the
-           next physical input arrives, drain the transaction inline so
-           ordinary editing is not serialized behind a timer tick. *)
-        if vertical_ready_now p then complete_vertical p;
-        if p.vr_active then
-          if queue_vertical_input p ev then true, None
-          else begin
-            false, Some p
-          end
-        else false, None
+        (* Replaying the queue can start another measurement. Route the
+           incoming key through that new transaction after draining. *)
+        if vertical_ready_now p && p.vr_text_expected = 0 then false, Some p
+        else if queue_vertical_input p ev then true, None
+        else false, Some p
     | _ -> false, None)
   in
   if queued_vertical then ()
