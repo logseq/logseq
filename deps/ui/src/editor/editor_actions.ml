@@ -2498,17 +2498,17 @@ let indent_or_outdent ~indent =
    adjacent parent's linked target. Keep the exact destination occurrence. *)
 let move_destination ~scope uuid up =
   match S.find_parent_in_scope ~scope uuid with
+  (* The host may show other journals or copies of the source. Only the
+     refreshed outline knows whether a move left this linked root. *)
+  | Some (Some {Model.block_original = Some _; _}, _) -> scope
   | Some (Some ({Model.block_uuid = Some parent; _} as block), index)
     when (if up then index = 0 else index + 1 = List.length block.block_children) ->
-      (* Leaving a linked root moves relative to the source's siblings. *)
-      let host = match block.block_original with Some (_, host) -> host | None -> scope in
-      (match S.find_siblings_in_scope ~scope:host parent with
+      (match S.find_siblings_in_scope ~scope parent with
        | Some (siblings, i) when not up || i > 0 ->
            (match List.nth_opt siblings (if up then i - 1 else i + 1) with
             | Some ({Model.block_link = Some _; _} as link) ->
-                Outliner_projection.embedded_scope ~scope:host link
-            | Some _ -> host
-            | None -> scope)
+                Outliner_projection.embedded_scope ~scope link
+            | _ -> scope)
        | _ -> scope)
   | _ -> scope
 

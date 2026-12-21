@@ -219,10 +219,11 @@
         "enter-then-tab-on-collapsed-block-expands-it-test",
         "node-embed-reorder-keeps-source-focus",
         "node-embed-history-between-siblings",
+        "node-embed-journal-boundary-keeps-focus",
         "delete-concat-test-with-tag",
         "delete-concat-test-2-blocks"
       ],
-      "namePattern": "^(drag-rejects-parent-into-descendant-test|enter-then-tab-on-collapsed-block-expands-it-test|node-embed-reorder-keeps-source-focus|node-embed-history-between-siblings|delete-concat-test-with-tag|delete-concat-test-2-blocks)$",
+      "namePattern": "^(drag-rejects-parent-into-descendant-test|enter-then-tab-on-collapsed-block-expands-it-test|node-embed-reorder-keeps-source-focus|node-embed-history-between-siblings|node-embed-journal-boundary-keeps-focus|delete-concat-test-with-tag|delete-concat-test-2-blocks)$",
       "slow": false,
       "estSecs": 41.78009205900002
     },

@@ -898,38 +898,75 @@ let () =
   if Util.is_main "test_outliner_basic.js" then
   Fest.Promise.test "node-embed-history-between-siblings" (fun () ->
     let* env = env in
-    let* () = Fixtures.new_logseq_page env in
-    let* left = append_parent env "Left" in
-    let* child = add_child env left "Text" in
-    let* right = append_parent env "Right" in
-    let* _ = add_child env right "Other" in
-    let* () = Fixtures.new_logseq_page env in
-    let* first = append_parent env "" in
-    let* second = append_parent env "" in
-    let* () = paste_embed env left first in
-    let* () = paste_embed env right second in
-    let container uuid =
-      let* scope = Pw.attr env (".ls-block[data-blockid='" ^ uuid ^ "']") "data-cid" in
-      Js.Promise.resolve (Option.get scope) in
-    let* origin = container left in
-    let* destination = container right in
-    let* () = Pw.click env ("#block-content-" ^ child) in
+    let check ~page_embed =
+      let* name = Fixtures.create_page env in
+      let* left = append_parent env "Left" in
+      let* child = add_child env left "Text" in
+      let* right = append_parent env "Right" in
+      let* _ = add_child env right "Other" in
+      let* () = Fixtures.new_logseq_page env in
+      let* first = append_parent env "" in
+      let* second = append_parent env "" in
+      let* target =
+        if page_embed then
+          let* page = Api.ls_api_call env "editor.getBlock" [|Api.str name|] in
+          Js.Promise.resolve (Option.get (Api.get_string page "uuid"))
+        else Js.Promise.resolve right in
+      let* () = paste_embed env target first in
+      let* () = paste_embed env left second in
+      let container uuid =
+        let* scope = Pw.attr env (".ls-block[data-embed][data-blockid='" ^ uuid ^ "']") "data-cid" in
+        Js.Promise.resolve (Option.get scope) in
+      let* origin = container left in
+      let* destination = container target in
+      let* () = Pw.click env (".ls-block[data-cid='" ^ origin ^ "'] #block-content-" ^ child) in
+      let* () = K.press env "Home" in
+      let* () = K.press env "ArrowRight" in
+      let press key scope =
+        let* () = K.press env key in
+        let* _ = Pw.wait_for ~timeout:5000. env
+          (".ls-block[data-cid='" ^ scope ^ "'] #edit-block-" ^ child ^ ":focus") in
+        let* (caret : int) = editing_caret env in
+        Fest.deep_equal caret 1 Fest.expect;
+        Js.Promise.resolve () in
+      let down = if Config.mac then "Meta+Shift+ArrowDown" else "Alt+Shift+ArrowDown" in
+      let* () = press down destination in
+      let* () = press "ControlOrMeta+z" origin in
+      let* () = press "ControlOrMeta+y" destination in
+      let* () = Util.press_seq env "x" in
+      let* () = Util.exit_edit env in
+      wait_for_block_content env child "Txext" in
+    let* () = check ~page_embed:false in
+    let* () = check ~page_embed:true in
+    Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "node-embed-journal-boundary-keeps-focus" (fun () ->
+    let* env = env in
+    let* (ids : string array) = Pw.eval_js env {|
+      (async () => {
+        const api = logseq.api, day = new Date();
+        const today = await api.create_journal_page(day.getTime());
+        day.setDate(day.getDate() - 1);
+        const yesterday = await api.create_journal_page(day.getTime());
+        const previous = await api.insert_block(yesterday.uuid, 'Previous day', {sibling: false});
+        const host = await api.append_block_in_page(today.name, '');
+        const root = await api.insert_block(host.uuid, 'Source', {sibling: true});
+        const child = await api.insert_block(root.uuid, 'Text', {sibling: false});
+        return [host.uuid, root.uuid, child.uuid, previous.uuid];
+      })()
+    |} in
+    let* () = Util.goto_journals env in
+    let* _ = Pw.wait_for env ("#journals #block-content-" ^ ids.(3)) in
+    let* () = paste_embed env ids.(1) ids.(0) in
+    let embed = ".ls-block[data-cid^='embed:'] " in
+    let* () = Pw.click env (embed ^ "#block-content-" ^ ids.(2)) in
     let* () = K.press env "Home" in
-    let* () = K.press env "ArrowRight" in
-    let press key scope =
-      let* () = K.press env key in
-      let* _ = Pw.wait_for ~timeout:5000. env
-        (".ls-block[data-cid='" ^ scope ^ "'] #edit-block-" ^ child ^ ":focus") in
-      let* (caret : int) = editing_caret env in
-      Fest.deep_equal caret 1 Fest.expect;
-      Js.Promise.resolve () in
-    let down = if Config.mac then "Meta+Shift+ArrowDown" else "Alt+Shift+ArrowDown" in
-    let* () = press down destination in
-    let* () = press "ControlOrMeta+z" origin in
-    let* () = press "ControlOrMeta+y" destination in
+    let* () = K.press env (if Config.mac then "Meta+Shift+ArrowDown" else "Alt+Shift+ArrowDown") in
     let* () = Util.press_seq env "x" in
-    let* () = Util.exit_edit env in
-    let* () = wait_for_block_content env child "Txext" in
+    let* () = wait_for_block_content env ids.(2) "xText" in
+    let* _ = Pw.wait_for ~timeout:3000. env (embed ^ "#edit-block-" ^ ids.(2) ^ ":focus") in
     Fixtures.validate_graph env)
 
 let () =
