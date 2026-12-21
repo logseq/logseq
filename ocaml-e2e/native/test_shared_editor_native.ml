@@ -58,3 +58,48 @@ let () =
             Option.bind (Driver.optional node "text") Js.Json.decodeString = Some source)) in
       Js.Promise.resolve ()))
 
+let () =
+  let open Fest.Promise in
+  Fest.Promise.test "journal-text-property-children-stay-live" (fun () ->
+    Native_fixture.with_host (fun fixture ->
+      let open E2e_driver_native in
+      let driver = of_fixture fixture in
+      let request op fields = Native_fixture.request fixture op (obj fields) in
+      let* journal = until "the initial journal" (fun () ->
+        let* state = request "state" [] in
+        Js.Promise.resolve (match string state "journalsStatus", list state "journals" with
+          | "loaded", day :: _ -> uuid day
+          | _ -> None)) in
+      let* () = click_target fixture ["parentBlockUuid", Json.string journal] in
+      let* () = driver.new_blocks ["Journal owner"] in
+      let* () = driver.set_text_property ~name:"Description" ~value:"Root value" in
+      let* () = driver.new_blocks ["First"; "Second"; "Third"; "Fourth"] in
+      let order expected =
+        until ("visible property rows " ^ String.concat ", " expected) (fun () ->
+          let* tree = request "tree" ["visible", Json.boolean true] in
+          let rows = List.filter_map (fun node ->
+            match Option.bind (optional node "text") Json.decodeString with
+            | Some ("First" | "Second" | "Third" | "Fourth" as text) ->
+                Some (text, int node "id")
+            | _ -> None) (list tree "nodes") in
+          Js.Promise.resolve (if List.map fst rows = expected then Some rows else None))
+      in
+      let initial = ["First"; "Second"; "Third"; "Fourth"] in
+      let* rows = order initial in
+      let first = List.assoc "First" rows in
+      let press = driver.press_key in
+      let move key = press ((if Config.mac then "Meta" else "Alt") ^ "+Shift+" ^ key) in
+      let* () = move "ArrowUp" in
+      let* _ = order ["First"; "Second"; "Fourth"; "Third"] in
+      let* () = move "ArrowDown" in
+      let* _ = order initial in
+      let* () = press "Escape" in
+      let* () = press "Shift+ArrowUp" in
+      let* () = move "ArrowUp" in
+      let* _ = order ["First"; "Third"; "Fourth"; "Second"] in
+      let* () = move "ArrowDown" in
+      let* _ = order initial in
+      let* () = press "Backspace" in
+      let* remaining = order ["First"; "Second"] in
+      Fest.deep_equal (List.assoc "First" remaining) first Fest.expect;
+      Js.Promise.resolve ()))

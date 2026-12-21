@@ -1652,7 +1652,10 @@ and child_list ?setup ?inherited_query ~depth ~editable ~library ~virtualize uui
        :: (if List.length kids >= 64 then
              [ ("data-virtuoso-scroller", "true") ]
            else []))
-    (if Lui_ui.host ctx = Lui_protocol.GenericHost then
+    (* A refreshed property panel would replace visible children with
+       lazy placeholders for a frame. Keep small field outlines keyed. *)
+    (if Lui_ui.host ctx = Lui_protocol.GenericHost
+        && (Option.is_none (Property_navigation.field_owner scope) || List.length kids >= 64) then
        [ Lazy_children.lazy_rows ~key:block_key ~cmp:String.compare
            ~active_key:(Some (Logseq_el.own ctx
              (Signal.map (function

@@ -2542,8 +2542,7 @@ let move_blocks_up_down ?uuid up =
           let opts = move_history_opts ~scope ~destination ~original ~owner
               (Ops.op_opts "move-blocks-up-down") in
           optimistic_structure_edit (fun blocks ->
-              let blocks' = Model.move_selected_top_in_blocks blocks uuids up in
-              if blocks' == blocks then None else Some blocks');
+              Model.reorder_in_blocks blocks uuids (if up then `Up else `Down));
           let* saves =
             match uuid with
             | Some uuid ->
@@ -2648,6 +2647,11 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
           | None -> Js.Promise.resolve ()
           | Some _ when not (current ()) -> Js.Promise.resolve ()
           | Some _ ->
+              (* The worker committed the deletion. Remove rows from mounted
+                 outlines before restoring focus, even on a property-only delta. *)
+              if scope <> "quick-add" then
+                optimistic_structure_edit ?owner (fun blocks ->
+                  Model.delete_selected_in_blocks blocks uuids);
               let* () = Ops.refresh_via_delta ?owner response in
               let* () =
                 match owner with
@@ -2853,6 +2857,9 @@ let drop_dragged_block ~alt ~scope src tgt move_to =
     let sources = dragged_block_uuids src in
     let tgt = if move_to = "nested" then tgt else structural_uuid ~scope tgt in
     if sources = [] then () else
+    let project position =
+      optimistic_structure_edit (fun blocks -> Model.reorder_in_blocks blocks sources position)
+    in
     match move_to with
     | "top" -> (
         match Runtime.capture_reload_origin () with
@@ -2877,12 +2884,14 @@ let drop_dragged_block ~alt ~scope src tgt move_to =
                else
                  match Wire.map_get_uuid parent "block/uuid" with
                  | Some pu ->
+                     project (`Before tgt);
                      Ops.apply_and_refresh ~opts [ Ops.move_blocks_top ?property sources pu ]
                  | None -> Js.Promise.resolve ()))
     | "nested" ->
         ignore
           (Ops.apply_and_refresh [ Ops.move_blocks sources tgt ~sibling:false ])
     | _ ->
+        project (`After tgt);
         ignore
           (Ops.apply_and_refresh [ Ops.move_blocks sources tgt ~sibling:true ])
 
