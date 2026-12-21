@@ -67,17 +67,36 @@
     (highlight-fn query text)
     (if (string? text) [:span text] text)))
 
+(defn- check-indicator
+  "shui/checkbox's look without its button. A row is the control (an option
+  says it's checked, a click on it toggles), so it holds no other one: no
+  role, not focusable. Classes and markup as shui/checkbox draws them,
+  `ui__check-indicator` for its unchecked border."
+  [checked? disabled?]
+  [:span {:class (str "ui__check-indicator h-4 w-4 shrink-0 rounded-sm border border-primary ring-offset-background data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground mr-1"
+                      (when disabled? " cursor-not-allowed opacity-50"))
+          :data-state (if checked? "checked" "unchecked")}
+   (when checked?
+     [:span {:class "flex items-center justify-center text-current"
+             :data-state "checked"}
+      [:svg {:xmlns "http://www.w3.org/2000/svg"
+             :width "24"
+             :height "24"
+             :view-box "0 0 24 24"
+             :fill "none"
+             :stroke "currentColor"
+             :stroke-width "2"
+             :stroke-linecap "round"
+             :stroke-linejoin "round"
+             :class "h-4 w-4"}
+       [:path {:d "M20 6 9 17l-5-5"}]]])])
+
 (defn- render-left-checkbox
   "Render checkbox on the left side for multi-select."
-  [item chosen? {:keys [multi-select? selected-choices extract-value-fn]}]
+  [item _chosen? {:keys [multi-select? selected-choices extract-value-fn]}]
   (when multi-select?
-    (let [value (if extract-value-fn (extract-value-fn item) (:value item))
-          checked? (contains? selected-choices value)]
-      (shui/checkbox {:checked checked?
-                      :on-click (fn [e]
-                                  (.preventDefault e))
-                      :disabled (:disabled? item)
-                      :class "mr-1"}))))
+    (let [value (if extract-value-fn (extract-value-fn item) (:value item))]
+      (check-indicator (contains? selected-choices value) (:disabled? item)))))
 
 (defn- render-right-checkbox
   "Render checkbox on the right side."

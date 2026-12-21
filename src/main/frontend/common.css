@@ -696,10 +696,12 @@ html.is-mobile {
   }
 }
 
-button[role="checkbox"][data-state=unchecked] {
+button[role="checkbox"][data-state=unchecked],
+.ui__check-indicator[data-state=unchecked] {
   border-color: var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))));
 }
 
-.dark-theme button[role="checkbox"][data-state=unchecked] {
+.dark-theme button[role="checkbox"][data-state=unchecked],
+.dark-theme .ui__check-indicator[data-state=unchecked] {
   border-color: var(--lx-gray-11, var(--ls-primary-text-color, hsl(var(--foreground))));
 }
