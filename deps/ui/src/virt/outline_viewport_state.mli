@@ -30,6 +30,7 @@ type t = {
   rows : Outliner_projection.row list Signal.signal Lazy.t;
   row_count : int Signal.signal;
   editing_target : string Signal.signal;
+  hovered_guide : (string * string) option Signal.state;
   navigation_target : string option Signal.state;
   scroll_token : int Signal.state;
   request_scroll : key:string -> int;

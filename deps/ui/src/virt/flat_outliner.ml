@@ -364,23 +364,79 @@ let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
       (fun row selection -> selection_inset (block_of_row row) selection)
       source (S.selection_sig ())))) in
   let native_controls = Ui_services.env_native_block_controls () in
-  let guide_props =
-    [ Ui_components.Prop.position `absolute
-    ; Ui_components.Prop.inset_top 0.
-    ; Ui_components.Prop.inset_bottom 0. ]
-  in
-  let rail_props =
-    Ui_components.Prop.inset_left 0. :: guide_props
-    @ (if native_controls then Tree.native_collapse_rail_props
-       else [Ui_components.Prop.z_index 1])
-  in
-  (* Native stacking compares siblings. Raise the guide because the rail
-     overlaps the nested block's left edge. *)
-  let guide_props =
-    if native_controls then Ui_components.Prop.z_index 1 :: guide_props
-    else guide_props
-  in
-  let rail_radius = if native_controls then Some 2 else None in
+  let hovered_guide = state.Outline_viewport_state.hovered_guide in
+  let segment ~connector guide = Lui_elements.scoped (fun ctx ->
+    let initial_guide = Signal.get guide in
+    let key = guide_key initial_guide in
+    let target = Some (key, initial.row_key) in
+    (* Collapsing can remove the hovered row before it receives PointerLeave. *)
+    let clear () =
+      if Signal.get_state hovered_guide = target then Signal.set hovered_guide None in
+    Signal.on_dispose ctx.ui_scope clear;
+    let toggle _ =
+      let ancestor = (Signal.get guide).ancestor in
+      Editor_actions.toggle_open_block_children ~scope:ancestor.ancestor_scope
+        ~persist:true ancestor.ancestor_block in
+    let width (config : Plugin_protocol.bullet_threading_config) =
+      if config.threading_enabled then
+        max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
+      else 1 in
+    let color (config : Plugin_protocol.bullet_threading_config) chain guide =
+      let uuid = guide.ancestor.ancestor_block.Model.block_uuid in
+      if config.threading_enabled && Option.exists (fun u -> List.mem u chain) uuid then
+        Option.value config.threading_color ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+      else "var(--lx-gray-04-alpha, var(--ls-guideline-color))" in
+    let highlight hovered =
+      if Option.exists (fun (owner, _) -> owner = key) hovered then "var(--lx-gray-10, var(--ls-primary-text-color))"
+      else "transparent" in
+    let absolute = Ui_components.Prop.position `absolute in
+    let bottom = Ui_components.Prop.inset_bottom 0. in
+    (* The dot is 6px inside a 16px zoom target. Paint up to the dot,
+       but start the clickable rail below the full target. *)
+    let line =
+      Ui_components.with_props
+        [absolute; bottom; Ui_components.Prop.inset_top (if connector then -9. else 0.)]
+        (Ui_parts.float_prop Lui_protocol.InsetLeft
+          ~value:(reactive (fun config -> 2. -. float_of_int (width config) /. 2.) threading)
+          (Ui_parts.int_prop Lui_protocol.WidthValue ~value:(reactive width threading)
+            (box ~key:"guide-line" ~style_class:"block-children-indent-guide"
+               ~background:(reactive color threading active_chain guide) []))) in
+    let tip =
+      Ui_parts.hit_transparent
+        (Ui_components.with_props [absolute; Ui_components.Prop.inset_top (-5.)]
+          (box ~key:"guide-tip" ~width:4 ~height:5 ~opacity:0.7
+             ~background:(reactive highlight (Signal.value hovered_guide)) [])) in
+    let rail =
+      Ui_components.with_props
+        [absolute; bottom; Ui_components.Prop.inset_top 0.; Ui_components.Prop.inset_left 0.
+        ; Ui_components.Prop.z_index 1; Ui_components.Prop.cursor `pointer
+        ; Ui_components.Prop.pressed_opacity 1.]
+        (Ui_parts.pressable ~on_press:toggle
+          (box ~key:"guide-rail" ~width:4 ~corner_radius:0 ~opacity:0.7
+            ~style_class:"block-children-left-border"
+            ~on_pointer_enter:(fun () -> Runtime.signal_set hovered_guide target)
+            ~on_pointer_leave:(fun () -> clear (); Runtime.flush ())
+            ~background:(reactive highlight (Signal.value hovered_guide))
+            ~data_attrs:["data-guide-owner", P.block_identity initial_guide.ancestor.ancestor_block]
+            [])) in
+    (* Native stacking compares siblings, so raise the guide itself. *)
+    let props = if native_controls then [Ui_components.Prop.z_index 1] else [] in
+    let element =
+      Ui_components.with_props (absolute :: bottom :: props)
+        (Ui_parts.float_prop Lui_protocol.InsetLeft
+          ~value:(reactive (fun guide -> float_of_int (guide.inset - 2)) guide)
+          (box ~key ~width:4 (if connector then [line; tip; rail] else [line; rail]))) in
+    if connector then
+      Ui_parts.float_prop Lui_protocol.InsetTop
+        ~value:(reactive (fun block ->
+          let offset = Tree.heading_control_offset (Tree.block_heading_lvl block) in
+          22. +. float_of_int (Option.value offset ~default:0)) block_source)
+        element
+    else Ui_components.with_props [Ui_components.Prop.inset_top 0.] element) in
+  let connector row =
+    let {P.scope; block; _} = block_of_row row in
+    { ancestor = {P.ancestor_scope = scope; ancestor_block = block}
+    ; inset = indent row + Tree.children_indent + Tree.guide_offset ~library block } in
   let projected_row page_title =
     Tree.projected_block_row ~page_title ~setup ~scope:initial.scope ~library
       ~threading ~active_chain
@@ -427,101 +483,19 @@ let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
       ; Outline_viewport_state.row_occurrence state ~key:(P.key (P.Block initial))
         (keyed ~source:(reactive (fun row -> guides ~library (block_of_row row)) source)
           ~key:guide_key ~cmp:String.compare
-          ~mount:(fun guide ->
-            Ui_components.with_props guide_props
-              (Ui_parts.float_prop Lui_protocol.InsetLeft
-                ~value:(reactive (fun guide -> float_of_int (guide.inset - 2)) guide)
-                (box ~key:(guide_key (Signal.get guide)) ~width:4
-                  (* Keep the line outside the translucent hover and click rail. *)
-                  [ Ui_components.with_props
-                      [ Ui_components.Prop.position `absolute
-                      ; Ui_components.Prop.inset_top 0.
-                      ; Ui_components.Prop.inset_bottom 0. ]
-                      (Ui_parts.float_prop Lui_protocol.InsetLeft
-                        ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
-                          (* center the line on the bullet centerline: the box
-                             starts at inset - 2, so the inner offset is
-                             2 - width/2 — a fixed 1.5 was only right for 1px
-                             lines and drifted as threading widened them *)
-                          let width = if config.threading_enabled then
-                              max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
-                            else 1 in
-                          2. -. float_of_int width /. 2.) threading)
-                        (Ui_parts.int_prop Lui_protocol.WidthValue
-                          ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
-                            if config.threading_enabled then
-                              max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
-                            else 1) threading)
-                          (Ui_parts.string_prop Lui_protocol.BackgroundValue
-                            ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain guide ->
-                              let ancestor_uuid = guide.ancestor.ancestor_block.Model.block_uuid in
-                              let active = config.threading_enabled
-                                && (match ancestor_uuid with Some u -> List.mem u chain | None -> false) in
-                              if active then
-                                Option.value config.threading_color
-                                  ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
-                              else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
-                              threading active_chain guide)
-                            (box ~key:"guide-line" ~width:1
-                              ~style_class:"block-children-indent-guide"
-                              ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))
-                  ; Ui_components.with_props rail_props
-                      (box ~key:"guide-rail" ~width:4 ?corner_radius:rail_radius
-                        ~style_class:"block-children-left-border"
-                        ~data_attrs:(reactive (fun guide ->
-                          ("data-cid", guide.ancestor.ancestor_scope) ::
-                          (match guide.ancestor.ancestor_block.Model.block_uuid with
-                           | Some uuid -> ["data-blockid", uuid]
-                           | None -> [])) guide)
-                        []) ]))))
+          ~mount:(segment ~connector:false))
       ; threading_elbow ~library ~threading ~active_chain ~source
-      ; (* parent-child connector: child rows paint their ancestor guides only
-           within their own row height — without this segment the line breaks
-           between the parent bullet bottom and the first child row top *)
-        (let own_uuid = initial.block.Model.block_uuid in
-         if_ ~test:(reactive (fun row collapse ->
-             let row = block_of_row row in
-             S.children_of row.block <> []
-             && match row.block.block_uuid with
-                | Some uuid ->
-                    not (S.effective_collapsed_in_view ~scope:row.scope
-                           uuid row.block.block_default_collapsed collapse)
-                | None -> not row.block.block_default_collapsed)
-             source (S.collapse_sig ()))
-           (Ui_parts.float_prop Lui_protocol.InsetTop
-             ~value:(reactive (fun block ->
-               let offset = Tree.heading_control_offset (Tree.block_heading_lvl block) in
-               13. +. float_of_int (Option.value offset ~default:0)) block_source)
-           (Ui_components.with_props
-             [ Ui_components.Prop.position `absolute
-             ; Ui_components.Prop.inset_bottom 0. ]
-             (Ui_parts.float_prop Lui_protocol.InsetLeft
-               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) row ->
-                 (* where this row's children will paint their innermost guide:
-                    one more indent level plus this block's own guide offset,
-                    then the width-aware centering the guide lines use *)
-                 let width = if config.threading_enabled then
-                     max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
-                   else 1 in
-                 let center = indent row + Tree.children_indent
-                   + Tree.guide_offset ~library (block_of_row row).block in
-                 float_of_int center -. float_of_int width /. 2.) threading source)
-               (Ui_parts.int_prop Lui_protocol.WidthValue
-                 ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
-                   if config.threading_enabled then
-                     max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
-                   else 1) threading)
-                 (Ui_parts.string_prop Lui_protocol.BackgroundValue
-                   ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain ->
-                     let active = config.threading_enabled
-                       && (match own_uuid with Some u -> List.mem u chain | None -> false) in
-                     if active then
-                       Option.value config.threading_color
-                         ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
-                     else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
-                     threading active_chain)
-                   (box ~key:"parent-child-connector" ~width:1
-                     ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" [])))))))
+      ; if_ ~test:(reactive (fun row collapse ->
+          let row = block_of_row row in
+          S.children_of row.block <> []
+          && match row.block.block_uuid with
+             | Some uuid ->
+                 not (S.effective_collapsed_in_view ~scope:row.scope
+                        uuid row.block.block_default_collapsed collapse)
+             | None -> not row.block.block_default_collapsed)
+          source (S.collapse_sig ()))
+          (Lui_elements.scoped (fun ctx ->
+             segment ~connector:true (Logseq_el.own ctx (Signal.map connector source))))
       ; content ]))))
 
 let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_min_height

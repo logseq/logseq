@@ -94,9 +94,7 @@ let assert_expanded_parent env parent child =
       (block_q parent ^ " > .block-main-container .bullet-closed")
   in
   Assert.is_visible env
-    (block_q parent
-     ^ " .ls-block "
-     ^ Printf.sprintf ".block-title-wrap:text-is('%s')" child)
+    (block_q child ^ "[data-level='1']")
 
 let indent_into_collapsed_block_while_editing env =
   let* () =
@@ -108,7 +106,7 @@ let indent_into_collapsed_block_while_editing env =
   let* _ = assert_expanded_parent env "collapsed parent" "hidden child" in
   let* _ =
     Assert.is_visible env
-      (block_q "collapsed parent" ^ " .ls-block .editor-wrapper textarea")
+      ".ls-block[data-level='1'] .editor-wrapper textarea"
   in
   let* content = Util.get_edit_content env in
   Fest.deep_equal content (Some "indent me") Fest.expect;
@@ -785,6 +783,50 @@ let () =
 
 let () =
   if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "child-guide-toggles-descendants-only" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = B.new_blocks env [ "Parent"; "Child A" ] in
+    let* () = B.indent env in
+    let* () = B.new_block env "Child B" in
+    let* () = B.new_block env "Grandchild" in
+    let* () = B.indent env in
+    let* () = Util.exit_edit env in
+    let* (uuid : string) =
+      Pw.eval_js env "document.querySelector('.bullet-container').dataset.blockid" in
+    let guides = Pw.q env (Printf.sprintf ".block-children-left-border[data-guide-owner='%s']" uuid) in
+    let top = Playwright.locator_first guides and bottom = Playwright.locator_last guides in
+    let* () = Pw.hover_l bottom in
+    let* (highlighted : bool) = Pw.eval_js env {|
+      (() => {
+        const rails = [...document.querySelectorAll('.block-children-left-border')];
+        const color = el => getComputedStyle(el).backgroundColor;
+        const dot = document.querySelector('.bullet-container').getBoundingClientRect();
+        const top = rails[0].getBoundingClientRect();
+        return Math.abs(top.top - dot.bottom) < 1 && color(rails[0]) !== 'rgba(0, 0, 0, 0)' &&
+          rails.every(el => (color(el) === color(rails[0])) ===
+            (el.dataset.guideOwner === rails[0].dataset.guideOwner));
+      })()
+    |} in
+    Fest.deep_equal highlighted true Fest.expect;
+    let* () = Pw.click_l bottom in
+    let* _ = Assert.is_hidden env (block_q "Grandchild") in
+    let* _ = Assert.is_visible env (block_q "Child A") in
+    let* _ = Assert.is_visible env (block_q "Child B") in
+    let* () = Pw.hover_l (Pw.q env (block_q "Child A")) in
+    let* (cleared : bool) = Pw.eval_js env {|
+      [...document.querySelectorAll('.block-children-left-border')].every(
+        el => getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)')
+    |} in
+    Fest.deep_equal cleared true Fest.expect;
+    let* () = Pw.click_l top in
+    let* _ = Assert.is_visible env (block_q "Grandchild") in
+    let* () = collapse_block_by_arrow env "Parent" in
+    let* _ = Assert.is_hidden env (block_q "Child A") in
+    Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
   Fest.Promise.test
     "indent-into-collapsed-block-expands-it-test" (fun () ->
     let* env = env in
@@ -800,7 +842,7 @@ let () =
     let* () = Fixtures.new_logseq_page env in
     let* () = Util.goto_journals env in
     let* _ =
-      Pw.wait_for env "#journals .journal-item .ls-page-blocks"
+      Pw.wait_for env "#journals .page-blocks-inner .ls-page-blocks"
     in
     let* () = B.open_last_block env in
     let* () = indent_into_collapsed_block_while_editing env in
@@ -825,8 +867,7 @@ let () =
     in
     let* _ =
       Assert.is_visible env
-        (block_q "collapsed parent"
-         ^ " .ls-block.selected :text('select me')")
+        (block_q "select me" ^ ".selected[data-level='1']")
     in
     Fixtures.validate_graph env)
 
@@ -844,13 +885,13 @@ let () =
     let* () = Util.move_cursor_to_end env in
     let* () = Keyboard.enter_in_editor env in
     let* () = K.tab env in
-    let* () = Util.type_in_editor env "new child" in
+    let* () = Keyboard.type_in_editor env "new child" in
     let* _ =
       assert_expanded_parent env "collapsed parent" "hidden child"
     in
     let* _ =
       Assert.is_visible env
-        (block_q "collapsed parent" ^ " .ls-block .editor-wrapper textarea")
+        ".ls-block[data-level='1'] .editor-wrapper textarea"
     in
     let* content = Util.get_edit_content env in
     Fest.deep_equal content (Some "new child") Fest.expect;

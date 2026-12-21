@@ -280,7 +280,7 @@ let threading_inputs owner =
   let config = Plugin_host.bullet_threading_value owner in
   (config, Signal.value (threading_chain_state owner))
 
-let children_container ?on_toggle ~library uuid
+let children_container ~scope ~persist ~library uuid
     (bs : Model.block Signal.signal) content =
  Lui_elements.scoped (fun ctx ->
   let threading_config, threading_chain = threading_inputs ctx.Lui_ui.ui_scheduler in
@@ -289,18 +289,10 @@ let children_container ?on_toggle ~library uuid
     float_of_int (guide_offset ~library b)
     +. float_of_int size /. 2. -. float_of_int (size / 2) +. 0.5 in
   let rail =
-    box ~key:("border-" ^ uuid) ~style_class:"block-children-left-border"
-      ~width:4 ~corner_radius:2
-      ~data_attrs:
-        ([ "data-blockid", uuid ]
-        @ if Option.is_some on_toggle then [ "data-collapse-owned", "true" ] else [])
-      []
-  in
-  let rail =
-    Option.fold ~none:rail
-      ~some:(fun on_toggle ->
-        Ui_parts.pressable ~on_press:(fun _ -> on_toggle ()) rail)
-      on_toggle
+    Ui_parts.pressable ~on_press:(fun _ ->
+      Editor_actions.toggle_open_block_children ~scope ~persist (Signal.get bs))
+      (box ~key:("border-" ^ uuid) ~style_class:"block-children-left-border"
+         ~width:4 ~corner_radius:2 ~data_attrs:["data-blockid", uuid] [])
   in
   (Ui_components.with_props
     [ Ui_components.Prop.position `relative; Ui_components.Prop.padding_top 2
@@ -1675,7 +1667,7 @@ and child_list ?setup ?inherited_query ~depth ~editable ~library ~virtualize uui
 and children_dom ?setup ~inherited_query ~depth ~editable ~library ~virtualize uuid scope
     (bs : Model.block Signal.signal) : t =
   let b = Signal.get bs in
-  children_container ~library uuid bs
+  children_container ~scope ~persist:true ~library uuid bs
     (if virtualize then
        column ~grow:1. ~min_width:0
          [ Lazy_children.lazy_children ~key:("clist-" ^ uuid) ~uuid
@@ -1853,17 +1845,17 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
         (Properties_area.block_area ~scope:"reference" ~uuid)
     ; (if has_children then
          children_static_el ~depth ~library ?highlight ~collapse_scope
-           ~persist_collapse ~on_toggle uuid b
+           ~persist_collapse uuid b
        else Logseq_el.nothing)
     ])))))
 
 and children_static_el ~depth ~library ?highlight ~collapse_scope
-    ~persist_collapse ~on_toggle uuid (b : Model.block) : t =
+    ~persist_collapse uuid (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   let bs = Signal.constant ctx.Lui_ui.ui_scheduler b in
   let collapsed = Logseq_el.own ctx (collapsed_sig ~scope:collapse_scope b) in
   (if_ ~test:(reactive not collapsed)
-    (children_container ~on_toggle ~library uuid bs
+    (children_container ~scope:collapse_scope ~persist:persist_collapse ~library uuid bs
        (column ~key:("clist-" ^ uuid) ~style_class:"block-children" ~grow:1. ~min_width:0
           (let wide_order_gutter = List.exists (uses_wide_order_gutter ~library) b.block_children in
            List.map

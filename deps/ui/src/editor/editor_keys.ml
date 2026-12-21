@@ -2796,12 +2796,7 @@ let on_click ev =
               | None -> ())
         | None -> (
             match closest ".block-children-left-border" target with
-            | Some el -> (
-                if el.Ui_services.attr "data-collapse-owned" <> Some "true" then
-                  match el.Ui_services.attr "data-blockid" with
-                  | Some u ->
-                      A.toggle_collapse ~scope:(A.scope_of_el el) u
-                  | None -> ())
+            | Some _ -> ()
             | None -> (
                 match closest ".bullet-container" target with
                 | Some el -> (
