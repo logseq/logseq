@@ -1068,6 +1068,19 @@
            :viewport viewport
            :rows (.querySelectorAll viewport ".menu-link")})))))
 
+(defn- layout-px
+  "`x` on layout's 1/64px grid: rid of the float noise left by taking back a
+   transform the popover was given (its 0.01px reads back as 0.0100021)."
+  [x]
+  (/ (js/Math.round (* x 64)) 64))
+
+(defn- popper-available-height
+  "The room Radix measured the popper content `content` has
+   (`--radix-popper-available-height`), on layout's grid. NaN until it has."
+  [^js content]
+  (layout-px (js/parseFloat (.getPropertyValue (js/getComputedStyle content)
+                                               "--radix-popper-available-height"))))
+
 (defn- rows-shortfall
   "How many px the scroll area `viewport` is short of showing the first `n` of
    its `rows` whole, as laid out now; negative with room to spare, 0 with no
@@ -1092,17 +1105,28 @@
    its list are sized to that room less a little (shui.css, property.css,
    value.css, add_property_morph.css), so it is probed: laid out with a room,
    and again with what it came out short by. Nil until Radix has measured its
-   room."
+   room.
+
+   It is probed as at the top of its list, whatever the list has been scrolled
+   to, and the list is left where it was: a select scrolled down shows a
+   button to scroll back up, which is no part of the room its first rows
+   take, and laid out whole a list can't stay scrolled."
   [{:keys [^js content ^js viewport ^js rows]}]
   (let [style (.-style content)
         prop "--radix-popper-available-height"
-        has (js/parseFloat (.getPropertyValue (js/getComputedStyle content) prop))]
+        has (popper-available-height content)]
     (when (and (not (js/isNaN has)) (pos? (.-offsetHeight content)))
       (let [before (.getPropertyValue style prop)
+            scroll-top (.-scrollTop viewport)
+            ^js up-button (.querySelector content ".ui__select-up-button")
+            up-button-display (some-> up-button .-style (.getPropertyValue "display"))
+            _ (some-> up-button .-style (.setProperty "display" "none"))
             lay-out! (fn [px] (.setProperty style prop (str px "px")))
             height-at (fn [px] (lay-out! px) (.-offsetHeight content))
-            ;; Zooming in, it is drawn smaller than laid out.
-            scale (fn [] (/ (.-height (.getBoundingClientRect content)) (.-offsetHeight content)))
+            ;; Zooming in, it is drawn smaller than laid out: by its height
+            ;; as laid out, a fraction of a px and all, not `offsetHeight`.
+            scale (fn [] (/ (.-height (.getBoundingClientRect content))
+                            (js/parseFloat (.-height (js/getComputedStyle content)))))
             natural (height-at 100000)
             whole (loop [room natural
                          tries 3]
@@ -1120,8 +1144,15 @@
         (if (string/blank? before)
           (.removeProperty style prop)
           (.setProperty style prop before))
+        (when up-button
+          (if (string/blank? up-button-display)
+            (.removeProperty (.-style up-button) "display")
+            (.setProperty (.-style up-button) "display" up-button-display)))
+        (set! (.-scrollTop viewport) scroll-top)
         {:whole whole
-         :least (min least whole)
+         ;; Zooming in, its rows measure a hair either side of where they
+         ;; are laid out.
+         :least (min (layout-px least) whole)
          :has has}))))
 
 (defonce ^:private *text-measure
@@ -1161,8 +1192,13 @@
         heading (if-let [ink-top (heading-ink-top boundary)]
                   (js/Math.floor (- ink-top top))
                   js/Infinity)
-        ;; Short by a sliver at most, its rows show whole.
-        for-rows (let [shortfall (- least has)] (if (> shortfall 0.5) shortfall 0))]
+        ;; Short by a sliver at most, its rows show whole. Otherwise to the
+        ;; next whole px past what they take, from a whole px too: measured
+        ;; as the list zoomed in, that came out a hair over or under one, the
+        ;; body scrolling a px more or less from one time to the next. A hair
+        ;; over, as it mostly did, it now always is.
+        for-rows (let [shortfall (- least has)]
+                   (if (> shortfall 0.5) (inc (js/Math.floor shortfall)) 0))]
     (max 0 (js/Math.ceil (min headroom
                               (if whole?
                                 (min (- whole has) (max heading for-rows))
@@ -1199,10 +1235,12 @@
             ;; toolbar moves (as the toolbar takes the row, as the body
             ;; scrolls), and until then the room it says the list has is the
             ;; room it had: probed once it has stayed put on its row for two
-            ;; frames, and again only once the list, its size or the row
-            ;; change.
+            ;; frames, and again only once the list, its rows, the room Radix
+            ;; gives it or the row change. Not as it is scrolled: a select
+            ;; then shows its buttons to scroll, which take room from its
+            ;; rows' scroll area, not from the room it has.
             (when (>= still 2)
-              (let [for' [list (.-scrollHeight viewport) (.-clientHeight viewport) row-top]]
+              (let [for' [list (.-scrollHeight viewport) (popper-available-height list) row-top]]
                 (when (not= for' room-for)
                   (when-let [room (add-property-list-room l)]
                     (swap! *session assoc :room-for for')
@@ -1235,12 +1273,6 @@
   [^js style k]
   (let [v (js/parseFloat (.getPropertyValue style k))]
     (if (js/isNaN v) 0 v)))
-
-(defn- layout-px
-  "`x` on layout's 1/64px grid: rid of the float noise left by taking back a
-   transform the popover was given (its 0.01px reads back as 0.0100021)."
-  [x]
-  (/ (js/Math.round (* x 64)) 64))
 
 (defn- pin-add-property-morph-text!
   "Once the popover is over `trigger`, measure it against the row label and set
@@ -1563,7 +1595,7 @@
         ;;  :dismissed? closed by Esc, Backspace or a click outside
         ;;  :ghost      see `leave-add-property-morph-ghost!`
         ;;  :room-boundary see `make-dialog-room-for-add-property-morph!`
-        ;;  :room-for   [list, its heights, row top] it made room for last
+        ;;  :room-for   [list, its scroll height, its room, row top] it made room for last
         ;;  :room-offset [list, its top less the row's, the row's top, frames it has stayed so]
         ;;  :room-handed-over? see `hand-over-add-property-morph-room!`}
         *session (hooks/use-memo #(atom nil) [])
