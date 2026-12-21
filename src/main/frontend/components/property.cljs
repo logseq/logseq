@@ -1001,71 +1001,181 @@
   (js/document.querySelector
    (str "." add-property-morph-class ":not(.ls-add-property-morph-ghost)")))
 
-(defn- add-property-morph-room-need
-  "The least room (px) the open combobox `content` takes with its whole list:
-   the height Radix measures it has (`--radix-popper-available-height`) at
-   which it is as tall as with no limit. The popover and its list are sized
-   to that room less a little (shui.css, value.css, add_property_morph.css),
-   so it is probed: given its own height, it comes out short by that little.
-   Nil while it has no results list to show."
+(def ^:private add-property-list-min-rows
+  "Rows a list in the Add property flow keeps in a dialog, short of room: it
+   is sized to the room it has down to these, and the body scrolls past its
+   heading for these only (`dialog-room-delta`)."
+  5)
+
+(defn- add-property-list
+  "The list open in the Add property flow, given its popover `content`: the
+   combobox's results, or once it has turned into a new property's toolbar,
+   the list opened from that (the type select, the tag chooser).
+   `{:content :viewport :rows :whole?}`: that list's popper content, its
+   scroll area, its rows, and whether the body makes room to show it whole
+   (the combobox's only: the lists after it are sized to the room left, as
+   they were)."
   [^js content]
-  (when (.querySelector content ".ls-property-key .item-results-wrap")
-    (let [style (.-style content)
-          prop "--radix-popper-available-height"
-          before (.getPropertyValue style prop)
-          height-at (fn [px]
-                      (.setProperty style prop (str px "px"))
-                      (.-offsetHeight content))
-          natural (height-at 100000)
-          need (loop [room natural
-                      tries 3]
-                 (let [shortfall (- natural (height-at room))]
-                   (if (and (pos? shortfall) (pos? tries))
-                     (recur (+ room shortfall) (dec tries))
-                     room)))]
-      (if (string/blank? before)
-        (.removeProperty style prop)
-        (.setProperty style prop before))
-      need)))
+  (if-let [^js results (.querySelector content ".ls-property-key .item-results-wrap")]
+    {:content content
+     :viewport results
+     :rows (.querySelectorAll results ".menu-link")
+     :whole? true}
+    (when-let [^js list (some (fn [^js trigger]
+                                (when (= "true" (.getAttribute trigger "aria-expanded"))
+                                  (some->> (.getAttribute trigger "aria-controls")
+                                           (.getElementById js/document))))
+                              (array-seq (.querySelectorAll content ".ls-property-toolbar-select")))]
+      (if-let [^js viewport (.querySelector list "[data-radix-select-viewport]")]
+        {:content list
+         :viewport viewport
+         :rows (.querySelectorAll viewport "[role=option]")}
+        (when-let [^js viewport (.querySelector list ".item-results-wrap")]
+          {:content list
+           :viewport viewport
+           :rows (.querySelectorAll viewport ".menu-link")})))))
+
+(defn- rows-shortfall
+  "How many px the scroll area `viewport` is short of showing the first `n` of
+   its `rows` whole, as laid out now; negative with room to spare, 0 with no
+   rows. `scale`: what a transform (a list zooming in) scales it by on
+   screen."
+  [^js viewport ^js rows n scale]
+  (if (pos? (.-length rows))
+    (let [^js last-row (aget rows (dec (min n (.-length rows))))]
+      (- (+ (/ (- (.-bottom (.getBoundingClientRect last-row))
+                  (.-top (.getBoundingClientRect viewport)))
+               scale)
+            (.-scrollTop viewport)
+            (- (.-clientTop viewport)))
+         (.-clientHeight viewport)))
+    0))
+
+(defn- add-property-list-room
+  "`{:whole :least :has}` for the list `l` (`add-property-list`), as the room
+   Radix measures its popper content has (`--radix-popper-available-height`):
+   the room it takes to show whole, the room it takes to show its first
+   `add-property-list-min-rows` rows, and the room it has. The content and
+   its list are sized to that room less a little (shui.css, property.css,
+   value.css, add_property_morph.css), so it is probed: laid out with a room,
+   and again with what it came out short by. Nil until Radix has measured its
+   room."
+  [{:keys [^js content ^js viewport ^js rows]}]
+  (let [style (.-style content)
+        prop "--radix-popper-available-height"
+        has (js/parseFloat (.getPropertyValue (js/getComputedStyle content) prop))]
+    (when (and (not (js/isNaN has)) (pos? (.-offsetHeight content)))
+      (let [before (.getPropertyValue style prop)
+            lay-out! (fn [px] (.setProperty style prop (str px "px")))
+            height-at (fn [px] (lay-out! px) (.-offsetHeight content))
+            ;; Zooming in, it is drawn smaller than laid out.
+            scale (fn [] (/ (.-height (.getBoundingClientRect content)) (.-offsetHeight content)))
+            natural (height-at 100000)
+            whole (loop [room natural
+                         tries 3]
+                    (let [shortfall (- natural (height-at room))]
+                      (if (and (pos? shortfall) (pos? tries))
+                        (recur (+ room shortfall) (dec tries))
+                        room)))
+            least (loop [room whole
+                         tries 4]
+                    (lay-out! room)
+                    (let [shortfall (rows-shortfall viewport rows add-property-list-min-rows (scale))]
+                      (if (and (> (js/Math.abs shortfall) 0.5) (pos? tries))
+                        (recur (+ room shortfall) (dec tries))
+                        (+ room (max 0 shortfall)))))]
+        (if (string/blank? before)
+          (.removeProperty style prop)
+          (.setProperty style prop before))
+        {:whole whole
+         :least (min least whole)
+         :has has}))))
+
+(defonce ^:private *text-measure
+  (delay (.getContext (js/document.createElement "canvas") "2d")))
+
+(defn- heading-ink-top
+  "Viewport y where the letters of the heading in the dialog body `boundary`
+   (the title of the page it shows) start: the top of the title's first line
+   of text, and below that the room its font keeps above the tallest of them.
+   Nil without a title."
+  [^js boundary]
+  (when-let [^js title (.querySelector boundary ".ls-page-title .is-page-title-row .block-title-wrap")]
+    (let [text (doto (js/document.createRange) (.selectNodeContents title))]
+      (when-let [^js line (aget (.getClientRects text) 0)]
+        (let [^js ctx @*text-measure]
+          (set! (.-font ctx) (.-font (js/getComputedStyle title)))
+          (let [^js metrics (.measureText ctx (.-textContent title))]
+            (+ (.-top line)
+               (- (.-fontBoundingBoxAscent metrics)
+                  (.-actualBoundingBoxAscent metrics)))))))))
 
 (defn- dialog-room-delta
-  "How far (px) the dialog body `boundary` scrolls down so the combobox laid
-   over the row `trigger` has `need` px of room (`add-property-morph-room-need`)
-   above the body's bottom edge, kept shui's collision padding (8px) from it:
-   the least that fits it, as `scrollIntoView` with `block: \"nearest\"`
-   does. Never so far that the row leaves the body at the top; there the list
-   is sized to the room left. 0 when it fits already."
-  [^js boundary ^js trigger need]
-  (let [padding 8
-        body (.getBoundingClientRect boundary)
-        row-top (.-top (.getBoundingClientRect trigger))
-        overflow (- (+ row-top need) (- (.-bottom body) padding))
-        headroom (- row-top (+ (.-top body) padding))]
-    (max 0 (js/Math.ceil (min overflow headroom)))))
+  "How far (px) the dialog body `boundary` scrolls down for the list `l` of
+   the Add property flow (`add-property-list`) opened from the row `trigger`,
+   given its `room` (`add-property-list-room`). Never back up. The least that
+   shows it whole, as `scrollIntoView` with `block: \"nearest\"` does, for
+   the combobox; but no further than keeps the letters of the dialog's
+   heading in view (`heading-ink-top`), where it is sized to the room left,
+   down to `add-property-list-min-rows` rows. For those rows alone it goes
+   further, past the heading; the lists after the combobox only ever scroll
+   for them. Never so far that the row leaves the body at the top: there the
+   list is sized to the room left, fewer rows and all."
+  [^js boundary ^js trigger {:keys [whole?]} {:keys [whole least has]}]
+  (let [top (+ (.-top (.getBoundingClientRect boundary)) (.-clientTop boundary))
+        ;; shui's collision padding
+        headroom (- (.-top (.getBoundingClientRect trigger)) (+ top 8))
+        heading (if-let [ink-top (heading-ink-top boundary)]
+                  (js/Math.floor (- ink-top top))
+                  js/Infinity)
+        ;; Short by a sliver at most, its rows show whole.
+        for-rows (let [shortfall (- least has)] (if (> shortfall 0.5) shortfall 0))]
+    (max 0 (js/Math.ceil (min headroom
+                              (if whole?
+                                (min (- whole has) (max heading for-rows))
+                                for-rows))))))
 
 (defn- make-dialog-room-for-add-property-morph!
-  "Each frame while the combobox opened over the row in a dialog shows its
-   results: has the body scroll (`shui-popup/scroll-making-room!`, eased,
-   adding room at its end) so the whole list fits below the row, as soon as
-   it has any and again should it grow, by the least that fits it
-   (`dialog-room-delta`), and never back. Until then the list is sized to the
-   room it has (add_property_morph.css), so it never hangs past the body.
-   Each step moves the combobox with the row (`follow!`) within the frame."
+  "Each frame while the combobox opened over the row in a dialog shows a list
+   (its results, then the type select or the tag chooser opened from the
+   toolbar it turns into): has the body scroll (`shui-popup/scroll-making-room!`,
+   eased, adding room at its end) as `dialog-room-delta` says, as soon as the
+   list shows and again should it or the row change, and never back. Until
+   then the list is sized to the room it has (add_property_morph.css), so it
+   never hangs past the body. Each step moves the combobox's anchor with the
+   row (`follow!`)."
   [*session follow!]
-  (let [{:keys [^js room-boundary ^js trigger room-for]} @*session]
+  (let [{:keys [^js room-boundary ^js trigger room-for room-offset]} @*session]
     (when (and room-boundary
                (.-isConnected trigger)
                (not (shui-popup/making-room? room-boundary)))
       (when-let [^js content (add-property-morph-content)]
-        (when-let [^js results (.querySelector content ".ls-property-key .item-results-wrap")]
-          ;; Probed again only once its results or the row change.
-          (let [for' [(.-scrollHeight results) (.-top (.getBoundingClientRect trigger))]]
-            (when (not= for' room-for)
-              (swap! *session assoc :room-for for')
-              (when-let [need (add-property-morph-room-need content)]
-                (let [delta (dialog-room-delta room-boundary trigger need)]
-                  (when (pos? delta)
-                    (shui-popup/scroll-making-room! room-boundary delta follow!)))))))))))
+        (when-let [{:keys [^js viewport] ^js list :content :as l} (add-property-list content)]
+          (let [row-top (.-top (.getBoundingClientRect trigger))
+                ;; Where Radix put it: its wrapper, which no animation of the
+                ;; list moves.
+                offset (- (.-top (.getBoundingClientRect (or (.-parentElement list) list))) row-top)
+                [seen-list seen-offset seen-row-top still] room-offset
+                still (if (and (identical? list seen-list)
+                               (< (js/Math.abs (- offset seen-offset)) 0.5)
+                               (< (js/Math.abs (- row-top seen-row-top)) 0.5))
+                        (inc still)
+                        0)]
+            (swap! *session assoc :room-offset [list offset row-top still])
+            ;; Radix places the list a frame or two after the row or its
+            ;; toolbar moves (as the toolbar takes the row, as the body
+            ;; scrolls), and until then the room it says the list has is the
+            ;; room it had: probed once it has stayed put on its row for two
+            ;; frames, and again only once the list, its size or the row
+            ;; change.
+            (when (>= still 2)
+              (let [for' [list (.-scrollHeight viewport) (.-clientHeight viewport) row-top]]
+                (when (not= for' room-for)
+                  (when-let [room (add-property-list-room l)]
+                    (swap! *session assoc :room-for for')
+                    (let [delta (dialog-room-delta room-boundary trigger l room)]
+                      (when (pos? delta)
+                        (shui-popup/scroll-making-room! room-boundary delta follow!)))))))))))))
 
 (defn- text-baseline
   "Viewport y of the baseline of the text in `el`: where an empty inline-block
@@ -1376,7 +1486,8 @@
         ;;  :dismissed? closed by Esc, Backspace or a click outside
         ;;  :ghost      see `leave-add-property-morph-ghost!`
         ;;  :room-boundary see `make-dialog-room-for-add-property-morph!`
-        ;;  :room-for   [results height, row top] it made room for last
+        ;;  :room-for   [list, its heights, row top] it made room for last
+        ;;  :room-offset [list, its top less the row's, the row's top, frames it has stayed so]
         ;;  :room-handed-over? see `hand-over-add-property-morph-room!`}
         *session (hooks/use-memo #(atom nil) [])
         hand-back! (fn []
@@ -1434,6 +1545,11 @@
                                               (not (:open? @*session))
                                               (lay-add-property-toolbar-over-row! popup-id trigger))
                                      (start-session! trigger)
+                                     ;; In a dialog the lists opened from it
+                                     ;; keep their rows as the morph's do.
+                                     (when-let [^js boundary (shui-popup/popup-boundary trigger)]
+                                       (swap! *session assoc :room-boundary boundary)
+                                       (.setAttribute boundary "data-add-property-open" ""))
                                      (set-morph! :covered)))})))]
     (hooks/use-effect!
      (fn []
