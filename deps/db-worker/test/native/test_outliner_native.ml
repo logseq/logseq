@@ -6048,8 +6048,42 @@ let test_undo_delete_restores_many_text_property_values () =
         (outline_child_titles node' = [ "child" ]))
     [ "alpha"; "beta" ]
 
+let test_move_many_text_value_to_top () =
+  let property = { default_property with p_type = "default"; p_cardinality_many = true } in
+  let conn = create_conn_with_blocks
+      ~properties:[ "notes", property; "other", property ]
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "page" }
+          ; blocks = [ { default_block with b_title = Some "owner"
+                      ; b_properties = [ "notes", Set_ [ Str "alpha"; Str "beta"; Str "gamma" ]
+                                       ; "other", Set_ [ Str "delta" ] ] } ] } ]
+      () in
+  let owner () = find_block conn "owner" in
+  let values () = Ldb.sort_by_order (Ldb.ref_ents (owner ()) "user.property/notes") in
+  let first, second, last = match values () with
+    | [a; b; c] -> a, b, c
+    | _ -> failwith "Expected three text values" in
+  let ids () = List.map uuid_of (values ()) in
+  move_blocks_bang conn [last] (owner ())
+    ~opts:{ Outliner_core.default_insert_opts with top = true; sibling = false;
+            created_from_property = Some (Keyword "user.property/notes") } ();
+  check "top drop orders the value before the first property sibling"
+    (ids () = List.map uuid_of [last; first; second]);
+  Outliner_core.move_blocks_up_down_conn conn [first] true;
+  check "keyboard move to the top preserves membership and order"
+    (ids () = List.map uuid_of [first; last; second]);
+  move_blocks_bang conn [first] (owner ())
+    ~opts:{ Outliner_core.default_insert_opts with top = true; sibling = false;
+            created_from_property = Some (Keyword "user.property/other") } ();
+  check "the first value can move to the top of another property on the same owner"
+    (ids () = List.map uuid_of [last; second]
+     && List.map ent_title (Ldb.sort_by_order (Ldb.ref_ents (owner ()) "user.property/other"))
+        = [ent_title first; Some "delta"]);
+  check "no value became an ordinary child" (outline_child_titles (owner ()) = [])
+
 let move_undo_cases : unit Alcotest.test_case list =
-  [ Alcotest.test_case "undo-move-restores-text-and-url-property-values" `Quick test_undo_move_restores_text_and_url_property_values;
+  [ Alcotest.test_case "move-many-text-value-to-top" `Quick test_move_many_text_value_to_top;
+    Alcotest.test_case "undo-move-restores-text-and-url-property-values" `Quick test_undo_move_restores_text_and_url_property_values;
     Alcotest.test_case "undo-delete-restores-text-and-url-property-values" `Quick test_undo_delete_restores_text_and_url_property_values;
     Alcotest.test_case "undo-delete-restores-many-text-property-values" `Quick test_undo_delete_restores_many_text_property_values ]
 

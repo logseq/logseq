@@ -2858,6 +2858,11 @@ let drop_dragged_block ~alt ~scope src tgt move_to =
         match Runtime.capture_reload_origin () with
         | None -> ()
         | Some origin ->
+            (* Only the roots of a many-valued property belong to the
+               property. Nested children use the ordinary child list. *)
+            let property = match S.find_parent_in_scope ~scope tgt with
+              | Some (None, _) -> Property_navigation.many_property scope
+              | _ -> None in
             let opts = Ops.current_history_opts (Wire.Map []) in
             ignore
               (let* parent =
@@ -2872,7 +2877,7 @@ let drop_dragged_block ~alt ~scope src tgt move_to =
                else
                  match Wire.map_get_uuid parent "block/uuid" with
                  | Some pu ->
-                     Ops.apply_and_refresh ~opts [ Ops.move_blocks_top sources pu ]
+                     Ops.apply_and_refresh ~opts [ Ops.move_blocks_top ?property sources pu ]
                  | None -> Js.Promise.resolve ()))
     | "nested" ->
         ignore
@@ -4351,13 +4356,13 @@ let move_boundary ~horizontal ~up ~caret origin =
         !(S.close_property_editor) ();
         Option.iter (fun (el : Ui_services.el) ->
           el.scroll_into_view_nearest ();
-          if not (edit && Jump_state.activate_property id) then el.focus ())
+          if not (edit && Property_navigation.activate_property id) then el.focus ())
           (Ui_services.dom_by_id id);
         None in
   let neighbor ~scope uuid =
     match visible_neighbor ~scope ~selection:false uuid up with
     | Some ({Model.block_uuid = Some target; _}, scope) ->
-        (match if up then N.edge (Jump_state.owner ~scope ~container:target) ~up else None with
+        (match if up then N.edge (Property_navigation.owner ~scope ~container:target) ~up else None with
          | Some stop -> visit stop
          | None -> edit ~scope ~field:false target)
     | None when up ->
@@ -4391,7 +4396,7 @@ let move_boundary ~horizontal ~up ~caret origin =
       | Some owner ->
           adjacent owner (function N.Field f -> f.scope = scope && f.uuid = uuid | _ -> false)
       | None ->
-          match if up then None else N.edge (Jump_state.owner ~scope ~container:uuid) ~up with
+          match if up then None else N.edge (Property_navigation.owner ~scope ~container:uuid) ~up with
           | Some stop -> visit stop
           | None -> neighbor ~scope uuid
 

@@ -50,7 +50,7 @@ val paste_blocks :
   string -> cut:bool -> sibling:bool -> replace_empty:bool -> Wire.t
 val move_blocks : string list -> string -> sibling:bool -> Wire.t
 val move_blocks_bottom : string list -> string -> Wire.t
-val move_blocks_top : string list -> string -> Wire.t
+val move_blocks_top : ?property:string -> string list -> string -> Wire.t
 val move_up_down : string list -> bool -> Wire.t
 val indent_outdent :
   ?parent_original:string -> logical:bool -> string list -> bool -> Wire.t

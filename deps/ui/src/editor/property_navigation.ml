@@ -6,7 +6,8 @@ type stop =
   | Control of { id : string; edit : bool }
 
 type section = Pills | Panel
-type owner = Jump_state.owner
+type owner = { scope : string; container : string }
+let owner ~scope ~container = { scope; container }
 
 let sections : (owner * section, unit -> stop list) Hashtbl.t = Hashtbl.create 16
 
@@ -16,6 +17,20 @@ let bind scope table key value =
     match Hashtbl.find_opt table key with
     | Some current when current == value -> Hashtbl.remove table key
     | _ -> ())
+
+(* Controls such as date pickers are activated by Enter on the surrounding
+   property row as well as by a direct click. *)
+let controls : (string, unit -> unit) Hashtbl.t = Hashtbl.create 16
+
+let control ~id ~activate child =
+  Lui_elements.scoped (fun context ->
+    bind context.ui_scope controls id activate;
+    child)
+
+let activate_property id =
+  match Hashtbl.find_opt controls id with
+  | Some activate -> activate (); true
+  | None -> false
 
 (* A zoom root can have the route's UUID too. Only a page panel
    connects its first value to the page title. *)
@@ -74,8 +89,9 @@ let adjacent owner ~horizontal ~up matches =
   let rows = pills @ section_stops owner Panel in
   find (if up then List.rev rows else rows)
 
-let field_owners : (string, owner) Hashtbl.t = Hashtbl.create 8
-let register_field lifetime scope owner =
-  bind lifetime field_owners scope owner
+let fields : (string, owner * string option) Hashtbl.t = Hashtbl.create 8
+let register_field ?many_property lifetime scope owner =
+  bind lifetime fields scope (owner, many_property)
 
-let field_owner scope = Hashtbl.find_opt field_owners scope
+let field_owner scope = Option.map fst (Hashtbl.find_opt fields scope)
+let many_property scope = Option.bind (Hashtbl.find_opt fields scope) snd

@@ -784,12 +784,12 @@ and add_filter_btn inst ~tree ~loc ~with_label : t =
     Ui_components.button ~variant:`outline ~key:("qba-" ^ loc_key loc)
       ~accessibility_identifier:id ~disabled:inst.disabled
       ~text:label ~label ~icon:(`app "plus") ~size:`sm ~height:24 ~padding_horizontal:4
-      ~foreground:"muted-foreground" ~min_width:0 ~style_class:"jtrigger" ~on_press []
+      ~foreground:"muted-foreground" ~min_width:0 ~style_class:"query-add-filter" ~on_press []
   else
     Ui_components.icon_button ~variant:`outline ~key:("qba-" ^ loc_key loc)
       ~accessibility_identifier:id ~disabled:inst.disabled
       ~label ~icon:(`app "plus") ~size:`sm ~height:24 ~padding_horizontal:4
-      ~foreground:"muted-foreground" ~min_width:0 ~style_class:"jtrigger" ~on_press []
+      ~foreground:"muted-foreground" ~min_width:0 ~style_class:"query-add-filter" ~on_press []
 
 and clauses_group inst ~tree ~loc ~kind ~clauses : t =
   let parens = loc = [ 0 ] && (kind <> "and" || List.length clauses > 1) in

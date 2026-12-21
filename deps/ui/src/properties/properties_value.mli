@@ -5,7 +5,7 @@ module W = Wire
 val panel_column_gap : int
 type ctx = {
   owner_key : string;
-  jump_owner : Jump_state.owner;
+  navigation_owner : Property_navigation.owner;
   block_uuid : string;
   block_id : int option;
   refresh : unit -> unit;
@@ -38,7 +38,7 @@ type rep = {
 val view :
   ?bind_edit:(Signal.scope -> (unit -> unit) -> unit) ->
   ?panel_active:bool Signal.signal ->
-  ?jump_target:bool ->
+  ?register_control:bool ->
   ?positioned:bool ->
   ?table_view:bool ->
   ?compact:bool ->
@@ -57,7 +57,7 @@ val toggle_checkbox : ctx -> D.W.t -> unit
 val with_refresh : table_view:bool -> ctx -> ctx
 val node_view :
   positioned:bool ->
-  ?jump_target:bool ->
+  ?register_control:bool ->
   ?surface:[ `Default | `Table | `Tag_cell ] ->
   ?bottom_pill:bool ->
   ?bottom_expanded:bool -> ctx -> D.W.t -> Lui_elements.t
@@ -85,7 +85,7 @@ val block_value_wrap :
 val close_editor : (unit -> unit) ref
 val active_editor : (string * string * string) option ref
 val pending_edit : (string option * string * string * string) option ref
-val scalar_edit_cell : ?bind_edit:(Signal.scope -> (unit -> unit) -> unit) -> ?jump_target:bool -> ?bottom_pill:bool -> ?table_view:bool -> ctx -> D.W.t -> Lui_elements.t
+val scalar_edit_cell : ?bind_edit:(Signal.scope -> (unit -> unit) -> unit) -> ?register_control:bool -> ?bottom_pill:bool -> ?table_view:bool -> ctx -> D.W.t -> Lui_elements.t
 val set_picker_value : ctx -> ident:string -> value:W.t -> unit
 val parse_ms : string -> Dates.t option
 val commit_or_cancel : ctx -> D.W.t -> string -> bool
@@ -94,6 +94,6 @@ val ms_of_value : D.W.t -> float option
 val ymd_of_datetime_value : D.W.t -> (int * int * int) option
 val choice_visible : D.W.t -> int list -> int list -> bool
 val closed_value_icon_id : D.W.t -> string option
-val date_view : ?panel_active:bool Signal.signal -> ?jump_target:bool -> ?bottom_pill:bool -> ?bottom_expanded:bool -> ?raw_value:D.W.t -> hover:bool Signal.state option -> ctx -> D.W.t -> Lui_elements.t
+val date_view : ?panel_active:bool Signal.signal -> ?register_control:bool -> ?bottom_pill:bool -> ?bottom_expanded:bool -> ?raw_value:D.W.t -> hover:bool Signal.state option -> ctx -> D.W.t -> Lui_elements.t
 val fetch_repeat : ctx -> ident:string -> is_datetime:bool -> (rep -> unit) -> unit
 val repeat_column : ctx -> ident:string -> is_datetime:bool -> rep:rep option Signal.state -> Lui_elements.t

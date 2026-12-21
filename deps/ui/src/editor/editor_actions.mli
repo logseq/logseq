@@ -234,8 +234,8 @@ val move_boundary :
   up:bool ->
   caret:int ->
   [< `Block of string * String.t
-   | `Control of Jump_state.owner * string
-   | `Page of Jump_state.owner ] ->
+   | `Control of Property_navigation.owner * string
+   | `Page of Property_navigation.owner ] ->
   arrow_nav_target option
 val arrow_nav : String.t -> bool -> arrow_nav_target option
 val arrow_edge : String.t -> bool -> unit

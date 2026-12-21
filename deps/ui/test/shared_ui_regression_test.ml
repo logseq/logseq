@@ -1892,7 +1892,7 @@ let many_text_property_rendering ~registry ~profile =
       let block_uuid = "00000000-0000-4000-8000-000000000030" in
       let ctx : Properties_value.ctx =
         { owner_key="issue-url"; block_uuid; block_id=None
-        ; jump_owner=Jump_state.owner ~scope:"main" ~container:block_uuid
+        ; navigation_owner=Property_navigation.owner ~scope:"main" ~container:block_uuid
         ; refresh=ignore; is_page=false; class_schema=false } in
       Properties_value.view ~panel_indent:true ~hover:None ctx row) () in
   let rendered = nodes session in
@@ -1928,7 +1928,7 @@ let property_panel_navigation ~registry ~profile =
   let block_uuid = uuid 0 in
   let ctx : Properties_value.ctx = {
     owner_key="panel-test"; block_uuid; block_id=None;
-    jump_owner=Jump_state.owner ~scope:"main" ~container:block_uuid;
+    navigation_owner=Property_navigation.owner ~scope:"main" ~container:block_uuid;
     refresh=ignore; is_page=false; class_schema=false } in
   let session = S.mount ~registry ~profile ~initial:Model.initial ~reducer:(fun model () -> model)
     ~view:(fun _ _ _ ->
@@ -1937,13 +1937,13 @@ let property_panel_navigation ~registry ~profile =
   let rendered = nodes session in
   let matching cls = List.filter (fun n -> class_has n cls) rendered in
   let open Property_navigation in
-  let stops = stops ctx.jump_owner in
+  let stops = stops ctx.navigation_owner in
   check "Panel navigation follows visible sorted roots and children, omitting placeholders and hidden rows"
     (match stops with
      | [Field a; Field b; Field c; Control {edit=false;_}; Control {edit=true;_};
         Control {edit=false;_}; Control {edit=false;_}] ->
          a.uuid = uuid 1 && b.uuid = uuid 2 && c.uuid = uuid 3
-         && field_owner b.scope = Some ctx.jump_owner
+         && field_owner b.scope = Some ctx.navigation_owner
          && a.scope = b.scope && b.scope = c.scope
          && (match Editor_state.outliner_blocks_in_scope a.scope with
              | Some [first; last] ->
@@ -1978,43 +1978,8 @@ let property_panel_navigation ~registry ~profile =
      && not (List.exists (fun n -> n.M.kind = "video") rendered));
   ignore (Lui_app.dispose session.S.app);
   check "Unmounting the panel removes its keyboard targets"
-    (Property_navigation.stops ctx.jump_owner = [] &&
+    (Property_navigation.stops ctx.navigation_owner = [] &&
      List.for_all (function Field f -> field_owner f.scope = None | _ -> true) stops)
-
-let jump_hint_lifetime ~registry ~profile =
-  let previous = !Jump_state.st in
-  Jump_state.st := None;
-  let owner = Jump_state.owner ~scope:"main" ~container:"jump-hint-test" in
-  let session = S.mount ~registry ~profile ~initial:Model.initial
-      ~reducer:(fun model () -> model)
-      ~view:(fun _ _ _ ->
-        Jump_state.target ~key:"field" ~owner ~activate:ignore
-          (Lui_elements.button ~text:"Field" [])) () in
-  Fun.protect ~finally:(fun () ->
-    Jump_state.exit ();
-    ignore (Lui_app.dispose session.S.app);
-    Jump_state.st := previous)
-    (fun () ->
-      let children () =
-        let overlay = List.find (fun n -> n.M.kind = "overlay") (nodes session) in
-        M.children session.S.tree overlay.M.id in
-      let button = List.find (fun n -> n.M.kind = "button") (children ()) in
-      let inactive () =
-        check "inactive jump target contains only the original button"
-          (List.map (fun n -> n.M.id) (children ()) = [button.M.id]) in
-      inactive ();
-      for _ = 1 to 2 do
-        Jump_state.start ~owner:(Some owner) ~rank:(fun _ -> 0) ~clear_selection:ignore ();
-        S.flush session;
-        check "jump mode places the first shortcut after its stable target"
-          (match children () with
-           | [target; hint] -> target.M.id = button.M.id && class_has hint "jtrigger-id"
-               && M.string_prop hint "text" = Some "a"
-           | _ -> false);
-        Jump_state.exit ();
-        S.flush session;
-        inactive ()
-      done)
 
 let button_style_overrides ~registry ~profile =
   let view _ _ _ =
@@ -2052,7 +2017,6 @@ let button_style_overrides ~registry ~profile =
 let run_views ~registry ~profile ~finish =
   export_request_contract ();
   button_style_overrides ~registry ~profile;
-  jump_hint_lifetime ~registry ~profile;
   hidden_property_scope ();
   let finish () = bottom_pills_commit ~profile ~finish in
   bottom_pills ~profile;
@@ -2825,7 +2789,7 @@ let run_views ~registry ~profile ~finish =
   let property_ctx index : Properties_value.ctx =
     {owner_key=Printf.sprintf "inline-property-%d" index;
      block_uuid="inline-property-owner";block_id=Some 123;refresh=(fun () -> ());
-     jump_owner=Jump_state.owner ~scope:"main" ~container:"inline-property-owner";
+     navigation_owner=Property_navigation.owner ~scope:"main" ~container:"inline-property-owner";
      is_page=true;class_schema=false} in
   let window : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
   let previous_timeout : Js.Json.t = Stub_dom.get_field window "setTimeout" in
@@ -4334,7 +4298,7 @@ let run_views ~registry ~profile ~finish =
                   else Wire.Array [Wire.Nil;Wire.Uuid "node-82"]]
             | _ -> Wire.Nil));
           let ctx : Properties_value.ctx = {owner_key="node-lifetime";block_uuid="node-owner";
-            jump_owner=Jump_state.owner ~scope:"main" ~container:"node-owner";
+            navigation_owner=Property_navigation.owner ~scope:"main" ~container:"node-owner";
             block_id=Some 196;refresh=ignore;is_page=false;class_schema=false} in
           let values = Wire.Array (List.filter (fun entity ->
             List.mem (Option.get (Properties_data.entity_id_of entity)) initial) [page;audit;card]) in
@@ -4343,7 +4307,7 @@ let run_views ~registry ~profile ~finish =
           let owner = ref ctx.owner_key in
           let picker = mount (fun _ -> Lui_elements.scoped (fun context ->
             let cell = if not table_view then
-              Properties_value.node_view ~positioned:false ~jump_target:false ctx row
+              Properties_value.node_view ~positioned:false ~register_control:false ctx row
             else
               let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
                 ~kind:Views_state.KAllPages ~feature:"node-lifetime-fixture" ~owner:Wire.Nil in
@@ -4732,7 +4696,7 @@ let run_views ~registry ~profile ~finish =
             let open Lui_elements in
             if not in_panel then Lui_elements.mount context ?parent (Properties_dialog.value_edit_view d prop) else
             let ctx : Properties_value.ctx = {owner_key="property-picker";block_uuid="property-owner";
-              jump_owner=Jump_state.owner ~scope:"main" ~container:"property-owner";
+              navigation_owner=Property_navigation.owner ~scope:"main" ~container:"property-owner";
               block_id=Some 79;refresh=(fun () -> ());is_page=false;class_schema=false} in
             let row = Wire.Map [Wire.kw "property-id",Wire.kw ident;Wire.kw "property",prop;
               Wire.kw "value",Wire.Set [first]] in
@@ -4821,7 +4785,7 @@ let run_views ~registry ~profile ~finish =
     ] in
     let ctx : Properties_value.ctx =
       {owner_key="property-text-fixture";block_uuid="33333333-3333-4333-8333-333333333333";
-       jump_owner=Jump_state.owner ~scope:"main" ~container:"33333333-3333-4333-8333-333333333333";
+       navigation_owner=Property_navigation.owner ~scope:"main" ~container:"33333333-3333-4333-8333-333333333333";
        block_id=Some 79;refresh=(fun () -> ());is_page=false;class_schema=false} in
     let editor = mount (fun _ -> Properties_value.view ~hover:None ctx row) in
     let edit_beta session =
@@ -4913,7 +4877,7 @@ let run_views ~registry ~profile ~finish =
               operations := !operations @ Wire.elems (List.nth args 1);
               Wire.Map [Wire.kw "result",Wire.Nil]) else Wire.Nil));
           let ctx : Properties_value.ctx = {owner_key="property-completion";block_uuid="owner";
-            jump_owner=Jump_state.owner ~scope:"main" ~container:"owner";
+            navigation_owner=Property_navigation.owner ~scope:"main" ~container:"owner";
             block_id=None;refresh=(fun () -> ());is_page=false;class_schema=false} in
           let row = Wire.Map [Wire.kw "property-id",Wire.kw "fixture/escape";
             Wire.kw "value",(if ty="string" then Wire.String "seed" else Wire.Float 7.);
@@ -4986,7 +4950,7 @@ let run_views ~registry ~profile ~finish =
       Wire.kw "block/journal-day",Wire.Int day] in
     let ctx : Properties_value.ctx =
       {owner_key="property-date-fixture";block_uuid="date-owner";block_id=Some 79;
-       jump_owner=Jump_state.owner ~scope:"main" ~container:"date-owner";
+       navigation_owner=Property_navigation.owner ~scope:"main" ~container:"date-owner";
        refresh=(fun () -> ());is_page=false;class_schema=false} in
     let reads = ref 0 in
     ignore (Fake_worker.install (fun name _ ->
@@ -6231,7 +6195,10 @@ let run_views ~registry ~profile ~finish =
     (not (List.mem "ui/goto-plugins" catalog_ids));
   check "Keymap catalog omits removed go/graph-view"
     (not (List.mem "go/graph-view" catalog_ids));
-  eqi "Keymap All filter matches the catalog count" 118
+  check "The retired property shortcut has no catalog entry or default binding"
+    (not (List.mem "editor/jump" catalog_ids)
+     && not (Keymap_data.Command_map.mem "editor/jump" Keymap_data.default_shortcuts));
+  eqi "Keymap All filter matches the catalog count" 117
     (Keymap_data.count Keymap_data.All);
   let chord_binding id =
     match Keymap_data.default_shortcut id with

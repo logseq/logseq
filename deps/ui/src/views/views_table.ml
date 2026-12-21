@@ -436,7 +436,7 @@ let select_row ?rows inst ~uuid ~checked ~shift =
 
 (* The selection target is 32 points; its centered 16-point chrome
    appears while hovered, focused or checked. *)
-let checkbox_control inst ~jtrigger ~id ~aria_label ~visible ~shown ~mixed ~on_toggle : t =
+let checkbox_control inst ~id ~aria_label ~visible ~shown ~mixed ~on_toggle : t =
   Lui_elements.scoped (fun ctx ->
   let focused = Signal.state ctx.Lui_ui.ui_scheduler false in
   box ~on_focus_within:(Runtime.signal_set focused)
@@ -450,7 +450,6 @@ let checkbox_control inst ~jtrigger ~id ~aria_label ~visible ~shown ~mixed ~on_t
       (Lui_elements.checkbox ~accessibility_identifier_signal:id ~label:aria_label
         ~width:32 ~height:32 ~gap:0 ~main:`center ~cross:`center
         ~border_color:"hsl(var(--primary))"
-        ~style_class:(if jtrigger then "jtrigger" else "")
         ~disabled:(reactive (selection_loading inst) (sig_of inst))
         ~checked_signal:shown
         ~indeterminate_signal:mixed
@@ -458,11 +457,10 @@ let checkbox_control inst ~jtrigger ~id ~aria_label ~visible ~shown ~mixed ~on_t
           on_toggle checked (modifiers land 2 <> 0))
         []))])
 
-(* cljs row-checkbox: label.jtrigger > shui checkbox *)
-let checkbox_el ?(mixed = fun _ -> false) inst ~jtrigger ~id ~aria_label ~shown ~on_toggle : t =
+let checkbox_el ?(mixed = fun _ -> false) inst ~id ~aria_label ~shown ~on_toggle : t =
  Lui_elements.scoped (fun ctx ->
   let source = sig_of inst in
-  (checkbox_control inst ~jtrigger ~id:(Signal.constant ctx.ui_scheduler id) ~aria_label
+  (checkbox_control inst ~id:(Signal.constant ctx.ui_scheduler id) ~aria_label
     ~visible:(Logseq_el.own ctx (Signal.map shown source))
     ~shown:(Logseq_el.own ctx (Signal.map shown source))
     ~mixed:(Logseq_el.own ctx (Signal.map mixed source)) ~on_toggle))
@@ -480,7 +478,7 @@ let select_row_control ?hovered ?rows inst item : t =
     | Some hovered ->
         Logseq_el.own ctx (Signal.map2 (fun hovered selected -> hovered || selected) hovered shown)
     | None -> shown in
-  checkbox_control inst ~jtrigger:true ~id ~aria_label:(I.t "view.table/select-row")
+  checkbox_control inst ~id ~aria_label:(I.t "view.table/select-row")
       ~visible ~shown ~mixed:(Signal.constant ctx.ui_scheduler false)
       ~on_toggle:(fun checked shift ->
         select_row ?rows inst ~uuid:(fst (Signal.get item)) ~checked ~shift))
@@ -669,7 +667,7 @@ let prop_cell ~blk (c : V.column) : t =
         [ Ui_components.with_props
             [ Ui_components.Prop.cursor `pointer ]
             (row ~cross:`center ~grow:1. ~gap:4 ~min_width:0
-               ~style_class:"jtrigger multi-values"
+               ~style_class:"multi-values"
                (Properties_value.table_ref_values item_els)) ]
   | W.Bool b when c.V.c_type = "checkbox" ->
       Ui_components.checkbox ~checked:b ~disabled:true []
@@ -777,7 +775,7 @@ let property_cell inst ~row_uuid ~blk (c : V.column) p value =
   in
   let pctx : Properties_value.ctx =
     { owner_key = "view-" ^ string_of_int inst.V.id
-    ; jump_owner = Jump_state.owner
+    ; navigation_owner = Property_navigation.owner
         ~scope:("view-" ^ string_of_int inst.V.id) ~container:row_uuid
     ; block_uuid = row_uuid
     ; block_id = Properties_data.entity_id_of blk
@@ -819,7 +817,7 @@ let cell_content ?bind_edit inst ~row_uuid ~blk (c : V.column) : t =
                        ]
                    in
                    let pctx, value_row = property_cell inst ~row_uuid ~blk c property (W.Array values) in
-                   Properties_value.node_view ~positioned:false ~jump_target:false
+                   Properties_value.node_view ~positioned:false ~register_control:false
                      ~surface:`Tag_cell pctx value_row
                | _ -> prop_cell ~blk c))
 
@@ -928,7 +926,7 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
      web cell needs the DOM class that tracks the navigation target. *)
   let cell =
     if Platform.desktop then cell
-    else if select then Ui_parts.string_prop L.StyleClass ~value:"ls-table-cell jtrigger" cell
+    else if select then Ui_parts.string_prop L.StyleClass ~value:"ls-table-cell" cell
     else Ui_parts.string_prop L.StyleClass
       ~value:(reactive (fun (uuid, _) state ->
         if state.V.table_cell_focus = Some (group_key, uuid, c.V.c_id)
@@ -966,7 +964,7 @@ let header_select_cell ?rows ?(id = "header-checkbox") inst : t =
   let shown s = let selected, total = counts s in selected > 0 && selected = total in
   let mixed s = let selected, total = counts s in selected > 0 && selected < total in
   row ~cross:`center ~main:`center ~width:32 ~height:32
-    [ checkbox_el ~mixed inst ~jtrigger:false ~id ~shown
+    [ checkbox_el ~mixed inst ~id ~shown
         ~aria_label:(I.t "view.table/select-all")
         ~on_toggle:(fun on _shift ->
           V.update inst (fun s ->
@@ -3072,7 +3070,7 @@ let gallery_card ?rows inst ~compact ~width ~height ~config (row_uuid, blk) : t 
                          W.Keyword "value", value] in
                       let pctx : Properties_value.ctx =
                         { owner_key = "view-" ^ string_of_int inst.V.id
-                        ; jump_owner = Jump_state.owner
+                        ; navigation_owner = Property_navigation.owner
                             ~scope:("view-" ^ string_of_int inst.V.id) ~container:row_uuid
                         ; block_uuid = row_uuid; block_id = Properties_data.entity_id_of blk
                         ; refresh = (fun () -> refresh inst); is_page = is_page_row blk
@@ -3115,7 +3113,7 @@ let gallery_card ?rows inst ~compact ~width ~height ~config (row_uuid, blk) : t 
             (box ~width:32 ~height:32
                [Ui_components.with_props [ Ui_components.Prop.cursor `pointer ]
                   (row ~cross:`center ~main:`center ~width:32 ~height:32 ~min_width:0
-                     ~style_class:"jtrigger" ~data_attrs:["data-table-row-select","true"]
+                     ~data_attrs:["data-table-row-select","true"]
                      [select_cell ~hovered:(Signal.value hovered) ?rows inst ~row_uuid ~blk])]) in
         if compact then
           let updated = updated_column () in
