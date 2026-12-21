@@ -1373,11 +1373,15 @@ let preview_block_editing ~registry ~profile ~finish =
       Popups_state.set_pv st (Some pv);
       (Popups_view.pv_popover st pv))) () in
   Runtime.app_flush := (fun () -> S.flush session);
+  let disposed = ref false in
   let cleanup () =
     Editor_state.set (fun st -> {st with Editor_state.editing=None});
     Editor_actions.cancel_pending_focus ();
     Editor_actions.clear_pending_blur ();
-    ignore (Lui_app.dispose session.S.app);
+    if not !disposed then begin
+      ignore (Lui_app.dispose session.S.app);
+      disposed := true
+    end;
     Editor_state.st := previous_editor; Editor_state.field_sigs_opt := previous_fields;
     Settings_state.st := previous_settings; Popups_state.active := previous_popup;
     Runtime.read_model := previous_model; Runtime.current_page := previous_page;
@@ -1431,7 +1435,33 @@ let preview_block_editing ~registry ~profile ~finish =
         (match Editor_state.editing () with
          | Some e -> e.uuid=uuid && e.scope="preview" && e.buffer="Preview body"
          | None -> false);
-      cleanup ();
+      Editor_state.override_title uuid "Preview saved";
+      Editor_state.clear_overrides ();
+      check "Committed preview titles stay on the hover tree after override drop"
+        (match Editor_state.find uuid with
+         | Some b -> b.Model.block_title = "Preview saved"
+         | None -> false);
+      Editor_state.set (fun st -> {st with Editor_state.editing=None});
+      if not !disposed then begin
+        ignore (Lui_app.dispose session.S.app);
+        disposed := true
+      end;
+      Editor_state.extra_sources := previous_sources;
+      let cursor = Wire.Map [
+        Wire.kw "block-uuid", Wire.Uuid uuid;
+        Wire.kw "scope", Wire.String "preview";
+        Wire.kw "caret", Wire.Int 0] in
+      ignore (Js.Promise.then_ (fun () ->
+        check "Undo after closing the preview does not reopen a preview-scope editor"
+          (match Editor_state.editing () with
+           | Some e -> e.scope <> "preview"
+           | None -> true);
+        cleanup ();
+        Js.Promise.resolve ())
+        (Editor_actions.restore_history (Wire.Map [
+          Wire.kw "undo?", Wire.Bool true;
+          Wire.kw "editor-cursors", Wire.List [cursor];
+          Wire.kw "block-content", Wire.String "Preview body"])));
       Js.Promise.resolve ()) (settle 20))
   with ex -> cleanup (); raise ex)
 

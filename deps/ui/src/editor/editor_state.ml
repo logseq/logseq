@@ -935,8 +935,33 @@ let on_committed_title uuid f =
     | [] -> Hashtbl.remove committed_title_listeners uuid
     | remaining -> Hashtbl.replace committed_title_listeners uuid remaining
 
+let rec replace_block_title uuid title (b : Model.block) =
+  let children = replace_block_titles uuid title b.Model.block_children in
+  let embeds = replace_block_titles uuid title b.Model.block_embed_children in
+  let self = Model.block_has_uuid uuid b && b.Model.block_title <> title in
+  if self || children != b.Model.block_children || embeds != b.Model.block_embed_children then
+    { b with Model.block_title = (if self then title else b.Model.block_title)
+           ; block_children = children
+           ; block_embed_children = embeds }
+  else b
+
+and replace_block_titles uuid title blocks =
+  let rec go acc changed = function
+    | [] -> if changed then List.rev acc else blocks
+    | b :: rest ->
+        let next = replace_block_title uuid title b in
+        go (next :: acc) (changed || next != b) rest
+  in
+  go [] false blocks
+
 let notify_committed_title uuid title =
-  List.iter (fun f -> f title) (title_listeners uuid)
+  List.iter (fun f -> f title) (title_listeners uuid);
+  (* Extra outliners (preview, sidebar, …) keep their own trees. A page
+     refresh only reloads the current route, so patch committed titles
+     here before display overrides are dropped. *)
+  iter_writable_outlines (fun _root blocks publish ->
+    let next = replace_block_titles uuid title blocks in
+    if next != blocks then publish next)
 
 (* Keep the accepted title until this particular snapshot is replaced.
    The page can acknowledge a save before the query has fetched its rows. *)

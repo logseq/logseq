@@ -1225,7 +1225,6 @@ let pv_popover (st : S.t) (p : S.pv) : t =
         ~border_color:"hsl(var(--border))" ~border_width:1
         ~corner_radius:6
         ~style_class:"ui__popover-content ls-preview-popup"
-        ~data_attrs:[ ("data-dismiss-on-escape", "false") ]
         ~on_dismiss:(fun _ ->
           match Editor_state.editing () with
           | Some e when e.Editor_state.scope = "preview" ->
