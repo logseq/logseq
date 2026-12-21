@@ -128,8 +128,6 @@ let delete db addrs =
    (tail append) payload, so we buffer entries until one arrives and
    flush them as a single transaction. Reads during a buffered batch see
    pending payloads first. *)
-let wal_checkpoint_idle_ms = 2000
-
 let storage db =
   (* Keep the batch separate from the committed read-through cache.
      Reversed entries preserve write order without repeated list append. *)
@@ -149,23 +147,7 @@ let storage db =
   (* The current root contains schema and index addresses, not index nodes.
      Worker_state reads it on every connection lookup to check the fence. *)
   let root_cache = ref None in
-  (* cljs schedule-wal-checkpoint!: debounced 2s idle WAL checkpoint.
-     Without it the WAL grows across every commit until close-db, and
-     commit writes slow progressively over a long session. *)
-  let checkpoint_timer : Timers.timer option ref = ref None in
-  let schedule_checkpoint () =
-    (match !checkpoint_timer with
-     | Some t -> Timers.clear t
-     | None -> ());
-    checkpoint_timer :=
-      Some
-        (Timers.set_timeout wal_checkpoint_idle_ms (fun () ->
-             checkpoint_timer := None;
-             (try Sqlite.checkpoint db
-              with e ->
-                Worker_log.warn "db-worker/wal-checkpoint-failed"
-                  [ "error", Printexc.to_string e ])))
-  in
+  let checkpoint = Wal_checkpoint.find db in
   (* DataScript installs conn.db and its tail before calling storage.
      On failure those values cannot safely be reused, especially when a
      COMMIT error leaves its outcome unknown. Fence this storage until the
@@ -181,9 +163,7 @@ let storage db =
         pending := [];
         Hashtbl.clear pending_cache;
         root_cache := None;
-        (match !checkpoint_timer with
-         | Some t -> Timers.clear t; checkpoint_timer := None
-         | None -> ());
+        Option.iter Wal_checkpoint.cancel checkpoint;
         raise e
   in
   let flush () =
@@ -196,7 +176,7 @@ let storage db =
             root_cache := None;
           pending := [];
           Hashtbl.clear pending_cache);
-      schedule_checkpoint ()
+      Option.iter Wal_checkpoint.schedule checkpoint
     end
   in
   {
