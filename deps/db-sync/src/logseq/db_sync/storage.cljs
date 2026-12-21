@@ -157,8 +157,11 @@
                     (binding [*in-sql-transaction?* true]
                       (f))))))
 
+;; Format 2 includes the content digest of offloaded plaintext titles.
+(def ^:private checksum-format "2")
+
 (defn verified-checksum? [sql]
-  (and (= "1" (get-meta sql :checksum-format))
+  (and (= checksum-format (get-meta sql :checksum-format))
        (string? (get-checksum sql))))
 
 (defn set-verified-checksum! [sql checksum]
@@ -166,7 +169,7 @@
     sql
     (fn []
       (set-checksum! sql checksum)
-      (set-meta! sql :checksum-format 1))))
+      (set-meta! sql :checksum-format checksum-format))))
 
 (defn set-initial-checksum! [sql checksum]
   (with-sql-transaction!
@@ -189,8 +192,8 @@
                            :t current-t
                            :snapshot-checksum checksum}))
 
-          (nil? existing-checksum)
-          (set-checksum! sql checksum))))))
+          :else
+          (set-verified-checksum! sql checksum))))))
 
 (defn- outliner-op->sql [outliner-op]
   (cond
