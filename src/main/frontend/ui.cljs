@@ -532,6 +532,16 @@
       (handler)
       #(.removeEventListener js/window.visualViewport "resize" handler))))
 
+(defn- name-active-row!
+  "The combobox `input` names the row `row-id` as its active one while it
+  has focus, and none while it doesn't (or `row-id` is nil)."
+  [^js input row-id]
+  (if (and row-id
+           (identical? input (.-activeElement js/document))
+           (.hasFocus js/document))
+    (.setAttribute input "aria-activedescendant" row-id)
+    (.removeAttribute input "aria-activedescendant")))
+
 (defn- scroll-row-into-view!
   "Scrolls `scroller` the least that shows all of `row`, a row in it. Only
   it, not the page or the popup around it; the focus stays where it is."
@@ -565,7 +575,8 @@
   ;; atom it moves the chosen row with; no shortcut handler is installed
   ;; then. `:item-props-fn` (fn [item idx chosen?]) adds attributes to a row.
   ;; `:combobox-input-fn` returns the input whose aria-activedescendant names
-  ;; the chosen row, set as it's drawn chosen.
+  ;; the chosen row, set as it's drawn chosen, only while the input has
+  ;; focus: dropped on blur, named again on focus.
   ;; `:pinned` {:id any :item? (fn [item])} is a pick that stays the chosen
   ;; row while `matched` changes under it (a select clearing its query,
   ;; then re-sorting once the pick is saved): its item's row wherever it
@@ -603,14 +614,31 @@
              (when (and (or pinned-idx dropped?)
                         (not= chosen-idx @*current-idx))
                (reset! *current-idx chosen-idx))))
+        ;; the chosen row's id, named by the input whenever it has focus
+        *active-id (hooks/use-ref nil)
         _ (hooks/use-layout-effect!
            (fn []
              (when-let [^js input (when combobox-input-fn (combobox-input-fn))]
-               (if-let [^js row (when (<= 0 chosen-idx)
-                                  (some-> (hooks/deref *root)
-                                          (.querySelector (str "#" (or id-prefix "ac") "-" chosen-idx))))]
-                 (.setAttribute input "aria-activedescendant" (.-id row))
-                 (.removeAttribute input "aria-activedescendant")))))
+               (let [row-id (when (<= 0 chosen-idx)
+                              (some-> (hooks/deref *root)
+                                      (.querySelector (str "#" (or id-prefix "ac") "-" chosen-idx))
+                                      (.-id)))]
+                 (hooks/set-ref! *active-id row-id)
+                 (name-active-row! input row-id)))))
+        _ (hooks/use-effect!
+           (fn []
+             (when combobox-input-fn
+               (let [on-focus-change (fn [^js e]
+                                       (when-let [^js input (combobox-input-fn)]
+                                         (when (identical? input (.-target e))
+                                           (if (= "focusin" (.-type e))
+                                             (name-active-row! input (hooks/deref *active-id))
+                                             (.removeAttribute input "aria-activedescendant")))))]
+                 (.addEventListener js/document "focusin" on-focus-change)
+                 (.addEventListener js/document "focusout" on-focus-change)
+                 #(do (.removeEventListener js/document "focusin" on-focus-change)
+                      (.removeEventListener js/document "focusout" on-focus-change)))))
+           [(some? combobox-input-fn)])
         _ (hooks/use-layout-effect!
            (fn []
              (when (and pinned-idx (<= 0 pinned-idx))
