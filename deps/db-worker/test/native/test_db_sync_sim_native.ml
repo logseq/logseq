@@ -61,7 +61,12 @@ let new_client_ops_db_with_path () : string * Sqlite.db =
   (path, db)
 
 let new_client_ops_db () : Sqlite.db =
-  snd (new_client_ops_db_with_path ())
+  (* cljs uses better-sqlite3 :memory: for every non-restart fixture; schema
+     readiness is per-connection now, so the temp-file workaround is only
+     needed by tests that explicitly reopen the queue file. *)
+  let db = Sqlite.open_db ~path:":memory:" in
+  Sync_client_op.ensure_schema db;
+  db
 
 (* ---------- rng (cljs make-rng / env-seed — bit-identical) ---------- *)
 
