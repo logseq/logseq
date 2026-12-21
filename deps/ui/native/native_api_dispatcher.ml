@@ -64,15 +64,14 @@ let resolve_real_api_method method_name =
     else Some (to_snake_case (namespace ^ "@" ^ leaf))
   else Some trimmed
 
-let internal_method = function
-  | "cli@list_pages" -> Some "list_pages"
-  | "cli@get_page_data" -> Some "get_page_data"
-  | "cli@list_properties" -> Some "list_properties"
-  | "cli@list_tags" -> Some "list_tags"
-  | "cli@upsert_nodes" -> Some "upsert_nodes"
-  | "cli@insert_block_tree" -> Some "insert_block_tree"
-  | "cli@move_blocks" -> Some "move_blocks"
-  | "app@search" -> Some "search"
+let internal_method wire_method =
+  match String.split_on_char '@' wire_method with
+  | [ ("app" | "editor" | "db" | "cli"); leaf ] ->
+      (match leaf with
+       | "query_element_rect" | "query_element_by_id" -> None
+       | _ when List.mem_assoc leaf Sdk_api.api_methods -> Some leaf
+       | _ -> None)
+  | [ "ui"; ("show_msg" | "close_msg") as leaf ] -> Some leaf
   | _ -> None
 
 let invoke invoke_fn ~method_ ~args =

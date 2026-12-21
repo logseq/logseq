@@ -153,7 +153,7 @@ let handle_api invoke req res =
           let args =
             match Native_json.field "args" body with
             | Some args -> args
-            | None -> Js.Json.JNull
+            | None -> Js.Json.JArray [||]
           in
           (match Native_api_dispatcher.invoke invoke ~method_ ~args with
            | Ok result ->

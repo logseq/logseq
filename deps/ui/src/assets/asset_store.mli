@@ -21,6 +21,7 @@ val publish_image_variants :
   mime:string ->
   Js.Typed_array.Uint8Array.t ->
   (int * int * Js.Typed_array.Uint8Array.t) list Js.Promise.t
+val sdk_graph_path : string -> string
 val assets_dir : string -> string
 val url_cache : (string, string) Hashtbl.t
 val cache_key : string -> string -> string

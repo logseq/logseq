@@ -127,6 +127,8 @@ let strip_db_prefix repo =
   then String.sub repo n (String.length repo - n)
   else repo
 
+(* Browser graphs have no local filesystem path. *)
+let sdk_graph_path repo = repo
 let repo_dir repo = "/" ^ strip_db_prefix repo
 let assets_dir repo = repo_dir repo ^ "/assets"
 let asset_path repo name = assets_dir repo ^ "/" ^ name

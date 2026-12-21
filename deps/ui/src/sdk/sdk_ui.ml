@@ -140,8 +140,6 @@ let get_selected_blocks _a _b _c _d =
         (Js.Json.array
            (Array.map (fun w -> Sdk_json.to_js (Sdk_convert.json_of_wire w)) entities))
 
-(* cljs get-current-graph -> {url, name, path}; a db graph's "path" is
-   its repo id — there is no filesystem dir on the web runtime *)
 let get_current_graph _a _b _c _d =
   let r = repo () in
   if r = "" then resolved_nil
@@ -156,7 +154,7 @@ let get_current_graph _a _b _c _d =
       (detail_obj
          [ ("url", Js.Json.string r)
          ; ("name", Js.Json.string name)
-         ; ("path", Js.Json.string r) ])
+         ; ("path", Js.Json.string (Asset_store.sdk_graph_path r)) ])
 
 let get_current_graph_configs _a b c d = Sdk_config.get_configs _a b c d
 
