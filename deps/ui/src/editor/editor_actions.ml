@@ -1569,6 +1569,11 @@ let split_at_cursor uuid =
           | Some scope -> scope new_uuid
           | None -> source_scope in
         let submit_on_enter = Option.is_some successor_scope in
+        let expand_parent =
+          if focused_root && submit_on_enter && S.effective_collapsed ~scope:e.scope b then (
+            S.set_collapsed ~scope:e.scope uuid false;
+            [Ops.collapse_expand [uuid, false]])
+          else [] in
         mark "prelude";
         let opts = Ops.history_opts ~opts:(Ops.op_opts "insert-blocks")
             ~before:(S.consume_history_before_editing e)
@@ -1598,7 +1603,7 @@ let split_at_cursor uuid =
           let* source_ops = prepare_source in
           let* next = prepare_next in
           let* response = Ops.submit_result ~current context opts
-            (source_ops @ [Ops.insert_blocks [next] insert_target ~sibling]
+            (source_ops @ expand_parent @ [Ops.insert_blocks [next] insert_target ~sibling]
             @ if above then [ Ops.move_blocks [ insert_target ] new_uuid ~sibling:true ] else []) in
           (* Field editors live outside the optimistic page splice. Mount the
              successor before refocusing, without waiting for a journal refresh. *)
