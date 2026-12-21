@@ -1892,6 +1892,11 @@ let test_import_normalizes_graph_identity () =
       check "binary import drops remote graph identity"
         (no_remote_markers binary_target);
       let first_target_uuid = Option.get (local_uuid binary_target) in
+      ignore (invoke "thread-api/close-db" [ Wire.String binary_target ]);
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String binary_target ]);
+      check "binary import identity survives reopen"
+        (local_uuid binary_target = Some first_target_uuid
+         && no_remote_markers binary_target);
       Sync_client_op.update_graph_uuid binary_target (Some "stale-remote-graph");
       Sync_client_op.update_local_tx binary_target 9;
       ignore
