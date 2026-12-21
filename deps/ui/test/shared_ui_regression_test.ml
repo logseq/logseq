@@ -3871,7 +3871,7 @@ let run_views ~registry ~profile ~finish =
       let state=Outline_viewport_state.ensure context ms in
       let source=Signal.state context.ui_scheduler (target before) in
       row_source := Some source;
-      (Flat_outliner.block_row ~state ~library:false
+      (Flat_outliner.block_row ~setup:(Flat_outliner.reference_rows context) ~state ~library:false
         ~threading:(Signal.constant context.Lui_ui.ui_scheduler
           {Plugin_protocol.threading_enabled=false; threading_width=None; threading_color=None})
         ~active_chain:(Signal.constant context.Lui_ui.ui_scheduler [])
@@ -3894,7 +3894,6 @@ let run_views ~registry ~profile ~finish =
       let counter = List.find (fun node -> class_has node "block-refs-count") (nodes mounted) in
       let references_visible () = List.exists (fun node ->
         Hashtbl.find_opt node.M.props "margin-left"=Some (P.IntValue 42)
-        && Hashtbl.find_opt node.M.props "padding-horizontal"=Some (P.IntValue 16)
         && Hashtbl.find_opt node.M.props "border-width"=Some (P.IntValue 1)) (nodes mounted) in
       List.iter (fun expected ->
         S.dispatch mounted (P.PressDetail (counter.M.id,

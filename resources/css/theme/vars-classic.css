@@ -120,6 +120,12 @@ html[data-theme=dark][data-color=logseq] {
   --ls-secondary-background-color: #023643;
   --ls-tertiary-background-color: #08404f;
   --ls-quaternary-background-color: #094b5a;
+  --ls-left-sidebar-background: var(--ls-tertiary-background-color);
+  --ls-left-sidebar-text-color: var(--ls-primary-text-color);
+  --ls-left-sidebar-caret-color: var(--ls-block-bullet-color);
+  --ls-left-sidebar-hover-background: var(--ls-quaternary-background-color);
+  --ls-left-sidebar-current-background: var(--color-level-4);
+  --ls-left-sidebar-current-color: var(--ls-secondary-text-color);
   --ls-table-tr-even-background-color: #03333f;
   --ls-active-primary-color: #8ec2c2;
   --ls-active-secondary-color: #d0e8e8;

@@ -780,8 +780,10 @@ let item_body ?search ~blocks st idx (it : Sidebar_state.item) =
                      (box ~key:("pbin-" ^ it.key)
                         ~style_class:"page-blocks-inner"
                      ~data_attrs:[ ("data-cid", scope) ]
-                     [ keyed ~source:blocks ~key:Tree.block_key ~cmp:String.compare
-                         ~mount:(Tree.block_row_sig ~scope)
+                     [ Lui_elements.scoped (fun ctx ->
+                         let setup = Flat_outliner.reference_rows ctx in
+                         keyed ~source:blocks ~key:Tree.block_key ~cmp:String.compare
+                           ~mount:(Tree.block_row_sig ~scope ~setup))
                      ; Lui_elements.scoped (fun ctx ->
                          Editor_state.ensure ctx;
                          Add_button.el ?puuid:it.uuid ~scope

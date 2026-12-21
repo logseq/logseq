@@ -652,19 +652,22 @@ test('middle-click opens one workspace and closes it from the tab strip', () => 
   const count = () => evaluate(`document.querySelectorAll('${tab}').length`);
   const middleClick = selector => evaluate(`document.querySelector('${selector}').dispatchEvent(
     new MouseEvent('auxclick', {button: 1, bubbles: true, cancelable: true}))`);
-  assert.equal(evaluate("document.querySelectorAll('.ls-tab-strip #ws-new').length"), 1);
-  const before = count();
+  const newTabCount = () => evaluate("document.querySelectorAll('.ls-tab-strip #ws-new').length");
+  assert.equal(count(), 0);
+  assert.equal(newTabCount(), 0);
   const uuid = appendBlock('See [[Wheel fixture]]');
   browser('press', 'Escape');
   const ref = `#ls-block-${uuid} a.page-ref`;
   browser('wait', '--fn', `document.querySelector('${ref}') !== null`);
   const checkOpenAndClose = (selector, title) => {
     assert.equal(middleClick(selector), false, 'Cancel the browser default for an in-app target');
-    browser('wait', '--fn', `document.querySelectorAll('${tab}').length === ${before + 1}`);
+    browser('wait', '--fn', `document.querySelectorAll('${tab}').length === 2`);
+    assert.equal(newTabCount(), 1);
     const opened = `${tab}[data-tooltip="${title}"]`;
     browser('wait', '--fn', `document.querySelector('${opened}') !== null`);
     middleClick(opened);
-    browser('wait', '--fn', `document.querySelectorAll('${tab}').length === ${before}`);
+    browser('wait', '--fn', `document.querySelectorAll('${tab}').length === 0`);
+    assert.equal(newTabCount(), 0);
     browser('wait', '--fn', `document.querySelector('${ref}') !== null`);
   };
   checkOpenAndClose(ref, 'Wheel fixture');

@@ -4227,8 +4227,9 @@ let () = with_test_entry (fun () ->
   Logseq_codemirror.register registry;
   Logseq_editor.register registry;
   let initial = {Model.initial with left_sidebar_open=true; right_sidebar_open=false} in
+  let page = {initial with route=Model.Page "tab-position"} in
   Host.set_titlebar_left 80.;
-  let app = Lui_app.create_with_extensions backend registry initial
+  let app = Lui_app.create_with_extensions backend registry page
       (fun _ next -> next) (fun _ model _ -> Chrome.shell model) in
   ignore (Lui_app.start app);
   ignore (Lui_app.flush app);
@@ -4263,7 +4264,7 @@ let () = with_test_entry (fun () ->
   check (Printf.sprintf "Native titlebar toggle x=%.0f w=%.0f exceeds sidebar x=%.0f w=%.0f" menu_rect.x menu_rect.w sidebar_rect.x sidebar_rect.w)
     (menu_rect.x >= 160. && menu_rect.x +. menu_rect.w <= sidebar_rect.x +. sidebar_rect.w);
   Host.set_titlebar_left 0.;
-  ignore (Lui_app.send app {initial with left_sidebar_open=false});
+  ignore (Lui_app.send app {page with left_sidebar_open=false});
   ignore (Lui_app.flush app);
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
   let closed_menu = List.find (fun id ->
@@ -4281,6 +4282,11 @@ let () = with_test_entry (fun () ->
   Host.set_titlebar_left 80.;
   ignore (Lui_app.send app initial);
   ignore (Lui_app.flush app);
+  check "Returning to Journals hides the only tab and its add button"
+    (not (List.exists (fun id ->
+      match Lui_store.string_prop store id "accessibility-identifier" with
+      | Some ("ws-1" | "ws-new") -> true
+      | _ -> false) (Lui_store.preorder store)));
   List.iter (fun (width,height) ->
     Lui_layout.sync ~scale:2. ~width ~height layout store;
     let viewport = Option.get (Lui_layout.rect layout scroll) in
@@ -5808,7 +5814,7 @@ let () = with_test_entry (fun () ->
       let signal = Signal.state ctx.Lui_ui.ui_scheduler (row None) in
       source := Some signal;
       let threading, active_chain = Tree.threading_inputs ctx.ui_scheduler in
-      Flat_outliner.block_row ~state ~library:false ~threading ~active_chain
+      Flat_outliner.block_row ~setup:(Flat_outliner.reference_rows ctx) ~state ~library:false ~threading ~active_chain
         ~source:(Signal.value signal)) in
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
@@ -16581,16 +16587,20 @@ let () =
       install mode [];Theme_vars.set_dark (mode=Ui_theme.Dark);
       List.iter (fun accent ->
         Theme_vars.set_accent accent;
-        expect (Printf.sprintf "Sidebar CSS surface is missing for %s/%S"
-          (if mode=Ui_theme.Dark then "dark" else "light") accent)
-          (Theme_vars.color_of "var(--left-sidebar-bg-color)" =
-           Some (if mode=Ui_theme.Dark then Lui_scene.color 8 8 9 255 else Lui_scene.color 239 239 240 255));
-        expect ("Sidebar text color must be independent of the accent: " ^ accent)
-          (Theme_vars.color_of "var(--ls-left-sidebar-text-color)" =
-           Some (if mode=Ui_theme.Dark then Lui_scene.color 145 146 148 255 else Lui_scene.color 89 89 91 255));
-        expect ("Sidebar carets use the quieter shade for each theme: " ^ accent)
-          (Theme_vars.color_of "var(--ls-left-sidebar-caret-color)" =
-           Some (if mode=Ui_theme.Dark then Lui_scene.color 82 82 84 255 else Lui_scene.color 150 151 153 255)))
+        let sidebar name light dark classic =
+          let expected = match mode,accent with
+            | Ui_theme.Light,_ -> light
+            | Ui_theme.Dark,"logseq" -> classic
+            | Ui_theme.Dark,_ -> dark in
+          expect (Printf.sprintf "Incorrect %s for %s/%S" name
+            (if mode=Ui_theme.Dark then "dark" else "light") accent)
+            (Theme_vars.color_of ("var(" ^ name ^ ")") = Lui_window.Theme.color_of_hex expected) in
+        sidebar "--left-sidebar-bg-color" "#efeff0" "#080809" "#08404f";
+        sidebar "--ls-left-sidebar-text-color" "#59595b" "#919294" "#a4b5b6";
+        sidebar "--ls-left-sidebar-caret-color" "#969799" "#525254" "#608e91";
+        sidebar "--ls-left-sidebar-hover-background" "#e7e7e8" "#18181a" "#094b5a";
+        sidebar "--ls-left-sidebar-current-background" "#e1e1e2" "#232325" "#195d6c";
+        sidebar "--ls-left-sidebar-current-color" "#1a1a1a" "#ffffff" "#dfdfdf")
         Ui_theme_css.accents)
       [Ui_theme.Light;Ui_theme.Dark];
     Theme_vars.set_accent "tomato";Theme_vars.set_dark false;
