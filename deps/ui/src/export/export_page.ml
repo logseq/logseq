@@ -6,102 +6,10 @@
 open Promise_ext
 module S = Export_state
 
-(* html2canvas vendored UMD — cljs export.cljs get-image-blob *)
-type canvas
-
-external html2canvas_ : Web_dom.el -> Js.Json.t -> canvas Js.Promise.t =
-  "html2canvas" [@@mel.scope "window"]
-
-external canvas_to_blob :
-  canvas -> (Webapi.Blob.t Js.Nullable.t -> unit) -> string -> unit =
-  "toBlob" [@@mel.send]
-
-let html2canvas_load = ref None
-
-let load_html2canvas () =
-  if [%mel.raw "typeof window.html2canvas === 'function'"] then Js.Promise.resolve ()
-  else
-    match !html2canvas_load with
-    | Some p -> p
-    | None ->
-        let p = Render_libs.inject_script "./js/html2canvas.min.js" in
-        html2canvas_load := Some p;
-        ignore (p |> Js.Promise.catch (fun _ ->
-          html2canvas_load := None;
-          Js.Promise.resolve ()));
-        p
-
-(* cljs get-image-blob — page export snapshots #main-content-container;
-   a block export snapshots [blockid='<top-level-id>'] (windowHeight is
-   page-only in cljs). *)
+(* PNG export is native-only; the web dialog never exposes the PNG tab. *)
 let png_export_supported = false
 
-let export_png (st : S.t Signal.state) ~current =
-  Runtime.flush ();
-  let cur = S.cur st in
-  let selector =
-    match cur.S.block_uuids with
-    | u :: _ -> "[data-blockid='" ^ u ^ "']"
-    | [] -> "#main-content-container"
-  in
-  match Web_dom.query_selector selector with
-  | None -> ()
-  | Some container ->
-      let background =
-        if cur.S.png_transparent then "transparent"
-        else
-          match
-            Web_dom.style_get_property
-              (Web_dom.el_computed_style Web_dom.document_body)
-              "--ls-primary-background-color"
-          with
-          | "" -> "transparent"
-          | v -> v
-      in
-      let options =
-        Web_dom.json_props
-          ([ "allowTaint", Js.Json.boolean true
-           ; "useCORS", Js.Json.boolean true
-           ; "backgroundColor", Js.Json.string background
-           ; "x", Js.Json.number 0.
-           ; "y", Js.Json.number 0.
-           ; "width", Js.Json.null
-           ; "height", Js.Json.null
-           ; "scrollX", Js.Json.number 0.
-           ; "scrollY", Js.Json.number 0.
-           ; "scale", Js.Json.number 1. ]
-          @ (match cur.S.block_uuids with
-             | [] ->
-                 [ ( "windowHeight"
-                   , Js.Json.number
-                       (Web_dom.el_scroll_height container) ) ]
-             | _ -> []))
-      in
-      (let* () = load_html2canvas () in
-       let* cv = html2canvas_ container options in
-       canvas_to_blob cv
-         (fun blob ->
-           match Js.Nullable.toOption blob with
-           | Some blob when current () ->
-               let url = Web_dom.create_object_url blob in
-               S.own_preview (fun () -> Web_dom.revoke_object_url url);
-               S.mutate st (fun s ->
-                   { s with png = Some blob; png_url = Some url; png_ready = true });
-               Runtime.flush ();
-               (* cljs sets img#export-preview .src imperatively — the id
-                  now ids the .lui-image wrapper, the pixels img inside
-                  takes the blob URL *)
-               (match
-                  Web_dom.query_selector
-                    "#export-preview .lui-image-pixels"
-                with
-                | Some img -> Web_dom.el_set_attr img "src" url
-                | None -> ())
-           | Some _ | None -> ())
-         "image/png";
-       Js.Promise.resolve ())
-      |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())
-      |> ignore
+let export_png _ ~current:_ = ()
 
 let pdf_export_supported = false
 let regen = S.regenerate ~serialize:Edn.to_string ~png:export_png ~pdf:(fun _ ~current:_ _ -> ())
