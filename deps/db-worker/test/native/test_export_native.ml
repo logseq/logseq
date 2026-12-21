@@ -3106,6 +3106,66 @@ let test_export_graph_human_nested_children () =
     (tname ^ ": explicit :include-children? false still omits build/children")
     (map_get "build/children" parent = None)
 
+let test_export_graph_human_nested_cleanup () =
+  let tname = "export-graph-human-nested-cleanup" in
+  (* Hand-written synthetic :graph-human seed with fixed UUIDs. *)
+  let u1 = "10000000-0000-4000-8000-000000000001" in
+  let u2 = "10000000-0000-4000-8000-000000000002" in
+  let score = "user.property/Score" in
+  let block title fields = mmap (("block/title", String title) :: fields) in
+  let with_uuid u = [ "block/uuid", Uuid u; "build/keep-uuid?", Bool true ] in
+  let child title u n =
+    block title (with_uuid u @ [ "build/properties", mmap [ score, Int64 n ] ])
+  in
+  let linker_title = Printf.sprintf "Linker [[%s]]" u2 in
+  let parent =
+    block "Parent"
+      [ ( "build/children",
+          Vector [ child linker_title u1 11L; child "Target" u2 12L ] ) ]
+  in
+  let authored =
+    mmap
+      [ ( "properties",
+          mmap
+            [ ( score,
+                mmap
+                  [ "block/title", String "Score"
+                  ; "db/cardinality", kw "db.cardinality/one"
+                  ; "logseq.property/type", kw "number" ] ) ] )
+      ; ( "pages-and-blocks",
+          Vector
+            [ mmap
+                [ "page", block "ProbePage" []; "blocks", Vector [ parent ] ] ] )
+      ; Sqlite_export.k_export_type, kw "graph-human" ]
+  in
+  let conn = create_conn_with_import_map authored in
+  let exported = build_export (db_of conn) [ "export-type", kw "graph-human" ] in
+  let blocks =
+    coll_items' (map_get_or_nil "pages-and-blocks" exported)
+    |> List.concat_map (fun pab -> coll_items' (map_get_or_nil "blocks" pab))
+  in
+  let parent =
+    match
+      List.find_opt
+        (fun b -> map_get "block/title" b = Some (String "Parent"))
+        blocks
+    with
+    | Some b -> b
+    | None -> failwith (tname ^ ": Parent missing from export")
+  in
+  let first, second =
+    match coll_items' (map_get_or_nil "build/children" parent) with
+    | [ a; b ] -> (a, b)
+    | _ -> failwith (tname ^ ": expected two nested children")
+  in
+  let prop n = [ "build/properties", mmap [ score, Int64 n ] ] in
+  check
+    (tname ^ ": unreferenced child drops UUID/keep flag and has scalar Score")
+    (v_eq (block linker_title (prop 11L)) first);
+  check
+    (tname ^ ": referenced child keeps UUID/keep flag and has scalar Score")
+    (v_eq (block "Target" (with_uuid u2 @ prop 12L)) second)
+
 let test_import_graph_human_preseeded_property_on_grandchild () =
   let tname = "import-graph-human-preseeded-property-on-grandchild" in
   (* Hand-authored :graph-human EDN: excluded :user namespace, number property
@@ -3897,6 +3957,7 @@ let () =
     test_import_graph_human_exclude_namespaces_preserves_metadata
 let () = run "graph-is-idempotent-across-import-and-export" test_graph_is_idempotent_across_import_and_export
 let () = run "export-graph-human-nested-children" test_export_graph_human_nested_children
+let () = run "export-graph-human-nested-cleanup" test_export_graph_human_nested_cleanup
 let () =
   run "import-graph-human-preseeded-property-on-grandchild"
     test_import_graph_human_preseeded_property_on_grandchild
