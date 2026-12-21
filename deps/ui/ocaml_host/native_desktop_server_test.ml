@@ -18,6 +18,8 @@ let option_bind value fn =
 
 let last_insert_dry_run = ref None
 
+let unexpected_lifecycle _ = failwith "Unexpected lifecycle request"
+
 let fake_invoke method_name args =
   match method_name with
   | "list_pages" ->
@@ -74,7 +76,7 @@ let test_method_mapping () =
      Native_api_dispatcher.invoke fake_invoke ~method_:"logseq.cli.getPageData"
        ~args:(Js.Json.JArray [| Js.Json.JString "Page" |])
    with
-   | Ok (Js.Json.JObject fields) ->
+   | Ok (`Json (Js.Json.JObject fields)) ->
        check
          (Native_json.field "name" (Js.Json.JObject fields) = Some (Js.Json.JString "Page"))
          "dispatcher did not pass positional args"
@@ -179,7 +181,7 @@ let test_server_control () =
   Unix.putenv "LOGSEQ_SERVER_CONFIG" path;
   Native_server_config.save ~path
     { Native_server_config.default with port = 0; autostart = false };
-  let control = Native_server_control.init fake_invoke in
+  let control = Native_server_control.init ~lifecycle:unexpected_lifecycle fake_invoke in
   check
     ((Native_server_control.get_state control).server_status = "stopped")
     "server control did not begin stopped";
@@ -593,7 +595,9 @@ let http_request ~port ~meth ~path ?(headers = []) ?(body = "") ?content_length 
   { status; headers; body }
 
 let test_http_integration () =
-  let server = Native_desktop_server.create fake_invoke in
+  let actions = Atomic.make [] in
+  let lifecycle action = Atomic.set actions (action :: Atomic.get actions) in
+  let server = Native_desktop_server.create ~lifecycle fake_invoke in
   let config =
     { Native_server_config.default with
       port = 0; tokens = [ { Native_server_config.server_token_name = "test"; server_token_value = "token" } ]; mcp_enabled = true
@@ -646,6 +650,26 @@ let test_http_integration () =
             let response = api method_ args in
             check (response.status = 200) "%s returned %d: %s" method_ response.status response.body;
             Yojson.Safe.from_string response.body in
+          let denied = http_request ~port ~meth:"POST" ~path:"/api"
+            ~body:{|{"method":"logseq.App.quit"}|} () in
+          check (denied.status = 401) "quit must require authentication";
+          check ((api "logseq.App.relaunch" [`Bool true]).status = 400)
+            "relaunch must reject extra arguments";
+          check ((api "logseq.UI.quit" []).status = 500) "UI.quit is not an app command";
+          check ((api "logseq.App.plugin.quit" []).status = 500) "nested names must not quit";
+          check (Atomic.get actions = []) "invalid requests changed app lifecycle";
+          let verify_action response expected =
+            check (response.status = 200 && response.body = "null")
+              "lifecycle request returned %d: %s" response.status response.body;
+            (* The connection may close before the callback runs. *)
+            let deadline = Unix.gettimeofday () +. 2. in
+            while Atomic.get actions <> expected && Unix.gettimeofday () < deadline do
+              Thread.delay 0.005
+            done;
+            check (Atomic.get actions = expected) "wrong lifecycle action"
+          in
+          verify_action (request_api ["method", `String "logseq.App.relaunch"]) [`Relaunch];
+          verify_action (api "logseq.App.quit" []) [`Quit; `Relaunch];
           check (result "logseq.cli.listPages" [`Assoc []] = `List [`Assoc ["name", `String "fake-page"]])
             "listPages did not return the expected page";
           List.iter (fun (method_, leaf, args) ->
@@ -730,7 +754,7 @@ let test_http_integration () =
 
 
 let test_mcp_disabled () =
-  let server = Native_desktop_server.create fake_invoke in
+  let server = Native_desktop_server.create ~lifecycle:unexpected_lifecycle fake_invoke in
   let config =
     { Native_server_config.default with
       port = 0; tokens = [ { Native_server_config.server_token_name = "test"; server_token_value = "token" } ]; mcp_enabled = false
@@ -772,7 +796,7 @@ let test_port_in_use () =
         | Unix.ADDR_INET (_, port) -> port
         | _ -> failwith "holder socket has no port"
       in
-      let server = Native_desktop_server.create fake_invoke in
+      let server = Native_desktop_server.create ~lifecycle:unexpected_lifecycle fake_invoke in
       let config = { Native_server_config.default with host = "127.0.0.1"; port } in
       match Native_desktop_server.start server config with
       | Ok _ ->

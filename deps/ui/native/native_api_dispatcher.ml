@@ -1,9 +1,12 @@
 type invoke = string -> Js.Json.t array -> (Js.Json.t, string) result
 
+type lifecycle = [ `Quit | `Relaunch ]
+
 type error =
   | Missing_method
   | Unknown_method of string
   | Invalid_arguments
+  | Unexpected_arguments
   | Invocation_error of string
 
 let is_upper c =
@@ -77,6 +80,13 @@ let internal_method wire_method =
 let invoke invoke_fn ~method_ ~args =
   match resolve_real_api_method method_ with
   | None -> Error Missing_method
+  | Some (("app@quit" | "app@relaunch") as method_name) ->
+      (match String.split_on_char '.' (String.trim method_), args with
+       | _ :: _ :: _ :: _ :: _, _ -> Error (Unknown_method method_)
+       | _, Js.Json.JArray [||] ->
+           Ok (`Lifecycle (if method_name = "app@quit" then `Quit else `Relaunch))
+       | _, Js.Json.JArray _ -> Error Unexpected_arguments
+       | _ -> Error Invalid_arguments)
   | Some wire_method -> (
       match internal_method wire_method with
       | None -> Error (Unknown_method method_)
@@ -84,6 +94,6 @@ let invoke invoke_fn ~method_ ~args =
           match args with
           | Js.Json.JArray values -> (
               match invoke_fn internal values with
-              | Ok value -> Ok value
+              | Ok value -> Ok (`Json value)
               | Error message -> Error (Invocation_error message))
           | _ -> Error Invalid_arguments))

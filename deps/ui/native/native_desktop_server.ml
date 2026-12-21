@@ -7,6 +7,7 @@ type stream =
 
 type t =
   { invoke : Native_api_dispatcher.invoke
+  ; lifecycle : Native_api_dispatcher.lifecycle -> unit
   ; lock : Mutex.t
   ; mutable server : Http_server.server option
   ; mutable transport : Native_mcp_transport.t option
@@ -16,8 +17,8 @@ type t =
   ; streams : (string, stream list) Hashtbl.t
   }
 
-let create invoke =
-  { invoke; lock = Mutex.create (); server = None; transport = None; bound_port = None
+let create ~lifecycle invoke =
+  { invoke; lifecycle; lock = Mutex.create (); server = None; transport = None; bound_port = None
   ; config = Native_server_config.default; next_stream_id = 0; streams = Hashtbl.create 8
   }
 
@@ -133,6 +134,7 @@ let error_message = function
   | Native_api_dispatcher.Missing_method -> 400, ":method of body is missing!"
   | Native_api_dispatcher.Unknown_method method_ -> 500, "Unknown desktop API method: " ^ method_
   | Native_api_dispatcher.Invalid_arguments -> 400, ":args of body must be an array!"
+  | Native_api_dispatcher.Unexpected_arguments -> 400, "This method takes no arguments"
   | Native_api_dispatcher.Invocation_error message -> 500, message
 
 let json_body_error body =
@@ -140,7 +142,7 @@ let json_body_error body =
   | Some Js.Json.JNull | None -> false
   | Some _ -> true
 
-let handle_api invoke req res =
+let handle_api t req res =
   match
     (try Some (Native_json.js_of_yojson (Yojson.Safe.from_string (Http_server.req_body req)))
      with Yojson.Json_error _ -> None)
@@ -155,8 +157,12 @@ let handle_api invoke req res =
             | Some args -> args
             | None -> Js.Json.JArray [||]
           in
-          (match Native_api_dispatcher.invoke invoke ~method_ ~args with
-           | Ok result ->
+          (match Native_api_dispatcher.invoke t.invoke ~method_ ~args with
+           | Ok (`Lifecycle action) ->
+               (* Shutdown closes active connections, so finish this response first. *)
+               write_json ~status:200 res "null";
+               t.lifecycle action
+           | Ok (`Json result) ->
                let status = if json_body_error result then 500 else 200 in
                write_json ~status res (Native_json.stringify_js result)
            | Error error ->
@@ -179,7 +185,7 @@ let route t req res =
       ~body:(index_html config)
   else if not (authorized config req) then
     write_json_error ~status:401 res "Access Denied!"
-  else if path = "/api" && method_ = "POST" then handle_api t.invoke req res
+  else if path = "/api" && method_ = "POST" then handle_api t req res
   else if path = "/mcp" && config.Native_server_config.mcp_enabled then
     match method_ with
     | "POST" -> (

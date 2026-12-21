@@ -2,10 +2,13 @@
 
 type invoke = string -> Js.Json.t array -> (Js.Json.t, string) result
 
+type lifecycle = [ `Quit | `Relaunch ]
+
 type error =
   | Missing_method
   | Unknown_method of string
   | Invalid_arguments
+  | Unexpected_arguments
   | Invocation_error of string
 
 val resolve_real_api_method : string -> string option
@@ -16,4 +19,4 @@ val resolve_real_api_method : string -> string option
 val internal_method : string -> string option
 (** Resolve a wire namespace method to the SDK method it exposes. *)
 
-val invoke : invoke -> method_:string -> args:Js.Json.t -> (Js.Json.t, error) result
+val invoke : invoke -> method_:string -> args:Js.Json.t -> ([ `Json of Js.Json.t | `Lifecycle of lifecycle ], error) result
