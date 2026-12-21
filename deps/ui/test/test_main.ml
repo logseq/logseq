@@ -85,6 +85,13 @@ let () =
     && Render_html_safety.sanitize_attrs ~tag:"img"
          [ "src", "data:image/png;base64,AAAA"; "alt", "safe" ]
        = [ "src", "data:image/png;base64,AAAA"; "alt", "safe" ]
+    && Render_html_safety.sanitize_attrs ~tag:"svg"
+         [ "viewBox", "0 0 10 10" ]
+       = [ "viewBox", "0 0 10 10" ]
+    && Render_html_safety.sanitize_attrs ~tag:"img"
+         [ "src", "  data:image/png;base64,AAAA  " ]
+       = [ "src", "  data:image/png;base64,AAAA  " ]
+    && Logseq_el.attrs_json [ "title", "a\rb" ] = "{\"title\":\"a\\rb\"}"
     && not (Render_html_safety.allowed_tag "script"))
 
 let () =
