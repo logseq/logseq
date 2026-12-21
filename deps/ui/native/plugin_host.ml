@@ -75,7 +75,7 @@ let get_info key b c d =
   | None -> Sdk_util.resolved info
 
 let check_current_is_db_graph _a _b _c _d =
-  Sdk_util.resolved (Js.Json.boolean true)
+  Sdk_util.resolved (Js.Json.boolean (Runtime.repo () <> ""))
 
 let theme_mode () =
   match Ui_services.theme_mode () with
@@ -104,7 +104,10 @@ let get_user_configs _a _b _c _d =
   let config = (Runtime.model ()).Model.graph_config in
   let language = Ui_services.doc_preferred_lang () in
   let theme = theme_mode () in
-  let* date_format = Export_page.date_formatter () in
+  let* date_format =
+    if graph = "" then Js.Promise.resolve Export_page.default_date_formatter
+    else Export_page.date_formatter graph
+  in
   let enabled key = Js.Json.boolean (Wire.get config key <> Some (Wire.Bool false)) in
   Sdk_util.resolved
     (jobj

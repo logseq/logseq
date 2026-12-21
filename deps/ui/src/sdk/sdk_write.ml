@@ -249,9 +249,9 @@ let entry_ops ~reset block_uuid (key, ident, v) schema_entry
 
 (* fetch existing property entities for the given idents, then build
    the outliner ops (upsert + remove + set) in order *)
-let block_property_ops ?(reset = false) block_uuid props schema =
+let block_property_ops ?(origin_repo = repo ()) ?(reset = false) block_uuid props schema =
   let idents = List.map (fun (_, i, _) -> Wire.Keyword i) props in
-  let* existing = get_many idents in
+  let* existing = get_many_for_repo origin_repo idents in
   let schema = match schema with Wire.Map _ -> schema | _ -> Wire.Map [] in
   let ops =
     List.concat_map
@@ -263,12 +263,12 @@ let block_property_ops ?(reset = false) block_uuid props schema =
   Js.Promise.resolve ops
 
 (* apply block properties for a known block uuid *)
-let save_block_properties ?(reset = false) block_uuid props schema =
+let save_block_properties ~origin_repo ?(reset = false) block_uuid props schema =
   match props with
   | [] -> Js.Promise.resolve ()
   | _ ->
-      let* ops = block_property_ops ~reset block_uuid props schema in
-      let* _ = apply_ops ops (Wire.Map []) in
+      let* ops = block_property_ops ~origin_repo ~reset block_uuid props schema in
+      let* _ = apply_ops_for_repo ~origin:Sdk origin_repo ops (Wire.Map []) in
       Js.Promise.resolve ()
 
 (* cljs wrap-parse-block: extract refs/tags from the title before
@@ -566,7 +566,8 @@ let update_block a b c _d =
   match arg_string b with
   | Some content ->
       let opts = arg_map c in
-      (let* block = get_entity_json a in
+      let origin_repo = repo () in
+      (let* block = get_entity_json_for_repo origin_repo a in
       match block_uuid_of block with
       | None -> resolved_nil
       | Some uuid ->
@@ -582,16 +583,16 @@ let update_block a b c _d =
           in
           (* cljs update-block applies properties BEFORE save-block *)
           let* () =
-            save_block_properties
+            save_block_properties ~origin_repo
               ~reset:(opt_bool "resetPropertyValues" opts
                       || opt_bool "reset-property-values" opts
                       || opt_bool "reset" opts)
               uuid props schema
           in
           (* cljs updateBlock -> save-block! -> wrap-parse-block *)
-          let* p = Title_refs.parse content in
+          let* p = Title_refs.parse ~origin_repo content in
           let* _ =
-            apply_op "save-block"
+            apply_op_for_repo ~origin:Sdk origin_repo "save-block"
               [ Wire.Map
                   ([ ( Wire.String "block/uuid"
                      , Wire.Uuid uuid )
@@ -618,7 +619,7 @@ let remove_block a _b _c _d =
 
 (* cljs create-page: create (or reuse) the page, then run its
    properties through db-based-save-block-properties! with opts.schema *)
-let create_page_with_flags name journal class_ uuid custom_uuid props schema =
+let create_page_with_flags ~origin_repo name journal class_ uuid custom_uuid props schema =
   let opts =
     [ (Wire.kw "journal?", Wire.Bool journal)
     ; (Wire.kw "class?", Wire.Bool class_)
@@ -630,7 +631,7 @@ let create_page_with_flags name journal class_ uuid custom_uuid props schema =
     ]
 
   in
-  let* r = apply_op "create-page" [ Wire.String name; Wire.Map opts ] in
+  let* r = apply_op_for_repo ~origin:Sdk origin_repo "create-page" [ Wire.String name; Wire.Map opts ] in
   let* u =
     Js.Promise.resolve
       (match Wire.elems r with
@@ -638,16 +639,16 @@ let create_page_with_flags name journal class_ uuid custom_uuid props schema =
        | [ _; Wire.String u ] -> u
        | _ -> uuid)
   in
-  let* page = get_entity u in
+  let* page = get_entity_for_repo origin_repo u in
   let* () =
     match block_uuid_of page with
     | Some puuid ->
-        save_block_properties puuid props schema
+        save_block_properties ~origin_repo puuid props schema
     | None -> Js.Promise.resolve ()
   in
   (* journals get a worker-assigned day uuid — resolve the
             entity under u, not the caller's uuid *)
-  let* w = get_entity u in
+  let* w = get_entity_for_repo origin_repo u in
   resolved_result w
 
 
@@ -668,11 +669,12 @@ let create_page a b c _d =
         | Some s -> s
         | None -> Wire.Map []
       in
-      (let* existing = get_entity name in
+      let origin_repo = repo () in
+      let* existing = get_entity_for_repo origin_repo name in
       let* res =
         match existing with
         | Wire.Nil ->
-            create_page_with_flags name (opt_bool "journal" opts)
+            create_page_with_flags ~origin_repo name (opt_bool "journal" opts)
               (opt_bool "class" opts) uuid
               (opt_string "customUUID" opts) props schema
         | _ -> resolved_result existing
@@ -680,13 +682,13 @@ let create_page a b c _d =
       (* cljs create-page ends in redirect-to-page! — navigating to the
          created/existing page, which is also what pushes it into
          recent-pages *)
-      let* e = get_entity name in
+      let* e = get_entity_for_repo origin_repo name in
       (match block_uuid_of e with
-       | Some u ->
+       | Some u when repo () = origin_repo ->
            Runtime.mark_nav ();
            Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ u))
-       | None -> ());
-      Js.Promise.resolve res)
+       | _ -> ());
+      Js.Promise.resolve res
 
 (* Date-only strings retain their calendar day; other inputs use the
    local day of the parsed instant. Journal pages get a day-derived
@@ -715,7 +717,7 @@ let create_journal_page a _b _c _d =
   | None -> resolved_nil
   | Some day ->
       let y, m, d = day / 10000, day mod 10000 / 100, day mod 100 in
-      create_page_with_flags
+      create_page_with_flags ~origin_repo:(repo ())
         (Printf.sprintf "%04d-%02d-%02d" y m d)
         true false
         (Ui_services.env_random_uuid ())
@@ -858,7 +860,8 @@ let upsert_block_property a b c d =
   match arg_string b with
   | Some key -> (
       let opts = arg_map d in
-      (let* block = get_entity_json a in
+      let origin_repo = repo () in
+      (let* block = get_entity_json_for_repo origin_repo a in
       match block_uuid_of block with
       | None -> resolved_nil
       | Some uuid ->
@@ -870,7 +873,7 @@ let upsert_block_property a b c d =
             | None -> Wire.Map []
           in
           let* () =
-            save_block_properties
+            save_block_properties ~origin_repo
               ~reset:(opt_bool "reset" opts
                       || opt_bool "resetPropertyValues" opts)
               uuid [ (key, property_ident key, arg_wire c) ] schema

@@ -15,9 +15,9 @@ let repo () =
    :logseq.property.journal/title-format before export callers read it. *)
 let default_date_formatter = "MMM do, yyyy"
 
-let date_formatter () =
+let date_formatter graph =
   let* w =
-    Runtime.invoke3 "thread-api/pull" (W.String (repo ()))
+    Runtime.invoke3 "thread-api/pull" (W.String graph)
       (W.String "[:logseq.property.journal/title-format]")
       (W.Keyword "logseq.class/Journal")
   in
@@ -27,7 +27,7 @@ let date_formatter () =
      | _ -> default_date_formatter)
 
 let content_config () =
-  let* formatter = date_formatter () in
+  let* formatter = date_formatter (repo ()) in
   Js.Promise.resolve
     (W.Map
        [ (W.kw "export-bullet-indentation", W.String "\t")

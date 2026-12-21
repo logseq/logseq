@@ -1,6 +1,7 @@
 module W = Wire
 module S = Export_state
-val date_formatter : unit -> string Js.Promise.t
+val default_date_formatter : string
+val date_formatter : string -> string Js.Promise.t
 val png_export_supported : bool
 val pdf_export_supported : bool
 val set_png_transparent : S.t Signal.state -> unit
