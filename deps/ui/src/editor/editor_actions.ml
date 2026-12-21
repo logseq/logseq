@@ -3711,20 +3711,29 @@ let toggle_collapse_block ~scope ~persist (b : Model.block) =
       if collapse then apply () else reveal_children ~scope uuid b apply
   | _ -> ()
 
-let toggle_open_block_children ~scope ~persist (root : Model.block) =
-  let rec collect (opened, closed as acc) (block : Model.block) =
+let toggle_open_block_children ~flat ~scope ~persist (root : Model.block) =
+  let rec collect parent_scope (opened, closed as acc) (block : Model.block) =
+    let row_scope, block =
+      if flat then Outliner_projection.displayed_block ~scope:parent_scope block
+      else parent_scope, block in
     let acc =
       match block.block_uuid with
       | Some uuid when S.can_fold_block block ->
           Hashtbl.remove pending_expansions (S.collapse_key scope uuid);
-          if S.effective_collapsed ~scope block then opened, (uuid, false) :: closed
-          else (uuid, true) :: opened, closed
+          (* Hidden embeds have no registered occurrence until their parent opens. *)
+          let view = if row_scope = scope || Option.is_some (S.block_source row_scope)
+            then row_scope else scope in
+          if S.effective_collapsed ~scope:view block then opened, S.String_set.add uuid closed
+          else S.String_set.add uuid opened, closed
       | _ -> acc
     in
-    List.fold_left collect acc (S.children_of block)
+    List.fold_left (collect row_scope) acc (S.children_of block)
   in
-  let opened, closed = List.fold_left collect ([], []) (S.children_of root) in
-  let pairs = List.rev (if opened = [] then closed else opened) in
+  let opened, closed = List.fold_left (collect scope)
+      (S.String_set.empty, S.String_set.empty) (S.children_of root) in
+  let collapse = not (S.String_set.is_empty opened) in
+  let pairs = S.String_set.elements (if collapse then opened else closed)
+    |> List.map (fun uuid -> uuid, collapse) in
   if pairs <> [] then begin
     S.set (fun st ->
         List.fold_left

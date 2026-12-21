@@ -375,7 +375,7 @@ let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
     Signal.on_dispose ctx.ui_scope clear;
     let toggle _ =
       let ancestor = (Signal.get guide).ancestor in
-      Editor_actions.toggle_open_block_children ~scope:ancestor.ancestor_scope
+      Editor_actions.toggle_open_block_children ~flat:true ~scope:ancestor.ancestor_scope
         ~persist:true ancestor.ancestor_block in
     let width (config : Plugin_protocol.bullet_threading_config) =
       if config.threading_enabled then
@@ -391,21 +391,27 @@ let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
       else "transparent" in
     let absolute = Ui_components.Prop.position `absolute in
     let bottom = Ui_components.Prop.inset_bottom 0. in
-    (* The dot is 6px inside a 16px zoom target. Paint up to the dot,
-       but start the clickable rail below the full target. *)
+    let plain_dot block =
+      block.Model.block_order_list <> Some "number" && Tree.node_icon ~library block = None in
     let line =
-      Ui_components.with_props
-        [absolute; bottom; Ui_components.Prop.inset_top (if connector then -9. else 0.)]
+      Ui_components.with_props [absolute; bottom]
         (Ui_parts.float_prop Lui_protocol.InsetLeft
           ~value:(reactive (fun config -> 2. -. float_of_int (width config) /. 2.) threading)
           (Ui_parts.int_prop Lui_protocol.WidthValue ~value:(reactive width threading)
             (box ~key:"guide-line" ~style_class:"block-children-indent-guide"
                ~background:(reactive color threading active_chain guide) []))) in
+    let line =
+      if connector then
+        Ui_parts.hit_transparent
+          (Ui_parts.float_prop Lui_protocol.InsetTop
+            ~value:(reactive (fun b -> if plain_dot b then -9. else 0.) block_source) line)
+      else Ui_components.with_props [Ui_components.Prop.inset_top 0.] line in
     let tip =
-      Ui_parts.hit_transparent
+      if_ ~test:(reactive plain_dot block_source)
+      (Ui_parts.hit_transparent
         (Ui_components.with_props [absolute; Ui_components.Prop.inset_top (-5.)]
           (box ~key:"guide-tip" ~width:4 ~height:5 ~opacity:0.7
-             ~background:(reactive highlight (Signal.value hovered_guide)) [])) in
+             ~background:(reactive highlight (Signal.value hovered_guide)) []))) in
     let rail =
       Ui_components.with_props
         [absolute; bottom; Ui_components.Prop.inset_top 0.; Ui_components.Prop.inset_left 0.
@@ -421,16 +427,20 @@ let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
             [])) in
     (* Native stacking compares siblings, so raise the guide itself. *)
     let props = if native_controls then [Ui_components.Prop.z_index 1] else [] in
+    let offset block = Tree.web_heading_offset "margin-top" (Tree.block_heading_lvl block) in
     let element =
       Ui_components.with_props (absolute :: bottom :: props)
         (Ui_parts.float_prop Lui_protocol.InsetLeft
           ~value:(reactive (fun guide -> float_of_int (guide.inset - 2)) guide)
-          (box ~key ~width:4 (if connector then [line; tip; rail] else [line; rail]))) in
+          (if connector then
+             box ~key ~width:4 ~data_attrs:(reactive offset block_source) [line; tip; rail]
+           else box ~key ~width:4 [line; rail])) in
     if connector then
       Ui_parts.float_prop Lui_protocol.InsetTop
         ~value:(reactive (fun block ->
           let offset = Tree.heading_control_offset (Tree.block_heading_lvl block) in
-          22. +. float_of_int (Option.value offset ~default:0)) block_source)
+          let half_height = float_of_int (Tree.bullet_height ~library block) /. 2. in
+          14. +. half_height +. float_of_int (Option.value offset ~default:0)) block_source)
         element
     else Ui_components.with_props [Ui_components.Prop.inset_top 0.] element) in
   let connector row =

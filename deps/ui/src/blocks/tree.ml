@@ -239,6 +239,9 @@ let bullet_size ~library (b : Model.block) =
     | Some 4 -> 16 | Some 5 -> 13 | Some 6 -> 12
     | _ -> 16
 
+let bullet_height ~library (b : Model.block) =
+  if b.block_order_list = Some "number" then 24 else bullet_size ~library b
+
 let children_indent = 30
 let collapse_control_width = 22
 
@@ -290,7 +293,7 @@ let children_container ~scope ~persist ~library uuid
     +. float_of_int size /. 2. -. float_of_int (size / 2) +. 0.5 in
   let rail =
     Ui_parts.pressable ~on_press:(fun _ ->
-      Editor_actions.toggle_open_block_children ~scope ~persist (Signal.get bs))
+      Editor_actions.toggle_open_block_children ~flat:false ~scope ~persist (Signal.get bs))
       (box ~key:("border-" ^ uuid) ~style_class:"block-children-left-border"
          ~width:4 ~corner_radius:2 ~data_attrs:["data-blockid", uuid] [])
   in
@@ -388,6 +391,13 @@ let heading_control_offset heading =
   if Ui_services.env_native_block_controls () then
     match heading with Some 1 -> Some 16 | Some 2 -> Some 10 | _ -> None
   else None
+
+let web_heading_offset property heading =
+  if Ui_services.env_native_block_controls () then []
+  else match heading with
+    | Some 1 -> ["style", property ^ ":1rem"]
+    | Some 2 -> ["style", property ^ ":0.625rem"]
+    | _ -> []
 
 (* Motion previews share the marker geometry without drag, focus or menu handlers. *)
 let preview_marker ~library ~scope uuid (b : Model.block) =
@@ -538,7 +548,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
   let control_size =
     if order_list && wide_order_gutter then marker_width + list_icon_width
     else bullet_size ~library b in
-  let bullet_height = if order_list then 24 else control_size in
+  let bullet_height = bullet_height ~library b in
   let accessible_preview_bullet =
     scope = "preview" && Ui_services.env_native_block_controls ()
     && Ui_services.env_is_mac () in
@@ -782,10 +792,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
   (row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
     ?margin_top:native_heading_offset ?margin_bottom:(Option.map Int.neg native_heading_offset)
     ~style_class:"block-control-wrap"
-    ~data_attrs:(match heading, native_heading_offset with
-      | Some 1, None -> ("style", "top:1rem") :: heading_attrs
-      | Some 2, None -> ("style", "top:0.625rem") :: heading_attrs
-      | _ -> heading_attrs)
+    ~data_attrs:(web_heading_offset "top" heading @ heading_attrs)
     [ threading_elbow
     ; (if b.Model.block_is_page then Logseq_el.fragment []
        else
