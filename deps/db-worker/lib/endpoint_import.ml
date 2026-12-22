@@ -1040,20 +1040,24 @@ let scan_seed_matches conn cache =
   else if cache.sc_seed_fingerprint = "" then Eff.pure false
   else scan_seed_fingerprint db |> Eff.map (fun actual -> actual = cache.sc_seed_fingerprint)
 
-let find_file_by_path config_file files path =
-  if bm_get_string config_file "path" = Some path then Some config_file
-  else
-    List.find_opt
-      (fun file -> bm_get_string file "path" = Some path)
-      files
+(* The separate config descriptor wins over a file entry with the same path. *)
+let index_files_by_path config_file files =
+  let index = Hashtbl.create (List.length files + 1) in
+  List.iter
+    (fun file ->
+      match bm_get_string file "path" with
+      | Some path when not (Hashtbl.mem index path) -> Hashtbl.add index path file
+      | _ -> ())
+    (config_file :: files);
+  index
 
-let validate_scan_cache config_file files cache =
+let validate_scan_cache files_by_path files cache =
   if input_paths_of_files files <> sorted_input_paths cache.sc_input_paths then
     Eff.pure false
   else
     forall_eff
       (fun state ->
-        match find_file_by_path config_file files state.sf_path with
+        match Hashtbl.find_opt files_by_path state.sf_path with
         | None -> Eff.pure false
         | Some file ->
           file_text_fingerprint file
@@ -1064,7 +1068,7 @@ let validate_scan_cache config_file files cache =
     else
       forall_eff
         (fun state ->
-          match find_file_by_path config_file files state.sa_path with
+          match Hashtbl.find_opt files_by_path state.sa_path with
           | None -> Eff.pure false
           | Some file ->
             asset_fingerprint file
@@ -1079,14 +1083,14 @@ let validate_scan_cache config_file files cache =
             Eff.pure (actual = state.sa_hash && complete))
         cache.sc_assets
 
-let copy_scan_assets repo files cache =
+let copy_scan_assets repo files_by_path cache =
   let rec loop = function
     | [] -> Eff.pure ()
     | state :: rest ->
       if import_is_cancelled repo then raise Gp_exporter.Import_cancelled;
       (match state.sa_hash, state.sa_asset_id, state.sa_asset_type with
        | Some expected, Some asset_id, Some asset_type ->
-         (match find_file_by_path [] files state.sa_path with
+         (match Hashtbl.find_opt files_by_path state.sa_path with
           | None -> raise Scan_cache_invalid
           | Some file ->
             read_import_asset_payload file
@@ -1124,16 +1128,14 @@ let load_scan_db cache =
   match cache.sc_artifact_path with
   | Some artifact_path when valid_scan_artifact_path artifact_path ->
     let sqlite = Sqlite.open_db ~path:artifact_path in
-    (match read_scan_txs sqlite with
-     | scan_txs -> Some ({ ss_txs = scan_txs }, Some sqlite)
-     | exception _ ->
-       (try Sqlite.close sqlite with _ -> ());
-       None)
+    (* The journal is read fully into memory, so nothing after this needs the
+       handle, whichever way the import ends. *)
+    let scan_txs = try Some (read_scan_txs sqlite) with _ -> None in
+    (try Sqlite.close sqlite with _ -> ());
+    Option.map (fun ss_txs -> { ss_txs }) scan_txs
   | Some _ -> None
   | None ->
-    (match Hashtbl.find_opt scan_db_cache cache.sc_id with
-     | Some scan_snapshot -> Some (scan_snapshot, None)
-     | None -> None)
+    Hashtbl.find_opt scan_db_cache cache.sc_id
 
 let discard_scan_cache_effect cache =
   Hashtbl.remove scan_db_cache cache.sc_id;
@@ -1287,7 +1289,8 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
                  validation))
        in
        let prepare_reuse cache =
-         validate_scan_cache config_file files cache
+         let files_by_path = index_files_by_path config_file files in
+         validate_scan_cache files_by_path files cache
          >>= fun valid ->
          if not valid then Eff.pure None
          else
@@ -1298,13 +1301,10 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
              Eff.pure None
            end else
            Eff.catch
-             ((match (try load_scan_db cache with _ -> None) with
-               | Some loaded -> Eff.pure (Some loaded)
-               | None -> Eff.pure None)
-              >>= function
+             (match (try load_scan_db cache with _ -> None) with
               | None -> Eff.pure None
               | Some loaded ->
-                copy_scan_assets repo files cache
+                copy_scan_assets repo files_by_path cache
                 >>= fun () -> Eff.pure (Some loaded))
              (fun error ->
                if error = Gp_exporter.Import_cancelled then Eff.error error
@@ -1326,7 +1326,7 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
               >>= fun prepared ->
               (match prepared with
                | None -> full_import ()
-               | Some (scan_snapshot, artifact_sqlite) ->
+               | Some scan_snapshot ->
                  if import_is_cancelled repo then raise Gp_exporter.Import_cancelled;
                  let reset_error =
                    try
@@ -1337,9 +1337,6 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
                      None
                    with error -> Some error
                  in
-                 (match artifact_sqlite with
-                  | Some sqlite -> (try Sqlite.close sqlite with _ -> ())
-                  | None -> ());
                  (match reset_error with
                   | Some error -> Eff.error error
                   | None ->
