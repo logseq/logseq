@@ -14093,6 +14093,10 @@ let () = with_test_entry (fun () ->
     print_endline "native export dialog typography, theme and close geometry: OK"))
 
 
+let () =
+  check "Native Notion CSV preserves Unicode and multiline fields"
+    (Notion_csv.to_markdown "Name,Notes\r\n中,\"😀x\r\nnext\"" = "- 中\n\t- Notes: 😀x\n\t  next\n")
+
 let () = with_test_entry (fun () ->
   let previous_host = !Host.host_op and previous_flush = !Runtime.app_flush
   and previous_width=Host.inner_width () and previous_height=Host.inner_height () in
@@ -14128,8 +14132,8 @@ let () = with_test_entry (fun () ->
     let title_label=List.find (fun id -> Lui_store.string_prop store id "text"=Some "SQLite") ids in
     let choices=List.filter_map (fun name -> Option.map (fun id -> name,id)
       (List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"=Some name) ids))
-      ["import-file-graph";"import-sqlite-zip";"import-sqlite-db";"import-db-edn";"import-debug-transit"] in
-    expect "All five Import choices must be shared pressable controls" (List.length choices=5);
+      ["import-file-graph";"import-sqlite-zip";"import-notion";"import-sqlite-db";"import-db-edn";"import-debug-transit"] in
+    expect "All six Import choices must be shared pressable controls" (List.length choices=6);
     List.iter (fun (name,id) ->
       ignore (Lui_app.dispatch_event app (Press id));ignore (Lui_app.flush app);
       expect ("Import choice must open exactly one file picker: "^name) (Queue.length requests=1);
@@ -14138,6 +14142,8 @@ let () = with_test_entry (fun () ->
         let open Yojson.Safe.Util in
         expect "Only the graph-folder choice requests a directory"
           (member "directory" payload=(`Bool (name="import-file-graph")));
+        if name="import-notion" then
+          expect "Notion picker must filter by export format" (member "accept" payload=`String ".zip");
         let request=member "request" payload |> to_int in
         Platform.emit_event "files-picked" (Js.Json.JObject
           ["request",Js.Json.JNumber (float_of_int request);"files",Js.Json.JArray [||]]);Host.drain ();

@@ -15,5 +15,6 @@ type zip_entry = {
   e_crc : int32;
   e_offset : int;
 }
+val checked_entries : string -> zip_entry list
 val entries : string -> zip_entry list
 val raw_data : string -> zip_entry -> string option

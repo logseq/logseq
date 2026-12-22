@@ -6377,7 +6377,33 @@ let test_delta_recursive_embed () =
     ["moved", ["page-link","a1"], false; "empty", [], false;
      "missing", ["missing","a1"], true]
 
+let test_notion () =
+  let csv = Notion_csv.to_markdown in
+  let expect label input expected =
+    check ("Notion CSV " ^ label) (csv input = expected)
+  in
+  expect "quoted commas, newlines and escaped quotes"
+    "Name,Notes\r\nA,\"One, two\r\nNext \"\"line\"\"\"\r\n"
+    "- A\n\t- Notes: One, two\n\t  Next \"line\"\n";
+  expect "empty values and trailing columns"
+    "Name,Tags,Due\nA,,Friday\nB,,"
+    "- A\n\t- Due: Friday\n- B\n";
+  expect "Unicode after a byte order mark"
+    ({js|﻿Name,Owner|js} ^ "\n" ^ {js|中,😀|js}) ("- " ^ {js|中|js} ^ "\n\t- Owner: " ^ {js|😀|js} ^ "\n");
+  List.iter (fun input ->
+      check ("Reject malformed CSV: " ^ input)
+        (try ignore (csv input); false with Invalid_argument _ -> true))
+    [""; "Name, ,Notes"; "Name\n\"a"; "Name\n\"a\"x"; "Name\na,extra"; "Name,B\na"; "Name\na\"x"];
+  let zip = Zip.build ["First.md", "One"; "Second.md", "Two"] in
+  let marker = "PK\003\004" in
+  let first = Option.get (Str_util.index_of zip "PK\001\002") in
+  let second = Option.get (Str_util.index_from zip (first + 1) "PK\001\002") in
+  let broken = String.sub zip 0 second ^ marker ^ String.sub zip (second + 4) (String.length zip - second - 4) in
+  check "Notion refuses an incomplete directory even with a readable first page"
+    (try ignore (Zip.checked_entries broken); false with Invalid_argument _ -> true)
+
 let () =
+  test_notion ();
   test_delta_merge_sibling_order ();
   test_coalesced_root_insertions ();
   test_delta_preserves_embed_children ();

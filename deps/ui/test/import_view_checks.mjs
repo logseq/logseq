@@ -31,7 +31,7 @@ export function assertImportView({headings, card, choices}, colors) {
   assert.equal(headings[1].color, colors.muted);
   assert.ok(card.width <= 600 && card.fits);
   assert.deepEqual(choices.map(c => c.id), [
-    'import-file-graph', 'import-sqlite-zip', 'import-sqlite-db', 'import-db-edn', 'import-debug-transit',
+    'import-file-graph', 'import-sqlite-zip', 'import-notion', 'import-sqlite-db', 'import-db-edn', 'import-debug-transit',
   ]);
   assert.equal(choices[0].y, choices[1].y);
   assert.ok(choices[1].x >= choices[0].x + choices[0].width + 12);

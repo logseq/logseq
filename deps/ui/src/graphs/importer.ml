@@ -492,7 +492,7 @@ let run_file_graph_import repo config files =
         | _ -> Js.Promise.resolve false
       else Js.Promise.resolve false)
 
-let import_file_graph repo config files =
+let with_file_graph_import repo run =
   let importing_file_graphs = Graphs_ops.importing_file_graphs in
   if Hashtbl.mem importing_file_graphs repo then begin
     Toast.error (T.already_exists (Graphs_ops.short_name repo));
@@ -505,7 +505,7 @@ let import_file_graph repo config files =
       Hashtbl.remove import_cancellations repo;
       clear_active_import repo
     in
-    (let* result = run_file_graph_import repo config files in
+    (let* result = run () in
      release ();
      Js.Promise.resolve result)
     |> Js.Promise.catch (fun error ->
@@ -772,7 +772,7 @@ let preview_file_graph (first : Ui_services.file) files =
         let default_value = Option.bind (directory_root_name first) suggested_file_name in
         if stop_scanning () then
           ask_name_and_run ~restored:true ?default_value ~summary ~details
-            (fun repo -> import_file_graph repo config entries)
+            (fun repo -> with_file_graph_import repo (fun () -> run_file_graph_import repo config entries))
         else clear_import_file_handles ();
         Js.Promise.resolve ())
        |> Js.Promise.catch (fun error ->
@@ -826,15 +826,37 @@ let import_debug_transit repo (file : Ui_services.file) =
   let* raw = promise_of (file.Ui_services.file_text ()) in
   import_graph repo [ Wire.kw "debug-transit-raw", Wire.String raw ]
 
+let import_notion repo (file : Ui_services.file) =
+  with_file_graph_import repo (fun () ->
+      let read archive entry =
+        if Hashtbl.mem import_cancellations repo then Js.Promise.reject (Failure "Import cancelled")
+        else zip_entry_data archive entry
+      in
+      let* entries =
+        (let* payload = promise_of (file.file_binary ()) in
+         let* files = Notion_import.files ~read payload in
+         Js.Promise.resolve (Some files))
+        |> Js.Promise.catch (fun error ->
+             if not (Hashtbl.mem import_cancellations repo) then begin
+               Ui_services.log_error ("Invalid Notion export", error);
+               Toast.error (T.t "import/invalid-notion")
+             end;
+             Js.Promise.resolve None)
+      in
+      match entries with
+      | None -> Js.Promise.resolve false
+      | Some files -> run_file_graph_import repo Wire.Nil files)
+
 let run_files kind files =
-  let import_file (file : Ui_services.file) run =
+  let import_file ?(restored=false) (file : Ui_services.file) run =
     if !directory_scan = `Scanning then directory_scan := `Superseded;
     let default_value = suggested_file_name (Filename.remove_extension file.file_name) in
-    ask_name_and_run ?default_value ~summary:file.file_name (fun repo -> run repo file)
+    ask_name_and_run ~restored ?default_value ~summary:file.file_name (fun repo -> run repo file)
   in
   match kind, files with
   | "import-file-graph", first :: _ -> preview_file_graph first files
   | "import-sqlite-zip", file :: _ -> import_file file import_sqlite_zip
+  | "import-notion", file :: _ -> import_file ~restored:true file import_notion
   | "import-sqlite-db", file :: _ -> import_file file import_sqlite_db
   | "import-db-edn", file :: _ -> import_file file import_edn
   | "import-debug-transit", file :: _ -> import_file file import_debug_transit
@@ -916,6 +938,8 @@ let article ctx =
         ; column ~min_width:0 ~gap:2
             [ heading ~level:`h2 ~as_:`H2 ~font_size:"13px" ~font_weight:500
                 ~line_height:"18px" ~foreground:muted ~margin:0 ~value:(T.t "import/other-formats") []
+            ; choice ~id:"import-notion" ~glyph:"file-zip" ~label:"Notion"
+                ~desc:"import/notion-desc" ~accept:".zip" ()
             ; choice ~id:"import-sqlite-db" ~glyph:"database" ~label:"SQLite"
                 ~desc:"import/sqlite-desc" ~accept:".sqlite,.sqlite3,.db" ()
             ; choice ~id:"import-db-edn" ~glyph:"braces" ~label:"EDN"
