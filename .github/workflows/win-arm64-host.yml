@@ -76,11 +76,41 @@ jobs:
           opam exec --switch=arm64 -- ocamlc -version
           opam exec --switch=arm64 -- ocamlfind query sqlite3 2>&1 | head -2 || true
 
+      - name: Restore SDL3 cache
+        id: sdl3-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: D:\sdl3-arm64
+          key: win-arm64-sdl3-3.4.18-v1
+
       - name: Build SDL3 arm64
+        if: steps.sdl3-cache.outputs.cache-hit != 'true'
         run: sh .github/scripts/win-arm64-sdl3.sh
 
+      - name: Save SDL3 cache
+        uses: actions/cache/save@v4
+        if: success() && steps.sdl3-cache.outputs.cache-hit != 'true'
+        with:
+          path: D:\sdl3-arm64
+          key: win-arm64-sdl3-3.4.18-v1
+
+      - name: Restore libwebp cache
+        id: libwebp-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: D:\libwebp-arm64
+          key: win-arm64-libwebp-1.6.0-v1
+
       - name: Build libwebp arm64
+        if: steps.libwebp-cache.outputs.cache-hit != 'true'
         run: sh .github/scripts/win-arm64-libwebp.sh
+
+      - name: Save libwebp cache
+        uses: actions/cache/save@v4
+        if: success() && steps.libwebp-cache.outputs.cache-hit != 'true'
+        with:
+          path: D:\libwebp-arm64
+          key: win-arm64-libwebp-1.6.0-v1
 
       - name: Restore vcpkg libffi cache
         uses: actions/cache/restore@v4
