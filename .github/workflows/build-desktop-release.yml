@@ -183,9 +183,14 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
-          brew install pkg-config sqlite3 gmp libffi dylibbundler webp
+          formulae=(pkgconf sqlite gmp libffi dylibbundler webp)
           if [[ "$RUNNER_ARCH" == ARM64 ]]; then
-            brew install sdl3
+            formulae+=(sdl3)
+          fi
+          for formula in "${formulae[@]}"; do
+            brew list --formula --versions "$formula" || brew install "$formula"
+          done
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
             echo "SDL3_LIBRARY=$(brew --prefix sdl3)/lib/libSDL3.dylib" >> "$GITHUB_ENV"
           fi
       - name: Linux libraries
