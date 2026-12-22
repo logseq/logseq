@@ -840,7 +840,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         let paired = delete_pair m in
         if paired != m then paired else defer ()
     | "Tab" | "Escape" | "Backspace" -> defer ()
-    | "Delete" when not (shift || primary || kev.alt) ->
+    | "Delete" when not (shift || meta || ctrl || kev.alt) ->
         let s, e = A.sel_span_of m in
         if s = e && e = String.length m.Edit_model.source then (
           A.merge_next uuid;
