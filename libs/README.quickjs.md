@@ -391,7 +391,7 @@ command probe on the current application baseline.
 
 ## ChatGPT plan usage on desktop
 
-For local development with Node 22.12+ and an OS keyring, run
+For local development with Node 22.12+ and an OS keyring (Secret Service on Linux), run
 `npm ci && npm run build` in `deps/ui/chatgpt`. The optional helper uses the
 [OpenAI devkit](https://github.com/openai/sign-in-with-chatgpt-devkit)
 under its noncommercial license. The native executable discovers the built

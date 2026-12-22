@@ -4,7 +4,9 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { Entry } from '@napi-rs/keyring'
 import { createChatGPT } from './dist/sdk.mjs'
 
-const keyring = new Entry('com.logseq.chatgpt', 'credentials-v1')
+const keyring = new Entry('com.logseq.chatgpt', 'credentials-v1', {
+  linux: { store: 'secret-service' },
+})
 const credentialEncryption = {
   id: 'logseq-keyring-v1',
   isAvailable: () => true,
