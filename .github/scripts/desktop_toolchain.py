@@ -25,7 +25,7 @@ def select_toolchain(artifacts, runs, *, repo, branch, prefix, key, source=RELEA
         if source == CI and artifact["name"] != key:
             continue
         origin = artifact["workflow_run"]
-        if (origin["id"], origin["head_sha"]) not in trusted:
+        if origin is None or (origin["id"], origin["head_sha"]) not in trusted:
             continue
         if artifact["name"] == key:
             return artifact

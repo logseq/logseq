@@ -59,6 +59,11 @@ class SelectToolchainTest(unittest.TestCase):
         newer = make_artifact(PREFIX + "other", 2, "newer-sha")
         self.assertEqual(self.select([newer, exact], [exact_run, newer_run]), exact)
 
+    def test_skip_artifact_without_a_workflow_run(self):
+        orphan = make_artifact(run_id=2, workflow_run=None)
+        trusted = make_artifact()
+        self.assertEqual(self.select([orphan, trusted], [make_run()]), trusted)
+
     def test_latest_prefix_match_when_key_is_absent(self):
         older_run = make_run(1, "older-sha")
         newer_run = make_run(2, "newer-sha")
