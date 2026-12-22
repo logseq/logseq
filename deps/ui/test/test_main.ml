@@ -2816,10 +2816,11 @@ let test_model_indent () =
              (uus b'.Model.block_children = [ "c" ])
        | _ -> check "indent past link: c under b" false)
    | None -> check "indent past link: c under b" false);
-  (* nested level *)
+  (* Indent once, after the previous sibling's existing children. *)
+  let x = block ~children:[ block "z" "Z" ] "x" "X" in
   let pn =
     page
-      [ block ~children:[ block "x" "X"; block "y" "Y" ] "p" "P" ]
+      [ block ~children:[ x; block "y" "Y" ] "p" "P" ]
   in
   (match Model.indent_blocks pn [ "y" ] with
    | Some p' -> (
@@ -2828,7 +2829,7 @@ let test_model_indent () =
            match pr.Model.block_children with
            | [ x ] ->
                check "indent nested: y under x"
-                 (uus x.Model.block_children = [ "y" ])
+                 (uus x.Model.block_children = [ "z"; "y" ])
            | _ -> check "indent nested: y under x" false)
        | _ -> check "indent nested" false)
    | None -> check "indent nested" false);
