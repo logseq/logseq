@@ -84,10 +84,13 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
   (* cljs view-tab-button is text-sm (14px), not the LUI button
      size-sm default 16px; .ls-dim (opacity-75 when not current) is the
      opacity signal *)
-  (Ui_parts.float_prop Lui_protocol.Opacity
+  (* the accessible label follows a rename like the visible title *)
+  (Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+    ~value:(reactive V.display_title v_sig)
+   (Ui_parts.float_prop Lui_protocol.Opacity
     ~value:(reactive (fun cur -> if cur then 1. else 0.75) current_sig)
     (Ui_components.with_props [ Ui_components.Prop.font_size "0.875rem" ]
-    (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:(V.display_title v0)
+    (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm
        ~style_class:"ls-view-tab" ~gap:5 ~corner_radius:7
        ~height:24 ~min_height:24 ~selected_signal:current_sig
        ~background:(reactive (fun current -> if current then "var(--lx-gray-03, hsl(var(--muted)))"
@@ -161,7 +164,7 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
                         then Printf.sprintf "%d/%d" n s.V.refs_total
                         else string_of_int n)
                       isig))
-              []) ]))))
+              []) ])))))
 
 (* .views > tabs + .ls-add-view — the button rides the same
    head-hover/popup-open opacity signal as .view-actions (G7 pattern:
