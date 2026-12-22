@@ -14,7 +14,7 @@ mkdir -p "$archive"
 transfer() {
   local dir=$1 file="$archive/$2.tar.zst"
   case "$mode" in
-    save) tar -C "$dir" -cf - . | zstd -T0 -1 -o "$file" ;;
+    save) tar -C "$dir" -cf - . | zstd -T0 -1 -f -o "$file" ;;
     restore)
       mkdir -p "$dir"
       zstd -dc "$file" | tar -C "$dir" -xf -
