@@ -2505,9 +2505,30 @@ module Cmdk = struct
     let rows ?(fts = false) condition pattern size =
       scoped_row_batches ~fts ?page:opts.opt_page db condition pattern size
     in
+    (* LIKE folds ASCII only. For short cased Unicode literals, use
+       scalar alternatives in a single GLOB scan, then verify as usual. *)
+    let case_pattern indexed =
+      let units = U16.of_string indexed in
+      let rec loop i acc =
+        if i = Array.length units then String.concat "" (List.rev ("*" :: acc))
+        else
+          let len = if i + 1 < Array.length units && low_surrogate units.(i + 1) then 2 else 1 in
+          let scalar = U16.sub_string units i len in
+          let lower = Unicode.lowercase scalar and upper = Unicode.uppercase scalar in
+          let part =
+            if lower <> upper then "[" ^ scalar ^ lower ^ upper ^ "]"
+            else match scalar with "*" | "?" | "[" -> "[" ^ scalar ^ "]" | _ -> scalar
+          in
+          loop (i + len) (part :: acc)
+      in
+      loop 0 ["*"]
+    in
     let matching term size =
       let indexed = sanitize term in
       if has_trigram indexed then rows ~fts:true "title match ?" (fts_phrase_input indexed) size
+      else if Unicode.uppercase indexed <> String.uppercase_ascii indexed
+              || Unicode.lowercase indexed <> String.lowercase_ascii indexed then
+        rows "title glob ?" (case_pattern indexed) size
       else rows "title like ? escape '\\'" ("%" ^ like_escape indexed ^ "%") size
     in
     (* No postings for a query made entirely of short terms. Bound the
@@ -2569,8 +2590,6 @@ module Cmdk = struct
           Some (make_hit row tier source units [span] 0.)
     in
     let exact = rows "title = ? collate nocase" (sanitize query) 100 |> pool 100 literal in
-    (* SQLite LIKE only folds ASCII. The index retains the original
-       case, so use the typed spelling for short literal lookups. *)
     let phrases = matching (Unicode.trim q) 100 |> pool 100 literal in
     let anchor, fuzzy_anchor =
       if List.length terms > 1 then anchors db (List.map sanitize terms) else None, None in
