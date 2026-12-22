@@ -2569,7 +2569,9 @@ module Cmdk = struct
           Some (make_hit row tier source units [span] 0.)
     in
     let exact = rows "title = ? collate nocase" (sanitize query) 100 |> pool 100 literal in
-    let phrases = matching query 100 |> pool 100 literal in
+    (* SQLite LIKE only folds ASCII. The index retains the original
+       case, so use the typed spelling for short literal lookups. *)
+    let phrases = matching (Unicode.trim q) 100 |> pool 100 literal in
     let anchor, fuzzy_anchor =
       if List.length terms > 1 then anchors db (List.map sanitize terms) else None, None in
     let all_terms row source _ units =
