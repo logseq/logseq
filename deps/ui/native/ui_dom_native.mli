@@ -32,6 +32,7 @@ val ops : Ui_services.dom
 val timers : Ui_services.timers
 val install_raw_inflater : (expected_size:int -> string -> string) -> unit
 val files : Ui_services.files
+val node_has_layout_box : (int -> bool) ref
 val el_of : Js.Json.t -> Ui_services.el
 val ev_of : Js.Json.t -> Ui_services.ev
 val mime_clipboard_data : ?files:Js.Json.t list -> (string * string) list -> Js.Json.t

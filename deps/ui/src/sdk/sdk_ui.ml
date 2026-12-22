@@ -21,7 +21,8 @@ let push_state a b _c _d =
       match name with
       | Some n ->
           Runtime.mark_nav ();
-          Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ n));
+          Ui_services.nav_set_hash
+            (Runtime.nav_hash ("#/page/" ^ Ui_services.uri_encode_component n));
           Ui_services.dom_dispatch_json "ls:navigate"
             (detail_json [ ("name", n) ]);
           resolved_nil
@@ -174,7 +175,8 @@ let replace_state a b _c _d =
       match name with
       | Some n ->
           Runtime.mark_nav ();
-          Ui_services.nav_replace_hash (Runtime.nav_hash ("#/page/" ^ n));
+          Ui_services.nav_replace_hash
+            (Runtime.nav_hash ("#/page/" ^ Ui_services.uri_encode_component n));
           Ui_services.dom_dispatch_json "ls:navigate"
             (detail_json [ ("name", n) ]);
           resolved_nil

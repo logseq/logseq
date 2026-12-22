@@ -997,9 +997,9 @@ let prepare_window_close () =
 let enqueue_platform_event name payload =
   Host.enqueue (fun () -> Platform.emit_event name payload)
 
-let enqueue_system_appearance dark =
+let enqueue_system_appearance ?(refresh = false) dark =
   Host.enqueue (fun () ->
-    if Host.prefers_dark () <> dark then begin
+    if refresh || Host.prefers_dark () <> dark then begin
       Host.set_dark dark;
       if Ui_services.theme_mode () = "system" then
         Settings_view.apply_theme_dom (if dark then "dark" else "light")

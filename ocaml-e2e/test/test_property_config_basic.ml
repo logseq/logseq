@@ -6,7 +6,7 @@ let env = Fixtures.shared_open_page ()
 
 let menu_item env label =
   Ls_locator.filter env ~has_text:label
-    "div[role='menuitem']"
+    "[role='menuitem']"
 
 let text_span env =
   Ls_locator.and_l (Pw.q env "span") (Util.get_by_text env "Text" true)
@@ -14,32 +14,37 @@ let text_span env =
 let add_text_property env property_name =
   let* () = Block.new_block env "property target" in
   let* () = Util.input_command env "Add property" in
-  let* () = Pw.click env "input[placeholder]" in
-  let* () = Util.input env property_name in
+  let* () = Pw.fill env ".ls-property-dialog .ls-property-select-input" property_name in
   let* () = Pw.click_l (Util.get_by_text env "New option:" false) in
   let* () = Pw.click_l (text_span env) in
+  let* () = Pw.wait_for env "[data-testid='block editor']:focus" in
   let* () = Keyboard.esc env in
   E2e_assert.is_visible env
-    (Printf.sprintf ".property-k:text('%s')" property_name)
+    (Printf.sprintf ".property-k:has-text('%s')" property_name)
 
 let open_choices_pane env property_name =
+  let* () = Util.double_esc env in
   let* () =
     Pw.click_l
       (Ls_locator.filter env ~has_text:property_name
-         ".property-k")
+         ".property-pair .property-k, .bottom-properties-pills-strip .property-k")
   in
-  Pw.click_l (menu_item env "Available choices")
+  let* () = Playwright.focus (Pw.get_by_role env ~name:"Available choices" "menuitem") in
+  let* () = Keyboard.press env "ArrowRight" in
+  E2e_assert.is_visible_l (Util.get_by_text env "Add choice" true)
 
-let add_choice env choice =
+let add_choice env property_name choice =
   let* () = Pw.click_l (menu_item env "Add choice") in
   let* () = Pw.fill env "input[placeholder='title']" choice in
   let* () = Pw.click env "button:has-text('Save')" in
+  let* () = Pw.wait_for_hidden env "input[placeholder='title']" in
+  let* () = open_choices_pane env property_name in
   E2e_assert.is_visible env
-    (Printf.sprintf ".choices-list li:has-text('%s')" choice)
+    (Printf.sprintf "[data-choice-id]:has-text('%s')" choice)
 
 let more_settings choice =
   Printf.sprintf
-    ".choices-list li:has-text('%s') button[title='More settings']" choice
+    "[data-choice-id]:has-text('%s') button[aria-label='More settings']" choice
 
 let () =
   Fest.Promise.test
@@ -52,32 +57,38 @@ let () =
     let removable_choice = "Choice to delete" in
     let* _ = add_text_property env property_name in
     let* () = open_choices_pane env property_name in
-    let* _ = add_choice env choice_before in
+    let* _ = add_choice env property_name choice_before in
+    let* _ = E2e_assert.is_visible env "[data-choice-id]:has-text('Empty')" in
+    let* _ = E2e_assert.is_visible env ".bottom-properties-pills-strip .pv-closed-value:has-text('Empty')" in
     let* () =
       Pw.click env
-        (Printf.sprintf ".choices-list li:has-text('%s') strong" choice_before)
+        (Printf.sprintf "[data-choice-id]:has-text('%s') [role=menuitem]" choice_before)
     in
     let* () = Pw.fill env "input[placeholder='title']" choice_after in
     let* () = Pw.click env "button:has-text('Save')" in
+    let* () = Pw.wait_for_hidden env "input[placeholder='title']" in
+    let* () = open_choices_pane env property_name in
     let* _ =
       E2e_assert.is_visible env
-        (Printf.sprintf ".choices-list li:has-text('%s')" choice_after)
+        (Printf.sprintf "[data-choice-id]:has-text('%s')" choice_after)
     in
     let* () =
       E2e_assert.have_count env
-        (Printf.sprintf ".choices-list li:has-text('%s')" choice_before)
+        (Printf.sprintf "[data-choice-id]:has-text('%s')" choice_before)
         0
     in
     let* () = Pw.click env (more_settings choice_after) in
     let* () = Pw.click_l (menu_item env "Set as default choice") in
-    let* () = Util.double_esc env in
+    let* () = Pw.wait_for_hidden env "[role=menuitem]:has-text('Set as default choice')" in
     let* () = open_choices_pane env property_name in
-    let* _ = add_choice env removable_choice in
+    let* _ = add_choice env property_name removable_choice in
     let* () = Pw.click env (more_settings removable_choice) in
-    let* () = Pw.click env "div[role='menuitem'].del" in
+    let* () = Pw.click_l (Util.get_by_text env "Delete" true) in
+    let* () = Pw.click env "[role=alertdialog] button:has-text('Delete')" in
+    let* () = open_choices_pane env property_name in
     let* () =
       E2e_assert.have_count env
-        (Printf.sprintf ".choices-list li:has-text('%s')" removable_choice)
+        (Printf.sprintf "[data-choice-id]:has-text('%s')" removable_choice)
         0
     in
     let* () = Util.double_esc env in
@@ -87,12 +98,12 @@ let () =
         (if Config.mac then "ControlOrMeta+p" else "Control+Alt+p")
     in
     let* () =
-      Pw.fill env ".ls-property-dialog .cp__select-input" property_name
+      Pw.fill env ".ls-property-dialog .ls-property-select-input" property_name
     in
     let* () =
       Pw.click_l
         (Ls_locator.filter env ~has_text:property_name
-           "a.menu-link")
+           ".ls-property-dialog button")
     in
     let* _ =
       E2e_assert.is_visible env
@@ -105,7 +116,7 @@ let () =
     let* () =
       Pw.click_l
         (Ls_locator.filter env ~has_text:choice_after
-           ".ls-property-dialog .cp__select-results")
+           ".ls-property-dialog .lui-list-item")
     in
     let* _ =
       E2e_assert.is_visible env
@@ -125,19 +136,16 @@ let () =
         (if Config.mac then "ControlOrMeta+p" else "Control+Alt+p")
     in
     let* () =
-      Pw.fill env ".ls-property-dialog .cp__select-input" property_name
+      Pw.fill env ".ls-property-dialog .ls-property-select-input" property_name
     in
     let* () = Pw.click_l (Util.get_by_text env "New option:" false) in
     let* () = Pw.click_l (text_span env) in
-    let* _ =
-      E2e_assert.is_visible env
-        (Printf.sprintf ".property-pair:has-text('%s') textarea" property_name)
-    in
-    let* () = Util.input env property_value in
+    let* () = Pw.wait_for env "[data-testid='block editor']:focus" in
+    let* () = Keyboard.type_in_editor env property_value in
     let* () = Keyboard.esc env in
     let* _ =
       E2e_assert.is_visible env
-        (Printf.sprintf ".property-k:text('%s')" property_name)
+        (Printf.sprintf ".property-k:has-text('%s')" property_name)
     in
     let* _ =
       E2e_assert.is_visible env
@@ -155,11 +163,11 @@ let () =
     let* () = Util.double_esc env in
     let* () = Ls_page.goto_page env property_name in
     let* _ =
-      E2e_assert.is_visible env ".ls-view-body .ls-table-header-cell"
+      E2e_assert.is_visible env ".ls-table-header-cell"
     in
     let* () =
       E2e_assert.have_count env
-        ".ls-view-body .ls-table-header-cell:text('#')"
+        ".ls-table-header-cell:text('#')"
         0
     in
     Fixtures.validate_graph env)
@@ -167,8 +175,8 @@ let () =
 let more_settings_first_open_position env : Js.Json.t Js.Promise.t =
   Pw.eval_js env
     "(() => { \
-     const trigger = document.querySelector(\".choices-list li button[title='More settings']\"); \
-     const menu = document.querySelector('.ls-choice-more-settings'); \
+     const trigger = document.querySelector(\"[data-choice-id] button[aria-label='More settings']\"); \
+     const menu = [...document.querySelectorAll('[role=menuitem]')].find(x => x.innerText.includes('Set as default choice'))?.closest('[role=menu]'); \
      if (!trigger || !menu) { \
        return {ok: false, reason: 'missing'}; \
      } \
@@ -193,9 +201,9 @@ let () =
     let choice = "option1" in
     let* _ = add_text_property env property_name in
     let* () = open_choices_pane env property_name in
-    let* _ = add_choice env choice in
+    let* _ = add_choice env property_name choice in
     let* () = Pw.click env (more_settings choice) in
-    let* _ = E2e_assert.is_visible env ".ls-choice-more-settings" in
+    let* _ = E2e_assert.is_visible_l (Util.get_by_text env "Set as default choice" true) in
     let* pos = more_settings_first_open_position env in
     let ok =
       Js.Nullable.toOption (Api.get pos "ok")
@@ -214,19 +222,27 @@ let () =
     let rec add_all i =
       if i > 15 then Js.Promise.resolve ()
       else
-        let* _ = add_choice env (Printf.sprintf "Choice %d" i) in
+        let* _ = add_choice env property_name (Printf.sprintf "Choice %d" i) in
         add_all (i + 1)
     in
     let* () = add_all 1 in
     let* (scrolled : bool) =
       Pw.eval_js env
-        "(() => { const el = document.querySelector('.ls-property-choices-sub-pane .choices-list'); if (!el || el.scrollHeight <= el.clientHeight) return false; el.scrollTop = el.scrollHeight; return el.scrollTop > 0; })()"
+        "(() => { \
+         const list = document.querySelector('.ls-property-choices'); \
+         if (!list || list.scrollHeight <= list.clientHeight) return false; \
+         const last = [...list.querySelectorAll('[data-choice-id]')].find(row => row.innerText.includes('Choice 15')); \
+         if (!last) return false; \
+         const bounds = list.getBoundingClientRect(); \
+         list.scrollTop = list.scrollHeight; \
+         const row = last.getBoundingClientRect(); \
+         return list.scrollTop > 0 && row.top < bounds.bottom && row.bottom > bounds.top; })()"
     in
     Fest.equal scrolled true Fest.expect;
     let* _ =
       E2e_assert.is_visible_l
         (Ls_locator.filter env ~has_text:"Choice 15"
-           ".choices-list li")
+           "[data-choice-id]")
     in
     Fixtures.validate_graph env)
 
@@ -237,39 +253,24 @@ let () =
     let* () = Fixtures.new_logseq_page env in
     let property_name = "ui-default-value" in
     let default_text = "shipped default" in
-    let default_pane = ".ls-property-default-value-pane" in
     let* _ = add_text_property env property_name in
     let* () =
       Pw.click_l
         (Ls_locator.filter env ~has_text:property_name
            ".property-k")
     in
-    let* () = Pw.click_l (menu_item env "Default value") in
-    let* _ = E2e_assert.is_visible env default_pane in
-    let set_default =
-      Ls_locator.filter env ~has_text:"Set default value"
-        default_pane
-    in
-    let* _ = E2e_assert.is_visible_l set_default in
-    let* () = Pw.click_l set_default in
-    let* () = Util.wait_timeout env 500. in
-    let* has_editor =
-      Pw.visible env (default_pane ^ " .editor-wrapper textarea")
-    in
-    let* () =
-      if has_editor then
-        let* () = Util.input env default_text in
-        let* () = Keyboard.enter env in
-        E2e_assert.have_count env (default_pane ^ " .ls-block") 1
-      else Js.Promise.resolve ()
-    in
+    let* () = Playwright.focus (menu_item env "Default value") in
+    let* () = Keyboard.press env "ArrowRight" in
+    let* () = Pw.fill env "input[placeholder='Set value']" default_text in
+    let* () = Keyboard.enter env in
+    let* () = Pw.wait_for_hidden env "input[placeholder='Set value']" in
     let* () = Util.double_esc env in
     let* () =
       Pw.click_l
         (Ls_locator.filter env ~has_text:property_name
            ".property-k")
     in
-    let* _ = E2e_assert.is_visible_l (menu_item env "Default value") in
+    let* _ = E2e_assert.is_visible_l (menu_item env default_text) in
     Fixtures.validate_graph env)
 
 let () =

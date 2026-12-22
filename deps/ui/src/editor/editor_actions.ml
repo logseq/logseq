@@ -710,8 +710,11 @@ let scope_of_uuid uuid =
    the editor that accepted it still owns the buffer. *)
 let drain_navigation_input = ref (fun () -> ())
 
-let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
-  if S.editing_uuid () <> Some uuid then !drain_navigation_input ();
+let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = false) uuid position =
+  (* A measured arrow owns the queued keystrokes until its destination
+     is ready. Draining here would replay them against the source block. *)
+  if not vertical_navigation && S.editing_uuid () <> Some uuid then
+    !drain_navigation_input ();
   if Ui_services.env_publishing () then () else
   let context = Runtime.repo (), Runtime.route () in
   let scope, uuid = match scope with
@@ -775,7 +778,7 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
             (let* buffer = Ops.title_on_entry uuid read_source in
             if current () then (
             (* Resolve the end position after title/reference conversion. *)
-            let caret = if caret = -1 then String.length buffer else caret in
+            let caret = position buffer in
             let read_offset =
               match read_hit with
               | Some (S.Math_hit hit) ->
@@ -823,6 +826,10 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
 
   | None -> ())
   in enter ()
+
+let enter_edit ?scope ?submit_on_enter uuid caret =
+  enter_edit_at ?scope ?submit_on_enter uuid (fun buffer ->
+    if caret = -1 then String.length buffer else caret)
 
 (* Re-entering a still-live session must not reset its caret, but an
    explicit caller can still request focus for it. *)
@@ -1338,9 +1345,8 @@ let apply_indent_outdent ~focus uuids indent =
   let opts = move_history_opts ~scope ~destination ~original ~owner (Wire.Map []) in
   let logical =
     match Wire.get (Runtime.model ()).Model.graph_config "editor/logical-outdenting?" with
-    | None -> false
     | Some (Wire.Bool b) -> b
-    | Some _ -> failwith "Logical outdenting configuration must be boolean"
+    | _ -> false
   in
   if parent_original = None && indent_sibling_run ~scope:owner uuids then
     optimistic_structure_edit (fun blocks ->
@@ -3628,6 +3634,11 @@ let splice_clipboard_text uuid text =
       Ops.schedule_save uuid (live_buffer uuid)
   | None -> ()
 
+let source_edit_block uuid =
+  match S.find uuid with
+  | Some block -> Ops.is_source_block block
+  | None -> false
+
 (* in-editor paste: when the event text matches what our copy/cut wrote,
    paste the stored trees (cljs internal paste); otherwise the external
    branch — html→markdown wins over plain text, block-shaped text
@@ -3673,30 +3684,35 @@ let paste_into_editor ~clipboard ev =
   | Some e, _ ->
       (* external paste while editing (no stored trees, or the event
          text differs from what our copy wrote) *)
-      let text = paste_editor_text e.S.model ~text:clip_text ~html:clip_html in
+      let source_edit = source_edit_block e.uuid in
+      let text =
+        if source_edit then normalize_clipboard_newlines clip_text
+        else paste_editor_text e.S.model ~text:clip_text ~html:clip_html
+      in
       if text <> "" then (
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ();
-        if String.trim text = "" then splice_clipboard_text e.uuid text
+        if String.trim text = "" || source_edit then
+          splice_clipboard_text e.uuid text
         else
-        let text =
-          if markdown_blocks text then text
-          else if has_paragraph_break text then
-            segmented_markdown text
-          else text
-        in
-        if markdown_blocks text then
-          let replace_empty =
-            String.trim e.S.buffer = ""
-            &&
-            match S.find e.uuid with
-            | Some b -> String.trim b.Model.block_title = ""
-            | None -> false
+          let text =
+            if markdown_blocks text then text
+            else if has_paragraph_break text then
+              segmented_markdown text
+            else text
           in
-          ignore
-            (paste_markdown_blocks ~scope:e.scope e.uuid text ~replace_empty
-               ~sibling:true)
-        else splice_clipboard_text e.uuid text)
+          if markdown_blocks text then
+            let replace_empty =
+              String.trim e.S.buffer = ""
+              &&
+              match S.find e.uuid with
+              | Some b -> String.trim b.Model.block_title = ""
+              | None -> false
+            in
+            ignore
+              (paste_markdown_blocks ~scope:e.scope e.uuid text ~replace_empty
+                 ~sibling:true)
+          else splice_clipboard_text e.uuid text)
   | None, _ -> ()
 
 (* text or html → the extracted-block paste path when the clipboard is
@@ -4105,13 +4121,26 @@ module History_ui = struct
     | Some _ -> invalid_arg "Navigation history must contain a Transit string"
 end
 
+let history_scope_mounted scope =
+  Option.is_some (S.block_source scope)
+  || S.is_page_scope scope
+  || Option.is_some (S.builtin_blocks_in_scope scope)
+
 let history_scope scope uuid =
   let outline = S.selection_owner_scope scope in
-  if outline = scope then scope
-  else
+  if outline <> scope then
     let matches row = Model.block_has_uuid uuid row.Outliner_projection.block in
     let target row = row.Outliner_projection.scope = scope in
     Option.value (visible_scope ~scope:outline ~matches ~target) ~default:scope
+  else if history_scope_mounted scope then scope
+  else
+    let page_scope =
+      match Runtime.route () with
+      | Model.Block_zoom zoom -> "zoom-" ^ zoom
+      | _ -> "main"
+    in
+    if Option.is_some (S.find_in (S.page_blocks ()) uuid) then page_scope
+    else scope
 
 let restore_history result =
   if History_ui.restore result then !(History_ui.restore_task) else
@@ -4141,6 +4170,7 @@ let restore_history result =
            in
            let* title = Ops.title_for_edit restored in
            if not (current ()) then Js.Promise.resolve () else
+           if not (history_scope_mounted scope) then Js.Promise.resolve () else
            (* Master restore-cursor!: undo prefers start-pos, redo end-pos. *)
            let rec position = function
              | [] -> invalid_arg "history cursor has no position"
@@ -4321,15 +4351,35 @@ type arrow_nav_target =
   | Arrow_nav_block of string
   | Arrow_nav_title of string
 
+(* A source offset includes all earlier rows. Carry a grapheme column
+   across blocks and resolve it in the converted destination title. *)
+let boundary_position ~up (m : Edit_model.t) =
+  let rec column off count =
+    if off >= m.caret then count
+    else column (Edit_model.next_caret_off m.units m.source off) (count + 1)
+  in
+  let goal = column (fst (Edit_model.line_bounds m)) 0 in
+  let units = m.units in
+  fun buffer ->
+    let len = String.length buffer in
+    let lo, hi =
+      if up then 1 + Option.value (String.rindex_opt buffer '\n') ~default:(-1), len
+      else 0, Option.value (String.index_opt buffer '\n') ~default:len
+    in
+    let rec advance off remaining =
+      if remaining = 0 || off >= hi then min off hi
+      else advance (Edit_model.next_caret_off units buffer off) (remaining - 1)
+    in
+    advance lo goal
+
 (* Move through the rendered properties between the owner and its first
    child. Horizontal movement reaches here only at an empty selection on
    a buffer edge. enter_edit saves the old draft and clamps the caret
    against the resolved title, including expanded page references. *)
-let move_boundary ~horizontal ~up ~caret origin =
+let move_to_neighbor ?(vertical_navigation = false) ~horizontal ~up ~position origin =
   let module N = Property_navigation in
-  let caret = if horizontal then (if up then max_int else 0) else caret in
   let edit ~scope ~field uuid =
-    enter_edit ~scope ~submit_on_enter:field uuid caret;
+    enter_edit_at ~vertical_navigation ~scope ~submit_on_enter:field uuid position;
     Some (Arrow_nav_block uuid) in
   let title () =
     if page_title_focusable () then (
@@ -4375,9 +4425,12 @@ let move_boundary ~horizontal ~up ~caret origin =
       | Some _ -> neighbor ~scope owner.container in
   let adjacent owner matches =
     match N.adjacent owner ~horizontal ~up matches with
-    | Some (Some stop) -> visit stop
-    | Some None -> leave owner
-    | None -> None in
+    | `Visit stop -> visit stop
+    | `Owner_end ->
+        enter_edit ~scope:owner.scope owner.container (-1);
+        Some (Arrow_nav_block owner.container)
+    | `Leave -> leave owner
+    | `Stay -> None in
   match origin with
   | `Control (owner, id) -> adjacent owner (function N.Control c -> c.id = id | _ -> false)
   | `Page owner -> Option.bind (N.edge owner ~up) visit
@@ -4390,8 +4443,20 @@ let move_boundary ~horizontal ~up ~caret origin =
           | Some stop -> visit stop
           | None -> neighbor ~scope uuid
 
-let arrow_nav uuid up =
-  move_boundary ~horizontal:false ~up ~caret:(caret_of uuid)
+let move_boundary ~horizontal ~up ~caret origin =
+  let position buffer =
+    if horizontal then (if up then String.length buffer else 0) else caret
+  in
+  move_to_neighbor ~horizontal ~up ~position origin
+
+let arrow_nav ?model uuid up =
+  (* A key can measure fresh wrap boundaries before publishing its model. *)
+  let model = match model with Some _ -> model | None -> edit_model uuid in
+  let position = match model with
+    | Some model -> boundary_position ~up model
+    | None -> fun _ -> 0
+  in
+  move_to_neighbor ~vertical_navigation:true ~horizontal:false ~up ~position
     (`Block (S.interaction_scope (), uuid))
 
 let arrow_edge uuid up =
@@ -4480,9 +4545,33 @@ let load_quick_add repo =
       end
   | Some _ -> Js.Promise.resolve false
 
+let quick_add_busy = ref false
+
 let open_quick_add () =
-  Option.iter (fun repo -> ignore (load_quick_add repo))
-    (Runtime.model ()).Model.repo
+  match (Runtime.model ()).Model.repo, !Quick_add_state.try_lock_editor with
+  | None, _ -> ()
+  | Some repo, None -> ignore (load_quick_add repo)
+  | Some repo, Some acquire ->
+      (* Opening a second descriptor in this process and closing it would
+         release all its POSIX locks on the file. Keep ownership through blur. *)
+      if Option.is_none !Quick_add_state.on_close then
+        Option.iter (fun release ->
+          let close () =
+            if not !quick_add_busy then
+              Ops.after_saves repo (fun () ->
+                Quick_add_state.on_close := None;
+                release ()) in
+          Quick_add_state.on_close := Some close;
+          ignore (Js.Promise.resolve ()
+            |> Js.Promise.then_ (fun () -> load_quick_add repo)
+            |> Js.Promise.then_ (fun opened ->
+              if not opened then close ();
+              Js.Promise.resolve ())
+            |> Js.Promise.catch (fun error ->
+              close ();
+              Ui_services.log_error ("Quick add failed to open", error);
+              Js.Promise.resolve ())))
+          (acquire ())
 
 (* move every "Quick add" child to the end of today's journal *)
 let move_qa_blocks_to_today repo uuids =
@@ -4520,13 +4609,15 @@ let move_qa_blocks_to_today repo uuids =
         (I18n.t "journal/add-blocks-to-today-success");
       Js.Promise.resolve ()
 
-let quick_add_busy = ref false
-
 (* cljs quick-add-blocks!: save the live edit, then move everything *)
 let quick_add_blocks_to_today () =
   match (Runtime.model ()).Model.repo with
   | Some repo when not !quick_add_busy ->
       quick_add_busy := true;
+      let finish () =
+        quick_add_busy := false;
+        if not (Dialogs_state.is_open "quick-add") then
+          Option.iter (fun close -> close ()) !Quick_add_state.on_close in
       let submit =
         after_pending_input (fun () ->
           match List.filter_map (fun b -> b.Model.block_uuid)
@@ -4540,10 +4631,10 @@ let quick_add_blocks_to_today () =
       ignore
         (submit
          |> Js.Promise.then_ (fun () ->
-              quick_add_busy := false;
+              finish ();
               Js.Promise.resolve ())
          |> Js.Promise.catch (fun error ->
-              quick_add_busy := false;
+              finish ();
               Ui_services.log_error ("Quick add failed", error);
               Toast.error (I18n.t "ui/save-changes-error");
               Js.Promise.resolve ()))

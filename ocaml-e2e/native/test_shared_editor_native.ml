@@ -111,3 +111,58 @@ let () =
       until "typing after consecutive Enter presses" (fun () ->
         let* text = driver.editing_text () in
         Js.Promise.resolve (if text = Some "Continued" then Some () else None))))
+
+let () =
+  let open Fest.Promise in
+  Fest.Promise.test "number-pill-commits-input-and-keeps-keyboard-focus" (fun () ->
+    Native_fixture.with_host (fun fixture ->
+      let open E2e_driver_native in
+      let driver = of_fixture fixture in
+      let request op fields = Native_fixture.request fixture op (obj fields) in
+      let type_text text =
+        let* _ = request "type" ["text", Json.string text] in
+        Js.Promise.resolve () in
+      let find matches () =
+        let* tree = request "tree" ["visible", Json.boolean true] in
+        Js.Promise.resolve (List.find_opt matches (list tree "nodes")) in
+      let focused kind =
+        until ("focused " ^ kind) (find (fun n -> string n "kind" = kind && bool n "focused")) in
+      let value text =
+        until ("number value " ^ text) (find (fun n ->
+          string n "kind" = "button" && Option.bind (optional n "label") Json.decodeString = Some text)) in
+      let click kind text =
+        click_target fixture ["kind", Json.string kind; "text", Json.string text] in
+      let press = driver.press_key in
+      let* () = driver.new_page () in
+      let* () = driver.new_blocks ["Owner "] in
+      let* () = driver.run_slash_command "Add property" in
+      let* _ = focused "text-field" in
+      let* () = type_text "Points" in
+      let* () = click "text" "+ New option: Points" in
+      let* () = click "menu-item" "Number" in
+      let* _ = focused "text-field" in
+      let* () = type_text "42" in
+      let* () = click "text" "+ New option: 42" in
+      let replace text =
+        let* _ = focused "text-field" in
+        let* () = press "ControlOrMeta+a" in
+        type_text text in
+      let* _ = value "42" in
+      let* () = click_target fixture ["kind", Json.string "button"; "label", Json.string "42"] in
+      let* () = replace "123" in
+      let* () = press "Enter" in
+      let* _ = value "123" in
+      let* () = press "ArrowUp" in
+      let* _ = until "the owner editor" (fun () -> driver.editing_text ()) in
+      let* () = press "ArrowDown" in
+      let* _ = until "the first pill" (find (fun n ->
+        identifier_starts_with "property-nav-" n && bool n "focused")) in
+      let* () = press "Enter" in
+      let* () = replace "0" in
+      let* () = press "Escape" in
+      let* _ = value "0" in
+      let* () = press "Enter" in
+      let* () = replace "27" in
+      let* () = click_node fixture "outside the pill" (find (identifier_starts_with "block-content-")) in
+      let* _ = value "27" in
+      Js.Promise.resolve ()))

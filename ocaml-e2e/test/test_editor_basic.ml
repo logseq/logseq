@@ -1036,11 +1036,11 @@ let () =
         let* _ = Assert.is_visible_l root in
         let* () =
           Pw.click_l
-            (Playwright.locator_locator root "button:text('Delete')")
+            (Playwright.locator_locator root "button:has-text('Delete')")
         in
         let dialog = Loc.filter env "div[role='alertdialog']" ~has_text:"cannot be undone" in
         let* _ = Assert.is_visible_l dialog in
-        let* () = Pw.click env "div[role='alertdialog'] button:text('Confirm')" in
+        let* () = Pw.click env "div[role='alertdialog'] button:has-text('Delete')" in
         let* _ = Assert.have_count_l root 0 in
         let* _ = Assert.have_count_l recent_item 0 in
         Pw.wait_for_hidden_l

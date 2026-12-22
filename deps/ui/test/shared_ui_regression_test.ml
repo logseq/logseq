@@ -247,14 +247,11 @@ let show_brackets_rendering ~registry ~profile =
         (is_page_alias "Atlas alias" && is_page_alias "UUID alias");
       check "Show brackets on retains reference link identities"
         (reference_link_ids () = link_ids);
-      check "Show brackets rejects a non-boolean graph setting"
-        (try
-           ignore (Lui_app.send session.S.app
-             (Action.Graph_config_loaded
-               (repo, Wire.Map [Wire.kw "ui/show-brackets?", Wire.String "false"])));
-           S.flush session;
-           false
-         with Invalid_argument _ -> true))
+      ignore (Lui_app.send session.S.app
+        (Action.Graph_config_loaded
+          (repo, Wire.Map [Wire.kw "ui/show-brackets?", Wire.String "false"])));
+      S.flush session;
+      check_brackets 12 "Show brackets ignores a non-boolean graph setting")
 
 let settings_config ~registry ~profile ~finish =
   let previous_settings = !Settings_state.st and previous_model = !Runtime.read_model
@@ -1343,6 +1340,149 @@ let preview_block_spacing ~registry ~profile =
           (prop title "padding-vertical" (if block_preview then 0 else 2))))
       [Some "preview-spacing-root",true;page.Model.page_uuid,false])
 
+let preview_block_editing ~registry ~profile ~finish =
+  let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
+  and previous_settings = !Settings_state.st and previous_popup = !Popups_state.active
+  and previous_model = !Runtime.read_model and previous_page = !Runtime.current_page
+  and previous_flush = !Runtime.app_flush
+  and previous_click = !Editor_state.click_point
+  and previous_down = !Editor_keys.last_block_mousedown
+  and previous_sources = !Editor_state.extra_sources in
+  let rec settle n =
+    if n = 0 then Js.Promise.resolve ()
+    else Js.Promise.then_ (fun () -> settle (n - 1)) (Js.Promise.resolve ())
+  in
+  let uuid = "preview-edit-root" in
+  let page = {(Test_check.page []) with Model.page_title="Preview page";
+    page_uuid=Some "preview-edit-page"} in
+  let block = Test_check.block uuid "Preview body" in
+  let captured = ref None in
+  let data_attr node key =
+    match M.string_prop node "data-attrs" with
+    | Some attrs -> List.assoc_opt key (P.data_attrs_decode attrs)
+    | None -> None
+  in
+  Runtime.read_model := (fun () ->
+    {Model.initial with repo=Some "preview-edit-fixture"});
+  Runtime.current_page := None;
+  Editor_state.st := None; Editor_state.field_sigs_opt := None; Settings_state.st := None;
+  let session = S.mount ~registry ~profile ~initial:Model.initial
+    ~reducer:(fun model () -> model)
+    ~view:(fun _ _ _ -> Lui_elements.scoped (fun context ->
+      let st = Popups_state.make context.Lui_ui.ui_scheduler in
+      let pv = {Popups_state.pv_rect=(10.,10.,80.,20.);
+        pv_content={pc_title="Preview page";pc_page=Some page;
+          pc_root_uuid=page.Model.page_uuid;pc_ref_counts=None;
+          pc_blocks=[block]}} in
+      captured := Some st;
+      Popups_state.set_pv st (Some pv);
+      (Popups_view.pv_popover st pv))) () in
+  Runtime.app_flush := (fun () -> S.flush session);
+  let disposed = ref false in
+  let cleanup () =
+    Editor_state.set (fun st -> {st with Editor_state.editing=None});
+    Editor_actions.cancel_pending_focus ();
+    Editor_actions.clear_pending_blur ();
+    if not !disposed then begin
+      ignore (Lui_app.dispose session.S.app);
+      disposed := true
+    end;
+    Editor_state.st := previous_editor; Editor_state.field_sigs_opt := previous_fields;
+    Settings_state.st := previous_settings; Popups_state.active := previous_popup;
+    Runtime.read_model := previous_model; Runtime.current_page := previous_page;
+    Runtime.app_flush := previous_flush;
+    Editor_state.click_point := previous_click;
+    Editor_keys.last_block_mousedown := previous_down;
+    Editor_state.extra_sources := previous_sources;
+    finish ()
+  in
+  (try
+    let row = List.find (fun n ->
+      M.string_prop n "accessibility-identifier"=Some ("ls-block-" ^ uuid))
+      (nodes session) in
+    let content = List.find (fun n ->
+      M.string_prop n "accessibility-identifier"=Some ("block-content-" ^ uuid))
+      (nodes session) in
+    let inner = List.find (fun n -> class_has n "page-blocks-inner") (nodes session) in
+    check "Page-reference preview blocks advertise themselves as editable"
+      (data_attr row "data-editable"=Some "true");
+    check "Page-reference preview blocks live in a preview edit container"
+      (data_attr inner "data-cid"=Some "preview");
+    check "Page-reference preview content carries the preview edit scope"
+      (data_attr content "data-edit-scope"=Some "preview");
+    check "Preview blocks are registered so the editor can find them"
+      (Editor_state.find uuid<>None
+       && Option.is_some (Editor_state.block_source "preview"));
+    (match !captured with
+     | Some st ->
+         Editor_state.notify_edit_exit uuid;
+         check "Leaving a preview block editor keeps the hover preview open"
+           ((Popups_state.get st).Popups_state.pv<>None);
+         ignore (Popups_state.consume_preview_edit_exit ())
+     | None -> check "Preview popup state is captured" false);
+    let host = Web_dom.create_element "div"
+    and target = Web_dom.create_element "div" in
+    Web_dom.el_set_class host "ls-block";
+    Web_dom.el_set_attr host "id" ("ls-block-" ^ uuid);
+    Web_dom.el_set_attr host "data-cid" "preview";
+    Web_dom.el_set_attr host "data-blockid" uuid;
+    Option.iter (Web_dom.el_set_attr host "data-editable") (data_attr row "data-editable");
+    Web_dom.el_set_class target "block-content";
+    Web_dom.el_set_attr target "data-blockid" uuid;
+    Option.iter (Web_dom.el_set_attr target "data-edit-scope") (data_attr content "data-edit-scope");
+    Web_dom.el_append_child host target;
+    Editor_state.set (fun st -> {st with Editor_state.editing=None});
+    let ev = Ui_dom_web.ev_of (Stub_dom.make_event ~target "click") in
+    Editor_keys.on_mousedown ev;
+    Editor_keys.on_click ev;
+    ignore (Js.Promise.then_ (fun () ->
+      check "Clicking a preview block opens its editor inside the preview"
+        (match Editor_state.editing () with
+         | Some e -> e.uuid=uuid && e.scope="preview" && e.buffer="Preview body"
+         | None -> false);
+      let ref_row = Test_check.block uuid "Preview body" in
+      let ref_published = ref [ref_row] in
+      let drop_ref =
+        Editor_state.register_block_source
+          ~scope:"linked-refs:preview-edit-root" ~kind:Editor_state.Outliner
+          ~focused_root:uuid
+          ~publish_blocks:(fun next -> ref_published := next)
+          (fun () -> !ref_published)
+      in
+      let ref_before = !ref_published in
+      Editor_state.override_title uuid "Preview saved";
+      check "Linked-reference snapshot rows keep their mount identity after a title commit"
+        (!ref_published == ref_before);
+      drop_ref ();
+      Editor_state.clear_overrides ();
+      check "Committed preview titles stay on the hover tree after override drop"
+        (match Editor_state.find uuid with
+         | Some b -> b.Model.block_title = "Preview saved"
+         | None -> false);
+      Editor_state.set (fun st -> {st with Editor_state.editing=None});
+      if not !disposed then begin
+        ignore (Lui_app.dispose session.S.app);
+        disposed := true
+      end;
+      Editor_state.extra_sources := previous_sources;
+      let cursor = Wire.Map [
+        Wire.kw "block-uuid", Wire.Uuid uuid;
+        Wire.kw "scope", Wire.String "preview";
+        Wire.kw "caret", Wire.Int 0] in
+      ignore (Js.Promise.then_ (fun () ->
+        check "Undo after closing the preview does not reopen a preview-scope editor"
+          (match Editor_state.editing () with
+           | Some e -> e.scope <> "preview"
+           | None -> true);
+        cleanup ();
+        Js.Promise.resolve ())
+        (Editor_actions.restore_history (Wire.Map [
+          Wire.kw "undo?", Wire.Bool true;
+          Wire.kw "editor-cursors", Wire.List [cursor];
+          Wire.kw "block-content", Wire.String "Preview body"])));
+      Js.Promise.resolve ()) (settle 20))
+  with ex -> cleanup (); raise ex)
+
 let zoom_breadcrumb_links ~registry ~profile =
   let page =
     { (Test_check.page [ Test_check.block "b-beta-1" "beta-1" ]) with
@@ -1728,6 +1868,12 @@ let bottom_pills ~profile =
        && check_prop (find "bottom-properties-row") "max-height" (P.IntValue 32)
        && button_label (control ())=Some (I18n.t "property/expand-bottom-pills"));
     let ids = List.filter_map (fun n -> M.string_prop n "accessibility-identifier") (nodes session) in
+    check "Every pill requests a visible keyboard focus ring"
+      (List.for_all (fun node ->
+          let attrs = P.data_attrs_decode (Option.get (M.string_prop node "data-attrs")) in
+          List.assoc_opt "data-bottom-row-nav" attrs = Some "true"
+          && M.string_prop node "focus-shadow" = Some "inset 0 0 0 1px var(--ls-link-text-color)")
+         (List.filter (fun node -> class_has node "bottom-property-pill") (nodes session)));
     check "Adaptive pill candidates have distinct property and value-picker targets"
       (List.length ids=List.length (List.sort_uniq String.compare ids));
     check "Long bottom node values truncate inside their own content instead of covering the key"
@@ -1798,7 +1944,11 @@ let bottom_pills_commit ~profile ~finish =
   Properties_value.active_editor:=None;
   Runtime.read_model:=(fun () -> {Model.initial with repo=Some "bottom-commit-fixture"});
   Runtime.hooks.refresh_after_ops<-(fun () -> Ui_task.resolve ());
-  let source = ref (bottom_pills_rows ()) and operations = ref [] and navigated = ref false in
+  let source = ref (List.map (fun row ->
+    if Properties_data.row_type row = "number"
+    then Properties_data.row_with_value row (Wire.Float 1.2345678901234567)
+    else row) (bottom_pills_rows ())) in
+  let operations = ref [] and navigated = ref false in
   ignore (Fake_worker.install (fun name args ->
     if name="thread-api/apply-outliner-ops" then begin
       let ops=Wire.elems (List.nth args 1) in
@@ -1835,6 +1985,9 @@ let bottom_pills_commit ~profile ~finish =
     Properties_value.close_editor:=previous_close;Properties_value.active_editor:=previous_active;
     Runtime.hooks.refresh_after_ops<-previous_refresh;finish () in
   S.press session (find "bottom-property-expand-btn").M.id;
+  S.press session (numeric ()).M.id;
+  S.submit session (field ()).M.id;
+  check "Closing an untouched number never rewrites its display precision" (!operations = []);
   commit "89";
   ignore (Js.Global.setTimeout ~f:(fun () ->
     S.flush session;
@@ -2053,9 +2206,9 @@ let run_views ~registry ~profile ~finish =
      layout strip, so the legacy items-list snapshots this suite drives
      no longer represent the dock. The suite returns with the strip undo
      integration follow-up. *)
-  let finish () =
+  let finish () = preview_block_editing ~registry ~profile ~finish:(fun () ->
     keymap_recording_workflow ~registry ~profile
-      ~finish:(fun () -> configured_continuations finish) in
+      ~finish:(fun () -> configured_continuations finish)) in
   configured_popup_ownership ();
   table_resize_transaction ();
   table_range_selection ();
@@ -2959,10 +3112,10 @@ let run_views ~registry ~profile ~finish =
               S.flush selector;
               let options = nodes selector |> List.filter (fun n -> n.M.kind="list-item")
                 |> List.filter_map button_label |> List.sort String.compare in
-              let select_all = I18n.t "view.table/select-all" in
+              let select_all = I18n.t "query.builder/any-value" in
               let expected = if used=None then [] else
                 select_all :: Option.to_list label |> List.sort String.compare in
-              check "Query property choices prefer presets over used values and include Select all"
+              check "Query property choices prefer presets over used values and include Any value"
                 (options=expected);
               if used=None then
                 check "Failed property choices cannot save a query clause" (!saved=[])
@@ -3589,33 +3742,136 @@ let run_views ~registry ~profile ~finish =
     Runtime.worker:=previous_worker;Runtime.read_model:=previous_model
   in
   let config_boot_check done_ =
-    let previous_worker = !Runtime.worker and previous_published = !Sdk_config.published_config in
-    let requests=ref [] in
+    let previous_worker = !Runtime.worker and previous_published = !Sdk_config.published_config
+    and previous_send = !Runtime.app_send in
+    let requests=ref [] and error_toasts=ref 0 in
+    Runtime.app_send:=(fun action ->
+      (match action with
+       | Action.Toast_push {Model.toast_kind="error";_} -> incr error_toasts
+       | _ -> ());
+      previous_send action);
+    let configs =
+      [ "malformed-config-fixture", "[:invalid-config]"
+      ; "invalid-schema-config-fixture", "{:start-of-week 99 :ui/show-brackets? \"false\" :ui/enable-tooltip? false :commands [[\"good\" \"echo\"] [1 \"bad\"]] :macros {cm-symbol \"x\"} :query/result-transforms {:plain sort-by} :default-queries {:journals [\"bad\"]} :default-home {:page \"Home\" :sidebar [\"Valid\" 42]}}"
+      ; "calendar-config-fixture", "{:start-of-week 0}" ]
+    in
     Sdk_config.published_config:=None;
     Runtime.worker:=Some {Worker_client.invoke_fn=(fun method_ args ->
       requests:=(method_,args)::!requests;
-      Js.Promise.resolve (match method_ with
-        | "thread-api/get-file-content" -> Wire.String "{:start-of-week 0}"
-        | "thread-api/create-or-open-db" -> Wire.Map [Wire.kw "schema",Wire.Map []]
+      Js.Promise.resolve (match method_,args with
+        | "thread-api/get-file-content",[Wire.String repo;Wire.String "logseq/config.edn"] ->
+            Wire.String (List.assoc repo configs)
+        | "thread-api/create-or-open-db",_ -> Wire.Map [Wire.kw "schema",Wire.Map []]
         | _ -> failwith ("Unexpected config boot request: " ^ method_)));
       on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
-    ignore (Js.Promise.then_ (fun config ->
-      check "Graph opening loads its own calendar configuration"
-        (Wire.get config "start-of-week"=Some (Wire.Int 0));
-      check "Graph config is read from the opened repo"
-        (List.exists (fun (name,args) -> name="thread-api/get-file-content"
-          && args=[Wire.String "calendar-config-fixture";Wire.String "logseq/config.edn"]) !requests);
-      Runtime.worker:=previous_worker;Sdk_config.published_config:=previous_published;
-      done_ ();Js.Promise.resolve ()) (Graph.open_graph "calendar-config-fixture"))
+    let open_case repo next =
+      Js.Promise.then_ next (Graph.open_graph repo)
+    in
+    ignore (Js.Promise.then_ (fun malformed ->
+      check "A malformed graph config does not prevent graph startup"
+        (Wire.get malformed "start-of-week"=None);
+      check "A malformed graph config reports a user-facing error" (!error_toasts > 0);
+      ignore (open_case "invalid-schema-config-fixture" (fun sanitized ->
+        let nested_values_preserved =
+          (match Wire.get sanitized "default-home" with
+           | Some home ->
+               Wire.get home "page"=Some (Wire.String "Home")
+               && Wire.get home "sidebar"=Some (Wire.Array [Wire.String "Valid"])
+           | None -> false)
+          && Wire.get sanitized "commands"
+             =Some (Wire.Array [Wire.Array [Wire.String "good";Wire.String "echo"]])
+          && (match Wire.get sanitized "macros" with
+              | Some macros -> Wire.get macros "cm-symbol"=Some (Wire.String "x")
+              | None -> false)
+          && (match Wire.get sanitized "query/result-transforms" with
+              | Some transforms -> Wire.get transforms "plain"=Some (Wire.Symbol "sort-by")
+              | None -> false)
+        in
+        let default_queries_survive =
+          match Wire.get sanitized "default-queries" with
+          | Some queries -> (
+              match Wire.get queries "journals" with
+              | Some (Wire.Array (_ :: _)) -> true
+              | _ -> false)
+          | None -> false
+        in
+        check "Invalid graph config entries are ignored without hiding valid entries"
+          (Wire.get sanitized "start-of-week"=None
+           && Wire.get sanitized "ui/show-brackets?"=None
+           && Wire.get sanitized "ui/enable-tooltip?"=Some (Wire.Bool false)
+           && nested_values_preserved && default_queries_survive);
+        ignore (open_case "calendar-config-fixture" (fun config ->
+          check "Graph opening loads its own calendar configuration"
+            (Wire.get config "start-of-week"=Some (Wire.Int 0));
+          check "Graph config is read from the opened repo"
+            (List.exists (fun (name,args) -> name="thread-api/get-file-content"
+              && args=[Wire.String "calendar-config-fixture";Wire.String "logseq/config.edn"]) !requests);
+          Runtime.worker:=previous_worker;Sdk_config.published_config:=previous_published;
+          Runtime.app_send:=previous_send;
+          Runtime.send Action.Toasts_clear;
+          done_ ();Js.Promise.resolve ()));
+        Js.Promise.resolve ()));
+      Js.Promise.resolve ()) (Graph.open_graph "malformed-config-fixture"))
   in
   let config_save_check done_ =
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
     and previous_send = !Runtime.app_send in
     let original=Wire.Map [Wire.kw "start-of-week",Wire.Int 0]
     and updated=Wire.Map [Wire.kw "start-of-week",Wire.Int 5] in
+    let mutation_preservation_check finish =
+      let repo="config-mutation-fixture" in
+      let stored="{:start-of-week 2.0 :ui/enable-tooltip? false :commands [[\"good\" \"echo\"] [1 \"bad\"]] :macros {cm-symbol \"x\"}}" in
+      let written=ref "" in
+      let state=ref {Model.initial with repo=Some repo} in
+      Runtime.read_model:=(fun () -> !state);
+      Runtime.app_send:=(fun action -> state:=Update.update !state action;true);
+      Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
+        match name,args with
+        | "thread-api/get-file-content",[Wire.String _;Wire.String "logseq/config.edn"] ->
+            Js.Promise.resolve (Wire.String stored)
+        | "thread-api/transact",[Wire.String _;Wire.Array txs;_;_] ->
+            (match txs with
+             | file :: _ -> (
+                 match Wire.get file "file/content" with
+                 | Some (Wire.String content) -> written:=content
+                 | _ -> ())
+             | [] -> ());
+            Js.Promise.resolve Wire.Nil
+        | _ -> failwith ("Unexpected config mutation request: " ^ name));
+        on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+      let write=Sdk_config.mutate_config repo (fun cfg ->
+        match cfg with
+        | Wire.Map kvs -> Wire.Map ((Wire.kw "ui/hide-empty-properties?",Wire.Bool true)::kvs)
+        | _ -> invalid_arg "Graph configuration must be an EDN map") in
+      let finish_restore passed =
+        check "Config mutations preserve unexecutable user entries" passed;
+        Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
+        Runtime.app_send:=previous_send;
+        finish ()
+      in
+      ignore
+        (Js.Promise.then_ (fun () ->
+           if !written="" then begin
+             finish_restore false;
+             Js.Promise.resolve ()
+           end else begin
+             let config=Edn.parse !written in
+             finish_restore
+               (Wire.get config "start-of-week"=Some (Wire.Float 2.)
+                && Wire.get config "commands"
+                   =(let parsed=Edn.parse stored in Wire.get parsed "commands")
+                && Wire.get config "macros"
+                   =(let parsed=Edn.parse stored in Wire.get parsed "macros")
+                && Wire.get config "ui/hide-empty-properties?"=Some (Wire.Bool true));
+             Js.Promise.resolve ()
+           end) write
+         |> Js.Promise.catch (fun _ ->
+           finish_restore false;
+           Js.Promise.resolve ()))
+    in
     let rec next = function
       | [] -> Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
-          Runtime.app_send:=previous_send;done_ ()
+          Runtime.app_send:=previous_send;mutation_preservation_check done_
       | (file,stale,invalid)::rest ->
           let state=ref {Model.initial with repo=Some "calendar-save-fixture";graph_config=original}
           and complete=ref (fun () -> ()) in
@@ -4147,10 +4403,23 @@ let run_views ~registry ~profile ~finish =
       | `Pending -> Js.Promise.make (fun ~resolve ~reject:_ -> unlink_done := Some resolve)
       | `Success -> Js.Promise.resolve Wire.Nil
       | `Error -> Js.Promise.resolve (Wire.Tagged ("error", Wire.String "locked"))
-      | `Reject -> Js.Promise.make (fun ~resolve:_ ~reject -> reject (Failure "locked") [@u]));
+      | `Reject -> Js.Promise.make (fun ~resolve:_ ~reject -> reject (Failure "locked") [@u])
+      | `Redirect_reject ->
+          if name = "thread-api/create-or-open-db" then
+            Js.Promise.make (fun ~resolve:_ ~reject -> reject (Failure "open failed") [@u])
+          else Js.Promise.resolve Wire.Nil);
       on_message = (fun _ _ -> ()); dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
     let success_text name =
       List.exists (fun (toast : Model.toast) -> toast.toast_text = I18n.removed name) (!state).toasts in
+    let redirect_success_text name next =
+      List.exists
+        (fun (toast : Model.toast) -> toast.toast_text = I18n.removed_redirecting name next)
+        (!state).toasts in
+    let delete_error_visible () =
+      List.exists
+        (fun (toast : Model.toast) ->
+          toast.toast_text = I18n.t "graph/delete-local-error" && toast.toast_kind = "error")
+        (!state).toasts in
     let open Promise_ext in
     ignore (
       let deletion = Graphs_ops.delete_graph first in
@@ -4173,9 +4442,10 @@ let run_views ~registry ~profile ~finish =
             mode := failure;
             state := { !state with toasts = [] };
             let* () = Graphs_ops.delete_graph last in
-            check "Failed graph deletion restores membership and retains metadata without a success toast"
+            check "Failed graph deletion restores membership and retains metadata"
               ((!state).repos = [last] && Graphs_meta.uuid_of last = Some last
-               && (!state).toasts = []);
+               && not (success_text "Last fixture"));
+            check "Failed graph deletion reports failure" (delete_error_visible ());
             failures rest
       in
       let* () = failures [`Error;`Reject] in
@@ -4183,6 +4453,14 @@ let run_views ~registry ~profile ~finish =
       let* () = Graphs_ops.delete_graph last in
       check "Deleting the final listed graph leaves an empty list and uses its display name"
         ((!state).repos = [] && success_text "Last fixture" && Graphs_meta.uuid_of last = None);
+      Graphs_meta.remember_uuid last last;
+      state := { !state with repos = [last; first]; repo = Some last; toasts = [] };
+      mode := `Redirect_reject;
+      let* () = Graphs_ops.delete_graph last in
+      check "A redirect failure does not misreport successful deletion"
+        ((!state).repos = [first]
+         && redirect_success_text "Last fixture" "Delete fixture"
+         && not (delete_error_visible ()));
       Runtime.worker := previous_worker;
       Runtime.read_model := previous_model;
       Runtime.app_send := previous_send;
@@ -4905,7 +5183,7 @@ let run_views ~registry ~profile ~finish =
           let previous_focus : Js.Json.t = Stub_dom.get_field document "activeElement" in
           let set : string -> string -> unit = Stub_dom.get_field target "setAttribute" in
           set "id" (Option.get (M.string_prop input "accessibility-identifier"));
-          Stub_dom.set_field target "value" draft;
+          Stub_dom.set_field target "value" "";
           Stub_dom.set_field target "contains" (fun other -> other == target);
           Stub_dom.set_field document "activeElement" target;
           let listener = List.find (fun listener -> listener.Stub_dom.l_name="keydown")
@@ -4916,10 +5194,13 @@ let run_views ~registry ~profile ~finish =
           ignore (Js.Global.setTimeout ~f:(fun () ->
             check (ty ^ " Escape exits only its active property cell")
               (not (List.exists (fun n -> n.M.kind="text-field") (nodes editor)));
-            check (ty ^ " Escape cancels without writing") (!operations=[]);
+            (if ty = "string" then check "String Escape cancels without writing" (!operations=[])
+             else check "Number Escape commits the draft once" (match !operations with
+               | [Wire.Array [Wire.Keyword "set-block-property"; Wire.Array [_;_;Wire.Float 23.]]] -> true
+               | _ -> false));
             S.press editor (List.find (fun n -> n.M.kind="button") (nodes editor)).M.id;
-            let original = if ty="string" then "seed" else "7" in
-            check ("Reopening a cancelled " ^ ty ^ " edit restores its original value")
+            let original = if ty="string" then "seed" else draft in
+            check ("Reopening the " ^ ty ^ " edit shows the retained value")
               (List.exists (fun n -> n.M.kind="text-field" && M.string_prop n "text"=Some original) (nodes editor));
             ignore (Lui_app.dispose editor.S.app);
             Properties_value.active_editor := None;
@@ -5686,9 +5967,10 @@ let run_views ~registry ~profile ~finish =
     (List.exists (fun node -> M.string_prop node "text" = Some (I18n.t "reference/blocks"))
       (nodes reference_panel));
   check "Block-reference sidebar bodies retain the target's breadcrumb context"
-    (List.for_all (fun title -> List.exists (fun node ->
-      class_has node "breadcrumb-item" && M.string_prop node "text" = Some title)
-      (nodes reference_panel)) ["Source parent"; "Source child"]);
+    (List.exists (fun node ->
+      class_has node "breadcrumb-item"
+      && M.string_prop node "text" = Some "Source parent / Source child")
+      (nodes reference_panel));
   check "Block-reference sidebar bodies show the target rather than only a page reference list"
     (List.exists (fun node -> M.string_prop node "accessibility-identifier"
       = Some "ls-block-sidebar-reference-target") (nodes reference_panel));
@@ -6874,39 +7156,30 @@ let run_views ~registry ~profile ~finish =
      && Hashtbl.find_opt handle.M.props "inset-right"=Some (P.FloatValue (-1.)));
   let operator = List.find (fun n -> class_has n "query-clause"
     && M.string_prop n "text"=Some "AND") (nodes sorting) in
-  let group = parent operator in
-  check "The first clause line is not lowered by the taller adjacent Filter control"
-    (M.string_prop (parent group) "cross"=Some "start");
-  check "Query operators have no button padding or inline-wrapper baseline gap"
-    (Hashtbl.find_opt operator.M.props "padding-horizontal"=Some (P.IntValue 0)
-     && Hashtbl.find_opt operator.M.props "padding-vertical"=Some (P.IntValue 0)
-     && M.string_prop operator "height"=Some "auto"
-     && group.M.kind="row");
-  check "Query groups share Master's fourteen-pixel text and twenty-pixel line height"
-    (M.string_prop group "font-size"=Some "0.875rem"
-     && M.string_prop group "line-height"=Some "1.25rem");
+  check "Query groups expose a separate operator control before the wrapping filters"
+    (M.string_prop operator "icon-placement"=Some "trailing"
+     && M.string_prop (parent operator) "cross"=Some "start"
+     && M.string_prop operator "foreground"=Some "var(--lx-accent-11)");
   let clause = List.find (fun n -> Option.fold ~none:false ~some:(fun text ->
     Str_util.contains text "Wrapping clause fixture") (M.string_prop n "text")) (nodes sorting) in
-  check "Operator and clause text use Master's theme-aware primary and hover colors"
-    (List.for_all (fun node ->
-       M.string_prop node "foreground"=Some "var(--ls-primary-text-color)"
-       && M.string_prop node "hover-foreground"=Some "var(--ls-secondary-text-color)")
-       [operator;clause]);
-  check "Query clause text uses normal weight and wraps without a fixed line height"
-    (Hashtbl.find_opt clause.M.props "font-weight"=Some (P.IntValue 400)
+  check "Filter text wraps with theme-aware color and can grow taller than one line"
+    (M.string_prop clause "foreground"=Some "var(--ls-primary-text-color)"
      && M.string_prop clause "white-space"=Some "normal"
      && M.string_prop clause "height"=Some "auto");
+  let controls = M.children sorting.S.tree (parent clause).M.id in
+  check "Filter values have separate accessible menu and removal actions"
+    (List.for_all (fun key ->
+       let label = I18n.t1 key (I18n.builder_search "Wrapping clause fixture") in
+       List.exists (fun n -> M.string_prop n "accessibility-label"=Some label) controls)
+       ["query.builder/filter-actions"; "query.builder/remove-filter"]);
   let tab = List.find (fun n -> class_has n "ls-view-tab") (nodes sorting) in
   check "Pages preserves the default All view title"
     (M.string_prop tab "accessibility-label" = Some (I18n.t "view/all"));
-  check "view tabs use the reference's unpadded text button"
-    (Hashtbl.find_opt tab.M.props "padding-horizontal" = Some (P.IntValue 0)
-     && Hashtbl.find_opt tab.M.props "padding-vertical" = Some (P.IntValue 0));
+  check "Current view is marked selected and padded on both sides"
+    (Hashtbl.find_opt tab.M.props "selected" = Some (P.BoolValue true)
+     && Hashtbl.find_opt tab.M.props "padding-horizontal" = Some (P.IntValue 7));
   let tab_children = M.children sorting.S.tree tab.M.id in
-  let icon_wrap = List.find (fun n -> class_has n "ls-icon-color-wrap") tab_children in
-  check "view icon spacing belongs to the button gap alone"
-    (not (Hashtbl.mem icon_wrap.M.props "margin-right"));
-  let view_icon = List.hd (M.children sorting.S.tree icon_wrap.M.id) in
+  let view_icon = List.find (fun n -> n.M.kind = "icon") tab_children in
   check "view tabs match the reference's fifteen-point icon"
     (Hashtbl.find_opt view_icon.M.props "width" = Some (P.IntValue 15)
      && Hashtbl.find_opt view_icon.M.props "height" = Some (P.IntValue 15));
@@ -6917,8 +7190,8 @@ let run_views ~registry ~profile ~finish =
   check "view counts use the current theme's valid muted foreground"
     (M.string_prop count "foreground" = Some "hsl(var(--muted-foreground))");
   let tabs = List.find (fun n -> class_has n "views") (nodes sorting) in
-  check "view tabs and Add view use the reference's eight-point row gap"
-    (Hashtbl.find_opt tabs.M.props "gap" = Some (P.IntValue 8));
+  check "Padded view tabs keep the add button close"
+    (Hashtbl.find_opt tabs.M.props "gap" = Some (P.IntValue 4));
   let add_view = List.find (fun n -> class_has n "ls-add-view") (nodes sorting) in
   check "Add view uses the same semantic muted foreground as the reference"
     (M.string_prop add_view "foreground" = Some "hsl(var(--muted-foreground))");
@@ -7218,9 +7491,9 @@ let run_views ~registry ~profile ~finish =
     let saved = ref [] and active = ref true in
     let editor = { (Views_builder.editor_of_inst inst ~active:(fun () -> !active)) with
       save=(fun clause -> saved := Views_builder.tree_to_dsl clause :: !saved) } in
-    let open_range () =
-      Views_builder.between_picker editor ~tree:(ref (Views_builder.COp ("and",[])))
-        ~loc:[0] ~anchor:(popup_anchor ()); S.flush sorting
+    let open_range ?(src="") () =
+      Views_builder.between_picker editor ~tree:(ref (Views_builder.tree_of_src src))
+        ~loc:(if src="" then [0] else [0;1]) ~anchor:(popup_anchor ()); S.flush sorting
     in
     let press label =
       match List.find_opt (fun n -> n.M.kind="button" && M.string_prop n "text"=Some label) (nodes sorting) with
@@ -7232,7 +7505,29 @@ let run_views ~registry ~profile ~finish =
       | Some input -> S.text_changed sorting input.M.id "2026-11-19";S.submit sorting input.M.id
       | None -> check "Between date field opens a retained calendar" false
     in
-    open_range ();
+    List.iter (fun (year, month, day, offset, expected) ->
+      let now = Dates.make ~year ~month ~day () in
+      check ("Journal offset clamps to the target month " ^ offset)
+        (Option.map Dates.journal_day_of (Views_builder.relative_day ~now offset) = Some expected))
+      [2026,3,31,"-1m",20260228; 2024,1,31,"+1m",20240229;
+       2024,2,29,"+1y",20250228; 2024,2,29,"-1y",20230228];
+    open_range ~src:"(between [[Nov 19th, 2026]] [[Nov 25th, 2026]])" ();
+    press "Nov 19th, 2026";
+    let calendar_field id value =
+      List.exists (fun n -> M.string_prop n "accessibility-identifier"=Some id
+        && M.string_prop n "text"=Some value) (nodes sorting) in
+    check "Reopening an absolute journal date preserves its month and year"
+      (calendar_field "calendar-year" "2026"
+       && calendar_field "calendar-month" (Ui_components.calendar_month_names I18n.t).(10));
+    Views_popup.close_all ();
+    List.iter (fun (key, expected) ->
+      saved:=[]; open_range (); press (I18n.t key);
+      check ("Rolling journal preset saves inclusive bounds " ^ expected)
+        (!saved=[expected] && !Views_popup.open_popups=[]))
+      ["query.builder/today", "(between :today :today)";
+       "query.builder/last-seven-days", "(between :-6d :today)";
+       "query.builder/last-thirty-days", "(between :-29d :today)"];
+    saved:=[];open_range ();
     check "Between opens Start / End / Submit without forcing a calendar"
       (List.for_all (fun label -> List.exists (fun n -> M.string_prop n "text"=Some label) (nodes sorting))
         [I18n.t "query.builder/between-start-label";I18n.t "query.builder/between-end-label";I18n.t "ui/submit"]
@@ -7297,8 +7592,8 @@ let run_views ~registry ~profile ~finish =
       let early_query = Hashtbl.find Views_view.query_insts cache_key in
       Views_state.update early_query (fun s ->
         {s with loading=true});
-      press (I18n.t "view.filter/filter");
-      let filter = List.find (fun n -> button_label n=Some (I18n.t "view.filter/filter")) (nodes owner) in
+      press (I18n.t "query.builder/filter");
+      let filter = List.find (fun n -> button_label n=Some (I18n.t "query.builder/filter")) (nodes owner) in
       List.iter (fun (rows,error) ->
         Views_state.update early_query (fun s ->
           {s with query_block_uuid="00000000-0000-0000-0000-000000000092";
@@ -7332,7 +7627,7 @@ let run_views ~registry ~profile ~finish =
       check "A stale Between form cannot overwrite a newer query source"
         ((Views_state.get query).qsrc="\"replacement\"");
       Views_popup.close_all ();
-      press (I18n.t "view.filter/filter");
+      press (I18n.t "query.builder/filter");
       Signal.set (Option.get !title_revision) [1];
       S.flush owner;
       press (Views_builder.item_label "between");
@@ -8156,7 +8451,7 @@ let dialogs () =
   check "close-all clears named dialogs without a pending request"
     ((Dialogs_state.value ()).dialogs = []);
   Dialogs_state.open_ "layer-parent";
-  Dialogs_state.ask ~title:"Confirm" ~desc:"Question" ~on_confirm:(fun () -> ()) ();
+  Dialogs_state.ask ~title:"Confirm" ~desc:"Question" ~destructive:false ~on_confirm:(fun () -> ()) ();
   Dialogs_state.open_ "layer-child";
   Dialogs_state.close_top ();
   check "closing the newest named dialog preserves its older confirmation"

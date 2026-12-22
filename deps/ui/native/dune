@@ -459,6 +459,10 @@
 (rule
  (copy ../src/render/render_html.mli render_html.mli))
 (rule
+ (copy ../src/render/render_html_safety.ml render_html_safety.ml))
+(rule
+ (copy ../src/render/render_html_safety.mli render_html_safety.mli))
+(rule
  (copy ../src/render/render_inline.ml render_inline.ml))
 (rule
  (copy ../src/render/render_inline.mli render_inline.mli))

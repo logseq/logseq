@@ -112,38 +112,69 @@ let on_shortcuts_changed ?scope notify =
   Option.iter (fun scope -> Signal.on_dispose scope (fun () ->
     shortcut_listeners := List.filter (fun listener -> listener != notify) !shortcut_listeners)) scope
 
-let reload_shortcuts () =
-  let config =
-    match Ui_services.storage_get "ls-shortcuts" with
-    | None -> Wire.Map []
-    | Some value -> Edn.parse value
+exception Invalid_shortcut_entry
+
+let invalid_shortcuts_warning_reported = ref false
+
+let report_invalid_preference key =
+  if not !invalid_shortcuts_warning_reported then begin
+    invalid_shortcuts_warning_reported := true;
+    Toast.warning_when_ready (I18n.tf "settings.preference/invalid-ignored" [ key ])
+  end
+
+let parse_user_shortcuts wire =
+  let invalid = ref false in
+  let entries =
+    match wire with
+    | Wire.Map entries -> entries
+    | _ -> invalid := true; []
   in
-  let string = function
+  let stroke = function
     | Wire.String value when String.trim value <> "" ->
         String.lowercase_ascii (String.trim value)
-    | _ -> invalid_arg "Keymap_data: invalid user shortcut stroke"
+    | _ -> raise Invalid_shortcut_entry
   in
-  let entries = match config with
-    | Wire.Map entries -> entries
-    | _ -> invalid_arg "Keymap_data: user shortcuts must be a map"
-  in
-  let configured = List.fold_left (fun result (key, value) ->
-      let id = match key with
-        | Wire.Keyword id | Wire.String id -> id
-        | _ -> invalid_arg "Keymap_data: invalid shortcut command"
-      in
-      match value with
-      | Wire.Nil -> result
-      | Wire.Bool false -> Command_map.add id Disabled result
-      | Wire.String _ -> Command_map.add id (Binds [string value]) result
-      | Wire.Array values | Wire.List values ->
-          let binding = match List.map string values with
-            | [] -> Disabled | bindings -> Binds bindings
-          in
-          Command_map.add id binding result
-      | _ -> invalid_arg "Keymap_data: invalid user shortcut binding")
+  let configured =
+    List.fold_left
+      (fun result (key, value) ->
+         match value with
+         | Wire.Nil -> result
+         | _ -> (
+             try
+               let id =
+                 match key with
+                 | Wire.Keyword id | Wire.String id -> id
+                 | _ -> raise Invalid_shortcut_entry
+               in
+               match value with
+               | Wire.Bool false -> Command_map.add id Disabled result
+               | Wire.String _ -> Command_map.add id (Binds [ stroke value ]) result
+               | Wire.Array values | Wire.List values ->
+                   let binding =
+                     match List.map stroke values with
+                     | [] -> Disabled
+                     | bindings -> Binds bindings
+                   in
+                   Command_map.add id binding result
+               | _ -> raise Invalid_shortcut_entry
+             with Invalid_shortcut_entry ->
+               invalid := true;
+               result))
       Command_map.empty entries
   in
+  configured, !invalid
+
+let parse_stored_shortcuts text =
+  try parse_user_shortcuts (Edn.parse text)
+  with Edn.Parse_error _ -> Command_map.empty, true
+
+let reload_shortcuts () =
+  let configured, invalid =
+    match Ui_services.storage_get "ls-shortcuts" with
+    | None -> Command_map.empty, false
+    | Some value -> parse_stored_shortcuts value
+  in
+  if invalid then report_invalid_preference "ls-shortcuts";
   if not (Command_map.equal (=) configured !user_shortcuts) then begin
     user_shortcuts := configured;
     incr shortcut_revision;

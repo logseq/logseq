@@ -32,11 +32,6 @@ let icon_el ?(cls = "") name : t =
       ("ls-icon-" ^ name ^ if cls = "" then "" else " " ^ cls)
     []
 
-(* icons whose glyph flips with state (sort direction) — a reactive
-   prop on one icon node, no remount *)
-let icon_dyn (sig_ : string Signal.signal) : t =
-  icon ~name:(reactive Icons.name_ref sig_) ~point_size:16 []
-
 (* ---------- columns ---------- *)
 
 let is_page_row blk =
@@ -610,7 +605,7 @@ let prop_cell ~blk (c : V.column) : t =
       let href = Option.value (Wr.ref_uuid v) ~default:t_ in
       Ui_components.with_props
         [ Ui_components.Prop.position `relative ]
-        (link ~style_class:"page-ref" ~text:t_
+        (link ~style_class:"page-ref" ~text:t_ ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
            ~data_attrs:
              [ ("data-uuid", href); ("tabindex", "0")
              ; ("draggable", "true")
@@ -639,7 +634,7 @@ let prop_cell ~blk (c : V.column) : t =
                      ([ ("data-tag-title", t_) ]
                       @ if tuuid <> "" then [ ("data-tag-uuid", tuuid) ]
                         else [])
-                   [ Ui_components.tag_link_appearance (Ui_components.with_props
+                   [ Ui_components.chrome_button (Ui_components.with_props
                        [ Ui_components.Prop.position `relative ]
                        (link ~style_class:"tag" ~text:("#" ^ t_)
                        ~data_attrs:
@@ -653,7 +648,7 @@ let prop_cell ~blk (c : V.column) : t =
               box
                     [ Ui_components.with_props
                         [ Ui_components.Prop.position `relative ]
-                        (link ~style_class:"page-ref" ~text:t_
+                        (link ~style_class:"page-ref" ~text:t_ ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
                         ~data_attrs:
                           ([ ("tabindex", "0"); ("draggable", "true")
                            ; ("data-ref", String.lowercase_ascii t_) ]
@@ -670,7 +665,7 @@ let prop_cell ~blk (c : V.column) : t =
                ~style_class:"multi-values"
                (Properties_value.table_ref_values item_els)) ]
   | W.Bool b when c.V.c_type = "checkbox" ->
-      Ui_components.checkbox ~checked:b ~disabled:true []
+      Ui_components.checkbox ~checked:b ~border_color:"hsl(var(--muted-foreground))" ~disabled:true []
   | v ->
       text ~value:(fmt_cell_value c v) ~white_space:`nowrap
         ~overflow:`hidden ~text_overflow:`ellipsis []
@@ -972,35 +967,6 @@ let header_select_cell ?rows ?(id = "header-checkbox") inst : t =
             | None -> V.table_select_all_rows s on
             | Some rows -> V.table_set_rows s ~rows ~checked:on)) ]
 
-(* cljs header-cp: text-variant button holding the title span and a sort
-   arrow for the active sort column — the arrow's presence is
-   signal-gated (shape change -> if_), its glyph a reactive prop *)
-let header_button inst (c : V.column) : t =
- Lui_elements.scoped (fun ctx ->
-  (* sort_sig/arrow derivations ride the mount's scope — the shared
-     vstate signal outlives the button otherwise *)
-  let sort_sig =
-    Logseq_el.own ctx
-      (Signal.map
-         (fun (s : V.vstate) ->
-           List.find_opt (fun x -> x.V.s_id = c.V.c_id) s.V.sorting)
-         (Signal.value (inst.V.st)))
-  in
-  (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:c.V.c_name ~grow:1.
-    ~foreground:"hsl(var(--muted-foreground))"
-    ~main:`start ~height:32 ~padding_horizontal:8
-    [ row ~main:`start ~cross:`center ~gap:4
-        [ text ~value:c.V.c_name ~white_space:`nowrap []
-        ; if_
-            ~test:(Logseq_el.own ctx (Signal.map (fun o -> o <> None) sort_sig))
-            (icon_dyn
-               (Signal.map
-                  (fun o ->
-                    match o with
-                    | Some x when x.V.s_asc -> "arrow-up"
-                    | _ -> "arrow-down")
-                  sort_sig)) ] ]))
-
 let set_column_sort inst (c : V.column) asc =
   V.update inst (fun s ->
       let sorting =
@@ -1014,6 +980,39 @@ let set_column_sort inst (c : V.column) asc =
       { s with V.sorting = sorting });
   V.persist_sorting inst;
   refresh inst
+
+let header_controls inst (c : V.column) ~dragged ~menu : t =
+  let glyph = Icons.name_ref (match c.c_id with
+    | "block/title" -> "typography"
+    | "block/page" -> "file"
+    | "block/created-at" | "block/updated-at" -> "calendar"
+    | "file" -> "photo"
+    | "block/tags" -> "hash"
+    | _ -> Option.value (Properties_data.value_type_icon c.c_type)
+        ~default:"align-left") in
+  let sort (s : V.vstate) =
+    List.find_opt (fun x -> x.V.s_id = c.c_id) s.sorting in
+  let reverse () =
+    if not (dragged ()) then
+      Option.iter (fun x -> set_column_sort inst c (not x.V.s_asc)) (sort (V.get inst)) in
+  let ascending s = Option.exists (fun x -> x.V.s_asc) (sort s) in
+  row ~grow:1. ~min_width:0 ~cross:`center
+    [ Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:c.c_name
+        ~foreground:"var(--lx-gray-12, var(--ls-secondary-text-color))"
+        ~main:`start ~height:32 ~padding_horizontal:8 ~gap:5 ~grow:1. ~min_width:0
+        ~on_press:(fun () -> if not (dragged ()) then menu ())
+        [ icon ~name:glyph ~point_size:14 ~foreground:"hsl(var(--muted-foreground))" []
+        ; text ~value:c.c_name ~white_space:`nowrap ~min_width:0
+            ~overflow:`hidden ~text_overflow:`ellipsis [] ]
+    ; if_ ~test:(reactive (fun s -> Option.is_some (sort s)) (sig_of inst))
+        (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm
+           ~label:(I.t1 "view.table/reverse-sort" c.c_name)
+           ~tooltip:(reactive (fun s -> I.t (if ascending s then "view.table/sort-descending"
+             else "view.table/sort-ascending")) (sig_of inst))
+           ~foreground:"var(--lx-gray-12, var(--ls-secondary-text-color))" ~width:24 ~min_width:24 ~height:24 ~min_height:24
+           ~padding:0 ~margin_right:4 ~on_press:reverse
+           [ icon ~point_size:15 ~name:(reactive (fun s ->
+               Icons.name_ref (if ascending s then "arrow-up" else "arrow-down")) (sig_of inst)) [] ]) ]
 
 let sort_menu_items inst (c : V.column) =
   [ P.MItem ((I.t "view.table/sort-ascending"), fun () -> set_column_sort inst c true)
@@ -1279,8 +1278,7 @@ let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) :
         | None -> false
       in
       let cell =
-        Ui_parts.pressable ~on_press:(fun _ -> if not (dragged ()) then menu ())
-          (Ui_components.with_props
+        Ui_components.with_props
              [ Ui_components.Prop.font_size "0.875rem"
              ; Ui_components.Prop.line_height "1.25rem"
              ; Ui_components.Prop.font_weight 500
@@ -1293,10 +1291,8 @@ let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) :
                 ~accessibility_identifier:(header_cell_id ?group_key inst c)
                 ~foreground:fg
                 ?on_pointer_down:start_drag
-                [ Ui_components.with_props
-                    [ Ui_components.Prop.overflow `hidden ]
-                    (header_button inst c)
-                ; resize_handle ?group_key inst c ]))
+                [ header_controls inst c ~dragged ~menu
+                ; resize_handle ?group_key inst c ])
       in
       cell)
 
@@ -2210,7 +2206,7 @@ let table_header ?rows ?group_key inst cols : t =
       ; Ui_components.Prop.z_index layer ]
       (row ~style_class:"sticky-columns"
          ~background:
-           "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
+           "var(--lx-gray-02)"
          cells)
   in
   let add_property =
@@ -2263,7 +2259,7 @@ let table_header ?rows ?group_key inst cols : t =
   (row ~style_class:"ls-table-header" ~cross:`center ~height:34
     ~container_relative_frame:`horizontal
     ~background:
-      "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
+      "var(--lx-gray-02)"
     ((match selection with
       | [] -> []
       | _ -> [ sticky_group ~left:0. ~layer:10 (List.map (cell_item selection) selection) ])
@@ -3025,8 +3021,9 @@ let gallery_asset_cover inst ~width ~height ~captioned value : t =
         (column ~width ~height ~main:`end_ ~cross:`center
            [reactive preview (Signal.value resolved)]))
 
-let gallery_card ?rows inst ~compact ~width ~height ~config (row_uuid, blk) : t =
+let gallery_card ?rows inst ~width:card_width ~height ~config:(s, (cover, display)) (row_uuid, blk) : t =
  Lui_elements.scoped (fun context ->
+  let clip = Ui_components.with_props [Ui_components.Prop.overflow `hidden] in
   let first_line value = String.trim value |> String.split_on_char '\n' |> List.hd in
   let caption = Wr.prop_text (cell_value blk (title_column ())) in
   let title = first_line caption in
@@ -3037,118 +3034,137 @@ let gallery_card ?rows inst ~compact ~width ~height ~config (row_uuid, blk) : t 
   let hovered = Signal.state context.Lui_ui.ui_scheduler false in
   let set_hover on = Signal.set hovered on; Runtime.flush () in
   let selected (s : V.vstate) = V.table_row_selected s row_uuid in
-  (Ui_parts.string_prop L.BorderColorValue
+  let width = max 1 (card_width - 2) in
+  let show_title = List.mem "block/title" display in
+  let title_text lines =
+    text ~font_size:"14px" ~font_weight:500 ~line_height:"20px"
+      ~style_class:"ls-gallery-card-title" ~white_space:`normal ~line_clamp:lines
+      ~min_width:0 ~overflow:`hidden ~text_overflow:`ellipsis
+      ~value:(reactive first_line (Editor_state.title_signal context (Some row_uuid) caption)) [] in
+  let properties = List.filter_map (fun ident ->
+    if ident = "block/title" then None else
+    match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
+    | Some c when cell_value blk c <> W.Nil ->
+        Some (clip @@ row ~height:24 ~shrink:0. ~min_width:0 ~cross:`center ~gap:6
+          ~style_class:"ls-gallery-card-property"
+          [ text ~value:c.c_name ~font_size:"12px" ~width:(min 80 (width / 3))
+              ~foreground:"hsl(var(--muted-foreground))" ~white_space:`nowrap
+              ~overflow:`hidden ~text_overflow:`ellipsis []
+          ; clip @@ column ~min_width:0 ~grow:1.
+              [Ui_components.with_props [Ui_components.Prop.font_size "0.875rem"]
+                 (cell_content inst ~row_uuid ~blk c)] ])
+    | _ -> None) display in
+  let open_button ~height children =
+    Ui_components.button ~variant:`ghost ~text:""
+      ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~main:`start
+      ~width ~height ~min_height:0 ~padding:0 ~on_press:open_node children in
+  let fields_height = 24 * List.length properties in
+  let fields available =
+    let content = column ~padding_horizontal:12 ~min_width:0 properties in
+    if fields_height <= available then content
+    else scroll ~orientation:`vertical ~height:available ~min_width:0 [content] in
+  let media_space = height - 2 - 16 - (if show_title then 28 else 0) in
+  let media_height = max 32 (media_space - fields_height) in
+  let media = match cover with
+    | Some ident ->
+        (match List.find_opt (fun c -> c.V.c_id = ident && c.V.c_type = "url") s.V.columns with
+         | Some column ->
+             (match gallery_remote_url (cell_value blk column) with
+              | Some url ->
+                  [open_button ~height:media_height
+                     [Ui_components.with_props [Ui_components.Prop.image_fit `fit]
+                        (image ~url ~alt:"" ~width ~height:media_height
+                           ~loading:`lazy_ ~referrer_policy:`no_referrer [])]]
+              | None -> [])
+         | None ->
+             let value = if ident = "block/uuid" then blk
+               else match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
+                 | Some column -> cell_value blk column
+                 | None -> W.Nil in
+             let captioned = ident = "block/uuid" && title <> "" && show_title in
+             if value = W.Nil then [] else
+             [gallery_asset_cover inst ~width ~height:media_height ~captioned value])
+    | None -> [] in
+  let select =
+    Ui_components.with_props
+      [ Ui_components.Prop.position `absolute
+      ; Ui_components.Prop.inset_top 6.
+      ; Ui_components.Prop.inset_right 6. ]
+      (box ~width:32 ~height:32
+         [Ui_components.with_props [ Ui_components.Prop.cursor `pointer ]
+            (row ~cross:`center ~main:`center ~width:32 ~height:32 ~min_width:0
+               ~data_attrs:["data-table-row-select","true"]
+               [select_cell ~hovered:(Signal.value hovered) ?rows inst ~row_uuid ~blk])]) in
+  let content =
+    if media = [] then
+      let updated = updated_column () in
+      let date = fmt_cell_value updated (cell_value blk updated) in
+      let time =
+        if properties <> [] || date = "" then [] else
+          [row ~cross:`center ~gap:5 ~foreground:"hsl(var(--muted-foreground))" ~min_width:0
+             [icon ~name:(`app "clock") ~point_size:13 []
+             ; text ~value:date ~font_size:"12px" ~font_weight:400 ~white_space:`nowrap
+                 ~overflow:`hidden ~text_overflow:`ellipsis []]] in
+      let inset = if properties = [] then 0 else 10 in
+      let top = max 40 (height - 2 - inset - fields_height) in
+      let heading = if show_title then [title_text (if top >= 60 then 2 else 1)] else
+        [icon ~name:(`app "arrow-up-right") ~point_size:15
+           ~foreground:"hsl(var(--muted-foreground))" []] in
+      [open_button ~height:top
+         [clip @@ column ~grow:1. ~min_width:0 ~gap:6 ~padding_horizontal:12
+            ~main:`space_between ~height:(top - 20)
+            (column ~margin_right:24 ~min_width:0 heading :: time)]
+      ; fields (height - 2 - inset - top)]
+    else
+      [clip @@ column ~height:media_height ~main:`center ~cross:`center
+         ~background:"var(--lx-gray-02)" ~min_width:0 media
+      ; spacer ~height:6 []
+      ; (if show_title then
+           open_button ~height:28 [column ~grow:1. ~min_width:0 ~padding_horizontal:12 [title_text 1]]
+         else D.nothing)
+      ; fields (media_space - media_height)] in
+  Ui_parts.string_prop L.BorderColorValue
     ~value:(reactive (fun s -> if selected s then "hsl(var(--primary))"
-      else if compact then "hsl(var(--border))" else "transparent") (sig_of inst))
+      else "hsl(var(--border))") (sig_of inst))
   (Ui_parts.string_prop L.StyleClass
     ~value:(reactive (fun s -> "ls-card-item content" ^
       if selected s then " is-selected" else "") (sig_of inst))
   (Ui_components.with_props
-    [ Ui_components.Prop.position `relative
+    [ Ui_components.Prop.overflow `hidden
+    ; Ui_components.Prop.position `relative
     ; Ui_components.Prop.hover_border
-        (if compact then "hsl(var(--muted-foreground))" else "hsl(var(--border))") ]
+        "hsl(var(--muted-foreground))" ]
   (column ~key:row_uuid ~accessibility_identifier:("gallery-card-" ^ row_uuid)
-    ~corner_radius:6 ~border_width:1 ~width ~height ~shrink:0.
+    ~corner_radius:10 ~border_width:1 ~width:card_width ~height ~shrink:0.
+    ~background:"var(--lx-gray-01)"
     ~on_pointer_enter:(fun _ -> set_hover true)
     ~on_pointer_leave:(fun _ -> set_hover false)
-    [ (let s, (cover, display) = config in
-        let values = List.filter_map (fun ident ->
-              if ident = "block/title" then
-                Some (Lui_elements.text ?on_press:(if compact then None else Some (fun _ -> open_node ()))
-                  ~font_size:"14px" ~font_weight:500 ~line_height:"20px"
-                  ~white_space:`nowrap ~style_class:"ls-gallery-card-title"
-                  ~overflow:`hidden ~text_overflow:`ellipsis
-                  ~value:(reactive first_line (Editor_state.title_signal context (Some row_uuid) caption)) [])
-              else match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
-                | Some ({ V.c_prop = Some property; _ } as column) ->
-                    let value = cell_value blk column in
-                    if value = W.Nil then None
-                    else
-                      let row = W.Map
-                        [W.Keyword "property", property;
-                         W.Keyword "property-id", W.Keyword ident;
-                         W.Keyword "value", value] in
-                      let pctx : Properties_value.ctx =
-                        { owner_key = "view-" ^ string_of_int inst.V.id
-                        ; navigation_owner = Property_navigation.owner
-                            ~scope:("view-" ^ string_of_int inst.V.id) ~container:row_uuid
-                        ; block_uuid = row_uuid; block_id = Properties_data.entity_id_of blk
-                        ; refresh = (fun () -> refresh inst); is_page = is_page_row blk
-                        ; class_schema = false } in
-                      Some (box ~height:20 ~min_width:0 ~opacity:0.9 ~style_class:"ls-gallery-card-property"
-                        [Properties_value.view ~table_view:true ~hover:None pctx row])
-                | _ -> None) display in
-        let width = max 1 (width - 2) in
-        let lines = List.length values in
-        let meta_height = 12 + (20 * lines) + (4 * max 0 (lines - 1)) in
-        let media_height = max 1 (height - 2 - meta_height) in
-        let media = match cover with
-          | Some ident ->
-              (match List.find_opt (fun c -> c.V.c_id = ident && c.V.c_type = "url") s.V.columns with
-               | Some column ->
-                   (match gallery_remote_url (cell_value blk column) with
-                    | Some url ->
-                        [Ui_components.button ~key:"open-card" ~variant:`ghost ~text:""
-                           ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~width
-                           ~height:media_height ~padding_horizontal:0 ~padding_vertical:0
-                           ~on_press:(fun _ -> open_node ())
-                           [Ui_components.with_props [Ui_components.Prop.image_fit `fit]
-                              (image ~url ~alt:"" ~width ~height:media_height
-                                 ~loading:`lazy_ ~referrer_policy:`no_referrer [])]]
-                    | None -> [])
-               | None ->
-                   let value = if ident = "block/uuid" then blk
-                     else match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
-                       | Some column -> cell_value blk column
-                       | None -> W.Nil in
-                   let captioned = ident = "block/uuid" && title <> ""
-                     && List.mem "block/title" display in
-                   [gallery_asset_cover inst ~width ~height:media_height ~captioned value])
-          | None -> [] in
-        let select =
-          Ui_components.with_props
-            [ Ui_components.Prop.position `absolute
-            ; Ui_components.Prop.inset_top 6.
-            ; Ui_components.Prop.inset_right 6. ]
-            (box ~width:32 ~height:32
-               [Ui_components.with_props [ Ui_components.Prop.cursor `pointer ]
-                  (row ~cross:`center ~main:`center ~width:32 ~height:32 ~min_width:0
-                     ~data_attrs:["data-table-row-select","true"]
-                     [select_cell ~hovered:(Signal.value hovered) ?rows inst ~row_uuid ~blk])]) in
-        if compact then
-          let updated = updated_column () in
-          let date = fmt_cell_value updated (cell_value blk updated) in
-          box ~grow:1. ~min_width:0
-            [ Ui_components.button ~key:"open-card" ~variant:`ghost ~text:""
-                ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~main:`start
-                ~width:(max 1 (width - 36)) ~height:(height - 2) ~padding_horizontal:12
-                ~on_press:(fun _ -> open_node ())
-                [column ~gap:4 ~min_width:0
-                   (values @ [text ~value:date ~font_size:"12px"
-                     ~foreground:"hsl(var(--muted-foreground))" ~white_space:`nowrap
-                     ~overflow:`hidden ~text_overflow:`ellipsis []])]
-            ; select ]
-        else Ui_components.with_props [Ui_components.Prop.overflow `hidden]
-        (column ~min_height:0 ~min_width:0
-          [ column ~height:media_height ~main:`end_ ~cross:`center ~min_width:0
-              ((if media = [] then
-                  [Ui_components.button ~key:"open-card" ~variant:`ghost ~text:""
-                     ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~grow:1.
-                     ~on_press:(fun _ -> open_node ()) []]
-                else media) @ [select])
-          ; column ~gap:4 ~padding_horizontal:4 ~padding_vertical:6 ~min_width:0 values ])) ])))))
+    (content @ [select])))))
+
+let custom_gallery_size (s : V.vstate) =
+  Option.bind s.V.view_ent (fun v -> v.Wr.vgallery_size) = Some "custom"
+
+let gallery_dimensions (s : V.vstate) config =
+  let width, height = Wr.gallery_dimensions s.V.view_ent in
+  match config with
+  | None, display when not (custom_gallery_size s) ->
+      let count = List.length (List.filter ((<>) "block/title") display) in
+      width, (if count = 0 then 92 else 72 + 24 * count)
+  | _ -> width, height
 
 (* Virtualize complete rows sized to the pane that owns this view. *)
 let render_gallery inst (s : V.vstate) : t =
  Lui_elements.scoped (fun ctx ->
-  let card_width, card_height = Wr.gallery_dimensions s.V.view_ent in
   let config = gallery_configuration inst s in
-  let compact = inst.V.kind = V.KAllPages && config = (None, ["block/title"])
-    && Option.bind s.V.view_ent (fun v -> v.Wr.vgallery_size) <> Some "custom" in
-  let card_height, row_gap = if compact then 72, 12 else card_height, Wr.gallery_row_gap in
+  let card_width, card_height = gallery_dimensions s config in
+  let custom = custom_gallery_size s in
+  let row_gap = Wr.gallery_row_gap in
   let gallery_width = inst.V.gallery_width in
   let layout = Logseq_el.own ctx (Signal.map
-    (fun width -> Wr.gallery_columns ~width ~card_width, min card_width width)
+    (fun width ->
+       let n = Wr.gallery_columns ~width ~card_width in
+       let fitted = (width - (n - 1) * Wr.gallery_column_gap) / n in
+       n, if custom then min card_width fitted else fitted)
     (Signal.value gallery_width)) in
   let pending_width = ref None in
   let measure (frame : Lui_event_payloads.frame) =
@@ -3176,9 +3192,9 @@ let render_gallery inst (s : V.vstate) : t =
         | _ ->
             let cards = List.take columns remaining in
             let render () =
-              row ~main:`space_between ~gap:Wr.gallery_column_gap ~min_width:0
+              row ~main:`start ~gap:Wr.gallery_column_gap ~min_width:0
                 ~margin_bottom:row_gap
-                (List.map (gallery_card ?rows inst ~compact ~width ~height:card_height ~config) cards) in
+                (List.map (gallery_card ?rows inst ~width ~height:card_height ~config) cards) in
             chunks (i + 1) ((key ^ "-" ^ string_of_int i,
               float_of_int (card_height + row_gap), render) :: acc)
               (List.drop columns remaining) in
@@ -3197,7 +3213,7 @@ let render_gallery inst (s : V.vstate) : t =
         ~on_end:(fun () -> if more_view_rows inst s then (V.ops ()).V.o_load_more inst) rows
     else column ~min_width:0 (List.map (fun (_, _, render) -> render ()) rows)
   in
-  column ~key:"gallery" ~gap:8 ~min_width:0 ~min_height:0 ~grow:1. ~on_frame:measure
+  column ~key:("gallery-" ^ inst.V.collapse_scope) ~gap:8 ~min_width:0 ~min_height:0 ~grow:1. ~on_frame:measure
     [ action_bar ~select_all:true inst
     ; reactive ~equal:(=) grid_body layout ])
 

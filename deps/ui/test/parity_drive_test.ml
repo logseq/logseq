@@ -953,6 +953,18 @@ let test_editor_paste_link () =
      "https://old.example", 0, 19, "https://example.com", "https://example.com";
      "[label](url)", 0, 7, "https://example.com", "https://example.com(url)"]
 
+let test_editor_paste_source_block () =
+  stage_main_session
+    [ { (block "b1" "$x$") with Model.block_display_type = Some "math" } ];
+  set_editing ~caret:3 "b1" "$x$";
+  let ev = key_event "" in
+  Editor_actions.paste_into_editor ~clipboard:None
+    { ev with Ui_services.clipboard_get =
+        (function "text/plain" -> "root\n\tchild" | _ -> "") };
+  check "Paste inside a source block keeps the copied source text"
+    (Editor_actions.live_buffer "b1" = "$x$root\n\tchild");
+  clear_editing ()
+
 let test_editor_paste_newline_normalization () =
   let model = Edit_model.create "" in
   List.iter (fun (text, expected) ->
@@ -2197,7 +2209,7 @@ let test_toggle_contents_and_clear () =
     Runtime.send Action.Toggle_right_sidebar;
   let contents : Sidebar_state.item =
     { key = "contents"; kind = "contents"; uuid = None; title = "Contents"
-    ; icon = None; breadcrumb = []; blocks = []; linked_refs = []
+    ; icon = None; breadcrumb = []; breadcrumb_watch = ([], false); blocks = []; linked_refs = []
     ; page = None; props_collapsed = true; collapsed = false; page_ref = None }
   in
   Signal.set sidebar.items [ contents ];
@@ -2475,6 +2487,7 @@ let run ~finish =
   test_outline_serialization_text ();
   test_editor_paste_link ();
   test_editor_paste_newline_normalization ();
+  test_editor_paste_source_block ();
   test_editor_paste_url_over_visual_selection ();
   test_selected_clipboard_paste ();
   test_editor_ctrl_np ();

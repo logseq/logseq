@@ -181,20 +181,20 @@ let set_text_property env ~name ~value =
   Playwright.locator_press editor "Enter"
 
 let add_query_text_filter env text =
-  let* () = Pw.click env ".cp__query-builder button[aria-label='Filter']" in
-  let* () = Pw.click_l (Playwright.get_by_text ~exact:true (Pw.page env) "Full text search") in
+  let* () = Pw.click env ".cp__query-builder button[aria-label='Full text search']" in
   let input = Pw.q env "#query-builder-search" in
   let* () = Pw.fill_l input text in
   Playwright.locator_press input "Enter"
 
 let set_query_view env view =
-  let* () = Pw.click_l (Playwright.get_by_role ~name:"View Type" (Pw.page env) "button") in
-  Pw.click_l (Playwright.get_by_text ~exact:true (Pw.page env) (E2e_driver.query_view_label view))
+  Pw.click env (Printf.sprintf ".custom-query-results .view-layouts button[aria-label='%s']"
+    (E2e_driver.query_view_label view))
 
 let wait_for_query_results env ~view block_texts =
   let rows = match view with
     | E2e_driver.Table -> ".custom-query-results #virtuoso-item-list"
     | E2e_driver.List -> ".custom-query-results .block-content"
+    | E2e_driver.Gallery -> ".custom-query-results .ls-card-item"
   in
   let count = E2e_driver.query_result_count_label (List.length block_texts) in
   let quote text = Js.Json.stringify (Js.Json.string text) in

@@ -618,14 +618,14 @@ let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
         Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
         Vertical_inside
     else if up && first then (
-      let target = A.arrow_nav uuid true in
+      let target = A.arrow_nav ~model:m uuid true in
       Edit_model.clear_vertical_goal m,
       (match target with
        | Some (A.Arrow_nav_block target) -> Vertical_navigate target
        | Some (A.Arrow_nav_title target) -> Vertical_title target
        | None -> Vertical_noop))
     else if (not up) && last then (
-      let target = A.arrow_nav uuid false in
+      let target = A.arrow_nav ~model:m uuid false in
       Edit_model.clear_vertical_goal m,
       (match target with
        | Some (A.Arrow_nav_block target) -> Vertical_navigate target
@@ -1766,6 +1766,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
        stroke submits Quick Add from its dialog. *)
     A.quick_add ()
   else
+  let physical_input = ev in
   let ev =
     match ev with
     | Edit_input.Key (key, repeat)
@@ -1793,23 +1794,17 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     | _ -> (
     match !pending_vertical, vertical_retry with
     | Some p, false when p.vr_active ->
-        (* A retry timer is only a fallback for asynchronous focus and
-           measurement. When the target is already ready by the time the
-           next physical input arrives, drain the transaction inline so
-           ordinary editing is not serialized behind a timer tick. *)
-        if vertical_ready_now p then complete_vertical p;
-        if p.vr_active then
-          if queue_vertical_input p ev then true, None
-          else begin
-            false, Some p
-          end
-        else false, None
+        (* Replaying the queue can start another measurement. Route the
+           incoming key through that new transaction after draining. *)
+        if vertical_ready_now p && p.vr_text_expected = 0 then false, Some p
+        else if queue_vertical_input p ev then true, None
+        else false, Some p
     | _ -> false, None)
   in
   if queued_vertical then ()
   else if settle_vertical <> None then begin
     Option.iter finish_vertical settle_vertical;
-    apply_input ?frame uuid ev
+    apply_input ?frame uuid physical_input
   end else
   (* Popup-owned keys must yield before the structure queue. Replaying
      Enter after autocomplete has closed would split the block even

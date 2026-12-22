@@ -45,8 +45,7 @@ let seed_journals env =
 let journal_title j = Option.value ~default:"" (Api.get_string j "title")
 
 let select_view env view =
-  let* () = Pw.click env ".custom-query-results button[aria-label='View Type']" in
-  Pw.click_l (Pw.get_by_role env ~name:view "button")
+  Pw.click env (Printf.sprintf ".custom-query-results .view-layouts button[aria-label='%s']" view)
 
 let assert_query_count env n =
   (* live queries recompute on the worker; give the count a window *)
@@ -99,7 +98,7 @@ let () =
     let* () = select_view env "List View" in
     let* _ =
       E2e_assert.is_visible env
-        ".custom-query-results button[aria-label='View Type'] [data-name='app:list']"
+        ".custom-query-results .view-layouts button[aria-label='List View'][aria-pressed=true]"
     in
     let* () =
       List.fold_left
@@ -114,7 +113,7 @@ let () =
     let* _ = Util.refresh_until_graph_loaded env in
     let* _ =
       E2e_assert.is_visible ~timeout:30000. env
-        ".custom-query-results button[aria-label='View Type'] [data-name='app:list']"
+        ".custom-query-results .view-layouts button[aria-label='List View'][aria-pressed=true]"
     in
     let* () =
       List.fold_left
@@ -190,7 +189,7 @@ let () =
     in
     let* _ = E2e_assert.is_visible_l (scalar_with env "20200101") in
     let* () =
-      E2e_assert.have_count env ".custom-query-results button[aria-label='View Type']" 0
+      E2e_assert.have_count env ".custom-query-results [id^='vtype-']" 0
     in
     let* () =
       edit_query env
@@ -201,7 +200,7 @@ let () =
       E2e_assert.is_visible_l (scalar_with env ":block/journal-day")
     in
     let* () =
-      E2e_assert.have_count env ".custom-query-results button[aria-label='View Type']" 0
+      E2e_assert.have_count env ".custom-query-results [id^='vtype-']" 0
     in
     Fixtures.validate_graph env)
 
@@ -354,7 +353,7 @@ let () =
     let* _ = Util.refresh_until_graph_loaded env in
     let* _ =
       E2e_assert.is_visible ~timeout:30000. env
-        ".custom-query-results button[aria-label='View Type'] [data-name='app:list']"
+        ".custom-query-results .view-layouts button[aria-label='List View'][aria-pressed=true]"
     in
     let* _ =
       E2e_assert.is_visible_l (block_with env candidate_title)
@@ -374,8 +373,10 @@ let () =
         (Ls_locator.filter env ~has_text:reference
            ".cp__query-builder .query-clause")
     in
-    let* () = Pw.click_l (Util.get_by_text env "Delete" true) in
-    let* () = add_reference empty_reference in
+    let* () = Pw.click_l
+        (Ls_locator.filter env ~has_text:empty_reference
+           ".query-builder-picker .ls-view-select-option") in
+    let* () = E2e_assert.have_count env ".cp__query-builder .query-clause" 1 in
     let* _ = assert_query_count env 0 in
     let* () =
       E2e_assert.have_count env ".custom-query-results .ls-table-row" 0

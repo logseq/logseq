@@ -575,14 +575,11 @@ let str_field w k = Wire.map_get_string w k
 
 let breadcrumb_of w =
   match Wire.get w "block.temp/breadcrumb" with
-  | Some (Wire.List xs) | Some (Wire.Array xs) ->
-      let parts =
-        List.filter_map
-          (fun m -> str_field m "block/title")
-          xs
-      in
+  | Some ancestors ->
+      let parts = (services ()).breadcrumb_titles
+          ~refs:(Wire.get w "block.temp/breadcrumb-ref-titles") ancestors in
       if parts = [] then None else Some (String.concat " / " parts)
-  | _ -> None
+  | None -> None
 
 (* cljs list-item current-page-badge-placement: page results badge the
    title, block results badge the header *)
@@ -1203,7 +1200,10 @@ let upsert_create ?(source_rows = []) v =
     |> List.map (fun g ->
            { g with gitems = List.filter (fun (it : item) -> it.gid <> G_create) g.gitems })
   in
-  let rows = List.mapi (fun i w -> item_of_row w i) source_rows in
+  (* This runs on each keystroke before the debounced search. Only pages
+     can hide Create, so avoid rendering cached block breadcrumbs here. *)
+  let rows = List.filter exact_page_candidate source_rows
+    |> List.mapi (fun i w -> item_of_row w i) in
   let items = if node_exists ~source_rows v.input rows then [] else create_items v.input in
   let g =
     { gid = G_create; gtitle = ""; gitems = items

@@ -88,9 +88,11 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
     ~value:(reactive (fun cur -> if cur then 1. else 0.75) current_sig)
     (Ui_components.with_props [ Ui_components.Prop.font_size "0.875rem" ]
     (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:(V.display_title v0)
-       ~style_class:"ls-view-tab"
-       ~height:24 ~min_height:24
-       ~padding_horizontal:0 ~padding_vertical:0
+       ~style_class:"ls-view-tab" ~gap:5 ~corner_radius:7
+       ~height:24 ~min_height:24 ~selected_signal:current_sig
+       ~background:(reactive (fun current -> if current then "var(--lx-gray-03, hsl(var(--muted)))"
+         else "transparent") current_sig)
+       ~padding_horizontal:7 ~padding_vertical:0
        ~accessibility_identifier:(view_tab_anchor_id inst v0)
        ~on_press:(fun _ ->
          let v = Signal.get v_sig in
@@ -124,27 +126,11 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
                          else [])))
            | None -> ()
          else (V.ops ()).V.o_select_view inst v)
-       [ (* cljs view-tab-button: (when-not references? icon) — the refs
-            sections show the bare title *)
-         if_
-           ~test:
-             (Logseq_el.own ctx
-                (Signal.map
-                   (fun (_ : V.vstate) ->
-                     match inst.V.kind with
-                     | V.KLinkedRefs | V.KUnlinkedRefs -> false
-                     | _ -> true)
-                   isig))
-           (row ~cross:`center ~style_class:"ls-icon-color-wrap"
-              [ icon ~point_size:15 ~name:(Icons.name_ref (view_type_icon v0))
-                  ~style_class:("ls-icon-" ^ view_type_icon v0)
-                  ~name_signal:
-                    (Logseq_el.own ctx
-                       (Signal.map
-                          (fun (v : Wr.view_ent) ->
-                            Icons.name_ref (view_type_icon v))
-                          v_sig))
-                  [] ])
+       [ (if Views_table.ref_view inst then D.nothing else
+           icon ~point_size:15
+             ~name:(reactive (fun v -> Icons.name_ref (view_type_icon v)) v_sig)
+             ~foreground:(reactive (fun active -> if active then "var(--lx-gray-12, var(--ls-secondary-text-color))"
+               else "hsl(var(--muted-foreground))") current_sig) [])
        ; text
            ~value:(reactive V.display_title v_sig)
            []
@@ -182,7 +168,7 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
    Signal.state + ~opacity, no hover primitive) *)
 let tabs_el inst ~op ~show_actions : t =
  Lui_elements.scoped (fun ctx ->
-  (row ~style_class:"views" ~cross:`center ~gap:8 ~min_width:0
+  (row ~style_class:"views" ~cross:`center ~gap:4 ~min_width:0
     [ Lui_elements.keyed
         ~source:
           (Logseq_el.own ctx
@@ -643,20 +629,33 @@ let groupable_columns inst =
   then (Views_table.page_column ()) :: cols
   else cols
 
-let gallery_custom_size inst view cancel_persist_ref : t = Lui_elements.scoped (fun ctx ->
-  let width, height = Wr.gallery_dimensions view in
+let update_gallery inst current change () =
+  if current () then begin
+    V.update inst (fun state ->
+      let update view = if view.Wr.vu = state.V.view_uuid then change view else view in
+      { state with
+        V.view_ent = Option.map update state.V.view_ent
+      ; V.views = List.map update state.V.views });
+    refresh inst
+  end
+
+let gallery_custom_size inst cancel_persist_ref : t = Lui_elements.scoped (fun ctx ->
+  let current = V.current_view inst in
+  let s = V.get inst in
+  let width, height = Views_table.gallery_dimensions s (Views_table.gallery_configuration inst s) in
   let width = Signal.state ctx.Lui_ui.ui_scheduler width in
-  let height = Signal.state ctx.Lui_ui.ui_scheduler height in
-  let view_uuid = (V.get inst).V.view_uuid in
   let min_dimension = 100 in
+  let height = Signal.state ctx.Lui_ui.ui_scheduler (max min_dimension height) in
   let max_dimension = 1024 in
   let clamp value = max min_dimension (min max_dimension value) in
   let dimension value = clamp (int_of_float (Float.round value)) in
   let persist () =
-    if (V.get inst).V.view_uuid = view_uuid then
-      Views_db.set_gallery_dimensions view_uuid
-        (Signal.get_state width) (Signal.get_state height)
-        (fun () -> refresh inst)
+    if current () then
+      let w = Signal.get_state width and h = Signal.get_state height in
+      Views_db.set_gallery_dimensions s.V.view_uuid w h
+        (update_gallery inst current (fun view ->
+           { view with Wr.vgallery_size = Some "custom";
+             vgallery_width = Some w; vgallery_height = Some h }))
   in
   let pending_persist = ref None in
   let cancel_persist () =
@@ -697,80 +696,64 @@ let gallery_custom_size inst view cancel_persist_ref : t = Lui_elements.scoped (
         [ slider_row "view.gallery/width" width
         ; slider_row "view.gallery/height" height ] ])
 
-let gallery_menu_items inst =
+let gallery_request current request =
+  let ticket = Ui_effect.issue request in
+  fun () -> current () && Ui_effect.is_current request ticket
+
+let gallery_display_items inst =
   let s = V.get inst in
   let current = V.current_view inst in
-  let request_current request =
-    let ticket = Ui_effect.issue request in
-    fun () -> current () && Ui_effect.is_current request ticket
-  in
+  let cover, display = Views_table.gallery_configuration inst s in
+  let columns = List.filter
+    (fun c -> Wr.gallery_display_property ~asset_ident:cover c.V.c_id) s.V.columns in
+  let display_selection = ref display in
+  let after_display selected =
+    update_gallery inst current (fun view -> { view with Wr.vgallery_display = selected }) in
+  List.map (fun c -> P.MCheck (c.V.c_name, List.mem c.V.c_id display,
+    fun checked ->
+      if current () then begin
+      let selected = if checked then c.V.c_id :: !display_selection
+        else List.filter ((<>) c.V.c_id) !display_selection in
+      display_selection := selected;
+      let ordered =
+        List.filter_map (fun c ->
+          if List.mem c.V.c_id selected then Some c.V.c_id else None) columns
+      in
+      Views_db.set_gallery_display_properties s.V.view_uuid
+        ~current:(gallery_request current inst.V.gallery_display_request)
+        ordered (after_display ordered) end)) columns
+
+let gallery_menu_items inst =
+  let s = V.get inst in
   if s.V.display_type <> "gallery" then []
   else
+    let current = V.current_view inst in
     let cover_columns = List.filter
       (fun c -> List.mem c.V.c_type ["asset"; "url"]) s.V.columns in
-    let cover = Wr.gallery_asset_ident ~asset_class:s.V.asset_class
-      ~infer:(List.mem inst.V.feature ["class-objects"; "query-result"])
-      ~cover_idents:(List.map (fun c -> c.V.c_id) cover_columns) s.V.view_ent in
-    let columns = List.filter (fun c -> c.V.c_id <> "select" && c.V.c_id <> "id"
-      && Some c.V.c_id <> cover) s.V.columns in
-    let display = Wr.gallery_display_idents
-      ~column_idents:(List.map (fun c -> c.V.c_id) columns)
-      ~asset_ident:cover s.V.view_ent in
-    let display_selection = ref display in
-    let publish_display selected =
-      V.update inst (fun state ->
-          if state.V.view_uuid <> s.V.view_uuid then state
-          else
-            let update view =
-              if view.Wr.vu = s.V.view_uuid then
-                { view with Wr.vgallery_display = selected }
-              else view
-            in
-            { state with
-              V.view_ent = Option.map update state.V.view_ent
-            ; V.views = List.map update state.V.views
-            })
-    in
-    let after () = if current () then refresh inst in
-    let after_display selected () =
-      if current () then begin
-        publish_display selected;
-        refresh inst
-      end
-    in
+    let cover, _ = Views_table.gallery_configuration inst s in
     let size = Option.bind s.V.view_ent (fun view -> view.Wr.vgallery_size) in
     let cancel_custom_size_persist = ref (fun () -> ()) in
-    [ P.MSub (I.t "view.gallery/display-properties",
-        List.map (fun c -> P.MCheck (c.V.c_name, List.mem c.V.c_id display,
-          fun checked ->
-            if current () then begin
-            let selected = if checked then c.V.c_id :: !display_selection
-              else List.filter ((<>) c.V.c_id) !display_selection in
-            display_selection := selected;
-            let ordered =
-              List.filter_map (fun c ->
-                if List.mem c.V.c_id selected then Some c.V.c_id else None) columns
-            in
-            Views_db.set_gallery_display_properties s.V.view_uuid
-              ~current:(request_current inst.V.gallery_display_request)
-              ordered (after_display ordered) end)) columns) ]
+    let preset value label =
+      P.MCheckGroup ("gallery-card-size", label, Option.value size ~default:"default" = value,
+        fun checked -> if checked && current () then begin
+          !cancel_custom_size_persist ();
+          Views_db.set_gallery_card_size s.V.view_uuid value
+            (update_gallery inst current (fun view -> { view with Wr.vgallery_size = Some value }))
+        end) in
+    [ P.MSub (I.t "view.gallery/display-properties", gallery_display_items inst) ]
     @ (if cover_columns = [] then [] else
         [ P.MSub (I.t "view.gallery/cover-property",
             List.map (fun c -> P.MCheck (c.V.c_name, cover = Some c.V.c_id,
               fun checked -> if checked && current () then
                 Views_db.set_gallery_asset_property s.V.view_uuid c.V.c_id
-                  ~current:(request_current inst.V.gallery_asset_request) after)) cover_columns) ])
+                  ~current:(gallery_request current inst.V.gallery_asset_request)
+                  (update_gallery inst current (fun view ->
+                     { view with Wr.vgallery_asset = Some c.V.c_id })))) cover_columns) ])
     @ [ P.MSub (I.t "view.gallery/card-size",
-        [ P.MCheckGroup ("gallery-card-size", I.t "view.gallery/default-size", size = None || size = Some "default",
-            fun checked -> if checked then begin
-              !cancel_custom_size_persist ();
-              Views_db.set_gallery_card_size s.V.view_uuid "default" after end)
-        ; P.MCheckGroup ("gallery-card-size", I.t "view.gallery/compact-size", size = Some "compact",
-            fun checked -> if checked then begin
-              !cancel_custom_size_persist ();
-              Views_db.set_gallery_card_size s.V.view_uuid "compact" after end)
+        [ preset "default" (I.t "view.gallery/default-size")
+        ; preset "compact" (I.t "view.gallery/compact-size")
         ; P.MCustom (I.t "view.gallery/custom-size",
-            gallery_custom_size inst s.V.view_ent cancel_custom_size_persist) ]) ]
+            gallery_custom_size inst cancel_custom_size_persist) ]) ]
 
 let rec show_more_menu inst =
   match Ui_services.dom_by_id ("vmore-" ^ string_of_int inst.V.id) with
@@ -850,36 +833,65 @@ let more_actions_el inst : toolbar_el =
 
 (* ---------- display type ---------- *)
 
-(* toolbar-legal: one ghost button whose icon follows display_type —
-   the old select-item box stack wasn't a control kind *)
-let display_type_el inst : toolbar_el =
-  let wrap_id = "vtype-" ^ string_of_int inst.V.id in
-  toolbar_action_button
-    ~accessibility_identifier:wrap_id
-    ~label:(I.t "property.built-in/view-type")
-    ~on_press:(fun _ ->
-      match Ui_services.dom_by_id wrap_id with
-      | Some anchor ->
-          let set dt =
-            (V.ops ()).V.o_reconfigure inst
-              (V.configure_display_type inst dt) V.persist_display_type
-          in
-          ignore
-            (P.show_select ~anchor ~surface:`popover ~toggle:true
-               ~placeholder:(I.tf "property/set-placeholder" [ I.t "property.built-in/view-type" ])
-               ~show_check:true ~selected_values:[(V.get inst).V.display_type]
-               ~item_icon:(fun item -> Some (Icons.name_ref (match item.P.si_value with
-                 | "list" -> "list" | "gallery" -> "layout-grid" | _ -> "table")))
-               ~items:(P.fixed_items (List.map (fun kind ->
-                 {P.si_label=I.t ("property.view-type/" ^ kind);
-                  si_value=kind;si_extra=None}) ["table";"list";"gallery"]))
-               ~on_chosen:(fun item _ _ -> set item.P.si_value) ())
-      | None -> ())
-    [ icon ~point_size:18
-        ~name:(reactive (fun (s : V.vstate) ->
-          Icons.name_ref (match s.V.display_type with
-            | "list" -> "list" | "gallery" -> "layout-grid" | _ -> "table"))
-          (sig_of inst)) [] ]
+let layout_controls inst expanded =
+  let layouts = ["table", "table"; "list", "list"; "gallery", "layout-grid"] in
+  let label kind = I.t ("property.view-type/" ^ kind) in
+  let id = "vtype-" ^ string_of_int inst.V.id in
+  let change kind =
+    if (V.get inst).V.display_type <> kind then
+      (V.ops ()).V.o_reconfigure inst
+        (V.configure_display_type inst kind) V.persist_display_type
+  in
+  let layout_button (kind, glyph) =
+    let active (s : V.vstate) = s.V.display_type = kind in
+    Ui_components.button ~text:"" ~label:(label kind) ~tooltip:(label kind)
+      ~accessibility_identifier:(id ^ "-" ^ kind)
+      ~variant:`ghost ~size:`sm ~width:28 ~height:24 ~min_height:24 ~padding:0
+      ~corner_radius:6 ~main:`center ~cross:`center
+      ~selected:(reactive active (sig_of inst))
+      ~background:(reactive (fun s -> if active s then "var(--lx-gray-04, hsl(var(--muted)))"
+        else "transparent") (sig_of inst))
+      ~foreground:(reactive (fun s -> if active s then "var(--lx-gray-12, var(--ls-secondary-text-color))"
+        else "hsl(var(--muted-foreground))") (sig_of inst))
+      ~on_press:(fun () -> change kind)
+      [icon ~name:(Icons.name_ref glyph) ~point_size:16 []]
+  in
+  let open_menu () =
+    Option.iter (fun anchor ->
+      ignore (P.show_select ~anchor ~surface:`popover ~toggle:true
+        ~placeholder:(I.tf "property/set-placeholder" [ I.t "property.built-in/view-type" ])
+        ~show_check:true ~selected_values:[(V.get inst).V.display_type]
+        ~item_icon:(fun item -> Some (Icons.name_ref (List.assoc item.P.si_value layouts)))
+        ~items:(P.fixed_items (List.map (fun (kind, _) ->
+          {P.si_label=label kind; si_value=kind; si_extra=None}) layouts))
+        ~on_chosen:(fun item _ _ -> change item.P.si_value) ()))
+      (Ui_services.dom_by_id id)
+  in
+  let fields kind label items =
+    let anchor_id = "vfields-" ^ kind ^ "-" ^ string_of_int inst.V.id in
+    if_toolbar ~test:(reactive (fun wide (s : V.vstate) ->
+      wide && s.display_type = kind &&
+      (if kind = "gallery" then s.columns <> [] else List.exists Views_table.hideable_column s.columns))
+      expanded (sig_of inst))
+      (Ui_components.toolbar_button ~text:"" ~label ~tooltip:label ~variant:`ghost ~size:`sm
+         ~accessibility_identifier:anchor_id ~width:24 ~height:24 ~min_height:24 ~padding:0
+         ~foreground:"hsl(var(--muted-foreground))"
+         ~on_press:(fun () -> Option.iter (fun anchor ->
+           ignore (P.show_menu ~anchor ~align_end:true ~toggle:true (items inst)))
+           (Ui_services.dom_by_id anchor_id))
+         [icon ~name:(`app "adjustments-horizontal") ~point_size:17 []])
+  in
+  [ if_toolbar ~test:expanded
+      (toolbar_button_group ~style_class:"view-layouts" ~gap:1 ~cross:`center
+        ~background:"var(--lx-gray-02)" ~border_width:0 ~corner_radius:6
+        (List.map layout_button layouts))
+  ; fields "table" (I.t "view.table/columns-visibility") column_visibility_items
+  ; fields "gallery" (I.t "view.gallery/display-properties") gallery_display_items
+  ; if_toolbar ~test:(reactive not expanded)
+      (toolbar_action_button ~accessibility_identifier:id
+        ~label:(I.t "property.built-in/view-type") ~on_press:open_menu
+        [icon ~point_size:18 ~name:(reactive (fun (s : V.vstate) ->
+          Icons.name_ref (List.assoc s.V.display_type layouts)) (sig_of inst)) []]) ]
 
 (* ---------- search ---------- *)
 
@@ -1488,14 +1500,14 @@ let render_head inst : t =
   let is_refs = Views_table.ref_view inst in
   let visible = Signal.state sched true in
   let show_actions = if is_refs then if_ ~test:(Signal.value visible) else Fun.id in
-  let on_frame =
-    if not is_refs then None else
-    let measure (frame : Lui_event_payloads.frame) =
+  let expanded = Signal.state sched false in
+  let on_frame (frame : Lui_event_payloads.frame) =
+      let wide = not is_refs && frame.width >= 520. in
+      if frame.width > 0. && wide <> Signal.get_state expanded then Runtime.signal_set expanded wide;
       (* Reserve 160px for the title and count, plus six 24px controls with 4px gaps. *)
       let fits = frame.width >= 160. +. 6. *. 28. in
-      if frame.width > 0. && fits <> Signal.get_state visible then
+      if is_refs && frame.width > 0. && fits <> Signal.get_state visible then
         Runtime.signal_set visible fits in
-    Some measure in
   let has_add_object =
     match inst.V.kind with
     | V.KTagPage _ | V.KPropertyPage _ -> (
@@ -1519,7 +1531,7 @@ let render_head inst : t =
            let lit = h || open_ in
            if is_refs then if lit then 1. else 0.
            else if lit then 1.
-           else 0.75)
+           else 0.9)
          (Signal.value (hover)) popup_open)
   in
   Lui_elements.mount ctx ?parent (Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
@@ -1528,7 +1540,8 @@ let render_head inst : t =
     ~on_pointer_leave:(fun _ ->
       Signal.set hover false;
       Runtime.flush ())
-    ?on_frame ~style_class:"ls-view-head"
+    (* A remounted live query needs a fresh frame even when its width is unchanged. *)
+    ~on_frame ~key:inst.V.collapse_scope ~style_class:"ls-view-head"
     ~cross:`center ~main:`space_between ~gap:4
     ~height:(match inst.V.kind with V.KQuery _ -> 24 | _ -> 28)
     ~min_width:0 ~grow:1.
@@ -1597,9 +1610,7 @@ let render_head inst : t =
                [ icon ~name:(Icons.name_ref "filter") ~point_size:18 [] ]
            ]
          @ [ toolbar_search_el ~owner_scope:ctx.Lui_ui.ui_scope inst ]
-         @ (* master view-head mounts the view-action-type control
-              unconditionally, references included *)
-           [ display_type_el inst ]
+         @ layout_controls inst (Signal.value expanded)
          @ [ more_actions_el inst ]
          @ (if has_add_object then
               [ toolbar_ghost_btn "plus" ~title_:(I.t "node/new")

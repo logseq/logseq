@@ -77,6 +77,28 @@ let () =
      = "file:///C:/Zotero/%C3%A9%20%23.pdf")
 
 let () =
+  check "HTML sanitizer removes executable surfaces"
+    (Render_html_safety.sanitize_attrs ~tag:"iframe"
+       [ "srcdoc", "<script>alert(1)</script>"
+       ; "src", "java&#115cript:alert(1)"
+       ; "onload", "alert(1)" ]
+     = []
+    && Render_html_safety.sanitize_attrs ~tag:"img"
+         [ "src", "data:image/png;base64,AAAA"; "alt", "safe" ]
+       = [ "src", "data:image/png;base64,AAAA"; "alt", "safe" ]
+    && Render_html_safety.sanitize_attrs ~tag:"svg"
+         [ "viewBox", "0 0 10 10" ]
+       = [ "viewBox", "0 0 10 10" ]
+    && Render_html_safety.sanitize_attrs ~tag:"iframe"
+         [ "SRC", "https://example.com/embed" ]
+       = [ "src", "https://example.com/embed" ]
+    && Render_html_safety.sanitize_attrs ~tag:"img"
+         [ "src", "  data:image/png;base64,AAAA  " ]
+       = [ "src", "  data:image/png;base64,AAAA  " ]
+    && Logseq_el.attrs_json [ "title", "a\rb" ] = "{\"title\":\"a\\rb\"}"
+    && not (Render_html_safety.allowed_tag "script"))
+
+let () =
   check "Hours that overflow seconds produce no timestamp"
     (Render_inline.parse_timestamp
        (string_of_int (max_int / 3600 + 1) ^ ":00:00") = None);
@@ -765,6 +787,15 @@ let test_edn2 () =
     (Edn.to_string (Wire.List [ Wire.Int 1; Wire.kw "a" ]));
   eqs "print int64" "42" (Edn.to_string (Wire.Int64 42L));
   eqs "print float" "2.5" (Edn.to_string (Wire.Float 2.5));
+  eqs "print whole float" "2.0" (Edn.to_string (Wire.Float 2.));
+  check "printed nonfinite floats round-trip as floats"
+    (List.for_all
+       (fun f ->
+         let printed = Edn.to_string (Wire.Float f) in
+         match Edn.parse printed with
+         | Wire.Float parsed -> Edn.to_string (Wire.Float parsed) = printed
+         | _ -> false)
+       [ Float.infinity; -.Float.infinity; Float.nan ]);
   check "EDN rejects odd map"
     (try ignore (Edn.parse "{:a 1 :dangling}"); false with Edn.Parse_error _ -> true);
   check "exact EDN accepts trailing discard"
@@ -1872,6 +1903,26 @@ let test_cmdk_rows () =
   in
   eqs "breadcrumb joined" "P / C"
     (Option.value (Cmdk_state.breadcrumb_of crumb) ~default:"");
+  let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" in
+  let ancestors = Wire.Array
+      [wmap ["block/title", Wire.String {js|旅行|js}];
+       wmap ["block/title", Wire.String ({js|서울 [[“東京”]] [[|js} ^ id ^ "]]")]] in
+  let refs = Wire.Map [Wire.Uuid id, Wire.String {js|京都|js}] in
+  let result = wmap ["block.temp/breadcrumb", ancestors;
+                     "block.temp/breadcrumb-ref-titles", refs] in
+  eqs "search shows resolved page titles in multilingual paths"
+    {js|旅行 / 서울 [[“東京”]] [[京都]]|js}
+    (Option.get (Cmdk_state.breadcrumb_of result));
+  let leaf = "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee" in
+  let nested entries = Title_refs.breadcrumb_titles ~refs:(Some (Wire.Map entries))
+      (Wire.Array [wmap ["block/title", Wire.String ("[[" ^ id ^ "]]")]]) in
+  let outer = Wire.Uuid id, Wire.String ("[[" ^ leaf ^ "]] bar") in
+  let inner = Wire.Uuid leaf, Wire.String "foo" in
+  List.iter (fun refs ->
+    check "nested breadcrumbs are independent of reference map order"
+      (nested refs = ["[[[[foo]] bar]]"])) [[inner; outer]; [outer; inner]];
+  check "cyclic breadcrumb references stop at the repeated target"
+    (nested [Wire.Uuid id, Wire.String ("[[" ^ id ^ "]]")] = ["[[[[" ^ id ^ "]]]]"]);
   check "breadcrumb absent"
     (Cmdk_state.breadcrumb_of (wmap []) = None);
   let row =
@@ -4638,13 +4689,16 @@ let test_sidebar_state () =
   eqs "page_key dbid" "d:5"
     (Sidebar_state.page_key
        { p with Model.page_uuid = None; page_db_id = Some 5 });
-  check "breadcrumb_titles"
+  let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" in
+  check "sidebar resolves page references and preserves unknown references"
     (Sidebar_state.breadcrumb_titles
-       (Wire.List
-          [ wmap [ "block/title", Wire.String "T1" ]
-          ; wmap [ "block/name", Wire.String "n2" ]
-          ; Wire.Int 3 ])
-     = [ "T1"; "n2" ]);
+       (wmap ["ancestors", Wire.Array
+          [wmap ["block/title", Wire.String "T1"];
+           wmap ["block/name", Wire.String "n2"];
+           wmap ["block/title", Wire.String ({js|서울 [[|js} ^ id ^ "]] [[unknown]]")];
+           Wire.Int 3];
+         "ref-titles", Wire.Map [Wire.Uuid id, Wire.String {js|京都|js}]])
+     = ["T1"; "n2"; {js|서울 [[京都]] [[unknown]]|js}]);
   check "is_page_entity class"
     (Sidebar_state.is_page_entity
        (wmap

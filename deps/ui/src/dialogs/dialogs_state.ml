@@ -129,6 +129,7 @@ let set ?(dismiss = true) f =
   then Settings_state.deactivate ();
   Signal.set (state ()) next;
   Runtime.flush ();
+  if List.mem (Named "quick-add") closed then Option.iter (fun f -> f ()) !Quick_add_state.on_close;
   (match return_to with
    | Some (Some el) when el.Ui_services.connected () ->
        Ui_services.timers_later ~ms:0 (fun () ->
@@ -197,7 +198,7 @@ let close_all () =
    | None -> ());
   set (fun _ -> initial)
 
-let ask ~title ~desc ?warning ?(details = "") ?(destructive = false)
+let ask ~title ~desc ?warning ?(details = "") ~destructive
     ?autofocus_confirm ?(confirm_label = I18n.t "ui/confirm")
     ?(cancel_label = I18n.t "ui/cancel") ?checkbox ~on_confirm () =
   let autofocus_confirm = Option.value autofocus_confirm ~default:(not destructive) in

@@ -108,8 +108,6 @@ val apply_wide_mode : bool -> unit
 val set_wide_mode : bool -> unit
 val toggle_wide_mode : unit -> unit
 val set_shortcut_tooltip : bool -> unit
-val instrument_disabled : unit -> bool
-val set_usage_diagnostics : bool -> unit
 val developer_mode : unit -> bool
 val set_developer_mode : bool -> unit
 val plugin_system : unit -> bool
@@ -122,6 +120,7 @@ val quick_capture_failed : unit -> Keymap_data.global_hotkey option
 val current_accent : unit -> string
 val set_accent : string -> unit
 type font_cfg = { ftype : string; fglobal : bool; }
+val cjk_font_family : lang:string -> string -> string option
 val editor_font_family : ?apple:bool -> string -> string
 val current_editor_font : unit -> font_cfg
 val application_font_family : apple:bool -> unit -> string

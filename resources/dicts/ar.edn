@@ -1513,8 +1513,6 @@
  :settings.advanced/auto-updater "التحديثات التلقائية"
  :settings.advanced/developer-mode "وضع المطور"
  :settings.advanced/developer-mode-desc "يساعد وضع المطورين المساهمين ومطوري الإضافات على اختبار عمليات التكامل الخاصة بهم مع Logseq بكفاءة أكبر."
- :settings.advanced/disable-sentry "تعطيل Sentry"
- :settings.advanced/disable-sentry-desc "تعطيل تقارير الأعطال"
  :settings.advanced/network-proxy "وكيل الشبكة"
  :settings.advanced/server-url-warning "سيتم إرسال رموز مصادقة Logseq الخاصة بك إلى هذا الخادم، لذا استخدم URL موثوقًا فقط."
 

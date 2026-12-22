@@ -621,7 +621,7 @@ let sidebar_item key kind title : Sidebar_state.item =
   ; uuid = None
   ; title
   ; icon = None
-  ; breadcrumb = []
+  ; breadcrumb = []; breadcrumb_watch = ([], false)
   ; blocks = []
   ; linked_refs = []
   ; page_ref = Some title
@@ -775,7 +775,7 @@ let test_dialogs () =
   Shared_scenarios.themes (shared_host ());
   Shared_scenarios.routes (shared_host ());
   (* confirm layer: div[role=alertdialog] *)
-  Dialogs_state.ask ~title:"Delete it?" ~desc:"no undo" ~on_confirm:(fun () ->
+  Dialogs_state.ask ~title:"Delete it?" ~desc:"no undo" ~destructive:true ~on_confirm:(fun () ->
       Js.log "confirm-firing")
     ();
   flush ();
@@ -857,7 +857,7 @@ let test_page_menu () =
 
 let test_confirm () =
   Dialogs_state.ask ~title:"Delete page" ~desc:"- P Title"
-    ~on_confirm:(fun () -> ()) ();
+    ~destructive:true ~on_confirm:(fun () -> ()) ();
   check "alertdialog layer"
     (find_where (fun n -> has_tok n "ui__alert-dialog-content") <> []);
   has "text:\"Confirm\"";
@@ -873,17 +873,30 @@ let test_toasts () =
        ; toast_key = None; toast_code = None; toast_duration = None });
   (match find_where (fun n -> n.M.kind = "toast") with
    | [] -> check "toast node" false
-   | t :: _ ->
+   | toasts ->
        check "toast text"
-         (subtree_contains t (fun n ->
+         (List.exists
+            (fun toast ->
+              subtree_contains toast (fun n ->
+                match M.string_prop n "text" with
+                | Some "Saved" -> true
+                | _ -> false))
+            toasts));
+  let toast_id =
+    match (Lui_app.model (s ()).S.app).Model.toasts with
+    | toast :: _ -> toast.Model.toast_id
+    | [] -> -1
+  in
+  send (Action.Toast_dismiss toast_id);
+  check "toast dismissed"
+    (not
+       (List.exists
+          (fun toast ->
+            subtree_contains toast (fun n ->
               match M.string_prop n "text" with
               | Some "Saved" -> true
-              | _ -> false)));
-  (* Toast_push allocates the id from toast_next, ignoring the pushed
-     record's own toast_id -- the first toast is always id 0 *)
-  send (Action.Toast_dismiss 0);
-  check "toast dismissed"
-    (find_where (fun n -> n.M.kind = "toast") = [])
+              | _ -> false))
+          (find_where (fun n -> n.M.kind = "toast"))))
 
 let test_help () =
   let ms=Option.get !ms_ref in
@@ -1297,6 +1310,13 @@ let page_summary title : W.t =
    snapshot_slot_value expects: slots -> [:resource k] -> {value} *)
 let slot_value (rk : W.t) : W.t option =
   match rk with
+  | W.Array [ W.Keyword "block-breadcrumb"; W.Uuid uuid; W.Int _ ] ->
+      Some
+        (W.Map
+           [ W.Keyword "target-uuid", W.Uuid uuid
+           ; W.Keyword "ancestor-uuids", W.Array []
+           ; W.Keyword "ancestors", W.Array []
+           ; W.Keyword "ref-titles", W.Map [] ])
   | W.Array (W.Keyword "views" :: _ :: _) ->
       Some (W.Array [ W.Uuid view_uuid ])
   | W.Array (W.Keyword "view-data" :: _ :: _) ->
@@ -2237,6 +2257,21 @@ let sdk_expect_reject name p =
 
 let sdk_json_get j k =
   Option.bind (Js.Json.decodeObject j) (fun o -> Js.Dict.get o k)
+
+
+let test_sdk_page_navigation_encoding () =
+  let previous_hash = Ui_services.nav_hash () in
+  let page_name = "What? Why & How" in
+  let payload = Js.Json.object_ (Js.Dict.fromList [ "name", Js.Json.string page_name ]) in
+  let expected = Runtime.nav_hash "#/page/What%3F%20Why%20%26%20How" in
+  List.iter
+    (fun (label, navigate) ->
+      Ui_services.nav_set_hash "#/";
+      ignore (navigate (Js.Json.string "page") payload Js.Json.null Js.Json.null);
+      check label (Ui_services.nav_hash () = expected))
+    [ "sdk push_state URI-encodes page names", Sdk_ui.push_state
+    ; "sdk replace_state URI-encodes page names", Sdk_ui.replace_state ];
+  Ui_services.nav_set_hash previous_hash
 
 let test_sdk_api () =
   let jstr s = Js.Json.string s in
@@ -3258,6 +3293,7 @@ let run ~finish =
   test_page_splice_row_level ();
   test_journal_reorder_move_collapse ();
   test_custom_macro_page ();
+  test_sdk_page_navigation_encoding ();
   test_sdk_api ();
   Shared_scenarios_props.all (props_host ());
   (* the graph-switch scenario leaves props_repo at "graph-b"; restore

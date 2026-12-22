@@ -63,13 +63,11 @@ const common = {
       () => rawCopySrc([
         'node_modules/katex/dist/katex.min.js',
         'node_modules/katex/dist/contrib/mhchem.min.js',
-        'node_modules/html2canvas/dist/html2canvas.min.js',
         'node_modules/interactjs/dist/interact.min.js',
         'node_modules/photoswipe/dist/umd/*.js',
         'node_modules/marked/lib/marked.umd.js',
         'node_modules/@highlightjs/cdn-assets/highlight.min.js',
-        'node_modules/@isomorphic-git/lightning-fs/dist/lightning-fs.min.js',
-        'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm',
+        'deps/db-worker/node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm',
         'node_modules/dompurify/dist/purify.js',
       ]).pipe(gulp.dest(path.join(outputPath, 'js'))),
       () => rawCopySrc([

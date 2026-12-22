@@ -74,40 +74,21 @@ let take_pending_edit ~owner_key ~block_uuid ~ident ~value_uuid =
   if matched then pending_edit := None;
   matched
 
-(* The row whose inline editor is open and its in-progress buffer.
-   Persists across refresh_all re-renders like cljs' edit-block state
-   (cljs edits at most one block at a time); cleared on commit/cancel. *)
-let active_editor : (string * string * string) option ref = ref None
+(* A row may be mounted in the sidebar and multiple fitting candidates.
+   Only the occurrence that opened the input should resume it after a save. *)
+type active_edit = { occurrence : string * string * string; draft : string }
+let active_editor : active_edit option ref = ref None
 
 let row_key ctx row =
-  let ident = D.row_ident row |> Option.value ~default:"" in
-  (ctx.block_uuid, ident)
+  ctx.owner_key, ctx.block_uuid, Option.get (D.row_ident row)
 
-let add_active_edit ctx row =
-  let block_uuid, ident = row_key ctx row in
-  active_editor := Some (block_uuid, ident, "")
-
-let clear_active_edit ctx row =
+let active_edit ctx row =
   match !active_editor with
-  | Some (buuid, ident, _) when (buuid, ident) = row_key ctx row ->
-      active_editor := None
-  | _ -> ()
+  | Some edit when edit.occurrence = row_key ctx row -> Some edit
+  | _ -> None
 
-let has_active_edit ctx row =
-  match !active_editor with
-  | Some (buuid, ident, _) -> (buuid, ident) = row_key ctx row
-  | None -> false
-
-let edit_buffer ctx row =
-  match !active_editor with
-  | Some (buuid, ident, buf) when (buuid, ident) = row_key ctx row -> buf
-  | _ -> ""
-
-let set_edit_buffer ctx row buf =
-  match !active_editor with
-  | Some (buuid, ident, _) when (buuid, ident) = row_key ctx row ->
-      active_editor := Some (buuid, ident, buf)
-  | _ -> ()
+let set_edit_buffer ctx row draft =
+  active_editor := Some {occurrence = row_key ctx row; draft}
 
 (* commit thunk of the currently open editor — bound inside
    scalar_edit_cell; editor_actions.enter_edit runs it via
@@ -764,40 +745,44 @@ let scalar_edit_cell ?bind_edit ?(register_control = true) ?(bottom_pill = false
     else if List.mem (D.row_type row') ["map"] then D.value_display value
     else D.ref_title value
   in
-  let editing =
-    Signal.state sched
-      ((take_pending_edit ~owner_key:ctx.owner_key ~block_uuid:ctx.block_uuid
-          ~ident ~value_uuid:(D.ref_uuid value)
-        || has_active_edit ctx row)
-       && Editor_state.editing () = None)
-  in
-  let buffer = Signal.state sched (if has_active_edit ctx row then edit_buffer ctx row else initial) in
+  (* Saving the block can remount this cell before the block editor exits. *)
+  let active = active_edit ctx row in
+  let pending = take_pending_edit ~owner_key:ctx.owner_key ~block_uuid:ctx.block_uuid
+      ~ident ~value_uuid:(D.ref_uuid value) in
+  let editing = Signal.state sched
+      (Option.is_some active || (pending && Editor_state.editing () = None)) in
+  let buffer = Signal.state sched (match active with Some edit -> edit.draft | None -> initial) in
   let finish () =
-    clear_active_edit ctx row;
+    if Option.is_some (active_edit ctx row) then active_editor := None;
     Runtime.signal_set editing false
   in
   let cancel () =
     Runtime.signal_set buffer initial;
     finish ()
   in
-  let submit value =
-    if commit_or_cancel ctx row value then (finish (); true)
+  (* Native text fields deliver their value through on_input. The focused
+     element may already have lost its backing field by submit time. *)
+  let submit () =
+    let draft = Runtime.signal_get buffer in
+    (* Native display formatting can round a stored number. Never write an
+       untouched display string back over the original value. *)
+    if (D.row_type row = "number" && draft = initial) || commit_or_cancel ctx row draft
+    then (finish (); true)
     else (S.toast_error (I18n.t "property/invalid-number"); false)
   in
   let commit () =
-    if Runtime.signal_get editing && not (submit (Runtime.signal_get buffer)) then cancel ()
+    if Runtime.signal_get editing && not (submit ()) then cancel ()
   in
   let open_editor ~steal () =
     !close_editor ();
-    add_active_edit ctx row;
+    if steal then !(Editor_state.close_block_editor) ();
     set_edit_buffer ctx row (Runtime.signal_get buffer);
     Runtime.signal_set editing true;
-    close_editor := commit;
-    if steal then !(Editor_state.close_block_editor) ()
+    close_editor := commit
   in
   Option.iter (fun bind -> bind context.Lui_ui.ui_scope (open_editor ~steal:true)) bind_edit;
   if Runtime.signal_get editing then (
-    if not (has_active_edit ctx row) then add_active_edit ctx row;
+    set_edit_buffer ctx row (Runtime.signal_get buffer);
     close_editor := commit);
   let display =
     let on_press _ = open_editor ~steal:true () in
@@ -819,7 +804,7 @@ let scalar_edit_cell ?bind_edit ?(register_control = true) ?(bottom_pill = false
           let field_id = "property-scalar-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid
             ^ "-" ^ ident ^ "-" ^ Properties_popup.next_key () in
           let on_key (ev : Ui_services.ev) =
-            if !live && Runtime.signal_get editing && has_active_edit ctx row
+            if !live && Runtime.signal_get editing && Option.is_some (active_edit ctx row)
                && (ev.key = Some "Escape"
                    || (not table_view && List.mem (D.row_type row) ["number"; "string"]
                        && List.mem ev.key [Some "ArrowUp"; Some "ArrowDown"]))
@@ -833,16 +818,14 @@ let scalar_edit_cell ?bind_edit ?(register_control = true) ?(bottom_pill = false
                   ev.prevent_default ();
                   ev.stop_immediate ();
                   let origin = target.closest "[data-table-keyboard-nav], [data-property-nav]" in
-                  let done_editing =
-                    if ev.key = Some "Escape" && scalar then (cancel (); true)
-                    else submit (target.value ()) in
-                  if done_editing then
-                    if ev.key = Some "Escape" then
-                      Option.iter (fun (el : Ui_services.el) -> el.focus ()) origin
-                    else
-                      ignore (Editor_actions.move_boundary ~horizontal:false
-                        ~up:(ev.key = Some "ArrowUp") ~caret:0
-                        (`Control (ctx.navigation_owner, navigation_id ctx row)))
+                  if ev.key = Some "Escape" then begin
+                    if scalar && (table_view || D.row_type row <> "number") then cancel ()
+                    else commit ();
+                    Option.iter (fun (el : Ui_services.el) -> el.focus ()) origin
+                  end else if submit () then
+                    ignore (Editor_actions.move_boundary ~horizontal:false
+                      ~up:(ev.key = Some "ArrowUp") ~caret:0
+                      (`Control (ctx.navigation_owner, navigation_id ctx row)))
               | _ -> ()
           in
           let off = (Ui_services.get ()).dom.subscribe_window_event "keydown" on_key in
@@ -852,17 +835,15 @@ let scalar_edit_cell ?bind_edit ?(register_control = true) ?(bottom_pill = false
             ~autofocus:true ~submit_on_blur:true
             ~accessibility_identifier:field_id
             ~text:(reactive Fun.id (Signal.value buffer))
-            ~on_input:(fun ev ->
-              match ev with
-              | t ->
-                  Signal.set buffer t;
-                  set_edit_buffer ctx row t)
+            ~on_input:(fun t ->
+              Signal.set buffer t;
+              if Option.is_some (active_edit ctx row) then set_edit_buffer ctx row t)
             ~on_submit:(fun _ ->
               if Runtime.signal_get editing then
                 match Ui_services.dom_active_element () with
                 | Some field when scalar && field.attr "id" = Some field_id ->
                     let origin = field.closest "[data-table-keyboard-nav], [data-property-nav]" in
-                    if submit (field.value ()) then
+                    if submit () then
                       Option.iter (fun (el : Ui_services.el) -> el.focus ()) origin
                 | _ -> commit ())
             [])))
@@ -1077,10 +1058,11 @@ let toggle_checkbox ctx row =
   let checked = match D.row_value row with W.Bool b -> b | _ -> false in
   write_checkbox ctx row (not checked)
 
-let checkbox_view ?(register_control = true) ctx row : t =
+let checkbox_view ~table_view ?(register_control = true) ctx row : t =
   let checked = match D.row_value row with W.Bool b -> b | _ -> false in
   let activate () = toggle_checkbox ctx row in
   value_control ctx row ~enabled:register_control ~activate (Ui_components.checkbox ~checked
+    ?border_color:(if table_view then Some "hsl(var(--muted-foreground))" else None)
     ~label:(D.row_title row) ~data_attrs:["data-table-edit", "true"]
     ~on_toggle:(write_checkbox ctx row)
     [])
@@ -1770,13 +1752,14 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
             ~style_class:"select-item block-tag"
             ~data_attrs:(["data-tag-title",title]
               @ (match D.ref_uuid r with Some uuid -> ["data-tag-uuid",uuid] | None -> []))
-            [Ui_components.tag_link_appearance @@
+            [Ui_components.chrome_button @@
              Ui_components.with_props [Ui_components.Prop.white_space `nowrap] @@
              (link ~style_class:"tag" ~text:("#" ^ title) ~on_press_detail:note_press ~on_press:navigate
               ~data_attrs:(["tabindex","0";"draggable","true";
                 "data-ref",String.lowercase_ascii title] @ uuid_attrs @ menu_attrs) [])]
         else if table_view then
-          link ~style_class:"page-ref" ~text:((if class_p then "#" else "") ^ title)
+          link ~style_class:"page-ref" ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
+            ~text:((if class_p then "#" else "") ^ title)
             ~on_press_detail:note_press ~on_press:navigate ~data_attrs:menu_attrs []
         else
           let chip = Ui_components.button ~variant:`secondary ~size:`sm
@@ -1970,18 +1953,17 @@ let closed_value_view ?(register_control = true) ?(icon_size = 18.) ~positioned 
   let many = D.row_many row in
   let ident = D.row_ident row |> Option.value ~default:"" in
   let empty = D.value_empty_p value in
-  let display = if empty then "" else D.value_display value in
   let anchor_id = "property-closed-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
-  let label = if display = "" then I18n.t "ui/empty" else display in
   let items =
     if many && not empty then
-      List.map (fun item -> closed_value_icon_id item, D.value_display item) (D.value_elems value)
+      List.map (fun item -> closed_value_icon_id item, D.choice_label item) (D.value_elems value)
     else
       let icon_id = match closed_value_icon_id value with
         | None when empty && not table_view ->
             Some (Option.value (closed_value_icon_id (D.row_prop row)) ~default:"line-dashed")
         | id -> id in
-      [icon_id, display] in
+      [icon_id, (if empty then "" else D.choice_label value)] in
+  let label = if empty then I18n.t "ui/empty" else String.concat ", " (List.map snd items) in
   let icons =
     if not positioned || bottom_pill || table_view then None
     else match items with
@@ -2038,7 +2020,7 @@ let closed_value_view ?(register_control = true) ?(icon_size = 18.) ~positioned 
                          match choice_visible c tag_ids exclusions with
                          | false -> None
                          | true -> (
-                             let title = D.ref_title c in
+                             let title = D.choice_label c in
                              match D.entity_id_of c with
                              | Some id ->
                                  Some
@@ -2458,7 +2440,7 @@ let rec view ?bind_edit ?panel_active ?(register_control = true) ?(positioned = 
     many_text_values_view ~register_control ~panel_indent ctx row
   else
     match ty with
-    | "checkbox" -> checkbox_view ~register_control ctx row'
+    | "checkbox" -> checkbox_view ~table_view ~register_control ctx row'
     | "number" ->
         if D.row_many row then many_number_values_view ~register_control ctx row'
         else scalar_edit_cell ?bind_edit ~register_control ~bottom_pill ~table_view ctx row'
@@ -2565,7 +2547,7 @@ and table_many_text_values_view ~compact ctx row : t =
         Editor_actions.exit_edit ~select:false
     | _ ->
         (match !active_editor with
-         | Some (block_uuid, active_ident, _)
+         | Some {occurrence = (_, block_uuid, active_ident); _}
            when block_uuid = ctx.block_uuid && active_ident = ident ->
              (* The modal host consumes the outside press before the scalar
                 input can blur. Closing this popup is the commit boundary. *)

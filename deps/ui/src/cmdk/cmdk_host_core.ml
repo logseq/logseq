@@ -52,6 +52,7 @@ let with_sidebar f =
 
 let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   { Svs.publishing = env.publishing
+  ; breadcrumb_titles = Title_refs.breadcrumb_titles
   ; is_mac = env.is_mac
   ; matches_shortcut = (fun cid ev -> Keymap_data.matches_key cid
         ~key:ev.Svs.key ~meta:ev.meta ~ctrl:ev.ctrl ~shift:ev.shift ~alt:ev.alt)

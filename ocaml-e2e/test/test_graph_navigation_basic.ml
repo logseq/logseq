@@ -232,7 +232,7 @@ let () =
     in
     let* () = Pw.click env ".delete-local-graph-menu-item" in
     let* () =
-      Pw.click env "div[role='alertdialog'] button:text('Confirm')"
+      Pw.click env "div[role='alertdialog'] button:has-text('Delete local graph')"
     in
     let* () = E2e_assert.have_count_l card 0 in
     let* () =

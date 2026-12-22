@@ -458,10 +458,25 @@ let highlight_cm t highlighted =
 
 let close_pv t = set_pv t None
 
-let () = Editor_state.on_edit_exit (fun _uuid ->
+(* The same Escape that leaves a preview block editor must not also
+   dismiss the hover card. Consume the marker from the popover's Escape
+   handler / on_dismiss on that key, then the next Escape can close it. *)
+let preview_edit_exited = ref false
+
+let consume_preview_edit_exit () =
+  let pending = !preview_edit_exited in
+  preview_edit_exited := false;
+  pending
+
+let () = Editor_state.on_edit_exit (fun uuid ->
     match !active with
     | Some t ->
-        update t (fun v -> { v with ac = None; pv = None });
+        let keep_preview =
+          Editor_state.find_in (Editor_state.blocks_in_scope "preview") uuid <> None
+        in
+        if keep_preview then preview_edit_exited := true;
+        update t (fun v ->
+          { v with ac = None; pv = if keep_preview then v.pv else None });
         Outliner_ops.resume_pending_save ()
     | None -> ())
 
@@ -572,22 +587,30 @@ let configured_slash_items () =
   let optional_text = function
     | None | Some Wire.Nil -> None
     | Some (Wire.String text) | Some (Wire.Keyword text) -> Some text
-    | _ -> invalid_arg "Slash command metadata must be text" in
+    | _ -> None
+  in
   match Wire.get (Runtime.model ()).Model.graph_config "commands" with
   | None | Some Wire.Nil -> []
   | Some (Wire.Array rows) ->
-      List.mapi (fun index -> function
-        | Wire.Array (Wire.String label :: output :: rest) when List.length rest <= 3 ->
-            let doc = optional_text (List.nth_opt rest 0) in
-            let icon = match List.nth_opt rest 1 with
-              | Some (Wire.Map _ as options) -> optional_text (Wire.get options "icon")
-              | icon -> optional_text icon in
-            let group = optional_text (List.nth_opt rest 2) in
-            mk_item ~key:("configured:" ^ string_of_int index) ~label ?icon ?group
-              ~desc:(match doc with Some text -> Desc_custom text | None -> Desc_none)
-              (Configured output)
-        | _ -> invalid_arg "Slash command must be [label output doc? icon? group?]") rows
-  | _ -> invalid_arg "Configured commands must be a vector"
+      List.filter_map
+        (fun (index, row) ->
+           match row with
+           | Wire.Array (Wire.String label :: output :: rest)
+             when List.length rest <= 3 ->
+               let doc = optional_text (List.nth_opt rest 0) in
+               let icon =
+                 match List.nth_opt rest 1 with
+                 | Some (Wire.Map _ as options) -> optional_text (Wire.get options "icon")
+                 | icon -> optional_text icon
+               in
+               let group = optional_text (List.nth_opt rest 2) in
+               Some
+                 (mk_item ~key:("configured:" ^ string_of_int index) ~label ?icon ?group
+                    ~desc:(match doc with Some text -> Desc_custom text | None -> Desc_none)
+                    (Configured output))
+           | _ -> None)
+        (List.mapi (fun index row -> index, row) rows)
+  | _ -> []
 
 let slash_value_label translate value =
   let title = Properties_data.ref_title value in
