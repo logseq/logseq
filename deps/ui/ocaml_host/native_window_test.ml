@@ -898,6 +898,9 @@ let () =
       (layout_key S.Kmod.ctrl S.Scancode.z 'w' 'w' = w);
     expect "Dvorak-QWERTY Command+W uses the Command layout"
       (layout_key S.Kmod.gui S.Scancode.z 'z' 'w' = w);
+    expect "Dvorak Control+Option+B keeps the Dvorak letter"
+      (layout_key (S.Kmod.ctrl lor S.Kmod.alt) (S.Scancode.a + 13) 'b' '#'
+       = S.Scancode.a + 1);
     expect "Typing lost its physical key" (layout_key 0 w 'z' 'z' = w);
     expect "SDL3 pointer coordinates lost their fractional precision"
       (match mouse state ~down:true with

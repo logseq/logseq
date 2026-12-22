@@ -108,8 +108,9 @@ let mods_of_keymod km =
       meta = km land Sdl.Kmod.gui <> 0 }
 
 (* AppKit matches Command shortcuts and Cocoa control editing by letter.
-   Use SDL's modifier-aware layout key for native controls and shared
-   shortcuts, keeping DOM code physical. *)
+   Command needs SDL's modifier-aware key for Dvorak-QWERTY Command;
+   Control chords use the unmodified layout key so Option cannot replace
+   the letter Cocoa needs. Keep DOM-style physical input elsewhere. *)
 let layout_scancode ~scancode ~keycode =
   let keycode =
     if keycode >= Char.code 'A' && keycode <= Char.code 'Z'
@@ -120,12 +121,16 @@ let layout_scancode ~scancode ~keycode =
   then Sdl.Scancode.a + keycode - Char.code 'a'
   else scancode
 
-let shortcut_scancode ~mac ~scancode ~modified_keycode ~keymod =
+let shortcut_scancode ~mac ~scancode ~keycode ~modified_keycode ~keymod =
   let primary_chord =
     keymod land Sdl.Kmod.gui <> 0
     || (mac && keymod land Sdl.Kmod.ctrl <> 0)
   in
-  if primary_chord then layout_scancode ~scancode ~keycode:modified_keycode
+  if primary_chord then
+    let keycode =
+      if keymod land Sdl.Kmod.gui <> 0 then modified_keycode else keycode
+    in
+    layout_scancode ~scancode ~keycode
   else scancode
 
 type input_state = { mutable keymod : int; mac : bool }
@@ -148,7 +153,8 @@ let input_of_event state e =
   | Window (Close_requested, _, _) -> Some Quit_input
   | Key_down key ->
     let scancode = shortcut_scancode ~mac:state.mac ~scancode:key.scancode
-        ~modified_keycode:key.modified_keycode ~keymod:key.keymod in
+        ~keycode:key.keycode ~modified_keycode:key.modified_keycode
+        ~keymod:key.keymod in
     Some (Key_down (Input.key_of_sdl_scancode scancode,
                     mods_of_keymod key.keymod, key.repeat))
   | Text_input text ->
