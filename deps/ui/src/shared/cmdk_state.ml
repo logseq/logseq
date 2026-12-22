@@ -1216,10 +1216,12 @@ let refresh ?(clear = true) ?(coalesce = false) st =
         in
         if current () then begin
           let rows = List.filter (keep_cmdk_row v.input) source_rows in
-          if v.filter <> Some G_files then publish rows total [];
+          (* With no nodes a file can still displace Create as the Enter target. *)
+          let wait_for_files = v.filter = Some G_files || (v.filter = None && rows = []) in
+          if not wait_for_files then publish rows total [];
           if v.filter = None || v.filter = Some G_files then
             ignore (let* items = files in
-                    if items <> [] || v.filter = Some G_files then publish rows total items;
+                    if items <> [] || wait_for_files then publish rows total items;
                     Ui_task.resolve ())
         end;
         Ui_task.resolve ()
