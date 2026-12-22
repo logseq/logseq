@@ -238,6 +238,7 @@
     :current-client-f current-client
     :broadcast-rtc-state!-f broadcast-rtc-state!
     :fail-fast-f fail-fast})
+  (sync-apply/resume-journal-downloads! repo client)
   (log/info :db-sync/handle-hello
             {:empty-inflight? (empty? @(:inflight client))
              :online? (worker-state/online?)

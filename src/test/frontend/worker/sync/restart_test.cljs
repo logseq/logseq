@@ -1,5 +1,6 @@
 (ns frontend.worker.sync.restart-test
   (:require [cljs.test :refer [async deftest is]]
+            [datascript.core :as d]
             [frontend.worker.platform :as platform]
             [frontend.worker.shared-service :as shared-service]
             [frontend.worker.state :as worker-state]
@@ -279,15 +280,21 @@
                (p/catch (fn [e] (is false (str e))))
                (p/finally (fn [] (set! js/fetch original-fetch) (done)))))))
 
+(defn- title-fixture [n]
+  (let [conn (d/create-conn {})
+        items (mapv (fn [i]
+                      [:db/add i large-title/large-title-object-attr
+                       (large-title/large-title-object (str i) "txt")])
+                    (range 1 (inc n)))]
+    (d/transact! conn items)
+    [conn items]))
+
 (deftest denied-large-title-batch-stops-before-requesting-every-file
   (async done
          (let [requests (atom 0)
-               items (mapv (fn [i]
-                             [:db/add i large-title/large-title-object-attr
-                              (large-title/large-title-object (str i) "txt")])
-                           (range 1 81))]
+               [conn items] (title-fixture 80)]
            (-> (large-title/rehydrate-large-titles!
-                "repo" {:graph-id "denied-titles" :conn (atom {}) :tx-data items
+                "repo" {:graph-id "denied-titles" :conn conn :tx-data items
                         :graph-e2ee?-f (constantly false)
                         :download-fn (fn [& _]
                                        (swap! requests inc)
@@ -301,13 +308,10 @@
 (deftest missing-large-title-does-not-block-later-batches
   (async done
          (let [written (atom [])
-               items (mapv (fn [i]
-                             [:db/add i large-title/large-title-object-attr
-                              (large-title/large-title-object (str i) "txt")])
-                           (range 1 12))]
+               [conn items] (title-fixture 11)]
            (-> (p/with-redefs [ldb/transact! (fn [_ [[_ eid]] _] (swap! written conj eid))]
                  (large-title/rehydrate-large-titles!
-                  "repo" {:graph-id "missing-title" :conn (atom {}) :tx-data items
+                  "repo" {:graph-id "missing-title" :conn conn :tx-data items
                           :graph-e2ee?-f (constantly false)
                           :download-fn (fn [_ _ obj _]
                                          (if (= "1" (:asset-uuid obj))
@@ -317,4 +321,28 @@
                (p/catch (fn [e]
                           (is (= 404 (:status (ex-data e))))
                           (is (= (set (range 2 12)) (set @written)))))
+               (p/finally done)))))
+
+(deftest rehydration-preserves-local-edits-and-replaced-references
+  (async done
+         (let [[conn items] (title-fixture 4)
+               calls (atom [])]
+           (d/transact! conn [[:db/add 1 :block/title "already restored"]])
+           (-> (p/with-redefs [ldb/transact! (fn [c tx _] (d/transact! c tx))]
+                 (large-title/rehydrate-large-titles!
+                  "repo" {:graph-id "edits" :conn conn :tx-data items
+                          :graph-e2ee?-f (constantly false)
+                          :download-fn (fn [_ _ obj _]
+                                         (swap! calls conj (:asset-uuid obj))
+                                         (case (:asset-uuid obj)
+                                           "2" (d/transact! conn [[:db/add 2 :block/title "edited"]])
+                                           "3" (d/transact! conn [[:db/add 3 large-title/large-title-object-attr
+                                                                   (large-title/large-title-object "new" "txt")]])
+                                           nil)
+                                         (p/resolved "downloaded"))}))
+               (p/then (fn [_]
+                         (is (= ["2" "3" "4"] @calls))
+                         (is (= ["already restored" "edited" nil "downloaded"]
+                                (mapv #(:block/title (d/entity @conn %)) (range 1 5))))))
+               (p/catch (fn [e] (is false (str e))))
                (p/finally done)))))

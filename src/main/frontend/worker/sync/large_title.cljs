@@ -162,6 +162,11 @@
           (p/recur (rest batches) (into results downloaded)))
         (if-let [error @failure] (throw error) results)))))
 
+(defn- title-placeholder? [db eid obj]
+  (let [block (d/entity db eid)]
+    (and (= obj (get block large-title-object-attr))
+         (or (nil? (:block/title block)) (= "" (:block/title block))))))
+
 (defn rehydrate-large-titles!
   [repo {:keys [graph-id
                 download-fn
@@ -203,12 +208,17 @@
                (when-not eid
                  (fail-fast-f :db-sync/large-title-entity-missing
                                {:repo repo :e e :obj obj}))
-               (p/let [title (download-fn repo graph-id* obj aes-key*)]
-                 (ldb/transact! conn*
-                                [[:db/add eid :block/title title]]
-                                {:rtc-tx? true
-                                 :persist-op? false
-                                 :op :large-title-rehydrate}))))
+               (if-not (title-placeholder? @conn* eid obj)
+                 (p/resolved nil)
+                 (p/let [title (download-fn repo graph-id* obj aes-key*)]
+                   ;; Edits, newer journal rows or a graph switch can win the race.
+                   (when (and (or conn (identical? conn* (get-conn-f repo)))
+                              (title-placeholder? @conn* eid obj))
+                     (ldb/transact! conn*
+                                    [[:db/add eid :block/title title]]
+                                    {:rtc-tx? true
+                                     :persist-op? false
+                                     :op :large-title-rehydrate}))))))
            items))))))
 
 (defn offload-large-titles-in-datoms-batch

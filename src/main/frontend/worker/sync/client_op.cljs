@@ -290,6 +290,24 @@
     (sqlite-run! store "delete from sync_meta where key = ? and value = ?"
                  [pending-snapshot-assets-key graph-id])))
 
+(defn- journal-download-key [graph-id kind]
+  (str "pending-journal-" kind "-" graph-id))
+
+;; The graph already stores the title references and asset metadata. A new
+;; failure during a recovery scan must survive completion of the older scan.
+(defn mark-journal-download-pending! [repo graph-id kind]
+  (when-let [store (sqlite-store-or-throw repo)]
+    (sqlite-set-meta! store (journal-download-key graph-id kind) (random-uuid))))
+
+(defn pending-journal-download [repo graph-id kind]
+  (when-let [store (sqlite-store-or-throw repo)]
+    (sqlite-get-meta store (journal-download-key graph-id kind))))
+
+(defn clear-journal-download! [repo graph-id kind marker]
+  (when-let [store (sqlite-store-or-throw repo)]
+    (sqlite-run! store "delete from sync_meta where key = ? and value = ?"
+                 [(journal-download-key graph-id kind) marker])))
+
 (defn get-local-tx
   [repo]
   (when-let [store (sqlite-store-or-throw repo)]
