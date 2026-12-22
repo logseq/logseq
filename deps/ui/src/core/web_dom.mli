@@ -323,7 +323,7 @@ val u8_of_buffer : Js.arrayBuffer -> string
 val u8_to_bytes : Js.Typed_array.Uint8Array.t -> bytes
 val binary_to_u8 : string -> Js.Typed_array.Uint8Array.t
 type js_stream
-val inflate_raw : string -> string Js.Promise.t
+val inflate_raw : expected_size:int -> string -> string Js.Promise.t
 val download_binary : filename:string -> mime:string -> string -> unit
 val download_text : filename:string -> mime:string -> string -> unit
 type dir_handle

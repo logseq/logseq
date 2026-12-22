@@ -193,13 +193,21 @@ let () =
       let children block = Option.get (Api.get_list block "children") in
       let* contacts = tree "Contacts" in
       let* roadmap = tree "Roadmap 1.2" in
-      Fest.equal (Array.length planning) 4 Fest.expect;
+      Fest.equal (Array.length planning) 5 Fest.expect;
       Fest.equal (content planning.(1)) {js|Launch 中😀|js} Fest.expect;
       Fest.deep_equal (Array.map content (children planning.(1))) [|"Set the date"|] Fest.expect;
       Fest.equal (content planning.(2)) "[[Roadmap 1.2]]" Fest.expect;
       Fest.equal (content roadmap.(1)) "Milestones" Fest.expect;
       let refs = Option.get (Api.get_list planning.(3) "refs") in
       Fest.equal (Api.get_string refs.(0) ":logseq.property.asset/type") (Some "png") Fest.expect;
+      let files = Option.get (Api.get_list planning.(4) "refs") in
+      Fest.equal (Api.get_string files.(0) ":logseq.property.asset/type") (Some "csv") Fest.expect;
+      let* first = tree {js|Équipe|js} in
+      let* second = tree {js|équipe (2)|js} in
+      let* ideas = tree "Ideas" in
+      Fest.deep_equal (Array.map content first) [|"First"|] Fest.expect;
+      Fest.deep_equal (Array.map content second) [|"Second"|] Fest.expect;
+      Fest.deep_equal (Array.map content ideas) [|"Name";"Date"|] Fest.expect;
       Fest.equal (content contacts.(0)) "Ada" Fest.expect;
       Fest.deep_equal (Array.map content (children contacts.(0)))
         [|"Office: London, UK"; "Notes: Uses \"quotes\"\nSecond line"|] Fest.expect;

@@ -238,9 +238,6 @@ let decode_u8_js : Js.Typed_array.Uint8Array.t -> string Js.Promise.t =
   [%mel.raw
     "async function (u8) { return new TextDecoder().decode(u8) }"]
 
-let inflate_raw_js (data : string) : string Js.Promise.t =
-  Web_dom.inflate_raw data
-
 let picker_create_opts = Js.Json.object_ (Js.Dict.fromList [ ("create", Js.Json.boolean true) ])
 
 let picker_rw_opts =
@@ -730,13 +727,7 @@ let files : Ui_services.files =
   ; download_binary =
       (fun ~filename ~mime data ->
         Web_dom.download_binary ~filename ~mime data)
-  ; inflate_raw = (fun ~expected_size data ->
-      task_of
-        (Js.Promise.then_ (fun inflated ->
-           if String.length inflated <> expected_size then
-             Js.Promise.reject (Failure "Unexpected inflated ZIP entry size")
-           else Js.Promise.resolve inflated)
-          (inflate_raw_js data)))
+  ; inflate_raw = (fun ~expected_size data -> task_of (Web_dom.inflate_raw ~expected_size data))
   ; dir_picker_supported
   ; show_dir_picker =
       (fun () ->

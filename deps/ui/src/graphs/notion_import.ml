@@ -6,15 +6,15 @@ type destination = Page of string | Asset of string
    that suffix so ordinary numbers and whitespace inside titles survive. *)
 let page_title path =
   let name = Filename.remove_extension (Filename.basename path) in
-  let stem = match String.rindex_opt name ' ' with
+  let stem, identified = match String.rindex_opt name ' ' with
     | Some i when i > 0 && String.length name - i = 33 &&
         String.for_all (function '0'..'9' | 'A'..'F' | 'a'..'f' -> true | _ -> false)
-          (String.sub name (i + 1) 32) -> String.sub name 0 i
-    | _ -> name
+          (String.sub name (i + 1) 32) -> String.sub name 0 i, true
+    | _ -> name, false
   in
   match String.trim stem with
   | "" | "." | ".." -> invalid_arg "Empty Notion title"
-  | title -> title
+  | title -> title, identified
 
 let relative_path from target =
   let parent = Filename.dirname from in
@@ -109,23 +109,30 @@ let files ~read archive =
   let next_suffix = Hashtbl.create 32 in
   let rec unique stem number =
     let title = if number = 1 then stem else Printf.sprintf "%s (%d)" stem number in
-    let key = String.lowercase_ascii title in
+    let key = Sdk_util.page_name_sanity_lc title in
     if Hashtbl.mem titles key then unique stem (number + 1)
     else begin
       Hashtbl.add titles key ();
-      Hashtbl.replace next_suffix (String.lowercase_ascii stem) (number + 1);
+      Hashtbl.replace next_suffix (Sdk_util.page_name_sanity_lc stem) (number + 1);
       title
     end
   in
   List.iteri (fun i (entry : Zip.zip_entry) ->
       let path = entry.e_name in
       if Hashtbl.mem destinations path then invalid_arg "Duplicate ZIP entry";
-      let dest = match String.lowercase_ascii (Filename.extension path) with
-        | ".md" | ".csv" -> let stem = page_title path in
-            let number = Option.value (Hashtbl.find_opt next_suffix (String.lowercase_ascii stem))
-                ~default:1 in
-            Page (unique stem number)
-        | ext -> Asset (Printf.sprintf "notion-%d%s" (i + 1) ext)
+      let ext = String.lowercase_ascii (Filename.extension path) in
+      let asset () = Asset (Printf.sprintf "notion-%d%s" (i + 1) ext) in
+      let dest = match ext with
+        | ".md" | ".csv" ->
+            let stem, identified = page_title path in
+            (* Uploaded text files in a page folder lack Notion's page id.
+               Keep their original bytes, including non-UTF-8 attachments. *)
+            if not identified && String.contains path '/' then asset ()
+            else
+              let number = Option.value
+                  (Hashtbl.find_opt next_suffix (Sdk_util.page_name_sanity_lc stem)) ~default:1 in
+              Page (unique stem number)
+        | _ -> asset ()
       in
       Hashtbl.add destinations path dest) entries;
   if Hashtbl.length titles = 0 then invalid_arg "No Markdown or CSV pages";

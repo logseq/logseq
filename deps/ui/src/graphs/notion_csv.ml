@@ -55,4 +55,6 @@ let to_markdown source =
     end
   in
   records offset;
+  if Buffer.length out = 0 then
+    List.iter (fun name -> Printf.bprintf out "- %s\n" (clean "  " name)) headers;
   Buffer.contents out
