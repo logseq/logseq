@@ -1387,6 +1387,15 @@ let test_import_empty_journal_file () =
   check_valid "Empty imported files do not transact nil block refs"
     (Datascript.db conn)
 
+let test_import_empty_page_file_creates_page () =
+  let file = write_temp_graph_file "pages/empty.md" "" in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  check_some "Empty page file creates its page" (find_page db "empty") "";
+  check_valid "Imported empty page graph validates" db
+
 let test_import_unicode_only_tags_convert_to_distinct_classes () =
   let file =
     write_temp_graph_file "pages/tags.md"
@@ -5560,6 +5569,7 @@ let cases : unit Alcotest.test_case list =
     tc "import-org-page-title-when-property-appears-in-middle"
       test_import_org_page_title_when_property_appears_in_middle;
     tc "import-empty-journal-file" test_import_empty_journal_file;
+    tc "import-empty-page-file-creates-page" test_import_empty_page_file_creates_page;
     tc "import-unicode-only-tags-convert-to-distinct-classes"
       test_import_unicode_only_tags_convert_to_distinct_classes;
     tc "import-repeated-deadline-and-scheduled"
