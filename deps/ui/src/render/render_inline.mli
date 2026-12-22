@@ -159,6 +159,7 @@ type phrasing =
   | Styled of string * int * phrasing list
   | Inline_style of string * int * phrasing list
 val display_math_prose_attr : string
+val image_backdrop : string
 val media_preview_dimensions : Js.String.t -> (int * int) option
 val parse :
   ?refs:string list ->
