@@ -106,7 +106,7 @@ let home_item (ms : Model.t Signal.signal) : t =
 let back_and_forward ms =
   let st = Layout_state.ensure ms in
   let layout = Signal.value st.layout in
-  row ~key:"nav-hist" ~cross:`center
+  row ~key:"nav-hist" ~cross:`center ~transition:"layout 300ms ease-in-out"
     [ icon_btn ~key:"nav-back" ~acc:"nav-back" ~icon_name:"arrow-left"
         ~style_class:"navigation nav-left"
         ~shortcut_id:"go/backward"
