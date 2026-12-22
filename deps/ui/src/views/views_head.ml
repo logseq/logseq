@@ -103,7 +103,7 @@ let tab_gestures context inst =
   let pointer = Drag_drop.Pointer.create () in
   let drag = ref None in
   let preview = Signal.state context.Lui_ui.ui_scheduler None in
-  let publish p = if Signal.get_state preview <> p then Signal.set preview p in
+  let publish p = if Runtime.signal_get preview <> p then Runtime.signal_set preview p in
   let clear () =
     Option.iter (fun d -> Signal.dispose_scope d.scope) !drag;
     drag := None;
@@ -166,14 +166,19 @@ let view_tab_menu inst (v : Wr.view_ent) anchor =
   let views = (V.get inst).V.views in
   let index = Option.get (List.find_index (fun x -> x.Wr.vu = v.Wr.vu) views) in
   let last = List.length views - 1 in
-  let move key to_index =
-    P.MItem (I.t key, fun () -> (V.ops ()).V.o_move_view inst v.Wr.vu to_index) in
+  let move label step =
+    P.MItem (label, fun () ->
+      let current = (V.get inst).V.views in
+      match List.find_index (fun x -> x.Wr.vu = v.Wr.vu) current with
+      | Some i when i + step >= 0 && i + step < List.length current ->
+          (V.ops ()).V.o_move_view inst v.Wr.vu (i + step)
+      | _ -> ()) in
   P.show_menu ~anchor
     ((* cljs Rename is a dropdown-menu-sub with an inline block-container
         editor, not a flat item *)
      P.MSub ((I.t "view/rename"), [ P.MCustom (I.t "view/rename", (V.ops ()).V.o_rename_box inst v) ])
-     :: (if index > 0 then [ move "view/move-left" (index - 1) ] else [])
-     @ (if index < last then [ move "view/move-right" (index + 1) ] else [])
+     :: (if index > 0 then [ move (I18n.t "view/move-left") (-1) ] else [])
+     @ (if index < last then [ move (I18n.t "view/move-right") 1 ] else [])
      @ (* cljs only offers Delete when >1 view exists *)
        (if last > 0 then
           [ P.MItem
@@ -282,8 +287,7 @@ let view_tab inst gestures (v_sig : Wr.view_ent Signal.signal) : t =
                       isig))
               []) ])))
   in
-  Ui_components.with_props [ Ui_components.Prop.position `relative ]
-    (row ~cross:`center [ button ])
+  Ui_components.with_props [ Ui_components.Prop.position `relative ] button
   |> Tab_reorder.motion index_sig gestures.preview)
 
 (* .views > tabs + .ls-add-view — the button rides the same

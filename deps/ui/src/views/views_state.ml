@@ -790,10 +790,8 @@ let persist_group_sort_by_ident inst ident after =
         | Some id when current () -> Views_db.set_view_property ~current view prop (W.Int id) after
         | _ -> ())
 
-(* Where a moved view block goes. Views of every owner and feature share
-   the views page, so the block is placed relative to its own strip: after
-   the view that precedes it there, or first on the page. *)
-type view_placement = First | After of string
+(* Several strips share one page. Anchor each move to a tab in the same strip. *)
+type view_placement = Before of string | After of string
 
 (* The strip order after moving the view to [to_index], and where its block
    goes. None when the view is gone or already there. *)
@@ -806,7 +804,7 @@ let move_view (views : Views_wire.view_ent list) ~uuid ~to_index =
       let others = List.filter (fun v -> v.Views_wire.vu <> uuid) views in
       let order = List.take to_index others @ (moved :: List.drop to_index others) in
       let placement =
-        if to_index = 0 then First
+        if to_index = 0 then Before (List.hd others).Views_wire.vu
         else After (List.nth others (to_index - 1)).Views_wire.vu in
       Some (order, placement)
   | _ -> None

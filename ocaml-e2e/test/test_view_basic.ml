@@ -765,7 +765,11 @@ let () =
         {|(() => {
           const tabs = document.querySelector('.ls-view-head-left');
           const filter = document.querySelector('.ls-view-head button[aria-label="Filter"]');
-          return tabs.scrollWidth > tabs.clientWidth && filter.getBoundingClientRect().right <= innerWidth;
+          const selected = tabs.querySelector('.ls-view-tab[aria-pressed=true]');
+          const other = tabs.querySelector('.ls-view-tab[aria-pressed=false]');
+          return tabs.scrollWidth > tabs.clientWidth && filter.getBoundingClientRect().right <= innerWidth
+            && getComputedStyle(selected).touchAction === 'pan-y pinch-zoom'
+            && getComputedStyle(other).touchAction === 'auto';
         })()|} in
       Fixtures.validate_graph env))
 
@@ -847,6 +851,35 @@ let () =
       Fixtures.validate_graph env))
 
 let () =
+  Fest.Promise.test "view-tab-drag-previews-and-persists" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let* _ = Api.ls_api_call env "app.pushState" [|Api.str "all-pages"; Api.obj []|] in
+      let* () = Pw.click env ".views .ls-add-view" in
+      let* _ = E2e_assert.is_visible env ".block-title-wrap input:focus" in
+      let* () = Util.press_seq env "Projects" in
+      let* () = Keyboard.enter env in
+      let tab = Pw.q env ".views > button[aria-label='Projects']" in
+      let* _ = E2e_assert.is_visible_l tab in
+      let* _ = Playwright.wait_for_function_value page
+        {|!document.querySelector('.views').getAnimations({subtree:true}).length|} in
+      let* x, y = Pw.bounding_xy_l tab in
+      let* left, _ = Pw.bounding_xy_l (Pw.q env ".views > button:first-child") in
+      let mouse = Playwright.page_mouse page in
+      let* () = Playwright.mouse_move mouse (x +. 30.) (y +. 12.) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_move mouse (x +. 15.) (y +. 12.) in
+      let* _ = Playwright.wait_for_function_value page
+        {|Math.abs(parseFloat(getComputedStyle(document.querySelector('.views [aria-label="Projects"]')).left) + 15) < 1|} in
+      let* () = Playwright.mouse_move mouse left (y +. 12.) in
+      let* () = Playwright.mouse_up mouse in
+      let first = ".views > button:first-child[aria-label='Projects'][aria-pressed=true]" in
+      let* _ = E2e_assert.is_visible env first in
+      let* () = Pw.refresh env in
+      let* _ = E2e_assert.is_visible env first in
+      Fixtures.validate_graph env))
+
+let () =
   Fest.Promise.test "view-lifecycle-and-display-type-persistence-test"
     (fun () ->
     let* env = env in
@@ -868,6 +901,8 @@ let () =
         (has_text env object_title ".ls-view-body")
     in
     let* () = Pw.click env ".views button.ls-add-view" in
+    let* _ = E2e_assert.is_visible env ".block-title-wrap input:focus" in
+    let* () = Keyboard.esc env in
     let* () =
       Pw.click_l (has_text env "New view" ".views > button")
     in

@@ -286,7 +286,7 @@ val persist_display_type :
 val persist_group_desc : inst -> bool -> unit
 val persist_group_sort_by_ident :
   inst -> string option -> (unit -> unit) -> unit
-type view_placement = First | After of string
+type view_placement = Before of string | After of string
 val move_view :
   Views_wire.view_ent list ->
   uuid:string ->
