@@ -810,9 +810,10 @@ let block_area ~scope ~uuid ~guide : t =
               ] in
             if d.rows <> [] || can_toggle then panel
             else
-              if_ ~test:(reactive (fun editing ->
-                Option.is_some (active_hidden_row ctx editing d))
-                (Editor_state.editing_target_sig ()))
+              if_ ~test:(reactive (fun _version editing ->
+                S.hidden_row_visible ctx.owner_key
+                || Option.is_some (active_hidden_row ctx editing d))
+                (S.hidden_rows_signal context) (Editor_state.editing_target_sig ()))
                 panel)
        (Signal.value st)))
 
