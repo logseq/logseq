@@ -332,7 +332,8 @@ let apply_cocoa_editing_key ~conduit (kev : Edit_model.key_event)
           | Lui_text_editing.Insert_newline_after_caret ->
               let inserted = Edit_model.insert_text m "\n" in
               Edit_model.move inserted Edit_model.Left ~extend:false
-          | Lui_text_editing.Yank -> Edit_model.insert_text m !kill_ring
+          | Lui_text_editing.Yank ->
+              if !kill_ring = "" then m else Edit_model.insert_text m !kill_ring
           | Lui_text_editing.Center_selection -> m
         in
         Some result
