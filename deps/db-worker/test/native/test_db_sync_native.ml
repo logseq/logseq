@@ -18325,6 +18325,97 @@ let test_bootstrap_seed_and_intent_commit_together () =
           check "retrying graph creation enqueues exactly one bootstrap transaction"
             (List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 1)))
 
+let test_deleted_graph_creation ?(manual_retry = false) ~mode () =
+  with_cloud_bootstrap_repo (fun repo ->
+      wire_no_e2ee ();
+      let base = "https://sync.example.test" in
+      let empty = mode = Sync_client_op.Empty_graph in
+      Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String base ]);
+      Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
+      Sync_deps.preflight_upload_e2ee := Some (fun _ _ -> Db_worker_effect.pure ());
+      let owner = "test-user" and creation_id = String.make 32 'a' in
+      let graph_id = await_task (Sync_upload.graph_id_from_creation ~mode ~owner ~creation_id) in
+      let page_id = fresh_uuid () and pending = ref [] and posts = ref [] in
+      Sync_deps.fetch_json := Some
+        (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
+           if not (Sync_transport.ends_with url "/graphs") then
+             Db_worker_effect.pure (wire_map [ "ok", Wire.Bool true; "count", Wire.Int 1 ])
+           else if meth = "GET" then Db_worker_effect.pure (wire_map [ "graphs", Wire.Array [] ])
+           else
+             let request = Json_codec.parse (Option.get body) in
+             check "the replacement keeps the original publication mode"
+               (Wire.get "graph-ready-for-use?" request = Some (Wire.Bool empty));
+             let id = match Wire.get "creation-id" request with
+               | Some (Wire.String id) -> id | _ -> failwith "missing creation id" in
+             posts := id :: !posts;
+             if manual_retry && !posts = [ creation_id ] then
+               Db_worker_effect.error (Failure "Temporary network failure")
+             else if id = creation_id then
+               Db_worker_effect.error (Sync_util.ex_info "db-sync request failed"
+                 [ Wire.keyword "status", Wire.Int 410
+                 ; Wire.keyword "body", wire_map [ "error", Wire.String "graph deleted" ] ])
+             else if empty && List.length !posts = 2 then
+               Db_worker_effect.error (Failure "Lost response for the replacement graph")
+             else
+               let id = await_task (Sync_upload.graph_id_from_creation ~mode ~owner ~creation_id:id) in
+               Db_worker_effect.pure (wire_map [ "graph-id", Wire.String id; "graph-e2ee?", Wire.Bool false
+                                              ; "graph-ready-for-use?", Wire.Bool empty ]));
+      with_open_cloud_bootstrap_repo repo [ "creating-remote-graph?", Wire.Bool empty ] (fun display ->
+          let bootstrap = Sync_client_op.get_pending_local_tx_ids repo () in
+          if empty then check "the graph bootstrap is queued before editing" (bootstrap <> []);
+          (* Device A was interrupted before committing the local attachment.
+             Device B has since deleted the graph. *)
+          Sync_client_op.reserve_graph_creation repo ~graph_id
+            { creation_id; owner; base; mode; e2ee = false };
+          if not empty then Sync_upload.set_graph_sync_metadata repo graph_id false;
+          page_create display "Edit before deletion was discovered" ~uuid:page_id ();
+          pending := Sync_client_op.get_pending_local_tx_ids repo ();
+          check "the offline edit is queued alongside the original bootstrap"
+            (List.length !pending > List.length bootstrap
+             && List.for_all (fun id -> List.mem id !pending) bootstrap);
+          let client = mk_client ~repo ~graph_id:(Some graph_id) () in
+          Sync_state.db_sync_client := Some client;
+          let original = !Sync_client.websocket_connect_fn and opened = ref false in
+          Fun.protect (fun () ->
+              Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:_ ->
+                  opened := true; Db_worker_effect.error (Failure "unexpected websocket"));
+              ignore (await_task (Sync_client.connect repo client "wss://sync.test/graph" None));
+              check "RTC tried the original reservation once" (!posts = [ creation_id ]);
+              if manual_retry then begin
+                check "a temporary error schedules RTC recovery" (Option.is_some !(client.reconnect).timer);
+                let error = await_error (Sync_client.upload_graph ~graph_e2ee:false repo) in
+                check "a manual retry receives the deletion"
+                  (Wire.get "status" (Sync_util.ex_data error) = Some (Wire.Int 410)
+                   && !posts = [ creation_id; creation_id ])
+              end;
+              check "a deleted graph never opens or schedules a socket"
+                (not !opened && !(client.reconnect).timer = None && !Sync_state.db_sync_client = None))
+            ~finally:(fun () -> Sync_client.websocket_connect_fn := original; Sync_client.stop_current ()));
+      with_open_cloud_bootstrap_repo repo [] (fun _ ->
+          check "restart does not revive the deleted identity"
+            (await_task (Sync_client.resolve_start_graph_id repo) = None
+             && Sync_util.get_graph_id repo = None);
+          let attempts = !posts in
+          check "automatic resume cannot create a replacement"
+            (not (await_task (Sync_upload.resume_graph_setup repo ~graph_id ~is_current:(fun () -> true)))
+             && !posts = attempts);
+          check "the outbox survives deletion" (Sync_client_op.get_pending_local_tx_ids repo () = !pending);
+          let upload () = Sync_client.upload_graph ~graph_e2ee:false repo in
+          if empty then ignore (await_error (upload ()));
+          let result = await_task (upload ()) in
+          let replacement = List.hd !posts in
+          let expected_posts = if empty then replacement :: replacement :: attempts
+            else replacement :: attempts in
+          let fresh_id = await_task (Sync_upload.graph_id_from_creation ~mode ~owner ~creation_id:replacement) in
+          check "explicit upload uses one fresh identity across retries"
+            (replacement <> creation_id && !posts = expected_posts
+             && Wire.get "graph-id" result = Some (Wire.String fresh_id));
+          let display = Option.get (Worker_state.datascript_conn repo) in
+          check "the edit survives reattachment"
+            (Option.is_some (ent_by_block_uuid (Conn.db display) page_id));
+          if empty then check "the empty graph still has its pending journal"
+            (Sync_client_op.get_pending_local_tx_ids repo () = !pending)))
+
 let test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -18384,8 +18475,16 @@ let test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect () =
                     let graph_id = Option.get !server_id in
                     check "RTC resolves the persisted empty graph reservation"
                       (await_task (Sync_client.resolve_start_graph_id test_repo) = !server_id);
-                    check "RTC recovers the empty graph before opening a socket"
-                      (await_task (Sync_upload.resume_graph_setup test_repo ~graph_id ~is_current:(fun () -> true)))
+                    let original = !Sync_client.websocket_connect_fn and attached = ref None in
+                    Fun.protect (fun () ->
+                        Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:_ ->
+                            attached := Sync_util.get_graph_id test_repo;
+                            fst (Db_worker_effect.wait ()));
+                        let client = mk_client ~graph_id:(Some graph_id) () in
+                        ignore (Sync_client.connect test_repo client "wss://sync.test/graph" None);
+                        check "RTC recovers the empty graph before opening a socket"
+                          (!attached = Some graph_id && !(client.reconnect).timer = None))
+                      ~finally:(fun () -> Sync_client.websocket_connect_fn := original)
                   end else
                     check "an explicit create retry confirms the reserved graph"
                       (Wire.get "graph-id" (await_task (create ())) =
@@ -18675,7 +18774,7 @@ let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) (
                   let pending = Option.get (Sync_client_op.snapshot_publication test_repo) in
                   let receipt = match pending.phase with
                     | Finalizing final -> final.receipt
-                    | Creating _ | Staging _ -> failwith "snapshot did not reach finalization" in
+                    | Creating _ | Deleted _ | Staging _ -> failwith "snapshot did not reach finalization" in
                   check "an unconfirmed snapshot has no published journal generation"
                     (Sync_client_op.journal_generation test_repo <> receipt);
                   check "captured edit stays in local history while the receipt is unknown"
@@ -19985,6 +20084,12 @@ let () =
             (test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach:false)
         ; Alcotest.test_case "reopen finishes attaching a reserved graph after a local write failure" `Quick
             (test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach:true)
+        ; Alcotest.test_case "RTC stops after another device deletes an empty graph" `Quick
+            (test_deleted_graph_creation ~mode:Empty_graph)
+        ; Alcotest.test_case "RTC stops after another device deletes a partially attached snapshot" `Quick
+            (test_deleted_graph_creation ~mode:Snapshot)
+        ; Alcotest.test_case "manual create retry cancels RTC backoff after remote deletion" `Quick
+            (test_deleted_graph_creation ~manual_retry:true ~mode:Snapshot)
         ; Alcotest.test_case "RTC start does not identify a graph by name" `Quick
             test_sync_start_ignores_a_remote_graph_with_the_same_name
         ; Alcotest.test_case "reopen resumes an empty cloud graph after losing its creation response" `Quick

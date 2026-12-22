@@ -1,5 +1,6 @@
 (ns logseq.db-sync.index-test
-  (:require [cljs.test :refer [async deftest is]]
+  (:require ["fs" :as fs]
+            [cljs.test :refer [async deftest is]]
             [clojure.string :as string]
             [logseq.db-sync.common :as common]
             [logseq.db-sync.index :as index]
@@ -99,6 +100,46 @@
                      :graph-e2ee? false :graph-ready-for-use? false}]
                    (mapv #(select-keys % [:graph-id :graph-name :role :graph-e2ee? :graph-ready-for-use?]) graphs)))
             (is (empty? unrelated)))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn [] (.close raw) (done)))))))
+
+(deftest d1-deleted-graph-reservations-outlive-asset-cleanup-test
+  (async done
+    (let [raw (new node-storage/sqlite ":memory:" nil)
+          migrate! (fn [name] (.exec raw (fs/readFileSync (str "worker/migrations/" name) "utf8")))
+          ;; Run the worker batch path against the migrated schema.
+          db #js {:prepare (fn [sql] (.prepare raw sql))
+                  :batch (fn [statements]
+                           ((.transaction raw
+                              (fn []
+                                (.map statements
+                                      (fn [^js stmt]
+                                        (if (.-reader stmt)
+                                          #js {:results (.all stmt)}
+                                          (.run stmt))))))))}
+          create! (fn [id] (index/<create-graph! db id "Graph" "owner" "65" false true))]
+      (-> (p/let [_ (doseq [name ["0001_init.sql" "0002_add_graph_e2ee.sql"
+                                   "0004_add_graph_ready_for_use.sql" "0011_graph_asset_cleanup.sql"]]
+                      (migrate! name))
+                  _ (.exec raw "insert into graphs (graph_id) values ('gone'), ('live');
+                                delete from graphs;
+                                insert into graphs (graph_id) values ('live');")
+                  _ (migrate! "0012_graph_tombstones.sql")
+                  queued (.all (.prepare raw "select graph_id from graph_asset_cleanup"))
+                  ;; An older worker does not check tombstones before inserting.
+                  legacy-insert (.run (.prepare raw "insert into graphs (graph_id) select 'gone' where true
+                                                     on conflict(graph_id) do nothing"))
+                  created (create! "new")
+                  retry (create! "new")
+                  _ (.exec raw "delete from graphs where graph_id = 'new'; delete from graph_asset_cleanup;")
+                  old-retry (create! "gone")
+                  new-retry (create! "new")
+                  fresh (create! "replacement")
+                  stale (create! "new")]
+            (is (zero? (.-changes legacy-insert)))
+            (is (= ["gone"] (mapv #(aget % "graph_id") queued)))
+            (is (= [true true :deleted :deleted true :deleted]
+                   [created retry old-retry new-retry fresh stale])))
           (p/catch (fn [error] (is false (str error))))
           (p/finally (fn [] (.close raw) (done)))))))
 

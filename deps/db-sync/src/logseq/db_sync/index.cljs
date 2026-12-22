@@ -156,6 +156,20 @@
                         "created_at INTEGER,"
                         "updated_at INTEGER"
                         ");"))
+   (common/<d1-run db
+                   (str "create table if not exists graph_tombstones ("
+                        "graph_id TEXT primary key"
+                        ");"))
+   (common/<d1-run db
+                   (str "create trigger if not exists record_graph_tombstone "
+                        "after delete on graphs begin "
+                        "insert or ignore into graph_tombstones (graph_id) values (old.graph_id);"
+                        "end;"))
+   (common/<d1-run db
+                   (str "create trigger if not exists prevent_graph_recreation "
+                        "before insert on graphs "
+                        "when exists (select 1 from graph_tombstones where graph_id = new.graph_id) "
+                        "begin select raise(ignore); end;"))
    (<ensure-graph-e2ee-column! db)
    (<ensure-graph-ready-for-use-column! db)
    (common/<d1-run db
@@ -432,6 +446,13 @@
        :created-at (aget row "created_at")
        :expires-at (aget row "expires_at")})))
 
+(defn- create-graph-result
+  [graph-rows tombstone-rows]
+  (cond
+    (seq graph-rows) true
+    (seq tombstone-rows) :deleted
+    :else false))
+
 (defn <create-graph!
   [^js db graph-id graph-name user-id schema-version graph-e2ee? graph-ready-for-use?]
   (let [now (common/now-ms)
@@ -450,7 +471,9 @@
                                          match-graph " on conflict(user_id, graph_id) do nothing"))
                           now graph-id graph-name user-id e2ee ready)
         lookup (.bind (.prepare db (str "select graph_id from graphs " match-graph))
-                      graph-id graph-name user-id e2ee ready)]
+                      graph-id graph-name user-id e2ee ready)
+        tombstone-lookup (.bind (.prepare db "select graph_id from graph_tombstones where graph_id = ?")
+                                graph-id)]
     ;; Create the graph and its owner membership in one database transaction.
     ;; A retry only acknowledges a matching ID and never overwrites a row.
     (if (fn? (.-transaction db))
@@ -459,9 +482,10 @@
                      (fn []
                        (.run insert)
                        (.run membership)
-                       (boolean (seq (.all lookup))))))
-      (p/let [results (.batch db #js [insert membership lookup])]
-        (boolean (seq (common/get-sql-rows (aget results 2))))))))
+                       (create-graph-result (.all lookup) (.all tombstone-lookup)))))
+      (p/let [results (.batch db #js [insert membership lookup tombstone-lookup])]
+        (create-graph-result (common/get-sql-rows (aget results 2))
+                             (common/get-sql-rows (aget results 3)))))))
 
 (defn <graph-sync-settings
   [db graph-id]
