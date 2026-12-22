@@ -2472,20 +2472,25 @@ module Cmdk = struct
     in
     match List.filter has_trigram terms with
     | [] -> None, None
-    | [term] -> Some (fts_literal term), Some term
+    | [term] -> Some (fts_literal term, None), Some term
     | indexed ->
         let counts = List.map (fun term -> frequency term, term) indexed |> List.sort compare in
         (* A misspelled term can have zero postings. It rules out an
            all-term hit, but the next rarest term still anchors fuzzy. *)
         let n, rarest = List.hd counts in
         (* If every posting list overflows, the only shared row can be
-           past every refill. Intersect in FTS before limiting rows. *)
-        let pattern =
-          if n <= 400L then fts_literal rarest
-          else List.take 8 counts |> List.map (fun (_, t) -> fts_literal t)
-               |> String.concat " AND "
+           past every refill. Intersect in FTS before limiting rows, and
+           keep the rarest list as fallback for accent-folded matches. *)
+        let anchor =
+          if n <= 400L then fts_literal rarest, None
+          else
+            let joined =
+              List.take 8 counts |> List.map (fun (_, t) -> fts_literal t)
+              |> String.concat " AND "
+            in
+            joined, Some (fts_literal rarest)
         in
-        Some pattern, List.find_map (fun (n, t) -> if n > 0L then Some t else None) counts
+        Some anchor, List.find_map (fun (n, t) -> if n > 0L then Some t else None) counts
 
   let candidates ~conn db q opts =
     let graph = Datascript.db conn in
@@ -2626,11 +2631,20 @@ module Cmdk = struct
     let apart =
       match terms with
       | first :: _ :: _ ->
-          let stream = match anchor with
-            | None -> bounded_like ("%" ^ like_escape (sanitize first) ^ "%") 100
-            | Some pattern -> rows ~fts:true "title match ?" pattern 100
-          in
-          pool 100 all_terms stream
+          (match anchor with
+           | None ->
+               pool 100 all_terms
+                 (bounded_like ("%" ^ like_escape (sanitize first) ^ "%") 100)
+           | Some (pattern, fallback) ->
+               let hits = pool 100 all_terms (rows ~fts:true "title match ?" pattern 100) in
+               match fallback with
+               | Some rarest when List.length hits < 100 ->
+                   let extra =
+                     pool (100 - List.length hits) all_terms
+                       (rows ~fts:true "title match ?" rarest 100)
+                   in
+                   List.sort compare_hit (hits @ extra) |> take 100
+               | _ -> hits)
       | _ -> []
     in
     let components =
