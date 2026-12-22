@@ -187,8 +187,8 @@ let add_query_text_filter env text =
   Playwright.locator_press input "Enter"
 
 let set_query_view env view =
-  Pw.click env (Printf.sprintf ".custom-query-results .view-layouts button[aria-label='%s']"
-    (E2e_driver.query_view_label view))
+  let* () = Pw.click env ".custom-query-results button[aria-label='View Type']" in
+  Pw.click_l (Pw.get_by_role env ~name:(E2e_driver.query_view_label view) "button")
 
 let wait_for_query_results env ~view block_texts =
   let rows = match view with
