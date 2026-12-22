@@ -705,6 +705,70 @@ let () = Native_embed.with_entry_lock (fun () ->
 
 let () = Native_embed.with_entry_lock (fun () ->
   let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_codemirror.register registry;
+  Logseq_katex.register registry;
+  Logseq_editor.register registry;
+  let previous_host = !Host.host_op and previous_model = !Runtime.read_model in
+  let previous_worker = !Runtime.worker in
+  let opened = ref [] and downloads = ref [] in
+  let repo = "logseq_db_File assets" in
+  let uuid = "00000000-0000-4000-8000-000000000001" in
+  let remote = "https://example.invalid/notes.md" in
+  let block = {(Model.empty_block ~uuid ~title:"notes" ~is_page:false) with
+    block_asset_type=Some "md"; block_asset_url=Some remote} in
+  let local = Wire.Map [
+    Wire.kw "block/uuid", Wire.Uuid uuid;
+    Wire.kw "block/title", Wire.String "Settings";
+    Wire.kw "logseq.property.asset/type", Wire.String "json"] in
+  Fun.protect ~finally:(fun () ->
+    Host.host_op := previous_host;
+    Runtime.worker := previous_worker;
+    Runtime.read_model := previous_model) (fun () ->
+    Runtime.read_model := (fun () -> {Model.initial with repo=Some repo});
+    Runtime.worker := Some {Worker_client.invoke_fn=(fun name args ->
+        if name = "thread-api/db-sync-request-asset-download" then downloads := args :: !downloads;
+        Js.Promise.resolve Wire.Nil);
+      on_message=(fun _ _ -> ());
+      dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    Host.set_host_op (fun kind payload -> if kind = "open-url" then opened := payload :: !opened);
+    let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+      (fun _ _ _ -> Lui_elements.column [
+        Asset_dom.content_view uuid block;
+        Asset_dom.content_view uuid {block with block_asset_type=Some "txt";
+          block_asset_url=Some "custom:notes"};
+        Asset_dom.gallery_cover ~width:220 ~height:120 local]) in
+    Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+      ignore (Lui_app.start app); ignore (Lui_app.flush app);
+      let press suffix button =
+        let id = List.find (fun id ->
+          Option.exists (String.ends_with ~suffix) (Lui_store.string_prop store id "text"))
+            (Lui_store.preorder store) in
+        let detail = Lui_protocol.{x=0.; y=0.; modifiers=0; button; target_class=""} in
+        ignore (Lui_app.dispatch_event app (Lui_protocol.PressDetail (id, detail)));
+        ignore (Lui_app.dispatch_event app (Lui_protocol.Press id));
+        ignore (Lui_app.flush app)
+      in
+      press ".txt" 0;
+      check "An unsupported external scheme stays inert" (!opened = []);
+      press ".md" 2;
+      check "Secondary click leaves file attachments closed" (!opened = []);
+      press ".md" 0;
+      check "A file block opens its external URL exactly once" (!opened = [remote]);
+      press ".json" 0;
+      check "A missing gallery attachment requests a download before it can open"
+        (!downloads = [[Wire.String repo; Wire.String uuid]] && !opened = [remote]);
+      Asset_dom.on_asset_write_finish ~repo':repo ~asset_id:uuid;
+      ignore (Lui_app.flush app);
+      press ".json" 0;
+      check "A gallery file opens the stored graph asset, independent of its title"
+        (!opened = [Platform.resource_url (Asset_store.asset_path repo (uuid ^ ".json")); remote]))))
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let store = Lui_store.create () in
   let backend = Lui_protocol.{backend_profile=generic_profile ();
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
   let asset ext = Wire.Map [
