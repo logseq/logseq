@@ -235,7 +235,11 @@
                   conflict (create "Empty" true (apply str (repeat 32 "0")))
                   legacy (create "Legacy" true nil)
                   duplicate (create "Legacy" true nil)
-                  another (create "Another" true nil)]
+                  another (create "Another" true nil)
+                  _ (index/<graph-delete-metadata! db (second snapshot))
+                  _ (index/<graph-delete-index-entry! db (second snapshot))
+                  retired (create "Snapshot" false reservation)]
+            (is (= 410 (first retired)))
             ;; These IDs must match the native client's reservations.
             (is (= [200 "0e18dfba-125c-8d38-a66c-0b33705950c3"] empty-graph retry))
             (is (= [200 "dc4981ed-79e8-8ff3-aa9f-2480bde4538f"] snapshot snapshot-retry))
