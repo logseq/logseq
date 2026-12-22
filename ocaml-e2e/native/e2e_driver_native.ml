@@ -359,8 +359,9 @@ let of_fixture fixture =
     press_key "Enter"
   in
   let set_query_view view =
-    click_unique "query layout button"
-      ["kind", Json.string "button"; "label", Json.string (E2e_driver.query_view_label view)]
+    let* () = click_unique "query View Type button"
+      ["kind", Json.string "button"; "label", Json.string "View Type"] in
+    click_text (E2e_driver.query_view_label view)
   in
   let wait_for_query_results ~view block_texts =
     let count = E2e_driver.query_result_count_label (List.length block_texts) in
