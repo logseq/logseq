@@ -1213,6 +1213,12 @@ let on_global_key ev =
               List.filter (fun (_, cid) -> cid = "go/search" || cid = "command-palette/toggle") tbl
             else tbl in
           let dispatch cid =
+            if (cid = "editor/up" || cid = "editor/down")
+               && S.ready () && not editing && not (S.selection_active ()) then
+              Option.iter (fun el ->
+                let scope = A.scope_of_el el in
+                Option.iter (A.select_footer ~scope) (el.Ui_services.attr "data-parentblockid"))
+                (closest ".block-add-button" ev.target);
             let yield_to_editor =
               match cid, S.editing () with
               | "editor/select-parent", Some e -> not (whole_selected e.S.model)

@@ -136,6 +136,7 @@ val hide_action_bar : unit -> unit
 val shift_arrow_select : bool -> unit
 val select_parent : unit -> unit
 val move_selection_focus : bool -> unit
+val select_footer : scope:string -> string -> unit
 val indent_or_outdent : indent:bool -> unit
 val move_blocks_up_down : ?uuid:String.t -> bool -> unit
 val delete_selection : unit -> unit
