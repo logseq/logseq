@@ -217,8 +217,24 @@ let checked_upload ?allowed status =
       (err "rtc.exception/upload-asset-failed" "upload-asset failed"
          ~data:[ (Wire.Keyword "status", Wire.Int status) ])
 
-let upload_asset_payload ~url ~asset_type ~checksum ~size ~payload ~text_payload =
+let asset_auth_cooldown_error kind message status =
+  err kind message
+    ~data:[ Wire.Keyword "status", Wire.Int status
+          ; Wire.Keyword "auth-cooldown", Wire.Bool true ]
+
+let upload_asset_payload ~graph_id ~url ~asset_type ~checksum ~size ~payload ~text_payload =
+  match Sync_auth.asset_denial_status graph_id with
+  | Some status ->
+      Db_worker_effect.error
+        (asset_auth_cooldown_error "rtc.exception/upload-asset-failed"
+           "upload-asset failed" status)
+  | None ->
+  let credential = Sync_util.auth_token () in
   let auth = Sync_util.auth_headers () in
+  let checked status =
+    Sync_auth.note_asset_status graph_id credential status;
+    checked_upload status
+  in
   let put url headers =
     if text_payload then
       !http_send_fn { Http.url; method_ = "PUT"; headers; body = Some payload }
@@ -229,7 +245,7 @@ let upload_asset_payload ~url ~asset_type ~checksum ~size ~payload ~text_payload
   in
   let proxy () =
     put url (auth @ [ "x-amz-meta-checksum", checksum; "x-amz-meta-type", asset_type ])
-    >>= fun status -> Db_worker_effect.pure (checked_upload status)
+    >>= fun status -> Db_worker_effect.pure (checked status)
   in
   let control action =
     let body =
@@ -242,7 +258,7 @@ let upload_asset_payload ~url ~asset_type ~checksum ~size ~payload ~text_payload
       { Http.url; method_ = "POST"
       ; headers = ("content-type", "application/json") :: auth; body = Some body }
     >>= fun response ->
-    checked_upload response.status;
+    checked response.status;
     Db_worker_effect.pure response.body
   in
   let complete () = control "complete" >>= fun _ -> Db_worker_effect.pure () in
@@ -315,7 +331,7 @@ let upload_remote_asset repo graph_id asset_uuid asset_type checksum
          (* Transit ciphertext is Unicode text. Raw asset bytes stay on
             the byte transport so values above 127 are not UTF-8-encoded. *)
          Db_worker_effect.finally
-           (upload_asset_payload ~url:put_url ~asset_type:at ~checksum:cs ~size ~payload ~text_payload)
+           (upload_asset_payload ~graph_id:gid ~url:put_url ~asset_type:at ~checksum:cs ~size ~payload ~text_payload)
            (fun () ->
              notify_asset_progress repo asset_id "upload" 0 0;
              Db_worker_effect.pure ()))
@@ -366,6 +382,7 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
   if not (is_pending ()) then Db_worker_effect.pure ()
   else match asset_op.kind with
   | Remove_asset -> complete ()
+  | Update_asset when Option.is_some (Sync_auth.asset_denial_status graph_id) -> Db_worker_effect.pure ()
   | Update_asset ->
     match Worker_state.datascript_conn repo with
     | None ->
@@ -556,6 +573,12 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
   match http_base (), graph_id, asset_type, source with
   | Some base, Some gid, Some at, Some conn
     when base <> "" && gid <> "" && at <> "" ->
+      (match Sync_auth.asset_denial_status gid with
+       | Some status ->
+           Db_worker_effect.error
+             (asset_auth_cooldown_error "rtc.exception/download-asset-failed"
+                "download asset failed" status)
+       | None ->
       let is_current () =
         download_source_is_current repo source && Sync_util.get_graph_id repo = Some gid
       in
@@ -570,13 +593,16 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
          >>= fun aes_key ->
          let asset_id = asset_uuid in
          let get_url = asset_url base gid asset_id at in
+         let credential = Sync_util.auth_token () in
+         let auth_headers = Sync_util.auth_headers () in
          Db_worker_effect.finally
            (Http_bytes.send_stream
               { Http_bytes.url = get_url
               ; method_ = "GET"
-              ; headers = Sync_util.auth_headers ()
+              ; headers = auth_headers
               ; body = None }
               (fun status headers read ->
+                Sync_auth.note_asset_status gid credential status;
                 if status < 200 || status >= 300 then
                   raise
                     (err "rtc.exception/download-asset-failed" "download asset failed"
@@ -646,7 +672,7 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
                raise
                  (err "rtc.exception/download-asset-failed"
                     "download asset failed"
-                    ~data:[Wire.Keyword "cause", Wire.String (Printexc.to_string e)]))
+                    ~data:[Wire.Keyword "cause", Wire.String (Printexc.to_string e)])))
   | _ ->
       Db_worker_effect.error
         (Sync_util.ex_info "missing asset download info"
@@ -703,7 +729,12 @@ let download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
   task
 
 let log_request_asset_download_failed repo asset_uuid e =
-  Worker_log.error "db-sync/request-asset-download-failed"
+  let status = match e with
+    | Dispatcher.Exn_info (_, fields) ->
+        Option.bind (Wire.get "data" (Wire.Map fields)) (Wire.get "status")
+    | _ -> None in
+  if status <> Some (Wire.Int 401) && status <> Some (Wire.Int 403) then
+    Worker_log.error "db-sync/request-asset-download-failed"
     [ ("repo", repo); ("asset-uuid", asset_uuid)
     ; ("error", Printexc.to_string e)
     ; ("cause", match e with
@@ -723,7 +754,8 @@ let request_asset_download repo asset_uuid ~current_client ~enqueue_asset_task
            enqueue_asset_task client (fun () ->
                Sync_state.with_graph_access (fun () ->
                  match source with
-                 | Some conn when download_source_is_current repo source ->
+                 | Some conn when download_source_is_current repo source
+                                  && Option.is_none (Sync_auth.asset_denial_status graph_id) ->
                      (match
                         entity (Conn.db conn)
                           (Lookup_ref ("block/uuid", Uuid asset_uuid))
@@ -799,6 +831,7 @@ let download_asset_batch ~parallelism repo graph_id candidates :
   let pop () =
     match !queue with
     | [] -> None
+    | _ when Option.is_some (Sync_auth.asset_denial_status graph_id) -> None
     | x :: rest -> queue := rest; Some x
   in
   let total = List.length candidates in
@@ -831,7 +864,7 @@ let download_asset_batch ~parallelism repo graph_id candidates :
        [ Wire.Keyword "total", Wire.Int total
        ; Wire.Keyword "downloaded", Wire.Int !downloaded
        ; Wire.Keyword "skipped-existing", Wire.Int !skipped_existing
-       ; Wire.Keyword "failed", Wire.Int !failed ])
+       ; Wire.Keyword "failed", Wire.Int (!failed + List.length !queue) ])
 
 let download_remote_assets_if_missing_impl repo graph_id candidates =
   download_asset_batch ~parallelism:remote_asset_download_parallelism
@@ -891,6 +924,7 @@ let resume_pending_snapshot_assets repo graph_id =
   let reserved = Sync_state.with_graph_access (fun () ->
       if not (Sync_platform.desktop_owner ()) || graph_id = ""
          || not (Sync_state.has_client_ops_conn repo)
+         || Option.is_some (Sync_auth.asset_denial_status graph_id)
          || Hashtbl.mem snapshot_asset_downloads key
          || Sync_client_op.pending_snapshot_assets repo <> Some graph_id
       then false
