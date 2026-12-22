@@ -632,11 +632,13 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
 
 (* ---- fts match input ---- *)
 
-let fts_phrase_input (match_input : string) : string =
+let fts_literal (match_input : string) : string =
   "\"" ^ (let n = String.length match_input in
           let b = Buffer.create n in
           String.iter (fun c -> if c = '"' then Buffer.add_string b "\"\"" else Buffer.add_char b c) match_input;
-          Buffer.contents b) ^ "\"*"
+          Buffer.contents b) ^ "\""
+
+let fts_phrase_input match_input = fts_literal match_input ^ "*"
 
 let dangling_bool_re = Regexp.compile "(^|\\s)(AND|OR|NOT)\\s*$"
 let whitespace_re = Regexp.compile "\\s"
@@ -2411,7 +2413,8 @@ module Cmdk = struct
     let field = match tier, source with
       | _, Context -> 2
       | Phrase, (Page_name | Alias_name) when fst (List.hd spans) > 0 -> 1
-      | Fuzzy, Body -> 1
+      | Fuzzy, Alias_name -> 1
+      | Fuzzy, Body -> 2
       | _ -> 0 in
     let first, last, boundaries = List.fold_left (fun (lo, hi, n) (i, j) ->
         min i lo, max j hi, (if boundary units i then n + 1 else n))
@@ -2463,18 +2466,31 @@ module Cmdk = struct
     let frequency term =
       match exec_rows db
         ~sql:"select count(*) from (select rowid from blocks_fts where title match ? limit 401)"
-        ~bind:[|Sqlite.Text (fts_phrase_input term)|] with
+        ~bind:[|Sqlite.Text (fts_literal term)|] with
       | [[| Sqlite.Integer count |]] -> count
       | _ -> failwith "Invalid FTS frequency"
     in
     match List.filter has_trigram terms with
     | [] -> None, None
-    | [term] -> Some term, Some term
+    | [term] -> Some (fts_literal term, None), Some term
     | indexed ->
         let counts = List.map (fun term -> frequency term, term) indexed |> List.sort compare in
         (* A misspelled term can have zero postings. It rules out an
            all-term hit, but the next rarest term still anchors fuzzy. *)
-        Some (snd (List.hd counts)), List.find_map (fun (n, t) -> if n > 0L then Some t else None) counts
+        let n, rarest = List.hd counts in
+        (* If every posting list overflows, the only shared row can be
+           past every refill. Intersect in FTS before limiting rows, and
+           keep the rarest list as fallback for accent-folded matches. *)
+        let anchor =
+          if n <= 400L then fts_literal rarest, None
+          else
+            let joined =
+              List.take 8 counts |> List.map (fun (_, t) -> fts_literal t)
+              |> String.concat " AND "
+            in
+            joined, Some (fts_literal rarest)
+        in
+        Some anchor, List.find_map (fun (n, t) -> if n > 0L then Some t else None) counts
 
   let candidates ~conn db q opts =
     let graph = Datascript.db conn in
@@ -2538,7 +2554,7 @@ module Cmdk = struct
     in
     let matching term size =
       let indexed = sanitize term in
-      if has_trigram indexed then rows ~fts:true "title match ?" (fts_phrase_input indexed) size
+      if has_trigram indexed then rows ~fts:true "title match ?" (fts_literal indexed) size
       else if Unicode.uppercase indexed <> String.uppercase_ascii indexed
               || Unicode.lowercase indexed <> String.lowercase_ascii indexed then
         rows "title glob ?" (case_pattern indexed) size
@@ -2615,11 +2631,20 @@ module Cmdk = struct
     let apart =
       match terms with
       | first :: _ :: _ ->
-          let stream = match anchor with
-            | None -> bounded_like ("%" ^ like_escape (sanitize first) ^ "%") 100
-            | Some term -> matching term 100
-          in
-          pool 100 all_terms stream
+          (match anchor with
+           | None ->
+               pool 100 all_terms
+                 (bounded_like ("%" ^ like_escape (sanitize first) ^ "%") 100)
+           | Some (pattern, fallback) ->
+               let hits = pool 100 all_terms (rows ~fts:true "title match ?" pattern 100) in
+               match fallback with
+               | Some rarest when List.length hits < 100 ->
+                   let extra =
+                     pool (100 - List.length hits) all_terms
+                       (rows ~fts:true "title match ?" rarest 100)
+                   in
+                   List.sort compare_hit (hits @ extra) |> take 100
+               | _ -> hits)
       | _ -> []
     in
     let components =

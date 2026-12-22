@@ -5476,13 +5476,35 @@ let () = with_test_entry (fun () ->
   expect "The group label stays at full opacity"
     (Lui_store.float_prop store label "opacity" = None
      && Lui_store.string_prop store label "font-size" = Some "0.75rem");
+  let toggle () =
+    ignore (Lui_app.dispatch_event app (Press header));
+    ignore (Lui_app.flush app) in
   for _ = 1 to 2 do
-    ignore (Lui_app.dispatch_event app (Press header)); ignore (Lui_app.flush app);
+    toggle ();
     expect "Collapsed native sidebar groups must remove their content" (not (body ()));
     expect "Collapsing a sidebar group must retain its header" (Lui_store.mem store header);
-    ignore (Lui_app.dispatch_event app (Press header)); ignore (Lui_app.flush app);
+    toggle ();
     expect "Reopening a native sidebar group restores its content" (body ())
   done;
+  let reduced_motion = !Platform_native.reduced_motion in
+  Fun.protect ~finally:(fun () -> Platform_native.reduced_motion := reduced_motion) (fun () ->
+    Platform_native.reduced_motion := (fun () -> false);
+    let check_frame () =
+      expect "Animated sidebar groups must not mount a zero-height list"
+        (List.for_all (fun id -> not (has_class id "bd")
+          || Option.get (Lui_store.int_prop store id "max-height") > 0)
+          (Lui_store.preorder store)) in
+    toggle ();
+    let deadline = Host.timer_time () +. 1. in
+    while body () && Host.timer_time () < deadline do
+      Unix.sleepf 0.01;
+      Host.drain ();
+      ignore (Lui_app.flush app);
+      check_frame ()
+    done;
+    expect "Animated collapse removes the sidebar group body" (not (body ()));
+    toggle ();
+    check_frame ());
   Runtime.app_flush := previous_flush;
   ignore (Lui_app.dispose app);
   List.iter prerr_endline (List.rev !failures);

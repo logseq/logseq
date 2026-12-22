@@ -334,7 +334,7 @@ let back_and_forward ms =
     if Lui_ui.host context = Lui_protocol.GenericHost then
       let st = Layout_state.ensure ms in
       let layout = Signal.value st.layout in
-      row ~key:"nav-hist" ~cross:`center
+      row ~key:"nav-hist" ~cross:`center ~transition:"layout 300ms ease-in-out"
         [ icon_btn ~key:"nav-back" ~id:"nav-back" ~cls:"navigation nav-left"
             ~shortcut_id:"go/backward" ~icon:"arrow-left"
             ~tip:(I18n.t "header/go-back")
