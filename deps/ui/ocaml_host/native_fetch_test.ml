@@ -71,6 +71,17 @@ let test_native_graph_downloads () =
          && read zip = Zip.build ["db.sqlite", data; "assets/" ^ asset, payload]
          && List.length !snapshots = 4 && not (List.exists Sys.file_exists !snapshots))))
 
+let test_zip_unsigned_fields () =
+  let high = 1 lsl 31 in
+  let file = Zip.entry ~name:"large.bin" ~size:high ~offset:(high + 1) ~crc:0l in
+  let directory = Zip.directory ~cd_offset:0 [file] in
+  let entry = List.hd (Zip.checked_entries directory) in
+  check "ZIP sizes and offsets retain the high bit"
+    (entry.e_size = high && entry.e_csize = high && entry.e_offset = high + 1);
+  check "ZIP reads reject offsets outside the archive"
+    (Zip.raw_data directory entry = None
+     && Zip.entries (Zip.directory ~cd_offset:high [file]) = [])
+
 let test_graph_zip_entry_checksum () =
   Native_embed.with_entry_lock (fun () ->
     let path = "assets/note.txt" in
@@ -1376,6 +1387,7 @@ let () =
   test_publish_password_retry ();
   test_remote_graph_encryption_default ();
   test_native_zip_entry_limit ();
+  test_zip_unsigned_fields ();
   test_graph_zip_entry_checksum ();
   test_remote_graph_cache_after_failed_refresh ();
   test_all_graphs_follows_auth_session ();
