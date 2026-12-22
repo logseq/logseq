@@ -606,6 +606,8 @@ let known_size cache src =
 
 let markdown_box width height natural =
   match width, height, natural with
+  | None, None, Some (w,h) when Platform.desktop && w > 250 ->
+      250, max 1 (250 * h / w)
   | None, None, Some size -> size
   | Some w, None, Some (nw,nh) -> w, max 1 (w * nh / nw)
   | None, Some h, Some (nw,nh) -> max 1 (h * nw / nh), h
@@ -626,7 +628,8 @@ let image_el ~src ~alt ~width ~height =
   let url = Platform.media_url src in
   let frame = custom (fun context parent ->
     let cache = repo_cache (Runtime.repo ()) in
-    let initial = markdown_box width height (known_size cache src) in
+    let known = known_size cache src in
+    let initial = markdown_box width height known in
     let size = Signal.state context.Lui_ui.ui_scheduler initial in
     let dimensions = Signal.value size in
     let id = ref 0 in
@@ -646,7 +649,9 @@ let image_el ~src ~alt ~width ~height =
     Hashtbl.replace pending_images node (url, fun natural ->
       remember_image cache src natural;
       let measured = markdown_box width height (Some natural) in
-      if initial <> measured then Runtime.signal_set size measured);
+      (* Native rows keep their first reservation until the next mount. *)
+      if initial <> measured && not (Platform.desktop && known = None)
+      then Runtime.signal_set size measured);
     Signal.on_dispose context.ui_scope (fun () -> Hashtbl.remove pending_images node);
     node) in
   box ~style_class:"asset-container image normalize" [frame]
