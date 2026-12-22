@@ -1913,7 +1913,36 @@
                              deref
                              (sync-assets/remote-asset-download-candidates-in-tx remote-tx-data))]
       (when (seq candidates)
-        (sync-assets/download-remote-assets-if-missing! repo (:graph-id client) candidates)))))
+        (p/let [graph-id (:graph-id client)
+                {:keys [failed]} (sync-assets/download-remote-assets-if-missing! repo graph-id candidates)]
+          (when (and (pos? failed) (sync-auth/asset-paused? graph-id))
+            (client-op/mark-journal-download-pending! repo graph-id "assets")))))))
+
+(defn- <retry-journal-download! [repo graph-id kind]
+  (case kind
+    "titles" (p/let [_ (rehydrate-large-titles! repo {:graph-id graph-id})]
+               true)
+    "assets" (p/let [result (sync-assets/download-missing-remote-assets! repo graph-id)]
+               (zero? (:failed result)))))
+
+(defn resume-journal-downloads! [repo {:keys [graph-id] :as client}]
+  (let [conn (worker-state/get-datascript-conn repo)
+        current? #(and (identical? conn (worker-state/get-datascript-conn repo))
+                       (identical? client (current-client repo)))]
+    (when (and conn graph-id (not (sync-auth/asset-paused? graph-id)))
+      (doseq [kind (cond-> ["titles"] (eager-remote-asset-download-owner?) (conj "assets"))
+              :let [marker (client-op/pending-journal-download repo graph-id kind)]
+              :when marker]
+        (sync-assets/enqueue-asset-task!
+         client
+         (fn []
+           (when (and (current?) (not (sync-auth/asset-paused? graph-id)))
+             (-> (p/let [complete? (<retry-journal-download! repo graph-id kind)]
+                   (when (and complete? (current?))
+                     (client-op/clear-journal-download! repo graph-id kind marker)))
+                 (p/catch (fn [error]
+                            (when-not (sync-auth/asset-paused? graph-id)
+                              (log/warn :db-sync/journal-download-failed {:repo repo :error error}))))))))))))
 
 (defn- finish-apply-remote-txs!
   [repo client remote-tx-data remote-asset-tx-data]
@@ -1924,8 +1953,10 @@
                                                              :graph-id (:graph-id client)})]
               (p/catch result
                        (fn [error]
-                         (log/error :db-sync/large-title-rehydrate-failed
-                                    {:repo repo :error error}))))
+                         (if (#{401 403} (:status (ex-data error)))
+                           (client-op/mark-journal-download-pending! repo (:graph-id client) "titles")
+                           (log/error :db-sync/large-title-rehydrate-failed
+                                      {:repo repo :error error})))))
           _ (download-missing-remote-assets-for-owner! repo client remote-asset-tx-data)]
     nil))
 
