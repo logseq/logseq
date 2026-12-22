@@ -1387,6 +1387,27 @@ let test_import_empty_journal_file () =
   check_valid "Empty imported files do not transact nil block refs"
     (Datascript.db conn)
 
+let test_import_unicode_only_tags_convert_to_distinct_classes () =
+  let file =
+    write_temp_graph_file "pages/tags.md"
+      "- first #家族👨‍👩‍👧‍👦\n- second #表情😀\n"
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_files_to_db [ file ] conn
+       { (default_import_opts ()) with convert_all_tags = true });
+  let db = Datascript.db conn in
+  let first = find_page db "家族👨‍👩‍👧‍👦" in
+  let second = find_page db "表情😀" in
+  check_some "first Unicode-only tag becomes a class" first "";
+  check_some "second Unicode-only tag becomes a class" second "";
+  (match first, second with
+   | Some first, Some second ->
+       check "Unicode-only tag classes are distinct entities" (first.id <> second.id) ""
+   | _ -> ());
+  check_valid "Unicode-only tag class import validates" db
+
 let test_import_repeated_deadline_and_scheduled () =
   let file =
     write_temp_graph_file "pages/repeated-tasks.md"
@@ -1870,7 +1891,9 @@ let test_import_seeded_graph_corpus () =
        (Graph_corpus.graph_pages model)) "";
   let conn = create_conn () in
   Outliner_db_pipeline.add_listener conn;
-  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  ignore
+    (import_file_graph_to_db graph_dir conn
+       { (default_import_opts ()) with convert_all_tags = true });
   let db = Datascript.db conn in
   List.iter
     (fun page ->
@@ -1911,7 +1934,9 @@ let import_generated_corpus_profile profile seed scale =
   ignore (Graph_corpus.write_graph corpus_config graph_dir);
   let conn = create_conn () in
   Outliner_db_pipeline.add_listener conn;
-  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  ignore
+    (import_file_graph_to_db graph_dir conn
+       { (default_import_opts ()) with convert_all_tags = true });
   let db = Datascript.db conn in
   let comparison = Graph_corpus_compare.compare_graph db model in
   if comparison.Graph_corpus_compare.mismatch_count <> 0 then
@@ -5535,6 +5560,8 @@ let cases : unit Alcotest.test_case list =
     tc "import-org-page-title-when-property-appears-in-middle"
       test_import_org_page_title_when_property_appears_in_middle;
     tc "import-empty-journal-file" test_import_empty_journal_file;
+    tc "import-unicode-only-tags-convert-to-distinct-classes"
+      test_import_unicode_only_tags_convert_to_distinct_classes;
     tc "import-repeated-deadline-and-scheduled"
       test_import_repeated_deadline_and_scheduled;
     tc "import-preserves-legacy-task-markers-as-status-choices"

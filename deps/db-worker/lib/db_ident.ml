@@ -76,7 +76,8 @@ let normalize_ident_name_part (name_string : string) : string =
     (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
     || String.contains "=*+!_'?<>=-" c
   in
-  String.to_seq s |> Seq.filter keep |> String.of_seq
+  let normalized = String.to_seq s |> Seq.filter keep |> String.of_seq in
+  if normalized = "" then "unnamed" else normalized
 
 (* db-ident/create-db-ident-from-name *)
 let create_db_ident_from_name ~(user_namespace : string) ~(name_string : string) : string =
