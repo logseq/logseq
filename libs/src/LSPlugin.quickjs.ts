@@ -755,9 +755,35 @@ function call<T>(action: (host: QuickjsHost) => Promise<T>): Promise<T> {
   return track(task)
 }
 
+type ExternalModel = Record<string, (payload: string | null) => unknown>
+type CommandContext = { pid: string; key: string; args: [string | null] }
+const models = new Map<string, ExternalModel[string]>()
+
+function subscribeModels() {
+  return onHostEvent('external-model', ({ key, payload }) => {
+    if (typeof key === 'string' && (typeof payload === 'string' || payload === null))
+      return models.get(key)?.(payload)
+  })
+}
+
+function provideModel(model: ExternalModel) {
+  const first = !models.size
+  for (const [key, handler] of Object.entries(model)) {
+    if (typeof handler === 'function') models.set(key, handler)
+  }
+  if (first && models.size && initialized && !activating) void subscribeModels()
+  return logseq
+}
+
 function ready(
+  modelOrCallback?: ExternalModel | ((info: PortablePluginInfo) => unknown),
   callback?: (info: PortablePluginInfo) => unknown
 ): Promise<void> {
+  if (typeof modelOrCallback === 'function') callback = modelOrCallback
+  else if (modelOrCallback && typeof modelOrCallback === 'object')
+    provideModel(modelOrCallback)
+  else if (modelOrCallback !== undefined)
+    return Promise.reject(new PluginError('Unsupported'))
   if (callback !== undefined && typeof callback !== 'function') {
     return Promise.reject(new PluginError('Unsupported'))
   }
@@ -1501,7 +1527,7 @@ function navigationTarget(target: unknown): Record<string, unknown> {
    registration per kind: the host dedupes per plugin+kind, so repeated
    onXxx calls must not re-subscribe. Events are advisory edges — the
    payload is intentionally thin and plugins re-read the world. */
-type EventKind = 'db' | 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'link-hover' | 'macro-render'
+type EventKind = 'db' | 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'link-hover' | 'macro-render' | 'external-model'
 const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => unknown)[]> = {
   db: [],
   settings: [],
@@ -1511,6 +1537,7 @@ const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => un
   network: [],
   'link-hover': [],
   'macro-render': [],
+  'external-model': [],
 }
 const eventSubscribed: Record<EventKind, boolean> = {
   db: false,
@@ -1521,6 +1548,7 @@ const eventSubscribed: Record<EventKind, boolean> = {
   network: false,
   'link-hover': false,
   'macro-render': false,
+  'external-model': false,
 }
 
 /* A rejected subscription must leave no trace: the handler would otherwise
@@ -1805,6 +1833,7 @@ function subscribeDB(handler: (event: DBChange) => unknown): () => void {
 
 export const logseq = surface({
   ready,
+  provideModel,
   get baseInfo(): Readonly<PortablePluginInfo> {
     if (!info) failure('Invalid_request')
     return info
@@ -2399,7 +2428,7 @@ export const logseq = surface({
     },
     registerShortcut(
       descriptor: { key: string; label: string; binding: string },
-      handler: () => unknown
+      handler: (context?: CommandContext) => unknown
     ): Promise<void> {
       return registerChromeContribution('shortcut', descriptor, handler)
     },
@@ -2408,7 +2437,7 @@ export const logseq = surface({
        host-reserved keybindings are a separate shortcut contribution. */
     registerCommandPalette(
       descriptor: { key: string; label: string },
-      handler: () => unknown
+      handler: (context?: CommandContext) => unknown
     ): Promise<void> {
       return registerChromeContribution('command-palette', descriptor, handler)
     },
@@ -2587,6 +2616,7 @@ export async function activate(host: QuickjsHost): Promise<[]> {
         )
       }
       await Promise.all(initializers)
+      if (models.size) await subscribeModels()
       await drainHostContinuations()
       return []
     })

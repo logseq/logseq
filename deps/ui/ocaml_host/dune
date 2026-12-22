@@ -63,6 +63,9 @@
  (copy host_webview_playback.m host_webview_playback.c))
 
 (rule
+ (copy host_open_url.m host_open_url.c))
+
+(rule
  (copy host_text_menu.m host_text_menu.c))
 
 (rule
@@ -138,7 +141,8 @@
 
 (executable
  (name logseq_native)
- (modules logseq_native host_test_control theme_scene settings_window capture_service capture_login)
+ (modules logseq_native host_test_control theme_scene settings_window capture_service capture_login
+   host_deep_link host_quick_capture)
  (libraries logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
    logseq_native_code_loader
    lui
@@ -165,6 +169,7 @@
    lui.theme
    lui.sdl3
    ocaml-signal
+   uri
    yojson
    unix
    threads.posix)
@@ -237,7 +242,7 @@
   (flags (:standard (:include host_c_flags.sexp))))
  (foreign_stubs
   (language c)
-  (names host_updater host_http_video host_avif host_webview_playback host_text_menu)
+  (names host_updater host_http_video host_avif host_webview_playback host_text_menu host_open_url)
   (flags (:standard (:include host_video_flags.sexp)))))
 
 (test

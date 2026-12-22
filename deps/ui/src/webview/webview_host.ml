@@ -88,6 +88,7 @@ let send_event instance kind args =
     | Event_link_hover -> "link-hover"
     | Event_db_changed -> "db"
     | Event_macro_render -> "macro-render"
+    | Event_external_model -> "external-model"
   in
   send instance
     (envelope

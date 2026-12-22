@@ -6,7 +6,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { once } = require('node:events');
 const { createServer } = require('node:http');
 const { basename, dirname, join } = require('node:path');
-const { readdirSync, writeFileSync } = require('node:fs');
+const { mkdirSync, readdirSync, writeFileSync } = require('node:fs');
 const { request, waitFor, withHost } = require('./native_runtime.cjs');
 
 async function listen(server) {
@@ -343,6 +343,34 @@ test('native HTTP API uses a real graph', () => withApi(async ({ fixture, api, s
   assert.equal(called.size, 101);
 }));
 
+test('Editor.createPage redirect controls navigation', () => withApi(async ({ api, state }) => {
+  const initial = (await state()).route;
+  const uuid = randomUUID();
+  const page = await api('Editor.createPage', 'Background', { Status: 'Ready' },
+    { redirect: false, customUUID: uuid });
+  assert.equal(page.uuid, uuid);
+  assert.equal((await api('Editor.getBlockProperty', uuid, 'Status')).value, 'Ready');
+  assert.ok(!has(await api('App.getCurrentGraphRecent'), uuid));
+  assert.equal((await state()).route, initial);
+  for (const opts of [{}, { redirect: false }, { redirect: 'yes' }]) {
+    assert.equal((await api('Editor.createPage', page.title, {}, opts)).uuid, page.uuid);
+    assert.equal((await state()).route, initial);
+  }
+  const journal = await api('Editor.createPage', '2025-04-23', {}, { journal: true, redirect: false });
+  assert.equal(journal.journalDay, 20250423);
+  assert.equal((await state()).route, initial);
+
+  async function expectOpen(title, opts) {
+    const opened = await api('Editor.createPage', title, {}, opts);
+    await waitFor(title + ' navigation', 5000, async () => (await state()).page?.uuid === opened.uuid);
+  }
+  await expectOpen(page.title, { redirect: true });
+  await expectOpen('New page', { redirect: true });
+  await expectOpen('Default', {});
+  await expectOpen('Nonboolean', { redirect: 'yes' });
+  await expectOpen('2025-04-24', { journal: true });
+}));
+
 test('App.relaunch restores HTTP access to the same graph until App.quit', () => withApi(async ({ fixture, api, post }) => {
   const graph = await api('App.getCurrentGraph');
   const page = await api('Editor.createPage', 'Persistent page');
@@ -423,3 +451,118 @@ test('exitEditingMode preserves unsaved edits to an existing comment', () => wit
   await waitFor('submitted edit', 5000, async () =>
     (await api('Editor.getBlock', uuid)).title === updated);
 }));
+
+test('macOS logseq links capture text and open graph destinations', { skip: process.platform !== 'darwin' }, () =>
+  withApi(async ({ fixture, api, state }) => {
+    // Address only the disposable host, even if another app owns logseq://.
+    const open = url => execFileSync('swift', ['-e', `
+      import Carbon
+      import Foundation
+      let target = NSAppleEventDescriptor(processIdentifier: Int32(CommandLine.arguments[1])!)
+      let event = NSAppleEventDescriptor(eventClass: AEEventClass(kInternetEventClass),
+        eventID: AEEventID(kAEGetURL), targetDescriptor: target,
+        returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+      event.setParam(NSAppleEventDescriptor(string: CommandLine.arguments[2]), forKeyword: keyDirectObject)
+      try event.sendEvent(options: .waitForReply, timeout: 5)
+    `, String(fixture.hostPid), url]);
+    const capture = args => open('logseq://x-callback-url/quickCapture?' + new URLSearchParams(args));
+    const today = await api('Editor.getTodayPage');
+    const blocks = page => api('Editor.getPageBlocksTree', page.uuid);
+    capture({ title: 'Example', url: 'https://example.com', page: 'TODAY', append: true });
+    await waitFor('today capture', 5000, async () =>
+      (await blocks(today)).some(b => b.title.includes('[Example](https://example.com)')));
+    assert.equal((await state()).route, '/');
+
+    const title = 'Inbox 中 + %20';
+    await api('App.setCurrentGraphConfigs', {
+      'quick-capture-templates': { text: '{text} {url}' },
+      'quick-capture-options': { 'default-page': title, 'redirect-page?': true },
+    });
+    capture({ content: '  Highlight 🌿  ', title: 'A & B', append: true });
+    const page = await waitFor('capture page', 5000, () => api('Editor.getPage', title));
+    await waitFor('capture redirect', 5000, async () => (await state()).page?.uuid === page.uuid);
+    const first = (await blocks(page))[0];
+    assert.equal(first.title, 'Highlight 🌿 A & B');
+    await waitFor('capture focus', 5000, async () => (await state()).editing?.uuid === first.uuid);
+    await api('Editor.exitEditingMode');
+    await api('Editor.editBlock', first.uuid, { pos: 4 });
+    assert.equal((await state()).editing.caret, 4);
+    capture({ content: 'insert', title: 'here' });
+    await waitFor('capture at cursor', 5000, async () =>
+      (await api('Editor.getEditingBlockContent')) === 'High\ninsert herelight 🌿 A & B');
+    capture({ page: title, content: 'next', title: 'clip', append: true });
+    await waitFor('named page append', 5000, async () => (await blocks(page)).at(-1)?.title === 'next clip');
+
+    const empty = await api('Editor.appendBlockInPage', title, '');
+    capture({ content: 'reuse', title: 'blank', append: true });
+    await waitFor('blank row reuse', 5000, async () =>
+      (await api('Editor.getBlock', empty.uuid)).title === 'reuse blank');
+    assert.equal((await blocks(page)).length, 3);
+    await waitFor('editing the capture', 5000, async () => (await state()).editing?.uuid === empty.uuid);
+    capture({ content: 'at', title: 'cursor', page: 'TODAY' });
+    await waitFor('cursor precedes page without append', 5000, async () =>
+      (await state()).editing?.text === 'reuse blank\nat cursor');
+
+    open('logseq://graph/Demo?block-id=' + first.uuid);
+    await waitFor('linked block', 5000, async () => (await state()).route === '/page/' + first.uuid);
+    open('logseq://graph/Demo?page=' + encodeURIComponent(title));
+    await waitFor('linked page', 5000, async () => (await state()).page?.uuid === page.uuid);
+    open('logseq://graph/Demo?page=' + encodeURIComponent(title) + '&block-id=' + first.uuid);
+    await waitFor('linked block in page', 5000, async () => (await state()).selected.includes(first.uuid));
+
+    await api('App.setCurrentGraphConfigs', {
+      'quick-capture-templates': { text: '{date} {url}' },
+      'quick-capture-options': { 'insert-today?': true, 'prettify-url?': false },
+    });
+    const video = 'https://youtu.be/abcDEFG1234';
+    capture({ title: 'Movie', url: video, append: true });
+    const expected = today.title + ' [Movie](' + video + ')';
+    await waitFor('plain video link in journal', 5000, async () => (await blocks(today)).at(-1)?.title === expected);
+    assert.equal((await state()).page.uuid, page.uuid);
+    const plugin = join(dirname(fixture.socketPath), 'root', 'plugins', 'link-test');
+    mkdirSync(plugin, { recursive: true });
+    writeFileSync(join(plugin, 'manifest.json'), JSON.stringify({
+      id: 'link-test', name: 'Link test', version: '1', main: 'main.mjs',
+      capabilities: ['editor-command', 'graph-read', 'graph-write'],
+    }));
+    writeFileSync(join(plugin, 'main.mjs'), `export async function run(host) {
+      await host.subscribeEvent('external-model', async (current, { key, payload }) => {
+        await current.createPage(key + ' ' + payload, { redirect: false });
+        return [];
+      });
+      await host.registerChrome({ kind: 'command-palette', key: 'clip', label: 'Clip' },
+        async (current, { args }) => {
+          await current.createPage('command ' + args[0], { redirect: false });
+          return [];
+        });
+      return [];
+    }`);
+    await fixture.restart();
+    assert.equal((await blocks(today)).at(-1).title, expected);
+    assert.equal((await api('Editor.getBlock', empty.uuid)).title, 'reuse blank\nat cursor');
+
+    for (const [group, prefix] of [['models', 'clip'], ['commands', 'command']]) {
+      const payload = '中 + %20';
+      const params = new URLSearchParams({ action: 'plugin.link-test.' + group + '.clip', payload });
+      open('logseq://x-callback-url/invokeCommand?' + params);
+      await waitFor('plugin ' + group, 5000, () => api('Editor.getPage', prefix + ' ' + payload));
+    }
+
+    const missing = 'Dec 22nd, 2034';
+    open('logseq://graph/Demo?page=' + encodeURIComponent(missing));
+    open('logseq://handbook/');
+    await waitFor('handbook panel', 5000, async () =>
+      (await request(fixture, 'tree', { visible: true })).nodes.some(n => n.identifier === 'handbook-panel'));
+    assert.equal(await api('Editor.getPage', missing), null);
+    const original = (await state()).route;
+    open('logseq://new-window/Demo?page=' + encodeURIComponent(title) + '&block-id=' + first.uuid);
+    const hash = '#/?graph-repo=logseq_db_Demo&page=' + encodeURIComponent(title) + '&block-id=' + first.uuid;
+    await waitFor('separate window with page and anchor', 5000, () =>
+      execFileSync('ps', ['-ww', '-axo', 'pid=,pgid=,command='], { encoding: 'utf8' })
+        .split('\n').some(line => {
+          const [pid, group] = line.trim().split(/\s+/);
+          return Number(group) === fixture.hostPid && Number(pid) !== fixture.hostPid &&
+            line.endsWith('--initial-hash ' + hash);
+        }));
+    assert.equal((await state()).route, original);
+  }));

@@ -4652,6 +4652,8 @@ let zoom_to uuid =
      route-block for block entities *)
   Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ uuid))
 
+let edit_after_navigation uuid = pending_zoom := Some uuid
+
 let consume_pending_zoom () =
   let z = !pending_zoom in
   pending_zoom := None;

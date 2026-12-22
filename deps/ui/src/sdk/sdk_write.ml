@@ -637,17 +637,11 @@ let create_page_with_flags ~origin_repo name journal class_ uuid custom_uuid pro
        | _ -> uuid)
   in
   let* page = get_entity_for_repo origin_repo u in
-  let* () =
-    match block_uuid_of page with
-    | Some puuid ->
-        save_block_properties ~origin_repo puuid props schema
-    | None -> Js.Promise.resolve ()
-  in
-  (* journals get a worker-assigned day uuid — resolve the
-            entity under u, not the caller's uuid *)
-  let* w = get_entity_for_repo origin_repo u in
-  resolved_result w
-
+  match props, block_uuid_of page with
+  | [], _ | _, None -> Js.Promise.resolve page
+  | _, Some puuid ->
+      let* () = save_block_properties ~origin_repo puuid props schema in
+      get_entity_for_repo origin_repo puuid
 
 let create_page a b c _d =
   match arg_string a with
@@ -668,24 +662,25 @@ let create_page a b c _d =
       in
       let origin_repo = repo () in
       let* existing = get_entity_for_repo origin_repo name in
-      let* res =
+      let* page =
         match existing with
         | Wire.Nil ->
             create_page_with_flags ~origin_repo name (opt_bool "journal" opts)
               (opt_bool "class" opts) uuid
               (opt_string "customUUID" opts) props schema
-        | _ -> resolved_result existing
+        | _ -> Js.Promise.resolve existing
       in
-      (* cljs create-page ends in redirect-to-page! — navigating to the
-         created/existing page, which is also what pushes it into
-         recent-pages *)
-      let* e = get_entity_for_repo origin_repo name in
-      (match block_uuid_of e with
-       | Some u when repo () = origin_repo ->
+      let redirect =
+        match Wire.get opts "redirect" with
+        | Some (Wire.Bool b) -> b
+        | _ -> existing = Wire.Nil
+      in
+      (match block_uuid_of page with
+       | Some u when redirect && repo () = origin_repo ->
            Runtime.mark_nav ();
            Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ u))
        | _ -> ());
-      Js.Promise.resolve res
+      resolved_result page
 
 (* Date-only strings retain their calendar day; other inputs use the
    local day of the parsed instant. Journal pages get a day-derived
@@ -714,11 +709,12 @@ let create_journal_page a _b _c _d =
   | None -> resolved_nil
   | Some day ->
       let y, m, d = day / 10000, day mod 10000 / 100, day mod 100 in
-      create_page_with_flags ~origin_repo:(repo ())
+      let* page = create_page_with_flags ~origin_repo:(repo ())
         (Printf.sprintf "%04d-%02d-%02d" y m d)
         true false
         (Ui_services.env_random_uuid ())
-        None [] (Wire.Map [])
+        None [] (Wire.Map []) in
+      resolved_result page
 
 (* schema remap — cljs upsert-property-aux: type→logseq.property/type
    keyword, cardinality→db/cardinality kw, hide→logseq.property/hide?,

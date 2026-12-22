@@ -124,6 +124,7 @@ val set_toolbar_limit : int -> unit
 val toolbar_groups : unit -> portable_chrome_item list * portable_chrome_item list
 val portable_chrome_items : unit -> portable_chrome_item list
 val command_current : Plugin_protocol.command_handle -> bool
+val invoke_external : id:string -> group:string -> key:string -> payload:string option -> unit
 val command_pending : unit -> bool
 val invoke_command :
   ?writes:Plugin_broker.write_services ->

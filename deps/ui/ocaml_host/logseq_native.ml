@@ -1589,6 +1589,7 @@ let () =
        display its candidate list. SDL reads the hint during initialization. *)
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_IME_IMPLEMENTED_UI" "composition");
   if not linux then init_sdl ();
+  if Host_platform.is_macos && window = Boot.Main then Host_deep_link.install ();
   if accessory then prepare_accessory ();
   Daemon_client.boot_mark "sdl init";
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_major_version 3);
@@ -8047,6 +8048,7 @@ let () =
      | None -> ());
     previous_loop := Some t0;
     Lui_shell.pump ();
+    if Host_platform.is_macos then Host_deep_link.pump ();
     poll_network t0;
     if poll_theme t0 then Native_embed.enqueue_system_appearance ~refresh:true (sdl_prefers_dark ());
     if Atomic.exchange capture_close_requested false then request_quit ();

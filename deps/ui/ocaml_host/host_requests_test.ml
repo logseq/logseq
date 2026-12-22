@@ -14556,6 +14556,17 @@ let () = with_test_entry (fun () ->
     check "Handbook reopens as a new mounted session after dismissal"
       (find "handbook-panel"<>dismissed_panel &&
        Option.is_some (Lui_store.find_identifier store "handbook-scroll"));
+    let open_topic index =
+      let title = "Topic " ^ string_of_int index in
+      Handbook.open_link ("start/topic" ^ string_of_int index);
+      Host.drain (); ignore (Lui_app.flush app);
+      check ("Handbook link opens " ^ title)
+        (List.exists (fun id -> Lui_store.string_prop store id "text" = Some title) (Lui_store.preorder store)
+         && Option.is_some (Lui_store.find_identifier store "handbook-copy-link")) in
+    open_topic 17;
+    open_topic 23;
+    press "handbook-back";
+    check "A linked topic returns to the dashboard" (Option.is_some (Lui_store.find_identifier store "handbook-category-start"));
     press "handbook-close";
     check "Native Handbook closes its mounted surface" (Lui_store.find_identifier store "handbook-panel"=None);
     print_endline "native Handbook mount, responsive geometry and rich content: OK"))
