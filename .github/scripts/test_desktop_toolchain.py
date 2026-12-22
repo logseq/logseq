@@ -1,11 +1,13 @@
+import io
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from desktop_toolchain import CI, select_toolchain
+from desktop_toolchain import CI, api, select_toolchain
 
 REPO = "logseq/logseq"
 BRANCH = "master"
@@ -27,6 +29,28 @@ def make_artifact(name=KEY, run_id=1, sha="sha", expired=False, **overrides):
             "workflow_run": {"id": run_id, "head_sha": sha}}
     data.update(overrides)
     return data
+
+
+@patch.dict(os.environ, GITHUB_REPOSITORY=REPO)
+@patch("sys.stderr", io.StringIO())
+@patch("time.sleep")
+@patch("subprocess.check_output")
+class ToolchainApiTest(unittest.TestCase):
+    def test_retry_unavailable_service(self, request, sleep):
+        unavailable = subprocess.CalledProcessError(1, "gh", stderr="gh: Service Unavailable (HTTP 503)")
+        request.side_effect = [unavailable, '{"workflow_runs": []}']
+        self.assertEqual(api("workflows/build-desktop-release.yml/runs", branch=BRANCH), {"workflow_runs": []})
+        self.assertEqual(request.call_args_list[0], request.call_args_list[1])
+        sleep.assert_called_once()
+
+    def test_bound_retries_and_propagate_errors(self, request, sleep):
+        for status, attempts in [(503, 3), (403, 1), (404, 1)]:
+            with self.subTest(status=status):
+                request.reset_mock()
+                request.side_effect = subprocess.CalledProcessError(1, "gh", stderr=f"gh: Error (HTTP {status})")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    api("artifacts")
+                self.assertEqual(request.call_count, attempts)
 
 
 class ArchiveToolchainTest(unittest.TestCase):

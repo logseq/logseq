@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 
 RELEASE = (".github/workflows/build-desktop-release.yml", "workflow_dispatch")
@@ -38,7 +39,15 @@ def api(endpoint, **fields):
     args = ["gh", "api", "-X", "GET", f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/{endpoint}"]
     for name, value in fields.items():
         args.extend(["-f", f"{name}={value}"])
-    return json.loads(subprocess.check_output(args))
+    # A transient GitHub outage can otherwise trigger a full compiler rebuild.
+    for delay in (2, 4, 0):
+        try:
+            return json.loads(subprocess.check_output(args, stderr=subprocess.PIPE, encoding="utf-8"))
+        except subprocess.CalledProcessError as error:
+            print(error.stderr.strip(), file=sys.stderr)
+            if not delay or "(HTTP 5" not in error.stderr:
+                raise
+            time.sleep(delay)
 
 
 def main():
