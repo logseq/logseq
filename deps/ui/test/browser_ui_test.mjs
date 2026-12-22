@@ -156,11 +156,24 @@ test('Page titles retain block padding and their trailing content edge', () => {
     }));
     const description = [...area.querySelectorAll('.lui-text')].find(el =>
       el.textContent.startsWith('Tag properties are inherited'));
-    return {keys, description: description.getBoundingClientRect().left - start,
+    const center = el => {
+      const rect = el.getBoundingClientRect();
+      return rect.y + rect.height / 2;
+    };
+    const extendsRow = area.querySelector('.property-pair');
+    const offsets = ['.property-icon .bullet', '.property-panel-bullet .bullet', '.page-ref']
+      .map(selector => center(extendsRow.querySelector(selector)) -
+        center(extendsRow.querySelector('.property-k .lui-button-label')));
+    const bullets = [...area.querySelectorAll('.property-pair')]
+      .filter(row => ['Deadline', 'Scheduled'].includes(row.querySelector('.property-k').textContent.trim()))
+      .map(row => row.querySelectorAll('.property-value-panel .bullet').length);
+    return {keys, offsets, bullets, description: description.getBoundingClientRect().left - start,
       button: area.querySelector('.ls-new-property button').getBoundingClientRect().left - start,
       parent: area.querySelector('.property-value-panel').textContent.trim()};
   })()`);
   assert.equal(panel.parent, 'Root Tag');
+  assert.deepEqual(panel.offsets, [0, 0, 0]);
+  assert.deepEqual(panel.bullets, [1, 1]);
   assert.equal(panel.description, 20);
   assert.equal(panel.button, 20);
   for (const label of ['Extends', 'Tag Properties', 'Status', 'Priority', 'Deadline', 'Scheduled']) {

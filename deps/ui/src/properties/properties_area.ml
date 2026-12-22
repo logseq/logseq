@@ -257,6 +257,7 @@ let value_cell ~shared_columns ctx row : t =
   let navigate = navigate_value ctx.navigation_owner id (fun () -> ignore (Property_navigation.activate_property id)) in
   let centered =
     D.value_empty_p (D.row_value row)
+    || D.row_ident row = Some "logseq.property.class/extends"
     || (match D.row_type row with
         | "node" | "checkbox" -> true
         | _ -> false)
@@ -270,7 +271,7 @@ let value_cell ~shared_columns ctx row : t =
     ~accessibility_identifier:id ~data_attrs:["tabindex","-1"; "data-property-nav",id]
     ~transition:Ui_components.block_transition
     ~padding_vertical:0
-    ((if ctx.class_schema || show_panel_bullet row then
+    ((if show_panel_bullet row then
         [ Lui_elements.row ~key:"vpb" ~cross:`center ~shrink:0.
             ~style_class:"property-panel-bullet"
             ~min_height:24 ~opacity:0.6
@@ -751,14 +752,11 @@ let new_property_btn ?(hosted_in_dialog = false) (ctx : V.ctx) ~for_class ~owner
             ; db_id = ctx.block_id
             ; is_tag = for_class
             ; title = owner_title })
-          (fun open_ ->
-            Ui_components.with_props
-              [ Ui_components.Prop.font_size "14px"; Ui_components.Prop.font_weight 500 ]
-            (Ui_components.button ~variant:`secondary ~size:`sm
+          (fun open_ -> Ui_components.button ~variant:`secondary ~size:`sm
               ~icon:(`app "plus")
               ~label:(I18n.t "property/add-new")
               ~text:(I18n.t "property/add-new")
-              ~on_press:(fun _ -> open_ ()) [])))))
+              ~on_press:(fun _ -> open_ ()) []))))
     ]
 
 (* ---------- block area ---------- *)
