@@ -13,7 +13,7 @@ val nav_group :
   Sidebar_state.t -> [< `general | `tree_item ] Lui_elements.el
 val plugins_toolbar : Model.t Signal.signal -> Lui_elements.t
 val graphs_selector :
-  Sidebar_state.t -> Model.t Signal.signal -> Lui_elements.t
+  ?inline_indicator:bool -> Sidebar_state.t -> Model.t Signal.signal -> Lui_elements.t
 val contents : Model.t Signal.signal -> Lui_elements.t
 val menus : Model.t Signal.signal -> Lui_elements.t
 val repos_menu : Sidebar_state.t -> Model.t Signal.signal -> Lui_elements.t

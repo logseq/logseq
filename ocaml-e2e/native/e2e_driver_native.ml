@@ -405,11 +405,7 @@ let of_fixture fixture =
     click_unique "link Submit button" ["kind", Json.string "button"; "text", Json.string "Submit"]
   in
   let search title =
-    let button = ["identifier", Json.string "search-button"] in
-    let* () = until "visible search button" (fun () ->
-      let* nodes = tree button in
-      Js.Promise.resolve (match nodes with [] -> None | _ -> Some ())) in
-    let* () = click_send fixture button in
+    let* () = press_key "ControlOrMeta+k" in
     let* () = await_focused_input ~kind:"input" "search input focus" in
     let* _ = request "type" ["text", Json.string title] in
     let* _ = request "wait" ["cmdkQuery", Json.string title] in

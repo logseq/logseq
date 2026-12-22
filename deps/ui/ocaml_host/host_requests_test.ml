@@ -3121,6 +3121,7 @@ let reset_view_state () =
      mounting instance's scheduler — a full page view in a fresh fixture
      would mix schedulers in the selection bar's reactive inputs *)
   Popups_state.active := None;
+  Pdf_assets.current_asset_state := None;
   Cmdk_state.latest_vs := None;
   Cmdk_state.latest_t := None;
   Properties_dialog.current_sig := None;
@@ -4518,6 +4519,27 @@ let () = with_test_entry (fun () ->
     (abs_float ((first_tab ()).x -. sidebar_rect.x -. sidebar_rect.w -. 8.) <= 1.);
   check (Printf.sprintf "Native titlebar toggle x=%.0f w=%.0f exceeds sidebar x=%.0f w=%.0f" menu_rect.x menu_rect.w sidebar_rect.x sidebar_rect.w)
     (menu_rect.x >= 160. && menu_rect.x +. menu_rect.w <= sidebar_rect.x +. sidebar_rect.w);
+  let bounds name = Option.get (Lui_layout.rect layout (toggle name)) in
+  let back = bounds "nav-back" and forward = bounds "nav-fwd" in
+  let graph = bounds "graph-selector" and search = bounds "search-button" in
+  check "History controls sit in the top right of the open sidebar"
+    (menu_rect.x +. menu_rect.w <= back.x && back.y = menu_rect.y
+     && back.x +. back.w = forward.x && forward.y = back.y
+     && abs_float (sidebar_rect.w -. forward.x -. forward.w -. 26.) <= 1.);
+  check "Search sits beside the graph selector directly below Forward"
+    (graph.x +. graph.w <= search.x && graph.y = search.y
+     && search.y >= forward.y +. forward.h && search.x = forward.x);
+  let show_pdf asset =
+    Pdf_assets.publish_current_asset asset;
+    ignore (Lui_app.flush app);
+    Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store in
+  show_pdf (Some (Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf"));
+  let compact_forward = bounds "nav-fwd" in
+  check "History stays inside the reserved leading space of the PDF toolbar"
+    (compact_forward.x +. compact_forward.w = menu_rect.x +. 3. *. menu_rect.w);
+  show_pdf None;
+  check "Closing a PDF restores history above Search"
+    ((bounds "nav-fwd").x = search.x);
   Host.set_titlebar_left 0.;
   ignore (Lui_app.send app {page with left_sidebar_open=false});
   ignore (Lui_app.flush app);
@@ -4529,9 +4551,12 @@ let () = with_test_entry (fun () ->
   check (Printf.sprintf "Zero titlebar inset must leave controls at the window origin, got %.2f" closed_menu_rect.x)
     (abs_float closed_menu_rect.x <= 0.01);
   let closed_scroll = Option.get (Lui_layout.rect layout scroll) in
-  let search = Option.get (Lui_layout.rect layout (toggle "search-button")) in
-  check "Workspace tabs follow search when the sidebar closes"
-    (abs_float ((first_tab ()).x -. search.x -. search.w -. 8.) <= 1.);
+  let closed_back = bounds "nav-back" and closed_forward = bounds "nav-fwd" in
+  check "Closing the sidebar puts history immediately after the toggle"
+    (closed_menu_rect.x +. closed_menu_rect.w = closed_back.x && closed_back.y = closed_menu_rect.y
+     && closed_back.x +. closed_back.w = closed_forward.x && closed_forward.y = closed_back.y);
+  check "Workspace tabs follow Forward when the sidebar closes"
+    (abs_float ((first_tab ()).x -. closed_forward.x -. closed_forward.w -. 8.) <= 1.);
   check "Closed native docks must release their divider widths"
     (abs_float (closed_scroll.w -. 2880.) <= 0.01);
   Host.set_titlebar_left 80.;
@@ -5207,8 +5232,15 @@ let () = with_test_entry (fun () ->
           (Lui_store.preorder store) in
         expect "Graph selector does not begin below the shared 48-point titlebar and four-point inset"
           (abs_float ((rect graph).y/.scale-.52.)<0.1);
-        expect "Graph selector differs from the reference 221-point width inside a cold dock"
-          (abs_float ((rect graph).w/.scale-.221.)<0.1);
+        let check_navigation () =
+          let search = rect (find "search-button") and forward = rect (find "nav-fwd") in
+          expect "Search and Forward stay aligned with the right edge of the dock"
+            (abs_float (search.x -. forward.x) < 1.
+             && abs_float (((rect left).w -. search.x -. search.w) /. scale -. 13.) < 0.1);
+          expect "The graph selector leaves a twelve-point gap before Search"
+            (abs_float ((search.x -. (rect graph).x -. (rect graph).w) /. scale -. 12.) < 0.1)
+        in
+        check_navigation ();
         let graph_button = find "graph-selector" in
         let pages = List.hd (Lui_store.child_ids store (find "all-pages-nav")) in
         List.iter (fun attr ->
@@ -5221,8 +5253,10 @@ let () = with_test_entry (fun () ->
           Lui_store.kind store id = "icon") graph_nodes in
         let selector = List.hd (List.rev graph_icons) in
         let selector_rect = rect selector and graph_rect = rect graph in
-        expect "Graph selector indicator must begin twenty points before its trailing edge"
-          (abs_float ((selector_rect.x-.graph_rect.x)/.scale-.201.)<0.1);
+        let name = rect (List.find (fun id -> Lui_store.kind store id = "text") graph_nodes) in
+        expect "The graph switch indicator follows the name by four points"
+          (abs_float ((selector_rect.x -. name.x -. name.w) /. scale -. 4.) < 0.1
+           && selector_rect.x +. selector_rect.w <= graph_rect.x +. graph_rect.w);
         expect "Graph selector indicator must align eight points below its top"
           (abs_float ((selector_rect.y-.graph_rect.y)/.scale-.8.)<0.1);
         expect "Graph selector indicator must retain the reference muted opacity"
@@ -5297,6 +5331,7 @@ let () = with_test_entry (fun () ->
           assert_width right (next*.0.55) "Window resize changes the right ratio")
           [1000.;1600.;width];
         drag left 300.5;assert_width left 300. "Resized left dock";
+        check_navigation ();
         List.iter (fun open_ -> set_model (fun m -> {m with right_sidebar_open=open_});
           assert_width left 300. "Toggling the right dock changes the resized left width") [false;true;false];
         List.iter (fun target -> drag left target;assert_width left 460. "Left maximum drag bound")

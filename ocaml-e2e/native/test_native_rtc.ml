@@ -181,8 +181,8 @@ let delete_current_page fixture =
   let* () = click_menu_item fixture "Delete page" in
   click_button fixture "Delete page"
 
-let assert_page_absent fixture title =
-  let* () = click_identifier fixture "search-button" in
+let assert_page_absent fixture driver title =
+  let* () = driver.E2e_driver.press_key "ControlOrMeta+k" in
   let* _ = request fixture "type" [ "text", Js.Json.string title ] in
   let* _ = request fixture "wait" [] in
   let create_title = Printf.sprintf "Create page called '%s'" title in
@@ -315,8 +315,8 @@ let () =
       let* () = delete_current_page fixture2 in
       let* () = wait_rtc_idle fixture2 in
       let* () = wait_rtc_idle fixture1 in
-      let* () = assert_page_absent fixture1 new_name in
-      assert_page_absent fixture2 new_name))
+      let* () = assert_page_absent fixture1 driver1 new_name in
+      assert_page_absent fixture2 driver2 new_name))
 
 let shared_rtc_test name scenario =
   Fest.Promise.test name (fun () ->
