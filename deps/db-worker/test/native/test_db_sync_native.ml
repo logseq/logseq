@@ -3337,39 +3337,40 @@ let remote_asset_tx_data (asset_uuid : string) (page_uuid : string)
          [ "checksum", Wire.String "remote-checksum"
          ; "type", Wire.String "png" ]) ]
 
+let seed_asset_class_and_page conn parent =
+  (* cljs create-conn initial data carries every built-in class; the
+     trimmed test schema still needs logseq.class/Asset as an ident
+     for the remote :block/tags value below *)
+  ignore
+    (Datascript.transact_conn conn
+       [ Datascript.Entity
+           { db_id = None
+           ; attrs =
+               [ ( "db/ident"
+                 , One_value (Keyword "logseq.class/Asset") )
+               ; "block/uuid", One_value (Uuid (fresh_uuid ()))
+               ; "block/title", One_value (String "Asset")
+               ; ( "block/tags"
+                 , One_value (Ref_to (Ident "logseq.class/Tag")) )
+               ; ( "logseq.property/built-in?"
+                 , One_value (Bool true) )
+               ; ( "logseq.property.class/extends"
+                 , One_value (Ref_to (Ident "logseq.class/Root")) )
+               ] } ]);
+  match Ldb.value parent "block/page" with
+    | Some (Ref id) -> (
+        match Ldb.ent_of_id (Datascript.db conn) id with
+        | Some page -> ent_block_uuid page
+        | None -> failwith "no page")
+    | _ -> failwith "no page ref"
+
 (* cljs apply-remote-asset-tx-with-owner-source — platform/set-platform!
    maps to the LOGSEQ_OWNER_SOURCE env var on the native runtime *)
 let apply_remote_asset_tx_with_owner_source (owner : string)
     (calls : (string * string * string list) list ref) : unit =
   preserve_state (fun () ->
       let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
-      (* cljs create-conn initial data carries every built-in class; the
-         trimmed test schema still needs logseq.class/Asset as an ident
-         for the remote :block/tags value below *)
-      ignore
-        (Datascript.transact_conn conn
-           [ Datascript.Entity
-               { db_id = None
-               ; attrs =
-                   [ ( "db/ident"
-                     , One_value (Keyword "logseq.class/Asset") )
-                   ; "block/uuid", One_value (Uuid (fresh_uuid ()))
-                   ; "block/title", One_value (String "Asset")
-                   ; ( "block/tags"
-                     , One_value (Ref_to (Ident "logseq.class/Tag")) )
-                   ; ( "logseq.property/built-in?"
-                     , One_value (Bool true) )
-                   ; ( "logseq.property.class/extends"
-                     , One_value (Ref_to (Ident "logseq.class/Root")) )
-                   ] } ]);
-      let page_uuid =
-        match Ldb.value parent "block/page" with
-        | Some (Ref id) -> (
-            match Ldb.ent_of_id (Datascript.db conn) id with
-            | Some page -> ent_block_uuid page
-            | None -> failwith "no page")
-        | _ -> failwith "no page ref"
-      in
+      let page_uuid = seed_asset_class_and_page conn parent in
       let asset_uuid = fresh_uuid () in
       let title = Printf.sprintf "remote-%s-asset.png" owner in
       let client = mk_client () in
@@ -19770,6 +19771,90 @@ let test_desktop_snapshot_assets_do_not_block () =
                   complete 0;
                   check "successful retry clears marker" (pending () = None)))))
 
+let test_journal_asset_auth_drop_recovers_on_hello () =
+  preserve_state (fun () ->
+      Unix.putenv "LOGSEQ_OWNER_SOURCE" "cli";
+      let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
+      let page_uuid = seed_asset_class_and_page conn parent in
+      let graph_id = fresh_uuid () in
+      let asset_one = fresh_uuid () in
+      let asset_two = fresh_uuid () in
+      let token = ref "expired-token" in
+      Sync_util.auth_token_fn := (fun () -> Some !token);
+      let requests = ref [] in
+      Sync_assets.download_remote_asset_fn :=
+        (fun _repo graph_id asset_uuid _asset_type ->
+           let credential = Sync_util.auth_token () in
+           requests := !requests @ [ (asset_uuid, !token) ];
+           match graph_id, credential with
+           | Some gid, Some cred when cred = "expired-token" ->
+               Sync_auth.note_asset_status gid credential 401;
+               Db_worker_effect.error
+                 (Sync_util.ex_info "download asset failed"
+                    [ Wire.Keyword "type", Wire.Keyword "rtc.exception/download-asset-failed"
+                    ; ( Wire.Keyword "data"
+                      , Wire.Map [ Wire.Keyword "status", Wire.Int 401 ] ) ])
+           | _ -> Db_worker_effect.pure ());
+      with_datascript_conns conn (Some ops) (fun () ->
+          Sync_client_op.update_graph_uuid test_repo (Some graph_id);
+          with_pull_ok_prelude (fun () ->
+              let scheduled = Queue.create () in
+              Native_test_hooks.install_timers
+                ~set_timeout:(fun _ callback ->
+                  Queue.push callback scheduled;
+                  { Native_test_hooks.cancelled = false })
+                ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+              Fun.protect ~finally:Native_test_hooks.restore_timers (fun () ->
+                  let client = mk_client ~graph_id:(Some graph_id) () in
+                  let row t asset_uuid =
+                    wire_map
+                      [ "t", Wire.Int t
+                      ; ( "tx"
+                        , Wire.String
+                            (Transit_codec.to_string
+                               (Wire.Array
+                                  (remote_asset_tx_data asset_uuid page_uuid
+                                     (asset_uuid ^ ".png")))) ) ]
+                  in
+                  pull_journal client 2 [ row 1 asset_one; row 2 asset_two ];
+                  await_task !(client.send_queue);
+                  await_task !(client.asset_queue);
+                  check "cursor stays advanced after the denied batch"
+                    (Sync_client_op.get_local_tx test_repo = Some 2);
+                  check "the denial cuts the batch off after its first request"
+                    (List.length !requests = 1);
+                  check "the skip is recorded in the durable client-ops store"
+                    (Sync_client_op.pending_snapshot_assets test_repo = Some graph_id);
+                  let hello () =
+                    Sync_handle_message.handle_message test_repo client
+                      (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 2 ]);
+                    await_task !(client.send_queue)
+                  in
+                  with_hello_redefs (fun () ->
+                      hello ();
+                      check "a hello with denied credentials requests nothing"
+                        (List.length !requests = 1 && Queue.is_empty scheduled);
+                      token := "renewed-token";
+                      hello ();
+                      check "valid credentials schedule one recovery pass"
+                        (Queue.length scheduled = 1);
+                      check "the recovery scan waits for its timer"
+                        (List.length !requests = 1);
+                      (Queue.pop scheduled) ();
+                      let renewed =
+                        List.filter
+                          (fun (_, credential) -> credential = "renewed-token")
+                          !requests
+                      in
+                      check "hello with new credentials downloads skipped files"
+                        (List.length renewed = 2
+                         && List.exists (fun (uuid, _) -> uuid = asset_one) renewed
+                         && List.exists (fun (uuid, _) -> uuid = asset_two) renewed);
+                      check "the finished recovery clears the durable marker"
+                        (Sync_client_op.pending_snapshot_assets test_repo = None);
+                      check "recovery does not replay rows"
+                        (Sync_client_op.get_local_tx test_repo = Some 2))))))
+
 let test_snapshot_checksum_report () =
   preserve_state (fun () ->
       let conn, _, _, _, _, _ = setup_parent_child () in
@@ -19926,7 +20011,9 @@ let () =
             test_bootstrap_seed_and_intent_commit_together ] )
     ; ( "snapshot-assets"
       , [ Alcotest.test_case "desktop-starts-background-download" `Quick
-            test_desktop_snapshot_assets_do_not_block ] )
+            test_desktop_snapshot_assets_do_not_block
+        ; Alcotest.test_case "journal-auth-drop-recovers-on-hello" `Quick
+            test_journal_asset_auth_drop_recovers_on_hello ] )
     ; ( "sync-failure-recovery"
       , [ Alcotest.test_case "retryable-reject-keeps-dependent-edits" `Quick
             (test_retryable_reject_preserves_dependent_edits

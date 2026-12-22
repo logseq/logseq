@@ -2468,9 +2468,6 @@ let report_apply_remote_txs_error (_error : exn) has_local_changes remote_count
     Worker_log.error "db-sync/report-apply-remote-txs-error-failed"
       [ "error", Printexc.to_string e ]
 
-let eager_remote_asset_download_owner () : bool =
-  Sync_util.cli_node_owner () || Runtime_env.electron_owner ()
-
 (* resolve a tx-item subject to a display eid: bare uuid strings and
    [:block/uuid u] lookup-refs seek :block/uuid; int eids pass through *)
 let subject_eid_of_item (db : db) (e : Wire.t) : int option =
@@ -2482,7 +2479,7 @@ let subject_eid_of_item (db : db) (e : Wire.t) : int option =
 let remote_asset_downloads_for_owner repo (client : Sync_state.client)
     (results : (Wire.t list * tx_report option) list) (recovered : Wire.t list) =
   match client.graph_id with
-  | Some graph_id when eager_remote_asset_download_owner () -> (
+  | Some graph_id when Sync_assets.eager_remote_asset_download_owner () -> (
       match Worker_state.datascript_conn repo with
       | Some conn ->
           let db = Conn.db conn in
