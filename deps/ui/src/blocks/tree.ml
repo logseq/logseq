@@ -962,7 +962,7 @@ let content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~edita
       ~data_attrs:[ ("style", "user-select:text;overflow-x:visible") ]
       [ target ]
 
-let asset_transfer uuid =
+let asset_transfer ~image_size uuid =
   Lui_elements.scoped (fun ctx ->
     let repo = Runtime.repo () in
     let current_progress =
@@ -984,12 +984,21 @@ let asset_transfer uuid =
               | Some value -> Printf.sprintf "%s %d%%" direction (int_of_float (value *. 100.))
               | None -> direction
             in
-            column ~key:"asset-transfer" ~gap:4
-              [ text ~font_size:"0.875rem" ~value:description []
-              ; (match fraction with
-                 | Some value -> progress ~width:120 ~height:4 ~value
-                                   ~background:"var(--ls-quaternary-background-color)" []
-                 | None -> spinner ~size:`sm []) ])
+            let indicator width = match fraction with
+              | Some value -> progress ~width ~height:4 ~value
+                                ~background:"var(--ls-quaternary-background-color)" []
+              | None -> spinner ~size:`sm [] in
+            match image_size with
+            | Some (width, _) ->
+                Ui_components.with_props
+                  [ Ui_components.Prop.position `absolute
+                  ; Ui_components.Prop.inset_top 0.; Ui_components.Prop.inset_left 0.
+                  ; Ui_components.Prop.pointer_enabled false
+                  ; Ui_components.Prop.accessibility_label description ]
+                  (box ~key:"asset-transfer" [indicator width])
+            | None ->
+                column ~key:"asset-transfer" ~gap:4
+                  [ text ~font_size:"0.875rem" ~value:description []; indicator 120 ])
       current_progress)
 
 (* Reserve the intrinsic widths of the leading properties and trailing tags.
@@ -1013,9 +1022,11 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
              whiteboards share the path: the host-owned surface (live plugin
              iframe) replaces text content entirely, so the click-to-edit
              jump target must not wrap it *)
+          let image_size = if Asset_dom.is_image ext then Asset_dom.preview_dimensions b else None in
+          Ui_components.with_props [Ui_components.Prop.position `relative] @@
           column ~key:("ae-" ^ uuid) ~grow:1.
             [ Asset_dom.block_view uuid b
-            ; asset_transfer uuid
+            ; asset_transfer ~image_size uuid
             ; if editing && editable then editor_el uuid scope else Logseq_el.nothing ]
       | _ -> (
           match b.Model.block_display_type with

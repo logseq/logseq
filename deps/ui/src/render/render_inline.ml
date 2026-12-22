@@ -567,29 +567,15 @@ let image_box width height =
   | None, Some h -> max 1 (h * 4 / 3), h
   | None, None -> 250, 187
 
+let image_backdrop = "hsl(var(--secondary))"
+
 let image_el ~src ~alt ~width ~height =
-  let src = Platform.media_url src in
- Lui_elements.custom (fun context parent ->
-  if Lui_ui.host context = Lui_protocol.GenericHost then
-    let w, h = image_box width height in
-    Lui_elements.mount context ?parent (box ~style_class:"asset-container image normalize"
-       [ Ui_components.with_props
-           [Ui_components.Prop.display `inline_flex; Ui_components.Prop.overflow `hidden]
-           (row ~corner_radius:4 ~width:w ~height:h ~cross:`center
-              [image ~url:src ~alt ?width ?height ~max_width:w ~max_height:h
-                 ~loading:`lazy_ ~referrer_policy:`no_referrer []]) ])
-  else
-    Lui_elements.mount context ?parent (D.el ~tag:"div" ~style_class:"asset-container image normalize"
-       [ Ui_components.with_props
-           [Ui_components.Prop.display `inline_flex; Ui_components.Prop.overflow `hidden]
-           (row ~corner_radius:4 ~cross:`start
-              [D.el ~tag:"img"
-                 ~attrs:
-                   ([ ("src", src); ("alt", alt); ("loading", "lazy")
-                    ; ("referrerpolicy", "no-referrer") ]
-                    @ Option.to_list (Option.map (fun w -> "width", string_of_int w) width)
-                    @ Option.to_list (Option.map (fun h -> "height", string_of_int h) height))
-                 []]) ]))
+  let width, height = image_box width height in
+  box ~style_class:"asset-container image normalize"
+    [ Ui_components.with_props [Ui_components.Prop.image_fit `fit]
+        (image ~url:(Platform.media_url src) ~alt ~width ~height
+           ~corner_radius:4 ~background:image_backdrop
+           ~loading:`lazy_ ~referrer_policy:`no_referrer []) ]
 
 (* cljs asset-link pdf branch: a ![alt](x.pdf) embed renders
    a.asset-ref.is-pdf whose click opens the in-app pdf viewer — an

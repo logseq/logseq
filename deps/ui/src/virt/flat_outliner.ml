@@ -256,7 +256,7 @@ let outline_preview ~journals ~library item height =
               ~title:(if String.trim title = "" then None else Some (Render.content ~self:uuid title))
           else match media_box b with
           | Some (width, height) ->
-              box ~width ~height ~corner_radius:4 ~background:"hsl(var(--secondary))" []
+              box ~width ~height ~corner_radius:4 ~background:Render_inline.image_backdrop []
           | None ->
               let short = short_title title in
               let plain =

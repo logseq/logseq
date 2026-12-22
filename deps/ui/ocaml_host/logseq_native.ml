@@ -2084,7 +2084,12 @@ let () =
        | None -> ())
      | None -> ());
     let host=Option.get !host_cell in
-    Lui_host.invalidate_layout host;Lui_host.note_paint host id;
+    (* A decoded bitmap only changes paint when both axes are reserved. *)
+    let store = Lui_host.store host in
+    (match Lui_store.int_prop store id "width", Lui_store.int_prop store id "height" with
+     | Some w, Some h when w > 0 && h > 0 -> ()
+     | _ -> Lui_host.invalidate_layout host);
+    Lui_host.note_paint host id;
     host_req_repaint:=true) () in
   images_cell := Some images;
   let rects = Rects.create () in

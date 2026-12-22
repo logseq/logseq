@@ -1571,9 +1571,14 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
              Lui_elements.custom (fun context parent ->
                let node =
                  Lui_elements.mount context ?parent
-                   (Lui_elements.image ~url:source
+                   (Ui_components.with_props
+                      [ Ui_components.Prop.image_fit `fit
+                      ; Ui_components.Prop.accessibility_label
+                          (if b.block_title = "" then file else b.block_title) ] @@
+                    Lui_elements.image ~url:source
                       ~accessibility_identifier:("asset-img-" ^ uuid)
-                      ~alt:file ~width ~height ~loading:`lazy_ [])
+                      ~corner_radius:4 ~background:Render_inline.image_backdrop
+                      ~alt:"" ~width ~height ~loading:`lazy_ [])
                in
                (match b.Model.block_asset_width, b.Model.block_asset_height with
                 | None, _ | _, None ->
@@ -1652,13 +1657,19 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
             (fun ready ->
               if ready then content
               else
-                let message = Lui_elements.text
-                    ~value:(I18n.t1 "asset/missing-file" ("assets/" ^ file)) [] in
+                let missing = I18n.t1 "asset/missing-file" ("assets/" ^ file) in
                 match preview_dimensions b with
+                | Some (width, height) when is_image ext ->
+                    Lui_elements.row ~width:(max 32 width) ~height:(max 32 height)
+                      ~background:Render_inline.image_backdrop ~corner_radius:4
+                      ~main:`center ~cross:`center
+                      [ Ui_components.with_props [Ui_components.Prop.accessibility_label missing]
+                          (Lui_elements.icon ~name:(`app "photo") ~point_size:16
+                             ~foreground:"var(--ls-secondary-text-color)" ~tooltip:missing []) ]
                 | Some (width, height) ->
                     (* A wrapped filename can be taller than the reserved media slot. *)
-                    Lui_elements.column ~width ~min_height:height [message]
-                | None -> message)
+                    Lui_elements.column ~width ~min_height:height [Lui_elements.text ~value:missing []]
+                | None -> Lui_elements.text ~value:missing [])
             (Signal.value ready))
   | _ -> content
 

@@ -2253,16 +2253,6 @@ a.tag {
   margin-top: 8px;
 }
 
-/* cljs renders the inline img at natural size; the image kind's
-   inline width/height:100% style only fits a sized container */
-.asset-container.image img.lui-image-pixels {
-  width: auto !important;
-  height: auto !important;
-  max-width: 100%;
-  position: static !important;
-  object-fit: unset !important;
-}
-
 .asset-video {
   display: block;
   max-width: 100%;
