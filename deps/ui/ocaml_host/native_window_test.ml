@@ -882,6 +882,20 @@ let () =
               | I.Wheel_mods (_,_,m)) -> m
       | _ -> failwith "Expected a pointer input" in
     let state = Native_window.input_state ~keymod:0 in
+    if Host_platform.is_macos then begin
+      let azerty keymod scancode letter =
+        let payload = S.Event.{scancode; keycode=Char.code letter;
+                               modified_keycode=0; keymod; repeat=false} in
+        match Native_window.input_of_event state (event (S.Event.Key_down payload)) with
+        | Some (I.Key_down (I.Other sc,_,_)) -> sc
+        | _ -> failwith "Expected a letter"
+      in
+      let w = S.Scancode.a + 22 in
+      expect "AZERTY Command+W became Undo" (azerty S.Kmod.gui S.Scancode.z 'w' = w);
+      expect "AZERTY Command+Shift+Z became Close Window"
+        (azerty (S.Kmod.gui lor S.Kmod.shift) w 'z' = S.Scancode.z);
+      expect "Typing lost its physical key" (azerty 0 w 'z' = w)
+    end;
     expect "SDL3 pointer coordinates lost their fractional precision"
       (match mouse state ~down:true with
        | Some (I.Button_down (x,y,_,_,_)) -> x = 216.25 && y = 342.5
