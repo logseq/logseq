@@ -25,6 +25,7 @@ type screen =
 
 type payload =
   | Page of string (* page uuid *)
+  | Anchored_page of string * string
   | Block of string (* block uuid *)
   | Plugin of string * string option (* plugin id, opaque plugin state *)
   | Browser of string (* url — native desktop only *)
@@ -604,6 +605,8 @@ let screen_path screen = List.assoc screen screen_paths
 let payload_to_json p =
   match p with
   | Page u -> Printf.sprintf {|["page",%s]|} (js_str u)
+  | Anchored_page (page, anchor) ->
+      Printf.sprintf {|["page",%s,%s]|} (js_str page) (js_str anchor)
   | Block u -> Printf.sprintf {|["block",%s]|} (js_str u)
   | Plugin (id, st) -> (
       match st with
@@ -625,6 +628,7 @@ let payload_of_json arr =
   in
   match strs with
   | [ "page"; u ] -> Some (Page u)
+  | [ "page"; page; anchor ] -> Some (Anchored_page (page, anchor))
   | [ "block"; u ] -> Some (Block u)
   | [ "plugin"; id ] -> Some (Plugin (id, None))
   | [ "plugin"; id; st ] -> Some (Plugin (id, Some st))

@@ -4083,13 +4083,20 @@ module History_ui = struct
 
   let restoring : string option ref = ref None
 
+  let active_workspace () =
+    Option.map (fun (st : Layout_state.t) ->
+      (Runtime.signal_get st.layout).Layout_model.active_ws) !Layout_state.st_ref
+
   let record_states old_state new_state =
     if not (Ui_services.env_publishing ()) && not !paused && old_state <> new_state then
       match (Runtime.model ()).Model.repo with
       | None -> ()
       | Some repo ->
-          let payload = Wire.String (Transit.to_string
-            (map ["old-state", old_state; "new-state", new_state])) in
+          let fields = ["old-state", old_state; "new-state", new_state] in
+          let fields = match active_workspace () with
+            | Some id -> ("workspace-id", Wire.Int id) :: fields
+            | None -> fields in
+          let payload = Wire.String (Transit.to_string (map fields)) in
           Ops.after_saves repo (fun () ->
             ignore (Js.Promise.resolve ()
               |> Js.Promise.then_ (fun () ->
@@ -4118,8 +4125,11 @@ module History_ui = struct
         let states = Transit.of_string payload in
         let key = if Wire.get result "undo?" = Some (Wire.Bool true) then "old-state" else "new-state" in
         let state = Option.get (Wire.get states key) in
+        (* Undo is graph-wide. A visit from another tab cannot replace
+           this tab's route, even when the two tabs show the same page. *)
         (match href state with
-         | Some target when href (snapshot (Runtime.route ())) <> Some target ->
+         | Some target when Wire.map_get_int states "workspace-id" = active_workspace ()
+                            && href (snapshot (Runtime.route ())) <> Some target ->
              restoring := Some target;
              Ui_services.nav_set_hash (Runtime.nav_hash target)
          | _ -> ());

@@ -7,6 +7,8 @@ type t = {
   mutable restore_pending : bool;
 }
 val st_ref : t option ref
+val shows : t -> Model.route -> bool
+val sync_pane_from_route : t -> Model.route -> unit
 val current_hash : ?initial:bool -> t -> string option
 val canonicalize_page : t -> string -> unit
 val discard_current : t -> string option
