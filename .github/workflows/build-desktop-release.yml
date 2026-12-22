@@ -158,6 +158,23 @@ jobs:
         with:
           path: ${{ runner.temp }}/sdl3
           key: sdl3-${{ runner.os == 'Linux' && 'ubuntu' || 'intel' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.release-lui/tooling/install_sdl3.py') }}
+      # Intel runners build the keg-only libffi formula from source.
+      - name: Locate Intel Homebrew libffi
+        if: matrix.os == 'macos-15-intel'
+        id: ffi
+        run: |
+          if ! brew list --formula --versions libffi > /dev/null; then
+            echo "prefix=$(brew --prefix)"
+            echo "image=$ImageVersion"
+          fi >> "$GITHUB_OUTPUT"
+      - name: Cache Intel Homebrew libffi
+        if: steps.ffi.outputs.prefix != ''
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.ffi.outputs.prefix }}/Cellar/libffi
+            ${{ steps.ffi.outputs.prefix }}/opt/libffi
+          key: desktop-libffi-${{ matrix.os }}-${{ steps.ffi.outputs.image }}
       - name: macOS libraries
         if: runner.os == 'macOS'
         run: |
@@ -274,6 +291,7 @@ jobs:
       - name: Install native theme generator dependencies
         run: pnpm install --dev --ignore-scripts --frozen-lockfile
       - name: Pin Dune 3.24.2
+        if: steps.deps.outputs.cache-hit != 'true'
         run: opam pin add --no-action --yes dune 3.24.2
       - name: Install worker dependencies
         id: worker
@@ -328,9 +346,10 @@ jobs:
         id: dune
         uses: actions/cache/restore@v4
         with:
-          path: ${{ runner.temp }}/desktop-dune
-          key: desktop-dune-${{ steps.switch.outputs.key }}-${{ hashFiles('deps/ui/ocaml_host/dune', 'deps/ui/native/dune', 'deps/db-worker/bin/dune') }}
-          restore-keys: ${{ steps.switch.outputs.prefix && format('desktop-dune-{0}', steps.switch.outputs.prefix) || '' }}
+          # Intel macOS and Windows keep the incremental build trees, isolated
+          # from the packaged apps. Dune rechecks sources on every build.
+          path: &dune-path ${{ runner.temp }}/${{ steps.switch.outputs.family && 'native-build' || 'desktop-dune' }}
+          key: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-${{ hashFiles('deps/ui/ocaml_host/dune', 'deps/ui/native/dune', 'deps/db-worker/bin/dune') }}
       - name: Import Developer ID
         if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
         uses: apple-actions/import-codesign-certs@v3
@@ -361,17 +380,17 @@ jobs:
           fi
       - name: Build Native application and SQLite worker
         env:
-          DUNE_CACHE: enabled
+          DUNE_CACHE: ${{ steps.switch.outputs.family && 'disabled' || 'enabled' }}
           DUNE_CACHE_STORAGE_MODE: copy
           DUNE_CACHE_ROOT: ${{ runner.temp }}/desktop-dune
         run: |
           mkdir -p builds
-          if [[ "$RUNNER_OS" == Windows ]]; then
+          if [[ "$DUNE_CACHE" == disabled ]]; then
             python deps/ui/ocaml_host/build.py --build-root "$RUNNER_TEMP/native-build"
           else
             python3 deps/ui/ocaml_host/build.py
+            opam exec -- dune cache trim --size=150MB
           fi
-          opam exec -- dune cache trim --size=150MB
       - name: Persist validated desktop toolchains
         continue-on-error: true
         if: steps.deps.outputs.persist == 'true'
@@ -383,7 +402,7 @@ jobs:
         if: steps.dune.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ runner.temp }}/desktop-dune
+          path: *dune-path
           key: ${{ steps.dune.outputs.cache-primary-key }}
       - name: Archive Linux bundle
         if: runner.os == 'Linux'
