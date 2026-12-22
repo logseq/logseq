@@ -113,6 +113,8 @@ let kwq (v : value) : string option = Clj_value.kw_opt v
 
 (* ---- import state: new-import-state (atoms -> refs/Hashtbl) ---- *)
 
+module String_map = Map.Make (String)
+
 type extracted =
   { ex_pages : BM.t list
   ; ex_blocks : BM.t list }
@@ -124,7 +126,7 @@ type import_state =
   ; pdf_annotation_pages : (string, extracted) Hashtbl.t
   ; property_schemas : (string, BM.t) Hashtbl.t
   ; all_existing_page_uuids : (string, BM.t) Hashtbl.t
-  ; page_names_to_uuids : (string, string) Hashtbl.t
+  ; mutable page_names_to_uuids : string String_map.t
   ; journal_page_name_uuids : (string, string) Hashtbl.t
   ; all_idents : (string, string) Hashtbl.t
   ; classes_from_property_parents : (string, unit) Hashtbl.t
@@ -142,7 +144,7 @@ let new_import_state () : import_state =
   ; pdf_annotation_pages = Hashtbl.create 31
   ; property_schemas = Hashtbl.create 63
   ; all_existing_page_uuids = Hashtbl.create 511
-  ; page_names_to_uuids = Hashtbl.create 511
+  ; page_names_to_uuids = String_map.empty
   ; journal_page_name_uuids = Hashtbl.create 63
   ; all_idents = Hashtbl.create 255
   ; classes_from_property_parents = Hashtbl.create 7
@@ -171,9 +173,60 @@ let default_user_options () : user_options =
   ; remove_inline_tags = true
   ; extract_code_snippets = false }
 
+type page_uuid_index =
+  { pui_overlay : (string, string) Hashtbl.t
+  ; pui_pre_journal : (string, string) Hashtbl.t
+  ; pui_pages : string String_map.t
+  ; pui_journals : (string, string) Hashtbl.t }
+
+let page_uuid_find (index : page_uuid_index) (name : string) : string option =
+  match Hashtbl.find_opt index.pui_overlay name with
+  | Some _ as found -> found
+  | None ->
+    (match Hashtbl.find_opt index.pui_journals name with
+     | Some _ as found -> found
+     | None ->
+       (match Hashtbl.find_opt index.pui_pre_journal name with
+        | Some _ as found -> found
+        | None -> String_map.find_opt name index.pui_pages))
+
+let page_uuid_replace (index : page_uuid_index) (name : string) (uuid : string) =
+  Hashtbl.replace index.pui_overlay name uuid
+
+let page_uuid_fold (index : page_uuid_index) f acc =
+  let seen = Hashtbl.create (Hashtbl.length index.pui_overlay) in
+  let acc =
+    Hashtbl.fold
+      (fun k v acc -> Hashtbl.replace seen k (); f k v acc)
+      index.pui_overlay acc
+  in
+  let fold_page base acc =
+    String_map.fold
+      (fun k v acc ->
+        if Hashtbl.mem seen k then acc
+        else begin
+          Hashtbl.replace seen k ();
+          f k v acc
+        end)
+      base acc
+  in
+  let fold_hash base acc =
+    Hashtbl.fold
+      (fun k v acc ->
+        if Hashtbl.mem seen k then acc
+        else begin
+          Hashtbl.replace seen k ();
+          f k v acc
+        end)
+      base acc
+  in
+  fold_page index.pui_pages
+    (fold_hash index.pui_pre_journal
+       (fold_hash index.pui_journals acc))
+
 (* per-file-state map keys in cljs; here a small record *)
 type per_file_state =
-  { pfs_page_names_to_uuids : (string, string) Hashtbl.t
+  { pfs_page_names_to_uuids : page_uuid_index
   ; pfs_classes_tx : BM.t list ref }
 
 exception Import_cancelled
@@ -529,7 +582,7 @@ let handle_template_blocks (blocks : BM.t list)
 
 (* ---------- page uuid lookup ---------- *)
 
-let get_page_uuid (page_names_to_uuids : (string, string) Hashtbl.t)
+let get_page_uuid (page_names_to_uuids : page_uuid_index)
     (page_name : string) (ex_ctx : (string * value) list) : string =
   let page_name' =
     (if Common_util.str_includes page_name "#" then
@@ -537,11 +590,11 @@ let get_page_uuid (page_names_to_uuids : (string, string) Hashtbl.t)
      else page_name)
     |> Common_util.str_trimr
   in
-  match Hashtbl.find_opt page_names_to_uuids page_name' with
+  match page_uuid_find page_names_to_uuids page_name' with
   | Some u -> u
   | None ->
     let names =
-      Hashtbl.fold (fun k _ acc -> k :: acc) page_names_to_uuids []
+      page_uuid_fold page_names_to_uuids (fun k _ acc -> k :: acc) []
       |> List.sort compare
     in
     failwith
@@ -551,7 +604,7 @@ let get_page_uuid (page_names_to_uuids : (string, string) Hashtbl.t)
 (* ---------- replace-namespace-with-parent ---------- *)
 
 let replace_namespace_with_parent (block : BM.t)
-    (page_names_to_uuids : (string, string) Hashtbl.t) (parent_k : string)
+    (page_names_to_uuids : page_uuid_index) (parent_k : string)
     : BM.t =
   let ns_v = getv block "block/namespace" in
   if ns_v <> None && getv block "block/journal-day" = None then
@@ -637,30 +690,30 @@ let find_or_create_class (db : db) (class_name : string)
     in
     (m, true)
 
-let find_or_gen_class_uuid (page_names_to_uuids : (string, string) Hashtbl.t)
+let find_or_gen_class_uuid (page_names_to_uuids : page_uuid_index)
     (page_name : string) (db_ident : string) ?(temp_new_class = false) () :
     string =
   match
     (if temp_new_class then
        (* First lookup by possible parent *)
        match
-         Hashtbl.fold
+         page_uuid_fold page_names_to_uuids
            (fun k v acc ->
              match acc with
              | Some _ -> acc
              | None ->
                if Common_util.str_ends_with k ("/" ^ page_name) then Some v
                else None)
-           page_names_to_uuids None
+           None
        with
        | Some u -> Some u
-       | None -> Hashtbl.find_opt page_names_to_uuids page_name
-     else Hashtbl.find_opt page_names_to_uuids page_name)
+       | None -> page_uuid_find page_names_to_uuids page_name
+     else page_uuid_find page_names_to_uuids page_name)
   with
   | Some u -> u
   | None ->
     let u = Common_uuid.gen_uuid "db-ident-block-uuid" db_ident in
-    Hashtbl.replace page_names_to_uuids page_name u;
+    page_uuid_replace page_names_to_uuids page_name u;
     u
 
 let convert_tag (tag_name : string) (user_options : user_options) : bool =
@@ -905,7 +958,7 @@ let update_page_tags (block : BM.t) (db : db) (user_options : user_options)
     else block
 
 let add_uuid_to_page_map (m : BM.t)
-    (page_names_to_uuids : (string, string) Hashtbl.t) : BM.t =
+    (page_names_to_uuids : page_uuid_index) : BM.t =
   match get_string m "block/name" with
   | Some n ->
     BM.put m "block/uuid"
@@ -1540,7 +1593,7 @@ let missing_repeat_type_property_tx (db : db) (repeat_property_values : BM.t) :
 
 (* find-or-create-deadline-scheduled-value *)
 let find_or_create_deadline_scheduled_value (value : value option)
-    (page_names_to_uuids : (string, string) Hashtbl.t)
+    (page_names_to_uuids : page_uuid_index)
     (user_config : (attr * value) list) : value option * BM.t list =
   let date_int = deadline_scheduled_date_int value in
   match date_int with
@@ -1553,7 +1606,7 @@ let find_or_create_deadline_scheduled_value (value : value option)
     let existing_uuid =
       match title with
       | Some t ->
-        Hashtbl.find_opt page_names_to_uuids
+        page_uuid_find page_names_to_uuids
           (Common_util.page_name_sanity_lc t)
       | None -> None
     in
@@ -1577,7 +1630,7 @@ let find_or_create_deadline_scheduled_value (value : value option)
 
 (* update-block-deadline-and-scheduled *)
 let update_block_deadline_and_scheduled (db : db) (block : BM.t)
-    (page_names_to_uuids : (string, string) Hashtbl.t) (options : options) :
+    (page_names_to_uuids : page_uuid_index) (options : options) :
     BM.t * BM.t list =
   let deadline = getv block "block/deadline" in
   let scheduled = getv block "block/scheduled" in
@@ -1801,7 +1854,7 @@ let translate_query_properties (prop_value : string)
 
 (* translate-linked-ref-filters — returns (ident * value) pairs *)
 let translate_linked_ref_filters (prop_value : string)
-    (page_names_to_uuids : (string, string) Hashtbl.t) : (attr * value) list =
+    (page_names_to_uuids : page_uuid_index) : (attr * value) list =
   try
     match Edn_util.safe_read_string prop_value with
     | Some (Map kvs) ->
@@ -1818,7 +1871,7 @@ let translate_linked_ref_filters (prop_value : string)
       let to_refs names =
         List.filter_map
           (fun n ->
-            match Hashtbl.find_opt page_names_to_uuids n with
+            match page_uuid_find page_names_to_uuids n with
             | Some u -> Some (vec [ kw "block/uuid"; uuidv u ])
             | None ->
               (* cljs (js/console.error (str "No uuid found ..." (pr-str %))) *)
@@ -1877,7 +1930,7 @@ let ignored_built_in_property_value (prop : string) (prop_value : value)
 
 (* update-built-in-property-values — returns (attr*value) list props *)
 let update_built_in_property_values (props : (attr * value) list)
-    (page_names_to_uuids : (string, string) Hashtbl.t)
+    (page_names_to_uuids : page_uuid_index)
     (import_state : import_state) (block_name, block_title) (options : options)
     : (attr * value) list =
   let m =
@@ -2015,7 +2068,7 @@ let property_ref_name_to_page_name (page_name : string)
 
 (* update-page-or-date-values — set of [:block/uuid uuid] values *)
 let update_page_or_date_values
-    (page_names_to_uuids : (string, string) Hashtbl.t)
+    (page_names_to_uuids : page_uuid_index)
     (property_values : string list) (user_config : (attr * value) list) : value =
   Set
     (distinct
@@ -2054,7 +2107,7 @@ let parse_double (s : string) : value option =
 
 (* handle-changed-property — changes : (string, (string*string)) Hashtbl *)
 let handle_changed_property (v : value) (prop : string)
-    (page_names_to_uuids : (string, string) Hashtbl.t)
+    (page_names_to_uuids : page_uuid_index)
     (properties_text_values : BM.t)
     (property_changes : (string, string * string) Hashtbl.t)
     (import_state : import_state) (options : options) : value option =
@@ -2140,7 +2193,7 @@ let handle_changed_property (v : value) (prop : string)
 
 (* update-user-property-values *)
 let update_user_property_values (props : (attr * value) list)
-    (page_names_to_uuids : (string, string) Hashtbl.t)
+    (page_names_to_uuids : page_uuid_index)
     (properties_text_values : BM.t)
     (property_changes : (string, string * string) Hashtbl.t)
     (import_state : import_state) (options : options) : (attr * value) list =
@@ -2178,7 +2231,7 @@ let update_user_property_values (props : (attr * value) list)
 
 (* build-properties-and-values *)
 let build_properties_and_values (props : (attr * value) list) (_db : db)
-    (page_names_to_uuids : (string, string) Hashtbl.t) (block : BM.t)
+    (page_names_to_uuids : page_uuid_index) (block : BM.t)
     (options : options) : BM.t * BM.t list =
   let import_state = options.import_state in
   let all_idents = import_state.all_idents in
@@ -2273,7 +2326,7 @@ let pre_update_properties (properties : (attr * value) list)
 
 (* handle-page-and-block-properties *)
 let handle_page_and_block_properties (block : BM.t) (db : db)
-    (page_names_to_uuids : (string, string) Hashtbl.t) (refs : value list)
+    (page_names_to_uuids : page_uuid_index) (refs : value list)
     (options : options) : BM.t * BM.t list =
   let import_state = options.import_state in
   let properties = prop_map_of_value (getv block "block/properties") in
@@ -2969,7 +3022,7 @@ let cards_title_re = Regexp.compile "\\{\\{cards.*\\}\\}"
 let begin_query_re = Regexp.compile "#\\+BEGIN_QUERY[\\s\\S]*#\\+END_QUERY"
 
 let handle_queries (block : BM.t) (db : db)
-    (page_names_to_uuids : (string, string) Hashtbl.t) (walked : walked_ast)
+    (page_names_to_uuids : page_uuid_index) (walked : walked_ast)
     (options : options) : BM.t * BM.t list =
   let title = Option.value ~default:"" (get_string block "block/title") in
   let block_sel =
@@ -3111,7 +3164,7 @@ let handle_queries (block : BM.t) (db : db)
 (* ---------- handle-block-properties (cljs ~1452) ---------- *)
 
 let handle_block_properties (block : BM.t) (db : db)
-    (page_names_to_uuids : (string, string) Hashtbl.t) (refs : value list)
+    (page_names_to_uuids : page_uuid_index) (refs : value list)
     (walked : walked_ast) (options : options) : BM.t * BM.t list =
   let block', properties_tx =
     handle_page_and_block_properties block db page_names_to_uuids refs options
@@ -3153,7 +3206,7 @@ let convert_block_refs_to_page_refs (title : string) : string =
 
 (* update-block-refs *)
 let update_block_refs (block : BM.t)
-    (page_names_to_uuids : (string, string) Hashtbl.t) : BM.t =
+    (page_names_to_uuids : page_uuid_index) : BM.t =
   match collv (getv block "block/refs") with
   | [] -> block
   | refs ->
@@ -3167,7 +3220,7 @@ let update_block_refs (block : BM.t)
                   let u =
                     match
                       Option.bind (ref_bm_name r)
-                        (fun n -> Hashtbl.find_opt page_names_to_uuids n)
+                        (fun n -> page_uuid_find page_names_to_uuids n)
                     with
                     | Some u -> u
                     | None ->
@@ -3205,7 +3258,7 @@ let update_block_refs (block : BM.t)
 (* fix-pre-block-references *)
 let fix_pre_block_references (block : BM.t)
     (pre_blocks : (string, unit) Hashtbl.t)
-    (page_names_to_uuids : (string, string) Hashtbl.t) : BM.t =
+    (page_names_to_uuids : page_uuid_index) : BM.t =
   match getv block "block/parent" with
   | Some v ->
     (match coll_items v with
@@ -3227,7 +3280,7 @@ let fix_pre_block_references (block : BM.t)
 
 (* fix-block-name-lookup-ref *)
 let fix_block_name_lookup_ref (block : BM.t)
-    (page_names_to_uuids : (string, string) Hashtbl.t) : BM.t =
+    (page_names_to_uuids : page_uuid_index) : BM.t =
   let block =
     match getv block "block/page" with
     | Some v ->
@@ -4284,7 +4337,7 @@ let embed_target_uuid block page_names_to_uuids node options =
   else (options.log_fn [kw "invalid-embed-arguments"; strv "Ignore embed because of invalid arguments"; kw "args"; vec args]; None)
 
 let handle_embeds (block : BM.t)
-    (page_names_to_uuids : (string, string) Hashtbl.t) (walked : walked_ast)
+    (page_names_to_uuids : page_uuid_index) (walked : walked_ast)
     (options : options) : BM.t =
   if !(walked.wa_embeds) = [] then block else
     let title = Option.get (get_string block "block/title") in
@@ -4548,7 +4601,7 @@ let class_ident_kw (s : string) : bool =
   | None -> false
 
 let update_page_alias (m : BM.t)
-    (page_names_to_uuids : (string, string) Hashtbl.t) : BM.t =
+    (page_names_to_uuids : page_uuid_index) : BM.t =
   match getv m "block/alias" with
   | None -> m
   | Some aliases ->
@@ -4690,14 +4743,15 @@ let index_saved_page_names (import_state : import_state) (pages : BM.t list)
                    | Some (Keyword i) | Some (String i) -> user_property_kw i
                    | _ -> false) ->
         let key = page_name_lookup_key p classes uuid_to_page in
-        Hashtbl.replace import_state.page_names_to_uuids key uuid
+        import_state.page_names_to_uuids <-
+          String_map.add key uuid import_state.page_names_to_uuids
       | _ -> ())
     pages
 
 (* get-page-names-to-uuids — immutable snapshot of the saved page index *)
 let get_page_names_to_uuids (import_state : import_state) :
-    (string, string) Hashtbl.t =
-  Hashtbl.copy import_state.page_names_to_uuids
+    string String_map.t =
+  import_state.page_names_to_uuids
 
 let block_uuid_ref (v : value) : bool =
   match v with
@@ -4705,12 +4759,12 @@ let block_uuid_ref (v : value) : bool =
   | _ -> false
 
 let lookup_imported_page_uuid (db : db)
-    (all_existing_page_uuids : (string, string) Hashtbl.t)
+    (all_existing_page_uuids : string String_map.t)
     (page_name : string option) : string option =
   match page_name with
   | None -> None
   | Some name ->
-    (match Hashtbl.find_opt all_existing_page_uuids name with
+    (match String_map.find_opt name all_existing_page_uuids with
      | Some u -> Some u
      | None ->
        (match Ldb.get_page db (String name) with
@@ -4919,15 +4973,15 @@ let build_existing_page (m : BM.t) (db : db) (page_uuid : string)
     Some b
 
 let modify_page_tx (page : BM.t)
-    (all_existing_page_uuids : (string, string) Hashtbl.t) : BM.t =
+    (all_existing_page_uuids : string String_map.t) : BM.t =
   let name = Option.value ~default:"" (get_string page "block/name") in
   let page' =
-    if Hashtbl.mem all_existing_page_uuids name then
+    if String_map.mem name all_existing_page_uuids then
       match getv page "block/namespace" with
       | Some _ ->
         BM.put page "block/uuid"
           (uuidv
-             (match Hashtbl.find_opt all_existing_page_uuids name with
+             (match String_map.find_opt name all_existing_page_uuids with
               | Some u -> u
               | None ->
                 invalid_arg
@@ -5146,12 +5200,18 @@ let build_pages_tx (conn : conn) (pages : BM.t list) (blocks : BM.t list)
          | Some n, Some u -> Hashtbl.replace all_new_page_uuids n u
          | _ -> ()))
     all_pages;
-  let page_names_to_uuids = Hashtbl.copy all_existing_page_uuids in
-  Hashtbl.iter (Hashtbl.replace page_names_to_uuids) db_existing_page_uuids;
-  Hashtbl.iter (Hashtbl.replace page_names_to_uuids) all_new_page_uuids;
+  let page_names_to_uuids =
+    { pui_overlay = Hashtbl.create 127
+    ; pui_pre_journal = Hashtbl.create 127
+    ; pui_pages = all_existing_page_uuids
+    ; pui_journals = journal_page_name_uuids }
+  in
   Hashtbl.iter
-    (Hashtbl.replace page_names_to_uuids)
-    journal_page_name_uuids;
+    (fun n u -> Hashtbl.replace page_names_to_uuids.pui_pre_journal n u)
+    db_existing_page_uuids;
+  Hashtbl.iter
+    (fun n u -> Hashtbl.replace page_names_to_uuids.pui_pre_journal n u)
+    all_new_page_uuids;
   let per_file_state =
     { pfs_page_names_to_uuids = page_names_to_uuids
     ; pfs_classes_tx = options.classes_tx }
@@ -5207,7 +5267,7 @@ let build_pages_tx (conn : conn) (pages : BM.t list) (blocks : BM.t list)
          (fun p ->
            match get_string p "block/name" with
            | Some n ->
-             (match Hashtbl.find_opt all_existing_page_uuids n with
+             (match String_map.find_opt n all_existing_page_uuids with
               | Some u -> Hashtbl.replace tbl n u
               | None -> ())
            | None -> ())
@@ -7149,7 +7209,7 @@ let export_file_graph (_repo_or_conn : conn) (conn : conn)
                     doc_options.import_state.all_existing_page_uuids []) )
            ; ( "page-names-to-uuids"
              , mv_of_bm
-                 (Hashtbl.fold
+                 (String_map.fold
                     (fun k v acc -> (k, String v) :: acc)
                     doc_options.import_state.page_names_to_uuids []) ) ] )
      ; ("files", Vector (List.map mv_of_bm files)) ])
