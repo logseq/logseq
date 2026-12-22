@@ -2677,7 +2677,7 @@ let test_import_file_graph_scan_cache_fallback_inputs_and_artifacts () =
 let test_import_file_graph_scan_cache_cancellation_cleans_artifact () =
   let repo = fresh_repo () in
   let db_path = Filename.temp_file "import-scan-cancel-target" ".sqlite" in
-  let conn, sqlite = create_pipeline_storage_conn db_path in
+  let conn, sqlite = create_graph_storage_conn db_path in
   Worker_state.set_datascript_conn repo conn;
   Fun.protect
     ~finally:(fun () ->
@@ -2694,6 +2694,8 @@ let test_import_file_graph_scan_cache_cancellation_cleans_artifact () =
       let scan_cache = wire_field_exn "scan-cache" scan in
       let artifact = scan_cache_artifact_path scan_cache in
       ignore (api "cancel-import-file-graph" [ Wire.String repo ]);
+      let open_descriptors () = Array.length (Sys.readdir "/dev/fd") in
+      let descriptors_before = open_descriptors () in
       let cancelled =
         match
           api "import-file-graph"
@@ -2703,6 +2705,8 @@ let test_import_file_graph_scan_cache_cancellation_cleans_artifact () =
         | _ -> false
       in
       check "pending cancellation rejects cache import" cancelled;
+      check "cancelled cache import closes the scan database"
+        (open_descriptors () = descriptors_before);
       check "cancelled cache import removes artifact"
         (match artifact with
          | Some path -> not (Sys.file_exists path)
