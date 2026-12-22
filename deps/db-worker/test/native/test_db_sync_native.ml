@@ -4746,13 +4746,13 @@ let test_handle_local_tx_enqueues_asset_op_for_local_asset_checksum () =
               | _ -> Alcotest.fail "missing :update-asset op")
           | [] -> Alcotest.fail "no asset ops"))
 
-(* Bulk import into a never-synced graph is represented in the initial
-   snapshot, so its tx log rows would only duplicate that snapshot. Once a
-   graph is remote the same import is new remote content and must remain
-   persistable. *)
+(* Bulk file-graph import into a never-synced graph is represented in the
+   initial snapshot, so its tx log rows would only duplicate that snapshot.
+   Once a graph is remote the same import is new remote content and must
+   remain persistable. EDN imports always need their tx log rows. *)
 let test_handle_local_tx_skips_only_nonremote_import_persistence () =
   preserve_state (fun () ->
-      let run remote =
+      let run remote outliner_op imported_data_marker =
         let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
         if remote then mark_graph_remote conn;
         let tx_report =
@@ -4760,16 +4760,20 @@ let test_handle_local_tx_skips_only_nonremote_import_persistence () =
             ~tx_meta:
               [ "client-id", String "test-client"
               ; "local-tx?", Bool true
-              ; "outliner-op", Keyword "save-block"
-              ; "logseq.graph-parser.exporter/imported-data?", Bool true ]
+              ; "outliner-op", Keyword outliner_op
+              ; imported_data_marker, Bool true ]
             [ Add (Entity_id child1.id, "block/title", String "imported title") ]
         in
         with_datascript_conns conn (Some ops) (fun () ->
             Sync_apply.handle_local_tx test_repo tx_report;
             Sync_client_op.get_pending_local_tx_count test_repo)
       in
-      check "nonremote import is not persisted" (run false = 0);
-      check "remote import is persisted" (run true = 1))
+      check "nonremote file import is not persisted"
+        (run false "save-block" "logseq.graph-parser.exporter/imported-data?" = 0);
+      check "remote file import is persisted"
+        (run true "save-block" "logseq.graph-parser.exporter/imported-data?" = 1);
+      check "nonremote EDN import is persisted"
+        (run false "batch-import-edn" "logseq.db.sqlite.export/imported-data?" = 1))
 
 (* cljs process-pending-asset-op! *)
 let process_pending_asset_op (asset_uuid : string) : bool * int * int =

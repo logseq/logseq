@@ -2522,9 +2522,12 @@ let persistable_local_tx_meta (tx_meta : tx_meta) : bool =
 let graph_remote (db : db) : bool =
   Ldb.get_key_value db "logseq.kv/graph-remote?" = Some (Bool true)
 
+let file_graph_imported_data tx_meta =
+  Db_tx.tx_meta_flag tx_meta "logseq.graph-parser.exporter/imported-data?"
+
 let persistable_local_tx_report (tx_report : tx_report) : bool =
   persistable_local_tx_meta tx_report.tx_meta
-  && (not (Db_tx.pipeline_imported_data tx_report.tx_meta)
+  && (not (file_graph_imported_data tx_report.tx_meta)
       || graph_remote tx_report.db_after)
 
 let enqueue_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report : tx_report) : unit =
