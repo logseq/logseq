@@ -8074,6 +8074,16 @@ let () =
      | Some previous -> Renderer_metrics.record_phase metrics Loop_interval ((t0 -. previous) *. 1000.)
      | None -> ());
     previous_loop := Some t0;
+    (* Accept cheap state probes before any expensive paint work. Other
+       commands remain staged here and run at the regular end-of-frame
+       tick, where layout, input and idle state are current. *)
+    (match test_control with
+     | None -> ()
+     | Some control ->
+         Host_test_control.tick control ~now:t0 ~run:(function
+           | Host_test_control.State ->
+               run_test_command ~idle:false Host_test_control.State
+           | _ -> None));
     Lui_shell.pump ();
     if Host_platform.is_macos then Host_deep_link.pump ();
     poll_network t0;

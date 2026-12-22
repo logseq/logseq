@@ -286,7 +286,10 @@ let tick server ~now ~run =
                       (* press hold + one move per frame at the fastest paint
                          cadence, plus slack for a busy host *)
                       float_of_int hold_ms /. 1000. +. (float_of_int steps /. 30.) +. 2.
-                  | _ -> 0. in
+                  (* synchronous commands normally finish in the first
+                     end-of-frame tick; keep a small grace period because
+                     the early socket tick can stage them before paint *)
+                  | _ -> 2. in
                 client.stage <- Running (cmd, now +. timeout);
                 advance ()
               end
