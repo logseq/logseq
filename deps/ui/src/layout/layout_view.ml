@@ -231,7 +231,7 @@ let plugin_pane_renderer :
     box ~key ~grow:1. ~padding:16
       [ text ~value:("Plugin pane: " ^ id) [] ])
 
-let pane_body _st (leaf : L.leaf) =
+let pane_body st (leaf : L.leaf) =
   let scope = pane_scope leaf.leaf_id in
   let key = Printf.sprintf "pb-%d" leaf.leaf_id in
   match leaf.L.payload with
@@ -279,48 +279,54 @@ let pane_body _st (leaf : L.leaf) =
                     Right_sidebar_view.item_body ~blocks sst leaf.leaf_id it) ]
           | None -> box ~key ~grow:1. [])
       | None -> box ~key ~grow:1. [])
-  | _ -> (
-      match Pane_items.find_item leaf.leaf_id with
-      | Some it ->
-          scroll ~key ~orientation:`vertical ~grow:1. ~min_height:0 ~min_width:0
-            ~style_class:"scrollbar-spacing"
-            ~accessibility_identifier:(Printf.sprintf "pscroll-%d" leaf.leaf_id)
-            ~data_attrs:[ ("style", "overscroll-behavior:contain") ]
-            [ column ~key:(key ^ "-doc") ~grow:1.
-                [ (if it.Sidebar_state.title = "" then box ~key:(key ^ "-nt") ~height:0 ~display:`none []
-                   else
-                     text ~key:(key ^ "-doct") ~value:it.Sidebar_state.title
-                       ~font_size:"24px" ~font_weight:600
-                       ~padding_horizontal:20 ~padding_vertical:8 [])
-                ; (match !Sidebar_state.st_ref with
-                   | Some sst ->
-                       (* panes render the same full item body the legacy
-                          sidebar did — properties, object tabs, add button,
-                          linked refs, help tables, embedded search cmdk *)
-                       Lui_elements.scoped (fun ctx ->
-                         let search =
-                           if it.Sidebar_state.kind = "search" then
-                             Some
-                               (Cmdk_view.make_sidebar
-                                  ~services:(fun root -> Cmdk_host.services ~root ())
-                                  ~is_collapsed:(fun () -> false)
-                                  ~query:(Logseq_el.own ctx (Signal.constant ctx.Lui_ui.ui_scheduler it.Sidebar_state.title)) ctx)
-                           else None
-                         in
-                         let blocks =
-                           (* natively-mapped pane items never join the
-                              legacy items list: their blocks publish into
-                              the per-leaf source pane_items registered
-                              when the item loaded *)
-                           match Pane_items.blocks_signal leaf.leaf_id with
-                           | Some sig_ -> Logseq_el.own ctx sig_
-                           | None ->
-                               Logseq_el.own ctx
-                                 (Signal.constant ctx.Lui_ui.ui_scheduler [])
-                         in
-                         Right_sidebar_view.item_body ?search ~blocks sst leaf.leaf_id it)
-                   | None -> blocks_body ~key:(key ^ "-bd") scope it) ] ]
-      | None -> box ~key ~grow:1. [])
+  | _ ->
+      (* Pane loads land outside the layout tree. Refresh only this leaf;
+         rebuilding the tiling root would remount the route-driven main
+         editor and drop component-local editing state. *)
+      reactive
+        (fun _gen ->
+          match Pane_items.find_item leaf.leaf_id with
+          | Some it ->
+              scroll ~key ~orientation:`vertical ~grow:1. ~min_height:0 ~min_width:0
+                ~style_class:"scrollbar-spacing"
+                ~accessibility_identifier:(Printf.sprintf "pscroll-%d" leaf.leaf_id)
+                ~data_attrs:[ ("style", "overscroll-behavior:contain") ]
+                [ column ~key:(key ^ "-doc") ~grow:1.
+                    [ (if it.Sidebar_state.title = "" then box ~key:(key ^ "-nt") ~height:0 ~display:`none []
+                       else
+                         text ~key:(key ^ "-doct") ~value:it.Sidebar_state.title
+                           ~font_size:"24px" ~font_weight:600
+                           ~padding_horizontal:20 ~padding_vertical:8 [])
+                    ; (match !Sidebar_state.st_ref with
+                       | Some sst ->
+                           (* panes render the same full item body the legacy
+                              sidebar did — properties, object tabs, add button,
+                              linked refs, help tables, embedded search cmdk *)
+                           Lui_elements.scoped (fun ctx ->
+                             let search =
+                               if it.Sidebar_state.kind = "search" then
+                                 Some
+                                   (Cmdk_view.make_sidebar
+                                      ~services:(fun root -> Cmdk_host.services ~root ())
+                                      ~is_collapsed:(fun () -> false)
+                                      ~query:(Logseq_el.own ctx (Signal.constant ctx.Lui_ui.ui_scheduler it.Sidebar_state.title)) ctx)
+                               else None
+                             in
+                             let blocks =
+                               (* natively-mapped pane items never join the
+                                  legacy items list: their blocks publish into
+                                  the per-leaf source pane_items registered
+                                  when the item loaded *)
+                               match Pane_items.blocks_signal leaf.leaf_id with
+                               | Some sig_ -> Logseq_el.own ctx sig_
+                               | None ->
+                                   Logseq_el.own ctx
+                                     (Signal.constant ctx.Lui_ui.ui_scheduler [])
+                             in
+                             Right_sidebar_view.item_body ?search ~blocks sst leaf.leaf_id it)
+                       | None -> blocks_body ~key:(key ^ "-bd") scope it) ] ]
+          | None -> box ~key ~grow:1. [])
+        (Signal.value st.Layout_state.gen)
 
 (* strip-mode pane card: compact header + content-sized body, capped at
    80% of the viewport height *)
@@ -348,7 +354,9 @@ let strip_card st (leaf : L.leaf) ~viewport_h =
            ~background:"var(--ls-quaternary-background-color, var(--ls-tertiary-background-color, hsl(var(--secondary))))"
            ~style_class:"sidebar-item-header"
            [ text ~key:(key ^ "-ttl")
-               ~value:(payload_title (Pane_items.find_item leaf.leaf_id) leaf.L.payload)
+               ~value:(reactive
+                 (fun _ -> payload_title (Pane_items.find_item leaf.leaf_id) leaf.L.payload)
+                 (Signal.value st.Layout_state.gen))
                ~font_size:"13px" ~font_weight:500 []
            ; row ~key:(key ^ "-hd-btns") ~gap:2 ~cross:`center
                [ Ui_components.icon_button ~key:(key ^ "-pop") ~variant:`ghost ~size:`icon
@@ -481,7 +489,6 @@ let floating_resize_origins : (int, float * float * float * float) Hashtbl.t =
 
 let floating_card st (f : L.floating) : t =
   let leaf = f.L.flo_leaf in
-  let title = payload_title (Pane_items.find_item leaf.leaf_id) leaf.L.payload in
   Ui_components.with_props
     [ Ui_components.Prop.pointer_enabled true
     ; Ui_components.Prop.position `absolute
@@ -519,7 +526,11 @@ let floating_card st (f : L.floating) : t =
               | None -> ())
             ~on_pointer_up:(fun _ -> Hashtbl.remove floating_drag_origins f.flo_id)
             ~on_pointer_cancel:(fun _ -> Hashtbl.remove floating_drag_origins f.flo_id)
-            [ text ~key:(Printf.sprintf "flot-%d" f.flo_id) ~value:title ~font_size:"12px"
+            [ text ~key:(Printf.sprintf "flot-%d" f.flo_id)
+                ~value:(reactive
+                  (fun _ -> payload_title (Pane_items.find_item leaf.leaf_id) leaf.L.payload)
+                  (Signal.value st.Layout_state.gen))
+                ~font_size:"12px"
                 ~foreground:"hsl(var(--muted-foreground))" [] ]
         ; close_btn ~key:(Printf.sprintf "flox-%d" f.flo_id)
             ~on_press:(fun () -> Layout_state.close_floating st f.flo_id) ]
@@ -908,7 +919,7 @@ let main_tab_strip ms : t =
    leaf's content. *)
 let render st ~main_content : t =
   reactive
-    (fun (layout : L.t) _gen ->
+    (fun (layout : L.t) ->
       let w = L.active layout in
       let cols = L.columns layout in
       let main_leaf_id =
@@ -930,14 +941,13 @@ let render st ~main_content : t =
            ~background:"var(--lx-tiling-canvas, var(--lx-gray-03, var(--ls-secondary-background-color)))"
            [ render_node st ~main_leaf_id ~main_content root ] ))
     (Signal.value st.Layout_state.layout)
-    (Signal.value st.Layout_state.gen)
 
 (* chrome-level floating overlay: mounted on the app wrapper above the
    tiling area AND the right dock, so a floating card can travel over
    the strip instead of clipping at the tiling boundary *)
 let render_floating st : t =
   reactive
-    (fun (layout : L.t) _gen ->
+    (fun (layout : L.t) ->
       let cards = floating_overlay st (L.active layout) in
       if cards = [] then
         (* an empty full-screen layer must not exist in the hit-test
@@ -953,14 +963,13 @@ let render_floating st : t =
              ~data_attrs:[ ("style", "pointer-events:none") ]
              cards))
     (Signal.value st.Layout_state.layout)
-    (Signal.value st.Layout_state.gen)
 
 (* the strip dock content — chrome mounts this inside the right dock.
    Leaves render newest-first, matching the legacy right sidebar's
    cons ordering *)
 let render_strip st : t =
   reactive
-    (fun (layout : L.t) _gen ->
+    (fun (layout : L.t) ->
       let vh = viewport_height () in
       let cards =
         List.map (fun (leaf : L.leaf) -> strip_card st leaf ~viewport_h:vh) layout.L.strip
@@ -972,4 +981,3 @@ let render_strip st : t =
             [ Ui_components.with_props [ Ui_components.Prop.padding_bottom 96 ]
                 (column ~key:"strip-items" ~padding_horizontal:0 ~padding_vertical:0 ~gap:0 cards) ] ])
     (Signal.value st.Layout_state.layout)
-    (Signal.value st.Layout_state.gen)
