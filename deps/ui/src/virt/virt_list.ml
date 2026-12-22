@@ -114,7 +114,16 @@ let section_spacings ?(blocks_only = false) ctx ~minimum ~rows =
     Hashtbl.replace sections section ();
     if not blocks_only || kind = "block" then begin
       if Hashtbl.mem measured_rows key then Hashtbl.replace measured_sections section ();
-      let extent = Option.value (Hashtbl.find_opt extents key) ~default:32. in
+      (* A partially measured day must reserve its chrome before the footer
+         mounts, or minimum-height padding pushes the next day down. *)
+      let extent =
+        if Hashtbl.mem measured_rows key then Hashtbl.find extents key
+        else
+          let estimate = match row with
+            | P.Footer section -> Outline_motion.journal_footer_height section
+            | _ -> P.estimated_row_height row in
+          Hashtbl.replace extents key estimate;
+          estimate in
       Hashtbl.replace totals section
         (Option.value (Hashtbl.find_opt totals section) ~default:0. +. extent)
     end
@@ -145,7 +154,7 @@ let section_spacings ?(blocks_only = false) ctx ~minimum ~rows =
       when current_section = section && current_kind = kind
            && (not blocks_only || kind = "block")
            && Float.is_finite extent && extent > epsilon ->
-        let previous = Option.value (Hashtbl.find_opt extents key) ~default:32. in
+        let previous = Hashtbl.find extents key in
         let first_section_measurement =
           not (Hashtbl.mem measured_sections section)
         in
