@@ -79,6 +79,12 @@ let entity_uuid db (eid : entity_id) : string =
 
 let basis_rev db = Render_snapshot.render_basis_rev db
 
+(* Resolves only the UUID index, without reading the entity itself. *)
+let entity_id_by_uuid db (label : string) (uuid : string) : entity_id =
+  match entid db "block/uuid" (Uuid uuid) with
+  | Some id -> id
+  | None -> fail "Missing renderer resource entity" [ (Wire.keyword label, Wire.Uuid uuid) ]
+
 (* {uuid -> block-wire} -> {[:block uuid] {:value block}} *)
 let block_slots (blocks : (Wire.t * Wire.t) list) : (Wire.t * Wire.t) list =
   List.map
@@ -1759,12 +1765,14 @@ let filter_block_query_result db (cells : query_result list)
   let cells =
     List.filter
       (fun cell ->
-        match query_result_cell_entity_uuid db cell with
-        | Some u -> (
-            match entity db (Lookup_ref ("block/uuid", Uuid u)) with
-            | Some e -> not (Ldb.hidden e)
-            | None -> true)
-        | None -> true)
+        let found =
+          match query_result_cell_id cell with
+          | Some id -> Ldb.ent_of_id db id
+          | None ->
+              Option.bind (query_result_cell_uuid cell) (fun uuid ->
+                  entity db (Lookup_ref ("block/uuid", Uuid uuid)))
+        in
+        not (Option.fold ~none:false ~some:Ldb.hidden found))
       cells
   in
   let cells =
@@ -1868,7 +1876,7 @@ let execute_query_spec db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
                    | Some (Wire.Bool b) -> b
                    | _ -> false)
               ; opt_block_attrs =
-                  Some "[:db/id :block/uuid {:block/parent [:db/id]}]"
+                  Some "[:db/id :block/uuid :block/parent]"
               ; opt_current_page_title =
                   (match get "current-page-title" with
                    | Some (Wire.String s) -> Some s
@@ -2765,12 +2773,8 @@ let render_view_data db key _runtime =
         | Some (Wire.Array us) ->
             List.map
               (fun u ->
-                match u with
-                | Wire.Uuid uuid -> (entity_by_uuid db "query-row-uuid" uuid).id
-                | _ ->
-                    (entity_by_uuid db "query-row-uuid"
-                       (require_uuid "query-row-uuid" u))
-                      .id)
+                entity_id_by_uuid db "query-row-uuid"
+                  (require_uuid "query-row-uuid" u))
               us
         | _ -> []
       in

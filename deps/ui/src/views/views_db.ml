@@ -152,13 +152,17 @@ let get_all_classes f =
   |> ignore
 
 let get_all_properties ?(on_error = fun () -> ())
-    ?(remove_non_queryable = false) f =
+    ?(remove_non_queryable = false) ?idents f =
   (let* w =
     Runtime.invoke2 "thread-api/get-all-properties" (W.String (repo ()))
       (W.Map
-         [ (W.kw "remove-built-in-property?", W.Bool false)
-         ; (W.kw "remove-non-queryable-built-in-property?", W.Bool remove_non_queryable)
-         ])
+         ([ (W.kw "remove-built-in-property?", W.Bool false)
+          ; (W.kw "remove-non-queryable-built-in-property?", W.Bool remove_non_queryable)
+          ]
+          @ match idents with
+            | Some idents ->
+                [ W.kw "idents", W.Array (List.map (fun ident -> W.Keyword ident) idents) ]
+            | None -> []))
   in
   Outliner_ops.check_loader_result w;
   f (W.args_list w); Js.Promise.resolve ())

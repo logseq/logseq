@@ -153,7 +153,7 @@ let take_boot_worker : unit -> Comlink.worker Js.Undefined.t =
 
 let db_worker_url : unit -> string =
   [%mel.raw
-    "function () { var m = window.__LOGSEQ_CACHE_MANIFEST__ || {}; var params = []; if (m.worker) params.push('v=' + m.worker); if (m.sqliteWasm) params.push('wasm=' + m.sqliteWasm); return 'js/db-worker.js' + (params.length ? '?' + params.join('&') : '') }"]
+    "function () { var m = window.__LOGSEQ_CACHE_MANIFEST__ || {}; var params = []; if (m.worker) params.push('v=' + m.worker); if (m.sqliteWasm) params.push('wasm=' + m.sqliteWasm); params.push('opfs-disable'); return 'js/db-worker.js' + '?' + params.join('&') }"]
 
 external load_publishing_api : string -> publishing_api = "require"
 

@@ -276,10 +276,10 @@ let query_content inst (s : V.vstate) : t =
       (text ~font_size:"0.875rem" ~margin_top:8 ~value:(I.t "search/no-result") [])
   | `Loading -> spacer ~key:"query-loading" []
 
-let fetch_props (state : V.vstate) ~reload ~fresh ~on_error f =
+let fetch_props ?idents (state : V.vstate) ~reload ~fresh ~on_error f =
   if state.V.props_loaded && not reload then f state.V.all_props
   else
-    Db.get_all_properties ~on_error (fun props ->
+    Db.get_all_properties ?idents ~on_error (fun props ->
       if fresh () then begin
         let all_props = Hashtbl.create 17 in
         List.iter
@@ -339,11 +339,8 @@ let query_builder_el inst ~active (s : V.vstate) : t =
   | Ok _ when s.V.query_editor_open -> untitled
   | Error _ -> D.nothing
   | Ok _ ->
-      let rec needs_properties = function
-        | Views_builder.CItem (("task" | "priority" | "property" | "private-property"), _) -> true
-        | Views_builder.COp (_, children) -> List.exists needs_properties children
-        | _ -> false in
-      if not s.V.props_loaded && not s.V.loading && needs_properties !tree then
+      let missing ident = not (Hashtbl.mem s.V.all_props ident) in
+      if not s.V.loading && List.exists missing (Views_builder.property_idents !tree) then
         ensure_builder_properties inst;
       row ~key:"query-builder-header" ~style_class:"block-head-wrap"
         ~cross:`center ~gap:4 ~min_width:0 ~flex_wrap:`wrap
@@ -755,6 +752,18 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
         in
         let blocks_ready = ref None and columns_ready = ref None in
         let table_rows = W.get v "table-rows" in
+        (* A query shows only its columns and filters. The builder loads the
+           full property catalog when it opens. *)
+        let property_idents =
+          match inst.V.kind with
+          | V.KQuery _ when not state.V.query_editor_open ->
+              let filters =
+                if state.V.is_advanced then []
+                else Views_builder.property_idents (Views_builder.tree_of_src state.V.qsrc)
+              in
+              Some (List.sort_uniq String.compare (query_idents @ filters))
+          | _ -> None
+        in
         let commit () =
           match !blocks_ready, !columns_ready with
           | Some (blocks, collapse), Some (all_props, asset_class, columns)
@@ -772,10 +781,14 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
                   finish (fun s ->
                     let table_offset = Option.map (fun _ -> table_offset) table_rows in
                     let data, edited_row = V.reconcile_table_order s ~table_offset data in
+                    let all_props =
+                      if s.V.props_loaded && Option.is_some property_idents
+                      then s.V.all_props else all_props in
                     { s with V.data; edited_row; blocks; columns; asset_class; all_props
                     ; table_offset; node_filter_labels
                     ; props_loaded = state.V.props_loaded
-                                     || (table_rows = None && not (ref_kind inst))
+                                     || (table_rows = None && not (ref_kind inst)
+                                         && property_idents = None)
                     ; loading = false; view_error = None
                     ; items_count; fetch_limit = limit; ref_pages_count; query_idents })
                     collapse
@@ -848,7 +861,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
                      (columns_loaded state.V.all_props)
                | _ ->
                    let reload = match inst.V.kind with V.KPropertyPage _ -> true | _ -> false in
-                   fetch_props state ~reload ~fresh ~on_error (fun all_props ->
+                   fetch_props ?idents:property_idents state ~reload ~fresh ~on_error (fun all_props ->
                      fetch_column_properties inst ~fresh ~on_error all_props
                        (columns_loaded all_props)))
   in
@@ -1936,7 +1949,7 @@ let query_title_on_page ~page_title ~block_uuid ~(title : t option) : t =
        | None -> reactive ~equal:(fun a b ->
            a.V.query_builder_revision = b.V.query_builder_revision
            && a.V.query_editor_open = b.V.query_editor_open
-           && a.V.props_loaded = b.V.props_loaded
+           && a.V.all_props == b.V.all_props
            && body_eq a b)
            (query_builder_el inst ~active)
            (sig_of inst))

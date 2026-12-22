@@ -38,7 +38,7 @@ val get_class_properties :
 val get_all_classes : (W.t list -> unit) -> unit
 val get_all_properties :
   ?on_error:(unit -> unit) ->
-  ?remove_non_queryable:bool -> (W.t list -> unit) -> unit
+  ?remove_non_queryable:bool -> ?idents:string list -> (W.t list -> unit) -> unit
 val get_closed_values : string -> (W.t list -> unit) -> unit
 val get_property_values : string -> (Wire.t -> unit) -> unit
 val get_all_page_titles : (string list -> unit) -> unit
