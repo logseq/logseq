@@ -1444,6 +1444,45 @@ let open_image_lightbox ~numbering ~selector ~clicked ~source ~alt =
       show_image_lightbox ~sources ~start:0 ~alt
   | None, _ -> show_image_lightbox ~sources:[| source |] ~start:0 ~alt
 
+let with_asset_file uuid (b : Model.block) ~pending content =
+  match b.block_asset_type, b.block_asset_url with
+  | Some ext, (None | Some "") when ext <> "" ->
+      Lui_elements.scoped (fun ctx ->
+        let repo = Runtime.repo () in
+        let file = uuid ^ "." ^ ext in
+        if repo = "" || local_asset_exists repo file
+        then content
+        else
+          let ready = Signal.state ctx.ui_scheduler false in
+          let listener () = Runtime.signal_set ready true in
+          let key = repo, uuid in
+          let existing = Hashtbl.find_opt pending_assets key in
+          let listeners = match existing with Some p -> p.listeners | None -> [] in
+          Hashtbl.replace pending_assets key { file; listeners = listener :: listeners };
+          Signal.on_dispose ctx.ui_scope (fun () ->
+            match Hashtbl.find_opt pending_assets key with
+            | None -> ()
+            | Some pending ->
+                match List.filter (fun f -> f != listener) pending.listeners with
+                | [] -> Hashtbl.remove pending_assets key
+                | listeners -> Hashtbl.replace pending_assets key { pending with listeners });
+          if Option.is_none existing then request_asset_download repo uuid;
+          reactive
+            (fun ready ->
+              if ready then content else pending ext file)
+            (Signal.value ready))
+  | _ -> content
+
+let file_link ?white_space ~source ~label (block : Model.block) =
+  let on_press_detail = match block.block_asset_url with
+    | Some url when url <> "" && not (http_media_url url) -> None
+    | _ -> Some (fun detail ->
+        if detail.Lui_protocol.button = 0 then Platform.open_url source)
+  in
+  Lui_elements.text ~value:label ?white_space ?on_press_detail
+    ?foreground:(Option.map (fun _ -> "var(--lx-accent-11, var(--ls-link-text-color))") on_press_detail)
+    []
+
 let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : Lui_elements.t =
   let block = Decode.block_of_wire value in
   match block.Model.block_uuid, block.Model.block_asset_type with
@@ -1476,9 +1515,11 @@ let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : Lui_elemen
         else
           let label = if captioned then String.uppercase_ascii ext
             else Views_wire.asset_file_label ~title:block.Model.block_title ~uuid ~ext in
-          let label_text =
-            if ext = "pdf" then
-              Lui_elements.text ~value:label ~white_space:`nowrap
+          let truncate = Ui_components.with_props
+            [ Ui_components.Prop.overflow `hidden
+            ; Ui_components.Prop.text_overflow `ellipsis ] in
+          if ext = "pdf" then
+            truncate (Lui_elements.text ~value:label ~white_space:`nowrap
                 ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
                 ~on_press_detail:(fun detail ->
                   if detail.Lui_protocol.button = 0 then
@@ -1487,15 +1528,10 @@ let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : Lui_elemen
                       else detail.Lui_protocol.modifiers land 1 <> 0
                     in
                     open_pdf_asset ~uuid ~ext ~b:block mod_click)
-                []
-            else
-              Lui_elements.text ~value:label ~white_space:`nowrap
-                ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))" []
-          in
-          Ui_components.with_props
-            [ Ui_components.Prop.overflow `hidden
-            ; Ui_components.Prop.text_overflow `ellipsis ]
-            label_text
+                [])
+          else with_asset_file uuid block
+            ~pending:(fun _ _ -> truncate (Lui_elements.text ~value:label ~white_space:`nowrap []))
+            (truncate (file_link ~white_space:`nowrap ~source ~label block))
       in
       if is_image ext then content
       else Lui_elements.column ~width ~height ~main:`end_ ~cross:`center [ content ]
@@ -1627,51 +1663,25 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
            let is_video = video_extension ext && not audio_webm in
            let label = if is_video || b.Model.block_title = "" then file else b.Model.block_title in
            media_player ~uuid ~source ~label ~is_video ~audio_webm b
-         else Lui_elements.text ~value:file []) ]))
+         else file_link ~source ~label:file b) ]))
 
 let block_view uuid (b : Model.block) : Lui_elements.t =
-  let content = block_view_content uuid b in
-  match b.block_asset_type, b.block_asset_url with
-  | Some ext, (None | Some "") when ext <> "" ->
-      Lui_elements.scoped (fun ctx ->
-        let repo = Runtime.repo () in
-        let file = uuid ^ "." ^ ext in
-        if repo = "" || local_asset_exists repo file
-        then content
-        else
-          let ready = Signal.state ctx.ui_scheduler false in
-          let listener () = Runtime.signal_set ready true in
-          let key = repo, uuid in
-          let existing = Hashtbl.find_opt pending_assets key in
-          let listeners = match existing with Some p -> p.listeners | None -> [] in
-          Hashtbl.replace pending_assets key { file; listeners = listener :: listeners };
-          Signal.on_dispose ctx.ui_scope (fun () ->
-            match Hashtbl.find_opt pending_assets key with
-            | None -> ()
-            | Some pending ->
-                match List.filter (fun f -> f != listener) pending.listeners with
-                | [] -> Hashtbl.remove pending_assets key
-                | listeners -> Hashtbl.replace pending_assets key { pending with listeners });
-          if Option.is_none existing then request_asset_download repo uuid;
-          reactive
-            (fun ready ->
-              if ready then content
-              else
-                let missing = I18n.t1 "asset/missing-file" ("assets/" ^ file) in
-                match preview_dimensions b with
-                | Some (width, height) when is_image ext ->
-                    Lui_elements.row ~width:(max 32 width) ~height:(max 32 height)
-                      ~background:Render_inline.image_backdrop ~corner_radius:4
-                      ~main:`center ~cross:`center
-                      [ Ui_components.with_props [Ui_components.Prop.accessibility_label missing]
-                          (Lui_elements.icon ~name:(`app "photo") ~point_size:16
-                             ~foreground:"var(--ls-secondary-text-color)" ~tooltip:missing []) ]
-                | Some (width, height) ->
-                    (* A wrapped filename can be taller than the reserved media slot. *)
-                    Lui_elements.column ~width ~min_height:height [Lui_elements.text ~value:missing []]
-                | None -> Lui_elements.text ~value:missing [])
-            (Signal.value ready))
-  | _ -> content
+  let pending ext file =
+    let missing = I18n.t1 "asset/missing-file" ("assets/" ^ file) in
+    match preview_dimensions b with
+    | Some (width, height) when is_image ext ->
+        Lui_elements.row ~width:(max 32 width) ~height:(max 32 height)
+          ~background:Render_inline.image_backdrop ~corner_radius:4
+          ~main:`center ~cross:`center
+          [ Ui_components.with_props [Ui_components.Prop.accessibility_label missing]
+              (Lui_elements.icon ~name:(`app "photo") ~point_size:16
+                 ~foreground:"var(--ls-secondary-text-color)" ~tooltip:missing []) ]
+    | Some (width, height) ->
+        (* A wrapped filename can be taller than the reserved media slot. *)
+        Lui_elements.column ~width ~min_height:height [Lui_elements.text ~value:missing []]
+    | None -> Lui_elements.text ~value:missing []
+  in
+  with_asset_file uuid b ~pending (block_view_content uuid b)
 
 let content_view = block_view
 
