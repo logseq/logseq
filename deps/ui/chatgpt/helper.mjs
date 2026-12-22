@@ -41,9 +41,15 @@ const client = createChatGPT({
 
 async function request(operation) {
   if (operation === 'disconnect') await client.disconnect()
-  const session = operation === 'login'
-    ? await client.signIn({ reconsent: true })
-    : await client.getSession()
+  let session = await client.getSession()
+  if (operation === 'login') {
+    // A disconnected registration is still bound to the previous identity.
+    // Reuse the active profile only for reauthorization and plan consent.
+    session = await client.signIn({
+      reconsent: true,
+      newProfile: session.status === 'disconnected',
+    })
+  }
   if (operation === 'generate') {
     let input = ''
     for await (const chunk of process.stdin.setEncoding('utf8')) input += chunk
