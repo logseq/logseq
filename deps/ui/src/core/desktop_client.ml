@@ -56,7 +56,25 @@ let invoke t name args =
       let background = Wire.get options "background?" = Some (Wire.Bool true) in
       if background then
         let* () = open_graph ~repo ~creating ~importing:true in
-        post ~repo t name args
+        let created = post ~repo t name args in
+        let* failed =
+          created
+          |> Js.Promise.then_ (fun result ->
+                 Js.Promise.resolve (match result with
+                   | Wire.Tagged (("error" | "js/Error"), _) -> true
+                   | _ -> false))
+          |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
+        (* The importer only rolls back after a successful creation, so a
+           rejected one must release the host's reservation here. The storage
+           may belong to an existing graph and is left alone. *)
+        let* _ =
+          if failed then
+            post ~repo t "ui/finish-file-graph-import" [Wire.String repo]
+            |> Js.Promise.catch (fun error ->
+                   Ui_services.log_error ("import reservation release failed", error);
+                   Js.Promise.resolve Wire.Nil)
+          else Js.Promise.resolve Wire.Nil in
+        created
       else
         let* () = open_graph ~repo ~creating ~importing:false in
         t.repo <- repo;
