@@ -1698,6 +1698,23 @@
     (when (seq creators)
       (ldb/transact! conn creators))))
 
+(defn- skip-existing-journal-template-defaults
+  [db tx-data]
+  ;; Both devices seed the same deterministic UUIDs. Only a creation asserts
+  ;; the UUID; subsequent edits address the block through a lookup ref.
+  (let [existing (into #{}
+                       (keep (fn [[temp-id block-uuid]]
+                               (when (and (string/starts-with? (str block-uuid) "00000005-")
+                                          (d/entid db [:block/uuid block-uuid]))
+                                 temp-id)))
+                       (tx-temp-id->uuid tx-data))]
+    (if (seq existing)
+      ;; Keep identity assertions so other new blocks can still refer to them.
+      (remove (fn [[op e a]]
+                (and (= :db/add op) (contains? existing e) (not= :block/uuid a)))
+              tx-data)
+      tx-data)))
+
 (defn- rebase-local-op!
   [_repo conn local-tx rebase-db-before]
   ;; Built-in schema repairs are queued for upload without changing the DB.
@@ -1722,7 +1739,9 @@
                     (assoc :db-sync/replayed-tx-data? true))
           forward-ops' (when-not order-repair?
                          (or forward-ops
-                             (let [tx-data (normalize-tx-data-for-rebase (:tx local-tx))]
+                             (let [tx-data (->> (:tx local-tx)
+                                                (skip-existing-journal-template-defaults @conn)
+                                                normalize-tx-data-for-rebase)]
                                [[:transact [tx-data (assoc tx-meta :db-sync/suppress-stale-rebase-transact-failed-log? true)]]])))]
       (try
         (let [rebase-tx-report
