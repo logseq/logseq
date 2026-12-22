@@ -570,13 +570,16 @@ let fix_extends_cardinality (conn : conn) : unit =
 type db_result =
   { dr_errors : Db_validate.grouped_error list
   ; dr_datom_count : int
-  ; dr_entities : Db_malli_schema.ent_map list
+  ; dr_entity_count : int
+  ; dr_page_count : int
+  ; dr_block_count : int
+  ; dr_property_pair_count : int
   ; dr_invalid_entity_ids : entity_id list }
 
 let validate_db_result (db : db) : db_result =
-  let r = Db_validate.validate_db db in
+  let r = Db_validate.validate_db_streaming db in
   let ids =
-    r.errors
+    r.sv_errors
     |> List.filter_map (fun (ge : Db_validate.grouped_error) ->
         match Malli.map_get "db/id" ge.ge_entity with
         | Some (Ref id) -> Some id
@@ -584,9 +587,12 @@ let validate_db_result (db : db) : db_result =
         | _ -> None)
     |> Common_util.distinct_by Fun.id
   in
-  { dr_errors = r.errors
-  ; dr_datom_count = r.datom_count
-  ; dr_entities = r.entities
+  { dr_errors = r.sv_errors
+  ; dr_datom_count = r.sv_datom_count
+  ; dr_entity_count = r.sv_entity_count
+  ; dr_page_count = r.sv_page_count
+  ; dr_block_count = r.sv_block_count
+  ; dr_property_pair_count = r.sv_property_pair_count
   ; dr_invalid_entity_ids = ids }
 
 let prop_value_titles (db : db) (entity : value) : string =
@@ -699,8 +705,13 @@ let validate_db ?(fix = true) (conn : conn) : Wire.t =
       r
   in
   let db = Conn.db conn in
+  let base_counts = Db_validate.graph_counts db [] result.dr_datom_count in
   let counts =
-    Db_validate.graph_counts db result.dr_entities result.dr_datom_count
+    { base_counts with
+      entities = result.dr_entity_count
+    ; pages = result.dr_page_count
+    ; blocks = result.dr_block_count
+    ; property_pairs = result.dr_property_pair_count }
   in
   let errors_wire =
     Wire.Array (List.map humanize_grouped result.dr_errors)
