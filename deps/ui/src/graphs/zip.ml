@@ -149,7 +149,10 @@ let rd_u32 s off =
     (Int32.of_int (rd_u16 s off))
     (Int32.shift_left (Int32.of_int (rd_u16 s (off + 2))) 16)
 
-let rd_i32 s off = Int32.to_int (rd_u32 s off)
+let rd_uint32 s off =
+  match Int32.unsigned_to_int (rd_u32 s off) with
+  | Some n -> n
+  | None -> invalid_arg "ZIP size or offset exceeds the platform range"
 
 let eocd_off s =
   let n = String.length s in
@@ -164,7 +167,7 @@ let eocd_off s =
   scan (n - 22)
 
 let is_sig s p a b =
-  p + 3 < String.length s
+  p >= 0 && p <= String.length s - 4
   && s.[p] = 'P'
   && s.[p + 1] = 'K'
   && Char.code s.[p + 2] = a
@@ -174,12 +177,13 @@ let entries s : zip_entry list =
   match eocd_off s with
   | eo when eo < 0 -> []
   | eo ->
-      let cd = rd_i32 s (eo + 16) in
-      let n = String.length s in
+      let cd = rd_uint32 s (eo + 16) in
       let rec loop p acc =
-        if p + 46 > n || not (is_sig s p 1 2) then List.rev acc
+        if p > eo - 46 || not (is_sig s p 1 2) then List.rev acc
         else
           let nlen = rd_u16 s (p + 28) in
+          let fields = nlen + rd_u16 s (p + 30) + rd_u16 s (p + 32) in
+          if fields > eo - p - 46 then invalid_arg "Truncated ZIP directory entry";
           let name = String.sub s (p + 46) nlen in
           let name =
             if rd_u16 s (p + 8) land 0x0800 <> 0 then begin
@@ -192,15 +196,13 @@ let entries s : zip_entry list =
           let e =
             { e_method = rd_u16 s (p + 10)
             ; e_crc = rd_u32 s (p + 16)
-            ; e_csize = rd_i32 s (p + 20)
-            ; e_size = rd_i32 s (p + 24)
-            ; e_offset = rd_i32 s (p + 42)
+            ; e_csize = rd_uint32 s (p + 20)
+            ; e_size = rd_uint32 s (p + 24)
+            ; e_offset = rd_uint32 s (p + 42)
             ; e_name = name
             }
           in
-          loop
-            (p + 46 + nlen + rd_u16 s (p + 30) + rd_u16 s (p + 32))
-            (e :: acc)
+          loop (p + 46 + fields) (e :: acc)
       in
       loop cd []
 
@@ -208,9 +210,8 @@ let checked_entries archive =
   let offset = eocd_off archive in
   if offset < 0 || rd_u16 archive (offset + 4) <> 0 || rd_u16 archive (offset + 6) <> 0 ||
      rd_u16 archive (offset + 8) <> rd_u16 archive (offset + 10) ||
-     rd_i32 archive (offset + 16) < 0 ||
-     rd_i32 archive (offset + 12) <> offset - rd_i32 archive (offset + 16) ||
-     offset + 22 + rd_u16 archive (offset + 20) <> String.length archive
+     rd_uint32 archive (offset + 12) <> offset - rd_uint32 archive (offset + 16) ||
+     rd_u16 archive (offset + 20) <> String.length archive - offset - 22
   then invalid_arg "Invalid or unsupported ZIP directory";
   let items = entries archive in
   if List.length items <> rd_u16 archive (offset + 10)
@@ -223,8 +224,8 @@ let raw_data s (e : zip_entry) : string option =
   let p = e.e_offset in
   let size = String.length s in
   if p >= 0 && p <= size - 30 && is_sig s p 3 4 then
-    let start = p + 30 + rd_u16 s (p + 26) + rd_u16 s (p + 28) in
-    if e.e_csize >= 0 && e.e_csize <= size - start then
-      Some (String.sub s start e.e_csize)
+    let header = 30 + rd_u16 s (p + 26) + rd_u16 s (p + 28) in
+    if e.e_csize >= 0 && e.e_csize <= size - p - header then
+      Some (String.sub s (p + header) e.e_csize)
     else None
   else None

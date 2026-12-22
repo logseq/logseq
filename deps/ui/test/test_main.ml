@@ -6438,6 +6438,10 @@ let test_notion () =
   let first = Option.get (Str_util.index_of zip "PK\001\002") in
   let second = Option.get (Str_util.index_from zip (first + 1) "PK\001\002") in
   let broken = String.sub zip 0 second ^ marker ^ String.sub zip (second + 4) (String.length zip - second - 4) in
+  let oversized = Bytes.of_string zip in
+  Bytes.set oversized (first + 45) '\128';
+  check "Web ZIP reader rejects local offsets beyond its integer range"
+    (try ignore (Zip.entries (Bytes.to_string oversized)); false with Invalid_argument _ -> true);
   check "Notion refuses an incomplete directory even with a readable first page"
     (try ignore (Zip.checked_entries broken); false with Invalid_argument _ -> true)
 
