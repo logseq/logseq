@@ -755,17 +755,30 @@ let test_palette_same_block_terms () =
         (not (List.mem "15 pending page" (search false))))
 
 let test_palette_overflow_intersection_and_fuzzy_alias_rank () =
-  let fillers =
-    List.init 410 (fun i -> Printf.sprintf "quartz filler %d" i)
-    @ List.init 410 (fun i -> Printf.sprintf "review filler %d" i)
-    @ [ "quartz weekly review" ]
+  let conn, sdb = graph_with_blocks [] in
+  let page = Option.get (Ldb.get_page (Datascript.db conn) (String "P")) in
+  let row id title =
+    Printf.sprintf "{:block/uuid #uuid %S :block/title \"%s\" :block/page %d}"
+      (test_uuid_string id) title page.id
   in
-  let conn, sdb = graph_with_blocks fillers in
+  let rows =
+    [ row 1 "alpha weekly Ƒinance" ]
+    @ List.init 410 (fun i -> row (100 + i) (Printf.sprintf "alpha filler %d" i))
+    @ List.init 410 (fun i -> row (600 + i) (Printf.sprintf "quartz filler %d" i))
+    @ List.init 410 (fun i -> row (1100 + i) (Printf.sprintf "review filler %d" i))
+    @ List.init 410 (fun i -> row (1600 + i) (Printf.sprintf "finance filler %d" i))
+    @ [ row 3000 "quartz weekly review" ]
+  in
+  ignore (Datascript.transact_conn_string conn ("[" ^ String.concat " " rows ^ "]"));
+  ignore (index_conn_blocks conn sdb);
   Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
       let opts = { (opts ~enable_snippet:false ()) with opt_exact_built_in_properties = true } in
       let titles = run_search conn sdb "quartz review" ~opts () |> outcome_rows |> result_titles in
       check_list "Cmd-K intersects overflowing posting lists for separated terms"
-        ["quartz weekly review"] titles Fun.id);
+        ["quartz weekly review"] titles Fun.id;
+      let folded = run_search conn sdb "alpha finance" ~opts () |> outcome_rows |> result_titles in
+      check_list "Cmd-K overflow fallback preserves accent-folded matches"
+        ["alpha weekly Ƒinance"] folded Fun.id);
   let conn = T.create_conn () in
   let sdb = open_search_db () in
   Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
