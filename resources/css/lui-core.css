@@ -2253,6 +2253,12 @@ a.tag {
   margin-top: 8px;
 }
 
+.asset-container.image > .lui-image {
+  max-width: 100%;
+  height: auto !important;
+  aspect-ratio: var(--image-ratio);
+}
+
 .asset-video {
   display: block;
   max-width: 100%;
