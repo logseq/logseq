@@ -43,9 +43,9 @@ async function request(operation) {
     ? await client.signIn({ reconsent: true })
     : await client.getSession()
   if (operation === 'generate') {
-    if (!session.sharing) return { error: 'sign_in_required' }
     let input = ''
     for await (const chunk of process.stdin.setEncoding('utf8')) input += chunk
+    if (!session.sharing) return { error: 'sign_in_required' }
     const signal = AbortSignal.timeout(60000)
     const [model] = await client.listModels({ signal })
     if (!model) return { error: 'no_model' }

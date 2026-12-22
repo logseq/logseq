@@ -10,6 +10,9 @@ let helper =
       |> Option.map (fun base -> Filename.concat base "helper.mjs")
 
 let run operation input =
+  (* Each request runs on a dedicated thread. A helper that exits early
+     must fail the write locally instead of terminating the desktop host. *)
+  if not Sys.win32 then ignore (Thread.sigmask Unix.SIG_BLOCK [Sys.sigpipe]);
   match helper with
   | Some path when not (Filename.is_relative path) ->
       let channels = Unix.open_process_args "node" [|"node"; path; operation|] in
