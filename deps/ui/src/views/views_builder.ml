@@ -293,6 +293,13 @@ let disp_arg inst a =
 let closed_filters =
   [ "task", "logseq.property/status"; "priority", "logseq.property/priority" ]
 
+(* Properties whose titles or values the builder shows. *)
+let rec property_idents = function
+  | CItem (("property" | "private-property"), key :: _) -> [ key.a_disp ]
+  | CItem (name, _) -> Option.to_list (List.assoc_opt name closed_filters)
+  | COp (_, children) -> List.concat_map property_idents children
+  | CText _ | CInvalid _ -> []
+
 let same_choice a b = a = b || Fuzzy.lowercase a = Fuzzy.lowercase b
 
 let choice properties ident title =

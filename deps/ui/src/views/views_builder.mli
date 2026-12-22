@@ -28,6 +28,7 @@ val unwrap : string -> string
 val arg_of_wire : W.t -> barg
 val clause_of_wire : W.t -> clause option
 val tree_of_src : string -> clause
+val property_idents : clause -> string list
 val append_at : clause -> int list -> clause -> clause
 val remove_at : clause -> int list -> clause
 val replace_at : clause -> int list -> clause -> clause

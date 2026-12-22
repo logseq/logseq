@@ -972,14 +972,26 @@ let get_all_properties db (opts : Wire.t) : Wire.t =
     | Some b -> entity_of_arg db b
     | None -> None
   in
-  let property_tag =
-    match Ldb.ent_of_ref db (Ident "logseq.class/Property") with
-    | Some e -> e.id
-    | None -> -1
+  let properties =
+    match Wire.get "idents" opts with
+    | Some (Wire.Array idents) ->
+        List.filter_map
+          (function
+            | Wire.Keyword ident -> Ldb.ent_of_ref db (Ident ident)
+            | _ -> invalid_arg "get-all-properties idents must be keywords")
+          idents
+        |> List.filter Ldb.is_property
+    | Some _ -> invalid_arg "get-all-properties idents must be an array"
+    | None ->
+        let property_tag =
+          match Ldb.ent_of_ref db (Ident "logseq.class/Property") with
+          | Some e -> e.id
+          | None -> -1
+        in
+        List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref property_tag) ())
+        |> List.filter_map (fun (d : datom) -> Ldb.ent_of_id db d.e)
   in
-  List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref property_tag) ())
-  |> List.filter_map (fun (d : datom) -> Ldb.ent_of_id db d.e)
-  |> List.filter (fun (p : entity) -> not (Ldb.recycled p))
+  List.filter (fun (p : entity) -> not (Ldb.recycled p)) properties
   (* sort key computed once per property — the comparator would otherwise
      re-read idents/attrs per comparison (O(n log n) seeks) *)
   |> List.map (fun (p : entity) ->

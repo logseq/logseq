@@ -65,10 +65,11 @@
 <script src="./js/magic_portal.js"></script>
 <script>
 // Compile the database worker alongside the UI bundle. Boot still owns init.
+// Graphs use the SAH pool VFS; opfs-disable skips SQLite's unused OPFS proxy worker.
 (function (assets) {
   if (!assets || !assets.worker || !assets.sqliteWasm ||
       window.luiDesktop != null || window.logseq_db != null) return;
-  const url = 'js/db-worker.js?v=' + assets.worker + '&wasm=' + assets.sqliteWasm;
+  const url = 'js/db-worker.js?v=' + assets.worker + '&wasm=' + assets.sqliteWasm + '&opfs-disable';
   const worker = new Worker(url, { type: 'module' });
   window.__LOGSEQ_BOOT_WORKER__ = worker;
   worker.onerror = function () {

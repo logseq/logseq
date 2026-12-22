@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import { builtinModules } from "node:module";
 import { resolve } from "node:path";
 import { defineConfig } from "vite";
-import { browserVectorBackend } from "./browser-platform.mjs";
+import { browserVectorBackend, externalSqliteWasm } from "./browser-platform.mjs";
 
 const browserEntry = resolve(
   import.meta.dirname,
@@ -122,7 +122,7 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
-    plugins: [browserVectorBackend()],
+    plugins: [browserVectorBackend(), externalSqliteWasm()],
     resolve: {
       alias: [
         // Node-only modules are only reached under Node runtime
