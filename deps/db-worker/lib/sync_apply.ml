@@ -2519,6 +2519,14 @@ let persistable_local_tx_meta (tx_meta : tx_meta) : bool =
   && flag "persist-op?" true
   && tx_meta_get "outliner-op" tx_meta <> Some (Keyword "rebase")
 
+let graph_remote (db : db) : bool =
+  Ldb.get_key_value db "logseq.kv/graph-remote?" = Some (Bool true)
+
+let persistable_local_tx_report (tx_report : tx_report) : bool =
+  persistable_local_tx_meta tx_report.tx_meta
+  && (not (Db_tx.pipeline_imported_data tx_report.tx_meta)
+      || graph_remote tx_report.db_after)
+
 let enqueue_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report : tx_report) : unit =
   match Worker_state.datascript_conn repo with
   | None -> ()
@@ -2527,14 +2535,14 @@ let enqueue_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
       let batch_tx_report =
         tx_meta_get "batch-tx-report?" tx_meta = Some (Bool true)
       in
-      if persistable_local_tx_meta tx_meta
+      if persistable_local_tx_report tx_report
          && not batch_tx_report
          && tx_meta_get "reverse?" tx_meta <> Some (Bool true)
          && tx_report.tx_data <> [] then
         ignore (enqueue_local_tx_aux ~after_commit repo tx_report)
 
 let handle_local_tx_impl ~after_commit repo (tx_report : tx_report) : unit =
-  if tx_report.tx_data <> [] && persistable_local_tx_meta tx_report.tx_meta
+  if tx_report.tx_data <> [] && persistable_local_tx_report tx_report
      && not !Sync_state.pending_replay
   then begin
     enqueue_local_tx ~after_commit repo tx_report;
