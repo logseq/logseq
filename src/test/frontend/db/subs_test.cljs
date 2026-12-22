@@ -1176,6 +1176,87 @@
                                   (subs/resource-snapshot resource-key)))
                   (unsubscribe))))))))
 
+(deftest unwindowed-class-objects-view-coalesces-burst-membership-invalidations-test
+  ;; db-test #1633: a tag page keeps the bulk-action (unwindowed) view-data
+  ;; resource mounted. Sequential membership writes used to reload it after
+  ;; every write on the DB worker, so write latency grew with tag size.
+  (async done
+         (let [view-uuid (random-uuid)
+               resource-key [:view-data view-uuid {:feature-type :class-objects}]
+               watch-key [:class-membership (random-uuid)]
+               calls (atom [])
+               timers (atom [])
+               cleared (atom [])]
+           (finish-async!
+            done
+            (p/with-redefs [subs/<load-resource
+                            (fn [_graph-id requested-key]
+                              (swap! calls conj requested-key)
+                              (p/resolved
+                               (exact-resource-patch
+                                (if (= 1 (count @calls)) 1 3)
+                                requested-key #{watch-key}
+                                {:partition :flat :count 0 :rows []})))
+                            subs/set-query-reload-timeout!
+                            (fn [callback delay-ms]
+                              (let [timer-id (count @timers)]
+                                (swap! timers conj {:callback callback
+                                                    :delay-ms delay-ms})
+                                timer-id))
+                            subs/clear-query-reload-timeout!
+                            (fn [timer-id]
+                              (swap! cleared conj timer-id))]
+              (let [unsubscribe (subs/subscribe-resource! resource-key (fn []))]
+                (p/let [_ (p/delay 0)
+                        _ (reset! calls [])
+                        _ (p/loop [i 0]
+                            (if (< i 8)
+                              (do (subs/apply-delta!
+                                   (delta (+ 2 i) {:affected-keys #{watch-key}}))
+                                  (p/then (p/delay 0) #(p/recur (inc i))))
+                              nil))
+                        _ (is (= [] @calls)
+                              "Sequential membership writes must not recompute the full class-objects view per write.")
+                        _ (is (= 2000 (:delay-ms (first @timers))))
+                        _ (is (empty? @cleared)
+                              "Repeated invalidation must not postpone the pending reload.")
+                        _ (is (= 1 (count @timers)))
+                        _ ((:callback (first @timers)))
+                        _ (p/delay 0)]
+                  (is (= [resource-key] @calls)
+                      "One delayed reload covers the whole burst.")
+                  (unsubscribe))))))))
+
+(deftest windowed-class-objects-view-reloads-immediately-on-membership-test
+  (async done
+         (let [view-uuid (random-uuid)
+               resource-key [:view-data view-uuid
+                             {:feature-type :class-objects
+                              :initial-row-count 26}]
+               watch-key [:class-membership (random-uuid)]
+               calls (atom [])]
+           (finish-async!
+            done
+            (p/with-redefs [subs/<load-resource
+                            (fn [_graph-id requested-key]
+                              (swap! calls conj requested-key)
+                              (p/resolved
+                               (exact-resource-patch
+                                (count @calls) requested-key #{watch-key}
+                                {:partition :flat :count 0 :rows []})))]
+              (let [unsubscribe (subs/subscribe-resource! resource-key (fn []))]
+                (p/let [_ (p/delay 0)
+                        _ (reset! calls [])
+                        _ (p/loop [i 0]
+                            (if (< i 3)
+                              (do (subs/apply-delta!
+                                   (delta (+ 2 i) {:affected-keys #{watch-key}}))
+                                  (p/then (p/delay 0) #(p/recur (inc i))))
+                              nil))]
+                  (is (= 3 (count @calls))
+                      "The on-screen first window must still refresh after each settled write.")
+                  (unsubscribe))))))))
+
 (deftest custom-query-reload-is-not-postponed-by-repeated-invalidations-test
   (async done
          (let [resource-key [:query {:kind :datalog :query [:find '?b]}]

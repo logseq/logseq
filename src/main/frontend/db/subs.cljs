@@ -46,6 +46,14 @@
 (defonce ^:private *in-flight (atom {}))
 (defonce ^:private *query-reloads (atom {:timer-id nil :slot-keys #{}}))
 
+(def ^:private delayed-reload-ms
+  "Queries and unwindowed view-data share this delay. Unwindowed
+  class-objects / All Pages collect every row id on the DB worker; a
+  tag page keeps that resource mounted for bulk actions, so each
+  membership write would otherwise serialize behind an O(N) rescan
+  (db-test #1633). Windowed first-screen view-data stays immediate."
+  2000)
+
 (defn ^:no-doc set-query-reload-timeout! [callback delay-ms]
   (js/setTimeout callback delay-ms))
 (defn ^:no-doc clear-query-reload-timeout! [timer-id]
@@ -386,13 +394,25 @@
     (doseq [slot-key slot-keys]
       (when (mounted? slot-key) (request-reload! slot-key)))))
 
+(defn- unwindowed-view-data?
+  "Bulk-action view-data omits :initial-row-count. Windowed first-screen
+  keys include it and must refresh without this delay."
+  [resource-key]
+  (and (= :view-data (first resource-key))
+       (not (contains? (nth resource-key 2 nil) :initial-row-count))))
+
+(defn- delayed-reload?
+  [resource-key]
+  (or (= :query (first resource-key))
+      (unwindowed-view-data? resource-key)))
+
 (defn- schedule-resource-reload!
   [[_ resource-key :as slot-key]]
-  (if (= :query (first resource-key))
+  (if (delayed-reload? resource-key)
     (swap! *query-reloads
            (fn [{:keys [timer-id slot-keys]}]
              {:timer-id (or timer-id
-                            (set-query-reload-timeout! flush-query-reloads! 2000))
+                            (set-query-reload-timeout! flush-query-reloads! delayed-reload-ms))
               :slot-keys (conj slot-keys slot-key)}))
     (request-reload! slot-key)))
 

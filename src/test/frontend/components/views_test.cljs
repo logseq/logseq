@@ -807,6 +807,9 @@
         single (#'views/loaded-view-resource-plan
                 view-uuid :linked-references nil nil "" nil nil 990)]
     (is (= [:view-data view-uuid window-context] (:resource-key plan)))
+    (is (contains? window-context :initial-row-count))
+    (is (not (contains? (:full-context plan) :initial-row-count))
+        "Bulk-action view-data omits :initial-row-count so membership bursts delay that reload.")
     (is (= [:view-data view-uuid (:full-context plan)] (:full-key plan))
         "The full rows resource is available after the first table paint for bulk actions.")
     (is (nil? (#'views/offset-view-data-key view-uuid window-context nil))
@@ -1366,7 +1369,8 @@
                target-uuid (random-uuid)
                user-uuid (random-uuid)
                view-key [:view-data view-uuid
-                         {:feature-type :class-objects}]
+                         {:feature-type :class-objects
+                          :initial-row-count 26}]
                reaction-key [:block-reactions target-uuid user-uuid]
                view-watch [:class-membership owner-uuid]
                reaction-watch [:reactions target-uuid]

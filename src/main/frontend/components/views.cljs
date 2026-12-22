@@ -3965,6 +3965,10 @@
                                                 group-by-property-ident
                                                 query-row-uuids
                                                 initial-row-count))
+        ;; Omit :initial-row-count so subs delays this reload. A tag page
+        ;; keeps this resource mounted after first paint for bulk actions;
+        ;; refreshing it on every membership write rescans every object on
+        ;; the DB worker (db-test #1633). Do not add a row-limit here.
         full-context (view-resource-context view-feature-type sorting filters
                                             input
                                             group-by-property-ident
