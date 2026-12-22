@@ -1009,6 +1009,7 @@
  :import/import-error "Import failed."
  :import/invalid-blocks-detected "Import detected {1} invalid block(s). These blocks may be buggy when you interact with them. See the javascript console for more."
  :import/invalid-edn-file "The given EDN file is not valid EDN. Please fix and try again."
+ :import/invalid-roam "Choose a valid Roam Research JSON export."
  :import/invalid-workflowy "Choose a valid Workflowy OPML outline."
  :import/loading "Importing"
  :import/logseq-config-missing "Import failed as the file 'logseq/config.edn' was not found for a Logseq graph."
@@ -1032,6 +1033,7 @@
  :import/report-title "Import report"
  :import/report-truncated (fn [shown total] (str "Showing the first " shown " of " total ". Download the report for the full list."))
  :import/report-validation-errors "Invalid blocks"
+ :import/roam-desc "Graph export (.json)"
  :import/running "Importing {1}…"
  :import/scan-failed "Scanning the folder failed"
  :import/scan-org-notice "{1} Org file(s) will be imported as Markdown"

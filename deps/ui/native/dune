@@ -325,6 +325,10 @@
 (rule
  (copy ../src/graphs/asset_progress.mli asset_progress.mli))
 (rule
+ (copy ../src/graphs/roam_import.ml roam_import.ml))
+(rule
+ (copy ../src/graphs/roam_import.mli roam_import.mli))
+(rule
  (copy ../src/graphs/workflowy_import.ml workflowy_import.ml))
 (rule
  (copy ../src/graphs/workflowy_import.mli workflowy_import.mli))

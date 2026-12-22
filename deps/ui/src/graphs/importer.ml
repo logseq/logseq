@@ -826,6 +826,23 @@ let import_debug_transit repo (file : Ui_services.file) =
   let* raw = promise_of (file.Ui_services.file_text ()) in
   import_graph repo [ Wire.kw "debug-transit-raw", Wire.String raw ]
 
+let import_roam repo (file : Ui_services.file) =
+  let* text = promise_of (file.file_text ()) in
+  (* The EDN importer reconciles built-in pages by title. Resolve their
+     stable identifiers before embedding links in imported block text. *)
+  let* rows = Runtime.invoke2 "thread-api/q" (Wire.String (Option.get (Runtime.model ()).repo))
+      (Wire.Array [Wire.String "[:find ?title ?uuid :where [?b :logseq.property/built-in? true] [?b :block/title ?title] [?b :block/uuid ?uuid]]"]) in
+  Outliner_ops.check_loader_result rows;
+  let builtins = List.map (fun row ->
+      match Wire.elems row with
+      | [Wire.String title; Wire.Uuid uuid] -> title, uuid
+      | _ -> invalid_arg "Invalid built-in page") (Wire.elems rows) in
+  match Roam_import.parse ~builtins text with
+  | data -> import_edn_graph repo data
+  | exception (Invalid_argument _ | Failure _) ->
+      Toast.error (T.t "import/invalid-roam");
+      Js.Promise.resolve false
+
 let import_workflowy repo (file : Ui_services.file) =
   let* text = promise_of (file.file_text ()) in
   match Workflowy_opml.parse ~filename:file.file_name text with
@@ -843,6 +860,7 @@ let run_files kind files =
   match kind, files with
   | "import-file-graph", first :: _ -> preview_file_graph first files
   | "import-sqlite-zip", file :: _ -> import_file file import_sqlite_zip
+  | "import-roam", file :: _ -> import_file file import_roam
   | "import-workflowy", file :: _ -> import_file file import_workflowy
   | "import-sqlite-db", file :: _ -> import_file file import_sqlite_db
   | "import-db-edn", file :: _ -> import_file file import_edn
@@ -882,7 +900,7 @@ let source active ~id ~glyph ~label ~desc ~accept ?(directory=false) ?(featured=
        ~main:`start ~cross:(if featured then `start else `center) ~gap:12 ~min_width:0
        ?width:(if featured then Some 236 else None) ?grow:(if featured then Some 1. else None)
        ~padding_horizontal:(if featured then 18 else 10)
-       ~padding_vertical:(if featured then 14 else 9)
+       ~padding_vertical:(if featured then 12 else 4)
        ~corner_radius:(if featured then 12 else 8) contents)
 
 let progress ctx state =
@@ -907,14 +925,14 @@ let progress ctx state =
 let article ctx =
   let state = active_import_st ctx in
   let choice = source (Signal.value state) in
-  column ~key:"import" ~accessibility_identifier:"import-options" ~min_width:0 ~gap:18
+  column ~key:"import" ~accessibility_identifier:"import-options" ~min_width:0 ~gap:14
     [ column ~gap:6 ~min_width:0
         [ heading ~level:`h1 ~as_:`H1 ~font_size:"26px" ~line_height:"34px"
             ~font_weight:600 ~margin:0 ~foreground:ink ~value:(T.t "import/notes") []
         ; text ~font_size:"14px" ~line_height:"21px" ~foreground:muted
             ~white_space:`normal ~value:(T.t "import/destination") [] ]
     ; progress ctx state
-    ; column ~accessibility_identifier:"import-choices" ~gap:20 ~min_width:0
+    ; column ~accessibility_identifier:"import-choices" ~gap:12 ~min_width:0
         [ row ~flex_wrap:`wrap ~gap:12 ~min_width:0 ~cross:`stretch
             [ choice ~featured:true ~id:"import-file-graph" ~glyph:"folder"
                 ~label:(T.t "import/file-to-db-title") ~desc:"import/file-to-db-desc"
@@ -925,6 +943,8 @@ let article ctx =
         ; column ~min_width:0 ~gap:2
             [ heading ~level:`h2 ~as_:`H2 ~font_size:"13px" ~font_weight:500
                 ~line_height:"18px" ~foreground:muted ~margin:0 ~value:(T.t "import/other-formats") []
+            ; choice ~id:"import-roam" ~glyph:"braces" ~label:"Roam Research"
+                ~desc:"import/roam-desc" ~accept:".json" ()
             ; choice ~id:"import-workflowy" ~glyph:"list-details" ~label:"Workflowy"
                 ~desc:"import/workflowy-desc" ~accept:".opml,.xml" ()
             ; choice ~id:"import-sqlite-db" ~glyph:"database" ~label:"SQLite"
