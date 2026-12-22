@@ -2274,6 +2274,32 @@ let test_import_file_graph_imports_documents () =
      | None -> false)
 
 
+let test_import_file_graph_strips_utf8_bom () =
+  let repo = fresh_repo () in
+  let conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn repo conn;
+  let files =
+    Wire.Array
+      [ import_config_file
+      ; Wire.Map
+          [ kw "path", Wire.String "pages/Bom.md"
+          ; kw "file/content", Wire.String "\xEF\xBB\xBF- bom block" ] ]
+  in
+  let result =
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  check "BOM import completed"
+    (wire_str "status" result = Some "completed"
+     || wire_field "status" result = Some (Wire.Keyword "completed"));
+  check "BOM is stripped before parsing"
+    (match find_block_by_content (db_of conn) "bom block" with
+     | Some b ->
+         (match Ldb.value b "block/uuid" with
+          | Some (Uuid _) -> true
+          | _ -> false)
+     | None -> false)
+
+
 let test_import_file_graph_honors_pending_cancellation () =
   let repo = fresh_repo () in
   let conn = create_pipeline_conn () in
@@ -4379,6 +4405,8 @@ let cases =
       test_get_all_properties_entity_context
   ; Alcotest.test_case "import-file-graph-imports-documents-test" `Quick
       test_import_file_graph_imports_documents
+  ; Alcotest.test_case "import-file-graph-strips-utf8-bom" `Quick
+      test_import_file_graph_strips_utf8_bom
   ; Alcotest.test_case "import-file-graph-honors-pending-cancellation" `Quick
       test_import_file_graph_honors_pending_cancellation
   ; Alcotest.test_case "import-file-graph-reports-lazy-read-failure-test" `Quick
