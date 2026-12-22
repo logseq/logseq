@@ -137,7 +137,11 @@ let payload_of_route (r : Model.route) =
   match r with
   (* route page names are already decoded by Router.parse_path —
      decoding again breaks literal percent signs in page names *)
-  | Model.Page name | Model.Block_zoom name -> Some (L.Page name)
+  | Model.Page name ->
+      (match Ui_services.nav_hash_query_param "anchor" with
+       | Some anchor -> Some (L.Anchored_page (name, anchor))
+       | None -> Some (L.Page name))
+  | Model.Block_zoom name -> Some (L.Page name)
   | Model.Home | Model.Journals -> Some L.Home
   | Model.Plugin_page id -> Some (L.Plugin (id, None))
   | Model.Library -> Some (L.Page "Library")
@@ -152,27 +156,31 @@ let payload_of_route (r : Model.route) =
   | Model.Bug_report_clipboard -> Some (L.Screen Bug_report_clipboard)
   | Model.Not_found _ -> None
 
-(* Compare actual routes and payloads. Ignoring the next update would
-   discard an unrelated navigation if a tab switch is superseded. *)
-let sync_pane_from_route st (r : Model.route) =
-  if st.last_synced_route = Some r then ()
-  else begin
-    st.last_synced_route <- Some r;
-    match payload_of_route r with
-    | Some payload ->
-        let layout = Runtime.signal_get st.layout in
-        let mid = main_leaf_id layout in
-        (match L.find_leaf_in layout mid with
-         | Some leaf when leaf.L.payload <> payload ->
-             (* Persist the visit before a reload can revert it. *)
-             apply ~save:flush_persist st (fun l -> L.navigate l mid payload)
-         | _ -> ())
-    | None -> ()
-  end
+let current_payload st =
+  let layout = Runtime.signal_get st.layout in
+  Option.map (fun (leaf : L.leaf) -> leaf.payload)
+    (L.find_leaf_in layout (main_leaf_id layout))
+
+(* When the tab already points at the requested destination the router
+   is displaying an existing visit, e.g. after a tab switch or Back. *)
+let shows st route =
+  match payload_of_route route with
+  | Some payload -> current_payload st = Some payload
+  | None -> false
+
+let sync_pane_from_route st route =
+  st.last_synced_route <- Some route;
+  match payload_of_route route with
+  | Some payload when current_payload st <> Some payload ->
+      apply ~save:flush_persist st (fun l -> L.navigate l (main_leaf_id l) payload)
+  | _ -> ()
 
 let nav_hash_of_payload payload =
   match payload with
   | L.Page name -> Some ("#/page/" ^ Ui_services.uri_encode_component name)
+  | L.Anchored_page (name, anchor) ->
+      Some ("#/page/" ^ Ui_services.uri_encode_component name ^
+            "?anchor=" ^ Ui_services.uri_encode_component anchor)
   | L.Home -> Some "#/journals"
   | L.Plugin (id, _) -> Some ("#/plugin/" ^ Ui_services.uri_encode_component id)
   | L.File path -> Some ("#/file/" ^ Ui_services.uri_encode_component path)
@@ -180,9 +188,7 @@ let nav_hash_of_payload payload =
   | _ -> None
 
 let current_hash ?(initial = false) st =
-  let layout = Runtime.signal_get st.layout in
-  Option.bind (L.find_leaf_in layout (main_leaf_id layout)) (fun leaf ->
-    match leaf.L.payload with
+  Option.bind (current_payload st) (function
     | L.Home when initial -> None (* let the graph resolve its configured home *)
     | payload -> Option.map Runtime.nav_hash (nav_hash_of_payload payload))
 
@@ -443,8 +449,9 @@ let init (ms : Model.t Signal.signal) : t =
                     model can still show the outgoing graph's last page. *)
                  restore st repo;
                  st.last_synced_route <- Some m.Model.route
-             | Some _ -> sync_pane_from_route st m.Model.route
-             | None -> ()));
+             | Some _ when st.last_synced_route <> Some m.route ->
+                 sync_pane_from_route st m.route
+             | _ -> ()));
       st
 
 let ensure ms = init ms

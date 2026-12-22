@@ -372,11 +372,14 @@ let navigate_journal ?(drain = true) repo =
       let* () = Boot.ensure_today_journal repo in
       let commit () =
         if !nav_req = seq then begin
+          let switching = Runtime.repo () <> repo in
           Worker_events.reset_rtc ();
           Runtime.send (Action.Boot_graph_ready (repo,config));
           Graph.build_search_index repo;
-          Ui_services.nav_set_hash (Runtime.nav_hash "/");
-          Router.resolve ()
+          (* Selecting the current graph on All graphs opens its home. *)
+          let saved = if switching then Router.saved_destination () else None in
+          Ui_services.nav_replace_hash (Option.value saved ~default:(Runtime.nav_hash "#/"));
+          Router.resolve ~boot_config:config ~record_history:false ()
         end;
         Js.Promise.resolve ()
       in

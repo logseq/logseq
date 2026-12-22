@@ -18,8 +18,9 @@ This plan supersedes the opening and history rules in [Tabs and tiling](../../pr
 
 - In the layout model, separate opening a reference from copying a layout. Persist the opener by workspace ID, so dragging a tab keeps the relationship intact. Older layouts have no opener.
 - Store application screens as named destinations. Store file paths and plugin identifiers decoded. Encode them once when building a route. Derive each tab title from its destination.
-- On startup, resolve explicit deep links first. Use a saved destination for a default launch. Graph readiness can precede the first route commit, so skip the outgoing graph's route during restore.
-- Send toolbar actions, shortcuts, mouse navigation and plugin requests through the visible main pane. Renaming a page replaces its address. Recycling removes the current visit without adding an undo step.
+- On startup, resolve explicit deep links first. Use a saved destination for a default launch. Reopening a graph from the picker also resumes its saved tab, including Forward history. Graph readiness can precede the first route commit, so skip the outgoing graph's route during restore.
+- Send toolbar actions, shortcuts, mouse navigation and plugin requests through the visible main pane. Record distinct search anchors within a page. Resolving a reference alias or renaming a page replaces its address. Recycling removes the current visit without adding an undo step.
+- Keep tab selection and history traversal out of the graph undo stack. Store the workspace ID with recorded navigation so undoing an earlier visit cannot change another tab's destination.
 
 ## Alternatives considered
 

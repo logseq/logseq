@@ -119,7 +119,7 @@ let rekey_item leaf_id (it : Sidebar_state.item) =
 
 let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
   match payload with
-  | L.Page uuid -> (
+  | L.Page uuid | L.Anchored_page (uuid, _) -> (
       let* ent = Sidebar_state.pull_entity repo uuid in
       match ent with
       | Wire.Map _ ->

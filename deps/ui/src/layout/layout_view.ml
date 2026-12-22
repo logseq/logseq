@@ -134,7 +134,7 @@ let payload_title item payload =
   | L.Terminal _ -> "terminal"
   | L.Browser url -> url
   | L.Search q -> if q = "" then t "nav/search" else display_title lookup_title q
-  | L.Page name | L.Block name ->
+  | L.Page name | L.Anchored_page (name, _) | L.Block name ->
       let raw = match item with
         | Some it when it.Sidebar_state.title <> "" -> it.title
         | _ -> name in

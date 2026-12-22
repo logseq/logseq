@@ -5,6 +5,7 @@ type screen =
 
 type payload =
     Page of string
+  | Anchored_page of string * string
   | Block of string
   | Plugin of string * string option
   | Browser of string
