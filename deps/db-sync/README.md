@@ -180,5 +180,24 @@ pnpm test:node-adapter
 | COGNITO_CLIENT_ID | Cognito client id |
 | COGNITO_JWKS_URL | Cognito JWKS URL |
 
+### Mobile discussion push
+
+Devices register with `PUT /mobile/push-device` and unregister with
+`DELETE /mobile/push-device`. Keep `DISCUSSION_PUSH_ENABLED=false` while
+applying D1 migrations 0008–0010 and deploying the matching Worker. These
+migrations add the delivery queue, device preferences and preview fields.
+The Worker omits comment previews for encrypted graphs.
+
+Configure the provider credentials in the Worker environment:
+
+- APNs: `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_PRIVATE_KEY` (PKCS#8 PEM)
+  and `APNS_TOPIC` (mobile bundle ID).
+- FCM: `FCM_PROJECT_ID`, `FCM_CLIENT_EMAIL` and `FCM_PRIVATE_KEY`
+  (PKCS#8 PEM). The service account needs permission to send FCM messages.
+
+Run `pnpm test:discussion-push` locally and verify delivery with signed
+builds in staging before enabling production. With `DISCUSSION_PUSH_ENABLED=true`,
+the cron processes due deliveries every minute.
+
 ## Notes
 - Runtime and db-sync engineering guidance is consolidated in `../../docs/agent-guide/implemented/architecture/2026-08-24-logseq-runtime-and-engineering-guide.md`; current protocol and route definitions live under `src/logseq/db_sync/worker/`.

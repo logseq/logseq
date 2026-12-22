@@ -4443,6 +4443,9 @@ let test_migrate_repairs_journals ~minor () =
   check "ordinary name resolves to the ordinary page after a journal rename"
     (uuid (Ldb.get_page db (String "02.01.2024"))
      = Some "33333333-3333-3333-3333-333333333333");
+  check "exact title import targets the ordinary page, not the older journal"
+    (uuid (Ldb.get_case_page db (String "02.01.2024"))
+     = Some "33333333-3333-3333-3333-333333333333");
   check "the journal remains addressable by its day"
     (uuid (Ldb.get_journal_page_by_day db 20240102)
      = Some "22222222-2222-2222-2222-222222222222");
