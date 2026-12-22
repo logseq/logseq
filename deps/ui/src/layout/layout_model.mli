@@ -1,4 +1,8 @@
 type id = int
+type screen =
+  | All_pages | All_graphs | Import | Settings | Plugins | Login
+  | Bug_report | Bug_report_clipboard
+
 type payload =
     Page of string
   | Block of string
@@ -8,6 +12,8 @@ type payload =
   | Contents
   | Help
   | Home
+  | Screen of screen
+  | File of string
   | Search of string
   | Sidebar_item of string
 type hist = { h_payload : payload; h_scroll : float; }
@@ -38,6 +44,7 @@ type floating = {
 }
 type workspace = {
   ws_id : id;
+  opener : id option;
   root : node;
   focus : id;
   zoomed : id;
@@ -63,6 +70,8 @@ val column_id : leaf list -> id
 val column_of_leaf : t -> id -> leaf list option
 val set_scroll : t -> id -> float -> t
 val navigate : t -> id -> payload -> t
+val replace_payload : t -> id -> payload -> t
+val discard_current : t -> id -> t
 val go_back : t -> id -> t
 val go_fwd : t -> id -> t
 val can_back : t -> id -> bool
@@ -83,6 +92,8 @@ val close_floating : t -> id -> t
 val raise_floating : t -> id -> t
 val move_floating : t -> id -> x:float -> y:float -> t
 val resize_floating : t -> id -> w:float -> h:float -> t
+val screen_path : screen -> string
+val open_workspace : t -> payload -> t
 val new_workspace : t -> t
 val switch_workspace : t -> id -> t
 val reorder_workspace : t -> id -> id -> t

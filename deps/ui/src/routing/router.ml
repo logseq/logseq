@@ -977,7 +977,10 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
 (* Returning from a recycled page belongs to the deletion. Recording it
    separately would make the next undo navigate to the recycle notice. *)
 let leave_recycled_page () =
-  let target = match Ui_services.nav_pop_hash () with
+  let previous = match !Layout_state.st_ref with
+    | Some st -> Layout_state.discard_current st
+    | None -> Ui_services.nav_pop_hash () in
+  let target = match previous with
     | Some hash when hash <> "" && hash <> Ui_services.nav_hash () -> hash
     | _ -> Runtime.nav_hash "#/" in
   Ui_services.nav_replace_hash target;
@@ -991,9 +994,16 @@ let canonicalize_page uuid =
   loaded_route := Some route;
   loading_route := None;
   arm_route route;
+  Option.iter (fun st -> Layout_state.canonicalize_page st uuid) !Layout_state.st_ref;
   Runtime.send (Action.Page_route_canonicalized uuid)
 
 let resolve_initial ~config ~on_ready () =
+  (* Seed a default launch from the saved tab only after checking the
+     actual link. The model still holds Home while booting a deep link. *)
+  (match parse_hash (), !Layout_state.st_ref with
+   | Model.Home, Some st ->
+       Option.iter Ui_services.nav_replace_hash (Layout_state.current_hash ~initial:true st)
+   | _ -> ());
   initial_route_ready := on_ready;
   resolve ~boot_config:config ()
 
