@@ -1633,7 +1633,8 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
       if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request t name args
       else post_invoke t.base_url name args
   | None, "thread-api/validate-export", [_] -> post_account_request t name args
-  | None, "thread-api/scan-file-graph", _ -> post_account_request t name args
+  | None, ("thread-api/scan-file-graph" | "thread-api/discard-file-graph-scan"), _ ->
+      post_account_request t name args
   | None, "thread-api/list-db", _ -> list_graphs t
   | None, "thread-api/import-db-binary", [Wire.String repo; Wire.Binary _; Wire.Map _] ->
       import_graph t repo name args
