@@ -3017,7 +3017,7 @@ let test_scan_plain_folder () =
     await (Dispatcher.invoke "thread-api/scan-file-graph"
       [ Wire.Nil
       ; Wire.Array
-          [ mk_file "notes.md" "- First note"
+          [ mk_file "notes.md" "# Title\n- First note"
           ; mk_file "org-notes.org" "* An Org note"
           ; mk_file "journals/2025_01_02.md" "- A journal entry" ]
       ; Wire.Map [] ])
@@ -3030,6 +3030,8 @@ let test_scan_plain_folder () =
     (wg result "org-file-count" = Some (Wire.Int 1));
   check "scan includes imported blocks"
     (match wg result "block-count" with Some (Wire.Int n) -> n >= 3 | _ -> false);
+  check "first-line markdown heading validates in scan connection"
+    (wg result "validation-error-count" = Some (Wire.Int 0));
   check "scan creates no graph" (list_graphs () = graphs);
   let configured_result =
     await (Dispatcher.invoke "thread-api/scan-file-graph"
