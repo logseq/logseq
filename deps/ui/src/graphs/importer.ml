@@ -329,13 +329,16 @@ let import_terminal result =
   then Import_warning
   else Import_failure
 
-let prepare_file_graph_import ~invalid_config files =
+let prepare_file_graph_import ~config_error files =
   let seen = Hashtbl.create (List.length files) in
   let ignored, accepted =
     List.fold_left (fun (ignored, accepted) file ->
         let path = import_path file in
         if ignored_import_path path then path :: ignored, accepted
-        else if Hashtbl.mem seen path then import_error ("Duplicate import file: " ^ path)
+        else if Hashtbl.mem seen path then begin
+          if path = "logseq/config.edn" then config_error := `Duplicate;
+          import_error ("Duplicate import file: " ^ path)
+        end
         else begin
           Hashtbl.add seen path ();
           ignored, (path, file) :: accepted
@@ -356,11 +359,13 @@ let prepare_file_graph_import ~invalid_config files =
           | None -> false
         in
         if not valid then begin
-          invalid_config := true;
+          config_error := `Invalid;
           import_error "Invalid logseq/config.edn"
         end;
         Js.Promise.resolve config
-    | _ -> import_error "Duplicate logseq/config.edn"
+    | _ ->
+        config_error := `Duplicate;
+        import_error "Duplicate logseq/config.edn"
   in
   let entries = Wire.Array (List.map file_item_lazy entries) in
   Js.Promise.resolve (config, entries, List.rev ignored)
@@ -392,9 +397,14 @@ let import_issue_details result =
         items
     | _ -> []
   in
+  let validation_lines =
+    match Wire.get result "validation-errors-detail" with
+    | Some (Wire.Array items) -> List.map Edn.to_string items
+    | _ -> []
+  in
   let lines =
     notification_msgs @ file_lines "ignored-files-detail"
-    @ file_lines "ignored-assets-detail"
+    @ file_lines "ignored-assets-detail" @ validation_lines
   in
   match lines with [] -> None | _ -> Some (String.concat "\n" lines)
 
@@ -739,7 +749,7 @@ let preview_file_graph (first : Ui_services.file) files =
   if !directory_scan = `Idle && not !import_in_progress then begin
     directory_scan := `Scanning;
     let scanning_key = "import-directory-scan" in
-    let invalid_config = ref false in
+    let config_error = ref `None in
     Toast.show ~kind:"info" ~key:scanning_key ~duration:0 (T.t "import/scanning");
     let stop_scanning () =
       let current = !directory_scan = `Scanning in
@@ -750,7 +760,7 @@ let preview_file_graph (first : Ui_services.file) files =
     in
     ignore
       ((let* () = Js.Promise.resolve () in
-        let* config, entries, ignored = prepare_file_graph_import ~invalid_config files in
+        let* config, entries, ignored = prepare_file_graph_import ~config_error files in
         let* report =
           Runtime.invoke "thread-api/scan-file-graph" [config; entries; Wire.Map []]
         in
@@ -783,8 +793,10 @@ let preview_file_graph (first : Ui_services.file) files =
            Ui_services.log_error ("Directory preview failed", error);
            if stop_scanning () then
              Toast.error
-               (if !invalid_config then T.t "import/invalid-edn-file"
-                else T.t "import/scan-failed");
+               (match !config_error with
+                | `Invalid -> T.t "import/invalid-edn-file"
+                | `Duplicate -> T.t "import/duplicate-config"
+                | `None -> T.t "import/scan-failed");
            Js.Promise.resolve ()))
   end
 
@@ -933,6 +945,7 @@ let run_files kind files =
     ask_name_and_run ~restored ?default_value ~preview (fun repo -> run repo file)
   in
   match kind, files with
+  | "import-file-graph", [] -> Toast.warning (T.t "import/empty-directory")
   | "import-file-graph", first :: _ -> preview_file_graph first files
   | "import-sqlite-zip", file :: _ -> import_file file import_sqlite_zip
   | "import-notion", file :: _ -> import_file ~restored:true file import_notion

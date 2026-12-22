@@ -985,6 +985,8 @@
  :import/debug-transit-desc "Debug export (.transit, .json)"
  :import/default-db-graph-behavior "Default behavior for DB graphs"
  :import/destination "Import into a new graph. Your current graph stays unchanged."
+ :import/duplicate-config "This folder contains more than one logseq/config.edn. Keep only one and try again."
+ :import/empty-directory "This folder does not contain any files to import."
  :import/empty-graph-name "Empty graph name."
  :import/error-block-location "{1} (block: {2})"
  :import/error-file-unreadable "This file could not be read. Check that it still exists and can be opened, then try the import again."

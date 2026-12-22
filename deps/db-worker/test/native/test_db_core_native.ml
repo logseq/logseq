@@ -2310,6 +2310,27 @@ let test_import_file_graph_strips_utf8_bom () =
           | _ -> false)
      | None -> false)
 
+let test_import_terminal_includes_validation_details () =
+  let validation_error =
+    Wire.Map
+      [ Wire.keyword "entity", Wire.Map [ Wire.keyword "block/title", Wire.String "notes.md" ]
+      ; Wire.keyword "errors", Wire.Map
+          [ Wire.keyword "block/tags", Wire.Array [ Wire.String "invalid imported block" ] ] ]
+  in
+  let validation = Wire.Map [ Wire.keyword "errors", Wire.Array [ validation_error ] ] in
+  let compact = Endpoint_import.compact_import_result [] [] validation in
+  (match wire_field "validation-errors-detail" compact with
+   | Some (Wire.Array [ item ]) when item = validation_error -> ()
+   | _ -> Alcotest.fail "compact import result drops validation error details");
+  let terminal = Endpoint_import.terminal_import_result "run-validation" compact in
+  (match wire_field "validation-errors-detail" terminal with
+   | Some (Wire.Array [ item ]) when item = validation_error -> ()
+   | _ -> Alcotest.fail "terminal import result drops validation error details");
+  match wire_field "validation" terminal with
+  | Some validation ->
+      if wire_field "status" validation <> Some (Wire.Keyword "failed") then
+        Alcotest.fail "terminal validation status is not failed"
+  | None -> Alcotest.fail "terminal import result lacks validation status"
 
 let test_import_file_graph_honors_pending_cancellation () =
   let repo = fresh_repo () in
@@ -4423,6 +4444,8 @@ let cases =
       test_import_file_graph_imports_documents
   ; Alcotest.test_case "import-file-graph-strips-utf8-bom" `Quick
       test_import_file_graph_strips_utf8_bom
+  ; Alcotest.test_case "import-terminal-includes-validation-details" `Quick
+      test_import_terminal_includes_validation_details
   ; Alcotest.test_case "import-file-graph-honors-pending-cancellation" `Quick
       test_import_file_graph_honors_pending_cancellation
   ; Alcotest.test_case "import-file-graph-reports-lazy-read-failure-test" `Quick
