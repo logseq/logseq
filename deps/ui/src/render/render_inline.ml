@@ -1080,6 +1080,8 @@ let get_matched_video url =
     | None -> None
   else None
 
+let is_video_url url = Option.is_some (get_matched_video url)
+
 type provider_hint =
   [ `youtube | `bilibili | `vimeo | `loom ]
 

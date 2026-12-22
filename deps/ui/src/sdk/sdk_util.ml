@@ -438,7 +438,7 @@ let all_block_properties_for_repo origin_repo db_id props =
 
 (* dispatch outliner ops; each op entry is [kw-name, [args...]].
    Response is {result: <last op result>, ...} — unwrap it. *)
-let apply_ops_for_repo ~origin ?(resolve_refs = true) ?(before_commit = fun () -> ()) ?(validate_ops = fun _ -> ()) ?(refresh = true) origin_repo ops opts =
+let submit_ops_for_repo ~origin ?(resolve_refs = true) ?(before_commit = fun () -> ()) ?(validate_ops = fun _ -> ()) ?(refresh = true) origin_repo ops opts =
   let context_revision =
     let entry_model = Runtime.model () in
     if entry_model.Model.repo = Some origin_repo then
@@ -464,8 +464,9 @@ let apply_ops_for_repo ~origin ?(resolve_refs = true) ?(before_commit = fun () -
     | Some r -> r
     | None -> Wire.Nil
   in
+  let delta = Wire.get w "delta" in
   let affected =
-    match Wire.get w "delta" with
+    match delta with
     | Some delta -> Page_delta.delta_affected delta
     | None -> []
   in
@@ -482,7 +483,24 @@ let apply_ops_for_repo ~origin ?(resolve_refs = true) ?(before_commit = fun () -
       Subs_state.promise_of_task (Runtime.hooks.refresh_after_ops ())
     else resolved ()
   in
+  Js.Promise.resolve (result, delta)
+
+let apply_ops_for_repo ~origin ?resolve_refs ?before_commit ?validate_ops ?refresh origin_repo ops opts =
+  let* result, _ = submit_ops_for_repo ~origin ?resolve_refs ?before_commit ?validate_ops ?refresh origin_repo ops opts in
   Js.Promise.resolve result
+
+(* A journal name can resolve to an existing day under a different title.
+   Ask for the transaction delta so a no-op reuse stays distinguishable. *)
+let create_page_for_repo ~origin ?(flags = []) repo title =
+  let flags = Wire.Map ((Wire.kw "split-namespace?", Wire.Bool true) :: flags) in
+  let op = Wire.Array [Wire.kw "create-page"; Wire.Array [Wire.String title; flags]] in
+  let opts = Wire.Map [Wire.kw "ui/perf-id", Wire.Uuid (Ui_services.env_random_uuid ())] in
+  let* result, delta = submit_ops_for_repo ~origin repo [op] opts in
+  match Wire.elems result with
+  | [_; (Wire.Uuid uuid | Wire.String uuid)] ->
+      Js.Promise.resolve (Some (uuid, Option.is_some delta))
+  | [_; Wire.Nil] -> Js.Promise.resolve None
+  | _ -> Js.Promise.reject (Failure "Invalid create-page response")
 
 let apply_op_for_repo ~origin origin_repo op args =
   apply_ops_for_repo ~origin origin_repo

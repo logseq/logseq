@@ -1,4 +1,4 @@
-(* Export dialog body (.export) — links that run the worker export
+(* Export dialog body (.export) — actions that run the worker export
    endpoints and trigger real browser downloads (Blob + a[download]).
    Mirrors frontend/handler/export + components/export.cljs. *)
 
@@ -304,21 +304,60 @@ let export_html () =
        Toast.error (T.t "export/public-pages-failed-error");
        Js.Promise.resolve ())
 
-(* cljs [:a {:href "#" :on-click prevent-default}] — an action label,
-   not a navigation link, so it maps to pressable text, not `link` *)
-let link ~key label_ desc on_click =
-  column ~key
-    (text ~key:(key ^ "-a") ~font_size:"1rem" ~line_height:"1.5rem"
-       ~foreground:"var(--lx-accent-11)" ~font_weight:500 ~value:label_
-       ~on_press:(fun _ -> ignore (on_click ()))
-       []
-     :: (if desc = "" then []
-         else
-           [ Ui_components.with_props [Ui_components.Prop.opacity 0.7]
-               (paragraph ~key:(key ^ "-d") ~font_size:"0.875rem"
-               ~line_height:"1.25rem" ~margin_top:8 ~margin_bottom:0
-               ~foreground:"var(--ls-primary-text-color)"
-               ~value:desc []) ]))
+let muted = "var(--lx-gray-11, var(--ls-primary-text-color))"
+let ink = "var(--lx-gray-12, var(--ls-secondary-text-color))"
+
+let section_heading label =
+  text ~font_size:"13px" ~line_height:"18px" ~font_weight:500
+    ~foreground:muted ~value:(T.t label) []
+
+let description value =
+  text ~font_size:"13px" ~line_height:"18px" ~font_weight:400 ~min_width:0
+    ~white_space:`normal ~foreground:muted ~value []
+
+let run_export ctx pending key export () =
+  if Signal.get_state pending = None then begin
+    Runtime.signal_set pending (Some key);
+    then_keep (export ()) (fun () ->
+      if Ui_effect.alive ctx.Lui_ui.ui_scope then Runtime.signal_set pending None)
+  end
+
+let full_backup ctx pending ms =
+  let active = Signal.value pending in
+  row ~accessibility_identifier:"ls-ex-backup" ~padding:14 ~corner_radius:10 ~gap:12
+    ~background:"var(--lx-gray-03, hsl(var(--muted)))"
+    ~flex_wrap:`wrap ~cross:`center ~min_width:0
+    [ row ~gap:12 ~grow:6. ~min_width:180 ~cross:`center
+        [ icon ~name:(`app "file-zip") ~point_size:30 ~foreground:ink []
+        ; column ~gap:3 ~grow:1. ~min_width:0
+            [ text ~value:(reactive (fun model ->
+                  Option.fold ~none:"" ~some:Graphs_ops.short_name model.Model.repo) ms)
+                ~font_size:"15px" ~font_weight:600 ~line_height:"20px"
+                ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis ~foreground:ink []
+            ; description (T.t "export.backup/zip-desc") ] ]
+    ; Ui_components.button ~key:"ex-zip" ~grow:1. ~variant:`primary ~size:`sm ~height:34
+        ~icon:(`app "download") ~disabled:(reactive Option.is_some active)
+        ~text:(reactive (fun current ->
+          T.t (if current = Some "ex-zip" then "export/creating-zip" else "export/download-zip")) active)
+        ~on_press:(run_export ctx pending "ex-zip" export_zip) [] ]
+
+let export_row ctx pending ~key glyph format title desc export =
+  let active = Signal.value pending in
+  Ui_components.with_props
+    [Ui_components.Prop.height_auto; Ui_components.Prop.white_space `normal]
+    (Ui_components.button ~key ~text:"" ~label:(T.t title) ~variant:`ghost ~gap:12 ~main:`start
+       ~cross:`center ~min_width:0 ~padding_vertical:11 ~padding_horizontal:8
+       ~disabled:(reactive Option.is_some active)
+       ~on_press:(run_export ctx pending key export)
+       [ icon ~name:(Icons.name_ref glyph) ~point_size:19 ~foreground:muted []
+       ; row ~grow:1. ~min_width:0 ~gap:2 ~flex_wrap:`wrap ~cross:`center
+           [ text ~value:format ~min_width:96 ~font_size:"14px" ~font_weight:500
+               ~line_height:"20px" ~white_space:`normal ~foreground:ink []
+           ; text ~min_width:148 ~grow:1. ~font_size:"13px" ~line_height:"18px"
+               ~white_space:`normal ~foreground:muted ~font_weight:400
+               ~value:(reactive (fun current ->
+                 T.t (if current = Some key then "export/exporting" else desc)) active) [] ]
+       ; icon ~point_size:16 ~foreground:muted ~name:(`app "download") [] ])
 
 (* A folder name persisted in a graph cannot authorize a filesystem write.
    Keep the live directory grant and its timer together for this graph session. *)
@@ -415,95 +454,57 @@ let choose_folder ctx state =
         end)
 
 let auto_backup ctx =
-  column ~key:"ab" ~gap:16
-    [ Ui_components.with_props [Ui_components.Prop.opacity 0.5]
-        (text ~key:"ab-h" ~font_weight:500 ~value:(T.t "export.backup/schedule") [])
-    ; (if not (Ui_services.files_dir_picker_supported ()) then
-         box ~key:"ab-na"
-           [ text ~key:"ab-na-s"
-               (* the dict text embeds a cljs {{component}} link slot —
-                  native renders its inner caption plainly *)
-               ~value:
-                 (if String.starts_with ~prefix:"Logseq Native/" (Ui_services.env_user_agent ()) then
-                    T.t "export.backup/automatic-native-desc"
-                  else
-                    T.t "export.backup/unsupported-desc"
-                    |> I18n.replace_all ~pat:"{{" ~rep:""
-                    |> I18n.replace_all ~pat:"}}" ~rep:"")
-               [] ]
-       else
-         let state = folder_st ctx in
-         let folder_sig = Signal.value state in
-         Logseq_el.fragment
-           [ Lui_elements.if_
-               ~test:
-                 (Logseq_el.own ctx
-                    (Signal.map (fun f -> f <> None) folder_sig))
-               (column ~key:"ab-in" ~gap:16
-                  [ row ~key:"ab-row" ~gap:4 ~cross:`center
-                      ~data_attrs:[ ("style", "font-size:0.875rem") ]
-                      [ Ui_components.with_props [Ui_components.Prop.opacity 0.5]
-                          (text ~key:"ab-l" ~value:(T.t "export.backup/folder") [])
-                      ; text ~key:"ab-n"
-                          ~value:(reactive (function
-                            | Some backup -> backup.dir.dir_name | None -> "")
-                            folder_sig)
-                          []
-                      ; Ui_components.icon_button ~key:"ab-x" ~size:`icon ~icon:(`app "x") ~variant:`ghost
-                          ~autofocus:true
-                          ~style_class:"ui__button as-ghost"
-                          ~label:(T.t "export.backup/cancel")
-                          ~on_press:(fun _ -> clear_folder state; Runtime.flush ())
-                          [] ]
-                  ; Ui_components.with_props [Ui_components.Prop.opacity 0.5]
-                      (text ~key:"ab-note" ~font_size:"0.875rem" ~line_height:"1.25rem"
-                        ~value:(T.t "export.backup/hourly-note") [])
-                  ; Ui_components.button ~key:"ab-go"
-                      ~variant:`primary
-                      ~text:(T.t "export.backup/backup-now")
-                      ~on_press:(fun _ ->
-                        Option.iter backup_now (Signal.get_state state)) [] ])
-           ; Lui_elements.if_
-               ~test:
-                 (Logseq_el.own ctx
-                    (Signal.map (fun f -> f = None) folder_sig))
-               (column ~key:"ab-in" ~gap:16
-                  [ Ui_components.button ~key:"ab-set"
-                      ~autofocus:true
-                      ~variant:`primary
-                      ~text:(T.t "export.backup/set-folder-first")
-                      ~on_press:(fun _ -> choose_folder ctx state) []
-                   ; Ui_components.with_props [Ui_components.Prop.opacity 0.5]
-                       (text ~key:"ab-note" ~font_size:"0.875rem" ~line_height:"1.25rem"
-                         ~value:(T.t "export.backup/hourly-note") []) ])
-           ])
-    ]
+  if not (Ui_services.files_dir_picker_supported ()) then
+    column ~gap:4
+      [ section_heading "export.backup/schedule"
+      ; description
+          (if String.starts_with ~prefix:"Logseq Native/" (Ui_services.env_user_agent ()) then
+             T.t "export.backup/automatic-native-desc"
+           else
+             T.t "export.backup/unsupported-desc"
+             |> I18n.replace_all ~pat:"{{" ~rep:""
+             |> I18n.replace_all ~pat:"}}" ~rep:"") ]
+  else
+    let state = folder_st ctx in
+    column ~gap:8 ~min_width:0
+      [ row ~gap:12 ~flex_wrap:`wrap ~cross:`center ~main:`space_between
+          [ column ~gap:4 ~min_width:180 ~grow:6.
+              [ section_heading "export.backup/schedule"
+              ; description (T.t "export.backup/hourly-note") ]
+          ; reactive (function
+              | None ->
+                  Ui_components.button ~key:"ab-set" ~grow:1. ~variant:`outline ~size:`sm ~height:32
+                    ~icon:(`app "folder") ~text:(T.t "export.backup/set-folder-first")
+                    ~on_press:(fun () -> choose_folder ctx state) []
+              | Some backup ->
+                  Ui_components.button ~key:"ab-go" ~grow:1. ~variant:`outline ~size:`sm ~height:32
+                    ~text:(T.t "export.backup/backup-now")
+                    ~on_press:(fun () -> backup_now backup) [])
+              (Signal.value state) ]
+      ; if_ ~test:(reactive Option.is_some (Signal.value state))
+          (row ~gap:6 ~min_width:0 ~cross:`center
+             [ text ~value:(T.t "export.backup/folder") ~font_size:"13px" ~foreground:muted []
+             ; text ~value:(reactive (function Some backup -> backup.dir.dir_name | None -> "")
+                 (Signal.value state)) ~font_size:"13px" ~min_width:0 ~grow:1.
+                 ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis []
+             ; Ui_components.icon_button ~key:"ab-x" ~size:`icon ~icon:(`app "x") ~variant:`ghost
+                 ~label:(T.t "export.backup/cancel")
+                 ~on_press:(fun () -> clear_folder state; Runtime.flush ()) [] ]) ]
 
-let body (_ms : Model.t Signal.signal) : t =
- Lui_elements.scoped (fun ctx ->
-  (column ~key:"export" ~style_class:"export"
-    [ Ui_components.page_heading ~key:"ex-h" ~margin_bottom:32
-        ~value:(T.t "export/title") ()
-    ; column ~key:"ex-list" ~style_class:"ls-ex-list" ~gap:16
-        ~margin_left:4
-        ([ link ~key:"ex-db" (T.t "export/sqlite-db") (T.t "export.backup/sqlite-desc")
-             export_binary
-         ; link ~key:"ex-zip" (T.t "export/zip") (T.t "export.backup/zip-desc")
-             export_zip
-         ; link ~key:"ex-edn" (T.t "export/db-edn") (T.t "export/edn-desc") export_edn
-         ; link ~key:"ex-md" (T.t "export/markdown") "" export_markdown
-         ; (if Daemon_client.is_electron () then
-              link ~key:"ex-html" (T.t "export/public-pages") "" export_html
-            else Logseq_el.fragment [])
-         ; link ~key:"ex-tr" (T.t "export/debug-transit-file")
-             (T.t "export/debug-transit-desc") export_transit
-         ]
-        @
-        (* cljs web only shows the auto-backup section (hr + schedule) on
-           the web platform, which this build always is *)
-        [ column ~key:"ab-wrap"
-            [ divider ~key:"ex-hr" ~orientation:`horizontal []
-            ; auto_backup ctx
-            ]
-        ])
-    ]))
+let body (ms : Model.t Signal.signal) : t =
+  Lui_elements.scoped (fun ctx ->
+    let pending = Signal.state ctx.ui_scheduler None in
+    let action = export_row ctx pending in
+    column ~key:"export" ~style_class:"export" ~gap:16 ~min_width:0
+      [ full_backup ctx pending ms
+      ; column ~style_class:"ls-ex-list" ~gap:2 ~min_width:0
+          ([ section_heading "export/other-formats"
+           ; action ~key:"ex-md" "markdown" "Markdown" "export/markdown" "export/markdown-desc" export_markdown
+           ; action ~key:"ex-db" "database" "SQLite" "export/sqlite-db" "export.backup/sqlite-desc" export_binary
+           ; action ~key:"ex-edn" "braces" "EDN" "export/db-edn" "export/edn-desc" export_edn ]
+           @ (if Daemon_client.is_electron () then
+                [action ~key:"ex-html" "world" "HTML" "export/public-pages" "export/public-pages-desc" export_html]
+              else [])
+           @ [action ~key:"ex-tr" "bug" "Transit" "export/debug-transit-file" "export/debug-transit-desc" export_transit])
+      ; divider ~orientation:`horizontal ~margin:0 []
+      ; auto_backup ctx ])

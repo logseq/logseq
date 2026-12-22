@@ -7,6 +7,7 @@ type loader = {
 type pane = Dashboard | Topics of string | Topic of string
 type entry = { pane : pane; title : string; }
 type loading = Loading | Loaded of Data.t | Failed
+val open_link : string -> unit
 val host :
   ?loader:loader ->
   controls:((unit -> unit) -> (unit -> unit) -> Lui_elements.t) ->

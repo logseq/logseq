@@ -1,5 +1,6 @@
 val apply_op : string -> Wire.t list -> Wire.t Js.Promise.t
 val list_items : Wire.t -> Wire.t list
+val sibling_of : string -> string -> string -> string option Js.Promise.t
 val children_of : string -> string -> Wire.t list Js.Promise.t
 val url_like : string -> bool
 val infer_property_type : Wire.t -> string

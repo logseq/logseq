@@ -89,6 +89,26 @@ let short_name repo =
     String.sub repo lp (String.length repo - lp)
   else repo
 
+let resolve_link ~uuid_of repos target =
+  let normalize s = Js.String.toLowerCase (String.trim s) in
+  let name = normalize target in
+  let by_id = if Wire.is_canonical_uuid_string name then
+      List.find_opt (fun repo -> uuid_of repo = Some name) repos
+    else None in
+  let rec canonical name =
+    let stripped = String.trim (short_name name) in
+    if stripped = name then name else canonical stripped in
+  let by_name target = List.find_opt (fun repo -> normalize repo = target) repos in
+  match by_id with
+  | Some _ -> by_id
+  | None ->
+      match by_name name with
+      | Some _ as exact -> exact
+      | None ->
+          match by_name (Graph.full_graph_name name) with
+          | Some _ as short -> short
+          | None -> by_name (Graph.full_graph_name (canonical name))
+
 let importing_file_graphs : (string, unit) Hashtbl.t = Hashtbl.create 4
 
 type remote_graph =

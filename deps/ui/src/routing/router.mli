@@ -63,6 +63,7 @@ val journal_summaries : Wire.t -> Model.page list
 val load_journal_outline : Model.page -> unit Js.Promise.t
 val go_to_journals_target : unit -> string Js.Promise.t
 val loaded_route : Model.route option ref
+val navigation_pending : unit -> bool
 val load_page_ref :
   ?accept_missing:bool -> Model.route -> Wire.t -> unit Js.Promise.t
 val open_sidebar_page : string -> Wire.t option -> unit

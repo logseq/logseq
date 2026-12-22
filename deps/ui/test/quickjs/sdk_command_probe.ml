@@ -141,6 +141,7 @@ let run path =
     ignore (Lui_runtime.flush application);
     Option.get (Popups_state.get popup).ac in
   let buffer () = Option.get (Editor_state.editing ()) |> fun editor -> editor.buffer in
+  Plugin_broker.chrome_wired := true;
   let id = success (plugin_id "command-probe") in
   let source = source path in
   let grants = [Editor_read; Editor_command; Graph_read; Db_query; Graph_write] in
@@ -150,7 +151,7 @@ let run path =
     List.find (fun handle -> command_key (command_metadata handle) = key)
       (Plugin_host.portable_commands ()) in
   let runner = load () in
-  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 22);
+  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 23);
   let run_preserving_editor key =
     let text = "/" ^ key in
     let ac = editing text in
@@ -158,6 +159,16 @@ let run path =
      | Ok () -> ()
      | Error error -> failwith (key ^ ": " ^ error_name error));
     check (key ^ " preserves the active editor") (buffer () = text) in
+  let invoke_link ?(plugin="command-probe") group payload =
+    Plugin_host.invoke_external ~id:plugin ~group ~key:"clip" ~payload;
+    let drained = ref false in
+    ignore (Host.set_timeout (fun () -> drained := true) 0);
+    spin (fun () -> !drained && not (Plugin_runner.invoking runner.Plugin_host.runner)) in
+  invoke_link "commands" (Some "payload");
+  invoke_link ~plugin:"other" "models" (Some "wrong target");
+  invoke_link "models" (Some "a + %20 中");
+  invoke_link "models" None;
+  run_preserving_editor "check-links";
   let reports = Queue.create () in
   worker.on_message <- (fun kind payload ->
     if kind = "sync-db-changes" then Queue.add payload reports);

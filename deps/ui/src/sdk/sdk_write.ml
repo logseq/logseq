@@ -616,38 +616,20 @@ let remove_block a _b _c _d =
 
 (* cljs create-page: create (or reuse) the page, then run its
    properties through db-based-save-block-properties! with opts.schema *)
-let create_page_with_flags ~origin_repo name journal class_ uuid custom_uuid props schema =
-  let opts =
+let create_page_with_flags ~origin_repo name journal class_ uuid props schema =
+  let flags =
     [ (Wire.kw "journal?", Wire.Bool journal)
     ; (Wire.kw "class?", Wire.Bool class_)
-    ; ( Wire.kw "uuid"
-      , Wire.Uuid (match custom_uuid with Some u -> u | None -> uuid) )
-    ; (* cljs <create! defaults :split-namespace? true — "Foo/Bar"
-         creates the namespace parents instead of failing validation *)
-      (Wire.kw "split-namespace?", Wire.Bool true)
-    ]
-
-  in
-  let* r = apply_op_for_repo ~origin:Sdk origin_repo "create-page" [ Wire.String name; Wire.Map opts ] in
-  let* u =
-    Js.Promise.resolve
-      (match Wire.elems r with
-       | [ _; Wire.Uuid u ] -> u
-       | [ _; Wire.String u ] -> u
-       | _ -> uuid)
-  in
-  let* page = get_entity_for_repo origin_repo u in
-  let* () =
-    match block_uuid_of page with
-    | Some puuid ->
-        save_block_properties ~origin_repo puuid props schema
-    | None -> Js.Promise.resolve ()
-  in
-  (* journals get a worker-assigned day uuid — resolve the
-            entity under u, not the caller's uuid *)
-  let* w = get_entity_for_repo origin_repo u in
-  resolved_result w
-
+    ; (Wire.kw "uuid", Wire.Uuid uuid) ] in
+  let* result = create_page_for_repo ~origin:Sdk ~flags origin_repo name in
+  match result with
+  | None -> Js.Promise.resolve (Wire.Nil, false)
+  | Some (puuid, created) ->
+      let* () =
+        if created && props <> [] then save_block_properties ~origin_repo puuid props schema
+        else Js.Promise.resolve () in
+      let* page = get_entity_for_repo origin_repo puuid in
+      Js.Promise.resolve (page, created)
 
 let create_page a b c _d =
   match arg_string a with
@@ -668,29 +650,28 @@ let create_page a b c _d =
       in
       let origin_repo = repo () in
       let* existing = get_entity_for_repo origin_repo name in
-      let* res =
+      let* page, created =
         match existing with
         | Wire.Nil ->
             create_page_with_flags ~origin_repo name (opt_bool "journal" opts)
-              (opt_bool "class" opts) uuid
-              (opt_string "customUUID" opts) props schema
-        | _ -> resolved_result existing
+              (opt_bool "class" opts) uuid props schema
+        | _ -> Js.Promise.resolve (existing, false)
       in
-      (* cljs create-page ends in redirect-to-page! — navigating to the
-         created/existing page, which is also what pushes it into
-         recent-pages *)
-      let* e = get_entity_for_repo origin_repo name in
-      (match block_uuid_of e with
-       | Some u when repo () = origin_repo ->
+      let redirect =
+        match Wire.get opts "redirect" with
+        | Some (Wire.Bool b) -> b
+        | _ -> created
+      in
+      (match block_uuid_of page with
+       | Some u when redirect && repo () = origin_repo ->
            Runtime.mark_nav ();
            Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ u))
        | _ -> ());
-      Js.Promise.resolve res
+      resolved_result page
 
 (* Date-only strings retain their calendar day; other inputs use the
    local day of the parsed instant. Journal pages get a day-derived
-   uuid worker-side (Common_uuid/gen_journal_page_uuid), so resolve
-   the entity by its formatted title, not a client-generated uuid *)
+   UUID from the worker. *)
 let create_journal_page a _b _c _d =
   let day_int =
     match Js.Json.classify a with
@@ -714,11 +695,12 @@ let create_journal_page a _b _c _d =
   | None -> resolved_nil
   | Some day ->
       let y, m, d = day / 10000, day mod 10000 / 100, day mod 100 in
-      create_page_with_flags ~origin_repo:(repo ())
+      let* page, _ = create_page_with_flags ~origin_repo:(repo ())
         (Printf.sprintf "%04d-%02d-%02d" y m d)
         true false
         (Ui_services.env_random_uuid ())
-        None [] (Wire.Map [])
+        [] (Wire.Map []) in
+      resolved_result page
 
 (* schema remap — cljs upsert-property-aux: type→logseq.property/type
    keyword, cardinality→db/cardinality kw, hide→logseq.property/hide?,

@@ -162,6 +162,7 @@ let journals_has_more = ref true
 let journals_loading_more = ref false
 let journals_loading_origin : Runtime.reload_origin option ref = ref None
 let pending_navigation = ref None
+let navigation_pending () = Option.is_some !pending_navigation
 
 (* The page renderer prepares its view windows without a router dependency
    on the views implementation. *)

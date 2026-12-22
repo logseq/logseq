@@ -14,28 +14,14 @@ let in_structured st =
 
 let st_sig ctx = Signal.value (S.st ctx)
 
-(* visibility:hidden parity — the option keeps its layout slot when the
-   format tab hides it. Opacity plus inertness is the typed equivalent on
-   backends that do not implement utility CSS visibility. *)
-let shown ctx show (elem : t) : t =
-  box
-    ~opacity:(reactive (fun (st : S.t) -> if show st then 1. else 0.) (st_sig ctx))
-    ~inert:(reactive (fun (st : S.t) -> not (show st)) (st_sig ctx))
-    [ elem ]
+let muted = "var(--lx-gray-11, var(--ls-primary-text-color))"
 
-(* shui/checkbox -> checkbox kind; the kind draws its own check
-   indicator, so the cljs check svg child is gone *)
-let checkbox ctx ~key ~show ~on ~on_toggle ?text () =
-  shown ctx show
-    (Ui_components.checkbox ~key ~style_class:"ui__checkbox"
-       ~checked:(reactive on (st_sig ctx))
-       ~on_toggle:(fun _ -> on_toggle ())
-       ?text [])
+let checkbox ctx ~key ~on ~on_toggle text =
+  Ui_components.checkbox ~key ~gap:8 ~min_width:0 ~min_height:24
+    ~checked:(reactive on (st_sig ctx)) ~text:(I18n.t text)
+    ~on_toggle:(fun _ -> on_toggle ()) []
 
-(* cljs <select>/<option> -> select trigger + anchored dropdown_menu of
-   menu_items (same pattern as settings rows); the select label tracks
-   the current option *)
-let select_el ctx ~key ~show ~value ~options ~on_change =
+let select_el ctx ~key ~label ~value ~options ~on_change =
   let st_sig = st_sig ctx in
   let open_st = Signal.state ctx.Lui_ui.ui_scheduler false in
   let label_of v =
@@ -45,9 +31,10 @@ let select_el ctx ~key ~show ~value ~options ~on_change =
     Signal.set open_st false;
     Runtime.flush ()
   in
-  shown ctx show
-    (box ~key:(key ^ "-w")
-       [ select ~key
+  let label = I18n.t label in
+  column ~key:(key ^ "-w") ~min_width:0 ~gap:5
+       [ text ~value:label ~font_size:"13px" ~foreground:muted []
+       ; select ~key ~label ~min_width:0 ~height:32
            ~text:(reactive (fun st -> label_of (value st)) st_sig)
            ~on_press:(fun _ ->
              Signal.set open_st (not (Runtime.signal_get open_st));
@@ -55,7 +42,7 @@ let select_el ctx ~key ~show ~value ~options ~on_change =
            []
        ; reactive (fun open_ ->
              if open_ then
-               Ui_components.menu_card ~key:(key ^ "-m") ~anchor:`below
+               Ui_components.menu_card ~key:(key ^ "-m") ~anchor:`above ~max_height:248
                  ~anchor_alignment:`start
                  ~cls:"ls-select-content"
                  ~on_dismiss:(fun _ -> close ())
@@ -71,10 +58,10 @@ let select_el ctx ~key ~show ~value ~options ~on_change =
                     options)
              else spacer ~key:(key ^ "-mx") [])
            (Signal.value open_st)
-       ])
+       ]
 
 let indent_select ctx =
-  select_el ctx ~key:"export-indent" ~show:in_text
+  select_el ctx ~key:"export-indent" ~label:"export/indent-style-label"
     ~value:(fun st -> st.S.indent_style)
     ~options:
       [ ("dashes", I18n.t "export/indent-style-dashes")
@@ -85,11 +72,11 @@ let indent_select ctx =
       P.opt_change st (fun s -> { s with indent_style = v }))
 
 let level_select ctx =
-  select_el ctx ~key:"export-level" ~show:in_structured
+  select_el ctx ~key:"export-level" ~label:"export/level-lte"
     ~value:(fun st ->
       match st.S.level_lte with None -> "all" | Some n -> string_of_int n)
     ~options:
-      (("all", "all")
+      (("all", I18n.t "export/all-levels")
       :: List.init 9 (fun i ->
              (string_of_int (i + 1), string_of_int (i + 1))))
     ~on_change:(fun v ->
@@ -110,81 +97,72 @@ let toggle_removal ctx k =
              List.filter (fun x -> x <> k) s.remove_options
            else s.remove_options @ [ k ]) })
 
-let fmt_btn ctx key label fmt =
-  Ui_components.button ~key ~variant:`primary ~size:`sm ~width:80
-    ~style_class:"ui__button as-solid" ~text:label
-    ~on_press:(fun _ -> P.set_fmt (S.st ctx) fmt)
-    []
+let formats (s : S.t) =
+  [ S.Text, I18n.t "export/format-text"; S.Opml, "OPML"; S.Html, "HTML" ]
+  @ (match s.block_uuids, s.page_uuid with
+     | [_], None when P.png_export_supported -> [S.Png, "PNG"]
+     | _ -> [])
+  @ (if P.pdf_export_supported then [S.Pdf, "PDF"] else [])
+  @ [S.Edn, "EDN"]
+
+let format_buttons ctx state =
+  let items = formats state in
+  let button (fmt, label) =
+    let selected (s : S.t) = s.fmt = fmt in
+    Ui_components.button ~variant:`ghost ~size:`sm ~text:label
+      ~height:30 ~min_width:0 ~padding_horizontal:2 ~corner_radius:5
+      ~selected:(reactive selected (st_sig ctx))
+      ~background:(reactive (fun s -> if selected s then "hsl(var(--background))"
+        else "transparent") (st_sig ctx))
+      ~foreground:(reactive (fun s -> if selected s then "var(--lx-gray-12, hsl(var(--foreground)))"
+        else muted) (st_sig ctx))
+      ~on_press:(fun () -> P.set_fmt (S.st ctx) fmt) [] in
+  grid ~key:"export-tabs" ~columns:(List.length items) ~min_width:0
+    ~background:"var(--lx-gray-03, hsl(var(--muted)))" ~corner_radius:8
+    ~padding:3 ~gap:2 (List.map button items)
 
 let copy_save_row ctx =
   let waiting (st : S.t) = match st.fmt with
     | S.Png -> st.png = None && not st.png_ready
     | S.Pdf -> st.pdf_status <> S.Pdf_ready
     | _ -> st.content = None in
-  row ~key:"export-btns" ~gap:24 ~style_class:"export-btns" ~margin_top:4
-    [ shown ctx (fun st -> st.S.fmt <> S.Pdf)
-        (Ui_components.button ~key:"export-copy" ~variant:`primary ~size:`sm
-           ~style_class:"ui__button as-solid"
+  row ~key:"export-btns" ~gap:8 ~main:`end_ ~style_class:"export-btns"
+    [ if_ ~test:(reactive (fun st -> st.S.fmt <> S.Pdf) (st_sig ctx))
+        (Ui_components.button ~key:"export-copy" ~variant:`outline ~size:`sm ~height:34
+           ~icon:(reactive (fun st -> if st.S.copied then `app "check" else `app "copy") (st_sig ctx))
            ~disabled:(reactive waiting (st_sig ctx))
-           ~on_press:(fun _ ->
-             match (S.cur (S.st ctx)).S.fmt with
-             | S.Png -> P.copy_png (S.st ctx)
-             | _ -> P.copy (S.st ctx))
-           ~text:(reactive
-                (fun (st : S.t) ->
-                  if st.copied then I18n.t "export/copied-to-clipboard"
-                  else I18n.t "ui/copy-to-clipboard")
-                (st_sig ctx)) [])
-    ; Ui_components.button ~key:"export-save" ~variant:`primary ~size:`sm
-        ~style_class:"ui__button as-solid"
-        ~disabled:(reactive waiting (st_sig ctx))
+           ~on_press:(fun () ->
+             let st = S.st ctx in
+             if (S.cur st).fmt = S.Png then P.copy_png st else P.copy st)
+           ~text:(reactive (fun st -> if st.S.copied then I18n.t "export/copied-to-clipboard"
+             else I18n.t "ui/copy") (st_sig ctx)) [])
+    ; Ui_components.button ~key:"export-save" ~variant:`primary ~size:`sm ~height:34
+        ~icon:(`app "download") ~disabled:(reactive waiting (st_sig ctx))
         ~text:(I18n.t "export/save-to-file")
-        ~on_press:(fun _ -> P.save_to_file (S.st ctx))
-        [] ]
+        ~on_press:(fun () -> P.save_to_file (S.st ctx)) [] ]
 
-let options_rows ctx =
-  box ~key:"export-opts" ~style_class:"export-opts"
-    ~margin_top:(-6)
-    [ row ~key:"row-indent" ~cross:`center ~gap:16 ~min_height:46
-        [ shown ctx in_text
-            (label ~key:"indent-l"
-               ~value:(I18n.t "export/indent-style-label") [])
-        ; indent_select ctx ]
-    ; row ~key:"row-rm" ~cross:`center ~gap:16 ~min_height:24
-        [ checkbox ctx ~key:"cb-page-ref" ~show:in_structured
-            ~on:(fun st -> removal st "page-ref")
-            ~on_toggle:(fun () -> toggle_removal ctx "page-ref")
-            ~text:(I18n.t "export/page-ref-text") ()
-        ; checkbox ctx ~key:"cb-emphasis" ~show:in_structured
-            ~on:(fun st -> removal st "emphasis")
-            ~on_toggle:(fun () -> toggle_removal ctx "emphasis")
-            ~text:(I18n.t "export/remove-emphasis") ()
-        ; checkbox ctx ~key:"cb-tag" ~show:in_structured
-            ~on:(fun st -> removal st "tag")
-            ~on_toggle:(fun () -> toggle_removal ctx "tag")
-            ~text:(I18n.t "export/remove-tags") () ]
-    ; row ~key:"row-nl" ~cross:`center ~gap:16 ~min_height:24
-        [ checkbox ctx ~key:"cb-newline" ~show:in_text
-            ~on:(fun st -> st.S.newline_after_block)
-            ~on_toggle:(fun () ->
-              P.opt_change (S.st ctx) (fun s ->
-                  { s with newline_after_block = not s.newline_after_block }))
-            ~text:(I18n.t "export/newline-after-block") ()
-        ; checkbox ctx ~key:"cb-property" ~show:in_text
-            ~on:(fun st -> removal st "property")
-            ~on_toggle:(fun () -> toggle_removal ctx "property")
-            ~text:(I18n.t "export/remove-properties") () ]
-    ; row ~key:"row-open" ~cross:`center ~min_height:24
-        [ checkbox ctx ~key:"cb-open" ~show:in_structured
-            ~on:(fun st -> st.S.open_blocks_only)
-            ~on_toggle:(fun () ->
-              P.opt_change (S.st ctx) (fun s ->
-                  { s with open_blocks_only = not s.open_blocks_only }))
-            ~text:(I18n.t "export/open-blocks-only") () ]
-    ; row ~key:"row-level" ~cross:`center ~gap:8 ~min_height:46
-        [ shown ctx in_structured
-            (label ~key:"level-l" ~value:(I18n.t "export/level-lte") [])
-        ; level_select ctx ] ]
+let options_rows ctx width =
+  let removal_option key name label =
+    checkbox ctx ~key ~on:(fun st -> removal st name)
+      ~on_toggle:(fun () -> toggle_removal ctx name) label in
+  let text_only element = if_ ~test:(reactive in_text (st_sig ctx)) element in
+  column ~key:"export-opts" ~style_class:"export-opts" ~gap:10 ~min_width:0
+    [ Ui_parts.int_prop Lui_protocol.GridColumns
+        ~value:(reactive (fun s -> if in_text s then 2 else 1) (st_sig ctx))
+        (grid ~gap:12 [ text_only (indent_select ctx); level_select ctx ])
+    ; Ui_parts.int_prop Lui_protocol.GridColumns
+        ~value:(reactive (fun w -> if w < 560. then 1 else 2) width)
+        (grid ~gap:6 ~min_width:0
+           [ removal_option "cb-page-ref" "page-ref" "export/page-ref-text"
+           ; removal_option "cb-emphasis" "emphasis" "export/remove-emphasis"
+           ; removal_option "cb-tag" "tag" "export/remove-tags"
+           ; checkbox ctx ~key:"cb-open" ~on:(fun st -> st.S.open_blocks_only)
+               ~on_toggle:(fun () -> P.opt_change (S.st ctx) (fun s ->
+                 { s with open_blocks_only = not s.open_blocks_only })) "export/open-blocks-only"
+           ; text_only (removal_option "cb-property" "property" "export/remove-properties")
+           ; text_only (checkbox ctx ~key:"cb-newline" ~on:(fun st -> st.S.newline_after_block)
+               ~on_toggle:(fun () -> P.opt_change (S.st ctx) (fun s ->
+                 { s with newline_after_block = not s.newline_after_block })) "export/newline-after-block") ]) ]
 
 (* cljs PNG preview: loading spinner until the blob lands, then
    img#export-preview shows it — overlay stacks the spinner on the img *)
@@ -252,58 +230,39 @@ let pdf_preview ctx =
                 [ icon ~key:"pdf-idle-icon" ~name:(`app "file-type-pdf") [] ])
         (st_sig ctx) ]
 
-let lower_options ctx =
-  (* The unavailable options retain their slots, keeping the centered
-     dialog and the format tabs in place while a preview is generated. *)
-  overlay ~alignment:`top_leading
-    [ options_rows ctx
-    ; if_ ~test:(reactive (fun st -> st.S.fmt = S.Png) (st_sig ctx))
-        (row ~key:"png-opts" ~cross:`center ~gap:16
-           [ text ~key:"png-tb-l" ~value:(I18n.t "export/transparent-background") []
-           ; checkbox ctx ~key:"cb-tb"
-               ~show:(fun _ -> true)
-               ~on:(fun st -> st.S.png_transparent)
-               ~on_toggle:(fun () -> P.set_png_transparent (S.st ctx)) () ]) ]
-
 let body (_ms : Model.t Signal.signal) : t =
   Lui_elements.scoped (fun ctx ->
     Signal.on_dispose ctx.ui_scope S.dispose_preview;
     S.open_ ctx;
-    P.regen (S.st ctx);
-    (column ~key:"export-page" ~style_class:"export"
-      [ (* cljs .export.-m-5 > .p-6 → net 4px inner offset *)
-         column ~key:"export-inner" ~padding:4 ~gap:12
-          [ row ~key:"export-tabs" ~gap:16
-              ([ fmt_btn ctx "ft-text" (I18n.t "export/format-text") S.Text
-               ; fmt_btn ctx "ft-opml" "OPML" S.Opml
-               ; fmt_btn ctx "ft-html" "HTML" S.Html ]
-               (* PNG snapshots one target through the native host offscreen
-                  pipeline; web keeps the tab hidden because PNG export is native-only *)
-               @ (if P.png_export_supported then
-                    match ((S.cur (S.st ctx)).S.block_uuids, (S.cur (S.st ctx)).S.page_uuid) with
-                    | [ _ ], None -> [ fmt_btn ctx "ft-png" "PNG" S.Png ]
-                    | _ -> []
-                  else if (S.cur (S.st ctx)).S.has_top_level then []
-                  else [ fmt_btn ctx "ft-png" "PNG" S.Png ])
-               @ (if P.pdf_export_supported then [ fmt_btn ctx "ft-pdf" "PDF" S.Pdf ] else [])
-               @ [ fmt_btn ctx "ft-edn" "EDN" S.Edn ])
-          ; reactive
-              (fun fmt ->
-                match fmt with
-                | S.Png -> png_preview ctx
-                | S.Pdf -> pdf_preview ctx
-                | _ ->
-                    (* readonly preview textarea — the kind has no
-                       ~readonly prop; the displayed text is regenerated
-                       from state on every change anyway *)
-                    Ui_components.with_props [Ui_components.Prop.overflow `hidden]
-                      (box ~height:384
-                         [ textarea ~key:"export-preview" ~height:384
-                             ~text:(reactive
-                               (fun (st : S.t) -> Option.value ~default:"" st.content)
-                               (st_sig ctx)) [] ]))
-              (Logseq_el.own ctx
-                 (Signal.map
-                    (fun (st : S.t) -> st.fmt) (st_sig ctx)))
-          ; lower_options ctx
-          ; copy_save_row ctx ] ]))
+    let st = S.st ctx in
+    P.regen st;
+    let state = S.cur st in
+    let title = match state.page_uuid, state.block_uuids with
+      | Some _, _ -> I18n.t "export/page"
+      | None, [_] -> I18n.t "export/block"
+      | _ -> I18n.t "export/blocks" in
+    let width = Ui_services.viewport_width_signal ~scheduler:ctx.ui_scheduler ~scope:ctx.ui_scope in
+    let height = Ui_services.viewport_height_signal ~scheduler:ctx.ui_scheduler ~scope:ctx.ui_scope in
+    let preview_height w h (s : S.t) =
+      let options = match s.fmt with
+        | S.Text -> if w < 560. then 260 else 170
+        | S.Html | S.Opml -> if w < 560. then 200 else 140
+        | _ -> 0 in
+      max 100 (min 460 (int_of_float (h *. 0.88) - 200) - options) in
+    column ~key:"export-page" ~style_class:"export" ~min_width:0 ~gap:14
+      [ heading ~level:`h2 ~value:title ~font_size:"18px" ~font_weight:600
+          ~line_height:"24px" ~margin:0 ~accessibility_identifier:"ls-dialog-title-export-page" []
+      ; format_buttons ctx state
+      ; if_ ~test:(reactive (fun s -> s.S.fmt <> S.Pdf && s.fmt <> S.Png) (st_sig ctx))
+          (Ui_parts.int_prop Lui_protocol.HeightValue
+             ~value:(reactive preview_height width height (st_sig ctx))
+           (textarea ~key:"export-preview" ~min_width:0 ~padding:12 ~read_only:true
+             ~label:(I18n.t "export/preview-alt") ~corner_radius:8
+             ~text:(reactive (fun s -> Option.value ~default:"" s.S.content) (st_sig ctx)) []))
+      ; if_ ~test:(reactive in_structured (st_sig ctx)) (options_rows ctx width)
+      ; if_ ~test:(reactive (fun s -> s.S.fmt = S.Png) (st_sig ctx))
+          (column ~gap:10 [png_preview ctx;
+             checkbox ctx ~key:"cb-tb" ~on:(fun s -> s.S.png_transparent)
+               ~on_toggle:(fun () -> P.set_png_transparent st) "export/transparent-background"])
+      ; if_ ~test:(reactive (fun s -> s.S.fmt = S.Pdf) (st_sig ctx)) (pdf_preview ctx)
+      ; copy_save_row ctx ])

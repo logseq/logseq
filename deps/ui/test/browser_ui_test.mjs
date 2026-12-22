@@ -544,11 +544,11 @@ test('export dialog keeps theme typography and card-relative close placement', (
   browser('press', 'Escape');
   button('More');
   browser('find', 'role', 'menuitem', 'click', '--name', 'Export graph', '--exact');
-  browser('wait', '--fn', "getComputedStyle(document.querySelector('.ls-dialog-export-graph')).transform === 'matrix(1, 0, 0, 1, 0, 0)'");
+  browser('wait', '--fn', "document.querySelector('.ls-dialog-export-graph')?.getAnimations().every(a => a.playState === 'finished') === true");
   const measurement = evaluate(`(${measureTransferDialog.toString()})(document.querySelector('.ls-dialog-export-graph'))`);
   assertDialogCloseGeometry(measurement);
   assertExportTypography(measurement, {
-    title: 'rgb(23, 23, 23)', link: 'rgb(27, 104, 152)', description: 'rgb(67, 63, 56)',
+    title: 'rgb(23, 23, 23)', description: 'rgb(111, 111, 111)',
   });
   browser('press', 'Escape');
 });

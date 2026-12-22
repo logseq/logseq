@@ -123,7 +123,7 @@ type popup_anchor = {
   anchor_width : float;
   anchor_height : float;
 }
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
 
 type bullet_threading_config =
   { threading_enabled : bool
@@ -1367,6 +1367,7 @@ let event_kind_of_string = function
   | "network" -> Ok Event_network
   | "link-hover" -> Ok Event_link_hover
   | "macro-render" -> Ok Event_macro_render
+  | "external-model" -> Ok Event_external_model
   | _ -> Error Invalid_request
 
 (* asset writes carry payloads far beyond the generic message budget, so

@@ -967,18 +967,37 @@ let invoke_chrome_block_context ~id ~key ?(occurrence_id = None) ?(occurrence_ty
                  | None -> []))))
 
 
-let invoke_chrome_toolbar_after_editor_drain ~selected_override ~id ~key =
+let invoke_chrome_after_editor_drain ?event_args ~selected_override ~id ~key () =
   ignore
     (Editor_actions.after_pending_input (fun () ->
        (match Plugin_protocol.plugin_id id with
         | Error _ -> ()
         | Ok pid ->
             let services, reads, writes = Plugin_read_services.capture_editor_with_selection ~id:pid selected_override in
-            ignore (invoke_chrome ~writes ~id ~key services reads));
+            ignore (invoke_chrome ~writes ?event_args ~id ~key services reads));
        Js.Promise.resolve ())
      |> Js.Promise.catch (fun error ->
           Ui_services.log_error ("plugin chrome editor drain failed", error);
           Js.Promise.resolve ()))
+
+let invoke_external ~id ~group ~key ~payload =
+  let arg = Option.fold ~none:Json.Null ~some:(fun s -> Json.String s) payload in
+  match group with
+  | "models" ->
+      fire_event ~only:id Plugin_protocol.Event_external_model
+        (Json.Object ["key", Json.String key; "payload", arg])
+  | "commands" ->
+      let matches item =
+        item.chrome_plugin_id = id && Plugin_protocol.chrome_key item.chrome_descriptor = key &&
+        match Plugin_protocol.chrome_kind_of item.chrome_descriptor with
+        | Chrome_command_palette | Chrome_shortcut -> true
+        | Chrome_toolbar | Chrome_block_context_menu -> false in
+      if List.exists matches (portable_chrome_items ()) then
+        let event_args = Json.Object ["pid", Json.String id; "key", Json.String key;
+                                      "args", Json.Array [|arg|]] in
+        invoke_chrome_after_editor_drain ~event_args ~id ~key
+          ~selected_override:(Editor_actions.selected_uuids ()) ()
+  | _ -> ()
 
 let invoke_chrome_toolbar_click ~id ~key =
   (* The selection is invocation context, just as in the original plugin
@@ -988,7 +1007,7 @@ let invoke_chrome_toolbar_click ~id ~key =
      coherence is measured against the post-drain live editor state. *)
   let selected_override = Editor_actions.selected_uuids () in
   toggle_popup ~chrome_key:key id;
-  invoke_chrome_toolbar_after_editor_drain ~selected_override ~id ~key
+  invoke_chrome_after_editor_drain ~selected_override ~id ~key ()
 
 (* Portable command-palette contributions reuse chrome callbacks. They
    reuse the legacy plugin command id shape so cmdk needs no special UI. *)
@@ -1016,7 +1035,7 @@ let exec_palette_command (cid : string) =
         let key = String.sub rest (i + 1) (String.length rest - i - 1) in
         let selected_override = Editor_actions.selected_uuids () in
         toggle_popup id;
-        invoke_chrome_toolbar_after_editor_drain ~selected_override ~id ~key
+        invoke_chrome_after_editor_drain ~selected_override ~id ~key ()
     | None -> ()
 
 (* Single-stroke chord match against shortcut-kind contributions,

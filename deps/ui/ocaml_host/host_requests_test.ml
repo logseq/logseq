@@ -9,6 +9,17 @@ let () =
 
 let check message condition = if not condition then failwith message
 
+let () =
+  let id = "00000000-0000-0000-0000-000000000037" in
+  let repos = ["logseq_db_" ^ id; "logseq_db_logseq_db_work"; "logseq_db_work"] in
+  let uuid_of repo = if repo = "logseq_db_work" then Some id else None in
+  let resolves name = Graphs_ops.resolve_link ~uuid_of repos name = Some "logseq_db_work" in
+  check "Graph UUID beats a matching short name" (resolves id);
+  check "Full graph name beats a matching short name" (resolves "logseq_db_work");
+  check "Short graph names ignore case and surrounding space" (resolves " Work ");
+  check "Repeated graph prefixes remain compatible" (resolves "logseq_db_logseq_db_logseq_db_work")
+
+
 let set_structure_gate_pending pending =
   if pending then
     Editor_state.structure_owner := Some
@@ -3383,6 +3394,10 @@ let test_sdk_graph_context () =
                     Wire.Array [Wire.Map [Wire.kw "block", Wire.Map [Wire.kw "block/uuid", Wire.Uuid id]]]
                 | Some (Wire.Keyword _) -> switch (); Wire.Array [Wire.Nil]
                 | _ -> Wire.Nil)
+           | "thread-api/apply-outliner-ops", Wire.String graph ::
+               Wire.Array [Wire.Array [Wire.Keyword "create-page"; Wire.Array [title; _]]] :: _ ->
+               writes := graph :: !writes;
+               Wire.Map [Wire.kw "result", Wire.Array [title; Wire.Uuid uuid]; Wire.kw "delta", Wire.Map []]
            | "thread-api/apply-outliner-ops", Wire.String graph :: _ ->
                writes := graph :: !writes;
                Wire.Nil
@@ -14056,7 +14071,8 @@ let () = with_test_entry (fun () ->
       ((Unix.gettimeofday ()-.started)*.1000.) (Gc.allocated_bytes ()-.allocated);
     let ids=Lui_store.preorder store in
     let text label=List.find (fun id -> Lui_store.string_prop store id "text"=Some (I18n.t label)) ids in
-    let title=text "export/title" and action=text "export/sqlite-db"
+    let title=text "export/graph"
+    and action=List.find (fun id -> Lui_store.string_prop store id "text"=Some "SQLite") ids
     and description=text "export.backup/sqlite-desc" in
     let dialog=List.find (fun id -> Lui_store.kind store id="dialog") ids in
     let close=List.find (fun id -> Lui_store.string_prop store id "accessibility-label"=Some (I18n.t "ui/close")) ids in
@@ -14093,12 +14109,13 @@ let () = with_test_entry (fun () ->
                 expect ("Transfer text typography differs from the reference: "^context)
                   (abs_float (Lui_text.size (Text_engine.font_of store id)-.size)<0.01
                    && Text_engine.line_height_of store id=Some pitch))
-                [title,title_size,title_size*.1.5;action,16.,24.;description,14.,20.];
+                [title,18.,18.;action,14.,20.;description,13.,18.];
               List.iter (fun (id,token) ->
                 expect ("Transfer text loses its theme color: "^context)
                   (Hashtbl.find_opt inks id=Theme_vars.color_of token))
-                [title,"var(--lx-gray-12, var(--ls-title-text-color, hsl(var(--foreground))))";
-                 action,"var(--lx-accent-11)";description,"var(--ls-primary-text-color)"];
+                [title,"hsl(var(--foreground))";
+                 action,"var(--lx-gray-12, var(--ls-secondary-text-color))";
+                 description,"var(--lx-gray-11, var(--ls-primary-text-color))"];
               let card=Option.get (Lui_layout.rect layout dialog)
               and control=Option.get (Lui_layout.rect layout close) in
               expect ("Dialog close has a padded 32px target: "^context)
@@ -14594,6 +14611,17 @@ let () = with_test_entry (fun () ->
     check "Handbook reopens as a new mounted session after dismissal"
       (find "handbook-panel"<>dismissed_panel &&
        Option.is_some (Lui_store.find_identifier store "handbook-scroll"));
+    let open_topic index =
+      let title = "Topic " ^ string_of_int index in
+      Handbook.open_link ("start/topic" ^ string_of_int index);
+      Host.drain (); ignore (Lui_app.flush app);
+      check ("Handbook link opens " ^ title)
+        (List.exists (fun id -> Lui_store.string_prop store id "text" = Some title) (Lui_store.preorder store)
+         && Option.is_some (Lui_store.find_identifier store "handbook-copy-link")) in
+    open_topic 17;
+    open_topic 23;
+    press "handbook-back";
+    check "A linked topic returns to the dashboard" (Option.is_some (Lui_store.find_identifier store "handbook-category-start"));
     press "handbook-close";
     check "Native Handbook closes its mounted surface" (Lui_store.find_identifier store "handbook-panel"=None);
     print_endline "native Handbook mount, responsive geometry and rich content: OK"))
