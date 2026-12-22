@@ -517,7 +517,7 @@ let prime_block_tree_areas ~current blocks =
 
 (* Rows below the first viewport need their values before they mount.
    Plain rows have none, so they stay out of the bounded cache. *)
-let prime_tree_in_background blocks =
+let prime_tree_areas ~current:active blocks =
   let repo = Runtime.repo () in
   let rec collect rich (block : Model.block) =
     let rich = match block.block_uuid with
@@ -528,11 +528,14 @@ let prime_tree_in_background blocks =
   let uuids = List.fold_left collect [] blocks in
   let rec load () =
     let revision = !primed_revision in
-    let current () = Runtime.repo () = repo && !primed_revision = revision in
+    let current () = active () && Runtime.repo () = repo && !primed_revision = revision in
     let* () = prime_block_areas ~current uuids in
-    if Runtime.repo () = repo && !primed_revision <> revision then load ()
+    if active () && Runtime.repo () = repo && !primed_revision <> revision then load ()
     else Js.Promise.resolve () in
-  ignore (guarded load)
+  guarded load
+
+let prime_tree_in_background blocks =
+  ignore (prime_tree_areas ~current:(fun () -> true) blocks)
 
 (* shared per-key data state — created with the mounting context's
    scheduler on first use; the fetch fires once and every refresh()

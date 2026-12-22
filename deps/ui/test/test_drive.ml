@@ -1758,6 +1758,36 @@ let test_virtualizer_signal_splices () =
         check "an empty window retires every row" (id "Last" = None));
     resolve ()))
 
+let test_journal_spacing () =
+  let module P = Outliner_projection in
+  let section = {P.section_key="short"; repository=Some "test"; scope="main";
+                 page=page []; is_last=false} in
+  let header = P.Header section and footer = P.Footer section in
+  let key = P.key header in
+  let measured = ref None in
+  let session = S.mount ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
+    ~initial:() ~reducer:(fun () () -> ())
+    ~view:(fun ctx _ _ ->
+      let rows = lazy (Signal.constant ctx.Lui_ui.ui_scheduler [header; footer]) in
+      let spacing = Virt_list.section_spacings ctx ~minimum:P.journal_min_height ~rows in
+      measured := Some (spacing, spacing.spacing_for key);
+      Lui_elements.column []) () in
+  let spacing, gap = Option.get !measured in
+  let open Promise_ext in
+  let check_height height expected =
+    spacing.on_row_measure (P.key footer) key "footer" height;
+    let* () = Js.Promise.resolve () in
+    S.flush session;
+    check "The next date has its final offset before the next browser task"
+      (106. +. height +. Signal.get gap = expected);
+    Js.Promise.resolve () in
+  spacing.on_row_measure key key "header" 106.;
+  let* () = check_height 245. 500. in
+  let* () = check_height 440. 546. in
+  let* () = check_height 245. 500. in
+  ignore (Lui_app.dispose session.S.app);
+  Js.Promise.resolve ()
+
 let test_virtualizer_first_window () =
   let run ~dispose =
     let scroll_id = "virtualizer-first-window-scroll" in
@@ -1782,6 +1812,7 @@ let test_virtualizer_first_window () =
   in
   Js.Promise.then_ (fun () -> run ~dispose:true) (run ~dispose:false)
   |> Js.Promise.then_ test_virtualizer_signal_splices
+  |> Js.Promise.then_ test_journal_spacing
 
 let test_virtualizer_measurements () =
   let open Outline_motion in
@@ -1805,7 +1836,7 @@ let test_virtualizer_measurements () =
   let day1 = page [block "a" "first"] in
   let day2 = page [block ~children:[block "c" "nested"] "b" "second"] in
   let rows, footers = Outliner_projection.initial_journal_window ~height:625. [day1; day2] in
-  check "short journals share one viewport and skipped children and footers stay cold"
+  check "short journals share one query preload window"
     (List.map (fun b -> b.Model.block_uuid) rows = [Some "a"; Some "b"]
      && footers = [day1]);
   let rows, footers = Outliner_projection.initial_journal_window ~height:400. [day1; day2] in
@@ -2924,27 +2955,47 @@ let test_journal_reference_remount () =
           W.Array [W.kw "resource"; key], W.Map [W.kw "value", value])
           (W.elems resources))]
     | _ -> W.Nil));
-  let mount () =
+  let mount owner =
     S.mount ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
       ~initial:() ~reducer:(fun () () -> ())
       ~view:(fun _ _ _ -> Views_view.route_view ~virtualize:false ~kind ~owner) () in
   let operation =
-    let* _ = Views_view.prepare ~current:(fun () -> true) ~kind ~owner in
+    let* prepared = Views_view.prepare ~current:(fun () -> true) ~kind ~owner in
     check "empty journal references need no empty block fetch"
       (!calls = ["thread-api/get-render-snapshots"; "thread-api/get-render-snapshots"]);
     calls := [];
-    let session = mount () in
+    let session = mount owner in
     let* () = Js.Promise.resolve () in
     check "remounting confirmed empty journal references makes no worker calls" (!calls = []);
     ignore (Lui_app.dispose session.S.app);
     let module Refs = Views_db.Journal_refs in
+    let publish views = Views_view.publish_prepared ~repo ~route:Model.Journals views in
+    let first = {prepared with owner = W.Uuid "previous-day"} in
+    publish [first];
+    publish [prepared];
+    calls := [];
+    let previous_day = mount first.owner in
+    let* () = Js.Promise.resolve () in
+    let* () = Js.Promise.resolve () in
+    check "Appending journals keeps an unmounted day's prepared references" (!calls = []);
+    ignore (Lui_app.dispose previous_day.S.app);
+    let failed = {first with state={first.state with view_error=Some "Unavailable"}} in
+    publish [failed];
+    calls := [];
+    let retry = mount failed.owner in
+    let* () = Js.Promise.resolve () in
+    let* () = Js.Promise.resolve () in
+    check "A failed preparation lets the journal request references again"
+      (List.mem "thread-api/get-render-snapshots" !calls);
+    ignore (Lui_app.dispose retry.S.app);
     let stale = Refs.table repo in
     Subs_state.run_sync_subs [Subs_state.watch_key_uuid "refs" sdk_page_u];
+    publish [prepared];
     Refs.remember stale sdk_page_u Empty_catalog_and_no_refs;
     check "a stale reference response cannot undo sync invalidation"
       (Refs.find (Refs.table repo) sdk_page_u = None);
     calls := [];
-    let session = mount () in
+    let session = mount owner in
     let* () = Js.Promise.resolve () in
     let* () = Js.Promise.resolve () in
     check "a journal remount after sync requests current references"

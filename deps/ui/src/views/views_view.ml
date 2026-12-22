@@ -1847,13 +1847,13 @@ let install_ops () =
    the same context share their source editor and function macro results. *)
 (* A primed query is not live until it mounts, so it cannot observe database
    changes itself. Its first mount reuses the result only when none arrived. *)
-let query_data_revision = ref 0
+let view_data_revision = ref 0
 let primed_queries : (int, int) Hashtbl.t = Hashtbl.create 8
 
 let take_primed inst =
   let revision = Hashtbl.find_opt primed_queries inst.V.id in
   Hashtbl.remove primed_queries inst.V.id;
-  revision = Some !query_data_revision
+  revision = Some !view_data_revision
 
 let query_insts : (string * string * string option, V.inst) Hashtbl.t = Hashtbl.create 8
 
@@ -1975,12 +1975,14 @@ let query_title_el ~block_uuid ~title =
 type prepared =
   { kind : V.inst_kind
   ; owner : W.t
+  ; revision : int
   ; create_on_mount : bool
   ; state : V.vstate
   ; collapse : current:(unit -> bool) -> unit
   }
 
 let prepare ~current ~kind ~owner =
+  let revision = !view_data_revision in
   let inst = V.make_with_state ~staging_current:current ~sched:(Signal.scheduler ())
       ~kind ~owner ~feature:(feature_of_kind kind) (V.empty_vstate ()) in
   Js.Promise.make (fun ~resolve ~reject:_ ->
@@ -1988,7 +1990,7 @@ let prepare ~current ~kind ~owner =
     let ready (state, collapse) =
       if current () && not !settled then begin
         settled := true;
-        resolve { kind; owner; state; collapse; create_on_mount = false } [@u]
+        resolve { kind; owner; state; collapse; revision; create_on_mount = false } [@u]
       end
     in
     load_views inst
@@ -1997,14 +1999,32 @@ let prepare ~current ~kind ~owner =
 
 (* One handoff from the router to the destination's mounted view. *)
 let route_views = ref None
-let journal_refs = Hashtbl.create 32
+(* A later batch can arrive before an earlier footer has mounted. Keep
+   prepared and previously mounted footers in the same bounded cache. *)
+let journal_refs = ref []
+
+let remember_journal_refs repo view =
+  let key = repo, view.owner in
+  if view.revision = !view_data_revision then begin
+    let remaining = List.remove_assoc key !journal_refs in
+    journal_refs :=
+      if view.state.V.loading || view.state.V.view_error <> None then remaining
+      else List.take 32 ((key, {view with collapse=(fun ~current:_ -> ())}) :: remaining)
+  end
 
 let publish_prepared ~repo ~route views =
   let current () =
     Runtime.repo () = repo && Runtime.route () = route
   in
-  List.iter (fun view -> view.collapse ~current) views;
-  route_views := Some (repo, route, views)
+  if on_journals route then begin
+    route_views := None;
+    List.iter (fun view ->
+      if view.revision = !view_data_revision then view.collapse ~current;
+      remember_journal_refs repo view) views
+  end else begin
+    List.iter (fun view -> view.collapse ~current) views;
+    route_views := Some (repo, route, views)
+  end
 
 let take_prepared ~kind ~owner =
   let model = Runtime.model () in
@@ -2021,6 +2041,7 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
   let sched = ctx.Lui_ui.ui_scheduler in
   let repo = Runtime.repo () in
   let route = Runtime.route () in
+  let revision = !view_data_revision in
   let shared_inst, fresh =
     match kind with
     | V.KQuery { block_uuid } -> query_inst ?page_title ~sched ~kind ~owner block_uuid
@@ -2076,11 +2097,9 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
           let state = V.get inst in
           if kind = V.KLinkedRefs && on_journals route
              && Runtime.repo () = repo && Runtime.route () = route
-             && not state.V.loading && state.V.view_error = None
              && state.V.view_uuid <> "" then begin
-            if Hashtbl.length journal_refs >= 32 then Hashtbl.clear journal_refs;
-            Hashtbl.replace journal_refs (repo, owner)
-              {kind; owner; create_on_mount=false; state; collapse=(fun ~current:_ -> ())}
+            remember_journal_refs repo
+              {kind; owner; revision; create_on_mount=false; state; collapse=(fun ~current:_ -> ())}
           end;
           remove_live (); incr inst.V.data_gen; Views_builder.drop_tree inst);
   (match inst.V.kind with
@@ -2123,7 +2142,7 @@ let prime_query ?page_title ?visible_rows ~sched block_uuid : unit Js.Promise.t 
         end
       in
       ignore (Ui_services.timers_timeout settle 800);
-      let revision = !query_data_revision in
+      let revision = !view_data_revision in
       refresh ?visible_rows ~after:(fun () ->
         let s = V.get inst in
         if s.V.query_rows <> [] && s.V.query_error = None && s.V.view_error = None then
@@ -2162,9 +2181,9 @@ let route_view ~virtualize ~kind ~owner : t =
         (match owner with
          | W.Uuid u when Db.Journal_refs.find (Db.Journal_refs.table repo) u
                          = Some Empty_catalog_and_no_refs ->
-             Some {kind; owner; create_on_mount=false; state=empty_linked_refs (V.empty_vstate ());
+             Some {kind; owner; revision= !view_data_revision; create_on_mount=false; state=empty_linked_refs (V.empty_vstate ());
                    collapse=(fun ~current:_ -> ())}
-         | _ -> Hashtbl.find_opt journal_refs (repo, owner))
+         | _ -> List.assoc_opt (repo, owner) !journal_refs)
     | initial -> initial in
   match initial with
   | None -> Lui_elements.mount ctx ?parent (view ~kind ~owner)
@@ -2217,7 +2236,7 @@ let refresh_live_insts affected =
 let () =
   install_ops ();
   Runtime.refresh_full_text_queries := (fun () ->
-    incr query_data_revision;
+    incr view_data_revision;
     Hashtbl.iter (fun _ inst ->
       match inst.V.kind with
       | V.KQuery _ ->
@@ -2238,6 +2257,6 @@ let () =
           in
           Js.Promise.resolve ());
   ignore (Runtime.on_sync (fun affected ->
-    Hashtbl.clear journal_refs;
-    incr query_data_revision;
+    journal_refs := [];
+    incr view_data_revision;
     refresh_live_insts affected))

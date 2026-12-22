@@ -54,6 +54,7 @@ val watch_function :
 type prepared = {
   kind : V.inst_kind;
   owner : W.t;
+  revision : int;
   create_on_mount : bool;
   state : V.vstate;
   collapse : current:(unit -> bool) -> unit;

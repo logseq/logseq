@@ -14,6 +14,7 @@ val threading_elbow :
   threading:Plugin_protocol.bullet_threading_config Signal.signal ->
   active_chain:string list Signal.signal ->
   source:P.row Signal.signal -> Lui_elements.general Lui_elements.el
+val can_preview_journal : P.row -> bool
 val journal_preview :
   library:bool -> Outliner_projection.row -> float -> Lui_elements.t
 val reference_rows : Lui_ui.ui_context -> Tree.row_setup

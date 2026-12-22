@@ -708,7 +708,8 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
         (Logseq_el.own ctx (Signal.map (function "" -> None | key -> Some key)
           state.editing_target))) in
       let estimate_block_height = P.estimated_block_height in
-      Lazy_children.main_rows ~journals ~preview:(outline_preview ~journals ~library)
+      Lazy_children.main_rows ?can_preview_journal:(if journals then Some can_preview_journal else None)
+        ~preview:(outline_preview ~journals ~library)
         ~mount:(fun ~measured -> mount ?measured) ~active_key:active
         ~estimate_height:(if journals then journal_height else estimate_height) ~estimate_block_height
         ~on_scroll_target:(Outline_viewport_state.register_scroll_target state)
