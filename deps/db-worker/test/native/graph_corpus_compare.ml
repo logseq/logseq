@@ -394,7 +394,15 @@ let compare_reference c db ~(label : string) ~(graph : Graph_corpus.graph)
          match asset_entity with
          | None ->
              add_mismatch c "%s: existing asset %S did not create asset %S" label reference.target expected_title
-         | Some _ -> ()
+         | Some asset_e ->
+             if not (List.exists (fun (e : entity) -> e.id = asset_e.id) (Ldb.ref_ents source "block/refs")) then begin
+               let stored = List.map (fun (e : entity) -> e.id) (Ldb.ref_ents source "block/refs") in
+               let rebuilt = Outliner_pipeline.db_rebuild_block_refs db source () in
+               let txid = match Ldb.value source "block/tx-id" with Some v -> (match v with Int64 n -> Int64.to_string n | _ -> "other") | None -> "none" in
+               add_mismatch c "%s: asset %S is missing from block/refs (asset-id=%d tx-id=%s stored=[%s] rebuilt=[%s])" label reference.target asset_e.id txid
+                 (String.concat "," (List.map string_of_int stored))
+                 (String.concat "," (List.map string_of_int rebuilt))
+             end
        end);
   1
 
