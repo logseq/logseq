@@ -657,6 +657,27 @@ let tx_item_created_block_uuid_entry (item : Wire.t)
       | _ -> None)
   | _ -> None
 
+(* Concurrent journal creation seeds the same deterministic template UUIDs.
+   Only suppress defaults in the creating row, never subsequent edits. *)
+let skip_existing_journal_template_defaults db items =
+  let existing = Hashtbl.create 4 in
+  List.iter (fun item ->
+    match tx_items_of item with
+    | Wire.Keyword "db/add" :: ((Wire.String _ | Wire.Int _) as temp)
+      :: Wire.Keyword "block/uuid" :: Wire.Uuid uuid :: _
+      when String.starts_with ~prefix:"00000005-" uuid
+           && Option.is_some (Datascript.entid db "block/uuid" (Uuid uuid)) ->
+        Hashtbl.replace existing temp ()
+    | _ -> ()) items;
+  if Hashtbl.length existing = 0 then items
+  else
+    (* Other new blocks can still refer to the identity by tempid. *)
+    List.filter (fun item ->
+      match tx_items_of item with
+      | Wire.Keyword "db/add" :: e :: attr :: _ ->
+          attr = Wire.Keyword "block/uuid" || not (Hashtbl.mem existing e)
+      | _ -> true) items
+
 let tx_temp_id_uuid (tx_data : Wire.t list) : (string, string) Hashtbl.t =
   let tbl = Hashtbl.create 17 in
   List.iter
@@ -1690,7 +1711,9 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
            (* Without a confirmed database, keep the full row for
               resolving dependencies before removing acknowledged items. *)
            match srv_db with
-           | Some _ -> unacknowledged ~required:[] original
+           | Some db ->
+               unacknowledged ~required:[] original
+               |> skip_existing_journal_template_defaults db
            | None -> original
          in
          let tx_data =
