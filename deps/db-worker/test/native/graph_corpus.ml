@@ -293,7 +293,11 @@ let reference_page_with_blocks cfg key domain =
     if block_count cfg target = 0 then None else Some target
   end
 
-let choose_reference cfg page_index block_index salt =
+let asset_link_syntax format label target =
+  if format = "org" then Printf.sprintf "[[../%s][%s]]" target label
+  else Printf.sprintf "[%s](../%s)" label target
+
+let choose_reference cfg format page_index block_index salt =
   let selector =
     match cfg.profile with
     | Basic | Stress ->
@@ -396,11 +400,11 @@ let choose_reference cfg page_index block_index salt =
       let n = 1 + random_at cfg.seed 140 key 3 in
       let target = Printf.sprintf "assets/corpus-image-%d.png" n in
       reference_text Asset_ref Direct_ref target true
-        (Printf.sprintf "[asset](../%s)" target) "inline"
+        (asset_link_syntax format "asset" target) "inline"
   | 12 ->
       let target = Printf.sprintf "assets/missing-%d.pdf" (random_at cfg.seed 141 key 20) in
       reference_text Asset_ref Missing_ref target false
-        (Printf.sprintf "[missing pdf](../%s)" target) "inline"
+        (asset_link_syntax format "missing pdf" target) "inline"
   | _ ->
       let tag = Printf.sprintf "corpus/missing-tag-%d" (random_at cfg.seed 142 key 20) in
       tag_reference tag false Missing_ref "inline"
@@ -476,7 +480,7 @@ let extra_content cfg page_index block_index property_indent =
       | 4 -> property_indent ^ "{{corpus-macro argument-" ^ string_of_int block_index ^ "}}\n"
       | _ -> ""
 
-let build_block cfg page_index block_index depth parent_id order =
+let build_block cfg format page_index block_index depth parent_id order =
   let uuid = uuid_of page_index block_index in
   let uuid_declared =
     match cfg.profile with
@@ -485,8 +489,8 @@ let build_block cfg page_index block_index depth parent_id order =
   in
   let key = (page_index * 4099) + block_index in
   let inline_refs =
-    choose_reference cfg page_index block_index 1
-    :: (if random_at cfg.seed 230 key 3 = 0 then [ choose_reference cfg page_index block_index 2 ] else [])
+    choose_reference cfg format page_index block_index 1
+    :: (if random_at cfg.seed 230 key 3 = 0 then [ choose_reference cfg format page_index block_index 2 ] else [])
   in
   let property_refs =
     if random_at cfg.seed 231 key 4 = 0 && cfg.scale > 0 then begin
@@ -530,7 +534,7 @@ let build_block cfg page_index block_index depth parent_id order =
   ; references = inline_refs @ property_refs
   }
 
-let build_blocks cfg page_index count =
+let build_blocks cfg format page_index count =
   let depths = Array.make count 0 in
   for i = 1 to count - 1 do
     let previous = depths.(i - 1) in
@@ -559,7 +563,7 @@ let build_blocks cfg page_index count =
            | None -> None
            | Some position -> Some (Printf.sprintf "p%d-b%d" page_index position)
          in
-         build_block cfg page_index i depth parent_id order)
+         build_block cfg format page_index i depth parent_id order)
 
 let indentation_unit cfg page_index =
   match cfg.profile with
@@ -633,11 +637,12 @@ let build_page cfg document_index =
   if document_index < cfg.scale then begin
     let title = regular_page_title cfg document_index in
     let file = regular_page_file cfg document_index in
+    let format = if Filename.check_suffix file ".org" then "org" else "markdown" in
     let count = block_count cfg document_index in
     { index = document_index
     ; title
     ; file
-    ; format = (if Filename.check_suffix file ".org" then "org" else "markdown")
+    ; format
     ; journal = false
     ; journal_day = None
     ; aliases = (if empty_page cfg document_index then [] else page_aliases cfg document_index)
@@ -655,22 +660,24 @@ let build_page cfg document_index =
            match page_property_reference cfg document_index with
            | Some (reference, _) -> [ reference ]
            | None -> [])
-    ; blocks = build_blocks cfg document_index count
+    ; blocks = build_blocks cfg format document_index count
     }
   end
   else begin
     let journal_index = document_index - cfg.scale in
     let day = journal_days.(journal_index mod Array.length journal_days) in
+    let file = journal_file cfg journal_index day in
+    let format = if Filename.check_suffix file ".org" then "org" else "markdown" in
     { index = document_index
     ; title = journal_title cfg day
-    ; file = journal_file cfg journal_index day
-    ; format = (if Filename.check_suffix (journal_file cfg journal_index day) ".org" then "org" else "markdown")
+    ; file
+    ; format
     ; journal = true
     ; journal_day = Some day
     ; aliases = []
     ; properties = [ "corpus-page-kind", "journal" ]
     ; references = []
-    ; blocks = build_blocks cfg document_index (2 + random_at cfg.seed 300 journal_index 3)
+    ; blocks = build_blocks cfg format document_index (2 + random_at cfg.seed 300 journal_index 3)
     }
   end
 
