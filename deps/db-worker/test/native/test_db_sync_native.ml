@@ -7483,6 +7483,38 @@ let test_rebase_create_page_keeps_page_uuid () =
                 (entity_block_uuid page_after = page_uuid)
           | None -> Alcotest.fail "page missing"))
 
+(* cljs offline-journal-template-preserves-remote-edit-test *)
+let test_offline_journal_template_preserves_remote_edit () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let uuid = Common_uuid.gen_journal_template_block
+          "00000001-2024-1216-0000-000000000000" (fresh_uuid ()) in
+      let conn = Db_test_util.create_conn_with_blocks
+          ~pages_and_blocks:
+            [ { Db_test_util.page =
+                  { Db_test_util.default_page with pg_title = Some "Dec 16th, 2024" }
+              ; blocks =
+                  [ { Db_test_util.default_block with
+                      b_uuid = Some uuid; b_title = Some "Desktop note" } ] } ] () in
+      mark_graph_remote conn;
+      let server = Datascript.conn_from_db (Conn.db conn) in
+      with_datascript_conns conn (Some (new_client_ops_db ())) (fun () ->
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          let temp = Wire.String uuid in
+          seed_client_op_txs test_repo
+            [ seed_tx ~created_at:1 ~outliner_op:"save-block"
+                ~tx_data_v:(Wire.Array
+                  [ db_add temp "block/title" (Wire.String "")
+                  ; db_add temp "block/uuid" (Wire.Uuid uuid) ])
+                (fresh_uuid ()) ];
+          !Sync_apply.rebuild_display_fn test_repo;
+          let title c =
+            Option.bind (ent_by_block_uuid (Conn.db c) uuid)
+              (fun e -> Ldb.string_value e "block/title") in
+          check "remote edit survives replay" (title display = Some "Desktop note");
+          upload_pending_and_assert_converged display server;
+          check "remote edit survives upload" (title server = Some "Desktop note")))
+
 (* cljs rebase-duplicate-create-page-keeps-remote-children-test *)
 let test_rebase_duplicate_create_page_keeps_remote_children () =
   preserve_state (fun () ->
@@ -20522,6 +20554,8 @@ let () =
         ; Alcotest.test_case
             "rebase-duplicate-create-page-keeps-remote-children" `Quick
             test_rebase_duplicate_create_page_keeps_remote_children
+        ; Alcotest.test_case "offline-journal-template-preserves-remote-edit" `Quick
+            test_offline_journal_template_preserves_remote_edit
         ; Alcotest.test_case
             "rebase-drops-stale-title-add-for-remotely-deleted-reference-view"
             `Quick
