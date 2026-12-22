@@ -89,7 +89,7 @@ async function render(slot: string, query: string) {
         onError({ error }) {
           if (error === 'cancelled') return display(pages)
           return display(pages, error === 'sign_in_required'
-            ? 'Sign in and enable ChatGPT plan usage in Settings → General.'
+            ? 'Sign in and enable ChatGPT plan usage in Settings → AI.'
             : 'ChatGPT could not group these results.')
         },
       })
