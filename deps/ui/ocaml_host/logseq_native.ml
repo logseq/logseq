@@ -5813,7 +5813,7 @@ let () =
   in
   (* Both SDL and scripted keys give the focused widget first refusal.
      Only provide a document default when it did not already scroll. *)
-  let dispatch_input ?key_name input =
+  let dispatch_input ?key_name ?keycode input =
     let apply () = apply_actions (handle_input ?key_name input) in
     match input with
     | Input.Key_down (key, mods, repeat) when not (Keyboard_capture.active ())
@@ -5830,6 +5830,9 @@ let () =
                on_component_input ();
                apply_actions (handle_input (Input.Key_down (key, Input.mods_none, repeat)))
              in
+             let sc = match keycode with
+               | Some keycode -> Native_window.layout_scancode ~scancode:sc ~keycode
+               | None -> sc in
              (match dom_key sc with
               | "a" -> edit Input.Home
               | "e" -> edit Input.End
@@ -5840,7 +5843,7 @@ let () =
                     Ui.set_text_selection ui store ~anchor:(Ui.caret ui)
                       ~caret:(String.length (Ui.shadow ui));
                   edit Input.Delete
-              | _ -> apply ())
+              | _ -> apply_actions (handle_input ?key_name (Input.Key_down (Input.Other sc, mods, repeat))))
          | _ -> apply ());
         (match Host_interaction.navigation_step key mods with
          | Some step when epoch = Ui.scroll_epoch ui && fid = Ui.focused ui
@@ -6426,7 +6429,11 @@ let () =
             | Some sink, Input.Text_input text when composing_before ->
                 Host_interaction.Editor_ime.feed editor_ime ~sink (`Commit text)
             | Some _, Input.Key_down _ when composing_before -> ()
-            | _ -> dispatch_input ?key_name input);
+            | _ ->
+                let keycode = match event.kind with
+                  | Sdl.Event.Key_down key -> Some key.keycode
+                  | _ -> None in
+                dispatch_input ?key_name ?keycode input);
            observe_edge_scroll input;
            (match input with
             | Input.Key_down _ when composing_before ->

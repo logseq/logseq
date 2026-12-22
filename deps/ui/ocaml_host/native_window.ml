@@ -109,10 +109,13 @@ let mods_of_keymod km =
 
 (* AppKit matches Command shortcuts by letter. Use SDL's layout key for
    both native controls and shared shortcuts, keeping DOM code physical. *)
-let shortcut_scancode ~scancode ~keycode ~keymod =
-  if keymod land Sdl.Kmod.gui <> 0
-     && keycode >= Char.code 'a' && keycode <= Char.code 'z'
+let layout_scancode ~scancode ~keycode =
+  if keycode >= Char.code 'a' && keycode <= Char.code 'z'
   then Sdl.Scancode.a + keycode - Char.code 'a'
+  else scancode
+
+let shortcut_scancode ~scancode ~keycode ~keymod =
+  if keymod land Sdl.Kmod.gui <> 0 then layout_scancode ~scancode ~keycode
   else scancode
 
 type input_state = { mutable keymod : int }
