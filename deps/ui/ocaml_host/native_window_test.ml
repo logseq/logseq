@@ -881,7 +881,7 @@ let () =
       | Some (I.Button_down (_,_,_,_,m) | I.Button_up (_,_,_,m)
               | I.Wheel_mods (_,_,m)) -> m
       | _ -> failwith "Expected a pointer input" in
-    let state = Native_window.input_state ~keymod:0 in
+    let state = Native_window.input_state ~keymod:0 ~mac:Host_platform.is_macos in
     if Host_platform.is_macos then begin
       let azerty keymod scancode letter =
         let payload = S.Event.{scancode; keycode=Char.code letter;
@@ -937,7 +937,7 @@ let () =
     expect "AltGr text must remain admissible" (text state = Some (I.Text_input "x"));
     ignore (key state ~down:true S.Kmod.lgui);
     expect "A queued Meta shortcut also inserts its committed text" (text state = None);
-    let initial = Native_window.input_state ~keymod:S.Kmod.lshift in
+    let initial = Native_window.input_state ~keymod:S.Kmod.lshift ~mac:Host_platform.is_macos in
     expect "The initial held modifier is not preserved"
       (mods (mouse initial ~down:true)).I.shift;
     let loss = event (S.Event.Window (Focus_lost, 0, 0)) in

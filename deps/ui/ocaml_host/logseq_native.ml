@@ -4209,7 +4209,7 @@ let () =
   (* DOM `buttons` bitmask: 1 primary, 2 secondary, 4 auxiliary. SDL
      button numbers are 1 left, 2 middle, 3 right while DOM is 0 left,
      1 middle, 2 right — map through Input.mouse_button. *)
-  let input_state = Native_window.input_state ~keymod:(Sdl.get_mod_state ()) in
+  let input_state = Native_window.input_state ~keymod:(Sdl.get_mod_state ()) ~mac:Host_platform.is_macos in
   let dom_buttons = ref 0 in
   let dom_button_bit (b : Input.mouse_button) =
     match b with
@@ -4928,7 +4928,7 @@ let () =
      | Some direction when not recording ->
          if down && not repeat then apply_content_zoom direction
      | _ ->
-    let key_name = dom_key (Native_window.shortcut_scancode ~scancode ~keycode ~keymod) in
+    let key_name = dom_key (Native_window.shortcut_scancode ~mac:Host_platform.is_macos ~scancode ~keycode ~keymod) in
     let query_selection =
       if key_name = "c" && target = Ui.focused ui
          && Lui_store.string_prop store target "style-class" = Some "cp__cmdk-search-input"
