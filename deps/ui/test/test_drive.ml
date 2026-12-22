@@ -3169,6 +3169,15 @@ let test_directory_import_preview (host : Edit_flow_test.host) =
     ; file_fs_path = Some ("/picked-root/" ^ path)
     ; file_text = read; file_binary = read }
   in
+  List.iter (fun (kind, name, expected) ->
+      Importer.run_files kind [file name];
+      check ("Import keeps the literal file stem of " ^ name)
+        (Option.exists (fun (prompt : Dialogs_state.prompt) ->
+             prompt.default_value = expected) (Dialogs_state.value ()).prompt);
+      Dialogs_state.dismiss_prompt ())
+    ["import-sqlite-db", "Research~2026_123.sqlite", "Research~2026_123";
+     "import-sqlite-zip", "logseq_db_Test%20v2.zip", "logseq_db_Test%20v2";
+     "import-db-edn", "A+B.edn", ""];
   let original_worker = !Runtime.worker in
   let worker = Option.get original_worker in
   let requests = ref [] in

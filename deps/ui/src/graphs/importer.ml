@@ -668,6 +668,10 @@ let directory_root_name (file : Ui_services.file) =
       else file.file_parent_name
   | _ -> file.file_parent_name
 
+let suggested_file_name name =
+  let name = String.trim name in
+  if name = "" || Graphs_ops.invalid_name name then None else Some name
+
 let suggested_graph_name raw =
   let prefix = Graph.db_version_prefix in
   let usable_name name =
@@ -677,7 +681,7 @@ let suggested_graph_name raw =
         String.trim (String.sub name (String.length prefix) (String.length name - String.length prefix))
       else name
     in
-    if name = "" || Graphs_ops.invalid_name name then None else Some name
+    suggested_file_name name
   in
   match Option.bind (Platform.decode_graph_dir_name raw) usable_name with
   | Some _ as name -> name
@@ -769,7 +773,7 @@ let preview_file_graph (first : Ui_services.file) files =
           ; directory_preview_details report ignored ]
           |> List.filter (( <> ) "") |> String.concat "\n\n"
         in
-        let default_value = Option.bind (directory_root_name first) suggested_graph_name in
+        let default_value = Option.bind (directory_root_name first) suggested_file_name in
         if stop_scanning () then
           ask_name_and_run ~restored:true ?default_value ~summary ~details
             (fun repo -> import_file_graph repo config entries)
@@ -799,10 +803,13 @@ let pick_existing_graph ~directory =
         let stem = Filename.remove_extension file.file_name in
         (match String.lowercase_ascii (Filename.extension file.file_name) with
         | ".sqlite" ->
-            let raw = Option.value file.file_parent_name ~default:stem in
-            restore_sqlite ?default_value:(suggested_graph_name raw) file assets
+            let default_value = match file.file_parent_name with
+              | Some dir -> suggested_graph_name dir
+              | None -> suggested_file_name stem
+            in
+            restore_sqlite ?default_value file assets
         | ".zip" ->
-            ask_name_and_run ?default_value:(suggested_graph_name stem)
+            ask_name_and_run ?default_value:(suggested_file_name stem)
               (fun repo -> import_sqlite_zip repo file)
         | _ -> Toast.error (T.t "graph.add-existing/unsupported-error"))
     | [] -> ())
@@ -826,7 +833,7 @@ let import_debug_transit repo (file : Ui_services.file) =
 let run_files kind files =
   let import_file (file : Ui_services.file) run =
     if !directory_scan = `Scanning then directory_scan := `Superseded;
-    let default_value = suggested_graph_name (Filename.remove_extension file.file_name) in
+    let default_value = suggested_file_name (Filename.remove_extension file.file_name) in
     ask_name_and_run ?default_value ~summary:file.file_name (fun repo -> run repo file)
   in
   match kind, files with
