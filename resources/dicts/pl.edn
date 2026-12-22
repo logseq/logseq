@@ -787,9 +787,7 @@
  :import/assets-skipped "{1} zasobów pominięto. Szczegóły w konsoli."
  :import/cannot-import-block-into-non-block-entity "Nie można zaimportować bloku do encji niebędącej blokiem."
  :import/db-edn-desc "Zaimportuj eksport EDN grafu DB do nowego grafu DB"
- :import/db-edn-title "EDN do grafu DB"
  :import/debug-transit-desc "Zaimportuj plik debug transit do nowego grafu DB"
- :import/debug-transit-title "Debug Transit"
  :import/default-db-graph-behavior "Domyślne zachowanie grafu DB"
  :import/empty-graph-name "Nazwa grafu nie może być pusta."
  :import/extract-inline-code-snippets "Wyodrębnij fragmenty kodu jako podblokami"
@@ -950,11 +948,6 @@
 
  :notification/copied "Skopiowano"
 
- :onboarding.import/desc "Opis importu"
- :onboarding.import/sqlite-desc "Import z bazy danych SQLite"
- :onboarding.import/title "Import"
-
- :onboarding.import-option/desc "Możesz importować dane z innych aplikacji"
  :onboarding.import-option/title "Import danych"
 
  :onboarding.setup/desc "Przestrzeń robocza dla Twojej wiedzy"

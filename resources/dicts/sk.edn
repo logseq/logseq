@@ -787,9 +787,7 @@
  :import/assets-skipped "{1} súborů přeskočeno. Podrobnosti v konzole."
  :import/cannot-import-block-into-non-block-entity "Nemožno importovat blok do entity, která není blokem."
  :import/db-edn-desc "Importovať export EDN z DB grafu do nového DB grafu"
- :import/db-edn-title "EDN do DB grafu"
  :import/debug-transit-desc "Importovať ladiaci transit súbor do nového DB grafu"
- :import/debug-transit-title "Ladiaci Transit"
  :import/default-db-graph-behavior "Predvolený chování DB grafu"
  :import/empty-graph-name "Názov grafu nemôže byť prázdný."
  :import/extract-inline-code-snippets "Extrahovat inline kód jako podbloky"
@@ -950,11 +948,6 @@
 
  :notification/copied "Skopírované"
 
- :onboarding.import/desc "Popis importu"
- :onboarding.import/sqlite-desc "Import z databáze SQLite"
- :onboarding.import/title "Import"
-
- :onboarding.import-option/desc "Můžete importovat data z jiných aplikací"
  :onboarding.import-option/title "Import dat"
 
  :onboarding.setup/desc "Pracovný priestor pre vaše znalosti"

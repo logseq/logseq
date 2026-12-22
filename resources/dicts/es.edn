@@ -831,9 +831,7 @@
  :import/assets-skipped "{1} recursos omitidos. Detalles en la consola."
  :import/cannot-import-block-into-non-block-entity "No se puede importar un bloque en una entidad que no es bloque."
  :import/db-edn-desc "Importar la exportación EDN de un grafo DB a un nuevo grafo DB"
- :import/db-edn-title "EDN a grafo DB"
  :import/debug-transit-desc "Importar archivo transit de depuración a un nuevo grafo DB"
- :import/debug-transit-title "Transit de depuración"
  :import/default-db-graph-behavior "Comportamiento predeterminado del grafo de base de datos"
  :import/empty-graph-name "El nombre del grafo no puede estar vacío."
  :import/extract-inline-code-snippets "Extraer fragmentos de código en línea como sub-bloques"
@@ -994,11 +992,6 @@
 
  :notification/copied "Copiado"
 
- :onboarding.import/desc "Si están en formato EDN o Markdown Logseq puede trabajar con ellos."
- :onboarding.import/sqlite-desc "Importar desde base de datos SQLite"
- :onboarding.import/title "¿Tienes notas que quieras importar?"
-
- :onboarding.import-option/desc "También puedes hacer esto después en la aplicación."
  :onboarding.import-option/title "Importar notas existentes"
 
  :onboarding.setup/desc "Primero tienes que escoger una carpeta donde Logseq va a guardar tus pensamientos, ideas y notas."

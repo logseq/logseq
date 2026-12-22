@@ -787,9 +787,7 @@
  :import/assets-skipped "{1} ресурсов пропущено. Подробности в консоли."
  :import/cannot-import-block-into-non-block-entity "Невозможно импортировать блок в не-блочную сущность."
  :import/db-edn-desc "Импорт EDN-экспорта графа БД в новый граф БД"
- :import/db-edn-title "EDN в граф БД"
  :import/debug-transit-desc "Импорт отладочного transit-файла в новый граф БД"
- :import/debug-transit-title "Отладочный Transit"
  :import/default-db-graph-behavior "Поведение графа БД по умолчанию"
  :import/empty-graph-name "Имя графа не может быть пустым."
  :import/extract-inline-code-snippets "Извлечь инлайн-код как подблоки"
@@ -950,11 +948,6 @@
 
  :notification/copied "Скопировано"
 
- :onboarding.import/desc "Описание импорта"
- :onboarding.import/sqlite-desc "Импорт из базы данных SQLite"
- :onboarding.import/title "Импорт"
-
- :onboarding.import-option/desc "Вы можете импортировать данные из других приложений"
  :onboarding.import-option/title "Импорт данных"
 
  :onboarding.setup/desc "Рабочее пространство для ваших знаний"

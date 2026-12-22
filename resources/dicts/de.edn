@@ -787,9 +787,7 @@
  :import/assets-skipped "{1} Assets übersprungen. Details in der Konsole."
  :import/cannot-import-block-into-non-block-entity "Block kann nicht in eine Nicht-Block-Entität importiert werden. Bitte an anderer Stelle importieren."
  :import/db-edn-desc "EDN-Export eines DB-Graphen in einen neuen DB-Graphen importieren"
- :import/db-edn-title "EDN zu DB-Graph"
  :import/debug-transit-desc "Debug-Transit-Datei in einen neuen DB-Graphen importieren"
- :import/debug-transit-title "Debug Transit"
  :import/default-db-graph-behavior "Standardverhalten für Datenbank-Graphen"
  :import/empty-graph-name "Graphname darf nicht leer sein."
  :import/extract-inline-code-snippets "Inline-Code-Snippets als Unterblöcke extrahieren"
@@ -950,11 +948,6 @@
 
  :notification/copied "Kopiert"
 
- :onboarding.import/desc "Logseq importiert EDN und Markdown."
- :onboarding.import/sqlite-desc "Aus SQLite-Datenbank importieren"
- :onboarding.import/title "Möchten Sie bestehende Notizen importieren?"
-
- :onboarding.import-option/desc "Sie können dies auch später in der App tun."
  :onboarding.import-option/title "Vorhandene Notizen importieren"
 
  :onboarding.setup/desc "Wählen Sie ein Verzeichnis, wo Logseq Ihre Gedanken, Ideen und Notizen aufbewahren kann."

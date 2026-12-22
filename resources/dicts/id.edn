@@ -833,9 +833,7 @@
  :import/cannot-import-block-into-non-block-entity "Tidak dapat mengimpor blok ke entitas non-blok."
  :import/copying-assets "Menyalin aset"
  :import/db-edn-desc "Impor ekspor EDN graf DB ke graf DB baru"
- :import/db-edn-title "EDN ke graf DB"
  :import/debug-transit-desc "Impor file debug transit ke graf DB baru"
- :import/debug-transit-title "Debug Transit"
  :import/default-db-graph-behavior "Perilaku default grafik DB"
  :import/empty-graph-name "Nama grafik tidak boleh kosong."
  :import/error-block-location "{1} (blok: {2})"
@@ -877,7 +875,6 @@
  :import/report-title "Laporan impor"
  :import/report-truncated (fn [shown total] (str "Menampilkan " shown " pertama dari " total ". Unduh laporan untuk daftar lengkapnya."))
  :import/report-validation-errors "Blok tidak valid"
- :import/scan-empty "Tidak ada yang perlu diperhatikan — folder ini tampaknya dapat diimpor sepenuhnya."
  :import/scan-failed "Gagal memindai folder"
  :import/scan-org-notice (fn [count] (str count " file Org akan diimpor sebagai Markdown"))
  :import/scan-summary (fn [pages blocks journals] (str "Ditemukan " pages " halaman, " blocks " blok, dan " journals " jurnal"))
@@ -1034,11 +1031,6 @@
 
  :notification/copied "Disalin"
 
- :onboarding.import/desc "Jika ia dalam format EDN atau Markdown, Logseq dapat bekerja dengannya."
- :onboarding.import/sqlite-desc "Impor dari database SQLite"
- :onboarding.import/title "Apakah Anda sudah memiliki catatan yang ingin Anda impor?"
-
- :onboarding.import-option/desc "Anda juga dapat melakukan ini nanti di aplikasi."
  :onboarding.import-option/title "Mengimpor catatan yang ada"
 
  :onboarding.setup/desc "Pertama, Anda harus memilih folder di mana Logseq akan menyimpan pemikiran, ide, catatan Anda."

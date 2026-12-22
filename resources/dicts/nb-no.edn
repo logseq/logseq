@@ -787,9 +787,7 @@
  :import/assets-skipped "{1} filer hoppet over. Detaljer i konsollen."
  :import/cannot-import-block-into-non-block-entity "Kan ikke importere blokk til ikke-blokkentitet."
  :import/db-edn-desc "Importer en DB-grafs EDN-eksport til en ny DB-graf"
- :import/db-edn-title "EDN til DB-graf"
  :import/debug-transit-desc "Importer debug transit-fil til en ny DB-graf"
- :import/debug-transit-title "Debug Transit"
  :import/default-db-graph-behavior "Standard DB-grafoppførsel"
  :import/empty-graph-name "Grafnavn kan ikke være tomt."
  :import/extract-inline-code-snippets "Ekstraher innebygde kodebiter som underblokker"
@@ -950,11 +948,6 @@
 
  :notification/copied "Kopiert"
 
- :onboarding.import/desc "Importbeskrivelse"
- :onboarding.import/sqlite-desc "Importer fra SQLite-database"
- :onboarding.import/title "Importer"
-
- :onboarding.import-option/desc "Importer data fra andre programmer"
  :onboarding.import-option/title "Dataimport"
 
  :onboarding.setup/desc "Arbeidsområde for din kunnskap"

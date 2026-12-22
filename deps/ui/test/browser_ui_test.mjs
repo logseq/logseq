@@ -531,7 +531,7 @@ test('Import keeps shared typography, theme and option geometry', () => {
   browser('find', 'role', 'menuitem', 'click', '--name', 'Import', '--exact');
   browser('wait', '--fn', "document.querySelector('#import-options') !== null");
   assertImportView(evaluate(`(${measureImportView.toString()})(document.querySelector('#importer'))`), {
-    text: 'rgb(23, 23, 23)', card: 'rgb(243, 243, 243)', choice: 'rgb(226, 226, 226)',
+    text: 'rgb(23, 23, 23)', muted: 'rgb(111, 111, 111)',
   });
 });
 

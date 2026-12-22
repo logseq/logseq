@@ -872,9 +872,7 @@
  :import/cannot-import-block-into-non-block-entity "ブロック以外のエンティティにブロックをインポートできません。他の場所にインポートしてください。"
  :import/copying-assets "アセットをコピー中"
  :import/db-edn-desc "DBグラフのEDNエクスポートを新しいDBグラフにインポート"
- :import/db-edn-title "EDNからDBグラフ"
  :import/debug-transit-desc "デバッグ用transitファイルを新しいDBグラフにインポート"
- :import/debug-transit-title "デバッグTransit"
  :import/default-db-graph-behavior "データベースグラフのデフォルト動作"
  :import/empty-graph-name "グラフ名を空にすることはできません。"
  :import/error-block-location "{1}（ブロック：{2}）"
@@ -916,7 +914,6 @@
  :import/report-title "インポートレポート"
  :import/report-truncated (fn [shown total] (str "全" total "件中、最初の" shown "件を表示しています。完全なリストはレポートをダウンロードしてください。"))
  :import/report-validation-errors "無効なブロック"
- :import/scan-empty "対応が必要な項目はありません。このフォルダはすべてインポートできそうです。"
  :import/scan-failed "フォルダのスキャンに失敗しました"
  :import/scan-org-notice "{1}個のorgファイルをMarkdownとしてインポートします"
  :import/scan-summary "{1}ページ、{2}ブロック、{3}件の日誌が見つかりました"
@@ -1077,11 +1074,6 @@
 
  :notification/copied "コピーしました"
 
- :onboarding.import/desc "EDN、Markdown形式のいずれかであればLogseqはうまく処理できます。"
- :onboarding.import/sqlite-desc "SQLiteデータベースからインポート"
- :onboarding.import/title "既に持っている読み込みたいノートはありますか？"
-
- :onboarding.import-option/desc "これは後にアプリ内で行うこともできます。"
  :onboarding.import-option/title "既に存在するノートを読み込む"
 
  :onboarding.setup/desc "はじめに、あなたの考えやアイデア、ノートを保存しておくためのフォルダを選択する必要があります。"

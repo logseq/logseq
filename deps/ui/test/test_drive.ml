@@ -3169,6 +3169,15 @@ let test_directory_import_preview (host : Edit_flow_test.host) =
     ; file_fs_path = Some ("/picked-root/" ^ path)
     ; file_text = read; file_binary = read }
   in
+  List.iter (fun (kind, name, expected) ->
+      Importer.run_files kind [file name];
+      check ("Import keeps the literal file stem of " ^ name)
+        (Option.exists (fun (prompt : Dialogs_state.prompt) ->
+             prompt.default_value = expected) (Dialogs_state.value ()).prompt);
+      Dialogs_state.dismiss_prompt ())
+    ["import-sqlite-db", "Research~2026_123.sqlite", "Research~2026_123";
+     "import-sqlite-zip", "logseq_db_Test%20v2.zip", "Test%20v2";
+     "import-db-edn", "A+B.edn", ""];
   let original_worker = !Runtime.worker in
   let worker = Option.get original_worker in
   let requests = ref [] in
@@ -3183,19 +3192,37 @@ let test_directory_import_preview (host : Edit_flow_test.host) =
     Importer.run_files "import-file-graph" [file "notes.md"; file ".git/config"];
     Js.Promise.then_ (fun () ->
         let dialogs = Dialogs_state.value () in
-        check "Directory import scans a plain folder before asking to create a graph"
+        check "Directory import scans a plain folder before creating a graph"
           (match !requests with
            | [[Wire.Nil; Wire.Array [entry]; Wire.Map []]] ->
              Wire.map_get_string entry "fs-path" = Some "/picked-root/notes.md"
-             && dialogs.prompt = None
+             && dialogs.confirm = None
            | _ -> false);
         check "Import preview shows ignored paths"
-          (Option.exists (fun (preview : Dialogs_state.confirm) ->
-              I18n.contains preview.details ".git/config") dialogs.confirm);
-        Dialogs_state.close_confirm ();
-        check "Canceling the directory preview leaves graph creation unopened"
+          (Option.exists (fun (prompt : Dialogs_state.prompt) ->
+              prompt.default_value = "picked-root"
+              && Option.exists (fun (preview : Dialogs_state.prompt_preview) ->
+                  I18n.contains preview.details ".git/config"
+                  && I18n.contains preview.details (I18n.t "import/plain-markdown-notice"))
+                prompt.preview) dialogs.prompt);
+        Dialogs_state.dismiss_prompt ();
+        check "Canceling the directory preview dismisses the import prompt"
           ((Dialogs_state.value ()).prompt = None);
-        Dialogs_state.close_prompt ();
+        let open Promise_ext in
+        let choose_during_scan () =
+          Importer.run_files "import-file-graph" [file "notes.md"];
+          Importer.run_files "import-db-edn" [file "newer.edn"] in
+        choose_during_scan ();
+        let newer = (Dialogs_state.value ()).prompt in
+        let* () = host.wait_ms 30 in
+        check "An earlier folder scan cannot replace the selected EDN prompt"
+          (Option.is_some newer && (Dialogs_state.value ()).prompt == newer);
+        Dialogs_state.dismiss_prompt ();
+        choose_during_scan ();
+        Dialogs_state.dismiss_prompt ();
+        let* () = host.wait_ms 30 in
+        check "A superseded folder preview stays closed after dismissing the file prompt"
+          (List.length !requests = 3 && (Dialogs_state.value ()).prompt = None);
         Runtime.worker := original_worker;
         Js.Promise.resolve ()) (host.wait_ms 30)
   in
