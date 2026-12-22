@@ -1474,14 +1474,13 @@ let with_asset_file uuid (b : Model.block) ~pending content =
   | _ -> content
 
 let file_link ?white_space ~source ~label (block : Model.block) =
-  let on_press_detail = match block.block_asset_url with
-    | Some url when url <> "" && not (http_media_url url) -> None
-    | _ -> Some (fun detail ->
-        if detail.Lui_protocol.button = 0 then Platform.open_url source)
-  in
-  Lui_elements.text ~value:label ?white_space ?on_press_detail
-    ?foreground:(Option.map (fun _ -> "var(--lx-accent-11, var(--ls-link-text-color))") on_press_detail)
-    []
+  match block.block_asset_url with
+  | Some url when url <> "" && not (http_media_url url) ->
+      Lui_elements.text ~value:label ?white_space []
+  | _ ->
+      Lui_elements.text ~value:label ?white_space
+        ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
+        ~on_press:(fun () -> Platform.open_url source) []
 
 let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : Lui_elements.t =
   let block = Decode.block_of_wire value in
