@@ -18,8 +18,8 @@
 open Lui_elements
 
 let header_height = Ui_components.window_header_height
-let pdf_popout = Pdf.popout_mode ()
-let leading_controls_width = (if pdf_popout then 2 else 3) * 32
+let leading_controls_width = 3 * 32
+let pdf_controls_width = 2 * 32
 
 (* the web twin mounts #skip-to-main (a11y skip link, CSS-hidden until
    :focus) — dropped here: the native host has no tab-focus reveal
@@ -170,12 +170,9 @@ let graph_transfer ~download (ms : Model.t Signal.signal) : t =
                         logs ] ])
          ]))
 
-(* Only the docked sidebar pushes tabs beyond the leading controls. *)
-let leading_spacer (ms : Model.t Signal.signal) : t =
+let leading_spacer (ms : Model.t Signal.signal) inset : t =
  Lui_elements.scoped (fun context ->
   let st = Sidebar_state.ensure ms in
-  let inset = Host.titlebar_left_signal
-    ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
   let reserved (m : Model.t) left width viewport =
     let controls = left + leading_controls_width in
     if Sidebar_state.left_docked m.left_sidebar_open viewport then
@@ -186,25 +183,24 @@ let leading_spacer (ms : Model.t Signal.signal) : t =
       (Signal.value st.Sidebar_state.viewport_w))
     (box ~key:"head-leading" ~shrink:0. ~height:header_height ~min_height:header_height []))
 
-let leading_overlay ms (st : Sidebar_state.t) inset : t =
- Lui_elements.scoped (fun context ->
-  (* A PDF has its own toolbar. A standalone PDF window has no workspace history. *)
-  let width (m : Model.t) left sidebar viewport pdf =
-    if m.left_sidebar_open && Option.is_none pdf then
+let leading_overlay inset action =
+  Ui_parts.int_prop Lui_protocol.MarginLeft ~value:(reactive Fun.id inset)
+    (Ui_components.with_props
+       [ Ui_components.Prop.position `absolute
+       ; Ui_components.Prop.inset_top 0.
+       ; Ui_components.Prop.inset_left 0.
+       ; Ui_components.Prop.z_index 30 ]
+       (row ~key:"leading-overlay" ~height:header_height ~min_height:header_height
+          ~cross:`center ~main:`space_between [left_menu_btn (); action]))
+
+let workspace_controls ms (st : Sidebar_state.t) inset =
+  let width (m : Model.t) left sidebar viewport =
+    if m.left_sidebar_open then
       max leading_controls_width (Sidebar_state.left_inner_width sidebar viewport - left - 12)
     else leading_controls_width in
-  let action = if pdf_popout then search_btn () else back_and_forward ms in
-  Ui_parts.int_prop Lui_protocol.MarginLeft ~value:(reactive Fun.id inset)
-    (Ui_parts.int_prop Lui_protocol.WidthValue
-       ~value:(reactive width ms inset (Signal.value st.left_width)
-         (Signal.value st.viewport_w) (Pdf.asset_signal context))
-       (Ui_components.with_props
-          [ Ui_components.Prop.position `fixed
-          ; Ui_components.Prop.inset_top 0.
-          ; Ui_components.Prop.inset_left 0.
-          ; Ui_components.Prop.z_index 30 ]
-          (row ~key:"leading-overlay" ~height:header_height ~min_height:header_height
-             ~cross:`center ~main:`space_between [left_menu_btn (); action]))))
+  Ui_parts.int_prop Lui_protocol.WidthValue
+    ~value:(reactive width ms inset (Signal.value st.left_width) (Signal.value st.viewport_w))
+    (leading_overlay inset (back_and_forward ms))
 
 let local_graph_upload_action repo cloud_graphs : t =
   Lui_elements.scoped (fun ctx ->
@@ -262,12 +258,12 @@ let local_graph_sync_button (ms : Model.t Signal.signal) : t =
             transfer
       | _ -> hidden) local_repo auth)
 
-let topbar (ms : Model.t Signal.signal) : t =
+let topbar ~inset (ms : Model.t Signal.signal) : t =
   row ~key:"head" ~accessibility_identifier:"head"
       ~style_class:"cp__header" ~cross:`center ~main:`space_between
       ~height:header_height ~min_height:header_height
       ~data_attrs:[ ("data-window-titlebar", "true") ]
-      [ leading_spacer ms
+      [ leading_spacer ms inset
       ; row ~key:"head-tabs" ~width:0 ~main:`start ~grow:1. ~shrink:0. ~min_width:50 ~cross:`center
           [ Layout_view.main_tab_strip ms ]
       ; Ui_components.with_props [Ui_components.Prop.overflow `hidden;Ui_components.Prop.padding_right 6]
@@ -408,7 +404,7 @@ let left_sidebar (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun context ->
   let st=Sidebar_state.ensure ms in
   let viewport=Signal.value st.Sidebar_state.viewport_w in
-  (* Reserve the titlebar for the window-level navigation controls. *)
+  (* Reserve the titlebar for the workspace navigation controls. *)
   let panel = row ~key:"ls-dock" ~grow:1. ~min_height:0 ~cross:`stretch
     [column ~key:"ls-inner" ~grow:1. ~min_height:0
        ~min_width:(reactive Sidebar_state.left_inner_width (Signal.value st.Sidebar_state.left_width) viewport)
@@ -667,10 +663,16 @@ let shell_contents (ms : Model.t Signal.signal) : t =
   let st = Sidebar_state.ensure ms in
   let inset = Host.titlebar_left_signal
     ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
+  let pdf_popout = Pdf.popout_mode () in
   let toolbar_left =
-    Logseq_el.own context (Signal.map (fun left -> left + leading_controls_width) inset) in
+    if pdf_popout then Logseq_el.own context (Signal.map (fun left -> left + pdf_controls_width) inset)
+    else inset in
   let pdf = Pdf.container_el ~key:"asc" ~id:"app-single-container" ~toolbar_left in
   let workspace () =
+    (* An inline PDF already separates the workspace from the system window buttons. *)
+    let workspace_inset = Logseq_el.own context
+      (Signal.map2 (fun left asset -> if Option.is_some asset then 4 else left)
+         inset (Pdf.asset_signal context)) in
     let panes = Ui_components.with_props [Ui_components.Prop.position `relative]
       (column ~key:"workspace" ~grow:1. ~min_width:0 ~min_height:0
         [ left_split ms st (detail_column ms)
@@ -680,17 +682,20 @@ let shell_contents (ms : Model.t Signal.signal) : t =
             ; Ui_components.Prop.inset_left 0.
             ; Ui_components.Prop.inset_right 0.
             ; Ui_components.Prop.z_index 2 ]
-            (topbar ms) ]) in
+            (topbar ~inset:workspace_inset ms)
+        ; workspace_controls ms st workspace_inset ]) in
     right_split ms st panes (right_sidebar ms)
   in
   (stack ~key:"shell-content"
-    [ leading_overlay ms st inset
-    ; Ui_components.with_props [Ui_components.Prop.width_viewport 1.;Ui_components.Prop.height_viewport 1.]
+    [ Ui_components.with_props [Ui_components.Prop.width_viewport 1.;Ui_components.Prop.height_viewport 1.]
         (column ~key:"app" ~accessibility_identifier:"app-container" ~grow:1. ~min_height:0 ~gap:0
            [ row ~key:"panes" ~grow:1. ~min_height:0 ~cross:`stretch
                (if pdf_popout then
                   [pdf;
-                   if_ ~test:(reactive (fun asset -> asset = None) (Pdf.asset_signal context))
+                   if_ ~test:(reactive Option.is_some (Pdf.asset_signal context))
+                     (Ui_components.with_props [Ui_components.Prop.width pdf_controls_width]
+                        (leading_overlay inset (search_btn ())));
+                   if_ ~test:(reactive Option.is_none (Pdf.asset_signal context))
                      (workspace ());
                    Host_metrics.panel ()]
                 else

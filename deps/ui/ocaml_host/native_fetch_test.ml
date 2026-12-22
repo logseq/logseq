@@ -1168,7 +1168,9 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
       Logseq_codemirror.register registry;
       Logseq_editor.register registry;
       let app = Lui_app.create_with_extensions backend registry model (fun _ next -> next)
-        (fun _ models _ -> Lui_elements.column [Chrome.topbar models; Dialogs_view.render models])
+        (fun context models _ ->
+          let inset = Signal.constant context.Lui_ui.ui_scheduler 0 in
+          Lui_elements.column [Chrome.topbar ~inset models; Dialogs_view.render models])
       in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
         Runtime.read_model := (fun () -> Lui_app.model app);
