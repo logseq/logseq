@@ -276,6 +276,7 @@ let window_rows ?(journals = false) ~preview_row ~mount ~estimate_height ~estima
      small reverse wheel delta that stays inside the preload margin. *)
   let pending_above = ref None and pending_end = ref None in
   let chunk_estimates = Chunk_heights.create 64 in
+  let estimated_revision = ref !Properties_state.primed_height_revision in
   let previous_row_count = ref 0 in
   let last_page_request = ref None in
   let requested = Signal.state ctx.ui_scheduler None in
@@ -301,6 +302,12 @@ let window_rows ?(journals = false) ~preview_row ~mount ~estimate_height ~estima
     in
     previous_row_count := projection.row_count;
     let required_stop = bounds.visible_stop +. estimate_block_height in
+    (* Chunk totals and corrections must share the same row estimates. *)
+    if !estimated_revision <> !Properties_state.primed_height_revision then begin
+      estimated_revision := !Properties_state.primed_height_revision;
+      Chunk_heights.reset chunk_estimates;
+      measured_projection := None
+    end;
     if not (measurements_current projection) then begin
       measured_projection := Some projection;
       Hashtbl.clear corrections;

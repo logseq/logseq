@@ -334,6 +334,9 @@ let ensure_primed_repo () =
 (* Counts invalidations so a background batch cannot store older values. *)
 let primed_revision = ref 0
 
+(* Counts new values that change how much room an unmounted row needs. *)
+let primed_height_revision = ref 0
+
 let primed_key_uuid key =
   match String.rindex_opt key ':' with
   | Some i -> String.sub key (i + 1) (String.length key - i - 1)
@@ -366,6 +369,11 @@ let prime_area key data =
       if snapshot.last_used > cutoff then Some snapshot else None) primed
   end;
   let hidden = show_empty_enabled (primed_key_uuid key) in
+  let height = function
+    | Some snapshot -> block_properties_height snapshot.data
+    | None -> 0 in
+  if height (Hashtbl.find_opt primed key) <> block_properties_height data then
+    incr primed_height_revision;
   Hashtbl.replace primed key { hidden; data; last_used = touch (); stale = false }
 
 (* cljs properties' drops icon/query/class-properties from the visible
