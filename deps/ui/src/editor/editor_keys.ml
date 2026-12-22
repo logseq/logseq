@@ -266,7 +266,8 @@ let apply_cocoa_editing_key ~conduit (kev : Edit_model.key_event)
   if not (Ui_services.env_is_mac ()) then None
   else
     match
-      Lui_text_editing.cocoa_command ~key:(Shortcut_key.normalize kev.key)
+      Lui_text_editing.cocoa_command ~shift:kev.shift
+        ~key:(Shortcut_key.normalize kev.key)
         ~ctrl:kev.ctrl ~alt:kev.alt ~meta:kev.meta
     with
     | None -> None
