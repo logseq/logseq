@@ -4529,17 +4529,6 @@ let () = with_test_entry (fun () ->
   check "Search sits beside the graph selector directly below Forward"
     (graph.x +. graph.w <= search.x && graph.y = search.y
      && search.y >= forward.y +. forward.h && search.x = forward.x);
-  let show_pdf asset =
-    Pdf_assets.publish_current_asset asset;
-    ignore (Lui_app.flush app);
-    Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store in
-  show_pdf (Some (Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf"));
-  let compact_forward = bounds "nav-fwd" in
-  check "History stays inside the reserved leading space of the PDF toolbar"
-    (compact_forward.x +. compact_forward.w = menu_rect.x +. 3. *. menu_rect.w);
-  show_pdf None;
-  check "Closing a PDF restores history above Search"
-    ((bounds "nav-fwd").x = search.x);
   Host.set_titlebar_left 0.;
   ignore (Lui_app.send app {page with left_sidebar_open=false});
   ignore (Lui_app.flush app);
@@ -4927,6 +4916,27 @@ let () = with_test_entry (fun () ->
     check "Scroll viewport consumed the header or document extent"
       (scroll_rect.h > 0. && scroll_rect.h <= height -. 96.))
     [2880.,1800.; 1280.,900.; 2000.,1200.; 800.,600.; 2880.,1800.];
+  let show_pdf asset =
+    Pdf_assets.publish_current_asset asset;
+    ignore (Lui_app.flush app);
+    Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store in
+  show_pdf (Some (Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf"));
+  let pdf = bounds "app-single-container" in
+  if Pdf.popout_mode () then
+    check "A standalone PDF keeps Search beside the window controls"
+      ((bounds "search-button").x = menu_rect.x +. menu_rect.w)
+  else
+    (check "History stays above Search in the workspace beside a PDF"
+       (pdf.w > 0. && (bounds "nav-fwd").x = (bounds "search-button").x);
+     Lui_layout.sync ~scale:2. ~width:1000. ~height:1400. layout store;
+     let narrow_pdf = bounds "app-single-container" in
+     List.iter (fun name ->
+       check ("Narrow PDF toolbar must remain clear of " ^ name)
+         ((bounds name).x >= narrow_pdf.x +. narrow_pdf.w))
+       ["left-menu"; "nav-back"; "nav-fwd"]);
+  show_pdf None;
+  check "Returning from a PDF restores history above Search"
+    ((bounds "nav-fwd").x = (bounds "search-button").x);
   ignore (Lui_app.dispose app);
   Host.set_titlebar_left 0.;
   print_endline "native shell resize bounds: OK")
