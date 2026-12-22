@@ -1010,6 +1010,7 @@
  :import/invalid-blocks-detected "Import detected {1} invalid block(s). These blocks may be buggy when you interact with them. See the javascript console for more."
  :import/invalid-edn-file "The given EDN file is not valid EDN. Please fix and try again."
  :import/invalid-roam "Choose a valid Roam Research JSON export."
+ :import/invalid-workflowy "Choose a valid Workflowy OPML outline."
  :import/loading "Importing"
  :import/logseq-config-missing "Import failed as the file 'logseq/config.edn' was not found for a Logseq graph."
  :import/new-graph-name "New graph name"
@@ -1052,6 +1053,7 @@
  :import/title "Import"
  :import/unexpected-error "Unexpected error: {1}"
  :import/validating-graph "Validating graph"
+ :import/workflowy-desc "Outline export (.opml, .xml)"
  :import/zip-import-error "Zip import failed: {1}"
  :import/zip-missing-db-sqlite "Zip missing db.sqlite. Please check the archive structure."
 

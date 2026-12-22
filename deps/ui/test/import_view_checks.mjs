@@ -30,9 +30,12 @@ export function assertImportView({headings, card, choices}, colors) {
   assert.equal(headings[1].size, 13);
   assert.equal(headings[1].color, colors.muted);
   assert.ok(card.width <= 600 && card.fits);
-  assert.deepEqual(choices.map(c => c.id), [
-    'import-file-graph', 'import-sqlite-zip', 'import-roam', 'import-sqlite-db', 'import-db-edn', 'import-debug-transit',
-  ]);
+  const ids = choices.map(c => c.id);
+  assert.deepEqual(ids.slice(0, 2), ['import-file-graph', 'import-sqlite-zip']);
+  assert.deepEqual(ids.slice(-3), ['import-sqlite-db', 'import-db-edn', 'import-debug-transit']);
+  const sources = ids.slice(2, -3);
+  assert.ok(sources.includes('import-roam'));
+  assert.deepEqual(sources, [...new Set(sources)].sort());
   assert.equal(choices[0].y, choices[1].y);
   assert.ok(choices[1].x >= choices[0].x + choices[0].width + 12);
   assert.equal(choices[0].height, choices[1].height);

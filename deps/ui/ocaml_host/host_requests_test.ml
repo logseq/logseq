@@ -14100,6 +14100,23 @@ let () = with_test_entry (fun () ->
   check "Native Roam JSON preserves escaped Unicode and the next character"
     (Wire.map_get_string block "block/title" = Some "中😀x"))
 
+let () =
+  let parse = Workflowy_opml.parse ~filename:"Notes.opml" in
+  let data = parse {|<opml><body><outline text="中&#x1F600;" _note="A &amp; B"/></body></opml>|} in
+  let first x k = List.hd (Wire.elems (Option.get (Wire.get x k))) in
+  let page = first data "pages-and-blocks" in
+  check "Native OPML uses the file stem for a missing head"
+    (Wire.map_get_string (Option.get (Wire.get page "page")) "block/title" = Some "Notes");
+  check "Native OPML decodes entities and Unicode"
+    (Wire.map_get_string (first page "blocks") "block/title" = Some "中😀\nA & B");
+  List.iter (fun xml ->
+      check "Invalid OPML must fail before graph creation"
+        (try ignore (parse xml); false with Invalid_argument _ -> true))
+    ["<opml><body/></opml>"; "<html/>"; "<opml><body><outline/></body></opml>";
+     {|<opml><body><outline xmlns:ext="urn:test" ext:text="A"/></body></opml>|};
+     {|<opml><body><outline text="Broken"></body></opml>|};
+     {|<!DOCTYPE opml><opml><body><outline text="A"/></body></opml>|}]
+
 let () = with_test_entry (fun () ->
   let previous_host = !Host.host_op and previous_flush = !Runtime.app_flush
   and previous_width=Host.inner_width () and previous_height=Host.inner_height () in
@@ -14133,10 +14150,14 @@ let () = with_test_entry (fun () ->
     let title=find_text "import/notes" and subtitle=find_text "import/destination"
     and folder=find_text "import/file-to-db-title" and description=find_text "import/sqlite-desc" in
     let title_label=List.find (fun id -> Lui_store.string_prop store id "text"=Some "SQLite") ids in
-    let choices=List.filter_map (fun name -> Option.map (fun id -> name,id)
-      (List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"=Some name) ids))
-      ["import-file-graph";"import-sqlite-zip";"import-roam";"import-sqlite-db";"import-db-edn";"import-debug-transit"] in
-    expect "All six Import choices must be shared pressable controls" (List.length choices=6);
+    let choices=List.filter_map (fun id ->
+      match Lui_store.string_prop store id "accessibility-identifier" with
+      | Some ("import-options" | "import-choices") -> None
+      | Some name when String.starts_with ~prefix:"import-" name -> Some (name,id)
+      | _ -> None) ids in
+    List.iter (fun name ->
+      expect ("Missing Import control: "^name) (List.mem_assoc name choices))
+      ["import-file-graph";"import-sqlite-zip";"import-roam";"import-sqlite-db";"import-db-edn";"import-debug-transit"];
     List.iter (fun (name,id) ->
       ignore (Lui_app.dispatch_event app (Press id));ignore (Lui_app.flush app);
       expect ("Import choice must open exactly one file picker: "^name) (Queue.length requests=1);
@@ -14147,6 +14168,8 @@ let () = with_test_entry (fun () ->
           (member "directory" payload=(`Bool (name="import-file-graph")));
         if name="import-roam" then
           expect "Roam Research picker must filter by export format" (member "accept" payload=`String ".json");
+        if name="import-workflowy" then
+          expect "Workflowy picker must filter by export format" (member "accept" payload=`String ".opml,.xml");
         let request=member "request" payload |> to_int in
         Platform.emit_event "files-picked" (Js.Json.JObject
           ["request",Js.Json.JNumber (float_of_int request);"files",Js.Json.JArray [||]]);Host.drain ();

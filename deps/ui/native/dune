@@ -329,6 +329,14 @@
 (rule
  (copy ../src/graphs/roam_import.mli roam_import.mli))
 (rule
+ (copy ../src/graphs/workflowy_import.ml workflowy_import.ml))
+(rule
+ (copy ../src/graphs/workflowy_import.mli workflowy_import.mli))
+(rule
+ (copy ../src/graphs/workflowy_opml.ml workflowy_opml.ml))
+(rule
+ (copy ../src/graphs/workflowy_opml.mli workflowy_opml.mli))
+(rule
  (copy ../src/graphs/importer.ml importer.ml))
 (rule
  (copy ../src/graphs/importer.mli importer.mli))
@@ -667,3 +675,6 @@
    digestif str markup mtime.clock.os mcp-kit logseq-native-http)
  (preprocess
   (pps lui.ppx)))
+
+(rule
+ (copy ../src/graphs/workflowy_xml.mli workflowy_xml.mli))

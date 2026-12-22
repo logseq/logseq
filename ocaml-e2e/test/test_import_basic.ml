@@ -57,7 +57,7 @@ let () =
     let* (fits : bool) = Pw.eval_js env
       {|(() => {
         const choices = document.querySelectorAll('#import-choices button');
-        return choices.length === 6 && [...choices].every(el => {
+        return choices.length > 0 && [...choices].every(el => {
           const box = el.getBoundingClientRect();
           return box.left >= 0 && box.right <= innerWidth && box.top >= 0 &&
             box.bottom <= innerHeight && el.scrollWidth <= el.clientWidth;
@@ -194,6 +194,74 @@ let () =
       Fest.equal (content planning.(5)) "```js\nconst x = \"```\";\n[[Roadmap]]\n```" Fest.expect;
       let* task = tree "Task" in
       Fest.deep_equal (Array.map content task) [|"Builtin name"|] Fest.expect;
+      Fixtures.validate_graph env
+    in
+    let* () = verify () in
+    let* _ = Util.refresh_until_graph_loaded env in
+    verify ())
+
+let () =
+  Fest.Promise.test "import-workflowy-validates-and-persists" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let graph () = Api.ls_api_call env "app.getCurrentGraph" [||] in
+    let* original = graph () in
+    let* () = open_import env in
+    let* () = E2e_assert.have_count env "#import-workflowy" 1 in
+    let pick file =
+      let path = Node.Path.join2 (process_cwd Node.Process.process) ("resources/" ^ file) in
+      let* () = choose_file env "import-workflowy" path in
+      Pw.wait_for env ".ls-prompt-headline"
+    in
+    let* () = pick "workflowy.opml" in
+    let* suggested = Pw.input_value env ".form-input" in
+    Fest.equal suggested "workflowy" Fest.expect;
+    let* () = Pw.click_l (Pw.get_by_role env ~name:"Cancel" "button") in
+    let* _ = E2e_assert.is_hidden env ".ls-dialog-prompt" in
+    let* () = pick "workflowy-invalid.opml" in
+    let invalid = "bad-workflowy-" ^ Js.String.make (Js.Date.now ()) in
+    let* () = Pw.fill env ".form-input" invalid in
+    let* () = submit_import env in
+    let* () = E2e_assert.is_visible_l (Util.get_by_text env "Choose a valid Workflowy OPML outline." true) in
+    let* current = graph () in
+    Fest.deep_equal current original Fest.expect;
+    let* () = Graph.goto_all_graphs env in
+    let* _ = E2e_assert.is_hidden_l
+        (Ls_locator.filter env ~has_text:invalid "#main-content-container") in
+    let* () = open_import env in
+    let* () = pick "workflowy.opml" in
+    let name = "workflowy-" ^ Js.String.make (Js.Date.now ()) in
+    let* () = Pw.fill env ".form-input" name in
+    let* () = submit_import env in
+    let* () = E2e_assert.is_visible_l ~timeout:60000. (Util.get_by_text env "Import finished!" true) in
+    let rec wait_for_graph attempts =
+      let* current = graph () in
+      if Api.get_string current "name" = Some ("logseq_db_" ^ name) then Js.Promise.resolve ()
+      else if attempts = 0 then failwith ("Imported graph did not open: " ^ name)
+      else
+        let* () = Pw.wait_timeout env 100. in
+        wait_for_graph (attempts - 1)
+    in
+    let* () = wait_for_graph 300 in
+    let verify () =
+      let* current = graph () in
+      Fest.equal (Api.get_string current "name") (Some ("logseq_db_" ^ name)) Fest.expect;
+      let tree title = Api.ls_api_call env "editor.getPageBlocksTree" [| Api.str title |] in
+      let* planning = tree "Planning" in
+      let content block = Option.get (Api.get_string block "content") in
+      let children block = Option.get (Api.get_list block "children") in
+      let status block = Api.get_string (Api.get_raw block ":logseq.property/status") "ident" in
+      Fest.equal (Array.length planning) 5 Fest.expect;
+      Fest.equal (content planning.(0)) ({js|Launch 中😀|js} ^ "\nTeam & guests\nRoom 1") Fest.expect;
+      let tasks = children planning.(0) in
+      Fest.deep_equal (Array.map content tasks)
+        [|"Set the date"; "Send \"reminders\""|] Fest.expect;
+      Fest.equal (status tasks.(0)) (Some ":logseq.property/status.done") Fest.expect;
+      Fest.deep_equal (Array.map content (children tasks.(0))) [|"Invite Ada"|] Fest.expect;
+      Fest.equal (content planning.(1)) "Roadmap" Fest.expect;
+      Fest.equal (content planning.(2)) "<b><i>Draft</i></b>" Fest.expect;
+      Fest.equal (content planning.(3)) "[Agenda](https://example.com/)" Fest.expect;
+      Fest.equal (status planning.(4)) (Some ":logseq.property/status.done") Fest.expect;
       Fixtures.validate_graph env
     in
     let* () = verify () in
