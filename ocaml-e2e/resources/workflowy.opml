@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head><title>Planning</title></head>
+  <body>
+    <outline text="Launch 中&#x1F600;" _note="Team &amp; guests&#10;Room 1">
+      <outline text="Set the date" _complete="true">
+        <outline text="Invite Ada"/>
+      </outline>
+      <outline text="Send &quot;reminders&quot;"/>
+    </outline>
+    <outline text="Roadmap"/>
+  </body>
+</opml>

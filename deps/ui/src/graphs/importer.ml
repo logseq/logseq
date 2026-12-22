@@ -826,6 +826,14 @@ let import_debug_transit repo (file : Ui_services.file) =
   let* raw = promise_of (file.Ui_services.file_text ()) in
   import_graph repo [ Wire.kw "debug-transit-raw", Wire.String raw ]
 
+let import_workflowy repo (file : Ui_services.file) =
+  let* text = promise_of (file.file_text ()) in
+  match Workflowy_opml.parse ~filename:file.file_name text with
+  | data -> import_edn_graph repo data
+  | exception (Invalid_argument _ | Failure _) ->
+      Toast.error (T.t "import/invalid-workflowy");
+      Js.Promise.resolve false
+
 let run_files kind files =
   let import_file (file : Ui_services.file) run =
     if !directory_scan = `Scanning then directory_scan := `Superseded;
@@ -835,6 +843,7 @@ let run_files kind files =
   match kind, files with
   | "import-file-graph", first :: _ -> preview_file_graph first files
   | "import-sqlite-zip", file :: _ -> import_file file import_sqlite_zip
+  | "import-workflowy", file :: _ -> import_file file import_workflowy
   | "import-sqlite-db", file :: _ -> import_file file import_sqlite_db
   | "import-db-edn", file :: _ -> import_file file import_edn
   | "import-debug-transit", file :: _ -> import_file file import_debug_transit
@@ -916,6 +925,8 @@ let article ctx =
         ; column ~min_width:0 ~gap:2
             [ heading ~level:`h2 ~as_:`H2 ~font_size:"13px" ~font_weight:500
                 ~line_height:"18px" ~foreground:muted ~margin:0 ~value:(T.t "import/other-formats") []
+            ; choice ~id:"import-workflowy" ~glyph:"list-details" ~label:"Workflowy"
+                ~desc:"import/workflowy-desc" ~accept:".opml,.xml" ()
             ; choice ~id:"import-sqlite-db" ~glyph:"database" ~label:"SQLite"
                 ~desc:"import/sqlite-desc" ~accept:".sqlite,.sqlite3,.db" ()
             ; choice ~id:"import-db-edn" ~glyph:"braces" ~label:"EDN"

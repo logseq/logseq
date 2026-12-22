@@ -6377,7 +6377,21 @@ let test_delta_recursive_embed () =
     ["moved", ["page-link","a1"], false; "empty", [], false;
      "missing", ["missing","a1"], true]
 
+let test_workflowy () =
+  let outline text children = { Workflowy_import.text; note = None; complete = false; children } in
+  let convert = Workflowy_import.convert ~title:"Notes" in
+  let data = convert [outline "" [outline "<b>Deep</b> & <i>nested</i>" []]] in
+  let items x key = Wire.elems (Option.get (Wire.get x key)) in
+  let page = List.hd (items data "pages-and-blocks") in
+  let root = List.hd (items page "blocks") in
+  let child = List.hd (items root "build/children") in
+  check "Workflowy keeps unnamed parents and inline emphasis"
+    (Wire.map_get_string child "block/title" = Some "**Deep** & *nested*");
+  check "An empty Workflowy outline cannot create a graph"
+    (try ignore (convert []); false with Invalid_argument _ -> true)
+
 let () =
+  test_workflowy ();
   test_delta_merge_sibling_order ();
   test_coalesced_root_insertions ();
   test_delta_preserves_embed_children ();
