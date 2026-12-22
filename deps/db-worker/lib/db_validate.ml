@@ -75,6 +75,14 @@ let changed_entity_ids (db_after : db) (tx_data : datom list)
        has_semantic || stamp_missing_or_non_int)
     (List.rev !order)
 
+let property_cardinality db (k : attr) : ent_map option =
+  Option.map
+    (fun e ->
+      match Ldb.value e "db/cardinality" with
+      | Some v -> [ "db/cardinality", v ]
+      | None -> [])
+    (Ldb.ent_of_ref db (Ident k))
+
 (* validate-tx-report — returns (valid?, errors) *)
 let validate_tx_report ~(closed_schema : bool) (db_after : db)
     (tx_data : datom list) : bool * tx_entity_error list =
@@ -88,18 +96,8 @@ let validate_tx_report ~(closed_schema : bool) (db_after : db)
           (fun id -> List.of_seq (datoms db_after Eavt ~e:id ()))
           changed_ids
       in
-      let entity_fn (k : attr) : ent_map option =
-        match Ldb.ent_of_ref db_after (Ident k) with
-        | Some e ->
-            (match Ldb.value e "db/cardinality" with
-             | Some v -> Some [ ("db/cardinality", v) ]
-             | None -> Some [])
-        | None -> None
-      in
       let ent_maps_star =
-        List.map
-          (fun (eid, m) -> m @ [ ("db/id", Int64 (Int64.of_int eid)) ])
-          (datoms_to_entity_maps ~entity_fn tx_datoms)
+        datoms_to_entities ~entity_fn:(property_cardinality db_after) tx_datoms
       in
       let ent_maps = update_properties_in_ents db_after ent_maps_star in
       let ctx = ctx_of db_after in
@@ -313,12 +311,12 @@ let entity_datoms (db : db) (entity_ids : entity_id list) : datom list =
    maps (each {attr -> msgs}). When [entity_ids] is provided, only those
    entities are validated. *)
 let validate_local_db ?(open_schema = false) ?(entity_ids : entity_id list option) (db : db) : grouped_error list =
-  let datoms_list =
+  let ent_maps_star =
     match entity_ids with
-    | Some ids -> entity_datoms db ids
-    | None -> List.of_seq (datoms db Eavt ())
+    | Some ids ->
+        datoms_to_entities ~entity_fn:(property_cardinality db) (entity_datoms db ids)
+    | None -> datoms_to_entities (List.of_seq (datoms db Eavt ()))
   in
-  let ent_maps_star = datoms_to_entities datoms_list in
   let ent_maps =
     update_properties_in_ents db
       (List.map

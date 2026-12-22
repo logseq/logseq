@@ -3833,7 +3833,8 @@ let test_validate_import_txs_tx_scope_validates_only_touched_entities () =
        [ mmap [ "db/id", Int64 (Int64.of_int existing_page.id); "not-a-real-attr", Bool true ] ]);
   let export_map =
     mmap
-      [ ( "pages-and-blocks",
+      [ "classes", mmap [ "user.class/Imported", mmap [] ]
+      ; ( "pages-and-blocks",
           Vector
             [ mmap
                 [ "page", mmap [ "block/title", String "imported-page" ]
