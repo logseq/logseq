@@ -61,7 +61,7 @@ pin_git() {
 if [ -n "${LUI_SOURCE:-}" ]; then
   opam pin add --kind=git -y -n lui "$LUI_SOURCE"
 else
-opam pin add -y -n lui git+https://github.com/logseq/lui.git#8dd8dcc2b1ede210641a0ded1f1a8345de406913
+opam pin add -y -n lui git+https://github.com/logseq/lui.git#36c6080da6acc731de8446e0a79d188402277484
 fi
 codemirror_source=git+https://github.com/logseq/codemirror-ml.git#181d18aff8a761926e67b13aa6d1dcac0a478b32
 pin_git codemirror-ml "$codemirror_source"

@@ -182,6 +182,9 @@ jobs:
           path: D:\vcpkg-libffi
           key: vcpkg-libffi-arm64-v1
 
+      - name: Stage DirectWrite C compatibility headers
+        run: sh .github/scripts/win-arm64-dwrite-compat.sh
+
       - name: Install UI dependencies
         working-directory: deps/ui
         env:
