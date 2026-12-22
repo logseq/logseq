@@ -790,10 +790,14 @@ let sidebar ~commit_query instance : t =
 
 (* -- delegated event handlers -------------------------------------------- *)
 
-let focus_body_after_close st =
+let focus_after_close st ~split =
   ignore (Ui_services.timers_timeout (fun () ->
     ignore (Ui_services.timers_timeout (fun () ->
-      if not (S.get st).S.open_ then Ui_services.dom_focus_body ()) 0)) 0)
+      if not (S.get st).S.open_ then
+        if split then
+          Option.iter (fun (el : Ui_services.el) -> el.focus ())
+            (Ui_services.dom_query "[data-workspace-id][aria-current=page]")
+        else Ui_services.dom_focus_body ()) 0)) 0)
 
 let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
   let v = S.get st in
@@ -821,8 +825,9 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
     in
     match key with
     | "Escape" ->
+        let split = Option.is_some st.S.split_picker in
         if S.clear_or_close st then (
-          if not (S.get st).S.open_ then focus_body_after_close st;
+          if not (S.get st).S.open_ then focus_after_close st ~split;
           { Svs.prevent = true; stop = true })
         else no
     | "Tab" when not v.S.sidebar
@@ -963,8 +968,9 @@ let modal_shell svs st =
   let width viewport = Float.min 898. ((viewport *. 0.9) +. 2.) in
   Ui_components.dialog ~key:"cmdk-shell" ~width ~padding:0 ~style_class:"ls-dialog-cmdk"
     ~on_dismiss:(fun _ ->
+      let split = Option.is_some st.S.split_picker in
       S.close st;
-      focus_body_after_close st)
+      focus_after_close st ~split)
     [ Ui_components.cmdk_modal ~key:"modal" [ palette svs st ] ]
 
 let render ~(services : Svs.t) (_ms : 'a Signal.signal) : t =

@@ -528,6 +528,7 @@ let main_content (ms : Model.t Signal.signal) : t =
               ~style_class:"scrollbar-spacing"
               ~data_attrs:
                 [ ("style", "position:relative")
+                ; ("tabindex", "-1")
                 ; (* cljs margin-less was the :graph route only, which
                      this app does not have *)
                   ("data-is-margin-less-pages", "false") ]
@@ -762,7 +763,9 @@ let shell (ms : Model.t Signal.signal) : t =
                      (column ~key:"left-container"
                         ~accessibility_identifier:"left-container"
                         ~grow:1.
-                        [ header ms; main_content ms ]))))
+                        [ header ms
+                        ; (if Ui_services.env_publishing () then main_content ms
+                           else Layout_view.render ms ~main_content:(main_content ms)) ]))))
             (right_sidebar ms)
         ; box ~key:"asc" ~accessibility_identifier:"app-single-container"
             []

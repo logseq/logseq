@@ -565,7 +565,7 @@ let detail_column (ms : Model.t Signal.signal) : t =
                  [ row ~cross:`center ~gap:8 ~data_attrs:[("role", "status")]
                      [ spinner []
                      ; text ~value:(I18n.t "sync/creating-remote-graph") [] ] ]
-             else main_scroll ms)
+             else Layout_view.render ms ~main_content:(main_scroll ms))
            transfer ])))
 
 (* Overlay layer — cmdk palette, popups (autocomplete/slash/context

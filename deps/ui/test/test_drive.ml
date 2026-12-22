@@ -415,9 +415,16 @@ let test_cmdk_restored_split search =
     Cmdk_state.dispatch_id "go/forward";
     eqs "Forward follows the visible tab history" (Runtime.nav_hash "#/page/start")
       (Platform.location_hash ());
-    (* A saved split can retain focus outside the only pane the tab renders. *)
-    let split = L.split_leaf tab main L.H (L.Page "hidden") in
-    let restored = L.navigate split (L.active split).focus (L.Page "other") in
+    let split = L.split_leaf tab main L.H (L.Page "right") in
+    let right = (L.active split).focus in
+    let both = L.navigate split right (L.Page "other") in
+    Runtime.signal_set layout both;
+    Cmdk_state.dispatch_id "go/backward";
+    check "Back follows the focused right pane and preserves the left visit"
+      (Runtime.signal_get layout = L.go_back both right
+       && Platform.location_hash () = Runtime.nav_hash "#/page/right");
+    (* Restored zoom can hide the pane that last held focus. *)
+    let restored = L.toggle_zoom both main in
     Runtime.signal_set layout restored;
     Cmdk_state.dispatch_id "go/backward";
     check "Back traverses only the visible main pane of a restored split"

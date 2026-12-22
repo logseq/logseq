@@ -23,7 +23,7 @@ val breadcrumb_row :
 val zoom_breadcrumbs : Model.page -> Lui_elements.t list
 val is_block_route : Model.page -> bool
 val set_icons : string list -> Icon_picker.choice -> unit
-val page_title_el : Model.t -> Model.page -> Lui_elements.t
+val page_title_el : ?pane_scope:string -> Model.t -> Model.page -> Lui_elements.t
 val fold_arrow :
   ?on_click:(unit -> unit) -> ?collapsed:bool -> string -> Lui_elements.t
 val foldable_content : string -> Lui_elements.t -> Lui_elements.t

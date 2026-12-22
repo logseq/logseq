@@ -588,12 +588,14 @@ let page_plugin_slots ctx (page : Model.page) : t list =
 let title_tags (p : Model.page) =
   p.page_tags, p.page_tag_idents, p.page_tag_uuids, p.page_tag_db_ids
 
-let page_title_el (m : Model.t) (page : Model.page) : t =
+let page_title_el ?pane_scope (m : Model.t) (page : Model.page) : t =
+ let scope = Option.value pane_scope ~default:(scope_of_route m.route) in
+ let scoped_id id = match pane_scope with None -> id | Some name -> name ^ "-" ^ id in
  Lui_elements.custom (fun ctx parent ->
   if Ui_services.env_publishing () then
     Lui_elements.mount ctx ?parent (column ~style_class:"ls-page-title title"
       [ heading ~level:`h1 ~value:page.page_title []
-      ; Properties_area.page_area ~scope:(scope_of_route m.route) page ])
+      ; Properties_area.page_area ~scope page ])
   else
   (* title rows also render in the journals list before any block row
      mounts the editor state — the .ls-block class signal needs it *)
@@ -709,7 +711,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
               else "ls-block")
             (column ~key:"pt-block" ~padding_vertical:2 ~corner_radius:4
                ~transition:Ui_components.block_transition
-               ~accessibility_identifier:("ls-block-" ^ uuid)
+               ~accessibility_identifier:(scoped_id ("ls-block-" ^ uuid))
                ~data_attrs:
               [ ("data-blockid", uuid); ("data-containerid", uuid)
               ; ("data-block-title", page.page_title)
@@ -758,7 +760,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                 (fun hover -> if hover && collapsable then "pointer" else "default")
                                 (Signal.value caret_hover))
                               (box ~key:"pt-ca" ~style_class:"block-control"
-                                ~accessibility_identifier:("control-" ^ uuid)
+                                ~accessibility_identifier:(scoped_id ("control-" ^ uuid))
                                 ~min_width:22 ~min_height:22 ~padding:2 ~margin_top:1
                                 ~opacity:0.4 ~foreground:"var(--ls-primary-text-color)"
                                 [ Ui_parts.string_prop Lui_protocol.StyleClass
@@ -805,7 +807,9 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                           ~foreground:"hsl(var(--muted-foreground))"
                                           ~on_press:(fun _ ->
                                             page_icon_picker page
-                                              ".ls-page-title .ls-page-icon")
+                                              (match pane_scope with
+                                               | None -> ".ls-page-title .ls-page-icon"
+                                               | Some _ -> "#" ^ scoped_id ("ls-block-" ^ uuid) ^ " .ls-page-icon"))
                                           [ row ~key:"pt-cw" ~cross:`center
                                               ~style_class:"ls-icon-color-wrap"
                                               [ if emoji_page_icon then
@@ -833,7 +837,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                     [ with_tags (fun page ->
                                        if List.mem "logseq.class/Task" page.page_tag_idents then
                                          Properties_area.block_left_chips
-                                           ~page_title:true ~first_line:None ~scope:(scope_of_route m.route) ~uuid
+                                           ~page_title:true ~first_line:None ~scope ~uuid
                                        else Logseq_el.nothing)
                                     ; box ~key:"pt-inner2" ~grow:1.
                                         ~style_class:"block-content-or-editor-inner"
@@ -866,7 +870,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                                          there they stay
                                                          out of the wrapper
                                                          column's gap *)
-                                                      Properties_area.title_actions
+                                                      Properties_area.title_actions ?pane_scope
                                                         ~hover:actions_hover
                                                         ~slots:(page_plugin_slots
                                                                   ctx page)
@@ -888,7 +892,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
             ]
         ; (* cljs db-properties-cp: the page properties area sits
              inside the title's .ls-block, after .block-main-container *)
-          Properties_area.page_area ~scope:(scope_of_route m.route) page
+          Properties_area.page_area ~scope page
         ])
       ])
     ; (* cljs plugin slot extension point after the title block *)

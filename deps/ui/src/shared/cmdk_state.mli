@@ -110,6 +110,7 @@ type t = {
   searching : (string * int) option ref;
   next_search : (unit -> unit) option ref;
   pending_enter : pending_enter option ref;
+  mutable split_picker : (unit -> unit) option;
 }
 val initial_view : view
 val latest_vs : view Signal.signal option ref
@@ -193,4 +194,5 @@ val open_commands : t -> unit
 val dispatch_id : string -> unit
 val hl_group : t -> group_id option
 val open_latest : ?move:bool -> unit -> unit
+val pick_split : (unit -> unit) -> unit
 val open_in_page : unit -> unit

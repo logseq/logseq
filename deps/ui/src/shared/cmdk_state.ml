@@ -209,6 +209,7 @@ type t =
   ; searching : (string * int) option ref
   ; next_search : (unit -> unit) option ref
   ; pending_enter : pending_enter option ref
+  ; mutable split_picker : (unit -> unit) option
   }
 
 let initial_view =
@@ -250,7 +251,7 @@ let make ?(register = true) scheduler svs : t =
     ; recents_req = Ui_effect.request ()
     ; svs; source_rows = ref []; source_total = ref 0; source_query = ref ""
     ; composing = ref false; searching = ref None; next_search = ref None
-    ; pending_enter = ref None }
+    ; pending_enter = ref None; split_picker = None }
   in
   (* the modal palette is the singleton shortcuts dispatch through;
      sidebar cmdk blocks are independent and must not steal the refs *)
@@ -1348,6 +1349,7 @@ let open_palette ?(move = false) st =
   svs.Svs.focus_input_init q
 
 let close st =
+  st.split_picker <- None;
   cancel_requests st;
   set_in st (fun v ->
       { v with open_ = v.sidebar
@@ -1377,7 +1379,8 @@ let clear_or_close st =
   let v = get st in
   (* cljs esc: move mode never clears its pinned nodes filter — blank input
      closes the dialog, non-blank just clears the text *)
-  if v.filter <> None && not v.move_mode then (clear_filter st; true)
+  if Option.is_some st.split_picker then (close st; true)
+  else if v.filter <> None && not v.move_mode then (clear_filter st; true)
   else if query_is_blank v.input then (close st; true)
   else (
     set_in st (fun v -> { v with input = "" });
@@ -1801,6 +1804,10 @@ let rec run_item ?(destination = `Current) st it =
   if not !(st.composing) && current_item v it then begin
   let reveal_gen = Ui_effect.issue st.reveal_req in
   let repo = st.svs.Svs.repo () in
+  (match destination, it.act with
+   | `Current, (Open_page _ | Open_block _ | Create_page _) ->
+       Option.iter (fun split -> split ()) st.split_picker
+   | _ -> ());
   (match v.move_mode, destination, it.act with
    | true, _, (Open_page target | Open_block target) -> run_move st target
    | false, `Tab, (Open_page uuid | Open_block uuid) ->
@@ -2202,6 +2209,13 @@ let open_latest ?(move = false) () =
       (* Move mode switches an already open palette over. *)
       if (get st).open_ && not move then () else open_palette ~move st
   | None -> ()
+
+let pick_split finish =
+  match !latest_t with
+  | Some st when not (get st).open_ ->
+      st.split_picker <- Some finish;
+      open_palette st
+  | _ -> ()
 
 (* mod+shift+k (go/search-in-page): the command-table arm only scopes an
    already-open palette; the chord must also open it when closed *)

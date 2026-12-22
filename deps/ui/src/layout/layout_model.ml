@@ -349,7 +349,11 @@ let close_leaf st leaf_id =
               match leaves root with l :: _ -> l.leaf_id | [] -> w.focus
             else w.focus
           in
-          let zoomed = if w.zoomed = leaf_id then 0 else w.zoomed in
+          let zoomed =
+            match root with
+            | Leaf _ -> 0
+            | Split _ -> if w.zoomed = leaf_id then 0 else w.zoomed
+          in
           { w with root; focus; zoomed })
 
 (* special leaf id 0 is reserved for the ephemeral empty state — it is
@@ -374,6 +378,30 @@ let focus_leaf st leaf_id =
 let toggle_zoom st leaf_id =
   map_active st (fun w ->
       { w with zoomed = (if w.zoomed = leaf_id then 0 else leaf_id) })
+
+let minimize_leaf st leaf_id =
+  map_active st (fun w ->
+      match w.root with
+      | Leaf _ -> w
+      | Split s -> (
+          match (s.a, s.b) with
+          | Leaf a, Leaf b when a.leaf_id = leaf_id ->
+              { w with zoomed = b.leaf_id; focus = b.leaf_id }
+          | Leaf a, Leaf b when b.leaf_id = leaf_id ->
+              { w with zoomed = a.leaf_id; focus = a.leaf_id }
+          | _ -> w))
+
+let restore_split st = map_active st (fun w -> { w with zoomed = 0 })
+
+let swap_panes st =
+  map_active st (fun w ->
+      match w.root with
+      | Leaf _ -> w
+      | Split s -> (
+          match (s.a, s.b) with
+          | Leaf _, Leaf _ ->
+              { w with root = Split { s with a = s.b; b = s.a } }
+          | _ -> w))
 
 let set_ratio st split_id ratio =
   let ratio = Float.max 0.1 (Float.min 0.9 ratio) in
@@ -572,6 +600,59 @@ let close_workspace st ws_id =
         else st.active_ws
       in
       { st with workspaces; active_ws }
+
+let join_workspace st ws_id =
+  if ws_id = st.active_ws then st
+  else
+    match List.find_opt (fun w -> w.ws_id = ws_id) st.workspaces with
+    | None -> st
+    | Some source -> (
+        let target = active st in
+        match (target.root, source.root) with
+        | Leaf _, Leaf right when source.floating = [] ->
+            let split_id, st = fresh st in
+            let root = Split { split_id; dir = H; ratio = 0.5; a = target.root; b = source.root } in
+            let joined = map_active st (fun w -> { w with root; focus = right.leaf_id; zoomed = 0 }) in
+            close_workspace joined ws_id
+        | _ -> st)
+
+let separate_workspace st ws_id =
+  match List.find_opt (fun w -> w.ws_id = ws_id) st.workspaces with
+  | None -> st
+  | Some source -> (
+      match source.root with
+      | Leaf _ -> st
+      | Split _ ->
+          let split_leaves = leaves source.root in
+          let parts =
+            List.mapi
+              (fun i leaf ->
+                { ws_id = (if i = 0 then source.ws_id else st.next_id + i - 1)
+                ; opener = (if i = 0 then source.opener else None)
+                ; root = Leaf leaf
+                ; focus = leaf.leaf_id
+                ; zoomed = 0
+                ; floating = (if i = 0 then source.floating else [])
+                })
+              split_leaves
+          in
+          let workspaces =
+            List.concat_map
+              (fun w -> if w.ws_id = ws_id then parts else [ w ])
+              st.workspaces
+          in
+          let active_ws =
+            if st.active_ws <> ws_id then st.active_ws
+            else
+              match List.find_opt (fun w -> w.focus = source.focus) parts with
+              | Some w -> w.ws_id
+              | None -> source.ws_id
+          in
+          { st with
+            workspaces
+          ; active_ws
+          ; next_id = st.next_id + List.length split_leaves - 1
+          })
 
 (* ---------- serialization (versioned JSON, hand-rolled) ---------- *)
 

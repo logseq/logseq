@@ -9,6 +9,11 @@ let pg s = L.Page s
 
 let focus_of st = (L.active st).L.focus
 
+let single_leaf (w : L.workspace) =
+  match w.L.root with
+  | L.Leaf leaf -> leaf
+  | L.Split _ -> invalid_arg "expected a single-leaf workspace"
+
 let () =
   let st = L.of_page (pg "p1") in
   check "initial tree is a single leaf" (L.leaf_count st = 1);
@@ -192,5 +197,72 @@ let () =
   let moved = L.reorder_workspace b b.active_ws (-1) in
   check "dragging a tab preserves its opener"
     ((L.close_workspace moved b.active_ws).active_ws = source.active_ws)
+
+let () =
+  let base = L.of_page (pg "join-left") in
+  let active_ws = base.L.active_ws in
+  let left_id = focus_of base in
+  let base = L.navigate base left_id (pg "join-left-current") in
+  let base = L.set_scroll base left_id 18. in
+  let opened = L.open_workspace base (pg "join-right") in
+  let source_ws = opened.L.active_ws in
+  let right_id = focus_of opened in
+  let opened = L.navigate opened right_id (pg "join-right-current") in
+  let opened = L.set_scroll opened right_id 42. in
+  let with_child = L.open_workspace opened (pg "join-child") in
+  let child_ws = with_child.L.active_ws in
+  let st = L.switch_workspace with_child active_ws in
+  let left = single_leaf (L.active base) and right = single_leaf (L.active opened) in
+  let join source = L.join_workspace (L.switch_workspace source active_ws) source_ws in
+  check "join requires a distinct existing single tab"
+    (L.join_workspace st active_ws = st && L.join_workspace st 999999 = st);
+  let floating = L.open_floating opened (pg "float") ~x:0. ~y:0. ~w:10. ~h:10. in
+  check "joining cannot discard a floating pane"
+    (join floating = L.switch_workspace floating active_ws);
+  let split = L.split_leaf opened right_id L.H (pg "extra") in
+  check "join rejects splits on either side"
+    (join split = L.switch_workspace split active_ws && L.join_workspace split active_ws = split);
+  let joined = join st in
+  let pair = L.active joined in
+  check "joining moves the complete right leaf into an even horizontal split"
+    (pair.ws_id = active_ws && pair.focus = right_id && L.leaves pair.root = [left; right]
+     && match pair.root with Split {dir = H; ratio = 0.5; _} -> true | _ -> false);
+  check "join removes only the source tab and clears its opener references"
+    (match joined.workspaces with
+     | [_; child] -> child.ws_id = child_ws && child.opener = None
+     | _ -> false);
+  let split_id = match pair.root with Split s -> s.split_id | _ -> assert false in
+  let resized = L.set_ratio joined split_id 0.35 in
+  let swapped = L.swap_panes resized in
+  check "swap preserves the divider, focus and both pane histories"
+    (focus_of swapped = right_id && L.all_leaves swapped = [right; left]
+     && L.swap_panes swapped = resized);
+  let minimized = L.minimize_leaf resized right_id in
+  let maximized = L.active minimized in
+  check "minimize switches focus and restore keeps the visible pane focused"
+    (maximized.zoomed = left_id && maximized.focus = left_id
+     && L.restore_split minimized = L.focus_leaf resized left_id
+     && (L.active (L.minimize_leaf resized left_id)).zoomed = right_id);
+  check "closing the hidden pane leaves an ordinary tab"
+    ((L.active (L.close_leaf_real minimized right_id)).zoomed = 0);
+  let nested = L.split_leaf resized right_id L.V (pg "nested") in
+  check "two-pane controls ignore nested splits and stale leaves"
+    (L.swap_panes nested = nested && L.minimize_leaf nested left_id = nested
+     && L.minimize_leaf resized 999999 = resized);
+  let separate layout = L.separate_workspace layout active_ws in
+  let separated = separate resized in
+  check "separate preserves both complete leaves in adjacent tabs and follows focus"
+    (match separated.workspaces with
+     | [a; b; c] ->
+         a.ws_id = active_ws && b.ws_id = separated.active_ws && c.ws_id = child_ws
+         && a.zoomed = 0 && b.zoomed = 0 && single_leaf a = left && single_leaf b = right
+     | _ -> false);
+  check "separating an inactive split keeps the active tab"
+    ((separate (L.switch_workspace minimized child_ws)).active_ws = child_ws);
+  check "separate ignores single tabs and stale workspace ids"
+    (separate separated = separated && L.separate_workspace resized 999999 = resized);
+  List.iter (fun layout ->
+    check "split state survives reload" (L.deserialize (L.serialize layout) = Some layout))
+    [joined; minimized; swapped; separated]
 
 let force = ()

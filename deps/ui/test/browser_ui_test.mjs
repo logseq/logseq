@@ -731,6 +731,168 @@ test('middle-click opens one workspace and closes it from the tab strip', () => 
   checkOpenAndClose(result, 'See Wheel fixture');
 });
 
+const splitPanes = '.ls-workspace-split .ls-pane';
+const splitDivider = '.ls-workspace-split > .lui-split-divider';
+const activePane = '.ls-pane[data-active="true"]';
+const otherPane = '.ls-pane[data-active="false"]';
+const paneAction = (pane, action) => browser('click', pane + ' [id^="pane-"][id$="-' + action + '"]');
+const paneTitle = pane => "document.querySelector('" + pane + " [id^=\"pane-\"][id$=\"-title\"]')?.textContent.trim()";
+const waitSplit = condition => browser('wait', '--fn', condition);
+const visitPage = name => {
+  evaluate(`location.hash = '#/page/${name}'`);
+  waitSplit(`document.querySelector('.ls-page-title')?.textContent.includes('${name}')`);
+};
+const workspaceAction = (name, tab = '.ls-tab-strip [data-workspace-id]') => {
+  evaluate(`document.querySelector('${tab} .lui-text').dispatchEvent(new MouseEvent('contextmenu',
+    {button: 2, bubbles: true, cancelable: true}))`);
+  browser('find', 'text', name, 'click', '--exact');
+};
+const pickSplit = name => {
+  workspaceAction('Split right');
+  browser('fill', '.cp__cmdk-search-input', name);
+  waitSplit(`document.querySelector('[data-cmdk-item][data-item-key^=node-]')?.innerText.trim().startsWith('${name}')`);
+  browser('press', 'Enter');
+  waitSplit(`${paneTitle(activePane)} === '${name}' && document.querySelectorAll('${splitPanes}').length === 2`);
+};
+
+test('split panes keep first clicks, duplicate property menus and Pages in their own pane', () => {
+  open();
+  visitPage('Property');
+  pickSplit('Task');
+  const filter = '[aria-label="Filter"]';
+  const position = pane => `document.querySelector('${pane} ${filter}')?.getBoundingClientRect().x`;
+  waitSplit(`${position(otherPane)} > 0 && document.querySelector('${otherPane}').innerText.includes('Apply template to tags')`);
+  const x = evaluate(position(otherPane));
+  browser('click', otherPane + ' ' + filter);
+  waitSplit(`${paneTitle(activePane)} === 'Property' && document.querySelector('[id^=vpsel-]') !== null`);
+  assert.ok(Math.abs(evaluate(position(activePane)) - x) < 1);
+  browser('press', 'Escape');
+  evaluate("location.hash = '#/all-pages'");
+  const rows = pane => `document.querySelector('${pane} .ls-all-pages')?.innerText.includes('#Journal')`;
+  waitSplit(rows(activePane));
+  paneAction(otherPane, 'title');
+  waitSplit(`${paneTitle(activePane)} === 'Task' && ${rows(otherPane)}`);
+  paneAction(otherPane, 'close');
+  waitSplit("document.activeElement?.id === 'main-content-container' && document.querySelector('.ls-page-title .block-control-wrap')");
+  browser('click', '.ls-page-title .block-control-wrap');
+  pickSplit('Task');
+  const key = '.property-k[id$="/extends"]';
+  waitSplit(`document.querySelectorAll('${splitPanes} ${key}').length === 2`);
+  for (const pane of [activePane, otherPane]) {
+    browser('click', pane + ' ' + key);
+    waitSplit(`[...document.querySelectorAll('.lui-popover')].some(menu => {
+      const owner = document.querySelector('${activePane} ${key}').getBoundingClientRect();
+      return menu.innerText.includes('Configure property') && Math.abs(menu.getBoundingClientRect().left - owner.left) < 20;
+    })`);
+    browser('press', 'Escape');
+  }
+  paneAction(activePane, 'close');
+  waitSplit("!document.querySelector('.ls-pane')");
+  evaluate("location.hash = '#/journals'");
+});
+
+test('split panes retain usable widths, keyboard focus and the preferred ratio', () => {
+  open();
+  const resize = width => browser('set', 'viewport', String(width), '720');
+  resize(1280);
+  const docks = evaluate(`(${measureDockGeometry.toString()})(document)`);
+  for (const dock of docks) {
+    if (!dock.closed) button(dock.left ? 'Toggle left sidebar' : 'Toggle right sidebar');
+  }
+  visitPage('Property');
+  pickSplit('Task');
+  const divider = `document.querySelector('${splitDivider}')`;
+  const width = `document.querySelector('${splitPanes}')?.getBoundingClientRect().width`;
+  waitSplit("document.querySelector('.ls-workspace-split')?.clientWidth >= 1268");
+  waitSplit(`${divider}?.getAttribute('aria-controls') === document.querySelector('${splitPanes}')?.id`);
+  evaluate(`${divider}.focus(); true`);
+  browser('press', 'End');
+  waitSplit(`${width} > 900`);
+  const preferred = evaluate(width);
+  const left = `document.querySelector('${otherPane} [id^=pscroll-]')`;
+  waitSplit(`${left}?.scrollHeight > ${left}?.clientHeight + 100`);
+  evaluate(`${left}.scrollTop = 100`);
+  try {
+    resize(760);
+    waitSplit(`[...document.querySelectorAll('${splitPanes}')].every(pane => {
+      const rect = pane.getBoundingClientRect();
+      return rect.width >= 319 && pane.querySelector('[id$="-close"]').getBoundingClientRect().right <= rect.right;
+    }) && ${width} < 430`);
+    resize(500);
+    waitSplit(`document.querySelectorAll('.ls-pane').length === 1 && ${paneTitle(activePane)} === 'Task'`);
+    paneAction(activePane, 'switch');
+    waitSplit(`${paneTitle(activePane)} === 'Property'`);
+  } finally {
+    resize(1280);
+  }
+  waitSplit(`Math.abs(${width} - ${preferred}) < 2 && document.querySelector('#main-content-container')?.scrollTop === 100`);
+  browser('dblclick', splitDivider);
+  waitSplit(`Math.abs(${width} - document.querySelectorAll('${splitPanes}')[1].getBoundingClientRect().width) < 2`);
+  evaluate(`${divider}.focus(); true`);
+  browser('press', 'Enter');
+  waitSplit("document.activeElement?.id.endsWith('-restore')");
+  browser('press', 'Enter');
+  waitSplit(`document.activeElement === ${divider}`);
+  paneAction(activePane, 'close');
+  waitSplit("!document.querySelector('.ls-pane')");
+  evaluate("location.hash = '#/journals'");
+});
+
+test('split panes keep separate visits, sizes and tabs across navigation and reload', () => {
+  open();
+  const wait = waitSplit, panes = splitPanes, divider = splitDivider;
+  const active = activePane, other = otherPane, title = paneTitle, click = paneAction;
+  const tab = '.ls-tab-strip [data-workspace-id]';
+  wait("document.querySelector('.block-add-button') !== null");
+  visitPage('Task');
+  assert.equal(evaluate("document.querySelector('#ws-split') === null"), true);
+  workspaceAction('Split right');
+  wait("document.querySelector('.cp__cmdk-search-input') !== null");
+  browser('fill', '.cp__cmdk-search-input', 'Prop');
+  browser('press', 'Escape');
+  wait("!document.querySelector('.ls-pane') && document.activeElement?.hasAttribute('data-workspace-id')");
+  pickSplit('Property');
+  wait(`${title(other)} === 'Task' && ${title(active)} === 'Property'`);
+  assert.equal(evaluate(`document.querySelectorAll('${tab}').length`), 1);
+  assert.equal(evaluate("document.querySelectorAll('#main-content-container').length"), 1);
+  click(active, 'back');
+  wait(`${title(active)} === 'Task'`);
+  click(active, 'forward');
+  wait(`${title(active)} === 'Property'`);
+  const width = `document.querySelector('${panes}')?.getBoundingClientRect().width`;
+  const before = evaluate(width);
+  evaluate(`document.querySelector('${divider}').focus(); true`);
+  browser('press', 'ArrowRight');
+  wait(`${width} > ${before} + 5`);
+  const resized = evaluate(width);
+  const main = "document.querySelector('#main-content-container')";
+  const preview = "document.querySelector('.ls-pane [id^=pscroll-]')";
+  wait(`${main}.scrollHeight > ${main}.clientHeight + 100`);
+  evaluate(`${main}.scrollTop = 100`);
+  click(other, 'title');
+  wait(`${title(active)} === 'Task' && ${title(other)} === 'Property'`);
+  wait(`${preview}?.scrollTop === 100`);
+  assert.equal(evaluate("document.querySelector('#ws-split, .ls-pane [id$=-swap]') === null"), true);
+  workspaceAction('Swap panes');
+  wait(`${title(panes + ':first-child')} === 'Property'`);
+  wait(`${preview}?.scrollTop === 100`);
+  click(active, 'minimize');
+  wait(`document.querySelectorAll('.ls-pane').length === 1 && ${title(active)} === 'Property'`);
+  wait(`${main}.scrollTop === 100`);
+  browser('reload');
+  wait(`${title(active)} === 'Property' && ${main}?.scrollTop === 100`);
+  click(active, 'restore');
+  wait(`${title(other)} === 'Task' && Math.abs(${width} - ${resized}) < 2`);
+  workspaceAction('Separate tabs');
+  wait(`document.querySelectorAll('${tab}').length === 2 && !document.querySelector('.ls-pane')`);
+  workspaceAction('Open as split', tab + '[data-tooltip="Task"]');
+  wait(`${title(active)} === 'Task' && ${title(other)} === 'Property'`);
+  click(active, 'close');
+  wait("!document.querySelector('.ls-pane') && document.querySelector('.ls-page-title')?.textContent.includes('Property')");
+  evaluate("location.hash = '#/journals'");
+  wait("document.querySelector('.block-add-button') !== null && !document.querySelector('[data-workspace-id]')");
+});
+
 test('workspace tabs follow the grab point through a reversal and drop into the previewed gap', () => {
   open();
   const tab = '.ls-tab-strip [data-workspace-id]';

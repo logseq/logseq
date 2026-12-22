@@ -28,6 +28,7 @@ val block_right_chips :
   scope:string -> uuid:S.String_set.elt -> Lui_elements.t
 val page_key : string -> string
 val title_actions :
+  ?pane_scope:string ->
   hover:bool Signal.state ->
   ?slots:Lui_elements.t list -> Model.page -> Lui_elements.t
 val page_state : Lui_ui.ui_context -> Model.page -> S.area_data Signal.state

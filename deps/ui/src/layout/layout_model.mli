@@ -82,6 +82,9 @@ val h_path_targets : id -> node -> (int * float) list
 val close_leaf_real : t -> id -> t
 val focus_leaf : t -> id -> t
 val toggle_zoom : t -> id -> t
+val minimize_leaf : t -> id -> t
+val restore_split : t -> t
+val swap_panes : t -> t
 val set_ratio : t -> id -> Float.t -> t
 val set_ratio_anim : t -> id -> Float.t -> t
 val parent_split_of_leaf : t -> id -> (split * [> `A | `B ]) option
@@ -99,5 +102,7 @@ val new_workspace : t -> t
 val switch_workspace : t -> id -> t
 val reorder_workspace : t -> id -> id -> t
 val close_workspace : t -> id -> t
+val join_workspace : t -> id -> t
+val separate_workspace : t -> id -> t
 val serialize : t -> string
 val deserialize : string -> t option

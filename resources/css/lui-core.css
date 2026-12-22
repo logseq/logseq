@@ -215,7 +215,7 @@ blockquote {
   overflow-y: auto;
 }
 
-#main-content-container {
+#main-content-container:not(.ls-pane-scroll) {
   container-type: inline-size;
   /* cljs container.css @apply sm:py-8 py-2 sm:pl-8 sm:pr-4 — flush
      horizontal padding below sm so full-bleed pages reach the edges */
@@ -666,9 +666,19 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
   cursor: col-resize;
 }
 
+.ls-pane[data-active='true'] {
+  --ls-pane-border: hsl(var(--foreground) / 0.19);
+}
+
+.ls-pane-scroll {
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+
 /* the kit divider is a 1px ::after line inside the independent resize hit area —
    widen + accent it on hover/drag so the resize affordance is
    discoverable (cljs had a visible resizer strip) */
+.ls-workspace-split > .lui-split-divider:is(:hover, :active, :focus-visible)::after,
 .cp__left-split:not(.is-collapsed) > .lui-split-divider:hover::after,
 .cp__right-split:not(.is-collapsed) > .lui-split-divider:hover::after,
 .cp__left-split:not(.is-collapsed) > .lui-split-divider:active::after,

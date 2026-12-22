@@ -1,49 +1,10 @@
-(* Tiling layout view — renders the Layout_model tree as LUI elements.
-
-   Workspace model (2026-12): panes are single documents — no tab strip
-   inside panes. Tabs exist only in the window header, where each tab is
-   a WORKSPACE owning a full tiling layout. Pane operations (split,
-   zoom, close, back/forward) live in an overlay on the focused pane.
-
-   The tree owns all geometry in the main content area:
-   - H splits render through the split element (draggable, spring motion)
-   - V splits stack as a weighted flex column
-   - the first leaf of column 0 is the MAIN leaf: its content is the
-     existing route-driven view (journals, pages, all-pages — unchanged
-     editing/navigation behavior), embedded as a parameter so this module
-     never depends on chrome
-   - other leaves render sidebar-style scoped panes
-   - the strip is the right dock: a vertical scroll of content-sized
-     cards, global across workspaces *)
+(* A header tab owns a workspace. Each split document has its own editing
+   scope and scroll container. The focused pane drives the route. *)
 
 open Lui_elements
 module L = Layout_model
 
 let t = I18n.t
-
-(* ---------- per-pane block sources ---------- *)
-
-type pane_source = {
-  repo : string;
-  blocks : Model.block list ref;
-  unregister : unit -> unit;
-}
-
-let sources : (string, pane_source) Hashtbl.t = Hashtbl.create 8
-
-let ensure_source ~scope ~repo (blocks_list : Model.block list) =
-  match Hashtbl.find_opt sources scope with
-  | Some src when src.repo = repo -> src.blocks := blocks_list
-  | _ ->
-      (match Hashtbl.find_opt sources scope with
-       | Some old -> old.unregister ()
-       | None -> ());
-      let blocks = ref blocks_list in
-      let unregister =
-        Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
-          (fun () -> if Runtime.repo () = repo then !blocks else [])
-      in
-      Hashtbl.replace sources scope { repo; blocks; unregister }
 
 (* ---------- payload labels ---------- *)
 
@@ -242,10 +203,31 @@ let plugin_pane_renderer :
     box ~key ~grow:1. ~padding:16
       [ text ~value:("Plugin pane: " ^ id) [] ])
 
-let pane_body _st (leaf : L.leaf) =
+let pane_heading st id (it : Sidebar_state.item) page =
+  let pane_scope = Sidebar_state.item_scope it in
+  let editing (m : Model.t) layout =
+    m.editing_title && Layout_state.main_leaf_id layout = id in
+  column ~margin_top:24 ~margin_bottom:8
+    [ reactive ~equal:(fun (a, l) (b, r) -> editing a l = editing b r)
+        (fun m layout ->
+          Page.page_title_el ~pane_scope { m with Model.editing_title = editing m layout } page)
+        (Runtime.model_signal ()) (Signal.value st.Layout_state.layout) ]
+
+let pane_body st (leaf : L.leaf) =
   let scope = pane_scope leaf.leaf_id in
   let key = Printf.sprintf "pb-%d" leaf.leaf_id in
+  let scroller ?(all_pages = false) children =
+    scroll ~key ~orientation:`vertical ~grow:1. ~min_height:0 ~min_width:0
+      ~style_class:"scrollbar-spacing ls-pane-scroll"
+      ~accessibility_identifier:(reactive
+        (fun layout -> Layout_state.scroller_dom_id layout leaf.leaf_id)
+        (Signal.value st.Layout_state.layout))
+      ~data_attrs:["data-all-pages", string_of_bool all_pages; "tabindex", "-1"] children in
   match leaf.L.payload with
+  | L.Screen All_pages ->
+      scroller ~all_pages:true
+        [ column ~style_class:"ls-all-pages" ~grow:1. ~min_width:0 ~padding:16
+            [ Views_view.view ~kind:Views_state.KAllPages ~owner:(Wire.String "$$$views") ] ]
   | L.Plugin (id, scene) ->
       (* the renderer is platform-specific: web installs the sandboxed
          iframe island at startup; native shows the placeholder until
@@ -293,12 +275,9 @@ let pane_body _st (leaf : L.leaf) =
   | _ -> (
       match Pane_items.find_item leaf.leaf_id with
       | Some it ->
-          scroll ~key ~orientation:`vertical ~grow:1. ~min_height:0 ~min_width:0
-            ~style_class:"scrollbar-spacing"
-            ~accessibility_identifier:(Printf.sprintf "pscroll-%d" leaf.leaf_id)
-            ~data_attrs:[ ("style", "overscroll-behavior:contain") ]
+          scroller
             [ column ~key:(key ^ "-doc") ~grow:1.
-                [ (if it.Sidebar_state.title = "" then box ~key:(key ^ "-nt") ~height:0 ~display:`none []
+                [ (if it.Sidebar_state.title = "" || Option.is_some it.page then box ~key:(key ^ "-nt") ~height:0 ~display:`none []
                    else
                      text ~key:(key ^ "-doct") ~value:it.Sidebar_state.title
                        ~font_size:"24px" ~font_weight:600
@@ -329,9 +308,15 @@ let pane_body _st (leaf : L.leaf) =
                                Logseq_el.own ctx
                                  (Signal.constant ctx.Lui_ui.ui_scheduler [])
                          in
-                         Right_sidebar_view.item_body ?search ~blocks sst 0 it)
+                         let heading = Option.map (pane_heading st leaf.leaf_id it) it.page in
+                         Right_sidebar_view.item_body ?search ?heading ~blocks sst (-leaf.leaf_id) it)
                    | None -> blocks_body ~key:(key ^ "-bd") scope it) ] ]
-      | None -> box ~key ~grow:1. [])
+      | None ->
+          column ~key ~grow:1. ~cross:`center ~main:`center
+            [ (if Pane_items.is_loading leaf.leaf_id then spinner []
+               else Ui_components.button ~variant:`ghost
+                   ~text:(payload_title None leaf.payload)
+                   ~on_press:(fun _ -> Layout_state.focus st leaf.leaf_id) []) ])
 
 (* strip-mode pane card: compact header + content-sized body, capped at
    80% of the viewport height *)
@@ -367,85 +352,123 @@ let strip_card st (leaf : L.leaf) ~viewport_h =
        ; column ~key:(key ^ "-bd") ~grow:1. ~min_height:0
            [ pane_body st leaf ] ])
 
-(* ---------- focused-pane overlay ---------- *)
+(* ---------- split workspace ---------- *)
 
-(* back/forward controls float over the focused pane's top-right corner —
-   panes carry no permanent chrome *)
-let pane_overlay st (leaf : L.leaf) =
-  row ~key:(Printf.sprintf "ov-%d" leaf.leaf_id) ~gap:2 ~cross:`center
-    ~padding_horizontal:4 ~padding_vertical:2 ~corner_radius:6
-    ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
-    ~border_width:1 ~border_color:"var(--ls-border-color, hsl(var(--border)))"
-    [ Ui_components.icon_button ~key:"ov-back" ~variant:`ghost ~size:`icon
-        ~width:20 ~height:20 ~padding:2 ~corner_radius:4
-        ~label:(t "ui/back") ~icon:(`app "arrow-left")
-        ~foreground:
-          (if leaf.L.back <> [] then "hsl(var(--foreground))"
-           else "hsl(var(--muted-foreground))")
-        ~on_press:(fun _ ->
-          if leaf.L.back <> [] then Layout_state.go_back st leaf.leaf_id) []
-    ; Ui_components.icon_button ~key:"ov-fwd" ~variant:`ghost ~size:`icon
-        ~width:20 ~height:20 ~padding:2 ~corner_radius:4
-        ~label:(t "ui/forward") ~icon:(`app "arrow-right")
-        ~foreground:
-          (if leaf.L.fwd <> [] then "hsl(var(--foreground))"
-           else "hsl(var(--muted-foreground))")
-        ~on_press:(fun _ ->
-          if leaf.L.fwd <> [] then Layout_state.go_fwd st leaf.leaf_id) []
- ]
+let pane_header st ~active ~paired ~minimized ~compact (leaf : L.leaf) =
+  let id = leaf.leaf_id in
+  let title = payload_title (Pane_items.find_item id) leaf.payload in
+  let control ?(disabled = false) key label name action =
+    Ui_components.icon_button ~key ~variant:`ghost ~size:`icon
+      ~accessibility_identifier:(Printf.sprintf "pane-%d-%s" id key)
+      ~width:24 ~height:24 ~min_width:24 ~min_height:24 ~padding:4 ~corner_radius:6
+      ~label ~tooltip:label ~icon:(`app name) ~disabled
+      ~on_press:(fun _ -> action ()) []
+  in
+  row ~key:"pane-header" ~height:34 ~min_height:34 ~gap:2 ~padding_horizontal:6
+    ~cross:`center ~opacity:(if active then 1. else 0.65)
+    [ control ~disabled:(leaf.back = []) "back" (t "ui/back") "arrow-left"
+        (fun () -> Layout_state.go_back st id)
+    ; control ~disabled:(leaf.fwd = []) "forward" (t "ui/forward") "arrow-right"
+        (fun () -> Layout_state.go_fwd st id)
+    ; Ui_components.button ~key:"title" ~text:"" ~variant:`ghost ~grow:1. ~min_width:0
+        ~accessibility_identifier:(Printf.sprintf "pane-%d-title" id)
+        ~height:26 ~padding:2 ~label:title ~tooltip:title
+        ~on_press:(fun _ -> Layout_state.focus st id)
+        [ text ~value:title ~font_size:"0.75rem" ~font_weight:500 ~min_width:0
+            ~truncate:true ~white_space:`nowrap ~text_overflow:`ellipsis [] ]
+    ; (if not paired then Logseq_el.nothing
+       else if compact && not minimized then
+         let other = List.find (fun (other : L.leaf) -> other.leaf_id <> id)
+             (L.all_leaves (Runtime.signal_get st.Layout_state.layout)) in
+         let label = payload_title (Pane_items.find_item other.leaf_id) other.payload in
+         Ui_components.button ~key:"switch" ~variant:`ghost ~text:""
+           ~accessibility_identifier:(Printf.sprintf "pane-%d-switch" id)
+           ~label:(t "ui/switch-pane") ~tooltip:label ~grow:1. ~min_width:0 ~height:26 ~padding:2
+           ~on_press:(fun _ -> Layout_state.switch_pane st)
+           [ text ~value:label ~font_size:"0.75rem" ~min_width:0
+               ~truncate:true ~white_space:`nowrap ~text_overflow:`ellipsis [] ]
+       else if minimized then
+         control "restore" (t "ui/restore-pane") "layout-columns"
+           (fun () -> Layout_state.restore_split st)
+       else
+         control "minimize" (t "ui/minimize-pane") "minus"
+           (fun () -> Layout_state.minimize_leaf st id))
+    ; control "close" (t "ui/close-pane") "x" (fun () -> Layout_state.close_leaf st id)
+    ]
 
-(* ---------- recursive tree rendering ---------- *)
+let min_pane = 320
+let split_gap = 6
+let workspace_inset = 6
 
-let split_motion : Lui_elements.split_motion =
-  { duration_ms = 280; easing = `spring; origin = None }
-
-let rec render_node st ~main_leaf_id ~main_content node : t =
-  match node with
-  | L.Leaf leaf -> leaf_view st leaf ~is_main:(leaf.L.leaf_id = main_leaf_id) ~main_content
-  | L.Split s -> (
-      match s.dir with
-      | L.H ->
-          split ~key:(Printf.sprintf "sp-%d" s.split_id) ~grow:1. ~min_height:0
-            ~gap:6 ~resize_handle_width:14 ~resize_handle_offset:0.5
-            ~sizing:(Fraction s.ratio) ~motion:split_motion
-            ~on_resize:(fun ratio -> Layout_state.set_ratio st s.split_id ratio)
-            (render_node st ~main_leaf_id ~main_content s.L.a)
-            (render_node st ~main_leaf_id ~main_content s.L.b)
-      | L.V ->
-          column ~key:(Printf.sprintf "vsp-%d" s.split_id) ~grow:1. ~min_height:0
-            [ column ~key:"va" ~grow:s.ratio ~min_height:0
-                [ render_node st ~main_leaf_id ~main_content s.L.a ]
-            ; column ~key:"vb" ~grow:(1. -. s.ratio) ~min_height:0
-                [ render_node st ~main_leaf_id ~main_content s.L.b ]
-            ])
-
-and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
-  let key = Printf.sprintf "leaf-%d" leaf.leaf_id in
+let pane_view st ~main_content ~paired ~minimized ~compact (leaf : L.leaf) =
+  let id = leaf.leaf_id in
+  let key = Printf.sprintf "leaf-%d" id in
+  let layout = Signal.value st.Layout_state.layout in
+  let active l = id = Layout_state.main_leaf_id l in
+  let header =
+    let equal (a, gen) (b, gen') =
+      gen = gen' && active a = active b &&
+      match L.find_leaf_in a id, L.find_leaf_in b id with
+      | Some a, Some b -> a.payload = b.payload && a.back == b.back && a.fwd == b.fwd
+      | _ -> false in
+    reactive ~equal (fun l _gen ->
+      match L.find_leaf_in l id with
+      | Some leaf -> pane_header st ~active:(active l) ~paired ~minimized ~compact leaf
+      | None -> Logseq_el.nothing)
+      layout (Signal.value st.gen) in
+  (* A focus change must keep the control under the pointer mounted until click.
+     Only route-only screens need to exchange the main renderer on activation. *)
+  let content = Lui_elements.scoped (fun ctx ->
+    let source = Pane_items.document ctx st id in
+    reactive ~equal:Pane_items.same_document
+      (function
+        | None -> Logseq_el.nothing
+        | Some Pane_items.Route -> main_content
+        | Some Pane_items.Loading -> column ~grow:1. ~cross:`center ~main:`center [spinner []]
+        | Some (Pane_items.Pane (leaf, _)) -> pane_body st leaf)
+      source) in
   Ui_components.with_props
     [ Ui_components.Prop.overflow `hidden
     ; Ui_components.Prop.shadow "0 1px 3px rgb(0 0 0 / 0.06)" ]
-    (column ~key ~grow:1. ~min_height:0 ~min_width:0
-       ~style_class:"ls-pane"
-       ~accessibility_identifier:key
+    (column ~key ~min_height:0 ~min_width:(if compact then 0 else min_pane) ~grow:1.
+       ~style_class:"ls-pane" ~accessibility_identifier:key
        ~corner_radius:10 ~border_width:1
-       ~border_color:"var(--ls-border-color, hsl(var(--border)))"
+       ~border_color:"var(--ls-pane-border, hsl(var(--border)))"
        ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
-       ~on_pointer_down:(fun _ -> Layout_state.focus st leaf.leaf_id)
-       ~data_attrs:[ ("data-leaf-id", string_of_int leaf.leaf_id) ]
-       [ Ui_components.with_props [ Ui_components.Prop.position `relative ]
-           (box ~key:(key ^ "-body") ~grow:1. ~min_height:0
-              [ (if is_main then main_content else pane_body st leaf) ])
-       ; reactive
-           (fun l ->
-             let w = L.active l in
-             if w.L.focus = leaf.leaf_id then
-               Ui_components.with_props
-                 [ Ui_components.Prop.position `absolute
-                 ; Ui_components.Prop.inset_top 6.
-                 ; Ui_components.Prop.inset_right 10. ]
-                 (box ~key:(key ^ "-ovw") [ pane_overlay st leaf ])
-             else box ~key:(key ^ "-ovw-off") ~width:0 ~height:0 [])
-           (Signal.value st.Layout_state.layout) ])
+       ~data_attrs:(reactive (fun l ->
+         ["data-leaf-id", string_of_int id; "data-active", string_of_bool (active l)]) layout)
+       [ header
+       ; column ~key:"document" ~grow:1. ~min_height:0 ~min_width:0
+           ~on_pointer_down:(fun (d : pointer_detail) -> if d.button = 0 then Layout_state.focus st id)
+           ~on_focus_within:(fun focused -> if focused then Layout_state.focus st id)
+           [content] ])
+
+let rec render_node st ~width ~pane node : t =
+  match node with
+  | L.Leaf leaf -> pane leaf
+  | L.Split s ->
+      let render = render_node st ~width ~pane in
+      match s.dir with
+      | L.H ->
+          let rec ratio = function
+            | L.Leaf _ -> None
+            | L.Split sp when sp.split_id = s.split_id -> Some sp.ratio
+            | L.Split sp -> (match ratio sp.a with None -> ratio sp.b | r -> r) in
+          let sizing layout width =
+            let preferred = Option.value (ratio (L.active layout).root) ~default:s.ratio in
+            let limit = float_of_int min_pane /. float_of_int (max (2 * min_pane) (width - split_gap)) in
+            Fraction (Float.max limit (Float.min (1. -. limit) preferred)) in
+          split ~key:(Printf.sprintf "sp-%d" s.split_id) ~grow:1. ~min_height:0
+            ~gap:split_gap ~resize_handle_width:12 ~resize_handle_offset:0.5
+            ~label:(t "ui/resize-panes") ~style_class:"ls-workspace-split"
+            ~sizing:(reactive sizing (Signal.value st.Layout_state.layout) width)
+            ~on_appear:(fun () -> Layout_state.identify_divider st)
+            ~on_resize:(fun ratio -> Layout_state.set_ratio st s.split_id ratio)
+            (render s.a) (render s.b)
+      | L.V ->
+          column ~key:(Printf.sprintf "vsp-%d" s.split_id) ~grow:1. ~min_height:0
+            [ column ~key:"va" ~grow:s.ratio ~min_height:0 [ render s.a ]
+            ; column ~key:"vb" ~grow:(1. -. s.ratio) ~min_height:0 [ render s.b ] ]
 
 (* ---------- header workspace tabs ---------- *)
 
@@ -560,15 +583,38 @@ let hover_opacity context hover =
   if Ui_services.env_css_animations () then Logseq_el.own context (Signal.map target hover)
   else Ui_effect.transition_progress context ~duration_ms:140 ~target hover
 
-let workspace_title (w : L.workspace) =
-  match L.leaves w.root with
-  | l :: _ -> payload_title (Pane_items.find_item l.leaf_id) l.payload
-  | [] -> {js|…|js}
+let leaf_title (leaf : L.leaf) =
+  payload_title (Pane_items.find_item leaf.leaf_id) leaf.payload
+
+let is_split (w : L.workspace) =
+  match w.root with L.Split _ -> true | L.Leaf _ -> false
+
+let workspace_label (w : L.workspace) =
+  String.concat " / " (List.map leaf_title (L.leaves w.root))
+
+let open_workspace_menu st ws_id =
+  let layout = Runtime.signal_get st.Layout_state.layout in
+  let active = ws_id = layout.L.active_ws in
+  let item key action = Views_popup.MItem (t key, action) in
+  let actions = match List.find_opt (fun (w : L.workspace) -> w.ws_id = ws_id) layout.workspaces with
+    | Some w when is_split w ->
+        let separate = item "ui/separate-tabs" (fun () -> Layout_state.separate_workspace st ws_id) in
+        if active && L.leaf_count layout = 2 then
+          [item "ui/swap-panes" (fun () -> Layout_state.swap_panes st); separate]
+        else [separate]
+    | Some w when Layout_state.can_split w && Layout_state.can_split (L.active layout) ->
+        if active then [item "ui/split-right" (fun () -> Layout_state.split_right st)]
+        else [item "ui/open-as-split" (fun () -> Layout_state.join_workspace st ws_id)]
+    | _ -> [] in
+  match Ui_services.dom_by_id (Printf.sprintf "ws-%d" ws_id), actions with
+  | Some anchor, _ :: _ -> Views_popup.show_menu ~anchor actions
+  | _ -> ()
 
 let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
     ~window ~gestures index =
   let key = Printf.sprintf "ws-%d" w.ws_id in
-  let title = workspace_title w in
+  let label = workspace_label w in
+  let paired = is_split w in
   Lui_elements.scoped (fun context ->
     let hover = Logseq_el.own context
       (Signal.map (( = ) (Some w.ws_id)) (Signal.value hovered_tab)) in
@@ -598,7 +644,8 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
          ~border_width:1
          ~border_color:"hsl(var(--foreground) / 0.09)"
          ~max_width:window.limit ~shrink:0. ~min_width:48
-         ~data_attrs:["data-tooltip", title; "data-workspace-id", string_of_int w.ws_id]
+         ~data_attrs:["data-tooltip", label; "data-workspace-id", string_of_int w.ws_id;
+                      "tabindex", "-1"; "aria-current", (if active then "page" else "false")]
          ~background:(if active then surface else "transparent")
          ~on_pointer_enter:(fun _ -> Signal.set hovered_tab (Some w.ws_id))
          ~on_pointer_leave:(fun _ ->
@@ -610,6 +657,7 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
               never complete *)
            Ui_components.with_props [Ui_components.Prop.position `relative]
            (row ~key:"drag" ~grow:1. ~cross:`center ~min_width:0
+             ~gap:(if paired then 4 else 0)
              ~pointer_capture:true
              ~on_pointer_down:(fun (d : pointer_detail) ->
                if d.button = 0 then begin
@@ -622,7 +670,11 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
              ~on_pointer_up:(fun (d : pointer_detail) ->
                if d.button = 0 then gestures.drop w.ws_id d.x)
              ~on_pointer_cancel:(fun _ -> gestures.cancel ())
-             [ text ~key:"t" ~value:(truncate_title title)
+             [ (if not paired then Logseq_el.nothing else
+                  icon ~key:"pair" ~name:(`app "columns-2") ~point_size:12
+                    ~foreground:"hsl(var(--muted-foreground))" [])
+             ; text ~key:"t" ~value:(truncate_title label) ~grow:1.
+                 ~on_context_menu:(fun _ -> open_workspace_menu st w.ws_id)
                  ~font_size:"0.75rem" ~line_height:"1.125rem" ~white_space:`nowrap
                  ~truncate:true ~min_width:0 ~text_overflow:`ellipsis
                  ~transition:"color 180ms ease-out"
@@ -662,7 +714,7 @@ let workspace_menu st layout dismiss =
   let row_height = 32 in
   let item (w : L.workspace) =
     let key = Printf.sprintf "ws-item-%d" w.ws_id in
-    let title = workspace_title w in
+    let title = workspace_label w in
     Ui_components.menu_item ~key ~accessibility_identifier:key ~text:title
       ~selection_placement:`leading ~checked:(w.ws_id = layout.L.active_ws)
       ~style_class:"ui__dropdown-menu-item" ~height:row_height
@@ -694,7 +746,7 @@ let tab_window (layout : L.t) width previous =
         let available = room - (if overflow then 2 else 1) * control in
         let count = min total (max 0 (available / minimum)) in
         let limit = if count = 0 then 180 else min 180 (available / count - tab_gap) in
-        count, limit, overflow && room >= control, available >= 0 in
+        count, limit, overflow && room >= 2 * control, available >= 0 in
   (* Move the window only as far as needed to reveal the active tab. *)
   let first = min (total - count) (max (active - count + 1) (min active previous)) in
   { first; visible = List.take count (List.drop first layout.workspaces);
@@ -744,44 +796,78 @@ let main_tab_strip ms : t =
       ~grow:1. ~width:0 ~on_frame:gestures.measure ~style_class:"ls-tab-strip"
       [ reactive (fun (layout, window) _gen on_journals ->
           let closable = List.length layout.L.workspaces > 1 in
-          if on_journals && not closable then Logseq_el.nothing else
-          let tab index (w : L.workspace) =
-            workspace_tab st w ~gestures ~window index
-              ~closable ~hovered_tab ~active:(w.ws_id = layout.active_ws) in
+          let active = L.active layout in
+          let solitary_journals =
+            on_journals && not closable && Layout_state.can_split active in
+          let items =
+            if solitary_journals then []
+            else
+              let tab index (w : L.workspace) =
+                workspace_tab st w ~gestures ~window index
+                  ~closable ~hovered_tab ~active:(w.ws_id = layout.active_ws) in
+              List.mapi tab window.visible
+              @ (if window.show_new then [new_tab ()] else [])
+              @ (if window.show_more then more layout else [])
+          in
           row ~key:"ws-items" ~cross:`center ~gap:tab_gap ~padding_horizontal:strip_padding ~min_width:0
-            (List.mapi tab window.visible
-             @ (if window.show_new then [new_tab ()] else [])
-             @ (if window.show_more then more layout else [])))
+            items)
           window (Signal.value st.Layout_state.gen) journals ])
 
-(* public entry: render the whole tiling area. [main_content] is the
-   route-driven view chrome already builds; it is embedded as the main
-   leaf's content. *)
-let render st ~main_content : t =
-  reactive
-    (fun (layout : L.t) _gen ->
-      let w = L.active layout in
-      let cols = L.columns layout in
-      let main_leaf_id =
-        match cols with
-        | (l :: _) :: _ -> l.L.leaf_id
-        | _ -> -1
-      in
-      let root =
-        (* zoomed leaf fills the tiling area alone; a stale zoom id (leaf
-           since closed) falls back to the normal tree *)
-        if w.L.zoomed <> 0 then
-          match L.find_leaf_in layout w.zoomed with
-          | Some leaf -> L.Leaf leaf
-          | None -> w.L.root
-        else w.L.root
-      in
-      Ui_components.with_props [ Ui_components.Prop.position `relative ]
-        (column ~key:"tiling-root" ~grow:1. ~min_height:0 ~padding:8
-           ~background:"var(--lx-tiling-canvas, var(--lx-gray-03, var(--ls-secondary-background-color)))"
-           [ render_node st ~main_leaf_id ~main_content root ] ))
-    (Signal.value st.Layout_state.layout)
-    (Signal.value st.Layout_state.gen)
+(* Ignore transient geometry and scroll updates. Replacing the tree mid-drag
+   would detach the divider holding pointer capture. *)
+let rec same_tree a b =
+  match a, b with
+  | L.Leaf a, L.Leaf b -> a.leaf_id = b.leaf_id
+  | L.Split a, L.Split b ->
+      a.split_id = b.split_id && same_tree a.a b.a && same_tree a.b b.b
+  | _ -> false
+
+let render ms ~main_content : t =
+  let st = Layout_state.ensure ms in
+  Pane_items.init st;
+  let layout = Signal.value st.Layout_state.layout in
+  let equal l l' =
+    let w = L.active l and w' = L.active l' in
+    match w.root, w'.root with
+    | L.Leaf _, L.Leaf _ -> true
+    | _ -> same_tree w.root w'.root in
+  reactive ~equal
+    (fun l ->
+      match (L.active l).root with
+      | L.Leaf _ -> main_content
+      | L.Split _ ->
+          Lui_elements.scoped (fun ctx ->
+            let width = Signal.state ctx.Lui_ui.ui_scheduler 0 in
+            let compact w = w > 0 && w < (2 * min_pane + split_gap) in
+            let measure (frame : frame) =
+              let previous = Signal.get_state width in
+              let next = int_of_float frame.width - 2 * workspace_inset in
+              if next > 0 && previous <> next then begin
+                let remount = previous > 0 && compact previous <> compact next in
+                if remount then Layout_state.capture_scrolls st;
+                Signal.set width next;
+                if remount then Layout_state.restore_scrolls st
+              end in
+            Layout_state.bind_divider ~scope:ctx.ui_scope st;
+            let mode l w =
+              let ws = L.active l in
+              let small = compact w && L.leaf_count l = 2 in
+              small, ws.zoomed, (if small then ws.focus else 0) in
+            column ~key:"tiling-root" ~grow:1. ~min_width:0 ~min_height:0 ~padding:workspace_inset
+              ~on_frame:measure ~background:"var(--ls-secondary-background-color)"
+              [ reactive ~equal:(fun (a, wa) (b, wb) -> mode a wa = mode b wb)
+                  (fun layout w ->
+                    let ws = L.active layout in
+                    let paired = L.leaf_count layout = 2 in
+                    let compact = compact w && paired in
+                    let minimized = ws.zoomed <> 0 in
+                    let root = if minimized || compact then
+                        L.Leaf (Option.get (L.find_leaf_in layout (Layout_state.main_leaf_id layout)))
+                      else ws.root in
+                    let pane = pane_view st ~main_content ~paired ~minimized ~compact in
+                    render_node st ~width:(Signal.value width) ~pane root)
+                  layout (Signal.value width) ]))
+    layout
 
 (* the strip dock content — chrome mounts this inside the right dock.
    Leaves render newest-first, matching the legacy right sidebar's

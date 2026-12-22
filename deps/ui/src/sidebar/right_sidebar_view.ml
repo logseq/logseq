@@ -686,7 +686,7 @@ let object_tabs_host (it : Sidebar_state.item) =
       [ Page.object_tabs_el ~key_prefix:("tabs-" ^ it.key) page ]
   | _ -> []
 
-let item_body ?search ~blocks st idx (it : Sidebar_state.item) =
+let item_body ?search ?heading ~blocks st idx (it : Sidebar_state.item) =
   let n = string_of_int idx in
   let scope = Sidebar_state.item_scope it in
   let flags (rows : Model.block list) =
@@ -740,14 +740,14 @@ let item_body ?search ~blocks st idx (it : Sidebar_state.item) =
       (column ~key:("wrap-" ^ it.key) ~grow:1.
         (* The ordinary block preview has an extra top margin on its page wrapper. *)
         ~margin_top:(if it.kind = "block" then 8 else 0)
-        ~margin_horizontal:12 ~margin_bottom:20
+        ~margin_horizontal:(if Option.is_some heading then 32 else 12) ~margin_bottom:20
         ~style_class:"page cp__page-inner-wrap"
         [ Ui_components.with_props
             [ Ui_components.Prop.position `relative
             ; Ui_components.Prop.padding_bottom 64 ]
             (column ~key:("inner-" ^ it.key) ~gap:16
                ~style_class:"page-inner"
-            (sidebar_props_row st it
+            ((match heading with Some title -> [title] | None -> sidebar_props_row st it)
              @ object_tabs_host it
              @ (if it.kind = "block-ref" then [breadcrumb it.breadcrumb] else [])
              @ [ box ~key:("pbi-" ^ it.key)
