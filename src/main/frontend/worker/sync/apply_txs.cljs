@@ -132,9 +132,6 @@
   {:normalized-tx-data (normalize-tx-data db-after db-before tx-data)
    :reversed-datoms (reverse-tx-data db-before db-after tx-data)})
 
-(defn- auth-headers []
-  (sync-auth/auth-headers (worker-state/get-id-token)))
-
 (defn- send! [ws message]
   (sync-transport/send! sync-transport/coerce-ws-client-message ws message))
 
@@ -229,7 +226,6 @@
     :title title
     :aes-key aes-key
     :http-base (sync-auth/http-base-url @worker-state/*db-sync-config)
-    :auth-headers (auth-headers)
     :fail-fast-f fail-fast
     :encrypt-text-value-f sync-crypt/<encrypt-text-value}))
 
@@ -248,7 +244,6 @@
                                :obj obj
                                :aes-key aes-key
                                :http-base (sync-auth/http-base-url @worker-state/*db-sync-config)
-                               :auth-headers (auth-headers)
                                :fail-fast-f fail-fast
                                :decrypt-text-value-f sync-crypt/<decrypt-text-value})))
           :get-conn-f worker-state/get-datascript-conn
