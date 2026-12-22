@@ -5131,6 +5131,18 @@ let test_scoped_keyboard_selection () =
   Fun.protect ~finally:(fun () ->
     model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources)
     (fun () ->
+      let journal uuid blocks = { (page blocks) with Model.page_uuid = Some uuid } in
+      model_stub := { Model.initial with route = Model.Journals; journals =
+        [journal "today" [block "a" "First"]; journal "empty" [];
+         journal "older" [block "b" "Last"]] };
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      A.select_single_in ~scope:"main" "a";
+      List.iter (fun (up, blocks, footer) ->
+        A.move_selection_focus up;
+        check "Vertical navigation stops at the empty journal in both directions"
+          (A.selected_uuids () = blocks && (S.value ()).selected_footer = footer))
+        [false, [], Some "empty"; false, ["b"], None;
+         true, [], Some "empty"; true, ["a"], None];
       let scope = "keyboard-sidebar" in
       let tree = [block ~children:[block "c1" "First child"; block "c2" "Last child"]
           "parent" "Parent"; block "sibling" "Next sibling"] in

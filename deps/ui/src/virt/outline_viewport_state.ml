@@ -370,13 +370,21 @@ let install_editor_scroller () =
           | Some (target, scope) when target = uuid -> scope
           | _ -> S.interaction_scope () in
         let context = Runtime.model () in
+        let footer = (S.value ()).selected_footer = Some uuid in
         let mapped = List.find_map (fun (_, state) ->
           let snapshot = Signal.get state.model in
           if not !(state.alive) || snapshot.Model.repo <> context.Model.repo
             || snapshot.route <> context.route || snapshot.context_revision <> context.context_revision
-          then None else Option.map (fun key -> state, key)
-            (key_for_editor (Signal.get state.projection)
-              (Signal.get (Signal.value state.mounted_editor)) ~scope ~uuid)) !applications in
+          then None else
+            let projection = Signal.get state.projection in
+            let key =
+              if footer then
+                List.find_map (fun (section : Outliner_projection.projected_section) ->
+                  if section.section.scope = scope && section.section.page.page_uuid = Some uuid
+                  then Some section.footer_key else None) projection.sections
+              else key_for_editor projection
+                (Signal.get (Signal.value state.mounted_editor)) ~scope ~uuid in
+            Option.map (fun key -> state, key) key) !applications in
         match mapped with
         | None -> previous uuid
         | Some (state, key) ->
@@ -389,7 +397,8 @@ let install_editor_scroller () =
                     || (scope = "main" && element.attr "data-cid" = None) in
                   let row_key = Option.bind (element.closest "[data-projection-key]")
                     (fun row -> row.Ui_services.attr "data-projection-key") in
-                  if element.attr "data-blockid" = Some uuid && same_scope
+                  let identity = if footer then "data-parentblockid" else "data-blockid" in
+                  if element.attr identity = Some uuid && same_scope
                     && row_key = Some key && element.connected () then
                     let endpoint =
                       if S.is_selected uuid then
