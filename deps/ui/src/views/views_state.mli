@@ -286,6 +286,11 @@ val persist_display_type :
 val persist_group_desc : inst -> bool -> unit
 val persist_group_sort_by_ident :
   inst -> string option -> (unit -> unit) -> unit
+type view_placement = First | After of string
+val move_view :
+  Views_wire.view_ent list ->
+  uuid:string ->
+  to_index:int -> (Views_wire.view_ent list * view_placement) option
 type ops = {
   o_refresh : inst -> unit;
   o_select_view : inst -> Views_wire.view_ent -> unit;
@@ -296,7 +301,8 @@ type ops = {
      previous:vstate -> vstate -> (unit -> unit) -> unit) ->
     unit;
   o_refresh_src : inst -> string -> unit;
-  o_create_view : inst -> unit;
+  o_create_view : inst -> on_created:(Views_wire.view_ent -> unit) -> unit;
+  o_move_view : inst -> string -> int -> unit;
   o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t;
   o_export : inst -> unit;
   o_add_object : ?title:string -> inst -> unit;

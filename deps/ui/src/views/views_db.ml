@@ -406,6 +406,19 @@ let save_block_title uuid title f =
 let delete_blocks uuids f =
   apply_ops [ Outliner_ops.delete_blocks uuids ] f
 
+type block_destination = Top_of of string | After_block of string
+
+(* One view block, moved to the top of a page or right after another
+   block. A refused or failed write calls [on_error]. *)
+let move_view_block uuid destination ~on_error =
+  let op = match destination with
+    | Top_of page -> Outliner_ops.move_blocks_top [ uuid ] page
+    | After_block target -> Outliner_ops.move_blocks [ uuid ] target ~sibling:true in
+  (let* result = Outliner_ops.apply_result [ op ] in
+   if result = None then on_error ();
+   Js.Promise.resolve ())
+  |> catch_write ~on_error |> ignore
+
 let delete_page uuid f =
   apply_ops
     [ Outliner_ops.op "delete-page" [ W.Uuid uuid; W.Map [] ] ]

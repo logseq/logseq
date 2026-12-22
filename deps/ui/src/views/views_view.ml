@@ -1424,6 +1424,24 @@ let create_view ~title ~uuid inst ~after =
           | None -> ())
     | None -> ())
 
+(* Reorder a strip. The tabs take the new order at once; the move-blocks
+   write then republishes the catalog in the same order, so the resource
+   refresh changes nothing on screen. Selection is by view uuid, so the
+   current view stays current wherever it moves. A failed write reloads
+   the catalog from the graph, putting the tabs back. *)
+let move_view inst uuid to_index =
+  match V.move_view (V.get inst).V.views ~uuid ~to_index with
+  | None -> ()
+  | Some (order, placement) ->
+      let reload () = load_views inst ~on_done:(fun () -> refresh inst) in
+      V.update inst (fun s -> { s with V.views = order });
+      match placement with
+      | V.After target -> Db.move_view_block uuid (Db.After_block target) ~on_error:reload
+      | V.First ->
+          views_page_uuid ~on_error:reload (function
+            | Some page -> Db.move_view_block uuid (Db.Top_of page) ~on_error:reload
+            | None -> invalid_arg "Missing views page for an existing view")
+
 (* auto-create the default "All" view (cljs create-view! auto-triggered?);
    when the owner or $$$views page cannot be resolved the view settles
    into its empty state instead of staying on Loading *)
@@ -1782,14 +1800,15 @@ let install_ops () =
           inst.V.pending_query_source := Some src;
           run_query inst)
     ; o_create_view =
-        (fun inst ->
+        (fun inst ~on_created ->
           let uuid = Ui_services.env_random_uuid () in
           create_view ~title:"" ~uuid inst ~after:(fun () ->
               match
                 List.find_opt (fun v -> v.Wr.vu = uuid) (V.get inst).V.views
               with
-              | Some v -> select_view inst v
+              | Some v -> select_view inst v; on_created v
               | None -> refresh inst))
+    ; o_move_view = move_view
     ; o_rename_box = rename_editor_box
     ; o_export = export_edn
     ; o_add_object = add_new_object
@@ -2019,7 +2038,7 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
            | V.KLinkedRefs, Some prepared when prepared.state.V.view_uuid <> "" ->
                Views_head.load_ref_filters inst;
                kick_page_extras inst
-           | V.KUnlinkedRefs, Some {create_on_mount=true; _} -> (V.ops ()).V.o_create_view inst
+           | V.KUnlinkedRefs, Some {create_on_mount=true; _} -> (V.ops ()).V.o_create_view inst ~on_created:ignore
            | _, Some _ -> ()
            | _, None ->
                load_views inst ~on_done:(fun () ->

@@ -70,6 +70,9 @@ val set_gallery_card_size : string -> string -> (unit -> unit) -> unit
 val set_gallery_dimensions : string -> int -> int -> (unit -> unit) -> unit
 val save_block_title : String.t -> string -> (unit -> unit) -> unit
 val delete_blocks : string list -> (unit -> unit) -> unit
+type block_destination = Top_of of string | After_block of string
+val move_view_block :
+  string -> block_destination -> on_error:(unit -> unit) -> unit
 val delete_page : string -> (unit -> unit) -> unit
 val includes_prop : string
 val excludes_prop : string
