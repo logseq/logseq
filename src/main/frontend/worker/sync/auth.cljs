@@ -4,6 +4,7 @@
             [frontend.worker-common.util :as worker-util]
             [frontend.worker.state :as worker-state]
             [frontend.worker.sync.util :as sync-util]
+            [lambdaisland.glogi :as log]
             [logseq.common.util :as common-util]
             [promesa.core :as p]))
 
@@ -111,3 +112,41 @@
   (if-let [auth (auth-headers-f)]
     (assoc opts :headers (merge (or (:headers opts) {}) auth))
     opts))
+
+;; Snapshot, on-demand and journal transfers share the same graph permission.
+;; Keep denials outside the socket lifecycle so reconnecting cannot bypass them.
+(def ^:private asset-retry-delay-ms 60000)
+(defonce ^:private *asset-denials (atom {}))
+
+(defn- asset-denial-status
+  [graph-id]
+  (when-let [{:keys [token until status]} (get @*asset-denials graph-id)]
+    (if (and (= token (worker-state/get-id-token)) (< (common-util/time-ms) until))
+      status
+      (do (swap! *asset-denials dissoc graph-id) nil))))
+
+(defn asset-paused?
+  [graph-id]
+  (some? (asset-denial-status graph-id)))
+
+(defn <fetch-asset!
+  "Only graph API requests carry credentials. Signed storage URLs use fetch directly."
+  [graph-id url opts]
+  (if-let [status (asset-denial-status graph-id)]
+    (p/rejected (ex-info "Asset transfer paused" {:status status}))
+    (let [token (worker-state/get-id-token)
+          request (with-auth-headers #(auth-headers token) opts)]
+      (p/let [^js response (js/fetch url (clj->js request))
+              status (.-status response)]
+        (when (and (#{401 403} status)
+                   (= token (worker-state/get-id-token))
+                   (not (asset-paused? graph-id)))
+          (log/warn :db-sync/asset-access-denied {:graph-id graph-id :status status})
+          (let [now (common-util/time-ms)]
+            (swap! *asset-denials
+                   (fn [denials]
+                     (assoc (into {} (filter (fn [[_ entry]]
+                                               (and (= token (:token entry)) (< now (:until entry))))
+                                             denials))
+                            graph-id {:token token :status status :until (+ now asset-retry-delay-ms)})))))
+        response))))

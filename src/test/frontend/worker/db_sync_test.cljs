@@ -8504,7 +8504,6 @@
                              :title title
                              :aes-key aes-key
                              :http-base "https://example.com"
-                             :auth-headers nil
                              :fail-fast-f db-sync/fail-fast
                              :encrypt-text-value-f sync-crypt/<encrypt-text-value})
                          body @captured-body]
@@ -8539,7 +8538,6 @@
                                     :obj {:asset-uuid "title-1" :asset-type "txt"}
                                     :aes-key aes-key
                                     :http-base "https://example.com"
-                                    :auth-headers nil
                                     :fail-fast-f db-sync/fail-fast
                                     :decrypt-text-value-f sync-crypt/<decrypt-text-value})]
                      (is (= title result))))
