@@ -728,12 +728,15 @@ let download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
     start;
   task
 
-let log_request_asset_download_failed repo asset_uuid e =
+let auth_denied_error e =
   let status = match e with
     | Dispatcher.Exn_info (_, fields) ->
         Option.bind (Wire.get "data" (Wire.Map fields)) (Wire.get "status")
     | _ -> None in
-  if status <> Some (Wire.Int 401) && status <> Some (Wire.Int 403) then
+  match status with Some (Wire.Int (401 | 403)) -> true | _ -> false
+
+let log_request_asset_download_failed repo asset_uuid e =
+  if not (auth_denied_error e) then
     Worker_log.error "db-sync/request-asset-download-failed"
     [ ("repo", repo); ("asset-uuid", asset_uuid)
     ; ("error", Printexc.to_string e)
@@ -742,6 +745,9 @@ let log_request_asset_download_failed repo asset_uuid e =
             (match Option.bind (Wire.get "data" (Wire.Map fields)) (Wire.get "cause") with
              | Some (Wire.String cause) -> cause | _ -> "")
         | _ -> "") ]
+
+let eager_remote_asset_download_owner () : bool =
+  Sync_util.cli_node_owner () || Runtime_env.electron_owner ()
 
 (* request-asset-download! *)
 let request_asset_download repo asset_uuid ~current_client ~enqueue_asset_task
@@ -838,6 +844,7 @@ let download_asset_batch ~parallelism repo graph_id candidates :
   let downloaded = ref 0 in
   let skipped_existing = ref 0 in
   let failed = ref 0 in
+  let auth_denied = ref false in
   let source = Worker_state.datascript_conn repo in
   let rec worker () : unit Db_worker_effect.t =
     match pop () with
@@ -852,6 +859,7 @@ let download_asset_batch ~parallelism repo graph_id candidates :
            Db_worker_effect.pure ())
           (fun e ->
              incr failed;
+             if auth_denied_error e then auth_denied := true;
              log_request_asset_download_failed repo asset_uuid e;
              Db_worker_effect.pure ())
         >>= worker
@@ -859,12 +867,22 @@ let download_asset_batch ~parallelism repo graph_id candidates :
   in
   let n = min parallelism total in
   Db_worker_effect.all (List.init n (fun _ -> worker ())) >>= fun _ ->
+  let unattempted = List.length !queue in
+  (* The journal cursor has advanced. Reuse the durable missing-file scan
+     so a later hello can finish the batch without replaying transactions. *)
+  if !auth_denied || unattempted > 0 then
+    Sync_state.with_graph_access (fun () ->
+        if eager_remote_asset_download_owner ()
+           && download_source_is_current repo source
+           && Sync_state.has_client_ops_conn repo
+           && Sync_util.get_graph_id repo = Some graph_id
+        then Sync_client_op.mark_snapshot_assets_pending repo graph_id);
   Db_worker_effect.pure
     (Wire.Map
        [ Wire.Keyword "total", Wire.Int total
        ; Wire.Keyword "downloaded", Wire.Int !downloaded
        ; Wire.Keyword "skipped-existing", Wire.Int !skipped_existing
-       ; Wire.Keyword "failed", Wire.Int (!failed + List.length !queue) ])
+       ; Wire.Keyword "failed", Wire.Int (!failed + unattempted) ])
 
 let download_remote_assets_if_missing_impl repo graph_id candidates =
   download_asset_batch ~parallelism:remote_asset_download_parallelism
@@ -922,7 +940,7 @@ let snapshot_asset_downloads = Hashtbl.create 4
 let resume_pending_snapshot_assets repo graph_id =
   let key = repo, graph_id in
   let reserved = Sync_state.with_graph_access (fun () ->
-      if not (Sync_platform.desktop_owner ()) || graph_id = ""
+      if not (eager_remote_asset_download_owner ()) || graph_id = ""
          || not (Sync_state.has_client_ops_conn repo)
          || Option.is_some (Sync_auth.asset_denial_status graph_id)
          || Hashtbl.mem snapshot_asset_downloads key
