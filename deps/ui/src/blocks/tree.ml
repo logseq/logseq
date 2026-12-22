@@ -1022,7 +1022,11 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
              whiteboards share the path: the host-owned surface (live plugin
              iframe) replaces text content entirely, so the click-to-edit
              jump target must not wrap it *)
-          let image_size = if Asset_dom.is_image ext then Asset_dom.preview_dimensions b else None in
+          let image_size =
+            if Asset_dom.is_image ext then begin
+              Render_inline.remember_asset b;
+              Asset_dom.preview_dimensions b
+            end else None in
           Ui_components.with_props [Ui_components.Prop.position `relative] @@
           column ~key:("ae-" ^ uuid) ~grow:1.
             [ Asset_dom.block_view uuid b

@@ -250,6 +250,7 @@ let inline_asset_renderer : (string -> Model.block -> t) option ref = ref None
 type pull_cache =
   { c_name_uuid : (string, string) Hashtbl.t
   ; c_uuid_meta : (string, ref_meta) Hashtbl.t
+  ; image_sizes : (string, int * int) Hashtbl.t
   }
 
 let pull_caches : (string, pull_cache) Hashtbl.t = Hashtbl.create 4
@@ -271,6 +272,7 @@ let repo_cache repo =
       let c =
         { c_name_uuid = Hashtbl.create 256
         ; c_uuid_meta = Hashtbl.create 256
+        ; image_sizes = Hashtbl.create 32
         }
       in
       Hashtbl.replace pull_caches repo c;
@@ -311,7 +313,9 @@ let invalidate_pull_uuids (uuids : string list) =
       !invalidated_gens uuids;
   Hashtbl.iter
     (fun _repo c ->
-      List.iter (Hashtbl.remove c.c_uuid_meta) uuids;
+      List.iter (fun uuid ->
+        Hashtbl.remove c.c_uuid_meta uuid;
+        Hashtbl.remove c.image_sizes uuid) uuids;
       Hashtbl.filter_map_inplace
         (fun _ u -> if u = "" || List.mem u uuids then None else Some u)
         c.c_name_uuid)
@@ -571,14 +575,79 @@ let image_backdrop = "hsl(var(--secondary))"
 
 let image_ratio (w, h) = ["style", Printf.sprintf "--image-ratio:%d / %d" w h]
 
+(* Keep natural dimensions across virtual row remounts, but not large data URLs. *)
+let remember_image cache src size =
+  if String.length src <= 4096 then begin
+    if Hashtbl.length cache.image_sizes >= 2048 && not (Hashtbl.mem cache.image_sizes src)
+    then Hashtbl.clear cache.image_sizes;
+    Hashtbl.replace cache.image_sizes src size
+  end
+
+let remember_asset (b : Model.block) =
+  match b.block_asset_width, b.block_asset_height with
+  | Some w, Some h when w > 0 && h > 0 ->
+      let cache = repo_cache (Runtime.repo ()) in
+      Option.iter (fun url -> remember_image cache url (w,h)) b.block_asset_url;
+      Option.iter (fun uuid -> remember_image cache uuid (w,h)) b.block_uuid
+  | _ -> ()
+
+let known_size cache src =
+  match Hashtbl.find_opt cache.image_sizes src with
+  | Some _ as size -> size
+  | None when Str_util.starts_with src "assets/" || Str_util.starts_with src "../assets/"
+              || Str_util.starts_with src "./assets/" ->
+      let uuid = Filename.remove_extension (Filename.basename src) in
+      if not (Wire.is_uuid_string uuid) then None else
+      (match Hashtbl.find_opt cache.c_uuid_meta uuid with
+      | Some {asset=Some {block_asset_width=Some w; block_asset_height=Some h; _}; _}
+          when w > 0 && h > 0 -> Some (w,h)
+      | _ -> Hashtbl.find_opt cache.image_sizes uuid)
+  | None -> None
+
+let markdown_box width height natural =
+  match width, height, natural with
+  | None, None, Some size -> size
+  | Some w, None, Some (nw,nh) -> w, max 1 (w * nh / nw)
+  | None, Some h, Some (nw,nh) -> max 1 (h * nw / nh), h
+  | _ -> image_box width height
+
+(* Both web load events and native natural-size events can arrive after disposal. *)
+let pending_images = Hashtbl.create 16
+let image_loaded node ~url ~width ~height =
+  match Hashtbl.find_opt pending_images node with
+  | Some (expected, publish) when expected = url && width > 0 && height > 0 ->
+      Hashtbl.remove pending_images node;
+      publish (width,height)
+  | _ -> ()
+
+let read_image_size : (int -> (int * int) option) ref = ref (fun _ -> None)
+
 let image_el ~src ~alt ~width ~height =
-  let width, height = image_box width height in
-  box ~style_class:"asset-container image normalize"
-    [ Ui_components.with_props [Ui_components.Prop.image_fit `fit]
-        (image ~url:(Platform.media_url src) ~alt ~width ~height
-           ~data_attrs:(image_ratio (width, height))
-           ~corner_radius:4 ~background:image_backdrop
-           ~loading:`lazy_ ~referrer_policy:`no_referrer []) ]
+  let url = Platform.media_url src in
+  let frame = custom (fun context parent ->
+    let cache = repo_cache (Runtime.repo ()) in
+    let initial = markdown_box width height (known_size cache src) in
+    let size = Signal.state context.Lui_ui.ui_scheduler initial in
+    let dimensions = Signal.value size in
+    let id = ref 0 in
+    let on_load () =
+      Option.iter (fun (width,height) -> image_loaded !id ~url ~width ~height)
+        (!read_image_size !id) in
+    let node = mount context ?parent
+      (Ui_parts.int_prop Lui_protocol.WidthValue ~value:(reactive fst dimensions)
+       (Ui_parts.int_prop Lui_protocol.HeightValue ~value:(reactive snd dimensions)
+       (Ui_components.with_props [Ui_components.Prop.image_fit `fit] @@
+       image ~url ~alt ~on_load ~data_attrs:(reactive image_ratio dimensions)
+         ~corner_radius:4 ~background:image_backdrop
+         ~loading:`lazy_ ~referrer_policy:`no_referrer []))) in
+    id := node;
+    Hashtbl.replace pending_images node (url, fun natural ->
+      remember_image cache src natural;
+      let measured = markdown_box width height (Some natural) in
+      if initial <> measured then Runtime.signal_set size measured);
+    Signal.on_dispose context.ui_scope (fun () -> Hashtbl.remove pending_images node);
+    node) in
+  box ~style_class:"asset-container image normalize" [frame]
 
 (* cljs asset-link pdf branch: a ![alt](x.pdf) embed renders
    a.asset-ref.is-pdf whose click opens the in-app pdf viewer — an
@@ -2317,7 +2386,8 @@ let pdf_source src =
 let media_preview_dimensions title =
   if Str_util.starts_with title "![" then
     match markdown_image title 0 with
-    | Some (src, _, width, height, _) when not (pdf_source src) -> Some (image_box width height)
+    | Some (src, _, width, height, _) when not (pdf_source src) ->
+        Some (markdown_box width height (known_size (repo_cache (Runtime.repo ())) src))
     | _ -> None
   else if Str_util.starts_with title "{{" then
     match video_macros title with
