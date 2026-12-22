@@ -42,6 +42,7 @@ jobs:
       build: ${{ steps.meta.outputs.build }}
       channel: ${{ steps.meta.outputs.channel }}
       lui: ${{ steps.meta.outputs.lui }}
+      transit: ${{ steps.meta.outputs.transit }}
       pins: ${{ steps.meta.outputs.pins }}
       web-inputs: ${{ steps.meta.outputs.web-inputs }}
       native-only: ${{ steps.meta.outputs.native-only }}
@@ -99,6 +100,9 @@ jobs:
           done > pins.txt
           sort -o pins.txt pins.txt
           cat pins.txt
+          transit=$(awk '$1 == "logseq/melange-transit.git" && $2 == "main" {print $3}' pins.txt)
+          [[ "$transit" =~ ^[0-9a-f]{40}$ ]]
+          echo "transit=$transit" >> "$GITHUB_OUTPUT"
           echo "fingerprint=$(sha256sum pins.txt | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
           pins=$(base64 < pins.txt | tr -d '\n')
           echo "pins=$pins" >> "$GITHUB_OUTPUT"
@@ -577,7 +581,7 @@ jobs:
         with:
           root: C:/.opam
           prefix: desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-
-          key: &web-key desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-${{ hashFiles('.release-lui/platform/desktop/lui-desktop.opam') }}
+          key: &web-key desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-${{ hashFiles('.release-lui/platform/desktop/lui-desktop.opam') }}-${{ needs.prepare.outputs.transit }}
       - uses: ocaml/setup-ocaml@v3
         if: "!steps.web-deps.outputs.cache-matched-key"
         with:
@@ -619,10 +623,13 @@ jobs:
           "$mingw\bin" >> $env:GITHUB_PATH
       - name: Install WebView2 host dependencies
         if: steps.web-deps.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          TRANSIT: ${{ needs.prepare.outputs.transit }}
         run: |
           opam install -y ./.release-lui/platform/desktop/lui-desktop.opam --deps-only
-          if ($LASTEXITCODE) { throw 'Failed to install LUI host dependencies' }
-          opam install -y ctypes-foreign re
+          opam pin add -y -n melange-transit-core "git+https://github.com/logseq/melange-transit.git#$TRANSIT"
+          opam install -y ctypes-foreign re melange-transit-core ptime
       - name: Assemble LUI Web for Windows 11 on Arm under x64 emulation
         run: |
           tar -xzf web-frontend.tar.gz
