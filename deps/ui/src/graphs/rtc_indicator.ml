@@ -197,6 +197,16 @@ let details ~online ~repo rtc =
           [row ~margin_top:16 [Ui_components.button ~variant:`primary ~size:`sm
              ~text:(I18n.t "sync/start-sync") ~on_press:(fun _ -> Rtc_ops.start repo) []]])))
 
+let toolbar_button ~key ?accessibility_identifier ~icon ~label ~on_press children =
+  let control =
+    Ui_components.button ~key ?accessibility_identifier ~text:"" ~label
+      ~variant:`ghost ~size:`sm ~style_class:"ui__button as-ghost"
+      ~width:32 ~height:32 ~padding:0 ~main:`center ~cross:`center
+      ~on_press (Icons.raw ~size:20. icon :: children)
+  in
+  (* Web header styles set the resting and hover opacity for each theme. *)
+  if Sys.backend_type = Sys.Native then Ui_components.chrome_button control else control
+
 let button repo (rtc : Model.rtc option Signal.signal) =
   Lui_elements.scoped (fun ctx ->
     let opened = Signal.state ctx.ui_scheduler false in
@@ -218,7 +228,7 @@ let button repo (rtc : Model.rtc option Signal.signal) =
                 Ui_components.with_props
                   [ Ui_components.Prop.position `absolute
                   ; Ui_components.Prop.inset_bottom 10.
-                  ; Ui_components.Prop.inset_right 4. ]
+                  ; Ui_components.Prop.inset_right 7. ]
                   (box ~width:7 ~height:7 ~corner_radius:4
                      ~background:(if idle then "var(--color-green-600, #16a34a)"
                                   else "var(--color-yellow-600, #ca8a04)") [])) status_signal ]
@@ -226,13 +236,10 @@ let button repo (rtc : Model.rtc option Signal.signal) =
     box ~key:repo ~style_class:"cp__rtc-sync-indicator"
       [ Ui_parts.class_signal status_signal
           (fun (online, rtc) -> "ui__button as-ghost " ^ button_class ~online rtc)
-          (Ui_components.chrome_button
-             (Ui_components.with_props [Ui_components.Prop.position `relative]
-                (Ui_components.button ~text:"" ~key:"rtc-sync" ~accessibility_identifier:"rtc-sync"
-                   ~label:(I18n.t "sync/status-label") ~variant:`ghost ~size:`sm
-                   ~width:32 ~height:32 ~padding:0 ~main:`center ~cross:`center
-                   ~on_press:(fun _ -> Signal.update opened not)
-                   (Icons.raw ~size:16. "cloud" :: status_dot))))
+          (Ui_components.with_props [Ui_components.Prop.position `relative]
+             (toolbar_button ~key:"rtc-sync" ~accessibility_identifier:"rtc-sync"
+                ~icon:"cloud" ~label:(I18n.t "sync/status-label")
+                ~on_press:(fun () -> Signal.update opened not) status_dot))
       ; if_ ~test:(Signal.value opened)
           (Ui_components.popover_card ~key:"rtc-popup" ~anchor:`below ~anchor_alignment:`end_
              ~on_dismiss:(fun _ -> Signal.set opened false)
