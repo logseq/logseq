@@ -1209,12 +1209,10 @@
               (let [unsubscribe (subs/subscribe-resource! resource-key (fn []))]
                 (p/let [_ (p/delay 0)
                         _ (reset! calls [])
-                        _ (p/loop [i 0]
-                            (if (< i 8)
-                              (do (subs/apply-delta!
-                                   (delta (+ 2 i) {:affected-keys #{watch-key}}))
-                                  (p/then (p/delay 0) #(p/recur (inc i))))
-                              nil))
+                        _ (p/doseq [i (range 8)]
+                            (subs/apply-delta!
+                             (delta (+ 2 i) {:affected-keys #{watch-key}}))
+                            (p/delay 0))
                         _ (is (= [] @calls)
                               "Sequential membership writes must not recompute the full class-objects view per write.")
                         _ (is (= 2000 (:delay-ms (first @timers))))
@@ -1247,12 +1245,10 @@
               (let [unsubscribe (subs/subscribe-resource! resource-key (fn []))]
                 (p/let [_ (p/delay 0)
                         _ (reset! calls [])
-                        _ (p/loop [i 0]
-                            (if (< i 3)
-                              (do (subs/apply-delta!
-                                   (delta (+ 2 i) {:affected-keys #{watch-key}}))
-                                  (p/then (p/delay 0) #(p/recur (inc i))))
-                              nil))]
+                        _ (p/doseq [i (range 3)]
+                            (subs/apply-delta!
+                             (delta (+ 2 i) {:affected-keys #{watch-key}}))
+                            (p/delay 0))]
                   (is (= 3 (count @calls))
                       "The on-screen first window must still refresh after each settled write.")
                   (unsubscribe))))))))
