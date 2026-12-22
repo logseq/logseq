@@ -2325,7 +2325,8 @@ let dispatch_command cid =
       update (fun model -> Edit_model.move model Edit_model.Doc_end ~extend:false)
   | None, ("editor/up" | "editor/down") ->
       A.move_selection_focus (cid = "editor/up")
-  | None, ("editor/left" | "editor/right") ->
+  | None, ("editor/left" | "editor/right")
+      when not (S.String_set.is_empty (S.selection_state ()).selected) ->
       A.open_selected_block ~at_end:(cid = "editor/right") ()
   | _ -> ()
 
