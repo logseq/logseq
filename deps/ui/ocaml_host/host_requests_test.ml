@@ -14123,13 +14123,12 @@ let () = with_test_entry (fun () ->
     let ids=Lui_store.preorder store and failures=ref [] in
     let expect message condition=if not condition then failures:=message::!failures in
     let find_text key=List.find (fun id -> Lui_store.string_prop store id "text"=Some (I18n.t key)) ids in
-    let title=find_text "import/notes" and subtitle=find_text "onboarding.import-option/desc"
-    and question=find_text "onboarding.import/title" and explanation=find_text "onboarding.import/desc"
-    and description=find_text "onboarding.import/sqlite-desc" in
+    let title=find_text "import/notes" and subtitle=find_text "import/destination"
+    and folder=find_text "import/file-to-db-title" and description=find_text "import/sqlite-desc" in
     let title_label=List.find (fun id -> Lui_store.string_prop store id "text"=Some "SQLite") ids in
     let choices=List.filter_map (fun name -> Option.map (fun id -> name,id)
       (List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"=Some name) ids))
-      ["import-sqlite-db";"import-sqlite-zip";"import-file-graph";"import-debug-transit";"import-db-edn"] in
+      ["import-file-graph";"import-sqlite-zip";"import-sqlite-db";"import-db-edn";"import-debug-transit"] in
     expect "All five Import choices must be shared pressable controls" (List.length choices=5);
     List.iter (fun (name,id) ->
       ignore (Lui_app.dispatch_event app (Press id));ignore (Lui_app.flush app);
@@ -14159,7 +14158,6 @@ let () = with_test_entry (fun () ->
         Host.set_window_size width 1000.;Platform.emit_event "resize" (Js.Json.JObject []);
         ignore (Lui_app.flush app);
         expect "Import resize must retain every mounted control" (Lui_store.preorder store=ids);
-        let desktop=width>=1024. and compact=width<768. in
         Lui_layout.sync ~scale ~width:(width*.scale) ~height:(1000.*.scale)
           ~measure:(fun id value width _ -> Some (Text_engine.measure_text
             ~width:(Host_interaction.measure_width width) engine id value)) layout store;
@@ -14168,27 +14166,34 @@ let () = with_test_entry (fun () ->
           layout=Lui_layout.layout_hook layout;text_ops=(fun id _ color _ -> Hashtbl.replace inks id color;[])}
           store scene ~width:(int_of_float (width*.scale)) ~height:(int_of_float (1000.*.scale))
           ~scale ~clear:(Lui_scene.color 0 0 0 0);
-        List.iter (fun (id,size,line) ->
-          expect ("Import text must retain reference typography: "^name)
+        let ink="var(--lx-gray-12, var(--ls-secondary-text-color))"
+        and muted="var(--lx-gray-11, var(--ls-primary-text-color))" in
+        List.iter (fun (id,size,line,color) ->
+          expect ("Import text must retain shared typography: "^name)
             (abs_float (Lui_text.size (Text_engine.font_of store id)-.size)<0.01
              && (match Text_engine.line_height_of store id with
                  | Some actual -> abs_float (actual-.line)<0.01 | None -> false));
-          expect ("Import text must inherit the theme body color: "^name)
-            (Hashtbl.find_opt inks id=Theme_vars.color_of "var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))"))
-          [title,(if desktop then 36. else 30.),(if desktop then 50.4 else 42.);
-           subtitle,(if desktop then 20. else 14.),(if desktop then 30. else 21.);
-           question,(if desktop then 28. else 26.),(if desktop then 42. else 39.);
-           explanation,(if desktop then 19. else 14.),(if desktop then 57. else 21.);
-           title_label,18.,27.;description,11.,16.5];
-        let previous_row=ref None in
-        List.iter (fun (_,id) ->
-          let r=Option.get (Lui_layout.rect layout id) in
-          expect "Import options must have the same reference row height"
-            (abs_float (r.h-.(if compact then 80. else 62.)*.scale)<0.1);
-          Option.iter (fun y -> expect "Import options must retain responsive row spacing"
-            (abs_float (r.y-.y-.(if compact then 90. else 80.)*.scale)<0.1)) !previous_row;
-          previous_row:=Some r.y) choices)
-          [1280.;600.;767.;768.;800.;1023.;1024.;1280.]) [1.;2.])
+          expect ("Import text must follow its theme color: "^name)
+            (Hashtbl.find_opt inks id=Theme_vars.color_of color))
+          [title,26.,34.,ink;subtitle,14.,21.,muted;folder,16.,21.,ink;
+           title_label,14.,21.,ink;description,13.,18.,muted];
+        let bounds id=Option.get (Lui_layout.rect layout id) in
+        let previous=ref None in
+        List.iter (fun (key,id) ->
+          let r=bounds id in
+          let context=Printf.sprintf "%s %.0fpx at %.0fx (%.1f, %.1f, %.1f, %.1f)"
+              key width scale r.x r.y r.w r.h in
+          expect ("Import control must fit horizontally: "^context)
+            (r.x >= 0. && r.x +. r.w <= width *. scale +. 0.1);
+          expect ("Import control must have a usable target: "^context)
+            (r.h >= 44. *. scale && r.w >= 200. *. scale);
+          Option.iter (fun prev ->
+            let before=bounds prev in
+            expect ("Import controls must not overlap: "^context)
+              (r.y >= before.y +. before.h -. 0.1 || r.x >= before.x +. before.w -. 0.1))
+            !previous;
+          previous:=Some id) choices)
+          [1280.;390.;320.;600.;767.;768.;800.;1023.;1024.;1280.]) [1.;2.])
       [Ui_theme.Light,"light";Ui_theme.Dark,"dark"];
     List.iter prerr_endline (List.rev !failures);
     check "Native Import typography, theme and file-picker activation" (!failures=[]);

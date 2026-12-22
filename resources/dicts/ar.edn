@@ -787,9 +787,7 @@
  :import/assets-skipped "{1} ملف تم تخطيها. التفاصيل في وحدة التحكم."
  :import/cannot-import-block-into-non-block-entity "لا يمكن استيراد كتلة إلى كيان غير كتلة."
  :import/db-edn-desc "استيراد تصدير EDN لرسم بياني DB إلى رسم بياني DB جديد"
- :import/db-edn-title "EDN إلى رسم بياني DB"
  :import/debug-transit-desc "استيراد ملف transit للتصحيح إلى رسم بياني DB جديد"
- :import/debug-transit-title "Debug Transit"
  :import/default-db-graph-behavior "سلوك رسم DB الافتراضي"
  :import/empty-graph-name "اسم الرسم البياني لا يمكن أن يكون فارغاً."
  :import/extract-inline-code-snippets "استخراج مقتطفات الكود كأجزاء فرعية"
@@ -950,11 +948,6 @@
 
  :notification/copied "تم النسخ"
 
- :onboarding.import/desc "وصف الاستيراد"
- :onboarding.import/sqlite-desc "الاستيراد من قاعدة بيانات SQLite"
- :onboarding.import/title "استيراد"
-
- :onboarding.import-option/desc "استيراد البيانات من تطبيقات أخرى"
  :onboarding.import-option/title "استيراد البيانات"
 
  :onboarding.setup/desc "مساحة عمل لمعرفتك"

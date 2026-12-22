@@ -864,9 +864,7 @@
  :import/cannot-import-block-into-non-block-entity "Blok olmayan varlığa blok içe aktarılamaz."
  :import/copying-assets "Dosyalar kopyalanıyor"
  :import/db-edn-desc "Bir DB grafiğinin EDN dışa aktarımını yeni bir DB grafiğine içe aktar"
- :import/db-edn-title "EDN'den DB grafiğine"
  :import/debug-transit-desc "Hata ayıklama transit dosyasını yeni bir DB grafiğine içe aktar"
- :import/debug-transit-title "Hata Ayıklama Transit"
  :import/default-db-graph-behavior "Varsayılan DB grafik davranışı"
  :import/empty-graph-name "Grafik adı boş olamaz."
  :import/extract-inline-code-snippets "Satır içi kod parçacıklarını alt blok olarak çıkar"
@@ -1033,11 +1031,6 @@
 
  :notification/copied "Kopyalandı"
 
- :onboarding.import/desc "Notlarınız EDN veya Markdown biçimindeyse, Logseq bunlarla çalışabilir."
- :onboarding.import/sqlite-desc "SQLite veritabanından içe aktar"
- :onboarding.import/title "İçe aktarmak istediğiniz notlarınız var mı?"
-
- :onboarding.import-option/desc "Bunu uygulama içinde daha sonra da yapabilirsiniz."
  :onboarding.import-option/title "Mevcut notları içe aktar"
 
  :onboarding.setup/desc "Önce Logseq'in düşüncelerinizi, fikirlerinizi ve notlarınızı depolayacağı bir klasör seçmeniz gerekir."

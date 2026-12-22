@@ -23,8 +23,11 @@ type confirm =
   ; on_confirm : unit -> unit
   }
 
+type prompt_preview = { heading : string; summary : string; details : string }
+
 type prompt =
   { title : string
+  ; preview : prompt_preview option
   ; desc : string (* optional subtitle (cljs pdf-password-input) *)
   ; multiline : bool
   ; secure : bool
@@ -215,10 +218,10 @@ let confirm () =
       c.on_confirm ()
   | None -> ()
 
-let prompt ~title ?(desc = "") ?(multiline = false) ?(secure = false) ?(placeholder = "")
+let prompt ~title ?preview ?(desc = "") ?(multiline = false) ?(secure = false) ?(placeholder = "")
     ?(default_value = "") ?(submit_label = I18n.t "ui/submit")
     ?(on_dismiss = fun () -> ()) ~on_submit () =
-  set (fun d -> { d with prompt = Some { title; desc; multiline; secure; placeholder;
+  set (fun d -> { d with prompt = Some { title; preview; desc; multiline; secure; placeholder;
       default_value; submit_label; on_submit; on_dismiss };
     order = push_layer Prompt d.order })
 

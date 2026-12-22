@@ -787,9 +787,7 @@
  :import/assets-skipped "{1} recursos omesos. Detalls a la consola."
  :import/cannot-import-block-into-non-block-entity "No es pot importar un bloc en una entitat que no és bloc."
  :import/db-edn-desc "Importar l'exportació EDN d'un graf DB a un graf DB nou"
- :import/db-edn-title "EDN a graf DB"
  :import/debug-transit-desc "Importar fitxer de depuració transit a un graf DB nou"
- :import/debug-transit-title "Depuració Transit"
  :import/default-db-graph-behavior "Comportament per defecte del graf de base de dades"
  :import/empty-graph-name "El nom del graf no pot estar buit."
  :import/extract-inline-code-snippets "Extreure fragments de codi inline com a sub-blocs"
@@ -950,11 +948,6 @@
 
  :notification/copied "Copiat"
 
- :onboarding.import/desc "Descripció d'importació"
- :onboarding.import/sqlite-desc "Importar des de base de dades SQLite"
- :onboarding.import/title "Importar"
-
- :onboarding.import-option/desc "Podeu importar les vostres dades des d'altres aplicacions"
  :onboarding.import-option/title "Importar dades"
 
  :onboarding.setup/desc "L'espai de treball del vostre coneixement"

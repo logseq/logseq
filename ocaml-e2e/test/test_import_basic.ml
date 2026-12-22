@@ -6,6 +6,12 @@ let env = Fixtures.shared_open_page ()
 
 external process_cwd : Node.Process.t -> string = "cwd" [@@mel.send]
 
+external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
+  "setViewportSize" [@@mel.send]
+
+let submit_import env =
+  Pw.click_l (Pw.get_by_role env ~name:"Import" "button")
+
 let open_import env =
   let* () = Util.double_esc env in
   let* () = Pw.click env ".toolbar-dots-btn" in
@@ -47,25 +53,32 @@ let () =
       go [ "#import-sqlite-db"; "#import-sqlite-zip"; "#import-file-graph"
          ; "#import-debug-transit"; "#import-db-edn" ]
     in
-    let* () =
-      choose_file env "import-db-edn" invalid_file
-    in
+    let* () = set_viewport_size (Env.page env) [%mel.obj {width = 390; height = 715}] in
+    let* (fits : bool) = Pw.eval_js env
+      {|(() => {
+        const choices = document.querySelectorAll('#import-choices button');
+        return choices.length === 5 && [...choices].every(el => {
+          const box = el.getBoundingClientRect();
+          return box.left >= 0 && box.right <= innerWidth && box.top >= 0 &&
+            box.bottom <= innerHeight && el.scrollWidth <= el.clientWidth;
+        });
+      })()|} in
+    Fest.equal fits true Fest.expect;
+    let* () = choose_file env "import-db-edn" invalid_file in
     let* () = Pw.wait_for env ".ls-prompt-headline" in
-    let* () =
-      Pw.click_l
-        (Ls_locator.filter env ~has_text:"Submit" "button")
-    in
+    let* proposed = Pw.input_value env ".form-input" in
+    Fest.equal proposed "invalid-db-export" Fest.expect;
+    let* () = Pw.fill env ".form-input" "" in
+    let* () = submit_import env in
     let* () = E2e_assert.is_visible_l (Util.get_by_text env "Empty graph name." true) in
     let* _ = E2e_assert.is_visible env ".ls-prompt-headline" in
     let* () = Pw.fill env ".form-input" graph_name in
-    let* () =
-      Pw.click_l
-        (Ls_locator.filter env ~has_text:"Submit" "button")
-    in
+    let* () = submit_import env in
     let* () = E2e_assert.is_visible_l (Util.get_by_text env "The given EDN file is not valid EDN." false) in
     let* _ = E2e_assert.is_hidden env ".ui__loading, .loading-graph" in
     let* g2 = Api.ls_api_call env "app.getCurrentGraph" [||] in
     Fest.deep_equal g2 current_graph Fest.expect;
+    let* () = set_viewport_size (Env.page env) [%mel.obj {width = 1140; height = 760}] in
     let* () = Graph.goto_all_graphs env in
     let* _ =
       E2e_assert.is_hidden_l
@@ -92,10 +105,16 @@ let () =
     let folder = Node.Path.join2 (process_cwd Node.Process.process)
         "resources/og-favorites-graph" in
     let* () = choose_file env "import-file-graph" folder in
-    let* () = Pw.click_l (Pw.get_by_role env ~name:"Confirm" "button") in
+    let* () = E2e_assert.is_visible_l
+        (Util.get_by_text env {js|Pages 7 · Blocks 11 · Journals 1|js} true) in
+    let* proposed = Pw.input_value env ".form-input" in
+    Fest.equal proposed "og-favorites-graph" Fest.expect;
+    let* () = Pw.click_l (Pw.get_by_role env ~name:"Cancel" "button") in
+    let* _ = E2e_assert.is_hidden env ".ls-dialog-prompt" in
+    let* () = choose_file env "import-file-graph" folder in
     let name = "og-favorites-" ^ Js.String.make (Js.Date.now ()) in
     let* () = Pw.fill env ".form-input" name in
-    let* () = Pw.click_l (Ls_locator.filter env ~has_text:"Submit" "button") in
+    let* () = submit_import env in
     let* () = E2e_assert.is_visible_l ~timeout:60000. (Util.get_by_text env "Import finished!" true) in
     let* () = imported_favorites env in
     let* _ = Util.refresh_until_graph_loaded env in

@@ -1,8 +1,3 @@
-(* Import dialog body (.importer) — five labeled file inputs matching
-   components/imports.cljs; each selection asks for a graph name via the
-   generic prompt dialog (#modal-headline + .form-input + Submit) then
-   runs the matching thread-api import endpoint. *)
-
 open Promise_ext
 open Lui_elements
 
@@ -84,8 +79,11 @@ let cancel_file_graph_import ctx repo =
 
 (* name prompt -> validate -> run import; `run` resolves true only when
    the import actually landed (it may toast a local error itself) *)
-let ask_name_and_run ?(restored=false) ?default_value run =
-  Dialogs_state.prompt ~title:(T.t "import/new-graph-name")
+let ask_name_and_run ?(restored=false) ?default_value ?summary ?(details="") run =
+  let preview = Option.map (fun summary ->
+      { Dialogs_state.heading = T.t "import/scan-title"; summary; details }) summary in
+  Dialogs_state.prompt ~title:(T.t "import/new-graph-name") ?preview
+    ?submit_label:(Option.map (fun _ -> T.t "import/start") preview)
     ~placeholder:(T.t "graph/name-placeholder") ?default_value ~on_submit:(fun name ->
       let name = String.trim name in
       if name = "" then Toast.error (T.t "import/empty-graph-name")
@@ -730,20 +728,24 @@ let directory_preview_details report ignored =
                        ~default:(Edn.to_string item))
              (entries "notifications")) ]
   in
-  match sections with [] -> T.t "import/scan-empty" | _ -> String.concat "\n\n" sections
+  String.concat "\n\n" sections
 
-let scanning_directory = ref false
+(* A scan keeps using the shared file handles until the worker returns,
+   even when the user has already chosen another source. *)
+let directory_scan = ref `Idle
 
 let preview_file_graph (first : Ui_services.file) files =
-  if not !scanning_directory && not !import_in_progress then begin
-    scanning_directory := true;
+  if !directory_scan = `Idle && not !import_in_progress then begin
+    directory_scan := `Scanning;
     let scanning_key = "import-directory-scan" in
     let invalid_config = ref false in
     Toast.show ~kind:"info" ~key:scanning_key ~duration:0 (T.t "import/scanning");
     let stop_scanning () =
-      scanning_directory := false;
+      let current = !directory_scan = `Scanning in
+      directory_scan := `Idle;
       Runtime.send (Action.Toast_dismiss_key scanning_key);
-      Runtime.flush ()
+      Runtime.flush ();
+      current && Option.is_none (Dialogs_state.value ()).prompt
     in
     ignore
       ((let* () = Js.Promise.resolve () in
@@ -761,28 +763,25 @@ let preview_file_graph (first : Ui_services.file) files =
                ["page-count"; "block-count"; "journal-count"])
         in
         let org_count = count "org-file-count" in
-        let desc =
-          String.concat "\n"
-            (summary
-             :: (if config = Wire.Nil then [T.t "import/plain-markdown-notice"] else [])
-             @ (if org_count > 0 then
-                  [T.t1 "import/scan-org-notice" (string_of_int org_count)]
-                else []))
+        let details =
+          [ (if config = Wire.Nil then T.t "import/plain-markdown-notice" else "")
+          ; (if org_count > 0 then T.t1 "import/scan-org-notice" (string_of_int org_count) else "")
+          ; directory_preview_details report ignored ]
+          |> List.filter (( <> ) "") |> String.concat "\n\n"
         in
         let default_value = Option.bind (directory_root_name first) suggested_graph_name in
-        stop_scanning ();
-        Dialogs_state.ask ~title:(T.t "import/scan-title") ~desc
-          ~details:(directory_preview_details report ignored) ~destructive:false ~autofocus_confirm:false
-          ~on_confirm:(fun () ->
-            ask_name_and_run ~restored:true ?default_value (fun repo ->
-                import_file_graph repo config entries)) ();
+        if stop_scanning () then
+          ask_name_and_run ~restored:true ?default_value ~summary ~details
+            (fun repo -> import_file_graph repo config entries)
+        else clear_import_file_handles ();
         Js.Promise.resolve ())
        |> Js.Promise.catch (fun error ->
-           stop_scanning ();
+           clear_import_file_handles ();
            Ui_services.log_error ("Directory preview failed", error);
-           Toast.error
-             (if !invalid_config then T.t "import/invalid-edn-file"
-              else T.t "import/scan-failed");
+           if stop_scanning () then
+             Toast.error
+               (if !invalid_config then T.t "import/invalid-edn-file"
+                else T.t "import/scan-failed");
            Js.Promise.resolve ()))
   end
 
@@ -825,136 +824,106 @@ let import_debug_transit repo (file : Ui_services.file) =
   import_graph repo [ Wire.kw "debug-transit-raw", Wire.String raw ]
 
 let run_files kind files =
-  match (kind, files) with
-  | "import-sqlite-db", f :: _ ->
-      ask_name_and_run (fun repo -> import_sqlite_db repo f)
-  | "import-db-edn", f :: _ ->
-      ask_name_and_run (fun repo -> import_edn repo f)
-  | "import-file-graph", first :: _ ->
-      preview_file_graph first files
-  | "import-sqlite-zip", f :: _ ->
-      ask_name_and_run (fun repo ->
-          import_sqlite_zip repo f)
-  | "import-debug-transit", f :: _ ->
-      ask_name_and_run (fun repo ->
-          import_debug_transit repo f)
-  | _ -> ()
+  let import_file (file : Ui_services.file) run =
+    if !directory_scan = `Scanning then directory_scan := `Superseded;
+    let default_value = suggested_graph_name (Filename.remove_extension file.file_name) in
+    ask_name_and_run ?default_value ~summary:file.file_name (fun repo -> run repo file)
+  in
+  match kind, files with
+  | "import-file-graph", first :: _ -> preview_file_graph first files
+  | "import-sqlite-zip", file :: _ -> import_file file import_sqlite_zip
+  | "import-sqlite-db", file :: _ -> import_file file import_sqlite_db
+  | "import-db-edn", file :: _ -> import_file file import_edn
+  | "import-debug-transit", file :: _ -> import_file file import_debug_transit
+  | _, [] -> ()
+  | _ -> invalid_arg ("Unknown import source: " ^ kind)
 
-(* Import actions use the shared file service on both hosts. *)
-let file_input viewport ~id ~label ~desc ~accept ?(directory=false) ?(first=false) () =
-  Ui_parts.int_prop Lui_protocol.HeightValue
-    ~value:(reactive (fun width -> if width<768. then 80 else 62) viewport)
-    (Ui_parts.int_prop Lui_protocol.MarginTop
-      ~value:(reactive (fun width -> if width>=768. || first then 8 else 0) viewport)
-      (Ui_components.with_props
-    [ Ui_components.Prop.opacity 0.8; Ui_components.Prop.hover_opacity 1.
-    ; Ui_components.Prop.pressed_opacity 0.5; Ui_components.Prop.cursor `pointer
-    ; Ui_components.Prop.hover_background "var(--lx-gray-06, var(--ls-quaternary-background-color, var(--rx-gray-06)))"
-    ; Ui_components.Prop.hover_foreground "inherit"; Ui_components.Prop.white_space `normal ]
-    (button ~text:"" ~key:id ~accessibility_identifier:id ~label ~variant:`ghost ~text_alignment:`start
-       ~on_press:(fun _ ->
-       Ui_services.files_pick_files ~accept ~directory (run_files id))
-         ~main:`start ~cross:`center ~gap:0 ~padding:0 ~border_width:0
-         ~min_height:62 ~margin_horizontal:8 ~margin_bottom:10
-         ~corner_radius:12 ~foreground:"inherit"
-         ~background:"var(--lx-gray-06, var(--ls-quaternary-background-color, var(--rx-gray-06)))"
-         [ box ~key:(id ^ "-icon") ~width:62 ~min_width:62 ~height:62 ~padding:16
-             ~main:`center ~cross:`center
-             [ icon ~key:(id ^ "-logo") ~name:(`app "logseq-logo") ~point_size:28 [] ]
-         ; column ~key:(id ^ "-text") ~min_width:0
-             [ text ~key:(id ^ "-title") ~as_:`Strong ~font_size:"1.125rem"
-                 ~font_weight:700 ~line_height:"1.6875rem" ~value:label []
-             ; text ~key:(id ^ "-description") ~as_:`Small ~font_size:"0.6875rem"
-                 ~font_weight:400 ~line_height:"1.03125rem" ~value:desc [] ] ])))
+let ink = "var(--lx-gray-12, var(--ls-secondary-text-color))"
+let muted = "var(--lx-gray-11, var(--ls-primary-text-color))"
 
-let items viewport =
-  [ file_input viewport ~first:true ~id:"import-sqlite-db" ~label:"SQLite"
-      ~desc:(T.t "onboarding.import/sqlite-desc") ~accept:".sqlite,.sqlite3,.db" ()
-  ; file_input viewport ~id:"import-sqlite-zip" ~label:(T.t "import/sqlite-and-assets-title")
-      ~desc:(T.t "import/sqlite-and-assets-desc") ~accept:".zip" ()
-  ; file_input viewport ~id:"import-file-graph" ~label:(T.t "import/file-to-db-title")
-      ~desc:(T.t "import/file-to-db-desc")
-      ~accept:".edn,.json,.md,.org,.png,.jpg,.jpeg,.zip" ~directory:true ()
-  ; file_input viewport ~id:"import-debug-transit"
-      ~label:(T.t "import/debug-transit-title") ~desc:(T.t "import/debug-transit-desc")
-      ~accept:".transit,.json" ()
-  ; file_input viewport ~id:"import-db-edn" ~label:(T.t "import/db-edn-title")
-      ~desc:(T.t "import/db-edn-desc") ~accept:".edn" () ]
+let detail value =
+  text ~as_:`Small ~value ~font_size:"13px" ~font_weight:400 ~line_height:"18px"
+    ~min_width:0 ~white_space:`normal ~foreground:muted []
 
-let desktop_font viewport large compact element =
-  Ui_parts.string_prop Lui_protocol.FontSize
-    ~value:(reactive (fun width -> if width>=1024. then large else compact) viewport) element
+let source active ~id ~glyph ~label ~desc ~accept ?(directory=false) ?(featured=false) () =
+  let title =
+    text ~as_:`Strong ~value:label ~font_weight:(if featured then 600 else 500)
+      ~font_size:(if featured then "16px" else "14px") ~line_height:"21px"
+      ~foreground:ink ~white_space:`normal ~min_width:0 [] in
+  let symbol = icon ~name:(Icons.name_ref glyph) ~point_size:(if featured then 24 else 19)
+      ~foreground:(if featured then ink else muted) [] in
+  let arrow = icon ~name:(`app "chevron-right") ~point_size:16 ~foreground:muted [] in
+  let description = detail (T.t desc) in
+  let contents =
+    if featured then
+      [ column ~min_width:0 ~grow:1. ~gap:10
+          [ row ~cross:`center ~gap:10 ~min_width:0
+              [symbol; column ~min_width:0 ~grow:1. [title]; arrow]
+          ; description ] ]
+    else [symbol; column ~min_width:0 ~grow:1. ~gap:2 [title; description]; arrow] in
+  Ui_components.with_props
+    [Ui_components.Prop.height_auto; Ui_components.Prop.white_space `normal]
+    (Ui_components.button ~key:id ~accessibility_identifier:id ~label ~text:""
+       ~variant:(if featured then `outline else `ghost) ~text_alignment:`start
+       ~disabled:(reactive Option.is_some active)
+       ~on_press:(fun () -> Ui_services.files_pick_files ~accept ~directory (run_files id))
+       ~main:`start ~cross:(if featured then `start else `center) ~gap:12 ~min_width:0
+       ?width:(if featured then Some 236 else None) ?grow:(if featured then Some 1. else None)
+       ~padding_horizontal:(if featured then 18 else 10)
+       ~padding_vertical:(if featured then 14 else 9)
+       ~corner_radius:(if featured then 12 else 8) contents)
 
-let article viewport ctx =
-  let active_import = Signal.value (active_import_st ctx) in
-  column ~key:"import" ~accessibility_identifier:"import-options"
-    ~padding_vertical:64 ~padding_horizontal:32 ~corner_radius:20 ~cross:`stretch
-    ~background:"var(--lx-gray-03, var(--ls-tertiary-background-color, var(--rx-gray-03)))"
-    [ Ui_parts.int_prop Lui_protocol.PaddingHorizontal
-        ~value:(reactive (fun width -> if width>=1024. then 0 else 30) viewport)
-        (column ~key:"intro" ~cross:`stretch
-          [ desktop_font viewport "1.75rem" "1.625rem"
-              (heading ~key:"question" ~level:`h1 ~as_:`H1
-                ~font_weight:500 ~line_height:"1.5" ~margin:0 ~text_alignment:`center
-                ~value:(T.t "onboarding.import/title") [])
-          ; Ui_parts.string_prop Lui_protocol.LineHeight
-              ~value:(reactive (fun width -> if width>=1024. then "3" else "1.5") viewport)
-              (Ui_parts.int_prop Lui_protocol.PaddingVertical
-                ~value:(reactive (fun width -> if width>=1024. then 0 else 15) viewport)
-                (desktop_font viewport "1.1875rem" "0.875rem"
-                  (heading ~key:"description" ~level:`h2 ~as_:`H2
-                    ~font_weight:400 ~margin:0 ~text_alignment:`center
-                    ~value:(T.t "onboarding.import/desc") []))) ])
-    ; column ~key:"choices" ~accessibility_identifier:"import-choices"
-        ~padding_vertical:20 ~cross:`stretch (items viewport)
-    ; if_ ~test:(reactive (fun activity -> activity <> None) active_import)
-        (row ~key:"import-active" ~accessibility_identifier:"import-active"
-           ~main:`space_between ~cross:`center ~gap:12 ~padding:12
-           ~margin_horizontal:8 ~margin_bottom:10 ~corner_radius:12
-           ~background:"var(--lx-gray-06, var(--ls-quaternary-background-color, var(--rx-gray-06)))"
-           [ text ~key:"import-active-label" ~as_:`Small
-               ~value:(reactive
-                  (fun activity ->
-                     match activity with
-                     | Some activity when activity.cancel_requested -> T.t "import/loading"
-                     | Some _ -> T.t "import/loading"
-                     | None -> "")
-                  active_import)
-               []
-           ; Ui_components.button ~key:"import-cancel" ~variant:`outline ~size:`sm
-               ~text:(T.t "ui/cancel")
-               ~disabled:(reactive
-                  (fun activity ->
-                     match activity with
-                     | Some activity -> activity.cancel_requested
-                     | None -> false)
-                  active_import)
-               ~on_press:(fun _ ->
-                 match Signal.get_state (active_import_st ctx) with
-                 | Some activity -> cancel_file_graph_import ctx activity.active_repo
-                 | None -> ())
-               [] ]) ]
+let progress ctx state =
+  let active = Signal.value state in
+  if_ ~test:(reactive Option.is_some active)
+    (row ~key:"import-active" ~accessibility_identifier:"import-active"
+       ~cross:`center ~gap:10 ~padding:12 ~corner_radius:8
+       ~background:"var(--lx-gray-03, hsl(var(--muted)))"
+       [ icon ~name:(`app "folder") ~point_size:18 ~foreground:muted []
+       ; text ~min_width:0 ~grow:1. ~font_size:"14px" ~foreground:ink
+           ~value:(reactive (function
+             | Some activity ->
+                 let key = if activity.cancel_requested then "import/cancelling" else "import/running" in
+                 T.t1 key (Graphs_ops.short_name activity.active_repo)
+             | None -> "") active) []
+       ; Ui_components.button ~key:"import-cancel" ~variant:`outline ~size:`sm
+           ~text:(T.t "ui/cancel")
+           ~disabled:(reactive (Option.exists (fun a -> a.cancel_requested)) active)
+           ~on_press:(fun () -> Option.iter (fun a -> cancel_file_graph_import ctx a.active_repo)
+             (Signal.get_state state)) [] ])
+
+let article ctx =
+  let state = active_import_st ctx in
+  let choice = source (Signal.value state) in
+  column ~key:"import" ~accessibility_identifier:"import-options" ~min_width:0 ~gap:18
+    [ column ~gap:6 ~min_width:0
+        [ heading ~level:`h1 ~as_:`H1 ~font_size:"26px" ~line_height:"34px"
+            ~font_weight:600 ~margin:0 ~foreground:ink ~value:(T.t "import/notes") []
+        ; text ~font_size:"14px" ~line_height:"21px" ~foreground:muted
+            ~white_space:`normal ~value:(T.t "import/destination") [] ]
+    ; progress ctx state
+    ; column ~accessibility_identifier:"import-choices" ~gap:20 ~min_width:0
+        [ row ~flex_wrap:`wrap ~gap:12 ~min_width:0 ~cross:`stretch
+            [ choice ~featured:true ~id:"import-file-graph" ~glyph:"folder"
+                ~label:(T.t "import/file-to-db-title") ~desc:"import/file-to-db-desc"
+                ~accept:".edn,.json,.md,.org,.png,.jpg,.jpeg,.zip" ~directory:true ()
+            ; choice ~featured:true ~id:"import-sqlite-zip" ~glyph:"file-zip"
+                ~label:(T.t "import/sqlite-and-assets-title") ~desc:"import/sqlite-and-assets-desc"
+                ~accept:".zip" () ]
+        ; column ~min_width:0 ~gap:2
+            [ heading ~level:`h2 ~as_:`H2 ~font_size:"13px" ~font_weight:500
+                ~line_height:"18px" ~foreground:muted ~margin:0 ~value:(T.t "import/other-formats") []
+            ; choice ~id:"import-sqlite-db" ~glyph:"database" ~label:"SQLite"
+                ~desc:"import/sqlite-desc" ~accept:".sqlite,.sqlite3,.db" ()
+            ; choice ~id:"import-db-edn" ~glyph:"braces" ~label:"EDN"
+                ~desc:"import/db-edn-desc" ~accept:".edn" ()
+            ; choice ~id:"import-debug-transit" ~glyph:"bug" ~label:"Transit"
+                ~desc:"import/debug-transit-desc" ~accept:".transit,.json" () ] ] ]
 
 let view () : t =
- Lui_elements.scoped (fun ctx ->
-  let viewport=Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
-    ~scope:ctx.Lui_ui.ui_scope in
-  (Ui_components.with_props [Ui_components.Prop.padding_top 55]
-    (column ~key:"importer" ~accessibility_identifier:"importer" ~cross:`center
-        [ desktop_font viewport "2.25rem" "1.875rem"
-            (heading ~key:"title" ~level:`h1 ~as_:`H1
-              ~font_weight:400 ~line_height:"1.4" ~margin:0 ~text_alignment:`start
-              ~value:(T.t "import/notes") [])
-        ; Ui_parts.int_prop Lui_protocol.PaddingHorizontal
-            ~value:(reactive (fun width -> if width>=1024. then 0 else 30) viewport)
-            (desktop_font viewport "1.25rem" "0.875rem"
-              (heading ~key:"subtitle" ~level:`h2 ~as_:`H2
-                ~font_weight:400 ~line_height:"1.5" ~margin_top:20 ~margin_bottom:40
-                ~text_alignment:`center ~value:(T.t "onboarding.import-option/desc") []))
-        ; article viewport ctx ])))
+  Lui_elements.scoped (fun ctx ->
+    row ~key:"importer" ~accessibility_identifier:"importer" ~main:`center ~min_width:0
+      ~padding_horizontal:20 ~padding_vertical:16
+      [column ~max_width:600 ~min_width:0 ~grow:1. [article ctx]])
 
-let body (_ms : Model.t Signal.signal) : t =
- Lui_elements.scoped (fun ctx ->
-  let viewport=Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
-    ~scope:ctx.Lui_ui.ui_scope in
-  (article viewport ctx))
+let body (_ms : Model.t Signal.signal) : t = Lui_elements.scoped article
