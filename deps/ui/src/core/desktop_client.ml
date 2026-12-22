@@ -77,7 +77,8 @@ let invoke t name args =
   | ("thread-api/import-file-graph" | "thread-api/cancel-import-file-graph"
     | "ui/finish-file-graph-import" | "thread-api/unsafe-unlink-db"), Wire.String repo :: _ ->
       post ~repo t name args
-  | ("thread-api/scan-file-graph" | "thread-api/validate-export"), _
+  | ("thread-api/scan-file-graph" | "thread-api/discard-file-graph-scan"
+    | "thread-api/validate-export"), _
   | ("thread-api/resolve-ui-request" | "thread-api/reject-ui-request"), _ ->
       post t name args
   | "thread-api/ensure-id&access-token", _ ->

@@ -547,6 +547,681 @@ let cancel_import_file_graph (args : Wire.t list) : Wire.t Eff.t =
   | Wire.String repo :: _ -> Eff.pure (Wire.Bool (cancel_import repo))
   | _ -> invalid_arg "cancel-import-file-graph expects (repo)"
 
+
+(* ---- scan cache ---- *)
+
+type scan_file_state =
+  { sf_path : string
+  ; sf_hash : string option }
+
+type scan_asset_state =
+  { sa_path : string
+  ; sa_hash : string option
+  ; sa_asset_id : string option
+  ; sa_asset_type : string option
+  ; sa_pdf_annotation : bool }
+
+type scan_cache_info =
+  { sc_id : string
+  ; sc_artifact_path : string option
+  ; sc_input_paths : string list
+  ; sc_files : scan_file_state list
+  ; sc_assets : scan_asset_state list
+  ; sc_report : Wire.t
+  ; sc_seed_max_eid : int
+  ; sc_seed_max_tx : int
+  ; sc_seed_fingerprint : string }
+
+type scan_tx =
+  { stx_meta : tx_meta
+  ; stx_data : datom list }
+
+type scan_snapshot =
+  { ss_txs : scan_tx list }
+
+exception Scan_cache_invalid
+
+let scan_db_cache : (string, scan_snapshot) Hashtbl.t = Hashtbl.create 3
+
+let scan_tx_meta_wire tx_meta =
+  Wire.Array
+    (List.map
+       (fun (key, value) ->
+          Wire.Array [ Wire.String key; Ds_wire.transit_of_value value ])
+       tx_meta)
+
+let scan_tx_meta_of_wire = function
+  | Wire.Array entries | Wire.List entries ->
+    List.map
+      (function
+        | Wire.Array [ Wire.String key; value ] | Wire.List [ Wire.String key; value ] ->
+          (key, Ds_wire.value_of_transit value)
+        | _ -> raise Scan_cache_invalid)
+      entries
+  | _ -> raise Scan_cache_invalid
+
+let scan_value_wire (v : value) : Wire.t =
+  match v with
+  | Ref id -> Wire.Tagged ("logseq/scan-ref", Wire.Int id)
+  | _ -> Ds_wire.transit_of_value v
+
+let scan_value_of_wire (v : Wire.t) : value =
+  match v with
+  | Wire.Tagged ("logseq/scan-ref", Wire.Int id) -> Ref id
+  | Wire.Tagged ("logseq/scan-ref", _) -> raise Scan_cache_invalid
+  | _ -> Ds_wire.value_of_transit v
+
+let scan_datom_wire (d : datom) =
+  Wire.Array
+    [ Wire.Int d.e; Wire.String d.a; scan_value_wire d.v
+    ; Wire.Int d.tx; Wire.Bool d.added ]
+
+let scan_datom_of_wire = function
+  | Wire.Array [ Wire.Int e; Wire.String a; v; Wire.Int tx; Wire.Bool added ]
+  | Wire.List [ Wire.Int e; Wire.String a; v; Wire.Int tx; Wire.Bool added ] ->
+    Datascript.datom ~tx ~added ~e ~a ~v:(scan_value_of_wire v) ()
+  | _ -> raise Scan_cache_invalid
+
+let scan_txs_table_sql =
+  "create table if not exists scan_txs (idx integer primary key, tx_meta text not null, tx_data text not null)"
+
+let write_scan_txs sqlite txs =
+  Sqlite.exec sqlite ~sql:scan_txs_table_sql ~bind:[||];
+  Sqlite.exec sqlite ~sql:"delete from scan_txs" ~bind:[||];
+  List.iteri
+    (fun index tx ->
+       Sqlite.exec sqlite
+         ~sql:"insert into scan_txs (idx, tx_meta, tx_data) values (?, ?, ?)"
+         ~bind:
+           [| Sqlite.Integer (Int64.of_int index)
+            ; Sqlite.Text (Transit_codec.to_string (scan_tx_meta_wire tx.stx_meta))
+            ; Sqlite.Text
+                (Transit_codec.to_string
+                   (Wire.Array (List.map scan_datom_wire tx.stx_data))) |])
+    txs
+
+let read_scan_txs sqlite =
+  Sqlite.query sqlite ~sql:"select tx_meta, tx_data from scan_txs order by idx" ~bind:[||]
+  |> List.map (fun row ->
+       let text index =
+         match row.(index) with
+         | Sqlite.Text s | Sqlite.Blob s -> s
+         | _ -> raise Scan_cache_invalid
+       in
+       let txs_meta = scan_tx_meta_of_wire (Transit_codec.of_string (text 0)) in
+       let tx_data_wire = Transit_codec.of_string (text 1) in
+       let tx_data =
+         match tx_data_wire with
+         | Wire.Array items | Wire.List items -> List.map scan_datom_of_wire items
+         | _ -> raise Scan_cache_invalid
+       in
+       { stx_meta = txs_meta; stx_data = tx_data })
+
+let scan_file_state_wire x =
+  Wire.kw_map
+    [ "path", Wire.String x.sf_path
+    ; ( "hash"
+      , match x.sf_hash with Some h -> Wire.String h | None -> Wire.Nil ) ]
+
+let scan_asset_state_wire x =
+  Wire.kw_map
+    [ "path", Wire.String x.sa_path
+    ; ( "hash"
+      , match x.sa_hash with Some h -> Wire.String h | None -> Wire.Nil )
+    ; ( "asset-id"
+      , match x.sa_asset_id with Some id -> Wire.String id | None -> Wire.Nil )
+    ; ( "asset-type"
+      , match x.sa_asset_type with Some t -> Wire.String t | None -> Wire.Nil )
+    ; "pdf-annotation?", Wire.Bool x.sa_pdf_annotation ]
+
+let scan_cache_wire x =
+  Wire.kw_map
+    [ "id", Wire.String x.sc_id
+    ; ( "artifact-path"
+      , match x.sc_artifact_path with
+        | Some path -> Wire.String path
+        | None -> Wire.Nil )
+    ; "input-paths", Wire.Array (List.map (fun p -> Wire.String p) x.sc_input_paths)
+    ; "files", Wire.Array (List.map scan_file_state_wire x.sc_files)
+    ; "assets", Wire.Array (List.map scan_asset_state_wire x.sc_assets)
+    ; "report", x.sc_report
+    ; "seed-max-eid", Wire.Int x.sc_seed_max_eid
+    ; "seed-max-tx", Wire.Int x.sc_seed_max_tx
+    ; "seed-fingerprint", Wire.String x.sc_seed_fingerprint ]
+
+let wire_strings key value =
+  match Wire.get key value with
+  | Some (Wire.Array items) | Some (Wire.List items) ->
+    List.filter_map Wire.as_string items
+  | _ -> []
+
+let scan_file_state_of_wire value =
+  match Wire.get "path" value with
+  | Some (Wire.String path) ->
+    Some { sf_path = path; sf_hash = Option.bind (Wire.get "hash" value) Wire.as_string }
+  | _ -> None
+
+let scan_asset_state_of_wire value =
+  match Wire.get "path" value with
+  | Some (Wire.String path) ->
+    Some
+      { sa_path = path
+      ; sa_hash = Option.bind (Wire.get "hash" value) Wire.as_string
+      ; sa_asset_id = Option.bind (Wire.get "asset-id" value) Wire.as_string
+      ; sa_asset_type = Option.bind (Wire.get "asset-type" value) Wire.as_string
+      ; sa_pdf_annotation = Wire.get "pdf-annotation?" value = Some (Wire.Bool true) }
+  | _ -> None
+
+let scan_cache_of_wire value =
+  match Wire.get "id" value with
+  | Some (Wire.String id) ->
+    let entries key decode =
+      match Wire.get key value with
+      | Some (Wire.Array items) | Some (Wire.List items) ->
+        List.filter_map decode items
+      | _ -> []
+    in
+    Some
+      { sc_id = id
+      ; sc_artifact_path = Option.bind (Wire.get "artifact-path" value) Wire.as_string
+      ; sc_input_paths = wire_strings "input-paths" value
+      ; sc_files = entries "files" scan_file_state_of_wire
+      ; sc_assets = entries "assets" scan_asset_state_of_wire
+      ; sc_report = Option.value (Wire.get "report" value) ~default:Wire.Nil
+      ; sc_seed_max_eid =
+          (match Wire.get "seed-max-eid" value with
+           | Some (Wire.Int n) -> n
+           | _ -> -1)
+      ; sc_seed_max_tx =
+          (match Wire.get "seed-max-tx" value with
+           | Some (Wire.Int n) -> n
+           | _ -> -1)
+      ; sc_seed_fingerprint =
+          Option.value (Option.bind (Wire.get "seed-fingerprint" value) Wire.as_string) ~default:"" }
+  | _ -> None
+
+let input_paths_of_files files =
+  List.sort compare (List.filter_map (fun file -> bm_get_string file "path") files)
+
+let scan_artifact_prefix = "logseq-file-graph-scan-"
+let stale_scan_artifact_age_ms = Int64.of_int (24 * 60 * 60 * 1000)
+
+(* Native scan processes can die between preview and confirm. Their artifact
+   names are unique, so stale-file cleanup cannot know which scan owned them;
+   expire day-old artifacts when a later scan starts. Newer files are never
+   touched because they may belong to an open preview dialog. *)
+let cleanup_stale_scan_artifacts () =
+  match Runtime_env.kind () with
+  | Runtime_env.Browser_worker | Runtime_env.Node -> Eff.pure ()
+  | Runtime_env.Native ->
+    let temp_dir = Filename.get_temp_dir_name () in
+    Eff.catch (File_sys.readdir temp_dir) (fun _ -> Eff.pure [])
+    >>= fun entries ->
+    let now = Time.epoch_ms_to_int64 (Time.now ()) in
+    let rec loop = function
+      | [] -> Eff.pure ()
+      | entry :: rest ->
+        if not (String.starts_with ~prefix:scan_artifact_prefix entry) then loop rest
+        else
+          let path = Filename.concat temp_dir entry in
+          Eff.catch
+            (File_sys.stat path
+             >>= fun stat ->
+             let stale =
+               match stat with
+               | Some { File_sys.mtime_ms = Some mtime; _ } ->
+                 Int64.sub now (Time.epoch_ms_to_int64 mtime) > stale_scan_artifact_age_ms
+               | _ -> false
+             in
+             if stale then File_sys.remove path else Eff.pure ())
+            (fun _ -> Eff.pure ())
+          >>= fun () -> loop rest
+    in
+    loop entries
+
+(* Native scan usually finishes in a detached one-shot process. Persist its
+   temporary conn in sqlite so the later graph worker can adopt it. Browser
+   scans already run in the worker that handles import, so retaining the
+   immutable db avoids cross-process storage there. *)
+let create_scan_conn scan_id =
+  let seed conn =
+    (* Mirror create-or-open-db's fresh-graph transaction sequence. The
+       scan's entity and tx allocation must line up with the eventual target
+       so its transaction journal can be replayed without remapping. *)
+    Worker_db_fix.check_and_fix_schema conn;
+    Worker_db_fix.heal_instant_values conn;
+    let tx =
+      Sqlite_create_graph.initial_tx_data ~db:(Datascript.db conn)
+        ~config_content:Templates.config_edn ()
+    in
+    ignore (Db_tx.transact ~tx_meta:[] conn tx);
+    (* Fresh local graph creation runs the first recycle-gc marker before the
+       importer starts. It allocates one kv entity and one tx even when no
+       recycled data exists. *)
+    ignore (Outliner_recycle.gc conn ());
+    ignore
+      (Db_tx.transact conn
+         [ Entity
+             { db_id = None
+             ; attrs =
+                 [ "db/ident", One_value (Keyword "logseq.kv/recycle-last-gc-at")
+                 ; "kv/value", One_value (Float (Time.epoch_ms_to_float (Time.now ()))) ] } ]
+         ~tx_meta:[ "persist-op?", Bool false; "skip-validate-db?", Bool true ]);
+    conn
+  in
+  match Runtime_env.kind () with
+  | Runtime_env.Native ->
+    (* Filename.temp_file creates the artifact owner-only before sqlite
+       opens it; preview contents must not be world-readable in a shared
+       temporary directory. *)
+    let artifact_path = Filename.temp_file scan_artifact_prefix ".sqlite" in
+    let sqlite = Sqlite.open_db ~path:artifact_path in
+    Graph_store.create_kvs_table sqlite;
+    (* Keep the exporter on fast in-memory indexes. The completed db is
+       serialized into this artifact once, after export and validation. *)
+    (seed (Datascript.create_conn ~schema:(Db_schema.schema ()) ()), Some artifact_path, Some sqlite)
+  | Runtime_env.Browser_worker | Runtime_env.Node ->
+    (seed (Datascript.create_conn ~schema:(Db_schema.schema ()) ()), None, None)
+
+let instrument_scan_options (options : Gp_exporter.options) =
+  let file_states = Hashtbl.create 63 in
+  let asset_states = Hashtbl.create 31 in
+  let read_file file =
+    let path = Option.value ~default:"" (bm_get_string file "path") in
+    Eff.catch
+      (options.Gp_exporter.read_file file
+       >>= fun content ->
+       Crypto.sha256_hex content
+       >>= fun hash ->
+       if not (Hashtbl.mem file_states path) then
+         Hashtbl.replace file_states path (Some hash);
+       Eff.pure content)
+      (fun error ->
+        if not (Hashtbl.mem file_states path) then
+          Hashtbl.replace file_states path None;
+        Eff.error error)
+  in
+  let read_and_copy_asset =
+    match options.read_and_copy_asset with
+    | None -> None
+    | Some copy ->
+      Some
+        (fun file assets buffer_handler ->
+          let path = Option.value ~default:"" (bm_get_string file "path") in
+          let pdf_annotation = ref false in
+          let wrapped_handler payload =
+            let with_edn, is_pdf = buffer_handler payload in
+            pdf_annotation := is_pdf;
+            (with_edn, is_pdf)
+          in
+          Eff.catch
+            (copy file assets wrapped_handler
+             >>= fun () ->
+             let asset_name = Gp_exporter.asset_path_to_name (Some path) in
+             let asset_data = Option.bind asset_name (Hashtbl.find_opt assets) in
+             let state =
+               match asset_data with
+               | Some data ->
+                 let string_attr key =
+                   match BM.attr_value data key with
+                   | Some (String value) -> Some value
+                   | Some (Uuid value) -> Some value
+                   | _ -> None
+                 in
+                 (match string_attr "checksum", string_attr "asset-id", string_attr "type" with
+                  | Some hash, Some asset_id, Some asset_type ->
+                    { sa_path = path
+                    ; sa_hash = Some hash
+                    ; sa_asset_id = Some asset_id
+                    ; sa_asset_type = Some asset_type
+                    ; sa_pdf_annotation = !pdf_annotation }
+                  | _ ->
+                    { sa_path = path; sa_hash = None; sa_asset_id = None
+                    ; sa_asset_type = None; sa_pdf_annotation = !pdf_annotation })
+               | None ->
+                 { sa_path = path; sa_hash = None; sa_asset_id = None
+                 ; sa_asset_type = None; sa_pdf_annotation = !pdf_annotation }
+             in
+             if not (Hashtbl.mem asset_states path) then
+               Hashtbl.replace asset_states path state;
+             Eff.pure ())
+            (fun error ->
+              if not (Hashtbl.mem asset_states path) then
+                Hashtbl.replace asset_states path
+                  { sa_path = path; sa_hash = None; sa_asset_id = None
+                  ; sa_asset_type = None; sa_pdf_annotation = false };
+              Eff.error error))
+  in
+  ({ options with Gp_exporter.read_file; read_and_copy_asset }, file_states, asset_states)
+
+let scan_states_of_tables file_states asset_states =
+  ( Hashtbl.fold
+      (fun path hash acc -> { sf_path = path; sf_hash = hash } :: acc)
+      file_states []
+    |> List.sort compare
+  , Hashtbl.fold (fun _ state acc -> state :: acc) asset_states []
+    |> List.sort compare )
+
+let sorted_input_paths paths = List.sort compare paths
+
+let rec forall_eff f = function
+  | [] -> Eff.pure true
+  | x :: rest ->
+    f x
+    >>= fun ok ->
+    if ok then forall_eff f rest else Eff.pure false
+
+let file_text_fingerprint file =
+  Eff.catch
+    (read_import_file_content file
+     >>= fun content ->
+     Crypto.sha256_hex content
+     >>= fun hash -> Eff.pure (Some hash))
+    (fun _ -> Eff.pure None)
+
+let asset_fingerprint file =
+  Eff.catch
+    (read_import_asset_payload file
+     >>= function
+     | Some payload ->
+       Crypto.sha256_hex payload
+       >>= fun hash -> Eff.pure (Some hash)
+     | None -> Eff.pure None)
+    (fun _ -> Eff.pure None)
+
+let encode_fingerprint_text (buf : Buffer.t) tag text =
+  Buffer.add_string buf tag;
+  Buffer.add_string buf ":";
+  Buffer.add_string buf (string_of_int (String.length text));
+  Buffer.add_string buf ":";
+  Buffer.add_string buf text;
+  Buffer.add_char buf ';'
+
+let scan_seed_stable_string_attr attr =
+  List.mem attr [ "db/ident"; "file/path"; "block/name"; "block/title" ]
+
+let scan_seed_value_shape attr =
+  let rec shape buf = function
+    | Ref id ->
+      Buffer.add_string buf "r:";
+      Buffer.add_string buf (string_of_int id);
+      Buffer.add_char buf ';'
+    | Keyword text -> encode_fingerprint_text buf "k" text
+    | String text when scan_seed_stable_string_attr attr ->
+      encode_fingerprint_text buf "s" text
+    | Nil -> Buffer.add_string buf "nil;"
+    | Int64 _ -> Buffer.add_string buf "i;"
+    | Float _ -> Buffer.add_string buf "f;"
+    | String _ -> Buffer.add_string buf "s;"
+    | Symbol _ -> Buffer.add_string buf "y;"
+    | Bool value -> Buffer.add_string buf (if value then "bt;" else "bf;")
+    | Uuid _ -> Buffer.add_string buf "u;"
+    | Instant _ -> Buffer.add_string buf "t;"
+    | Regex _ -> Buffer.add_string buf "re;"
+    | TxRef -> Buffer.add_string buf "txref;"
+    | Ref_to _ -> Buffer.add_string buf "ref-to;"
+    | List values ->
+      Buffer.add_string buf "l(";
+      List.iter (shape buf) values;
+      Buffer.add_char buf ')'
+    | Vector values ->
+      Buffer.add_string buf "v(";
+      List.iter (shape buf) values;
+      Buffer.add_char buf ')'
+    | Set values ->
+      let parts = List.map (fun value ->
+        let part = Buffer.create 31 in
+        shape part value;
+        Buffer.contents part) values |> List.sort compare in
+      Buffer.add_string buf "set(";
+      List.iter (fun part -> encode_fingerprint_text buf "p" part) parts;
+      Buffer.add_char buf ')'
+    | Map entries ->
+      let parts = List.map (fun (key, value) ->
+        let part = Buffer.create 63 in
+        shape part key;
+        shape part value;
+        Buffer.contents part) entries |> List.sort compare in
+      Buffer.add_string buf "m(";
+      List.iter (fun part -> encode_fingerprint_text buf "p" part) parts;
+      Buffer.add_char buf ')'
+    | Tuple values ->
+      Buffer.add_string buf "tuple(";
+      List.iter (function Some value -> shape buf value | None -> Buffer.add_string buf "none;") values;
+      Buffer.add_char buf ')'
+  in
+  fun value ->
+    let buf = Buffer.create 63 in
+    shape buf value;
+    Buffer.contents buf
+
+(* The scan graph is a re-execution of fresh-graph creation. Random UUIDs,
+   creation times, and config-file text differ between scan and target, but
+   those differences do not affect entity/tx allocation. This structural
+   fingerprint keeps allocation-relevant facts exact (entity ids, tx ids,
+   reference targets, idents, stable page/file names) while normalizing
+   time/random/content scalar values. Any added user write, migration write,
+   or graph-creation change also changes the datom set and therefore the
+   fingerprint. *)
+let scan_seed_fingerprint_data (db : db) : string =
+  let entries =
+    datoms db Eavt ()
+    |> Seq.fold_left
+         (fun entries (d : datom) ->
+            let buf = Buffer.create 127 in
+            Buffer.add_string buf (string_of_int d.e);
+            Buffer.add_char buf '|';
+            encode_fingerprint_text buf "a" d.a;
+            Buffer.add_char buf '|';
+            Buffer.add_string buf (scan_seed_value_shape d.a d.v);
+            Buffer.add_char buf '|';
+            Buffer.add_string buf (string_of_int d.tx);
+            Buffer.contents buf :: entries)
+         []
+  in
+  let buf = Buffer.create 4096 in
+  Buffer.add_string buf "max-eid:";
+  Buffer.add_string buf (string_of_int db.max_eid);
+  Buffer.add_string buf ";max-tx:";
+  Buffer.add_string buf (string_of_int db.max_tx);
+  Buffer.add_char buf ';';
+  List.iter
+    (fun entry -> encode_fingerprint_text buf "d" entry)
+    (List.sort compare entries);
+  Buffer.contents buf
+
+let scan_seed_fingerprint (db : db) : string Eff.t =
+  Crypto.sha256_hex (scan_seed_fingerprint_data db)
+
+let scan_seed_matches conn cache =
+  let db = Datascript.db conn in
+  if db.max_eid <> cache.sc_seed_max_eid || db.max_tx <> cache.sc_seed_max_tx then
+    Eff.pure false
+  else if cache.sc_seed_fingerprint = "" then Eff.pure false
+  else scan_seed_fingerprint db |> Eff.map (fun actual -> actual = cache.sc_seed_fingerprint)
+
+let find_file_by_path config_file files path =
+  if bm_get_string config_file "path" = Some path then Some config_file
+  else
+    List.find_opt
+      (fun file -> bm_get_string file "path" = Some path)
+      files
+
+let validate_scan_cache config_file files cache =
+  if input_paths_of_files files <> sorted_input_paths cache.sc_input_paths then
+    Eff.pure false
+  else
+    forall_eff
+      (fun state ->
+        match find_file_by_path config_file files state.sf_path with
+        | None -> Eff.pure false
+        | Some file ->
+          file_text_fingerprint file
+          >>= fun actual -> Eff.pure (actual = state.sf_hash))
+      cache.sc_files
+    >>= fun files_match ->
+    if not files_match then Eff.pure false
+    else
+      forall_eff
+        (fun state ->
+          match find_file_by_path config_file files state.sa_path with
+          | None -> Eff.pure false
+          | Some file ->
+            asset_fingerprint file
+            >>= fun actual ->
+            let complete =
+              match state.sa_hash with
+              | None -> true
+              | Some _ ->
+                Option.is_some state.sa_asset_id
+                && Option.is_some state.sa_asset_type
+            in
+            Eff.pure (actual = state.sa_hash && complete))
+        cache.sc_assets
+
+let copy_scan_assets repo files cache =
+  let rec loop = function
+    | [] -> Eff.pure ()
+    | state :: rest ->
+      if import_is_cancelled repo then raise Gp_exporter.Import_cancelled;
+      (match state.sa_hash, state.sa_asset_id, state.sa_asset_type with
+       | Some expected, Some asset_id, Some asset_type ->
+         (match find_file_by_path [] files state.sa_path with
+          | None -> raise Scan_cache_invalid
+          | Some file ->
+            read_import_asset_payload file
+            >>= fun payload ->
+            (match payload with
+             | None -> raise Scan_cache_invalid
+             | Some payload ->
+               Crypto.sha256_hex payload
+               >>= fun actual ->
+               if actual <> expected then raise Scan_cache_invalid;
+               if state.sa_pdf_annotation then Eff.pure ()
+               else
+                 Asset_store.write_bytes ~repo
+                   ~name:(Sync_assets.asset_file_name asset_id asset_type) payload)
+            >>= fun () -> loop rest)
+       | _ -> loop rest)
+  in
+  loop cache.sc_assets
+
+let valid_scan_artifact_path path =
+  match Runtime_env.kind () with
+  | Runtime_env.Browser_worker | Runtime_env.Node -> false
+  | Runtime_env.Native ->
+    let trim_dir path =
+      let len = String.length path in
+      if len > 1 && path.[len - 1] = '/' then String.sub path 0 (len - 1) else path
+    in
+    trim_dir (Filename.dirname path) = trim_dir (Filename.get_temp_dir_name ())
+    &&
+    let base = Filename.basename path in
+    String.starts_with ~prefix:scan_artifact_prefix base
+    && Common_util.str_ends_with base ".sqlite"
+
+let load_scan_db cache =
+  match cache.sc_artifact_path with
+  | Some artifact_path when valid_scan_artifact_path artifact_path ->
+    let sqlite = Sqlite.open_db ~path:artifact_path in
+    (match read_scan_txs sqlite with
+     | scan_txs -> Some ({ ss_txs = scan_txs }, Some sqlite)
+     | exception _ ->
+       (try Sqlite.close sqlite with _ -> ());
+       None)
+  | Some _ -> None
+  | None ->
+    (match Hashtbl.find_opt scan_db_cache cache.sc_id with
+     | Some scan_snapshot -> Some (scan_snapshot, None)
+     | None -> None)
+
+let discard_scan_cache_effect cache =
+  Hashtbl.remove scan_db_cache cache.sc_id;
+  match cache.sc_artifact_path with
+  | None -> Eff.pure ()
+  | Some path when not (valid_scan_artifact_path path) ->
+    Worker_log.error "file-graph-scan-cache-invalid-artifact-path"
+      [ ("artifact-path", path) ];
+    Eff.pure ()
+  | Some path ->
+    Eff.catch (File_sys.is_file path) (fun _ -> Eff.pure false)
+    >>= fun is_file ->
+    (if is_file then Eff.catch (File_sys.is_symbolic_link path) (fun _ -> Eff.pure false)
+     else Eff.pure false)
+    >>= fun is_symlink ->
+    if is_file && not is_symlink then
+      Eff.catch (File_sys.remove path) (fun error ->
+        Worker_log.error "file-graph-scan-cache-cleanup"
+          [ ("artifact-path", path); ("error", Printexc.to_string error) ];
+        Eff.pure ())
+    else begin
+      Worker_log.error "file-graph-scan-cache-invalid-artifact-path"
+        [ ("artifact-path", path) ];
+      Eff.pure ()
+    end
+
+let terminal_compact_of_scan_report report =
+  let keys =
+    [ "org-file-count"; "ignored-files-count"; "ignored-assets-count"
+    ; "ignored-properties-count"; "validation-error-count"; "notifications"
+    ; "ignored-files-detail"; "ignored-assets-detail"; "ignored-properties-detail"
+    ; "validation-errors-detail" ]
+  in
+  let cap_array value =
+    match value with
+    | Wire.Array items when List.length items > 20 ->
+      let rec take n = function
+        | x :: rest when n > 0 -> x :: take (n - 1) rest
+        | _ -> []
+      in
+      Wire.Array (take 20 items)
+    | _ -> value
+  in
+  Wire.kw_map
+    (List.filter_map
+       (fun key ->
+         match Wire.get key report with
+         | Some value ->
+           Some
+             (key,
+              if key = "ignored-files-detail" || key = "ignored-assets-detail"
+                 || key = "ignored-properties-detail" || key = "validation-errors-detail"
+              then cap_array value
+              else value)
+         | None -> None)
+       keys)
+
+let adopt_scan_txs conn scan_txs =
+  let db_before = Datascript.db conn in
+  try
+    List.iter
+      (fun scan_tx ->
+         let tx_meta =
+           if Db_tx.tx_meta_flag scan_tx.stx_meta "skip-store?" then scan_tx.stx_meta
+           else ("skip-store?", Bool true) :: scan_tx.stx_meta
+         in
+         ignore
+           (Datascript.transact_conn conn
+              (List.map (fun d -> Datascript.Raw_datom d) scan_tx.stx_data)
+              ~tx_meta))
+      scan_txs;
+    (* The journal was recorded while the importer's skip-store conn flag
+       was set. datascript strips that control key before listeners see a
+       report, so replay must restore it here and then write the same single
+       terminal snapshot as a full import. *)
+    (match (Datascript.db conn).storage_ref with
+     | Some storage ->
+       ignore (Datascript.store (Datascript.db conn));
+       Datascript.store_tail storage []
+     | None -> ())
+  with error ->
+    (* Replay writes no graph-storage tail while skip-store is active, so a
+       failure has not persisted imported datoms. Restore the untouched
+       in-memory seed and fail the import; never fall back onto a partially
+       replayed graph. *)
+    Datascript.Conn.update_db conn (fun _ -> db_before);
+    raise error
+
 (* ---- <import-file-graph! ---- *)
 
 let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
@@ -556,7 +1231,7 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
     | _ -> args
   in
   match args with
-  | Wire.String repo :: config_file_t :: files_t :: opts_t :: _ ->
+  | Wire.String repo :: config_file_t :: files_t :: opts_t :: rest_args ->
     (match Worker_state.datascript_conn repo with
      | None -> Eff.pure Wire.nil
      | Some conn ->
@@ -565,49 +1240,125 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
        let config_file = import_config config_file_t in
        let files = import_files files_t in
        let opts = wire_bm opts_t in
+       let scan_cache =
+         match rest_args with
+         | scan_t :: _ -> scan_cache_of_wire scan_t
+         | [] -> None
+       in
        let options =
          let options = options_of_opts (Some repo) opts notifications in
          { options with Gp_exporter.import_cancelled = (fun () -> import_is_cancelled repo) }
        in
+       let full_import () =
+         Eff.catch
+           (Eff.map (fun r -> Some r)
+              (Gp_exporter.export_file_graph conn conn config_file files options))
+           (fun e ->
+             if e = Gp_exporter.Import_cancelled then Eff.error e
+             else
+               (* A catastrophic failure outside the per-file isolation
+                  (post-pass phases, pipeline internals) must not throw away
+                  everything already transacted: keep the partial graph and
+                  report the failure instead of raising into an unlink. *)
+               let msg =
+                 "Import stopped early with error:\n" ^ Printexc.to_string e
+               in
+               Worker_log.error "import-file-graph-stopped-early"
+                 [ ("error", Printexc.to_string e) ];
+               notifications :=
+                 [ ("msg", Datascript.String msg)
+                 ; ("level", Datascript.Keyword "error") ]
+                 :: !notifications;
+               Eff.pure None)
+         >>= fun result_opt ->
+         set_import_ui_state [ "graph/importing-state"; "step" ]
+           (Keyword "validating");
+         set_import_ui_state [ "graph/importing-state"; "label" ]
+           (Keyword "import/validating-graph");
+         set_import_ui_state [ "graph/importing-state"; "current-page" ]
+           Nil;
+         let validation = Worker_db_validate.validate_db ~fix:false conn in
+         if import_is_cancelled repo then raise Gp_exporter.Import_cancelled;
+         Eff.pure
+           (terminal_import_result run_id
+              (compact_import_result
+                 (match result_opt with Some r -> r | None -> [])
+                 (List.rev !notifications)
+                 validation))
+       in
+       let prepare_reuse cache =
+         validate_scan_cache config_file files cache
+         >>= fun valid ->
+         if not valid then Eff.pure None
+         else
+           scan_seed_matches conn cache
+           >>= fun seed_matches ->
+           if not seed_matches then begin
+             Worker_log.info "file-graph-scan-cache-seed-mismatch" [];
+             Eff.pure None
+           end else
+           Eff.catch
+             ((match (try load_scan_db cache with _ -> None) with
+               | Some loaded -> Eff.pure (Some loaded)
+               | None -> Eff.pure None)
+              >>= function
+              | None -> Eff.pure None
+              | Some loaded ->
+                copy_scan_assets repo files cache
+                >>= fun () -> Eff.pure (Some loaded))
+             (fun error ->
+               if error = Gp_exporter.Import_cancelled then Eff.error error
+               else begin
+                 Worker_log.error "file-graph-scan-cache-reuse"
+                   [ ("error", Printexc.to_string error) ];
+                 Eff.pure None
+               end)
+       in
+       let run =
+         match scan_cache with
+         | None -> full_import ()
+         | Some cache ->
+           (* A scan token is single-use. Deleting it in finally covers
+              cancellation and reuse-preparation failures as well as the two
+              normal paths below. *)
+           Eff.finally
+             (prepare_reuse cache
+              >>= fun prepared ->
+              (match prepared with
+               | None -> full_import ()
+               | Some (scan_snapshot, artifact_sqlite) ->
+                 if import_is_cancelled repo then raise Gp_exporter.Import_cancelled;
+                 let reset_error =
+                   try
+                     if Sync_state.has_client_ops_conn repo then
+                       Sqlite.transaction (Sync_state.client_ops_conn repo) (fun () ->
+                         adopt_scan_txs conn scan_snapshot.ss_txs)
+                     else adopt_scan_txs conn scan_snapshot.ss_txs;
+                     None
+                   with error -> Some error
+                 in
+                 (match artifact_sqlite with
+                  | Some sqlite -> (try Sqlite.close sqlite with _ -> ())
+                  | None -> ());
+                 (match reset_error with
+                  | Some error -> Eff.error error
+                  | None ->
+                    set_import_ui_state [ "graph/importing-state"; "step" ]
+                      (Keyword "validating");
+                    set_import_ui_state [ "graph/importing-state"; "label" ]
+                      (Keyword "import/validating-graph");
+                    set_import_ui_state [ "graph/importing-state"; "current-page" ]
+                      Nil;
+                    if import_is_cancelled repo then raise Gp_exporter.Import_cancelled;
+                    Eff.pure
+                      (terminal_import_result run_id
+                         (terminal_compact_of_scan_report cache.sc_report)
+                       |> fun result ->
+                       Cljs_map.assoc result "scan-cache-hit?" (Wire.Bool true)))))
+             (fun () -> discard_scan_cache_effect cache)
+       in
        mark_import_active repo;
-       Eff.finally
-         (Eff.catch
-            (Eff.map (fun r -> Some r)
-               (Gp_exporter.export_file_graph conn conn config_file files
-                  options))
-            (fun e ->
-              if e = Gp_exporter.Import_cancelled then Eff.error e
-              else
-                (* A catastrophic failure outside the per-file isolation
-                   (post-pass phases, pipeline internals) must not throw away
-                   everything already transacted: keep the partial graph and
-                   report the failure instead of raising into an unlink. *)
-                let msg =
-                  "Import stopped early with error:\n" ^ Printexc.to_string e
-                in
-                Worker_log.error "import-file-graph-stopped-early"
-                  [ ("error", Printexc.to_string e) ];
-                notifications :=
-                  [ ("msg", Datascript.String msg)
-                  ; ("level", Datascript.Keyword "error") ]
-                  :: !notifications;
-                Eff.pure None)
-          >>= fun result_opt ->
-       set_import_ui_state [ "graph/importing-state"; "step" ]
-         (Keyword "validating");
-       set_import_ui_state [ "graph/importing-state"; "label" ]
-         (Keyword "import/validating-graph");
-       set_import_ui_state [ "graph/importing-state"; "current-page" ]
-         Nil;
-       let validation = Worker_db_validate.validate_db ~fix:false conn in
-       if import_is_cancelled repo then raise Gp_exporter.Import_cancelled;
-       Eff.pure
-            (terminal_import_result run_id
-               (compact_import_result
-                  (match result_opt with Some r -> r | None -> [])
-                  (List.rev !notifications)
-                  validation)))
-         (fun () -> clear_import_state repo; Eff.pure ()))
+       Eff.finally run (fun () -> clear_import_state repo; Eff.pure ()))
   | _ -> invalid_arg "import-file-graph expects (repo config-file files opts)"
 
 let scan_file_graph = function
@@ -617,31 +1368,97 @@ let scan_file_graph = function
       let notifications = ref [] in
       let options = options_of_opts None (wire_bm opts) notifications in
       let options = { options with set_ui_state = (fun _ _ -> ()) } in
-      let conn = Sqlite_export.create_conn () in
+      let options, file_states, asset_states = instrument_scan_options options in
+      let scan_id = Uuid_gen.uuid () in
+      let conn, artifact_path, sqlite = create_scan_conn scan_id in
+      let scan_txs = ref [] in
+      ignore
+        (Datascript.listen conn "file-graph-scan-tx-journal"
+           (fun report ->
+              if report.tx_data <> [] then
+                scan_txs :=
+                  { stx_meta = report.tx_meta; stx_data = report.tx_data }
+                  :: !scan_txs));
       let initial_max_eid = (db conn).max_eid in
+      let seed_max_eid = (db conn).max_eid in
+      let seed_max_tx = (db conn).max_tx in
+      let work =
+        cleanup_stale_scan_artifacts ()
+        >>= fun () ->
+        scan_seed_fingerprint (db conn)
+        >>= fun seed_fingerprint ->
+        Gp_exporter.export_file_graph conn conn config_file files options
+        >>= fun result ->
+        let imported = db conn in
+        let count attr =
+          datoms imported Aevt ~a:attr ()
+          |> Seq.fold_left (fun n datum -> if datum.e > initial_max_eid then n + 1 else n) 0
+        in
+        let validation = Worker_db_validate.validate_db ~fix:false conn in
+        let scan_files, scan_assets = scan_states_of_tables file_states asset_states in
+        let compact =
+          compact_import_result ~preview:true result (List.rev !notifications) validation
+        in
+        let scan_txs = List.rev !scan_txs in
+        (match sqlite with
+         | Some artifact_sqlite -> write_scan_txs artifact_sqlite scan_txs
+         | None -> ());
+        let cache =
+          { sc_id = scan_id
+          ; sc_artifact_path = artifact_path
+          ; sc_input_paths = input_paths_of_files files
+          ; sc_files = scan_files
+          ; sc_assets = scan_assets
+          ; sc_report = compact
+          ; sc_seed_max_eid = seed_max_eid
+          ; sc_seed_max_tx = seed_max_tx
+          ; sc_seed_fingerprint = seed_fingerprint }
+        in
+        (match artifact_path with
+         | Some _ -> ()
+         | None -> Hashtbl.replace scan_db_cache scan_id { ss_txs = scan_txs });
+        let report =
+          compact
+          |> fun report -> Cljs_map.assoc report "page-count" (Wire.Int (count "block/name"))
+          |> fun report -> Cljs_map.assoc report "journal-count" (Wire.Int (count "block/journal-day"))
+          |> fun report -> Cljs_map.assoc report "block-count" (Wire.Int (count "block/page"))
+          |> fun report -> Cljs_map.assoc report "scan-cache" (scan_cache_wire cache)
+        in
+        Eff.pure report
+      in
+      let remove_artifact_then_error error =
+        (match artifact_path with
+         | Some path ->
+           Eff.catch (File_sys.remove path) (fun cleanup_error ->
+             Worker_log.error "file-graph-scan-cache-cleanup"
+               [ ("artifact-path", path)
+               ; ("error", Printexc.to_string cleanup_error) ];
+             Eff.pure ())
+         | None -> Eff.pure ())
+        >>= fun () -> Eff.error error
+      in
       Eff.finally
-        (Gp_exporter.export_file_graph conn conn config_file files options
-         >>= fun result ->
-         let imported = db conn in
-         let count attr =
-           datoms imported Aevt ~a:attr ()
-           |> Seq.fold_left (fun n datum -> if datum.e > initial_max_eid then n + 1 else n) 0
-         in
-         let validation = Worker_db_validate.validate_db ~fix:false conn in
-         let report =
-           compact_import_result ~preview:true result (List.rev !notifications) validation
-           |> fun report -> Cljs_map.assoc report "page-count" (Wire.Int (count "block/name"))
-           |> fun report -> Cljs_map.assoc report "journal-count" (Wire.Int (count "block/journal-day"))
-           |> fun report -> Cljs_map.assoc report "block-count" (Wire.Int (count "block/page"))
-         in
-         Eff.pure report)
-        (fun () -> Db_tx.release_flags conn; Eff.pure ())
+        (Eff.catch work remove_artifact_then_error)
+        (fun () ->
+          Db_tx.release_flags conn;
+          (match sqlite with
+           | Some sqlite -> (try Sqlite.close sqlite with _ -> ())
+           | None -> ());
+          Eff.pure ())
   | _ -> invalid_arg "scan-file-graph expects (config-file files opts)"
+
+let discard_file_graph_scan = function
+  | [ scan_t ] ->
+    (match scan_cache_of_wire scan_t with
+     | Some cache -> discard_scan_cache_effect cache >>= fun () -> Eff.pure Wire.nil
+     | None -> Eff.pure Wire.nil)
+  | _ -> invalid_arg "discard-file-graph-scan expects (scan-cache)"
 
 let register_import_endpoints () =
   Dispatcher.register "thread-api/import-file-graph" import_file_graph;
   Dispatcher.register "thread-api/scan-file-graph" scan_file_graph;
-  Dispatcher.register "thread-api/cancel-import-file-graph" cancel_import_file_graph
+  Dispatcher.register "thread-api/cancel-import-file-graph" cancel_import_file_graph;
+  Dispatcher.register "thread-api/discard-file-graph-scan" discard_file_graph_scan
 
 let init () =
   register_import_endpoints ()
