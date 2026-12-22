@@ -449,7 +449,24 @@ let test_input_mapping () =
   eqi "vertical first hop clamps short line" 13 mg.M.caret;
   let mg = E.handle ~route ~conduit:goal_conduit mg (E.Key (M.key_ev "ArrowDown", false)) in
   eqi "vertical second hop restores goal column" 20 mg.M.caret;
-  check "vertical goal x retained" (List.rev !seen_x = [ 80; 80 ])
+  check "vertical goal x retained" (List.rev !seen_x = [ 80; 80 ]);
+  let conduit =
+    { E.no_conduit with
+      caret_rect = (fun ?upstream:_ off ->
+        if off = 2 then None
+        else Some { E.x = (if off = 1 then 10 else 0)
+                  ; y = (if off < 2 then 0 else 40); w = 0; h = 10 })
+    ; offset_at = (fun ~x ~y -> if x = 10 then Some (if y = 45 then 4 else 1) else None)
+    }
+  in
+  let step m key = E.handle ~route ~conduit m (E.Key (M.key_ev key, false)) in
+  let start = M.select (M.create "a\n\nb") ~anchor:1 ~focus:1 in
+  let blank = step start "ArrowDown" in
+  let last = step blank "ArrowDown" in
+  let back = step last "ArrowUp" in
+  check "Vertical arrows cross an unmeasured blank row without losing the column"
+    ([blank.M.caret; last.M.caret; back.M.caret; (step back "ArrowUp").M.caret]
+     = [2; 4; 2; 1])
 
 (* ---------- U16 unit mode ---------- *)
 

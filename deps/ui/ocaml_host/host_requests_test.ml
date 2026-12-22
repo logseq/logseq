@@ -15627,6 +15627,7 @@ let () = with_test_entry (fun () ->
         check_hit "Dragging to the next row at the same offset must move the caret there" head_y;
         dispatch (Lui_window.Input.Button_up (x,y,Left,Lui_window.Input.mods_none))
       end;
+      let fragment_env = {env with text_flow = (fun _ -> None)} in
       List.iter (fun source ->
         let ending=String.length source in
         let model=Edit_model.select (Edit_model.create ~units:Edit_model.Bytes source)
@@ -15640,6 +15641,9 @@ let () = with_test_entry (fun () ->
         expect (Printf.sprintf "A click after the last word must reach exact source EOF: %S hit=%d end=%d"
           source hit ending) (hit=ending);
         let line_count=1+String.fold_left (fun n c -> if c='\n' then n+1 else n) 0 source in
+        if line_count > 1 then
+          expect "Fragment navigation must retain each empty logical row"
+            (Host_requests.line_ranges fragment_env context = Host_requests.line_ranges env context);
         expect "Empty logical lines must retain a full-height caret row"
           (Array.length context.groups=line_count
            && abs_float (Host_requests.scroll_height env context/.scale-.float line_count*.24.)<1.))
@@ -15652,7 +15656,6 @@ let () = with_test_entry (fun () ->
            ~anchor:(after + 2) ~focus:(after + 2));
       ignore (Lui_app.flush app);ignore (Lui_host.repaint h);
       let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
-      let fragment_env = {env with text_flow = (fun _ -> None)} in
       let ranges = Host_requests.line_ranges fragment_env context in
       expect ("Fragment line ranges must cover the collapsed image's full source: " ^ ranges)
         (ranges = Printf.sprintf "0,6;7,%d;%d,%d"
