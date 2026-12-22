@@ -515,6 +515,26 @@ let mark_graph_remote conn =
            ; Wire.Keyword "kv/value", Wire.Bool true ] ]
        [ "outliner-op", Keyword "set-kvs" ])
 
+let markdown_file_bm (path : string) (content : string) : (string * value) list =
+  [ "path", String path; "file/content", String content ]
+
+let markdown_config_bm : (string * value) list =
+  markdown_file_bm "logseq/config.edn" "{:file/name-format :triple-lowbar}"
+
+(* Run the real file-graph importer synchronously against a test conn. *)
+let import_markdown_files_with_options (conn : conn) (files : (string * string) list)
+    (options : Gp_exporter.options) : unit =
+  let file_bms = markdown_config_bm :: List.map (fun (path, content) -> markdown_file_bm path content) files in
+  ignore (await_task (Gp_exporter.export_file_graph conn conn markdown_config_bm file_bms options))
+
+let import_markdown_files (conn : conn) (files : (string * string) list) : unit =
+  import_markdown_files_with_options conn files (Gp_exporter.default_options ())
+
+let client_tx_row_count (ops : Sqlite.db) : int =
+  match sqlite_get_row ops "select count(*) from client_ops where kind = 'tx'" [] with
+  | Some row -> Option.value ~default:0 (sql_int row.(0))
+  | None -> 0
+
 let wire_list (w : Wire.t) : Wire.t list =
   match w with
   | Wire.Array xs | Wire.List xs | Wire.Set xs -> xs
@@ -8479,6 +8499,178 @@ let with_remote_upload f =
           let client, sent = sent_client () in
           Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo 0;
           f display confirmed server client sent parent child1 child2 child3))
+
+let stub_snapshot_upload_backend () =
+  Worker_state.set_db_sync_config
+    (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
+  Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
+  Sync_deps.preflight_upload_e2ee := Some (fun _repo _e2ee -> Db_worker_effect.pure ());
+  Sync_deps.fetch_json :=
+    Some
+      (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
+         Db_worker_effect.pure
+           (if Sync_transport.ends_with url "/graphs" then
+              if meth = "GET" then wire_map [ "graphs", Wire.Array [] ]
+              else snd (snapshot_test_create_response body)
+            else wire_map [ "ok", Wire.Bool true; "count", Wire.Int 1 ]))
+
+let imported_block_exists conn title =
+  Option.is_some (Db_test_util.find_block_by_content (Conn.db conn) title)
+
+(* Importing before sync is enabled must not depend on per-transaction upload
+   logs: the first snapshot is a whole-graph upload, and subsequent user edits
+   use the normal client-op journal. *)
+let test_import_then_first_snapshot_upload_and_later_edit () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn = Db_test_util.create_conn () in
+      let ops = new_client_ops_db () in
+      with_datascript_conns conn (Some ops) (fun () ->
+          import_markdown_files conn
+            [ "pages/first.md", "- imported root
+  - imported child
+"
+            ; "pages/second.md", "- second root
+" ];
+          check "imported content is present before sync"
+            (imported_block_exists conn "imported root"
+             && imported_block_exists conn "second root");
+          check "nonremote import writes no client-op rows" (client_tx_row_count ops = 0);
+          check "nonremote import leaves the journal cursor at zero"
+            (Sync_client_op.get_local_tx test_repo = Some 0);
+          let child_uuid =
+            ent_block_uuid
+              (Option.get (Db_test_util.find_block_by_content (Conn.db conn) "imported child"))
+          in
+          ignore
+            (Db_transact.transact conn
+               [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool false ] ]
+               [ "persist-op?", Bool false; "skip-validate-db?", Bool true ]);
+          stub_snapshot_upload_backend ();
+          ignore (await_task (Sync_upload.upload_graph test_repo));
+          let confirmed = Option.get (Sync_state.server_conn test_repo) in
+          check "the first snapshot contains all imported files"
+            (imported_block_exists confirmed "imported root"
+             && imported_block_exists confirmed "imported child"
+             && imported_block_exists confirmed "second root");
+          let confirmed_checksum = Db_sync_checksum.recompute_checksum (Conn.db confirmed) in
+          check "snapshot checksum covers the confirmed imported graph"
+            (Sync_client_op.get_local_checksum test_repo = Some confirmed_checksum);
+          check "snapshot checksum cursor covers the confirmed commit"
+            (Sync_client_op.get_local_checksum_covered_tx test_repo
+             = Some (Conn.db confirmed).max_tx);
+          check "no imported transaction was fabricated into the journal"
+            (Sync_client_op.get_local_tx test_repo = Some 0
+             && client_tx_row_count ops = 0);
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          raw_transact_string display
+            [ db_add (block_uuid_lookup (Wire.Uuid child_uuid)) "block/title"
+                (Wire.String "edited after import") ];
+          check "the post-import edit is journaled" (client_tx_row_count ops = 1);
+          let server = Datascript.conn_from_db (Conn.db confirmed) in
+          let client, sent = sent_client () in
+          Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo 0;
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let batches = List.filter (fun row -> Wire.get "type" row = Some (Wire.String "tx/batch")) !sent in
+          check "the post-import edit is sent for upload" (List.length batches = 1);
+          let upload = payload_tx_entry (List.hd batches) in
+          await_unit
+            (Sync_handle_message.handle_message_effect test_repo client
+               (msg_json
+                  [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0
+                  ; "t", Wire.Int 1
+                  ; "txs", Wire.Array [ journal_uploaded_entry server 1 upload ] ]));
+          check "the post-import edit settles"
+            (Sync_client_op.get_pending_local_tx_ids test_repo () = []
+             && Sync_client_op.get_local_tx test_repo = Some 1);
+          check "confirmed and server checksums agree after the edit"
+            (Db_sync_checksum.recompute_checksum (Conn.db confirmed)
+             = Db_sync_checksum.recompute_checksum (Conn.db server))))
+
+let test_cancelled_import_first_snapshot_contains_committed_prefix () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn = Db_test_util.create_conn () in
+      let ops = new_client_ops_db () in
+      with_datascript_conns conn (Some ops) (fun () ->
+          let docs_read = ref 0 in
+          let options = Gp_exporter.default_options () in
+          let read_file f =
+            match Gp_exporter.get_string f "path", Gp_exporter.get_string f "file/content" with
+            | Some path, Some content when Common_util.str_starts_with path "pages/" ->
+                incr docs_read;
+                Db_worker_effect.pure content
+            | _, Some content -> Db_worker_effect.pure content
+            | _ -> Db_worker_effect.error (Failure "Import file is missing content")
+          in
+          let options =
+            { options with Gp_exporter.read_file = read_file
+                         ; import_cancelled = (fun () -> !docs_read > 0) }
+          in
+          let error =
+            await_error
+              (Gp_exporter.export_file_graph conn conn markdown_config_bm
+                 (markdown_config_bm
+                  :: [ markdown_file_bm "pages/first.md" "- committed prefix
+"
+                     ; markdown_file_bm "pages/second.md" "- never imported
+" ])
+                 options)
+          in
+          check "cancellation stops the import" (error = Gp_exporter.Import_cancelled);
+          check "only the committed file prefix remains"
+            (imported_block_exists conn "committed prefix"
+             && not (imported_block_exists conn "never imported"));
+          check "the partial nonremote import writes no client-op rows" (client_tx_row_count ops = 0);
+          ignore
+            (Db_transact.transact conn
+               [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool false ] ]
+               [ "persist-op?", Bool false; "skip-validate-db?", Bool true ]);
+          stub_snapshot_upload_backend ();
+          ignore (await_task (Sync_upload.upload_graph test_repo));
+          let confirmed = Option.get (Sync_state.server_conn test_repo) in
+          check "the snapshot contains exactly the committed import prefix"
+            (imported_block_exists confirmed "committed prefix"
+             && not (imported_block_exists confirmed "never imported"));
+          check "partial-import snapshot checksum is consistent"
+            (Sync_client_op.get_local_checksum test_repo
+             = Some (Db_sync_checksum.recompute_checksum (Conn.db confirmed))
+             && Sync_client_op.get_local_checksum_covered_tx test_repo
+                = Some (Conn.db confirmed).max_tx)))
+
+let test_undo_redo_after_import_uses_only_pre_import_history () =
+  preserve_state (fun () ->
+      let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
+      let inserted_uuid = fresh_uuid () in
+      with_datascript_conns conn (Some ops) (fun () ->
+          ignore
+            (apply_ops conn
+               [ Wire.Array
+                   [ kw "insert-blocks"
+                   ; Wire.Array
+                       [ Wire.Array
+                           [ wire_map
+                               [ "block/title", Wire.String "pre import edit"
+                               ; "block/uuid", Wire.Uuid inserted_uuid ] ]
+                       ; Wire.Int parent.id
+                       ; wire_map [ "sibling?", Wire.Bool false ] ] ] ]
+               local_tx_meta);
+          check "pre-import edit exists"
+            (imported_block_exists conn "pre import edit");
+          import_markdown_files conn [ "pages/imported.md", "- imported survivor\n" ];
+          check "import did not create upload or undo rows" (client_tx_row_count ops = 1);
+          let undo_result = Undo_redo.undo test_repo in
+          check "undo after import is still available"
+            (Wire.get "undo?" undo_result = Some (Wire.Bool true));
+          check "undo affects only the pre-import user action"
+            (not (imported_block_exists conn "pre import edit")
+             && imported_block_exists conn "imported survivor");
+          let redo_result = Undo_redo.redo test_repo in
+          check "redo after import is still available"
+            (Wire.get "undo?" redo_result = Some (Wire.Bool false));
+          check "redo restores the user action without touching the import"
+            (imported_block_exists conn "pre import edit"
+             && imported_block_exists conn "imported survivor")))
 
 let test_desktop_logout () =
   with_remote_upload (fun display _ _ client _ _ child _ _ ->
@@ -20445,6 +20637,15 @@ let () =
             `Quick
             (test_upload_after_local_edits_stores_and_sends_full_checksum
                ~edit_during_upload:true ~lost_response:true ~title:"edit before capture")
+        ; Alcotest.test_case
+            "import-then-first-snapshot-upload-and-later-edit" `Quick
+            test_import_then_first_snapshot_upload_and_later_edit
+        ; Alcotest.test_case
+            "cancelled-import-first-snapshot-contains-committed-prefix" `Quick
+            test_cancelled_import_first_snapshot_contains_committed_prefix
+        ; Alcotest.test_case
+            "undo-redo-after-import-uses-only-pre-import-history" `Quick
+            test_undo_redo_after_import_uses_only_pre_import_history
         ; Alcotest.test_case
             "local-checksum-ignores-aborted-batch-transact"
             `Quick test_local_checksum_ignores_aborted_batch_transact
