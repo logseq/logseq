@@ -357,8 +357,9 @@ let get_next_order (db : db) (property : entity option) (value_id : entity_id)
    internal pages so class pages that share the same rewrite stay
    unordered. Insertion boundary uses every direct child so repaired page
    orders do not collide with content-block siblings. Missing children
-   are sorted by :block/uuid before keys are assigned so peers generate
-   the same orders. Pages that already have a string order are left
+   are sorted by their stable page name before keys are assigned so peers
+   generate the same orders even when page uuids were randomly generated
+   during import. Pages that already have a string order are left
    unchanged, so a second validate/migrate is a no-op.
    Keys come from a local max-key atom so the repair does not move the
    process-global one — the caller resets the global atom per emitted
@@ -385,13 +386,13 @@ let missing_internal_page_parent_order_tx (db : db) : (attr * value) list list
                | Some (String _) -> false
                | _ -> true)
         |> List.stable_sort (fun a b ->
-               (* cljs (sort-by (comp str :block/uuid)) *)
-               let uuid_of (c : entity) =
-                 match Ldb.value c "block/uuid" with
-                 | Some (Uuid u) -> u
-                 | _ -> ""
+               let key_of (c : entity) =
+                 ( Option.value ~default:"" (Ldb.string_value c "block/name"),
+                   match Ldb.value c "block/uuid" with
+                   | Some (Uuid u) -> u
+                   | _ -> "" )
                in
-               String.compare (uuid_of a) (uuid_of b))
+               compare (key_of a) (key_of b))
       in
       if missing = [] then acc
       else
