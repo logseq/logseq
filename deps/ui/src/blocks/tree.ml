@@ -1227,6 +1227,11 @@ let content_wrap key (b : Model.block) children =
    unavailable at module-init time *)
 let () = Asset_dom.install ()
 
+let native_row_hover () =
+  if Ui_services.env_native_block_controls () then
+    Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
+  else None
+
 let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
@@ -1236,11 +1241,7 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
   let depth_signal = match depth_signal with
     | Some source -> source
     | None -> Signal.constant ctx.Lui_ui.ui_scheduler depth in
-  let row_hover =
-    if Ui_services.env_native_block_controls () then
-      Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
-    else None
-  in
+  let row_hover = native_row_hover () in
   (track_mounted_row ~scope block
     (with_editor_font
       (Ui_parts.string_prop Lui_protocol.StyleClass
@@ -1340,18 +1341,13 @@ let rec block_row
 
 (* The title/editor row; properties, query results and children follow
    in the block shell. *)
-and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
+and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
     ?(flat = false) ?(depth = 0) ~editable ~library ?threading ?active_chain scope (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   let uuid = Option.value b.block_uuid ~default:"" in
   let editing = S.editing_occurrence ctx ~scope uuid in
   let mirror = S.mirror_occurrence ctx ~scope uuid in
   let key = block_key b in
-  let row_hover =
-    if Ui_services.env_native_block_controls () then
-      Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
-    else None
-  in
   let flat_simple =
     let resolved_title = S.title_for uuid b.Model.block_title in
     flat
@@ -1463,7 +1459,7 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
           only visible while the fill shows *)
        ~corner_radius:4
        ~data_attrs_signal:(row_attrs_sig ~scope ~depth ~editable uuid b)
-    ([ row_main ?extras ~depth ~editable ~library ?threading ?active_chain scope b
+    ([ row_main ~row_hover:(native_row_hover ()) ?extras ~depth ~editable ~library ?threading ?active_chain scope b
     ; (* .ls-block-content-indent: block properties area + block-below
          pills, sibling of .block-main-container *)
       if_
@@ -1493,6 +1489,8 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
         block, Some extras in
   let b0 = Signal.get bs in
   let key = block_key b0 in
+  (* The pointer stays inside the keyed row when a refreshed record rebuilds row_main. *)
+  let row_hover = native_row_hover () in
   let depth_signal = match depth_signal with
     | Some source -> source
     | None -> Signal.constant ctx.Lui_ui.ui_scheduler depth in
@@ -1558,7 +1556,7 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
           (fun ((a : Model.block), ga, ia, qa, wa) ((b : Model.block), gb, ib, qb, wb) ->
           a == b && ga = gb && qa = qb && wa = wb && not (gen_bumped a ia ib))
         (fun ((b : Model.block), _g, _i, inherited_query, wide_order_gutter) ->
-          row_main ?page_title ?extras ?inherited_query ~wide_order_gutter
+          row_main ~row_hover ?page_title ?extras ?inherited_query ~wide_order_gutter
             ~flat ~depth ~editable ~library ?threading ?active_chain scope b)
         row_inputs
     ; if_
@@ -1783,11 +1781,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
           let value = frame.width <= 600. in
           if Signal.get_state narrower_column <> value then Runtime.signal_set narrower_column value
         end) in
-  let row_hover =
-    if Ui_services.env_native_block_controls () then
-      Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
-    else None
-  in
+  let row_hover = native_row_hover () in
   track_mounted_row ~scope:collapse_scope b
     (with_editor_font
     (Ui_parts.string_prop Lui_protocol.StyleClass
