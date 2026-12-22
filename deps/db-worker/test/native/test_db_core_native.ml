@@ -2244,6 +2244,17 @@ let import_config_file =
     [ kw "path", Wire.String "logseq/config.edn"
     ; kw "file/content", Wire.String "{}" ]
 
+(* endpoint_lifecycle seeds a new app graph with the complete built-in
+   ontology before import-file-graph writes user files. *)
+let create_app_seeded_import_conn () : conn =
+  let conn = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+  ignore
+    (Datascript.transact_conn conn
+       (Sqlite_create_graph.initial_tx_data ~db:(Datascript.db conn)
+          ~config_content:Templates.config_edn ())
+       ~tx_meta:[ "initial-db?", Bool true ]);
+  conn
+
 let test_import_file_graph_imports_documents () =
   let repo = fresh_repo () in
   let conn = create_pipeline_conn () in
@@ -2375,7 +2386,7 @@ let test_import_file_graph_reports_asset_read_failure () =
    import ui-state progress. *)
 let test_import_file_graph_stores_page_refs_and_progress () =
   let repo = fresh_repo () in
-  let conn = create_pipeline_conn () in
+  let conn = create_app_seeded_import_conn () in
   Worker_state.set_datascript_conn repo conn;
   with_broadcast_capture (fun captured ->
       let files =
@@ -2386,9 +2397,14 @@ let test_import_file_graph_stores_page_refs_and_progress () =
               ; kw "file/content", Wire.String "# Page B
 - refs [[Page A]]" ] ]
       in
-      ignore
-        (api "import-file-graph"
-           [ Wire.String repo; import_config_file; files; Wire.Map [] ]);
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+      in
+      check "first-line markdown heading validates"
+        (match wire_field "validation" result with
+         | Some validation -> wire_field "error-count" validation = Some (Wire.Int 0)
+         | None -> false);
       check "import broadcasts ui-state or completes"
         (List.exists
            (fun c -> c.kind = "thread-api/set-ui-state")
