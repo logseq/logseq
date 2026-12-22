@@ -799,10 +799,7 @@ let node_exists ?(source_rows = []) q rows =
              Hashtbl.mem pages uuid
              && exact_page_candidate w
              && (page_name_sanity_lc title = q
-                 || (Wire.get w "navigation-exact?" = Some (Wire.Bool true)
-                     && (Option.bind (Wire.get w "alias") (fun alias ->
-                          str_field alias "block/title")
-                        |> Option.map page_name_sanity_lc) = Some q))
+                 || Wire.get w "navigation-alias?" = Some (Wire.Bool true))
          | _ -> false)
        source_rows
 

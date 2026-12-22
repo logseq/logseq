@@ -2056,12 +2056,24 @@ let navigation_results graph_db search_db ~q ~opts =
       |> List.stable_sort (fun (_, a) (_, b) -> compare b.keyword_score a.keyword_score) in
     exact @ prefixes
 
+(* Create conflicts use the actual alias spelling, not an accent-folded
+   match or the first substring chosen for display. *)
+let exact_alias q r =
+  let name = navigation_key false q in
+  match r.block with
+  | None -> false
+  | Some page ->
+      List.exists (fun alias ->
+          not (hidden_entity alias)
+          && Option.map (navigation_key false) (Ev.title alias) = Some name)
+        (Ev.ref_nodes page "block/alias")
+
 let search_navigation ~conn search_db ~q ~opts =
   navigation_results (Datascript.db conn) search_db ~q ~opts
   |> List.to_seq
   |> Seq.filter_map (fun (exact, r) ->
       search_result_to_block_result ~conn ~q ~code_class:None ~opts r
-      |> Option.map (fun row -> ("navigation-exact?", Bool exact) :: row))
+      |> Option.map (fun row -> ("navigation-alias?", Bool (exact && exact_alias q r)) :: row))
   |> Seq.take (max 0 opts.opt_limit)
   |> List.of_seq
 
@@ -2419,9 +2431,9 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
       else 0
     in
     let seen = Hashtbl.create 16 in
-    let exact_ids = Hashtbl.create 4 in
+    let alias_ids = Hashtbl.create 4 in
     Option.iter (List.iter (fun (exact, r) ->
-        if exact then Hashtbl.replace exact_ids r.id ())) navigation;
+        if exact && exact_alias q r then Hashtbl.replace alias_ids r.id ())) navigation;
     let results =
       combined
       |> distinct_by (fun r -> r.id)
@@ -2429,7 +2441,7 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
       |> Seq.filter_map (fun r ->
            search_result_to_block_result ~conn ~q ~code_class ~opts r
            |> Option.map (fun row ->
-                if Hashtbl.mem exact_ids r.id then ("navigation-exact?", Bool true) :: row
+                if Hashtbl.mem alias_ids r.id then ("navigation-alias?", Bool true) :: row
                 else row))
       |> Seq.filter (fun block ->
            let uuid = match List.assoc_opt "block/uuid" block with
