@@ -101,6 +101,8 @@ let () =
   check "new workspace becomes active" (st.L.active_ws <> ws0);
   check "new workspace clones the layout"
     (L.leaf_count st = L.leaf_count { st with active_ws = ws0 });
+  check "cloned split panes have no inherited navigation"
+    (List.for_all (fun (l : L.leaf) -> l.back = [] && l.fwd = []) (L.all_leaves st));
   let ws1 = st.L.active_ws in
   let st = L.switch_workspace st ws0 in
   check "switch_workspace returns" (st.L.active_ws = ws0);
@@ -116,6 +118,12 @@ let () =
   check "floating panes register in the active workspace"
     (List.length (L.active st).L.floating = 1);
   let flo_id = (match (L.active st).floating with f :: _ -> f.flo_id | [] -> 0) in
+  let float_leaf = (List.hd (L.active st).floating).flo_leaf.leaf_id in
+  let visited = L.navigate st float_leaf (pg "f2") in
+  let copied = L.new_workspace (L.go_back visited float_leaf) in
+  let fresh = (List.hd (L.active copied).floating).flo_leaf in
+  check "cloned floats keep their destination without Forward"
+    (fresh.payload = pg "f1" && fresh.fwd = [] && fresh.leaf_id <> float_leaf);
   let st = L.close_floating st flo_id in
   check "closing a floating pane removes it"
     ((L.active st).L.floating = []);
@@ -131,9 +139,58 @@ let () =
        check "roundtrip keeps workspaces"
          (List.length st2.L.workspaces = List.length st.L.workspaces);
        check "roundtrip keeps nav history"
-         (match L.find_leaf_in st2 main_id with
+         (match L.find_leaf_in (L.switch_workspace st2 ws0) main_id with
           | Some l -> l.L.back <> []
           | None -> false)
    | None -> check "roundtrip deserializes" false)
+
+let () =
+  let first = L.of_page (pg "start") in
+  let source = L.new_workspace first in
+  let mid = focus_of source in
+  let file = L.File {js|notes/中😀 100%.edn|js} in
+  let between_visits payload =
+    let st = L.navigate source mid payload in
+    L.go_back (L.navigate st mid file) mid
+  in
+  let named = between_visits (pg "name") in
+  let renamed = L.replace_payload named mid (pg "uuid") in
+  check "replacing an address preserves both history stacks"
+    (L.can_back renamed mid && L.can_fwd renamed mid
+     && (List.hd (L.all_leaves renamed)).payload = pg "uuid");
+  let removed = L.discard_current renamed mid in
+  check "discarding a page keeps the next visit and skips the deleted page"
+    ((List.hd (L.all_leaves removed)).payload = pg "start"
+     && (List.hd (L.all_leaves (L.go_fwd removed mid))).payload = file);
+  let source = between_visits (L.Screen All_pages) in
+  let third = L.new_workspace source in
+  let fourth = L.new_workspace third in
+  let select_source st = L.switch_workspace st source.active_ws in
+  let a = L.open_workspace (select_source fourth) (pg "a") in
+  let b = L.open_workspace (select_source a) (pg "b") in
+  let ids st = List.map (fun (w : L.workspace) -> w.ws_id) st.L.workspaces in
+  check "references follow earlier siblings in the middle of the strip"
+    (ids b = [first.active_ws; source.active_ws; a.active_ws; b.active_ws;
+              third.active_ws; fourth.active_ws]);
+  check "a reference is the first visit in its own pane"
+    (match L.all_leaves b with
+     | [{payload = Page "b"; back = []; fwd = []; _}] -> true
+     | _ -> false);
+  let nested = L.open_workspace (L.switch_workspace b a.active_ws) (pg "nested") in
+  let last = L.open_workspace (select_source nested) (pg "last") in
+  check "a nested reference does not separate later siblings from their opener"
+    (ids last = [first.active_ws; source.active_ws; a.active_ws; nested.active_ws;
+                 b.active_ws; last.active_ws; third.active_ws; fourth.active_ws]);
+  let restored = Option.get (L.deserialize (L.serialize b)) in
+  let closed = L.close_workspace restored b.active_ws in
+  check "closing returns to the opener with both stacks intact"
+    (L.active closed = L.active source);
+  let orphan = L.close_workspace b source.active_ws in
+  check "closing the opener releases its children"
+    ((L.active orphan).opener = None
+     && (L.close_workspace orphan b.active_ws).active_ws = third.active_ws);
+  let moved = L.reorder_workspace b b.active_ws (-1) in
+  check "dragging a tab preserves its opener"
+    ((L.close_workspace moved b.active_ws).active_ws = source.active_ws)
 
 let force = ()

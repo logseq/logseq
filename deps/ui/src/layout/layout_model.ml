@@ -19,6 +19,10 @@
 
 type id = int
 
+type screen =
+  | All_pages | All_graphs | Import | Settings | Plugins | Login
+  | Bug_report | Bug_report_clipboard
+
 type payload =
   | Page of string (* page uuid *)
   | Block of string (* block uuid *)
@@ -28,6 +32,8 @@ type payload =
   | Contents
   | Help
   | Home
+  | Screen of screen
+  | File of string
   | Search of string
   | Sidebar_item of string (* legacy item key — passthrough kinds like shortcut-settings *)
 
@@ -73,6 +79,7 @@ type floating = {
 (* a workspace is one header tab: a full independent tiling layout *)
 type workspace = {
   ws_id : id;
+  opener : id option;
   root : node;
   focus : id; (* leaf_id of the focused leaf *)
   zoomed : id; (* leaf_id of the zoomed leaf; 0 = unzoomed *)
@@ -98,13 +105,13 @@ let mk_leaf leaf_id payload =
 
 let empty () =
   let ws =
-    { ws_id = 1; root = Leaf (mk_leaf 2 Home); focus = 2; zoomed = 0; floating = [] }
+    { ws_id = 1; opener = None; root = Leaf (mk_leaf 2 Home); focus = 2; zoomed = 0; floating = [] }
   in
   { workspaces = [ ws ]; active_ws = 1; strip = []; next_id = 3; next_z = 1 }
 
 let of_page payload =
   let ws =
-    { ws_id = 1; root = Leaf (mk_leaf 2 payload); focus = 2; zoomed = 0; floating = [] }
+    { ws_id = 1; opener = None; root = Leaf (mk_leaf 2 payload); focus = 2; zoomed = 0; floating = [] }
   in
   { workspaces = [ ws ]; active_ws = 1; strip = []; next_id = 3; next_z = 1 }
 
@@ -225,6 +232,17 @@ let navigate st leaf_id payload =
         ; fwd = []
         ; payload
         ; scroll = 0. })
+
+let replace_payload st leaf_id payload =
+  update_leaf st leaf_id (fun l -> { l with payload })
+
+(* Deleting a page removes the visit itself. It must not become a
+   Forward destination or create a new navigation undo step. *)
+let discard_current st leaf_id =
+  update_leaf st leaf_id (fun l ->
+    match l.back with
+    | [] -> { l with payload = Home; scroll = 0. }
+    | h :: back -> { l with payload = h.h_payload; scroll = h.h_scroll; back })
 
 let go_back st leaf_id =
   update_leaf st leaf_id (fun l ->
@@ -449,11 +467,26 @@ let resize_floating st flo_id ~w ~h =
 
 (* ---------- workspaces ---------- *)
 
-(* a new workspace starts as a clone of the current one — the Rex-style
-   "duplicate everything and diverge" mental model is the least
-   surprising for a tab opener. leaf ids are remapped fresh: two
-   workspaces sharing a leaf id would collide in the pane item cache
-   and in per-leaf DOM keys, cross-pollinating their views *)
+(* Reference tabs start at their destination. Keep successive openings
+   in reading order next to their source. *)
+let open_workspace st payload =
+  let ws_id = st.next_id and leaf_id = st.next_id + 1 in
+  let opener = Some st.active_ws in
+  let ws = { ws_id; opener; root = Leaf (mk_leaf leaf_id payload);
+             focus = leaf_id; zoomed = 0; floating = [] } in
+  (* A child can itself open a tab between two earlier siblings. *)
+  let after = List.fold_left (fun last w ->
+    if w.ws_id = st.active_ws || w.opener = opener then w.ws_id else last)
+    st.active_ws st.workspaces in
+  let rec insert = function
+    | w :: rest when w.ws_id = after -> w :: ws :: rest
+    | w :: rest -> w :: insert rest
+    | [] -> invalid_arg "Missing active workspace"
+  in
+  { st with workspaces = insert st.workspaces; active_ws = ws_id; next_id = leaf_id + 1 }
+
+(* The new-tab command keeps the visible layout. Give each pane a
+   distinct identity and start its history at the current destination. *)
 let new_workspace st =
   let ws_id = st.next_id in
   let next_id = ref (st.next_id + 1) in
@@ -470,7 +503,7 @@ let new_workspace st =
   let rec remap = function
     | Leaf leaf ->
         let leaf_id = List.assoc leaf.leaf_id !focus_map in
-        Leaf { leaf with leaf_id }
+        Leaf { leaf with leaf_id; back = []; fwd = [] }
     | Split sp -> Split { sp with a = remap sp.a; b = remap sp.b }
   in
   collect cur.root;
@@ -481,10 +514,10 @@ let new_workspace st =
     List.map (fun f ->
       let leaf_id = !next_id in
       next_id := leaf_id + 1;
-      { f with flo_leaf = { f.flo_leaf with leaf_id } }) cur.floating
+      { f with flo_leaf = { f.flo_leaf with leaf_id; back = []; fwd = [] } }) cur.floating
   in
   let ws =
-    { ws_id; root; floating;
+    { ws_id; opener = None; root; floating;
       focus = remap_id cur.focus; zoomed = remap_id cur.zoomed }
   in
   let st = { st with next_id = !next_id } in
@@ -515,7 +548,10 @@ let close_workspace st ws_id =
   match st.workspaces with
   | [ _ ] -> st (* the last workspace cannot close *)
   | _ ->
-      let workspaces = List.filter (fun w -> w.ws_id <> ws_id) st.workspaces in
+      let workspaces = List.filter_map (fun w ->
+        if w.ws_id = ws_id then None
+        else if w.opener = Some ws_id then Some { w with opener = None }
+        else Some w) st.workspaces in
       let active_ws =
         if st.active_ws = ws_id then begin
           (* browser convention: the right neighbor takes over, falling
@@ -528,7 +564,9 @@ let close_workspace st ws_id =
                | [] -> (match prev with Some p -> p | None -> x.ws_id))
             | x :: rest -> pick (Some x.ws_id) rest
           in
-          pick None st.workspaces
+          match (active st).opener with
+          | Some id when List.exists (fun w -> w.ws_id = id) workspaces -> id
+          | _ -> pick None st.workspaces
         end
         else st.active_ws
       in
@@ -556,6 +594,13 @@ let js_str s =
   Buffer.add_char b '"';
   Buffer.contents b
 
+let screen_paths =
+  [ All_pages, "all-pages"; All_graphs, "graphs"; Import, "import";
+    Settings, "settings"; Plugins, "plugins"; Login, "login";
+    Bug_report, "bug-report"; Bug_report_clipboard, "bug-report-tool/clipboard-data-inspector" ]
+
+let screen_path screen = List.assoc screen screen_paths
+
 let payload_to_json p =
   match p with
   | Page u -> Printf.sprintf {|["page",%s]|} (js_str u)
@@ -569,6 +614,8 @@ let payload_to_json p =
   | Contents -> {|["contents"]|}
   | Help -> {|["help"]|}
   | Home -> {|["home"]|}
+  | File path -> Printf.sprintf {|["file",%s]|} (js_str path)
+  | Screen screen -> Printf.sprintf {|["screen",%s]|} (js_str (screen_path screen))
   | Search q -> Printf.sprintf {|["search",%s]|} (js_str q)
   | Sidebar_item k -> Printf.sprintf {|["sidebar-item",%s]|} (js_str k)
 
@@ -586,6 +633,10 @@ let payload_of_json arr =
   | [ "contents" ] -> Some Contents
   | [ "help" ] -> Some Help
   | [ "home" ] -> Some Home
+  | [ "file"; path ] -> Some (File path)
+  | [ "screen"; path ] ->
+      List.find_map (fun (screen, p) -> if p = path then Some (Screen screen) else None)
+        screen_paths
   | [ "search"; q ] -> Some (Search q)
   | [ "sidebar-item"; k ] -> Some (Sidebar_item k)
   | _ -> None
@@ -630,6 +681,7 @@ let serialize st =
             add "}}"
       in
       ser_node w.root;
+      Option.iter (fun id -> add (Printf.sprintf {|,"opener":%d|} id)) w.opener;
       add {|,"floating":[|};
       List.iteri
         (fun j (f : floating) ->
@@ -789,6 +841,7 @@ let deserialize text =
                     in
                     Some
                       { ws_id
+                      ; opener = Option.bind (get "opener" j) as_int
                       ; root
                       ; focus =
                           Option.value

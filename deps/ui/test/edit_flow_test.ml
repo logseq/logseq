@@ -2589,8 +2589,12 @@ let test_page_delete_history (h : host) =
   let* () = settle h 40 in
   reset_editor ();
   let saved = h.snapshot () and hash = Ui_services.nav_hash () and worker = !Runtime.worker in
-  Ui_services.nav_replace_hash "#/page/previous";
+  (* Stage the same visits in the visible tab as in the hash service.
+     The last window-wide visit belongs to a different tab. *)
+  Ui_services.nav_replace_hash "#/page/other-tab";
   Ui_services.nav_set_hash "#/page/p";
+  Runtime.send (Action.Navigate_to (Model.Page "previous"));
+  Runtime.send (Action.Navigate_to (Model.Page "p"));
   let deleted = ref [] and navigations = ref 0 in
   let result = ref (W.Map [W.kw "truncated?", W.Bool true]) in
   Runtime.worker := Some {(Option.get worker) with Worker_client.invoke_fn = (fun name args ->

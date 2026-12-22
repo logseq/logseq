@@ -104,18 +104,22 @@ let home_item (ms : Model.t Signal.signal) : t =
     ms (Signal.value sidebar.Sidebar_state.home_page)
 
 (* Native desktop always mounts back/forward history controls. *)
-let back_and_forward () =
+let back_and_forward ms =
+  let st = Layout_state.ensure ms in
+  let layout = Signal.value st.layout in
   row ~key:"nav-hist" ~cross:`center
     [ icon_btn ~key:"nav-back" ~acc:"nav-back" ~icon_name:"arrow-left"
         ~style_class:"navigation nav-left"
         ~shortcut_id:"go/backward"
         ~label:(I18n.t "header/go-back")
-        (fun () -> Ui_services.nav_back ())
+        ~disabled:(reactive (fun l -> not (Layout_state.can_back l)) layout)
+        (fun () -> Layout_state.nav_back st)
     ; icon_btn ~key:"nav-fwd" ~acc:"nav-fwd" ~icon_name:"arrow-right"
         ~style_class:"navigation nav-right"
         ~shortcut_id:"go/forward"
         ~label:(I18n.t "header/go-forward")
-        (fun () -> Ui_services.nav_forward ())
+        ~disabled:(reactive (fun l -> not (Layout_state.can_fwd l)) layout)
+        (fun () -> Layout_state.nav_fwd st)
     ]
 
 (* cljs open-right-sidebar! seeds a "contents" item when the sidebar
@@ -273,7 +277,7 @@ let topbar (ms : Model.t Signal.signal) : t =
             ; rtc_item ms
             ; local_graph_sync_button ms
             ; home_item ms
-            ; back_and_forward ()
+            ; back_and_forward ms
             ; Settings_server_view.server_indicator ()
             ; Left_sidebar_view.plugins_toolbar ms
             ; dots_btn

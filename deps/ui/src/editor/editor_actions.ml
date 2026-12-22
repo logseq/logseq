@@ -4740,7 +4740,7 @@ let zoom_out () =
                     | None -> ());
                  Js.Promise.resolve ()))
       | _ -> ())
-  | None -> Ui_services.nav_back ()
+  | None -> !Cmdk_state.nav_back_hook ()
 
 (* -- /query (cljs db-based-query -> run-query-command!): move the
    current title into logseq.property/query, tag Query, clear title.
