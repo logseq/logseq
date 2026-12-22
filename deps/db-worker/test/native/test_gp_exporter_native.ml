@@ -1936,27 +1936,50 @@ let test_import_seeded_graph_corpus () =
       (Graph_corpus_compare.comparison_summary comparison);
   check_valid "Generated corpus import validates" db
 
+let generated_corpus_validation_errors db =
+  Db_validate.validate_local_db db
+  |> List.concat_map
+       (fun (ge : Db_validate.grouped_error) ->
+         List.map
+           (fun (e : Malli.error) ->
+             Printf.sprintf "validation error in=%s msg=%s"
+               (String.concat "."
+                  (List.map
+                     (fun v -> match v with Keyword k -> k | _ -> "?")
+                     e.Malli.e_in))
+               e.Malli.e_message)
+           ge.Db_validate.ge_errors)
+
+let generated_corpus_import_errors profile seed scale =
+  try
+    let corpus_config = Graph_corpus.config ~seed ~scale ~profile in
+    let model = Graph_corpus.generate corpus_config in
+    let graph_dir = Filename.temp_dir "logseq-generated-corpus-profile-" "" in
+    ignore (Graph_corpus.write_graph corpus_config graph_dir);
+    let conn = create_conn () in
+    Outliner_db_pipeline.add_listener conn;
+    ignore
+      (import_file_graph_to_db graph_dir conn
+         { (default_import_opts ()) with convert_all_tags = true });
+    let db = Datascript.db conn in
+    let comparison = Graph_corpus_compare.compare_graph db model in
+    let comparison_errors =
+      if comparison.Graph_corpus_compare.mismatch_count = 0 then []
+      else
+        [ "manifest mismatch:\n"
+          ^ Graph_corpus_compare.comparison_summary comparison ]
+    in
+    comparison_errors @ generated_corpus_validation_errors db
+  with exn ->
+    [ "import raised " ^ Printexc.to_string exn ]
+
 let import_generated_corpus_profile profile seed scale =
-  let corpus_config = Graph_corpus.config ~seed ~scale ~profile in
-  let model = Graph_corpus.generate corpus_config in
-  let graph_dir = Filename.temp_dir "logseq-generated-corpus-profile-" "" in
-  ignore (Graph_corpus.write_graph corpus_config graph_dir);
-  let conn = create_conn () in
-  Outliner_db_pipeline.add_listener conn;
-  ignore
-    (import_file_graph_to_db graph_dir conn
-       { (default_import_opts ()) with convert_all_tags = true });
-  let db = Datascript.db conn in
-  let comparison = Graph_corpus_compare.compare_graph db model in
-  if comparison.Graph_corpus_compare.mismatch_count <> 0 then
-    Alcotest.failf "generated %s corpus manifest mismatch (seed %d):
-%s"
-      (Graph_corpus.profile_to_string profile) seed
-      (Graph_corpus_compare.comparison_summary comparison);
-  check_valid
-    (Printf.sprintf "generated %s corpus imports cleanly"
-       (Graph_corpus.profile_to_string profile))
-    db
+  match generated_corpus_import_errors profile seed scale with
+  | [] -> ()
+  | errors ->
+      Alcotest.failf "generated %s corpus mismatch (seed %d):\n%s"
+        (Graph_corpus.profile_to_string profile) seed
+        (String.concat "\n" errors)
 
 let test_import_feature_profile_graph_corpora () =
   List.iter
@@ -2020,6 +2043,38 @@ first:
 second:
 %s" i
     (excerpt a) (excerpt b)
+
+let test_import_graph_corpus_seed_sweep () =
+  if Sys.getenv_opt "CORPUS_SEED_SWEEP" <> Some "1" then Alcotest.skip ();
+  let failures = ref [] in
+  let case_count = ref 0 in
+  List.iter
+    (fun profile ->
+      List.iter
+        (fun seed ->
+          incr case_count;
+          let scale = (match seed mod 3 with 0 -> 4 | 1 -> 8 | _ -> 12) in
+          match generated_corpus_import_errors profile seed scale with
+          | [] -> ()
+          | errors -> failures := (profile, seed, scale, errors) :: !failures)
+        (List.init 50 (fun i -> i + 1)))
+    [ Graph_corpus.Basic; Graph_corpus.Rich; Graph_corpus.Unicode
+    ; Graph_corpus.Org; Graph_corpus.Legacy; Graph_corpus.Malformed
+    ; Graph_corpus.Stress ];
+  if !failures <> [] then begin
+    let rendered =
+      !failures
+      |> List.rev
+      |> List.map
+           (fun (profile, seed, scale, errors) ->
+             Printf.sprintf "%s seed %d scale %d:\n%s"
+               (Graph_corpus.profile_to_string profile) seed scale
+               (String.concat "\n" errors))
+      |> String.concat "\n\n"
+    in
+    Alcotest.failf "corpus seed sweep failed for %d of %d cases:\n%s"
+      (List.length !failures) !case_count rendered
+  end
 
 let test_import_graph_corpus_repeat () =
   List.iter
@@ -5591,6 +5646,7 @@ let cases : unit Alcotest.test_case list =
     tc "import-seeded-graph-corpus" test_import_seeded_graph_corpus;
     tc "import-feature-profile-graph-corpora" test_import_feature_profile_graph_corpora;
     tc "import-graph-corpus-matrix" test_import_graph_corpus_matrix;
+    tc "import-graph-corpus-seed-sweep" test_import_graph_corpus_seed_sweep;
     tc "import-graph-corpus-repeat" test_import_graph_corpus_repeat;
     tc "export-doc-files-propagates-missing-block-ref-cleanup-report"
       test_export_doc_files_propagates_missing_block_ref_cleanup_report;

@@ -305,7 +305,7 @@ let block_lookup cfg db page block_index (block : Graph_corpus.block) : entity o
     |> List.find_opt (fun e -> Option.is_some (Ldb.ref_ent e "block/page"))
 
 let compare_reference c db ~(label : string) ~(graph : Graph_corpus.graph)
-    ~(page_format : string) (source : entity) (reference : Graph_corpus.reference) : int =
+    (source : entity) (reference : Graph_corpus.reference) : int =
   let open Graph_corpus in
   (match reference.kind with
    | Page_ref ->
@@ -389,12 +389,7 @@ let compare_reference c db ~(label : string) ~(graph : Graph_corpus.graph)
          List.exists (fun (aux : Graph_corpus.auxiliary_file) -> aux.path = reference.target)
            graph.auxiliary_files
        in
-       let org_plain_markdown_link =
-         page_format = "org" && starts_with reference.syntax "["
-         && 
-           (match find_sub_from reference.syntax "](" 0 with Some _ -> true | None -> false)
-       in
-       if file_exists && not org_plain_markdown_link then begin
+       if file_exists then begin
          let extension =
            match String.rindex_opt reference.target '.' with
            | Some i -> String.sub reference.target (i + 1) (String.length reference.target - i - 1)
@@ -614,7 +609,7 @@ let compare_graph (db : db) (graph : Graph_corpus.graph) : comparison =
                     (fun reference ->
                       checked_references :=
                         !checked_references
-                        + compare_reference c db ~label:block_label ~graph ~page_format:page.format block_e reference)
+                        + compare_reference c db ~label:block_label ~graph block_e reference)
                     block.references)
             page.blocks;
           compare_page_order c ~page_label:label ~page_entity:page_e ~entities page.blocks)
