@@ -170,7 +170,7 @@ let () =
       let content block = Option.get (Api.get_string block "content") in
       let children block = Option.get (Api.get_list block "children") in
       let status block = Api.get_string (Api.get_raw block ":logseq.property/status") "ident" in
-      Fest.equal (Array.length planning) 2 Fest.expect;
+      Fest.equal (Array.length planning) 5 Fest.expect;
       Fest.equal (content planning.(0)) ({js|Launch 中😀|js} ^ "\nTeam & guests\nRoom 1") Fest.expect;
       let tasks = children planning.(0) in
       Fest.deep_equal (Array.map content tasks)
@@ -178,6 +178,9 @@ let () =
       Fest.equal (status tasks.(0)) (Some ":logseq.property/status.done") Fest.expect;
       Fest.deep_equal (Array.map content (children tasks.(0))) [|"Invite Ada"|] Fest.expect;
       Fest.equal (content planning.(1)) "Roadmap" Fest.expect;
+      Fest.equal (content planning.(2)) "<b><i>Draft</i></b>" Fest.expect;
+      Fest.equal (content planning.(3)) "[Agenda](https://example.com/)" Fest.expect;
+      Fest.equal (status planning.(4)) (Some ":logseq.property/status.done") Fest.expect;
       Fixtures.validate_graph env
     in
     let* () = verify () in

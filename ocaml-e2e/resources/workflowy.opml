@@ -9,5 +9,8 @@
       <outline text="Send &quot;reminders&quot;"/>
     </outline>
     <outline text="Roadmap"/>
+    <outline text="&lt;b&gt;&lt;i&gt;Draft&lt;/i&gt;&lt;/b&gt;"/>
+    <outline text='&lt;a href="https://example.com/"&gt;Agenda&lt;/a&gt;'/>
+    <outline text="" _complete="true"/>
   </body>
 </opml>

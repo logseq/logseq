@@ -6386,7 +6386,7 @@ let test_workflowy () =
   let root = List.hd (items page "blocks") in
   let child = List.hd (items root "build/children") in
   check "Workflowy keeps unnamed parents and inline emphasis"
-    (Wire.map_get_string child "block/title" = Some "**Deep** & *nested*");
+    (Wire.map_get_string child "block/title" = Some "<b>Deep</b> & <i>nested</i>");
   check "An empty Workflowy outline cannot create a graph"
     (try ignore (convert []); false with Invalid_argument _ -> true)
 
