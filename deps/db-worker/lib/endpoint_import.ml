@@ -783,7 +783,7 @@ let cleanup_stale_scan_artifacts () =
    temporary conn in sqlite so the later graph worker can adopt it. Browser
    scans already run in the worker that handles import, so retaining the
    immutable db avoids cross-process storage there. *)
-let create_scan_conn scan_id =
+let create_scan_conn () =
   let seed conn =
     (* Mirror create-or-open-db's fresh-graph transaction sequence. The
        scan's entity and tx allocation must line up with the eventual target
@@ -1370,7 +1370,7 @@ let scan_file_graph = function
       let options = { options with set_ui_state = (fun _ _ -> ()) } in
       let options, file_states, asset_states = instrument_scan_options options in
       let scan_id = Uuid_gen.uuid () in
-      let conn, artifact_path, sqlite = create_scan_conn scan_id in
+      let conn, artifact_path, sqlite = create_scan_conn () in
       let scan_txs = ref [] in
       ignore
         (Datascript.listen conn "file-graph-scan-tx-journal"
