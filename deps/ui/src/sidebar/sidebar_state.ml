@@ -214,7 +214,7 @@ let set_items ?save_item_order st items =
             else { current with blocks = next; page = Option.map
                      (fun page -> { page with Model.page_blocks = next }) current.page })) in
         let unregister = Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
-          ?focused_root ~publish_blocks ~page_is_library
+          ?focused_root ~publish_blocks ~page_is_library ~sync_committed_titles:true
           (fun () -> if Runtime.repo () = repo then !blocks else []) in
         Hashtbl.replace st.block_sources scope {repo; blocks; refresh; unregister}) items;
   Runtime.signal_set st.items items;

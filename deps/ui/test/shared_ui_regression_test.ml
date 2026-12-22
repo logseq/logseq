@@ -1332,6 +1332,149 @@ let preview_block_spacing ~registry ~profile =
           (prop title "padding-vertical" (if block_preview then 0 else 2))))
       [Some "preview-spacing-root",true;page.Model.page_uuid,false])
 
+let preview_block_editing ~registry ~profile ~finish =
+  let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
+  and previous_settings = !Settings_state.st and previous_popup = !Popups_state.active
+  and previous_model = !Runtime.read_model and previous_page = !Runtime.current_page
+  and previous_flush = !Runtime.app_flush
+  and previous_click = !Editor_state.click_point
+  and previous_down = !Editor_keys.last_block_mousedown
+  and previous_sources = !Editor_state.extra_sources in
+  let rec settle n =
+    if n = 0 then Js.Promise.resolve ()
+    else Js.Promise.then_ (fun () -> settle (n - 1)) (Js.Promise.resolve ())
+  in
+  let uuid = "preview-edit-root" in
+  let page = {(Test_check.page []) with Model.page_title="Preview page";
+    page_uuid=Some "preview-edit-page"} in
+  let block = Test_check.block uuid "Preview body" in
+  let captured = ref None in
+  let data_attr node key =
+    match M.string_prop node "data-attrs" with
+    | Some attrs -> List.assoc_opt key (P.data_attrs_decode attrs)
+    | None -> None
+  in
+  Runtime.read_model := (fun () ->
+    {Model.initial with repo=Some "preview-edit-fixture"});
+  Runtime.current_page := None;
+  Editor_state.st := None; Editor_state.field_sigs_opt := None; Settings_state.st := None;
+  let session = S.mount ~registry ~profile ~initial:Model.initial
+    ~reducer:(fun model () -> model)
+    ~view:(fun _ _ _ -> Lui_elements.scoped (fun context ->
+      let st = Popups_state.make context.Lui_ui.ui_scheduler in
+      let pv = {Popups_state.pv_rect=(10.,10.,80.,20.);
+        pv_content={pc_title="Preview page";pc_page=Some page;
+          pc_root_uuid=page.Model.page_uuid;pc_ref_counts=None;
+          pc_blocks=[block]}} in
+      captured := Some st;
+      Popups_state.set_pv st (Some pv);
+      (Popups_view.pv_popover st pv))) () in
+  Runtime.app_flush := (fun () -> S.flush session);
+  let disposed = ref false in
+  let cleanup () =
+    Editor_state.set (fun st -> {st with Editor_state.editing=None});
+    Editor_actions.cancel_pending_focus ();
+    Editor_actions.clear_pending_blur ();
+    if not !disposed then begin
+      ignore (Lui_app.dispose session.S.app);
+      disposed := true
+    end;
+    Editor_state.st := previous_editor; Editor_state.field_sigs_opt := previous_fields;
+    Settings_state.st := previous_settings; Popups_state.active := previous_popup;
+    Runtime.read_model := previous_model; Runtime.current_page := previous_page;
+    Runtime.app_flush := previous_flush;
+    Editor_state.click_point := previous_click;
+    Editor_keys.last_block_mousedown := previous_down;
+    Editor_state.extra_sources := previous_sources;
+    finish ()
+  in
+  (try
+    let row = List.find (fun n ->
+      M.string_prop n "accessibility-identifier"=Some ("ls-block-" ^ uuid))
+      (nodes session) in
+    let content = List.find (fun n ->
+      M.string_prop n "accessibility-identifier"=Some ("block-content-" ^ uuid))
+      (nodes session) in
+    let inner = List.find (fun n -> class_has n "page-blocks-inner") (nodes session) in
+    check "Page-reference preview blocks advertise themselves as editable"
+      (data_attr row "data-editable"=Some "true");
+    check "Page-reference preview blocks live in a preview edit container"
+      (data_attr inner "data-cid"=Some "preview");
+    check "Page-reference preview content carries the preview edit scope"
+      (data_attr content "data-edit-scope"=Some "preview");
+    check "Preview blocks are registered so the editor can find them"
+      (Editor_state.find uuid<>None
+       && Option.is_some (Editor_state.block_source "preview"));
+    (match !captured with
+     | Some st ->
+         Editor_state.notify_edit_exit uuid;
+         check "Leaving a preview block editor keeps the hover preview open"
+           ((Popups_state.get st).Popups_state.pv<>None);
+         ignore (Popups_state.consume_preview_edit_exit ())
+     | None -> check "Preview popup state is captured" false);
+    let host = Web_dom.create_element "div"
+    and target = Web_dom.create_element "div" in
+    Web_dom.el_set_class host "ls-block";
+    Web_dom.el_set_attr host "id" ("ls-block-" ^ uuid);
+    Web_dom.el_set_attr host "data-cid" "preview";
+    Web_dom.el_set_attr host "data-blockid" uuid;
+    Option.iter (Web_dom.el_set_attr host "data-editable") (data_attr row "data-editable");
+    Web_dom.el_set_class target "block-content";
+    Web_dom.el_set_attr target "data-blockid" uuid;
+    Option.iter (Web_dom.el_set_attr target "data-edit-scope") (data_attr content "data-edit-scope");
+    Web_dom.el_append_child host target;
+    Editor_state.set (fun st -> {st with Editor_state.editing=None});
+    let ev = Ui_dom_web.ev_of (Stub_dom.make_event ~target "click") in
+    Editor_keys.on_mousedown ev;
+    Editor_keys.on_click ev;
+    ignore (Js.Promise.then_ (fun () ->
+      check "Clicking a preview block opens its editor inside the preview"
+        (match Editor_state.editing () with
+         | Some e -> e.uuid=uuid && e.scope="preview" && e.buffer="Preview body"
+         | None -> false);
+      let ref_row = Test_check.block uuid "Preview body" in
+      let ref_published = ref [ref_row] in
+      let drop_ref =
+        Editor_state.register_block_source
+          ~scope:"linked-refs:preview-edit-root" ~kind:Editor_state.Outliner
+          ~focused_root:uuid
+          ~publish_blocks:(fun next -> ref_published := next)
+          (fun () -> !ref_published)
+      in
+      let ref_before = !ref_published in
+      Editor_state.override_title uuid "Preview saved";
+      check "Linked-reference snapshot rows keep their mount identity after a title commit"
+        (!ref_published == ref_before);
+      drop_ref ();
+      Editor_state.clear_overrides ();
+      check "Committed preview titles stay on the hover tree after override drop"
+        (match Editor_state.find uuid with
+         | Some b -> b.Model.block_title = "Preview saved"
+         | None -> false);
+      Editor_state.set (fun st -> {st with Editor_state.editing=None});
+      if not !disposed then begin
+        ignore (Lui_app.dispose session.S.app);
+        disposed := true
+      end;
+      Editor_state.extra_sources := previous_sources;
+      let cursor = Wire.Map [
+        Wire.kw "block-uuid", Wire.Uuid uuid;
+        Wire.kw "scope", Wire.String "preview";
+        Wire.kw "caret", Wire.Int 0] in
+      ignore (Js.Promise.then_ (fun () ->
+        check "Undo after closing the preview does not reopen a preview-scope editor"
+          (match Editor_state.editing () with
+           | Some e -> e.scope <> "preview"
+           | None -> true);
+        cleanup ();
+        Js.Promise.resolve ())
+        (Editor_actions.restore_history (Wire.Map [
+          Wire.kw "undo?", Wire.Bool true;
+          Wire.kw "editor-cursors", Wire.List [cursor];
+          Wire.kw "block-content", Wire.String "Preview body"])));
+      Js.Promise.resolve ()) (settle 20))
+  with ex -> cleanup (); raise ex)
+
 let zoom_breadcrumb_links ~registry ~profile =
   let page =
     { (Test_check.page [ Test_check.block "b-beta-1" "beta-1" ]) with
@@ -2050,9 +2193,10 @@ let run_views ~registry ~profile ~finish =
   reference_disclosure ~registry ~profile;
   preview_reference_disclosure ~registry ~profile;
   show_brackets_rendering ~registry ~profile;
-  let finish () = sidebar_history ~registry ~profile ~finish:(fun () ->
+  let finish () = preview_block_editing ~registry ~profile ~finish:(fun () ->
+    sidebar_history ~registry ~profile ~finish:(fun () ->
     keymap_recording_workflow ~registry ~profile
-      ~finish:(fun () -> configured_continuations finish)) in
+      ~finish:(fun () -> configured_continuations finish))) in
   configured_popup_ownership ();
   table_resize_transaction ();
   table_range_selection ();

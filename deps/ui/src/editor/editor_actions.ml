@@ -4121,13 +4121,26 @@ module History_ui = struct
     | Some _ -> invalid_arg "Navigation history must contain a Transit string"
 end
 
+let history_scope_mounted scope =
+  Option.is_some (S.block_source scope)
+  || S.is_page_scope scope
+  || Option.is_some (S.builtin_blocks_in_scope scope)
+
 let history_scope scope uuid =
   let outline = S.selection_owner_scope scope in
-  if outline = scope then scope
-  else
+  if outline <> scope then
     let matches row = Model.block_has_uuid uuid row.Outliner_projection.block in
     let target row = row.Outliner_projection.scope = scope in
     Option.value (visible_scope ~scope:outline ~matches ~target) ~default:scope
+  else if history_scope_mounted scope then scope
+  else
+    let page_scope =
+      match Runtime.route () with
+      | Model.Block_zoom zoom -> "zoom-" ^ zoom
+      | _ -> "main"
+    in
+    if Option.is_some (S.find_in (S.page_blocks ()) uuid) then page_scope
+    else scope
 
 let restore_history result =
   if History_ui.restore result then !(History_ui.restore_task) else
@@ -4157,6 +4170,7 @@ let restore_history result =
            in
            let* title = Ops.title_for_edit restored in
            if not (current ()) then Js.Promise.resolve () else
+           if not (history_scope_mounted scope) then Js.Promise.resolve () else
            (* Master restore-cursor!: undo prefers start-pos, redo end-pos. *)
            let rec position = function
              | [] -> invalid_arg "history cursor has no position"

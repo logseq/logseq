@@ -458,10 +458,25 @@ let highlight_cm t highlighted =
 
 let close_pv t = set_pv t None
 
-let () = Editor_state.on_edit_exit (fun _uuid ->
+(* The same Escape that leaves a preview block editor must not also
+   dismiss the hover card. Consume the marker from the popover's Escape
+   handler / on_dismiss on that key, then the next Escape can close it. *)
+let preview_edit_exited = ref false
+
+let consume_preview_edit_exit () =
+  let pending = !preview_edit_exited in
+  preview_edit_exited := false;
+  pending
+
+let () = Editor_state.on_edit_exit (fun uuid ->
     match !active with
     | Some t ->
-        update t (fun v -> { v with ac = None; pv = None });
+        let keep_preview =
+          Editor_state.find_in (Editor_state.blocks_in_scope "preview") uuid <> None
+        in
+        if keep_preview then preview_edit_exited := true;
+        update t (fun v ->
+          { v with ac = None; pv = if keep_preview then v.pv else None });
         Outliner_ops.resume_pending_save ()
     | None -> ())
 

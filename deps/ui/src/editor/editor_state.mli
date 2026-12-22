@@ -210,6 +210,7 @@ type block_source = {
   focused_root : string option;
   publish_blocks : (Model.block list -> unit) option;
   source_page_is_library : bool;
+  sync_committed_titles : bool;
 }
 val extra_sources : block_source list ref
 val make_block_source :
@@ -217,13 +218,15 @@ val make_block_source :
   kind:block_source_kind ->
   ?focused_root:string ->
   ?publish_blocks:(Model.block list -> unit) ->
-  ?page_is_library:bool -> (unit -> Model.block list) -> block_source
+  ?page_is_library:bool ->
+  ?sync_committed_titles:bool -> (unit -> Model.block list) -> block_source
 val add_block_source :
   scope:string ->
   kind:block_source_kind ->
   ?focused_root:string ->
   ?publish_blocks:(Model.block list -> unit) ->
-  ?page_is_library:bool -> (unit -> Model.block list) -> unit
+  ?page_is_library:bool ->
+  ?sync_committed_titles:bool -> (unit -> Model.block list) -> unit
 val block_source : string -> block_source option
 val selection_owner_scope : string -> string
 val collapse_key : string -> string -> string
@@ -261,7 +264,8 @@ val register_block_source :
   kind:block_source_kind ->
   ?focused_root:string ->
   ?publish_blocks:(Model.block list -> unit) ->
-  ?page_is_library:bool -> (unit -> Model.block list) -> unit -> unit
+  ?page_is_library:bool ->
+  ?sync_committed_titles:bool -> (unit -> Model.block list) -> unit -> unit
 val is_page_scope : string -> bool
 val journals_in_scope : string -> Model.page list option
 val builtin_blocks_in_scope : string -> Model.block list option

@@ -96,7 +96,7 @@ let ensure_leaf_source leaf_id ~repo (it : Sidebar_state.item) =
           let scope = Sidebar_state.item_scope it in
           let unregister =
             Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
-              ?focused_root
+              ?focused_root ~sync_committed_titles:true
               ~publish_blocks:(fun next ->
                 match Hashtbl.find_opt leaf_sources leaf_id with
                 | Some current -> publish_leaf_blocks leaf_id current next
