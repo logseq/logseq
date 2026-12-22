@@ -670,22 +670,18 @@ let directory_root_name (file : Ui_services.file) =
 
 let suggested_file_name name =
   let name = String.trim name in
+  let prefix = Graph.db_version_prefix in
+  let name =
+    if String.starts_with ~prefix name then
+      String.trim (String.sub name (String.length prefix) (String.length name - String.length prefix))
+    else name
+  in
   if name = "" || Graphs_ops.invalid_name name then None else Some name
 
 let suggested_graph_name raw =
-  let prefix = Graph.db_version_prefix in
-  let usable_name name =
-    let name = String.trim name in
-    let name =
-      if String.starts_with ~prefix name then
-        String.trim (String.sub name (String.length prefix) (String.length name - String.length prefix))
-      else name
-    in
-    suggested_file_name name
-  in
-  match Option.bind (Platform.decode_graph_dir_name raw) usable_name with
+  match Option.bind (Platform.decode_graph_dir_name raw) suggested_file_name with
   | Some _ as name -> name
-  | None -> usable_name raw
+  | None -> suggested_file_name raw
 
 let directory_preview_details report ignored =
   let entries key =

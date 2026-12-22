@@ -3176,7 +3176,7 @@ let test_directory_import_preview (host : Edit_flow_test.host) =
              prompt.default_value = expected) (Dialogs_state.value ()).prompt);
       Dialogs_state.dismiss_prompt ())
     ["import-sqlite-db", "Research~2026_123.sqlite", "Research~2026_123";
-     "import-sqlite-zip", "logseq_db_Test%20v2.zip", "logseq_db_Test%20v2";
+     "import-sqlite-zip", "logseq_db_Test%20v2.zip", "Test%20v2";
      "import-db-edn", "A+B.edn", ""];
   let original_worker = !Runtime.worker in
   let worker = Option.get original_worker in
