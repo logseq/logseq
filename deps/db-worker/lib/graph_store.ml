@@ -36,42 +36,41 @@ let store db addr_payloads =
      time and a full store (~50+ rows at tail compaction) stalls the
      commit by hundreds of ms. Chunks stay under the sqlite variable
      limit (999) — 300 rows * 3 columns. *)
-  let rows =
-    List.map
-      (fun (addr, payload) ->
-         let content = Storage_codec.encode payload in
-         let addresses =
-           match payload with
-           | Storage_node (Persistent_sorted_set.Branch (_, children)) ->
-               Sqlite.Text (Storage_codec.encode_addresses (Array.to_list children))
-           | _ -> Sqlite.Null
-         in
-         [| Sqlite.Integer (Int64.of_string addr); Sqlite.Text content; addresses |])
-      addr_payloads
-  in
-  let insert_chunk chunk =
+  let insert_chunk payload_chunk =
+    let rows =
+      List.map
+        (fun (addr, payload) ->
+           let content = Storage_codec.encode payload in
+           let addresses =
+             match payload with
+             | Storage_node (Persistent_sorted_set.Branch (_, children)) ->
+                 Sqlite.Text (Storage_codec.encode_addresses (Array.to_list children))
+             | _ -> Sqlite.Null
+           in
+           [| Sqlite.Integer (Int64.of_string addr); Sqlite.Text content; addresses |])
+        payload_chunk
+    in
     let sql =
       "insert or replace into kvs (addr, content, addresses) values "
-      ^ String.concat "," (List.map (fun _ -> "(?, ?, ?)") chunk)
+      ^ String.concat "," (List.map (fun _ -> "(?, ?, ?)") rows)
     in
-    Sqlite.exec db ~sql ~bind:(Array.concat chunk)
+    Sqlite.exec db ~sql ~bind:(Array.concat rows)
   in
-  let rec chunk_rows acc xs =
-    match xs with
-    | [] -> List.rev acc
-    | _ ->
+  let rec write_payloads = function
+    | [] -> ()
+    | xs ->
         let rec take n xs acc =
           match n, xs with
           | 0, _ | _, [] -> (List.rev acc, xs)
           | n, x :: rest -> take (n - 1) rest (x :: acc)
         in
-        let c, rest = take 300 xs [] in
-        chunk_rows (c :: acc) rest
+        let chunk, rest = take 300 xs [] in
+        insert_chunk chunk;
+        write_payloads rest
   in
-  match chunk_rows [] rows with
+  match addr_payloads with
   | [] -> ()
-  | chunk_list ->
-      Sync_journal_store.write_graph_rows db (fun () -> List.iter insert_chunk chunk_list)
+  | _ -> Sync_journal_store.write_graph_rows db (fun () -> write_payloads addr_payloads)
 
 let restore db addr =
   let rows =

@@ -312,8 +312,7 @@ let property_entity_to_map (property : entity) : value =
 (* malli-schema/update-properties-in-ents — ent maps are (attr*value)
    lists; property attrs move under :block/properties tuples,
    :block/tags becomes a [prop-map v opts] tuple *)
-let update_properties_in_ents (db : db) (ents : (attr * value) list list)
-    : (attr * value) list list =
+let properties_in_ent_updater (db : db) : (attr * value) list -> (attr * value) list =
   let exceptions =
     Db_schema.required_properties @ Db_schema.schema_properties
     @ [ "block/tags" ]
@@ -343,40 +342,43 @@ let update_properties_in_ents (db : db) (ents : (attr * value) list list)
         Hashtbl.replace property_maps ident result;
         result
   in
-  List.map
-    (fun ent ->
-      let props, m_rev =
-        List.fold_left
-          (fun (props, m_rev) (k, v) ->
-            if Db_property.property k && not (List.mem k exceptions) then
-              match cached_property_map k with
-              | Some property_map ->
-                  (Vector [ property_map; v ] :: props, m_rev)
-              | None -> (props, (k, v) :: m_rev)
-            else if k = "block/tags" then
-              match cached_property_map "block/tags" with
-              | Some property_map ->
-                  let opts =
-                    Map
-                      ( List.filter_map
-                          (fun (a, v) ->
-                            if a = "logseq.property/built-in?" then
-                              Some (kw a, v)
-                            else None)
-                          ent
-                        @ [ kw "page-class-id", Int64 (Int64.of_int page_class_id)
-                          ; ( kw "all-page-class-ids"
-                            , Set (List.map (fun id -> Int64 (Int64.of_int id)) all_page_class_ids) ) ] )
-                  in
-                  (props, ("block/tags", Vector [ property_map; v; opts ]) :: m_rev)
-              | None -> (props, (k, v) :: m_rev)
-            else (props, (k, v) :: m_rev))
-          ([], []) ent
-      in
-      let m = List.rev m_rev in
-      if props = [] then m
-      else m @ [ ("block/properties", Vector (List.rev props)) ])
-    ents
+  fun ent ->
+    let props, m_rev =
+      List.fold_left
+        (fun (props, m_rev) (k, v) ->
+          if Db_property.property k && not (List.mem k exceptions) then
+            match cached_property_map k with
+            | Some property_map ->
+                (Vector [ property_map; v ] :: props, m_rev)
+            | None -> (props, (k, v) :: m_rev)
+          else if k = "block/tags" then
+            match cached_property_map "block/tags" with
+            | Some property_map ->
+                let opts =
+                  Map
+                    ( List.filter_map
+                        (fun (a, v) ->
+                          if a = "logseq.property/built-in?" then
+                            Some (kw a, v)
+                          else None)
+                        ent
+                      @ [ kw "page-class-id", Int64 (Int64.of_int page_class_id)
+                        ; ( kw "all-page-class-ids"
+                          , Set (List.map (fun id -> Int64 (Int64.of_int id)) all_page_class_ids) ) ] )
+                in
+                (props, ("block/tags", Vector [ property_map; v; opts ]) :: m_rev)
+            | None -> (props, (k, v) :: m_rev)
+          else (props, (k, v) :: m_rev))
+        ([], []) ent
+    in
+    let m = List.rev m_rev in
+    if props = [] then m
+    else m @ [ ("block/properties", Vector (List.rev props)) ]
+
+let update_properties_in_ents (db : db) (ents : (attr * value) list list)
+    : (attr * value) list list =
+  let update = properties_in_ent_updater db in
+  List.map update ents
 
 (* malli-schema/datoms->entity-maps *)
 type ent_map = (attr * value) list
