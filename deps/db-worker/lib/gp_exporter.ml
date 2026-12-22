@@ -5509,6 +5509,7 @@ let split_pages_and_properties_tx (db : db) (pages_tx : BM.t list)
       (fun k _ acc ->
         if List.mem k old_properties then acc else k :: acc)
       import_state.property_schemas []
+    |> List.sort String.compare
   in
   let new_class_names = Hashtbl.create 7 in
   List.iter (fun page -> match get_uuid page "block/uuid", get_string page "block/name" with
@@ -5536,6 +5537,14 @@ let split_pages_and_properties_tx (db : db) (pages_tx : BM.t list)
   in
   let properties_tx, pages_tx' =
     List.partition page_tx_for_new_property pages_tx
+  in
+  let properties_tx =
+    List.stable_sort
+      (fun a b ->
+         compare
+           (Option.value ~default:"" (get_string a "block/name"))
+           (Option.value ~default:"" (get_string b "block/name")))
+      properties_tx
   in
   let build_property_page (title : string) (block_uuid : string option) : BM.t =
     let property_name = Unicode.lowercase title in

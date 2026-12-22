@@ -4799,6 +4799,87 @@ let test_import_namespaced_pages_order_after_parent_content_blocks () =
     && String.compare page_order content_order > 0)
     ""
 
+let test_import_namespaced_pages_have_deterministic_sibling_order () =
+  let leaf_names =
+    [ "Delta"; "Alpha"; "Hotel"; "Bravo"; "Golf"; "Charlie"; "Foxtrot"; "Echo" ]
+  in
+  let dir =
+    write_temp_file_graph
+      ([ ("logseq/config.edn", "{:file/name-format :triple-lowbar}\n") ]
+       @ List.map
+           (fun name ->
+             (Printf.sprintf "pages/Country___%s.md" name,
+              Printf.sprintf "- %s content\n" name))
+           leaf_names)
+  in
+  let import_once () =
+    let conn = create_conn () in
+    ignore (import_file_graph_to_db dir conn (default_import_opts ()));
+    let db = Datascript.db conn in
+    let country = find_page_exn db "Country" in
+    Ldb.sort_by_order (children_of country)
+    |> List.filter_map (fun e -> Ldb.string_value e "block/title")
+  in
+  let first = import_once () in
+  let second = import_once () in
+  check_v "Repeated imports order namespace siblings identically"
+    (Vector (List.map (fun t -> String t) first))
+    (Vector (List.map (fun t -> String t) second)) "";
+  check_v "Namespace sibling order does not depend on random page uuids"
+    (Vector (List.map (fun t -> String t) (List.sort String.compare leaf_names)))
+    (Vector (List.map (fun t -> String t) first)) ""
+
+let test_imported_block_properties_export_in_deterministic_order () =
+  let names =
+    [ "zeta"; "alpha"; "hotel"; "bravo"; "golf"; "charlie"; "foxtrot"; "echo" ]
+  in
+  let content =
+    "- property order probe\n"
+    ^ String.concat ""
+        (List.mapi (fun i n -> Printf.sprintf "  %s:: %d\n" n (i + 1)) names)
+  in
+  let file = write_temp_graph_file "pages/property-order.md" content in
+  let export_once () =
+    let conn = create_conn () in
+    ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+    let db = Datascript.db conn in
+    let block = find_block_exn db "property order probe" in
+    match getv' block "block/uuid" with
+    | Some (Uuid block_uuid) ->
+        Export_file.block_to_content db ~block_uuid
+          ~opts:Export_file.default_tree_opts ~ctx:Export_file.mirror_context
+    | _ -> failwith "imported block has no uuid"
+  in
+  let first = export_once () in
+  let second = export_once () in
+  eq "Repeated imports export block properties identically" first second "";
+  let value_of name =
+    let rec loop i = function
+      | n :: _ when n = name -> i + 1
+      | _ :: rest -> loop (i + 1) rest
+      | [] -> 0
+    in
+    loop 0 names
+  in
+  let expected_lines =
+    List.map
+      (fun n -> Printf.sprintf "* %s:: %d" n (value_of n))
+      (List.sort String.compare names)
+  in
+  let rec positions_in_order pos = function
+    | line :: rest ->
+        let rec find_from i =
+          if i + String.length line > String.length first then -1
+          else if String.sub first i (String.length line) = line then i
+          else find_from (i + 1)
+        in
+        let next = find_from pos in
+        next >= 0 && positions_in_order (next + String.length line) rest
+    | [] -> true
+  in
+  check "Imported block properties export in stable ident order"
+    (positions_in_order 0 expected_lines) ""
+
 let test_import_normalizes_existing_random_journal_uuid_and_text_refs () =
   let old_journal_uuid = gen_uuid () in
   let standard_journal_uuid =
@@ -5733,6 +5814,10 @@ let cases : unit Alcotest.test_case list =
       test_import_namespaced_pages_assign_block_order;
     tc "import-namespaced-pages-order-after-parent-content-blocks"
       test_import_namespaced_pages_order_after_parent_content_blocks;
+    tc "import-namespaced-pages-deterministic-sibling-order"
+      test_import_namespaced_pages_have_deterministic_sibling_order;
+    tc "imported-block-properties-export-deterministic-order"
+      test_imported_block_properties_export_in_deterministic_order;
     tc "import-normalizes-existing-random-journal-uuid-and-text-refs"
       test_import_normalizes_existing_random_journal_uuid_and_text_refs;
     tc "export-files-with-tag-classes-option"
