@@ -5345,7 +5345,39 @@ let () = with_test_entry (fun () ->
         List.iter (fun now -> Lui_host.tick (A.host surface) ~now;refresh ();
           assert_width left 246. "Right dock animation moves the left dock")
           [0.05;0.1;0.15;0.2;0.25;0.35];
-        Lui_host.set_reduced_motion (A.host surface) true;refresh ();
+        let history_x () =
+          let presented name =
+            (Option.get (Lui_host.presented_frame (A.host surface) (find name))).f_rect in
+          let back = presented "nav-back" and forward = presented "nav-fwd" in
+          expect "Back and Forward must move as a pair"
+            (abs_float (back.x +. back.w -. forward.x) < 1.);
+          back.x /. scale in
+        let tick now = Lui_host.tick (A.host surface) ~now; refresh (); history_x () in
+        let toggle_left open_ = set_model (fun m -> {m with left_sidebar_open=open_}) in
+        let expanded = history_x () in
+        toggle_left false;
+        let closing = tick 0.50 in
+        let collapsed = tick 0.70 in
+        toggle_left true;
+        let opening = tick 0.85 in
+        let reopened = tick 1.05 in
+        let midpoint = (expanded +. collapsed) /. 2. in
+        expect "History moves with the sidebar in both directions"
+          (expanded > collapsed && abs_float (closing -. midpoint) < 1.
+           && abs_float (opening -. midpoint) < 1. && reopened = expanded);
+        toggle_left false;
+        let interrupted = tick 1.20 in
+        toggle_left true;
+        expect "Reversing the sidebar keeps the current history position"
+          (abs_float (history_x () -. interrupted) < 1.);
+        expect "Reversed history settles in the open sidebar" (tick 1.55 = expanded);
+        Lui_host.set_reduced_motion (A.host surface) true;
+        toggle_left false;
+        expect "Reduced motion places history beside the toggle immediately"
+          (history_x () = collapsed);
+        toggle_left true;
+        expect "Reduced motion restores history above Search immediately"
+          (history_x () = expanded);
         assert_width left 246. "Opening the right dock moves the left dock";
         assert_width right (Float.min (width*.0.3) 420.) "Default right dock";
         let left_split = Option.get (Lui_store.parent store left) in
