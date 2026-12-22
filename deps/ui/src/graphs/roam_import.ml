@@ -20,23 +20,56 @@ let timestamps obj =
 let outside_code rewrite text =
   let n = String.length text in
   let out = Buffer.create n in
-  let rec loop start =
-    match String.index_from_opt text start '`' with
-    | None -> Buffer.add_string out (rewrite (String.sub text start (n - start)))
-    | Some first ->
-        Buffer.add_string out (rewrite (String.sub text start (first - start)));
-        let rec skip i = if i < n && text.[i] = '`' then skip (i + 1) else i in
-        let next = skip first in
-        let marker = String.sub text first (next - first) in
-        match Str_util.index_from text next marker with
-        | None -> Buffer.add_substring out text first (n - first)
-        | Some last ->
-            let stop = last + String.length marker in
-            Buffer.add_substring out text first (stop - first);
-            loop stop
+  let rec end_run i = if i < n && text.[i] = '`' then end_run (i + 1) else i in
+  let rec closing width pos =
+    match String.index_from_opt text pos '`' with
+    | None -> None
+    | Some i ->
+        let stop = end_run i in
+        if stop - i = width then Some stop else closing width stop
   in
-  if not (String.contains text '`') then rewrite text
-  else (loop 0; Buffer.contents out)
+  let rec scan start pos =
+    let copy stop =
+      Buffer.add_string out (rewrite (String.sub text start (pos - start)));
+      Buffer.add_substring out text pos (stop - pos);
+      scan stop stop
+    in
+    if pos = n then Buffer.add_string out (rewrite (String.sub text start (n - start)))
+    else match Str_util.source_fence_at text pos with
+      | Some fence -> copy fence.stop
+      | None when text.[pos] = '`' ->
+          let next = end_run pos in
+          (match closing (next - pos) next with
+           | Some stop -> copy stop
+           | None -> scan start next)
+      | None -> scan start (pos + 1)
+  in
+  if not (String.contains text '`' || String.contains text '~') then rewrite text
+  else (scan 0 0; Buffer.contents out)
+
+let hashtags pages text =
+  let n = String.length text in
+  let out = Buffer.create n in
+  let rec word i =
+    if i = n then n else match text.[i] with
+      | ' ' | '\n' | '\r' | '\t' | '#' | '[' | ']' | '(' | ')' | ',' | '.' | ':'
+      | ';' | '!' | '?' -> i
+      | _ -> word (i + 1)
+  in
+  let rec loop pos =
+    match String.index_from_opt text pos '#' with
+    | None -> Buffer.add_substring out text pos (n - pos)
+    | Some i ->
+        Buffer.add_substring out text pos (i + 1 - pos);
+        let stop = word (i + 1) in
+        let name = String.sub text (i + 1) (stop - i - 1) in
+        let boundary = i = 0 || String.contains " \n\r\t(" text.[i - 1] in
+        (match Hashtbl.find_opt pages name with
+         | Some id when boundary -> Buffer.add_string out ("[[" ^ id ^ "]]")
+         | _ -> Buffer.add_string out name);
+        loop stop
+  in
+  if String.contains text '#' then (loop 0; Buffer.contents out) else text
 
 let references pages blocks text =
   let rewrite start finish ids s =
@@ -61,6 +94,7 @@ let references pages blocks text =
   text
   |> rewrite "[[" "]]" pages
   |> rewrite "((" "))" blocks
+  |> hashtags pages
 
 (* Roam uses MM-DD-YYYY as the uid of a daily note. Match the calendar
    date as well as its title to avoid converting ordinary page names. *)
@@ -93,7 +127,7 @@ let task body =
   find ["{{[[TODO]]}}", "logseq.property/status.todo";
         "{{[[DONE]]}}", "logseq.property/status.done"]
 
-let parse text =
+let parse ~builtins text =
   let root = try Platform.json_parse text with _ -> invalid () in
   let pages = Array.to_list (required (Js.Json.decodeArray root)) in
   if pages = [] then invalid ();
@@ -108,16 +142,20 @@ let parse text =
     if depth > 256 then invalid ();
     let obj = required (Js.Json.decodeObject json) in
     let day = if depth = 0 then journal obj else None in
-    let uuid = match day with
-      | None -> Ui_services.env_random_uuid ()
-      | Some n -> Printf.sprintf "00000001-%04d-%04d-0000-000000000000" (n / 10000) (n mod 10000)
+    let builtin =
+      if depth = 0 then List.assoc_opt (string obj "title") builtins else None in
+    let uuid = match builtin, day with
+      | Some id, _ -> id
+      | None, None -> Ui_services.env_random_uuid ()
+      | None, Some n -> Printf.sprintf "00000001-%04d-%04d-0000-000000000000" (n / 10000) (n mod 10000)
     in
     if depth = 0 then add names (string obj "title") uuid;
     (match field obj "uid" with
      | None -> ()
      | Some uid -> add ids (required (Js.Json.decodeString uid)) uuid);
     let attrs = (Wire.kw "block/uuid", Wire.Uuid uuid) ::
-                (Wire.kw "build/keep-uuid?", Wire.Bool true) :: timestamps obj in
+                (if Option.is_some builtin then [] else
+                   (Wire.kw "build/keep-uuid?", Wire.Bool true) :: timestamps obj) in
     let nested = List.map (index (depth + 1)) (children obj) in
     if depth = 0 then
       let page = match day with

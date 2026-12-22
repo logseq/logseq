@@ -173,7 +173,7 @@ let () =
       let* daily = tree "Jan 2nd, 2024" in
       Fest.deep_equal (Array.map content daily) [|"Example `{{[[TODO]]}} ((ref000003))`"|] Fest.expect;
       let* roadmap = tree "Roadmap" in
-      Fest.equal (Array.length planning) 2 Fest.expect;
+      Fest.equal (Array.length planning) 6 Fest.expect;
       Fest.equal (content planning.(0)) {js|Launch 中😀|js} Fest.expect;
       Fest.equal (Api.get_float planning.(0) "createdAt") (Some 1700000000000.) Fest.expect;
       Fest.equal (Api.get_float planning.(0) "updatedAt") (Some 1700000001000.) Fest.expect;
@@ -186,6 +186,14 @@ let () =
       Fest.equal (content planning.(1)) ("Read [[Roadmap]] and [[" ^ target ^ "]]") Fest.expect;
       Fest.equal (Array.exists (fun r -> Api.get_string r "uuid" = Some target) refs) true Fest.expect;
       Fest.equal (Array.exists (fun r -> Api.get_string r "name" = Some "roadmap") refs) true Fest.expect;
+      let linked_titles block =
+        Array.map content (Option.get (Api.get_list block "refs")) in
+      Fest.deep_equal (linked_titles planning.(2)) [|"Roadmap"|] Fest.expect;
+      Fest.deep_equal (linked_titles planning.(3)) [|"Task"|] Fest.expect;
+      Fest.deep_equal (linked_titles planning.(4)) [|"Milestones"|] Fest.expect;
+      Fest.equal (content planning.(5)) "```js\nconst x = \"```\";\n[[Roadmap]]\n```" Fest.expect;
+      let* task = tree "Task" in
+      Fest.deep_equal (Array.map content task) [|"Builtin name"|] Fest.expect;
       Fixtures.validate_graph env
     in
     let* () = verify () in

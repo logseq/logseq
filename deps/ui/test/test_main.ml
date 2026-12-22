@@ -6378,7 +6378,7 @@ let test_delta_recursive_embed () =
      "missing", ["missing","a1"], true]
 
 let test_roam () =
-  let parse = Roam_import.parse in
+  let parse = Roam_import.parse ~builtins:[] in
   List.iter (fun (label, source) ->
       check ("Reject Roam " ^ label)
         (try ignore (parse source); false with Invalid_argument _ -> true))

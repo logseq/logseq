@@ -1,1 +1,1 @@
-val parse : string -> Wire.t
+val parse : builtins:(string * string) list -> string -> Wire.t

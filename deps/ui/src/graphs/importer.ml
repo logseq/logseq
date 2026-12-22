@@ -828,7 +828,16 @@ let import_debug_transit repo (file : Ui_services.file) =
 
 let import_roam repo (file : Ui_services.file) =
   let* text = promise_of (file.file_text ()) in
-  match Roam_import.parse text with
+  (* The EDN importer reconciles built-in pages by title. Resolve their
+     stable identifiers before embedding links in imported block text. *)
+  let* rows = Runtime.invoke2 "thread-api/q" (Wire.String (Option.get (Runtime.model ()).repo))
+      (Wire.Array [Wire.String "[:find ?title ?uuid :where [?b :logseq.property/built-in? true] [?b :block/title ?title] [?b :block/uuid ?uuid]]"]) in
+  Outliner_ops.check_loader_result rows;
+  let builtins = List.map (fun row ->
+      match Wire.elems row with
+      | [Wire.String title; Wire.Uuid uuid] -> title, uuid
+      | _ -> invalid_arg "Invalid built-in page") (Wire.elems rows) in
+  match Roam_import.parse ~builtins text with
   | data -> import_edn_graph repo data
   | exception (Invalid_argument _ | Failure _) ->
       Toast.error (T.t "import/invalid-roam");

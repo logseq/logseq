@@ -14094,7 +14094,7 @@ let () = with_test_entry (fun () ->
 
 
 let () = with_test_entry (fun () ->
-  let data = Roam_import.parse {|[{"title":"Page","children":[{"string":"\u4e2d\ud83d\ude00x"}]}]|} in
+  let data = Roam_import.parse ~builtins:[] {|[{"title":"Page","children":[{"string":"\u4e2d\ud83d\ude00x"}]}]|} in
   let first x k = List.hd (Wire.elems (Option.get (Wire.get x k))) in
   let block = first (first data "pages-and-blocks") "blocks" in
   check "Native Roam JSON preserves escaped Unicode and the next character"
