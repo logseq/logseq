@@ -79,9 +79,7 @@ let cancel_file_graph_import ctx repo =
 
 (* name prompt -> validate -> run import; `run` resolves true only when
    the import actually landed (it may toast a local error itself) *)
-let ask_name_and_run ?(restored=false) ?default_value ?summary ?(details="") run =
-  let preview = Option.map (fun summary ->
-      { Dialogs_state.heading = T.t "import/scan-title"; summary; details }) summary in
+let ask_name_and_run ?(restored=false) ?default_value ?preview run =
   Dialogs_state.prompt ~title:(T.t "import/new-graph-name") ?preview
     ?submit_label:(Option.map (fun _ -> T.t "import/start") preview)
     ~placeholder:(T.t "graph/name-placeholder") ?default_value ~on_submit:(fun name ->
@@ -771,7 +769,9 @@ let preview_file_graph (first : Ui_services.file) files =
         in
         let default_value = Option.bind (directory_root_name first) suggested_file_name in
         if stop_scanning () then
-          ask_name_and_run ~restored:true ?default_value ~summary ~details
+          let preview = { Dialogs_state.heading = T.t "import/scan-title"; summary; details;
+                          logo = None; change_file = None } in
+          ask_name_and_run ~restored:true ?default_value ~preview
             (fun repo -> with_file_graph_import repo (fun () -> run_file_graph_import repo config entries))
         else clear_import_file_handles ();
         Js.Promise.resolve ())
@@ -872,11 +872,59 @@ let import_workflowy repo (file : Ui_services.file) =
       Toast.error (T.t "import/invalid-workflowy");
       Js.Promise.resolve false
 
+type source_symbol = Logo of string | Glyph of string
+
+type import_source =
+  { id : string
+  ; symbol : source_symbol
+  ; label : string
+  ; desc : string
+  ; accept : string
+  ; directory : bool }
+
+let groups () =
+  let logo path = Logo (Ui_services.env_resource_url path) in
+  let choice ?(directory=false) id symbol label desc accept =
+    { id; symbol; label; desc = T.t desc; accept; directory } in
+  [ (T.t "import/notes-and-apps",
+     [ choice ~directory:true "import-file-graph" (Glyph "folder") (T.t "import/file-to-db-title")
+         "import/file-to-db-desc" ".edn,.json,.md,.org,.png,.jpg,.jpeg,.zip"
+     ; choice "import-notion" (logo "img/import/notion.png") "Notion"
+         "import/notion-desc" ".zip"
+     ; choice "import-roam" (logo "img/import/roam.png") "Roam Research"
+         "import/roam-desc" ".json"
+     ; choice "import-workflowy" (logo "img/import/workflowy.png") "Workflowy"
+         "import/workflowy-desc" ".opml,.xml" ])
+  ; (T.t "import/logseq-files",
+     [ choice "import-sqlite-zip" (logo "img/logo.png") (T.t "import/sqlite-and-assets-title")
+         "import/sqlite-and-assets-desc" ".zip"
+     ; choice "import-sqlite-db" (Glyph "database") "SQLite"
+         "import/sqlite-desc" ".sqlite,.sqlite3,.db"
+     ; choice "import-db-edn" (Glyph "braces") "EDN"
+         "import/db-edn-desc" ".edn"
+     ; choice "import-debug-transit" (Glyph "bug") "Transit"
+         "import/debug-transit-desc" ".transit,.json" ]) ]
+
 let run_files kind files =
-  let import_file ?(restored=false) (file : Ui_services.file) run =
+  let rec import_file ?(restored=false) ?custom_name (file : Ui_services.file) run =
     if !directory_scan = `Scanning then directory_scan := `Superseded;
-    let default_value = suggested_file_name (Filename.remove_extension file.file_name) in
-    ask_name_and_run ~restored ?default_value ~summary:file.file_name (fun repo -> run repo file)
+    let source = List.find (fun source -> source.id = kind) (List.concat_map snd (groups ())) in
+    let suggested = suggested_file_name (Filename.remove_extension file.file_name) in
+    let default_value = match custom_name with Some _ -> custom_name | None -> suggested in
+    let change_file name =
+      let current = (Dialogs_state.value ()).prompt in
+      Ui_services.files_pick_files ~accept:source.accept ~directory:false (function
+        | next :: _ when (Dialogs_state.value ()).prompt == current ->
+            let custom_name = if name = Option.value suggested ~default:"" then None else Some name in
+            import_file ~restored ?custom_name next run
+        | _ -> ())
+    in
+    let preview =
+      { Dialogs_state.heading = T.t1 "import/from-source" source.label
+      ; logo = (match source.symbol with Logo url -> Some url | Glyph _ -> None)
+      ; summary = file.file_name; details = ""; change_file = Some change_file }
+    in
+    ask_name_and_run ~restored ?default_value ~preview (fun repo -> run repo file)
   in
   match kind, files with
   | "import-file-graph", first :: _ -> preview_file_graph first files
@@ -893,37 +941,39 @@ let run_files kind files =
 let ink = "var(--lx-gray-12, var(--ls-secondary-text-color))"
 let muted = "var(--lx-gray-11, var(--ls-primary-text-color))"
 
-let detail value =
-  text ~as_:`Small ~value ~font_size:"13px" ~font_weight:400 ~line_height:"18px"
-    ~min_width:0 ~white_space:`normal ~foreground:muted []
-
-let source active ~id ~glyph ~label ~desc ~accept ?(directory=false) ?(featured=false) () =
-  let title =
-    text ~as_:`Strong ~value:label ~font_weight:(if featured then 600 else 500)
-      ~font_size:(if featured then "16px" else "14px") ~line_height:"21px"
-      ~foreground:ink ~white_space:`normal ~min_width:0 [] in
-  let symbol = icon ~name:(Icons.name_ref glyph) ~point_size:(if featured then 24 else 19)
-      ~foreground:(if featured then ink else muted) [] in
-  let arrow = icon ~name:(`app "chevron-right") ~point_size:16 ~foreground:muted [] in
-  let description = detail (T.t desc) in
-  let contents =
-    if featured then
-      [ column ~min_width:0 ~grow:1. ~gap:10
-          [ row ~cross:`center ~gap:10 ~min_width:0
-              [symbol; column ~min_width:0 ~grow:1. [title]; arrow]
-          ; description ] ]
-    else [symbol; column ~min_width:0 ~grow:1. ~gap:2 [title; description]; arrow] in
+let source_button active (source : import_source) =
+  let symbol =
+    match source.symbol with
+    | Logo url -> image ~url ~alt:"" ~width:30 ~height:30 ~corner_radius:7 []
+    | Glyph name ->
+        row ~width:30 ~height:30 ~main:`center ~cross:`center
+          [icon ~name:(Icons.name_ref name) ~point_size:21 ~foreground:muted []]
+  in
   Ui_components.with_props
     [Ui_components.Prop.height_auto; Ui_components.Prop.white_space `normal]
-    (Ui_components.button ~key:id ~accessibility_identifier:id ~label ~text:""
-       ~variant:(if featured then `outline else `ghost) ~text_alignment:`start
+    (Ui_components.button ~key:source.id ~accessibility_identifier:source.id
+       ~label:source.label ~text:"" ~variant:`ghost ~text_alignment:`start
        ~disabled:(reactive Option.is_some active)
-       ~on_press:(fun () -> Ui_services.files_pick_files ~accept ~directory (run_files id))
-       ~main:`start ~cross:(if featured then `start else `center) ~gap:12 ~min_width:0
-       ?width:(if featured then Some 236 else None) ?grow:(if featured then Some 1. else None)
-       ~padding_horizontal:(if featured then 18 else 10)
-       ~padding_vertical:(if featured then 12 else 4)
-       ~corner_radius:(if featured then 12 else 8) contents)
+       ~on_press:(fun () -> Ui_services.files_pick_files ~accept:source.accept
+           ~directory:source.directory (run_files source.id))
+       ~main:`start ~cross:`center ~gap:12 ~min_width:0 ~padding_horizontal:10
+       ~padding_vertical:6 ~corner_radius:8
+       [ symbol
+       ; column ~min_width:0 ~grow:1. ~gap:1
+           [ text ~as_:`Strong ~value:source.label ~font_weight:500
+               ~font_size:"14px" ~line_height:"20px" ~foreground:ink
+               ~white_space:`normal ~min_width:0 []
+           ; text ~as_:`Small ~value:source.desc ~font_size:"13px" ~font_weight:400
+               ~line_height:"18px" ~min_width:0 ~white_space:`normal ~foreground:muted [] ]
+       ; icon ~name:(`app "chevron-right") ~point_size:16 ~foreground:muted [] ])
+
+let source_group active (title, sources) =
+  column ~gap:7 ~min_width:0
+    [ heading ~level:`h2 ~as_:`H2 ~font_size:"13px" ~line_height:"18px"
+        ~font_weight:500 ~foreground:muted ~margin:0 ~value:title []
+    ; column ~min_width:0 ~padding:4 ~corner_radius:12 ~border_width:1
+        ~border_color:"var(--lx-gray-06, var(--ls-border-color))"
+        (List.map (source_button active) sources) ]
 
 let progress ctx state =
   let active = Signal.value state in
@@ -946,37 +996,15 @@ let progress ctx state =
 
 let article ctx =
   let state = active_import_st ctx in
-  let choice = source (Signal.value state) in
-  column ~key:"import" ~accessibility_identifier:"import-options" ~min_width:0 ~gap:14
-    [ column ~gap:6 ~min_width:0
+  column ~key:"import" ~accessibility_identifier:"import-options" ~min_width:0 ~gap:18
+    [ column ~gap:5 ~min_width:0
         [ heading ~level:`h1 ~as_:`H1 ~font_size:"26px" ~line_height:"34px"
             ~font_weight:600 ~margin:0 ~foreground:ink ~value:(T.t "import/notes") []
         ; text ~font_size:"14px" ~line_height:"21px" ~foreground:muted
             ~white_space:`normal ~value:(T.t "import/destination") [] ]
     ; progress ctx state
-    ; column ~accessibility_identifier:"import-choices" ~gap:12 ~min_width:0
-        [ row ~flex_wrap:`wrap ~gap:12 ~min_width:0 ~cross:`stretch
-            [ choice ~featured:true ~id:"import-file-graph" ~glyph:"folder"
-                ~label:(T.t "import/file-to-db-title") ~desc:"import/file-to-db-desc"
-                ~accept:".edn,.json,.md,.org,.png,.jpg,.jpeg,.zip" ~directory:true ()
-            ; choice ~featured:true ~id:"import-sqlite-zip" ~glyph:"file-zip"
-                ~label:(T.t "import/sqlite-and-assets-title") ~desc:"import/sqlite-and-assets-desc"
-                ~accept:".zip" () ]
-        ; column ~min_width:0 ~gap:2
-            [ heading ~level:`h2 ~as_:`H2 ~font_size:"13px" ~font_weight:500
-                ~line_height:"18px" ~foreground:muted ~margin:0 ~value:(T.t "import/other-formats") []
-            ; choice ~id:"import-notion" ~glyph:"file-zip" ~label:"Notion"
-                ~desc:"import/notion-desc" ~accept:".zip" ()
-            ; choice ~id:"import-roam" ~glyph:"braces" ~label:"Roam Research"
-                ~desc:"import/roam-desc" ~accept:".json" ()
-            ; choice ~id:"import-workflowy" ~glyph:"list-details" ~label:"Workflowy"
-                ~desc:"import/workflowy-desc" ~accept:".opml,.xml" ()
-            ; choice ~id:"import-sqlite-db" ~glyph:"database" ~label:"SQLite"
-                ~desc:"import/sqlite-desc" ~accept:".sqlite,.sqlite3,.db" ()
-            ; choice ~id:"import-db-edn" ~glyph:"braces" ~label:"EDN"
-                ~desc:"import/db-edn-desc" ~accept:".edn" ()
-            ; choice ~id:"import-debug-transit" ~glyph:"bug" ~label:"Transit"
-                ~desc:"import/debug-transit-desc" ~accept:".transit,.json" () ] ] ]
+    ; column ~accessibility_identifier:"import-choices" ~gap:18 ~min_width:0
+        (List.map (source_group (Signal.value state)) (groups ())) ]
 
 let view () : t =
   Lui_elements.scoped (fun ctx ->

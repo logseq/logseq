@@ -14159,9 +14159,16 @@ let () = with_test_entry (fun () ->
       | Some ("import-options" | "import-choices") -> None
       | Some name when String.starts_with ~prefix:"import-" name -> Some (name,id)
       | _ -> None) ids in
-    List.iter (fun name ->
-      expect ("Missing Import control: "^name) (List.mem_assoc name choices))
-      ["import-file-graph";"import-sqlite-zip";"import-roam";"import-sqlite-db";"import-db-edn";"import-debug-transit"];
+    expect "Import groups notes and apps before Logseq files"
+      (List.map fst choices =
+        ["import-file-graph";"import-notion";"import-roam";"import-workflowy";
+         "import-sqlite-zip";"import-sqlite-db";"import-db-edn";"import-debug-transit"]);
+    let logos = List.filter_map (fun id ->
+        if Lui_store.kind store id = "image" then Lui_store.string_prop store id "url"
+        else None) ids in
+    expect "Import uses local app logos in source order"
+      (logos = List.map Ui_services.env_resource_url
+        ["img/import/notion.png";"img/import/roam.png";"img/import/workflowy.png";"img/logo.png"]);
     List.iter (fun (name,id) ->
       ignore (Lui_app.dispatch_event app (Press id));ignore (Lui_app.flush app);
       expect ("Import choice must open exactly one file picker: "^name) (Queue.length requests=1);
@@ -14213,8 +14220,8 @@ let () = with_test_entry (fun () ->
                  | Some actual -> abs_float (actual-.line)<0.01 | None -> false));
           expect ("Import text must follow its theme color: "^name)
             (Hashtbl.find_opt inks id=Theme_vars.color_of color))
-          [title,26.,34.,ink;subtitle,14.,21.,muted;folder,16.,21.,ink;
-           title_label,14.,21.,ink;description,13.,18.,muted];
+          [title,26.,34.,ink;subtitle,14.,21.,muted;folder,14.,20.,ink;
+           title_label,14.,20.,ink;description,13.,18.,muted];
         let bounds id=Option.get (Lui_layout.rect layout id) in
         let previous=ref None in
         List.iter (fun (key,id) ->

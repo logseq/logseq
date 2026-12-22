@@ -137,6 +137,23 @@ let () =
     let* () = pick "notion.zip" in
     let* suggested = Pw.input_value env ".form-input" in
     Fest.equal suggested "notion" Fest.expect;
+    let* () = E2e_assert.is_visible_l (Util.get_by_text env "Import from Notion" true) in
+    let* () = E2e_assert.have_count env ".ls-dialog-prompt img[src*='img/import/notion.png']" 1 in
+    let replace file =
+      let path = Node.Path.join2 (process_cwd Node.Process.process) ("resources/" ^ file) in
+      let chooser = Playwright.wait_for_event (Env.page env) "filechooser" in
+      let* () = Pw.click_l (Pw.get_by_role env ~name:"Change file" "button") in
+      let* chooser = chooser in
+      let* () = Playwright.file_chooser_set_files chooser [| path |] in
+      E2e_assert.is_visible_l (Util.get_by_text env file true)
+    in
+    let* () = replace "notion-invalid.zip" in
+    let* suggested = Pw.input_value env ".form-input" in
+    Fest.equal suggested "notion-invalid" Fest.expect;
+    let* () = Pw.fill env ".form-input" "My notes" in
+    let* () = replace "notion.zip" in
+    let* preserved = Pw.input_value env ".form-input" in
+    Fest.equal preserved "My notes" Fest.expect;
     let* () = Pw.click_l (Pw.get_by_role env ~name:"Cancel" "button") in
     let* _ = E2e_assert.is_hidden env ".ls-dialog-prompt" in
     (* Hold the first ZIP read until the user cancels. *)
@@ -172,7 +189,8 @@ let () =
     let* _ = E2e_assert.is_hidden_l
         (Ls_locator.filter env ~has_text:invalid "#main-content-container") in
     let* () = open_import env in
-    let* () = pick "notion.zip" in
+    let* () = pick "notion-invalid.zip" in
+    let* () = replace "notion.zip" in
     let name = "notion-" ^ Js.String.make (Js.Date.now ()) in
     let* () = Pw.fill env ".form-input" name in
     let* () = submit_import env in
