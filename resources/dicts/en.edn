@@ -2254,6 +2254,7 @@
  :view.table/page "Page"
  :view.table/pages "Pages"
  :view.table/pin "Pin"
+ :view.table/reverse-sort "Reverse sort for {1}"
  :view.table/row-added "Row added."
  :view.table/row-number "Row number"
  :view.table/row-outside-results "Row added. It is outside the current results."

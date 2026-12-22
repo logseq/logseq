@@ -25,4 +25,8 @@ let query_view_switch_keeps_match (d : E2e_driver.t) =
   let* () = create_query d [ matching_block ] in
   let* () = d.wait_for_query_results ~view:Table [matching_block] in
   let* () = d.set_query_view List in
-  d.wait_for_query_results ~view:List [matching_block]
+  let* () = d.wait_for_query_results ~view:List [matching_block] in
+  let* () = d.set_query_view Gallery in
+  let* () = d.wait_for_query_results ~view:Gallery [matching_block] in
+  let* () = d.set_query_view Table in
+  d.wait_for_query_results ~view:Table [matching_block]

@@ -82,20 +82,20 @@ let row_type row =
   getk (row_prop row) "logseq.property/type"
   |> Option.value ~default:"default"
 
+let value_type_icon = function
+  | "number" -> Some "number"
+  | "date" | "datetime" -> Some "calendar"
+  | "checkbox" -> Some "checkbox"
+  | "url" -> Some "link"
+  | "property" -> Some "letter-p"
+  | "page" -> Some "page"
+  | "node" -> Some "point-filled"
+  | "asset" -> Some "letter-a"
+  | _ -> None
 let property_type_icon ident typ =
-    if ident = "block/tags" then Some "hash"
-    else if Str_util.starts_with ident "plugin." then Some "puzzle"
-    else
-      match typ with
-      | "number" -> Some "number"
-      | "date" | "datetime" -> Some "calendar"
-      | "checkbox" -> Some "checkbox"
-      | "url" -> Some "link"
-      | "property" -> Some "letter-p"
-      | "page" -> Some "page"
-      | "node" -> Some "point-filled"
-      | "asset" -> Some "letter-a"
-      | _ -> None
+  if ident = "block/tags" then Some "hash"
+  else if Str_util.starts_with ident "plugin." then Some "puzzle"
+  else value_type_icon typ
 
 let row_many row =
   match getk (row_prop row) "db/cardinality" with

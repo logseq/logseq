@@ -359,9 +359,8 @@ let of_fixture fixture =
     press_key "Enter"
   in
   let set_query_view view =
-    let* () = click_unique "query View Type button"
-      ["kind", Json.string "button"; "label", Json.string "View Type"] in
-    click_text (E2e_driver.query_view_label view)
+    click_unique "query layout button"
+      ["kind", Json.string "button"; "label", Json.string (E2e_driver.query_view_label view)]
   in
   let wait_for_query_results ~view block_texts =
     let count = E2e_driver.query_result_count_label (List.length block_texts) in
@@ -386,6 +385,7 @@ let of_fixture fixture =
         let in_table = Option.is_some (ancestor is_table_body node) in
         match view with
         | E2e_driver.Table -> in_table
+        | E2e_driver.Gallery -> Option.is_some (ancestor (identifier_starts_with "gallery-card-") node)
         | E2e_driver.List ->
             Option.is_some (ancestor (identifier_starts_with "block-content-") node)
             && not in_table
