@@ -5816,11 +5816,32 @@ let () =
   let dispatch_input ?key_name input =
     let apply () = apply_actions (handle_input ?key_name input) in
     match input with
-    | Input.Key_down (key, mods, _) when not (Keyboard_capture.active ())
+    | Input.Key_down (key, mods, repeat) when not (Keyboard_capture.active ())
         && Ui.open_menu ui = 0
         && (current_ime ()).Lui_ime.marked_text = "" ->
         let epoch = Ui.scroll_epoch ui and fid = Ui.focused ui and overlay = Ui.overlay_top ui in
-        apply ();
+        (match key with
+         | Input.Other sc
+           when Host_platform.is_macos && mods.ctrl && not (mods.meta || mods.alt || mods.shift)
+                && Lui_store.string_prop store fid "style-class" = Some "cp__cmdk-search-input" ->
+             (* LUI treats Ctrl like Cmd. Translate AppKit editing commands
+                before select-all and keep them out of document shortcuts. *)
+             let edit key =
+               on_component_input ();
+               apply_actions (handle_input (Input.Key_down (key, Input.mods_none, repeat)))
+             in
+             (match dom_key sc with
+              | "a" -> edit Input.Home
+              | "e" -> edit Input.End
+              | "h" -> edit Input.Backspace
+              | "d" -> edit Input.Delete
+              | "k" ->
+                  if Ui.sel_anchor ui = Ui.caret ui then
+                    Ui.set_text_selection ui store ~anchor:(Ui.caret ui)
+                      ~caret:(String.length (Ui.shadow ui));
+                  edit Input.Delete
+              | _ -> apply ())
+         | _ -> apply ());
         (match Host_interaction.navigation_step key mods with
          | Some step when epoch = Ui.scroll_epoch ui && fid = Ui.focused ui
                           && Ui.open_menu ui = 0 && Ui.overlay_top ui = overlay ->
