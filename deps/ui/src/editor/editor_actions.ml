@@ -2380,17 +2380,20 @@ let select_parent () =
 
 (* A visible row belongs to an occurrence. A link and the title it displays
    have different UUIDs, and two links can display the same title. *)
-let visible_neighbor ~scope ~selection ~vertical uuid up =
+let navigation_rows ~vertical rows =
   let module P = Outliner_projection in
-  match projected_rows ~scope with
-  | Some rows ->
-      let rows = List.filter_map (function
+  List.filter_map (function
         | P.Block row -> Some (`Block (row.block, row.scope))
         | P.Footer {page = {page_blocks = []; page_outline_pending = false;
                             page_uuid = Some owner; _}; scope; _}
           when vertical && (Runtime.model ()).Model.route_page = None ->
             Some (`Footer (owner, scope))
-        | _ -> None) rows in
+        | _ -> None) rows
+
+let visible_neighbor ~scope ~selection ~vertical uuid up =
+  match projected_rows ~scope with
+  | Some rows ->
+      let rows = navigation_rows ~vertical rows in
       let matches = function
         | `Block (block, _) -> Model.block_has_uuid uuid block
         | `Footer (owner, _) -> owner = uuid in
@@ -2424,31 +2427,24 @@ let select_footer ~scope owner =
 (* move selection up/down one block (single-block arrow nav in normal
    mode, plain move for shift-extend callers) *)
 let move_selection_focus up =
+  let scope = S.selection_scope () in
   let uuids = match selected_uuids (), (S.value ()).selected_footer with
     | [], Some owner -> [owner]
     | uuids, _ -> uuids in
-  match (if up then uuids else List.rev uuids) with
-  | cur :: _ -> (
-      let scope = S.selection_scope () in
-      let nb = visible_neighbor ~scope ~selection:true ~vertical:true cur up in
-      match nb with
-      | Some (`Footer (owner, scope)) -> select_footer ~scope owner
-      | Some (`Block (b, scope)) -> (
-          match b.Model.block_uuid with
-          | Some u ->
-              select_single_in ~scope u;
-              !(S.scroll_key_into_view) u
-          | None -> ())
-      | None -> ())
-  | [] ->
-      let scope = S.selection_scope () in
-      match S.outliner_blocks_in_scope scope with
-      | None -> ()
-      | Some _ ->
-          let uuids = flat_uuids () in
-          match (if up then List.rev uuids else uuids) with
-          | uuid :: _ -> select_single_in ~scope uuid
-          | [] -> ()
+  let target = match (if up then uuids else List.rev uuids) with
+    | cur :: _ -> visible_neighbor ~scope ~selection:true ~vertical:true cur up
+    | [] ->
+        let rows = match projected_rows ~scope with
+          | Some rows -> navigation_rows ~vertical:true rows
+          | None -> List.map (fun b -> `Block (b, scope)) (S.flat_visible ~scope ()) in
+        List.nth_opt (if up then List.rev rows else rows) 0 in
+  match target with
+  | Some (`Footer (owner, scope)) -> select_footer ~scope owner
+  | Some (`Block (b, scope)) ->
+      Option.iter (fun u ->
+        select_single_in ~scope u;
+        !(S.scroll_key_into_view) u) b.Model.block_uuid
+  | None -> ()
 
 (* ---- block structure ops ---- *)
 
