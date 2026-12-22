@@ -5830,10 +5830,10 @@ let () =
                on_component_input ();
                apply_actions (handle_input (Input.Key_down (key, Input.mods_none, repeat)))
              in
-             let sc = match keycode with
+             let layout_sc = match keycode with
                | Some keycode -> Native_window.layout_scancode ~scancode:sc ~keycode
                | None -> sc in
-             (match dom_key sc with
+             (match dom_key layout_sc with
               | "a" -> edit Input.Home
               | "e" -> edit Input.End
               | "h" -> edit Input.Backspace
@@ -5843,7 +5843,9 @@ let () =
                     Ui.set_text_selection ui store ~anchor:(Ui.caret ui)
                       ~caret:(String.length (Ui.shadow ui));
                   edit Input.Delete
-              | _ -> apply_actions (handle_input ?key_name (Input.Key_down (Input.Other sc, mods, repeat))))
+              (* Don't let a physical A select all on e.g. AZERTY. *)
+              | _ when sc = Sdl.Scancode.a -> ()
+              | _ -> apply ())
          | _ -> apply ());
         (match Host_interaction.navigation_step key mods with
          | Some step when epoch = Ui.scroll_epoch ui && fid = Ui.focused ui
