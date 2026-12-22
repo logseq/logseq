@@ -2356,7 +2356,8 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     let limit = opts.opt_limit in
     let limit_p = Option.value opts.opt_search_limit ~default:limit in
     let navigation =
-      if opts.opt_exact_built_in_properties && not node_picker && node_class_ids = None
+      if opts.opt_exact_built_in_properties && not opts.opt_page_only
+         && not node_picker && node_class_ids = None
          && opts.opt_page = None && not opts.opt_code_only && not tag_title then
         Some (navigation_results db_ctx db ~q ~opts)
       else None
