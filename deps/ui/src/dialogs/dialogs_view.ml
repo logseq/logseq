@@ -200,14 +200,29 @@ let prompt_body (p : Dialogs_state.prompt) : t =
   in
   match p.preview with
   | Some preview ->
+      let summary =
+        text ~value:preview.summary ~font_size:"14px" ~line_height:"20px" ~grow:1.
+          ~min_width:0 ~white_space:`nowrap ~text_overflow:`ellipsis ~overflow:`hidden
+          ~foreground:"var(--lx-gray-11, var(--ls-primary-text-color))" [] in
       column ~key:"prmt-preview" ~gap:16 ~min_width:0
-        [ column ~gap:6 ~min_width:0
-            [ heading ~level:`h2 ~value:preview.heading ~font_size:"18px" ~line_height:"24px"
-                ~font_weight:600 ~margin:0 ~accessibility_identifier:"ls-prompt-title"
-                ~style_class:"ls-prompt-headline" []
-            ; text ~value:preview.summary ~font_size:"14px" ~line_height:"20px"
-                ~min_width:0 ~white_space:`nowrap ~text_overflow:`ellipsis ~overflow:`hidden
-                ~foreground:"var(--lx-gray-11, var(--ls-primary-text-color))" [] ]
+        [ row ~gap:10 ~cross:`center ~min_width:0 ~margin_right:22
+            [ (match preview.logo with
+               | Some url -> image ~url ~alt:"" ~width:28 ~height:28 ~corner_radius:6 []
+               | None -> Logseq_el.nothing)
+            ; heading ~level:`h2 ~value:preview.heading ~font_size:"18px" ~line_height:"24px"
+                ~font_weight:600 ~margin:0 ~min_width:0 ~white_space:`normal
+                ~accessibility_identifier:"ls-prompt-title" ~style_class:"ls-prompt-headline" [] ]
+        ; (match preview.change_file with
+           | None -> summary
+           | Some change ->
+             row ~gap:8 ~min_width:0 ~cross:`center ~padding_horizontal:10 ~padding_vertical:6
+               ~corner_radius:8 ~background:"var(--lx-gray-03, hsl(var(--muted)))"
+               [ icon ~name:(`app "file") ~point_size:17
+                   ~foreground:"var(--lx-gray-11, var(--ls-primary-text-color))" []
+               ; summary
+               ; Ui_components.button ~key:"change-file" ~variant:`ghost ~size:`sm
+                   ~text:(I18n.t "import/change-file")
+                   ~on_press:(fun () -> change (Runtime.signal_get value)) [] ])
         ; (if preview.details = "" then Logseq_el.nothing
            else scroll ~orientation:`vertical ~max_height:152 ~min_height:0 ~padding:10
              ~corner_radius:8 ~background:"var(--lx-gray-03, hsl(var(--muted)))"

@@ -15,7 +15,13 @@ type confirm = {
   checkbox : confirm_checkbox option;
   on_confirm : unit -> unit;
 }
-type prompt_preview = { heading : string; summary : string; details : string }
+type prompt_preview =
+  { heading : string
+  ; summary : string
+  ; details : string
+  ; logo : string option
+  ; change_file : (string -> unit) option
+  }
 
 type prompt = {
   title : string;
