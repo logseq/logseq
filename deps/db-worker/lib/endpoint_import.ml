@@ -426,7 +426,8 @@ let compact_import_result ?(preview = false) (result : BM.t) (notifications : BM
     else
       [ "ignored-files-detail", Wire.Array (List.map Ds_wire.transit_of_value (cap ignored_files))
       ; "ignored-assets-detail", Wire.Array (List.map Ds_wire.transit_of_value (cap ignored_assets))
-      ; "ignored-properties-detail", Wire.Array (List.map Ds_wire.transit_of_value (cap ignored_props)) ]
+      ; "ignored-properties-detail", Wire.Array (List.map Ds_wire.transit_of_value (cap ignored_props))
+      ; "validation-errors-detail", Wire.Array (cap validation_errors) ]
   in
   Wire.kw_map
     ([ ("org-file-count", Wire.Int org_file_count)
