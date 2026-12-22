@@ -1849,6 +1849,77 @@ let test_import_generated_markdown_file_graph_fuzz () =
        "import-generated-markdown-file-graph-fuzz")
     (List.init 100 (fun i -> i + 1))
 
+let test_import_seeded_graph_corpus () =
+  let corpus_config =
+    Graph_corpus.config ~seed:42 ~scale:12 ~profile:Graph_corpus.Basic
+  in
+  let model = Graph_corpus.generate corpus_config in
+  let graph_dir = Filename.temp_dir "logseq-generated-corpus-test-" "" in
+  ignore (Graph_corpus.write_graph corpus_config graph_dir);
+  let manifest_path = Filename.concat graph_dir "manifest.json" in
+  let manifest_ic = open_in_bin manifest_path in
+  let manifest =
+    really_input_string manifest_ic (in_channel_length manifest_ic)
+  in
+  close_in manifest_ic;
+  check_includes "generated corpus manifest records the seed" manifest "\"seed\":42"
+    "";
+  check "generated corpus model includes ordinary pages"
+    (List.exists
+       (fun page -> not (Graph_corpus.page_is_journal page))
+       (Graph_corpus.graph_pages model)) "";
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  List.iter
+    (fun page ->
+      if Graph_corpus.page_is_journal page then
+        check_some
+          ("generated journal imports: " ^ Graph_corpus.page_title page)
+          (find_journal db
+             (Option.value ~default:0 (Graph_corpus.page_journal_day page)))
+          ""
+      else
+        check_some
+          ("generated page imports: " ^ Graph_corpus.page_title page)
+          (find_page db (Graph_corpus.page_title page)) "")
+    (Graph_corpus.graph_pages model);
+  let expected_block_count = Graph_corpus.graph_block_count model in
+  let imported_block_count =
+    List.length
+      (List.filter
+         (fun v ->
+           match v with
+           | String title -> str_starts_with title "corpus block"
+           | _ -> false)
+         (q_values db "[:find [?title ...] :where [?b :block/title ?title]]"))
+  in
+  Alcotest.(check int) "generated corpus block count imports"
+    expected_block_count imported_block_count;
+  check_valid "Generated corpus import validates" db
+
+let import_generated_corpus_profile profile seed scale =
+  let corpus_config = Graph_corpus.config ~seed ~scale ~profile in
+  let graph_dir = Filename.temp_dir "logseq-generated-corpus-profile-" "" in
+  ignore (Graph_corpus.write_graph corpus_config graph_dir);
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  check_valid
+    (Printf.sprintf "generated %s corpus imports cleanly"
+       (Graph_corpus.profile_to_string profile))
+    db
+
+let test_import_feature_profile_graph_corpora () =
+  List.iter
+    (fun (profile, seed, scale) -> import_generated_corpus_profile profile seed scale)
+    [ Graph_corpus.Rich, 7, 10
+    ; Graph_corpus.Unicode, 8, 10
+    ; Graph_corpus.Org, 42, 10
+    ; Graph_corpus.Legacy, 10, 10 ]
+
 let test_export_doc_files_propagates_missing_block_ref_cleanup_report () =
   let missing_uuid = "55555555-5555-5555-5555-555555555555" in
   let tx_reports = ref [] in
@@ -5351,6 +5422,8 @@ let cases : unit Alcotest.test_case list =
       test_import_generated_markdown_file_graph;
     tc "import-generated-markdown-file-graph-fuzz"
       test_import_generated_markdown_file_graph_fuzz;
+    tc "import-seeded-graph-corpus" test_import_seeded_graph_corpus;
+    tc "import-feature-profile-graph-corpora" test_import_feature_profile_graph_corpora;
     tc "export-doc-files-propagates-missing-block-ref-cleanup-report"
       test_export_doc_files_propagates_missing_block_ref_cleanup_report;
     tc "export-doc-files-continues-after-export-file-failure"

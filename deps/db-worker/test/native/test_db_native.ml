@@ -4454,7 +4454,9 @@ let test_migrate_repairs_journals ~minor () =
   check "migration is idempotent" (Db_migrate.migrate conn = None)
 
 let () =
-  Alcotest.run "db-worker"
+  if Graph_corpus.write_graph_cli Sys.argv then ()
+  else
+    Alcotest.run "db-worker"
     [ "connection-lifetime", connection_lifetime_cases
     ; "db_test", db_test_cases
     ; "endpoint", endpoint_cases
