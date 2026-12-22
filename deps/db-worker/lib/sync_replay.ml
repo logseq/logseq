@@ -1349,7 +1349,8 @@ let replay_pending_entry receipts repo (conn : conn)
     (local_tx : Sync_client_op.pending_tx_row) : unit =
   let db = Conn.db conn in
   let unacknowledged = Sync_apply.unacknowledged_items receipts local_tx.tx_id in
-  let items = unacknowledged ~required:[] (tx_items_of local_tx.tx) in
+  let items = unacknowledged ~required:[] (tx_items_of local_tx.tx)
+              |> Sync_apply.skip_existing_journal_template_defaults db in
   match normalize_tx_data_for_rebase (Wire.Array items) with
   | _ :: _ as tx_data ->
       let replay_created = tx_self_created tx_data in

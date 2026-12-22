@@ -2190,6 +2190,7 @@ let test_cmdk_filter_dispatch ~finish =
         List.iter (fun (ms, f) -> if ms = C.search_debounce_ms then f ()) !timers in
       searches := [];
       type_and_debounce "held";
+      settle (fun () ->
       type_and_debounce "intermediate";
       type_and_debounce "latest";
       check "Pending search keeps input responsive and replaces queued searches"
@@ -2201,7 +2202,7 @@ let test_cmdk_filter_dispatch ~finish =
          && !(st.source_query) = "latest");
       C.services_ref := previous_services;
       Signal.stabilize scheduler;
-      finish ())))) )
+      finish ()))))) )
 
 let test_cmdk_enter_pending ~finish =
   let module C = Cmdk_state in
@@ -2239,7 +2240,8 @@ let test_cmdk_enter_pending ~finish =
         (fun name args ->
           match name, args with
           | "thread-api/q", _ -> files
-          | "thread-api/search-blocks", [_; Wire.String "needle"; _] -> hit_search
+          | "thread-api/search-navigation", [_; Wire.String "needle"; _] -> hit_search
+          | "thread-api/search-navigation", [_; Wire.String "brand new"; _] -> create_search
           | "thread-api/search-blocks", [_; Wire.String "brand new"; _] -> create_search
           | "thread-api/search-blocks", [_; Wire.String _; _] ->
               Ui_task.resolve (wmap [ "items", Wire.Array []; "matched-count", Wire.Int 0 ])
@@ -2264,6 +2266,23 @@ let test_cmdk_enter_pending ~finish =
   cancel_pending "Changing input cancels deferred Enter" (fun s -> C.on_input s "changed");
   cancel_pending "Dismissing a filter cancels deferred Enter" (fun s -> ignore (C.clear_or_close s));
   cancel_pending "Hovering Create cannot redirect an earlier Enter" (fun s -> C.set_hl s 0 true);
+  let locked = C.make ~register:false scheduler services in
+  C.set locked { C.initial_view with open_ = true; input = "needle" };
+  let refresh ids =
+    let rows = List.map (fun uuid -> row uuid "Needle") ids in
+    C.apply_results ~keep_highlight:true ~source_rows:rows locked "needle" false []
+      (List.mapi (fun i w -> C.item_of_row w i) rows) (List.length rows)
+  in
+  refresh ["a"; "b"];
+  C.move_hl locked 1;
+  refresh ["b"; "a"];
+  check "Arrow selection follows its UUID"
+    (Option.map (fun (it : C.item) -> it.act) (C.highlighted_item (C.get locked))
+     = Some (C.Open_page "b"));
+  refresh ["a"];
+  refresh ["a"; "c"];
+  check "Missing UUID stays unselected across later refreshes"
+    (C.highlighted_item (C.get locked) = None);
   C.set st { C.initial_view with open_ = true };
   let repo = ref "first" in
   let stale = C.make ~register:false scheduler { services with repo = (fun () -> Some !repo) } in
@@ -2280,31 +2299,29 @@ let test_cmdk_enter_pending ~finish =
   C.run_highlighted st;
   check "Fast Enter is held instead of creating while search is pending"
     (!created = [] && !(st.C.pending_enter) <> None && (C.get st).open_);
-  fire_debounce ();
   release_hit
     (wmap
        [ "items", Wire.Array [ row "page-hit" "Needle" ]
        ; "matched-count", Wire.Int 1 ]);
   ignore (Ui_services.timers_timeout (fun () ->
+      check "Fast Enter opens the alias owner before body and file results"
+        (!created = [] && not (C.get st).open_
+         && Str_util.contains (Ui_services.nav_hash ()) "page/page-hit");
+      fire_debounce ();
       release_files (Wire.Array [ Wire.String "needle.pdf" ]);
       ignore (Ui_services.timers_timeout (fun () ->
       check "A graph switch discards the old graph's pending rows"
         (not (Array.exists (fun (it : C.item) -> it.act = C.Open_page "page-hit")
                 (C.flat_items (C.get stale))));
       C.close stale;
-      check "Fast Enter opens the arriving match"
-        (!created = [] && not (C.get st).open_
-         && Str_util.contains (Ui_services.nav_hash ()) "page/page-hit");
-      (* Explicitly focusing Create still means creation, even while the
-         worker search for that input is unresolved. *)
       let explicit = C.make ~register:false scheduler services in
       Ui_services.nav_set_hash "#/";
       C.set explicit { C.initial_view with open_ = true };
       C.on_input explicit "brand new";
       C.move_hl explicit 1;
       C.run_highlighted explicit;
-      check "Explicit Create remains immediate while search is pending"
-        (!created = [ "brand new" ]);
+      check "Explicit Create cannot bypass an unresolved exact lookup"
+        (!created = [] && (C.get explicit).open_);
       C.services_ref := previous_services;
       Ui_services.nav_set_hash previous_hash;
       Signal.stabilize scheduler;

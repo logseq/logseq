@@ -419,7 +419,9 @@ let select_workspace_index st i =
 
 let close_active_workspace st =
   let layout = Runtime.signal_get st.layout in
-  close_workspace st layout.L.active_ws
+  match layout.L.workspaces with
+  | [_] when Platform.desktop -> Cmdk_state.dispatch_id "window/close"
+  | _ -> close_workspace st layout.L.active_ws
 
 (* ---------- init ---------- *)
 

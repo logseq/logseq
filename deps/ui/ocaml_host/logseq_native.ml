@@ -59,8 +59,10 @@ external native_ax_window : int -> nativeint = "logseq_native_ax_window"
 (* ocaml_host_stubs.c: installs the real NSMenu main menu. Every item
    carries a command tag forwarded to the "ocaml_host_menu_command"
    named value registered below. *)
-external native_install_menus : unit -> unit
+external native_install_menus : bool -> unit
   = "logseq_native_install_menus"
+external native_close_menu_keys : bool -> bool -> unit
+  = "logseq_native_close_menu_keys"
 
 (* ocaml_host_stubs.c: AppKit verbs the menu dispatch bounces back
    out — about/hide/hide-others/show-all on NSApp, miniaturize/zoom/
@@ -1737,7 +1739,6 @@ let () =
   end;
   if Host_platform.is_macos then
     native_metal_noanim (Sdl.get_window_id !win);
-  if Host_platform.is_macos && not capture_window then native_install_menus ();
   let drawable () =
     if software_window then Sdl.get_window_size !win
     else Sdl.get_window_size_in_pixels !win
@@ -4931,7 +4932,7 @@ let () =
      | Some direction when not recording ->
          if down && not repeat then apply_content_zoom direction
      | _ ->
-    let key_name = dom_key scancode in
+    let key_name = dom_key (Native_window.shortcut_scancode ~scancode ~keycode ~keymod) in
     let query_selection =
       if key_name = "c" && target = Ui.focused ui
          && Lui_store.string_prop store target "style-class" = Some "cp__cmdk-search-input"
@@ -5164,7 +5165,7 @@ let () =
       let activate_on_release =
         Sys.win32 && dom_key key.scancode = " " && block_context_menu_key_target ()
       in
-      on_dom_key ~before_default:activate_on_release ~down:false
+      on_dom_key ~before_default:activate_on_release ~down:false ~keycode:key.keycode
         ~scancode:key.scancode ~keymod:key.keymod ~repeat:false ();
       if activate_on_release then Host_requests.drain_dom_focus ()
     | _ -> ()
@@ -5390,7 +5391,7 @@ let () =
     | 14 -> restart_renderer ()
     | 15 -> native_app_op 4 (* Minimize *)
     | 16 -> native_app_op 5 (* Zoom *)
-    | 17 -> native_app_op 6 (* Close *)
+    | 17 -> if not (Keyboard_capture.active ()) then native_app_op 6 (* Close Settings *)
     | 18 -> (* Help *)
       ignore
         (Unix.create_process "open"
@@ -5408,6 +5409,8 @@ let () =
     | 25 -> apply_content_zoom `In
     | 26 -> apply_content_zoom `Out
     | 27 -> apply_content_zoom `Reset
+    | 28 -> Native_embed.platform_event "menu-close-tab\n{}"
+    | 29 -> native_app_op 6 (* Close Window *)
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;
@@ -6361,7 +6364,7 @@ let () =
             when not !component_input && shared_keydown_first key mods ->
               let menu_owned = block_context_menu_key_target () in
               on_dom_key ~before_default:true ~down:true
-                ~scancode:sdl_key.scancode
+                ~scancode:sdl_key.scancode ~keycode:sdl_key.keycode
                 ~keymod:sdl_key.keymod ~repeat ();
               if menu_owned then on_component_input ();
               drain_keydown_focus ~menu_owned key;
@@ -6506,6 +6509,20 @@ let () =
   (* The selected platform and generic host profile drive the app's
      shortcuts, app-icons push and host-gated views. *)
   let init_patches = initial_patches () in
+  if Host_platform.is_macos && not capture_window then begin
+    native_install_menus (not Settings_window.is_child);
+    if not Settings_window.is_child then begin
+      let update_close_keys _ =
+        let bound id shift =
+          Keymap_data.matches_key id ~key:"w" ~meta:true ~ctrl:false ~alt:false ~shift
+        in
+        native_close_menu_keys (bound "tabs/close" false) (bound "window/close" true)
+      in
+      Native_embed.with_entry_lock (fun () ->
+        update_close_keys (Keymap_data.revision ());
+        Keymap_data.on_shortcuts_changed update_close_keys)
+    end
+  end;
   let start_updater () =
     if Host_platform.is_macos && not capture_window && test_control = None then
       match Native_window.updater_start () with

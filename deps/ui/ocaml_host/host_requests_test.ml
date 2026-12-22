@@ -4698,6 +4698,16 @@ let () = with_test_entry (fun () ->
   check "The native close button must cover the title with opaque paint"
     (Lui_paint.opaque_background icon_hooks
        (Lui_paint.resolve_style store backing Lui_paint.state_neutral));
+  !Cmdk_state.workspace_new_hook ();
+  let close_key = Ui_dom_native.ev_of (Js.Json.JObject ["key", Js.Json.JString "w"]) in
+  let close_tab repeat =
+    let mac = Ui_services.env_is_mac () in
+    Editor_keys.on_global_key { close_key with meta = mac; ctrl = not mac; repeat }
+  in
+  close_tab false;
+  close_tab true;
+  check "Holding the close shortcut closes one tab"
+    ((Runtime.signal_get (Layout_state.get ()).layout).active_ws = active);
   !Cmdk_state.workspace_close_hook ();
   ignore (Lui_app.flush app);
   let sidebar_state = Option.get (Sidebar_state.current ()) in
@@ -4911,6 +4921,40 @@ let () = with_test_entry (fun () ->
   ignore (Lui_app.dispose app);
   Host.set_titlebar_left 0.;
   print_endline "native shell resize bounds: OK")
+
+let () = with_test_entry (fun () ->
+  let saved = Ui_services.storage_get "ls-shortcuts" in
+  let set value =
+    Ui_services.storage_set "ls-shortcuts" value;
+    Keymap_data.reload_shortcuts () in
+  let expect id bindings =
+    let rows = List.filter_map (function
+      | Keymap_data.Shortcut row when Keymap_data.command_id row.title = id ->
+          Some row.bindings
+      | _ -> None) (Keymap_data.current_items ()) in
+    let displayed = List.map (Keymap_data.binding_of_data ~mac:(Ui_services.env_is_mac ())) bindings in
+    check (id ^ " must appear once in keyboard settings") (rows = [displayed]);
+    let commands = Commands_data.current_table ~desktop:true ()
+      |> List.filter_map (fun (c : Commands_data.cmd) -> if c.id = id then Some c.sc else None) in
+    check (id ^ " must show its effective shortcut in the palette")
+      (commands = [Keymap_data.Binds bindings]) in
+  Fun.protect ~finally:(fun () ->
+    match saved with
+    | Some value -> set value
+    | None -> Ui_services.storage_remove "ls-shortcuts"; Keymap_data.reload_shortcuts ())
+    (fun () ->
+      set "{}";
+      expect "tabs/close" ["mod+w"];
+      expect "window/close" ["mod+shift+w"];
+      set {|{:window/close ["mod+w" "mod+alt+w"]}|};
+      check "An explicit Close Window binding takes precedence over the Close Tab default"
+        (Keymap_data.effective_shortcut "tabs/close" = Keymap_data.Disabled);
+      set {|{:tabs/close "mod+alt+w" :window/close "mod+w"}|};
+      expect "tabs/close" ["mod+alt+w"];
+      expect "window/close" ["mod+w"];
+      check "Web command palette must leave tab closing to the browser"
+        (not (List.exists (fun (c : Commands_data.cmd) -> c.id = "tabs/close")
+                (Commands_data.current_table ())))))
 
 let () = with_test_entry (fun () ->
   let store = Lui_store.create () in

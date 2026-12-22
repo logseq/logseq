@@ -4,7 +4,7 @@ let check message condition = if not condition then failwith message
 external blend_titlebar : unit -> unit = "logseq_native_titlebar_blend"
 external input_chain : int -> bool = "logseq_native_input_chain"
 external expose_unlocked : int -> unit = "logseq_native_test_expose_unlocked"
-external install_menus : unit -> unit = "logseq_native_install_menus"
+external install_menus : bool -> unit = "logseq_native_install_menus"
 external menu_action : int -> bool -> unit = "logseq_native_test_menu_action"
 external menu_key_action : int -> string -> int -> string -> int -> unit
   = "logseq_native_test_menu_key_action"
@@ -22,7 +22,7 @@ let menu_runtime_regression () =
       Gc.minor ();
       calls := tag :: !calls;
       if tag = 101 then menu_action 102 false);
-    install_menus ();
+    install_menus true;
     menu_action 101 false;
     check "Nested menu dispatch lost its runtime lock" (!calls = [102;101]);
     menu_action 103 true;
@@ -35,9 +35,9 @@ let menu_runtime_regression () =
       calls := [];
       menu_key_action tag key mods (String.uppercase_ascii key) (mods lor caps);
       menu_key_action tag key mods key mods;
-      check "Physical Edit shortcuts must not reinject keys, including rapid repeats" (!calls=[]);
+      check "Physical shortcuts handled by SDL must not dispatch menu commands twice" (!calls=[]);
       menu_action tag false;
-      check "Direct Edit menu actions must dispatch exactly once" (!calls=[tag]);
+      check "Direct menu actions must dispatch exactly once" (!calls=[tag]);
       calls := [];
       menu_key_action tag key mods "\r" 0;
       check "Keyboard menu navigation must still activate its action" (!calls=[tag]);
@@ -45,12 +45,13 @@ let menu_runtime_regression () =
       menu_key_action tag key mods key (mods lor alt);
       check "Unrelated modifier combinations must not suppress a menu action" (!calls=[tag]))
       [6,"z",command;7,"z",command lor shift;8,"x",command;
-       9,"c",command;10,"v",command;11,"a",command];
+       9,"c",command;10,"v",command;11,"a",command;
+       28,"w",command;29,"w",command lor shift];
     List.iter (fun (tag,key) ->
       calls := [];
       menu_key_action tag key command key command;
       check "OS and application menu shortcuts retain their dispatch" (!calls=[tag]))
-      [5,"q";12,"f";14,"r"];
+      [5,"q";12,"f";14,"r";17,"w"];
     print_endline "native menu runtime boundary: OK"
   end
 let physical_footprint () =
@@ -881,6 +882,20 @@ let () =
               | I.Wheel_mods (_,_,m)) -> m
       | _ -> failwith "Expected a pointer input" in
     let state = Native_window.input_state ~keymod:0 in
+    if Host_platform.is_macos then begin
+      let azerty keymod scancode letter =
+        let payload = S.Event.{scancode; keycode=Char.code letter;
+                               modified_keycode=0; keymod; repeat=false} in
+        match Native_window.input_of_event state (event (S.Event.Key_down payload)) with
+        | Some (I.Key_down (I.Other sc,_,_)) -> sc
+        | _ -> failwith "Expected a letter"
+      in
+      let w = S.Scancode.a + 22 in
+      expect "AZERTY Command+W became Undo" (azerty S.Kmod.gui S.Scancode.z 'w' = w);
+      expect "AZERTY Command+Shift+Z became Close Window"
+        (azerty (S.Kmod.gui lor S.Kmod.shift) w 'z' = S.Scancode.z);
+      expect "Typing lost its physical key" (azerty 0 w 'z' = w)
+    end;
     expect "SDL3 pointer coordinates lost their fractional precision"
       (match mouse state ~down:true with
        | Some (I.Button_down (x,y,_,_,_)) -> x = 216.25 && y = 342.5

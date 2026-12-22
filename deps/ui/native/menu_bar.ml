@@ -23,6 +23,8 @@ let install () =
       Runtime.send Action.Toggle_right_sidebar;
       Option.iter Sidebar_state.ensure_contents !Sidebar_state.st_ref);
   Platform.add_event_listener "menu-reload" (fun _ -> Router.reload ());
+  Platform.add_event_listener "menu-close-tab" (fun _ ->
+      Cmdk_state.dispatch_id "tabs/close");
   Platform.add_event_listener "menu-new-window" (fun _ ->
       match !(Runtime.current_graph_uuid) with
       | Some uuid -> Platform.open_url ("#/?graph-id=" ^ uuid)

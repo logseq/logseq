@@ -493,6 +493,15 @@ await request('key', {key: 't', modifiers: [tabModifier]});
 await until('a shortcut to reveal both journal tabs', async () => (await tabs()).length === 2);
 await request('click', {target: newTab});
 await until('new tab button to create a workspace', async () => (await tabs()).length === 3);
+const threeTabs = await tabs();
+await request('click', {target: {identifier: 'search-button'}});
+await request('wait');
+await request('key', {key: 'w', modifiers: [tabModifier]});
+await until('close only the active tab', async () => (await tabs()).length === 2);
+assert.deepEqual((await tabs()).map(tab => tab.identifier),
+  threeTabs.slice(0, 2).map(tab => tab.identifier));
+await request('key', {key: 't', modifiers: [tabModifier]});
+await until('restore three tabs before testing overflow', async () => (await tabs()).length === 3);
 const moreTabs = {identifier: 'ws-more'};
 const menuRows = async () => (await nodes({})).filter(n => n.identifier?.startsWith('ws-item-'));
 for (let count = 4; count <= 26; count++) {
@@ -537,3 +546,6 @@ assert.equal(lastChoice.rect.height, rowHeight, 'The last choice is fully visibl
 await request('click', {target: {id: lastChoice.id}});
 await until('the last workspace selected', async () =>
   (await tabs()).at(-1)?.identifier === lastChoice.identifier.replace('ws-item-', 'ws-'));
+
+await request('key', {key: 'w', modifiers: [tabModifier, 'Shift']});
+await until('close the window with multiple workspaces', () => !existsSync(socketPath));

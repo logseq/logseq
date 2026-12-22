@@ -91,6 +91,7 @@ type t =
   ; shift_journal_day : int -> int -> int
   ; journal_title_of_day : int -> string (* page title for a yyyymmdd day *)
     (* -- model reads --------------------------------------------------- *)
+  ; search_revision : unit -> int * string option * bool
   ; repo : unit -> string option
   ; route_is_page : unit -> bool (* Page | Block_zoom route *)
   ; route_is_block_zoom : unit -> bool

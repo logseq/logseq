@@ -441,6 +441,8 @@
  :command.sidebar/close-top "关闭顶部侧边栏面板"
  :command.sidebar/open-today-page "在侧边栏打开今日"
 
+ :command.tabs/close "关闭标签页"
+
  :command.ui/clear-all-notifications "清除所有通知"
  :command.ui/customize-appearance "自定义外观"
  :command.ui/goto-plugins "插件"
