@@ -6756,6 +6756,50 @@ let () = with_test_entry (fun () ->
   print_endline "native sparse outline, cold reveal and pinned row lifetime: OK")
 
 let () = with_test_entry (fun () ->
+  let module P = Outliner_projection in
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry; Logseq_codemirror.register registry; Logseq_editor.register registry;
+  let summary = Option.get (Decode.page_of_summary
+    (Wire.Map [Wire.Keyword "block/uuid", Wire.Uuid "journal";
+               Wire.Keyword "block/title", Wire.String "Journal"])) in
+  let page = {summary with Model.page_blocks = List.init 100 (fun i ->
+    let block = Model.empty_block ~uuid:(string_of_int i) ~title:"Line" ~is_page:false in
+    {block with block_db_collapsable = i = 98})} in
+  let projection = P.create ~expanded:(fun ~scope:_ _ -> true)
+      ~children_of:Editor_state.children_of
+      [{P.section_key="journal"; repository=Some "test"; scope="main"; page; is_last=true}] in
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+      Lazy_children.window_rows ~can_preview_journal:Flat_outliner.can_preview_journal
+        ~preview_row:(fun _ _ -> Lui_elements.text ~value:"Preview" [])
+        ~estimate_height:(fun _ -> 32.) ~estimate_block_height:32.
+        ~active_key:(Signal.constant ctx.ui_scheduler None)
+        ~on_window_target:(fun _ _ -> ()) ~on_end:ignore
+        ~mount:(fun ~measured:_ row ->
+          let value = match Signal.get row with
+            | P.Footer _ -> "Linked references"
+            | P.Block {block; _} when block.block_db_collapsable -> "Expanded properties"
+            | _ -> "Line" in
+          Lui_elements.text ~value [])
+        (Signal.constant ctx.ui_scheduler projection)) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.flush app);
+    let root = List.hd (Lui_store.root_ids store) in
+    let painted text = List.exists (fun id -> Lui_store.string_prop store id "text" = Some text)
+        (Lui_store.preorder store) in
+    check "The last journal rows start offscreen" (not (painted "Expanded properties"));
+    Lazy_children.update_windows ~fast:true ~height:420. ~pinned:(fun _ -> false)
+      ~rect_of:(fun id -> if id = root then Some (-2900., 600., 3264.) else None)
+      ~reveal:ignore ();
+    ignore (Lui_app.flush app);
+    check "A fling paints complete journal properties and references alongside plain previews"
+      (painted "Preview" && painted "Expanded properties" && painted "Linked references")))
+
+let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
   let backend = {backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in

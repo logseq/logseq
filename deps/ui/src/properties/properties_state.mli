@@ -144,6 +144,7 @@ val prime_block_areas :
   current:(unit -> bool) -> String.t list -> unit Js.Promise.t
 val prime_block_tree_areas :
   current:(unit -> bool) -> Model.block list -> unit Js.Promise.t
+val prime_tree_areas : current:(unit -> bool) -> Model.block list -> unit Js.Promise.t
 val prime_tree_in_background : Model.block list -> unit
 (** Loads the missing property values of these trees without blocking the caller.
     Loads again if a property value changes first; stops if the graph changes. *)

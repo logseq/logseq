@@ -417,7 +417,7 @@ let sync () =
          "[data-virtuoso-scroller] [data-index]")
 
 (* measure every mounted [data-index] row, then prune dropped nodes *)
-let measure_rows ?(journals = false) list_el (v : V.t) =
+let measure_rows ~journals ~measure list_el (v : V.t) =
   (* Nested table windows own their own row indices. *)
   let selector = if journals then ":scope > * > [data-index]" else "[data-index]" in
   let items = nl_to_array (query_selector_all list_el selector) in
@@ -430,7 +430,7 @@ let measure_rows ?(journals = false) list_el (v : V.t) =
   if journals && V.is_scrolling v then begin
     let sizes = Array.map (fun el ->
       let index = int_of_string (Option.get (get_attr el "data-index")) in
-      index, rect_height (bounding_rect el)) items in
+      index, measure el) items in
     Array.iter (fun (index, size) ->
       if size > 0. then V.resize_item v index size) sizes
   end;
@@ -735,13 +735,19 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
                  on_width width;
                  if Option.is_some previous then `Changed else `Initial)
       in
+      let measure el =
+        let height = rect_height (bounding_rect el) in
+        Option.iter (fun on_measure -> measure_projection_row on_measure el height)
+          on_projection_measure;
+        height in
+      let measure_mounted = measure_rows ~journals:(Option.is_some can_preview) ~measure list_el in
       let notify_list_width v =
         match sample_list_width () with
         | `Changed when !width_measure_timer < 0 ->
             width_measure_timer := set_timeout_id
               (fun () ->
                 width_measure_timer := -1;
-                if !phase = `Active then measure_rows ~journals:(Option.is_some can_preview) list_el v)
+                if !phase = `Active then measure_mounted v)
               0
         | _ -> ()
       in
@@ -912,11 +918,8 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
              truncated and the next row then overlaps the remainder; a
              border-box rect keeps sub-pixel heights *)
           ~measureElement:(fun el _entry _inst ->
-            let height = rect_height (bounding_rect el) in
+            let height = measure el in
             note_measurement height;
-            Option.iter
-              (fun on_measure -> measure_projection_row on_measure el height)
-              on_projection_measure;
             height)
           ()
       in
@@ -1021,11 +1024,11 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
                 (fun r -> Array.length (nl_to_array (rec_added r)) > 0)
                 recs
             in
-            if has_add then measure_rows ~journals:(Option.is_some can_preview) list_el v
+            if has_add then measure_mounted v
             else (
               if !measure_timer >= 0 then clear_timeout !measure_timer;
               measure_timer :=
-                set_timeout_id (fun () -> measure_rows ~journals:(Option.is_some can_preview) list_el v) 50)) in
+                set_timeout_id (fun () -> measure_mounted v) 50)) in
           observe obs list_el (observe_opts ~childList:true ~subtree:true);
           Some obs
       in
@@ -1045,7 +1048,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
       (* Initial observer notifications are synchronous. Complete ownership
          before publication can flush and dispose this list reentrantly. *)
       V.will_update v;
-      if not fixed_rows then measure_rows ~journals:(Option.is_some can_preview) list_el v;
+      if not fixed_rows then measure_mounted v;
       phase:=`Active;
       publish v
   | _ -> ()

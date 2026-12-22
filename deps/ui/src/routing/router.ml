@@ -202,8 +202,7 @@ let journal_call request invoke =
     journal_wire request (invoke ())
   with error -> Js.Promise.reject error
 
-(* Initial days and days reached by scrolling share the same tree loader.
-   Properties, queries and references are owned by the visible window. *)
+(* Initial days and days reached by scrolling share the same tree loader. *)
 let journal_tree ~source_repo ~current ~publish_collapsed page =
   let* blocks = Outliner_ops.fetch_page_tree_for ~current ~plain:false ~prefetch_refs:false
       ~publish_collapsed source_repo page in
@@ -229,17 +228,18 @@ let collect_journals request pages =
       ~publish_collapsed pages) in
   Js.Promise.resolve (loaded, !collapsed)
 
-let prime_remaining_areas pages =
-  Properties_state.prime_tree_in_background
-    (List.concat_map (fun page -> page.Model.page_blocks) pages)
-
-let prime_journal_windows ~current pages =
+(* A wheel jump can land anywhere in the next batch. Resolve property
+   trees and reference views before publishing the days that own them. *)
+let prepare_journals ~current route pages =
+  let pages = List.filter (fun page -> not page.Model.page_outline_pending) pages in
+  let views = !prepare_views ~current route pages in
   let height = Ui_services.dom_viewport_height () in
-  let rows = List.concat_map (fun page ->
-    fst (Outliner_projection.initial_page_window ~height page)) pages in
-  let* () = Outliner_ops.prime_rows ~current rows in
-  if current () then prime_remaining_areas pages;
-  Js.Promise.resolve ()
+  let rows, _ = Outliner_projection.initial_journal_window ~height pages in
+  let visible_query_rows = int_of_float (ceil (2. *. height /. 33.)) in
+  let* () = Properties_state.prime_tree_areas ~current
+      (List.concat_map (fun page -> page.Model.page_blocks) pages) in
+  let* () = Outliner_ops.prime_rows ~current ~visible_query_rows rows in
+  views
 
 let journal_summaries w =
   match w with
@@ -399,14 +399,10 @@ let load_journal_outline (page : Model.page) =
     let collapsed = ref Editor_state.String_set.empty in
     let publish_collapsed ~current:_ flags = collapsed := flags in
     let* loaded = journal_tree ~source_repo ~current ~publish_collapsed page in
-    let* () =
-      if current () then
-        let rows, _ = Outliner_projection.initial_page_window
-            ~height:(Ui_services.dom_viewport_height ()) loaded in
-        Outliner_ops.prime_rows ~current rows
-      else Js.Promise.resolve () in
-    if current () then prime_remaining_areas [loaded];
+    if not (current ()) then Js.Promise.resolve () else
+    let* publish_views = prepare_journals ~current (Runtime.route ()) [loaded] in
     if current () then Runtime.publish_together (fun () ->
+      publish_views ();
       let pages = List.map (fun existing -> if existing == page then loaded else existing)
           !Runtime.current_journals in
       Outliner_ops.merge_collapsed !collapsed Editor_state.String_set.empty;
@@ -458,12 +454,14 @@ let load_more_journals () : unit Js.Promise.t =
         changes the position of every later date during a fling. *)
      let* loaded, collapsed = collect_journals request fresh in
      let current () = journal_current request in
-     let* () = journal_await request (prime_journal_windows ~current loaded) in
+     let* publish_views = journal_await request
+         (prepare_journals ~current origin.reload_route loaded) in
      journals_has_more := List.length pages >= journals_chunk;
      journals_loading_more := false;
      journals_loading_origin := None;
      if fresh <> [] then begin
        let result = Runtime.publish_together (fun () ->
+         publish_views ();
          Outliner_ops.merge_collapsed ~current collapsed Editor_state.String_set.empty;
          publish_journals request (!Runtime.current_journals @ loaded)) in
        if Runtime.reload_result_current result then
@@ -888,18 +886,8 @@ let navigate ?boot_config ?sidebar_page requested =
     else
     let* pages = journal_trees ~source_repo ~current ~publish_collapsed summaries in
     if not (current ()) then Js.Promise.resolve () else
-    let rows, footers = Outliner_projection.initial_journal_window
-        ~height:(Ui_services.dom_viewport_height ()) pages in
-    let views = !prepare_views ~current route footers in
-    (* Two viewports cover immediate scrolling while the query loads
-       its remaining rows. *)
-    let visible_query_rows =
-      int_of_float (ceil (2. *. Ui_services.dom_viewport_height () /. 33.)) in
-    let* () = Outliner_ops.prime_rows ~current ~visible_query_rows rows in
-    let* publish_views = views in
-    let* () = commit route (Some (Action.Journals_loaded pages)) publish_views in
-    prime_remaining_areas pages;
-    Js.Promise.resolve ()
+    let* publish_views = prepare_journals ~current route pages in
+    commit route (Some (Action.Journals_loaded pages)) publish_views
   in
   (match requested with
    | Model.Page name -> (
