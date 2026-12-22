@@ -1432,7 +1432,20 @@ let preview_block_editing ~registry ~profile ~finish =
         (match Editor_state.editing () with
          | Some e -> e.uuid=uuid && e.scope="preview" && e.buffer="Preview body"
          | None -> false);
+      let ref_row = Test_check.block uuid "Preview body" in
+      let ref_published = ref [ref_row] in
+      let drop_ref =
+        Editor_state.register_block_source
+          ~scope:"linked-refs:preview-edit-root" ~kind:Editor_state.Outliner
+          ~focused_root:uuid
+          ~publish_blocks:(fun next -> ref_published := next)
+          (fun () -> !ref_published)
+      in
+      let ref_before = !ref_published in
       Editor_state.override_title uuid "Preview saved";
+      check "Linked-reference snapshot rows keep their mount identity after a title commit"
+        (!ref_published == ref_before);
+      drop_ref ();
       Editor_state.clear_overrides ();
       check "Committed preview titles stay on the hover tree after override drop"
         (match Editor_state.find uuid with

@@ -465,19 +465,22 @@ type block_source =
   ; focused_root : string option
   ; publish_blocks : (Model.block list -> unit) option
   ; source_page_is_library : bool
+  ; sync_committed_titles : bool
   }
 
 let extra_sources : block_source list ref = ref []
 
 let make_block_source ~scope ~kind ?focused_root ?publish_blocks
-    ?(page_is_library = false) source_blocks =
+    ?(page_is_library = false) ?(sync_committed_titles = false) source_blocks =
   { source_scope = scope; source_kind = kind; source_blocks;
-    focused_root; publish_blocks; source_page_is_library = page_is_library }
+    focused_root; publish_blocks; source_page_is_library = page_is_library;
+    sync_committed_titles }
 
 let add_block_source ~scope ~kind ?focused_root ?publish_blocks
-    ?page_is_library source_blocks =
+    ?page_is_library ?sync_committed_titles source_blocks =
   extra_sources := make_block_source ~scope ~kind ?focused_root
-      ?publish_blocks ?page_is_library source_blocks :: !extra_sources
+      ?publish_blocks ?page_is_library ?sync_committed_titles source_blocks
+    :: !extra_sources
 
 let block_source scope =
   List.find_opt (fun source -> source.source_scope = scope) !extra_sources
@@ -737,9 +740,9 @@ let remove_block_source ~scope =
   clear_occurrence_expansion ~scope
 
 let register_block_source ~scope ~kind ?focused_root ?publish_blocks
-    ?page_is_library source =
+    ?page_is_library ?sync_committed_titles source =
   add_block_source ~scope ~kind ?focused_root ?publish_blocks
-    ?page_is_library source;
+    ?page_is_library ?sync_committed_titles source;
   fun () ->
     extra_sources := List.filter (fun entry ->
       entry.source_scope <> scope || entry.source_blocks != source) !extra_sources;
@@ -956,12 +959,17 @@ and replace_block_titles uuid title blocks =
 
 let notify_committed_title uuid title =
   List.iter (fun f -> f title) (title_listeners uuid);
-  (* Extra outliners (preview, sidebar, …) keep their own trees. A page
-     refresh only reloads the current route, so patch committed titles
-     here before display overrides are dropped. *)
-  iter_writable_outlines (fun _root blocks publish ->
-    let next = replace_block_titles uuid title blocks in
-    if next != blocks then publish next)
+  (* Extra-page outliners (preview, sidebar) keep their own trees. A page
+     refresh only reloads the current route, so those sources opt into a
+     title patch before display overrides drop. Per-row snapshots such as
+     linked references keep their mount and paint via snapshot_mirror. *)
+  List.iter (function
+    | { source_kind = Outliner; sync_committed_titles = true
+      ; publish_blocks = Some publish; source_blocks; _ } ->
+        let blocks = source_blocks () in
+        let next = replace_block_titles uuid title blocks in
+        if next != blocks then publish next
+    | _ -> ()) !extra_sources
 
 (* Keep the accepted title until this particular snapshot is replaced.
    The page can acknowledge a save before the query has fetched its rows. *)

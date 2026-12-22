@@ -1201,7 +1201,7 @@ let pv_popover (st : S.t) (p : S.pv) : t =
   let blocks_s = Signal.state context.Lui_ui.ui_scheduler content.S.pc_blocks in
   let unregister =
     Editor_state.register_block_source ~scope:"preview" ~kind:Editor_state.Outliner
-      ?focused_root ~page_is_library:library
+      ?focused_root ~page_is_library:library ~sync_committed_titles:true
       ~publish_blocks:(fun next -> Runtime.signal_set blocks_s next)
       (fun () -> Runtime.signal_get blocks_s)
   in
