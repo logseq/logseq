@@ -743,29 +743,51 @@ let () = Native_embed.with_entry_lock (fun () ->
         Asset_dom.gallery_cover ~width:220 ~height:120 local]) in
     Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
       ignore (Lui_app.start app); ignore (Lui_app.flush app);
-      let press suffix button =
+      let module W = Lui_window in
+      let ui = W.Ui.create () and rects = W.Rects.create () in
+      let input event =
+        List.iter (function
+          | W.Dispatch event -> ignore (Lui_app.dispatch_event app event)
+          | _ -> ()) (W.Ui.handle ui store rects event);
+        ignore (Lui_app.flush app)
+      in
+      let key code = input (W.Input.Key_down (code, W.Input.mods_none, false)) in
+      let click suffix button =
         let id = List.find (fun id ->
           Option.exists (String.ends_with ~suffix) (Lui_store.string_prop store id "text"))
             (Lui_store.preorder store) in
-        let detail = Lui_protocol.{x=0.; y=0.; modifiers=0; button; target_class=""} in
-        ignore (Lui_app.dispatch_event app (Lui_protocol.PressDetail (id, detail)));
-        ignore (Lui_app.dispatch_event app (Lui_protocol.Press id));
-        ignore (Lui_app.flush app)
+        Hashtbl.reset rects;
+        let rec place id =
+          Hashtbl.replace rects id Lui_scene.{x=0.; y=0.; w=200.; h=24.};
+          Option.iter place (Lui_store.parent store id)
+        in
+        place id;
+        let x = 100. and y = 12. in
+        input (W.Input.Move (x,y));
+        input (W.Input.Button_down (x,y,button,1,W.Input.mods_none));
+        input (W.Input.Button_up (x,y,button,W.Input.mods_none))
       in
-      press ".txt" 0;
+      click ".txt" W.Input.Left;
       check "An unsupported external scheme stays inert" (!opened = []);
-      press ".md" 2;
+      click ".md" W.Input.Right;
       check "Secondary click leaves file attachments closed" (!opened = []);
-      press ".md" 0;
+      click ".md" W.Input.Left;
       check "A file block opens its external URL exactly once" (!opened = [remote]);
-      press ".json" 0;
+      click ".json" W.Input.Left;
       check "A missing gallery attachment requests a download before it can open"
         (!downloads = [[Wire.String repo; Wire.String uuid]] && !opened = [remote]);
       Asset_dom.on_asset_write_finish ~repo':repo ~asset_id:uuid;
       ignore (Lui_app.flush app);
-      press ".json" 0;
+      click ".json" W.Input.Left;
+      let file = Platform.resource_url (Asset_store.asset_path repo (uuid ^ ".json")) in
       check "A gallery file opens the stored graph asset, independent of its title"
-        (!opened = [Platform.resource_url (Asset_store.asset_path repo (uuid ^ ".json")); remote]))))
+        (!opened = [file; remote]);
+      opened := [];
+      let activate_next () = key W.Input.Tab; key W.Input.Return in
+      activate_next ();
+      activate_next ();
+      check "Tab and Return activate each available file exactly once"
+        (!opened = [file; remote]))))
 
 let () = Native_embed.with_entry_lock (fun () ->
   let store = Lui_store.create () in
