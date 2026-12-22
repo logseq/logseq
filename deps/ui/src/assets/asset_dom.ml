@@ -911,7 +911,7 @@ let plugin_media_element ~is_video ~source ~width ~height : t =
 (* Inline references reuse the asset renderers through a boot-time hook. *)
 let install () =
   Render_inline.read_image_size := (fun node ->
-    B.query_selector (Printf.sprintf "#lui-node-%d .lui-image-pixels" node)
+    B.query_selector (Printf.sprintf "#markdown-img-%d .lui-image-pixels" node)
     |> Option.map (fun img -> int_of_float (B.el_nat_width img), int_of_float (B.el_nat_height img)));
   Render_inline.inline_asset_renderer :=
     Some (fun uuid b -> content_view uuid b)

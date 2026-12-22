@@ -641,6 +641,8 @@ let image_el ~src ~alt ~width ~height =
          ~corner_radius:4 ~background:image_backdrop
          ~loading:`lazy_ ~referrer_policy:`no_referrer []))) in
     id := node;
+    if not Platform.desktop then
+      Lui_ui.accessibility_identifier context node ("markdown-img-" ^ string_of_int node);
     Hashtbl.replace pending_images node (url, fun natural ->
       remember_image cache src natural;
       let measured = markdown_box width height (Some natural) in
