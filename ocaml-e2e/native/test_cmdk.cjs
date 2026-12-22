@@ -5,7 +5,7 @@ const { join } = require('node:path');
 const { request, waitFor, withHost } = require('./native_runtime.cjs');
 
 function prepare(dir) {
-  // Only the first pane is visible, but the saved split focused the second.
+  // The saved split has Contents on the left and focus on the right journal.
   const pane = (id, payload) => ({ leaf: { id, payload, scroll: 0, back: [], fwd: [] } });
   const root = { split: { id: 4, dir: 'h', ratio: 0.5,
     a: pane(2, ['page', 'Contents']), b: pane(3, ['home']) } };
@@ -18,6 +18,19 @@ function prepare(dir) {
   }), { mode: 0o600 });
 }
 
+const paneTitle = (nodes, id) => nodes.find(node => node.identifier === `pane-${id}-title`)?.label;
+const focusContents = async send => {
+  const restored = await waitFor('both panes with focus on the journal', 15000, async () => {
+    const { nodes } = await send('tree', { visible: true });
+    return paneTitle(nodes, 2) === 'Contents' && paneTitle(nodes, 3) &&
+      (await send('state')).journalsStatus === 'loaded' && nodes;
+  });
+  await send('click', { target: { identifier: 'pane-2-title' } });
+  await waitFor('focus to move to Contents', 10000,
+    async () => (await send('state')).page?.title === 'Contents');
+  return paneTitle(restored, 3);
+};
+
 test('native-search-enter-after-restoring-split', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const visible = async () => (await send('tree', { visible: true })).nodes;
@@ -25,8 +38,7 @@ test('native-search-enter-after-restoring-split', () => withHost(async fixture =
     await send('key', { key, modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl'] });
     await send('wait');
   };
-  await waitFor('the restored Contents page', 15000,
-    async () => (await send('state')).page?.title === 'Contents');
+  const journal = await focusContents(send);
   await send('wait');
   await shortcut('k');
   await send('type', { text: 'Task' });
@@ -40,6 +52,8 @@ test('native-search-enter-after-restoring-split', () => withHost(async fixture =
   await send('wait');
   const nodes = await visible();
   assert.ok(!nodes.some(node => node.cmdkItemKey), 'Search results should close');
+  assert.equal(paneTitle(nodes, 2), 'Task', 'Search opens in the focused pane');
+  assert.equal(paneTitle(nodes, 3), journal, 'The journal stays visible in the other pane');
   assert.ok(nodes.some(node => node.identifier === `page-menu-title-${page.uuid}`),
     'The page title should be visible');
   assert.deepEqual(nodes.map(node => node.identifier).filter(id => /^ws-\d+$/.test(id)), ['ws-1']);
@@ -74,7 +88,7 @@ test('native workspace tabs keep independent destinations and history', () => wi
     await send('navigate', { path: '#' + path });
     await at(path);
   };
-  await at('/page/Contents');
+  await focusContents(send);
   await visit('/all-pages');
   await shortcut('t');
   await send('wait');
