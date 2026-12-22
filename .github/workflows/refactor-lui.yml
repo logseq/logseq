@@ -582,7 +582,6 @@ jobs:
         env:
           LOGSEQ_BOOT_TRACE: '1'
           LOGSEQ_NATIVE_E2E_SYNC_URL: http://127.0.0.1:0
-          LUI_GPU: metal
         run: |
           app="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents"
           export LOGSEQ_NATIVE_HOST_BIN="$app/MacOS/LogseqNative"
