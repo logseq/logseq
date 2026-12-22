@@ -18,6 +18,35 @@ function prepare(dir) {
   }), { mode: 0o600 });
 }
 
+test('macOS command search keeps editing after Control shortcuts', {
+  skip: process.platform !== 'darwin',
+}, () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const key = (key, modifier = 'Ctrl') => send('key', { key, modifiers: [modifier] });
+  const query = cmdkQuery => send('wait', { cmdkQuery });
+  await waitFor('app ready', 15000, async () => (await send('state')).phase === 'ready');
+  await send('wait');
+  await key('k', 'Meta');
+  await send('wait');
+  await send('type', { text: 'Task' });
+  await query('Task');
+  await key('a');
+  await send('type', { text: '中' });
+  await query('中Task');
+  await key('d');
+  await query('中ask');
+  await key('e');
+  await key('h');
+  await query('中as');
+  await key('a');
+  await send('type', { text: 'New' });
+  await key('k');
+  await query('New');
+  await key('a', 'Meta');
+  await send('type', { text: 'Task' });
+  await query('Task');
+}));
+
 test('native-search-enter-after-restoring-split', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const visible = async () => (await send('tree', { visible: true })).nodes;

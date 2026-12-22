@@ -894,6 +894,8 @@ let () =
       expect "AZERTY Command+W became Undo" (azerty S.Kmod.gui S.Scancode.z 'w' = w);
       expect "AZERTY Command+Shift+Z became Close Window"
         (azerty (S.Kmod.gui lor S.Kmod.shift) w 'z' = S.Scancode.z);
+      expect "AZERTY Control+W became Undo"
+        (azerty S.Kmod.ctrl S.Scancode.z 'w' = w);
       expect "Typing lost its physical key" (azerty 0 w 'z' = w)
     end;
     expect "SDL3 pointer coordinates lost their fractional precision"

@@ -2096,6 +2096,7 @@ let () =
   let rects = Rects.create () in
   let ui = Ui.create () in
   Ui.set_scale ui scale;
+  Ui.set_cocoa_text_keys ui Host_platform.is_macos;
   let window_to_layout v = v *. (!backing_scale /. !scale_cell) in
   let window_coverage () =
     Host_platform.display_coverage ~software_window (Sdl.get_window_id !win)
