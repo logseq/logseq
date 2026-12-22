@@ -1239,7 +1239,7 @@ let resize_handle ?group_key inst (c : V.column) : t =
     | _ -> ());
   node)
 
-let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) : t =
+let header_cell ?(preview = false) ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) : t =
   (if Ui_services.env_publishing () then
     box [ text ~value:c.V.c_name [] ]
    else
@@ -1251,7 +1251,7 @@ let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) :
         ; Ui_components.Prop.line_height "1.25rem"
         ; Ui_components.Prop.font_weight 500
         ; Ui_components.Prop.border_width 0
-        ; Ui_components.Prop.hover_background "hsl(var(--muted) / 0.5)" ]
+        ; Ui_components.Prop.hover_background (if preview then "transparent" else "hsl(var(--muted) / 0.5)") ]
         (box ~style_class:"ls-table-header-cell"
            ~foreground:fg
            [ header_select_cell ?rows inst ])
@@ -1286,7 +1286,7 @@ let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) :
              ; Ui_components.Prop.position `relative
              ; Ui_components.Prop.padding_right 1
              ; Ui_components.Prop.shadow "inset -1px 0 0 hsl(var(--border))"
-             ; Ui_components.Prop.hover_background "hsl(var(--muted) / 0.5)" ]
+             ; Ui_components.Prop.hover_background (if preview then "transparent" else "hsl(var(--muted) / 0.5)") ]
              (row ~cross:`center ~style_class:"ls-table-header-cell"
                 ~accessibility_identifier:(header_cell_id ?group_key inst c)
                 ~foreground:fg
@@ -2032,7 +2032,7 @@ let nearest_column x rects =
 
 (* the header — one static mount per body snapshot; sort arrow is a
    reactive prop off the inst signal *)
-let table_header ?rows ?group_key inst cols : t =
+let table_header ?(preview = false) ?rows ?group_key inst cols : t =
  Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
   let drag_pointer = Drag_drop.Pointer.create () in
@@ -2218,9 +2218,9 @@ let table_header ?rows ?group_key inst cols : t =
   in
   let cell_item group c =
     let cell =
-      if is_select c then header_cell ?rows ?group_key inst c
+      if is_select c then header_cell ~preview ?rows ?group_key inst c
       else
-        header_cell ?rows ?group_key inst c
+        header_cell ~preview ?rows ?group_key inst c
           ~start_drag:(start_column_drag group c)
           ~drag_pointer
     in
@@ -2396,8 +2396,8 @@ let query_preview inst =
   Ui_components.with_props
     [ Ui_components.Prop.font_size "0.875rem"
     ; Ui_components.Prop.line_height "1.25rem" ]
-    (column ~min_width:0
-       [overlay [table_header inst cols]; body])
+    (box ~min_width:0 ~inert:true
+       [overlay [table_header ~preview:true inst cols]; body])
 
 let table_el ?(paginate = false) inst (s : V.vstate) : t =
   let cols = visible_columns s in

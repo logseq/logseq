@@ -397,7 +397,12 @@ let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~act
       let leading = journals && fresh && not !exporting && not pending
                     && last <= bounds.visible_start && not (Hashtbl.mem measured id) in
       if leading then pending_above := Some last;
-      let preview = not above && (leading || defer_row bounds.motion mount_budget ~fresh) in
+      (* Nested guides span both the parent and its children. *)
+      let guide = journals && fresh && match row with
+        | Outliner_projection.Block {block; ancestors; _} ->
+            ancestors <> [] || Editor_state.children_of block <> []
+        | _ -> false in
+      let preview = not above && (leading || (not guide && defer_row bounds.motion mount_budget ~fresh)) in
       if preview && not leading && bounds.motion <> Fling then mount_debt := true;
       (* Keep visible previews painted until their interactive rows take
          over, even on the first visit before we have a measurement. *)

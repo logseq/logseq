@@ -290,7 +290,9 @@ let journal_preview ~library item height =
                :: List.map (Ui_components.with_props [Ui_components.Prop.padding_left 42])
                     (Option.to_list (Views_view.query_preview uuid)))]
           else if Properties_state.block_needs_area b && Properties_state.block_area_primed uuid then
-            [column ~margin_left:indent [Properties_area.block_area ~scope:item.scope ~uuid ~guide:Logseq_el.nothing]]
+            [column ~margin_left:indent
+              [Properties_area.block_area ~scope:item.scope ~uuid
+                 ~guide:(Tree.property_guide ~library ~flat:true b)]]
           else [] in
         [row ~margin_left:indent ~margin_right:(if Platform.desktop then 4 else 0)
            ~gap:4 ~cross:`start ~margin_top:2 ~min_width:0
