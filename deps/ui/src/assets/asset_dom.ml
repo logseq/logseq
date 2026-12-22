@@ -570,8 +570,8 @@ let asset_container uuid (b : Model.block) : t =
     (box ~key:("ac-" ^ uuid) ~style_class:"asset-container"
        ([ reactive (fun r ->
              if r then
-               Ui_components.with_props [Ui_components.Prop.display `block] @@
-               overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
+               row ~width:w ~height:h
+               [ overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
                  ~accessibility_identifier:("asset-resize-" ^ uuid)
                  ~style_class:"ls-resize-image"
                  ~on_pointer_enter:(fun _ -> hover true)
@@ -581,7 +581,7 @@ let asset_container uuid (b : Model.block) : t =
                     let height = max 30 (h * 15 / 100) in
                     List.map (resize_handle ~scope:context.ui_scope
                       ~hovered:(Signal.value hovered) ~height uuid)
-                      [`Left; `Right])
+                      [`Left; `Right]) ]
              else box ~key:"acph" ~width:w ~height:h ~corner_radius:4
                     ~background:Render_inline.image_backdrop [])
            (Signal.value (ready))
