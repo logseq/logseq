@@ -658,15 +658,20 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
   in
   let remaining_rows = ref [] in
   (* Start before the first paint so the rest of the table is ready when it
-     scrolls into view. The first mount does not refetch, so a failure here
-     must reload the query. *)
+     scrolls into view. The rows nearest the viewport arrive first; batches
+     double, so long tables still take few requests. The first mount does not
+     refetch, so a failure here must reload the query. *)
   let hydrate_remaining () =
-    if !remaining_rows <> [] then begin
-      let data = (V.get inst).V.data in
-      load_blocks ~merge:true ~fresh:(fun () -> (V.get inst).V.data == data)
-        ~on_error:(fun () -> (V.ops ()).V.o_refresh inst)
-        inst !remaining_rows ignore
-    end in
+    let data = (V.get inst).V.data in
+    let rec load size = function
+      | [] -> ()
+      | rows ->
+          load_blocks ~merge:true ~fresh:(fun () -> (V.get inst).V.data == data)
+            ~on_error:(fun () -> (V.ops ()).V.o_refresh inst)
+            inst (List.take size rows)
+            (fun () -> load (2 * size) (List.drop size rows))
+    in
+    Option.iter (fun size -> load size !remaining_rows) visible_rows in
   let commit_watch () = V.set_resource_watch inst !watch_keys !watch_all in
   let fresh () = V.fetch_fresh inst gen in
   let publish update collapse =
@@ -752,8 +757,9 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
         in
         let blocks_ready = ref None and columns_ready = ref None in
         let table_rows = W.get v "table-rows" in
-        (* A query shows only its columns and filters. The builder loads the
-           full property catalog when it opens. *)
+        (* A query needs only its columns, its builder filters, and the saved
+           filters, sorting and grouping, which may name hidden columns. The
+           builder loads the full property catalog when it opens. *)
         let property_idents =
           match inst.V.kind with
           | V.KQuery _ when not state.V.query_editor_open ->
@@ -761,7 +767,12 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
                 if state.V.is_advanced then []
                 else Views_builder.property_idents (Views_builder.tree_of_src state.V.qsrc)
               in
-              Some (List.sort_uniq String.compare (query_idents @ filters))
+              let saved =
+                List.map (fun (clause : V.filter_clause) -> clause.c_prop) state.V.filters
+                @ List.map (fun item -> item.V.s_id) state.V.sorting
+                @ Option.to_list (V.effective_group_by state)
+              in
+              Some (List.sort_uniq String.compare (query_idents @ filters @ saved))
           | _ -> None
         in
         let commit () =
