@@ -529,6 +529,14 @@ let hydrate_page ~source_repo ~current ?initial_viewport ?publish_collapsed summ
   let* page_parents = parents in
   Js.Promise.resolve { page with Model.page_parents }
 
+let redirect_alias requested uuid =
+  (* Replace a provisional alias in a reference tab. Ordinary alias
+     clicks still add the resolved source as a new visit. *)
+  Option.iter (fun st ->
+    if Layout_state.shows st requested then Layout_state.canonicalize_page st uuid)
+    !Layout_state.st_ref;
+  Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ uuid))
+
 (* get-page-route-info resolves name/uuid/lookup-ref -> summary *)
 let rec load_page_ref ?(accept_missing = false) for_route ref_v =
   if accept_missing then loaded_route := None;
@@ -548,9 +556,7 @@ let rec load_page_ref ?(accept_missing = false) for_route ref_v =
     , Wire.as_uuid ref_v )
   with
   | Some src, cur when cur <> Some src ->
-      if not (is_stale ()) then
-        Ui_services.nav_set_hash
-          (Runtime.nav_hash ("#/page/" ^ src));
+      if not (is_stale ()) then redirect_alias for_route src;
       Js.Promise.resolve ()
   | _ -> (
   match Decode.page_of_route_info info with
@@ -765,7 +771,7 @@ let navigate ?boot_config ?sidebar_page requested =
         (* The retained source can receive new edits while navigation loads. *)
         if route <> origin_route then Editor_actions.flush_edit ();
         Runtime.publish_together (fun () ->
-          if route <> origin_route then
+          if route <> origin_route || Option.is_some boot_config then
             ignore (Runtime.dispatch_action (Action.Navigate_to route));
           (match result with
            | Some (Action.Page_loaded page) ->
@@ -849,7 +855,7 @@ let navigate ?boot_config ?sidebar_page requested =
     match Wire.map_get_uuid info "alias-source-uuid", Wire.as_uuid ref_v with
     | Some uuid, u when u <> Some uuid ->
         pending_navigation := None;
-        Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ uuid));
+        redirect_alias requested uuid;
         Js.Promise.resolve ()
     | _ -> (
         match Decode.page_of_route_info info, ref_v with
@@ -898,7 +904,7 @@ let navigate ?boot_config ?sidebar_page requested =
   (match requested with
    | Model.Page name -> (
        match Wire.page_ref name with
-       | Wire.Uuid uuid when
+       | Wire.Uuid uuid when Option.is_none boot_config &&
            (match origin_route with Model.Page title -> title <> "Recycle" | _ -> false)
            && Option.exists (fun page -> page.Model.page_uuid = Some uuid)
                 (Runtime.model ()).Model.route_page ->
@@ -955,9 +961,15 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
     pending_navigation := None;
     let remapped = !resolved_hash = Some (source_repo, route, displayed) in
     if not remapped then resolved_hash := None;
-    if remapped || (displayed = route &&
-        (route <> Model.Home || (Runtime.model ()).Model.journals_status <> Model.Journal_pending))
+    (* The same path in another graph needs a fresh route and page load. *)
+    if Option.is_none boot_config &&
+       (remapped || (displayed = route &&
+        (route <> Model.Home || (Runtime.model ()).Model.journals_status <> Model.Journal_pending)))
     then begin
+      (* Search can change only the block anchor, with no model update. *)
+      (match route, !Layout_state.st_ref with
+       | Model.Page _, Some st when not remapped -> Layout_state.sync_pane_from_route st route
+       | _ -> ());
       if not remapped && !loading_route <> Some route then load_route route;
       Option.iter jump_to_anchor (route_anchor ())
     end
@@ -967,7 +979,8 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
           Js.Promise.resolve ()))
     else begin
       Editor_actions.flush_edit ();
-      if record_history then
+      if record_history && not (Option.exists (fun st -> Layout_state.shows st route)
+                                    !Layout_state.st_ref) then
         Editor_actions.History_ui.record_navigation ~before:displayed ~after:route;
       if Dialogs_state.ready () then Dialogs_state.close_all ();
       ignore (navigate ?boot_config ?sidebar_page route)
@@ -977,7 +990,10 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
 (* Returning from a recycled page belongs to the deletion. Recording it
    separately would make the next undo navigate to the recycle notice. *)
 let leave_recycled_page () =
-  let target = match Ui_services.nav_pop_hash () with
+  let previous = match !Layout_state.st_ref with
+    | Some st -> Layout_state.discard_current st
+    | None -> Ui_services.nav_pop_hash () in
+  let target = match previous with
     | Some hash when hash <> "" && hash <> Ui_services.nav_hash () -> hash
     | _ -> Runtime.nav_hash "#/" in
   Ui_services.nav_replace_hash target;
@@ -991,9 +1007,17 @@ let canonicalize_page uuid =
   loaded_route := Some route;
   loading_route := None;
   arm_route route;
+  Option.iter (fun st -> Layout_state.canonicalize_page st uuid) !Layout_state.st_ref;
   Runtime.send (Action.Page_route_canonicalized uuid)
 
+let saved_destination () =
+  Option.bind !Layout_state.st_ref (Layout_state.current_hash ~initial:true)
+
 let resolve_initial ~config ~on_ready () =
+  (* Seed a default launch from the saved tab only after checking the
+     actual link. The model still holds Home while booting a deep link. *)
+  if parse_hash () = Model.Home then
+    Option.iter Ui_services.nav_replace_hash (saved_destination ());
   initial_route_ready := on_ready;
   resolve ~boot_config:config ()
 

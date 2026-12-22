@@ -1182,10 +1182,10 @@ let service t invocation request =
           Ui_task.resolve (Ok Navigation_accepted)
       | None -> Ui_task.resolve (Error Unsupported))
   | Navigate_backward ->
-      Ui_services.nav_back ();
+      !Cmdk_state.nav_back_hook ();
       Ui_task.resolve (Ok Navigation_accepted)
   | Navigate_forward ->
-      Ui_services.nav_forward ();
+      !Cmdk_state.nav_fwd_hook ();
       Ui_task.resolve (Ok Navigation_accepted)
   | Get_host_info -> (
       match !host_info_hook with

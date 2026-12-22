@@ -441,7 +441,11 @@ let test_cmdk_restored_split search =
     let restored = L.navigate split (L.active split).focus (L.Page "other") in
     Runtime.signal_set layout restored;
     Cmdk_state.dispatch_id "go/backward";
-    check "Window Back leaves both split histories untouched" (Runtime.signal_get layout = restored);
+    check "Back traverses only the visible main pane of a restored split"
+      (Runtime.signal_get layout = L.go_back restored main);
+    Cmdk_state.dispatch_id "go/backward";
+    check "Back stops at the start of the visible pane"
+      (Runtime.signal_get layout = L.go_back restored main);
     Shared_scenarios_cmdk.open_palette (shared_host ());
     let row = Wire.Map [ Wire.kw "block/uuid", Wire.Uuid "target";
                          Wire.kw "block/title", Wire.String "Target";

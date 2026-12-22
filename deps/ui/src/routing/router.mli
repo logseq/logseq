@@ -75,6 +75,7 @@ val resolve :
   ?sidebar_page:Wire.t option -> ?record_history:bool -> unit -> unit
 val leave_recycled_page : unit -> unit
 val canonicalize_page : string -> unit
+val saved_destination : unit -> string option
 val resolve_initial :
   config:Wire.t -> on_ready:(unit -> unit) -> unit -> unit
 val reload_timer : int ref

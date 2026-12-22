@@ -19,8 +19,7 @@ type t = {
      re-render even though the tree itself did not change *)
   gen : int Signal.state;
   mutable repo : string option;
-  mutable route_follow_once : bool;
-  mutable last_main_leaf : int;
+  mutable last_synced_route : Model.route option;
   mutable restore_pending : bool;
 }
 
@@ -99,7 +98,7 @@ let capture_scrolls st =
   let l3 = List.fold_left read l2 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating) in
   if l3 != layout then Runtime.signal_set st.layout l3
 
-let apply_with_save ~save st (f : L.t -> L.t) =
+let apply ?(save = persist) st (f : L.t -> L.t) =
   capture_scrolls st;
   let before = (L.active (Runtime.signal_get st.layout)).L.focus in
   Runtime.signal_set st.layout (f (Runtime.signal_get st.layout));
@@ -119,8 +118,6 @@ let apply_with_save ~save st (f : L.t -> L.t) =
              80)
     | None -> ()
 
-let apply st f = apply_with_save ~save:persist st f
-
 let restore st repo =
   st.repo <- Some repo;
   st.restore_pending <- true;
@@ -134,9 +131,6 @@ let restore st repo =
   in
   Runtime.signal_set st.layout layout;
   st.restore_pending <- false;
-  (* the restored active pane wins over the boot route: navigate the
-     route to it once instead of letting the route sync overwrite it *)
-  st.route_follow_once <- true;
   persist st
 
 (* the focused leaf when it lives in the main tiling tree; strip cards
@@ -158,52 +152,72 @@ let payload_of_route (r : Model.route) =
   match r with
   (* route page names are already decoded by Router.parse_path —
      decoding again breaks literal percent signs in page names *)
-  | Model.Page name | Model.Block_zoom name -> Some (L.Page name)
+  | Model.Page name ->
+      (match Ui_services.nav_hash_query_param "anchor" with
+       | Some anchor -> Some (L.Anchored_page (name, anchor))
+       | None -> Some (L.Page name))
+  | Model.Block_zoom name -> Some (L.Page name)
   | Model.Home | Model.Journals -> Some L.Home
   | Model.Plugin_page id -> Some (L.Plugin (id, None))
-  | _ -> None
+  | Model.Library -> Some (L.Page "Library")
+  | Model.File path -> Some (L.File path)
+  | Model.All_pages -> Some (L.Screen All_pages)
+  | Model.All_graphs -> Some (L.Screen All_graphs)
+  | Model.Import -> Some (L.Screen Import)
+  | Model.Settings -> Some (L.Screen Settings)
+  | Model.Plugins -> Some (L.Screen Plugins)
+  | Model.Login -> Some (L.Screen Login)
+  | Model.Bug_report -> Some (L.Screen Bug_report)
+  | Model.Bug_report_clipboard -> Some (L.Screen Bug_report_clipboard)
+  | Model.Not_found _ -> None
 
-(* Compare actual routes and payloads. Ignoring the next update would
-   discard an unrelated navigation if a tab switch is superseded. *)
-let last_synced_route : Model.route option ref = ref None
+let current_payload st =
+  let layout = Runtime.signal_get st.layout in
+  Option.map (fun (leaf : L.leaf) -> leaf.payload)
+    (L.find_leaf_in layout (main_leaf_id layout))
 
-let sync_pane_from_route st (r : Model.route) =
-  if !last_synced_route = Some r then ()
-  else begin
-    last_synced_route := Some r;
-    match payload_of_route r with
-    | Some payload ->
-        let layout = Runtime.signal_get st.layout in
-        let mid = main_leaf_id layout in
-        (match L.find_leaf_in layout mid with
-         | Some leaf when leaf.L.payload <> payload ->
-             (* Restore follows the saved main pane even when the URL is
-                newer. Persist navigation before a reload can revert it. *)
-             apply_with_save ~save:flush_persist st (fun l -> L.navigate l mid payload)
-         | _ -> ())
-    | None -> ()
-  end
+(* When the tab already points at the requested destination the router
+   is displaying an existing visit, e.g. after a tab switch or Back. *)
+let shows st route =
+  match payload_of_route route with
+  | Some payload -> current_payload st = Some payload
+  | None -> false
+
+let sync_pane_from_route st route =
+  st.last_synced_route <- Some route;
+  match payload_of_route route with
+  | Some payload when current_payload st <> Some payload ->
+      apply ~save:flush_persist st (fun l -> L.navigate l (main_leaf_id l) payload)
+  | _ -> ()
 
 let nav_hash_of_payload payload =
   match payload with
   | L.Page name -> Some ("#/page/" ^ Ui_services.uri_encode_component name)
+  | L.Anchored_page (name, anchor) ->
+      Some ("#/page/" ^ Ui_services.uri_encode_component name ^
+            "?anchor=" ^ Ui_services.uri_encode_component anchor)
   | L.Home -> Some "#/journals"
-  | L.Plugin (id, _) -> Some ("#/plugin/" ^ id)
+  | L.Plugin (id, _) -> Some ("#/plugin/" ^ Ui_services.uri_encode_component id)
+  | L.File path -> Some ("#/file/" ^ Ui_services.uri_encode_component path)
+  | L.Screen screen -> Some ("#/" ^ L.screen_path screen)
   | _ -> None
 
-(* after a user-driven operation on the main leaf, navigate the route so
-   the embedded route-driven content follows *)
+let current_hash ?(initial = false) st =
+  Option.bind (current_payload st) (function
+    | L.Home when initial -> None (* let the graph resolve its configured home *)
+    | payload -> Option.map Runtime.nav_hash (nav_hash_of_payload payload))
+
+(* Compare against the requested hash. A different tab may still be
+   loading while the committed route already matches the incoming tab. *)
 let follow_main_leaf st =
-  let layout = Runtime.signal_get st.layout in
-  let mid = main_leaf_id layout in
-  match L.find_leaf_in layout mid with
-  | Some leaf -> (
-      match nav_hash_of_payload leaf.L.payload with
-      | Some hash ->
-          if payload_of_route (Runtime.route ()) <> Some leaf.L.payload then
-            Ui_services.nav_set_hash (Runtime.nav_hash hash)
-      | None -> ())
-  | None -> ()
+  Option.iter Ui_services.nav_set_hash (current_hash st)
+
+let canonicalize_page st uuid =
+  apply ~save:flush_persist st (fun l -> L.replace_payload l (main_leaf_id l) (L.Page uuid))
+
+let discard_current st =
+  apply ~save:flush_persist st (fun l -> L.discard_current l (main_leaf_id l));
+  current_hash st
 
 (* ---------- public mutations ---------- *)
 
@@ -235,13 +249,13 @@ let anchor_leaf st leaf_id =
   | None -> ()
 
 let go_back st leaf_id =
-  apply st (fun l -> L.go_back l leaf_id);
+  apply ~save:flush_persist st (fun l -> L.go_back l leaf_id);
   anchor_leaf st leaf_id;
   let layout = Runtime.signal_get st.layout in
   if leaf_id = main_leaf_id layout then follow_main_leaf st
 
 let go_fwd st leaf_id =
-  apply st (fun l -> L.go_fwd l leaf_id);
+  apply ~save:flush_persist st (fun l -> L.go_fwd l leaf_id);
   anchor_leaf st leaf_id;
   let layout = Runtime.signal_get st.layout in
   if leaf_id = main_leaf_id layout then follow_main_leaf st
@@ -270,6 +284,11 @@ let close_anim_ms = 300
 
 let close_leaf st leaf_id =
   let pre = Runtime.signal_get st.layout in
+  let close () =
+    let main = main_leaf_id (Runtime.signal_get st.layout) in
+    apply st (fun l -> L.close_leaf_real l leaf_id);
+    if main = leaf_id then follow_main_leaf st
+  in
   let collapse_target =
     match L.parent_split_of_leaf pre leaf_id with
     | Some (s, side) when s.L.dir = L.H -> Some (s.L.split_id, side)
@@ -284,9 +303,7 @@ let close_leaf st leaf_id =
        ignore
          (Ui_services.timers_timeout
             (fun () ->
-              apply st (fun l -> L.close_leaf_real l leaf_id);
-              let layout = Runtime.signal_get st.layout in
-              if leaf_id = main_leaf_id layout then follow_main_leaf st;
+              close ();
               (* survivors spring back to equal column widths *)
               let layout = Runtime.signal_get st.layout in
               let w = L.active layout in
@@ -295,10 +312,7 @@ let close_leaf st leaf_id =
                   apply st (fun l -> L.set_ratio_anim l split_id target))
                 (L.h_path_targets w.L.focus w.L.root))
             close_anim_ms)
-   | None ->
-       apply st (fun l -> L.close_leaf_real l leaf_id);
-       let layout = Runtime.signal_get st.layout in
-       if leaf_id = main_leaf_id layout then follow_main_leaf st)
+   | None -> close ())
 
 (* ⇧click target: the right strip — a dock-owned column of content-sized
    panes outside the split tree *)
@@ -337,41 +351,31 @@ let raise_floating st flo_id = apply st (fun l -> L.raise_floating l flo_id)
 
 let toggle_zoom st leaf_id = apply st (fun l -> L.toggle_zoom l leaf_id)
 
-(* Global Back/Forward use pane history only when the visible main leaf
-   is focused; otherwise route history owns them. *)
-let focused_visible_main_leaf layout =
-  let mid = main_leaf_id layout in
-  if (L.active layout).L.focus = mid then Some mid else None
+(* A restored split may still focus a hidden leaf. The header controls
+   always navigate the visible main pane of the active workspace. *)
+let can_back layout = L.can_back layout (main_leaf_id layout)
+let can_fwd layout = L.can_fwd layout (main_leaf_id layout)
 
 let nav_back st =
   let layout = Runtime.signal_get st.layout in
-  match focused_visible_main_leaf layout with
-  | Some mid when L.can_back layout mid -> go_back st mid
-  | _ -> Ui_services.nav_back ()
+  let mid = main_leaf_id layout in
+  if L.can_back layout mid then go_back st mid
 
 let nav_fwd st =
   let layout = Runtime.signal_get st.layout in
-  match focused_visible_main_leaf layout with
-  | Some mid when L.can_fwd layout mid -> go_fwd st mid
-  | _ -> Ui_services.nav_forward ()
+  let mid = main_leaf_id layout in
+  if L.can_fwd layout mid then go_fwd st mid
 
 (* ---------- workspaces ---------- *)
 
-(* open a payload in a fresh header-tab workspace, then navigate its
-   main pane to the payload — the click-modifier "new tab" target *)
 let open_in_new_workspace st payload =
-  apply st L.new_workspace;
-  let layout = Runtime.signal_get st.layout in
-  let mid = main_leaf_id layout in
-  if mid >= 0 then apply st (fun l -> L.navigate l mid payload);
-  (* the main leaf embeds the route-driven view: opening in a new tab
-     re-points the route at the new workspace's document *)
+  apply ~save:flush_persist st (fun l -> L.open_workspace l payload);
   follow_main_leaf st
 
-let new_workspace st = apply st L.new_workspace
+let new_workspace st = apply ~save:flush_persist st L.new_workspace
 
 let switch_workspace st ws_id =
-  apply st (fun l -> L.switch_workspace l ws_id);
+  apply ~save:flush_persist st (fun l -> L.switch_workspace l ws_id);
   (* capture_scrolls ran on the outgoing workspace inside apply; the
      incoming one's saved offsets restore now that its panes remount *)
   let layout = Runtime.signal_get st.layout in
@@ -384,10 +388,10 @@ let switch_workspace st ws_id =
   follow_main_leaf st
 
 let close_workspace st ws_id =
-  apply st (fun l -> L.close_workspace l ws_id);
-  (* closing the active tab activates a sibling workspace whose main leaf
-     carries its own document — the route must follow *)
-  follow_main_leaf st
+  let active = (Runtime.signal_get st.layout).active_ws in
+  apply ~save:flush_persist st (fun l -> L.close_workspace l ws_id);
+  if active <> (Runtime.signal_get st.layout).active_ws then follow_main_leaf st
+
 let reorder_workspace st ws_id before_id = apply st (fun l -> L.reorder_workspace l ws_id before_id)
 
 let cycle_workspace st dir =
@@ -439,8 +443,7 @@ let init (ms : Model.t Signal.signal) : t =
           layout = Signal.state owner (L.empty ());
           gen = Signal.state owner 0;
           repo = None;
-          route_follow_once = false;
-          last_main_leaf = -1;
+          last_synced_route = None;
           restore_pending = false;
         }
       in
@@ -455,46 +458,15 @@ let init (ms : Model.t Signal.signal) : t =
       (* follow graph switches: restore the per-graph layout document *)
       ignore
         (Signal.subscribe ~emit_initial:true ms (fun (m : Model.t) ->
-             (match m.Model.repo with
-              | Some repo when st.repo <> Some repo -> restore st repo
-              | _ -> ());
-             if st.repo <> None then begin
-               let layout = Runtime.signal_get st.layout in
-               let mid = main_leaf_id layout in
-               (* the follow paths exist to re-point the route after
-                  layout-driven changes — they are only legitimate while
-                  nothing else has navigated. once an external navigation
-                  lands (a hash the layout system never produced, e.g.
-                  #/graphs or an in-app reference click), ownership of the
-                  route belongs to that navigation and the follow must
-                  yield, or it would rewrite the hash back to the main
-                  leaf's document *)
-               let external_navigation =
-                 match !last_synced_route with
-                 | None -> false
-                 | Some lr -> lr <> m.Model.route
-               in
-               if (not external_navigation)
-                  && (st.route_follow_once || (mid <> st.last_main_leaf && st.last_main_leaf <> -1)) then begin
-                 (* boot restore OR the main leaf changed identity
-                    structurally (split collapse): the route must follow
-                    the new main pane — overwriting it would clobber the
-                    page the user is looking at. non-document routes
-                    (#/graphs, settings, …) are intentional user
-                    navigation — a re-boot while standing on one must not
-                    hijack it back to the main leaf *)
-                 st.route_follow_once <- false;
-                 (match payload_of_route m.Model.route with
-                  | Some _ -> follow_main_leaf st
-                  | None -> ());
-                 (* the follow path owns this route now even when it
-                    no-ops; without the stamp the external-navigation
-                    guard above would never engage *)
-                 last_synced_route := Some m.Model.route
-               end
-               else sync_pane_from_route st m.Model.route;
-               st.last_main_leaf <- mid
-             end));
+             match m.Model.repo with
+             | Some repo when st.repo <> Some repo ->
+                 (* Graph readiness precedes the first route commit. The
+                    model can still show the outgoing graph's last page. *)
+                 restore st repo;
+                 st.last_synced_route <- Some m.Model.route
+             | Some _ when st.last_synced_route <> Some m.route ->
+                 sync_pane_from_route st m.route
+             | _ -> ()));
       st
 
 let ensure ms = init ms

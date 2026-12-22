@@ -37,7 +37,7 @@ let ghost_btn_cls ?(mid = "") ?(tail = "") () =
 (* cljs icon-btn: data-tooltip/data-tooltip-keys feed the tooltip
    reader (popups/tooltip.ml el_closest [data-tooltip],[aria-label]);
    ~label lands as aria-label *and* the tooltip text *)
-let icon_btn ~tip ?shortcut_id ?tip_side ~key ~id ~cls ~icon ~on_click () =
+let icon_btn ~tip ?shortcut_id ?tip_side ?disabled_signal ~key ~id ~cls ~icon ~on_click () =
   (* chrome 32px icon button: 8px pad, 20px glyph, radius, opacity
      states — what the deleted .cp__header/.left-sidebar-top icon-btn
      rules styled *)
@@ -50,6 +50,7 @@ let icon_btn ~tip ?shortcut_id ?tip_side ~key ~id ~cls ~icon ~on_click () =
       ["data-tooltip", tip]
       @ (match shortcut_id with Some id -> Keymap_data.tooltip_attrs id | None -> [])
       @ (match tip_side with Some side -> ["data-tooltip-side", side] | None -> []))
+       ?disabled_signal
        ~on_press:(fun _ -> on_click None) [])
 
 (* cljs header.cljs with-shortcut :go/search — title + ⌘K keycap *)
@@ -328,18 +329,22 @@ let home_button ms =
 
 (* base native chrome: the desktop host always mounts back/forward
    history controls; the browser supplies its own on web *)
-let back_and_forward () =
+let back_and_forward ms =
   Lui_elements.scoped (fun context ->
     if Lui_ui.host context = Lui_protocol.GenericHost then
+      let st = Layout_state.ensure ms in
+      let layout = Signal.value st.layout in
       row ~key:"nav-hist" ~cross:`center
         [ icon_btn ~key:"nav-back" ~id:"nav-back" ~cls:"navigation nav-left"
             ~shortcut_id:"go/backward" ~icon:"arrow-left"
             ~tip:(I18n.t "header/go-back")
-            ~on_click:(fun _ -> Ui_services.nav_back ()) ()
+            ~disabled_signal:(reactive (fun l -> not (Layout_state.can_back l)) layout)
+            ~on_click:(fun _ -> Layout_state.nav_back st) ()
         ; icon_btn ~key:"nav-fwd" ~id:"nav-fwd" ~cls:"navigation nav-right"
             ~shortcut_id:"go/forward" ~icon:"arrow-right"
             ~tip:(I18n.t "header/go-forward")
-            ~on_click:(fun _ -> Ui_services.nav_forward ()) () ]
+            ~disabled_signal:(reactive (fun l -> not (Layout_state.can_fwd l)) layout)
+            ~on_click:(fun _ -> Layout_state.nav_fwd st) () ]
     else spacer ~key:"nav-hist-none" [])
 
 (* cljs open-right-sidebar! seeds a "contents" item when the sidebar
@@ -477,7 +482,7 @@ let header (ms : Model.t Signal.signal) =
             ; local_graph_sync_button ms
             ; index_progress ms
             ; home_button ms
-            ; back_and_forward ()
+            ; back_and_forward ms
             ; (* cljs header.cljs hook-ui-items :toolbar renders
                  .ui-items-container only when a plugin actually
                  contributes a toolbar item *)

@@ -3,6 +3,8 @@
 
 open Test_check
 
+let () = Layout_model_test.force
+
 (* pin the suite to a macOS platform string — decorate_binding renders
    mod as ⌘ on mac and ctrl elsewhere; node's real navigator.platform
    reports the host OS, making the check host-dependent *)

@@ -207,10 +207,10 @@ async function withHost(run, { prepare } = {}) {
   const dir = mkdtempSync(join(realpathSync('/tmp'), 'ls-e2e-'));
   const fixture = { socketPath: join(dir, 'control.sock'), clipboard: null, restart: null };
   let host;
-  async function start() {
+  async function start(initialHash) {
     const logFd = openSync(join(dir, 'host.log'), 'a', 0o600);
     try {
-      host = observe(spawn(hostBin, [], {
+      host = observe(spawn(hostBin, initialHash ? ['--initial-hash', initialHash] : [], {
         detached: true,
         stdio: ['ignore', logFd, logFd],
         env: {
@@ -242,16 +242,16 @@ async function withHost(run, { prepare } = {}) {
       }
     });
   }
-  fixture.restart = async () => {
+  fixture.restart = async ({ initialHash, expectedRoute } = {}) => {
     await stop(host, { group: true });
     rmSync(fixture.socketPath, { force: true });
-    await start();
+    await start(initialHash);
     // phase=ready precedes the initial home-route load; interacting before
     // Journal_loaded can race the first navigation commit.
     await waitFor('native app boot after restart', 15_000, async () => {
-      const { phase, repo, page, journalsStatus } = await request(fixture, 'state', {});
+      const { phase, repo, page, journalsStatus, route } = await request(fixture, 'state', {});
       if (phase === 'failed') throw new Error('Native app boot failed after restart');
-      return phase === 'ready' && repo && (page || journalsStatus === 'loaded');
+      return phase === 'ready' && repo && (expectedRoute ? route === expectedRoute : page || journalsStatus === 'loaded');
     });
   };
   try {

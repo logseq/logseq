@@ -3,11 +3,15 @@ type t = {
   layout : L.t Signal.state;
   gen : int Signal.state;
   mutable repo : string option;
-  mutable route_follow_once : bool;
-  mutable last_main_leaf : int;
+  mutable last_synced_route : Model.route option;
   mutable restore_pending : bool;
 }
 val st_ref : t option ref
+val shows : t -> Model.route -> bool
+val sync_pane_from_route : t -> Model.route -> unit
+val current_hash : ?initial:bool -> t -> string option
+val canonicalize_page : t -> string -> unit
+val discard_current : t -> string option
 val flush_persist : t -> unit
 val scroller_dom_id : L.t -> L.id -> string
 val leaf_of_focus : t -> L.id
@@ -26,10 +30,12 @@ val open_floating :
 val close_floating : t -> L.id -> unit
 val raise_floating : t -> L.id -> unit
 val toggle_zoom : t -> L.id -> unit
+val can_back : L.t -> bool
+val can_fwd : L.t -> bool
 val nav_back : t -> unit
 val nav_fwd : t -> unit
 val open_in_new_workspace : t -> L.payload -> unit
-val apply : t -> (L.t -> L.t) -> unit
+val apply : ?save:(t -> unit) -> t -> (L.t -> L.t) -> unit
 val main_leaf_id : L.t -> L.id
 val target_leaf_id : L.t -> L.id
 val new_workspace : t -> unit

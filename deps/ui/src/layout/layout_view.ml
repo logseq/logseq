@@ -120,10 +120,21 @@ let payload_title item payload =
   | L.Contents -> t "page/contents"
   | L.Help -> t "nav/help"
   | L.Home -> Dates.today ()
+  | L.File path -> path
+  | L.Screen screen ->
+      t (match screen with
+         | All_pages -> "nav.all-pages/title"
+         | All_graphs -> "graph/all-graphs"
+         | Import -> "import/title"
+         | Settings -> "nav/settings"
+         | Plugins -> "nav/plugins"
+         | Login -> "ui/login"
+         | Bug_report -> "bug-report/title"
+         | Bug_report_clipboard -> "bug-report.inspector/title")
   | L.Terminal _ -> "terminal"
   | L.Browser url -> url
   | L.Search q -> if q = "" then t "nav/search" else display_title lookup_title q
-  | L.Page name | L.Block name ->
+  | L.Page name | L.Anchored_page (name, _) | L.Block name ->
       let raw = match item with
         | Some it when it.Sidebar_state.title <> "" -> it.title
         | _ -> name in

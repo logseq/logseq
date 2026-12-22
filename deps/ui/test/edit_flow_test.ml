@@ -2611,12 +2611,39 @@ let test_property_history (h : host) =
   h.restore saved;
   Js.Promise.resolve ()
 
+let test_alias_tab (h : host) =
+  let module L = Layout_model in
+  let st = Layout_state.get () in
+  let layout = Runtime.signal_get st.layout and hash = Ui_services.nav_hash () in
+  let saved = h.snapshot () in
+  let uuid = "00000002-1282-1814-5700-000000000000" in
+  let alias = W.Map [W.kw "alias-source-uuid", W.Uuid uuid] in
+  Runtime.signal_set st.layout (L.open_workspace layout (L.Page "Roadmap"));
+  Ui_services.nav_replace_hash (Runtime.nav_hash "#/page/Roadmap");
+  let* () = Router.navigate ~sidebar_page:(Some alias) (Model.Page "Roadmap") in
+  check "Opening an alias redirects to its original page"
+    (Router.parse_hash () = Model.Page uuid);
+  Runtime.send (Action.Navigate_to (Model.Page uuid));
+  let tab = Runtime.signal_get st.layout in
+  check "The original page replaces the alias without a phantom Back entry"
+    (match L.all_leaves tab with
+     | [{ payload = Page page; back = []; fwd = []; _ }] -> page = uuid
+     | _ -> false);
+  Ui_services.nav_replace_hash hash;
+  h.restore saved;
+  Runtime.signal_set st.layout layout;
+  Js.Promise.resolve ()
+
 let test_page_delete_history (h : host) =
   let* () = settle h 40 in
   reset_editor ();
   let saved = h.snapshot () and hash = Ui_services.nav_hash () and worker = !Runtime.worker in
-  Ui_services.nav_replace_hash "#/page/previous";
+  (* Stage the same visits in the visible tab as in the hash service.
+     The last window-wide visit belongs to a different tab. *)
+  Ui_services.nav_replace_hash "#/page/other-tab";
   Ui_services.nav_set_hash "#/page/p";
+  Runtime.send (Action.Navigate_to (Model.Page "previous"));
+  Runtime.send (Action.Navigate_to (Model.Page "p"));
   let deleted = ref [] and navigations = ref 0 in
   let result = ref (W.Map [W.kw "truncated?", W.Bool true]) in
   Runtime.worker := Some {(Option.get worker) with Worker_client.invoke_fn = (fun name args ->
@@ -5168,6 +5195,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_history_after_navigation h in
   let* () = test_navigation_history h in
   let* () = test_property_history h in
+  let* () = test_alias_tab h in
   let* () = test_page_delete_history h in
   let* () = test_queued_history_origin h in
   let* () = test_delete_selection_history h in
