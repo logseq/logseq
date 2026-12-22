@@ -2331,6 +2331,897 @@ let test_import_terminal_includes_validation_details () =
       if wire_field "status" validation <> Some (Wire.Keyword "failed") then
         Alcotest.fail "terminal validation status is not failed"
   | None -> Alcotest.fail "terminal import result lacks validation status"
+let create_pipeline_storage_conn path =
+  let sqlite = Sqlite.open_db ~path in
+  Graph_store.create_kvs_table sqlite;
+  let storage = Graph_store.storage sqlite in
+  let conn = Common_sqlite.get_storage_conn storage (Db_schema.schema ()) in
+  ignore (Datascript.transact_conn conn Db_test_util.initial_data_ops);
+  ignore
+    (Datascript.transact_conn conn
+       [ Datascript.Entity
+           { db_id = None
+           ; attrs =
+               [ "db/ident", One_value (Keyword "logseq.kv/db-type")
+               ; "kv/value", One_value (String "db") ] } ]);
+  (conn, sqlite)
+
+let create_graph_storage_conn path =
+  let sqlite = Sqlite.open_db ~path in
+  Graph_store.create_kvs_table sqlite;
+  let storage = Graph_store.storage sqlite in
+  let conn = Common_sqlite.get_storage_conn storage (Db_schema.schema ()) in
+  Worker_db_fix.check_and_fix_schema conn;
+  Worker_db_fix.heal_instant_values conn;
+  let tx =
+    Sqlite_create_graph.initial_tx_data ~db:(Datascript.db conn)
+      ~config_content:Templates.config_edn ()
+  in
+  ignore (Db_tx.transact ~tx_meta:[] conn tx);
+  ignore (Outliner_recycle.gc conn ());
+  ignore
+    (Db_tx.transact conn
+       [ Entity
+           { db_id = None
+           ; attrs =
+               [ "db/ident", One_value (Keyword "logseq.kv/recycle-last-gc-at")
+               ; "kv/value", One_value (Float (Time.epoch_ms_to_float (Time.now ()))) ] } ]
+       ~tx_meta:[ "persist-op?", Bool false; "skip-validate-db?", Bool true ]);
+  (conn, sqlite)
+
+let scan_cache_artifact_path scan_cache =
+  match wire_field "artifact-path" scan_cache with
+  | Some (Wire.String path) -> Some path
+  | _ -> None
+
+let await_unit (t : unit Db_worker_effect.t) : unit =
+  let result = ref false in
+  Db_worker_effect.on_any t
+    (fun () -> result := true)
+    (fun e -> raise e);
+  if not !result then failwith "task still pending"
+
+let test_import_file_graph_reuses_scan_cache () =
+  let repo = fresh_repo () in
+  let db_path = Filename.temp_file "import-scan-target" ".sqlite" in
+  let assets_root = Filename.temp_file "import-scan-assets" ".d" in
+  (try Sys.remove assets_root with Sys_error _ -> ());
+  Unix.mkdir assets_root 0o700;
+  let previous_db_dir = Sys.getenv_opt "LOGSEQ_WORKER_DB_DIR" in
+  Unix.putenv "LOGSEQ_WORKER_DB_DIR" assets_root;
+  let conn, sqlite = create_graph_storage_conn db_path in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () ->
+      (match previous_db_dir with
+       | Some value -> Unix.putenv "LOGSEQ_WORKER_DB_DIR" value
+       | None -> Unix.unsetenv "LOGSEQ_WORKER_DB_DIR");
+      (try Sqlite.close sqlite with _ -> ());
+      (try Sys.remove db_path with Sys_error _ -> ());
+      (try await_unit (File_sys.remove assets_root) with _ -> ()))
+    (fun () ->
+      let asset_payload = "png-bytes" in
+      let files =
+        Wire.Array
+          [ Wire.Map
+              [ kw "path", Wire.String "pages/Home.md"
+              ; kw "file/content", Wire.String "- imported block [[Other Page]]" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "pages/Other_Page.md"
+              ; kw "file/content", Wire.String "- other block" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "assets/picture.png"
+              ; kw "asset/payload", Wire.Binary asset_payload
+              ; kw "asset/size", Wire.Int (String.length asset_payload) ] ]
+      in
+      let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      check "scan reports page count"
+        (wire_field "page-count" scan = Some (Wire.Int 3));
+      let artifact = scan_cache_artifact_path scan_cache in
+      check "native scan writes an artifact" (artifact <> None);
+      (match artifact with
+       | Some path -> check "scan artifact exists before import" (Sys.file_exists path)
+       | None -> ());
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; files; Wire.Map []; scan_cache ]
+      in
+      check "import hit scan cache"
+        (wire_field "scan-cache-hit?" result = Some (Wire.Bool true));
+      check "cache import completed"
+        (wire_str "status" result = Some "completed");
+      check "scan artifact removed after import"
+        (match artifact with
+         | Some path -> not (Sys.file_exists path)
+         | None -> true);
+      let encoded_repo =
+        Option.get (Graph_dir.repo_to_encoded_graph_dir_name repo)
+      in
+      let assets_dir =
+        Filename.concat (Filename.concat assets_root encoded_repo) "assets"
+      in
+      check "cache import copied one asset file"
+        (try
+           let names = Sys.readdir assets_dir in
+           Array.length names = 1
+           &&
+           let ic = open_in_bin (Filename.concat assets_dir names.(0)) in
+           Fun.protect
+             ~finally:(fun () -> close_in_noerr ic)
+             (fun () -> really_input_string ic (in_channel_length ic) = asset_payload)
+         with Sys_error _ -> false);
+      check "cache import imported block"
+        (match find_block_by_content (db_of conn) "other block" with
+         | Some _ -> true
+         | None -> false))
+
+let test_import_file_graph_scan_cache_detects_edit () =
+  let repo = fresh_repo () in
+  let db_path = Filename.temp_file "import-scan-edit-target" ".sqlite" in
+  let graph_dir = Filename.temp_file "import-scan-source" "" in
+  (try Sys.remove graph_dir with Sys_error _ -> ());
+  Unix.mkdir graph_dir 0o700;
+  Unix.mkdir (Filename.concat graph_dir "pages") 0o700;
+  let source_path = Filename.concat graph_dir "pages/Home.md" in
+  let write text =
+    let oc = open_out source_path in
+    output_string oc text;
+    close_out oc
+  in
+  write "- original block";
+  let conn, sqlite = create_pipeline_storage_conn db_path in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () ->
+      (try Sqlite.close sqlite with _ -> ());
+      (try Sys.remove db_path with Sys_error _ -> ());
+      (try Sys.remove source_path with Sys_error _ -> ());
+      (try Unix.rmdir (Filename.concat graph_dir "pages") with Unix.Unix_error _ -> ());
+      (try Unix.rmdir graph_dir with Unix.Unix_error _ -> ()))
+    (fun () ->
+      let files =
+        Wire.Array
+          [ Wire.Map
+              [ kw "path", Wire.String "pages/Home.md"
+              ; kw "fs-path", Wire.String source_path ] ]
+      in
+      let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      write "- edited block";
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; files; Wire.Map []; scan_cache ]
+      in
+      check "edited file does not hit scan cache"
+        (wire_field "scan-cache-hit?" result = None);
+      check "fallback import completed"
+        (wire_str "status" result = Some "completed");
+      check "fallback imports edited content"
+        (match find_block_by_content (db_of conn) "edited block" with
+         | Some _ -> true
+         | None -> false);
+      check "stale content absent"
+        (match find_block_by_content (db_of conn) "original block" with
+         | Some _ -> false
+         | None -> true))
+
+let test_import_file_graph_scan_cache_detects_asset_edit () =
+  let repo = fresh_repo () in
+  let db_path = Filename.temp_file "import-scan-asset-target" ".sqlite" in
+  let assets_root = Filename.temp_file "import-scan-asset-store" ".d" in
+  let graph_dir = Filename.temp_file "import-scan-asset-source" "" in
+  (try Sys.remove assets_root with Sys_error _ -> ());
+  (try Sys.remove graph_dir with Sys_error _ -> ());
+  Unix.mkdir assets_root 0o700;
+  Unix.mkdir graph_dir 0o700;
+  Unix.mkdir (Filename.concat graph_dir "assets") 0o700;
+  let source_path = Filename.concat graph_dir "assets/picture.png" in
+  let write payload =
+    let oc = open_out_bin source_path in
+    output_string oc payload;
+    close_out oc
+  in
+  write "original-image";
+  let previous_db_dir = Sys.getenv_opt "LOGSEQ_WORKER_DB_DIR" in
+  Unix.putenv "LOGSEQ_WORKER_DB_DIR" assets_root;
+  let conn, sqlite = create_pipeline_storage_conn db_path in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () ->
+      (match previous_db_dir with
+       | Some value -> Unix.putenv "LOGSEQ_WORKER_DB_DIR" value
+       | None -> Unix.unsetenv "LOGSEQ_WORKER_DB_DIR");
+      (try Sqlite.close sqlite with _ -> ());
+      (try Sys.remove db_path with Sys_error _ -> ());
+      (try Sys.remove source_path with Sys_error _ -> ());
+      (try Unix.rmdir (Filename.concat graph_dir "assets") with Unix.Unix_error _ -> ());
+      (try Unix.rmdir graph_dir with Unix.Unix_error _ -> ());
+      (try await_unit (File_sys.remove assets_root) with _ -> ()))
+    (fun () ->
+      let files =
+        Wire.Array
+          [ Wire.Map
+              [ kw "path", Wire.String "pages/Home.md"
+              ; kw "file/content", Wire.String "- block with asset" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "assets/picture.png"
+              ; kw "fs-path", Wire.String source_path ] ]
+      in
+      let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      write "edited-image";
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; files; Wire.Map []; scan_cache ]
+      in
+      check "edited asset does not hit scan cache"
+        (wire_field "scan-cache-hit?" result = None);
+      check "asset fallback import completed"
+        (wire_str "status" result = Some "completed");
+      let encoded_repo =
+        Option.get (Graph_dir.repo_to_encoded_graph_dir_name repo)
+      in
+      let assets_dir =
+        Filename.concat (Filename.concat assets_root encoded_repo) "assets"
+      in
+      check "asset fallback copied edited payload"
+        (try
+           let names = Sys.readdir assets_dir in
+           Array.length names = 1
+           &&
+           let ic = open_in_bin (Filename.concat assets_dir names.(0)) in
+           Fun.protect
+             ~finally:(fun () -> close_in_noerr ic)
+             (fun () -> really_input_string ic (in_channel_length ic) = "edited-image")
+         with Sys_error _ -> false))
+
+let test_import_file_graph_scan_cache_fallback_inputs_and_artifacts () =
+  let page path content =
+    Wire.Map [ kw "path", Wire.String path; kw "file/content", Wire.String content ]
+  in
+  let run_case label scan_config scan_files import_config import_files mutate expected_content =
+    let repo = fresh_repo () in
+    let db_path = Filename.temp_file ("import-scan-" ^ label) ".sqlite" in
+    let conn, sqlite = create_pipeline_storage_conn db_path in
+    Worker_state.set_datascript_conn repo conn;
+    Fun.protect
+      ~finally:(fun () ->
+        Worker_state.drop_datascript_conn repo;
+        (try Sqlite.close sqlite with _ -> ());
+        (try Sys.remove db_path with Sys_error _ -> ()))
+      (fun () ->
+        let scan = api "scan-file-graph" [ scan_config; scan_files; Wire.Map [] ] in
+        let scan_cache = wire_field_exn "scan-cache" scan in
+        mutate (scan_cache_artifact_path scan_cache);
+        let result =
+          api "import-file-graph"
+            [ Wire.String repo; import_config; import_files; Wire.Map []; scan_cache ]
+        in
+        check (label ^ " does not hit scan cache")
+          (wire_field "scan-cache-hit?" result = None);
+        check (label ^ " fallback import completed") (wire_str "status" result = Some "completed");
+        check (label ^ " fallback imports current content")
+          (match find_block_by_content (db_of conn) expected_content with
+           | Some _ -> true
+           | None -> false))
+  in
+  let home content = page "pages/Home.md" content in
+  let other = page "pages/Other.md" "- added block" in
+  let changed_config =
+    Cljs_map.assoc import_config_file "file/content" (Wire.String "{}\n")
+  in
+  run_case "config-change" import_config_file
+    (Wire.Array [ import_config_file; home "- config block" ])
+    changed_config
+    (Wire.Array [ changed_config; home "- config block" ])
+    (fun _ -> ()) "config block";
+  run_case "input-addition" import_config_file
+    (Wire.Array [ import_config_file; home "- original block" ])
+    import_config_file
+    (Wire.Array [ import_config_file; home "- original block"; other ])
+    (fun _ -> ()) "added block";
+  run_case "input-removal" import_config_file
+    (Wire.Array [ import_config_file; home "- original block"; other ])
+    import_config_file
+    (Wire.Array [ import_config_file; home "- original block" ])
+    (fun _ -> ()) "original block";
+  run_case "missing-artifact" import_config_file
+    (Wire.Array [ import_config_file; home "- missing artifact block" ])
+    import_config_file
+    (Wire.Array [ import_config_file; home "- missing artifact block" ])
+    (function
+      | Some path -> (try Sys.remove path with Sys_error _ -> ())
+      | None -> ())
+    "missing artifact block";
+  run_case "truncated-artifact" import_config_file
+    (Wire.Array [ import_config_file; home "- truncated artifact block" ])
+    import_config_file
+    (Wire.Array [ import_config_file; home "- truncated artifact block" ])
+    (function
+      | Some path ->
+        let oc = open_out_bin path in
+        output_string oc "truncated";
+        close_out oc
+      | None -> ())
+    "truncated artifact block"
+
+let test_import_file_graph_scan_cache_cancellation_cleans_artifact () =
+  let repo = fresh_repo () in
+  let db_path = Filename.temp_file "import-scan-cancel-target" ".sqlite" in
+  let conn, sqlite = create_pipeline_storage_conn db_path in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () ->
+      (try Sqlite.close sqlite with _ -> ());
+      (try Sys.remove db_path with Sys_error _ -> ()))
+    (fun () ->
+      let files =
+        Wire.Array
+          [ Wire.Map
+              [ kw "path", Wire.String "pages/Home.md"
+              ; kw "file/content", Wire.String "- imported block" ] ]
+      in
+      let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      let artifact = scan_cache_artifact_path scan_cache in
+      ignore (api "cancel-import-file-graph" [ Wire.String repo ]);
+      let cancelled =
+        match
+          api "import-file-graph"
+            [ Wire.String repo; import_config_file; files; Wire.Map []; scan_cache ]
+        with
+        | exception Gp_exporter.Import_cancelled -> true
+        | _ -> false
+      in
+      check "pending cancellation rejects cache import" cancelled;
+      check "cancelled cache import removes artifact"
+        (match artifact with
+         | Some path -> not (Sys.file_exists path)
+         | None -> true);
+      check "cancelled cache import writes no document page"
+        (Ldb.get_page (db_of conn) (String "home") = None))
+
+let test_discard_file_graph_scan_cleans_artifact () =
+  let files =
+    Wire.Array
+      [ Wire.Map
+          [ kw "path", Wire.String "pages/Home.md"
+          ; kw "file/content", Wire.String "- imported block" ] ]
+  in
+  let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+  let scan_cache = wire_field_exn "scan-cache" scan in
+  let artifact = scan_cache_artifact_path scan_cache in
+  check "discard sees scan artifact"
+    (match artifact with
+     | Some path -> Sys.file_exists path
+     | None -> false);
+  ignore (api "discard-file-graph-scan" [ scan_cache ]);
+  check "discard removes scan artifact"
+    (match artifact with
+     | Some path -> not (Sys.file_exists path)
+     | None -> true)
+
+let test_discard_file_graph_scan_refuses_foreign_path () =
+  let files =
+    Wire.Array
+      [ Wire.Map
+          [ kw "path", Wire.String "pages/Home.md"
+          ; kw "file/content", Wire.String "- imported block" ] ]
+  in
+  let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+  let scan_cache = wire_field_exn "scan-cache" scan in
+  let artifact = scan_cache_artifact_path scan_cache in
+  let victim = Filename.temp_file "import-scan-victim" ".txt" in
+  let temp_dir = Filename.get_temp_dir_name () in
+  let directory_path = Filename.concat temp_dir "logseq-file-graph-scan-directory.sqlite" in
+  let symlink_path = Filename.concat temp_dir "logseq-file-graph-scan-link.sqlite" in
+  Unix.mkdir directory_path 0o700;
+  Unix.symlink victim symlink_path;
+  Fun.protect
+    ~finally:(fun () ->
+      (try Sys.remove symlink_path with Sys_error _ -> ());
+      (try Unix.rmdir directory_path with Unix.Unix_error _ -> ());
+      (try Sys.remove victim with Sys_error _ -> ());
+      (match artifact with
+       | Some path -> (try Sys.remove path with Sys_error _ -> ())
+       | None -> ()))
+    (fun () ->
+      let forged = Cljs_map.assoc scan_cache "artifact-path" (Wire.String victim) in
+      ignore (api "discard-file-graph-scan" [ forged ]);
+      check "discard refuses foreign artifact path" (Sys.file_exists victim);
+      let forged_directory = Cljs_map.assoc scan_cache "artifact-path" (Wire.String directory_path) in
+      ignore (api "discard-file-graph-scan" [ forged_directory ]);
+      check "discard refuses scan-shaped directory" (Sys.is_directory directory_path);
+      let forged_symlink = Cljs_map.assoc scan_cache "artifact-path" (Wire.String symlink_path) in
+      ignore (api "discard-file-graph-scan" [ forged_symlink ]);
+      check "discard refuses scan-shaped symlink" (Sys.file_exists symlink_path);
+      check "discard refusal leaves scan artifact untouched"
+        (match artifact with
+         | Some path -> Sys.file_exists path
+         | None -> true))
+
+let test_scan_file_graph_removes_stale_crash_artifact () =
+  let temp_dir = Filename.get_temp_dir_name () in
+  let stale_path =
+    Filename.concat temp_dir "logseq-file-graph-scan-test-stale.sqlite"
+  in
+  let oc = open_out_bin stale_path in
+  output_string oc "stale";
+  close_out oc;
+  let old_time = Unix.gettimeofday () -. (25. *. 60. *. 60.) in
+  Unix.utimes stale_path old_time old_time;
+  let files =
+    Wire.Array
+      [ Wire.Map
+          [ kw "path", Wire.String "pages/Home.md"
+          ; kw "file/content", Wire.String "- imported block" ] ]
+  in
+  let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+  let scan_cache = wire_field_exn "scan-cache" scan in
+  check "scan startup removes day-old crash artifact" (not (Sys.file_exists stale_path));
+  ignore (api "discard-file-graph-scan" [ scan_cache ])
+
+let normalize_embedded_uuids value =
+  let hex c =
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+  in
+  let uuid_at i =
+    i + 35 < String.length value
+    && (let group start len =
+          let rec loop j =
+            j = len || (hex value.[start + j] && loop (j + 1))
+          in
+          loop 0
+        in
+        group i 8 && value.[i + 8] = '-'
+        && group (i + 9) 4 && value.[i + 13] = '-'
+        && group (i + 14) 4 && value.[i + 18] = '-'
+        && group (i + 19) 4 && value.[i + 23] = '-'
+        && group (i + 24) 12)
+  in
+  let out = Buffer.create (String.length value) in
+  let rec loop i =
+    if i >= String.length value then ()
+    else if uuid_at i then begin
+      Buffer.add_string out "<uuid>";
+      loop (i + 36)
+    end else begin
+      Buffer.add_char out value.[i];
+      loop (i + 1)
+    end
+  in
+  loop 0;
+  Buffer.contents out
+
+let rec normalized_value (v : Datascript.value) =
+  match v with
+  | Uuid _ -> "<uuid>"
+  | Instant _ -> "<instant>"
+  | Ref id -> "ref:" ^ string_of_int id
+  | Ref_to (Entity_id id) -> "ref-to:" ^ string_of_int id
+  | Ref_to (Temp_id id) -> "temp:" ^ id
+  | Ref_to CurrentTx -> "current-tx"
+  | Ref_to (Ident ident) -> "ident:" ^ ident
+  | Ref_to (Lookup_ref (a, v)) -> "lookup:" ^ a ^ "=" ^ normalized_value v
+  | List values -> "list:" ^ String.concat "," (List.map normalized_value values)
+  | Vector values -> "vector:" ^ String.concat "," (List.map normalized_value values)
+  | Set values -> "set:" ^ String.concat "," (List.map normalized_value values)
+  | Tuple values ->
+      "tuple:"
+      ^ String.concat ","
+          (List.map (function Some v -> normalized_value v | None -> "none") values)
+  | Map entries ->
+      "map:"
+      ^ String.concat ","
+          (List.map
+             (fun (k, v) -> normalized_value k ^ "=" ^ normalized_value v)
+             entries)
+  | TxRef -> "tx-ref"
+  | Nil -> "nil"
+  | Int64 n -> "int:" ^ Int64.to_string n
+  | Float f -> "float:" ^ string_of_float f
+  | String value -> "string:" ^ normalize_embedded_uuids value
+  | Symbol value -> "symbol:" ^ value
+  | Bool value -> "bool:" ^ string_of_bool value
+  | Keyword value -> "keyword:" ^ value
+  | Regex value -> "regex:" ^ value
+
+let canonical_datoms conn =
+  let db = Datascript.db conn in
+  let temporal_attr a =
+    Common_path.ends_with a "-at"
+  in
+  let temporal_kv e a =
+    a = "kv/value"
+    && (datoms db Eavt ~e ~a:"db/ident" ()
+        |> Seq.exists (fun ident ->
+             (match ident.v with
+              | Keyword key ->
+                String.starts_with ~prefix:"logseq.kv/" key
+                && Common_path.ends_with key "-at"
+              | _ -> false)))
+  in
+  datoms db Eavt ()
+  |> Seq.map
+       (fun d ->
+         let value =
+           if temporal_attr d.a || temporal_kv d.e d.a then "<time>"
+           else if d.a = "block/order" then "<order>"
+           else normalized_value d.v
+         in
+         string_of_int d.e ^ "|" ^ d.a ^ "|" ^ value ^ "|"
+         ^ string_of_int d.tx)
+  |> List.of_seq |> List.sort compare
+
+let test_import_file_graph_scan_cache_graph_equivalence () =
+  let open_target label =
+    let path = Filename.temp_file label ".sqlite" in
+    let conn, sqlite = create_graph_storage_conn path in
+    (conn, sqlite, path)
+  in
+  let full_conn, full_sqlite, full_path = open_target "import-equiv-full" in
+  let cache_conn, cache_sqlite, cache_path = open_target "import-equiv-cache" in
+  let full_repo = fresh_repo () and cache_repo = fresh_repo () in
+  Worker_state.set_datascript_conn full_repo full_conn;
+  Worker_state.set_datascript_conn cache_repo cache_conn;
+  Fun.protect
+    ~finally:(fun () ->
+      (try Sqlite.close full_sqlite with _ -> ());
+      (try Sqlite.close cache_sqlite with _ -> ());
+      (try Sys.remove full_path with Sys_error _ -> ());
+      (try Sys.remove cache_path with Sys_error _ -> ()))
+    (fun () ->
+      let files =
+        Wire.Array
+          [ Wire.Map
+              [ kw "path", Wire.String "pages/Home.md"
+              ; kw "file/content"
+                , Wire.String
+                    "- parent [[Other Page]]\n  - child #tag\n    key:: value\n- second block" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "pages/Other_Page.md"
+              ; kw "file/content", Wire.String "- other block [[Home]]" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "journals/2026_01_02.md"
+              ; kw "file/content", Wire.String "- journal block [[Home]]" ] ]
+      in
+      let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      let full_result =
+        api "import-file-graph"
+          [ Wire.String full_repo; import_config_file; files; Wire.Map [] ]
+      in
+      let cache_result =
+        api "import-file-graph"
+          [ Wire.String cache_repo; import_config_file; files; Wire.Map []; scan_cache ]
+      in
+      check "equivalence full import completed"
+        (wire_str "status" full_result = Some "completed");
+      check "equivalence cache import hit"
+        (wire_field "scan-cache-hit?" cache_result = Some (Wire.Bool true));
+      check "equivalence cache import completed"
+        (wire_str "status" cache_result = Some "completed");
+      let full_datoms = canonical_datoms full_conn in
+      let cache_datoms = canonical_datoms cache_conn in
+      let rec first_difference index xs ys =
+        match xs, ys with
+        | x :: xs, y :: ys ->
+            if x <> y then begin
+              Printf.printf "equiv-diff index=%d full=%s cache=%s\n%!" index x y;
+              true
+            end else first_difference (index + 1) xs ys
+        | [], [] -> false
+        | _ ->
+            Printf.printf "equiv-length full=%d cache=%d\n%!"
+              (List.length full_datoms) (List.length cache_datoms);
+            true
+      in
+      ignore (first_difference 0 full_datoms cache_datoms);
+      let export_markdown repo =
+        api "export-get-all-markdown-files" [ Wire.String repo; Wire.Map [] ]
+      in
+      Alcotest.(check (slist string compare))
+        "cache-hit graph datoms match full import"
+        full_datoms cache_datoms;
+      Alcotest.(check (of_pp (fun _fmt _ -> ())))
+        "cache-hit markdown export matches full import"
+        (export_markdown full_repo) (export_markdown cache_repo))
+
+let kv_value_of_conn conn ident =
+  match Datascript.entity (Datascript.db conn) (Ident ident) with
+  | Some e -> Ldb.value e "kv/value"
+  | None -> None
+
+let sql_text = function
+  | Sqlite.Text s | Sqlite.Blob s -> normalize_embedded_uuids s
+  | Sqlite.Integer n -> Int64.to_string n
+  | Sqlite.Float f -> string_of_float f
+  | Sqlite.Null -> "null"
+
+let sql_count db table =
+  match Sqlite.query db ~sql:("select count(*) from " ^ table) ~bind:[||] with
+  | [ row ] -> sql_text row.(0)
+  | _ -> "missing"
+  | exception _ -> "missing"
+
+let client_ops_snapshot repo =
+  match Sync_state.client_ops_conn_opt repo with
+  | None -> [ "missing-client-ops" ]
+  | Some db ->
+    let meta =
+      Sqlite.query db
+        ~sql:"select key, value from sync_meta order by key"
+        ~bind:[||]
+      |> List.map (fun row -> "meta:" ^ sql_text row.(0) ^ "=" ^ sql_text row.(1))
+    in
+    let ops =
+      Sqlite.query db
+        ~sql:"select kind, pending, failed, tx_id is null, normalized_tx_data is null, reversed_tx_data is null from client_ops order by id"
+        ~bind:[||]
+      |> List.map (fun row ->
+           "op:" ^ String.concat ","
+             (Array.to_list (Array.map sql_text row)))
+    in
+    meta @ ops
+
+let search_snapshot repo =
+  match Worker_state.sqlite_conn_of repo Worker_state.Search with
+  | None -> [ "missing-search-db" ]
+  | Some db ->
+    [ "blocks=" ^ sql_count db "blocks"
+    ; "blocks_fts=" ^ sql_count db "blocks_fts" ]
+
+let assets_snapshot root repo =
+  let encoded = Option.get (Graph_dir.repo_to_encoded_graph_dir_name repo) in
+  let dir = Filename.concat (Filename.concat root encoded) "assets" in
+  if not (Sys.file_exists dir) then []
+  else
+    Sys.readdir dir
+    |> Array.to_list
+    |> List.sort compare
+    |> List.map (fun name ->
+         let path = Filename.concat dir name in
+         let ic = open_in_bin path in
+         Fun.protect
+           ~finally:(fun () -> close_in_noerr ic)
+           (fun () ->
+              let payload = really_input_string ic (in_channel_length ic) in
+              Filename.extension name ^ ":" ^ payload))
+    |> List.sort compare
+
+let lifecycle_snapshot root repo =
+  let conn = Option.get (Worker_state.datascript_conn repo) in
+  ( canonical_datoms conn
+  , client_ops_snapshot repo
+  , search_snapshot repo
+  , assets_snapshot root repo )
+
+let import_completed result =
+  match wire_field "status" result with
+  | Some (Wire.String "completed") | Some (Wire.Keyword "completed") -> true
+  | _ -> false
+
+let test_import_file_graph_scan_cache_lifecycle_equivalence () =
+  let root = Filename.temp_dir "import-scan-lifecycle" "" in
+  let previous_db_dir = Sys.getenv_opt "LOGSEQ_WORKER_DB_DIR" in
+  Unix.putenv "LOGSEQ_WORKER_DB_DIR" root;
+  Fun.protect
+    ~finally:(fun () ->
+      (match previous_db_dir with
+       | Some value -> Unix.putenv "LOGSEQ_WORKER_DB_DIR" value
+       | None -> Unix.unsetenv "LOGSEQ_WORKER_DB_DIR");
+      (try await_unit (File_sys.remove root) with _ -> ()))
+    (fun () ->
+      let files =
+        Wire.Array
+          [ Wire.Map
+              [ kw "path", Wire.String "pages/Home.md"
+              ; kw "file/content"
+                , Wire.String
+                    "- parent [[Other Page]]\n  - child #tag\n    key:: value\n- asset block ![x](../assets/picture.png)" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "pages/Other_Page.md"
+              ; kw "file/content", Wire.String "- other block [[Home]]" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "journals/2026_01_02.md"
+              ; kw "file/content", Wire.String "- journal block [[Home]]" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "assets/picture.png"
+              ; kw "asset/payload", Wire.Binary "picture-payload"
+              ; kw "asset/size", Wire.Int (String.length "picture-payload") ] ]
+      in
+      let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      let full_repo = fresh_repo () and cache_repo = fresh_repo () in
+      let open_graph repo =
+        ignore
+          (api "create-or-open-db"
+             [ Wire.String repo
+             ; Wire.Map
+                 [ kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"
+                 ; kw "graph-git-sha", Wire.Nil
+                 ; kw "background?", Wire.Bool true
+                 ; kw "close-other-db?", Wire.Bool false ] ])
+      in
+      open_graph full_repo;
+      open_graph cache_repo;
+      let conn repo = Option.get (Worker_state.datascript_conn repo) in
+      let cache_uuid_before = kv_value_of_conn (conn cache_repo) "logseq.kv/local-graph-uuid" in
+      let cache_created_before = kv_value_of_conn (conn cache_repo) "logseq.kv/graph-created-at" in
+      let full_result =
+        api "import-file-graph"
+          [ Wire.String full_repo; import_config_file; files; Wire.Map [] ]
+      in
+      let cache_result =
+        api "import-file-graph"
+          [ Wire.String cache_repo; import_config_file; files; Wire.Map []; scan_cache ]
+      in
+      check "lifecycle full import completed" (import_completed full_result);
+      check "lifecycle cache import hit"
+        (wire_field "scan-cache-hit?" cache_result = Some (Wire.Bool true));
+      check "lifecycle cache import completed" (import_completed cache_result);
+      check "cache adoption preserves target local graph uuid"
+        (kv_value_of_conn (conn cache_repo) "logseq.kv/local-graph-uuid" = cache_uuid_before);
+      check "cache adoption preserves target graph creation time"
+        (kv_value_of_conn (conn cache_repo) "logseq.kv/graph-created-at" = cache_created_before);
+      let before_close_full = lifecycle_snapshot root full_repo in
+      let before_close_cache = lifecycle_snapshot root cache_repo in
+      Alcotest.(check (of_pp (fun _ _ -> ())))
+        "lifecycle cache matches full before close"
+        before_close_full before_close_cache;
+      ignore (api "close-db" [ Wire.String full_repo ]);
+      ignore (api "close-db" [ Wire.String cache_repo ]);
+      open_graph full_repo;
+      open_graph cache_repo;
+      let after_open_full = lifecycle_snapshot root full_repo in
+      let after_open_cache = lifecycle_snapshot root cache_repo in
+      Alcotest.(check (of_pp (fun _ _ -> ())))
+        "lifecycle cache matches full after reopen"
+        after_open_full after_open_cache)
+
+let scan_cache_test_files =
+  Wire.Array
+    [ Wire.Map
+        [ kw "path", Wire.String "pages/Home.md"
+        ; kw "file/content", Wire.String "- imported block" ] ]
+
+let test_import_file_graph_scan_cache_hits_create_only_fresh_graph () =
+  let root = Filename.temp_dir "import-scan-create-only" "" in
+  let previous_db_dir = Sys.getenv_opt "LOGSEQ_WORKER_DB_DIR" in
+  Unix.putenv "LOGSEQ_WORKER_DB_DIR" root;
+  let repo = fresh_repo () in
+  Fun.protect
+    ~finally:(fun () ->
+      (match previous_db_dir with
+       | Some value -> Unix.putenv "LOGSEQ_WORKER_DB_DIR" value
+       | None -> Unix.unsetenv "LOGSEQ_WORKER_DB_DIR");
+      (try ignore (api "close-db" [ Wire.String repo ]) with _ -> ());
+      (try await_unit (File_sys.remove root) with _ -> ()))
+    (fun () ->
+      let scan =
+        api "scan-file-graph" [ import_config_file; scan_cache_test_files; Wire.Map [] ]
+      in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      ignore
+        (api "create-or-open-db"
+           [ Wire.String repo
+           ; Wire.Map
+               [ kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"
+               ; kw "graph-git-sha", Wire.Nil
+               ; kw "background?", Wire.Bool true
+               ; kw "create-only?", Wire.Bool true
+               ; kw "close-other-db?", Wire.Bool false ] ]);
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; scan_cache_test_files; Wire.Map []
+          ; scan_cache ]
+      in
+      check "create-only fresh graph reuses scan cache"
+        (wire_field "scan-cache-hit?" result = Some (Wire.Bool true));
+      check "create-only cache import completed" (import_completed result);
+      match Worker_state.datascript_conn repo with
+      | Some conn ->
+          check "create-only cache import writes document page"
+            (match find_block_by_content (db_of conn) "imported block" with
+             | Some _ -> true
+             | None -> false)
+      | None -> Alcotest.fail "create-only graph connection missing")
+
+let open_scan_target label =
+  let path = Filename.temp_file label ".sqlite" in
+  let conn, sqlite = create_graph_storage_conn path in
+  (conn, sqlite, path)
+
+let close_scan_target sqlite path =
+  (try Sqlite.close sqlite with _ -> ());
+  try Sys.remove path with Sys_error _ -> ()
+
+let test_import_file_graph_scan_cache_seed_mismatch_falls_back () =
+  let repo = fresh_repo () in
+  let conn, sqlite, path = open_scan_target "import-scan-seed-mismatch" in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () -> close_scan_target sqlite path)
+    (fun () ->
+      let scan =
+        api "scan-file-graph" [ import_config_file; scan_cache_test_files; Wire.Map [] ]
+      in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      ignore
+        (Datascript.transact_conn_string conn
+           "[{:file/path \"pre-existing.txt\" :file/content \"keep-me\" :block/uuid #uuid \"00000000-0000-4000-8000-00000000ee01\" :file/created-at #inst \"2020-01-01T00:00:00.000Z\" :file/last-modified-at #inst \"2020-01-01T00:00:00.000Z\"}]");
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; scan_cache_test_files; Wire.Map []
+          ; scan_cache ]
+      in
+      check "target seed write prevents scan cache reuse"
+        (wire_field "scan-cache-hit?" result = None);
+      check "seed-mismatch fallback import completed" (import_completed result);
+      check "fallback preserves pre-import write"
+        (match Datascript.entity (db_of conn) (Lookup_ref ("file/path", String "pre-existing.txt")) with
+         | Some _ -> true
+         | None -> false);
+      check "fallback still imports scan input"
+        (match find_block_by_content (db_of conn) "imported block" with
+         | Some _ -> true
+         | None -> false))
+
+let test_import_file_graph_scan_cache_tampered_seed_counters_fall_back () =
+  let repo = fresh_repo () in
+  let conn, sqlite, path = open_scan_target "import-scan-counter-mismatch" in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () -> close_scan_target sqlite path)
+    (fun () ->
+      let scan =
+        api "scan-file-graph" [ import_config_file; scan_cache_test_files; Wire.Map [] ]
+      in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      let seed_max_tx =
+        match wire_field "seed-max-tx" scan_cache with
+        | Some (Wire.Int n) -> n
+        | _ -> failwith "scan cache is missing seed-max-tx"
+      in
+      let forged = Cljs_map.assoc scan_cache "seed-max-tx" (Wire.Int (seed_max_tx + 1)) in
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; scan_cache_test_files; Wire.Map []
+          ; forged ]
+      in
+      check "tampered max-tx prevents scan cache reuse"
+        (wire_field "scan-cache-hit?" result = None);
+      check "counter-mismatch fallback import completed" (import_completed result))
+
+let test_scan_cache_replay_failure_restores_target () =
+  let conn, sqlite, path = open_scan_target "import-scan-replay-failure" in
+  Fun.protect
+    ~finally:(fun () -> close_scan_target sqlite path)
+    (fun () ->
+      let before = canonical_datoms conn in
+      let db = db_of conn in
+      let entity_id = db.max_eid + 1 in
+      let uuid = Uuid_gen.uuid () in
+      let raw_tx tx eid =
+        { Endpoint_import.stx_meta = []
+        ; Endpoint_import.stx_data =
+            [ Datascript.datom ~tx ~added:true ~e:eid ~a:"block/uuid"
+                ~v:(Uuid uuid) () ] }
+      in
+      let failed =
+        match
+          Endpoint_import.adopt_scan_txs conn
+            [ raw_tx (db.max_tx + 1) entity_id
+            ; raw_tx (db.max_tx + 2) (entity_id + 1) ]
+        with
+        | exception _ -> true
+        | () -> false
+      in
+      check "conflicting replay tx fails" failed;
+      Alcotest.(check (slist string compare))
+        "failed replay restores untouched target datoms"
+        before (canonical_datoms conn))
 
 let test_import_file_graph_honors_pending_cancellation () =
   let repo = fresh_repo () in
@@ -4463,6 +5354,34 @@ let cases =
       test_import_file_graph_strips_utf8_bom
   ; Alcotest.test_case "import-terminal-includes-validation-details" `Quick
       test_import_terminal_includes_validation_details
+  ; Alcotest.test_case "import-file-graph-reuses-scan-cache" `Quick
+      test_import_file_graph_reuses_scan_cache
+  ; Alcotest.test_case "import-file-graph-scan-cache-detects-edit" `Quick
+      test_import_file_graph_scan_cache_detects_edit
+  ; Alcotest.test_case "import-file-graph-scan-cache-detects-asset-edit" `Quick
+      test_import_file_graph_scan_cache_detects_asset_edit
+  ; Alcotest.test_case "import-file-graph-scan-cache-fallback-inputs-and-artifacts" `Quick
+      test_import_file_graph_scan_cache_fallback_inputs_and_artifacts
+  ; Alcotest.test_case "import-file-graph-scan-cache-cancellation-cleans-artifact" `Quick
+      test_import_file_graph_scan_cache_cancellation_cleans_artifact
+  ; Alcotest.test_case "discard-file-graph-scan-cleans-artifact" `Quick
+      test_discard_file_graph_scan_cleans_artifact
+  ; Alcotest.test_case "discard-file-graph-scan-refuses-foreign-path" `Quick
+      test_discard_file_graph_scan_refuses_foreign_path
+  ; Alcotest.test_case "scan-file-graph-removes-stale-crash-artifact" `Quick
+      test_scan_file_graph_removes_stale_crash_artifact
+  ; Alcotest.test_case "import-file-graph-scan-cache-graph-equivalence" `Quick
+      test_import_file_graph_scan_cache_graph_equivalence
+  ; Alcotest.test_case "import-file-graph-scan-cache-lifecycle-equivalence" `Quick
+      test_import_file_graph_scan_cache_lifecycle_equivalence
+  ; Alcotest.test_case "import-file-graph-scan-cache-hits-create-only-fresh-graph" `Quick
+      test_import_file_graph_scan_cache_hits_create_only_fresh_graph
+  ; Alcotest.test_case "import-file-graph-scan-cache-seed-mismatch-falls-back" `Quick
+      test_import_file_graph_scan_cache_seed_mismatch_falls_back
+  ; Alcotest.test_case "import-file-graph-scan-cache-tampered-seed-counters-fall-back" `Quick
+      test_import_file_graph_scan_cache_tampered_seed_counters_fall_back
+  ; Alcotest.test_case "scan-cache-replay-failure-restores-target" `Quick
+      test_scan_cache_replay_failure_restores_target
   ; Alcotest.test_case "import-file-graph-honors-pending-cancellation" `Quick
       test_import_file_graph_honors_pending_cancellation
   ; Alcotest.test_case "import-file-graph-reports-lazy-read-failure-test" `Quick
