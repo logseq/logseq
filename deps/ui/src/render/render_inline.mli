@@ -27,6 +27,7 @@ val inline_asset_renderer :
 type pull_cache = {
   c_name_uuid : (string, string) Hashtbl.t;
   c_uuid_meta : (string, ref_meta) Hashtbl.t;
+  image_sizes : (string, int * int) Hashtbl.t;
 }
 val pull_caches : (string, pull_cache) Hashtbl.t
 val name_generation : int ref
@@ -160,6 +161,9 @@ type phrasing =
   | Inline_style of string * int * phrasing list
 val display_math_prose_attr : string
 val image_backdrop : string
+val remember_asset : Model.block -> unit
+val image_loaded : int -> url:string -> width:int -> height:int -> unit
+val read_image_size : (int -> (int * int) option) ref
 val media_preview_dimensions : Js.String.t -> (int * int) option
 val parse :
   ?refs:string list ->
