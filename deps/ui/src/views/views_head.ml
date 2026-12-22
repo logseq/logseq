@@ -755,8 +755,10 @@ let gallery_menu_items inst =
         ; P.MCustom (I.t "view.gallery/custom-size",
             gallery_custom_size inst cancel_custom_size_persist) ]) ]
 
+let more_actions_anchor_id inst = "vmore-" ^ inst.V.collapse_scope
+
 let rec show_more_menu inst =
-  match Ui_services.dom_by_id ("vmore-" ^ string_of_int inst.V.id) with
+  match Ui_services.dom_by_id (more_actions_anchor_id inst) with
   | None -> ()
   | Some anchor ->
           let s = V.get inst in
@@ -827,7 +829,7 @@ and mk_group_sort inst ident label =
 let more_actions_el inst : toolbar_el =
   toolbar_action_button
     ~label:(I.t "ui/show-more")
-    ~accessibility_identifier:("vmore-" ^ string_of_int inst.V.id)
+    ~accessibility_identifier:(more_actions_anchor_id inst)
     ~on_press:(fun _ -> show_more_menu inst)
     [ icon ~name:(`app "dots") ~point_size:18 [] ]
 
@@ -1484,9 +1486,9 @@ let render_head inst : t =
     | _ -> false
   in
   let popup_open = Logseq_el.own ctx (P.open_for_anchors sched
-    (display_type_anchor_id inst ::
+    (display_type_anchor_id inst :: more_actions_anchor_id inst ::
      List.map (fun prefix -> prefix ^ "-" ^ string_of_int inst.V.id)
-       ["vsort"; "vfilter"; "vmore"; "vrefcog"])) in
+       ["vsort"; "vfilter"; "vrefcog"])) in
   (* Views_popup's cells are memoized per scheduler, so popup_open and
      every input derived in this head live on this ctx's scheduler *)
   let hover = Signal.state (Signal.signal_owner popup_open) false in
