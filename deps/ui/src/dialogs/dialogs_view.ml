@@ -62,7 +62,9 @@ let dialog_spec name =
   | "server-config" -> 24, (fun _ -> 560.),
       [Ui_components.Prop.accessibility_label (I18n.t "server.config/title")]
   | "plugin-readme" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.86]
-  | "export-page" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.8]
+  | "export" | "export-graph" | "export-page" ->
+      20, (fun _ -> if name = "export-page" then 640. else 560.),
+      [Ui_components.Prop.max_height_viewport 0.92]
   | "new-graph" | "add-graph" -> 24, (fun _ -> 500.), []
   | "login" -> 24, (fun viewport ->
       if viewport >= 640. then 490. else viewport *. 0.7 +. 50.),
@@ -71,6 +73,7 @@ let dialog_spec name =
 
 (* cljs shui/dialog-open! :title — h2.ui__dialog-title (omitted when none) *)
 let title_of = function
+  | "export" | "export-graph" -> I18n.t "export/graph"
   | "new-graph" | "add-graph" -> (I18n.t "graph/create-new")
   | "add-existing-graph" -> I18n.t "graph.add-existing/action"
   | "server-tokens" -> I18n.t "server.token/title"
@@ -88,7 +91,7 @@ let dialog_view name (ms : Model.t Signal.signal) : t =
     (Ui_components.dialog ~key:("dlg-" ^ name) ~padding ~width
        ~style_class:("ls-dialog-" ^ name)
        ~data_attrs:
-         (if title = "" then []
+         (if title = "" && name <> "export-page" then []
          else [ ("aria-labelledby", "ls-dialog-title-" ^ name) ])
        ~on_dismiss:(fun _ -> Dialogs_state.close_named name)
        ( [ (* no ~grow — the dialog hugs its content height instead of
