@@ -2434,9 +2434,23 @@ let test_cmdk_block_reveal ~finish =
         let sidebar = origin_shape = `Sidebar in
         let filter = if sidebar then Some C.G_nodes else None in
         C.set st {C.initial_view with open_ = true; sidebar; filter};
-        C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block");
+        let splits = ref 0 in
+        let reveal () = C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block") in
+        if origin_shape = `None then begin
+          let pick () = st.split_picker <- Some (fun () -> incr splits; true) in
+          pick ();
+          reveal ();
+          ignore (C.clear_or_close st);
+          check "Cancelling a pending block reveal leaves the workspace intact" (!splits = 0);
+          C.set st {C.initial_view with open_ = true};
+          pick ();
+          reveal ()
+        end;
+        reveal ();
         if sidebar then C.clear_filter st;
         ignore (Ui_services.timers_timeout (fun () ->
+          if origin_shape = `None then
+            check "Only the latest successful block reveal splits the workspace" (!splits = 1);
           check label (Ui_services.nav_hash () = expected
                        && (not sidebar || ((C.get st).open_ && (C.get st).filter = None)));
           run rest) 0)

@@ -1058,6 +1058,14 @@ let test_reference_preview (h : host) =
     (restored.kind="block-ref" && restored.title="Target block"
      && restored.breadcrumb=["Containing Page"] && restored.key=saved_item.key
      && List.map (fun block -> block.Model.block_uuid) restored.blocks=[Some target]);
+  check "Unknown and page-set changes invalidate pinned and split documents"
+    (Sidebar_state.item_hits [] restored &&
+     Sidebar_state.item_hits [Wire.Array [Wire.Keyword "page-membership"]] restored);
+  let leaf = List.hd (Layout_model.all_leaves (Layout_model.of_page (Layout_model.Block target))) in
+  let pane item = Some (Pane_items.Pane (leaf, Some item)) in
+  check "Outline updates keep the pane mounted while title changes refresh it"
+    (Pane_items.same_document (pane restored) (pane {restored with blocks=[]}) &&
+     not (Pane_items.same_document (pane restored) (pane {restored with title="Renamed"})));
   check "pinned breadcrumbs refresh for watched ancestors only"
     (Sidebar_state.item_hits [Subs_state.watch_key_uuid "entity" parent] restored &&
      not (Sidebar_state.item_hits [Subs_state.watch_key_uuid "entity" "other"] restored));

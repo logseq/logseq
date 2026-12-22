@@ -272,7 +272,15 @@ let split_right st =
   let w = L.active (Runtime.signal_get st.layout) in
   match w.root with
   | L.Leaf leaf when can_split w ->
-      Cmdk_state.pick_split (fun () -> open_split st leaf.leaf_id L.H leaf.payload)
+      let repo = st.repo in
+      Cmdk_state.pick_split (fun () ->
+        let current = L.active (Runtime.signal_get st.layout) in
+        match current.root with
+        | L.Leaf target when repo = st.repo && current.ws_id = w.ws_id &&
+            target.leaf_id = leaf.leaf_id && target.payload = leaf.payload ->
+            open_split st leaf.leaf_id L.H leaf.payload;
+            true
+        | _ -> false)
   | _ -> ()
 
 let join_workspace st id =
@@ -477,7 +485,12 @@ let identify_divider st =
       el.set_attr "aria-controls" (Printf.sprintf "leaf-%d" primary.leaf_id)
   | _ -> ()
 
-let bind_divider ~scope st =
+let bind_split_events ~scope st =
+  Ui_services.dom_subscribe_document_event ~scope "visibilitychange" (fun _ ->
+    if not (Ui_services.dom_document_visible ()) then begin
+      capture_scrolls st;
+      flush_persist st
+    end);
   let on_divider (event : Ui_services.ev) action =
     match Option.bind event.target (fun target -> target.closest divider),
           (L.active (Runtime.signal_get st.layout)).root with

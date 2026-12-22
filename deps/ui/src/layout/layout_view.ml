@@ -674,7 +674,6 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
                   icon ~key:"pair" ~name:(`app "columns-2") ~point_size:12
                     ~foreground:"hsl(var(--muted-foreground))" [])
              ; text ~key:"t" ~value:(truncate_title label) ~grow:1.
-                 ~on_context_menu:(fun _ -> open_workspace_menu st w.ws_id)
                  ~font_size:"0.75rem" ~line_height:"1.125rem" ~white_space:`nowrap
                  ~truncate:true ~min_width:0 ~text_overflow:`ellipsis
                  ~transition:"color 180ms ease-out"
@@ -756,13 +755,17 @@ let main_tab_strip ms : t =
   let st = Layout_state.ensure ms in
   Lui_elements.scoped (fun context ->
     let scheduler = context.Lui_ui.ui_scheduler in
-    Ui_services.dom_subscribe_document_event ~scope:context.Lui_ui.ui_scope "auxclick" (fun ev ->
-      if ev.button = 1 && not ev.default_prevented then
+    let tab_action (ev : Ui_services.ev) action =
+      if not ev.default_prevented then
         let tab = Option.bind ev.target (fun el -> el.closest "[data-workspace-id]") in
         Option.iter (fun id ->
           ev.prevent_default ();
-          Layout_state.close_workspace st (int_of_string id))
-          (Option.bind tab (fun el -> el.Ui_services.attr "data-workspace-id")));
+          action st (int_of_string id))
+          (Option.bind tab (fun el -> el.Ui_services.attr "data-workspace-id")) in
+    let listen = Ui_services.dom_subscribe_document_event ~scope:context.Lui_ui.ui_scope in
+    listen "auxclick" (fun ev ->
+      if ev.button = 1 then tab_action ev Layout_state.close_workspace);
+    listen ~capture:true "contextmenu" (fun ev -> tab_action ev open_workspace_menu);
     let journals = Logseq_el.own context (Signal.cutoff Bool.equal
       (Logseq_el.own context (Signal.map (fun (model : Model.t) ->
         match model.route with Model.Home | Model.Journals -> true | _ -> false) ms))) in
@@ -848,7 +851,7 @@ let render ms ~main_content : t =
                 Signal.set width next;
                 if remount then Layout_state.restore_scrolls st
               end in
-            Layout_state.bind_divider ~scope:ctx.ui_scope st;
+            Layout_state.bind_split_events ~scope:ctx.ui_scope st;
             let mode l w =
               let ws = L.active l in
               let small = compact w && L.leaf_count l = 2 in

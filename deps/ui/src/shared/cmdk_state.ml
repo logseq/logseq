@@ -209,7 +209,7 @@ type t =
   ; searching : (string * int) option ref
   ; next_search : (unit -> unit) option ref
   ; pending_enter : pending_enter option ref
-  ; mutable split_picker : (unit -> unit) option
+  ; mutable split_picker : (unit -> bool) option
   }
 
 let initial_view =
@@ -1551,11 +1551,15 @@ let apply_create st op label on_ok =
                 st.svs.Svs.console_error label e;
                 Ui_task.resolve ()))
 
-let create_page st title =
+let enter_destination = function None -> true | Some split -> split ()
+
+let create_page ?split st title =
   apply_create st
     (st.svs.Svs.create_page_op title)
     "cmdk create-page failed"
     (fun repo uuid ->
+      if st.svs.Svs.repo () <> Some repo || not (enter_destination split) then Ui_task.resolve ()
+      else begin
       (* a fresh page has no blocks; append_block inserts the first
          block and enters edit mode on it — wait for the navigation's
          Page_loaded so it lands on the new page *)
@@ -1568,7 +1572,8 @@ let create_page st title =
       st.svs.Svs.on_page_loaded uuid (fun () ->
           st.svs.Svs.set_timeout (fun () -> st.svs.Svs.append_block ()) 0);
       goto_page st repo uuid;
-      Ui_task.resolve ())
+      Ui_task.resolve ()
+      end)
 
 let create_tag st title =
   apply_create st
@@ -1804,10 +1809,11 @@ let rec run_item ?(destination = `Current) st it =
   if not !(st.composing) && current_item v it then begin
   let reveal_gen = Ui_effect.issue st.reveal_req in
   let repo = st.svs.Svs.repo () in
-  (match destination, it.act with
-   | `Current, (Open_page _ | Open_block _ | Create_page _) ->
-       Option.iter (fun split -> split ()) st.split_picker
-   | _ -> ());
+  (* Closing the picker clears its intent. Commit it only once the selected
+     destination is known and the request is still current. *)
+  let split = if destination = `Current then st.split_picker else None in
+  let navigate ?anchor repo uuid =
+    if enter_destination split then goto_page ?anchor st repo uuid in
   (match v.move_mode, destination, it.act with
    | true, _, (Open_page target | Open_block target) -> run_move st target
    | false, `Tab, (Open_page uuid | Open_block uuid) ->
@@ -1820,13 +1826,13 @@ let rec run_item ?(destination = `Current) st it =
    match it.act with
    | Create_page title ->
        close st;
-       create_page st title
+       create_page ?split st title
    | Create_tag title ->
        close st;
        create_tag st title
    | Open_page uuid ->
        close st;
-       Option.iter (fun repo -> goto_page st repo uuid) repo
+       Option.iter (fun repo -> navigate repo uuid) repo
    | Open_block uuid ->
        Option.iter
          (fun repo ->
@@ -1835,9 +1841,9 @@ let rec run_item ?(destination = `Current) st it =
               if Ui_effect.is_current st.reveal_req reveal_gen
                  && st.svs.Svs.repo () = Some repo then
                 Option.iter (fun reveal ->
-                  if reveal.zoom then goto_page st repo reveal.target_uuid
+                  if reveal.zoom then navigate repo reveal.target_uuid
                   else Option.iter (fun page ->
-                    goto_page ~anchor:("ls-block-" ^ reveal.target_uuid) st repo page)
+                    navigate ~anchor:("ls-block-" ^ reveal.target_uuid) repo page)
                     reveal.page_uuid;
                   (* An embedded search stays open and its filter refresh
                      can finish independently of the committed navigation. *)

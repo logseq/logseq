@@ -128,6 +128,7 @@ val finish_favorite_drag : t -> repo:string -> favorite_drop option -> unit
 val toggle_favorite_uuid : t -> string -> unit
 val toggle_favorite : t -> unit
 val unfavorite : t -> string -> unit
+val same_panel_content : item -> item -> bool
 val item_hits : Wire.t list -> item -> bool
 val page_key : Model.page -> string
 val publish_navigation_page : t -> Model.page -> unit

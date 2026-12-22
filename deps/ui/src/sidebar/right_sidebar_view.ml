@@ -792,14 +792,8 @@ let item_body ?search ?heading ~blocks st idx (it : Sidebar_state.item) =
     ])
 
 
-(* Keep the panel mounted for outline edits. Its keyed rows receive the
-   new block list independently of changes to the header or properties. *)
-let same_panel (i, (a : Sidebar_state.item)) (j, (b : Sidebar_state.item)) =
-  let chrome item =
-    { item with Sidebar_state.blocks = []
-    ; page = Option.map (fun page -> { page with Model.page_blocks = [] }) item.Sidebar_state.page }
-  in
-  i = j && (a == b || chrome a = chrome b)
+let same_panel (i, a) (j, b) =
+  i = j && Sidebar_state.same_panel_content a b
 
 let sidebar_item ?search ~blocks st idx (it : Sidebar_state.item) =
   Ui_components.with_props

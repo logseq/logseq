@@ -742,9 +742,11 @@ const visitPage = name => {
   evaluate(`location.hash = '#/page/${name}'`);
   waitSplit(`document.querySelector('.ls-page-title')?.textContent.includes('${name}')`);
 };
-const workspaceAction = (name, tab = '.ls-tab-strip [data-workspace-id]') => {
-  evaluate(`document.querySelector('${tab} .lui-text').dispatchEvent(new MouseEvent('contextmenu',
-    {button: 2, bubbles: true, cancelable: true}))`);
+const workspaceAction = (name, tab = '.ls-tab-strip [data-workspace-id]', edge = false) => {
+  const {x, y, width, height} = evaluate(`document.querySelector('${tab}').getBoundingClientRect().toJSON()`);
+  browser('mouse', 'move', String(Math.round(x + (edge ? 5 : width / 2))), String(Math.round(y + height / 2)));
+  browser('mouse', 'down', 'right');
+  browser('mouse', 'up', 'right');
   browser('find', 'text', name, 'click', '--exact');
 };
 const pickSplit = name => {
@@ -778,6 +780,10 @@ test('split panes keep first clicks, duplicate property menus and Pages in their
   pickSplit('Task');
   const key = '.property-k[id$="/extends"]';
   waitSplit(`document.querySelectorAll('${splitPanes} ${key}').length === 2`);
+  browser('click', activePane + ' .ls-page-title .block-title-wrap');
+  waitSplit(`document.activeElement.matches('${activePane} .ls-page-title .ed-input')`);
+  browser('press', 'ArrowDown');
+  waitSplit(`document.activeElement.matches('${activePane} .property-value-container')`);
   for (const pane of [activePane, otherPane]) {
     browser('click', pane + ' ' + key);
     waitSplit(`[...document.querySelectorAll('.lui-popover')].some(menu => {
@@ -869,11 +875,13 @@ test('split panes keep separate visits, sizes and tabs across navigation and rel
   const preview = "document.querySelector('.ls-pane [id^=pscroll-]')";
   wait(`${main}.scrollHeight > ${main}.clientHeight + 100`);
   evaluate(`${main}.scrollTop = 100`);
+  browser('reload');
+  wait(`${title(active)} === 'Property' && ${main}?.scrollTop === 100`);
   click(other, 'title');
   wait(`${title(active)} === 'Task' && ${title(other)} === 'Property'`);
   wait(`${preview}?.scrollTop === 100`);
   assert.equal(evaluate("document.querySelector('#ws-split, .ls-pane [id$=-swap]') === null"), true);
-  workspaceAction('Swap panes');
+  workspaceAction('Swap panes', tab, true);
   wait(`${title(panes + ':first-child')} === 'Property'`);
   wait(`${preview}?.scrollTop === 100`);
   click(active, 'minimize');

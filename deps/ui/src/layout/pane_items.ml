@@ -157,26 +157,29 @@ let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
 
 (* Each mounted document owns its request. Removing the entry invalidates
    late results even if a graph reuses the same leaf id and payload. *)
-type document = { repo : string; payload : L.payload; mutable loading : bool }
+type load_state = Idle | Loading_item | Refresh_pending
+type document = { repo : string; payload : L.payload; mutable state : load_state }
 
 let documents : (L.id, document) Hashtbl.t = Hashtbl.create 8
 
 let is_loading id =
-  Option.exists (fun doc -> doc.loading) (Hashtbl.find_opt documents id)
+  Option.exists (fun doc -> doc.state <> Idle) (Hashtbl.find_opt documents id)
 
 let remove id =
   drop_leaf_source id;
   Hashtbl.remove documents id;
   Hashtbl.remove items id
 
-let load st id doc =
+let rec load st id doc =
   let current () =
     st.Layout_state.repo = Some doc.repo &&
     Option.exists ((==) doc) (Hashtbl.find_opt documents id) in
   let finish () =
-    doc.loading <- false;
-    Runtime.signal_set st.Layout_state.gen (Runtime.signal_get st.gen + 1) in
-  doc.loading <- true;
+    let pending = doc.state = Refresh_pending in
+    doc.state <- Idle;
+    Runtime.signal_set st.Layout_state.gen (Runtime.signal_get st.gen + 1);
+    if pending && current () then load st id doc in
+  doc.state <- Loading_item;
   let previous = find_item id in
   ignore
     ((let* result =
@@ -229,7 +232,7 @@ let ensure_loads st layout =
     List.iter (fun (leaf : L.leaf) ->
       let id = leaf.leaf_id in
       if not (Hashtbl.mem documents id) then begin
-        let doc = { repo; payload = leaf.payload; loading = false } in
+        let doc = { repo; payload = leaf.payload; state = Idle } in
         Hashtbl.add documents id doc;
         load st id doc
       end) leaves) st.repo
@@ -248,7 +251,12 @@ let init st =
         if Hashtbl.length documents > 0 then
         let hits = Sidebar_state.item_hits affected in
         Hashtbl.iter (fun id doc ->
-          if not doc.loading && Option.exists hits (find_item id) then load st id doc)
+          (* Before the first response we do not know the watched subtree.
+             Coalesce broadcasts during a request into one subsequent read. *)
+          if Option.fold ~none:(doc.state <> Idle) ~some:hits (find_item id) then
+            match doc.state with
+            | Idle -> load st id doc
+            | Loading_item | Refresh_pending -> doc.state <- Refresh_pending)
           documents) in
       subscription := Some (st, fun () ->
         Signal.dispose_subscription changes;
@@ -270,5 +278,5 @@ let document ctx st id =
 let same_document =
   Option.equal (fun a b -> match a, b with
     | Route, Route | Loading, Loading -> true
-    | Pane (a, item), Pane (b, item') -> a.payload = b.payload && Option.equal (==) item item'
+    | Pane (a, item), Pane (b, item') -> a.payload = b.payload && Option.equal Sidebar_state.same_panel_content item item'
     | _ -> false)

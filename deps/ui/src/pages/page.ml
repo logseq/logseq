@@ -226,7 +226,7 @@ let page_icon_picker (page : Model.page) (anchor : string) =
 let scope_of_route (r : Model.route) =
   match r with Model.Block_zoom u -> "zoom-" ^ u | _ -> "main"
 
-let title_editor (page : Model.page) : t =
+let title_editor ~page_scope (page : Model.page) : t =
  Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
   let uuid = Option.value page.page_uuid ~default:"" in
@@ -349,7 +349,7 @@ let title_editor (page : Model.page) : t =
     end;
     refresh_frame ()
   in
-  let owner = Property_navigation.owner ~scope:(scope_of_route (Runtime.route ())) ~container:uuid in
+  let owner = Property_navigation.owner ~scope:page_scope ~container:uuid in
   let leaves_title key =
     let m = read_model () in
     not (Edit_model.composing m || Edit_model.has_selection m)
@@ -876,7 +876,7 @@ let page_title_el ?pane_scope (m : Model.t) (page : Model.page) : t =
                                                                   ctx page)
                                                         page ])
                                                 @ [ (if m.editing_title then
-                                                       title_editor page
+                                                       title_editor ~page_scope:scope page
                                                      else
                                                        title_content page)
                                                   ]))

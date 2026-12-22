@@ -54,4 +54,4 @@ val ensure : Model.t Signal.signal -> t
 val get : unit -> t
 val switch_pane : t -> unit
 val identify_divider : t -> unit
-val bind_divider : scope:Signal.scope -> t -> unit
+val bind_split_events : scope:Signal.scope -> t -> unit
