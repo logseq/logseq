@@ -215,10 +215,18 @@ let paragraph_row (m : Edit_model.t) d =
 (* Hit-test the target row at the original horizontal goal. Use the
    midpoint of its own caret rect to account for the caret's inset. *)
 let vertical ?(by_paragraph = false) ~conduit ~extend m d =
-  match conduit.caret_rect ~upstream:m.Edit_model.caret_upstream m.caret with
+  (* A blank row may have no measured caret yet. Once the column is
+     established, only the destination needs geometry. *)
+  let goal =
+    match m.Edit_model.vertical_goal_x with
+    | Some _ as goal -> goal
+    | None ->
+        Option.map (fun r -> r.x)
+          (conduit.caret_rect ~upstream:m.caret_upstream m.caret)
+  in
+  match goal with
   | None -> m
-  | Some r ->
-      let goal_x = Option.value m.Edit_model.vertical_goal_x ~default:r.x in
+  | Some goal_x ->
       let row =
         if by_paragraph then paragraph_row m d
         else

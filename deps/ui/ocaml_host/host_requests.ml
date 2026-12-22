@@ -411,7 +411,11 @@ let fragment_offset_at e ctx x y =
 
 let iter_fragment_line_ranges ~skip_hidden e ctx emit =
   let n = Array.length ctx.nodes in
-  if n > 0 && Array.length ctx.runs > 0 then begin
+  (* A logical line containing only its caret pad has no glyph range. *)
+  if n = 1 && Array.length ctx.runs = 1 && ctx.kinds.(0) = "z" then
+    let off, _ = ctx.runs.(0) in
+    emit off off
+  else if n > 0 && Array.length ctx.runs > 0 then begin
     (* group consecutive runs sharing a baseline y into visual
        lines; each line's range unions its run spans. *)
     let cur_y = ref Float.nan and lo = ref max_int and hi = ref 0 in
@@ -640,8 +644,7 @@ let accessibility_editor ~sink ~block_id ~source =
 let accessibility_line_starts e ctx source =
   let starts = ref [0] in
   iter_line_ranges ~skip_hidden:true e ctx (fun first _ -> starts := first :: !starts);
-  (* The fragment measurement omits blank rows. Restore hard line starts,
-     including the empty final line after a trailing newline. *)
+  (* Keep hard line starts even if fragment measurements are incomplete. *)
   String.iteri (fun i c -> if c = '\n' then starts := (i + 1) :: !starts) source;
   List.sort_uniq Int.compare !starts
 
