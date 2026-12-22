@@ -41,6 +41,8 @@ let find_sub_from s sub pos =
   in
   if pos > n then None else loop pos
 
+let contains s sub = find_sub_from s sub 0 <> None
+
 let lowercase = Unicode.lowercase
 let same_text a b = lowercase a = lowercase b
 
@@ -335,10 +337,36 @@ let compare_reference c db ~(label : string) ~(graph : Graph_corpus.graph)
            add_mismatch c "%s: missing block-ref target %s remains in block/refs" label reference.target
        end
    | Tag_ref ->
-       if find_imported_page db reference.target = None then
-         add_mismatch c "%s: tag target %S was not created" label reference.target
-       else if not (refs_include_title reference.target source) then
-         add_mismatch c "%s: non-converted inline tag target %S is missing from block/refs" label reference.target
+       let validate_converted tag_e =
+         let converted =
+           match Ldb.ident_of tag_e with
+           | Some ident -> starts_with ident "user.class/"
+           | None -> false
+         in
+         if converted then begin
+           if not (List.exists (fun (e : entity) -> e.id = tag_e.id) (Ldb.ref_ents source "block/tags")) then
+             add_mismatch c "%s: converted tag %S is missing from block/tags" label reference.target;
+           if not (List.exists (fun (e : entity) -> e.id = tag_e.id) (Ldb.ref_ents source "block/refs")) then
+             add_mismatch c "%s: converted tag %S is missing from block/refs" label reference.target
+         end
+         else if not (refs_include_title reference.target source) then
+           add_mismatch c "%s: non-converted inline tag target %S is missing from block/refs" label reference.target
+       in
+       let tag_entity =
+         match find_imported_page db reference.target with
+         | Some _ as found -> found
+         | None ->
+             let leaf = leaf_name reference.target in
+             if leaf <> reference.target then find_imported_page db leaf else None
+       in
+       (match tag_entity with
+        | Some tag_e -> validate_converted tag_e
+        | None ->
+            if reference.exists then
+              add_mismatch c "%s: tag target %S was not created" label reference.target
+            else if not (contains (raw_title source) reference.syntax
+                         || contains (display_title source) reference.syntax) then
+              add_mismatch c "%s: missing inline tag %S was neither created nor retained in the title" label reference.target)
    | Embed_page_ref ->
        if reference.exists then
          (match find_imported_page db reference.target with

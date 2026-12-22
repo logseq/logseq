@@ -573,6 +573,21 @@ let replace_namespace_with_parent (block : BM.t)
 let build_class_ident_name (class_name : string) : string =
   Common_util.str_replace_all class_name "/" "___"
 
+let import_ident_in_use db all_idents ident =
+  Option.is_some (Datascript.entity db (Ident ident))
+  || Hashtbl.fold (fun _ existing acc -> acc || existing = ident) all_idents false
+
+let unique_import_ident db all_idents ident =
+  let rec loop suffix =
+    let candidate =
+      if suffix = 0 then ident
+      else ident ^ "-" ^ string_of_int suffix
+    in
+    if import_ident_in_use db all_idents candidate then loop (suffix + 1)
+    else candidate
+  in
+  loop 0
+
 (* returns (m, new-class?) — cljs uses (meta m) {:new-class?} *)
 let find_or_create_class (db : db) (class_name : string)
     (all_idents : (string, string) Hashtbl.t) ?(class_block : BM.t option) ()
@@ -611,9 +626,15 @@ let find_or_create_class (db : db) (class_name : string)
                 ; "block/tags", Option.value ~default:Nil tags_v ]))
         |> BM.of_transit
     in
-    (match getv m "db/ident" with
-     | Some (Keyword db_ident) -> Hashtbl.replace all_idents ident db_ident
-     | _ -> ());
+    let m =
+      match getv m "db/ident" with
+      | Some (Keyword class_ident) ->
+        let db_ident = unique_import_ident db all_idents class_ident in
+        Hashtbl.replace all_idents ident db_ident;
+        if db_ident <> class_ident then BM.put m "db/ident" (Keyword db_ident)
+        else m
+      | _ -> m
+    in
     (m, true)
 
 let find_or_gen_class_uuid (page_names_to_uuids : (string, string) Hashtbl.t)
