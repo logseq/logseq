@@ -2515,8 +2515,16 @@ module Cmdk = struct
           let len = if i + 1 < Array.length units && low_surrogate units.(i + 1) then 2 else 1 in
           let scalar = U16.sub_string units i len in
           let lower = Unicode.lowercase scalar and upper = Unicode.uppercase scalar in
+          (* A multi-scalar mapping such as ß → SS is not a class
+             alternative: it would consume the refill budget on S. *)
+          let alternative value =
+            if Unicode.lowercase value <> lower
+               || Array.fold_left (fun n u -> if low_surrogate u then n else n + 1)
+                    0 (U16.of_string value) <> 1 then ""
+            else value
+          in
           let part =
-            if lower <> upper then "[" ^ scalar ^ lower ^ upper ^ "]"
+            if lower <> upper then "[" ^ scalar ^ alternative lower ^ alternative upper ^ "]"
             else match scalar with "*" | "?" | "[" -> "[" ^ scalar ^ "]" | _ -> scalar
           in
           loop (i + len) (part :: acc)
