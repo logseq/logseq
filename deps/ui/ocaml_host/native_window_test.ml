@@ -35,9 +35,9 @@ let menu_runtime_regression () =
       calls := [];
       menu_key_action tag key mods (String.uppercase_ascii key) (mods lor caps);
       menu_key_action tag key mods key mods;
-      check "Physical Edit shortcuts must not reinject keys, including rapid repeats" (!calls=[]);
+      check "Physical shortcuts handled by SDL must not dispatch menu commands twice" (!calls=[]);
       menu_action tag false;
-      check "Direct Edit menu actions must dispatch exactly once" (!calls=[tag]);
+      check "Direct menu actions must dispatch exactly once" (!calls=[tag]);
       calls := [];
       menu_key_action tag key mods "\r" 0;
       check "Keyboard menu navigation must still activate its action" (!calls=[tag]);
@@ -45,12 +45,13 @@ let menu_runtime_regression () =
       menu_key_action tag key mods key (mods lor alt);
       check "Unrelated modifier combinations must not suppress a menu action" (!calls=[tag]))
       [6,"z",command;7,"z",command lor shift;8,"x",command;
-       9,"c",command;10,"v",command;11,"a",command];
+       9,"c",command;10,"v",command;11,"a",command;
+       28,"w",command;29,"w",command lor shift];
     List.iter (fun (tag,key) ->
       calls := [];
       menu_key_action tag key command key command;
       check "OS and application menu shortcuts retain their dispatch" (!calls=[tag]))
-      [5,"q";12,"f";14,"r"];
+      [5,"q";12,"f";14,"r";17,"w"];
     print_endline "native menu runtime boundary: OK"
   end
 let physical_footprint () =
