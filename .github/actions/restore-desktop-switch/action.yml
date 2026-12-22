@@ -19,17 +19,18 @@ inputs:
 outputs:
   cache-matched-key:
     description: Key of the restored switch
-    value: ${{ steps.find.outputs.key || steps.cache.outputs.cache-matched-key }}
+    value: ${{ steps.unpack.outputs.key || steps.cache.outputs.cache-matched-key }}
   cache-hit:
     description: Exact dependency match
-    value: ${{ steps.find.outputs.key == inputs.key || steps.cache.outputs.cache-hit == 'true' }}
+    value: ${{ steps.unpack.outputs.key == inputs.key || steps.cache.outputs.cache-hit == 'true' }}
   persist:
     description: Archive the prepared switch for the next dispatch
-    value: ${{ inputs.prefix != '' && steps.find.outputs.key != inputs.key }}
+    value: ${{ inputs.prefix != '' && steps.unpack.outputs.key != inputs.key }}
 runs:
   using: composite
   steps:
     - id: find
+      continue-on-error: true
       if: inputs.prefix != ''
       shell: bash
       env:
@@ -38,7 +39,9 @@ runs:
         SWITCH_KEY: ${{ inputs.key }}
         SWITCH_PREFIX: ${{ inputs.prefix }}
       run: python .github/scripts/desktop_toolchain.py
-    - if: steps.find.outputs.artifact
+    - id: download
+      if: steps.find.outcome == 'success' && steps.find.outputs.artifact
+      continue-on-error: true
       uses: actions/download-artifact@v4
       with:
         artifact-ids: ${{ steps.find.outputs.artifact }}
@@ -46,15 +49,20 @@ runs:
         github-token: ${{ github.token }}
         path: ${{ runner.temp }}/desktop-switch
         merge-multiple: true
-    - if: steps.find.outputs.artifact
+    - id: unpack
+      if: steps.download.outcome == 'success'
+      continue-on-error: true
       shell: bash
       env:
+        SWITCH_KEY: ${{ steps.find.outputs.key }}
         # Match actions/cache. Git Bash otherwise copies link targets that
         # may appear later in the Cygwin archive.
         MSYS: winsymlinks:nativestrict
-      run: bash .github/scripts/desktop-switch-archive.sh restore
+      run: |
+        bash .github/scripts/desktop-switch-archive.sh restore
+        echo "key=$SWITCH_KEY" >> "$GITHUB_OUTPUT"
     - id: cache
-      if: "!steps.find.outputs.artifact"
+      if: steps.unpack.outcome != 'success'
       uses: actions/cache/restore@v4
       with:
         path: |

@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -29,22 +30,49 @@ def make_artifact(name=KEY, run_id=1, sha="sha", expired=False, **overrides):
 
 
 class ArchiveToolchainTest(unittest.TestCase):
-    def test_save_updated_switch_after_restore(self):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.files = [self.home / ".opam/compiler", self.home / "_opam/package"]
+        for path in self.files:
+            path.parent.mkdir()
+
+    def archive(self, operation, *, check=True):
         script = Path(__file__).resolve().with_name("desktop-switch-archive.sh")
-        with tempfile.TemporaryDirectory() as tmp:
-            env = dict(os.environ, HOME=tmp, RUNNER_TEMP=tmp, RUNNER_OS="Linux")
-            files = [Path(tmp, ".opam/compiler"), Path(tmp, "_opam/package")]
-            for path in files:
-                path.parent.mkdir()
-            for version in ("original", "updated"):
-                for path in files:
-                    path.write_text(version)
-                subprocess.run(["bash", script, "save"], cwd=tmp, env=env, check=True)
-                for path in files:
-                    path.unlink()
-                subprocess.run(["bash", script, "restore"], cwd=tmp, env=env, check=True)
-                for path in files:
-                    self.assertEqual(path.read_text(), version)
+        env = dict(os.environ, HOME=self.home, RUNNER_TEMP=self.home, RUNNER_OS="Linux")
+        return subprocess.run(["bash", script, operation], cwd=self.home, env=env,
+                              check=check, capture_output=True)
+
+    def save_and_clear(self, version):
+        for path in self.files:
+            path.write_text(version)
+        self.archive("save")
+        for path in self.files:
+            shutil.rmtree(path.parent)
+
+    def test_save_updated_switch_after_restore(self):
+        for version in ("original", "updated"):
+            self.save_and_clear(version)
+            self.archive("restore")
+            for path in self.files:
+                self.assertEqual(path.read_text(), version)
+
+    def test_restore_preserves_an_existing_switch(self):
+        self.save_and_clear("original")
+        switch = self.files[1]
+        switch.parent.mkdir()
+        switch.write_text("local")
+        self.assertNotEqual(self.archive("restore", check=False).returncode, 0)
+        self.assertEqual(switch.read_text(), "local")
+        self.assertFalse(self.files[0].parent.exists())
+
+    def test_corrupt_second_archive_leaves_no_partial_roots(self):
+        self.save_and_clear("original")
+        (self.home / "desktop-switch/switch.tar.zst").write_bytes(b"corrupt")
+        self.assertNotEqual(self.archive("restore", check=False).returncode, 0)
+        for path in self.files:
+            self.assertFalse(path.parent.exists())
 
 
 class SelectToolchainTest(unittest.TestCase):
