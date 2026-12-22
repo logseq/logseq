@@ -2008,7 +2008,7 @@ let rec take n = function
    appending FF (never a UTF-8 byte) bounds even a non-ASCII prefix.
    Recheck the live spelling: folded keys share the same index and the
    listener can still be catching up to a rename or visibility change. *)
-let navigation_results graph_db search_db ~q ~opts =
+let navigation_hits ?accept graph_db search_db ~q ~opts =
   let key = navigation_key opts.opt_remove_accents in
   let prefix = key q in
   if is_blank prefix || tag_title_query q <> None || opts.opt_page <> None
@@ -2021,8 +2021,6 @@ let navigation_results graph_db search_db ~q ~opts =
         ~bind:[| Sqlite.Text prefix |]
     in
     let exact = rows "name = ?1" "kind, id" in
-    let longer = rows "name > ?1 AND name < CAST(?1 || x'ff' AS TEXT)"
-        "length(name), name, kind, id LIMIT 32" in
     let seen = Hashtbl.create 32 in
     let verify = function
       | [| Sqlite.Text name; Sqlite.Integer kind; Sqlite.Text id |]
@@ -2039,22 +2037,38 @@ let navigation_results graph_db search_db ~q ~opts =
                        not (hidden_entity alias) && Option.map key (Ev.title alias) = Some name)
                      (Ev.ref_nodes page "block/alias")
                in
-               if not matches || not (Ev.is_page page) || hidden_entity page || is_blank_opt (Ev.title page)
+               if not matches || not (Ev.is_page page) || hidden_entity page
+                  || not (Option.fold ~none:true ~some:(fun f -> f page) accept) || is_blank_opt (Ev.title page)
                   || (Ev.built_in page && Ev.is_property page
                       && Option.map normalize_title (Ev.title page) <> Some (normalize_title q))
                then None
                else begin
                  Hashtbl.add seen id ();
                  let title = Option.get (Ev.title page) in
-                 Some (name = prefix, result_of_row ~id ~page:id ~title ~block:page
+                 Some (name = prefix, name, kind = 0L, result_of_row ~id ~page:id ~title ~block:page
                          ~keyword_score:(Fz.score q title) ())
                end)
       | _ -> None
     in
     let exact = List.filter_map verify exact in
-    let prefixes = List.filter_map verify longer
-      |> List.stable_sort (fun (_, a) (_, b) -> compare b.keyword_score a.keyword_score) in
+    let range = "name > ?1 AND name < CAST(?1 || x'ff' AS TEXT)" in
+    let prefixes =
+      (match accept with
+       | None -> rows range "length(name), name, kind, id LIMIT 32"
+       | Some _ ->
+           (* Bound the index range before sorting by length. Refill
+              from up to four batches of spellings after verification. *)
+           Sqlite.query search_db ~bind:[| Sqlite.Text prefix |]
+             ~sql:("SELECT name, kind, id FROM (SELECT name, kind, id FROM navigation WHERE "
+                   ^ range ^ " ORDER BY name, kind, id LIMIT 128)"
+                   ^ " ORDER BY length(name), name, kind, id"))
+      |> List.to_seq |> Seq.filter_map verify |> Seq.take 32 |> List.of_seq
+      |> List.stable_sort (fun (_, _, _, a) (_, _, _, b) -> compare b.keyword_score a.keyword_score) in
     exact @ prefixes
+
+let navigation_results graph_db search_db ~q ~opts =
+  navigation_hits graph_db search_db ~q ~opts
+  |> List.map (fun (exact, _, _, row) -> exact, row)
 
 (* Create conflicts use the actual alias spelling, not an accent-folded
    match or the first substring chosen for display. *)
@@ -2134,7 +2148,7 @@ let seq_distinct_by key s =
   in
   loop s
 
-let scoped_row_batches search_db condition pattern batch_size =
+let scoped_row_batches ?(fts = false) ?page search_db condition pattern batch_size =
   let rowid row =
     if Array.length row >= 4 then
       match row.(3) with Sqlite.Integer n -> n | _ -> 0L
@@ -2142,11 +2156,15 @@ let scoped_row_batches search_db condition pattern batch_size =
   in
   let rec after_rowid after () =
     let batch =
+      let table = if fts then "blocks_fts" else "blocks" in
+      let scope, args = match page with
+        | None -> "", []
+        | Some id -> "page = ? and ", [Sqlite.Text id] in
       exec_rows search_db
-        ~sql:("select id, page, title, rowid from blocks where "
-              ^ condition ^ " and rowid > ? order by rowid limit ?")
-        ~bind:[| Sqlite.Text pattern; Sqlite.Integer after
-               ; Sqlite.Integer (Int64.of_int batch_size) |]
+        ~sql:("select id, page, title, rowid from " ^ table ^ " where "
+              ^ scope ^ condition ^ " and rowid > ? order by rowid limit ?")
+        ~bind:(Array.of_list (args @ [Sqlite.Text pattern; Sqlite.Integer after;
+                                      Sqlite.Integer (Int64.of_int batch_size)]))
     in
     let count = List.length batch in
     let rows = Array.of_list batch in
@@ -2350,6 +2368,302 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
   property_result @ page_prefix_result @ exact_title_result @ fuzzy_result @ matched_result
   @ non_match_result
 
+(* Only the palette sets exact-built-in-properties?. Explicit expressions
+   still belong to the literal/Boolean reader used by references and pickers. *)
+module Cmdk = struct
+  let plain opts q =
+    opts.opt_exact_built_in_properties && not opts.opt_node_picker
+    && opts.opt_node_class_ids = None && not opts.opt_page_only
+    && not opts.opt_page_ref && not opts.opt_library_page_search
+    && not opts.opt_code_only && tag_title_query q = None
+    && not (String.contains q '"')
+    && not (List.exists (fun s -> List.mem (Unicode.lowercase s) query_boolean_operators)
+              (split_ws q))
+
+  type tier = Canonical | Alias | Exact_block | Phrase | All_terms | Component | Fuzzy
+  type source = Page_name | Alias_name | Body | Context
+  type hit =
+    { row : result
+    ; tier : tier
+    ; source : source
+    ; spans : (int * int) list
+    ; quality : int * int * int * int * float * int }
+
+  let compare_hit a b =
+    let c = compare a.tier b.tier in
+    if c <> 0 then c else
+      let c = compare a.quality b.quality in
+      if c <> 0 then c else String.compare a.row.id b.row.id
+
+  let metadata hit =
+    let offset n = Int64 (Int64.of_int n) in
+    let source = match hit.source with
+      | Page_name -> "page" | Alias_name -> "alias" | Body -> "block" | Context -> "context" in
+    [ "match-source", String source
+    ; "match-normalized-offsets-utf16", List (List.map (fun (i, j) ->
+          List [offset i; offset j]) hit.spans) ]
+
+  let boundary units i =
+    i = 0 || units.(i - 1) <= 32
+    || List.mem units.(i - 1) [45; 47; 58; 95; 0xFF1A]
+
+  let make_hit row tier source units spans score =
+    let field = match tier, source with
+      | _, Context -> 2
+      | Phrase, (Page_name | Alias_name) when fst (List.hd spans) > 0 -> 1
+      | Fuzzy, Body -> 1
+      | _ -> 0 in
+    let first, last, boundaries = List.fold_left (fun (lo, hi, n) (i, j) ->
+        min i lo, max j hi, (if boundary units i then n + 1 else n))
+        (Array.length units, 0, 0) spans in
+    let width = max 0 (last - first) in
+    { row; tier; source; spans;
+      quality = field, -boundaries, (if first = 0 then 0 else 1), width, -.score, Array.length units }
+
+  let locate text term =
+    Option.map (fun i -> i, i + Array.length term) (U16.index_of text term 0)
+
+  (* Keep surrogate pairs together when matching initials. *)
+  let fuzzy_spans text query =
+    let rec loop only_initials start i acc =
+      if i = Array.length query then Some (List.rev acc)
+      else
+        let len = if i + 1 < Array.length query && low_surrogate query.(i + 1) then 2 else 1 in
+        let scalar = Array.sub query i len in
+        let rec next from =
+          match U16.index_of text scalar from with
+          | Some pos when only_initials && not (boundary text pos) -> next (pos + len)
+          | pos -> pos in
+        match next start with
+        | None -> None
+        | Some pos -> loop only_initials (pos + len) (i + len) ((pos, pos + len) :: acc)
+    in
+    match loop true 0 0 [] with
+    | Some _ as spans -> spans
+    | None -> loop false 0 0 []
+
+  (* A single transposition within an otherwise exact title. Don't swap
+     spaces, punctuation, digits or half a surrogate pair. *)
+  let transposed text query =
+    let letter u = u >= 97 && u <= 122 in
+    let n = Array.length query in
+    let rec loop i swapped =
+      if i = n then swapped
+      else if query.(i) = text.(i) then loop (i + 1) swapped
+      else not swapped && i + 1 < n && letter query.(i) && letter query.(i + 1)
+           && query.(i) = text.(i + 1) && query.(i + 1) = text.(i)
+           && loop (i + 2) true
+    in
+    Array.length text = n && loop 0 false
+
+  (* Probe only a bounded prefix of each posting list. Counts above the
+     refill ceiling tie; verify all terms on the live block.
+     Short tokens must never be passed as bare MATCH terms. *)
+  let anchors db terms =
+    let frequency term =
+      match exec_rows db
+        ~sql:"select count(*) from (select rowid from blocks_fts where title match ? limit 401)"
+        ~bind:[|Sqlite.Text (fts_phrase_input term)|] with
+      | [[| Sqlite.Integer count |]] -> count
+      | _ -> failwith "Invalid FTS frequency"
+    in
+    match List.filter has_trigram terms with
+    | [] -> None, None
+    | [term] -> Some term, Some term
+    | indexed ->
+        let counts = List.map (fun term -> frequency term, term) indexed |> List.sort compare in
+        (* A misspelled term can have zero postings. It rules out an
+           all-term hit, but the next rarest term still anchors fuzzy. *)
+        Some (snd (List.hd counts)), List.find_map (fun (n, t) -> if n > 0L then Some t else None) counts
+
+  let candidates ~conn db q opts =
+    let graph = Datascript.db conn in
+    let read = Ev.batch_reader graph in
+    let normalize = Fz.search_normalize opts.opt_remove_accents in
+    let query = normalize (Unicode.trim q) in
+    let needle = U16.of_string query in
+    let terms = split_ws query |> distinct_by Fun.id in
+    let term_units = List.map U16.of_string terms in
+    let visible block =
+      not (hidden_entity block)
+      && not (Ev.built_in block && Ev.is_property block
+              && Option.map normalize_title (Ev.title block) <> Some (normalize_title q))
+      && include_search_block ~conn block ~code_class:None ~library_page_search:false
+           ~page_only:false ~dev:opts.opt_dev ~built_in:opts.opt_built_in ~code_only:false
+    in
+    let seen = Hashtbl.create 256 in
+    let remember hit = Hashtbl.replace seen hit.row.id () in
+    let navigation =
+      let prefix = navigation_key opts.opt_remove_accents q in
+      navigation_hits ~accept:visible graph db ~q ~opts
+      |> List.map (fun (exact, matched, canonical, row) ->
+          let tier = if not exact then Phrase else if canonical then Canonical else Alias in
+          make_hit row tier (if canonical then Page_name else Alias_name)
+            (U16.of_string matched) [0, Fz.utf16_length prefix] 0.)
+    in
+    List.iter remember navigation;
+    let rows ?(fts = false) condition pattern size =
+      scoped_row_batches ~fts ?page:opts.opt_page db condition pattern size
+    in
+    (* LIKE folds ASCII only. For short cased Unicode literals, use
+       scalar alternatives in a single GLOB scan, then verify as usual. *)
+    let case_pattern indexed =
+      let units = U16.of_string indexed in
+      let rec loop i acc =
+        if i = Array.length units then String.concat "" (List.rev ("*" :: acc))
+        else
+          let len = if i + 1 < Array.length units && low_surrogate units.(i + 1) then 2 else 1 in
+          let scalar = U16.sub_string units i len in
+          let lower = Unicode.lowercase scalar and upper = Unicode.uppercase scalar in
+          (* A multi-scalar mapping such as ß → SS is not a class
+             alternative: it would consume the refill budget on S. *)
+          let alternative value =
+            (* Capital sigma also lowercases to final sigma in context. *)
+            let final_sigma = units.(i) = 0x03C2 && value = upper in
+            if (not final_sigma && Unicode.lowercase value <> lower)
+               || Array.fold_left (fun n u -> if low_surrogate u then n else n + 1)
+                    0 (U16.of_string value) <> 1 then ""
+            else value
+          in
+          let contextual =
+            if units.(i) = 0x03A3 then U16.to_string [|0x03C2|] else ""
+          in
+          let part =
+            if lower <> upper then "[" ^ scalar ^ alternative lower ^ alternative upper ^ contextual ^ "]"
+            else match scalar with "*" | "?" | "[" -> "[" ^ scalar ^ "]" | _ -> scalar
+          in
+          loop (i + len) (part :: acc)
+      in
+      loop 0 ["*"]
+    in
+    let matching term size =
+      let indexed = sanitize term in
+      if has_trigram indexed then rows ~fts:true "title match ?" (fts_phrase_input indexed) size
+      else if Unicode.uppercase indexed <> String.uppercase_ascii indexed
+              || Unicode.lowercase indexed <> String.lowercase_ascii indexed then
+        rows "title glob ?" (case_pattern indexed) size
+      else rows "title like ? escape '\\'" ("%" ^ like_escape indexed ^ "%") size
+    in
+    (* No postings for a query made entirely of short terms. Bound the
+       fallback's work on misses too, not just its number of results.
+       The existing single-literal LIKE path stays exhaustive on misses. *)
+    let bounded_like pattern size =
+      rows "rowid < (select min(rowid) from blocks) + 8192 and title like ? escape '\\'"
+        pattern size
+    in
+    let verify classify row =
+      let id = bind_text row.(0) in
+      if Hashtbl.mem seen id then None else
+      Option.bind (find_datom graph Avet ~a:"block/uuid" ~v:(Uuid id) ()) (fun d ->
+        Option.bind (read d.e) (fun block ->
+          let page = Ev.is_page block in
+          if not (visible block)
+             || (page && Option.is_some (find_datom graph Avet ~a:"block/alias" ~v:(Ref d.e) ()))
+             || (match opts.opt_page with
+                 | None -> false
+                 | Some p ->
+                     let owner = Option.bind (Ev.ref_node block "block/page") Ev.uuid in
+                     Option.value owner ~default:id <> p)
+          then None else
+          let result = result_of_row ~id ~block ~page:(bind_text row.(1)) () in
+          let field source text =
+            let text = normalize text in
+            classify result source text (U16.of_string text)
+          in
+          (* Never use the concatenated search document as evidence. *)
+          match Option.bind (block_result_title block) (field (if page then Page_name else Body)) with
+          | Some _ as hit -> hit
+          | None when page ->
+              (match List.find_map (fun alias ->
+                   if hidden_entity alias then None else Option.bind (Ev.title alias) (field Alias_name))
+                   (Ev.ref_nodes block "block/alias") with
+               | Some _ as hit -> hit
+               | None when Ev.ref_node block "block/parent" <> None ->
+                   Option.bind (Ev.get_title_with_parents block) (field Context)
+               | None -> None)
+          | None -> None))
+    in
+    (* Keep one extra batch for ranking late hits, refill rejected rows
+       by rowid, and cap work even if every candidate is hidden. *)
+    let pool budget classify stream =
+      let hits = stream |> Seq.take (4 * budget) |> Seq.filter_map (verify classify)
+        |> Seq.take (2 * budget) |> List.of_seq |> List.sort compare_hit |> take budget in
+      List.iter remember hits;
+      hits
+    in
+    let literal row source text units =
+      match locate units needle with
+      | None -> None
+      | Some (0, _) when opts.opt_page = None && (source = Page_name || source = Alias_name) && text <> query ->
+          (* Prefix hits have their own budget, not a second one in FTS. *)
+          None
+      | Some span ->
+          let tier = if text <> query then Phrase else match source with
+            | Body -> Exact_block | Alias_name -> Alias | Page_name -> Canonical | Context -> Phrase in
+          Some (make_hit row tier source units [span] 0.)
+    in
+    let exact = rows "title = ? collate nocase" (sanitize query) 100 |> pool 100 literal in
+    let phrases = matching (Unicode.trim q) 100 |> pool 100 literal in
+    let anchor, fuzzy_anchor =
+      if List.length terms > 1 then anchors db (List.map sanitize terms) else None, None in
+    let all_terms row source _ units =
+      if source <> Body || locate units needle <> None then None else
+        let spans = List.filter_map (locate units) term_units in
+        if List.length spans <> List.length terms then None
+        else Some (make_hit row All_terms source units spans 0.)
+    in
+    let apart =
+      match terms with
+      | first :: _ :: _ ->
+          let stream = match anchor with
+            | None -> bounded_like ("%" ^ like_escape (sanitize first) ^ "%") 100
+            | Some term -> matching term 100
+          in
+          pool 100 all_terms stream
+      | _ -> []
+    in
+    let components =
+      let part = Ns_util.get_last_part query in
+      if part = query || not (has_trigram part) then []
+      else
+        let component = U16.of_string part in
+        let classify row source _ units =
+          Option.map (fun span -> make_hit row Component source units [span] 0.)
+            (locate units component)
+        in
+        matching part 100 |> pool (100 - List.length phrases) classify
+    in
+    let cleaned = Fz.clean_str query in
+    let initials = U16.of_string cleaned in
+    let short = if List.length terms < 2 then [] else List.filter (fun t -> not (has_trigram t)) terms in
+    let indexed_short = List.map sanitize short in
+    let possible row =
+      let title = Unicode.lowercase (bind_text row.(2)) in
+      List.for_all (Ns_util.str_contains title) indexed_short
+    in
+    let fuzzy row source text units =
+      if source = Context || locate units needle <> None
+         || List.exists (fun term -> not (Ns_util.str_contains text term)) short
+      then None else
+        let hit = make_hit row Fuzzy source units in
+        if transposed units needle then Some (hit [0, Array.length units] 0.)
+        else Option.map (fun spans -> hit spans (Fz.score query text)) (fuzzy_spans units initials)
+    in
+    let fuzzy_hits =
+      if is_blank cleaned || has_like_metacharacter query || Array.length initials < 2 then []
+      else
+        let stream = match fuzzy_anchor with
+          | Some first ->
+              let hits = matching first 100 in
+              if short = [] then hits
+              else hits |> Seq.take 400 |> Seq.filter possible
+          | None -> bounded_like (fuzzy_like_pattern (sanitize cleaned)) 40
+        in
+        pool 40 fuzzy stream
+    in
+    List.sort compare_hit (navigation @ exact @ phrases @ components @ apart @ fuzzy_hits)
+end
+
 let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     ~(vector_index : Vector_index.index option) ~(q0 : string) ~(opts : search_opts)
     : search_outcome =
@@ -2367,8 +2681,10 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     in
     let limit = opts.opt_limit in
     let limit_p = Option.value opts.opt_search_limit ~default:limit in
+    let palette = Cmdk.plain opts q0 in
+    let details = Hashtbl.create 32 in
     let navigation =
-      if opts.opt_exact_built_in_properties && not opts.opt_page_only
+      if not palette && opts.opt_exact_built_in_properties && not opts.opt_page_only
          && not node_picker && node_class_ids = None
          && opts.opt_page = None && not opts.opt_code_only && not tag_title then
         Some (navigation_results db_ctx db ~q ~opts)
@@ -2378,6 +2694,11 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
       match node_class_ids with
       | Some class_ids ->
           scoped_node_candidates db_ctx db q class_ids limit tag_title
+      | None when palette ->
+          Cmdk.candidates ~conn db q opts
+          |> List.map (fun (hit : Cmdk.hit) ->
+               Hashtbl.add details hit.row.id hit;
+               hit.row)
       | None ->
           keyword_candidates ?navigation db_ctx db q tag_title limit limit_p opts node_picker
     in
@@ -2393,7 +2714,15 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
         if opts.opt_exact_built_in_properties then Some (normalize_title q0)
         else None
       in
-      combine_results ~vector_results:vector_result ~q ?exact_built_in_title db_ctx candidates
+      if palette then
+        let semantic = match vector_result with
+          | [] -> []
+          | _ ->
+              combine_results ~vector_results:vector_result ~q ?exact_built_in_title db_ctx []
+              |> List.filter (fun r -> not (Hashtbl.mem details r.id))
+        in
+        candidates @ semantic
+      else combine_results ~vector_results:vector_result ~q ?exact_built_in_title db_ctx candidates
     in
     let combined =
       match node_class_ids, vector_result with
@@ -2434,14 +2763,25 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     let alias_ids = Hashtbl.create 4 in
     Option.iter (List.iter (fun (exact, r) ->
         if exact && exact_alias q r then Hashtbl.replace alias_ids r.id ())) navigation;
+    let rich =
+      if palette then pull_search_result_blocks db_ctx (take limit combined)
+      else Hashtbl.create 0
+    in
     let results =
       combined
       |> distinct_by (fun r -> r.id)
       |> List.to_seq
       |> Seq.filter_map (fun r ->
+           let r = match Hashtbl.find_opt rich r.id with
+             | Some block -> {r with block = Some block}
+             | None -> r in
            search_result_to_block_result ~conn ~q ~code_class ~opts r
            |> Option.map (fun row ->
-                if Hashtbl.mem alias_ids r.id then ("navigation-alias?", Bool true) :: row
+                let hit = Hashtbl.find_opt details r.id in
+                let row = match hit with Some h -> Cmdk.metadata h @ row | None -> row in
+                if Hashtbl.mem alias_ids r.id ||
+                   (match hit with Some {tier = Alias; _} -> exact_alias q r | _ -> false)
+                then ("navigation-alias?", Bool true) :: row
                 else row))
       |> Seq.filter (fun block ->
            let uuid = match List.assoc_opt "block/uuid" block with

@@ -3121,6 +3121,7 @@ let reset_view_state () =
      mounting instance's scheduler — a full page view in a fresh fixture
      would mix schedulers in the selection bar's reactive inputs *)
   Popups_state.active := None;
+  Pdf_assets.current_asset_state := None;
   Cmdk_state.latest_vs := None;
   Cmdk_state.latest_t := None;
   Properties_dialog.current_sig := None;

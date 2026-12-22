@@ -1083,7 +1083,7 @@ let current_graph_context_menu st repo ~x ~y : t =
              Graphs_ops.ask_delete repo) [] ])
 
 (* cljs repo/graphs-selector: icon + graph display name + selector chevron *)
-let graphs_selector st (ms : Model.t Signal.signal) : t =
+let graphs_selector ?(inline_indicator = false) st (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let remote_graphs = Graphs_ops.remote_graphs_signal ctx in
   let graph_icon (m : Model.t) graphs =
@@ -1105,6 +1105,10 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
     | Some repo -> Graphs_ops.short_name repo
     | None -> t "graph.switch/select-prompt"
   in
+  let indicator_position =
+    let open Ui_components.Prop in
+    if inline_indicator then [min_width 16; margin_left (-4)]
+    else [position `absolute; inset_right 4.; inset_top 8.] in
   (box ~key:"gsel" ~padding_horizontal:12
     [ row ~key:"gsel-box" ~cross:`center ~main:`space_between
         ~style_class:"cp__graphs-selector"
@@ -1114,7 +1118,7 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
         [ Ui_components.with_props
             (Ui_components.Prop.position `relative
              :: Ui_components.Prop.overflow `hidden
-             :: Ui_components.Prop.padding_right 16
+             :: Ui_components.Prop.padding_right (if inline_indicator then 4 else 16)
              :: Ui_components.Prop.pressed_opacity 0.7
              :: sidebar_row_style ~active:false)
             (sidebar_focus (Ui_components.button ~text:"" ~key:"gsel-a" ~accessibility_identifier:"graph-selector"
@@ -1149,19 +1153,17 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
                                  ~point_size:16 ~style_class:"ui__icon" []) ])
                   ; Ui_components.with_props
                       [ Ui_components.Prop.overflow `hidden
-                      ; Ui_components.Prop.padding_right 16
+                      ; Ui_components.Prop.padding_right (if inline_indicator then 0 else 16)
                       ; Ui_components.Prop.min_width 0 ]
                       (text ~key:"gsel-n"
                           ~white_space:`nowrap ~text_overflow:`ellipsis
-                          ~value:(reactive name_of ms) ~grow:1. [])
+                          ~value:(reactive name_of ms) ~grow:(if inline_indicator then 0. else 1.) [])
                   ; Ui_components.with_props
-                          [ Ui_components.Prop.position `absolute
-                          ; Ui_components.Prop.inset_right 4.
-                          ; Ui_components.Prop.inset_top 8.
-                          ; Ui_components.Prop.width 16
-                          ; Ui_components.Prop.height 16
-                          ; Ui_components.Prop.margin_right 0
-                          ; Ui_components.Prop.opacity 0.4 ]
+                          (Ui_components.Prop.width 16
+                           :: Ui_components.Prop.height 16
+                           :: Ui_components.Prop.margin_right 0
+                           :: Ui_components.Prop.opacity 0.4
+                           :: indicator_position)
                           (icon_ ~size:18 "selector") ]))
         ; if_ ~test:(reactive (fun menu -> menu = "repos") (Signal.value st.Sidebar_state.open_menu))
             (repos_menu st ms)

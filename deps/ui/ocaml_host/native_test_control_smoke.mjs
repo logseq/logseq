@@ -344,6 +344,11 @@ const closeSecondTab = async () => {
 await middleClick(link);
 await until('middle-click on a reference', async () => (await request('state')).page?.title === link.text);
 await closeSecondTab();
+const toggleLeft = async () => {
+  await request('click', {target: {identifier: 'left-menu'}});
+  await request('wait');
+};
+await toggleLeft();
 await request('click', {target: {identifier: 'search-button'}});
 await request('wait');
 await request('type', {text: link.text});
@@ -353,16 +358,17 @@ const blockResult = await until('a matching block in search', async () =>
 await middleClick({cmdkItemKey: blockResult.cmdkItemKey});
 await until('middle-click on a search result', async () => (await request('state')).page?.uuid === saved.uuid);
 await closeSecondTab();
+await toggleLeft();
 await request('click', {target: link, modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl']});
 await until('the reference to open in a tab', async () => (await request('state')).page?.title === link.text);
 const opened = await tabs();
 const [journalTab] = opened;
 assert.equal(opened.length, 2, 'One modified click opens exactly one new tab');
-const [{rect: searchRect}] = await nodes({identifier: 'search-button'});
+const [{rect: forwardRect}] = await nodes({identifier: 'nav-fwd'});
 const [{rect: contentRect}] = await nodes({identifier: 'main-content-container'});
-const searchEnd = searchRect.x + searchRect.width;
-assert.equal(opened[0].rect.x, Math.max(searchEnd, contentRect.x) + 4 * scale,
-  'Workspace tabs start after the search control or docked sidebar');
+const historyEnd = forwardRect.x + forwardRect.width;
+assert.equal(opened[0].rect.x, Math.max(historyEnd, contentRect.x) + 4 * scale,
+  'Workspace tabs start after the history controls or docked sidebar');
 const closeTab = {identifier: opened[1].identifier + '-close'};
 await request('click', {target: {identifier: journalTab.identifier}});
 await until('the original journal tab', async () => !(await request('state')).page && (await nodes(link)).length);
@@ -494,7 +500,7 @@ await until('a shortcut to reveal both journal tabs', async () => (await tabs())
 await request('click', {target: newTab});
 await until('new tab button to create a workspace', async () => (await tabs()).length === 3);
 const threeTabs = await tabs();
-await request('click', {target: {identifier: 'search-button'}});
+await request('key', {key: 'k', modifiers: [tabModifier]});
 await request('wait');
 await request('key', {key: 'w', modifiers: [tabModifier]});
 await until('close only the active tab', async () => (await tabs()).length === 2);
@@ -520,14 +526,13 @@ const checkStrip = async () => {
   const visible = await tabs();
   const [{rect: content}] = await nodes({identifier: 'main-content-container'});
   assert.ok(visible.length > 0 && visible.length < 26);
-  assert.equal(visible[0].rect.x, Math.max(searchEnd, content.x) + 4 * scale);
+  assert.equal(visible[0].rect.x, Math.max(historyEnd, content.x) + 4 * scale);
   assert.ok(visible.every(tab => tab.rect.width > 60 * scale),
     'Crowded journal tabs keep a readable title');
 };
 await request('wait');
 await checkStrip();
-await request('click', {target: {identifier: 'left-menu'}});
-await request('wait');
+await toggleLeft();
 await checkStrip();
 await request('click', {target: moreTabs});
 const firstWorkspace = {identifier: journalTab.identifier.replace('ws-', 'ws-item-')};
