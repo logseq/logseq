@@ -150,6 +150,12 @@ let () =
     let* () = replace "notion-invalid.zip" in
     let* suggested = Pw.input_value env ".form-input" in
     Fest.equal suggested "notion-invalid" Fest.expect;
+    (* A manual name stays manual even when it matches an intermediate file. *)
+    let* () = Pw.fill env ".form-input" "notion" in
+    let* () = replace "notion.zip" in
+    let* () = replace "notion-invalid.zip" in
+    let* after_collision = Pw.input_value env ".form-input" in
+    Fest.equal after_collision "notion" Fest.expect;
     let* () = Pw.fill env ".form-input" "My notes" in
     let* () = replace "notion.zip" in
     let* preserved = Pw.input_value env ".form-input" in

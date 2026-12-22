@@ -915,7 +915,10 @@ let run_files kind files =
       let current = (Dialogs_state.value ()).prompt in
       Ui_services.files_pick_files ~accept:source.accept ~directory:false (function
         | next :: _ when (Dialogs_state.value ()).prompt == current ->
-            let custom_name = if name = Option.value suggested ~default:"" then None else Some name in
+            let custom_name =
+              if Option.is_none custom_name && name = Option.value suggested ~default:""
+              then None else Some name
+            in
             import_file ~restored ?custom_name next run
         | _ -> ())
     in
