@@ -157,6 +157,24 @@
         (p/catch #(is false (str %)))
         (p/finally done))))
 
+(deftest encrypted-journal-read-preserves-stored-title-test
+  (async done
+    (-> (p/let [key (<key)
+                conn (sqlite-export/create-conn)
+                title (<encrypt key "Journal")
+                page-name (<encrypt key "journal")
+                [_ page] (outliner-page/create! conn title
+                                                {:encrypted-title? true :encrypted-name page-name})]
+          (d/transact! conn [(ldb/kv :logseq.kv/db-type "db")
+                             [:db/add [:block/uuid page] :block/tags :logseq.class/Journal]
+                             [:db/add [:block/uuid page] :block/journal-day 20240102]])
+          (p/let [req (js/Request. (str "http://localhost/semantic/pages/" page "?graph-id=graph-1&graph-e2ee=true"))
+                  response (sync/handle-http (self conn) req)
+                  body (.json response)]
+            (is (= title (.-title body)))))
+        (p/catch #(is false (str %)))
+        (p/finally done))))
+
 (deftest encrypted-api-delete-can-truncate-a-referenced-todays-journal-test
   (async done
     (-> (p/let [key (<key)
