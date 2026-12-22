@@ -1096,7 +1096,8 @@ let configured_query ~(page : Model.page) query : t =
                       (match ancestors with
                        | [] | [_] -> acc
                        | _page :: blocks ->
-                           V.Smap.add uuid (List.map Decode.block_of_wire blocks) acc)
+                           let refs = W.get breadcrumb "ref-titles" in
+                           V.Smap.add uuid (Views_table.breadcrumb_blocks ?refs blocks) acc)
                   | None -> acc)
                   parents keys in
                 resume (fun () -> if fresh () then load parents rest)

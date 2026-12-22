@@ -335,7 +335,7 @@ let rewrite_page_refs ?(ranges = source_ranges) title refs =
         ~pat:("[[" ^ name ^ "]]") ~rep:("[[" ^ uuid ^ "]]"))
     title refs
 
-let breadcrumb_titles ~refs ancestors =
+let breadcrumb_display ~refs =
   let titles = match refs with
     | Some (Wire.Map entries) ->
         List.filter_map (function
@@ -371,6 +371,10 @@ let breadcrumb_titles ~refs ancestors =
     in
     expand [] title;
     Buffer.contents out in
+  display
+
+let breadcrumb_titles ~refs ancestors =
+  let display = breadcrumb_display ~refs in
   Wire.elems ancestors |> List.filter_map (fun ancestor ->
     let title = match Wire.map_get_string ancestor "block/title" with
       | Some _ as title -> title
