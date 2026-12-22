@@ -4726,6 +4726,31 @@ let test_handle_local_tx_enqueues_asset_op_for_local_asset_checksum () =
               | _ -> Alcotest.fail "missing :update-asset op")
           | [] -> Alcotest.fail "no asset ops"))
 
+(* Bulk import into a never-synced graph is represented in the initial
+   snapshot, so its tx log rows would only duplicate that snapshot. Once a
+   graph is remote the same import is new remote content and must remain
+   persistable. *)
+let test_handle_local_tx_skips_only_nonremote_import_persistence () =
+  preserve_state (fun () ->
+      let run remote =
+        let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
+        if remote then mark_graph_remote conn;
+        let tx_report =
+          Datascript.with_tx (Datascript.db conn)
+            ~tx_meta:
+              [ "client-id", String "test-client"
+              ; "local-tx?", Bool true
+              ; "outliner-op", Keyword "save-block"
+              ; "logseq.graph-parser.exporter/imported-data?", Bool true ]
+            [ Add (Entity_id child1.id, "block/title", String "imported title") ]
+        in
+        with_datascript_conns conn (Some ops) (fun () ->
+            Sync_apply.handle_local_tx test_repo tx_report;
+            Sync_client_op.get_pending_local_tx_count test_repo)
+      in
+      check "nonremote import is not persisted" (run false = 0);
+      check "remote import is persisted" (run true = 1))
+
 (* cljs process-pending-asset-op! *)
 let process_pending_asset_op (asset_uuid : string) : bool * int * int =
   Sync_client_op.add_asset_ops test_repo
@@ -20496,6 +20521,9 @@ let () =
             "handle-local-tx-enqueues-asset-op-for-local-asset-checksum"
             `Quick
             test_handle_local_tx_enqueues_asset_op_for_local_asset_checksum
+        ; Alcotest.test_case
+            "handle-local-tx-skips-only-nonremote-import-persistence" `Quick
+            test_handle_local_tx_skips_only_nonremote_import_persistence
         ; Alcotest.test_case
             "process-asset-op-drops-update-when-asset-entity-is-missing"
             `Quick
