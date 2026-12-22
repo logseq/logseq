@@ -226,16 +226,17 @@ let short_title title = String.length title <= 160
 (* Only defer rows whose preview can paint their content. Rich rows need
    their actual height in the virtualizer before the next scroll event. *)
 let can_preview_journal = function
-  | P.Block {block; _} ->
-      not (Properties_state.block_needs_area block || block.block_is_query || Render.is_query_block block)
+  | P.Block {block; ancestors; _} ->
+      (* Both ends of a guide need the live threading geometry. *)
+      ancestors = [] && S.children_of block = []
+      && not (Properties_state.block_needs_area block || block.block_is_query || Render.is_query_block block)
       && short_title block.block_title
       && (not (String.contains block.block_title '\n')
           || (block.block_heading = None
               && Option.is_some (Render_inline.plain_text ~allow_newlines:true block.block_title)))
       && media_box block = None
       && Render.title_outer_kind block = Some `inline
-  | Header _ -> false
-  | Footer _ -> false
+  | Header _ | Footer _ -> false
 
 (* Keep the measured gap while painting inline titles without editor controls. *)
 let journal_preview ~library item height =
