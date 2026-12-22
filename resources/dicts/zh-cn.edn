@@ -2195,6 +2195,8 @@
  :view/error "视图错误："
  :view/export-edn "导出 EDN"
  :view/linked-references "已链接的引用"
+ :view/move-left "左移"
+ :view/move-right "右移"
  :view/new "新建"
  :view/new-property "新建属性"
  :view/new-view "新建视图"

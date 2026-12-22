@@ -3513,6 +3513,45 @@ let test_views_db () =
   check "gen_view_uuid differs by feature"
     (u <> Views_db.gen_view_uuid ~owner:"owneruuid" ~feature_type:"x")
 
+(* ---- view tab order ---- *)
+
+let test_view_tab_order () =
+  let module V = Views_state in
+  let view u = Option.get (Views_wire.decode_view_ent (wmap ["block/uuid", Wire.Uuid u])) in
+  let views = List.map view ["a"; "b"; "c"; "d"] in
+  let order = function
+    | Some (vs, placement) -> Some (List.map (fun v -> v.Views_wire.vu) vs, placement)
+    | None -> None in
+  check "Moving a view to the front places its block first on the views page"
+    (order (V.move_view views ~uuid:"c" ~to_index:0) = Some (["c"; "a"; "b"; "d"], V.First));
+  check "Moving a view left places it after the view now on its left"
+    (order (V.move_view views ~uuid:"d" ~to_index:1) = Some (["a"; "d"; "b"; "c"], V.After "a"));
+  check "Moving a view right places it after the view it passed"
+    (order (V.move_view views ~uuid:"a" ~to_index:2) = Some (["b"; "c"; "a"; "d"], V.After "c"));
+  check "Moving a view to the end places it after the last view"
+    (order (V.move_view views ~uuid:"b" ~to_index:3) = Some (["a"; "c"; "d"; "b"], V.After "d"));
+  check "A view already at the index or no longer listed is not moved"
+    (V.move_view views ~uuid:"b" ~to_index:1 = None
+     && V.move_view views ~uuid:"gone" ~to_index:0 = None);
+  check "A move index outside the strip is a programming error"
+    (try ignore (V.move_view views ~uuid:"a" ~to_index:4); false
+     with Invalid_argument _ -> true);
+  (* three 100-wide tabs, 4 apart; the grabbed tab's leading edge decides *)
+  let slots = [| (0., 0., 100., 24.); (104., 0., 100., 24.); (208., 0., 100., 24.) |] in
+  let preview ~source ~delta = Tab_reorder.preview ~gap:4. ~source ~delta slots in
+  let p = preview ~source:2 ~delta:(-150.) in
+  check "Dragging the last tab past a neighbour's middle takes that neighbour's place"
+    (p.Tab_reorder.to_index = 1 && p.offset = -150. && p.shift = 104.);
+  check "Crossed tabs make room by one slot and the grabbed tab follows the pointer"
+    (Tab_reorder.offset 1 (Some p) = 104. && Tab_reorder.offset 0 (Some p) = 0.
+     && Tab_reorder.offset 2 (Some p) = -150. && Tab_reorder.offset 1 None = 0.);
+  check "The grabbed tab is clamped to the strip"
+    ((preview ~source:0 ~delta:(-80.)).offset = 0.
+     && (preview ~source:0 ~delta:900.).offset = 208.
+     && (preview ~source:0 ~delta:900.).to_index = 2);
+  check "A short drag stays in place"
+    ((preview ~source:1 ~delta:20.).to_index = 1)
+
 (* ---- views_state codecs + query ---- *)
 
 let test_sched = Signal.scheduler ()
@@ -6497,6 +6536,7 @@ let () =
   test_views_wire ();
   test_views_db ();
   test_views_state ();
+  test_view_tab_order ();
   test_views_query ();
   test_views_table ();
   test_popups_state ();

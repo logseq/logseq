@@ -187,7 +187,9 @@ module Pointer = struct
     session.serial <- session.serial + 1;
     session.dragged <- false
 
-  let start session ~distance ~x ~y ~label ~move ~drop ~on_cancel =
+  (* [~ghost:false] skips the floating label, for surfaces that move the
+     dragged item itself. *)
+  let start ?(ghost = true) session ~distance ~x ~y ~label ~move ~drop ~on_cancel =
     cancel session;
     reset session;
     let serial = session.serial in
@@ -234,7 +236,7 @@ module Pointer = struct
       on_cancel ()
     in
     let preview (event : Ui_services.ev) =
-      Preview.show ~label ~x:event.x ~y:event.y;
+      if ghost then Preview.show ~label ~x:event.x ~y:event.y;
       move event
     in
     let next_frame () =

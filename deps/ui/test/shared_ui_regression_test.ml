@@ -3137,7 +3137,7 @@ let run_views ~registry ~profile ~finish =
     Views_state.install_ops
       {o_refresh=Views_head.load_ref_filters; o_select_view=(fun _ _ -> ());
        o_reconfigure=(fun _ _ _ -> ());
-       o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ -> ());
+       o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ());
        o_rename_box=(fun _ _ -> Lui_elements.spacer []); o_export=(fun _ -> ());
        o_add_object=(fun ?title:_ _ -> ()); o_title_of_uuid=(fun _ uuid -> uuid);
        o_load_more=(fun _ -> ()); o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
@@ -6986,7 +6986,7 @@ let run_views ~registry ~profile ~finish =
         {o_refresh=(fun _ -> incr refreshes); o_select_view=(fun _ _ -> ());
          o_reconfigure=(fun _ _ _ -> ());
          o_refresh_src=(fun _ _ -> ());
-         o_create_view=(fun _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer []);
+         o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer []);
          o_export=(fun _ -> ()); o_add_object=(fun ?title:_ _ -> ());
          o_title_of_uuid=(fun _ uuid -> uuid); o_load_more=(fun _ -> ());
          o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};

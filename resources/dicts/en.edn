@@ -2203,6 +2203,8 @@
  :view/error "View error:"
  :view/export-edn "Export EDN"
  :view/linked-references "Linked references"
+ :view/move-left "Move left"
+ :view/move-right "Move right"
  :view/new "New"
  :view/new-property "New property"
  :view/new-view "New view"
