@@ -9,6 +9,17 @@ let () =
 
 let check message condition = if not condition then failwith message
 
+let () =
+  let id = "00000000-0000-0000-0000-000000000037" in
+  let repos = ["logseq_db_" ^ id; "logseq_db_logseq_db_work"; "logseq_db_work"] in
+  let uuid_of repo = if repo = "logseq_db_work" then Some id else None in
+  let resolves name = Graphs_ops.resolve_link ~uuid_of repos name = Some "logseq_db_work" in
+  check "Graph UUID beats a matching short name" (resolves id);
+  check "Full graph name beats a matching short name" (resolves "logseq_db_work");
+  check "Short graph names ignore case and surrounding space" (resolves " Work ");
+  check "Repeated graph prefixes remain compatible" (resolves "logseq_db_logseq_db_logseq_db_work")
+
+
 let set_structure_gate_pending pending =
   if pending then
     Editor_state.structure_owner := Some
@@ -3383,6 +3394,10 @@ let test_sdk_graph_context () =
                     Wire.Array [Wire.Map [Wire.kw "block", Wire.Map [Wire.kw "block/uuid", Wire.Uuid id]]]
                 | Some (Wire.Keyword _) -> switch (); Wire.Array [Wire.Nil]
                 | _ -> Wire.Nil)
+           | "thread-api/apply-outliner-ops", Wire.String graph ::
+               Wire.Array [Wire.Array [Wire.Keyword "create-page"; Wire.Array [title; _]]] :: _ ->
+               writes := graph :: !writes;
+               Wire.Map [Wire.kw "result", Wire.Array [title; Wire.Uuid uuid]; Wire.kw "delta", Wire.Map []]
            | "thread-api/apply-outliner-ops", Wire.String graph :: _ ->
                writes := graph :: !writes;
                Wire.Nil

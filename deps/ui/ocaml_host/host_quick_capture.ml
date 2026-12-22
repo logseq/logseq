@@ -22,36 +22,33 @@ let format config ~now ~today ~text ~url =
 
 let append_block repo target ~redirect text =
   let* page = Sdk_util.get_entity_for_repo repo target in
-  let* page =
-    if page <> Wire.Nil then Js.Promise.resolve page
-    else
-      let* _ = Sdk_util.apply_ops_for_repo ~origin:User_edit repo
-          [Ops.create_page target] (Wire.Map []) in
-      Sdk_util.get_entity_for_repo repo target
-  in
-  match Sdk_util.block_uuid_of page with
-  | None -> Js.Promise.reject (Failure "Missing quick capture destination")
-  | Some uuid ->
-      let* last = Sdk_write.sibling_of repo uuid "last-child" in
-      let target = Option.value ~default:uuid last and sibling = Option.is_some last in
-      let* block = Ops.block_map_parsed_source ~origin_repo:repo ~source:false
-          (Ui_services.env_random_uuid ()) text in
-      if Runtime.repo () <> repo then Js.Promise.reject (Failure "Capture graph changed")
-      else
-        let* result = Ops.apply_and_refresh_result
-            [Ops.insert_blocks ~replace_empty_target:sibling [block] target ~sibling] in
-        let inserted = Ops.last_inserted_uuid result in
-        if Runtime.repo () = repo then begin
-          let current = Option.bind (Runtime.model ()).route_page (fun p -> p.page_uuid) in
-          if redirect && current <> Some uuid then begin
-            Option.iter Editor_actions.edit_after_navigation inserted;
-            Runtime.mark_nav ();
-            Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ uuid))
-          end else
-            Option.iter (fun id ->
-              if Option.is_some (Editor_state.find id) then Editor_actions.enter_edit id (-1)) inserted
-        end;
-        Js.Promise.resolve ()
+  let* uuid = match Sdk_util.block_uuid_of page with
+    | Some uuid -> Js.Promise.resolve uuid
+    | None ->
+        let* result = Sdk_util.create_page_for_repo ~origin:User_edit repo target in
+        match result with
+        | Some (uuid, _) -> Js.Promise.resolve uuid
+        | None -> Js.Promise.reject (Failure "Missing quick capture destination") in
+  let* last = Sdk_write.sibling_of repo uuid "last-child" in
+  let target = Option.value ~default:uuid last and sibling = Option.is_some last in
+  let* block = Ops.block_map_parsed_source ~origin_repo:repo ~source:false
+      (Ui_services.env_random_uuid ()) text in
+  if Runtime.repo () <> repo then Js.Promise.reject (Failure "Capture graph changed")
+  else
+    let* result = Ops.apply_and_refresh_result
+        [Ops.insert_blocks ~replace_empty_target:sibling [block] target ~sibling] in
+    let inserted = Ops.last_inserted_uuid result in
+    if Runtime.repo () = repo then begin
+      let current = Option.bind (Runtime.model ()).route_page (fun p -> p.page_uuid) in
+      if redirect && current <> Some uuid then begin
+        Option.iter Editor_actions.edit_after_navigation inserted;
+        Runtime.mark_nav ();
+        Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ uuid))
+      end else
+        Option.iter (fun id ->
+          if Option.is_some (Editor_state.find id) then Editor_actions.enter_edit id (-1)) inserted
+    end;
+    Js.Promise.resolve ()
 
 let capture ~url ~title ~content ~page ~append =
   let model = Runtime.model () in

@@ -11,12 +11,7 @@ let new_window repo page block =
   Js.Promise.resolve ()
 
 let open_graph graph ~page ~block ~force_new =
-  let name = Js.String.toLowerCase graph in
-  let matches repo =
-    Js.String.toLowerCase (Graphs_ops.short_name repo) = name
-    || Js.String.toLowerCase repo = name
-    || (Wire.is_canonical_uuid_string name && Graphs_meta.uuid_of repo = Some name) in
-  match List.find_opt matches (Graphs_ops.repos ()) with
+  match Graphs_ops.resolve_link ~uuid_of:Graphs_meta.uuid_of (Graphs_ops.repos ()) graph with
   | None ->
       Toast.error (I18n.t1 "deeplink/open-graph-error" graph);
       Js.Promise.resolve ()
@@ -54,6 +49,17 @@ let graph_link ~force_new graph page block =
   | Some id when not (Wire.is_canonical_uuid_string id) -> invalid_link ()
   | _ -> open_graph graph ~page ~block ~force_new
 
+let plugin_action action =
+  let rec find parts = function
+    | ("models" | "commands" as group) :: rest when parts <> [] ->
+        let id = String.concat "." (List.rev parts) and key = String.concat "." rest in
+        if id = "" || key = "" then None else Some (id, group, key)
+    | part :: rest -> find (part :: parts) rest
+    | [] -> None in
+  match String.split_on_char '.' action with
+  | "plugin" :: rest -> find [] rest
+  | _ -> None
+
 let handle raw =
   let uri = Uri.of_string raw in
   let param = Uri.get_query_param uri in
@@ -66,8 +72,8 @@ let handle raw =
       Host_quick_capture.capture ~url:(param "url") ~title:(param "title")
         ~content:(param "content") ~page:(param "page") ~append:(param "append" = Some "true")
   | Some "logseq", Some "x-callback-url", "/invokeCommand" ->
-      (match Option.map (String.split_on_char '.') (param "action") with
-       | Some ["plugin"; id; ("models" | "commands" as group); key] when id <> "" && key <> "" ->
+      (match Option.bind (param "action") plugin_action with
+       | Some (id, group, key) ->
            let* () = Native_embed.plugins_ready in
            Plugin_host.invoke_external ~id ~group ~key ~payload:(param "payload");
            Js.Promise.resolve ()

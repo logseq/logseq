@@ -359,6 +359,9 @@ test('Editor.createPage redirect controls navigation', () => withApi(async ({ ap
   const journal = await api('Editor.createPage', '2025-04-23', {}, { journal: true, redirect: false });
   assert.equal(journal.journalDay, 20250423);
   assert.equal((await state()).route, initial);
+  const reused = await api('Editor.createPage', '2025-04-23', {}, { journal: true });
+  assert.equal(reused.uuid, journal.uuid);
+  assert.equal((await state()).route, initial);
 
   async function expectOpen(title, opts) {
     const opened = await api('Editor.createPage', title, {}, opts);
@@ -473,6 +476,15 @@ test('macOS logseq links capture text and open graph destinations', { skip: proc
       (await blocks(today)).some(b => b.title.includes('[Example](https://example.com)')));
     assert.equal((await state()).route, '/');
 
+    await api('Editor.createPage', '2025-04-23', {}, { journal: true, redirect: false });
+    for (const [day, journalTitle] of [['2025-04-23', 'Apr 23rd, 2025'], ['2025-04-24', 'Apr 24th, 2025']]) {
+      capture({ page: day, content: 'Dated capture', append: true });
+      const journal = await waitFor('journal destination', 5000, () =>
+        api('Editor.getPage', journalTitle));
+      await waitFor('captured date', 5000, async () =>
+        (await blocks(journal)).some(b => b.title.includes('Dated capture')));
+    }
+
     const title = 'Inbox 中 + %20';
     await api('App.setCurrentGraphConfigs', {
       'quick-capture-templates': { text: '{text} {url}' },
@@ -503,7 +515,7 @@ test('macOS logseq links capture text and open graph destinations', { skip: proc
     await waitFor('cursor precedes page without append', 5000, async () =>
       (await state()).editing?.text === 'reuse blank\nat cursor');
 
-    open('logseq://graph/Demo?block-id=' + first.uuid);
+    open('logseq://graph/%20Demo%20?block-id=' + first.uuid);
     await waitFor('linked block', 5000, async () => (await state()).route === '/page/' + first.uuid);
     open('logseq://graph/Demo?page=' + encodeURIComponent(title));
     await waitFor('linked page', 5000, async () => (await state()).page?.uuid === page.uuid);
@@ -519,10 +531,10 @@ test('macOS logseq links capture text and open graph destinations', { skip: proc
     const expected = today.title + ' [Movie](' + video + ')';
     await waitFor('plain video link in journal', 5000, async () => (await blocks(today)).at(-1)?.title === expected);
     assert.equal((await state()).page.uuid, page.uuid);
-    const plugin = join(dirname(fixture.socketPath), 'root', 'plugins', 'link-test');
+    const plugin = join(dirname(fixture.socketPath), 'root', 'plugins', 'org.link-test');
     mkdirSync(plugin, { recursive: true });
     writeFileSync(join(plugin, 'manifest.json'), JSON.stringify({
-      id: 'link-test', name: 'Link test', version: '1', main: 'main.mjs',
+      id: 'org.link-test', name: 'Link test', version: '1', main: 'main.mjs',
       capabilities: ['editor-command', 'graph-read', 'graph-write'],
     }));
     writeFileSync(join(plugin, 'main.mjs'), `export async function run(host) {
@@ -530,7 +542,7 @@ test('macOS logseq links capture text and open graph destinations', { skip: proc
         await current.createPage(key + ' ' + payload, { redirect: false });
         return [];
       });
-      await host.registerChrome({ kind: 'command-palette', key: 'clip', label: 'Clip' },
+      await host.registerChrome({ kind: 'command-palette', key: 'clip.receive', label: 'Clip' },
         async (current, { args }) => {
           await current.createPage('command ' + args[0], { redirect: false });
           return [];
@@ -541,9 +553,9 @@ test('macOS logseq links capture text and open graph destinations', { skip: proc
     assert.equal((await blocks(today)).at(-1).title, expected);
     assert.equal((await api('Editor.getBlock', empty.uuid)).title, 'reuse blank\nat cursor');
 
-    for (const [group, prefix] of [['models', 'clip'], ['commands', 'command']]) {
+    for (const [group, prefix] of [['models', 'clip.receive'], ['commands', 'command']]) {
       const payload = '中 + %20';
-      const params = new URLSearchParams({ action: 'plugin.link-test.' + group + '.clip', payload });
+      const params = new URLSearchParams({ action: 'plugin.org.link-test.' + group + '.clip.receive', payload });
       open('logseq://x-callback-url/invokeCommand?' + params);
       await waitFor('plugin ' + group, 5000, () => api('Editor.getPage', prefix + ' ' + payload));
     }
