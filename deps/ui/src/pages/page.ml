@@ -612,6 +612,8 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
           | _ -> Logseq_el.nothing)
         (Runtime.model_signal ())
   in
+  (* The first line is 36pt at 1.5 line spacing, even when the title wraps. *)
+  let first_line_height = 54 in
   let page_icon = Model.page_node_icon page in
   let icon_el = Option.map (Icon_picker.icon_el ~size:38.) page_icon in
   let emoji_page_icon =
@@ -744,12 +746,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                         ^ (if title_collapsed state then " bullet-closed" else "")
                         ^ " bullet-hidden block-control-wrap") collapse)
                     (row ~key:"pt-ctrl" ~cross:`center ~width:24 ~height:24
-                      ~margin_top:(if Ui_services.env_native_block_controls () then 10 else 0)
-                      ~data_attrs:
-                        [ ( "style"
-                          , "position:relative;top:calc((\
-                             var(--ls-page-title-size, 32px) * 1.38 - 24px)\
-                             / 2)" ) ]
+                      ~margin_top:((first_line_height - 24) / 2)
                       [ Ui_parts.pressable
                           ~on_press:(fun _ ->
                             if collapsable || (not (S.is_expanded uuid) && S.is_collapsed uuid)
@@ -797,10 +794,9 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                               | None -> []
                               | Some ic ->
                                   [ Ui_components.with_props
-                                      [ Ui_components.Prop.padding_top 8
-                                      ; Ui_components.Prop.line_height "1" ]
-                                      (row ~key:"pt-icon"
-                                      ~style_class:"ls-page-icon" ~height:46
+                                      [ Ui_components.Prop.line_height "1" ]
+                                      (row ~key:"pt-icon" ~cross:`center
+                                      ~style_class:"ls-page-icon" ~height:first_line_height
                                       [ Ui_components.button ~text:"" ~key:"pt-icbtn"
                                           ~variant:`ghost
                                           ~label:(I18n.t "context-menu/set-icon")
@@ -826,6 +822,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                 [ Ui_components.with_props
                                     [ Ui_components.Prop.font_size
                                         "var(--ls-page-title-size, 32px)"
+                                    ; Ui_components.Prop.line_height "1.5"
                                     ; Ui_components.Prop.font_weight 500 ]
                                     (row ~key:"pt-wrap" ~grow:1. ~gap:4 ~cross:`start
                                        ~foreground:

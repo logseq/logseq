@@ -88,7 +88,7 @@ let property_icon row =
       Lui_elements.row ~key:"pk-i" ~cross:`center ~opacity:0.5
         [ Icons.icon ~size:15. n ]
   | None, None ->
-      Lui_elements.row ~key:"pk-b" ~width:18 ~height:24 ~main:`center ~cross:`center
+      Lui_elements.row ~key:"pk-b" ~width:16 ~height:24 ~main:`center ~cross:`center
         ~style_class:"bullet-container"
         [ Ui_components.block_bullet ~font_size:14. () ]
 
@@ -176,7 +176,7 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
   Lui_elements.mount context ?parent (Lui_elements.row ~gap:4 ~cross:`center ~min_height:(if icon then 28 else 0) ~min_width:0 ~grow:1.
      ~style_class:"property-key-inner"
      [ (if icon then
-          Ui_components.button ~text:"" ~variant:`ghost ~width:18 ~min_width:18
+          Ui_components.button ~text:"" ~variant:`ghost ~width:16 ~min_width:16
             ~height:28 ~padding:0 ~main:`center ~cross:`center
             ~style_class:"property-icon property-m"
             ~accessibility_identifier:icon_anchor_id
@@ -270,7 +270,7 @@ let value_cell ~shared_columns ctx row : t =
     ~accessibility_identifier:id ~data_attrs:["tabindex","-1"; "data-property-nav",id]
     ~transition:Ui_components.block_transition
     ~padding_vertical:0
-    ((if show_panel_bullet row then
+    ((if ctx.class_schema || show_panel_bullet row then
         [ Lui_elements.row ~key:"vpb" ~cross:`center ~shrink:0.
             ~style_class:"property-panel-bullet"
             ~min_height:24 ~opacity:0.6
@@ -496,8 +496,8 @@ let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
   let key_width = Logseq_el.own context (Signal.map (fun labels ->
     let apple = Lui_ui.host context = Lui_protocol.SwiftUIHost in
     let font_family = Settings_state.application_font_family ~apple () in
-    match Platform.text_width ~font_family ~font_size:"var(--ls-page-text-size)" labels with
-    | Some width -> int_of_float (min 360. (Float.ceil (width +. 22.)))
+    match Platform.text_width ~font_family ~font_size:(if ctx.is_page then "1rem" else "var(--ls-page-text-size)") labels with
+    | Some width -> int_of_float (min 360. (Float.ceil (width +. 20.)))
     | None -> 360) labels) in
   column ~gap:0 ~min_width:0 ~corner_radius:6 ~style_class:"properties-panel"
     [ keyed ~source:rows_sig ~key:row_key ~cmp:String.compare
@@ -751,11 +751,14 @@ let new_property_btn ?(hosted_in_dialog = false) (ctx : V.ctx) ~for_class ~owner
             ; db_id = ctx.block_id
             ; is_tag = for_class
             ; title = owner_title })
-          (fun open_ -> Ui_components.button ~variant:`secondary ~size:`sm
+          (fun open_ ->
+            Ui_components.with_props
+              [ Ui_components.Prop.font_size "14px"; Ui_components.Prop.font_weight 500 ]
+            (Ui_components.button ~variant:`secondary ~size:`sm
               ~icon:(`app "plus")
               ~label:(I18n.t "property/add-new")
               ~text:(I18n.t "property/add-new")
-              ~on_press:(fun _ -> open_ ()) []))))
+              ~on_press:(fun _ -> open_ ()) [])))))
     ]
 
 (* ---------- block area ---------- *)
@@ -1039,31 +1042,27 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
 (* ---------- class schema section (tag pages) ---------- *)
 
 let class_section (ctx : V.ctx) ?(hosted_in_dialog = false) ~owner_title (class_rows : W.t list) : t =
-  column ~gap:4 ~margin_top:8
+  let label_inset = 16 + 4 in
+  column ~gap:4 ~margin_top:8 ~cross:`stretch
     [ Ui_components.with_props
-        [ Ui_components.Prop.font_size "0.875rem" ]
-        (column ~gap:2 ~style_class:"property-key"
-        ~min_width:160 ~min_height:28 ~main:`center
-        ~data_attrs:[ ("style", "font-size:15px") ]
-        [ row ~gap:4 ~cross:`center
-            ~style_class:"property-key-inner"
-            [ icon ~name:(`app "letter-p") ~point_size:14 []
-            ; text
-                ~value:(I18n.t "property.built-in/class-properties")
-                ~style_class:"property-k"
-                ~data_attrs:
-                  [ ("style", "display:flex;user-select:none;width:100%")
-                  ]
-                []
-            ]
-        ; text ~value:(I18n.t "class/tag-properties-desc")
-            ~foreground:
-              "var(--ls-secondary-text-color, hsl(var(--muted-foreground)))"
-            ~data_attrs:[ ("style", "margin-left:20px") ] []
-        ])
+        [ Ui_components.Prop.font_size "15px"
+        ; Ui_components.Prop.line_height "1.5"
+        ; Ui_components.Prop.font_weight 400 ]
+        (column ~gap:0 ~cross:`stretch ~min_width:0
+          [ row ~gap:4 ~cross:`center ~min_height:28 ~style_class:"property-key-inner"
+              [ row ~width:16 ~min_width:16 ~main:`center ~cross:`center
+                  ~foreground:"hsl(var(--muted-foreground))"
+                  [ icon ~name:(`app "letter-p") ~point_size:15 [] ]
+              ; text ~value:(I18n.t "property.built-in/class-properties")
+                  ~style_class:"property-k" ~foreground:"var(--ls-primary-text-color)" ~min_width:0 []
+              ]
+          ; text ~value:(I18n.t "class/tag-properties-desc")
+              ~foreground:"hsl(var(--muted-foreground))"
+              ~margin_left:label_inset []
+          ])
     ; column ~gap:4
         [ reorderable_rows_view ctx ~owner_is_tag:true ~owner_title ~drag_list:"class" class_rows
-        ; column ~margin_left:20
+        ; column ~margin_left:label_inset
             [ new_property_btn ctx ~for_class:true ~hosted_in_dialog ~owner_title ]
         ]
     ]
@@ -1125,7 +1124,10 @@ let page_area ~scope (p : Model.page) : t =
             then column ~gap:0 []
             else
               let ctx = page_ctx ~scope p key uuid in
-              column ~key:("parea-" ^ uuid)
+              Ui_components.with_props
+                [ Ui_components.Prop.font_size "1rem"
+                ; Ui_components.Prop.font_weight 400 ]
+              (column ~key:("parea-" ^ uuid)
                 ~accessibility_identifier:uuid
                 ~style_class:"ls-properties-area ls-page-properties"
                 ~margin_top:S.page_panel_margin
@@ -1143,7 +1145,7 @@ let page_area ~scope (p : Model.page) : t =
                    else
                      new_property_btn ctx ~for_class:false
                        ~owner_title:p.Model.page_title)
-                ])
+                ]))
             (Signal.value st))
          (Editor_state.collapse_sig ())))
 

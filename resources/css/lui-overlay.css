@@ -1469,9 +1469,7 @@ select.form-select {
   padding: 0.25rem 0.5rem;
 }
 
-.ui__dropdown-menu-item.del,
-
-.property-key {
+.ui__dropdown-menu-item.del {
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -1829,10 +1827,6 @@ html[data-theme=light] {
   --destructive-foreground: 210 40% 98%;
   --border: 300 1% 92%;
 }
-
-/* cljs .ls-page-icon button: text-muted-foreground 38px glyph offset
-   8px inside a 46px wrap (self-start) — LUI's ghost button rendered
-   near-black, 40px, flush top */
 
 .ls-page-icon .lui-button.ui__button:hover {
   color: hsl(var(--foreground));

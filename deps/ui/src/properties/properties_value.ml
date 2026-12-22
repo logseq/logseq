@@ -684,7 +684,7 @@ let closed_value_popup ~on_dismiss content =
 let value_attrs attrs = ("data-tooltip", "") :: attrs
 let edit_attrs attrs = ("data-table-edit", "true") :: value_attrs attrs
 
-let value_button ?data_attrs ?(table_view = false) ~text ~on_press () : t =
+let value_button ?data_attrs ?(placeholder = false) ?(table_view = false) ~text ~on_press () : t =
   (* an empty value yields text:"" — a button with neither text nor
      accessibility label is rejected by the store and kills the mount
      batch, so keep a label plus the cljs "Empty" placeholder *)
@@ -694,6 +694,9 @@ let value_button ?data_attrs ?(table_view = false) ~text ~on_press () : t =
     if table_view then
       Lui_elements.text ~value:text ~min_width:0 ~white_space:`nowrap
         ~overflow:`hidden ~text_overflow:`ellipsis []
+    else if placeholder then
+      Lui_elements.text ~value:text ~font_size:"1rem" ~line_height:"1.5rem"
+        ~foreground:"hsl(var(--muted-foreground))" []
     else Lui_elements.text ~value:text ~white_space:`pre_wrap []
   in
   Ui_components.with_props
@@ -1042,7 +1045,7 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
                         ~on_press:(fun _ -> press ())
                         [ column ~grow:1.0 ~min_width:0 [ content ] ])
                else if ident = D.description_ident && ctx.class_schema then
-                   value_button ~data_attrs ~text:(I18n.t "property/add-description")
+                   value_button ~placeholder:true ~data_attrs ~text:(I18n.t "property/add-description")
                      ~on_press:(fun _ -> activate ()) ()
                else blank_value_button ~data_attrs ~on_press:(fun _ -> activate ()) ()
              in
@@ -1708,7 +1711,8 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
                 (Render_inline.parse ?self:(D.ref_uuid r) ~display_math_row:`Text_width
                   ~hard_breaks:true title)])
         else if plain then
-          let is_tag = D.row_ident row = Some "block/tags" || class_p in
+          let is_tag = D.row_ident row = Some "block/tags"
+            || (class_p && D.row_ident row <> Some "logseq.property.class/extends") in
           let foreground = if is_tag then Ui_components.tag_link_foreground
             else "var(--lx-accent-11, var(--ls-link-text-color, hsl(var(--primary)/.8)))" in
           let display = (if is_tag then "#" else "") ^ title in

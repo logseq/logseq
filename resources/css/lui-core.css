@@ -1347,19 +1347,6 @@ a.page-title {
   container-type: normal;
 }
 
-.ls-page-properties .property-key,
-.ls-properties-area .property-key {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-}
-
-.property-key {
-  font-size: 15px;
-  min-width: 160px;
-  min-height: 28px;
-}
-
 /* ============================ Breadcrumb ================================= */
 
 .breadcrumb.block-parents {
@@ -1411,17 +1398,6 @@ a.page-title {
     }
   }
 }
-
-.block-main-container.is-page-title-row > .block-control-wrap {
-  --ls-page-title-line-height: 1.38;
-  --ls-block-control-size: 24px;
-  position: relative;
-  top: calc(
-    (var(--ls-page-title-size, 32px) * var(--ls-page-title-line-height) -
-          var(--ls-block-control-size)) / 2
-  );
-}
-
 
 .block-title-wrap {
   width: 100%;
