@@ -257,7 +257,7 @@ let list_with_row ?preview ?(scroll_parent_id = "main-content-container") ?(over
        the MutationObserver/Virtualizer measure path — both are props on
        the logseq-virt row node *)
     match row.v_preview, preview with
-    | Some height, Some paint ->
+    | Some height, Some (paint, _) ->
         Logseq_virt.emit ~role:"row" ~props:[] ~signal_props:[
           "offset", Signal.map (fun r -> FloatValue (r.Logseq_virt.v_start -. !margin)) row_sig ]
           [paint !data.(row.v_index) height]
@@ -280,7 +280,7 @@ let list_with_row ?preview ?(scroll_parent_id = "main-content-container") ?(over
   Outline_viewport_state.after_attachment ctx (fun () ->
     Logseq_virt.attach ctx st margin list_id scroll_parent_id data
       versions key_of overscan estimate_size pin_key pin_sig data_sig
-      ~previews:(Option.is_some preview) ~on_projection_measure ~on_projection_width same_item on_end);
+      ?can_preview:(Option.map snd preview) ~on_projection_measure ~on_projection_width same_item on_end);
   (Logseq_virt.container ~key:("vl-" ^ list_id) ~id:list_id
     ~style_class:list_class ~data_attrs:list_attrs
     [ Logseq_virt.spacer ~key:("vs-" ^ list_id) ~height_s

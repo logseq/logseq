@@ -68,6 +68,7 @@ val query_settings_on_page :
 val query_title_el : block_uuid:string -> title:t option -> t
 val query_title_on_page :
   page_title:string option -> block_uuid:string -> title:t option -> t
+val query_table_height : string -> int option
 val query_view : ?page_title:string -> string -> t
 val view : kind:V.inst_kind -> owner:W.t -> t
 val route_view : virtualize:bool -> kind:V.inst_kind -> owner:W.t -> t

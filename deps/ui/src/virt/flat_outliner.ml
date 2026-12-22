@@ -221,6 +221,22 @@ let row_height = function
            | _ -> estimate)
   | item -> P.estimated_row_height item
 
+let short_title title = String.length title <= 160
+
+(* Only defer rows whose preview can paint their content. Rich rows need
+   their actual height in the virtualizer before the next scroll event. *)
+let can_preview_journal = function
+  | P.Block {block; _} ->
+      not (Properties_state.block_needs_area block || block.block_is_query || Render.is_query_block block)
+      && short_title block.block_title
+      && (not (String.contains block.block_title '\n')
+          || (block.block_heading = None
+              && Option.is_some (Render_inline.plain_text ~allow_newlines:true block.block_title)))
+      && media_box block = None
+      && Render.title_outer_kind block = Some `inline
+  | Header _ -> false
+  | Footer _ -> false
+
 (* Keep the measured gap while painting inline titles without editor controls. *)
 let journal_preview ~library item height =
   let contents = match item with
@@ -236,11 +252,18 @@ let journal_preview ~library item height =
           | Some (width, height) ->
               box ~width ~height ~corner_radius:4 ~background:"hsl(var(--secondary))" []
           | None ->
-              let short = String.length title <= 160 in
-              match if short && b.block_heading = None then Render_inline.plain_text title else None with
-              | Some value ->
+              let short = short_title title in
+              let plain =
+                if short && b.block_heading = None then
+                  Render_inline.plain_text ~allow_newlines:(not Platform.desktop) title
+                else None in
+              match plain with
+              | Some value when Platform.desktop ->
                   text ~font_size:"1rem" ~line_height:"24px"
                     ~line_clamp:1 ~text_overflow:`ellipsis ~overflow:`hidden ~value []
+              | Some value ->
+                  text ~font_size:"1rem" ~line_height:"24px"
+                    ~white_space:`pre_wrap ~overflow:`hidden ~value []
               | None when (short || Str_util.contains title "[[")
                           && not b.block_is_query && Render.title_outer_kind b = Some `inline ->
                   Ui_components.with_props [Ui_components.Prop.pointer_enabled false]
@@ -630,6 +653,24 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
   let estimate_height = function
     | P.Footer section when journals -> Outline_motion.journal_footer_height section
     | row -> row_height row in
+  let journal_height item =
+    let height = estimate_height item in
+    match item with
+    | P.Block {block=({block_uuid=Some uuid; _} as block); scope; _}
+        when Properties_state.block_needs_area block
+             && not (S.effective_collapsed ~scope block) ->
+        let height =
+          if Render.is_query_block block then
+            match Views_view.query_table_height uuid with
+            | Some table -> 32. +. float table
+            | None -> height
+          else height in
+        (match Properties_state.primed_area ("block:" ^ uuid) with
+         | Some area -> height +. float (Properties_state.block_properties_height area)
+         | None -> height)
+    | P.Block {block; _} when String.contains block.block_title '\n' && can_preview_journal item ->
+        4. +. 24. *. float (List.length (String.split_on_char '\n' block.block_title))
+    | _ -> height in
   let list = match state.Outline_viewport_state.native with
   | Some native ->
       (Lui_elements.custom (fun context parent ->
@@ -680,7 +721,9 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
         (fun count ->
           if windowed count then
             Virt_list.rows_sig ~key:P.key ~cmp:String.compare ~mount
-              ?preview:(if journals then Some (journal_preview ~library, state.editing_target) else None)
+              ?preview:(if journals then
+                Some ((journal_preview ~library, can_preview_journal), state.editing_target)
+                else None)
               ?overscan:(if journals then Some 2 else None)
               ?on_projection_measure:
                 (Option.map (fun (_, section_measurements) ->
@@ -695,7 +738,8 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
                      section_measurements.Virt_list.on_width_change width;
                      Option.iter (fun measured -> measured.Virt_list.on_width_change width) body_measurements)
                    measurements)
-              ~estimate_size:estimate_height ~on_end (Lazy.force state.rows)
+              ~estimate_size:(if journals then journal_height else estimate_height)
+              ~on_end (Lazy.force state.rows)
           else eager_rows)
         state.row_count
   in

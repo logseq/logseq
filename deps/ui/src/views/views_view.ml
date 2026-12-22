@@ -1946,7 +1946,13 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
   Outline_viewport_state.after_attachment ctx (fun () ->
           if Ui_effect.alive ctx.Lui_ui.ui_scope && Runtime.repo () = repo then
           (match kind, initial with
-           | V.KQuery _, _ -> refresh inst
+           | V.KQuery _, _ ->
+               (match Outline_viewport_state.fling_completion ctx with
+                | Some settled when not inst.V.virtualize && (V.get inst).V.query_rows <> [] ->
+                    ignore (Signal.own ctx.ui_scope
+                      (Signal.subscribe settled (fun ready ->
+                        if ready && Runtime.repo () = repo then refresh inst)))
+                | _ -> refresh inst)
            | V.KLinkedRefs, Some prepared when prepared.state.V.view_uuid <> "" ->
                Views_head.load_ref_filters inst;
                kick_page_extras inst
@@ -2012,6 +2018,15 @@ let prime_query ?page_title ~sched block_uuid : unit Js.Promise.t =
       in
       ignore (Ui_services.timers_timeout settle 800);
       refresh ~after:settle inst)
+
+let query_table_height block_uuid =
+  Option.bind (Hashtbl.find_opt query_insts (Runtime.repo (), block_uuid, None)) (fun inst ->
+    let s = V.get inst in
+    match s.V.data with
+    | Wr.VFlat {rows=_::_ as rows; _} when s.display_type = "table"
+        && not (V.Sset.mem "qr" s.collapsed_groups) && query_content_key s = `Table ->
+        Some (28 + Views_table.table_height rows)
+    | _ -> None)
 
 let query_view ?page_title block_uuid =
   attached_view ~page_title ~kind:(V.KQuery { block_uuid }) ~owner:(W.Uuid block_uuid)

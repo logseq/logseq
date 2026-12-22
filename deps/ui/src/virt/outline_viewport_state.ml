@@ -44,6 +44,7 @@ type t =
   ; request_scroll : key:string -> int
   ; scroll_target : string Signal.signal
   ; scroll_completed : (int * string) option Signal.state
+  ; mutable fling : bool Signal.state option
   ; row_roots : (int, unit) Hashtbl.t
   ; scroll_targets : (string, unit -> unit) Hashtbl.t
   ; window_target : (string -> bool) option ref
@@ -296,7 +297,7 @@ let create ctx (model : Model.t Signal.signal) =
   {native; native_windowed;
    hovered_guide = Signal.state ctx.Lui_ui.ui_scheduler None;
    model; projection; rows; row_count; editing_target; navigation_target; scroll_token; request_scroll;
-   scroll_target; scroll_completed; row_roots = Hashtbl.create 1;
+   scroll_target; scroll_completed; fling=None; row_roots = Hashtbl.create 1;
    scroll_targets = Hashtbl.create 16;
    window_target = ref None;
    occurrences = Hashtbl.create 32; mounted_editor; alive; cancel_navigation}
@@ -306,6 +307,26 @@ let owner state = Option.map (fun native -> native.owner) state.native
 (* A unique application owns the state even when its route or localized
    shell is reconciled. Region-only hosts use the same entry point. *)
 let applications : (Lui_runtime.application * t) list ref = ref []
+
+(* Each fling has a one-shot completion signal. Rows already mounted
+   when another fling begins must keep their interactive controls. *)
+let application_state ctx =
+  List.find_map (fun (application, state) ->
+    if application == ctx.Lui_ui.ui_application then Some state else None) !applications
+
+let set_fling ctx moving =
+  match application_state ctx with
+  | None -> ()
+  | Some state ->
+      match moving, state.fling with
+      | true, None -> state.fling <- Some (Signal.state ctx.Lui_ui.ui_scheduler false)
+      | false, Some settled ->
+          state.fling <- None;
+          Signal.set settled true
+      | _ -> ()
+
+let fling_completion ctx =
+  Option.bind (application_state ctx) (fun state -> Option.map Signal.value state.fling)
 
 let current_rows (model : Model.t) =
   List.find_map (fun (_, state) ->

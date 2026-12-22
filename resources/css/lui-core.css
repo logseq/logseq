@@ -2402,13 +2402,3 @@ a.tag {
   overflow: hidden;
   pointer-events: none;
 }
-
-@media (prefers-reduced-motion: no-preference) {
-  .ls-virt-list [data-outline-preview] {
-    animation: journal-preview 1.2s ease-in-out infinite alternate;
-  }
-  @keyframes journal-preview {
-    from { opacity: .75; }
-    to { opacity: 1; }
-  }
-}

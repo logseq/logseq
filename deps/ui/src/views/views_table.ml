@@ -1651,6 +1651,32 @@ let table_row_navigation inst ~group_key ~row_uuid ~columns = function
    outline rows use). *)
 let table_row_height = 33
 
+let table_bottom_padding = 38
+let table_height rows = 34 + table_row_height * List.length rows + table_bottom_padding
+
+let row_props =
+  [ Ui_components.Prop.padding_bottom 1
+  ; Ui_components.Prop.shadow "inset 0 -1px 0 hsl(var(--border))" ]
+
+(* Preserve the table shell and geometry while scrolling. Only newly
+   crossed rows defer their focus targets and editor subscriptions. *)
+let preview_row inst columns (uuid, block) =
+  let state = V.get inst in
+  let cell c =
+    let width = column_width state c in
+    let content = match c.V.c_id with
+      | "select" -> []
+      | "block/title" ->
+          [paragraph ~as_:`Span ~truncate:true ~grow:1.
+             (Render_inline.parse ~self:uuid ~table:true (Wr.prop_text (cell_value block c)))]
+      | _ -> [cell_content inst ~row_uuid:uuid ~blk:block c] in
+    Ui_components.with_props (cell_props c)
+      (row ~width ~min_width:width ~cross:`center ~style_class:"ls-table-cell" content) in
+  Ui_components.with_props row_props
+    (row ~height:table_row_height ~min_height:table_row_height ~max_height:table_row_height
+       ~cross:`stretch ~style_class:"ls-table-row ls-block"
+       (List.map cell columns))
+
 let row_el ?(shown = fun _ -> None) ?(reuse = false) ~rows ~group_key inst columns item : t =
  Lui_elements.scoped (fun ctx ->
   let row_uuid, _ = Signal.get item in
@@ -1707,8 +1733,7 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~rows ~group_key inst colum
         (fun sel ->
           "ls-table-row ls-block" ^ if sel then " selected" else "")
         (Ui_components.with_props
-              [ Ui_components.Prop.padding_bottom 1
-              ; Ui_components.Prop.shadow "inset 0 -1px 0 hsl(var(--border))" ]
+              row_props
               (with_row_feedback
                  ~background:(reactive (fun selected -> row_background selected) sel_sig)
                  ~hover_background:
@@ -1948,9 +1973,14 @@ let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
       ~on_end:(fun () -> (V.ops ()).V.o_load_more inst)
       ~render_live ~render:(render_row row_ids))
   else
-    Lui_elements.mount ctx ?parent (keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
-      ~mount:(fun item_sig ->
-        render_row row_ids (Signal.get item_sig))))
+    let live = keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
+      ~mount:(fun item_sig -> render_row row_ids (Signal.get item_sig)) in
+    let body = match inst.V.kind, Outline_viewport_state.fling_completion ctx with
+      | V.KQuery _, Some settled when not inst.V.virtualize ->
+          reactive (fun ready -> if ready then live else
+            column ~min_width:0 (List.map (preview_row inst cols) (Signal.get items_sig))) settled
+      | _ -> live in
+    Lui_elements.mount ctx ?parent body)
 
 let move_column_to_target ~source ~target columns =
   match
@@ -2365,7 +2395,7 @@ let table_el ?(paginate = false) inst (s : V.vstate) : t =
             [ Ui_components.with_props
                 [ Ui_components.Prop.position `relative
                 ; Ui_components.Prop.padding_bottom
-                    (if inst.V.kind = V.KAllPages then 0 else 38) ]
+                    (if inst.V.kind = V.KAllPages then 0 else table_bottom_padding) ]
                 (column
                 [ overlay [ table_header inst cols ]
                 ; (* cljs Virtuoso mounts the rows under

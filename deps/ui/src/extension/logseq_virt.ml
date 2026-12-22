@@ -677,7 +677,7 @@ let attach_table_header ctx list_el scroll_el =
    the first window. The list scope owns cleanup. *)
 let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
     data versions key_of overscan estimate_size pin_key pin_sig data_sig
-    ?(previews = false) ?on_projection_measure ?on_projection_width same_item on_end =
+    ?can_preview ?on_projection_measure ?on_projection_width same_item on_end =
   match get_by_id list_id, get_by_id scroll_parent_id with
   | Some list_el, Some scroll_el ->
       (* The sidebar's inner list owns vertical scrolling. Measure rows,
@@ -769,7 +769,9 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
           | _ -> rows
         in
         let rows =
-          if not previews then rows else begin
+          match can_preview with
+          | None -> rows
+          | Some eligible -> begin
             let open Outline_motion in
             let offset = scroll_top scroll_el in
             if Block_selection.is_down () then motion := Steady
@@ -795,7 +797,8 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
               let budget = ref (if !frame_pending then 0 else mount_limit !motion) in
               let pending = ref false in
               let rows = List.map (fun row ->
-                let fresh = not (Hashtbl.mem mounted row.v_key) in
+                let fresh = not (Hashtbl.mem mounted row.v_key)
+                  && eligible !data.(row.v_index) in
                 if defer_row !motion budget ~fresh then begin
                   pending := true;
                   let height = V.item_size (V.measurements_cache v).(row.v_index) in
@@ -814,6 +817,8 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
             end
           end
         in
+        if Option.is_some can_preview then
+          Outline_viewport_state.set_fling ctx (!motion = Outline_motion.Fling);
         Signal.set st { v_rows = rows; v_total = V.get_total_size v };
         (* scroll-driven republishes must commit inside this task — the
            deferred flush leaves the freshly scrolled viewport empty for
@@ -863,7 +868,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
          Retain estimates only while their source rows are unchanged. *)
       let estimates = ref [||] in
       let update_estimates old items =
-        if previews then
+        if Option.is_some can_preview then
           estimates := Array.mapi (fun i item ->
             if i < Array.length old && item == old.(i) then !estimates.(i)
             else estimate_size i) items
@@ -872,7 +877,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
       let estimate_adaptive i =
         (* Re-estimating skipped days from the last measured row moves the
            entire viewport when a preview becomes an interactive row. *)
-        if previews then !estimates.(i)
+        if Option.is_some can_preview then !estimates.(i)
         else if !measured_avg = 0. then estimate_size i else !measured_avg
       in
       let note_measurement height =
@@ -1015,6 +1020,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
       in
       Signal.on_dispose ctx.ui_scope (fun () ->
           phase:=`Disposed;
+          if Option.is_some can_preview then Outline_viewport_state.set_fling ctx false;
           if !width_measure_timer >= 0 then clear_timeout !width_measure_timer;
           if !measure_timer >= 0 then clear_timeout !measure_timer;
           Hashtbl.remove instances list_id;
