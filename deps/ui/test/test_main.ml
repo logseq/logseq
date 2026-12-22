@@ -3522,8 +3522,8 @@ let test_view_tab_order () =
   let order = function
     | Some (vs, placement) -> Some (List.map (fun v -> v.Views_wire.vu) vs, placement)
     | None -> None in
-  check "Moving a view to the front places its block first on the views page"
-    (order (V.move_view views ~uuid:"c" ~to_index:0) = Some (["c"; "a"; "b"; "d"], V.First));
+  check "Moving a view to the front places its block before the first tab"
+    (order (V.move_view views ~uuid:"c" ~to_index:0) = Some (["c"; "a"; "b"; "d"], V.Before "a"));
   check "Moving a view left places it after the view now on its left"
     (order (V.move_view views ~uuid:"d" ~to_index:1) = Some (["a"; "d"; "b"; "c"], V.After "a"));
   check "Moving a view right places it after the view it passed"

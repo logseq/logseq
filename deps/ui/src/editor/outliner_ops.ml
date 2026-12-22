@@ -368,6 +368,13 @@ let move_blocks uuids target_uuid ~sibling =
     ; Wire.Map [ kw "sibling?" (Wire.Bool sibling) ]
     ]
 
+let move_blocks_before uuids target_uuid =
+  op "move-blocks"
+    [ uuids_list uuids
+    ; Wire.Uuid target_uuid
+    ; Wire.Map [ kw "relative-position" (Wire.String "before") ]
+    ]
+
 (* cljs :bottom? — append as last children of target *)
 let move_blocks_bottom uuids target_uuid =
   op "move-blocks"

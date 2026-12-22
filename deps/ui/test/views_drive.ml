@@ -34,8 +34,6 @@ let collapsed_flags : (string, bool) Hashtbl.t = Hashtbl.create 8
 let collapse_writes : (string * bool) list ref = ref []
 let move_writes : W.t list ref = ref []
 let fail_moves = ref false
-let views_page_uuid = "ee000000-0000-4000-8000-0000000000ee"
-let serve_views_page = ref false
 let mounted_static_rows = ref []
 let mounted_static_scopes = ref []
 
@@ -220,8 +218,6 @@ let slot_value (rk : W.t) : W.t option =
   | W.Array (W.Keyword "view-data" :: W.Uuid vu :: _) ->
       Some (view_data_value vu)
   | W.Array [W.Keyword "block-ref-count"; W.Uuid _] -> Some (W.Int 0)
-  | W.Array [W.Keyword "page-identity"; W.String "$$$views"] when !serve_views_page ->
-      Some (W.Uuid views_page_uuid)
   | W.Array (W.Keyword "query" :: spec :: _) -> Some (query_value spec)
   | _ -> None
 
@@ -1316,20 +1312,18 @@ let view_tab_order (h : (_, _) Shared_scenarios_views.host) ~finish =
     let strip_order () =
       let strip = List.find (fun n -> Shared_scenarios_views.has_tok n "views")
           (M.all_nodes s.S.tree) in
-      List.filter_map (fun wrapper ->
-        List.find_map (fun n ->
-          match M.string_prop n "accessibility-identifier" with
-          | Some id when String.length id > 9 && String.sub id 0 9 = "view-tab-" ->
-              Some (String.sub id (String.length id - 36) 36)
-          | _ -> None) (M.children s.S.tree wrapper.M.id))
+      List.filter_map (fun n ->
+        match M.string_prop n "accessibility-identifier" with
+        | Some id when String.starts_with ~prefix:"view-tab-" id ->
+            Some (String.sub id (String.length id - 36) 36)
+        | _ -> None)
         (M.children s.S.tree strip.M.id) in
     let move uuid index = (V.ops ()).V.o_move_view inst uuid index in
     let sibling args = match args with
       | W.Array [ W.List [ W.Uuid moved ]; W.Uuid target; opts ] ->
-          Some (moved, target, W.get opts "sibling?", W.get opts "top?")
+          Some (moved, target, W.get opts "sibling?", W.get opts "relative-position")
       | _ -> None in
     check "View tabs start in catalog order" (strip_order () = [ a; b; c ]);
-    serve_views_page := true;
     move_writes := [];
     move c 0;
     S.flush s;
@@ -1338,9 +1332,9 @@ let view_tab_order (h : (_, _) Shared_scenarios_views.host) ~finish =
     check "Moving another view keeps the current view selected"
       ((V.get inst).V.view_uuid = a);
     later 30 (fun () ->
-      check "A view moved first goes to the top of the views page"
+      check "A view moved first goes before the first view in its strip"
         (List.map sibling !move_writes
-         = [ Some (c, views_page_uuid, Some (W.Bool false), Some (W.Bool true)) ]);
+         = [ Some (c, a, None, Some (W.String "before")) ]);
       move_writes := [];
       move a 2;
       later 30 (fun () ->
@@ -1370,7 +1364,6 @@ let view_tab_order (h : (_, _) Shared_scenarios_views.host) ~finish =
             check "Renaming a view updates its tab's accessible label"
               (Option.bind (Shared_scenarios_views.find_tab s b)
                  (fun n -> M.string_prop n "accessibility-label") = Some "Renamed");
-            serve_views_page := false;
             Runtime.read_model := previous_model;
             ignore (Lui_app.dispose s.S.app);
             finish ())))))

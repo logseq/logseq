@@ -1690,6 +1690,11 @@ select.form-select {
 /* cljs ls-view-head: count/tabs left, view-actions right on one row
    (flex flex-1 flex-nowrap items-center justify-between gap-1) */
 
+/* Drag the selected tab to reorder. Swiping other tabs scrolls the strip. */
+.ls-view-tab[aria-pressed='true'] {
+  touch-action: pan-y pinch-zoom;
+}
+
 .ls-view-head-left {
   display: flex;
   flex-direction: row;

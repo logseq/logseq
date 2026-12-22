@@ -1424,23 +1424,23 @@ let create_view ~title ~uuid inst ~after =
           | None -> ())
     | None -> ())
 
-(* Reorder a strip. The tabs take the new order at once; the move-blocks
-   write then republishes the catalog in the same order, so the resource
-   refresh changes nothing on screen. Selection is by view uuid, so the
-   current view stays current wherever it moves. A failed write reloads
-   the catalog from the graph, putting the tabs back. *)
+(* Anchor both directions at submission time. Looking up the views page
+   asynchronously would let a later move overtake a move to the front. *)
 let move_view inst uuid to_index =
   match V.move_view (V.get inst).V.views ~uuid ~to_index with
   | None -> ()
   | Some (order, placement) ->
-      let reload () = load_views inst ~on_done:(fun () -> refresh inst) in
+      let current = V.current_context () in
+      let reload () =
+        if current () then load_views inst ~on_done:(fun () -> refresh inst) in
+      let op = match placement with
+        | V.Before target -> Outliner_ops.move_blocks_before [ uuid ] target
+        | V.After target -> Outliner_ops.move_blocks [ uuid ] target ~sibling:true in
       V.update inst (fun s -> { s with V.views = order });
-      match placement with
-      | V.After target -> Db.move_view_block uuid (Db.After_block target) ~on_error:reload
-      | V.First ->
-          views_page_uuid ~on_error:reload (function
-            | Some page -> Db.move_view_block uuid (Db.Top_of page) ~on_error:reload
-            | None -> invalid_arg "Missing views page for an existing view")
+      (let* result = Outliner_ops.apply_result [ op ] in
+       if result = None then reload ();
+       Js.Promise.resolve ())
+      |> Db.catch_quiet ~on_error:reload |> ignore
 
 (* auto-create the default "All" view (cljs create-view! auto-triggered?);
    when the owner or $$$views page cannot be resolved the view settles
