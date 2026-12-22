@@ -6,8 +6,6 @@ name: Windows ARM64 host
 
 on:
   workflow_dispatch:
-  push:
-    branches: [win-arm64-native]
 
 defaults:
   run:
@@ -34,7 +32,7 @@ jobs:
       - name: Install Cygwin
         uses: cygwin/cygwin-install-action@v3
         with:
-          packages: make,rsync,unzip,diffutils,patch,curl,pkgconf
+          packages: make,rsync,unzip,diffutils,patch,curl,pkgconf,zstd
           install-dir: 'D:\cygwin'
 
       - name: Save Cygwin package cache
@@ -61,6 +59,48 @@ jobs:
         with:
           path: D:\opamroot
           key: win-arm64-opam-deps-${{ env.OCAML_VERSION }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh') }}
+
+      - name: Restore opam deps artifact
+        if: steps.opam-deps-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_NAME: win-arm64-opam-deps-${{ env.OCAML_VERSION }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh') }}
+        run: |
+          python3 - "$ARTIFACT_NAME" <<'PY' > /tmp/opam-artifact-id
+          import json
+          import os
+          import sys
+          import urllib.parse
+          import urllib.request
+
+          name = sys.argv[1]
+          query = urllib.parse.urlencode({"name": name, "per_page": 100})
+          url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts?{query}"
+          request = urllib.request.Request(url, headers={
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+              "X-GitHub-Api-Version": "2022-11-28",
+          })
+          with urllib.request.urlopen(request) as response:
+              artifacts = json.load(response).get("artifacts", [])
+          usable = [artifact for artifact in artifacts if not artifact.get("expired")]
+          if not usable:
+              raise SystemExit(f"no unexpired opam deps artifact named {name}")
+          print(usable[0]["id"])
+          PY
+          artifact_id=$(cat /tmp/opam-artifact-id | tr -d '\r')
+          echo "downloading opam deps artifact $artifact_id"
+          curl -fL --retry 3             -H "Authorization: Bearer $GH_TOKEN"             -H "Accept: application/vnd.github+json"             -o /tmp/opamroot-artifact.zip             "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip"
+          rm -rf /tmp/opamroot-artifact
+          mkdir -p /tmp/opamroot-artifact
+          unzip -q /tmp/opamroot-artifact.zip -d /tmp/opamroot-artifact
+          test -f /tmp/opamroot-artifact/opamroot.tar.zst
+          if [ -e /cygdrive/d/opamroot ]; then
+            echo "unexpected existing D:/opamroot after cache miss"
+            exit 1
+          fi
+          tar --use-compress-program='zstd -T0'             -xf /tmp/opamroot-artifact/opamroot.tar.zst -C /cygdrive/d
+          test -x /cygdrive/d/opamroot/arm64/bin/ocamlc.exe
 
       - name: Download opam
         run: |

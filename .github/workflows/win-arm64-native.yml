@@ -7,6 +7,11 @@ name: Windows ARM64 native
 
 on:
   workflow_dispatch:
+    inputs:
+      deps-only:
+        description: Rebuild and publish only the opam dependency toolchain
+        type: boolean
+        default: false
   push:
     branches: [win-arm64-native]
 
@@ -35,7 +40,7 @@ jobs:
       - name: Install Cygwin
         uses: cygwin/cygwin-install-action@v3
         with:
-          packages: make,rsync,unzip,diffutils,patch,curl,pkgconf
+          packages: make,rsync,unzip,diffutils,patch,curl,pkgconf,zstd
           install-dir: 'D:\cygwin'
 
       - name: Save Cygwin package cache
@@ -235,7 +240,28 @@ jobs:
           path: D:\opamroot
           key: win-arm64-opam-deps-${{ env.OCAML_VERSION }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh') }}
 
+      - name: Archive opam deps artifact
+        if: steps.opam-deps-cache.outputs.cache-hit != 'true'
+        run: |
+          archive_dir=$(cygpath -u "$RUNNER_TEMP")
+          rm -f "$archive_dir/opamroot.tar.zst"
+          # GitHub's repository-wide cache quota evicts this large tree too
+          # quickly. Keep the same bootstrapping payload as a short-lived
+          # artifact so the host workflow can recover even after cache eviction.
+          tar --use-compress-program='zstd -T0 -3'             -cf "$archive_dir/opamroot.tar.zst" -C /cygdrive/d opamroot
+          ls -lh "$archive_dir/opamroot.tar.zst"
+
+      - name: Upload opam deps artifact
+        if: steps.opam-deps-cache.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-arm64-opam-deps-${{ env.OCAML_VERSION }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh') }}
+          path: ${{ runner.temp }}/opamroot.tar.zst
+          retention-days: 3
+          compression-level: 0
+
       - name: Build db-worker native
+        if: github.event.inputs['deps-only'] != 'true'
         working-directory: deps/db-worker
         env:
           PKG_CONFIG_PATH: /cygdrive/d/sqlite3-arm64/lib/pkgconfig
@@ -243,6 +269,7 @@ jobs:
           opam exec --switch=arm64 -- dune build 2>&1 | tail -30
 
       - name: Run native test executables
+        if: github.event.inputs['deps-only'] != 'true'
         working-directory: deps/db-worker
         env:
           PKG_CONFIG_PATH: /cygdrive/d/sqlite3-arm64/lib/pkgconfig
@@ -284,6 +311,7 @@ jobs:
           [ -z "$fails" ]
 
       - name: Inspect native artifacts
+        if: github.event.inputs['deps-only'] != 'true'
         working-directory: deps/db-worker
         run: |
           find _build -name "*.exe" 2>/dev/null | head -5 || echo "no exes found"
