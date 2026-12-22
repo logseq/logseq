@@ -1508,13 +1508,18 @@ let await_network task =
   Mutex.unlock mutex;
   match value with Ok value -> value | Error exn -> raise exn
 
-let with_asset_server ?(before_get = fun _ -> ()) f =
+let with_asset_server ?(before_get = fun _ -> ()) ?(status_for = fun _ _ -> 200) f =
   let stored = Hashtbl.create 4 in
   let server =
     Http_server.create (fun req res ->
         let path = Http_server.req_url req in
+        let method_ = Http_server.req_method req in
+        let requested_status = status_for method_ path in
         let status, body =
-          match Http_server.req_method req with
+          match method_ with
+          | _ when requested_status <> 200 ->
+              if method_ <> "GET" then ignore (await (Http_server.read_body_buffer req));
+              requested_status, "denied"
           | "POST" ->
               ignore (await (Http_server.read_body_buffer req));
               200, {|{"mode":"proxy"}|}
@@ -1538,6 +1543,21 @@ let with_asset_server ?(before_get = fun _ -> ()) f =
   Fun.protect
     (fun () -> f (Printf.sprintf "http://127.0.0.1:%d" port) stored)
     ~finally:(fun () -> ignore (await (Http_server.close server)))
+
+let request_count requests method_ path =
+  match Hashtbl.find_opt requests (method_ ^ " " ^ path) with
+  | Some n -> n
+  | None -> 0
+
+let with_counted_asset_server f =
+  let requests = Hashtbl.create 8 in
+  let status = ref 200 in
+  let status_for method_ path =
+    Hashtbl.replace requests (method_ ^ " " ^ path) (request_count requests method_ path + 1);
+    !status
+  in
+  with_asset_server ~status_for (fun base stored ->
+      f base stored requests (fun next -> status := next))
 
 let () =
   with_asset_server (fun base stored ->
@@ -1818,6 +1838,248 @@ let () =
        check "late cancellation cannot clear the current download reservation" (download () == current);
        Db_worker_effect.wakeup finish_new ();
        check "the current download completes after the old download is cancelled" (await current))
+
+let () =
+  with_counted_asset_server (fun base _stored requests set_status ->
+      let repo = "native-asset-auth-cooldown-upload" in
+      let graph_id = fresh_uuid () in
+      let asset_id = fresh_uuid () in
+      let payload = "queued asset bytes" in
+      let checksum = await (Crypto.sha256_hex payload) in
+      let post_path = "/assets/" ^ graph_id ^ "/" ^ asset_id ^ ".png" in
+      let conn = asset_conn ~checksum asset_id in
+      Sync_download.set_graph_sync_metadata conn graph_id false;
+      Worker_state.set_datascript_conn repo conn;
+      let client = { (Sync_state.new_client repo) with graph_id = Some graph_id } in
+      let previous_config = Worker_state.db_sync_config () in
+      set_sync_config base;
+      set_auth_token ~token:"expired-upload-token" ();
+      set_status 401;
+      let enqueue_and_wait () =
+        Sync_assets.enqueue_asset_sync repo client
+          ~enqueue_asset_task:Sync_assets.enqueue_asset_task
+          ~current_client:(fun _ -> Some client)
+          ~broadcast_rtc_state:ignore;
+        await_network !(client.asset_queue)
+      in
+      Fun.protect
+        ~finally:(fun () ->
+          Worker_state.drop_datascript_conn repo;
+          Worker_state.set_db_sync_config previous_config)
+        (fun () -> with_client_ops_db repo (fun _ ->
+             await (Asset_store.write_bytes ~repo ~name:(asset_id ^ ".png") payload);
+             Sync_client_op.add_asset_ops repo
+               [ Wire.Array
+                   [ kw "update-asset"; Wire.Int 1
+                   ; Wire.Map [ kw "block-uuid", Wire.Uuid asset_id ] ] ];
+             enqueue_and_wait ();
+             check "the first 401 upload reaches the asset endpoint"
+               (request_count requests "POST" post_path = 1);
+             check "a 401 upload leaves the queued asset op pending"
+               (Sync_client_op.get_unpushed_asset_ops_count repo = 1);
+             enqueue_and_wait ();
+             check "a repeated asset-sync entry does not retry upload auth during cooldown"
+               (request_count requests "POST" post_path = 1);
+             check "the auth-limited upload op remains pending"
+               (Sync_client_op.get_unpushed_asset_ops_count repo = 1);
+
+             let isolated_repo = "native-asset-auth-cooldown-other-graph" in
+             let isolated_graph = fresh_uuid () in
+             let isolated_asset = fresh_uuid () in
+             let isolated_payload = "other graph bytes" in
+             let isolated_checksum = await (Crypto.sha256_hex isolated_payload) in
+             let isolated_path = "/assets/" ^ isolated_graph ^ "/" ^ isolated_asset ^ ".png" in
+             let isolated_conn = asset_conn ~checksum:isolated_checksum isolated_asset in
+             Sync_download.set_graph_sync_metadata isolated_conn isolated_graph false;
+             Worker_state.set_datascript_conn isolated_repo isolated_conn;
+             let isolated_client = { (Sync_state.new_client isolated_repo) with graph_id = Some isolated_graph } in
+             Fun.protect
+               ~finally:(fun () -> Worker_state.drop_datascript_conn isolated_repo)
+               (fun () -> with_client_ops_db isolated_repo (fun _ ->
+                    await (Asset_store.write_bytes ~repo:isolated_repo ~name:(isolated_asset ^ ".png") isolated_payload);
+                    Sync_client_op.add_asset_ops isolated_repo
+                      [ Wire.Array
+                          [ kw "update-asset"; Wire.Int 1
+                          ; Wire.Map [ kw "block-uuid", Wire.Uuid isolated_asset ] ] ];
+                    Sync_assets.enqueue_asset_sync isolated_repo isolated_client
+                      ~enqueue_asset_task:Sync_assets.enqueue_asset_task
+                      ~current_client:(fun _ -> Some isolated_client)
+                      ~broadcast_rtc_state:ignore;
+                    await_network !(isolated_client.asset_queue);
+                    check "asset auth cooldown is isolated to its graph"
+                      (request_count requests "POST" isolated_path = 1)));
+
+             set_auth_token ~token:"renewed-upload-token" ();
+             set_status 200;
+             enqueue_and_wait ();
+             check "renewed credentials retry asset upload without waiting for cooldown"
+               (request_count requests "POST" post_path = 2);
+             check "the recovered upload completes its pending op"
+               (Sync_client_op.get_unpushed_asset_ops_count repo = 0);
+
+             Sync_client_op.add_asset_ops repo
+               [ Wire.Array
+                   [ kw "remove-asset"; Wire.Int 99
+                   ; Wire.Map [ kw "block-uuid", Wire.Uuid asset_id ] ] ];
+             enqueue_and_wait ();
+             check "remove-asset queue entries complete without an asset HTTP retry"
+               (request_count requests "POST" post_path = 2
+                && Sync_client_op.get_unpushed_asset_ops_count repo = 0);
+
+             let transient_graph = fresh_uuid () in
+             let transient_asset = fresh_uuid () in
+             let transient_payload = "transient bytes" in
+             let transient_checksum = await (Crypto.sha256_hex transient_payload) in
+             let transient_path = "/assets/" ^ transient_graph ^ "/" ^ transient_asset ^ ".png" in
+             ignore
+               (Datascript.transact_conn_string conn
+                  (Printf.sprintf
+                     "[{:block/uuid #uuid \"%s\"
+                        :logseq.property.asset/type \"png\"
+                        :logseq.property.asset/checksum %S}]"
+                     transient_asset transient_checksum));
+             let transient_client = { (Sync_state.new_client repo) with graph_id = Some transient_graph } in
+             await (Asset_store.write_bytes ~repo ~name:(transient_asset ^ ".png") transient_payload);
+             Sync_client_op.add_asset_ops repo
+               [ Wire.Array
+                   [ kw "update-asset"; Wire.Int 100
+                   ; Wire.Map [ kw "block-uuid", Wire.Uuid transient_asset ] ] ];
+             set_status 500;
+             let enqueue_transient () =
+               Sync_assets.enqueue_asset_sync repo transient_client
+                 ~enqueue_asset_task:Sync_assets.enqueue_asset_task
+                 ~current_client:(fun _ -> Some transient_client)
+                 ~broadcast_rtc_state:ignore;
+               await_network !(transient_client.asset_queue)
+             in
+             enqueue_transient ();
+             enqueue_transient ();
+             check "transient asset upload errors are not auth-cooled down"
+               (request_count requests "POST" transient_path = 2))))
+
+let () =
+  with_counted_asset_server (fun base stored requests set_status ->
+      let repo = "native-asset-auth-cooldown-download" in
+      let graph_id = fresh_uuid () in
+      let asset_id = fresh_uuid () in
+      let payload = "remote protected bytes" in
+      let checksum = await (Crypto.sha256_hex payload) in
+      let path = "/assets/" ^ graph_id ^ "/" ^ asset_id ^ ".png" in
+      let conn = asset_conn ~checksum asset_id in
+      Sync_download.set_graph_sync_metadata conn graph_id false;
+      Worker_state.set_datascript_conn repo conn;
+      let client = { (Sync_state.new_client repo) with graph_id = Some graph_id } in
+      let previous_config = Worker_state.db_sync_config () in
+      set_sync_config base;
+      set_auth_token ~token:"expired-download-token" ();
+      set_status 403;
+      Hashtbl.replace stored path payload;
+      let request_and_wait () =
+        Sync_assets.request_asset_download repo asset_id
+          ~current_client:(fun _ -> Some client)
+          ~enqueue_asset_task:Sync_assets.enqueue_asset_task
+          ~broadcast_rtc_state:ignore;
+        try await_network !(client.asset_queue) with _ -> ()
+      in
+      Fun.protect
+        ~finally:(fun () ->
+          Worker_state.drop_datascript_conn repo;
+          Worker_state.set_db_sync_config previous_config)
+        (fun () ->
+           request_and_wait ();
+           check "the first 403 download reaches the asset endpoint"
+             (request_count requests "GET" path = 1);
+           ignore
+             (await_network
+                (Sync_assets.download_remote_assets_if_missing repo graph_id
+                   [ asset_id, "png" ]));
+           check "batch download entry does not retry during auth cooldown"
+             (request_count requests "GET" path = 1);
+           request_and_wait ();
+           check "on-demand download entry does not retry during auth cooldown"
+             (request_count requests "GET" path = 1);
+           check "the auth-limited download leaves no partial local file"
+             (not (await (Asset_store.exists ~repo ~name:(asset_id ^ ".png"))));
+           set_auth_token ~token:"renewed-download-token" ();
+           set_status 200;
+           request_and_wait ();
+           check "renewed credentials retry asset download without waiting for cooldown"
+             (request_count requests "GET" path = 2);
+           check "the recovered download saves the remote bytes"
+             (await (Asset_store.read_bytes ~repo ~name:(asset_id ^ ".png")) = payload)))
+
+let () =
+  with_counted_asset_server (fun base stored requests set_status ->
+      let repo = "native-asset-auth-cooldown-large-title" in
+      let count_method method_ =
+        Hashtbl.fold
+          (fun key n acc ->
+             if String.starts_with ~prefix:method_ key then acc + n else acc)
+          requests 0
+      in
+      let previous_config = Worker_state.db_sync_config () in
+      set_sync_config base;
+      set_auth_token ~token:"expired-title-token" ();
+      set_status 401;
+      let upload_graph = fresh_uuid () in
+      let upload_title () =
+        try
+          ignore
+            (await_network
+               (Sync_large_title.upload_large_title ~repo ~graph_id:upload_graph
+                  ~title:(String.make 4100 'x') ~aes_key:Wire.Nil ~http_base:base
+                  ~auth_headers:(Sync_auth.auth_headers ())));
+          true
+        with _ -> false
+      in
+      Fun.protect
+        ~finally:(fun () -> Worker_state.set_db_sync_config previous_config)
+        (fun () ->
+           check "the first 401 large-title upload reaches the asset endpoint"
+             ((not (upload_title ())) && count_method "PUT" = 1);
+           check "large-title upload does not retry during auth cooldown"
+             ((not (upload_title ())) && count_method "PUT" = 1);
+           set_auth_token ~token:"renewed-title-token" ();
+           set_status 200;
+           check "renewed credentials retry large-title upload without waiting for cooldown"
+             (upload_title () && count_method "PUT" = 2);
+
+           let download_graph = fresh_uuid () in
+           let title_asset = fresh_uuid () in
+           let title_path = "/assets/" ^ download_graph ^ "/" ^ title_asset ^ ".txt" in
+           let title = String.make 4200 'y' in
+           let obj = Sync_large_title.large_title_object_wire title_asset "txt" in
+           Hashtbl.replace stored title_path title;
+           set_auth_token ~token:"expired-title-download-token" ();
+           set_status 403;
+           let download_title () =
+             try
+               await_network
+                 (Sync_large_title.download_large_title ~repo ~graph_id:download_graph
+                    ~obj ~aes_key:Wire.Nil ~http_base:base
+                    ~auth_headers:(Sync_auth.auth_headers ()))
+             with _ -> ""
+           in
+           check "the first 403 large-title download reaches the asset endpoint"
+             (download_title () = "" && request_count requests "GET" title_path = 1);
+           check "large-title download does not retry during auth cooldown"
+             (download_title () = "" && request_count requests "GET" title_path = 1);
+           set_auth_token ~token:"renewed-title-download-token" ();
+           set_status 200;
+           check "renewed credentials retry large-title download without waiting for cooldown"
+             (download_title () = title && request_count requests "GET" title_path = 2)))
+
+let () =
+  let missing = Failure "missing title" in
+  let loaded = ref [] in
+  let download i =
+    if i = 1 then Db_worker_effect.error missing
+    else (loaded := i :: !loaded; Db_worker_effect.pure ())
+  in
+  let error = await_error (Sync_large_title.download_title_batches
+      ~graph_id:(fresh_uuid ()) ~is_current:(fun () -> true) download (List.init 11 succ)) in
+  check "a missing title is reported after later batches load"
+    (error == missing && List.length !loaded = 10 && List.mem 11 !loaded)
 
 (* ---- summary ---- *)
 

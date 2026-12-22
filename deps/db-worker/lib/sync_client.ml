@@ -390,7 +390,7 @@ and connect repo (client : Sync_state.client) (url : string)
   Worker_log.info "db-sync/connect!"
     [ "repo", repo
     ; "token-exists?", string_of_bool (Option.is_some token) ];
-  let token' = token in
+  client.ws_target <- Some (url, token);
   next_connection_generation client;
       let gen = !(client.conn_gen) in
       let is_current () = !(client.conn_gen) = gen in
@@ -402,19 +402,13 @@ and connect repo (client : Sync_state.client) (url : string)
                  set_ws_state client Sync_state.Ws_open;
                  Sync_util.clear_last_sync_error client;
                  Db_worker_effect.async (fun () ->
-                      (match client.ws with
-                       | Some ws ->
-                           send ws
-                             (Wire.Map
-                                [ Wire.keyword "type", Wire.String "hello"
-                                ; Wire.keyword "client", Wire.String repo ])
-                       | None -> Db_worker_effect.pure ())
-                      >>= fun () ->
-                      if is_current () then
-                        Sync_assets.enqueue_asset_sync repo client
-                          ~enqueue_asset_task:Sync_assets.enqueue_asset_task
-                          ~current_client ~broadcast_rtc_state:broadcast_rtc_state_client;
-                      Db_worker_effect.pure ())
+                      match client.ws with
+                      | Some ws ->
+                          send ws
+                            (Wire.Map
+                               [ Wire.keyword "type", Wire.String "hello"
+                               ; Wire.keyword "client", Wire.String repo ])
+                      | None -> Db_worker_effect.pure ())
              | Web_socket.Message data ->
                  touch_last_ws_message client;
                  enqueue_receive_message client (fun () ->
@@ -457,7 +451,7 @@ and connect repo (client : Sync_state.client) (url : string)
             Sync_state.note_journal_request client Hello;
             Db_worker_effect.catch
               (Db_worker_effect.pure () >>= fun () ->
-               !websocket_connect_fn ~url:(Sync_transport.append_token url token') ~on_event
+               !websocket_connect_fn ~url:(Sync_transport.append_token url token) ~on_event
                >>= fun ws ->
                let endpoint = Sync_state.Real_ws ws in
                Sync_state.with_graph_access (fun () ->
@@ -550,6 +544,14 @@ let start repo : unit Db_worker_effect.t =
       in
       (match !start_inflight_target with
        | Some inflight when same_start_target inflight target ->
+           Db_worker_effect.pure ()
+       | _ when (match current with
+           | Some client ->
+               client.repo = repo && client.graph_id = graph_id'
+               && Option.is_some (!(client.reconnect)).timer
+               && client.ws_target =
+                  Some (Sync_transport.format_ws_url base (Option.get graph_id'), Sync_util.auth_token ())
+           | None -> false) ->
            Db_worker_effect.pure ()
        | _ ->
            if active_client_for current repo graph_id' then (

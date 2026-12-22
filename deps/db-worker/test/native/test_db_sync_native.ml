@@ -1888,6 +1888,33 @@ let test_flush_pending_reports_upload_response_timeout () =
               check "no events when ws closed" (!events = []));
           ignore (Sync_apply.mark_pending_txs_false test_repo [ tx_id ])))
 
+let test_start_respects_reconnect_delay () =
+  with_large_upload (fun client _ _ _ ->
+      let repo = test_repo in
+      Worker_state.set_db_sync_config
+        (wire_map [ "ws-url", Wire.String "wss://sync.example.test/sync/%s" ]);
+      Sync_client_op.update_graph_uuid repo (Some "graph-1");
+      client.ws <- None;
+      Sync_state.db_sync_client := Some client;
+      let token = ref "first" in
+      Sync_util.auth_token_fn := (fun () -> Some !token);
+      Sync_auth.id_token_expired_fn := (fun _ -> false);
+      let original = !Sync_client.websocket_connect_fn in
+      let calls = ref 0 in
+      Fun.protect ~finally:(fun () -> Sync_client.websocket_connect_fn := original)
+        (fun () ->
+           Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:_ ->
+               incr calls;
+               Db_worker_effect.error (Failure "handshake rejected"));
+           with_timeout_capture (fun _ _ ->
+               await_unit (Sync_client.start repo);
+               await_unit (Sync_client.start repo);
+               Alcotest.(check int) "Repeat start respects reconnect delay" 1 !calls;
+               token := "renewed";
+               await_unit (Sync_client.start repo);
+               Alcotest.(check int) "New credentials retry immediately" 2 !calls;
+               await_unit (Sync_client.stop ()))))
+
 (* cljs start-active-client-flushes-pending-local-txs-test *)
 let test_start_active_client_flushes_pending_local_txs () =
   with_large_upload (fun client sent tx_id child1 ->
@@ -13758,7 +13785,8 @@ let test_rehydrate_dual_conn_remote_graph () =
       let pending_obj =
         Sync_large_title.large_title_object_wire "title-pending" "txt"
       in
-      with_datascript_conns conn None (fun () ->
+      (* Replaying a shared on-disk journal would change the display fixture. *)
+      with_datascript_conns conn (Some (new_client_ops_db ())) (fun () ->
           let server_conn =
             Option.get (Sync_state.server_conn test_repo)
           in
@@ -20155,6 +20183,7 @@ let () =
         ; Alcotest.test_case
             "start-active-client-flushes-pending-local-txs"
             `Quick test_start_active_client_flushes_pending_local_txs
+        ; Alcotest.test_case "start respects reconnect delay" `Quick test_start_respects_reconnect_delay
         ; Alcotest.test_case
             "receive-queue-failure-updates-last-sync-error"
             `Quick test_receive_queue_failure_updates_last_sync_error

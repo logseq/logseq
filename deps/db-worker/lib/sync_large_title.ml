@@ -98,6 +98,13 @@ let resolve_large_title_item_eid (db : db) ~(e : Wire.t) ~(obj : value)
 let asset_url base graph_id asset_uuid asset_type =
   Printf.sprintf "%s/assets/%s/%s.%s" base graph_id asset_uuid asset_type
 
+let check_asset_access repo graph_id =
+  match Sync_auth.asset_denial_status graph_id with
+  | None -> Db_worker_effect.pure ()
+  | Some status ->
+      Db_worker_effect.error (Sync_util.ex_info "Asset transfer paused"
+        [ Wire.Keyword "repo", Wire.String repo; Wire.Keyword "status", Wire.Int status ])
+
 (* upload-large-title! — PUT text/plain; returns the object map *)
 let upload_large_title ~repo ~graph_id ~title ~(aes_key : Wire.t)
     ~(http_base : string)
@@ -112,6 +119,8 @@ let upload_large_title ~repo ~graph_id ~title ~(aes_key : Wire.t)
       (Wire.Map
          [ Wire.Keyword "repo", Wire.String repo
          ; Wire.Keyword "field", Wire.Keyword "graph-id" ]);
+  check_asset_access repo graph_id >>= fun () ->
+  let credential = Sync_util.auth_token () in
   let asset_uuid = Uuid_gen.uuid () in
   let url = asset_url http_base graph_id asset_uuid large_title_asset_type in
   (match aes_key with
@@ -129,6 +138,7 @@ let upload_large_title ~repo ~graph_id ~title ~(aes_key : Wire.t)
            :: auth_headers
     ; body = Some payload }
   >>= fun (resp : Http.response) ->
+  Sync_auth.note_asset_status graph_id credential resp.status;
   if resp.status >= 200 && resp.status < 300 then
     let object_ref = large_title_object_wire asset_uuid large_title_asset_type in
     let object_ref =
@@ -159,6 +169,8 @@ let download_large_title ~repo ~graph_id ~(obj : Wire.t)
       (Wire.Map
          [ Wire.Keyword "repo", Wire.String repo
          ; Wire.Keyword "field", Wire.Keyword "graph-id" ]);
+  check_asset_access repo graph_id >>= fun () ->
+  let credential = Sync_util.auth_token () in
   let asset_uuid =
     match Wire.get "asset-uuid" obj with
     | Some (Wire.String s) -> s
@@ -185,6 +197,7 @@ let download_large_title ~repo ~graph_id ~(obj : Wire.t)
        Http.send
          { Http.url; method_ = "GET"; headers = auth_headers; body = None }
        >>= fun (resp : Http.response) ->
+       Sync_auth.note_asset_status graph_id credential resp.status;
        if status_failed resp.status then download_failed resp.status
        else Db_worker_effect.pure resp.body
    | _ ->
@@ -195,6 +208,7 @@ let download_large_title ~repo ~graph_id ~(obj : Wire.t)
          ; headers = auth_headers
          ; body = None }
        >>= fun (resp : Http_bytes.response) ->
+       Sync_auth.note_asset_status graph_id credential resp.status;
        if status_failed resp.status then download_failed resp.status
        else
          let payload_str = resp.body in
@@ -230,6 +244,33 @@ let offload_large_titles (tx_data : Wire.t list)
         | _ -> loop (item :: acc) rest)
   in
   loop [] tx_data
+
+(* Do not dispatch an entire graph's titles before the first response. *)
+let download_title_batches ~graph_id ~is_current download items =
+  (* Finish unrelated titles even if one file is missing. *)
+  let attempt item =
+    Db_worker_effect.catch
+      (Db_worker_effect.map (fun () -> None) (download item))
+      (fun error ->
+         if Option.is_some (Sync_auth.asset_denial_status graph_id) then
+           Db_worker_effect.error error
+         else Db_worker_effect.pure (Some error))
+  in
+  let rec loop failure remaining =
+    Sync_state.with_graph_access (fun () ->
+        if remaining = [] || not (is_current ()) then
+          match failure with
+          | None -> Db_worker_effect.pure ()
+          | Some error -> Db_worker_effect.error error
+        else
+          Db_worker_effect.all (List.map attempt (List.take 10 remaining))
+          >>= fun errors ->
+          let failure = match failure with
+            | Some _ -> failure
+            | None -> List.find_map Fun.id errors in
+          loop failure (List.drop 10 remaining))
+  in
+  loop None items
 
 (* rehydrate-large-titles! *)
 let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : string option)
@@ -291,9 +332,7 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
               | _ -> Db_worker_effect.pure k)
            else Db_worker_effect.pure Wire.Nil)
           >>= fun aes_key ->
-          if not (Sync_state.with_graph_access is_current) then Db_worker_effect.pure ()
-          else Db_worker_effect.all
-            (List.map
+          download_title_batches ~graph_id ~is_current
                (fun (e, obj_wire) ->
                   let obj_value = Util.normalize_value (Ds_wire.value_of_transit obj_wire) in
                   (* eids must resolve on the conn the title lands on: a
@@ -371,7 +410,6 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
                             end);
                         Db_worker_effect.pure ())
                items)
-          >>= fun _ -> Db_worker_effect.pure ())
 
 (* offload-large-titles-in-datoms-batch — datoms -> datoms; cljs derives
    offloaded-title-eids from the large-title datoms when not supplied *)

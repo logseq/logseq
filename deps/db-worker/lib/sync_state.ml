@@ -107,6 +107,7 @@ type client =
   ; pending_journal_request : journal_request option ref
   ; upload_request : upload_request option ref
   ; last_sync_error : Wire.t option ref
+  ; mutable ws_target : (string * string option) option
   ; reconnect : reconnect_state ref
   ; stale_kill_timer : Timers.timer option ref
   ; last_ws_message_ts : Time.monotonic_ms ref
@@ -135,6 +136,7 @@ let new_client repo : client =
   ; pending_journal_request = ref None
   ; upload_request = ref None
   ; last_sync_error = ref None
+  ; ws_target = None
   ; reconnect = ref { attempt = 0; timer = None }
   ; stale_kill_timer = ref None
   ; last_ws_message_ts = ref (Time.monotonic_now ())
