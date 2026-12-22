@@ -145,15 +145,6 @@ let graph_session () =
       graph_session_state := None;
       None
 
-let online_collaborators users =
-  let self = user_uuid () in
-  let seen = Hashtbl.create 8 in
-  List.filter
-    (fun (user : Model.rtc_user) ->
-      if Some user.ru_uuid = self || Hashtbl.mem seen user.ru_uuid then false
-      else (Hashtbl.add seen user.ru_uuid (); true))
-    users
-
 module Block_editors = Map.Make (String)
 
 let block_editors = ref None

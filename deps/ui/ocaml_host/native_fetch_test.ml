@@ -1252,7 +1252,7 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
         check "Removing the cloud collision restores the toolbar upload button"
           (upload_button () <> None))))
 
-let test_collaborator_avatar_email_privacy () =
+let test_collaborator_toolbar () =
   Native_embed.with_entry_lock (fun () ->
     let tokens = !Platform.auth_tokens
     and rtc_repo = !Rtc_flows.db_rtc_repo
@@ -1270,37 +1270,61 @@ let test_collaborator_avatar_email_privacy () =
       let email = "alice@example.org" in
       let user : Model.rtc_user =
         {ru_uuid = "alice"; ru_name = "Alice"; ru_email = Some email; ru_editing_block = None} in
+      let self = {user with ru_uuid = "fixture-member"; ru_name = "Ti"; ru_email = None} in
       let rtc : Model.rtc =
         {rtc_lock = true; rtc_graph_uuid = graph_uuid; rtc_ws_state = "open";
          rtc_local_tx = None; rtc_remote_tx = None; rtc_pending_local = 0;
          rtc_failed_local = 0; rtc_pending_asset = 0; rtc_pending_server = 0;
-         rtc_online_users = [user]; rtc_missing_files = []} in
+         rtc_online_users = [self; user]; rtc_missing_files = []} in
       let model = {Model.initial with repo; rtc = Some rtc} in
       let store = Lui_store.create () in
       let backend =
         {Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost;
          apply_batch = (fun batch -> Lui_store.apply_batch store batch; true)} in
       let app = Lui_app.create backend model (fun _ next -> next)
-          (fun _ models _ -> Lui_elements.column [Collaborators.widget models]) in
+          (fun ctx models _ ->
+            let status = Lui_ui.map ctx (fun m -> m.Model.rtc) models in
+            Lui_elements.row [Collaborators.widget models; Rtc_indicator.button (Option.get repo) status]) in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
-        let avatar_has_label label =
+        let avatar_shows_email label =
           List.exists (fun id ->
-            Lui_store.string_prop store id "text" = Some "AL"
-            && Lui_store.string_prop store id "accessibility-label" = Some label)
+            Lui_store.string_prop store id "accessibility-label" = Some label
+            && Dom_ext.get_attribute (Native_embed.ext_shallow_snapshot (Lui_app.runtime app) id)
+                 "data-tooltip" = Some label)
             (Lui_store.preorder store) in
         ignore (Lui_app.start app);
         ignore (Lui_app.flush app);
+        let icons = List.filter (fun id -> Lui_store.kind store id = "icon") (Lui_store.preorder store) in
+        check "Invite and sync both use 20px icons"
+          (List.length icons = 2 && List.for_all (fun id ->
+             Lui_store.int_prop store id "width" = Some 20
+             && Lui_store.int_prop store id "height" = Some 20) icons);
+        check "The sync dot sits on the lower right edge of the cloud"
+          (List.exists (fun id ->
+             Lui_store.int_prop store id "width" = Some 7
+             && Lui_store.int_prop store id "height" = Some 7
+             && Lui_store.float_prop store id "inset-right" = Some 7.
+             && Lui_store.float_prop store id "inset-bottom" = Some 10.)
+             (Lui_store.preorder store));
+        let avatars () = List.filter_map (fun id ->
+          match Lui_store.string_prop store id "text" with
+          | Some ("TI" | "AL" as initials) ->
+              Some (initials, Lui_store.string_prop store (Lui_store.parent_id store id) "background")
+          | _ -> None) (Lui_store.preorder store) in
+        check "Online avatars include the current user in presence order with UUID colors"
+          (avatars () = ["TI", Some "#7ee7e350"; "AL", Some "#dd888850"]);
         check "The collaborator avatar masks email by default"
-          (avatar_has_label "a****@*******.**g");
+          (avatar_shows_email "a****@*******.**g");
         ignore (Lui_app.send app {model with
           graph_config = Wire.Map [Wire.kw "ui/mask-email?", Wire.Bool false]});
         ignore (Lui_app.flush app);
         check "The collaborator avatar follows the graph's email preference"
-          (avatar_has_label email);
-        ignore (Lui_app.send app model);
+          (avatar_shows_email email);
+        ignore (Lui_app.send app {model with rtc = Some {rtc with rtc_online_users = [user]}});
         ignore (Lui_app.flush app);
+        check "The toolbar removes users who leave" (avatars () = ["AL", Some "#dd888850"]);
         check "The mounted avatar masks the email again"
-          (avatar_has_label "a****@*******.**g"))))
+          (avatar_shows_email "a****@*******.**g"))))
 
 let () =
   let owner=Thread.id (Thread.self ()) in
@@ -1395,7 +1419,7 @@ let () =
   test_all_graphs_follows_auth_session ();
   test_all_graphs_refresh_button ();
   test_all_graphs_upload_availability ();
-  test_collaborator_avatar_email_privacy ();
+  test_collaborator_toolbar ();
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
   test_graph_upload_replaces_main_content ();

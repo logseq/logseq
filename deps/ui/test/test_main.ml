@@ -67,6 +67,8 @@ let () =
   check "layout rejects an unmatched surrogate" (Layout_json.parse {|"\ud83d\u0041"|} = None);
   eqs "collaborator initials preserve a ZWJ sequence" {js|👩‍💻|js}
     (Collaborators.initials {js|👩‍💻 Li|js});
+  eqs "collaborator colors match uniqolor for UTF-16 surrogate pairs" "#90e28350"
+    (Collaborators.uuid_color text);
   let prefix = String.make 25 'a' in
   eqs "tab clipping preserves an astral character at the cutoff"
     (prefix ^ {js|😀…|js})
