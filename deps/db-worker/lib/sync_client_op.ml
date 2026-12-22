@@ -633,6 +633,15 @@ let reserve_graph_creation repo ~graph_id { creation_id; base; owner; e2ee; mode
           set_meta db snapshot_publication_key
             (write_transit (Wire.Array fields))))
 
+let discard_retired_creation repo ~graph_id =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          match snapshot_publication repo with
+          | Some { graph_id = target; phase = Creating _ } when target = graph_id ->
+              run db "delete from sync_meta where key = ?" [ text snapshot_publication_key ]
+          | _ -> ()))
+
 let finish_empty_graph_creation repo ~graph_id =
   let db = store repo in
   Sync_journal_store.with_durable_write db (fun () ->

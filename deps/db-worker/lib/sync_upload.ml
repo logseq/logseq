@@ -740,10 +740,18 @@ let resume_graph_creation repo ~base ~graph_id (creation : Sync_client_op.graph_
     (create_remote_graph_aux repo ~graph_e2ee:creation.e2ee
        ~graph_ready_for_use:(creation.mode = Empty_graph) ~reservation:(Some (graph_id, creation)))
     (fun error ->
-       let body = Wire.get "body" (Sync_util.ex_data error) in
-       if Option.bind body (Wire.get "error") = Some (Wire.String "duplicate graph name") then
-         Db_worker_effect.error (remote_graph_already_exists repo (strip_db_version_prefix repo))
-       else Db_worker_effect.error error)
+       let data = Sync_util.ex_data error in
+       match Option.bind (Wire.get "body" data) (Wire.get "error") with
+       | Some (Wire.String "graph reservation retired") when Wire.get "status" data = Some (Wire.Int 410) ->
+           (* Only a new explicit request may create a replacement graph. *)
+           Sync_state.with_graph_access (fun () ->
+               check_graph_creation base creation;
+               if Sync_state.has_client_ops_conn repo && Sync_util.get_graph_id repo = None then
+                 Sync_client_op.discard_retired_creation repo ~graph_id);
+           Db_worker_effect.error error
+       | Some (Wire.String "duplicate graph name") ->
+           Db_worker_effect.error (remote_graph_already_exists repo (strip_db_version_prefix repo))
+       | _ -> Db_worker_effect.error error)
   >>= fun result ->
   match creation.mode with
   | Snapshot -> stage_snapshot repo ~base ~graph_id

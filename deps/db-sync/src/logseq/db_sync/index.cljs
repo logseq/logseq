@@ -471,6 +471,10 @@
          :graph-e2ee? graph-e2ee?
          :graph-ready-for-use? (graph-ready-for-use-sql->bool (aget row "graph_ready_for_use"))}))))
 
+(defn <retired-reservation? [db graph-id]
+  (p/let [rows (common/<d1-all db "select 1 from retired_graph_reservations where graph_id = ?" graph-id)]
+    (boolean (seq (common/get-sql-rows rows)))))
+
 (defn <graph-sync-settings
   [db graph-id]
   (when (string? graph-id)

@@ -150,10 +150,13 @@
                                  (<reserved-graph-id user-id creation-id graph-ready-for-use?)
                                  (str (random-uuid)))
                       graph (index/<create-graph! db graph-id graph-name user-id schema-version
-                                                  graph-e2ee? graph-ready-for-use?)]
-                (if graph
-                  (http/json-response :graphs/create graph)
-                  (http/bad-request "duplicate graph name")))))))
+                                                  graph-e2ee? graph-ready-for-use?)
+                      retired? (when (and creation-id (nil? graph))
+                                 (index/<retired-reservation? db graph-id))]
+                (cond
+                  graph (http/json-response :graphs/create graph)
+                  retired? (http/error-response "graph reservation retired" 410)
+                  :else (http/bad-request "duplicate graph name")))))))
 
       :graphs/access
       (cond

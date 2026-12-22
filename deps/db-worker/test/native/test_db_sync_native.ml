@@ -18325,7 +18325,7 @@ let test_bootstrap_seed_and_intent_commit_together () =
           check "retrying graph creation enqueues exactly one bootstrap transaction"
             (List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 1)))
 
-let test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect () =
+let test_reopen_after_empty_graph_creation_response_was_lost ?(retired=false) ~via_reconnect () =
   preserve_state (fun () ->
       wire_no_e2ee ();
       let source = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
@@ -18345,7 +18345,7 @@ let test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect () =
                (Option.to_list (Option.map (fun id ->
                     wire_map [ "graph-id", Wire.String id
                              ; "graph-name", Wire.String (Sync_upload.strip_db_version_prefix test_repo) ])
-                  !server_id)) ])
+                  (if retired && !requests >= 2 then None else !server_id))) ])
            else begin
              incr requests;
              let request = Json_codec.parse (Option.get body) in
@@ -18360,9 +18360,18 @@ let test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect () =
              | None ->
                  server_id := Some expected_id;
                  Db_worker_effect.error (Failure "Lost empty cloud graph create response")
+             | Some id when retired && !requests = 2 ->
+                 check "retry uses the original reservation" (expected_id = id);
+                 Db_worker_effect.error (Sync_util.ex_info "db-sync request failed"
+                   [ Wire.keyword "status", Wire.Int 410
+                   ; Wire.keyword "body", wire_map [ "error", Wire.String "graph reservation retired" ] ])
              | Some id ->
-                 check "the retry reserves the same identity" (expected_id = id);
-                 Db_worker_effect.pure (wire_map [ "graph-id", Wire.String id; "graph-e2ee?", Wire.Bool false
+                 if retired then begin
+                   check "explicit retry gets a fresh reservation" (expected_id <> id);
+                   server_id := Some expected_id
+                 end;
+                 check "the retry reserves the expected identity" (!server_id = Some expected_id);
+                 Db_worker_effect.pure (wire_map [ "graph-id", Wire.String expected_id; "graph-e2ee?", Wire.Bool false
                                                 ; "graph-ready-for-use?", Wire.Bool true ])
            end);
       let pending = ref [] in
@@ -18380,7 +18389,12 @@ let test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect () =
           reopen (fun sql ops ->
               let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
               with_datascript_conns conn (Some ops) (fun () ->
-                  if via_reconnect then begin
+                  if retired then begin
+                    ignore (await_error (create ()));
+                    check "retirement leaves no active reservation"
+                      (Sync_client_op.snapshot_publication test_repo = None);
+                    ignore (await_task (create ()))
+                  end else if via_reconnect then begin
                     let graph_id = Option.get !server_id in
                     check "RTC resolves the persisted empty graph reservation"
                       (await_task (Sync_client.resolve_start_graph_id test_repo) = !server_id);
@@ -18390,8 +18404,8 @@ let test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect () =
                     check "an explicit create retry confirms the reserved graph"
                       (Wire.get "graph-id" (await_task (create ())) =
                        Option.map (fun id -> Wire.String id) !server_id);
-                  check "the original remote graph is adopted"
-                    (Sync_util.get_graph_id test_repo = !server_id && !requests = 2);
+                  check "the confirmed remote graph is adopted"
+                    (Sync_util.get_graph_id test_repo = !server_id && !requests = (if retired then 3 else 2));
                   let display = Option.get (Worker_state.datascript_conn test_repo) in
                   check "reattachment preserves the queued edit"
                     (Sync_client_op.get_pending_local_tx_ids test_repo () = !pending
@@ -19991,6 +20005,8 @@ let () =
             (test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect:false)
         ; Alcotest.test_case "RTC retries lost empty graph creation before connecting" `Quick
             (test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect:true)
+        ; Alcotest.test_case "explicit retry replaces a retired reservation without losing edits" `Quick
+            (test_reopen_after_empty_graph_creation_response_was_lost ~retired:true ~via_reconnect:false)
         ; Alcotest.test_case "reopen a new cloud graph with its bootstrap still queued" `Quick
             test_reopen_a_new_cloud_graph_with_a_pending_bootstrap
         ; Alcotest.test_case "reopen keeps a plaintext migration out of the confirmed graph" `Quick
