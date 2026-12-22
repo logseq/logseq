@@ -569,11 +569,14 @@ let image_box width height =
 
 let image_backdrop = "hsl(var(--secondary))"
 
+let image_ratio (w, h) = ["style", Printf.sprintf "--image-ratio:%d / %d" w h]
+
 let image_el ~src ~alt ~width ~height =
   let width, height = image_box width height in
   box ~style_class:"asset-container image normalize"
     [ Ui_components.with_props [Ui_components.Prop.image_fit `fit]
         (image ~url:(Platform.media_url src) ~alt ~width ~height
+           ~data_attrs:(image_ratio (width, height))
            ~corner_radius:4 ~background:image_backdrop
            ~loading:`lazy_ ~referrer_policy:`no_referrer []) ]
 
