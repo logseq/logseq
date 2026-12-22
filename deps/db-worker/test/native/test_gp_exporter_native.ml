@@ -1897,16 +1897,28 @@ let test_import_seeded_graph_corpus () =
   in
   Alcotest.(check int) "generated corpus block count imports"
     expected_block_count imported_block_count;
+  let comparison = Graph_corpus_compare.compare_graph db model in
+  if comparison.Graph_corpus_compare.mismatch_count <> 0 then
+    Alcotest.failf "seeded corpus manifest mismatch:
+%s"
+      (Graph_corpus_compare.comparison_summary comparison);
   check_valid "Generated corpus import validates" db
 
 let import_generated_corpus_profile profile seed scale =
   let corpus_config = Graph_corpus.config ~seed ~scale ~profile in
+  let model = Graph_corpus.generate corpus_config in
   let graph_dir = Filename.temp_dir "logseq-generated-corpus-profile-" "" in
   ignore (Graph_corpus.write_graph corpus_config graph_dir);
   let conn = create_conn () in
   Outliner_db_pipeline.add_listener conn;
   ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
   let db = Datascript.db conn in
+  let comparison = Graph_corpus_compare.compare_graph db model in
+  if comparison.Graph_corpus_compare.mismatch_count <> 0 then
+    Alcotest.failf "generated %s corpus manifest mismatch (seed %d):
+%s"
+      (Graph_corpus.profile_to_string profile) seed
+      (Graph_corpus_compare.comparison_summary comparison);
   check_valid
     (Printf.sprintf "generated %s corpus imports cleanly"
        (Graph_corpus.profile_to_string profile))
@@ -1919,6 +1931,84 @@ let test_import_feature_profile_graph_corpora () =
     ; Graph_corpus.Unicode, 8, 10
     ; Graph_corpus.Org, 42, 10
     ; Graph_corpus.Legacy, 10, 10 ]
+
+let corpus_matrix_cases =
+  [ Graph_corpus.Basic, 1, 8
+  ; Graph_corpus.Basic, 42, 12
+  ; Graph_corpus.Basic, 9, 8
+  ; Graph_corpus.Rich, 7, 10
+  ; Graph_corpus.Rich, 11, 8
+  ; Graph_corpus.Rich, 23, 8
+  ; Graph_corpus.Unicode, 8, 10
+  ; Graph_corpus.Unicode, 18, 10
+  ; Graph_corpus.Unicode, 31, 8
+  ; Graph_corpus.Org, 42, 10
+  ; Graph_corpus.Org, 5, 8
+  ; Graph_corpus.Org, 17, 8
+  ; Graph_corpus.Legacy, 10, 10
+  ; Graph_corpus.Legacy, 3, 8
+  ; Graph_corpus.Legacy, 7, 8
+  ; Graph_corpus.Malformed, 13, 8
+  ; Graph_corpus.Malformed, 21, 8
+  ; Graph_corpus.Malformed, 33, 8
+  ; Graph_corpus.Stress, 2, 8
+  ; Graph_corpus.Stress, 17, 8
+  ; Graph_corpus.Stress, 5, 8 ]
+
+let test_import_graph_corpus_matrix () =
+  let always_on, integration_only =
+    match corpus_matrix_cases with
+    | first :: second :: rest -> [ first; second ], rest
+    | _ -> corpus_matrix_cases, []
+  in
+  List.iter
+    (fun (profile, seed, scale) -> import_generated_corpus_profile profile seed scale)
+    always_on;
+  if integration_tests_enabled () then
+    List.iter
+      (fun (profile, seed, scale) -> import_generated_corpus_profile profile seed scale)
+      integration_only
+
+let snapshot_difference_prefix a b =
+  let len = min (String.length a) (String.length b) in
+  let rec loop i =
+    if i < len && a.[i] = b.[i] then loop (i + 1) else i
+  in
+  let i = loop 0 in
+  let excerpt s =
+    let start = max 0 (i - 80) in
+    if start >= String.length s then "<end>"
+    else String.sub s start (min 240 (String.length s - start))
+  in
+  Printf.sprintf "first difference at byte %d
+first:
+%s
+second:
+%s" i
+    (excerpt a) (excerpt b)
+
+let test_import_graph_corpus_repeat () =
+  List.iter
+    (fun (profile, seed, scale) ->
+      let corpus_config = Graph_corpus.config ~seed ~scale ~profile in
+      let graph_dir = Filename.temp_dir "logseq-generated-corpus-repeat-" "" in
+      ignore (Graph_corpus.write_graph corpus_config graph_dir);
+      let import_once () =
+        let conn = create_conn () in
+        Outliner_db_pipeline.add_listener conn;
+        ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+        Graph_corpus_compare.snapshot (Datascript.db conn)
+      in
+      let first = import_once () in
+      let second = import_once () in
+      if first <> second then
+        Alcotest.failf "repeat import mismatch for %s seed %d:
+%s"
+          (Graph_corpus.profile_to_string profile) seed
+          (snapshot_difference_prefix first second))
+    [ Graph_corpus.Basic, 1, 8
+    ; Graph_corpus.Rich, 7, 10
+    ; Graph_corpus.Unicode, 8, 10 ]
 
 let test_export_doc_files_propagates_missing_block_ref_cleanup_report () =
   let missing_uuid = "55555555-5555-5555-5555-555555555555" in
@@ -5424,6 +5514,8 @@ let cases : unit Alcotest.test_case list =
       test_import_generated_markdown_file_graph_fuzz;
     tc "import-seeded-graph-corpus" test_import_seeded_graph_corpus;
     tc "import-feature-profile-graph-corpora" test_import_feature_profile_graph_corpora;
+    tc "import-graph-corpus-matrix" test_import_graph_corpus_matrix;
+    tc "import-graph-corpus-repeat" test_import_graph_corpus_repeat;
     tc "export-doc-files-propagates-missing-block-ref-cleanup-report"
       test_export_doc_files_propagates_missing_block_ref_cleanup_report;
     tc "export-doc-files-continues-after-export-file-failure"
