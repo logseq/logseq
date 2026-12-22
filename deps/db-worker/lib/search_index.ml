@@ -2588,6 +2588,17 @@ module Cmdk = struct
           pool 100 all_terms stream
       | _ -> []
     in
+    let components =
+      let part = Ns_util.get_last_part query in
+      if part = query || not (has_trigram part) then []
+      else
+        let component = U16.of_string part in
+        let classify row _ _ units =
+          Option.map (fun span -> make_hit row Phrase Context units [span] 0.)
+            (locate units component)
+        in
+        matching part 100 |> pool (100 - List.length phrases) classify
+    in
     let cleaned = Fz.clean_str query in
     let initials = U16.of_string cleaned in
     let short = if List.length terms < 2 then [] else List.filter (fun t -> not (has_trigram t)) terms in
@@ -2616,7 +2627,7 @@ module Cmdk = struct
         in
         pool 40 fuzzy stream
     in
-    List.sort compare_hit (navigation @ exact @ phrases @ apart @ fuzzy_hits)
+    List.sort compare_hit (navigation @ exact @ phrases @ components @ apart @ fuzzy_hits)
 end
 
 let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
