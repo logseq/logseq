@@ -201,6 +201,19 @@ let entries s : zip_entry list =
       in
       loop cd []
 
+let checked_entries archive =
+  let offset = eocd_off archive in
+  if offset < 0 || rd_u16 archive (offset + 4) <> 0 || rd_u16 archive (offset + 6) <> 0 ||
+     rd_u16 archive (offset + 8) <> rd_u16 archive (offset + 10) ||
+     rd_i32 archive (offset + 16) < 0 ||
+     rd_i32 archive (offset + 12) <> offset - rd_i32 archive (offset + 16) ||
+     offset + 22 + rd_u16 archive (offset + 20) <> String.length archive
+  then invalid_arg "Invalid or unsupported ZIP directory";
+  let items = entries archive in
+  if List.length items <> rd_u16 archive (offset + 10)
+  then invalid_arg "Incomplete ZIP directory";
+  items
+
 (* compressed payload of an entry — seek its local header and skip the
    name/extra fields, then take e_csize bytes *)
 let raw_data s (e : zip_entry) : string option =

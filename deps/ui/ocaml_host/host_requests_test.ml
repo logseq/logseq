@@ -14093,6 +14093,10 @@ let () = with_test_entry (fun () ->
     print_endline "native export dialog typography, theme and close geometry: OK"))
 
 
+let () =
+  check "Native Notion CSV preserves Unicode and multiline fields"
+    (Notion_csv.to_markdown "Name,Notes\r\n中,\"😀x\r\nnext\"" = "- 中\n\t- Notes: 😀x\n\t  next\n")
+
 let () = with_test_entry (fun () ->
   let data = Roam_import.parse ~builtins:[] {|[{"title":"Page","children":[{"string":"\u4e2d\ud83d\ude00x"}]}]|} in
   let first x k = List.hd (Wire.elems (Option.get (Wire.get x k))) in
@@ -14166,6 +14170,8 @@ let () = with_test_entry (fun () ->
         let open Yojson.Safe.Util in
         expect "Only the graph-folder choice requests a directory"
           (member "directory" payload=(`Bool (name="import-file-graph")));
+        if name="import-notion" then
+          expect "Notion picker must filter by export format" (member "accept" payload=`String ".zip");
         if name="import-roam" then
           expect "Roam Research picker must filter by export format" (member "accept" payload=`String ".json");
         if name="import-workflowy" then

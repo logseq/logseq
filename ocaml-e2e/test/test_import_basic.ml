@@ -121,6 +121,110 @@ let () =
     imported_favorites env)
 
 let () =
+  Fest.Promise.test "import-notion-validates-and-persists" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let graph () = Api.ls_api_call env "app.getCurrentGraph" [||] in
+    let* original = graph () in
+    let* () = open_import env in
+    let* () = E2e_assert.have_count env "#import-notion" 1 in
+    let* choice_count = Pw.count env "#import-choices button" in
+    let pick file =
+      let path = Node.Path.join2 (process_cwd Node.Process.process) ("resources/" ^ file) in
+      let* () = choose_file env "import-notion" path in
+      Pw.wait_for env ".ls-prompt-headline"
+    in
+    let* () = pick "notion.zip" in
+    let* suggested = Pw.input_value env ".form-input" in
+    Fest.equal suggested "notion" Fest.expect;
+    let* () = Pw.click_l (Pw.get_by_role env ~name:"Cancel" "button") in
+    let* _ = E2e_assert.is_hidden env ".ls-dialog-prompt" in
+    (* Hold the first ZIP read until the user cancels. *)
+    let* _ = Pw.eval_js env
+      {|(() => {
+        const read = File.prototype.arrayBuffer;
+        File.prototype.arrayBuffer = function () {
+          if (this.name !== 'notion.zip') return read.call(this);
+          delete File.prototype.arrayBuffer;
+          return new Promise(resolve => { window.resumeZip = () => resolve(read.call(this)); });
+        };
+      })()|} in
+    let* () = pick "notion.zip" in
+    let* () = submit_import env in
+    let* _ = Playwright.wait_for_function (Env.page env) "typeof window.resumeZip === 'function'" in
+    let* () = E2e_assert.have_count env "#import-choices button:disabled" choice_count in
+    let* () = Pw.click env "#import-active button" in
+    let* () = E2e_assert.have_count env "#import-active button:disabled" 1 in
+    let* _ = Pw.eval_js env "window.resumeZip(); delete window.resumeZip" in
+    let* _ = E2e_assert.is_hidden env "#import-active" in
+    let* _ = E2e_assert.is_hidden env ".ls-dialog-prompt" in
+    let* () = E2e_assert.have_count env "#import-choices button:enabled" choice_count in
+    let* current = graph () in
+    Fest.deep_equal current original Fest.expect;
+    let* () = pick "notion-invalid.zip" in
+    let invalid = "bad-notion-" ^ Js.String.make (Js.Date.now ()) in
+    let* () = Pw.fill env ".form-input" invalid in
+    let* () = submit_import env in
+    let* () = E2e_assert.is_visible_l (Util.get_by_text env "Choose a Notion ZIP exported as Markdown & CSV." true) in
+    let* current = graph () in
+    Fest.deep_equal current original Fest.expect;
+    let* () = Graph.goto_all_graphs env in
+    let* _ = E2e_assert.is_hidden_l
+        (Ls_locator.filter env ~has_text:invalid "#main-content-container") in
+    let* () = open_import env in
+    let* () = pick "notion.zip" in
+    let name = "notion-" ^ Js.String.make (Js.Date.now ()) in
+    let* () = Pw.fill env ".form-input" name in
+    let* () = submit_import env in
+    let* () = E2e_assert.is_visible_l ~timeout:60000. (Util.get_by_text env "Import finished!" true) in
+    let rec wait_for_graph attempts =
+      let* current = graph () in
+      if Api.get_string current "name" = Some ("logseq_db_" ^ name) then Js.Promise.resolve ()
+      else if attempts = 0 then failwith ("Imported graph did not open: " ^ name)
+      else
+        let* () = Pw.wait_timeout env 100. in
+        wait_for_graph (attempts - 1)
+    in
+    let* () = wait_for_graph 300 in
+    let verify () =
+      let* current = graph () in
+      Fest.equal (Api.get_string current "name") (Some ("logseq_db_" ^ name)) Fest.expect;
+      let tree title = Api.ls_api_call env "editor.getPageBlocksTree" [| Api.str title |] in
+      let* planning = tree "Planning" in
+      let content block = Option.get (Api.get_string block "content") in
+      let children block = Option.get (Api.get_list block "children") in
+      let* contacts = tree "Contacts" in
+      let* roadmap = tree "Roadmap 1.2" in
+      Fest.equal (Array.length planning) 5 Fest.expect;
+      Fest.equal (content planning.(1)) {js|Launch 中😀|js} Fest.expect;
+      Fest.deep_equal (Array.map content (children planning.(1))) [|"Set the date"|] Fest.expect;
+      Fest.equal (content planning.(2)) "[[Roadmap 1.2]]" Fest.expect;
+      Fest.equal (content roadmap.(1)) "Milestones" Fest.expect;
+      let refs = Option.get (Api.get_list planning.(3) "refs") in
+      Fest.equal (Api.get_string refs.(0) ":logseq.property.asset/type") (Some "png") Fest.expect;
+      let files = Option.get (Api.get_list planning.(4) "refs") in
+      Fest.equal (Api.get_string files.(0) ":logseq.property.asset/type") (Some "csv") Fest.expect;
+      let* first = tree {js|Équipe|js} in
+      let* second = tree {js|équipe (2)|js} in
+      let* ideas = tree "Ideas" in
+      Fest.deep_equal (Array.map content first) [|"First"|] Fest.expect;
+      Fest.deep_equal (Array.map content second) [|"Second"|] Fest.expect;
+      Fest.deep_equal (Array.map content ideas) [|"Name";"Date"|] Fest.expect;
+      Fest.equal (content contacts.(0)) "Ada" Fest.expect;
+      Fest.deep_equal (Array.map content (children contacts.(0)))
+        [|"Office: London, UK"; "Notes: Uses \"quotes\"\nSecond line"|] Fest.expect;
+      Fixtures.validate_graph env
+    in
+    let* () = verify () in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* () = verify () in
+    let* _ = Pw.eval_js env
+        {|location.hash = '#/page/Planning' + (location.hash.match(/\?.*/)?.[0] || '')|} in
+    let* _ = Playwright.wait_for_function (Env.page env)
+        {|document.querySelector('.asset-container img')?.naturalWidth === 512|} in
+    Js.Promise.resolve ())
+
+let () =
   Fest.Promise.test "import-roam-validates-and-persists" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in

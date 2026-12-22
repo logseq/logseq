@@ -325,6 +325,14 @@
 (rule
  (copy ../src/graphs/asset_progress.mli asset_progress.mli))
 (rule
+ (copy ../src/graphs/notion_import.ml notion_import.ml))
+(rule
+ (copy ../src/graphs/notion_import.mli notion_import.mli))
+(rule
+ (copy ../src/graphs/notion_csv.ml notion_csv.ml))
+(rule
+ (copy ../src/graphs/notion_csv.mli notion_csv.mli))
+(rule
  (copy ../src/graphs/roam_import.ml roam_import.ml))
 (rule
  (copy ../src/graphs/roam_import.mli roam_import.mli))

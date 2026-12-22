@@ -3161,6 +3161,22 @@ let test_upload_encryption_choice (host : Edit_flow_test.host) =
        in
        Js.Promise.catch (fun _ -> cleanup (); result) result)
 
+let test_zip_size () =
+  let open Promise_ext in
+  (* A raw DEFLATE stream containing "Notes". *)
+  let read expected_size = Web_dom.inflate_raw ~expected_size "\243\203\047\073\045\006\000" in
+  let* text = read 5 in
+  check "ZIP inflation accepts the exact entry size" (text = "Notes");
+  let rejects size =
+    read size
+    |> Js.Promise.then_ (fun _ -> Js.Promise.resolve false)
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve true)
+  in
+  let* small = rejects 4 in
+  let* large = rejects 6 in
+  check "ZIP inflation rejects both size mismatches" (small && large);
+  Js.Promise.resolve ()
+
 let test_directory_import_preview (host : Edit_flow_test.host) =
   let read () = Ui_task.resolve "- A note" in
   let file path : Ui_services.file =
@@ -3318,6 +3334,7 @@ let run ~finish =
                         try Edit_flow_test.async_stage host
                             |> Js.Promise.then_ (fun () -> test_empty_published_home host)
                             |> Js.Promise.then_ (fun () -> test_upload_encryption_choice host)
+                            |> Js.Promise.then_ test_zip_size
                             |> Js.Promise.then_ (fun () -> test_directory_import_preview host)
                         with error -> cleanup (); raise error
                       in
