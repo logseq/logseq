@@ -2510,6 +2510,35 @@ let test_import_missing_local_pdf_asset_link_is_ignored_quietly () =
      asset entry + clean validation) is asserted. *)
   check_valid "Imported graph validates" db
 
+let test_import_asset_link_rebuilds_block_refs () =
+  let block_uuid = "aaaaaaaa-0000-4000-8000-000000000001" in
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{:file/name-format :triple-lowbar}")
+      ; ("pages/Corpus___Collision___Leaf.md", "- prior page block\n")
+      ; ( "pages/Corpus%2FCollision%2FLeaf.md",
+          Printf.sprintf
+            "- asset link {{embed ((bbbbbbbb-0000-4000-8000-000000000001))}} [x](../assets/x.png)\n  id:: %s\n"
+            block_uuid )
+      ; ("pages/Target.md", "- target\n  id:: bbbbbbbb-0000-4000-8000-000000000001\n")
+      ; ("assets/x.png", "png") ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let block = entity_exn db (Lookup_ref ("block/uuid", Uuid block_uuid)) in
+  let asset = find_block_exn db "x" in
+  check "asset link title resolves through the imported asset uuid"
+    (match getv' block "block/title", getv' asset "block/uuid" with
+     | Some (String title), Some (Uuid asset_uuid) ->
+         str_includes title asset_uuid
+     | _ -> false)
+    "";
+  check "final block/refs includes the imported asset entity"
+    (List.exists (fun e -> e.id = asset.id) (ref_ents' block "block/refs"))
+    ""
+
 let test_extract_template_blocks () =
   let page_uuid = gen_uuid () in
   let parent_uuid = gen_uuid () in
@@ -3035,10 +3064,12 @@ let test_finalize_imported_graph_avoids_unchanged_ref_writes () =
   ignore
     (Datascript.transact_conn_string conn
        (Printf.sprintf
-          "[{:db/id -1 :block/uuid #uuid \"%s\" :block/title \"target\"} {:db/id -2 :block/uuid #uuid \"%s\" :block/title \"%s\" :block/refs [-1]} {:db/id -3 :block/uuid #uuid \"%s\" :block/title \"already stamped\" :block/tx-id 42 :block/refs [-1]} {:db/id -4 :block/uuid #uuid \"%s\" :block/title \"%s\" :logseq.property.reaction/target -2}]"
+          "[{:db/id -1 :block/uuid #uuid \"%s\" :block/title \"target\"} {:db/id -2 :block/uuid #uuid \"%s\" :block/title \"%s\" :block/refs [-1]} {:db/id -3 :block/uuid #uuid \"%s\" :block/title \"%s\" :block/tx-id 42} {:db/id -4 :block/uuid #uuid \"%s\" :block/title \"%s\" :logseq.property.reaction/target -2}]"
           target_uuid block_uuid
           (Page_ref.to_page_ref target_uuid)
-          skipped_uuid reaction_uuid
+          skipped_uuid
+          (Page_ref.to_page_ref target_uuid)
+          reaction_uuid
           (Page_ref.to_page_ref target_uuid)));
   let db = Datascript.db conn in
   let block_id =
@@ -3067,9 +3098,17 @@ let test_finalize_imported_graph_avoids_unchanged_ref_writes () =
            r.tx_data)
        !reports)
     "";
-  check "skipped block keeps its tx-id"
+  check "stamped block keeps its tx-id"
     ((entity_exn db (Lookup_ref ("block/uuid", Uuid skipped_uuid)))
      |> fun e -> getv' e "block/tx-id" = Some (Int64 42L))
+    "";
+  check "stamped block still gets final refs rebuilt"
+    (List.exists
+       (fun e ->
+         getv' e "block/uuid" = Some (Uuid target_uuid))
+       (ref_ents'
+          (entity_exn db (Lookup_ref ("block/uuid", Uuid skipped_uuid)))
+          "block/refs"))
     "";
   check "reaction target block has no refs written"
     (ref_ents'
@@ -5552,6 +5591,8 @@ let cases : unit Alcotest.test_case list =
       test_export_doc_file_accepts_numeric_last_modified_at;
     tc "update-asset-links-in-block-title"
       test_update_asset_links_in_block_title;
+    tc "import-asset-link-rebuilds-block-refs"
+      test_import_asset_link_rebuilds_block_refs;
     tc "import-missing-local-pdf-asset-link-is-ignored-quietly"
       test_import_missing_local_pdf_asset_link_is_ignored_quietly;
     tc "extract-template-blocks" test_extract_template_blocks;
