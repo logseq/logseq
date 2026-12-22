@@ -427,20 +427,37 @@ let share_blocks old blocks =
   then old
   else blocks
 
-(* Repeated journal queries often return the same entities. Keep just the
-   last result for comparison and share immutable values, not mutable maps. *)
-let share_journal_blocks =
+let on_journals = function
+  | Model.Home | Model.Journals -> true
+  | _ -> false
+
+let share_journal_blocks old blocks =
+  let shared = share_blocks old blocks in
+  if shared == old then old
+  else begin
+    let result = Hashtbl.copy blocks in
+    Hashtbl.filter_map_inplace (fun uuid block ->
+      match Hashtbl.find_opt old uuid with
+      | Some prior when prior = block -> Some prior
+      | _ -> Some block) result;
+    result
+  end
+
+(* Published maps are read-only; updates copy them before merging. Compare
+   against one result so identical journal queries share their snapshots. *)
+let share_journal_result =
   let previous = ref None in
-  fun blocks ->
+  fun (state : V.vstate) ->
     let repo = Runtime.repo () in
-    (match !previous with
-     | Some (source, old) when source = repo && blocks != old ->
-         Hashtbl.filter_map_inplace (fun uuid block ->
-           match Hashtbl.find_opt old uuid with
-           | Some prior when prior = block -> Some prior
-           | _ -> Some block) blocks
-     | _ -> ());
-    previous := Some (repo, blocks)
+    let blocks, all_props, query_rows, data =
+      match !previous with
+      | Some (source, blocks, props, rows, data) when source = repo ->
+          share_journal_blocks blocks state.blocks, share_blocks props state.all_props,
+          (if rows = state.query_rows then rows else state.query_rows),
+          (if data = state.data then data else state.data)
+      | _ -> state.blocks, state.all_props, state.query_rows, state.data in
+    previous := Some (repo, blocks, all_props, query_rows, data);
+    {state with blocks; all_props; query_rows; data}
 
 let fail_view inst gen () =
   if V.fetch_fresh inst gen then
@@ -648,7 +665,11 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
     if fresh () && !(inst.V.pending_data) = Some gen then begin
       inst.V.pending_data := None;
       inst.V.pending_selection := None;
-      let update s = update (configure s) in
+      let update s =
+        let result = update (configure s) in
+        match inst.V.kind with
+        | V.KQuery _ when on_journals (Runtime.route ()) -> share_journal_result result
+        | _ -> result in
       match on_ready with
       | Some ready -> ready (update (V.get inst), collapse)
       | None ->
@@ -756,9 +777,6 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           else fun () -> ()
         in
         let blocks_loaded blocks collapse =
-          (match inst.V.kind, Runtime.route () with
-           | V.KQuery _, (Model.Home | Model.Journals) -> share_journal_blocks blocks
-           | _ -> ());
           Hashtbl.iter
             (fun uuid block ->
               V.watch_entity inst uuid;
@@ -789,6 +807,9 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
              in
              let metadata = match inst.V.kind with
                | V.KTagPage _ | V.KPropertyPage _ -> state.V.display_type <> "table"
+               | V.KQuery _ when on_journals (Runtime.route ()) && not state.V.is_advanced
+                                  && state.V.query_view = None && state.V.display_type = "table" ->
+                   List.mem "block.temp/refs-count" query_idents
                | _ -> true in
              fetch_blocks ~merge:(row_offset > 0) ~metadata ~fresh ~on_error ~finally
                state ~list_row_uuids:row_uuids ~breadcrumb_uuids uuids blocks_loaded;
@@ -1906,10 +1927,6 @@ let prepare ~current ~kind ~owner =
 (* One handoff from the router to the destination's mounted view. *)
 let route_views = ref None
 let journal_refs = Hashtbl.create 32
-
-let on_journals = function
-  | Model.Home | Model.Journals -> true
-  | _ -> false
 
 let publish_prepared ~repo ~route views =
   let current () =
