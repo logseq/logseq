@@ -587,7 +587,9 @@ let effective_collapsed ?(scope = "main") (b : Model.block) =
       effective_collapsed_in ~scope u b.Model.block_default_collapsed
         (read ())
 let anchor () = (selection_state ()).anchor
-let selection_active () = not (String_set.is_empty (selected ()))
+let selection_active () =
+  let state = selection_state () in
+  state.selected_footer <> None || not (String_set.is_empty state.selected)
 
 (* Master :editor/start-pos — armed by arrow movement and cleared after
    outliner txs / exit. Without a recorded movement the pre-mutation

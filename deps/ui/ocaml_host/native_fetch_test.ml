@@ -18,6 +18,70 @@ let test_native_zip_entry_limit () =
       check "Oversized ZIP entry is rejected before decoding"
         (reason = "Compressed ZIP entry exceeds the 200 MiB limit")
 
+let test_native_graph_downloads () =
+  Native_embed.with_entry_lock (fun () ->
+    let root = Sys.getenv "LOGSEQ_UI_STATE_DIR" in
+    Unix.putenv "LOGSEQ_GRAPHS_DIR" (Filename.concat root "graphs");
+    let graph = "logseq_db_Demo" and data = "SQLite fixture\000\255" in
+    let asset = "nested/中😀.bin" and payload = String.make 300_000 '\255' ^ "\000" in
+    Daemon_client.mkdir_p (Asset_store.graph_dir graph);
+    let source = Filename.concat (Asset_store.graph_dir graph) "db.sqlite" in
+    Out_channel.with_open_bin source
+      (fun out -> output_string out "live database");
+    Graph_assets.restore (Asset_store.asset_dir graph) asset payload;
+    let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model in
+    Fun.protect ~finally:(fun () ->
+      Runtime.worker := previous_worker;
+      Runtime.read_model := previous_model) (fun () ->
+      Runtime.read_model := (fun () -> { Model.initial with repo = Some graph });
+      let snapshots = ref [] and fail = ref false in
+      let invoke_fn name args =
+        match name, args with
+        | "thread-api/backup-db-sqlite", [Wire.String repo; Wire.String path] when repo = graph ->
+            snapshots := path :: !snapshots;
+            Out_channel.with_open_bin path (fun out -> output_string out data);
+            Js.Promise.resolve (if !fail then Wire.Nil else Wire.Map [Wire.kw "path", Wire.String path])
+        | _ -> failwith ("Unexpected export request: " ^ name) in
+      Runtime.worker := Some { Worker_client.invoke_fn; on_message = (fun _ _ -> ());
+        dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      let download run destination =
+        let promise = run () in
+        Graph_download.drain ~choose:(fun _ -> destination);
+        await promise in
+      check "Cancelling the dialog skips the snapshot"
+        (download Exporter.export_zip None = Ok () && !snapshots = []);
+      let db = Filename.concat root "export.sqlite" and zip = Filename.concat root "export.zip" in
+      let read path = In_channel.with_open_bin path In_channel.input_all in
+      check "SQLite replaces the destination with the worker snapshot"
+        (download Exporter.export_binary (Some db) = Ok () && read db = data);
+      check "Streamed ZIP matches the shared writer across chunks and nested UTF-8 names"
+        (download Exporter.export_zip (Some zip) = Ok ()
+         && read zip = Zip.build ["db.sqlite", data; "assets/" ^ asset, payload]);
+      let sqlite () = Graph_download.save ~graph ~filename:"test.sqlite" `Sqlite in
+      check "Export cannot overwrite the open database"
+        (Result.is_error (download sqlite (Some source)) && read source = "live database");
+      let export_zip () = Graph_download.save ~graph ~filename:"test.zip" `Zip in
+      check "A failed ZIP rename cleans staging files"
+        (Result.is_error (download export_zip (Some (Asset_store.graph_dir graph)))
+         && not (Array.exists (String.starts_with ~prefix:".logseq-download-")
+                   (Sys.readdir (Filename.dirname (Asset_store.graph_dir graph)))));
+      fail := true;
+      check "Failed snapshot preserves existing output and removes temporary files"
+        (Result.is_error (download sqlite (Some zip))
+         && read zip = Zip.build ["db.sqlite", data; "assets/" ^ asset, payload]
+         && List.length !snapshots = 4 && not (List.exists Sys.file_exists !snapshots))))
+
+let test_zip_unsigned_fields () =
+  let high = 1 lsl 31 in
+  let file = Zip.entry ~name:"large.bin" ~size:high ~offset:(high + 1) ~crc:0l in
+  let directory = Zip.directory ~cd_offset:0 [file] in
+  let entry = List.hd (Zip.checked_entries directory) in
+  check "ZIP sizes and offsets retain the high bit"
+    (entry.e_size = high && entry.e_csize = high && entry.e_offset = high + 1);
+  check "ZIP reads reject offsets outside the archive"
+    (Zip.raw_data directory entry = None
+     && Zip.entries (Zip.directory ~cd_offset:high [file]) = [])
+
 let test_graph_zip_entry_checksum () =
   Native_embed.with_entry_lock (fun () ->
     let path = "assets/note.txt" in
@@ -1330,6 +1394,7 @@ let () =
   test_publish_password_retry ();
   test_remote_graph_encryption_default ();
   test_native_zip_entry_limit ();
+  test_zip_unsigned_fields ();
   test_graph_zip_entry_checksum ();
   test_remote_graph_cache_after_failed_refresh ();
   test_all_graphs_follows_auth_session ();
@@ -1341,5 +1406,6 @@ let () =
   test_graph_upload_replaces_main_content ();
   List.iter (fun signed_in_at_mount ->
     test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount) [false; true];
+  test_native_graph_downloads ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
   if !failures<>0 then exit 1

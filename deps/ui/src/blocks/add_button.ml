@@ -53,7 +53,7 @@ let el ?puuid ?(scope = "main") ?(library = false)
          (Logseq_el.own context (Signal.map2 (fun flags selected -> flags, selected)
             fs (Signal.cutoff Bool.equal (Signal.map (fun (state : Editor_state.t) ->
               puuid <> None && state.selected_footer = puuid
-              && not (Editor_state.String_set.is_empty state.selected)) (Editor_state.signal ())))))
+              && state.selection_scope = scope) (Editor_state.signal ())))))
        (fun ((_has, indented), selected) ->
          "ls-block block-add-button flex-1 flex-col rounded-sm cursor-text !py-0 "
          ^ (if selected then "selected " else "")

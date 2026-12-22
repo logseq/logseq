@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head><title>Planning</title></head>
+  <body>
+    <outline text="Launch 中&#x1F600;" _note="Team &amp; guests&#10;Room 1">
+      <outline text="Set the date" _complete="true">
+        <outline text="Invite Ada"/>
+      </outline>
+      <outline text="Send &quot;reminders&quot;"/>
+    </outline>
+    <outline text="Roadmap"/>
+    <outline text="&lt;b&gt;&lt;i&gt;Draft&lt;/i&gt;&lt;/b&gt;"/>
+    <outline text='&lt;a href="https://example.com/"&gt;Agenda&lt;/a&gt;'/>
+    <outline text="" _complete="true"/>
+  </body>
+</opml>

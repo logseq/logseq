@@ -1096,8 +1096,14 @@ let platform_event payload =
           Host.enqueue (fun () ->
             Editor_actions.focus_pending ();
             Editor_keys.on_native_node_rect ()))
-      else if name = "node-natural-size" then
-        Dom_ext.note_node_natural_size json
+      else if name = "node-natural-size" then (
+        Dom_ext.note_node_natural_size json;
+        match Dom_ext.num_prop "nodeId" json, Dom_ext.str_prop "url" json,
+              Dom_ext.num_prop "width" json, Dom_ext.num_prop "height" json with
+        | Some node, Some url, Some width, Some height ->
+            Render_inline.image_loaded (int_of_float node) ~url
+              ~width:(int_of_float width) ~height:(int_of_float height)
+        | _ -> ())
       else if
         name = "caret-rect" || name = "selection-rects" || name = "offset-at"
         || name = "line-ranges" || name = "scroll-height"

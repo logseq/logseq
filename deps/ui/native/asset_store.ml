@@ -87,18 +87,6 @@ let validate_restore_paths ~repo:_ paths =
       Host.enqueue (fun () -> match result with Ok () -> resolve () | Error e -> reject e)) ());
   promise
 
-let backup_entries ~repo =
-  let promise, resolve, reject = Js.Promise.pending () in
-  ignore (Thread.create (fun () ->
-      let result =
-        try
-          Ok (Graph_assets.backup (asset_dir repo))
-        with exn -> Error exn
-      in
-      Host.enqueue (fun () ->
-        match result with Ok entries -> resolve entries | Error exn -> reject exn)) ());
-  promise
-
 let image_variant_encoder : (mime:string -> size:int -> bytes -> (int * bytes) option) option ref =
   ref None
 

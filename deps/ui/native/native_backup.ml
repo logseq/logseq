@@ -102,14 +102,16 @@ let stop () =
   Option.iter Host.clear_timeout !timer;
   timer := None
 
+let snapshot repo path =
+  let* result = Runtime.invoke2 "thread-api/backup-db-sqlite" (Wire.String repo) (Wire.String path) in
+  if Wire.map_get_string result "path" <> Some path then failwith "Database backup failed";
+  Js.Promise.resolve ()
+
 let start repo =
   stop ();
   let rec tick () =
     timer := None;
     if Runtime.repo () = repo then begin
-      let snapshot path =
-        let* _ = Runtime.invoke2 "thread-api/backup-db-sqlite" (Wire.String repo) (Wire.String path) in
-        Js.Promise.resolve () in
       let next = Host.set_timeout tick hour_ms in
       timer := Some next;
       let defer delay =
@@ -117,7 +119,7 @@ let start repo =
           Host.clear_timeout next;
           timer := Some (Host.set_timeout tick delay)) in
       let backup = run ~graphs_dir:(Daemon_client.graphs_dir ()) ~repo ~defer
-          ~now:(int_of_float (Js.Date.now ())) ~snapshot in
+          ~now:(int_of_float (Js.Date.now ())) ~snapshot:(snapshot repo) in
       ignore (Js.Promise.catch (fun error ->
         Ui_services.log_error ("Automatic graph backup failed", error);
         if Runtime.repo () = repo then Toast.error (I18n.t "export.backup/automatic-error");

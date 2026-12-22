@@ -44,6 +44,7 @@ type t =
   ; request_scroll : key:string -> int
   ; scroll_target : string Signal.signal
   ; scroll_completed : (int * string) option Signal.state
+  ; mutable fling : bool Signal.state option
   ; row_roots : (int, unit) Hashtbl.t
   ; scroll_targets : (string, unit -> unit) Hashtbl.t
   ; window_target : (string -> bool) option ref
@@ -296,7 +297,7 @@ let create ctx (model : Model.t Signal.signal) =
   {native; native_windowed;
    hovered_guide = Signal.state ctx.Lui_ui.ui_scheduler None;
    model; projection; rows; row_count; editing_target; navigation_target; scroll_token; request_scroll;
-   scroll_target; scroll_completed; row_roots = Hashtbl.create 1;
+   scroll_target; scroll_completed; fling=None; row_roots = Hashtbl.create 1;
    scroll_targets = Hashtbl.create 16;
    window_target = ref None;
    occurrences = Hashtbl.create 32; mounted_editor; alive; cancel_navigation}
@@ -306,6 +307,26 @@ let owner state = Option.map (fun native -> native.owner) state.native
 (* A unique application owns the state even when its route or localized
    shell is reconciled. Region-only hosts use the same entry point. *)
 let applications : (Lui_runtime.application * t) list ref = ref []
+
+(* Each fling has a one-shot completion signal. Rows already mounted
+   when another fling begins must keep their interactive controls. *)
+let application_state ctx =
+  List.find_map (fun (application, state) ->
+    if application == ctx.Lui_ui.ui_application then Some state else None) !applications
+
+let set_fling ctx moving =
+  match application_state ctx with
+  | None -> ()
+  | Some state ->
+      match moving, state.fling with
+      | true, None -> state.fling <- Some (Signal.state ctx.Lui_ui.ui_scheduler false)
+      | false, Some settled ->
+          state.fling <- None;
+          Signal.set settled true
+      | _ -> ()
+
+let fling_completion ctx =
+  Option.bind (application_state ctx) (fun state -> Option.map Signal.value state.fling)
 
 let current_rows (model : Model.t) =
   List.find_map (fun (_, state) ->
@@ -349,13 +370,21 @@ let install_editor_scroller () =
           | Some (target, scope) when target = uuid -> scope
           | _ -> S.interaction_scope () in
         let context = Runtime.model () in
+        let footer = (S.value ()).selected_footer = Some uuid in
         let mapped = List.find_map (fun (_, state) ->
           let snapshot = Signal.get state.model in
           if not !(state.alive) || snapshot.Model.repo <> context.Model.repo
             || snapshot.route <> context.route || snapshot.context_revision <> context.context_revision
-          then None else Option.map (fun key -> state, key)
-            (key_for_editor (Signal.get state.projection)
-              (Signal.get (Signal.value state.mounted_editor)) ~scope ~uuid)) !applications in
+          then None else
+            let projection = Signal.get state.projection in
+            let key =
+              if footer then
+                List.find_map (fun (section : Outliner_projection.projected_section) ->
+                  if section.section.scope = scope && section.section.page.page_uuid = Some uuid
+                  then Some section.footer_key else None) projection.sections
+              else key_for_editor projection
+                (Signal.get (Signal.value state.mounted_editor)) ~scope ~uuid in
+            Option.map (fun key -> state, key) key) !applications in
         match mapped with
         | None -> previous uuid
         | Some (state, key) ->
@@ -368,7 +397,8 @@ let install_editor_scroller () =
                     || (scope = "main" && element.attr "data-cid" = None) in
                   let row_key = Option.bind (element.closest "[data-projection-key]")
                     (fun row -> row.Ui_services.attr "data-projection-key") in
-                  if element.attr "data-blockid" = Some uuid && same_scope
+                  let identity = if footer then "data-parentblockid" else "data-blockid" in
+                  if element.attr identity = Some uuid && same_scope
                     && row_key = Some key && element.connected () then
                     let endpoint =
                       if S.is_selected uuid then

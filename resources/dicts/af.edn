@@ -787,9 +787,7 @@
  :import/assets-skipped "{1} lêers overgeslagen. Details in console."
  :import/cannot-import-block-into-non-block-entity "Kan blok nie voer in in niet-blokentiteit."
  :import/db-edn-desc "Voer 'n DB-grafiek se EDN-uitvoer in na 'n nuwe DB-grafiek"
- :import/db-edn-title "EDN na DB-grafiek"
  :import/debug-transit-desc "Voer ontfoutings-transit-lêer in na 'n nuwe DB-grafiek"
- :import/debug-transit-title "Ontfoutings-Transit"
  :import/default-db-graph-behavior "Verstek DB-grafiekgedrag"
  :import/empty-graph-name "Grafieknaam mag nie leeg zijn."
  :import/extract-inline-code-snippets "Inline codefragmenten extraheren als subblokken"
@@ -950,11 +948,6 @@
 
  :notification/copied "Gekopieer"
 
- :onboarding.import/desc "Beschrijving van voer in"
- :onboarding.import/sqlite-desc "Importeer vanuit SQLite-database"
- :onboarding.import/title "Voer in"
-
- :onboarding.import-option/desc "Importeer gegevens uit andere applicaties"
  :onboarding.import-option/title "Data-invoer"
 
  :onboarding.setup/desc "Werkspasie vir jou kennis"

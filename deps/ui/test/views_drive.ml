@@ -32,6 +32,8 @@ let flat_children : (string, W.t list) Hashtbl.t = Hashtbl.create 8
 let block_requests : (string * bool * bool * bool) list ref = ref []
 let collapsed_flags : (string, bool) Hashtbl.t = Hashtbl.create 8
 let collapse_writes : (string * bool) list ref = ref []
+let move_writes : W.t list ref = ref []
+let fail_moves = ref false
 let mounted_static_rows = ref []
 let mounted_static_scopes = ref []
 
@@ -293,9 +295,13 @@ let invoke name args : W.t Js.Promise.t =
                    blocks
              | W.Array [ W.Keyword "collapse-expand-blocks"; _ ] ->
                  invalid_arg "Malformed collapse-expand-blocks operation"
+             | W.Array [ W.Keyword "move-blocks"; args ] ->
+                 move_writes := !move_writes @ [ args ]
              | _ -> ())
            ops
      | _ -> invalid_arg "Missing apply-outliner-ops payload");
+  if name = "thread-api/apply-outliner-ops" && !fail_moves then
+    Js.Promise.reject (Failure "scripted move failure") else
   let resp = scripted_response name args in
   if List.mem name !held then
     Js.Promise.make (fun ~resolve ~reject:_ ->
@@ -1282,6 +1288,91 @@ let class_objects_beyond_worker_limit (h : (_, _) Shared_scenarios_views.host) ~
         Runtime.worker := previous_worker;
         finish ())))
 
+
+(* View tab order: a move shows at once in the strip, writes one
+   move-blocks op placed relative to the strip's own views, keeps the
+   current view selected, survives the catalog refresh that follows the
+   write, and a failed write restores the stored order. A rename
+   republishes the tab's accessible label. *)
+let view_tab_order (h : (_, _) Shared_scenarios_views.host) ~finish =
+  let module V = Views_state in
+  let a = "a1000000-0000-4000-8000-000000000001"
+  and b = "a1000000-0000-4000-8000-000000000002"
+  and c = "a1000000-0000-4000-8000-000000000003" in
+  let table = "logseq.property.view/type.table" in
+  (* outliner writes need a graph *)
+  let previous_model = !Runtime.read_model in
+  Runtime.read_model := (fun () -> { (previous_model ()) with Model.repo = Some "view-tab-order" });
+  let catalog order = List.map (fun (u, t) -> (u, t, table)) order in
+  h.set_views (catalog [ (a, "All"); (b, "B"); (c, "C") ]);
+  List.iter (fun v -> h.set_rows ~view:v [ (Shared_scenarios_views.ru 1, "Alpha") ]) [ a; b; c ];
+  let s = h.mount_table () in
+  let later ms f = ignore (Ui_services.timers_timeout (fun () -> S.flush s; f ()) ms) in
+  h.after 40 (fun () ->
+    let inst =
+      Hashtbl.fold (fun _ inst found ->
+        if List.exists (fun v -> v.Views_wire.vu = c) (V.get inst).V.views then Some inst
+        else found) Views_view.live None |> Option.get in
+    let state_order () = List.map (fun v -> v.Views_wire.vu) (V.get inst).V.views in
+    let strip_order () =
+      let strip = List.find (fun n -> Shared_scenarios_views.has_tok n "views")
+          (M.all_nodes s.S.tree) in
+      List.filter_map (fun n ->
+        match M.string_prop n "accessibility-identifier" with
+        | Some id when String.starts_with ~prefix:"view-tab-" id ->
+            Some (String.sub id (String.length id - 36) 36)
+        | _ -> None)
+        (M.children s.S.tree strip.M.id) in
+    let move uuid index = (V.ops ()).V.o_move_view inst uuid index in
+    let sibling args = match args with
+      | W.Array [ W.List [ W.Uuid moved ]; W.Uuid target; opts ] ->
+          Some (moved, target, W.get opts "sibling?", W.get opts "relative-position")
+      | _ -> None in
+    check "View tabs start in catalog order" (strip_order () = [ a; b; c ]);
+    move_writes := [];
+    move c 0;
+    S.flush s;
+    check "Moving a view first reorders the strip before the write lands"
+      (state_order () = [ c; a; b ] && strip_order () = [ c; a; b ]);
+    check "Moving another view keeps the current view selected"
+      ((V.get inst).V.view_uuid = a);
+    later 30 (fun () ->
+      check "A view moved first goes before the first view in its strip"
+        (List.map sibling !move_writes
+         = [ Some (c, a, None, Some (W.String "before")) ]);
+      move_writes := [];
+      move a 2;
+      later 30 (fun () ->
+        check "A view moved later goes right after its new left neighbour in the strip"
+          (state_order () = [ c; b; a ]
+           && List.map sibling !move_writes = [ Some (a, b, Some (W.Bool true), None) ]
+           && (V.get inst).V.view_uuid = a);
+        h.set_views (catalog [ (c, "C"); (b, "B"); (a, "All") ]);
+        let refresh = List.hd (List.rev !Subs_state.sync_subs) in
+        refresh.Subs_state.run [];
+        later 300 (fun () ->
+          check "The catalog refresh after the write keeps the order and the selection"
+            (strip_order () = [ c; b; a ] && (V.get inst).V.view_uuid = a);
+          fail_moves := true;
+          move b 0;
+          S.flush s;
+          let optimistic = strip_order () in
+          later 300 (fun () ->
+            fail_moves := false;
+            check "A failed move restores the stored order"
+              (optimistic = [ b; c; a ] && strip_order () = [ c; b; a ]);
+            let renamed =
+              List.map (fun v -> if v.Views_wire.vu = b then { v with Views_wire.vtitle = "Renamed" } else v)
+                (V.get inst).V.views in
+            V.update inst (fun st -> { st with V.views = renamed });
+            S.flush s;
+            check "Renaming a view updates its tab's accessible label"
+              (Option.bind (Shared_scenarios_views.find_tab s b)
+                 (fun n -> M.string_prop n "accessibility-label") = Some "Renamed");
+            Runtime.read_model := previous_model;
+            ignore (Lui_app.dispose s.S.app);
+            finish ())))))
+
 let run ~session ~finish =
   query_result_replacement ();
   let h = host () in
@@ -1290,4 +1381,5 @@ let run ~session ~finish =
     ~finish:(fun () -> short_page_spacing ~finish:(fun () ->
     grouped_entity_headers h ~finish:(fun () ->
       Shared_scenarios_views.run h ~finish:(fun () ->
-        class_objects_beyond_worker_limit h ~finish)))))))
+        class_objects_beyond_worker_limit h ~finish:(fun () ->
+          view_tab_order h ~finish))))))))

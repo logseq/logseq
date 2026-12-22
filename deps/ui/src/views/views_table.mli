@@ -24,6 +24,7 @@ val updated_column : unit -> V.column
 val page_column : unit -> V.column
 val column_of_ident : V.vstate -> string -> V.column option
 val build_columns : ?state:V.vstate -> V.inst -> W.t list -> V.column list
+val table_height : string list -> int
 val visible_columns : V.vstate -> V.column list
 val is_pinned : V.vstate -> V.column -> bool
 val fmt_cell_value : V.column -> W.t -> string
@@ -74,3 +75,5 @@ val refs_count_column : unit -> V.column
 val delete_selected : V.inst -> V.vstate -> (unit -> bool) -> unit -> unit
 val title_cell : V.inst -> row_uuid:string -> blk:W.t -> V.column -> Lui_elements.t
 val title_column : unit -> V.column
+
+val query_preview : V.inst -> t

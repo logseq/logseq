@@ -217,6 +217,15 @@ let margin_row ev =
          || closest ".ls-page-title" hit <> None then None
       else closest ".ls-block" hit
 
+(* The outer edges of the page hold its scrollbar and the sidebar resize
+   handles, so a near miss there must not start a block range. *)
+let page_edge_width = 16.
+
+let on_page_edge ev =
+  let outside x =
+    closest "#main-content-container" (Ui_services.dom_element_at x ev.Ui_services.y) = None in
+  outside (ev.x -. page_edge_width) || outside (ev.x +. page_edge_width)
+
 let arm ev origin (block_el : Ui_services.el) =
   match block_el.Ui_services.attr "data-blockid" with
   | Some uuid ->
@@ -250,12 +259,14 @@ let pointerdown ev =
   suppress_click := false;
   if
     ev.Ui_services.buttons = 1
+    (* The native host already routed this press to a scrollbar or split. *)
+    && ev.detail "hostDrag" = None
     (* Title Shift-click is navigation. Do not consume its click as a range. *)
     && Option.is_none (shift_page_title_uuid ev)
     (* a press inside the editing surface is a text-selection gesture,
        not a block-range one *)
     && closest
-         ".block-editor,.block-control-wrap,.ui-fenced-code-editor,button:not([data-field-editor-scope]),input,textarea,select,a,[contenteditable],[data-keep-selection],[data-ref]"
+         ".block-editor,.block-control-wrap,.ui-fenced-code-editor,button:not([data-field-editor-scope]),input,textarea,select,a,[contenteditable],[data-keep-selection],[data-ref],.ls-table-resize-handle,.image-resize,.video-embed-resize-handle"
          ev.Ui_services.target
        = None
   then
@@ -266,7 +277,8 @@ let pointerdown ev =
         press := Some (origin, ev.x, ev.y);
         arm ev origin block
     | None when not (ev.shift || ev.meta || ev.ctrl || ev.alt)
-                && closest "#main-content-container" ev.target <> None ->
+                && closest "#main-content-container" ev.target <> None
+                && not (on_page_edge ev) ->
         press := Some (Margin, ev.x, ev.y);
         Option.iter (arm ev Margin) (margin_row ev)
     | None -> ()
@@ -279,18 +291,13 @@ let moved ev =
 let pointermove ev =
   if ev.Ui_services.buttons land 1 = 0 then reset_gesture ()
   else if moved ev || !dragged then (
-    let margin = match !press with
-      | Some (Margin, x, y) ->
-          let span a b = max 3 (Float.to_int (Float.round (abs_float (a -. b)))) in
-          Marquee.set (fun _ -> Some (min x ev.x, min y ev.y, span x ev.x, span y ev.y));
-          true
-      | _ -> false in
+    let margin = match !press with Some (Margin, _, _) -> true | _ -> false in
     let row = match closest ".ls-block" ev.target with
       | Some _ as hit -> hit
       | None -> margin_row ev in
     (* The initial press can also be above or below the outline. *)
     if margin && Option.is_none !gesture_context then Option.iter (arm ev Margin) row;
-    if is_down () then
+    if is_down () then begin
       match S.anchor (), row with
       | Some anchor, Some block_el
         when S.selection_owner_scope (Editor_actions.scope_of_el block_el)
@@ -308,7 +315,14 @@ let pointermove ev =
                       { st with S.selected = S.String_set.of_list range; action_bar = false }))
               end
           | _ -> ())
-      | _ -> ())
+      | _ -> ()
+    end;
+    (* The rectangle promises a selection, so it waits for the first block. *)
+    match !press with
+    | Some (Margin, x, y) when !dragged && S.selection_active () ->
+        let span a b = max 3 (Float.to_int (Float.round (abs_float (a -. b)))) in
+        Marquee.set (fun _ -> Some (min x ev.x, min y ev.y, span x ev.x, span y ev.y))
+    | _ -> ())
 
 let pointerup ev =
   if is_down () then (
@@ -322,18 +336,18 @@ let pointerup ev =
       | _ -> ());
   reset_gesture ()
 
-(* virtual-scroll row appeared/disappeared while the pointer is down:
-   extend the range from the anchor to the boundary block (cljs
+(* virtual-scroll row appeared/disappeared during a block drag. Browser
+   scrollbars send a press without moves, so a press alone must not select.
+   Extend the range from the anchor to the boundary block (cljs
    highlight-selection-area! driven by virtuoso items-rendered). The
    cljs append path conjoins — scroll-driven extension only ever grows
    the selection, so a late/stale boundary can't regress it *)
 let extend_to uuid =
-  match if is_down () then S.anchor () else None with
+  match if is_down () && !dragged then S.anchor () else None with
   | Some anchor ->
       let range = Editor_actions.range_between anchor uuid in
       if range <> [] then (
         drag_head := None;
-        if List.length range > 1 then dragged := true;
         S.set (fun st ->
             {
               st with

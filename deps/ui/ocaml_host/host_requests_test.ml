@@ -6127,20 +6127,9 @@ let () = with_test_entry (fun () ->
       let dot = rect "style-class" (StringValue "bullet")
       and connector = rect "background"
         (StringValue "var(--lx-gray-04-alpha, var(--ls-guideline-color))") in
-      check "The parent connector starts inside the bullet and extends below it"
-        (connector.y >= dot.y && connector.y <= dot.y +. dot.h
-         && connector.y +. connector.h > dot.y +. dot.h);
-      let rail = List.find (fun id -> Lui_store.string_prop store id "style-class" =
-        Some "block-children-left-border") (Lui_store.preorder store) in
-      ignore (Lui_app.dispatch_event app (PointerEnter rail));
-      ignore (Lui_app.flush app);
-      let tip = rect "background" (StringValue "var(--lx-gray-10, var(--ls-primary-text-color))")
-      and target = Option.get (Lui_layout.rect layout rail) in
-      check "Hover fills the gap from the dot to the clickable rail"
-        (tip.w = target.w && tip.x = target.x && tip.y = dot.y +. dot.h
-         && tip.y +. tip.h = target.y);
-      ignore (Lui_app.dispatch_event app (PointerLeave rail));
-      ignore (Lui_app.flush app))
+      check "The parent connector starts below the bullet and is centered on it"
+        (connector.y > dot.y +. dot.h
+         && abs_float (connector.x +. connector.w /. 2. -. dot.x -. dot.w /. 2.) < 0.01))
       [None; Some 1; Some 2; Some 3; None]))
 
 let () = with_test_entry (fun () ->
@@ -14131,6 +14120,34 @@ let () = with_test_entry (fun () ->
     print_endline "native export dialog typography, theme and close geometry: OK"))
 
 
+let () =
+  check "Native Notion CSV preserves Unicode and multiline fields"
+    (Notion_csv.to_markdown "Name,Notes\r\n中,\"😀x\r\nnext\"" = "- 中\n\t- Notes: 😀x\n\t  next\n")
+
+let () = with_test_entry (fun () ->
+  let data = Roam_import.parse ~builtins:[] {|[{"title":"Page","children":[{"string":"\u4e2d\ud83d\ude00x"}]}]|} in
+  let first x k = List.hd (Wire.elems (Option.get (Wire.get x k))) in
+  let block = first (first data "pages-and-blocks") "blocks" in
+  check "Native Roam JSON preserves escaped Unicode and the next character"
+    (Wire.map_get_string block "block/title" = Some "中😀x"))
+
+let () =
+  let parse = Workflowy_opml.parse ~filename:"Notes.opml" in
+  let data = parse {|<opml><body><outline text="中&#x1F600;" _note="A &amp; B"/></body></opml>|} in
+  let first x k = List.hd (Wire.elems (Option.get (Wire.get x k))) in
+  let page = first data "pages-and-blocks" in
+  check "Native OPML uses the file stem for a missing head"
+    (Wire.map_get_string (Option.get (Wire.get page "page")) "block/title" = Some "Notes");
+  check "Native OPML decodes entities and Unicode"
+    (Wire.map_get_string (first page "blocks") "block/title" = Some "中😀\nA & B");
+  List.iter (fun xml ->
+      check "Invalid OPML must fail before graph creation"
+        (try ignore (parse xml); false with Invalid_argument _ -> true))
+    ["<opml><body/></opml>"; "<html/>"; "<opml><body><outline/></body></opml>";
+     {|<opml><body><outline xmlns:ext="urn:test" ext:text="A"/></body></opml>|};
+     {|<opml><body><outline text="Broken"></body></opml>|};
+     {|<!DOCTYPE opml><opml><body><outline text="A"/></body></opml>|}]
+
 let () = with_test_entry (fun () ->
   let previous_host = !Host.host_op and previous_flush = !Runtime.app_flush
   and previous_width=Host.inner_width () and previous_height=Host.inner_height () in
@@ -14161,14 +14178,24 @@ let () = with_test_entry (fun () ->
     let ids=Lui_store.preorder store and failures=ref [] in
     let expect message condition=if not condition then failures:=message::!failures in
     let find_text key=List.find (fun id -> Lui_store.string_prop store id "text"=Some (I18n.t key)) ids in
-    let title=find_text "import/notes" and subtitle=find_text "onboarding.import-option/desc"
-    and question=find_text "onboarding.import/title" and explanation=find_text "onboarding.import/desc"
-    and description=find_text "onboarding.import/sqlite-desc" in
+    let title=find_text "import/notes" and subtitle=find_text "import/destination"
+    and folder=find_text "import/file-to-db-title" and description=find_text "import/sqlite-desc" in
     let title_label=List.find (fun id -> Lui_store.string_prop store id "text"=Some "SQLite") ids in
-    let choices=List.filter_map (fun name -> Option.map (fun id -> name,id)
-      (List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"=Some name) ids))
-      ["import-sqlite-db";"import-sqlite-zip";"import-file-graph";"import-debug-transit";"import-db-edn"] in
-    expect "All five Import choices must be shared pressable controls" (List.length choices=5);
+    let choices=List.filter_map (fun id ->
+      match Lui_store.string_prop store id "accessibility-identifier" with
+      | Some ("import-options" | "import-choices") -> None
+      | Some name when String.starts_with ~prefix:"import-" name -> Some (name,id)
+      | _ -> None) ids in
+    expect "Import groups notes and apps before Logseq files"
+      (List.map fst choices =
+        ["import-file-graph";"import-notion";"import-roam";"import-workflowy";
+         "import-sqlite-zip";"import-sqlite-db";"import-db-edn";"import-debug-transit"]);
+    let logos = List.filter_map (fun id ->
+        if Lui_store.kind store id = "image" then Lui_store.string_prop store id "url"
+        else None) ids in
+    expect "Import uses local app logos in source order"
+      (logos = List.map Ui_services.env_resource_url
+        ["img/import/notion.png";"img/import/roam.png";"img/import/workflowy.png";"img/logo.png"]);
     List.iter (fun (name,id) ->
       ignore (Lui_app.dispatch_event app (Press id));ignore (Lui_app.flush app);
       expect ("Import choice must open exactly one file picker: "^name) (Queue.length requests=1);
@@ -14177,6 +14204,12 @@ let () = with_test_entry (fun () ->
         let open Yojson.Safe.Util in
         expect "Only the graph-folder choice requests a directory"
           (member "directory" payload=(`Bool (name="import-file-graph")));
+        if name="import-notion" then
+          expect "Notion picker must filter by export format" (member "accept" payload=`String ".zip");
+        if name="import-roam" then
+          expect "Roam Research picker must filter by export format" (member "accept" payload=`String ".json");
+        if name="import-workflowy" then
+          expect "Workflowy picker must filter by export format" (member "accept" payload=`String ".opml,.xml");
         let request=member "request" payload |> to_int in
         Platform.emit_event "files-picked" (Js.Json.JObject
           ["request",Js.Json.JNumber (float_of_int request);"files",Js.Json.JArray [||]]);Host.drain ();
@@ -14197,7 +14230,6 @@ let () = with_test_entry (fun () ->
         Host.set_window_size width 1000.;Platform.emit_event "resize" (Js.Json.JObject []);
         ignore (Lui_app.flush app);
         expect "Import resize must retain every mounted control" (Lui_store.preorder store=ids);
-        let desktop=width>=1024. and compact=width<768. in
         Lui_layout.sync ~scale ~width:(width*.scale) ~height:(1000.*.scale)
           ~measure:(fun id value width _ -> Some (Text_engine.measure_text
             ~width:(Host_interaction.measure_width width) engine id value)) layout store;
@@ -14206,27 +14238,34 @@ let () = with_test_entry (fun () ->
           layout=Lui_layout.layout_hook layout;text_ops=(fun id _ color _ -> Hashtbl.replace inks id color;[])}
           store scene ~width:(int_of_float (width*.scale)) ~height:(int_of_float (1000.*.scale))
           ~scale ~clear:(Lui_scene.color 0 0 0 0);
-        List.iter (fun (id,size,line) ->
-          expect ("Import text must retain reference typography: "^name)
+        let ink="var(--lx-gray-12, var(--ls-secondary-text-color))"
+        and muted="var(--lx-gray-11, var(--ls-primary-text-color))" in
+        List.iter (fun (id,size,line,color) ->
+          expect ("Import text must retain shared typography: "^name)
             (abs_float (Lui_text.size (Text_engine.font_of store id)-.size)<0.01
              && (match Text_engine.line_height_of store id with
                  | Some actual -> abs_float (actual-.line)<0.01 | None -> false));
-          expect ("Import text must inherit the theme body color: "^name)
-            (Hashtbl.find_opt inks id=Theme_vars.color_of "var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))"))
-          [title,(if desktop then 36. else 30.),(if desktop then 50.4 else 42.);
-           subtitle,(if desktop then 20. else 14.),(if desktop then 30. else 21.);
-           question,(if desktop then 28. else 26.),(if desktop then 42. else 39.);
-           explanation,(if desktop then 19. else 14.),(if desktop then 57. else 21.);
-           title_label,18.,27.;description,11.,16.5];
-        let previous_row=ref None in
-        List.iter (fun (_,id) ->
-          let r=Option.get (Lui_layout.rect layout id) in
-          expect "Import options must have the same reference row height"
-            (abs_float (r.h-.(if compact then 80. else 62.)*.scale)<0.1);
-          Option.iter (fun y -> expect "Import options must retain responsive row spacing"
-            (abs_float (r.y-.y-.(if compact then 90. else 80.)*.scale)<0.1)) !previous_row;
-          previous_row:=Some r.y) choices)
-          [1280.;600.;767.;768.;800.;1023.;1024.;1280.]) [1.;2.])
+          expect ("Import text must follow its theme color: "^name)
+            (Hashtbl.find_opt inks id=Theme_vars.color_of color))
+          [title,26.,34.,ink;subtitle,14.,21.,muted;folder,14.,20.,ink;
+           title_label,14.,20.,ink;description,13.,18.,muted];
+        let bounds id=Option.get (Lui_layout.rect layout id) in
+        let previous=ref None in
+        List.iter (fun (key,id) ->
+          let r=bounds id in
+          let context=Printf.sprintf "%s %.0fpx at %.0fx (%.1f, %.1f, %.1f, %.1f)"
+              key width scale r.x r.y r.w r.h in
+          expect ("Import control must fit horizontally: "^context)
+            (r.x >= 0. && r.x +. r.w <= width *. scale +. 0.1);
+          expect ("Import control must have a usable target: "^context)
+            (r.h >= 44. *. scale && r.w >= 200. *. scale);
+          Option.iter (fun prev ->
+            let before=bounds prev in
+            expect ("Import controls must not overlap: "^context)
+              (r.y >= before.y +. before.h -. 0.1 || r.x >= before.x +. before.w -. 0.1))
+            !previous;
+          previous:=Some id) choices)
+          [1280.;390.;320.;600.;767.;768.;800.;1023.;1024.;1280.]) [1.;2.])
       [Ui_theme.Light,"light";Ui_theme.Dark,"dark"];
     List.iter prerr_endline (List.rev !failures);
     check "Native Import typography, theme and file-picker activation" (!failures=[]);

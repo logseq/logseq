@@ -57,6 +57,7 @@ module Pointer :
     val dragged : session -> bool
     val reset : session -> unit
     val start :
+      ?ghost:bool ->
       session ->
       distance:float ->
       x:float ->

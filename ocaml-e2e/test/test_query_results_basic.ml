@@ -45,7 +45,8 @@ let seed_journals env =
 let journal_title j = Option.value ~default:"" (Api.get_string j "title")
 
 let select_view env view =
-  Pw.click env (Printf.sprintf ".custom-query-results .view-layouts button[aria-label='%s']" view)
+  let* () = Pw.click env ".custom-query-results button[aria-label='View Type']" in
+  Pw.click_l (Pw.get_by_role env ~name:view "button")
 
 let assert_query_count env n =
   (* live queries recompute on the worker; give the count a window *)
@@ -98,7 +99,7 @@ let () =
     let* () = select_view env "List View" in
     let* _ =
       E2e_assert.is_visible env
-        ".custom-query-results .view-layouts button[aria-label='List View'][aria-pressed=true]"
+        ".custom-query-results button[aria-label='View Type'] [data-name='app:list']"
     in
     let* () =
       List.fold_left
@@ -113,7 +114,7 @@ let () =
     let* _ = Util.refresh_until_graph_loaded env in
     let* _ =
       E2e_assert.is_visible ~timeout:30000. env
-        ".custom-query-results .view-layouts button[aria-label='List View'][aria-pressed=true]"
+        ".custom-query-results button[aria-label='View Type'] [data-name='app:list']"
     in
     let* () =
       List.fold_left
@@ -353,7 +354,7 @@ let () =
     let* _ = Util.refresh_until_graph_loaded env in
     let* _ =
       E2e_assert.is_visible ~timeout:30000. env
-        ".custom-query-results .view-layouts button[aria-label='List View'][aria-pressed=true]"
+        ".custom-query-results button[aria-label='View Type'] [data-name='app:list']"
     in
     let* _ =
       E2e_assert.is_visible_l (block_with env candidate_title)
@@ -498,6 +499,45 @@ let () =
       let* _ = Util.refresh_until_graph_loaded env in
       let* _ = E2e_assert.is_visible_l (scalar_with env "Live query (1)") in
       Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "query-view-menus-open-at-the-sidebar-copy" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* page = Api.ls_api_call env "editor.getCurrentPage" [||] in
+      let* () = Block.new_blocks env ["Review #Task"; "(tags [[Task]])"] in
+      let* () = Util.input_command env "query" in
+      let* () = assert_query_count env 1 in
+      let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.get_raw page "uuid" |] in
+      let open_menu label item =
+        let button = Pw.q env (Printf.sprintf
+          ".sidebar-item-list .custom-query-results button[aria-label='%s']" label) in
+        let* () = Pw.click_l button in
+        let* () = E2e_assert.is_visible_l item in
+        let bounds loc =
+          let* box = Playwright.bounding_box loc in
+          let box = Option.get (Js.Nullable.toOption box) in
+          let x = Playwright.box_x box in
+          Js.Promise.resolve (x, x +. Playwright.box_width box)
+        in
+        let* left, right = bounds button in
+        let* start, finish = bounds item in
+        Fest.equal (start < right && finish > left) true Fest.expect;
+        Js.Promise.resolve ()
+      in
+      let check_fields label =
+        let item = Pw.get_by_role env ~name:label "menuitem" in
+        let* () = open_menu "Show more" item in
+        let* () = Pw.hover_l item in
+        let* () = E2e_assert.is_visible_l (Pw.get_by_role env ~name:"Created At" "menuitemcheckbox") in
+        Util.double_esc env
+      in
+      let* () = check_fields "Columns visibility" in
+      let gallery = Pw.get_by_role env ~name:"Gallery View" "button" in
+      let* () = open_menu "View Type" gallery in
+      let* () = Pw.click_l gallery in
+      let* _ = E2e_assert.is_visible env ".sidebar-item-list .ls-card-item" in
+      check_fields "Display properties"))
 
 let () =
   Fest.Promise.test "query-view-tags-use-all-unfiltered-query-rows" (fun () ->

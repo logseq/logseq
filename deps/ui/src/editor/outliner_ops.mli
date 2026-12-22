@@ -49,6 +49,7 @@ val paste_blocks :
   Wire.t list ->
   string -> cut:bool -> sibling:bool -> replace_empty:bool -> Wire.t
 val move_blocks : string list -> string -> sibling:bool -> Wire.t
+val move_blocks_before : string list -> string -> Wire.t
 val move_blocks_bottom : string list -> string -> Wire.t
 val move_blocks_top : ?property:string -> string list -> string -> Wire.t
 val move_up_down : string list -> bool -> Wire.t
@@ -94,7 +95,7 @@ val prefetch_anchor_refs : string -> Model.block list -> unit Js.Promise.t
 val blocks_of_tree_wire :
   ?plain:bool ->
   string -> Model.page -> Wire.t -> Model.block list Js.Promise.t
-val prime_queries_hook : (string list -> unit Js.Promise.t) ref
+val prime_queries_hook : (?visible_rows:int -> string list -> unit Js.Promise.t) ref
 val fetch_page_tree_for :
   current:(unit -> bool) ->
   plain:bool ->
@@ -103,7 +104,9 @@ val fetch_page_tree_for :
   string -> Model.page -> Model.block list Js.Promise.t
 val prime_rows :
   current:(unit -> bool) ->
-  ?task:String.t -> Model.block list -> unit Js.Promise.t
+  ?task:String.t -> ?visible_query_rows:int -> Model.block list -> unit Js.Promise.t
+(** [visible_query_rows] limits how many rows of a flat query table priming
+    waits for. The remaining rows load in the background. *)
 val fetch_page_blocks_for :
   current:(unit -> bool) ->
   ?plain:bool ->

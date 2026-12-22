@@ -1,7 +1,4 @@
-(* Minimal ZIP writer (STORE, no compression) — enough for the
-   browser-side export downloads: export both SQLite DB + assets and
-   the per-page Markdown bundle. *)
-
+(* Shared STORE headers for streamed native backups and in-memory archives. *)
 let crc_table = lazy (
   Array.init 256 (fun n ->
       let c = ref (Int32.of_int n) in
@@ -40,7 +37,7 @@ let u32 b (n : int32) =
   Buffer.add_char b
     (Char.chr (Int32.to_int (Int32.logand (Int32.shift_right_logical n 24) 0xFFl)))
 
-type entry = { name : string; data : string; crc : int32; offset : int; flags : int }
+type entry = { name : string; size : int; crc : int32; offset : int; flags : int }
 
 let zip32_limit = 4294967295L
 
@@ -59,36 +56,32 @@ let filename_flags name =
   then 0x0800
   else 0
 
-let build (files : (string * string) list) : string =
-  ensure_u16 "entry count" (List.length files);
-  let body = Buffer.create 4096 in
-  let entries =
-    List.map
-      (fun (name, data) ->
-        let name = Platform.encode_utf8_bytes name in
-        ensure_u16 "entry name length" (String.length name);
-        ensure_u32 "entry size" (String.length data);
-        let offset = Buffer.length body in
-        ensure_u32 "archive size" offset;
-        let crc = crc32 data in
-        let flags = filename_flags name in
-        (* local file header *)
-        u32 body 0x04034b50l;
-        u16 body 20;
-        u16 body flags;
-        u16 body 0;
-        u16 body 0;
-        u16 body 0;
-        u32 body crc;
-        u32 body (Int32.of_int (String.length data));
-        u32 body (Int32.of_int (String.length data));
-        u16 body (String.length name);
-        u16 body 0;
-        Buffer.add_string body name;
-        Buffer.add_string body data;
-        { name; data; crc; offset; flags })
-      files
-  in
+let entry ~name ~size ~offset ~crc =
+  let name = Platform.encode_utf8_bytes name in
+  ensure_u16 "entry name length" (String.length name);
+  ensure_u32 "entry size" size;
+  ensure_u32 "archive size" offset;
+  { name; size; crc; offset; flags = filename_flags name }
+
+let local_header e =
+  let header = Buffer.create (30 + String.length e.name) in
+  u32 header 0x04034b50l;
+  u16 header 20;
+  u16 header e.flags;
+  u16 header 0;
+  u16 header 0;
+  u16 header 0;
+  u32 header e.crc;
+  u32 header (Int32.of_int e.size);
+  u32 header (Int32.of_int e.size);
+  u16 header (String.length e.name);
+  u16 header 0;
+  Buffer.add_string header e.name;
+  Buffer.contents header
+
+let check_count files = ensure_u16 "entry count" (List.length files)
+
+let directory ~cd_offset entries =
   let cd = Buffer.create 1024 in
   List.iter
     (fun (e : entry) ->
@@ -100,8 +93,8 @@ let build (files : (string * string) list) : string =
       u16 cd 0;
       u16 cd 0;
       u32 cd e.crc;
-      u32 cd (Int32.of_int (String.length e.data));
-      u32 cd (Int32.of_int (String.length e.data));
+      u32 cd (Int32.of_int e.size);
+      u32 cd (Int32.of_int e.size);
       u16 cd (String.length e.name);
       u16 cd 0;
       u16 cd 0;
@@ -111,18 +104,28 @@ let build (files : (string * string) list) : string =
       u32 cd (Int32.of_int e.offset);
       Buffer.add_string cd e.name)
     entries;
-  let cd_offset = Buffer.length body in
   ensure_u32 "archive size" cd_offset;
   ensure_u32 "central directory size" (Buffer.length cd);
-  Buffer.add_buffer body cd;
-  u32 body 0x06054b50l;
-  u16 body 0;
-  u16 body 0;
-  u16 body (List.length entries);
-  u16 body (List.length entries);
-  u32 body (Int32.of_int (Buffer.length cd));
-  u32 body (Int32.of_int cd_offset);
-  u16 body 0;
+  let cd_size = Buffer.length cd in
+  u32 cd 0x06054b50l;
+  u16 cd 0;
+  u16 cd 0;
+  u16 cd (List.length entries);
+  u16 cd (List.length entries);
+  u32 cd (Int32.of_int cd_size);
+  u32 cd (Int32.of_int cd_offset);
+  u16 cd 0;
+  Buffer.contents cd
+
+let build files =
+  check_count files;
+  let body = Buffer.create 4096 in
+  let entries = List.map (fun (name, data) ->
+    let e = entry ~name ~size:(String.length data) ~offset:(Buffer.length body) ~crc:(crc32 data) in
+    Buffer.add_string body (local_header e);
+    Buffer.add_string body data;
+    e) files in
+  Buffer.add_string body (directory ~cd_offset:(Buffer.length body) entries);
   Buffer.contents body
 
 (* Minimal ZIP reader (STORE + raw-DEFLATE extraction) — enough for the
@@ -146,7 +149,10 @@ let rd_u32 s off =
     (Int32.of_int (rd_u16 s off))
     (Int32.shift_left (Int32.of_int (rd_u16 s (off + 2))) 16)
 
-let rd_i32 s off = Int32.to_int (rd_u32 s off)
+let rd_uint32 s off =
+  match Int32.unsigned_to_int (rd_u32 s off) with
+  | Some n -> n
+  | None -> invalid_arg "ZIP size or offset exceeds the platform range"
 
 let eocd_off s =
   let n = String.length s in
@@ -161,7 +167,7 @@ let eocd_off s =
   scan (n - 22)
 
 let is_sig s p a b =
-  p + 3 < String.length s
+  p >= 0 && p <= String.length s - 4
   && s.[p] = 'P'
   && s.[p + 1] = 'K'
   && Char.code s.[p + 2] = a
@@ -171,12 +177,13 @@ let entries s : zip_entry list =
   match eocd_off s with
   | eo when eo < 0 -> []
   | eo ->
-      let cd = rd_i32 s (eo + 16) in
-      let n = String.length s in
+      let cd = rd_uint32 s (eo + 16) in
       let rec loop p acc =
-        if p + 46 > n || not (is_sig s p 1 2) then List.rev acc
+        if p > eo - 46 || not (is_sig s p 1 2) then List.rev acc
         else
           let nlen = rd_u16 s (p + 28) in
+          let fields = nlen + rd_u16 s (p + 30) + rd_u16 s (p + 32) in
+          if fields > eo - p - 46 then invalid_arg "Truncated ZIP directory entry";
           let name = String.sub s (p + 46) nlen in
           let name =
             if rd_u16 s (p + 8) land 0x0800 <> 0 then begin
@@ -189,17 +196,27 @@ let entries s : zip_entry list =
           let e =
             { e_method = rd_u16 s (p + 10)
             ; e_crc = rd_u32 s (p + 16)
-            ; e_csize = rd_i32 s (p + 20)
-            ; e_size = rd_i32 s (p + 24)
-            ; e_offset = rd_i32 s (p + 42)
+            ; e_csize = rd_uint32 s (p + 20)
+            ; e_size = rd_uint32 s (p + 24)
+            ; e_offset = rd_uint32 s (p + 42)
             ; e_name = name
             }
           in
-          loop
-            (p + 46 + nlen + rd_u16 s (p + 30) + rd_u16 s (p + 32))
-            (e :: acc)
+          loop (p + 46 + fields) (e :: acc)
       in
       loop cd []
+
+let checked_entries archive =
+  let offset = eocd_off archive in
+  if offset < 0 || rd_u16 archive (offset + 4) <> 0 || rd_u16 archive (offset + 6) <> 0 ||
+     rd_u16 archive (offset + 8) <> rd_u16 archive (offset + 10) ||
+     rd_uint32 archive (offset + 12) <> offset - rd_uint32 archive (offset + 16) ||
+     rd_u16 archive (offset + 20) <> String.length archive - offset - 22
+  then invalid_arg "Invalid or unsupported ZIP directory";
+  let items = entries archive in
+  if List.length items <> rd_u16 archive (offset + 10)
+  then invalid_arg "Incomplete ZIP directory";
+  items
 
 (* compressed payload of an entry — seek its local header and skip the
    name/extra fields, then take e_csize bytes *)
@@ -207,8 +224,8 @@ let raw_data s (e : zip_entry) : string option =
   let p = e.e_offset in
   let size = String.length s in
   if p >= 0 && p <= size - 30 && is_sig s p 3 4 then
-    let start = p + 30 + rd_u16 s (p + 26) + rd_u16 s (p + 28) in
-    if e.e_csize >= 0 && e.e_csize <= size - start then
-      Some (String.sub s start e.e_csize)
+    let header = 30 + rd_u16 s (p + 26) + rd_u16 s (p + 28) in
+    if e.e_csize >= 0 && e.e_csize <= size - p - header then
+      Some (String.sub s (p + header) e.e_csize)
     else None
   else None

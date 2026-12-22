@@ -855,9 +855,7 @@
  :import/assets-skipped "已略過 {1} 個資源。詳情請查看主控台。"
  :import/cannot-import-block-into-non-block-entity "不能把區塊匯入到非區塊實體中。請在其他位置匯入該區塊。"
  :import/db-edn-desc "將 DB 圖譜的 EDN 匯出匯入至新的 DB 圖譜"
- :import/db-edn-title "EDN 至 DB 圖譜"
  :import/debug-transit-desc "將除錯 transit 檔案匯入至新的 DB 圖譜"
- :import/debug-transit-title "除錯 Transit"
  :import/default-db-graph-behavior "資料庫圖譜的預設行為"
  :import/empty-graph-name "圖譜名稱不能為空。"
  :import/extract-inline-code-snippets "將行內程式碼片段提取為子塊"
@@ -1022,11 +1020,6 @@
 
  :notification/copied "已複製！"
 
- :onboarding.import/desc "如果它們是 EDN 或 Markdown 格式，Logseq 可以使用它們。"
- :onboarding.import/sqlite-desc "將你的 Logseq 圖譜的 SQLite 資料庫匯出檔案匯入到新的資料庫圖譜中"
- :onboarding.import/title "你有想要匯入的筆記嗎？"
-
- :onboarding.import-option/desc "你也可以稍後在應用程式中進行此操作。"
  :onboarding.import-option/title "匯入已有筆記"
 
  :onboarding.setup/desc "首先，你需要選擇一個資料夾，Logseq 將在其中儲存你的想法、創意和筆記。"

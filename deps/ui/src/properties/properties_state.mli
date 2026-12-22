@@ -116,8 +116,15 @@ type area = {
   a_initial_load : unit Js.Promise.t option;
 }
 val areas : (string, area) Hashtbl.t
-type snapshot = { hidden : bool; data : area_data; mutable last_used : int; }
+type snapshot = {
+  hidden : bool;
+  data : area_data;
+  mutable last_used : int;
+  mutable stale : bool;
+}
 val primed : (string, snapshot) Hashtbl.t
+val primed_height_revision : int ref
+(** Increases when a cached value that changes its row height arrives or is dropped. *)
 val primed_area : String_set.elt -> area_data option
 val prime_area : String_set.elt -> area_data -> unit
 val is_panel_row : D.W.t -> bool
@@ -131,10 +138,15 @@ val area_data_of_block_wire : W.t -> area_data
 val prime_empty_block_areas : string list -> unit
 val block_needs_area : Model.block -> bool
 val block_area_primed : string -> bool
+val block_area_fresh : string -> bool
+(** False while a primed snapshot still paints but awaits a refresh. *)
 val prime_block_areas :
   current:(unit -> bool) -> String.t list -> unit Js.Promise.t
 val prime_block_tree_areas :
   current:(unit -> bool) -> Model.block list -> unit Js.Promise.t
+val prime_tree_in_background : Model.block list -> unit
+(** Loads the missing property values of these trees without blocking the caller.
+    Loads again if a property value changes first; stops if the graph changes. *)
 val area :
   Lui_ui.ui_context ->
   key:String_set.elt ->

@@ -589,37 +589,13 @@ type tab_drag = {
   mutable slots : (float * float * float * float) array option;
 }
 
-type tab_preview = {
-  from_index : int;
-  to_index : int;
-  offset : float;
-  shift : float;
-}
-
-(* Use the leading edge, so grabbing near either end gives the same
-   crossing point. Only the final drop changes the workspace layout. *)
+(* Only the final drop changes the workspace layout. *)
 let tab_preview drag slots =
-  let left, _, width, _ = slots.(drag.source) in
-  let first, _, _, _ = slots.(0) in
-  let last, _, last_width, _ = slots.(Array.length slots - 1) in
-  let offset = Float.max (first -. left)
-      (Float.min (last +. last_width -. left -. width) (drag.x -. drag.origin)) in
-  let target = ref drag.source in
-  Array.iteri (fun i (start, _, w, _) ->
-    let mid = start +. w /. 2. in
-    if i < drag.source && left +. offset < mid then target := min !target i
-    else if i > drag.source && left +. width +. offset > mid then target := i)
-    slots;
-  { from_index = drag.source; to_index = !target; offset; shift = width +. float tab_gap }
-
-let tab_offset index = function
-  | Some p when index = p.from_index -> p.offset
-  | Some p when p.from_index < index && index <= p.to_index -> -.p.shift
-  | Some p when p.to_index <= index && index < p.from_index -> p.shift
-  | _ -> 0.
+  Tab_reorder.preview ~gap:(float tab_gap) ~source:drag.source
+    ~delta:(drag.x -. drag.origin) slots
 
 type tab_gestures = {
-  preview : tab_preview option Signal.signal;
+  preview : Tab_reorder.preview option Signal.signal;
   width : int option Signal.signal;
   measure : frame -> unit;
   start : L.id -> int -> tab_window -> float -> unit;
@@ -686,7 +662,7 @@ let tab_gestures context st =
         cancel ();
         Option.iter (fun slots ->
           let p = tab_preview d slots in
-          if p.from_index <> p.to_index then begin
+          if p.Tab_reorder.from_index <> p.to_index then begin
             let layout = Runtime.signal_get st.Layout_state.layout in
             let others = List.filter (fun (w : L.workspace) -> w.ws_id <> workspace)
                 layout.L.workspaces in
@@ -697,23 +673,6 @@ let tab_gestures context st =
     | _ -> () in
   { preview = Signal.value preview; width = Signal.value width; measure;
     start; move; drop; check_window; cancel }
-
-let tab_motion index motion tab =
-  let lifted = function
-    | Some p when p.from_index = index -> 1
-    | _ -> 0 in
-  (* Web animates relative offsets via CSS. Native includes those offsets
-     in layout transitions, so the grabbed tab must opt out there. *)
-  let css = Ui_services.env_css_animations () in
-  let transition = function
-    | _ when Ui_services.env_reduced_motion () -> "left 0ms"
-    | None -> "layout 300ms ease-in-out"
-    | Some p when p.from_index = index -> if css then "layout 130ms ease-out" else "left 0ms"
-    | Some _ -> if css then "left 130ms ease-out" else "layout 130ms ease-out" in
-  let tab = Ui_parts.int_prop Lui_protocol.ZIndex ~value:(reactive lifted motion) tab in
-  let tab = Ui_parts.float_prop Lui_protocol.InsetLeft
-      ~value:(reactive (tab_offset index) motion) tab in
-  Ui_parts.string_prop Lui_protocol.Transition ~value:(reactive transition motion) tab
 
 let hover_opacity context hover =
   let target over = if over then 1. else 0. in
@@ -816,7 +775,7 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
                        ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id)
                        [ icon ~key:"wxi" ~name:(`app "x") ~point_size:13
                            ~foreground:"hsl(var(--muted-foreground))" [] ]) ])) ])
-    |> tab_motion index gestures.preview)
+    |> Tab_reorder.motion (Signal.constant context.Lui_ui.ui_scheduler index) gestures.preview)
 
 let workspace_menu st layout dismiss =
   let row_height = 32 in

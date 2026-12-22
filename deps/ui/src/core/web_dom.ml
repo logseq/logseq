@@ -1130,7 +1130,7 @@ let binary_to_u8 s =
   u8
 
 (* raw-DEFLATE inflate via DecompressionStream("deflate-raw") — zip
-   method-8 payloads pipe through as Blob -> stream -> Response *)
+   stop reading method-8 payloads at the declared entry size *)
 
 type js_stream
 
@@ -1142,20 +1142,37 @@ external pipe_through : Js.Json.t -> js_stream -> js_stream = "pipeThrough"
 
 external blob_stream : Webapi.Blob.t -> Js.Json.t = "stream" [@@mel.send]
 
-external response_of_stream : js_stream -> Js.Json.t = "Response" [@@mel.new]
+type reader
+type chunk
+external get_reader : js_stream -> reader = "getReader" [@@mel.send]
+external read_chunk : reader -> chunk Js.Promise.t = "read" [@@mel.send]
+external cancel_reader : reader -> unit Js.Promise.t = "cancel" [@@mel.send]
+external finished : chunk -> bool = "done" [@@mel.get]
+external chunk_data : chunk -> Js.Typed_array.Uint8Array.t = "value" [@@mel.get]
 
-external resp_array_buffer :
-  Js.Json.t -> Js.Typed_array.ArrayBuffer.t Js.Promise.t = "arrayBuffer"
-  [@@mel.send]
-
-let inflate_raw (data : string) : string Js.Promise.t =
+let inflate_raw ~expected_size (data : string) : string Js.Promise.t =
+  let open Promise_ext in
   let blob = make_blob [| binary_to_u8 data |] (json_props []) in
-  Js.Promise.then_
-    (fun buf -> Js.Promise.resolve (u8_of_buffer buf))
-    (resp_array_buffer
-       (response_of_stream
-          (pipe_through (blob_stream blob)
-             (decompression_stream "deflate-raw"))))
+  let stream = pipe_through (blob_stream blob) (decompression_stream "deflate-raw") in
+  let reader = get_reader stream in
+  let result = Buffer.create (min 65536 expected_size) in
+  let wrong_size = Failure "Unexpected inflated ZIP entry size" in
+  let rec consume () =
+    let* chunk = read_chunk reader in
+    if finished chunk then
+      if Buffer.length result = expected_size then Js.Promise.resolve (Buffer.contents result)
+      else Js.Promise.reject wrong_size
+    else
+      let data = chunk_data chunk in
+      if Js.Typed_array.Uint8Array.length data > expected_size - Buffer.length result then
+        let* () = cancel_reader reader in
+        Js.Promise.reject wrong_size
+      else begin
+        Buffer.add_bytes result (u8_to_bytes data);
+        consume ()
+      end
+  in
+  consume ()
 
 let download_blob ~filename ~mime payload_u8 =
   let blob =

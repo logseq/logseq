@@ -15,8 +15,17 @@ type confirm = {
   checkbox : confirm_checkbox option;
   on_confirm : unit -> unit;
 }
+type prompt_preview =
+  { heading : string
+  ; summary : string
+  ; details : string
+  ; logo : string option
+  ; change_file : (string -> unit) option
+  }
+
 type prompt = {
   title : string;
+  preview : prompt_preview option;
   desc : string;
   multiline : bool;
   secure : bool;
@@ -97,6 +106,7 @@ val close_confirm : unit -> unit
 val confirm : unit -> unit
 val prompt :
   title:string ->
+  ?preview:prompt_preview ->
   ?desc:string ->
   ?multiline:bool ->
   ?secure:bool ->

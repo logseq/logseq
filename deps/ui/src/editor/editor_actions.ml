@@ -952,7 +952,7 @@ let rec exit_edit ~select =
                        Delete / range ops resolve the selected UUIDs. *)
                   ; selection_scope =
                       (if select then e.scope else st.selection_scope)
-                  ; selected_footer = None
+                  ; selected_footer = (if select then None else st.selected_footer)
                   ; selected =
                       (if select then S.String_set.singleton e.uuid else st.selected)
                   ; anchor = (if select then Some e.uuid else st.anchor)
@@ -1235,7 +1235,7 @@ let within_focused_root ~outdent uuid =
              | _ -> true)
   | _ -> true
 
-let outline_rows ~scope =
+let projected_rows ~scope =
   let scope = S.selection_owner_scope scope in
   let main_scope = match Runtime.route () with Model.Block_zoom uuid -> "zoom-" ^ uuid | _ -> "main" in
   if scope <> main_scope then None else
@@ -1250,7 +1250,11 @@ let outline_rows ~scope =
         let projection = Outliner_projection.create ~children_of:S.children_of
             ~expanded:(fun ~scope block -> not (S.effective_collapsed ~scope block)) sections in
         Outliner_projection.rows projection in
-  Some (List.filter_map (function Outliner_projection.Block row -> Some row | _ -> None) rows)
+  Some rows
+
+let outline_rows ~scope =
+  Option.map (List.filter_map (function Outliner_projection.Block row -> Some row | _ -> None))
+    (projected_rows ~scope)
 
 (* Structural edits are sent while the editor is still mounted at the
    origin. Redo must restore the destination, including the link's own
@@ -2130,21 +2134,6 @@ let selected_snapshot () =
 let selected_uuids () =
   (selected_snapshot ()).uuids
 
-let open_selected_block ~at_end () =
-  let uuids = selected_uuids () in
-  match (if at_end then List.rev uuids else uuids) with
-  | uuid :: _ ->
-      (match (Runtime.model ()).Model.route_page with
-       | Some page when page.page_uuid = Some uuid
-                        && page.page_journal_day = None
-                        && S.selection_scope () = "main" ->
-           S.set (fun state -> {state with S.selected = S.String_set.empty;
-             anchor = None; action_bar = false});
-           Runtime.send Action.Title_edit_start;
-           Runtime.flush ()
-       | _ -> enter_edit ~scope:(S.selection_scope ()) uuid (if at_end then -1 else 0))
-  | [] -> ()
-
 let index_of lst u =
   let rec go i = function
     | x :: _ when x = u -> i
@@ -2391,11 +2380,26 @@ let select_parent () =
 
 (* A visible row belongs to an occurrence. A link and the title it displays
    have different UUIDs, and two links can display the same title. *)
-let visible_neighbor ~scope ~selection uuid up =
-  match outline_rows ~scope with
+let navigation_rows ~vertical rows =
+  let module P = Outliner_projection in
+  List.filter_map (function
+        | P.Block row -> Some (`Block (row.block, row.scope))
+        | P.Footer {page = {page_blocks = []; page_outline_pending = false;
+                            page_uuid = Some owner; _}; scope; _}
+          when vertical && (Runtime.model ()).Model.route_page = None ->
+            Some (`Footer (owner, scope))
+        | _ -> None) rows
+
+let visible_neighbor ~scope ~selection ~vertical uuid up =
+  match projected_rows ~scope with
   | Some rows ->
-      let matches row = Model.block_has_uuid uuid row.Outliner_projection.block in
-      let target = match List.find_opt (fun row -> matches row && row.scope = scope) rows with
+      let rows = navigation_rows ~vertical rows in
+      let matches = function
+        | `Block (block, _) -> Model.block_has_uuid uuid block
+        | `Footer (owner, _) -> owner = uuid in
+      let exact = function
+        | (`Block (_, s) | `Footer (_, s)) as row -> s = scope && matches row in
+      let target = match List.find_opt exact rows with
         | None when selection -> List.find_opt matches rows
         | found -> found in
       let rec scan previous = function
@@ -2403,34 +2407,45 @@ let visible_neighbor ~scope ~selection uuid up =
         | row :: rest when Option.exists ((==) row) target ->
             if up then previous else List.nth_opt rest 0
         | row :: rest -> scan (Some row) rest in
-      Option.map (fun row -> row.Outliner_projection.block, row.scope) (scan None rows)
+      scan None rows
   | None ->
-      Option.map (fun block -> block, scope)
+      Option.map (fun block -> `Block (block, scope))
         ((if up then S.prev_visible ~scope else S.next_visible ~scope) uuid)
+
+let empty_journal ~scope owner =
+  Option.exists (List.exists (fun page ->
+    page.Model.page_uuid = Some owner && page.page_blocks = []
+    && not page.page_outline_pending)) (S.journals_in_scope scope)
+
+let select_footer ~scope owner =
+  if empty_journal ~scope owner then begin
+    S.set (fun st -> {st with S.selected = S.String_set.empty; selected_footer = Some owner;
+      selection_scope = scope; anchor = None; action_bar = false});
+    !(S.scroll_key_into_view) owner
+  end
 
 (* move selection up/down one block (single-block arrow nav in normal
    mode, plain move for shift-extend callers) *)
 let move_selection_focus up =
-  let uuids = selected_uuids () in
-  match (if up then uuids else List.rev uuids) with
-  | cur :: _ -> (
-      let scope = S.selection_scope () in
-      let nb = visible_neighbor ~scope ~selection:true cur up in
-      match nb with
-      | Some (b, scope) -> (
-          match b.Model.block_uuid with
-          | Some u -> select_single_in ~scope u
-          | None -> ())
-      | None -> ())
-  | [] ->
-      let scope = S.selection_scope () in
-      match S.outliner_blocks_in_scope scope with
-      | None -> ()
-      | Some _ ->
-          let uuids = flat_uuids () in
-          match (if up then List.rev uuids else uuids) with
-          | uuid :: _ -> select_single_in ~scope uuid
-          | [] -> ()
+  let scope = S.selection_scope () in
+  let uuids = match selected_uuids (), (S.value ()).selected_footer with
+    | [], Some owner -> [owner]
+    | uuids, _ -> uuids in
+  let target = match (if up then uuids else List.rev uuids) with
+    | cur :: _ -> visible_neighbor ~scope ~selection:true ~vertical:true cur up
+    | [] when Option.is_none (S.outliner_blocks_in_scope scope) -> None
+    | [] ->
+        let rows = match projected_rows ~scope with
+          | Some rows -> navigation_rows ~vertical:true rows
+          | None -> List.map (fun b -> `Block (b, scope)) (S.flat_visible ~scope ()) in
+        List.nth_opt (if up then List.rev rows else rows) 0 in
+  match target with
+  | Some (`Footer (owner, scope)) -> select_footer ~scope owner
+  | Some (`Block (b, scope)) ->
+      Option.iter (fun u ->
+        select_single_in ~scope u;
+        !(S.scroll_key_into_view) u) b.Model.block_uuid
+  | None -> ()
 
 (* ---- block structure ops ---- *)
 
@@ -3797,13 +3812,13 @@ let () = paste_from_clipboard_hook := paste_from_clipboard
 
 (* ---- misc ---- *)
 
-(* Only delay a native outline reveal when newly visible rows need data.
+(* Only delay an outline reveal when newly visible rows need data.
    The next click cancels the reveal, even while the batch is in flight. *)
 let pending_expansions = Hashtbl.create 4
 
 let reveal_children ~scope uuid block reveal =
   let key = S.collapse_key scope uuid in
-  if not (Ui_services.env_native_block_controls () && S.is_page_scope scope) then reveal ()
+  if not (S.is_page_scope scope) then reveal ()
   else if Hashtbl.mem pending_expansions key then Hashtbl.remove pending_expansions key
   else
     let height = Outliner_projection.initial_viewport_stop (Ui_services.dom_viewport_height ()) in
@@ -4400,8 +4415,12 @@ let move_to_neighbor ?(vertical_navigation = false) ~horizontal ~up ~position or
           (Ui_services.dom_by_id id);
         None in
   let neighbor ~scope uuid =
-    match visible_neighbor ~scope ~selection:false uuid up with
-    | Some ({Model.block_uuid = Some target; _}, scope) ->
+    match visible_neighbor ~scope ~selection:false ~vertical:(not horizontal) uuid up with
+    | Some (`Footer (owner, scope)) ->
+        exit_edit ~select:false;
+        select_footer ~scope owner;
+        None
+    | Some (`Block ({Model.block_uuid = Some target; _}, scope)) ->
         (match if up then N.edge (Property_navigation.owner ~scope ~container:target) ~up else None with
          | Some stop -> visit stop
          | None -> edit ~scope ~field:false target)
@@ -4482,6 +4501,7 @@ let append_block ?for_page ?(scope = "main") ?(library = false) () =
             Some (S.mk_editing ~uuid:new_uuid ~buffer:"" ~scope ~base:"" ())
         ; selection_scope = scope
         ; selected = S.String_set.empty
+        ; selected_footer = None
         ; anchor = None
         ; action_bar = false
         }
@@ -4497,6 +4517,26 @@ let append_block ?for_page ?(scope = "main") ?(library = false) () =
                [ Ops.block_map ~title:"" ~page:library new_uuid ]
                puuid ~sibling:false
            ])
+
+let open_selected_block ~at_end () =
+  let uuids = selected_uuids () in
+  match (if at_end then List.rev uuids else uuids) with
+  | uuid :: _ ->
+      (match (Runtime.model ()).Model.route_page with
+       | Some page when page.page_uuid = Some uuid
+                        && page.page_journal_day = None
+                        && S.selection_scope () = "main" ->
+           S.set (fun state -> {state with S.selected = S.String_set.empty;
+             anchor = None; action_bar = false});
+           Runtime.send Action.Title_edit_start;
+           Runtime.flush ()
+       | _ -> enter_edit ~scope:(S.selection_scope ()) uuid (if at_end then -1 else 0))
+  | [] ->
+      let scope = S.selection_scope () in
+      match (S.value ()).selected_footer with
+      | Some owner when empty_journal ~scope owner ->
+          append_block ~for_page:owner ~scope ()
+      | _ -> ()
 
 (* ---------- quick add (components/quick_add.cljs) ---------- *)
 

@@ -2503,7 +2503,100 @@ let test_fuzzy_search_multi () =
   check_list "name match wins an equal best-score tie" [ "Current time" ]
     (match ranked with (name, _) :: _ -> [ name ] | [] -> []) Fun.id
 
+(* Opt-in synthetic replay driven by scripts/search-baseline.py. Keep the
+   normal test run independent of timings, the corpus and adjudication. *)
+module Baseline = struct
+  module S = Search_index
+
+  let ids rows = List.map (fun row -> Option.get (br_uuid row "block/uuid")) rows
+  let wire = List.map (fun id -> Wire.String id)
+  let csv = String.concat ","
+  let metric = function None -> "" | Some x -> Printf.sprintf "%.6f" x
+
+  let run ~export =
+    let conn = T.create_conn () in
+    let db = open_search_db () in
+    ignore (transact_conn_string conn (read_line ()));
+    ignore (index_conn_blocks conn db);
+    let edit = transact_conn_string conn (read_line ()) in
+    let delta = Option.get (S.sync_search_indice edit) in
+    S.delete_blocks db delta.blocks_to_remove;
+    S.upsert_blocks db delta.blocks_to_add;
+    let indexed = Hashtbl.create 512 in
+    S.exec_rows db ~sql:"select id from blocks" ~bind:[||]
+    |> List.iter (fun row -> Hashtbl.replace indexed (S.bind_text row.(0)) ());
+    let graph = Datascript.db conn in
+    (* Replay retrieval once per task during warmup, outside all timings.
+       The wider replay distinguishes cutoffs from query semantics. *)
+    let diagnose q opts target labels complete backend shown =
+      let pool = S.keyword_candidates graph db q false 10 100 opts false in
+      let candidates = List.map (fun (r : S.result) -> r.id) pool in
+      let grades =
+        if labels = "" then [] else
+          String.split_on_char ',' labels |> List.map (fun label ->
+            match String.split_on_char ':' label with
+            | [id; grade] -> Wire.String id, int_of_string grade
+            | _ -> failwith "invalid baseline judgment")
+      in
+      let score = Search_benchmark.evaluate ~candidates:(wire candidates)
+          ~visible:(wire shown) ~grades ~exhaustive:(bool_of_string complete) in
+      let outcome =
+        if score.valid_empty then "valid-empty"
+        else if score.unexpected_results then "unexpected"
+        else if score.hit_at_1 = Some 1. then "hit"
+        else if not (Hashtbl.mem indexed target) then "absent"
+        else if not (List.mem target candidates) then
+          let expanded = S.keyword_candidates graph db q false 10000 10000 opts false in
+          if List.exists (fun (r : S.result) -> r.id = target) expanded
+          then "truncated" else "unretrieved"
+        else if List.mem target backend && not (List.mem target shown) then "filtered"
+        else if List.exists (fun (r : S.result) ->
+            r.id = target && S.search_result_visible ~conn ~code_class:None ~opts r) pool
+        then "misranked" else "filtered"
+      in
+      String.concat "\t"
+        [string_of_int (List.length pool); csv backend; csv shown; outcome;
+         metric score.candidate_recall; metric score.hit_at_1; metric score.mrr_at_10;
+         metric score.ndcg_at_10; metric score.recall_at_10; string_of_bool score.empty_error]
+    in
+    let diagnostics = Hashtbl.create 128 in
+    let run_case = function
+      | [key; q; scope; target; labels; complete; backend_ids; visible_ids] ->
+          let page = if scope = "" then None else Some scope in
+          let opts =
+            { (opts ~limit:10 ~search_limit:100 ~include_breadcrumb:true
+                 ~include_matched_count:true ~built_in:(page = None) ?page ()) with
+              opt_exact_built_in_properties = true }
+          in
+          let start = Time.monotonic_now () in
+          let result = run_search conn db q ~opts () in
+          let elapsed = Time.diff_monotonic_ms start (Time.monotonic_now ()) in
+          let backend = ids (outcome_rows result) in
+          if export then
+            print_endline (String.concat "\t"
+              [key; csv backend; Transit_codec.to_string (Endpoint_search.outcome_to_wire result)])
+          else begin
+            if csv backend <> backend_ids then failwith ("unstable backend: " ^ key);
+            let detail =
+              match Hashtbl.find_opt diagnostics key with
+              | Some d -> d
+              | None ->
+                  let shown = if visible_ids = "" then [] else String.split_on_char ',' visible_ids in
+                  let d = diagnose q opts target labels complete backend shown in
+                  Hashtbl.add diagnostics key d;
+                  d
+            in
+            Printf.printf "%s\t%.4f\t%s\n" key elapsed detail
+          end
+      | _ -> failwith "invalid baseline task"
+    in
+    In_channel.input_lines stdin |> List.iter (fun line -> run_case (String.split_on_char '\t' line));
+    Sqlite.close db
+end
+
 let () =
+  if Array.length Sys.argv = 2 && List.mem Sys.argv.(1) ["--baseline"; "--baseline-rows"]
+  then (Baseline.run ~export:(Sys.argv.(1) = "--baseline-rows"); exit 0);
   test_node_picker_scope_and_reference ();
   test_node_picker_large_scope ();
   test_node_picker_ranks_multiword ();

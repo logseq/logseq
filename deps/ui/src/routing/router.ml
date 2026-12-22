@@ -157,7 +157,7 @@ let fetch_page_extras ~stale:(is_stale : unit -> bool) (p : Model.page) =
    bottom of the journals list pulls the next chunk (chat-style
    pagination) instead of preloading 40 days of trees + refs *)
 let journals_initial = 3
-let journals_chunk = 8
+let journals_chunk = 3
 let journals_has_more = ref true
 let journals_loading_more = ref false
 let journals_loading_origin : Runtime.reload_origin option ref = ref None
@@ -228,6 +228,18 @@ let collect_journals request pages =
       ~source_repo:request.origin.Runtime.reload_repo ~current:(fun () -> journal_current request)
       ~publish_collapsed pages) in
   Js.Promise.resolve (loaded, !collapsed)
+
+let prime_remaining_areas pages =
+  Properties_state.prime_tree_in_background
+    (List.concat_map (fun page -> page.Model.page_blocks) pages)
+
+let prime_journal_windows ~current pages =
+  let height = Ui_services.dom_viewport_height () in
+  let rows = List.concat_map (fun page ->
+    fst (Outliner_projection.initial_page_window ~height page)) pages in
+  let* () = Outliner_ops.prime_rows ~current rows in
+  if current () then prime_remaining_areas pages;
+  Js.Promise.resolve ()
 
 let journal_summaries w =
   match w with
@@ -393,6 +405,7 @@ let load_journal_outline (page : Model.page) =
             ~height:(Ui_services.dom_viewport_height ()) loaded in
         Outliner_ops.prime_rows ~current rows
       else Js.Promise.resolve () in
+    if current () then prime_remaining_areas [loaded];
     if current () then Runtime.publish_together (fun () ->
       let pages = List.map (fun existing -> if existing == page then loaded else existing)
           !Runtime.current_journals in
@@ -441,12 +454,17 @@ let load_more_journals () : unit Js.Promise.t =
               | Some u -> not (SSet.mem u known)
               | None -> true) pages
      in
-     let loaded = List.map (fun page -> {page with Model.page_outline_pending=true}) fresh in
+     (* Publish complete days. Inserting bodies above a moving viewport
+        changes the position of every later date during a fling. *)
+     let* loaded, collapsed = collect_journals request fresh in
+     let current () = journal_current request in
+     let* () = journal_await request (prime_journal_windows ~current loaded) in
      journals_has_more := List.length pages >= journals_chunk;
      journals_loading_more := false;
      journals_loading_origin := None;
      if fresh <> [] then begin
        let result = Runtime.publish_together (fun () ->
+         Outliner_ops.merge_collapsed ~current collapsed Editor_state.String_set.empty;
          publish_journals request (!Runtime.current_journals @ loaded)) in
        if Runtime.reload_result_current result then
          maybe_fill_journals ~current:(fun () -> Runtime.reload_result_current result) ()
@@ -867,9 +885,15 @@ let navigate ?boot_config ?sidebar_page requested =
     let rows, footers = Outliner_projection.initial_journal_window
         ~height:(Ui_services.dom_viewport_height ()) pages in
     let views = !prepare_views ~current route footers in
-    let* () = Outliner_ops.prime_rows ~current rows in
+    (* Two viewports cover immediate scrolling while the query loads
+       its remaining rows. *)
+    let visible_query_rows =
+      int_of_float (ceil (2. *. Ui_services.dom_viewport_height () /. 33.)) in
+    let* () = Outliner_ops.prime_rows ~current ~visible_query_rows rows in
     let* publish_views = views in
-    commit route (Some (Action.Journals_loaded pages)) publish_views
+    let* () = commit route (Some (Action.Journals_loaded pages)) publish_views in
+    prime_remaining_areas pages;
+    Js.Promise.resolve ()
   in
   (match requested with
    | Model.Page name -> (
@@ -1039,7 +1063,7 @@ let init () =
               && el.Ui_services.scroll_height ()
                  -. el.Ui_services.scroll_top ()
                  -. el.Ui_services.client_height ()
-                 <= el.Ui_services.client_height () ->
+                 <= 2. *. el.Ui_services.client_height () ->
               ignore (!Runtime.journals_load_more ())
           | _ -> ())
       | _ -> ());

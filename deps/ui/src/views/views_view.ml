@@ -427,6 +427,38 @@ let share_blocks old blocks =
   then old
   else blocks
 
+let on_journals = function
+  | Model.Home | Model.Journals -> true
+  | _ -> false
+
+let share_journal_blocks old blocks =
+  let shared = share_blocks old blocks in
+  if shared == old then old
+  else begin
+    let result = Hashtbl.copy blocks in
+    Hashtbl.filter_map_inplace (fun uuid block ->
+      match Hashtbl.find_opt old uuid with
+      | Some prior when prior = block -> Some prior
+      | _ -> Some block) result;
+    result
+  end
+
+(* Published maps are read-only; updates copy them before merging. Compare
+   against one result so identical journal queries share their snapshots. *)
+let share_journal_result =
+  let previous = ref None in
+  fun (state : V.vstate) ->
+    let repo = Runtime.repo () in
+    let blocks, all_props, query_rows, data =
+      match !previous with
+      | Some (source, blocks, props, rows, data) when source = repo ->
+          share_journal_blocks blocks state.blocks, share_blocks props state.all_props,
+          (if rows = state.query_rows then rows else state.query_rows),
+          (if data = state.data then data else state.data)
+      | _ -> state.blocks, state.all_props, state.query_rows, state.data in
+    previous := Some (repo, blocks, all_props, query_rows, data);
+    {state with blocks; all_props; query_rows; data}
+
 let fail_view inst gen () =
   if V.fetch_fresh inst gen then
     V.update inst (fun s -> { s with V.loading = false; view_error = Some "" })
@@ -527,8 +559,8 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
         |> Db.catch_quiet ~on_error:fail))
 
 let load_blocks ?(merge = false) ?(fresh = fun () -> true)
-    ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) ?breadcrumb_uuids inst uuids f =
-  fetch_blocks ~merge ~fresh ~finally ?breadcrumb_uuids (V.get inst) ~list_row_uuids uuids
+    ?on_error ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) ?breadcrumb_uuids inst uuids f =
+  fetch_blocks ~merge ~fresh ?on_error ~finally ?breadcrumb_uuids (V.get inst) ~list_row_uuids uuids
     (fun blocks collapse ->
       collapse ~current:fresh;
       V.update inst (fun s ->
@@ -581,7 +613,7 @@ let fetch_column_properties inst ~fresh ~on_error all_props f =
   | _ -> apply false []
 
 (* Fetch using the next configuration, then install it with the result. *)
-let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
+let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
     ?on_ready ?(resume = fun f -> f ()) ?(selecting=false) ?(reset_table_window=false)
     ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let gen = V.new_fetch inst in
@@ -627,20 +659,36 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           keys)
       keys
   in
+  let remaining_rows = ref [] in
+  (* Start before the first paint so the rest of the table is ready when it
+     scrolls into view. The first mount does not refetch, so a failure here
+     must reload the query. *)
+  let hydrate_remaining () =
+    if !remaining_rows <> [] then begin
+      let data = (V.get inst).V.data in
+      load_blocks ~merge:true ~fresh:(fun () -> (V.get inst).V.data == data)
+        ~on_error:(fun () -> (V.ops ()).V.o_refresh inst)
+        inst !remaining_rows ignore
+    end in
   let commit_watch () = V.set_resource_watch inst !watch_keys !watch_all in
   let fresh () = V.fetch_fresh inst gen in
   let publish update collapse =
     if fresh () && !(inst.V.pending_data) = Some gen then begin
       inst.V.pending_data := None;
       inst.V.pending_selection := None;
-      let update s = update (configure s) in
+      let update s =
+        let result = update (configure s) in
+        match inst.V.kind with
+        | V.KQuery _ when on_journals (Runtime.route ()) -> share_journal_result result
+        | _ -> result in
       match on_ready with
       | Some ready -> ready (update (V.get inst), collapse)
       | None ->
           collapse ~current:fresh;
           V.update inst update;
           kick_page_extras inst;
-          after ()
+          after ();
+          hydrate_remaining ()
     end
   in
   let finish update collapse =
@@ -771,7 +819,16 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
              in
              let metadata = match inst.V.kind with
                | V.KTagPage _ | V.KPropertyPage _ -> state.V.display_type <> "table"
+               | V.KQuery _ when on_journals (Runtime.route ()) && not state.V.is_advanced
+                                  && state.V.query_view = None && state.V.display_type = "table" ->
+                   List.mem "block.temp/refs-count" query_idents
                | _ -> true in
+             let uuids = match visible_rows, data with
+               | Some limit, Wr.VFlat _
+                 when state.V.display_type = "table" && state.V.query_view = None ->
+                   remaining_rows := List.drop limit uuids;
+                   List.take limit uuids
+               | _ -> uuids in
              fetch_blocks ~merge:(row_offset > 0) ~metadata ~fresh ~on_error ~finally
                state ~list_row_uuids:row_uuids ~breadcrumb_uuids uuids blocks_loaded;
              let columns_loaded all_props ~asset_class props =
@@ -889,9 +946,9 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           apply (Db.snapshot_value snap key))
         [ Db.resource_view_data view_uuid ctx ]
 
-let load_query_results ?(built_in=false) ?(resume = fun f -> f ()) ?(after = fun () -> ()) inst configure =
+let load_query_results ?visible_rows ?(built_in=false) ?(resume = fun f -> f ()) ?(after = fun () -> ()) inst configure =
   let state = configure (V.get inst) in
-  if state.V.query_rows <> [] then load_view_data ~built_in ~resume ~configure ~after inst
+  if state.V.query_rows <> [] then load_view_data ?visible_rows ~built_in ~resume ~configure ~after inst
   else
     let gen = !(inst.V.data_gen) in
     let fresh () = V.fetch_fresh inst gen in
@@ -1240,24 +1297,24 @@ let query_source inst =
   let pending = !(inst.V.pending_query_source) in
   pending, Option.value pending ~default:(V.get inst).V.qsrc
 
-let run_query ?(configure = Fun.id) ?(after = fun () -> ()) inst =
+let run_query ?visible_rows ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let pending, source = query_source inst in
   Views_query.run ~source inst (fun results ->
-    load_query_results inst
+    load_query_results ?visible_rows inst
       ~after:(fun () ->
         if !(inst.V.pending_query_source) = pending then
           inst.V.pending_query_source := None;
         after ())
       (fun s -> results { (configure s) with V.qsrc = source }))
 
-let refresh ?(after = fun () -> ()) inst =
+let refresh ?visible_rows ?(after = fun () -> ()) inst =
   match inst.V.kind with
   | V.KQuery _ ->
       (* keep stale results visible during a refetch — only show the
          spinner when there is nothing rendered yet *)
       if (V.get inst).V.query_rows = [] then
         V.update inst (fun s -> { s with V.loading = true });
-      Views_query.refresh_block inst (fun () -> run_query ~after inst)
+      Views_query.refresh_block inst (fun () -> run_query ?visible_rows ~after inst)
   | _ ->
       V.update inst (fun s -> { s with V.loading = true });
       (match inst.V.kind with
@@ -1366,6 +1423,24 @@ let create_view ~title ~uuid inst ~after =
                   load_views inst ~on_done:(fun () -> after ())) ()
           | None -> ())
     | None -> ())
+
+(* Anchor both directions at submission time. Looking up the views page
+   asynchronously would let a later move overtake a move to the front. *)
+let move_view inst uuid to_index =
+  match V.move_view (V.get inst).V.views ~uuid ~to_index with
+  | None -> ()
+  | Some (order, placement) ->
+      let current = V.current_context () in
+      let reload () =
+        if current () then load_views inst ~on_done:(fun () -> refresh inst) in
+      let op = match placement with
+        | V.Before target -> Outliner_ops.move_blocks_before [ uuid ] target
+        | V.After target -> Outliner_ops.move_blocks [ uuid ] target ~sibling:true in
+      V.update inst (fun s -> { s with V.views = order });
+      (let* result = Outliner_ops.apply_result [ op ] in
+       if result = None then reload ();
+       Js.Promise.resolve ())
+      |> Db.catch_quiet ~on_error:reload |> ignore
 
 (* auto-create the default "All" view (cljs create-view! auto-triggered?);
    when the owner or $$$views page cannot be resolved the view settles
@@ -1725,14 +1800,15 @@ let install_ops () =
           inst.V.pending_query_source := Some src;
           run_query inst)
     ; o_create_view =
-        (fun inst ->
+        (fun inst ~on_created ->
           let uuid = Ui_services.env_random_uuid () in
           create_view ~title:"" ~uuid inst ~after:(fun () ->
               match
                 List.find_opt (fun v -> v.Wr.vu = uuid) (V.get inst).V.views
               with
-              | Some v -> select_view inst v
+              | Some v -> select_view inst v; on_created v
               | None -> refresh inst))
+    ; o_move_view = move_view
     ; o_rename_box = rename_editor_box
     ; o_export = export_edn
     ; o_add_object = add_new_object
@@ -1745,6 +1821,16 @@ let install_ops () =
 
 (* Keep results for distinct embed host pages separate. Placements with
    the same context share their source editor and function macro results. *)
+(* A primed query is not live until it mounts, so it cannot observe database
+   changes itself. Its first mount reuses the result only when none arrived. *)
+let query_data_revision = ref 0
+let primed_queries : (int, int) Hashtbl.t = Hashtbl.create 8
+
+let take_primed inst =
+  let revision = Hashtbl.find_opt primed_queries inst.V.id in
+  Hashtbl.remove primed_queries inst.V.id;
+  revision = Some !query_data_revision
+
 let query_insts : (string * string * string option, V.inst) Hashtbl.t = Hashtbl.create 8
 
 (* Currently-mounted instances are refreshed on sync-db-changes.
@@ -1889,10 +1975,6 @@ let prepare ~current ~kind ~owner =
 let route_views = ref None
 let journal_refs = Hashtbl.create 32
 
-let on_journals = function
-  | Model.Home | Model.Journals -> true
-  | _ -> false
-
 let publish_prepared ~repo ~route views =
   let current () =
     Runtime.repo () = repo && Runtime.route () = route
@@ -1946,11 +2028,17 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
   Outline_viewport_state.after_attachment ctx (fun () ->
           if Ui_effect.alive ctx.Lui_ui.ui_scope && Runtime.repo () = repo then
           (match kind, initial with
-           | V.KQuery _, _ -> refresh inst
+           | V.KQuery _, _ ->
+               (match Outline_viewport_state.fling_completion ctx with
+                | Some settled when not inst.V.virtualize && (V.get inst).V.query_rows <> [] ->
+                    ignore (Signal.own ctx.ui_scope
+                      (Signal.subscribe settled (fun ready ->
+                        if ready && Runtime.repo () = repo then refresh inst)))
+                | _ -> if not (take_primed inst) then refresh inst)
            | V.KLinkedRefs, Some prepared when prepared.state.V.view_uuid <> "" ->
                Views_head.load_ref_filters inst;
                kick_page_extras inst
-           | V.KUnlinkedRefs, Some {create_on_mount=true; _} -> (V.ops ()).V.o_create_view inst
+           | V.KUnlinkedRefs, Some {create_on_mount=true; _} -> (V.ops ()).V.o_create_view inst ~on_created:ignore
            | _, Some _ -> ()
            | _, None ->
                load_views inst ~on_done:(fun () ->
@@ -1995,7 +2083,7 @@ let view ~kind ~owner = attached_view ~page_title:None ~kind ~owner
    instead of a spinner. Bounded — a query that cannot finish (worker
    error paths never invoke the refresh continuation) must not hold the
    page load hostage; it degrades to the old pop-in. *)
-let prime_query ?page_title ~sched block_uuid : unit Js.Promise.t =
+let prime_query ?page_title ?visible_rows ~sched block_uuid : unit Js.Promise.t =
   let kind = V.KQuery { block_uuid } in
   let owner = W.Uuid block_uuid in
   let inst, _ = query_inst ?page_title ~sched ~kind ~owner block_uuid in
@@ -2011,7 +2099,32 @@ let prime_query ?page_title ~sched block_uuid : unit Js.Promise.t =
         end
       in
       ignore (Ui_services.timers_timeout settle 800);
-      refresh ~after:settle inst)
+      let revision = !query_data_revision in
+      refresh ?visible_rows ~after:(fun () ->
+        let s = V.get inst in
+        if s.V.query_rows <> [] && s.V.query_error = None && s.V.view_error = None then
+          Hashtbl.replace primed_queries inst.V.id revision;
+        settle ()) inst)
+
+let cached_table block_uuid =
+  Option.bind (Hashtbl.find_opt query_insts (Runtime.repo (), block_uuid, None)) (fun inst ->
+    let s = V.get inst in
+    match s.V.data with
+    | Wr.VFlat {rows=_::_ as rows; _} when s.display_type = "table"
+        && not (V.Sset.mem "qr" s.collapsed_groups) && query_content_key s = `Table ->
+        Some (inst, rows)
+    | _ -> None)
+
+let query_table_height block_uuid =
+  Option.map (fun (_, rows) -> 28 + Views_table.table_height rows) (cached_table block_uuid)
+
+let query_preview block_uuid =
+  Option.map (fun (inst, _) ->
+    Views_table.foldable inst ~key:"qr"
+      ~title:(Views_head.render_head inst)
+      ~body:(column ~margin_top:4 ~min_width:0
+        [Views_head.filters_row ~margin_bottom:8 inst; Views_table.query_preview inst]))
+    (cached_table block_uuid)
 
 let query_view ?page_title block_uuid =
   attached_view ~page_title ~kind:(V.KQuery { block_uuid }) ~owner:(W.Uuid block_uuid)
@@ -2080,6 +2193,7 @@ let refresh_live_insts affected =
 let () =
   install_ops ();
   Runtime.refresh_full_text_queries := (fun () ->
+    incr query_data_revision;
     Hashtbl.iter (fun _ inst ->
       match inst.V.kind with
       | V.KQuery _ ->
@@ -2089,16 +2203,17 @@ let () =
            | _ -> ())
       | _ -> ()) live);
   Outliner_ops.prime_queries_hook :=
-    (fun uuids ->
+    (fun ?visible_rows uuids ->
       match uuids, !Runtime.app_scheduler with
       | [], _ | _, None -> Js.Promise.resolve ()
       | _, Some sched ->
           let open Promise_ext in
           let* _ =
             Js.Promise.all
-              (Array.of_list (List.map (fun u -> prime_query ~sched u) uuids))
+              (Array.of_list (List.map (fun u -> prime_query ?visible_rows ~sched u) uuids))
           in
           Js.Promise.resolve ());
   ignore (Runtime.on_sync (fun affected ->
     Hashtbl.clear journal_refs;
+    incr query_data_revision;
     refresh_live_insts affected))

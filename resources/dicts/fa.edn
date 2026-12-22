@@ -787,9 +787,7 @@
  :import/assets-skipped "{1} فایل نادیده گرفته شد. جزئیات در کنسول."
  :import/cannot-import-block-into-non-block-entity "نمی‌توان بلوک را به موجودیت غیربلوکی وارد کرد."
  :import/db-edn-desc "وارد کردن صادرات EDN یک گراف DB به گراف DB جدید"
- :import/db-edn-title "EDN به گراف DB"
  :import/debug-transit-desc "وارد کردن فایل transit اشکال‌زدایی به گراف DB جدید"
- :import/debug-transit-title "Transit اشکال‌زدایی"
  :import/default-db-graph-behavior "رفتار پیش‌فرض گراف DB"
  :import/empty-graph-name "نام گراف نمی‌تواند خالی باشد."
  :import/extract-inline-code-snippets "استخراج قطعه‌کدهای درون‌خطی به عنوان زیرمجموعه"
@@ -950,11 +948,6 @@
 
  :notification/copied "کپی شد"
 
- :onboarding.import/desc "توضیحات وارد کردن"
- :onboarding.import/sqlite-desc "وارد کردن از پایگاه داده SQLite"
- :onboarding.import/title "وارد کردن"
-
- :onboarding.import-option/desc "وارد کردن داده‌ها از برنامه‌های دیگر"
  :onboarding.import-option/title "وارد کردن داده‌ها"
 
  :onboarding.setup/desc "فضای کاری برای دانش شما"

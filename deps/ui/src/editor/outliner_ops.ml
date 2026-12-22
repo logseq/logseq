@@ -368,6 +368,13 @@ let move_blocks uuids target_uuid ~sibling =
     ; Wire.Map [ kw "sibling?" (Wire.Bool sibling) ]
     ]
 
+let move_blocks_before uuids target_uuid =
+  op "move-blocks"
+    [ uuids_list uuids
+    ; Wire.Uuid target_uuid
+    ; Wire.Map [ kw "relative-position" (Wire.String "before") ]
+    ]
+
 (* cljs :bottom? — append as last children of target *)
 let move_blocks_bottom uuids target_uuid =
   op "move-blocks"
@@ -973,8 +980,8 @@ let blocks_of_tree_wire ?plain repo p blocks_w =
 (* query priming is registered by the views layer (which depends on
    this module — a direct call would close a dependency cycle). The
    default no-op keeps non-view hosts working. *)
-let prime_queries_hook : (string list -> unit Js.Promise.t) ref =
-  ref (fun _ -> Js.Promise.resolve ())
+let prime_queries_hook : (?visible_rows:int -> string list -> unit Js.Promise.t) ref =
+  ref (fun ?visible_rows:_ _ -> Js.Promise.resolve ())
 
 let fetch_page_tree_for ~current ~plain ~prefetch_refs ?publish_collapsed repo (p : Model.page) =
   let* v =
@@ -989,7 +996,7 @@ let fetch_page_tree_for ~current ~plain ~prefetch_refs ?publish_collapsed repo (
   Js.Promise.resolve (Model.page_outliner_blocks p blocks)
 
 (* The input is flat. Following children here would cross the viewport boundary. *)
-let prime_rows ~current ?task rows =
+let prime_rows ~current ?task ?visible_query_rows rows =
   let rich, queries = List.fold_left (fun (rich, queries) (block : Model.block) ->
     match block.block_uuid with
     | None -> rich, queries
@@ -1003,7 +1010,7 @@ let prime_rows ~current ?task rows =
   let rich = match task with None -> rich | Some uuid -> uuid :: rich in
   let* () = Properties_state.prime_block_areas ~current rich in
   if queries <> [] && current () && Sys.getenv_opt "LOGSEQ_NO_PRIME" <> Some "1"
-  then !prime_queries_hook queries
+  then !prime_queries_hook ?visible_rows:visible_query_rows queries
   else Js.Promise.resolve ()
 
 let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
@@ -1022,6 +1029,7 @@ let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
   let task = if not plain && List.mem "logseq.class/Task" p.page_tag_idents
     then p.page_uuid else None in
   let* () = prime_rows ~current ?task rows in
+  if initial_viewport && current () then Properties_state.prime_tree_in_background blocks;
   Js.Promise.resolve blocks
 
 let fetch_page_blocks ?plain repo p =

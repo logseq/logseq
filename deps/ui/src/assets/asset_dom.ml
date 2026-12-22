@@ -517,11 +517,12 @@ let asset_img uuid (b : Model.block) file : t =
      prop exists on image. #asset-img-<uuid> ids the .lui-image wrapper —
      the lightbox and measure paths reach the inner .lui-image-pixels *)
   let w, h = img_dims b in
+  Ui_components.with_props [Ui_components.Prop.image_fit `fit] @@
   image ~key:("acimg-" ^ uuid)
     ~accessibility_identifier:("asset-img-" ^ uuid)
     ~url:src ~alt:b.Model.block_title ~loading:`lazy_
     ~referrer_policy:`no_referrer ~width:w ~height:h
-    ~corner_radius:2
+    ~corner_radius:4 ~background:Render_inline.image_backdrop
     ~on_load:(fun _ -> measure_on_load uuid b)
     []
 
@@ -569,7 +570,8 @@ let asset_container uuid (b : Model.block) : t =
     (box ~key:("ac-" ^ uuid) ~style_class:"asset-container"
        ([ reactive (fun r ->
              if r then
-               overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
+               row ~width:w ~height:h
+               [ overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
                  ~accessibility_identifier:("asset-resize-" ^ uuid)
                  ~style_class:"ls-resize-image"
                  ~on_pointer_enter:(fun _ -> hover true)
@@ -579,8 +581,9 @@ let asset_container uuid (b : Model.block) : t =
                     let height = max 30 (h * 15 / 100) in
                     List.map (resize_handle ~scope:context.ui_scope
                       ~hovered:(Signal.value hovered) ~height uuid)
-                      [`Left; `Right])
-             else box ~key:"acph" ~width:w ~height:h [])
+                      [`Left; `Right]) ]
+             else box ~key:"acph" ~width:w ~height:h ~corner_radius:4
+                    ~background:Render_inline.image_backdrop [])
            (Signal.value (ready))
        ] @ (if Ui_services.env_publishing () then [] else [ action_bar uuid b ]))))
 
@@ -908,5 +911,8 @@ let plugin_media_element ~is_video ~source ~width ~height : t =
 
 (* Inline references reuse the asset renderers through a boot-time hook. *)
 let install () =
+  Render_inline.read_image_size := (fun node ->
+    B.query_selector (Printf.sprintf "#markdown-img-%d .lui-image-pixels" node)
+    |> Option.map (fun img -> int_of_float (B.el_nat_width img), int_of_float (B.el_nat_height img)));
   Render_inline.inline_asset_renderer :=
     Some (fun uuid b -> content_view uuid b)

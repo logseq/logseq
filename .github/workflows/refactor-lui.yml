@@ -7,6 +7,10 @@ on:
     branches: ['refactor/lui', 'refactor/lui-parity']
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   actions: read
@@ -16,20 +20,10 @@ env:
   OCAML_VERSION: '5.5.2'
 
 jobs:
-  rtc:
-    name: RTC and outliner verification
-    uses: ./.github/workflows/rtc-verification.yml
-
-  ubuntu:
-    name: Build & test (ubuntu, ${{ matrix.suite }})
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [web, native, sdk]
-    concurrency:
-      group: refactor-lui-ubuntu-${{ matrix.suite }}-${{ github.ref }}
-      cancel-in-progress: true
-    environment: &ci-environment
+  ci-approval:
+    name: CI approval (if waiting, open the run and select Review deployments)
+    permissions: {}
+    environment:
       # GitHub requires approval for each external fork update before starting this workflow.
       name: >-
         ${{ (!contains(fromJSON('["push","pull_request"]'), github.event_name) ||
@@ -43,6 +37,22 @@ jobs:
                contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), github.event.pull_request.user.id))))
             && 'ci-auto' || 'ci-review' }}
       deployment: false
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "CI can proceed"
+
+  rtc:
+    name: RTC and outliner verification
+    needs: ci-approval
+    uses: ./.github/workflows/rtc-verification.yml
+
+  ubuntu:
+    name: Build & test (ubuntu, ${{ matrix.suite }})
+    needs: ci-approval
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [web, native, sdk]
     runs-on: ubuntu-24.04
     env:
       SUITE: ${{ matrix.suite }}
@@ -440,10 +450,7 @@ jobs:
 
   macos:
     name: Experimental native host (macOS)
-    concurrency:
-      group: refactor-lui-macos-${{ github.ref }}
-      cancel-in-progress: true
-    environment: *ci-environment
+    needs: ci-approval
     runs-on: macos-15
     timeout-minutes: 90
     steps:

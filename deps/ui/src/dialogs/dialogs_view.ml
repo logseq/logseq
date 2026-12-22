@@ -198,7 +198,47 @@ let prompt_body (p : Dialogs_state.prompt) : t =
   let submit () =
     Dialogs_state.submit_prompt (Runtime.signal_get value)
   in
-  let node =
+  match p.preview with
+  | Some preview ->
+      let summary =
+        text ~value:preview.summary ~font_size:"14px" ~line_height:"20px" ~grow:1.
+          ~min_width:0 ~white_space:`nowrap ~text_overflow:`ellipsis ~overflow:`hidden
+          ~foreground:"var(--lx-gray-11, var(--ls-primary-text-color))" [] in
+      column ~key:"prmt-preview" ~gap:16 ~min_width:0
+        [ row ~gap:10 ~cross:`center ~min_width:0 ~margin_right:22
+            [ (match preview.logo with
+               | Some url -> image ~url ~alt:"" ~width:28 ~height:28 ~corner_radius:6 []
+               | None -> Logseq_el.nothing)
+            ; heading ~level:`h2 ~value:preview.heading ~font_size:"18px" ~line_height:"24px"
+                ~font_weight:600 ~margin:0 ~min_width:0 ~white_space:`normal
+                ~accessibility_identifier:"ls-prompt-title" ~style_class:"ls-prompt-headline" [] ]
+        ; (match preview.change_file with
+           | None -> summary
+           | Some change ->
+             row ~gap:8 ~min_width:0 ~cross:`center ~padding_horizontal:10 ~padding_vertical:6
+               ~corner_radius:8 ~background:"var(--lx-gray-03, hsl(var(--muted)))"
+               [ icon ~name:(`app "file") ~point_size:17
+                   ~foreground:"var(--lx-gray-11, var(--ls-primary-text-color))" []
+               ; summary
+               ; Ui_components.button ~key:"change-file" ~variant:`ghost ~size:`sm
+                   ~text:(I18n.t "import/change-file")
+                   ~on_press:(fun () -> change (Runtime.signal_get value)) [] ])
+        ; (if preview.details = "" then Logseq_el.nothing
+           else scroll ~orientation:`vertical ~max_height:152 ~min_height:0 ~padding:10
+             ~corner_radius:8 ~background:"var(--lx-gray-03, hsl(var(--muted)))"
+             [text ~value:preview.details ~white_space:`pre_wrap ~font_size:"13px" ~line_height:"19px" []])
+        ; column ~min_width:0 ~gap:6
+            [ text ~value:p.title ~font_size:"13px" ~font_weight:500 []
+            ; Ui_components.form_input ~key:"prmt-in" ~height:36 ~min_height:36 ~min_width:0
+                ~margin_vertical:0 ~label:p.title ~autofocus:(preview.details = "") ~placeholder:p.placeholder
+                ~style_class:"form-input ls-prompt-input" ~text:(reactive (Signal.value value))
+                ~on_input:(Signal.set value) ~on_submit:(fun _ -> submit ()) [] ]
+        ; row ~main:`end_ ~gap:8
+            [ Ui_components.button ~variant:`outline ~size:`sm ~height:34 ~text:(I18n.t "ui/cancel")
+                ~autofocus:(preview.details <> "") ~on_press:Dialogs_state.dismiss_prompt []
+            ; Ui_components.button ~key:"prmt-ok" ~variant:`primary ~size:`sm ~height:34
+                ~text:p.submit_label ~on_press:submit [] ] ]
+  | None ->
     column ~key:"prmt-box"
       ( (if p.desc = "" then
            [ heading ~key:"prmt-h" ~level:`h3
@@ -246,9 +286,7 @@ let prompt_body (p : Dialogs_state.prompt) : t =
             []))
         ; row ~gap:0 [Ui_components.button ~key:"prmt-ok" ~size:`sm
             ~variant:`primary ~text:p.submit_label
-            ~on_press:(fun _ -> submit ()) []] ] )
-  in
-  node)
+            ~on_press:(fun _ -> submit ()) []] ] ))
 
 (* pdf docinfo modal (cljs docinfo-display): `<strong>key::</strong>
    <i>json</i>` run pairs inside #pdf-docinfo; the footer Copy all
@@ -421,7 +459,10 @@ let render ?(quick_capture = false) (ms : Model.t Signal.signal) : t =
           reactive ~equal:(fun a b -> a.Dialogs_state.prompt == b.Dialogs_state.prompt)
             (fun d -> match d.Dialogs_state.prompt with
               | Some p ->
-                  Ui_components.dialog ~key:"dlg-prompt" ~padding:24
+                  let padding, width = match p.preview with
+                    | Some _ -> 20, (fun _ -> 460.)
+                    | None -> 24, Ui_components.dialog_width in
+                  Ui_components.dialog ~key:"dlg-prompt" ~padding ~width
                     ~style_class:"ls-dialog-prompt"
                     ~data_attrs:[ ("aria-labelledby", "ls-prompt-title") ]
                     ~on_dismiss:(fun _ -> Dialogs_state.dismiss_prompt ())

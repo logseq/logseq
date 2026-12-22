@@ -1511,6 +1511,11 @@ a.page-title {
 
 /* Children + indent guides */
 
+/* Centers any line width on the bullet, including on 1x displays. */
+.block-children-indent-guide {
+  transform: translateX(-50%);
+}
+
 .block-children-left-border {
   z-index: 1;
   width: 4px;
@@ -2253,14 +2258,10 @@ a.tag {
   margin-top: 8px;
 }
 
-/* cljs renders the inline img at natural size; the image kind's
-   inline width/height:100% style only fits a sized container */
-.asset-container.image img.lui-image-pixels {
-  width: auto !important;
-  height: auto !important;
+.asset-container.image > .lui-image {
   max-width: 100%;
-  position: static !important;
-  object-fit: unset !important;
+  height: auto !important;
+  aspect-ratio: var(--image-ratio);
 }
 
 .asset-video {
@@ -2401,14 +2402,4 @@ a.tag {
 .ls-virt-list [data-outline-preview] {
   overflow: hidden;
   pointer-events: none;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .ls-virt-list [data-outline-preview] {
-    animation: journal-preview 1.2s ease-in-out infinite alternate;
-  }
-  @keyframes journal-preview {
-    from { opacity: .75; }
-    to { opacity: 1; }
-  }
 }

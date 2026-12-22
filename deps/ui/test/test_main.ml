@@ -22,6 +22,41 @@ let () =
 
 let () = Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files
 
+(* Consume the native benchmark's Transit rows through the palette's actual
+   visibility and grouping logic. Only selectable node UUIDs are scored. *)
+let () =
+  if [%mel.raw "process.argv.includes('--search-baseline')"] then begin
+    let module C = Cmdk_state in
+    C.services_ref := Some (Cmdk_host.services ());
+    let input : string = [%mel.raw "require('node:fs').readFileSync(0, 'utf8')"] in
+    let replay line =
+      match String.split_on_char '\t' line with
+      | [key; q; scope; backend; payload] ->
+          let result = Transit.of_string payload in
+          let source_rows =
+            Option.get (Wire.get result "items") |> Wire.elems |> List.filter (C.keep_cmdk_row q)
+          in
+          let total = Option.get (Wire.map_get_int result "matched-count") in
+          let items = List.mapi (fun i row -> C.item_of_row row i) source_rows in
+          let filter = if scope = "" then None else Some C.G_current_page in
+          let view = { C.initial_view with input = q; open_ = true; filter } in
+          let groups = C.group_order ~source_rows view q items total in
+          let visible =
+            C.flat_items { view with groups } |> Array.to_list
+            |> List.filter_map (fun (item : C.item) ->
+                match item.act with
+                | C.Open_page id | C.Open_block id -> Some id
+                | _ -> None)
+          in
+          String.concat "\t" [key; backend; String.concat "," visible]
+      | _ -> failwith "invalid search baseline input"
+    in
+    let write : string -> unit = [%mel.raw "s => require('node:fs').writeFileSync(1, s)"] in
+    String.split_on_char '\n' input |> List.filter ((<>) "") |> List.map replay
+    |> String.concat "\n" |> write;
+    [%mel.raw "process.exit(0)"]
+  end
+
 let () =
   let text = {js|中😀|js} in
   let escaped = {|"\u4e2d\ud83d\ude00"|} in
@@ -2175,6 +2210,7 @@ let test_cmdk_enter_pending ~finish =
   let scheduler = Signal.scheduler () in
   let base = Cmdk_host.services () in
   let timers = ref [] and created = ref [] in
+  let files, release_files, _ = Ui_task.pending () in
   let hit_search, release_hit, _ = Ui_task.pending () in
   let create_search, _, _ = Ui_task.pending () in
   let row uuid title =
@@ -2202,6 +2238,7 @@ let test_cmdk_enter_pending ~finish =
     ; invoke =
         (fun name args ->
           match name, args with
+          | "thread-api/q", _ -> files
           | "thread-api/search-blocks", [_; Wire.String "needle"; _] -> hit_search
           | "thread-api/search-blocks", [_; Wire.String "brand new"; _] -> create_search
           | "thread-api/search-blocks", [_; Wire.String _; _] ->
@@ -2228,7 +2265,18 @@ let test_cmdk_enter_pending ~finish =
   cancel_pending "Dismissing a filter cancels deferred Enter" (fun s -> ignore (C.clear_or_close s));
   cancel_pending "Hovering Create cannot redirect an earlier Enter" (fun s -> C.set_hl s 0 true);
   C.set st { C.initial_view with open_ = true };
+  let repo = ref "first" in
+  let stale = C.make ~register:false scheduler { services with repo = (fun () -> Some !repo) } in
+  C.set stale { C.initial_view with open_ = true; input = "needle" };
+  C.refresh stale;
+  repo := "second";
+  C.on_composition st true;
+  C.on_input st {js|针|js};
+  C.run_highlighted st;
+  check "IME composition cannot queue an open or create"
+    (!created = [] && !(st.pending_enter) = None && (C.get st).open_);
   C.on_input st "needle";
+  C.on_composition st false;
   C.run_highlighted st;
   check "Fast Enter is held instead of creating while search is pending"
     (!created = [] && !(st.C.pending_enter) <> None && (C.get st).open_);
@@ -2238,6 +2286,12 @@ let test_cmdk_enter_pending ~finish =
        [ "items", Wire.Array [ row "page-hit" "Needle" ]
        ; "matched-count", Wire.Int 1 ]);
   ignore (Ui_services.timers_timeout (fun () ->
+      release_files (Wire.Array [ Wire.String "needle.pdf" ]);
+      ignore (Ui_services.timers_timeout (fun () ->
+      check "A graph switch discards the old graph's pending rows"
+        (not (Array.exists (fun (it : C.item) -> it.act = C.Open_page "page-hit")
+                (C.flat_items (C.get stale))));
+      C.close stale;
       check "Fast Enter opens the arriving match"
         (!created = [] && not (C.get st).open_
          && Str_util.contains (Ui_services.nav_hash ()) "page/page-hit");
@@ -2254,7 +2308,7 @@ let test_cmdk_enter_pending ~finish =
       C.services_ref := previous_services;
       Ui_services.nav_set_hash previous_hash;
       Signal.stabilize scheduler;
-      finish ()) 0)
+      finish ()) 0)) 0)
 
 let test_cmdk_empty_page_url ~finish =
   let module C = Cmdk_state in
@@ -3515,6 +3569,45 @@ let test_views_db () =
     (u <> Views_db.gen_view_uuid ~owner:"other" ~feature_type:"all-pages");
   check "gen_view_uuid differs by feature"
     (u <> Views_db.gen_view_uuid ~owner:"owneruuid" ~feature_type:"x")
+
+(* ---- view tab order ---- *)
+
+let test_view_tab_order () =
+  let module V = Views_state in
+  let view u = Option.get (Views_wire.decode_view_ent (wmap ["block/uuid", Wire.Uuid u])) in
+  let views = List.map view ["a"; "b"; "c"; "d"] in
+  let order = function
+    | Some (vs, placement) -> Some (List.map (fun v -> v.Views_wire.vu) vs, placement)
+    | None -> None in
+  check "Moving a view to the front places its block before the first tab"
+    (order (V.move_view views ~uuid:"c" ~to_index:0) = Some (["c"; "a"; "b"; "d"], V.Before "a"));
+  check "Moving a view left places it after the view now on its left"
+    (order (V.move_view views ~uuid:"d" ~to_index:1) = Some (["a"; "d"; "b"; "c"], V.After "a"));
+  check "Moving a view right places it after the view it passed"
+    (order (V.move_view views ~uuid:"a" ~to_index:2) = Some (["b"; "c"; "a"; "d"], V.After "c"));
+  check "Moving a view to the end places it after the last view"
+    (order (V.move_view views ~uuid:"b" ~to_index:3) = Some (["a"; "c"; "d"; "b"], V.After "d"));
+  check "A view already at the index or no longer listed is not moved"
+    (V.move_view views ~uuid:"b" ~to_index:1 = None
+     && V.move_view views ~uuid:"gone" ~to_index:0 = None);
+  check "A move index outside the strip is a programming error"
+    (try ignore (V.move_view views ~uuid:"a" ~to_index:4); false
+     with Invalid_argument _ -> true);
+  (* three 100-wide tabs, 4 apart; the grabbed tab's leading edge decides *)
+  let slots = [| (0., 0., 100., 24.); (104., 0., 100., 24.); (208., 0., 100., 24.) |] in
+  let preview ~source ~delta = Tab_reorder.preview ~gap:4. ~source ~delta slots in
+  let p = preview ~source:2 ~delta:(-150.) in
+  check "Dragging the last tab past a neighbour's middle takes that neighbour's place"
+    (p.Tab_reorder.to_index = 1 && p.offset = -150. && p.shift = 104.);
+  check "Crossed tabs make room by one slot and the grabbed tab follows the pointer"
+    (Tab_reorder.offset 1 (Some p) = 104. && Tab_reorder.offset 0 (Some p) = 0.
+     && Tab_reorder.offset 2 (Some p) = -150. && Tab_reorder.offset 1 None = 0.);
+  check "The grabbed tab is clamped to the strip"
+    ((preview ~source:0 ~delta:(-80.)).offset = 0.
+     && (preview ~source:0 ~delta:900.).offset = 208.
+     && (preview ~source:0 ~delta:900.).to_index = 2);
+  check "A short drag stays in place"
+    ((preview ~source:1 ~delta:20.).to_index = 1)
 
 (* ---- views_state codecs + query ---- *)
 
@@ -5095,6 +5188,18 @@ let test_scoped_keyboard_selection () =
   Fun.protect ~finally:(fun () ->
     model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources)
     (fun () ->
+      let journal uuid blocks = { (page blocks) with Model.page_uuid = Some uuid } in
+      model_stub := { Model.initial with route = Model.Journals; journals =
+        [journal "today" [block "a" "First"]; journal "empty" [];
+         journal "older" [block "b" "Last"]] };
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      A.select_single_in ~scope:"main" "a";
+      List.iter (fun (up, blocks, footer) ->
+        A.move_selection_focus up;
+        check "Vertical navigation stops at the empty journal in both directions"
+          (A.selected_uuids () = blocks && (S.value ()).selected_footer = footer))
+        [false, [], Some "empty"; false, ["b"], None;
+         true, [], Some "empty"; true, ["a"], None];
       let scope = "keyboard-sidebar" in
       let tree = [block ~children:[block "c1" "First child"; block "c2" "Last child"]
           "parent" "Parent"; block "sibling" "Next sibling"] in
@@ -6380,7 +6485,71 @@ let test_delta_recursive_embed () =
     ["moved", ["page-link","a1"], false; "empty", [], false;
      "missing", ["missing","a1"], true]
 
+let test_notion () =
+  let csv = Notion_csv.to_markdown in
+  let expect label input expected =
+    check ("Notion CSV " ^ label) (csv input = expected)
+  in
+  expect "quoted commas, newlines and escaped quotes"
+    "Name,Notes\r\nA,\"One, two\r\nNext \"\"line\"\"\"\r\n"
+    "- A\n\t- Notes: One, two\n\t  Next \"line\"\n";
+  expect "empty values and trailing columns"
+    "Name,Tags,Due\nA,,Friday\nB,,"
+    "- A\n\t- Due: Friday\n- B\n";
+  expect "Unicode after a byte order mark"
+    ({js|﻿Name,Owner|js} ^ "\n" ^ {js|中,😀|js}) ("- " ^ {js|中|js} ^ "\n\t- Owner: " ^ {js|😀|js} ^ "\n");
+  List.iter (fun input ->
+      check ("Reject malformed CSV: " ^ input)
+        (try ignore (csv input); false with Invalid_argument _ -> true))
+    [""; "Name, ,Notes"; "Name\n\"a"; "Name\n\"a\"x"; "Name\na,extra"; "Name,B\na"; "Name\na\"x"];
+  let zip = Zip.build ["First.md", "One"; "Second.md", "Two"] in
+  let marker = "PK\003\004" in
+  let first = Option.get (Str_util.index_of zip "PK\001\002") in
+  let second = Option.get (Str_util.index_from zip (first + 1) "PK\001\002") in
+  let broken = String.sub zip 0 second ^ marker ^ String.sub zip (second + 4) (String.length zip - second - 4) in
+  let oversized = Bytes.of_string zip in
+  Bytes.set oversized (first + 45) '\128';
+  check "Web ZIP reader rejects local offsets beyond its integer range"
+    (try ignore (Zip.entries (Bytes.to_string oversized)); false with Invalid_argument _ -> true);
+  check "Notion refuses an incomplete directory even with a readable first page"
+    (try ignore (Zip.checked_entries broken); false with Invalid_argument _ -> true)
+
+let test_roam () =
+  let parse = Roam_import.parse ~builtins:[] in
+  List.iter (fun (label, source) ->
+      check ("Reject Roam " ^ label)
+        (try ignore (parse source); false with Invalid_argument _ -> true))
+    ["invalid JSON", "{";
+     "empty graph", "[]";
+     "non-page data", {|[{"uid":"x"}]|};
+     "blank page title", {|[{"title":"  "}]|};
+     "duplicate page", {|[{"title":"A"},{"title":"A"}]|};
+     "duplicate uid", {|[{"title":"A","uid":"x","children":[{"string":"B","uid":"x"}]}]|};
+     "malformed children", {|[{"title":"A","children":null}]|};
+     "invalid time", {|[{"title":"A","edit-time":"yesterday"}]|}];
+  let data = parse {|[{"title":"A","children":[{"string":"((missing)) {{[[DONE]]}}"}]}]|} in
+  let first x k = List.hd (Wire.elems (Option.get (Wire.get x k))) in
+  let block = first (first data "pages-and-blocks") "blocks" in
+  check "Roam preserves unresolved references and inline macro text"
+    (Wire.map_get_string block "block/title" = Some "((missing)) {{[[DONE]]}}")
+
+let test_workflowy () =
+  let outline text children = { Workflowy_import.text; note = None; complete = false; children } in
+  let convert = Workflowy_import.convert ~title:"Notes" in
+  let data = convert [outline "" [outline "<b>Deep</b> & <i>nested</i>" []]] in
+  let items x key = Wire.elems (Option.get (Wire.get x key)) in
+  let page = List.hd (items data "pages-and-blocks") in
+  let root = List.hd (items page "blocks") in
+  let child = List.hd (items root "build/children") in
+  check "Workflowy keeps unnamed parents and inline emphasis"
+    (Wire.map_get_string child "block/title" = Some "<b>Deep</b> & <i>nested</i>");
+  check "An empty Workflowy outline cannot create a graph"
+    (try ignore (convert []); false with Invalid_argument _ -> true)
+
 let () =
+  test_notion ();
+  test_roam ();
+  test_workflowy ();
   test_delta_merge_sibling_order ();
   test_coalesced_root_insertions ();
   test_delta_preserves_embed_children ();
@@ -6440,6 +6609,7 @@ let () =
   test_views_wire ();
   test_views_db ();
   test_views_state ();
+  test_view_tab_order ();
   test_views_query ();
   test_views_table ();
   test_popups_state ();

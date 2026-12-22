@@ -2595,11 +2595,9 @@ let run_views ~registry ~profile ~finish =
   let local_image = mount (fun _ -> Lui_elements.column
     (Render_inline.parse "![Local](file:///tmp/image%2520.png)")) in
   check "Markdown file images keep the original file URL"
-    (List.exists (fun node -> match M.string_prop node "attrs" with
-      | Some attrs -> let obj=Js.Json.decodeObject (Js.Json.parseExn attrs) in
-          Option.bind obj (fun o -> Option.bind (Js.Dict.get o "src") Js.Json.decodeString)
-            =Some "file:///tmp/image%2520.png"
-      | None -> false) (nodes local_image));
+    (List.exists (fun node ->
+       node.M.kind = "image" && M.string_prop node "url" = Some "file:///tmp/image%2520.png")
+       (nodes local_image));
   ignore (Lui_app.dispose local_image.S.app);
   let pdf = Pdf_assets.inflate_asset ~original_path:file_pdf ~href:file_pdf
     ~block_uuid:None ~block_db_id:None ~block_external_url:None in
@@ -3149,7 +3147,7 @@ let run_views ~registry ~profile ~finish =
     Views_state.install_ops
       {o_refresh=Views_head.load_ref_filters; o_select_view=(fun _ _ -> ());
        o_reconfigure=(fun _ _ _ -> ());
-       o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ -> ());
+       o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ());
        o_rename_box=(fun _ _ -> Lui_elements.spacer []); o_export=(fun _ -> ());
        o_add_object=(fun ?title:_ _ -> ()); o_title_of_uuid=(fun _ uuid -> uuid);
        o_load_more=(fun _ -> ()); o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
@@ -6998,7 +6996,7 @@ let run_views ~registry ~profile ~finish =
         {o_refresh=(fun _ -> incr refreshes); o_select_view=(fun _ _ -> ());
          o_reconfigure=(fun _ _ _ -> ());
          o_refresh_src=(fun _ _ -> ());
-         o_create_view=(fun _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer []);
+         o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer []);
          o_export=(fun _ -> ()); o_add_object=(fun ?title:_ _ -> ());
          o_title_of_uuid=(fun _ uuid -> uuid); o_load_more=(fun _ -> ());
          o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};

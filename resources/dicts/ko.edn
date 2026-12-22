@@ -787,9 +787,7 @@
  :import/assets-skipped "{1}개 에셋을 건너뛰었습니다. 자세한 내용은 콘솔을 확인하세요."
  :import/cannot-import-block-into-non-block-entity "블록이 아닌 엔티티에 블록을 가져올 수 없습니다. 다른 위치에서 가져오세요."
  :import/db-edn-desc "DB 그래프의 EDN 내보내기를 새 DB 그래프로 가져오기"
- :import/db-edn-title "EDN에서 DB 그래프로"
  :import/debug-transit-desc "디버그 transit 파일을 새 DB 그래프로 가져오기"
- :import/debug-transit-title "디버그 Transit"
  :import/default-db-graph-behavior "데이터베이스 그래프의 기본 동작"
  :import/empty-graph-name "그래프 이름은 비워둘 수 없습니다."
  :import/extract-inline-code-snippets "인라인 코드 스니펫을 하위 블록으로 추출"
@@ -950,11 +948,6 @@
 
  :notification/copied "복사했습니다"
 
- :onboarding.import/desc "EDN 또는 Markdown 형식의 노트를 Logseq에서 가져올 수 있습니다."
- :onboarding.import/sqlite-desc "SQLite 데이터베이스에서 가져오기"
- :onboarding.import/title "가져올 기존 노트가 있으신가요?"
-
- :onboarding.import-option/desc "나중에 앱 내에서 수행할 수도 있습니다."
  :onboarding.import-option/title "기존 노트 가져오기"
 
  :onboarding.setup/desc "먼저 생각과 아이디어, 노트를 저장할 폴더를 선택하세요."

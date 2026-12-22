@@ -8,7 +8,8 @@ let has_text env text sel =
   Ls_locator.filter env ~has_text:text sel
 
 let select_view_type env view_type =
-  Pw.click env (Printf.sprintf ".view-layouts button[aria-label='%s']" view_type)
+  let* () = Pw.click env "button[aria-label='View Type']" in
+  Pw.click_l (Pw.get_by_role env ~name:view_type "button")
 
 let seed_table_view ?(status = "Open") env tag_name =
   let* container_page = Ls_page.get_page_name env in
@@ -550,12 +551,14 @@ let () =
       let* () = Fixtures.new_logseq_page env in
       let* () = seed_table_view env "gallery-short-cards" in
       let* () = select_view_type env "Gallery View" in
-      let* () = Pw.click_l (view_action_button env "Display properties") in
+      let* () = open_view_more_actions env in
+      let* () = Pw.hover_l (Util.get_by_text env "Display properties" true) in
       let show name = Pw.click_l (has_text env name "[role='menuitemcheckbox']") in
       let* () = show "Status" in
       let* () = show "Priority" in
       let* () = show "Created At" in
       let* () = Util.double_esc env in
+      let* () = E2e_assert.have_count_l (Util.get_by_text env "Card size" true) 0 in
       let* () = open_view_more_actions env in
       let* () = Pw.hover_l (Util.get_by_text env "Card size" true) in
       let* () = Pw.fill_l (Pw.get_by_role env ~name:"Height" "slider") "100" in
@@ -762,7 +765,11 @@ let () =
         {|(() => {
           const tabs = document.querySelector('.ls-view-head-left');
           const filter = document.querySelector('.ls-view-head button[aria-label="Filter"]');
-          return tabs.scrollWidth > tabs.clientWidth && filter.getBoundingClientRect().right <= innerWidth;
+          const selected = tabs.querySelector('.ls-view-tab[aria-pressed=true]');
+          const other = tabs.querySelector('.ls-view-tab[aria-pressed=false]');
+          return tabs.scrollWidth > tabs.clientWidth && filter.getBoundingClientRect().right <= innerWidth
+            && getComputedStyle(selected).touchAction === 'pan-y pinch-zoom'
+            && getComputedStyle(other).touchAction === 'auto';
         })()|} in
       Fixtures.validate_graph env))
 
@@ -844,6 +851,35 @@ let () =
       Fixtures.validate_graph env))
 
 let () =
+  Fest.Promise.test "view-tab-drag-previews-and-persists" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let* _ = Api.ls_api_call env "app.pushState" [|Api.str "all-pages"; Api.obj []|] in
+      let* () = Pw.click env ".views .ls-add-view" in
+      let* _ = E2e_assert.is_visible env ".block-title-wrap input:focus" in
+      let* () = Util.press_seq env "Projects" in
+      let* () = Keyboard.enter env in
+      let tab = Pw.q env ".views > button[aria-label='Projects']" in
+      let* _ = E2e_assert.is_visible_l tab in
+      let* _ = Playwright.wait_for_function_value page
+        {|!document.querySelector('.views').getAnimations({subtree:true}).length|} in
+      let* x, y = Pw.bounding_xy_l tab in
+      let* left, _ = Pw.bounding_xy_l (Pw.q env ".views > button:first-child") in
+      let mouse = Playwright.page_mouse page in
+      let* () = Playwright.mouse_move mouse (x +. 30.) (y +. 12.) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_move mouse (x +. 15.) (y +. 12.) in
+      let* _ = Playwright.wait_for_function_value page
+        {|Math.abs(parseFloat(getComputedStyle(document.querySelector('.views [aria-label="Projects"]')).left) + 15) < 1|} in
+      let* () = Playwright.mouse_move mouse left (y +. 12.) in
+      let* () = Playwright.mouse_up mouse in
+      let first = ".views > button:first-child[aria-label='Projects'][aria-pressed=true]" in
+      let* _ = E2e_assert.is_visible env first in
+      let* () = Pw.refresh env in
+      let* _ = E2e_assert.is_visible env first in
+      Fixtures.validate_graph env))
+
+let () =
   Fest.Promise.test "view-lifecycle-and-display-type-persistence-test"
     (fun () ->
     let* env = env in
@@ -865,6 +901,8 @@ let () =
         (has_text env object_title ".ls-view-body")
     in
     let* () = Pw.click env ".views button.ls-add-view" in
+    let* _ = E2e_assert.is_visible env ".block-title-wrap input:focus" in
+    let* () = Keyboard.esc env in
     let* () =
       Pw.click_l (has_text env "New view" ".views > button")
     in
@@ -879,14 +917,14 @@ let () =
     in
     let* () = Util.double_esc env in
     let* () = select_view_type env "List View" in
-    let* _ = E2e_assert.is_visible env ".view-layouts button[aria-label='List View'][aria-pressed=true]" in
+    let* _ = E2e_assert.is_visible env "button[aria-label='View Type'] [data-name='app:list']" in
     let* _ =
       E2e_assert.is_visible_l
         (has_text env object_title ".ls-view-body .ls-block")
     in
     let* () = select_view_type env "Gallery View" in
     let* _ =
-      E2e_assert.is_visible env ".view-layouts button[aria-label='Gallery View'][aria-pressed=true]"
+      E2e_assert.is_visible env "button[aria-label='View Type'] [data-name='app:layout-grid']"
     in
     let* _ =
       E2e_assert.is_visible_l
@@ -896,10 +934,10 @@ let () =
     let* _ =
       E2e_assert.is_visible_l (has_text env view_title ".views > button")
     in
-    let* _ = E2e_assert.is_visible env ".view-layouts button[aria-label='Table View'][aria-pressed=true]" in
+    let* _ = E2e_assert.is_visible env "button[aria-label='View Type'] [data-name='app:table']" in
     let* () = Pw.click_l (has_text env view_title ".views > button") in
     let* _ =
-      E2e_assert.is_visible env ".view-layouts button[aria-label='Gallery View'][aria-pressed=true]"
+      E2e_assert.is_visible env "button[aria-label='View Type'] [data-name='app:layout-grid']"
     in
     let* _ =
       E2e_assert.is_visible_l
@@ -943,7 +981,8 @@ let check_gallery_fields env table_only =
   let* () = E2e_assert.is_visible_l (has_text env "New view" ".views > button") in
   let* () = select_view_type env "Gallery View" in
   let* _ = E2e_assert.is_visible env ".ls-card-item" in
-  let* () = Pw.click_l (view_action_button env "Display properties") in
+  let* () = open_view_more_actions env in
+  let* () = Pw.hover_l (Util.get_by_text env "Display properties" true) in
   let created = Pw.get_by_role env ~name:"Created At" "menuitemcheckbox" in
   let* () = E2e_assert.is_visible_l created in
   let* () = E2e_assert.have_count_l (Util.get_by_text env table_only true) 0 in
@@ -1373,16 +1412,25 @@ let () =
       Fixtures.validate_graph env))
 
 let () =
-  Fest.Promise.test "narrow-view-switch-keeps-the-current-layout" (fun () ->
+  Fest.Promise.test "view-type-picker-stays-compact-across-widths" (fun () ->
     Fixtures.with_page_open (fun env ->
       let* () = Fixtures.new_logseq_page env in
       let* _ = seed_table_view env "narrow-switch" in
       let page = Pw.page env in
+      let assert_picker icon =
+        let* _ = E2e_assert.is_visible env
+          (Printf.sprintf ".view-actions button[aria-label='View Type'] [data-name='app:%s']" icon) in
+        E2e_assert.have_count env
+          ".view-actions button:is([aria-label='Table View'], [aria-label='List View'], \
+           [aria-label='Gallery View'], [aria-label='Columns visibility'], [aria-label='Display properties'])" 0
+      in
+      let* () = assert_picker "table" in
       let* () = set_viewport_size page [%mel.obj {width = 420; height = 740}] in
-      let* () = Pw.click env "button[aria-label='View Type']" in
-      let* () = Pw.click_l (Pw.get_by_role env ~name:"Gallery View" "button") in
+      let* () = select_view_type env "Gallery View" in
       let* _ = E2e_assert.have_count env ".ls-card-item" 2 in
+      let* () = assert_picker "layout-grid" in
       let* () = set_viewport_size page [%mel.obj {width = 1080; height = 740}] in
-      let* _ = E2e_assert.is_visible env ".view-layouts button[aria-label='Gallery View'][aria-pressed=true]" in
+      let* () = assert_picker "layout-grid" in
       let* () = select_view_type env "Table View" in
+      let* () = assert_picker "table" in
       E2e_assert.is_visible_l (has_text env "Beta table object" ".ls-view-body .ls-table-row")))

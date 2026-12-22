@@ -283,13 +283,20 @@ let threading_inputs owner =
   let config = Plugin_host.bullet_threading_value owner in
   (config, Signal.value (threading_chain_state owner))
 
+(* The browser snaps a fractional inset to a whole pixel, half a pixel off
+   the bullet on 1x displays. Web places the center and shifts in CSS. *)
+let guide_line_left ~width center =
+  if Ui_services.env_native_block_controls () then center -. float_of_int width /. 2.
+  else center
+
 (* Flat rows with children already draw a connector over the full row. *)
 let property_guide ~library ~flat block =
   if flat && S.children_of block <> [] then Logseq_el.nothing
   else
     Ui_components.with_props
       [ Ui_components.Prop.position `absolute
-      ; Ui_components.Prop.inset_left (float_of_int (children_indent + guide_offset ~library block) -. 0.5)
+      ; Ui_components.Prop.inset_left
+          (guide_line_left ~width:1 (float_of_int (children_indent + guide_offset ~library block)))
       ; Ui_components.Prop.inset_top 0.
       ; Ui_components.Prop.inset_bottom (-2.) ]
       (box ~style_class:"block-children-indent-guide" ~width:1 ~inert:true
@@ -301,8 +308,9 @@ let children_container ~scope ~persist ~library uuid
   let threading_config, threading_chain = threading_inputs ctx.Lui_ui.ui_scheduler in
   let guide_left b =
     let size = bullet_size ~library b in
-    float_of_int (guide_offset ~library b)
-    +. float_of_int size /. 2. -. float_of_int (size / 2) +. 0.5 in
+    guide_line_left ~width:1
+      (float_of_int (guide_offset ~library b)
+       +. float_of_int size /. 2. -. float_of_int (size / 2) +. 1.) in
   let rail =
     Ui_parts.pressable ~on_press:(fun _ ->
       Editor_actions.toggle_open_block_children ~flat:false ~scope ~persist (Signal.get bs))
@@ -962,7 +970,7 @@ let content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~edita
       ~data_attrs:[ ("style", "user-select:text;overflow-x:visible") ]
       [ target ]
 
-let asset_transfer uuid =
+let asset_transfer ~image_size uuid =
   Lui_elements.scoped (fun ctx ->
     let repo = Runtime.repo () in
     let current_progress =
@@ -984,12 +992,21 @@ let asset_transfer uuid =
               | Some value -> Printf.sprintf "%s %d%%" direction (int_of_float (value *. 100.))
               | None -> direction
             in
-            column ~key:"asset-transfer" ~gap:4
-              [ text ~font_size:"0.875rem" ~value:description []
-              ; (match fraction with
-                 | Some value -> progress ~width:120 ~height:4 ~value
-                                   ~background:"var(--ls-quaternary-background-color)" []
-                 | None -> spinner ~size:`sm []) ])
+            let indicator width = match fraction with
+              | Some value -> progress ~width ~height:4 ~value
+                                ~background:"var(--ls-quaternary-background-color)" []
+              | None -> spinner ~size:`sm [] in
+            match image_size with
+            | Some (width, _) ->
+                Ui_components.with_props
+                  [ Ui_components.Prop.position `absolute
+                  ; Ui_components.Prop.inset_top 0.; Ui_components.Prop.inset_left 0.
+                  ; Ui_components.Prop.pointer_enabled false
+                  ; Ui_components.Prop.accessibility_label description ]
+                  (box ~key:"asset-transfer" [indicator width])
+            | None ->
+                column ~key:"asset-transfer" ~gap:4
+                  [ text ~font_size:"0.875rem" ~value:description []; indicator 120 ])
       current_progress)
 
 (* Reserve the intrinsic widths of the leading properties and trailing tags.
@@ -1013,9 +1030,15 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
              whiteboards share the path: the host-owned surface (live plugin
              iframe) replaces text content entirely, so the click-to-edit
              jump target must not wrap it *)
+          let image_size =
+            if Asset_dom.is_image ext then begin
+              Render_inline.remember_asset b;
+              Asset_dom.preview_dimensions b
+            end else None in
+          Ui_components.with_props [Ui_components.Prop.position `relative] @@
           column ~key:("ae-" ^ uuid) ~grow:1.
             [ Asset_dom.block_view uuid b
-            ; asset_transfer uuid
+            ; asset_transfer ~image_size uuid
             ; if editing && editable then editor_el uuid scope else Logseq_el.nothing ]
       | _ -> (
           match b.Model.block_display_type with
