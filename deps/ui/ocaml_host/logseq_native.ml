@@ -4326,7 +4326,11 @@ let () =
   let on_dom_button_down ~x ~y ~btn ~clicks ~mods =
     let path = dom_hit_path ~x ~y () in
     let node = match path with id :: _ -> id | [] -> dom_root () in
-    if btn = Input.Left && clicks = 1 && mods = Input.mods_none
+    (* [handle_input] ran first, so the press may already own a scrollbar
+       or split. It must not also select content or complete a click. *)
+    let host_drag = btn = Input.Left
+      && (!scrollbar_drag <> None || Ui.resizing_split ui) in
+    if btn = Input.Left && clicks = 1 && mods = Input.mods_none && not host_drag
        && List.exists (fun id -> has_class id "block-content") path
        && not (List.exists (fun id ->
          Host_interaction.window_control store id || Lui_store.kind store id = "link") path)
@@ -4337,7 +4341,7 @@ let () =
         Text_engine.read_press text_engine id shifted_rect
           ~x:(x *. !scale_cell) ~y:(y *. !scale_cell))
     end;
-    dom_down := Some (btn, node);
+    dom_down := if host_drag then None else Some (btn, node);
     dom_down_clicks := clicks;
     dom_buttons := !dom_buttons lor dom_button_bit btn;
     let button = Input.button_to_int btn in
@@ -4370,7 +4374,7 @@ let () =
          ~extra:(("detail", string_of_int clicks) :: read_hit));
     emit_dom "pointerdown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
-         ~extra:[ ("detail", "0") ])
+         ~extra:(("detail", "0") :: if host_drag then ["hostDrag", "true"] else []))
   in
   let on_dom_button_up ~x ~y ~btn ~mods =
     if btn = Input.Left then cancel_captured_pointer ();

@@ -229,11 +229,17 @@ let collect_journals request pages =
       ~publish_collapsed pages) in
   Js.Promise.resolve (loaded, !collapsed)
 
+let prime_remaining_areas pages =
+  Properties_state.prime_tree_in_background
+    (List.concat_map (fun page -> page.Model.page_blocks) pages)
+
 let prime_journal_windows ~current pages =
   let height = Ui_services.dom_viewport_height () in
   let rows = List.concat_map (fun page ->
     fst (Outliner_projection.initial_page_window ~height page)) pages in
-  Outliner_ops.prime_rows ~current rows
+  let* () = Outliner_ops.prime_rows ~current rows in
+  if current () then prime_remaining_areas pages;
+  Js.Promise.resolve ()
 
 let journal_summaries w =
   match w with
@@ -399,6 +405,7 @@ let load_journal_outline (page : Model.page) =
             ~height:(Ui_services.dom_viewport_height ()) loaded in
         Outliner_ops.prime_rows ~current rows
       else Js.Promise.resolve () in
+    if current () then prime_remaining_areas [loaded];
     if current () then Runtime.publish_together (fun () ->
       let pages = List.map (fun existing -> if existing == page then loaded else existing)
           !Runtime.current_journals in
@@ -884,7 +891,9 @@ let navigate ?boot_config ?sidebar_page requested =
       int_of_float (ceil (2. *. Ui_services.dom_viewport_height () /. 33.)) in
     let* () = Outliner_ops.prime_rows ~current ~visible_query_rows rows in
     let* publish_views = views in
-    commit route (Some (Action.Journals_loaded pages)) publish_views
+    let* () = commit route (Some (Action.Journals_loaded pages)) publish_views in
+    prime_remaining_areas pages;
+    Js.Promise.resolve ()
   in
   (match requested with
    | Model.Page name -> (

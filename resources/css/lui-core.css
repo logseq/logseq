@@ -1511,6 +1511,11 @@ a.page-title {
 
 /* Children + indent guides */
 
+/* Centers any line width on the bullet, including on 1x displays. */
+.block-children-indent-guide {
+  transform: translateX(-50%);
+}
+
 .block-children-left-border {
   z-index: 1;
   width: 4px;
