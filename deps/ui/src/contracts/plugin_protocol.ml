@@ -97,7 +97,7 @@ type network_capability = {
   network_domains : string list;
   network_private : bool;
 }
-type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability
+type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Chatgpt | Network of network_capability
 type asset_encoding = Asset_utf8 | Asset_base64
 
 type network_request = {
@@ -178,6 +178,7 @@ type request =
   | Read_asset of string
   | List_assets of string
   | Delete_asset of string
+  | Chatgpt_generate of string
   | Network_fetch of network_request
   | Network_fetch_stream of network_request
   | Network_cancel_stream of int
@@ -327,6 +328,7 @@ let host_methods = [
   host_method "writeClipboardText" 61 1;
   host_method "showToast" 62 2;
   host_method "graphSchema" 63 1;
+  host_method "chatgptGenerate" 65 1;
   host_method "releaseCallbacks" 64 1;
 ]
 
@@ -1656,6 +1658,8 @@ let decode_request ~operation value =
       Result.map (fun request -> Network_fetch request) (decode_network_request request)
   | 57, Json.Array [|request|] ->
       Result.map (fun request -> Network_fetch_stream request) (decode_network_request request)
+  | 65, Json.Array [|Json.String prompt|] when String.trim prompt <> "" ->
+      Ok (Chatgpt_generate prompt)
   | 61, Json.Array [|Json.String text|] -> Ok (Write_clipboard_text text)
   | 62, Json.Array [|Json.String message; Json.String severity|]
     when (match severity with "success" | "warning" | "error" -> true | _ -> false) ->
@@ -1708,6 +1712,7 @@ let capability_name = function
   | Db_query -> "db_query"
   | Graph_write -> "graph_write"
   | Assets -> "assets"
+  | Chatgpt -> "chatgpt"
   | Network _ -> "network"
 
 let reply_value = function

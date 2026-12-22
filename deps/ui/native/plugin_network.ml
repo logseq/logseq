@@ -494,6 +494,60 @@ let run_stream ~allow_private stream request =
   if Plugin_stream_transport.available () then run_stream_progressive stream request
   else run_stream_buffered ~allow_private stream request
 
+let register_stream plugin start_stream =
+  Mutex.lock streams_lock;
+  let plugin_id = plugin_id_value plugin in
+  let plugin_count, total_count =
+    Hashtbl.fold
+      (fun _ stream (plugin_count, total) ->
+        (plugin_count + (if stream.stream_plugin = plugin_id then 1 else 0), total + 1))
+      streams (0, 0)
+  in
+  let accepted = plugin_count < 4 && total_count < 32 && !next_stream_id < max_int in
+  if accepted then incr next_stream_id;
+  let id = !next_stream_id in
+  let stream = { stream_id = id; stream_plugin = plugin_id; stream_started = false; stream_cancelled = false } in
+  if accepted then Hashtbl.replace streams id stream;
+  Mutex.unlock streams_lock;
+  if not accepted then Ui_task.resolve (Error Resource_limit)
+  else
+    let start () =
+      Mutex.lock streams_lock;
+      let should_start = not stream.stream_started && not stream.stream_cancelled && Hashtbl.mem streams id in
+      if should_start then stream.stream_started <- true;
+      Mutex.unlock streams_lock;
+      if should_start then start_stream stream
+    in
+    Ui_task.resolve (Ok (id, start))
+
+let chatgpt_stream plugin prompt =
+  let fail stream error =
+    emit stream "error" ["error", Json.String error];
+    remove_stream stream
+  in
+  let submit stream input =
+    Dialogs_state.close_prompt ();
+    if String.trim input = "" || String.length input > max_string_bytes then
+      fail stream "invalid_prompt"
+    else if stream_live stream then
+      ignore (Thread.create (fun () ->
+        match Chatgpt.generate input with
+        | Error error -> fail stream error
+        | Ok text ->
+            List.iter (fun chunk -> emit stream "chunk" ["chunk", Json.String chunk])
+              (utf8_chunks text max_network_stream_chunk_bytes);
+            emit stream "done" ["truncated", Json.Bool false];
+            remove_stream stream) ())
+  in
+  register_stream plugin (fun stream ->
+    if (Dialogs_state.value ()).prompt <> None then fail stream "busy"
+    else
+      Dialogs_state.prompt ~title:(I18n.t "plugin/chatgpt-title")
+        ~desc:(I18n.tf "plugin/chatgpt-prompt" [plugin_id_value plugin])
+        ~multiline:true ~default_value:prompt ~submit_label:(I18n.t "plugin/chatgpt-send")
+        ~on_dismiss:(fun () -> fail stream "cancelled")
+        ~on_submit:(submit stream) ())
+
 let fetch_stream plugin ~allow_private request =
   match validate_network_request request with
   | Error error -> Ui_task.resolve (Error error)
@@ -501,30 +555,8 @@ let fetch_stream plugin ~allow_private request =
   | Ok () ->
       if not (Lui_plugin_fetch.available ()) then Ui_task.resolve (Error Unsupported)
       else begin
-        Mutex.lock streams_lock;
-        let plugin_id = plugin_id_value plugin in
-        let plugin_count, total_count =
-          Hashtbl.fold
-            (fun _ stream (plugin_count, total) ->
-              (plugin_count + (if stream.stream_plugin = plugin_id then 1 else 0), total + 1))
-            streams (0, 0)
-        in
-        let accepted = plugin_count < 4 && total_count < 32 && !next_stream_id < max_int in
-        if accepted then incr next_stream_id;
-        let id = !next_stream_id in
-        let stream = { stream_id = id; stream_plugin = plugin_id; stream_started = false; stream_cancelled = false } in
-        if accepted then Hashtbl.replace streams id stream;
-        Mutex.unlock streams_lock;
-        if not accepted then Ui_task.resolve (Error Resource_limit)
-        else
-          let start () =
-            Mutex.lock streams_lock;
-            let should_start = not stream.stream_started && not stream.stream_cancelled && Hashtbl.mem streams id in
-            if should_start then stream.stream_started <- true;
-            Mutex.unlock streams_lock;
-            if should_start then ignore (Thread.create (fun () -> run_stream ~allow_private stream request) ())
-          in
-          Ui_task.resolve (Ok (id, start))
+        register_stream plugin (fun stream ->
+          ignore (Thread.create (fun () -> run_stream ~allow_private stream request) ()))
       end
 
 let cancel_stream plugin stream_id =
@@ -544,6 +576,7 @@ let cancel_stream plugin stream_id =
 
 let install ~emit =
   emit_event := emit;
+  Plugin_broker.chatgpt_stream_hook := chatgpt_stream;
   Plugin_broker.network_services_hook :=
     (fun () ->
       if Lui_plugin_fetch.available () then

@@ -104,6 +104,9 @@ val settings_load_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list) r
 val settings_persist_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list -> unit) ref
 val navigation_hook : (Plugin_protocol.navigation_target -> in_sidebar:bool -> unit) option ref
 val asset_services_hook : (unit -> asset_services option) ref
+val chatgpt_stream_hook :
+  (Plugin_protocol.plugin_id -> string ->
+    (int * (unit -> unit), Plugin_protocol.error) result Ui_task.t) ref
 val network_services_hook : (unit -> network_services option) ref
 val ui_action_services_hook : (unit -> ui_action_services option) ref
 val host_info_hook : (unit -> Json.t) option ref

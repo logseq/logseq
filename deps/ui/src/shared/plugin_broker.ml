@@ -148,6 +148,10 @@ let asset_services_hook : (unit -> asset_services option) ref = ref (fun () -> N
 (* None until the shell installs its platform HTTP service. Network requests
    fail closed with Unsupported before that; manifest capability and domain
    policy are broker-enforced before this hook is consulted. *)
+let chatgpt_stream_hook :
+    (plugin_id -> string -> (int * (unit -> unit), error) result Ui_task.t) ref =
+  ref (fun _ _ -> Ui_task.resolve (Error Unsupported))
+
 let network_services_hook : (unit -> network_services option) ref = ref (fun () -> None)
 
 (* Platform clipboard/toast hooks. These are generic host UI actions, not
@@ -311,7 +315,7 @@ let cancel t invocation =
     List.iter (fun hook -> hook ()) hooks
   end
 
-let required_capabilities = function
+let required_capabilities session = function
   | Get_plugin_info | Log _ -> []
   | Get_editing_context | Get_editing_state -> [Editor_read]
   | Get_current_block | Get_current_page | Get_current_page_blocks_tree
@@ -327,6 +331,9 @@ let required_capabilities = function
   | Mutate _ -> [Graph_write]
   | Datascript_query _ | Simple_query _ -> [Graph_read; Db_query]
   | Register_editor_command _ | Register_chrome _ -> [Editor_command]
+  | Chatgpt_generate _ -> [Chatgpt]
+  | (Subscribe_event (Event_network, _) | Network_cancel_stream _)
+    when List.mem Chatgpt session.capabilities -> [Chatgpt]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
   | Subscribe_event (Event_link_hover, _) -> [Graph_read]
   | Subscribe_event (Event_db_changed, _) -> [Graph_read; Db_query]
@@ -1210,6 +1217,11 @@ let service t invocation request =
       match !asset_services_hook () with
       | None -> Ui_task.resolve (Error Unsupported)
       | Some store -> map (store.asset_delete path) (fun () -> Asset_deleted))
+  | Chatgpt_generate prompt ->
+      map (!chatgpt_stream_hook invocation.session.plugin prompt)
+        (fun (stream_id, start_stream) ->
+          invocation.cancel_hooks <- start_stream :: invocation.cancel_hooks;
+          Network_stream_started stream_id)
   | Network_fetch request -> (
       match !network_services_hook () with
       | None -> Ui_task.resolve (Error Unsupported)
@@ -1290,7 +1302,7 @@ let service t invocation request =
           | Navigate _ | Open_sidebar _ | Navigate_backward | Navigate_forward
           | Get_host_info | Register_chrome _
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
-          | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _
+          | Chatgpt_generate _ | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _
           | Write_clipboard_text _ | Show_toast _
            | Subscribe_event _ | Set_surface_visible _ | Set_surface_anchor _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> assert false
 
@@ -1305,7 +1317,7 @@ let dispatch t session invocation request =
   | Error error -> Ui_task.resolve (Error error)
   | Ok () when not (List.for_all (fun required ->
                      List.exists (fun granted -> capability_covers granted required) session.capabilities)
-                    (required_capabilities request)) ->
+                    (required_capabilities session request)) ->
       Ui_task.resolve (Error Permission_denied)
   | Ok () when (match request with Network_fetch request | Network_fetch_stream request -> not (network_allowed session request) | _ -> false) ->
       Ui_task.resolve (Error Permission_denied)

@@ -121,6 +121,7 @@ const capabilityNames = [
   'graph_read',
   'db_query',
   'graph_write',
+  'chatgpt',
   'network',
 ] as const
 
@@ -267,6 +268,7 @@ export interface QuickjsHost {
   getHostInfo(): Promise<Data>
   registerChrome(descriptor: Data, fn: unknown): Promise<void>
   subscribeEvent(name: string, fn: unknown): Promise<void>
+  chatgptGenerate(prompt: string): Promise<Data>
   networkFetch(request: Data): Promise<Data>
   networkFetchStream(request: Data): Promise<Data>
   networkCancelStream(streamId: number): Promise<Data>
@@ -1708,6 +1710,34 @@ async function dispatchNetworkStreamEvent(
   }
 }
 
+async function startStream(
+  handlers: NetworkStreamHandlers,
+  start: () => Promise<Data>
+): Promise<NetworkStreamHandle> {
+  const callbacks = networkStreamHandlers(handlers)
+  await ensureNetworkEvents()
+  const reply = data(await start())
+  if (
+    !reply ||
+    typeof reply !== 'object' ||
+    Array.isArray(reply) ||
+    typeof (reply as Record<string, unknown>).streamId !== 'number' ||
+    !Number.isInteger(
+      (reply as Record<string, unknown>).streamId as number
+    )
+  )
+    failure('Invalid_request')
+  const streamId = (reply as Record<string, unknown>).streamId as number
+  networkStreams.set(streamId, callbacks)
+  return surface({
+    streamId,
+    async cancel() {
+      networkStreams.delete(streamId)
+      await call((host) => host.networkCancelStream(streamId))
+    },
+  })
+}
+
 function ensureNetworkEvents(): Promise<void> {
   if (!networkEventsReady) {
     /* A transient subscription failure (stale context, retired invocation)
@@ -2209,6 +2239,12 @@ export const logseq = surface({
       return call((host) => host.updateSetting(key, copy))
     },
   }),
+  ChatGPT: surface({
+    generate(prompt: string, handlers: NetworkStreamHandlers): Promise<NetworkStreamHandle> {
+      if (typeof prompt !== 'string' || !prompt.trim()) failure('Invalid_request')
+      return startStream(handlers, () => call((host) => host.chatgptGenerate(prompt)))
+    },
+  }),
   Network: surface({
     /* Host-mediated non-streaming fetch. The request is performed inside the
        current invocation and is therefore intentionally short-timeout and
@@ -2226,28 +2262,7 @@ export const logseq = surface({
       handlers: NetworkStreamHandlers = {}
     ): Promise<NetworkStreamHandle> {
       const wire = networkRequest(request)
-      const callbacks = networkStreamHandlers(handlers)
-      await ensureNetworkEvents()
-      const reply = data(await call((host) => host.networkFetchStream(wire)))
-      if (
-        !reply ||
-        typeof reply !== 'object' ||
-        Array.isArray(reply) ||
-        typeof (reply as Record<string, unknown>).streamId !== 'number' ||
-        !Number.isInteger(
-          (reply as Record<string, unknown>).streamId as number
-        )
-      )
-        failure('Invalid_request')
-      const streamId = (reply as Record<string, unknown>).streamId as number
-      networkStreams.set(streamId, callbacks)
-      return surface({
-        streamId,
-        async cancel() {
-          networkStreams.delete(streamId)
-          await call((host) => host.networkCancelStream(streamId))
-        },
-      })
+      return startStream(handlers, () => call((host) => host.networkFetchStream(wire)))
     },
   }),
   UI: surface({
