@@ -2595,8 +2595,8 @@ module Cmdk = struct
       if part = query || not (has_trigram part) then []
       else
         let component = U16.of_string part in
-        let classify row _ _ units =
-          Option.map (fun span -> make_hit row Phrase Context units [span] 0.)
+        let classify row source _ units =
+          Option.map (fun span -> make_hit row Phrase source units [span] 0.)
             (locate units component)
         in
         matching part 100 |> pool (100 - List.length phrases) classify
