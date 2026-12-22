@@ -180,6 +180,7 @@ type view =
   ; move_mode : bool
   ; groups : group list
   ; expanded : group_id list (* groups showing their full result set *)
+  ; locked : bool
   ; hl : int (* flat index of the highlighted item, -1 = none *)
   ; mouse : bool
   ; filter : group_id option
@@ -213,7 +214,7 @@ type t =
 let initial_view =
   { open_ = false; input = ""; results_query = ""; move_mode = false; groups = []
   ; filter_results = None
-  ; expanded = []; hl = -1; mouse = false; filter = None
+  ; expanded = []; locked = false; hl = -1; mouse = false; filter = None
   ; recents = []; files = []; edited = false; tip = 0; sidebar = false }
 
 let latest_vs : view Signal.signal option ref = ref None
@@ -289,7 +290,7 @@ let starts_with_slash q = String.starts_with ~prefix:"/" q
    ops for nodes that the same batch tears down. *)
 let decorate (v : view) : view =
   let highlighted =
-    if v.hl >= 0 || v.mouse then v.hl
+    if v.hl >= 0 || v.mouse || v.locked then v.hl
     else match List.find_map (fun g -> List.nth_opt g.gitems 0) v.groups with
       | Some { gid = G_create; _ } when v.input <> v.results_query -> -1
       | Some it -> it.idx
@@ -342,13 +343,13 @@ let item_at v i =
    create rows are rebuilt per keystroke and commands/filters act on the
    current input rather than on query payloads. *)
 let current_item v (it : item) =
-  it.gid = G_create || v.results_query = v.input
+  v.results_query = v.input
   || match it.act with Set_filter _ | Run _ -> true | _ -> false
 
 let highlighted_item v =
   match item_at v v.hl with
   | Some _ as item -> item
-  | None -> item_at v 0
+  | None -> if v.locked then None else item_at v 0
 
 let actionable_highlight v =
   match highlighted_item v with
@@ -643,7 +644,9 @@ let search_opts ?page ?(code_only = false) ?(exact_built_in_properties = false)
      ; ("search-limit", Wire.Int (if code_only then 300 else 100))
      ; ("enable-snippet?", Wire.Bool true)
      ; ("include-breadcrumb?", Wire.Bool true)
-     ; ("include-matched-count?", Wire.Bool true)
+     ; ("include-matched-count?", Wire.Bool (page <> None || code_only || move_mode))
+     ; ("feature/enable-search-remove-accents?",
+        Wire.Bool ((services ()).Svs.config_bool "feature/enable-search-remove-accents?" true))
      ; ("feature/enable-semantic-search?",
         Wire.Bool (semantic_search_enabled ()))
      ; ("exact-built-in-properties?", Wire.Bool exact_built_in_properties) ]
@@ -663,12 +666,22 @@ let current_page_limit expanded =
 
 (* include-matched-count? returns {items, matched-count}; fall back to
    a bare array if the shape differs *)
-let search_rows ?page ?(code_only = false) (svs : Svs.t) repo q move_mode nodes_limit =
+let search_rows ?(navigation = false) ?page ?(code_only = false) (svs : Svs.t) repo q move_mode nodes_limit =
+  let global = page = None && not code_only && not move_mode in
+  let options =
+    if navigation then
+      wmap [ "limit", Wire.Int (nodes_limit + 1); "built-in?", Wire.Bool true;
+             "dev?", Wire.Bool (svs.Svs.dev_build ()); "enable-snippet?", Wire.Bool false;
+             "feature/enable-search-remove-accents?",
+             Wire.Bool (svs.Svs.config_bool "feature/enable-search-remove-accents?" true) ]
+    else
+      search_opts ?page ~code_only ~exact_built_in_properties:true
+        ~dev:(svs.Svs.dev_build ()) move_mode
+        (if global then nodes_limit + 1 else nodes_limit)
+  in
   let* w =
-    svs.Svs.invoke "thread-api/search-blocks"
-      [ Wire.String repo; Wire.String q
-      ; search_opts ?page ~code_only ~exact_built_in_properties:true
-          ~dev:(svs.Svs.dev_build ()) move_mode nodes_limit ]
+    svs.Svs.invoke (if navigation then "thread-api/search-navigation" else "thread-api/search-blocks")
+      [ Wire.String repo; Wire.String q; options ]
   in
   let rows, total =
     match w with
@@ -684,6 +697,7 @@ let search_rows ?page ?(code_only = false) (svs : Svs.t) repo q move_mode nodes_
             ~default:(List.length items) )
     | _ -> ([], 0)
   in
+  let rows = if global then List.take nodes_limit rows else rows in
   Ui_task.resolve (rows, total)
 
 (* number the flat item indices left-to-right, top-to-bottom *)
@@ -782,8 +796,9 @@ let node_exists ?(source_rows = []) q rows =
        (fun w ->
          match Wire.map_get_uuid w "block/uuid", str_field w "block.temp/original-title" with
          | Some uuid, Some title ->
-             Hashtbl.mem pages uuid && exact_page_candidate w
-             && page_name_sanity_lc title = q
+             Hashtbl.mem pages uuid
+             && (Wire.get w "navigation-exact?" = Some (Wire.Bool true)
+                 || (exact_page_candidate w && page_name_sanity_lc title = q))
          | _ -> false)
        source_rows
 
@@ -1008,7 +1023,7 @@ let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
         let () = st.source_total := total in
         let () = st.source_query := q in
         let highlighted =
-          if keep_highlight then
+          if keep_highlight && (v.locked || v.mouse) then
             Array.find_opt (fun (it : item) -> it.idx = v.hl) (flat_items v)
           else None
         in
@@ -1032,10 +1047,11 @@ let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
         in
         let hl = match selected, groups with
           | Some it, _ -> it.idx
+          | None, _ when v.locked -> -1
           | None, { gitems = it :: _; _ } :: _ -> it.idx
           | _ -> -1
         in
-        if provisional then { v with groups; filter_results; hl = -1; results_query = "" }
+        if provisional then { v with locked = false; groups; filter_results; hl = -1; results_query = "" }
         else { v with groups; hl; filter_results; results_query = q })
 
 (* cljs load-results :initial — recently-updated pages from storage ids *)
@@ -1092,21 +1108,43 @@ let load_recents st repo =
         && st.svs.Svs.repo () = Some repo && (get st).open_ then (
        set_in st (fun v -> { v with recents = items });
        let v = get st in
-       if v.input = !(st.source_query) then (
+       if not !(st.composing) && v.results_query = v.input && v.input = !(st.source_query) then (
          let source_rows = !(st.source_rows) in
          let rows = List.mapi (fun i row -> item_of_row row i) source_rows in
          apply_results ~source_rows ~keep_highlight:true st
            v.input v.move_mode v.expanded rows !(st.source_total)));
      Ui_task.resolve ())  |> fun t -> Ui_task.catch t (fun _ -> Ui_task.resolve ()))
 
-(* ~clear:false keeps the previous groups visible while the async search
-   is in flight — cljs keeps rendering the last results during the input
-   debounce instead of blanking the list *)
-let refresh ?(clear = true) st =
+let search_debounce_ms = 30
+
+(* Queue only worker searches. File completion is independent and must never
+   occupy the slot needed by the next committed query. *)
+let enqueue_search st repo gen current work =
+  let owner = repo, gen in
+  let start () =
+    if current () then begin
+      st.searching := Some owner;
+      ignore
+        (let* () = Ui_task.catch (work ()) (fun e ->
+             if current () then st.pending_enter := None;
+             st.svs.Svs.console_error "cmdk search failed" e;
+             Ui_task.resolve ()) in
+         if !(st.searching) = Some owner then begin
+           st.searching := None;
+           let next = !(st.next_search) in
+           st.next_search := None;
+           Option.iter (fun run -> run ()) next
+         end;
+         Ui_task.resolve ())
+    end
+  in
+  match !(st.searching) with
+  | Some (graph, _) when graph = repo -> st.next_search := Some start
+  | _ -> st.next_search := None; start ()
+
+let refresh ?(clear = true) ?(coalesce = false) st =
   let v = get st in
   let gen = Ui_effect.issue st.req in
-  (* commands/filters are local — apply them synchronously so a hanging
-     worker query (e.g. repo mid-transition) can't leave stale groups *)
   if clear then begin
     st.pending_enter := None;
     apply_results ~provisional:true ~files:[] st v.input v.move_mode v.expanded [] 0
@@ -1114,9 +1152,32 @@ let refresh ?(clear = true) st =
   match st.svs.Svs.repo () with
   | None -> ()
   | Some repo ->
-      let current () = Ui_effect.is_current st.req gen && st.svs.Svs.repo () = Some repo in
-      let run_search () =
-        let blank = query_is_blank v.input in
+      let revision = st.svs.Svs.search_revision () in
+      let route = st.svs.Svs.route_page_uuid () in
+      let current () =
+        let now = get st in
+        Ui_effect.is_current st.req gen && not !(st.composing) && now.open_
+        && now.input = v.input && now.filter = v.filter && now.move_mode = v.move_mode
+        && st.svs.Svs.repo () = Some repo && st.svs.Svs.search_revision () = revision
+        && (v.filter <> Some G_current_page || st.svs.Svs.route_page_uuid () = route)
+      in
+      let blank = query_is_blank v.input in
+      let navigate = (clear || v.results_query <> v.input) && not blank && not v.move_mode && not (st.svs.Svs.publishing ())
+        && (v.filter = None || v.filter = Some G_nodes) && not (starts_with_slash v.input) in
+      let publish source_rows total files =
+        if current () then begin
+          let rows = List.mapi (fun i row -> item_of_row row i) source_rows in
+          if v.input <> !(st.source_query) then st.svs.Svs.reset_search_scroll ();
+          apply_results ~source_rows ~files ~keep_highlight:true
+            st v.input v.move_mode v.expanded rows total;
+          match !(st.pending_enter) with
+          | Some pending when pending.enter_input = v.input ->
+              st.pending_enter := None;
+              pending.enter_fire ()
+          | _ -> ()
+        end
+      in
+      let body () =
         let files =
           match v.filter with
           | (None | Some G_files) when not blank ->
@@ -1153,42 +1214,31 @@ let refresh ?(clear = true) st =
           | Some G_codes -> search_rows ~code_only:true st.svs repo v.input false 20
           | _ -> search_rows st.svs repo v.input v.move_mode (nodes_limit v.move_mode v.expanded)
         in
-        let* files = files in
         if current () then begin
-          let source_rows = List.filter (keep_cmdk_row v.input) source_rows in
-          let rows = List.mapi (fun i row -> item_of_row row i) source_rows in
-          if v.input <> !(st.source_query) then st.svs.Svs.reset_search_scroll ();
-          apply_results ~source_rows ~files ~keep_highlight:true
-            st v.input v.move_mode v.expanded rows total;
-          match !(st.pending_enter) with
-          | Some pending when pending.enter_input = v.input ->
-              st.pending_enter := None;
-              pending.enter_fire ()
-          | _ -> ()
+          let rows = List.filter (keep_cmdk_row v.input) source_rows in
+          if v.filter <> Some G_files then publish rows total [];
+          if v.filter = None || v.filter = Some G_files then
+            ignore (let* items = files in
+                    if items <> [] || v.filter = Some G_files then publish rows total items;
+                    Ui_task.resolve ())
         end;
         Ui_task.resolve ()
       in
-      let owner = repo, gen in
-      let start () =
-        if current () then begin
-          st.searching := Some owner;
-          ignore
-            (let* () = Ui_task.catch (run_search ()) (fun e ->
-                 if current () then st.pending_enter := None;
-                 st.svs.Svs.console_error "cmdk search failed" e;
-                 Ui_task.resolve ()) in
-             if !(st.searching) = Some owner then begin
-               st.searching := None;
-               let next = !(st.next_search) in
-               st.next_search := None;
-               Option.iter (fun run -> run ()) next
-             end;
-             Ui_task.resolve ())
-        end
+      let ready = ref (not coalesce) and verified = ref (not navigate) in
+      let dispatch () =
+        if !ready && !verified && current () then enqueue_search st repo gen current body
       in
-      (match !(st.searching) with
-       | Some (graph, _) when graph = repo -> st.next_search := Some start
-       | _ -> st.next_search := None; start ());
+      if coalesce then st.svs.Svs.set_timeout (fun () -> ready := true; dispatch ()) search_debounce_ms;
+      if navigate then
+        enqueue_search st repo gen current (fun () ->
+            let* rows, total = search_rows ~navigation:true st.svs repo v.input false
+                (nodes_limit false v.expanded) in
+            let rows = List.filter (keep_cmdk_row v.input) rows in
+            if rows <> [] then publish rows total [];
+            verified := true;
+            dispatch ();
+            Ui_task.resolve ())
+      else dispatch ();
       if v.sidebar && v.filter = None then load_recents st repo
 
 (* the create row must not depend on the worker search resolving *)
@@ -1227,27 +1277,30 @@ let upsert_create ?(source_rows = []) v =
              |> List.filter (fun g -> g.gitems <> []) |> renumber
   }
 
-let search_debounce_ms = 75
-
 let on_input st q =
-  let gen = Ui_effect.issue st.req in
-  ignore (Ui_effect.issue st.reveal_req);
-  st.pending_enter := None;
-  set_in st (fun v ->
-      let v = { v with input = q; edited = true; hl = -1; mouse = false } in
-      if v.move_mode then v else upsert_create ~source_rows:!(st.source_rows) v);
-  if not !(st.composing) then
-    st.svs.Svs.set_timeout (fun () ->
-      if Ui_effect.is_current st.req gen && not !(st.composing) && (get st).open_
-      then refresh ~clear:false st) search_debounce_ms
+  let previous = get st in
+  if previous.input <> q || not previous.edited then begin
+    ignore (Ui_effect.issue st.req);
+    ignore (Ui_effect.issue st.reveal_req);
+    st.pending_enter := None;
+    set_in st (fun v ->
+        let v = { v with input = q; edited = true; hl = -1; locked = false;
+                         mouse = false; results_query = "" } in
+        if v.move_mode || !(st.composing) then v else upsert_create v);
+    if not !(st.composing) then refresh ~clear:false ~coalesce:true st
+  end
 
 let on_composition st composing =
-  if (get st).open_ then (
+  if (get st).open_ && composing <> !(st.composing) then begin
     st.composing := composing;
     st.pending_enter := None;
     ignore (Ui_effect.issue st.req);
     ignore (Ui_effect.issue st.reveal_req);
-    if not composing then on_input st (get st).input)
+    if not composing then begin
+      set_in st (fun v -> if v.move_mode then v else upsert_create v);
+      refresh ~clear:false ~coalesce:true st
+    end
+  end
 
 (* -- open/close ------------------------------------------------------ *)
 
@@ -1333,7 +1386,7 @@ let clear_or_close st =
 
 let set_hl st i mouse =
   if (get st).hl <> i then st.pending_enter := None;
-  set_in st (fun v -> { v with hl = i; mouse })
+  set_in st (fun v -> { v with hl = i; mouse; locked = not mouse && i >= 0 })
 
 let move_hl st dir =
   let v = get st in
@@ -1343,7 +1396,7 @@ let move_hl st dir =
     let i =
       let base =
         if v.hl >= 0 then v.hl
-        else if not v.mouse then 0
+        else if not v.mouse && not v.locked then 0
         else if dir > 0 then -1 else 0 in
       ((base + dir) mod n + n) mod n
     in
@@ -1358,7 +1411,9 @@ let toggle_expand st gid expand =
             if List.mem gid v.expanded then v.expanded
             else gid :: v.expanded
           else List.filter (fun g -> g <> gid) v.expanded });
-  refresh st
+  let v = get st in
+  let keep_nodes = v.locked && v.results_query = v.input in
+  refresh ~clear:(not keep_nodes) st
 
 (* -- run actions ----------------------------------------------------- *)
 
@@ -1740,7 +1795,7 @@ let shortcut_action cid : (unit -> unit) option =
 let rec run_item ?(destination = `Current) st it =
   st.pending_enter := None;
   let v = get st in
-  if current_item v it then begin
+  if not !(st.composing) && current_item v it then begin
   let reveal_gen = Ui_effect.issue st.reveal_req in
   let repo = st.svs.Svs.repo () in
   (match v.move_mode, destination, it.act with
@@ -2053,8 +2108,7 @@ and run_with_lifecycle st repo (cid : string) =
 (* Enter typed while the current query is still unresolved must not fall
    through to the always-actionable Create row, nor silently activate a stale
    page/block row. Register the keypress against the input and consume it when
-   that query's worker results land. An explicitly focused Create row still
-   runs immediately: the user pointed at creation itself. *)
+   that query's verified results land. *)
 let results_pending v =
   not (query_is_blank v.input) && v.results_query <> v.input
 
@@ -2068,11 +2122,11 @@ let rec run_highlighted ?(destination = `Current) st =
   let wait_for_results it =
     results_pending v
     && (match it.act with
-        | Create_page _ | Create_tag _ -> v.hl < 0
+        | Create_page _ | Create_tag _ -> true
         | Open_page _ | Open_block _ | Open_file _ | Select_theme _ -> true
         | Set_filter _ | Run _ -> false)
   in
-  match highlighted_item v with
+  if not !(st.composing) then match highlighted_item v with
   | Some it when wait_for_results it -> defer ()
   | Some it -> run_item ~destination st it
   | None when results_pending v -> defer ()

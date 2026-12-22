@@ -86,6 +86,7 @@ type view = {
   move_mode : bool;
   groups : group list;
   expanded : group_id list;
+  locked : bool;
   hl : int;
   mouse : bool;
   filter : group_id option;
@@ -160,7 +161,7 @@ val apply_results :
   ?files:item list ->
   ?keep_highlight:bool ->
   ?provisional:bool -> t -> String.t -> 'a -> 'b -> item list -> int -> unit
-val refresh : ?clear:bool -> t -> unit
+val refresh : ?clear:bool -> ?coalesce:bool -> t -> unit
 val upsert_create : ?source_rows:Wire.t list -> view -> view
 val search_debounce_ms : int
 val on_input : t -> string -> unit

@@ -148,6 +148,15 @@ let add_blocks_fts_triggers (db : Sqlite.db) =
 let create_tables_and_triggers (db : Sqlite.db) =
   try
     create_blocks_table db;
+    Sqlite.exec db ~bind:[||] ~sql:"
+      CREATE TABLE IF NOT EXISTS navigation (
+        name TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL,
+        PRIMARY KEY(name, kind, id)) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS navigation_id ON navigation(id);
+      CREATE TRIGGER IF NOT EXISTS navigation_delete AFTER DELETE ON blocks
+        WHEN old.id = old.page BEGIN DELETE FROM navigation WHERE id = old.id; END;
+      CREATE TRIGGER IF NOT EXISTS navigation_update AFTER UPDATE ON blocks
+        WHEN old.id = old.page BEGIN DELETE FROM navigation WHERE id = old.id; END;";
     create_blocks_fts_table db "blocks_fts";
     create_blocks_title_index db;
     add_blocks_fts_triggers db
@@ -156,6 +165,7 @@ let create_tables_and_triggers (db : Sqlite.db) =
       [ ("error", Printexc.to_string exn) ]
 
 let drop_tables_and_triggers (db : Sqlite.db) =
+  Sqlite.exec db ~sql:"DROP TABLE IF EXISTS navigation" ~bind:[||];
   Sqlite.exec db ~sql:"DROP TABLE IF EXISTS blocks" ~bind:[||];
   Sqlite.exec db ~sql:"DROP TABLE IF EXISTS blocks_fts" ~bind:[||];
   Sqlite.exec db ~sql:"DROP TABLE IF EXISTS blocks_fts_next" ~bind:[||];
@@ -185,22 +195,21 @@ let start_fts_rowid_migration (db : Sqlite.db) : unit =
         (blocks_fts_triggers ~trigger_prefix:"blocks_fts_next"
            ~fts_table:"blocks_fts_next"))
 
+let batch_last_rowid db ~after ~limit =
+  match
+    Sqlite.query db
+      ~sql:"SELECT max(rowid) FROM (SELECT rowid FROM blocks WHERE rowid > ? ORDER BY rowid LIMIT ?)"
+      ~bind:[| Sqlite.Integer after; Sqlite.Integer (Int64.of_int limit) |]
+  with
+  | [ [| Sqlite.Integer n |] ] -> Some n
+  | _ -> None
+
 (* copy-fts-rowid-batch! — copies into blocks_fts_next the blocks rows
    after rowid `after`, at most `limit` of them, that it lacks (its
    triggers add rows written since the start). Returns the last rowid
    of the batch, None when no row is left. *)
-let copy_fts_rowid_batch (db : Sqlite.db) ~(after : int64) ~(limit : int)
-    : int64 option =
-  let last_rowid =
-    match
-      Sqlite.query db
-        ~sql:"SELECT max(rowid) FROM (SELECT rowid FROM blocks WHERE rowid > ? ORDER BY rowid LIMIT ?)"
-        ~bind:[| Sqlite.Integer after; Sqlite.Integer (Int64.of_int limit) |]
-    with
-    | [ [| Sqlite.Integer n |] ] -> Some n
-    | _ -> None
-  in
-  match last_rowid with
+let copy_fts_rowid_batch db ~after ~limit =
+  match batch_last_rowid db ~after ~limit with
   | None -> None
   | Some last_rowid ->
       Sqlite.exec db
@@ -247,17 +256,35 @@ let upsert_blocks_sql row_count =
 type index_item =
   { item_id : string
   ; item_page : string
+  ; item_names : string list (* canonical name followed by alias titles *)
   ; item_title : string
   ; item_vector_title : string option
   ; item_embedding : float array option
   }
 
-let mk_index_item ~id ~page ~title ?vector_title ?embedding () =
-  { item_id = id; item_page = page; item_title = title
+let mk_index_item ~id ~page ~title ?(names = []) ?vector_title ?embedding () =
+  { item_names = names; item_id = id; item_page = page; item_title = title
   ; item_vector_title = vector_title; item_embedding = embedding }
 
 let valid_upsert_block (it : index_item) =
   Ldb.is_uuid_string it.item_id && Ldb.is_uuid_string it.item_page
+
+let navigation_key fold name =
+  Fz.search_normalize fold (Ldb.page_name_sanity_lc (Unicode.trim name))
+
+let insert_names db id names =
+  List.iteri (fun i name ->
+      let key = navigation_key false name in
+      let folded = navigation_key true name in
+      let insert key =
+        if not (is_blank key) then
+          Sqlite.exec db ~sql:"INSERT OR IGNORE INTO navigation VALUES (?, ?, ?)"
+            ~bind:[| Sqlite.Text key; Sqlite.Integer (if i = 0 then 0L else 1L);
+                     Sqlite.Text id |]
+      in
+      insert key;
+      if key <> folded then insert folded)
+    names
 
 let upsert_blocks (db : Sqlite.db) (blocks : index_item list) : unit =
   Sqlite.transaction db (fun () ->
@@ -292,7 +319,8 @@ let upsert_blocks (db : Sqlite.db) (blocks : index_item list) : unit =
                       ; Sqlite.Text it.item_page |])
                   batch)
            in
-           Sqlite.exec db ~sql:(upsert_blocks_sql (List.length batch)) ~bind:binds)
+           Sqlite.exec db ~sql:(upsert_blocks_sql (List.length batch)) ~bind:binds;
+           List.iter (fun it -> insert_names db it.item_id it.item_names) batch)
         (batches blocks))
 
 let delete_blocks (db : Sqlite.db) (ids : string list) : unit =
@@ -1079,6 +1107,23 @@ let matched_alias (q : string) (block : Ev.node) : (string * string option) opti
           | None -> None)
      | None -> None)
 
+let navigation_names block =
+  if not (Ev.is_page block) then []
+  else match Ev.string_value block "block/name" with
+    | None -> []
+    | Some name -> name :: List.filter_map Ev.title (Ev.ref_nodes block "block/alias")
+
+let backfill_navigation db graph_db ~after ~last =
+  let rows = Sqlite.query db
+      ~sql:"SELECT id FROM blocks WHERE rowid > ? AND rowid <= ? AND id = page"
+      ~bind:[| Sqlite.Integer after; Sqlite.Integer last |] in
+  Sqlite.transaction db (fun () ->
+      List.iter (function
+        | [| Sqlite.Text id |] ->
+            Option.iter (fun e -> insert_names db id (navigation_names (Ev.of_entity e)))
+              (Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)))
+        | _ -> ()) rows)
+
 let block_to_index ?(include_vector_title = false) (block : Ev.node) : index_item option =
   let uuid = Ev.uuid block in
   let title_raw = Ev.title block in
@@ -1097,7 +1142,7 @@ let block_to_index ?(include_vector_title = false) (block : Ev.node) : index_ite
             | None -> u
           in
           Some
-            (mk_index_item ~id:u ~page:page_uuid
+            (mk_index_item ~id:u ~page:page_uuid ~names:(navigation_names block)
                ~title:(sanitize (Option.value title ~default:""))
                ?vector_title:(if include_vector_title then title else None)
                ())
@@ -1959,6 +2004,67 @@ let rec take n = function
   | _ when n <= 0 -> []
   | x :: tl -> x :: take (n - 1) tl
 
+(* The search DB belongs to one graph. BINARY compares UTF-8 bytes, so
+   appending FF (never a UTF-8 byte) bounds even a non-ASCII prefix.
+   Recheck the live spelling: folded keys share the same index and the
+   listener can still be catching up to a rename or visibility change. *)
+let navigation_results graph_db search_db ~q ~opts =
+  let key = navigation_key opts.opt_remove_accents in
+  let prefix = key q in
+  if is_blank prefix || tag_title_query q <> None || opts.opt_page <> None
+     || opts.opt_code_only || opts.opt_node_class_ids <> None then []
+  else
+    let rows condition order =
+      Sqlite.query search_db
+        ~sql:("SELECT name, kind, id FROM navigation WHERE " ^ condition
+              ^ " ORDER BY " ^ order)
+        ~bind:[| Sqlite.Text prefix |]
+    in
+    let exact = rows "name = ?1" "kind, id" in
+    let longer = rows "name > ?1 AND name < CAST(?1 || x'ff' AS TEXT)"
+        "length(name), name, kind, id LIMIT 32" in
+    let seen = Hashtbl.create 32 in
+    let verify = function
+      | [| Sqlite.Text name; Sqlite.Integer kind; Sqlite.Text id |]
+        when not (Hashtbl.mem seen id) ->
+          Option.bind (Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)))
+            (fun entity ->
+               let page = Ev.of_entity entity in
+               let matches =
+                 if kind = 0L then
+                   Option.map key (Ev.string_value page "block/name") = Some name
+                   && Ev.ref_nodes page "block/_alias" = []
+                 else
+                   List.exists (fun alias ->
+                       not (hidden_entity alias) && Option.map key (Ev.title alias) = Some name)
+                     (Ev.ref_nodes page "block/alias")
+               in
+               if not matches || not (Ev.is_page page) || hidden_entity page || is_blank_opt (Ev.title page)
+                  || (Ev.built_in page && Ev.is_property page
+                      && Option.map normalize_title (Ev.title page) <> Some (normalize_title q))
+               then None
+               else begin
+                 Hashtbl.add seen id ();
+                 let title = Option.get (Ev.title page) in
+                 Some (name = prefix, result_of_row ~id ~page:id ~title ~block:page
+                         ~keyword_score:(Fz.score q title) ())
+               end)
+      | _ -> None
+    in
+    let exact = List.filter_map verify exact in
+    let prefixes = List.filter_map verify longer
+      |> List.stable_sort (fun (_, a) (_, b) -> compare b.keyword_score a.keyword_score) in
+    exact @ prefixes
+
+let search_navigation ~conn search_db ~q ~opts =
+  navigation_results (Datascript.db conn) search_db ~q ~opts
+  |> List.to_seq
+  |> Seq.filter_map (fun (exact, r) ->
+      search_result_to_block_result ~conn ~q ~code_class:None ~opts r
+      |> Option.map (fun row -> ("navigation-exact?", Bool exact) :: row))
+  |> Seq.take (max 0 opts.opt_limit)
+  |> List.of_seq
+
 let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
     ~candidate_limit =
   let prefix = Fz.search_normalize remove_accents (Ldb.page_name_sanity_lc q) in
@@ -2138,7 +2244,7 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
   |> List.of_seq
   |> fuzzy_block_rows_to_results q
 
-let keyword_candidates graph_db search_db q tag_title limit limit_p opts node_picker =
+let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p opts node_picker =
   let match_input = get_match_input q in
   let short_literal =
     if has_trigram q then None
@@ -2147,8 +2253,10 @@ let keyword_candidates graph_db search_db q tag_title limit limit_p opts node_pi
       if is_blank indexed then None else Some indexed
   in
   let page_prefix_result =
-    if opts.opt_page <> None || tag_title || opts.opt_code_only then []
-    else
+    match navigation with
+    | Some hits -> List.map snd hits
+    | None when opts.opt_page <> None || tag_title || opts.opt_code_only -> []
+    | None ->
       page_name_prefix_results graph_db search_db ~q ~limit:limit_p
         ~remove_accents:opts.opt_remove_accents
         ~candidate_limit:
@@ -2247,12 +2355,18 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     in
     let limit = opts.opt_limit in
     let limit_p = Option.value opts.opt_search_limit ~default:limit in
+    let navigation =
+      if opts.opt_exact_built_in_properties && not node_picker && node_class_ids = None
+         && opts.opt_page = None && not opts.opt_code_only && not tag_title then
+        Some (navigation_results db_ctx db ~q ~opts)
+      else None
+    in
     let candidates =
       match node_class_ids with
       | Some class_ids ->
           scoped_node_candidates db_ctx db q class_ids limit tag_title
       | None ->
-          keyword_candidates db_ctx db q tag_title limit limit_p opts node_picker
+          keyword_candidates ?navigation db_ctx db q tag_title limit limit_p opts node_picker
     in
     let vector_result =
       match vector_index, opts.opt_page_only, opts.opt_enable_semantic_search with
@@ -2284,6 +2398,13 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
             combined
       | _ -> combined
     in
+    let combined =
+      match navigation with
+      | None -> combined
+      | Some hits ->
+          let protected = List.filter_map (fun (exact, r) -> if exact then Some r else None) hits in
+          distinct_by (fun r -> r.id) (protected @ combined)
+    in
     let code_class =
       if opts.opt_code_only then
         Datascript.entity db_ctx (Ident "logseq.class/Code-block")
@@ -2297,11 +2418,18 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
       else 0
     in
     let seen = Hashtbl.create 16 in
+    let exact_ids = Hashtbl.create 4 in
+    Option.iter (List.iter (fun (exact, r) ->
+        if exact then Hashtbl.replace exact_ids r.id ())) navigation;
     let results =
       combined
       |> distinct_by (fun r -> r.id)
       |> List.to_seq
-      |> Seq.filter_map (search_result_to_block_result ~conn ~q ~code_class ~opts)
+      |> Seq.filter_map (fun r ->
+           search_result_to_block_result ~conn ~q ~code_class ~opts r
+           |> Option.map (fun row ->
+                if Hashtbl.mem exact_ids r.id then ("navigation-exact?", Bool true) :: row
+                else row))
       |> Seq.filter (fun block ->
            let uuid = match List.assoc_opt "block/uuid" block with
              | Some (Uuid uuid) -> uuid
