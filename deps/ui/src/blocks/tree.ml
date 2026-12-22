@@ -820,11 +820,8 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
            (function
              | None -> Logseq_el.fragment []
              | Some (user : Model.rtc_user) ->
-                 avatar ~key:("editing-" ^ user.ru_uuid) ~width:16 ~height:16
-                   ~background:(Collaborators.uuid_color user.ru_uuid)
-                   ~text:(Collaborators.initials user.ru_name)
-                   ~label:user.ru_name
-                   ~data_attrs:[ "data-tooltip", user.ru_name ] [])
+                 Collaborators.user_avatar ~key:("editing-" ^ user.ru_uuid)
+                   ~uuid:user.ru_uuid ~tooltip:user.ru_name ~size:16 user.ru_name)
            (Rtc_flows.editor_for_block ctx uuid))
     ; collapse_control
     ; (if Ui_services.env_native_block_controls () && not order_list then
