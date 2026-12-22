@@ -1244,6 +1244,17 @@ let typing_text ev =
       || closest ".ed-input, .CodeMirror, .code-editor, .cp__cmdk-search-input" ev.target <> None
       || (Option.is_some (S.editing ()) && not (palette_open ())))
 
+(* Cocoa editing owns unmodified Control chords inside editable text.
+   Keep the document-level shortcut table from consuming them before the
+   input/editor handler sees the key. *)
+let cocoa_editing_key ev =
+  Ui_services.env_is_mac ()
+  && (match Lui_text_editing.cocoa_command ~shift:ev.Ui_services.shift
+        ~key:(Shortcut_key.normalize (Option.value ev.Ui_services.key ~default:""))
+        ~ctrl:ev.Ui_services.ctrl ~alt:ev.Ui_services.alt ~meta:ev.Ui_services.meta with
+      | Some _ -> true
+      | None -> false)
+
 let on_global_key ev =
   if page_menu_key ev then ()
   else if not ev.Ui_services.default_prevented
@@ -1256,6 +1267,11 @@ let on_global_key ev =
      || closest ".pswp" ev.Ui_services.target <> None
      || control_owned_key ev || table_navigation_key ev || property_navigation_key ev
      || typing_text ev
+  then cancel_pending_chord ()
+  else if cocoa_editing_key ev
+     && (is_editable_target ev.Ui_services.target
+         || closest ".ed-input, .CodeMirror, .code-editor, .cp__cmdk-search-input" ev.target <> None
+         || S.editing () <> None)
   then cancel_pending_chord ()
   else
     match stroke_of ev with
