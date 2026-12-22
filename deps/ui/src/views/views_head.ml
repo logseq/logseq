@@ -833,28 +833,16 @@ let more_actions_el inst : toolbar_el =
 
 (* ---------- display type ---------- *)
 
-let layout_controls inst expanded =
+let display_type_anchor_id inst = "vtype-" ^ inst.V.collapse_scope
+
+let display_type_el inst : toolbar_el =
   let layouts = ["table", "table"; "list", "list"; "gallery", "layout-grid"] in
   let label kind = I.t ("property.view-type/" ^ kind) in
-  let id = "vtype-" ^ string_of_int inst.V.id in
+  let id = display_type_anchor_id inst in
   let change kind =
     if (V.get inst).V.display_type <> kind then
       (V.ops ()).V.o_reconfigure inst
         (V.configure_display_type inst kind) V.persist_display_type
-  in
-  let layout_button (kind, glyph) =
-    let active (s : V.vstate) = s.V.display_type = kind in
-    Ui_components.button ~text:"" ~label:(label kind) ~tooltip:(label kind)
-      ~accessibility_identifier:(id ^ "-" ^ kind)
-      ~variant:`ghost ~size:`sm ~width:28 ~height:24 ~min_height:24 ~padding:0
-      ~corner_radius:6 ~main:`center ~cross:`center
-      ~selected:(reactive active (sig_of inst))
-      ~background:(reactive (fun s -> if active s then "var(--lx-gray-04, hsl(var(--muted)))"
-        else "transparent") (sig_of inst))
-      ~foreground:(reactive (fun s -> if active s then "var(--lx-gray-12, var(--ls-secondary-text-color))"
-        else "hsl(var(--muted-foreground))") (sig_of inst))
-      ~on_press:(fun () -> change kind)
-      [icon ~name:(Icons.name_ref glyph) ~point_size:16 []]
   in
   let open_menu () =
     Option.iter (fun anchor ->
@@ -867,31 +855,10 @@ let layout_controls inst expanded =
         ~on_chosen:(fun item _ _ -> change item.P.si_value) ()))
       (Ui_services.dom_by_id id)
   in
-  let fields kind label items =
-    let anchor_id = "vfields-" ^ kind ^ "-" ^ string_of_int inst.V.id in
-    if_toolbar ~test:(reactive (fun wide (s : V.vstate) ->
-      wide && s.display_type = kind &&
-      (if kind = "gallery" then s.columns <> [] else List.exists Views_table.hideable_column s.columns))
-      expanded (sig_of inst))
-      (Ui_components.toolbar_button ~text:"" ~label ~tooltip:label ~variant:`ghost ~size:`sm
-         ~accessibility_identifier:anchor_id ~width:24 ~height:24 ~min_height:24 ~padding:0
-         ~foreground:"hsl(var(--muted-foreground))"
-         ~on_press:(fun () -> Option.iter (fun anchor ->
-           ignore (P.show_menu ~anchor ~align_end:true ~toggle:true (items inst)))
-           (Ui_services.dom_by_id anchor_id))
-         [icon ~name:(`app "adjustments-horizontal") ~point_size:17 []])
-  in
-  [ if_toolbar ~test:expanded
-      (toolbar_button_group ~style_class:"view-layouts" ~gap:1 ~cross:`center
-        ~background:"var(--lx-gray-02)" ~border_width:0 ~corner_radius:6
-        (List.map layout_button layouts))
-  ; fields "table" (I.t "view.table/columns-visibility") column_visibility_items
-  ; fields "gallery" (I.t "view.gallery/display-properties") gallery_display_items
-  ; if_toolbar ~test:(reactive not expanded)
-      (toolbar_action_button ~accessibility_identifier:id
-        ~label:(I.t "property.built-in/view-type") ~on_press:open_menu
-        [icon ~point_size:18 ~name:(reactive (fun (s : V.vstate) ->
-          Icons.name_ref (List.assoc s.V.display_type layouts)) (sig_of inst)) []]) ]
+  toolbar_action_button ~accessibility_identifier:id
+    ~label:(I.t "property.built-in/view-type") ~on_press:open_menu
+    [ icon ~point_size:18 ~name:(reactive (fun (s : V.vstate) ->
+        Icons.name_ref (List.assoc s.V.display_type layouts)) (sig_of inst)) [] ]
 
 (* ---------- search ---------- *)
 
@@ -1500,14 +1467,14 @@ let render_head inst : t =
   let is_refs = Views_table.ref_view inst in
   let visible = Signal.state sched true in
   let show_actions = if is_refs then if_ ~test:(Signal.value visible) else Fun.id in
-  let expanded = Signal.state sched false in
-  let on_frame (frame : Lui_event_payloads.frame) =
-      let wide = not is_refs && frame.width >= 520. in
-      if frame.width > 0. && wide <> Signal.get_state expanded then Runtime.signal_set expanded wide;
+  let on_frame =
+    if not is_refs then None else
+    let measure (frame : Lui_event_payloads.frame) =
       (* Reserve 160px for the title and count, plus six 24px controls with 4px gaps. *)
       let fits = frame.width >= 160. +. 6. *. 28. in
-      if is_refs && frame.width > 0. && fits <> Signal.get_state visible then
+      if frame.width > 0. && fits <> Signal.get_state visible then
         Runtime.signal_set visible fits in
+    Some measure in
   let has_add_object =
     match inst.V.kind with
     | V.KTagPage _ | V.KPropertyPage _ -> (
@@ -1517,8 +1484,9 @@ let render_head inst : t =
     | _ -> false
   in
   let popup_open = Logseq_el.own ctx (P.open_for_anchors sched
-    (List.map (fun prefix -> prefix ^ "-" ^ string_of_int inst.V.id)
-      ["vsort"; "vfilter"; "vtype"; "vmore"; "vrefcog"])) in
+    (display_type_anchor_id inst ::
+     List.map (fun prefix -> prefix ^ "-" ^ string_of_int inst.V.id)
+       ["vsort"; "vfilter"; "vmore"; "vrefcog"])) in
   (* Views_popup's cells are memoized per scheduler, so popup_open and
      every input derived in this head live on this ctx's scheduler *)
   let hover = Signal.state (Signal.signal_owner popup_open) false in
@@ -1540,8 +1508,7 @@ let render_head inst : t =
     ~on_pointer_leave:(fun _ ->
       Signal.set hover false;
       Runtime.flush ())
-    (* A remounted live query needs a fresh frame even when its width is unchanged. *)
-    ~on_frame ~key:inst.V.collapse_scope ~style_class:"ls-view-head"
+    ?on_frame ~style_class:"ls-view-head"
     ~cross:`center ~main:`space_between ~gap:4
     ~height:(match inst.V.kind with V.KQuery _ -> 24 | _ -> 28)
     ~min_width:0 ~grow:1.
@@ -1608,10 +1575,10 @@ let render_head inst : t =
                  | Some a -> filter_popup inst a
                  | None -> ())
                [ icon ~name:(Icons.name_ref "filter") ~point_size:18 [] ]
+           ; toolbar_search_el ~owner_scope:ctx.Lui_ui.ui_scope inst
+           ; display_type_el inst
+           ; more_actions_el inst
            ]
-         @ [ toolbar_search_el ~owner_scope:ctx.Lui_ui.ui_scope inst ]
-         @ layout_controls inst (Signal.value expanded)
-         @ [ more_actions_el inst ]
          @ (if has_add_object then
               [ toolbar_ghost_btn "plus" ~title_:(I.t "node/new")
                   ~on_click:(fun () -> (V.ops ()).V.o_add_object inst) ]
