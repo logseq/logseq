@@ -417,12 +417,21 @@ let sync () =
          "[data-virtuoso-scroller] [data-index]")
 
 (* measure every mounted [data-index] row, then prune dropped nodes *)
-let measure_rows list_el (v : V.t) =
+let measure_rows ?(journals = false) list_el (v : V.t) =
   let items = nl_to_array (query_selector_all list_el "[data-index]") in
   Array.iter
     (fun el -> V.measure_element v (Js.Nullable.return el))
     items;
   V.measure_element v Js.Nullable.null;
+  (* During user scrolling measureElement only registers the observer.
+     Batch geometry reads before resizeItem can republish the window. *)
+  if journals && V.is_scrolling v then begin
+    let sizes = Array.map (fun el ->
+      let index = int_of_string (Option.get (get_attr el "data-index")) in
+      index, rect_height (bounding_rect el)) items in
+    Array.iter (fun (index, size) ->
+      if size > 0. then V.resize_item v index size) sizes
+  end;
   (* freshly mounted rows need IntersectionObserver registration for
      pointer-down range selection (cljs virtuoso items-rendered) *)
   sync ()
@@ -1010,7 +1019,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
                 (fun r -> Array.length (nl_to_array (rec_added r)) > 0)
                 recs
             in
-            if has_add then measure_rows list_el v
+            if has_add then measure_rows ~journals:(Option.is_some can_preview) list_el v
             else (
               if !measure_timer >= 0 then clear_timeout !measure_timer;
               measure_timer :=

@@ -229,6 +229,12 @@ let collect_journals request pages =
       ~publish_collapsed pages) in
   Js.Promise.resolve (loaded, !collapsed)
 
+let prime_journal_windows ~current pages =
+  let height = Ui_services.dom_viewport_height () in
+  let rows = List.concat_map (fun page ->
+    fst (Outliner_projection.initial_page_window ~height page)) pages in
+  Outliner_ops.prime_rows ~current rows
+
 let journal_summaries w =
   match w with
   | Wire.Array xs | Wire.List xs ->
@@ -445,10 +451,7 @@ let load_more_journals () : unit Js.Promise.t =
         changes the position of every later date during a fling. *)
      let* loaded, collapsed = collect_journals request fresh in
      let current () = journal_current request in
-     let height = Ui_services.dom_viewport_height () in
-     let rows = List.concat_map (fun page ->
-       fst (Outliner_projection.initial_page_window ~height page)) loaded in
-     let* () = journal_await request (Outliner_ops.prime_rows ~current rows) in
+     let* () = journal_await request (prime_journal_windows ~current loaded) in
      journals_has_more := List.length pages >= journals_chunk;
      journals_loading_more := false;
      journals_loading_origin := None;
@@ -872,10 +875,10 @@ let navigate ?boot_config ?sidebar_page requested =
     else
     let* pages = journal_trees ~source_repo ~current ~publish_collapsed summaries in
     if not (current ()) then Js.Promise.resolve () else
-    let rows, footers = Outliner_projection.initial_journal_window
+    let _, footers = Outliner_projection.initial_journal_window
         ~height:(Ui_services.dom_viewport_height ()) pages in
     let views = !prepare_views ~current route footers in
-    let* () = Outliner_ops.prime_rows ~current rows in
+    let* () = prime_journal_windows ~current pages in
     let* publish_views = views in
     commit route (Some (Action.Journals_loaded pages)) publish_views
   in
