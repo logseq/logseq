@@ -704,8 +704,8 @@ let gallery_display_items inst =
   let s = V.get inst in
   let current = V.current_view inst in
   let cover, display = Views_table.gallery_configuration inst s in
-  let columns = List.filter (fun c -> c.V.c_id <> "select" && c.V.c_id <> "id"
-    && Some c.V.c_id <> cover) s.V.columns in
+  let columns = List.filter
+    (fun c -> Wr.gallery_display_property ~asset_ident:cover c.V.c_id) s.V.columns in
   let display_selection = ref display in
   let after_display selected =
     update_gallery inst current (fun view -> { view with Wr.vgallery_display = selected }) in

@@ -937,6 +937,37 @@ let goto_asset_tag_page env =
   Api.ls_api_call env "app.pushState"
     [| Api.str "page"; Api.obj [ "name", Api.str uuid ]; Api.null |]
 
+let check_gallery_fields env table_only =
+  let* _ = E2e_assert.is_visible_l (has_text env table_only ".ls-table-header-cell") in
+  let* () = Pw.click env ".views button.ls-add-view" in
+  let* () = E2e_assert.is_visible_l (has_text env "New view" ".views > button") in
+  let* () = select_view_type env "Gallery View" in
+  let* _ = E2e_assert.is_visible env ".ls-card-item" in
+  let* () = Pw.click_l (view_action_button env "Display properties") in
+  let created = Pw.get_by_role env ~name:"Created At" "menuitemcheckbox" in
+  let* () = E2e_assert.is_visible_l created in
+  let* () = E2e_assert.have_count_l (Util.get_by_text env table_only true) 0 in
+  let* () = Pw.click_l created in
+  let* () = Util.double_esc env in
+  E2e_assert.is_visible_l (has_text env "Created At" ".ls-gallery-card-property")
+
+let () =
+  Fest.Promise.test "gallery-all-pages-omits-backlinks-from-display-properties" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      check_gallery_fields env "Backlinks"))
+
+let () =
+  Fest.Promise.test "gallery-assets-omits-file-from-display-properties" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.new_block env "Assets" in
+      let* _ = upload_asset_file env "Gallery document" "txt" "text/plain" "hello" in
+      let* () = Util.double_esc env in
+      let* _ = goto_asset_tag_page env in
+      check_gallery_fields env "File"))
+
 let () =
   Fest.Promise.test "table-search-keeps-focus-through-debounced-refresh-test" (fun () ->
     let* env = env in

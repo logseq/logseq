@@ -9845,16 +9845,27 @@ let () = with_test_entry (fun () ->
         expect "Native table data rows differ from the reference's 33-point pitch"
           (abs_float (row_rect.h-.33.*.scale)<0.1);
         let label text = List.find (fun (s,_,_,_,_) -> s=text) !labels in
-        List.iter (fun c ->
+        let icon root name =
+          List.find (fun id -> Lui_store.kind store id="icon"
+            && Lui_store.string_prop store id "name"=Some ("app:"^name))
+            (Lui_store.preorder ~root store) in
+        List.iter (fun (c,glyph) ->
           let cell = List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier"
             =Some (Views_table.header_cell_id inst c)) ids in
+          let marker = icon cell glyph in
+          let marker_rect = rect marker in
           let _,left,_,_,color = label c.Views_state.c_name in
-          expect "Native table header ink is centered instead of following its leading inset"
-            (left >= (rect cell).x+.7.*.scale && left <= (rect cell).x+.13.*.scale);
-          expect "Native table header ink ignores its muted foreground"
-            (Some color=Theme_vars.color_of "hsl(var(--muted-foreground))"))
-          [(Views_table.page_title_column ());(Views_table.updated_column ())];
-        let arrow = List.find (fun id -> Lui_store.kind store id="icon") ids in
+          expect "Native column icon does not follow the header inset"
+            (abs_float (marker_rect.x -. (rect cell).x -. 8.*.scale) < 1.);
+          expect "Native column icon ignores the muted foreground"
+            (Lui_store.string_prop store marker "foreground" = Some "hsl(var(--muted-foreground))");
+          let gap = left -. marker_rect.x -. marker_rect.w in
+          expect "Native header label does not follow its column icon"
+            (gap >= 4.*.scale && gap <= 9.*.scale);
+          expect "Native header label ignores the neutral foreground"
+            (Some color=Theme_vars.color_of "var(--lx-gray-12, var(--ls-secondary-text-color))"))
+          [Views_table.page_title_column (),"typography";Views_table.updated_column (),"calendar"];
+        let arrow = icon header "arrow-down" in
         let _,_,_,right,_ = label (Views_table.updated_column ()).c_name in
         expect "Native sort arrow precedes or overlaps its column label"
           ((rect arrow).x >= right+.2.*.scale);
