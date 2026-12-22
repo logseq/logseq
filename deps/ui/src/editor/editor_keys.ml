@@ -1231,7 +1231,8 @@ let on_global_key ev =
             if not yield_to_editor then begin
               ev.Ui_services.prevent_default ();
               ev.Ui_services.stop_immediate ();
-              if cid = "go/search" && palette_open () then
+              if ev.Ui_services.repeat && (cid = "tabs/close" || cid = "window/close") then ()
+              else if cid = "go/search" && palette_open () then
                 ()
               else if cid = "editor/select-parent" then
                 (match S.editing () with

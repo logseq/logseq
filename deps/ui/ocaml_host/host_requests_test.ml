@@ -4682,6 +4682,16 @@ let () = with_test_entry (fun () ->
   check "The native close button must cover the title with opaque paint"
     (Lui_paint.opaque_background icon_hooks
        (Lui_paint.resolve_style store backing Lui_paint.state_neutral));
+  !Cmdk_state.workspace_new_hook ();
+  let close_key = Ui_dom_native.ev_of (Js.Json.JObject ["key", Js.Json.JString "w"]) in
+  let close_tab repeat =
+    let mac = Ui_services.env_is_mac () in
+    Editor_keys.on_global_key { close_key with meta = mac; ctrl = not mac; repeat }
+  in
+  close_tab false;
+  close_tab true;
+  check "Holding the close shortcut closes one tab"
+    ((Runtime.signal_get (Layout_state.get ()).layout).active_ws = active);
   !Cmdk_state.workspace_close_hook ();
   ignore (Lui_app.flush app);
   let sidebar_state = Option.get (Sidebar_state.current ()) in

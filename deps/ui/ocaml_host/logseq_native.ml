@@ -1738,19 +1738,6 @@ let () =
   end;
   if Host_platform.is_macos then
     native_metal_noanim (Sdl.get_window_id !win);
-  if Host_platform.is_macos && not capture_window then begin
-    native_install_menus (not Settings_window.is_child);
-    if not Settings_window.is_child then begin
-      let update_close_keys _ =
-        let bound id shift =
-          Keymap_data.matches_key id ~key:"w" ~meta:true ~ctrl:false ~alt:false ~shift
-        in
-        native_close_menu_keys (bound "tabs/close" false) (bound "window/close" true)
-      in
-      Native_embed.with_entry_lock (fun () -> update_close_keys (Keymap_data.revision ()));
-      Keymap_data.on_shortcuts_changed update_close_keys
-    end
-  end;
   let drawable () =
     if software_window then Sdl.get_window_size !win
     else Sdl.get_window_size_in_pixels !win
@@ -4940,7 +4927,7 @@ let () =
      | Some direction when not recording ->
          if down && not repeat then apply_content_zoom direction
      | _ ->
-    let key_name = dom_key scancode in
+    let key_name = dom_key (Native_window.shortcut_scancode ~scancode ~keycode ~keymod) in
     let query_selection =
       if key_name = "c" && target = Ui.focused ui
          && Lui_store.string_prop store target "style-class" = Some "cp__cmdk-search-input"
@@ -5173,7 +5160,7 @@ let () =
       let activate_on_release =
         Sys.win32 && dom_key key.scancode = " " && block_context_menu_key_target ()
       in
-      on_dom_key ~before_default:activate_on_release ~down:false
+      on_dom_key ~before_default:activate_on_release ~down:false ~keycode:key.keycode
         ~scancode:key.scancode ~keymod:key.keymod ~repeat:false ();
       if activate_on_release then Host_requests.drain_dom_focus ()
     | _ -> ()
@@ -6368,7 +6355,7 @@ let () =
             when not !component_input && shared_keydown_first key mods ->
               let menu_owned = block_context_menu_key_target () in
               on_dom_key ~before_default:true ~down:true
-                ~scancode:sdl_key.scancode
+                ~scancode:sdl_key.scancode ~keycode:sdl_key.keycode
                 ~keymod:sdl_key.keymod ~repeat ();
               if menu_owned then on_component_input ();
               drain_keydown_focus ~menu_owned key;
@@ -6513,6 +6500,20 @@ let () =
   (* The selected platform and generic host profile drive the app's
      shortcuts, app-icons push and host-gated views. *)
   let init_patches = initial_patches () in
+  if Host_platform.is_macos && not capture_window then begin
+    native_install_menus (not Settings_window.is_child);
+    if not Settings_window.is_child then begin
+      let update_close_keys _ =
+        let bound id shift =
+          Keymap_data.matches_key id ~key:"w" ~meta:true ~ctrl:false ~alt:false ~shift
+        in
+        native_close_menu_keys (bound "tabs/close" false) (bound "window/close" true)
+      in
+      Native_embed.with_entry_lock (fun () ->
+        update_close_keys (Keymap_data.revision ());
+        Keymap_data.on_shortcuts_changed update_close_keys)
+    end
+  end;
   let start_updater () =
     if Host_platform.is_macos && not capture_window && test_control = None then
       match Native_window.updater_start () with
