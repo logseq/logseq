@@ -18,7 +18,8 @@
 open Lui_elements
 
 let header_height = Ui_components.window_header_height
-let leading_controls_width = 64
+let pdf_popout = Pdf.popout_mode ()
+let leading_controls_width = (if pdf_popout then 2 else 3) * 32
 
 (* the web twin mounts #skip-to-main (a11y skip link, CSS-hidden until
    :focus) — dropped here: the native host has no tab-focus reveal
@@ -27,8 +28,8 @@ let leading_controls_width = 64
 
 (* ---- native topbar (web .cp__header parity) ----
 
-   Single ~48px row: leading group [sidebar toggle, search], workspace tabs, trailing
-   group [rtc, home, back/forward, page-menu dots, right-sidebar toggle].
+   Single ~48px row: leading group [sidebar toggle, back/forward], workspace tabs, trailing
+   group [rtc, home, page-menu dots, right-sidebar toggle].
    The native `toolbar` kind renders in-canvas — two stacked placement
    toolbars produced doubled bars/borders — so one plain row is the
    parity form. the rtc-tx e2e carrier keeps a hidden DOM mount below so its emitters
@@ -48,7 +49,6 @@ let icon_btn ~key ?(acc = "") ~icon_name ~label ?shortcut_id ?tip_side ?disabled
     ~on_press:(fun _ -> on_press ())
     [])
 
-(* The sidebar toggle belongs beside search in the leading toolbar. *)
 let left_menu_btn ?(key = "left-menu-btn") () =
   icon_btn ~key ~acc:"left-menu" ~icon_name:"layout-sidebar"
     ~shortcut_id:"ui/toggle-left-sidebar"
@@ -103,7 +103,6 @@ let home_item (ms : Model.t Signal.signal) : t =
       else home_btn ms)
     ms (Signal.value sidebar.Sidebar_state.home_page)
 
-(* Native desktop always mounts back/forward history controls. *)
 let back_and_forward ms =
   let st = Layout_state.ensure ms in
   let layout = Signal.value st.layout in
@@ -171,12 +170,7 @@ let graph_transfer ~download (ms : Model.t Signal.signal) : t =
                         logs ] ])
          ]))
 
-(* Sidebar and search controls share the fixed leading overlay. *)
-let leading_controls () =
-  [ left_menu_btn (); search_btn () ]
-
-(* Keep the search control fixed. Only a docked sidebar pushes tabs
-   beyond it. The narrow overlay does not occupy header space. *)
+(* Only the docked sidebar pushes tabs beyond the leading controls. *)
 let leading_spacer (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun context ->
   let st = Sidebar_state.ensure ms in
@@ -192,17 +186,25 @@ let leading_spacer (ms : Model.t Signal.signal) : t =
       (Signal.value st.Sidebar_state.viewport_w))
     (box ~key:"head-leading" ~shrink:0. ~height:header_height ~min_height:header_height []))
 
-let leading_overlay inset : t =
+let leading_overlay ms (st : Sidebar_state.t) inset : t =
  Lui_elements.scoped (fun context ->
-  (Ui_parts.int_prop Lui_protocol.MarginLeft
-    ~value:(reactive Fun.id inset)
-    (Ui_components.with_props
-       [ Ui_components.Prop.position `fixed
-       ; Ui_components.Prop.inset_top 0.
-       ; Ui_components.Prop.inset_left 0.
-       ; Ui_components.Prop.z_index 30 ]
-       (row ~key:"leading-overlay" ~width:leading_controls_width ~height:header_height ~min_height:header_height
-          ~cross:`center ~padding_horizontal:0 (leading_controls ())))))
+  (* A PDF has its own toolbar. A standalone PDF window has no workspace history. *)
+  let width (m : Model.t) left sidebar viewport pdf =
+    if m.left_sidebar_open && Option.is_none pdf then
+      max leading_controls_width (Sidebar_state.left_inner_width sidebar viewport - left - 12)
+    else leading_controls_width in
+  let action = if pdf_popout then search_btn () else back_and_forward ms in
+  Ui_parts.int_prop Lui_protocol.MarginLeft ~value:(reactive Fun.id inset)
+    (Ui_parts.int_prop Lui_protocol.WidthValue
+       ~value:(reactive width ms inset (Signal.value st.left_width)
+         (Signal.value st.viewport_w) (Pdf.asset_signal context))
+       (Ui_components.with_props
+          [ Ui_components.Prop.position `fixed
+          ; Ui_components.Prop.inset_top 0.
+          ; Ui_components.Prop.inset_left 0.
+          ; Ui_components.Prop.z_index 30 ]
+          (row ~key:"leading-overlay" ~height:header_height ~min_height:header_height
+             ~cross:`center ~main:`space_between [left_menu_btn (); action]))))
 
 let local_graph_upload_action repo cloud_graphs : t =
   Lui_elements.scoped (fun ctx ->
@@ -277,7 +279,6 @@ let topbar (ms : Model.t Signal.signal) : t =
             ; rtc_item ms
             ; local_graph_sync_button ms
             ; home_item ms
-            ; back_and_forward ms
             ; Settings_server_view.server_indicator ()
             ; Left_sidebar_view.plugins_toolbar ms
             ; dots_btn
@@ -407,8 +408,7 @@ let left_sidebar (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun context ->
   let st=Sidebar_state.ensure ms in
   let viewport=Signal.value st.Sidebar_state.viewport_w in
-  (* No titlebar row here — the window-level topbar owns nav controls so
-     they stay put while this pane's width animates. *)
+  (* Reserve the titlebar for the window-level navigation controls. *)
   let panel = row ~key:"ls-dock" ~grow:1. ~min_height:0 ~cross:`stretch
     [column ~key:"ls-inner" ~grow:1. ~min_height:0
        ~min_width:(reactive Sidebar_state.left_inner_width (Signal.value st.Sidebar_state.left_width) viewport)
@@ -417,7 +417,11 @@ let left_sidebar (ms : Model.t Signal.signal) : t =
        [box ~key:"ls-top" ~style_class:"left-sidebar-top" ~height:header_height ~min_height:header_height []
        ; column ~key:"ls-wrap" ~grow:1. ~min_height:0 ~margin_top:4
           [column ~key:"ls-head" ~gap:4 ~margin_bottom:4 ~style_class:"sidebar-header-container"
-             [Left_sidebar_view.graphs_selector st ms;Left_sidebar_view.nav_group ms st];
+             [Ui_components.with_props [Ui_components.Prop.padding_right 12]
+                (row ~key:"ls-graph" ~cross:`center
+                   [ box ~key:"ls-selector" ~grow:1. ~min_width:0 [Left_sidebar_view.graphs_selector ~inline_indicator:true st ms]
+                   ; search_btn () ])
+             ; Left_sidebar_view.nav_group ms st ];
            Left_sidebar_view.contents ms]];
      box ~key:"ls-border" ~width:1 ~background:"var(--lx-gray-03, var(--ls-tertiary-background-color))" []] in
   let shade=Ui_parts.float_prop Lui_protocol.Opacity
@@ -680,11 +684,11 @@ let shell_contents (ms : Model.t Signal.signal) : t =
     right_split ms st panes (right_sidebar ms)
   in
   (stack ~key:"shell-content"
-    [ leading_overlay inset
+    [ leading_overlay ms st inset
     ; Ui_components.with_props [Ui_components.Prop.width_viewport 1.;Ui_components.Prop.height_viewport 1.]
         (column ~key:"app" ~accessibility_identifier:"app-container" ~grow:1. ~min_height:0 ~gap:0
            [ row ~key:"panes" ~grow:1. ~min_height:0 ~cross:`stretch
-               (if Pdf.popout_mode () then
+               (if pdf_popout then
                   [pdf;
                    if_ ~test:(reactive (fun asset -> asset = None) (Pdf.asset_signal context))
                      (workspace ());
