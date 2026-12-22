@@ -2433,6 +2433,7 @@ let move_selection_focus up =
     | uuids, _ -> uuids in
   let target = match (if up then uuids else List.rev uuids) with
     | cur :: _ -> visible_neighbor ~scope ~selection:true ~vertical:true cur up
+    | [] when Option.is_none (S.outliner_blocks_in_scope scope) -> None
     | [] ->
         let rows = match projected_rows ~scope with
           | Some rows -> navigation_rows ~vertical:true rows
