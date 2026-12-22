@@ -2352,7 +2352,16 @@ let test_import_file_graph_honors_pending_cancellation () =
   in
   check "pending cancellation rejects the import" cancelled;
   check "cancelled import writes no document page"
-    (Ldb.get_page (db_of conn) (String "home") = None)
+    (Ldb.get_page (db_of conn) (String "home") = None);
+  let retry =
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  check "retry after cancellation completes"
+    (wire_field "status" retry = Some (Wire.Keyword "completed"));
+  check "retry after cancellation imports the document page"
+    (match Ldb.get_page (db_of conn) (String "home") with
+     | Some page -> Ldb.value page "block/title" = Some (String "Home")
+     | None -> false)
 
 (* (deftest import-file-graph-reports-lazy-read-failure-test ...) —
    a missing fs-path surfaces a read failure (Native reads fs directly
@@ -2368,16 +2377,24 @@ let test_import_file_graph_reports_lazy_read_failure () =
           [ kw "path", Wire.String "pages/Missing.md"
           ; kw "fs-path", Wire.String "/nonexistent/path/Missing.md" ] ]
   in
-  (try
-     let r =
-       api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
-     in
-     check "import lazy read failure"
-       (match wire_field "status" r with
-        | Some (Wire.String s) | Some (Wire.Keyword s) -> s <> "completed"
-        | _ -> true)
-   with Dispatcher.Exn_info _ ->
-     check "import lazy read failure raises" true)
+  let result =
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  check "unreadable document completes with errors"
+    (wire_field "status" result = Some (Wire.Keyword "completed-with-errors"));
+  check "unreadable document is counted as an ignored file"
+    (wire_field "ignored-files-count" result = Some (Wire.Int 1));
+  check "unreadable document is still persisted as a partial import"
+    (wire_field "persisted?" result = Some (Wire.Bool true));
+  check "unreadable document names the failing path"
+    (match wire_field "notifications" result with
+     | Some (Wire.Array items) ->
+         List.exists (fun item ->
+           match wire_field "msg" item with
+           | Some (Wire.String msg) ->
+               Graph_dir.contains_substring msg "pages/Missing.md"
+           | _ -> false) items
+     | _ -> false)
 
 (* An asset that disappears or becomes unreadable after directory selection
    must surface as an import issue instead of being silently omitted. *)
