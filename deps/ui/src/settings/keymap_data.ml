@@ -97,7 +97,8 @@ let quick_capture_enabled () = Option.is_some !quick_capture_support
 let default_shortcut id =
   match id with
   | "editor/quick-add" when Platform.desktop -> Unbound
-  | "window/close" -> Binds ["mod+w"]
+  | "tabs/close" -> Binds ["mod+w"]
+  | "window/close" -> Binds ["mod+shift+w"]
   | "window/quick-capture" -> Binds ["mod+shift+l"]
   | "editor/copy-page-url" -> Unbound
   | _ -> Command_map.find id
@@ -183,9 +184,30 @@ let reload_shortcuts () =
     List.iter (fun notify -> notify !shortcut_revision) !shortcut_listeners
   end
 
+let strokes ~mac value =
+  String.split_on_char ' ' value |> List.filter ((<>) "")
+  |> List.map (fun stroke ->
+      String.split_on_char '+' stroke
+      |> List.map (function
+        | "mod" -> if mac then "meta" else "ctrl"
+        | "cmd" | "command" -> "meta"
+        | "control" -> "ctrl"
+        | "option" -> "alt"
+        | key -> key)
+      |> String.concat "+")
+
+let canonical_binding binding =
+  strokes ~mac:(Ui_services.env_is_mac ()) binding |> List.map Keymap_record.canonical
+
+let same_binding a b = canonical_binding a = canonical_binding b
+
 let effective_shortcut id =
   match Command_map.find_opt id !user_shortcuts with
   | Some binding -> binding
+  | None when id = "tabs/close" ->
+      (match default_shortcut id, Command_map.find_opt "window/close" !user_shortcuts with
+       | Binds [key], Some (Binds keys) when List.exists (same_binding key) keys -> Disabled
+       | default, _ -> default)
   | None -> default_shortcut id
 
 let tooltip_keys id =
@@ -210,18 +232,6 @@ let command_id title =
   | Some index -> String.sub title 0 index
   | None -> title
 
-let strokes ~mac value =
-  String.split_on_char ' ' value |> List.filter ((<>) "")
-  |> List.map (fun stroke ->
-      String.split_on_char '+' stroke
-      |> List.map (function
-        | "mod" -> if mac then "meta" else "ctrl"
-        | "cmd" | "command" -> "meta"
-        | "control" -> "ctrl"
-        | "option" -> "alt"
-        | key -> key)
-      |> String.concat "+")
-
 let binding_of_data ~mac value =
   let strokes = strokes ~mac value in
   let data = String.concat " " strokes in
@@ -240,11 +250,6 @@ let row_with_shortcut ~mac row = function
       { row with unset = false; bindings = List.map (binding_of_data ~mac) bindings }
 
 let custom row = Command_map.mem (command_id row.title) !user_shortcuts
-
-let canonical_binding binding =
-  strokes ~mac:(Ui_services.env_is_mac ()) binding |> List.map Keymap_record.canonical
-
-let same_binding a b = canonical_binding a = canonical_binding b
 
 let quick_capture_hotkey binding =
   match !quick_capture_support, canonical_binding binding with
@@ -429,7 +434,8 @@ let current_items () =
       let items = items @ if Platform.desktop then List.map (fun (id, handler) ->
           Shortcut {label = "command." ^ id; title = ":" ^ id ^ "#" ^ handler;
             unset = false; bindings = []})
-          ["window/close", "global-prevent-default";
+          ["tabs/close", "global-prevent-default";
+           "window/close", "global-prevent-default";
            "editor/copy-page-url", "global-non-editing-only"] else [] in
       let resolved = resolve_items ~mac items in
       cached_items := Some (!shortcut_revision, mac, resolved);

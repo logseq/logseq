@@ -4,7 +4,7 @@ let check message condition = if not condition then failwith message
 external blend_titlebar : unit -> unit = "logseq_native_titlebar_blend"
 external input_chain : int -> bool = "logseq_native_input_chain"
 external expose_unlocked : int -> unit = "logseq_native_test_expose_unlocked"
-external install_menus : unit -> unit = "logseq_native_install_menus"
+external install_menus : bool -> unit = "logseq_native_install_menus"
 external menu_action : int -> bool -> unit = "logseq_native_test_menu_action"
 external menu_key_action : int -> string -> int -> string -> int -> unit
   = "logseq_native_test_menu_key_action"
@@ -22,7 +22,7 @@ let menu_runtime_regression () =
       Gc.minor ();
       calls := tag :: !calls;
       if tag = 101 then menu_action 102 false);
-    install_menus ();
+    install_menus true;
     menu_action 101 false;
     check "Nested menu dispatch lost its runtime lock" (!calls = [102;101]);
     menu_action 103 true;

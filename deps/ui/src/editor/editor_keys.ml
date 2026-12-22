@@ -1184,7 +1184,7 @@ let on_global_key ev =
   else if ev.Ui_services.default_prevented || input_composing ev
      || closest ".pswp" ev.Ui_services.target <> None
      || control_owned_key ev || table_navigation_key ev || property_navigation_key ev
-     || ac_popup_open () || typing_text ev
+     || typing_text ev
   then cancel_pending_chord ()
   else
     match stroke_of ev with
@@ -1209,8 +1209,12 @@ let on_global_key ev =
             (is_prefix cand binding || is_prefix single binding)
             && chord_may_run ~target:ev.Ui_services.target ~control
                  ~title_tab:(title_tab && binding = single) editing cid) tbl in
-          let tbl = if palette_open () then
-              List.filter (fun (_, cid) -> cid = "go/search" || cid = "command-palette/toggle") tbl
+          let autocomplete = ac_popup_open () and palette = palette_open () in
+          let tbl = if autocomplete || palette then
+              List.filter (function
+                | _, ("tabs/close" | "window/close") -> true
+                | _, ("go/search" | "command-palette/toggle") -> palette && not autocomplete
+                | _ -> false) tbl
             else tbl in
           let dispatch cid =
             if (cid = "editor/up" || cid = "editor/down")
@@ -1293,7 +1297,7 @@ let on_global_key ev =
                                || String.ends_with ~suffix:"+right" stroke
                                || String.ends_with ~suffix:"+up" stroke
                                || String.ends_with ~suffix:"+down" stroke))
-                      && not (palette_open ())
+                      && not (autocomplete || palette)
                       && Plugin_host.fire_shortcut_chord stroke then begin
                       (* a plugin shortcut claimed the dead stroke —
                          host bindings always win because this only runs
