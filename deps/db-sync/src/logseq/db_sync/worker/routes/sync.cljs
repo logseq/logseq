@@ -4,13 +4,15 @@
 (def ^:private route-data
   [["/health" {:methods {"GET" :sync/health}}]
    ["/pull" {:methods {"GET" :sync/pull}}]
+   ["/checksum/verify" {:methods {"POST" :sync/checksum-verify}}]
    ["/checksum/diagnostics" {:methods {"GET" :sync/checksum-diagnostics}}]
    ["/snapshot/download" {:methods {"GET" :sync/snapshot-download}}]
    ["/snapshot/stream" {:methods {"GET" :sync/snapshot-stream}}]
    ["/admin/reset" {:methods {"DELETE" :sync/admin-reset}}]
    ["/tx/batch" {:methods {"POST" :sync/tx-batch}}]
    ["/tx/receipts" {:methods {"GET" :sync/tx-receipts}}]
-   ["/snapshot/upload" {:methods {"POST" :sync/snapshot-upload}}]])
+   ["/snapshot/upload" {:methods {"POST" :sync/snapshot-upload
+                                  "GET" :sync/snapshot-upload-status}}]])
 
 (def ^:private router
   (r/router route-data))

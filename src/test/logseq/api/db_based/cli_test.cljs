@@ -137,6 +137,24 @@
                    (is false (str error))))
         (p/finally done))))
 
+(deftest upsert-nodes-imports-tag
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [summary (cli-api/upsert-nodes
+                             #js [#js {:operation "add"
+                                       :entityType "tag"
+                                       :id "tag-test"
+                                       :data #js {:title "Imported Cli Tag"}}]
+                             #js {})
+                    tags (cli-api/list-tags #js {})
+                    titles (set (keep :title (js->clj tags :keywordize-keys true)))]
+              (is (re-find #"Added" summary))
+              (is (contains? titles "Imported Cli Tag")))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
 (deftest upsert-nodes-uses-tx-scoped-import-validation
   (async done
     (let [calls (atom [])]

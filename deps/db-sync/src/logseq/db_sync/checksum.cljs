@@ -62,7 +62,7 @@
      (or (parse-hex32 (subs checksum 8 16)) 0)]
     [0 0]))
 
-(defn- valid-checksum?
+(defn valid-checksum?
   [checksum]
   (boolean
    (and (string? checksum)
@@ -115,10 +115,17 @@
       (conj (lookup-ref db-after [:block/uuid uuid-value])))))
 
 (defn- normalize-checksum-value
-  [db attr value]
+  [db eid attr value]
   (case attr
     :block/parent (get-block-uuid db value)
     :block/page (get-block-uuid db value)
+    :block/title (if (= "" value)
+                   (let [{:keys [asset-type title-checksum]}
+                         (:v (first (d/datoms db :eavt eid :logseq.property.sync/large-title-object)))]
+                     (if (and (= "txt" asset-type) (valid-checksum? title-checksum))
+                       (keyword "logseq.sync.large-title" title-checksum)
+                       value))
+                   value)
     value))
 
 (defn- entity-values
@@ -131,7 +138,7 @@
                   (case attr
                     :block/uuid (assoc acc :block/uuid (:v datom))
                     :block/order (assoc acc :block/order (:v datom))
-                    :block/title (assoc acc :block/title (:v datom))
+                    :block/title (assoc acc :block/title (normalize-checksum-value db eid attr (:v datom)))
                     :block/name (assoc acc :block/name (:v datom))
                     :block/parent (assoc acc :block/parent (get-block-uuid db (:v datom)))
                     :block/page (assoc acc :block/page (get-block-uuid db (:v datom)))
@@ -177,7 +184,7 @@
                    (when (contains? attrs a)
                      [entity-uuid
                       a
-                      (normalize-checksum-value db a v)])))
+                      (normalize-checksum-value db eid a v)])))
            set))))
 
 (defn- tuple-digest
@@ -428,6 +435,9 @@
               (p/recur remaining state))
             (state->checksum state)))))))
 
+(defn <recompute-checksum [db signal]
+  (<recompute-checksum-in-mode db (ldb/get-graph-rtc-e2ee? db) signal))
+
 (defn recompute-checksum-diagnostics
   [db]
   (let [e2ee? (boolean (ldb/get-graph-rtc-e2ee? db))
@@ -467,6 +477,11 @@
 
       (empty? tx-data)
       checksum
+
+      (and (some #(contains? #{nil :db/ident} (tx-item-attr %)) tx-data)
+           (not= (page-tag-eids db-before) (page-tag-eids db-after)))
+      ;; A class identity change affects eligibility even for untouched blocks.
+      (recompute-checksum db-after)
 
       :else
       (let [initial-state (if (valid-checksum? checksum)

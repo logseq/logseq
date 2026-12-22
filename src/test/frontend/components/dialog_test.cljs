@@ -67,3 +67,18 @@
             "a later outside press should still dismiss the dialog"))
       (finally
         (shui-dialog/close-all!)))))
+
+(defn- fake-element
+  [attrs]
+  #js {:dataset #js {}
+       :getAttribute (fn [k] (get attrs k nil))
+       :hasAttribute (fn [k] (contains? attrs k))})
+
+(deftest checkbox-checked?-test
+  (testing "reads the attributes Base UI sets on the reminder checkbox"
+    (is (true? (#'shui-dialog/checkbox-checked?
+                (fake-element {"aria-checked" "true" "data-checked" ""}))))
+    (is (true? (#'shui-dialog/checkbox-checked?
+                (fake-element {"data-checked" ""}))))
+    (is (false? (#'shui-dialog/checkbox-checked?
+                 (fake-element {"aria-checked" "false" "data-unchecked" ""}))))))

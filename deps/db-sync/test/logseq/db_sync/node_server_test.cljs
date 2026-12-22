@@ -103,9 +103,9 @@
                                                                         :cognito-client-id "desktop-client"})
                          _ (reset! stop-server! stop!)
                          db (aget env "DB")
-                         _ (index/<index-upsert! db graph-id "Test graph" "owner" nil false)
+                         _ (index/<create-graph! db graph-id "Test graph" "owner" nil false true)
                          _ (index/<graph-member-upsert! db graph-id "manager" "manager" "owner")
-                         _ (index/<index-upsert! db shared-graph-id "Shared graph" "another-owner" nil false)
+                         _ (index/<create-graph! db shared-graph-id "Shared graph" "another-owner" nil false true)
                          _ (index/<graph-member-upsert! db shared-graph-id "owner" "manager" "another-owner")
                          path (str base-url "/api/v1/personal-access-tokens")
                          body {:graph-id graph-id :permission "read"}
@@ -302,10 +302,10 @@
                             (p/resolve! started signal)
                             (p/then resume (fn [_] (recompute db e2ee? signal))))]
             (p/let [{:keys [port env registry stop!]} (node-server/start! {:port 0 :data-dir dir})]
-              (-> (p/let [_ (index/<index-upsert! (aget env "DB") graph-id "Test" "owner" nil false)
+              (-> (p/let [_ (index/<create-graph! (aget env "DB") graph-id "Test" "owner" nil false true)
                           {:keys [sql]} (node-storage/open-graph-db dir graph-id)
                           _ (storage/init-schema! sql)
-                          _ (storage/set-checksum! sql "0000000000000001")
+                          _ (storage/set-t! sql 1)
                           _ (.close sql)
                           client (new ws/WebSocket (str "ws://127.0.0.1:" port "/sync/" graph-id)
                                                    #js {:handshakeTimeout 5000})
@@ -338,8 +338,8 @@
       (-> (p/let [{:keys [base-url env stop!]} (node-server/start! {:port 0 :data-dir dir})]
             (aset env "DB_SYNC_ADMIN_TOKEN" "local-test")
             (-> (p/let [db (aget env "DB")
-                        _ (index/<index-upsert! db "active" "Active" "owner" nil false true)
-                        _ (index/<index-upsert! db "pending" "Pending" "owner" nil true false)
+                        _ (index/<create-graph! db "active" "Active" "owner" nil false true)
+                        _ (index/<create-graph! db "pending" "Pending" "owner" nil true false)
                         response (js/fetch (str base-url "/sync/active/pull?graph-id=pending")
                                            #js {:headers #js {"x-db-sync-admin-token" "local-test"
                                                               "x-graph-id" "pending"}})]

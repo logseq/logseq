@@ -48,7 +48,9 @@
 (defn- close-graph-context!
   [^js ctx]
   (when-let [^js sql (.-sql ctx)]
-    (when-let [^js validation (.-admission-checksum-validation ctx)]
+    (doseq [^js validation [(.-snapshot-checksum-validation ctx)
+                            (.-admission-checksum-validation ctx)]
+            :when validation]
       (.abort validation))
     (set! (.-conn ctx) nil)
     (set! (.-sql ctx) nil)
