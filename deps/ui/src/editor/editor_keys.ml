@@ -280,6 +280,18 @@ let apply_cocoa_editing_key ~conduit (kev : Edit_model.key_event)
             let moved = Edit_model.select m ~anchor:off ~focus:off in
             { moved with Edit_model.anchor = None }
         in
+        let vertical_steps dir m =
+          let rec loop remaining cur =
+            if remaining = 0 then cur
+            else
+              let next = Edit_input.vertical ~conduit ~extend:kev.shift cur dir in
+              if next.Edit_model.caret = cur.Edit_model.caret
+                 && next.Edit_model.anchor = cur.Edit_model.anchor
+              then cur
+              else loop (remaining - 1) next
+          in
+          loop 10 m
+        in
         let result =
           match command with
           | Lui_text_editing.Move movement -> (
@@ -304,10 +316,8 @@ let apply_cocoa_editing_key ~conduit (kev : Edit_model.key_event)
                   Edit_model.move m Edit_model.Word_left ~extend:kev.shift
               | Lui_text_editing.Word_forward ->
                   Edit_model.move m Edit_model.Word_right ~extend:kev.shift
-              | Lui_text_editing.Page_down ->
-                  Edit_model.move m Edit_model.Doc_end ~extend:kev.shift
-              | Lui_text_editing.Page_up ->
-                  Edit_model.move m Edit_model.Doc_start ~extend:kev.shift)
+              | Lui_text_editing.Page_down -> vertical_steps Edit_model.Down m
+              | Lui_text_editing.Page_up -> vertical_steps Edit_model.Up m)
           | Lui_text_editing.Delete deletion -> (
               match deletion with
               | Lui_text_editing.Delete_backward
