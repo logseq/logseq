@@ -524,7 +524,7 @@ let prime_tree_areas ~current:active blocks =
       | Some uuid when block_needs_area block -> uuid :: rich
       | _ -> rich in
     if block.block_default_collapsed then rich
-    else List.fold_left collect rich block.block_children in
+    else List.fold_left collect rich (Editor_state.children_of block) in
   let uuids = List.fold_left collect [] blocks in
   let rec load () =
     let revision = !primed_revision in

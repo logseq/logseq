@@ -458,9 +458,9 @@ let measure_projection_row on_measure element height =
              else "block"
            in
            let spacer_height =
-             match query_selector element "[data-projection-spacer]" with
-             | Some spacer -> rect_height (bounding_rect spacer)
-             | None -> 0.
+             if kind <> "footer" then 0. else
+             Array.fold_left (fun total spacer -> total +. rect_height (bounding_rect spacer)) 0.
+               (nl_to_array (query_selector_all row "[data-projection-spacer]"))
            in
            on_measure key section kind (Float.max 0. (height -. spacer_height))
        | _ -> ())

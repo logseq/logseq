@@ -390,21 +390,18 @@ let window_rows ?can_preview_journal ~preview_row ~mount ~estimate_height ~estim
            | Outliner_projection.Block _ -> not retained
            | _ -> false in
       let fresh = in_window && not defer && not pinned && not retained in
-      (* Do not start loading a day that has already passed above the
-         viewport. Its body would displace the current day on arrival. *)
-      let above = pending && last <= bounds.visible_start && fresh in
-      if above then pending_above := Some last;
+      (* A jump can leave no mounted row to anchor the landing. Keep the
+         estimated space of cold rows above it until they enter the viewport. *)
+      let previewable = fresh && (pending || Option.for_all (fun eligible -> eligible row) can_preview_journal) in
+      let leading = fresh && last <= bounds.visible_start
+        && (pending || (journals && not !exporting && not (Hashtbl.mem measured id))) in
+      if leading then pending_above := Some last;
+      let above = leading && (pending || not previewable) in
       (* Earlier cold rows may push a code editor out of the preload band.
          Measure them before constructing an offscreen editor and its tail. *)
       if fresh && bounds.motion = Steady && first >= required_stop
          && !mount_budget < mount_limit Steady && code_row row
          && not (Hashtbl.mem measured id) then mount_budget := 0;
-      (* Measuring cold rows above the viewport changes the scroll offset
-         on reversal. Keep their previews until they enter the viewport. *)
-      let previewable = fresh && (pending || Option.for_all (fun eligible -> eligible row) can_preview_journal) in
-      let leading = journals && previewable && not !exporting && not pending
-                    && last <= bounds.visible_start && not (Hashtbl.mem measured id) in
-      if leading then pending_above := Some last;
       (* A clipped preview cannot represent a property tree or a references
          footer. Measure those rows on entry, including during a reversal. *)
       let preview = not above && (leading || defer_row bounds.motion mount_budget ~fresh:previewable) in
