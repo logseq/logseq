@@ -417,12 +417,23 @@ let sync () =
          "[data-virtuoso-scroller] [data-index]")
 
 (* measure every mounted [data-index] row, then prune dropped nodes *)
-let measure_rows list_el (v : V.t) =
-  let items = nl_to_array (query_selector_all list_el "[data-index]") in
+let measure_rows ?(journals = false) list_el (v : V.t) =
+  (* Nested table windows own their own row indices. *)
+  let selector = if journals then ":scope > * > [data-index]" else "[data-index]" in
+  let items = nl_to_array (query_selector_all list_el selector) in
   Array.iter
     (fun el -> V.measure_element v (Js.Nullable.return el))
     items;
   V.measure_element v Js.Nullable.null;
+  (* During user scrolling measureElement only registers the observer.
+     Batch geometry reads before resizeItem can republish the window. *)
+  if journals && V.is_scrolling v then begin
+    let sizes = Array.map (fun el ->
+      let index = int_of_string (Option.get (get_attr el "data-index")) in
+      index, rect_height (bounding_rect el)) items in
+    Array.iter (fun (index, size) ->
+      if size > 0. then V.resize_item v index size) sizes
+  end;
   (* freshly mounted rows need IntersectionObserver registration for
      pointer-down range selection (cljs virtuoso items-rendered) *)
   sync ()
@@ -677,7 +688,7 @@ let attach_table_header ctx list_el scroll_el =
    the first window. The list scope owns cleanup. *)
 let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
     data versions key_of overscan estimate_size pin_key pin_sig data_sig
-    ?(previews = false) ?on_projection_measure ?on_projection_width same_item on_end =
+    ?can_preview ?on_projection_measure ?on_projection_width same_item on_end =
   match get_by_id list_id, get_by_id scroll_parent_id with
   | Some list_el, Some scroll_el ->
       (* The sidebar's inner list owns vertical scrolling. Measure rows,
@@ -730,7 +741,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
             width_measure_timer := set_timeout_id
               (fun () ->
                 width_measure_timer := -1;
-                if !phase = `Active then measure_rows list_el v)
+                if !phase = `Active then measure_rows ~journals:(Option.is_some can_preview) list_el v)
               0
         | _ -> ()
       in
@@ -769,7 +780,9 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
           | _ -> rows
         in
         let rows =
-          if not previews then rows else begin
+          match can_preview with
+          | None -> rows
+          | Some eligible -> begin
             let open Outline_motion in
             let offset = scroll_top scroll_el in
             if Block_selection.is_down () then motion := Steady
@@ -795,7 +808,8 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
               let budget = ref (if !frame_pending then 0 else mount_limit !motion) in
               let pending = ref false in
               let rows = List.map (fun row ->
-                let fresh = not (Hashtbl.mem mounted row.v_key) in
+                let fresh = not (Hashtbl.mem mounted row.v_key)
+                  && eligible !data.(row.v_index) in
                 if defer_row !motion budget ~fresh then begin
                   pending := true;
                   let height = V.item_size (V.measurements_cache v).(row.v_index) in
@@ -814,6 +828,8 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
             end
           end
         in
+        if Option.is_some can_preview then
+          Outline_viewport_state.set_fling ctx (!motion = Outline_motion.Fling);
         Signal.set st { v_rows = rows; v_total = V.get_total_size v };
         (* scroll-driven republishes must commit inside this task — the
            deferred flush leaves the freshly scrolled viewport empty for
@@ -863,7 +879,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
          Retain estimates only while their source rows are unchanged. *)
       let estimates = ref [||] in
       let update_estimates old items =
-        if previews then
+        if Option.is_some can_preview then
           estimates := Array.mapi (fun i item ->
             if i < Array.length old && item == old.(i) then !estimates.(i)
             else estimate_size i) items
@@ -872,7 +888,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
       let estimate_adaptive i =
         (* Re-estimating skipped days from the last measured row moves the
            entire viewport when a preview becomes an interactive row. *)
-        if previews then !estimates.(i)
+        if Option.is_some can_preview then !estimates.(i)
         else if !measured_avg = 0. then estimate_size i else !measured_avg
       in
       let note_measurement height =
@@ -889,7 +905,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
           ~observeElementOffset:V.observe_element_offset
           ~onChange:(fun inst sync_scroll -> publish ~sync_scroll inst)
           ~getItemKey:(fun i -> key_of !data.(i))
-          ~overscan ~scrollMargin:!margin
+          ~overscan ~scrollMargin:!margin ~initialOffset:(scroll_top scroll_el)
           ~useAnimationFrameWithResizeObserver:true
           (* the default measurement is offsetHeight (integer) —
              fractional row heights (headings, code blocks) get
@@ -1005,16 +1021,17 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
                 (fun r -> Array.length (nl_to_array (rec_added r)) > 0)
                 recs
             in
-            if has_add then measure_rows list_el v
+            if has_add then measure_rows ~journals:(Option.is_some can_preview) list_el v
             else (
               if !measure_timer >= 0 then clear_timeout !measure_timer;
               measure_timer :=
-                set_timeout_id (fun () -> measure_rows list_el v) 50)) in
+                set_timeout_id (fun () -> measure_rows ~journals:(Option.is_some can_preview) list_el v) 50)) in
           observe obs list_el (observe_opts ~childList:true ~subtree:true);
           Some obs
       in
       Signal.on_dispose ctx.ui_scope (fun () ->
           phase:=`Disposed;
+          if Option.is_some can_preview then Outline_viewport_state.set_fling ctx false;
           if !width_measure_timer >= 0 then clear_timeout !width_measure_timer;
           if !measure_timer >= 0 then clear_timeout !measure_timer;
           Hashtbl.remove instances list_id;
@@ -1028,7 +1045,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
       (* Initial observer notifications are synchronous. Complete ownership
          before publication can flush and dispose this list reentrantly. *)
       V.will_update v;
-      if not fixed_rows then measure_rows list_el v;
+      if not fixed_rows then measure_rows ~journals:(Option.is_some can_preview) list_el v;
       phase:=`Active;
       publish v
   | _ -> ()

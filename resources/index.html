@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta content="minimum-scale=1, initial-scale=1, maximum-scale=1, width=device-width, shrink-to-fit=no" name="viewport">
+  <!-- Bold text otherwise reflows when its font arrives after the first journal frame. -->
+  <link href="./css/web/Inter-Bold.woff2" rel="preload" as="font" type="font/woff2" crossorigin>
   <link href="./css/tabler-icons.min.css" rel="stylesheet" type="text/css">
   <link href="./css/inter.css" rel="stylesheet" type="text/css">
   <link href="./css/style.css" rel="stylesheet" type="text/css">
@@ -61,6 +63,20 @@
 })();
 </script>
 <script src="./js/magic_portal.js"></script>
+<script>
+// Compile the database worker alongside the UI bundle. Boot still owns init.
+(function (assets) {
+  if (!assets || !assets.worker || !assets.sqliteWasm ||
+      window.luiDesktop != null || window.logseq_db != null) return;
+  const url = 'js/db-worker.js?v=' + assets.worker + '&wasm=' + assets.sqliteWasm;
+  const worker = new Worker(url, { type: 'module' });
+  window.__LOGSEQ_BOOT_WORKER__ = worker;
+  worker.onerror = function () {
+    worker.terminate();
+    delete window.__LOGSEQ_BOOT_WORKER__;
+  };
+})(window.__LOGSEQ_CACHE_MANIFEST__);
+</script>
 <script defer src="./js/highlight.min.js"></script>
 <script defer src="./js/interact.min.js"></script>
 <script defer src="./js/marked.umd.js"></script>

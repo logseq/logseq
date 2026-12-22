@@ -35,7 +35,7 @@ val enabled_min : virtualize:bool -> min:int -> int -> bool
 val list :
   ?prepaint:'a ->
   render:('b -> Lui_elements.t) ->
-  ?preview:('b -> float -> 'c Lui_elements.el) ->
+  ?preview:(('b -> float -> 'c Lui_elements.el) * ('b -> bool)) ->
   ?scroll_parent_id:string ->
   ?overscan:int ->
   ?estimate_size:(int -> float) ->
@@ -68,7 +68,7 @@ val rows_sig :
   cmp:(Block_selection.S.String_set.elt ->
        Block_selection.S.String_set.elt -> int) ->
   mount:('a Signal.signal -> Lui_elements.general Lui_elements.el) ->
-  ?preview:('a -> float -> 'b Lui_elements.el) *
+  ?preview:(('a -> float -> 'b Lui_elements.el) * ('a -> bool)) *
            Block_selection.S.String_set.elt Signal.signal ->
   ?on_end:(unit -> unit) ->
   ?initial_rows:int ->

@@ -1239,7 +1239,7 @@ let resize_handle ?group_key inst (c : V.column) : t =
     | _ -> ());
   node)
 
-let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) : t =
+let header_cell ?(preview = false) ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) : t =
   (if Ui_services.env_publishing () then
     box [ text ~value:c.V.c_name [] ]
    else
@@ -1251,7 +1251,7 @@ let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) :
         ; Ui_components.Prop.line_height "1.25rem"
         ; Ui_components.Prop.font_weight 500
         ; Ui_components.Prop.border_width 0
-        ; Ui_components.Prop.hover_background "hsl(var(--muted) / 0.5)" ]
+        ; Ui_components.Prop.hover_background (if preview then "transparent" else "hsl(var(--muted) / 0.5)") ]
         (box ~style_class:"ls-table-header-cell"
            ~foreground:fg
            [ header_select_cell ?rows inst ])
@@ -1286,7 +1286,7 @@ let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) :
              ; Ui_components.Prop.position `relative
              ; Ui_components.Prop.padding_right 1
              ; Ui_components.Prop.shadow "inset -1px 0 0 hsl(var(--border))"
-             ; Ui_components.Prop.hover_background "hsl(var(--muted) / 0.5)" ]
+             ; Ui_components.Prop.hover_background (if preview then "transparent" else "hsl(var(--muted) / 0.5)") ]
              (row ~cross:`center ~style_class:"ls-table-header-cell"
                 ~accessibility_identifier:(header_cell_id ?group_key inst c)
                 ~foreground:fg
@@ -1651,6 +1651,35 @@ let table_row_navigation inst ~group_key ~row_uuid ~columns = function
    outline rows use). *)
 let table_row_height = 33
 
+let table_bottom_padding = 38
+let table_height rows = 34 + table_row_height * List.length rows + table_bottom_padding
+
+let row_props =
+  [ Ui_components.Prop.padding_bottom 1
+  ; Ui_components.Prop.shadow "inset 0 -1px 0 hsl(var(--border))" ]
+
+(* Preserve the table shell and geometry while scrolling. Only newly
+   crossed rows defer their focus targets and editor subscriptions. *)
+let preview_row inst columns (uuid, block) =
+  let state = V.get inst in
+  let cell c =
+    let width = column_width state c in
+    let content = match c.V.c_id with
+      | "select" -> []
+      | ("block/created-at" | "block/updated-at") when Platform.desktop ->
+          [text ~line_clamp:1 ~text_overflow:`ellipsis ~overflow:`hidden
+             ~value:(fmt_cell_value c (cell_value block c)) []]
+      | "block/title" ->
+          [paragraph ~as_:`Span ~truncate:true ~grow:1.
+             (Render_inline.parse ~self:uuid ~table:true (Wr.prop_text (cell_value block c)))]
+      | _ -> [cell_content inst ~row_uuid:uuid ~blk:block c] in
+    Ui_components.with_props (cell_props c)
+      (row ~width ~min_width:width ~cross:`center ~style_class:"ls-table-cell" content) in
+  Ui_components.with_props row_props
+    (row ~height:table_row_height ~min_height:table_row_height ~max_height:table_row_height
+       ~cross:`stretch ~style_class:"ls-table-row ls-block"
+       (List.map cell columns))
+
 let row_el ?(shown = fun _ -> None) ?(reuse = false) ~rows ~group_key inst columns item : t =
  Lui_elements.scoped (fun ctx ->
   let row_uuid, _ = Signal.get item in
@@ -1707,8 +1736,7 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~rows ~group_key inst colum
         (fun sel ->
           "ls-table-row ls-block" ^ if sel then " selected" else "")
         (Ui_components.with_props
-              [ Ui_components.Prop.padding_bottom 1
-              ; Ui_components.Prop.shadow "inset 0 -1px 0 hsl(var(--border))" ]
+              row_props
               (with_row_feedback
                  ~background:(reactive (fun selected -> row_background selected) sel_sig)
                  ~hover_background:
@@ -1927,7 +1955,13 @@ let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
     | Wr.VFlat { count; _ } -> List.length items < count
     | _ -> false
   in
-  if virtualize_rows inst ~more:more_rows (List.length items)
+  (* Large embedded tables share the journal scroller. Window their
+     fixed-height rows rather than mounting hundreds of cell editors. *)
+  let journal_table = match inst.V.kind, Runtime.route () with
+    | V.KQuery _, (Model.Home | Model.Journals) ->
+        not inst.V.virtualize && List.length items >= 64
+    | _ -> false in
+  if journal_table || virtualize_rows inst ~more:more_rows (List.length items)
   then
     (* Share one visibility signal per column across the recycled rows.
        Cell shells keep their full width, borders and keyboard targets. *)
@@ -1948,9 +1982,14 @@ let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
       ~on_end:(fun () -> (V.ops ()).V.o_load_more inst)
       ~render_live ~render:(render_row row_ids))
   else
-    Lui_elements.mount ctx ?parent (keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
-      ~mount:(fun item_sig ->
-        render_row row_ids (Signal.get item_sig))))
+    let live = keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
+      ~mount:(fun item_sig -> render_row row_ids (Signal.get item_sig)) in
+    let body = match inst.V.kind, Outline_viewport_state.fling_completion ctx with
+      | V.KQuery _, Some settled when not inst.V.virtualize ->
+          reactive (fun ready -> if ready then live else
+            column ~min_width:0 (List.map (preview_row inst cols) (Signal.get items_sig))) settled
+      | _ -> live in
+    Lui_elements.mount ctx ?parent body)
 
 let move_column_to_target ~source ~target columns =
   match
@@ -1993,7 +2032,7 @@ let nearest_column x rects =
 
 (* the header — one static mount per body snapshot; sort arrow is a
    reactive prop off the inst signal *)
-let table_header ?rows ?group_key inst cols : t =
+let table_header ?(preview = false) ?rows ?group_key inst cols : t =
  Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
   let drag_pointer = Drag_drop.Pointer.create () in
@@ -2179,9 +2218,9 @@ let table_header ?rows ?group_key inst cols : t =
   in
   let cell_item group c =
     let cell =
-      if is_select c then header_cell ?rows ?group_key inst c
+      if is_select c then header_cell ~preview ?rows ?group_key inst c
       else
-        header_cell ?rows ?group_key inst c
+        header_cell ~preview ?rows ?group_key inst c
           ~start_drag:(start_column_drag group c)
           ~drag_pointer
     in
@@ -2346,6 +2385,20 @@ let retains_flat_table inst (s : V.vstate) =
          virtualize_rows inst ~more:(List.length rows < count) count
      | _ -> false
 
+let query_preview inst =
+  let s = V.get inst in
+  let cols = visible_columns s in
+  let body = Lui_elements.scoped (fun ctx ->
+    let items = Signal.constant ctx.ui_scheduler (flat_items s) in
+    Virt_list.table ~initial_rows ~key_of:fst ~row_height:table_row_height ~items
+      ~on_end:ignore ~render:(preview_row inst cols)
+      ~render_live:(fun _ item -> reactive (preview_row inst cols) item)) in
+  Ui_components.with_props
+    [ Ui_components.Prop.font_size "0.875rem"
+    ; Ui_components.Prop.line_height "1.25rem" ]
+    (box ~min_width:0 ~inert:true
+       [overlay [table_header ~preview:true inst cols]; body])
+
 let table_el ?(paginate = false) inst (s : V.vstate) : t =
   let cols = visible_columns s in
   let leave _ =
@@ -2365,7 +2418,7 @@ let table_el ?(paginate = false) inst (s : V.vstate) : t =
             [ Ui_components.with_props
                 [ Ui_components.Prop.position `relative
                 ; Ui_components.Prop.padding_bottom
-                    (if inst.V.kind = V.KAllPages then 0 else 38) ]
+                    (if inst.V.kind = V.KAllPages then 0 else table_bottom_padding) ]
                 (column
                 [ overlay [ table_header inst cols ]
                 ; (* cljs Virtuoso mounts the rows under

@@ -148,6 +148,9 @@ let notify_worker_failure = ref (fun () -> ())
 type publishing_api
 
 
+let take_boot_worker : unit -> Comlink.worker Js.Undefined.t =
+  [%mel.raw "function () { const worker = window.__LOGSEQ_BOOT_WORKER__; delete window.__LOGSEQ_BOOT_WORKER__; return worker }"]
+
 let db_worker_url : unit -> string =
   [%mel.raw
     "function () { var m = window.__LOGSEQ_CACHE_MANIFEST__ || {}; var params = []; if (m.worker) params.push('v=' + m.worker); if (m.sqliteWasm) params.push('wasm=' + m.sqliteWasm); return 'js/db-worker.js' + (params.length ? '?' + params.join('&') : '') }"]
@@ -217,9 +220,9 @@ let create () =
     client)
   else
     let worker =
-      Comlink.new_module_worker
-        (db_worker_url ())
-        (Comlink.module_worker_opts ())
+      match Js.Undefined.toOption (take_boot_worker ()) with
+      | Some worker -> worker
+      | None -> Comlink.new_module_worker (db_worker_url ()) (Comlink.module_worker_opts ())
     in
     set_worker_fs worker;
     let proxy = Comlink.wrap worker in

@@ -28,13 +28,14 @@ val query_view_el : V.inst -> t
 val load_blocks :
   ?merge:bool ->
   ?fresh:(unit -> bool) ->
+  ?on_error:(unit -> unit) ->
   ?finally:(unit -> unit) ->
   ?fetch_limit:int ->
   ?list_row_uuids:V.Sset.elt list ->
   ?breadcrumb_uuids:V.Sset.elt list ->
   V.inst -> V.Sset.elt list -> (unit -> unit) -> unit
 val load_view_data :
-  ?fetch_limit:int ->
+  ?visible_rows:int -> ?fetch_limit:int ->
   ?row_offset:int ->
   ?built_in:bool ->
   ?on_ready:(V.vstate * (current:(unit -> bool) -> unit) -> unit) ->
@@ -44,7 +45,7 @@ val load_view_data :
   ?configure:(V.vstate -> V.vstate) ->
   ?after:(unit -> unit) -> V.inst -> unit
 val run_query :
-  ?configure:(V.vstate -> V.vstate) ->
+  ?visible_rows:int -> ?configure:(V.vstate -> V.vstate) ->
   ?after:(unit -> unit) -> V.inst -> unit
 val watch_function :
   ?page_title:string ->
@@ -68,6 +69,7 @@ val query_settings_on_page :
 val query_title_el : block_uuid:string -> title:t option -> t
 val query_title_on_page :
   page_title:string option -> block_uuid:string -> title:t option -> t
+val query_table_height : string -> int option
 val query_view : ?page_title:string -> string -> t
 val view : kind:V.inst_kind -> owner:W.t -> t
 val route_view : virtualize:bool -> kind:V.inst_kind -> owner:W.t -> t
@@ -75,9 +77,11 @@ val toggle_query_editor : block_uuid:string -> unit
 val query_caret_progress : from:float -> target:float -> float -> float
 val query_insts : (string * string * string option, V.inst) Hashtbl.t
 val query_caret_ops : float -> Lui_paint_ops.operation list
-val refresh : ?after:(unit -> unit) -> V.inst -> unit
+val refresh : ?visible_rows:int -> ?after:(unit -> unit) -> V.inst -> unit
 val load_more_rows : V.inst -> unit
 val ensure_default_view : ?on_ready:(V.vstate * (current:(unit -> bool) -> unit) -> unit) -> V.inst -> unit
 val rename_editor_box : V.inst -> Wr.view_ent -> Lui_elements.t
 val live : (int, V.inst) Hashtbl.t
 val install_ops : unit -> unit
+
+val query_preview : string -> Lui_elements.t option

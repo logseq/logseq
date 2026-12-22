@@ -36,6 +36,7 @@ type t = {
   request_scroll : key:string -> int;
   scroll_target : string Signal.signal;
   scroll_completed : (int * string) option Signal.state;
+  mutable fling : bool Signal.state option;
   row_roots : (int, unit) Hashtbl.t;
   scroll_targets : (string, unit -> unit) Hashtbl.t;
   window_target : (string -> bool) option ref;
@@ -63,5 +64,7 @@ val row_occurrence : t -> key:string -> 'a Lui_elements.el -> Lui_elements.t
 val after_attachment : Lui_ui.ui_context -> (unit -> unit) -> unit
 val register_editor :
   Lui_ui.ui_context -> node:int -> uuid:String.t -> scope:string -> unit
+val set_fling : Lui_ui.ui_context -> bool -> unit
+val fling_completion : Lui_ui.ui_context -> bool Signal.signal option
 val inside_rows : Lui_ui.ui_context -> int option -> bool
 val can_reuse_expansion : Outliner_projection.t -> S.collapse_view -> S.collapse_view -> bool

@@ -142,6 +142,7 @@ type mounted_row = {
 val export_windows_begin : unit -> unit
 val export_windows_end : unit -> unit
 val main_rows :
+  journals:bool ->
   preview:(Outliner_projection.row -> float -> 'a Lui_elements.el) ->
   mount:(measured:float option ->
          Outliner_projection.row Signal.signal ->
@@ -157,6 +158,7 @@ val main_rows :
 val windows : window_view list ref
 val windowed_rows_enabled : bool ref
 val window_rows :
+  ?journals:bool ->
   preview_row:(Outliner_projection.row -> float -> 'a Lui_elements.el) ->
   mount:(measured:float option -> Outliner_projection.row Signal.signal -> [< Lui_elements.list_slot ] Lui_elements.el) ->
   estimate_height:(Outliner_projection.row -> float) ->
