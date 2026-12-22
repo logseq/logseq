@@ -9,6 +9,17 @@ let () =
 
 let check message condition = if not condition then failwith message
 
+let () =
+  let id = "00000000-0000-0000-0000-000000000037" in
+  let repos = ["logseq_db_" ^ id; "logseq_db_logseq_db_work"; "logseq_db_work"] in
+  let uuid_of repo = if repo = "logseq_db_work" then Some id else None in
+  let resolves name = Graphs_ops.resolve_link ~uuid_of repos name = Some "logseq_db_work" in
+  check "Graph UUID beats a matching short name" (resolves id);
+  check "Full graph name beats a matching short name" (resolves "logseq_db_work");
+  check "Short graph names ignore case and surrounding space" (resolves " Work ");
+  check "Repeated graph prefixes remain compatible" (resolves "logseq_db_logseq_db_logseq_db_work")
+
+
 let set_structure_gate_pending pending =
   if pending then
     Editor_state.structure_owner := Some
@@ -3383,6 +3394,10 @@ let test_sdk_graph_context () =
                     Wire.Array [Wire.Map [Wire.kw "block", Wire.Map [Wire.kw "block/uuid", Wire.Uuid id]]]
                 | Some (Wire.Keyword _) -> switch (); Wire.Array [Wire.Nil]
                 | _ -> Wire.Nil)
+           | "thread-api/apply-outliner-ops", Wire.String graph ::
+               Wire.Array [Wire.Array [Wire.Keyword "create-page"; Wire.Array [title; _]]] :: _ ->
+               writes := graph :: !writes;
+               Wire.Map [Wire.kw "result", Wire.Array [title; Wire.Uuid uuid]; Wire.kw "delta", Wire.Map []]
            | "thread-api/apply-outliner-ops", Wire.String graph :: _ ->
                writes := graph :: !writes;
                Wire.Nil
@@ -14558,6 +14573,17 @@ let () = with_test_entry (fun () ->
     check "Handbook reopens as a new mounted session after dismissal"
       (find "handbook-panel"<>dismissed_panel &&
        Option.is_some (Lui_store.find_identifier store "handbook-scroll"));
+    let open_topic index =
+      let title = "Topic " ^ string_of_int index in
+      Handbook.open_link ("start/topic" ^ string_of_int index);
+      Host.drain (); ignore (Lui_app.flush app);
+      check ("Handbook link opens " ^ title)
+        (List.exists (fun id -> Lui_store.string_prop store id "text" = Some title) (Lui_store.preorder store)
+         && Option.is_some (Lui_store.find_identifier store "handbook-copy-link")) in
+    open_topic 17;
+    open_topic 23;
+    press "handbook-back";
+    check "A linked topic returns to the dashboard" (Option.is_some (Lui_store.find_identifier store "handbook-category-start"));
     press "handbook-close";
     check "Native Handbook closes its mounted surface" (Lui_store.find_identifier store "handbook-panel"=None);
     print_endline "native Handbook mount, responsive geometry and rich content: OK"))

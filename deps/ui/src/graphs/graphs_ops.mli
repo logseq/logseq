@@ -9,6 +9,7 @@ val invalid_name : string -> bool
 val warn_invalid_name : string -> unit
 val is_demo : string -> bool
 val short_name : string -> string
+val resolve_link : uuid_of:(string -> string option) -> string list -> string -> string option
 val importing_file_graphs : (string, unit) Hashtbl.t
 type remote_graph = {
   name : string;

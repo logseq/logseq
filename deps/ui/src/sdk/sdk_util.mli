@@ -38,6 +38,8 @@ val apply_ops_for_repo :
   ?before_commit:(unit -> unit) ->
   ?validate_ops:(Wire.t list -> unit) ->
   ?refresh:bool -> string -> Wire.t list -> Wire.t -> Wire.t Js.Promise.t
+val create_page_for_repo :
+  origin:Outliner_request.origin -> ?flags:(Wire.t * Wire.t) list -> string -> string -> (string * bool) option Js.Promise.t
 val apply_op_for_repo :
   origin:Outliner_request.origin ->
   string -> string -> Wire.t list -> Wire.t Js.Promise.t

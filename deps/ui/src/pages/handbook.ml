@@ -150,7 +150,7 @@ let media url =
     Logseq_el.el ~tag:"video" ~attrs:["src",url;"controls","";"width","100%"] []
   else image ~url ~container_relative_frame:`horizontal []
 
-let panel ~loader ~close ~online = Lui_elements.custom (fun context parent ->
+let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent ->
   let loaded=state context Loading and current=state context {pane=Dashboard;title=t "help.handbook/title"}
   and history=state context [] and query=state context "" and selected=state context None in
   let alive=ref true in
@@ -162,7 +162,16 @@ let panel ~loader ~close ~online = Lui_elements.custom (fun context parent ->
       if !alive then (set loaded Failed;commit ());
       Js.Promise.resolve ())
       (let* catalog=loader.catalog () in
-       if !alive then (set loaded (Loaded catalog);commit ());Js.Promise.resolve ()))) 0 in
+       if !alive then begin
+         (match Data.reading_node catalog (Data.normalize_key key) with
+          | Some node when key <> "" ->
+              let dashboard=Signal.get_state current in
+              set history [dashboard];
+              set current {dashboard with pane=Topic node.key}
+          | _ -> ());
+         set loaded (Loaded catalog);commit ()
+       end;
+       Js.Promise.resolve ()))) 0 in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive:=false;Ui_services.timers_clear_timeout timer);
   Ui_services.dom_subscribe_document_event ~scope:context.Lui_ui.ui_scope ~capture:true "keydown"
     (fun event ->
@@ -409,19 +418,25 @@ let panel ~loader ~close ~online = Lui_elements.custom (fun context parent ->
              ~value:(t "help.handbook/load-error") []]
          | Loaded catalog -> loaded_view catalog) (Signal.value loaded)]]))))
 
+let link_handler = ref (fun (_ : string) -> ())
+let open_link key = !link_handler key
+
 let host ?(loader=default_loader) ~controls () = Lui_elements.scoped (fun context ->
-  let visible=state context false and online=state context None in
-  let open_ ()=Runtime.signal_set visible true;Runtime.flush ()
-  and close ()=Runtime.signal_set visible false;Runtime.flush () in
+  let target=state context None and online=state context None in
+  let close ()=Runtime.signal_set target None;Runtime.flush () in
   let alive=ref true and online_requested=ref false in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive:=false);
-  let open_ ()=
-    open_ ();
+  let show key=
+    Runtime.signal_set target (Some key);Runtime.flush ();
     if not !online_requested then begin
       online_requested:=true;
       ignore (Js.Promise.catch (fun _ -> Js.Promise.resolve ())
         (let* count=loader.online () in
          if !alive then (Runtime.signal_set online count;Runtime.flush ());Js.Promise.resolve ()))
     end in
-  (Logseq_el.fragment [controls open_ close;
-    if_ ~test:(Signal.value visible) (panel ~loader ~close ~online)]))
+  link_handler := show;
+  Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
+    if !link_handler == show then link_handler := (fun _ -> ()));
+  Logseq_el.fragment [controls (fun () -> show "") close;
+    reactive (function None -> Logseq_el.fragment []
+      | Some key -> panel ~loader ~close ~online ~key) (Signal.value target)])

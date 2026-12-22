@@ -6,6 +6,17 @@ let invoked = 0
 void logseq.ready(async () => {
   if (++activated !== 1) throw new Error('Repeated activation')
   const register = logseq.Commands.registerEditorCommand
+  const received: unknown[] = []
+  await logseq.App.registerCommandPalette({ key: 'clip', label: 'Clip' }, context => {
+    received.push(context?.pid, context?.key, context?.args[0])
+    logseq.provideModel({ clip: payload => received.push(payload) })
+  })
+  await register({ key: 'check-links', label: 'Check links' }, () => {
+    const expected = ['command-probe', 'clip', 'payload', 'a + %20 中', null]
+    if (JSON.stringify(received) !== JSON.stringify(expected))
+      throw Error('Unexpected external calls: ' + JSON.stringify(received))
+    return []
+  })
   let tagged = false
   let changed = false
   let disposedCalled = false

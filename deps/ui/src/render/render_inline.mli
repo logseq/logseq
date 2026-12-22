@@ -121,6 +121,7 @@ type video_embed =
       privacy_enhanced : bool;
     }
   | Ve_iframe of string
+val is_video_url : string -> bool
 type video_macro = {
   start : int;
   stop : int;

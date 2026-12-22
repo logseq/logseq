@@ -429,6 +429,7 @@ let perf_mark name t0 =
    app, so the load lands within the first interaction frames after the
    graph is actually ready rather than racing it. *)
 let plugins_booted = ref false
+let plugins_ready, finish_plugins, fail_plugins = Js.Promise.pending ()
 
 let maybe_autoload_plugins () =
   if not !plugins_booted && (Runtime.model ()).Model.repo <> None then begin
@@ -436,7 +437,11 @@ let maybe_autoload_plugins () =
     (* Same boot-frozen gate as Plugin_host.setup: the preference only
        takes effect after a restart. *)
     if Settings_state.plugin_system_boot () then
-      ignore (Plugin_packages.autoload ())
+      ignore (Ui_task.catch
+        (Ui_task.bind (Plugin_packages.autoload ()) (fun _ ->
+          finish_plugins (); Ui_task.resolve ()))
+        (fun error -> fail_plugins error; Ui_task.resolve ()))
+    else finish_plugins ()
   end
 
 (* Plugin navigation intents resolve to the same routing the app's own
