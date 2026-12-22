@@ -64,6 +64,7 @@ let add_comment () =
         | Some u -> [ u ]
         | None -> (
             match Editor_actions.selected_uuids () with
+            | [] when (S.selection_state ()).selected_footer <> None -> []
             | [] -> (
                 (* cmdk opens after the editor already blur-committed;
                    cljs still sees the edit block as the context *)
