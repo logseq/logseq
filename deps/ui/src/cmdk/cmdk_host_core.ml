@@ -87,6 +87,10 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
              ; seconds = 0
              ; ms = 0
              }))
+  ; search_revision = (fun () ->
+      let model = Runtime.model () in
+      let build = model.Model.index_build in
+      model.context_revision, build.ib_build_id, build.ib_running)
   ; repo = (fun () -> (Runtime.model ()).Model.repo)
   ; route_is_page =
       (fun () -> (Runtime.model ()).Model.route_page <> None)

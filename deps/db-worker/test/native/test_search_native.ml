@@ -1009,6 +1009,31 @@ let test_search_blocks_skips_direct_page_scan_after_exact_title () =
   check "exact title hit returns Tag"
     (result_titles (outcome_rows res) = [ "Tag" ])
 
+let test_palette_alias_opens_canonical_page () =
+  let conn, sdb = graph_with_blocks [] in
+  let canonical = test_uuid_string 1502 and alias = test_uuid_string 1503 in
+  ignore (transact_conn_string conn (Printf.sprintf
+    "[{:block/uuid #uuid \"%s\" :block/title \"项目\" :block/name \"项目\" :block/tags [:logseq.class/Page]}
+      {:block/uuid #uuid \"%s\" :block/title \"Project notes\" :block/name \"project notes\"
+       :block/alias [[:block/uuid #uuid \"%s\"]] :block/tags [:logseq.class/Page]}]"
+    alias canonical alias));
+  ignore (index_conn_blocks conn sdb);
+  let opts = { (opts ~limit:1 ()) with opt_exact_built_in_properties = true } in
+  let rows = run_search conn sdb "项目" ~opts () |> outcome_rows in
+  check_list "Cmd-K opens the alias owner, not the alias page" [canonical]
+    (List.filter_map (fun row -> br_uuid row "block/uuid") rows) Fun.id;
+  let lookup () =
+    Search_index.search_navigation ~conn sdb ~q:"项目" ~opts
+    |> List.filter_map (fun row -> br_uuid row "block/uuid")
+  in
+  Sqlite.exec sdb ~sql:"DELETE FROM navigation" ~bind:[||];
+  Search_index.backfill_navigation sdb (Datascript.db conn) ~after:0L ~last:Int64.max_int;
+  check_list "Fast lookup resolves backfilled aliases" [canonical] (lookup ()) Fun.id;
+  ignore (transact_conn_string conn (Printf.sprintf
+    "[{:block/uuid #uuid \"%s\" :block/title \"Renamed\" :block/name \"renamed\"}]" alias));
+  check_list "Fast lookup rejects stale alias keys before reindex" [] (lookup ()) Fun.id;
+  Sqlite.close sdb
+
 let test_search_blocks_ranks_page_prefixes_before_candidate_limit () =
   let archive_titles = List.init 105 (Printf.sprintf "Qz Project Archive %d") in
   let target_uuid = test_uuid_string 1501 in
@@ -2431,7 +2456,8 @@ let test_fts_rowid_migration_keeps_search_right () =
     (match Sqlite.query sdb ~sql:"PRAGMA user_version" ~bind:[||] with
      | [ [| Sqlite.Integer n |] ] -> n = 5L
      | _ -> false);
-  check_list "triggers" [ "blocks_ad"; "blocks_ai"; "blocks_au" ]
+  check_list "triggers"
+    [ "blocks_ad"; "blocks_ai"; "blocks_au"; "navigation_delete"; "navigation_update" ]
     (List.filter_map
        (function [| Sqlite.Text n |] -> Some n | _ -> None)
        (Sqlite.query sdb
@@ -2627,6 +2653,7 @@ let () =
   test_search_blocks_skips_fts_for_enough_exact_title_hits ();
   test_search_blocks_normalizes_tag_title_query ();
   test_search_blocks_skips_direct_page_scan_after_exact_title ();
+  test_palette_alias_opens_canonical_page ();
   test_search_blocks_ranks_page_prefixes_before_candidate_limit ();
   test_combine_results_large_result_benchmark ();
   test_search_blocks_applies_final_limit ();

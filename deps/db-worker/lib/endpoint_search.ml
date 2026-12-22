@@ -25,7 +25,8 @@ module E = Db_worker_effect
 
 (* ---- constants (cljs defs at top of handler/search.cljs) ---- *)
 
-let search_db_version = 6
+let search_db_version = 7
+let pre_navigation_version = 6
 
 (* fts-id-keyed-search-db-version — the last version whose blocks_fts
    rows have rowids unrelated to their blocks rows. Such an index moves
@@ -618,29 +619,36 @@ let lt_migrate_fts_to_rowid repo search_db build_id : unit E.t =
   let started_at = Time.epoch_ms_to_float (Time.now ()) in
   E.bind (E.sleep 0.) (fun () ->
       ensure_active_search_index_build repo build_id;
-      if search_index_version search_db = fts_id_keyed_search_db_version then begin
-        Search_index.start_fts_rowid_migration search_db;
+      let version = search_index_version search_db in
+      let migrate_fts = version = fts_id_keyed_search_db_version in
+      if migrate_fts || version = pre_navigation_version then begin
+        if migrate_fts then Search_index.start_fts_rowid_migration search_db;
+        let conn = Endpoint_db.require_conn repo in
         let rec loop (after : int64) (pause_ms : float) : unit E.t =
           E.bind (E.sleep pause_ms) (fun () ->
               E.bind (wait_for_search_index_idle repo build_id) (fun () ->
-                  if search_index_version search_db
-                     = fts_id_keyed_search_db_version
+                  if search_index_version search_db = version
                   then begin
                     let batch_started_at =
                       Time.epoch_ms_to_float (Time.now ())
                     in
                     match
-                      Search_index.copy_fts_rowid_batch search_db ~after
+                      (if migrate_fts then Search_index.copy_fts_rowid_batch
+                       else Search_index.batch_last_rowid) search_db ~after
                         ~limit:search_index_build_batch_size
                     with
                     | Some after' ->
+                        Search_index.backfill_navigation search_db (Datascript.db conn)
+                          ~after ~last:after';
                         loop after'
                           (fts_rowid_migration_pause_ratio
                           *. (Time.epoch_ms_to_float (Time.now ())
                               -. batch_started_at))
                     | None ->
-                        Search_index.finish_fts_rowid_migration search_db
-                          search_db_version;
+                        if migrate_fts then
+                          Search_index.finish_fts_rowid_migration search_db search_db_version
+                        else Sqlite.exec search_db ~bind:[||]
+                          ~sql:(Printf.sprintf "PRAGMA user_version = %d" search_db_version);
                         Worker_log.info "search/fts-rowid-migration-done"
                           [ ("repo", repo)
                           ; ( "ms"
@@ -904,6 +912,9 @@ let index_item_of_wire (t : Wire.t) : Search_index.index_item =
   Search_index.mk_index_item ~id:(Option.value (str "id") ~default:"")
     ~page:(Option.value (str "page") ~default:"")
     ~title:(Option.value (str "title") ~default:"")
+    ~names:(match Wire.get "navigation-names" t with
+      | Some names -> List.filter_map Wire.as_string (Wire.as_seq names)
+      | None -> [])
     ?vector_title:(str "vector-title")
     ?embedding ()
 
@@ -912,6 +923,9 @@ let wire_of_index_item (it : Search_index.index_item) : Wire.t =
     ([ ("id", Wire.String it.item_id)
      ; ("page", Wire.String it.item_page)
      ; ("title", Wire.String it.item_title) ]
+     @ (match it.item_names with
+        | [] -> []
+        | names -> ["navigation-names", Wire.Array (List.map (fun s -> Wire.String s) names)])
      @ (match it.item_vector_title with
         | Some t -> [ ("vector-title", Wire.String t) ]
         | None -> [])
@@ -935,6 +949,17 @@ let search_blocks_handler args : Wire.t E.t =
       let opts = match option_rest with t :: _ -> decode_search_opts t | [] -> Search_index.default_opts in
       lt_search_blocks repo q opts
   | _ -> invalid_arg "search-blocks expects (repo q option)"
+
+let search_navigation args =
+  match normalize_repo_args args with
+  | [Wire.String repo; Wire.String q; options] ->
+      let opts = decode_search_opts options in
+      let conn = Endpoint_db.require_conn repo in
+      let rows = match get_search_db repo with
+        | None -> []
+        | Some db -> Search_index.search_navigation ~conn db ~q ~opts in
+      E.pure (outcome_to_wire (Search_index.Rows rows))
+  | _ -> invalid_arg "search-navigation expects (repo q options)"
 
 let search_upsert_blocks args : Wire.t E.t =
   let args = normalize_repo_args args in
@@ -1011,7 +1036,8 @@ let search_build_blocks_indice_in_worker args : Wire.t E.t =
             let version = search_index_version search_db in
             if version = search_db_version && not force then
               E.pure (Wire.Int version)
-            else if version = fts_id_keyed_search_db_version && not force then begin
+            else if (version = fts_id_keyed_search_db_version || version = pre_navigation_version)
+                    && not force then begin
               (* The index is complete, so search keeps working while it moves *)
               schedule_fts_rowid_migration repo search_db;
               E.pure (Wire.Int version)
@@ -1185,6 +1211,7 @@ let search_listener repo (r : tx_report) : unit =
 
 let register_search_endpoints () =
   Dispatcher.register "thread-api/search-blocks" search_blocks_handler;
+  Dispatcher.register "thread-api/search-navigation" search_navigation;
   Dispatcher.register "thread-api/search-upsert-blocks" search_upsert_blocks;
   Dispatcher.register "thread-api/search-delete-blocks" search_delete_blocks;
   Dispatcher.register "thread-api/search-truncate-tables" search_truncate_tables;

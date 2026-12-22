@@ -513,7 +513,9 @@ let group_header svs (st : S.t) (g : S.group) : t =
         ~on_press:toggle
     ; Ui_components.cmdk_group_count ~key:"gcount"
         ~value:
-          (if g.S.gtotal >= 99 then "99+"
+          (if g.S.gid = S.G_nodes && g.S.gtotal > g.S.glimit then
+             string_of_int g.S.glimit ^ "+"
+           else if g.S.gtotal >= 99 then "99+"
            else string_of_int g.S.gtotal)
     ; spacer ~key:"gsp" ~grow:1. []
     ; (if (g.S.gtotal > g.S.glimit || g.S.gexpanded)
