@@ -1179,6 +1179,18 @@
         "Select-all actions must not silently fall back to the first window while full rows are loading.")
     (is (false? (:selected-some? summary)))))
 
+(deftest windowed-full-data-loading-waits-while-unwindowed-snapshot-is-stale-test
+  (let [full-key [:view-data (random-uuid) {:feature-type :class-objects}]
+        full-rows [{:block/uuid (random-uuid)}]]
+    (with-redefs [db-hooks/resource-stale? (fn [resource-key]
+                                             (= resource-key full-key))]
+      (is (true? (#'views/windowed-full-data-loading? full-key full-rows))
+          "A stale bulk-action list must not feed Select All after the windowed table hid a row."))
+    (with-redefs [db-hooks/resource-stale? (constantly false)]
+      (is (true? (#'views/windowed-full-data-loading? full-key nil)))
+      (is (false? (#'views/windowed-full-data-loading? full-key full-rows)))
+      (is (false? (#'views/windowed-full-data-loading? nil full-rows))))))
+
 (deftest first-paint-skips-unpinned-property-columns-test
   (let [columns [{:id :block/title} {:id :user.property/actors} {:id :select}]]
     (is (= [{:id :block/title} {:id :select}]

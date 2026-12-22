@@ -1209,12 +1209,15 @@
               (let [unsubscribe (subs/subscribe-resource! resource-key (fn []))]
                 (p/let [_ (p/delay 0)
                         _ (reset! calls [])
+                        _ (is (false? (subs/resource-stale? resource-key)))
                         _ (p/doseq [i (range 8)]
                             (subs/apply-delta!
                              (delta (+ 2 i) {:affected-keys #{watch-key}}))
                             (p/delay 0))
                         _ (is (= [] @calls)
                               "Sequential membership writes must not recompute the full class-objects view per write.")
+                        _ (is (true? (subs/resource-stale? resource-key))
+                              "The last ready snapshot stays until the delayed reload.")
                         _ (is (= 2000 (:delay-ms (first @timers))))
                         _ (is (empty? @cleared)
                               "Repeated invalidation must not postpone the pending reload.")
@@ -1223,6 +1226,7 @@
                         _ (p/delay 0)]
                   (is (= [resource-key] @calls)
                       "One delayed reload covers the whole burst.")
+                  (is (false? (subs/resource-stale? resource-key)))
                   (unsubscribe))))))))
 
 (deftest windowed-class-objects-view-reloads-immediately-on-membership-test

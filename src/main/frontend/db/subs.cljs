@@ -154,6 +154,12 @@
 (defn resource-snapshot [resource-key]
   (slot-snapshot [:resource resource-key]))
 
+(defn resource-stale?
+  "True while a resource is invalidated and has not finished reloading.
+  The snapshot stays :ready so paint can keep the last value."
+  [resource-key]
+  (boolean (:stale? (store-slot @*store [:resource resource-key]))))
+
 (defn- slot-revision
   [slot]
   (max -1 (or (:basis-rev slot) -1) (or (:rev slot) -1)))
