@@ -4928,12 +4928,27 @@ let () = with_test_entry (fun () ->
   else
     (check "History stays above Search in the workspace beside a PDF"
        (pdf.w > 0. && (bounds "nav-fwd").x = (bounds "search-button").x);
-     Lui_layout.sync ~scale:2. ~width:1000. ~height:1400. layout store;
+     let viewport = (Option.get !Sidebar_state.st_ref).viewport_w in
+     let previous_width = Signal.get_state viewport in
+     let set_width width =
+       Signal.set viewport width;
+       ignore (Lui_app.flush app);
+       Lui_layout.sync ~scale:2. ~width:(width *. 2.) ~height:1400. layout store in
+     ignore (Lui_app.send app {initial with left_sidebar_open=false});
+     set_width 500.;
      let narrow_pdf = bounds "app-single-container" in
      List.iter (fun name ->
        check ("Narrow PDF toolbar must remain clear of " ^ name)
          ((bounds name).x >= narrow_pdf.x +. narrow_pdf.w))
-       ["left-menu"; "nav-back"; "nav-fwd"]);
+       ["left-menu"; "nav-back"; "nav-fwd"];
+     ignore (Lui_app.send app initial);
+     set_width 500.;
+     let overlay_forward = bounds "nav-fwd" in
+     check "The floating sidebar keeps history above Search and clear of window controls"
+       (overlay_forward.x +. overlay_forward.w <= 1000.
+        && overlay_forward.x = (bounds "search-button").x
+        && (bounds "left-menu").x = menu_rect.x);
+     set_width previous_width);
   show_pdf None;
   check "Returning from a PDF restores history above Search"
     ((bounds "nav-fwd").x = (bounds "search-button").x);
