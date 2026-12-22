@@ -5,6 +5,8 @@ module S = Editor_state
 
 type guide = { ancestor : P.ancestor; inset : int }
 
+let bullet_guide_gap = 2.
+
 let guide_key guide =
   P.scoped_key guide.ancestor.ancestor_scope
     (P.block_identity guide.ancestor.ancestor_block)
@@ -283,16 +285,19 @@ let outline_preview ~journals ~library item height =
         in
         let indent = Tree.children_indent * item.depth - 20 in
         let below =
-          if not journals || not Platform.desktop || uuid = "" || S.effective_collapsed ~scope:item.scope b then []
+          if not Platform.desktop || uuid = "" || S.effective_collapsed ~scope:item.scope b then []
           else if query then
             [column ~margin_left:indent ~min_width:0
               (Views_view.query_settings_on_page ~page_title:None ~block_uuid:uuid
                :: List.map (Ui_components.with_props [Ui_components.Prop.padding_left 42])
                     (Option.to_list (Views_view.query_preview uuid)))]
           else if Properties_state.block_needs_area b && Properties_state.block_area_primed uuid then
-            [column ~margin_left:indent
-              [Properties_area.block_area ~scope:item.scope ~uuid
-                 ~guide:(Tree.property_guide ~library ~flat:true b)]]
+            column ~margin_left:(indent + 42) ~margin_right:4 ~min_width:0
+              [Properties_area.block_below_pills ~scope:item.scope ~uuid]
+            :: (if not journals then [] else
+              [column ~margin_left:indent
+                [Properties_area.block_area ~scope:item.scope ~uuid
+                   ~guide:(Tree.property_guide ~library ~flat:true b)]])
           else [] in
         [row ~margin_left:indent ~margin_right:(if Platform.desktop then 4 else 0)
            ~gap:4 ~cross:`start ~margin_top:2 ~min_width:0
@@ -432,27 +437,15 @@ let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
       else "transparent" in
     let absolute = Ui_components.Prop.position `absolute in
     let bottom = Ui_components.Prop.inset_bottom 0. in
-    let plain_dot block =
-      block.Model.block_order_list <> Some "number" && Tree.node_icon ~library block = None in
+    (* A parent's own guide starts just below its bullet. *)
+    let line_top = Ui_components.Prop.inset_top (if connector then bullet_guide_gap else 0.) in
     let line =
-      Ui_components.with_props [absolute; bottom]
+      Ui_components.with_props [absolute; bottom; line_top]
         (Ui_parts.float_prop Lui_protocol.InsetLeft
-          ~value:(reactive (fun config -> 2. -. float_of_int (width config) /. 2.) threading)
+          ~value:(reactive (fun config -> Tree.guide_line_left ~width:(width config) 2.) threading)
           (Ui_parts.int_prop Lui_protocol.WidthValue ~value:(reactive width threading)
             (box ~key:"guide-line" ~style_class:"block-children-indent-guide"
                ~background:(reactive color threading active_chain guide) []))) in
-    let line =
-      if connector then
-        Ui_parts.hit_transparent
-          (Ui_parts.float_prop Lui_protocol.InsetTop
-            ~value:(reactive (fun b -> if plain_dot b then -9. else 0.) block_source) line)
-      else Ui_components.with_props [Ui_components.Prop.inset_top 0.] line in
-    let tip =
-      if_ ~test:(reactive plain_dot block_source)
-      (Ui_parts.hit_transparent
-        (Ui_components.with_props [absolute; Ui_components.Prop.inset_top (-5.)]
-          (box ~key:"guide-tip" ~width:4 ~height:5 ~opacity:0.7
-             ~background:(reactive highlight (Signal.value hovered_guide)) []))) in
     let rail =
       Ui_components.with_props
         [absolute; bottom; Ui_components.Prop.inset_top 0.; Ui_components.Prop.inset_left 0.
@@ -474,7 +467,7 @@ let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
         (Ui_parts.float_prop Lui_protocol.InsetLeft
           ~value:(reactive (fun guide -> float_of_int (guide.inset - 2)) guide)
           (if connector then
-             box ~key ~width:4 ~data_attrs:(reactive offset block_source) [line; tip; rail]
+             box ~key ~width:4 ~data_attrs:(reactive offset block_source) [line; rail]
            else box ~key ~width:4 [line; rail])) in
     if connector then
       Ui_parts.float_prop Lui_protocol.InsetTop
@@ -623,7 +616,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
          | Some _ when state.native_windowed && row.block.block_ls_type = Some "annotation" ->
              block
          | Some uuid when journals && not (Properties_state.block_needs_area row.block) ->
-             if not (Properties_state.block_area_primed uuid) then
+             if not (Properties_state.block_area_fresh uuid) then
                Properties_state.prime_empty_block_areas [uuid];
              block
          | Some uuid when (journals || state.native_windowed) && Properties_state.block_needs_area row.block

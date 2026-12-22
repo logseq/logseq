@@ -1029,6 +1029,7 @@ let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
   let task = if not plain && List.mem "logseq.class/Task" p.page_tag_idents
     then p.page_uuid else None in
   let* () = prime_rows ~current ?task rows in
+  if initial_viewport && current () then Properties_state.prime_tree_in_background blocks;
   Js.Promise.resolve blocks
 
 let fetch_page_blocks ?plain repo p =

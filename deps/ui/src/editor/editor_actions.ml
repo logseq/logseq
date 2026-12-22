@@ -3812,13 +3812,13 @@ let () = paste_from_clipboard_hook := paste_from_clipboard
 
 (* ---- misc ---- *)
 
-(* Only delay a native outline reveal when newly visible rows need data.
+(* Only delay an outline reveal when newly visible rows need data.
    The next click cancels the reveal, even while the batch is in flight. *)
 let pending_expansions = Hashtbl.create 4
 
 let reveal_children ~scope uuid block reveal =
   let key = S.collapse_key scope uuid in
-  if not (Ui_services.env_native_block_controls () && S.is_page_scope scope) then reveal ()
+  if not (S.is_page_scope scope) then reveal ()
   else if Hashtbl.mem pending_expansions key then Hashtbl.remove pending_expansions key
   else
     let height = Outliner_projection.initial_viewport_stop (Ui_services.dom_viewport_height ()) in
