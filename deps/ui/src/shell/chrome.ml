@@ -993,7 +993,11 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
                      (column ~key:"left-container"
                         ~accessibility_identifier:"left-container"
                         ~grow:1.
-                        [ Lui_elements.scoped (fun context ->
+                        [ (* invisible logseq-dom carrier: the native host
+                             forwards window-level document events through
+                             this extension node *)
+                          Logseq_el.carrier
+                        ; Lui_elements.scoped (fun context ->
                             let transfer =
                               Graphs_ops.transfer_signal ~scheduler:context.ui_scheduler
                             in
