@@ -2380,7 +2380,7 @@ module Cmdk = struct
     && not (List.exists (fun s -> List.mem (Unicode.lowercase s) query_boolean_operators)
               (split_ws q))
 
-  type tier = Canonical | Alias | Exact_block | Phrase | All_terms | Fuzzy
+  type tier = Canonical | Alias | Exact_block | Phrase | All_terms | Component | Fuzzy
   type source = Page_name | Alias_name | Body | Context
   type hit =
     { row : result
@@ -2615,7 +2615,7 @@ module Cmdk = struct
       else
         let component = U16.of_string part in
         let classify row source _ units =
-          Option.map (fun span -> make_hit row Phrase source units [span] 0.)
+          Option.map (fun span -> make_hit row Component source units [span] 0.)
             (locate units component)
         in
         matching part 100 |> pool (100 - List.length phrases) classify
