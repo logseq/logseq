@@ -124,7 +124,7 @@ type snapshot = {
 }
 val primed : (string, snapshot) Hashtbl.t
 val primed_height_revision : int ref
-(** Increases when a primed value changes the height its row needs. *)
+(** Increases when a cached value that changes its row height arrives or is dropped. *)
 val primed_area : String_set.elt -> area_data option
 val prime_area : String_set.elt -> area_data -> unit
 val is_panel_row : D.W.t -> bool

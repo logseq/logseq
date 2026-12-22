@@ -334,8 +334,17 @@ let ensure_primed_repo () =
 (* Counts invalidations so a background batch cannot store older values. *)
 let primed_revision = ref 0
 
-(* Counts new values that change how much room an unmounted row needs. *)
+(* Counts cache changes that alter how much room an unmounted row needs. *)
 let primed_height_revision = ref 0
+
+let retain_primed keep =
+  Hashtbl.filter_map_inplace (fun key snapshot ->
+      if keep key snapshot then Some snapshot
+      else begin
+        if block_properties_height snapshot.data > 0 then incr primed_height_revision;
+        None
+      end)
+    primed
 
 let primed_key_uuid key =
   match String.rindex_opt key ':' with
@@ -365,8 +374,7 @@ let prime_area key data =
       (Seq.map (fun snapshot -> snapshot.last_used) (Hashtbl.to_seq_values primed)) in
     Array.sort Int.compare uses;
     let cutoff = uses.(Array.length uses / 2) in
-    Hashtbl.filter_map_inplace (fun _ snapshot ->
-      if snapshot.last_used > cutoff then Some snapshot else None) primed
+    retain_primed (fun _ snapshot -> snapshot.last_used > cutoff)
   end;
   let hidden = show_empty_enabled (primed_key_uuid key) in
   let height = function
@@ -605,7 +613,7 @@ let block_data context uuid =
 
 let refresh_key key =
   incr primed_revision;
-  Hashtbl.remove primed key;
+  retain_primed (fun primed_key _ -> primed_key <> key);
   match Hashtbl.find_opt areas key with
   | Some a -> ignore (guarded a.a_fetch)
   | None -> ()
@@ -678,8 +686,7 @@ let area_hit affected key data =
    property panels on the coalesced broadcast refresh. *)
 let refresh_entity uuid =
   incr primed_revision;
-  Hashtbl.filter_map_inplace
-    (fun key v -> if area_owner key = uuid then None else Some v) primed;
+  retain_primed (fun key _ -> area_owner key <> uuid);
   Hashtbl.iter
     (fun key a -> if area_owner key = uuid then ignore (guarded a.a_fetch))
     areas
@@ -714,7 +721,7 @@ let refresh_all () = refresh_affected []
    debounce so callers observe applied property changes *)
 let refresh_all_now () =
   incr primed_revision;
-  Hashtbl.clear primed;
+  retain_primed (fun _ _ -> false);
   let* _ =
     List.map (fun a -> guarded a.a_fetch) (live_areas ())
     |> Array.of_list
@@ -731,9 +738,7 @@ let refresh_affected_now affected =
   else begin
     incr primed_revision;
     ensure_primed_repo ();
-    Hashtbl.filter_map_inplace (fun key snapshot ->
-        if area_hit affected key snapshot.data then None else Some snapshot)
-      primed;
+    retain_primed (fun key snapshot -> not (area_hit affected key snapshot.data));
     let targets =
       Hashtbl.fold (fun key a acc ->
           if area_hit affected key (Runtime.signal_get a.a_state) then a :: acc
