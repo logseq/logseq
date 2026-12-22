@@ -409,7 +409,10 @@ let run_file_graph_import repo config files =
     let* repos = Graph.list_graphs () in
     if List.mem repo repos then import_error "Target graph already exists";
     stage := "create graph";
-    let* _ = Graph.create_graph ~background:true (Graphs_ops.short_name repo) in
+    (* Only a successful creation proves this import made the target:
+       creation is rejected when the graph already exists, and rolling
+       back then must never delete a graph this import did not create. *)
+    let* _ = Graph.create_graph ~background:true ~create_only:true (Graphs_ops.short_name repo) in
     attaching := true;
     if Hashtbl.mem import_cancellations repo then
       import_error "Import cancelled";
@@ -479,16 +482,16 @@ let run_file_graph_import repo config files =
         else Js.Promise.resolve Wire.Nil
       in
       let* _ = cleanup in
-      if !attaching then
-        match previous_repo with
-        | Some previous when (Runtime.model ()).Model.repo = previous_repo ->
-            Editor_actions.after_pending_input (fun () ->
-            let* config = Graph.open_graph previous in
-            Editor_actions.after_pending_input (fun () ->
-            Runtime.send (Action.Boot_graph_ready (previous, config));
-            Js.Promise.resolve false))
-        | _ -> Js.Promise.resolve false
-      else Js.Promise.resolve false)
+      (* Reopening the previous graph is independent of the rollback:
+         even a rejected creation may have closed its worker conn. *)
+      match previous_repo with
+      | Some previous when (Runtime.model ()).Model.repo = previous_repo ->
+          Editor_actions.after_pending_input (fun () ->
+          let* config = Graph.open_graph previous in
+          Editor_actions.after_pending_input (fun () ->
+          Runtime.send (Action.Boot_graph_ready (previous, config));
+          Js.Promise.resolve false))
+      | _ -> Js.Promise.resolve false)
 
 let with_file_graph_import repo run =
   let importing_file_graphs = Graphs_ops.importing_file_graphs in

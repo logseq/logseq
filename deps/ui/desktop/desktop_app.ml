@@ -183,6 +183,7 @@ let open_graph encoded = locked (fun () ->
   let import_open = match Json.member "import" request with
     | `Bool value -> value
     | _ -> false in
+  let target_existed = Sys.file_exists (graph_path repo) in
   if Hashtbl.mem importing repo || (creating && graph_db_exists repo)
      || (import_open && Graph_assets.occupied (graph_path repo)) then
     failwith "Native graph already exists";
@@ -194,6 +195,8 @@ let open_graph encoded = locked (fun () ->
     if not (Hashtbl.mem workers repo) then (
       let worker = spawn repo in Hashtbl.add workers repo worker; start_events worker)
   with error ->
+    if (creating || import_open) && not target_existed then
+      Graph_assets.remove_unoccupied (graph_path repo);
     if import_open then Hashtbl.remove importing repo;
     raise error))
 

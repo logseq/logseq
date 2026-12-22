@@ -3248,6 +3248,204 @@ let test_directory_import_preview (host : Edit_flow_test.host) =
   in
   Js.Promise.catch (fun _ -> Runtime.worker := original_worker; task) task
 
+let test_directory_import_create_failure_recovery (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "- A note" in
+  let file path : Ui_services.file =
+    { file_name = Filename.basename path; file_parent_name = Some "Notes"
+    ; file_size = 8.; file_relative_path = Some path; file_last_modified = None
+    ; file_fs_path = Some ("/picked-root/" ^ path)
+    ; file_text = read; file_binary = read }
+  in
+  let original_worker = !Runtime.worker in
+  let worker = Option.get original_worker in
+  let events = ref [] in
+  let target = "logseq_db_create-failure-recovery" in
+  let remember name args =
+    let repo = match args with Wire.String repo :: _ -> repo | _ -> "" in
+    events := (name ^ ":" ^ repo) :: !events
+  in
+  Runtime.worker := Some { worker with invoke_fn = (fun name args ->
+    remember name args;
+    if name = "thread-api/scan-file-graph" then
+      Js.Promise.resolve (Wire.Map
+        [ Wire.kw "page-count", Wire.Int 1; Wire.kw "block-count", Wire.Int 1
+        ; Wire.kw "journal-count", Wire.Int 0; Wire.kw "org-file-count", Wire.Int 0 ])
+    else if name = "thread-api/create-or-open-db"
+            && args <> [] && List.hd args = Wire.String target then
+      (* Native transports report worker failures as resolved tagged errors,
+         not promise rejections — exercise that path. *)
+      Js.Promise.resolve
+        (Wire.Tagged
+           ( "js/Error"
+           , Wire.Map [ Wire.kw "message", Wire.String "Import target is already in use" ] ))
+    else worker.invoke_fn name args) };
+  let current = (host.snapshot ()).Model.repo in
+  let operation =
+    Importer.run_files "import-file-graph" [file "notes.md"];
+    let* () = host.wait_ms 30 in
+    check "Create-failure fixture reaches the import name prompt"
+      ((Dialogs_state.value ()).prompt <> None);
+    Dialogs_state.submit_prompt "create-failure-recovery";
+    let* () = host.wait_ms 80 in
+    let has event = List.mem event !events in
+    check "A rejected creation never unlinks the target, which this import did not create"
+      (not (has ("thread-api/unsafe-unlink-db:" ^ target)));
+    check "A graph creation failure reopens the previously open graph"
+      (match current with
+       | Some repo -> has ("thread-api/create-or-open-db:" ^ repo)
+       | None -> false);
+    Runtime.worker := original_worker;
+    Js.Promise.resolve ()
+  in
+  Js.Promise.catch (fun _ -> Runtime.worker := original_worker; operation) operation
+
+let test_directory_import_failure_after_creation_rolls_back (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "- A note" in
+  let file path : Ui_services.file =
+    { file_name = Filename.basename path; file_parent_name = Some "Notes"
+    ; file_size = 8.; file_relative_path = Some path; file_last_modified = None
+    ; file_fs_path = Some ("/picked-root/" ^ path)
+    ; file_text = read; file_binary = read }
+  in
+  let original_worker = !Runtime.worker in
+  let worker = Option.get original_worker in
+  let events = ref [] in
+  let target = "logseq_db_import-failure-rollback" in
+  let remember name args =
+    let repo = match args with Wire.String repo :: _ -> repo | _ -> "" in
+    events := (name ^ ":" ^ repo) :: !events
+  in
+  Runtime.worker := Some { worker with invoke_fn = (fun name args ->
+    remember name args;
+    if name = "thread-api/scan-file-graph" then
+      Js.Promise.resolve (Wire.Map
+        [ Wire.kw "page-count", Wire.Int 1; Wire.kw "block-count", Wire.Int 1
+        ; Wire.kw "journal-count", Wire.Int 0; Wire.kw "org-file-count", Wire.Int 0 ])
+    else if name = "thread-api/import-file-graph" then
+      host.reject_promise "simulated import failure"
+    else worker.invoke_fn name args) };
+  let operation =
+    Importer.run_files "import-file-graph" [file "notes.md"];
+    let* () = host.wait_ms 30 in
+    Dialogs_state.submit_prompt "import-failure-rollback";
+    let* () = host.wait_ms 80 in
+    check "A failure after successful creation unlinks the graph this import created"
+      (List.mem ("thread-api/unsafe-unlink-db:" ^ target) !events);
+    Runtime.worker := original_worker;
+    Js.Promise.resolve ()
+  in
+  Js.Promise.catch (fun _ -> Runtime.worker := original_worker; operation) operation
+
+let test_directory_import_validation_failure_details (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "- A note" in
+  let file path : Ui_services.file =
+    { file_name = Filename.basename path; file_parent_name = Some "Notes"
+    ; file_size = 8.; file_relative_path = Some path; file_last_modified = None
+    ; file_fs_path = Some ("/picked-root/" ^ path)
+    ; file_text = read; file_binary = read }
+  in
+  let original_worker = !Runtime.worker in
+  let worker = Option.get original_worker in
+  Runtime.worker := Some { worker with invoke_fn = (fun name args ->
+    if name = "thread-api/scan-file-graph" then
+      Js.Promise.resolve (Wire.Map
+        [ Wire.kw "page-count", Wire.Int 1; Wire.kw "block-count", Wire.Int 1
+        ; Wire.kw "journal-count", Wire.Int 0; Wire.kw "org-file-count", Wire.Int 0 ])
+    else if name = "thread-api/import-file-graph" then
+      Js.Promise.resolve (Wire.Map
+        [ Wire.kw "status", Wire.kw "completed-with-errors"
+        ; Wire.kw "validation-error-count", Wire.Int 1
+        ; ( Wire.kw "validation-errors-detail"
+          , Wire.Array
+              [ Wire.Map
+                  [ Wire.kw "entity", Wire.Map [ Wire.kw "block/title", Wire.String "notes.md" ]
+                  ; Wire.kw "errors", Wire.Map
+                      [ Wire.kw "block/tags", Wire.Array [ Wire.String "invalid imported block" ] ] ] ] )
+        ; Wire.kw "persisted?", Wire.Bool true
+        ; Wire.kw "issue-count", Wire.Int 1
+        ; ( Wire.kw "validation"
+          , Wire.Map [ Wire.kw "status", Wire.kw "failed"; Wire.kw "error-count", Wire.Int 1 ] ) ])
+    else worker.invoke_fn name args) };
+  let operation =
+    Importer.run_files "import-file-graph" [file "notes.md"];
+    let* () = host.wait_ms 30 in
+    Dialogs_state.submit_prompt "validation-failure-details";
+    let* () = host.wait_ms 80 in
+    check "Validation failures open a dialog with the validation details"
+      (match (Dialogs_state.value ()).Dialogs_state.confirm with
+       | Some confirm -> Str_util.contains confirm.Dialogs_state.details "invalid imported block"
+       | None -> false);
+    Dialogs_state.close_all ();
+    Runtime.worker := original_worker;
+    Js.Promise.resolve ()
+  in
+  Js.Promise.catch (fun _ ->
+    Dialogs_state.close_all ();
+    Runtime.worker := original_worker;
+    operation) operation
+
+let test_directory_import_empty_selection (host : Edit_flow_test.host) =
+  Importer.run_files "import-file-graph" [];
+  check "An empty directory selection explains that nothing can be imported"
+    (List.exists
+       (fun (toast : Model.toast) ->
+         toast.toast_kind = "warning"
+         && toast.toast_text = I18n.t "import/empty-directory")
+       (host.snapshot ()).Model.toasts);
+  check "An empty directory selection does not open the import name prompt"
+    ((Dialogs_state.value ()).prompt = None);
+  Js.Promise.resolve ()
+
+let test_directory_import_duplicate_config_message (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "{}" in
+  let file suffix : Ui_services.file =
+    { file_name = "config.edn"; file_parent_name = Some "logseq"
+    ; file_size = 2.; file_relative_path = Some "logseq/config.edn"; file_last_modified = None
+    ; file_fs_path = Some ("/picked-root/" ^ suffix ^ "/logseq/config.edn")
+    ; file_text = read; file_binary = read }
+  in
+  Importer.run_files "import-file-graph" [file "one"; file "two"];
+  let* () = host.wait_ms 30 in
+  check "A duplicate logseq/config.edn explains the actual problem"
+    (List.exists
+       (fun (toast : Model.toast) ->
+         toast.toast_kind = "error"
+         && toast.toast_text = I18n.t "import/duplicate-config")
+       (host.snapshot ()).Model.toasts);
+  check "A duplicate logseq/config.edn does not open the import name prompt"
+    ((Dialogs_state.value ()).prompt = None);
+  Js.Promise.resolve ()
+
+let test_directory_import_malformed_config_message (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "{ not valid edn" in
+  let file : Ui_services.file =
+    { file_name = "config.edn"; file_parent_name = Some "logseq"
+    ; file_size = 14.; file_relative_path = Some "logseq/config.edn"; file_last_modified = None
+    ; file_fs_path = Some "/picked-root/logseq/config.edn"
+    ; file_text = read; file_binary = read }
+  in
+  let invalid_edn_toasts () =
+    List.filter
+      (fun (toast : Model.toast) ->
+        toast.toast_kind = "error"
+        && toast.toast_text = I18n.t "import/invalid-edn-file")
+      (host.snapshot ()).Model.toasts
+    |> List.length
+  in
+  let before = invalid_edn_toasts () in
+  Importer.run_files "import-file-graph" [file];
+  let* () = host.wait_ms 30 in
+  check "A malformed logseq/config.edn explains that the EDN file is invalid"
+    (invalid_edn_toasts () > before);
+  check "A malformed logseq/config.edn does not open the import name prompt"
+    ((Dialogs_state.value ()).prompt = None);
+  Js.Promise.resolve ()
+
 let run ~finish =
   test_fsrs_timestamp_roundtrip ~check;
   ignore (Fake_worker.install worker_handler);
@@ -3340,6 +3538,12 @@ let run ~finish =
                             |> Js.Promise.then_ (fun () -> test_upload_encryption_choice host)
                             |> Js.Promise.then_ test_zip_size
                             |> Js.Promise.then_ (fun () -> test_directory_import_preview host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_create_failure_recovery host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_failure_after_creation_rolls_back host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_validation_failure_details host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_empty_selection host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_duplicate_config_message host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_malformed_config_message host)
                         with error -> cleanup (); raise error
                       in
                       let settled =

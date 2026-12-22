@@ -4,6 +4,29 @@ let occupied dir =
   | files -> Array.exists ((<>) "log") files
   | exception Sys_error _ when not (Sys.file_exists dir) -> false
 
+(* lifecycle createGraph can leave its just-created directory behind when
+   worker startup then fails. Remove it only while it is still a tree of
+   empty directories; any file (database, asset, or even a log file) makes
+   cleanup conservative so a concurrently claimed target is preserved. *)
+let remove_unoccupied dir =
+  let rec empty_tree path =
+    match (Unix.lstat path).Unix.st_kind with
+    | Unix.S_DIR ->
+        Array.for_all
+          (fun entry -> empty_tree (Filename.concat path entry))
+          (Sys.readdir path)
+    | _ -> false
+  in
+  let rec remove_dirs path =
+    Array.iter
+      (fun entry -> remove_dirs (Filename.concat path entry))
+      (Sys.readdir path);
+    Unix.rmdir path
+  in
+  try
+    if Sys.file_exists dir && empty_tree dir then remove_dirs dir
+  with Unix.Unix_error _ | Sys_error _ -> ()
+
 let backup_files dir =
   let rec collect rel =
     let full = if rel = "" then dir else Filename.concat dir rel in
