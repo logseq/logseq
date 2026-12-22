@@ -7083,9 +7083,11 @@ let export_file_graph (_repo_or_conn : conn) (conn : conn)
     if options_in.log_fn != noop_log_fn then options_in.log_fn
     else if options_in.verbose then
       (fun args ->
-        match args with
-        | String s :: _ -> Printf.eprintf "%s\n" s
-        | _ -> ())
+        Printf.eprintf "%s\n%!"
+          (String.concat " "
+             (List.map
+                (fun v -> Ds_wire.edn_of_transit (Ds_wire.transit_of_value v))
+                args)))
     else noop_log_fn
   in
   let watchdog =
