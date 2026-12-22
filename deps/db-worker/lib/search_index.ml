@@ -2518,13 +2518,18 @@ module Cmdk = struct
           (* A multi-scalar mapping such as ß → SS is not a class
              alternative: it would consume the refill budget on S. *)
           let alternative value =
-            if Unicode.lowercase value <> lower
+            (* Capital sigma also lowercases to final sigma in context. *)
+            let final_sigma = units.(i) = 0x03C2 && value = upper in
+            if (not final_sigma && Unicode.lowercase value <> lower)
                || Array.fold_left (fun n u -> if low_surrogate u then n else n + 1)
                     0 (U16.of_string value) <> 1 then ""
             else value
           in
+          let contextual =
+            if units.(i) = 0x03A3 then U16.to_string [|0x03C2|] else ""
+          in
           let part =
-            if lower <> upper then "[" ^ scalar ^ alternative lower ^ alternative upper ^ "]"
+            if lower <> upper then "[" ^ scalar ^ alternative lower ^ alternative upper ^ contextual ^ "]"
             else match scalar with "*" | "?" | "[" -> "[" ^ scalar ^ "]" | _ -> scalar
           in
           loop (i + len) (part :: acc)
