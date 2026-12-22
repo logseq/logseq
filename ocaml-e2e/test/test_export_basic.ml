@@ -114,9 +114,9 @@ let () =
         (Ls_locator.filter env ".page-reference .page-ref" ~has_text:"Foo")
     in
     let* () = open_block_export env in
-    let page_ref = export_option_checkbox env "[[text]] -> text" in
-    let emphasis = export_option_checkbox env "remove emphasis" in
-    let newline_after_block = export_option_checkbox env "newline after block" in
+    let page_ref = export_option_checkbox env "Convert page links to text" in
+    let emphasis = export_option_checkbox env "Remove emphasis" in
+    let newline_after_block = export_option_checkbox env "Blank line after each block" in
     let* c1 = checkbox_checked env page_ref in
     let* c2 = checkbox_checked env emphasis in
     let* c3 = checkbox_checked env newline_after_block in
@@ -165,6 +165,53 @@ let () =
     let* () = toggle_export_option env newline_after_block 0.5 0.5 false in
     Fixtures.validate_graph env)
 
+external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
+  "setViewportSize" [@@mel.send]
+
+external read_text : string -> string -> string = "readFileSync" [@@mel.module "node:fs"]
+
+let () =
+  Fest.Promise.test "block-export-narrow-formats-preview-and-save" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = set_viewport_size (Env.page env) [%mel.obj {width = 390; height = 715}] in
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.open_last_block env in
+      let* () = Block.save_block env "A **small** export" in
+      let* () = open_block_export env in
+      let selected = ".export button[aria-pressed=true]" in
+      let* () = E2e_assert.is_visible_l (Ls_locator.filter env selected ~has_text:"Text") in
+      let* _ = E2e_assert.is_visible env ".export textarea[readonly]" in
+      let* (fits : bool) = Pw.eval_js env
+        {|(() => {
+          const card = document.querySelector('.ls-dialog-export-page').getBoundingClientRect();
+          return [...document.querySelectorAll('.export button, .export textarea')].every(el => {
+            const r = el.getBoundingClientRect();
+            return r.left >= card.left && r.right <= card.right && r.bottom <= card.bottom;
+          });
+        })()|} in
+      Fest.equal fits true Fest.expect;
+      let* () = Pw.click_l (Pw.get_by_role env ~name:"EDN" "button") in
+      let* () = E2e_assert.is_visible_l (Ls_locator.filter env selected ~has_text:"EDN") in
+      let* () = E2e_assert.have_count env ".export input[type=checkbox]" 0 in
+      let* _ = wait_preview env (fun s -> Util.contains_sub s "small")
+          "EDN preview did not load" in
+      let* uuid = Pw.attr env ".page-blocks-inner .ls-block:not(.block-add-button)" "data-blockid" in
+      let* _ = Api.ls_api_call env "editor.updateBlock"
+          [| Api.str (Option.get uuid); Api.str "A **small** revision" |] in
+      let* () = Pw.click_l (Pw.get_by_role env ~name:"EDN" "button") in
+      let* _ = wait_preview env (fun s -> Util.contains_sub s "revision")
+          "Selecting EDN again should request a fresh preview" in
+      let* () = Pw.click_l (Pw.get_by_role env ~name:"HTML" "button") in
+      let* _ = E2e_assert.is_visible env ".export button[aria-label='Max depth']" in
+      let* () = E2e_assert.have_count env ".export button[aria-label='Indentation']" 0 in
+      let* preview = wait_preview env (fun s -> Util.contains_sub s "<b>small</b>")
+          "HTML preview did not reflect the selected format" in
+      let* file = download env "Save to file" in
+      let* path = Playwright.download_path file in
+      Fest.equal (read_text path "utf8") preview Fest.expect;
+      Fest.equal (Filename.check_suffix (Playwright.download_suggested_filename file) ".html") true Fest.expect;
+      Fixtures.validate_graph env))
+
 let () =
   Fest.Promise.test "graph-export-downloads-browser-artifacts-test"
     (fun () ->
@@ -176,24 +223,35 @@ let () =
     let* _ = Util.set_tag env "export-tag" in
     let* () = Block.indent env in
     let* () = open_export env in
-    let* _ =
-      E2e_assert.is_visible_l
-        (Util.get_by_text env "Export SQLite DB" true)
-    in
+    let* () = set_viewport_size (Env.page env) [%mel.obj {width = 390; height = 715}] in
+    let* _ = E2e_assert.is_visible_l
+        (Ls_locator.filter env "#ls-ex-backup" ~has_text:"Demo") in
+    let* _ = E2e_assert.is_visible_l (Pw.get_by_role env ~name:"Download ZIP" "button") in
+    let* (fits : bool) = Pw.eval_js env
+      {|(() => {
+        const view = document.querySelector('.ls-dialog-export-graph .export');
+        const rows = [...view.querySelectorAll('.ls-ex-list button')];
+        return view.scrollWidth === view.clientWidth && rows.length === 4 &&
+          rows.every(row => {
+            const [format, description] = row.querySelectorAll('.lui-text');
+            return description.getBoundingClientRect().top >= format.getBoundingClientRect().bottom;
+          });
+      })()|} in
+    Fest.equal fits true Fest.expect;
     let rec go = function
       | [] -> Js.Promise.resolve ()
-      | label :: rest ->
+      | (label, extension) :: rest ->
           let* dl = download env label in
+          Fest.equal (Filename.check_suffix (Playwright.download_suggested_filename dl) extension)
+            true Fest.expect;
           let* ok = nonempty_download dl in
           Fest.equal ok true Fest.expect;
           go rest
     in
     let* () =
-      go [ "Export SQLite DB"; "Export EDN file"
-         ; "Export as standard Markdown (no block properties)"
-         ; "Export debug transit file" ]
+      go [ "SQLite", ".sqlite"; "EDN", ".edn"; "Markdown", ".zip"; "Transit", ".transit" ]
     in
-    let* dl = download env ~timeout:60000. "Export both SQLite DB and assets" in
+    let* dl = download env ~timeout:60000. "Download ZIP" in
     let* ok = nonempty_download dl in
     Fest.equal ok true Fest.expect;
     let* path = Playwright.download_path dl in

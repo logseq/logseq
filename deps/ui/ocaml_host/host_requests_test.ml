@@ -14018,7 +14018,8 @@ let () = with_test_entry (fun () ->
       ((Unix.gettimeofday ()-.started)*.1000.) (Gc.allocated_bytes ()-.allocated);
     let ids=Lui_store.preorder store in
     let text label=List.find (fun id -> Lui_store.string_prop store id "text"=Some (I18n.t label)) ids in
-    let title=text "export/title" and action=text "export/sqlite-db"
+    let title=text "export/graph"
+    and action=List.find (fun id -> Lui_store.string_prop store id "text"=Some "SQLite") ids
     and description=text "export.backup/sqlite-desc" in
     let dialog=List.find (fun id -> Lui_store.kind store id="dialog") ids in
     let close=List.find (fun id -> Lui_store.string_prop store id "accessibility-label"=Some (I18n.t "ui/close")) ids in
@@ -14055,12 +14056,13 @@ let () = with_test_entry (fun () ->
                 expect ("Transfer text typography differs from the reference: "^context)
                   (abs_float (Lui_text.size (Text_engine.font_of store id)-.size)<0.01
                    && Text_engine.line_height_of store id=Some pitch))
-                [title,title_size,title_size*.1.5;action,16.,24.;description,14.,20.];
+                [title,18.,18.;action,14.,20.;description,13.,18.];
               List.iter (fun (id,token) ->
                 expect ("Transfer text loses its theme color: "^context)
                   (Hashtbl.find_opt inks id=Theme_vars.color_of token))
-                [title,"var(--lx-gray-12, var(--ls-title-text-color, hsl(var(--foreground))))";
-                 action,"var(--lx-accent-11)";description,"var(--ls-primary-text-color)"];
+                [title,"hsl(var(--foreground))";
+                 action,"var(--lx-gray-12, var(--ls-secondary-text-color))";
+                 description,"var(--lx-gray-11, var(--ls-primary-text-color))"];
               let card=Option.get (Lui_layout.rect layout dialog)
               and control=Option.get (Lui_layout.rect layout close) in
               expect ("Dialog close has a padded 32px target: "^context)
