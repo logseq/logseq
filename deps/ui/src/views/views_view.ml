@@ -613,7 +613,7 @@ let fetch_column_properties inst ~fresh ~on_error all_props f =
   | _ -> apply false []
 
 (* Fetch using the next configuration, then install it with the result. *)
-let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
+let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
     ?on_ready ?(resume = fun f -> f ()) ?(selecting=false) ?(reset_table_window=false)
     ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let gen = V.new_fetch inst in
@@ -659,6 +659,15 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           keys)
       keys
   in
+  let remaining_rows = ref [] in
+  (* Start before the first paint so the rest of the table is ready when it
+     scrolls into view. A mount refresh must not discard these rows. *)
+  let hydrate_remaining () =
+    if !remaining_rows <> [] then begin
+      let data = (V.get inst).V.data in
+      load_blocks ~merge:true ~fresh:(fun () -> (V.get inst).V.data == data)
+        inst !remaining_rows ignore
+    end in
   let commit_watch () = V.set_resource_watch inst !watch_keys !watch_all in
   let fresh () = V.fetch_fresh inst gen in
   let publish update collapse =
@@ -676,7 +685,8 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           collapse ~current:fresh;
           V.update inst update;
           kick_page_extras inst;
-          after ()
+          after ();
+          hydrate_remaining ()
     end
   in
   let finish update collapse =
@@ -811,6 +821,12 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
                                   && state.V.query_view = None && state.V.display_type = "table" ->
                    List.mem "block.temp/refs-count" query_idents
                | _ -> true in
+             let uuids = match visible_rows, data with
+               | Some limit, Wr.VFlat _
+                 when state.V.display_type = "table" && state.V.query_view = None ->
+                   remaining_rows := List.drop limit uuids;
+                   List.take limit uuids
+               | _ -> uuids in
              fetch_blocks ~merge:(row_offset > 0) ~metadata ~fresh ~on_error ~finally
                state ~list_row_uuids:row_uuids ~breadcrumb_uuids uuids blocks_loaded;
              let columns_loaded all_props ~asset_class props =
@@ -928,9 +944,9 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           apply (Db.snapshot_value snap key))
         [ Db.resource_view_data view_uuid ctx ]
 
-let load_query_results ?(built_in=false) ?(resume = fun f -> f ()) ?(after = fun () -> ()) inst configure =
+let load_query_results ?visible_rows ?(built_in=false) ?(resume = fun f -> f ()) ?(after = fun () -> ()) inst configure =
   let state = configure (V.get inst) in
-  if state.V.query_rows <> [] then load_view_data ~built_in ~resume ~configure ~after inst
+  if state.V.query_rows <> [] then load_view_data ?visible_rows ~built_in ~resume ~configure ~after inst
   else
     let gen = !(inst.V.data_gen) in
     let fresh () = V.fetch_fresh inst gen in
@@ -1279,24 +1295,24 @@ let query_source inst =
   let pending = !(inst.V.pending_query_source) in
   pending, Option.value pending ~default:(V.get inst).V.qsrc
 
-let run_query ?(configure = Fun.id) ?(after = fun () -> ()) inst =
+let run_query ?visible_rows ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let pending, source = query_source inst in
   Views_query.run ~source inst (fun results ->
-    load_query_results inst
+    load_query_results ?visible_rows inst
       ~after:(fun () ->
         if !(inst.V.pending_query_source) = pending then
           inst.V.pending_query_source := None;
         after ())
       (fun s -> results { (configure s) with V.qsrc = source }))
 
-let refresh ?(after = fun () -> ()) inst =
+let refresh ?visible_rows ?(after = fun () -> ()) inst =
   match inst.V.kind with
   | V.KQuery _ ->
       (* keep stale results visible during a refetch — only show the
          spinner when there is nothing rendered yet *)
       if (V.get inst).V.query_rows = [] then
         V.update inst (fun s -> { s with V.loading = true });
-      Views_query.refresh_block inst (fun () -> run_query ~after inst)
+      Views_query.refresh_block inst (fun () -> run_query ?visible_rows ~after inst)
   | _ ->
       V.update inst (fun s -> { s with V.loading = true });
       (match inst.V.kind with
@@ -2036,7 +2052,7 @@ let view ~kind ~owner = attached_view ~page_title:None ~kind ~owner
    instead of a spinner. Bounded — a query that cannot finish (worker
    error paths never invoke the refresh continuation) must not hold the
    page load hostage; it degrades to the old pop-in. *)
-let prime_query ?page_title ~sched block_uuid : unit Js.Promise.t =
+let prime_query ?page_title ?visible_rows ~sched block_uuid : unit Js.Promise.t =
   let kind = V.KQuery { block_uuid } in
   let owner = W.Uuid block_uuid in
   let inst, _ = query_inst ?page_title ~sched ~kind ~owner block_uuid in
@@ -2052,7 +2068,7 @@ let prime_query ?page_title ~sched block_uuid : unit Js.Promise.t =
         end
       in
       ignore (Ui_services.timers_timeout settle 800);
-      refresh ~after:settle inst)
+      refresh ?visible_rows ~after:settle inst)
 
 let cached_table block_uuid =
   Option.bind (Hashtbl.find_opt query_insts (Runtime.repo (), block_uuid, None)) (fun inst ->
@@ -2150,14 +2166,14 @@ let () =
            | _ -> ())
       | _ -> ()) live);
   Outliner_ops.prime_queries_hook :=
-    (fun uuids ->
+    (fun ?visible_rows uuids ->
       match uuids, !Runtime.app_scheduler with
       | [], _ | _, None -> Js.Promise.resolve ()
       | _, Some sched ->
           let open Promise_ext in
           let* _ =
             Js.Promise.all
-              (Array.of_list (List.map (fun u -> prime_query ~sched u) uuids))
+              (Array.of_list (List.map (fun u -> prime_query ?visible_rows ~sched u) uuids))
           in
           Js.Promise.resolve ());
   ignore (Runtime.on_sync (fun affected ->
