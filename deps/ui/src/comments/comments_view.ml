@@ -474,11 +474,8 @@ let comment_avatar (comment : Model.block) =
       image ~style_class:"ls-comment-avatar" ~width:22 ~height:22
         ~corner_radius:11 ~url ~alt:name []
   | _ ->
-      let background = Option.map Collaborators.uuid_color
-          (Option.bind author (fun a -> a.Model.author_uuid)) in
-      typography "0.625rem" 400
-        (avatar ~style_class:"ls-comment-avatar" ~width:22 ~height:22
-          ~corner_radius:11 ?background ~text:(Collaborators.initials name) ~label:name [])
+      Collaborators.user_avatar ~size:22
+        ?uuid:(Option.bind author (fun a -> a.Model.author_uuid)) name
 
 (* cljs comments-model/comment-time-label: same-day comments show the
    bare wall-clock time ("1:45 AM"), yesterday prefixes the translated

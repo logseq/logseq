@@ -87,18 +87,6 @@ let ghost_btn ~key label on_click =
     ~on_press:(fun _ -> on_click ())
     []
 
-(* cljs avatar.cljs uuid-color approximation *)
-let uuid_color uuid =
-  let h = ref 0 in
-  String.iter (fun c -> h := (!h * 31 + Char.code c) land 0xffffff) uuid;
-  Printf.sprintf "hsl(%d,60%%,70%%)" (!h mod 360)
-
-let initials name =
-  let s = String.trim name in
-  if s = "" then "U"
-  else if String.length s >= 2 then String.uppercase_ascii (String.sub s 0 2)
-  else String.uppercase_ascii s
-
 (* cljs deleted-by-avatar — w-4 h-4 chip from deleted-by-ref *)
 let deleted_by_avatar root : t =
   let user = Wire.get root "logseq.property/deleted-by-ref" in
@@ -117,19 +105,11 @@ let deleted_by_avatar root : t =
         Option.value (Wire.map_get_uuid u "block/uuid") ~default:name
     | None -> "anon"
   in
-  match user with
-  | Some u -> (
-      match Wire.map_get_string u "logseq.property.user/avatar" with
-      | Some src when String.trim src <> "" ->
-          image ~key:("rav-" ^ key) ~style_class:"ls-recycle-avatar"
-            ~width:16 ~height:16 ~url:src []
-      | _ ->
-          avatar ~key:("rav-" ^ key) ~width:16 ~height:16
-            ~background:(uuid_color key) ~text:(initials name)
-            ~label:name [])
-  | None ->
-      avatar ~key:("rav-" ^ key) ~width:16 ~height:16
-        ~background:(uuid_color key) ~text:(initials name) ~label:name []
+  match Option.bind user (fun u -> Wire.map_get_string u "logseq.property.user/avatar") with
+  | Some src when String.trim src <> "" ->
+      image ~key:("rav-" ^ key) ~style_class:"ls-recycle-avatar"
+        ~width:16 ~height:16 ~url:src []
+  | _ -> Collaborators.user_avatar ~key:("rav-" ^ key) ~uuid:key ~size:16 name
 
 let root_header ~restore ~delete_forever root : t =
   let uuid = uuid_of root

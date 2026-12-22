@@ -161,6 +161,20 @@ let mask_emails config =
 
 (* A non-interactive group owns the accessible label. Painting the initials
    as text avoids the native avatar's fixed white-on-solid fallback. *)
+let initials_badge ?key ?label ?data_attrs ?data_attrs_signal ~size ~uuid ?value ?value_signal () =
+  button_group ?key ?label ?data_attrs ?data_attrs_signal
+    ~width:size ~height:size ~corner_radius:(size / 2)
+    ~background:(uuid_color uuid) ~main:`center ~cross:`center
+    [ text ~font_size:(if size < 20 then "9px" else "11px") ~font_weight:400
+        ~line_height:"16px" ~text_alignment:`center ~max_width:size ~overflow:`hidden
+        ?value ?value_signal [] ]
+
+let user_avatar ?key ?uuid ?tooltip ~size name =
+  let data_attrs = ("role", "img") ::
+    (match tooltip with None -> [] | Some label -> ["data-tooltip", label]) in
+  initials_badge ?key ~label:name ~data_attrs ~size
+    ~uuid:(Option.value uuid ~default:name) ~value:(initials name) ()
+
 let avatar_of ms (usig : Model.rtc_user Signal.signal) : t =
   Lui_elements.scoped (fun ctx ->
     let user = Signal.get usig in
@@ -170,13 +184,10 @@ let avatar_of ms (usig : Model.rtc_user Signal.signal) : t =
       | Some email -> if mask_emails m.graph_config then Page_menu.mask_email email else email)
       ms usig in
     Ui_parts.string_prop Lui_protocol.AccessibilityLabel ~value_signal:email
-      (button_group ~key:user.ru_uuid ~width:20 ~height:20 ~corner_radius:10
-         ~background:(uuid_color user.ru_uuid) ~main:`center ~cross:`center
+      (initials_badge ~key:user.ru_uuid ~size:20 ~uuid:user.ru_uuid
          ~data_attrs:(reactive (fun label ->
            ["role", "img"; "data-tooltip", label; "style", "-webkit-app-region:no-drag"]) email)
-         [ text ~font_size:"11px" ~font_weight:400 ~line_height:"16px"
-             ~text_alignment:`center ~max_width:20 ~overflow:`hidden
-             ~value:(reactive (fun u -> initials u.Model.ru_name) usig) [] ]))
+         ~value:(reactive (fun u -> initials u.Model.ru_name) usig) ()))
 
 (* ---------- members panel (dialog body) ---------- *)
 
