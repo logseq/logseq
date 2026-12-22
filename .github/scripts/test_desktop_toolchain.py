@@ -1,3 +1,7 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
 from desktop_toolchain import CI, select_toolchain
@@ -22,6 +26,25 @@ def make_artifact(name=KEY, run_id=1, sha="sha", expired=False, **overrides):
             "workflow_run": {"id": run_id, "head_sha": sha}}
     data.update(overrides)
     return data
+
+
+class ArchiveToolchainTest(unittest.TestCase):
+    def test_save_updated_switch_after_restore(self):
+        script = Path(__file__).resolve().with_name("desktop-switch-archive.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, HOME=tmp, RUNNER_TEMP=tmp, RUNNER_OS="Linux")
+            files = [Path(tmp, ".opam/compiler"), Path(tmp, "_opam/package")]
+            for path in files:
+                path.parent.mkdir()
+            for version in ("original", "updated"):
+                for path in files:
+                    path.write_text(version)
+                subprocess.run(["bash", script, "save"], cwd=tmp, env=env, check=True)
+                for path in files:
+                    path.unlink()
+                subprocess.run(["bash", script, "restore"], cwd=tmp, env=env, check=True)
+                for path in files:
+                    self.assertEqual(path.read_text(), version)
 
 
 class SelectToolchainTest(unittest.TestCase):
