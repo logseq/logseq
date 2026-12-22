@@ -19,6 +19,7 @@
   "include": [
     "src/LSPlugin.quickjs.ts",
     "src/LSPlugin.quickjs-entry.ts",
+    "examples/intelligent-ui/main.ts",
     "../deps/ui/test/quickjs/*.ts"
   ]
 }

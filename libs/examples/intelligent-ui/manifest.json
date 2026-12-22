@@ -1,0 +1,8 @@
+{
+  "id": "intelligent-ui",
+  "name": "Intelligent UI",
+  "version": "0.1.0",
+  "main": "main.mjs",
+  "capabilities": ["editor-command", "graph-read", "db-query", "chatgpt"],
+  "renderers": [":intelligent-ui"]
+}
