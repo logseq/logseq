@@ -899,7 +899,8 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
       Outliner_ops.check_loader_result entities;
       if fresh () then resume (fun () -> ignore (load_rows entities |> Db.catch_quiet ~on_error));
       Js.Promise.resolve ()) |> Db.catch_quiet ~on_error)
-  end else if Ui_services.env_publishing () && view_uuid = "" then
+  end else if view_uuid = "" && (Ui_services.env_publishing ()
+      || (inst.V.kind = V.KLinkedRefs && Option.is_some on_ready)) then
     let repo = Db.repo () in
     let owner_ref = match inst.V.owner with
       | W.String name -> W.Array [ W.kw "block/name"; W.String name ]
@@ -1472,7 +1473,7 @@ let move_view inst uuid to_index =
 let empty_linked_refs s =
   {s with V.loading=false; items_count=0; data=Wr.VGroupedList []; view_error=None}
 
-let ensure_default_view ?on_ready inst =
+let ensure_default_view ?on_ready ?(defer_creation=false) inst =
   let gen = !(inst.V.data_gen) in
   let current () = V.fetch_fresh inst gen in
   let settle f =
@@ -1488,6 +1489,10 @@ let ensure_default_view ?on_ready inst =
   let load () =
     match on_ready with
     | Some ready -> load_view_data ~on_ready:ready inst
+    | None when inst.V.kind = V.KLinkedRefs && not (V.get inst).V.loading ->
+        (* Keep prepared rows visible as the persisted view takes over. *)
+        Views_head.load_ref_filters inst;
+        load_view_data inst
     | None -> refresh inst
   in
   let select v =
@@ -1528,6 +1533,11 @@ let ensure_default_view ?on_ready inst =
               Db.snapshots ~on_error [Db.res key] ~f:(fun snap ->
                 if current () then
                   match Db.snapshot_value snap key with
+                  | Some (W.Int count) when count > 0 && defer_creation ->
+                      (* Match the default list created by insert_view_block without
+                         writing a view for every date in the preload window. *)
+                      load_view_data ?on_ready inst ~configure:(fun s ->
+                        {s with V.display_type="list"; group_by=Some "block/page"; sorting=V.default_sorting})
                   | Some (W.Int count) when count > 0 -> create ()
                   | Some (W.Int 0) ->
                       Db.Journal_refs.remember cache ouuid Empty_catalog_and_no_refs;
@@ -1981,7 +1991,8 @@ type prepared =
   ; collapse : current:(unit -> bool) -> unit
   }
 
-let prepare ~current ~kind ~owner =
+let prepare ~route ~current ~kind ~owner =
+  let defer_creation = kind = V.KLinkedRefs && on_journals route && not (Ui_services.env_publishing ()) in
   let revision = !view_data_revision in
   let inst = V.make_with_state ~staging_current:current ~sched:(Signal.scheduler ())
       ~kind ~owner ~feature:(feature_of_kind kind) (V.empty_vstate ()) in
@@ -1990,12 +2001,13 @@ let prepare ~current ~kind ~owner =
     let ready (state, collapse) =
       if current () && not !settled then begin
         settled := true;
-        resolve { kind; owner; state; collapse; revision; create_on_mount = false } [@u]
+        let create_on_mount = defer_creation && state.V.view_uuid = "" && state.V.items_count > 0 in
+        resolve { kind; owner; state; collapse; revision; create_on_mount } [@u]
       end
     in
     load_views inst
       ~on_error:(fun () -> ready (V.get inst, fun ~current:_ -> ()))
-      ~on_done:(fun () -> ensure_default_view ~on_ready:ready inst))
+      ~on_done:(fun () -> ensure_default_view ~defer_creation ~on_ready:ready inst))
 
 (* One handoff from the router to the destination's mounted view. *)
 let route_views = ref None
@@ -2080,6 +2092,8 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
                       (Signal.subscribe settled (fun ready ->
                         if ready && Runtime.repo () = repo then refresh inst)))
                 | _ -> if not (take_primed inst) then refresh inst)
+           | V.KLinkedRefs, Some {create_on_mount=true; _} ->
+               load_views inst ~on_done:(fun () -> ensure_default_view inst)
            | V.KLinkedRefs, Some prepared when prepared.state.V.view_uuid <> "" ->
                Views_head.load_ref_filters inst;
                kick_page_extras inst

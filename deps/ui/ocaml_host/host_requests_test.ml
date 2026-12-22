@@ -6771,7 +6771,10 @@ let () = with_test_entry (fun () ->
     {block with block_db_collapsable = i = 98})} in
   let projection = P.create ~expanded:(fun ~scope:_ _ -> true)
       ~children_of:Editor_state.children_of
-      [{P.section_key="journal"; repository=Some "test"; scope="main"; page; is_last=true}] in
+      [{P.section_key="journal"; repository=Some "test"; scope="main"; page; is_last=false};
+       {P.section_key="next"; repository=Some "test"; scope="main"; is_last=true;
+        page={summary with page_uuid=Some "next"; page_blocks=List.init 32 (fun i ->
+          Model.empty_block ~uuid:("next-" ^ string_of_int i) ~title:"Next" ~is_page:false)}}] in
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
     (fun ctx _ _ ->
       Lazy_children.window_rows ~can_preview_journal:Flat_outliner.can_preview_journal
@@ -6781,7 +6784,7 @@ let () = with_test_entry (fun () ->
         ~on_window_target:(fun _ _ -> ()) ~on_end:ignore
         ~mount:(fun ~measured:_ row ->
           let value = match Signal.get row with
-            | P.Footer _ -> "Linked references"
+            | P.Footer section when section.section_key = "journal" -> "Linked references"
             | P.Block {block; _} when block.block_db_collapsable -> "Expanded properties"
             | _ -> "Line" in
           Lui_elements.text ~value [])
@@ -6792,10 +6795,19 @@ let () = with_test_entry (fun () ->
     let painted text = List.exists (fun id -> Lui_store.string_prop store id "text" = Some text)
         (Lui_store.preorder store) in
     check "The last journal rows start offscreen" (not (painted "Expanded properties"));
-    Lazy_children.update_windows ~fast:true ~height:420. ~pinned:(fun _ -> false)
-      ~rect_of:(fun id -> if id = root then Some (-2900., 600., 3264.) else None)
-      ~reveal:ignore ();
-    ignore (Lui_app.flush app);
+    let jump offset =
+      Lazy_children.update_windows ~fast:true ~height:420. ~pinned:(fun _ -> false)
+        ~rect_of:(fun id -> if id = root then Some (-.offset, 600., 4352.) else None)
+        ~reveal:ignore ();
+      ignore (Lui_app.flush app)
+    in
+    jump 3270.;
+    check "A cold footer above the landing cannot displace the next date"
+      (not (painted "Linked references"));
+    jump 3260.;
+    check "Reversing into the footer immediately paints its references"
+      (painted "Linked references");
+    jump 2900.;
     check "A fling paints complete journal properties and references alongside plain previews"
       (painted "Preview" && painted "Expanded properties" && painted "Linked references")))
 

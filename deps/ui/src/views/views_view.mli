@@ -60,7 +60,7 @@ type prepared = {
   collapse : current:(unit -> bool) -> unit;
 }
 val prepare :
-  current:(unit -> bool) ->
+  route:Model.route -> current:(unit -> bool) ->
   kind:V.inst_kind -> owner:V.W.t -> prepared Js.Promise.t
 val publish_prepared :
   repo:string -> route:Model.route -> prepared list -> unit
@@ -80,7 +80,9 @@ val query_insts : (string * string * string option, V.inst) Hashtbl.t
 val query_caret_ops : float -> Lui_paint_ops.operation list
 val refresh : ?visible_rows:int -> ?after:(unit -> unit) -> V.inst -> unit
 val load_more_rows : V.inst -> unit
-val ensure_default_view : ?on_ready:(V.vstate * (current:(unit -> bool) -> unit) -> unit) -> V.inst -> unit
+val ensure_default_view :
+  ?on_ready:(V.vstate * (current:(unit -> bool) -> unit) -> unit) ->
+  ?defer_creation:bool -> V.inst -> unit
 val rename_editor_box : V.inst -> Wr.view_ent -> Lui_elements.t
 val live : (int, V.inst) Hashtbl.t
 val install_ops : unit -> unit

@@ -2941,7 +2941,7 @@ let test_journal_reference_remount () =
   Runtime.read_model := (fun () ->
     { Model.initial with repo = Some repo; route = Model.Journals });
   let owner = W.Uuid sdk_page_u and kind = Views_state.KLinkedRefs in
-  let calls = ref [] in
+  let calls = ref [] and lookups = ref 0 and areas = ref [] in
   ignore (Fake_worker.install (fun method_ args ->
     calls := method_ :: !calls;
     match method_, args with
@@ -2950,17 +2950,28 @@ let test_journal_reference_remount () =
         W.Map [W.kw "slots", W.Map (List.map (fun key ->
           let value = match W.elems key with
             | W.Keyword "views" :: _ -> W.Array []
-            | [W.Keyword "block-ref-count"; _] -> W.Int 0
+            | [W.Keyword "block-ref-count"; W.Uuid uuid] -> W.Int (if uuid = sdk_u1 then 1 else 0)
+            | [W.Keyword "page-identity"; W.String "$$$views"] -> incr lookups; W.Nil
             | _ -> W.Nil in
           W.Array [W.kw "resource"; key], W.Map [W.kw "value", value])
           (W.elems resources))]
+    | "thread-api/get-block-property-areas", [_; W.Array requests] ->
+        areas := List.filter_map (fun request -> W.get request "id") requests;
+        Fake_worker.empty_property_areas
+    | "thread-api/pull", _ -> W.Map [W.kw "db/id", W.Int 42]
+    | "thread-api/get-view-data", [_; W.Nil; ctx] ->
+        check "Unpersisted references use the default page grouping"
+          (W.get ctx "view-for-id" = Some (W.Int 42)
+           && W.get ctx "group-by-property-ident" = Some (W.kw "block/page"));
+        W.Map [W.kw "count", W.Int 1; W.kw "rows", W.Array [W.Uuid row_uuid_1]]
+    | "thread-api/get-blocks", _ -> blocks_response (List.nth_opt args 1)
     | _ -> W.Nil));
   let mount owner =
     S.mount ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
       ~initial:() ~reducer:(fun () () -> ())
       ~view:(fun _ _ _ -> Views_view.route_view ~virtualize:false ~kind ~owner) () in
   let operation =
-    let* prepared = Views_view.prepare ~current:(fun () -> true) ~kind ~owner in
+    let* prepared = Views_view.prepare ~route:Model.Journals ~current:(fun () -> true) ~kind ~owner in
     check "empty journal references need no empty block fetch"
       (!calls = ["thread-api/get-render-snapshots"; "thread-api/get-render-snapshots"]);
     calls := [];
@@ -2970,6 +2981,22 @@ let test_journal_reference_remount () =
     ignore (Lui_app.dispose session.S.app);
     let module Refs = Views_db.Journal_refs in
     let publish views = Views_view.publish_prepared ~repo ~route:Model.Journals views in
+    let block uuid = Model.empty_block ~uuid ~title:"" ~is_page:false in
+    let rich = {(block sdk_u1) with block_db_collapsable=true} in
+    let embed = {(block sdk_page_u) with block_link=Some 42; block_embed_children=[rich]} in
+    let* () = Properties_state.prime_tree_areas ~current:(fun () -> true) [embed] in
+    check "Embedded journal children are primed before they first appear"
+      (!areas = [W.Uuid sdk_u1]);
+    let linked = W.Uuid sdk_u1 in
+    let* unsaved = Views_view.prepare ~route:Model.Journals ~current:(fun () -> true) ~owner:linked ~kind in
+    check "A journal prepares backlinks without starting default view creation"
+      (!lookups = 0 && unsaved.create_on_mount && unsaved.state.items_count = 1
+       && not unsaved.state.loading);
+    publish [unsaved];
+    let mounted = mount linked in
+    let* () = (edit_flow_host ()).wait_ms 0 in
+    check "Only mounting a journal starts default view creation" (!lookups = 1);
+    ignore (Lui_app.dispose mounted.S.app);
     let first = {prepared with owner = W.Uuid "previous-day"} in
     publish [first];
     publish [prepared];
