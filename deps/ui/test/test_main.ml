@@ -22,6 +22,41 @@ let () =
 
 let () = Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files
 
+(* Consume the native benchmark's Transit rows through the palette's actual
+   visibility and grouping logic. Only selectable node UUIDs are scored. *)
+let () =
+  if [%mel.raw "process.argv.includes('--search-baseline')"] then begin
+    let module C = Cmdk_state in
+    C.services_ref := Some (Cmdk_host.services ());
+    let input : string = [%mel.raw "require('node:fs').readFileSync(0, 'utf8')"] in
+    let replay line =
+      match String.split_on_char '\t' line with
+      | [key; q; scope; backend; payload] ->
+          let result = Transit.of_string payload in
+          let source_rows =
+            Option.get (Wire.get result "items") |> Wire.elems |> List.filter (C.keep_cmdk_row q)
+          in
+          let total = Option.get (Wire.map_get_int result "matched-count") in
+          let items = List.mapi (fun i row -> C.item_of_row row i) source_rows in
+          let filter = if scope = "" then None else Some C.G_current_page in
+          let view = { C.initial_view with input = q; open_ = true; filter } in
+          let groups = C.group_order ~source_rows view q items total in
+          let visible =
+            C.flat_items { view with groups } |> Array.to_list
+            |> List.filter_map (fun (item : C.item) ->
+                match item.act with
+                | C.Open_page id | C.Open_block id -> Some id
+                | _ -> None)
+          in
+          String.concat "\t" [key; backend; String.concat "," visible]
+      | _ -> failwith "invalid search baseline input"
+    in
+    let write : string -> unit = [%mel.raw "s => require('node:fs').writeFileSync(1, s)"] in
+    String.split_on_char '\n' input |> List.filter ((<>) "") |> List.map replay
+    |> String.concat "\n" |> write;
+    [%mel.raw "process.exit(0)"]
+  end
+
 let () =
   let text = {js|中😀|js} in
   let escaped = {|"\u4e2d\ud83d\ude00"|} in
@@ -2174,6 +2209,7 @@ let test_cmdk_enter_pending ~finish =
   let scheduler = Signal.scheduler () in
   let base = Cmdk_host.services () in
   let timers = ref [] and created = ref [] in
+  let files, release_files, _ = Ui_task.pending () in
   let hit_search, release_hit, _ = Ui_task.pending () in
   let create_search, _, _ = Ui_task.pending () in
   let row uuid title =
@@ -2201,6 +2237,7 @@ let test_cmdk_enter_pending ~finish =
     ; invoke =
         (fun name args ->
           match name, args with
+          | "thread-api/q", _ -> files
           | "thread-api/search-blocks", [_; Wire.String "needle"; _] -> hit_search
           | "thread-api/search-blocks", [_; Wire.String "brand new"; _] -> create_search
           | "thread-api/search-blocks", [_; Wire.String _; _] ->
@@ -2227,7 +2264,18 @@ let test_cmdk_enter_pending ~finish =
   cancel_pending "Dismissing a filter cancels deferred Enter" (fun s -> ignore (C.clear_or_close s));
   cancel_pending "Hovering Create cannot redirect an earlier Enter" (fun s -> C.set_hl s 0 true);
   C.set st { C.initial_view with open_ = true };
+  let repo = ref "first" in
+  let stale = C.make ~register:false scheduler { services with repo = (fun () -> Some !repo) } in
+  C.set stale { C.initial_view with open_ = true; input = "needle" };
+  C.refresh stale;
+  repo := "second";
+  C.on_composition st true;
+  C.on_input st {js|针|js};
+  C.run_highlighted st;
+  check "IME composition cannot queue an open or create"
+    (!created = [] && !(st.pending_enter) = None && (C.get st).open_);
   C.on_input st "needle";
+  C.on_composition st false;
   C.run_highlighted st;
   check "Fast Enter is held instead of creating while search is pending"
     (!created = [] && !(st.C.pending_enter) <> None && (C.get st).open_);
@@ -2237,6 +2285,12 @@ let test_cmdk_enter_pending ~finish =
        [ "items", Wire.Array [ row "page-hit" "Needle" ]
        ; "matched-count", Wire.Int 1 ]);
   ignore (Ui_services.timers_timeout (fun () ->
+      release_files (Wire.Array [ Wire.String "needle.pdf" ]);
+      ignore (Ui_services.timers_timeout (fun () ->
+      check "A graph switch discards the old graph's pending rows"
+        (not (Array.exists (fun (it : C.item) -> it.act = C.Open_page "page-hit")
+                (C.flat_items (C.get stale))));
+      C.close stale;
       check "Fast Enter opens the arriving match"
         (!created = [] && not (C.get st).open_
          && Str_util.contains (Ui_services.nav_hash ()) "page/page-hit");
@@ -2253,7 +2307,7 @@ let test_cmdk_enter_pending ~finish =
       C.services_ref := previous_services;
       Ui_services.nav_set_hash previous_hash;
       Signal.stabilize scheduler;
-      finish ()) 0)
+      finish ()) 0)) 0)
 
 let test_cmdk_empty_page_url ~finish =
   let module C = Cmdk_state in
