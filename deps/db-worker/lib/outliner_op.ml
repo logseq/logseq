@@ -787,7 +787,7 @@ let apply_op ?(orphan_cleanup = Outliner_core.Immediate) ?(prepared = false)
       None
   | "upsert-closed-value", [ property_id; opts ] ->
       let opts_map = match opts with Wire.Map _ -> opts | _ -> Cljs_map.empty_map in
-      Outliner_property.upsert_closed_value conn
+      Outliner_property.upsert_closed_value ?icon:(Cljs_map.get opts_map "icon") conn
         (Option.value (kw_value property_id) ~default:"")
         ~id:(Option.bind (Cljs_map.get opts_map "id") uuid_of_wire)
         ~value:(Option.value (Cljs_map.get opts_map "value") ~default:Wire.Nil)

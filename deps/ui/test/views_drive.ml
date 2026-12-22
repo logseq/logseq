@@ -757,9 +757,12 @@ let plain_text_queries (h : (_, _) Shared_scenarios_views.host) ~finish =
           let has_class name = List.exists (fun node -> Shared_scenarios_views.has_tok node name) nodes in
           check "Plain-text query builder keeps the Filter control"
             (List.exists (fun node -> node.M.kind="button"
-              && M.string_prop node "accessibility-label"=Some (I18n.t "view.filter/filter")) nodes);
-          check "Plain-text query builder displays the full search clause"
-            (source="" || has_text (I18n.builder_search source));
+              && M.string_prop node "accessibility-label"=Some (I18n.t "query.builder/filter")) nodes);
+          check "Plain-text filters show the complete value with a localized search label"
+            (source="" || List.exists (fun node ->
+              Shared_scenarios_views.has_tok node "query-clause"
+              && M.string_prop node "text"=Some source
+              && M.string_prop node "accessibility-label"=Some (I18n.builder_search source)) nodes);
           check "Query resource receives quoted full-text source, not a bare symbol"
             (if source="" then !specs=[] else List.exists (fun spec ->
               W.get spec "query"=Some (W.String (Edn.to_string (W.String source)))) !specs);

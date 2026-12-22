@@ -17,6 +17,8 @@ include State_cell.Make (struct
 end)
 
 let standalone = ref false
+let try_lock_editor : (unit -> (unit -> unit) option) option ref = ref None
+let on_close : (unit -> unit) option ref = ref None
 let ensure ctx = mount ctx !latest
 
 let value () = !latest

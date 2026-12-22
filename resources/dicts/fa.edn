@@ -1513,8 +1513,6 @@
  :settings.advanced/auto-updater "به‌روزرسانی خودکار"
  :settings.advanced/developer-mode "حالت توسعه‌دهنده"
  :settings.advanced/developer-mode-desc "حالت توسعه‌دهنده به مشارکت‌کنندگان و توسعه‌دهندگان افزونه‌ها امکان می‌دهد تا به شکل مؤثرتری بتوانند یکپارچگی کارشان با لاگ‌سیک را به آزمون بگذارند."
- :settings.advanced/disable-sentry "غیرفعال‌سازی Sentry"
- :settings.advanced/disable-sentry-desc "غیرفعال‌سازی گزارش خرابی"
  :settings.advanced/network-proxy "پروکسی شبکه"
  :settings.advanced/server-url-warning "توکن‌های احراز هویت Logseq شما به این سرور ارسال می‌شوند، پس فقط از URL قابل اعتماد استفاده کنید."
 

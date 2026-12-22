@@ -179,7 +179,7 @@ let rename_current_page fixture driver new_name =
 let delete_current_page fixture =
   let* () = click_identifier fixture "toolbar-dots-btn" in
   let* () = click_menu_item fixture "Delete page" in
-  click_button fixture "Confirm"
+  click_button fixture "Delete page"
 
 let assert_page_absent fixture title =
   let* () = click_identifier fixture "search-button" in

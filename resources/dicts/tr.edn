@@ -1643,8 +1643,6 @@
  :settings.advanced/auto-updater "Otomatik güncelleme"
  :settings.advanced/developer-mode "Geliştirici modu"
  :settings.advanced/developer-mode-desc "Geliştirici modu, katkıda bulunanların ve eklenti geliştiricilerinin Logseq ile entegrasyonlarını daha verimli bir şekilde test etmelerine yardımcı olur."
- :settings.advanced/disable-sentry "Kullanım verilerini ve tanılamayı Logseq'e gönderin"
- :settings.advanced/disable-sentry-desc "Logseq asla yerel graf veritabanınızı toplamayacak veya verilerinizi satmayacaktır."
  :settings.advanced/network-proxy "Ağ ara sunucusu"
  :settings.advanced/server-url-warning "Logseq kimlik doğrulama belirteçleriniz bu sunucuya gönderileceğinden yalnızca güvenilir bir URL kullanın."
 

@@ -438,38 +438,165 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
 
 (* ---------- header workspace tabs ---------- *)
 
-(* workspace drag state lives at module level, not in per-render closures:
-   every live reorder commits a model write that re-renders the strip, and
-   a closure-born ref would reset mid-drag and kill the gesture. One drag
-   at a time is the reality of a single pointer. *)
-type ws_drag_state = {
-  mutable wd_origin : (float * float) option;
-  mutable wd_dragged : bool;
-  mutable wd_ws : int;
-  mutable wd_slots : (float * float * float * float) array option;
-  mutable wd_measuring : bool;
-  mutable wd_latest_x : float;
-  mutable wd_last_before : int;
+let tab_gap = 2
+
+type tab_window = {
+  first : int;
+  visible : L.workspace list;
+  limit : int;
+  show_more : bool;
+  show_new : bool;
 }
 
-let the_ws_drag = {
-  wd_origin = None; wd_dragged = false; wd_ws = 0; wd_slots = None;
-  wd_measuring = false; wd_latest_x = 0.; wd_last_before = min_int;
+type tab_drag = {
+  scope : Signal.scope;
+  workspace : L.id;
+  source : int;
+  window : tab_window;
+  viewport_width : float;
+  origin : float;
+  mutable x : float;
+  mutable slots : (float * float * float * float) array option;
 }
+
+type tab_preview = {
+  from_index : int;
+  to_index : int;
+  offset : float;
+  shift : float;
+}
+
+(* Use the leading edge, so grabbing near either end gives the same
+   crossing point. Only the final drop changes the workspace layout. *)
+let tab_preview drag slots =
+  let left, _, width, _ = slots.(drag.source) in
+  let first, _, _, _ = slots.(0) in
+  let last, _, last_width, _ = slots.(Array.length slots - 1) in
+  let offset = Float.max (first -. left)
+      (Float.min (last +. last_width -. left -. width) (drag.x -. drag.origin)) in
+  let target = ref drag.source in
+  Array.iteri (fun i (start, _, w, _) ->
+    let mid = start +. w /. 2. in
+    if i < drag.source && left +. offset < mid then target := min !target i
+    else if i > drag.source && left +. width +. offset > mid then target := i)
+    slots;
+  { from_index = drag.source; to_index = !target; offset; shift = width +. float tab_gap }
+
+let tab_offset index = function
+  | Some p when index = p.from_index -> p.offset
+  | Some p when p.from_index < index && index <= p.to_index -> -.p.shift
+  | Some p when p.to_index <= index && index < p.from_index -> p.shift
+  | _ -> 0.
+
+type tab_gestures = {
+  preview : tab_preview option Signal.signal;
+  width : int option Signal.signal;
+  measure : frame -> unit;
+  start : L.id -> int -> tab_window -> float -> unit;
+  move : L.id -> float -> unit;
+  drop : L.id -> float -> unit;
+  check_window : tab_window -> unit;
+  cancel : unit -> unit;
+}
+
+(* Keep the gesture on the strip. Activating an inactive workspace can
+   replace its tab's render scope while the pointer is still down. *)
+let tab_gestures context st =
+  let drag = ref None in
+  let preview = Signal.state context.Lui_ui.ui_scheduler None in
+  let width = Signal.state context.ui_scheduler None in
+  let measured = ref None in
+  let publish_width () =
+    if !measured <> Signal.get_state width then Signal.set width !measured in
+  let cancel () =
+    Option.iter (fun d -> Signal.dispose_scope d.scope) !drag;
+    drag := None;
+    Signal.set preview None;
+    publish_width () in
+  (* Activation can hide a toolbar button. Keep the measured slots stable
+     until release unless the window itself resizes. Ignore pre-mount frames. *)
+  let measure (frame : frame) =
+    if frame.width > 0. then begin
+      measured := Some (int_of_float frame.width);
+      match !drag with
+      | Some d when d.viewport_width <> Ui_services.dom_viewport_width () -> cancel ()
+      | Some _ -> ()
+      | None -> publish_width ()
+    end in
+  let check_window window =
+    let same_tab (a : L.workspace) (b : L.workspace) = a.ws_id = b.ws_id in
+    match !drag with
+    | Some d when d.window.first <> window.first
+               || not (List.equal same_tab d.window.visible window.visible) -> cancel ()
+    | _ -> () in
+  let show d slots = Signal.set preview (Some (tab_preview d slots)) in
+  let start workspace source (window : tab_window) origin =
+    if Option.is_some !drag then cancel ();
+    let scope = Signal.child_scope "tab-drag" context.ui_scope in
+    let d = { scope; workspace; source; window; origin; x = origin; slots = None;
+              viewport_width = Ui_services.dom_viewport_width () } in
+    drag := Some d;
+    let measure (w : L.workspace) =
+      Ui_services.dom_measure_rect (Printf.sprintf "ws-%d" w.ws_id) in
+    Ui_effect.task ~scope (Ui_task.all (Array.of_list (List.map measure window.visible)))
+      ~ok:(fun slots ->
+        d.slots <- Some slots;
+        if d.x <> d.origin then show d slots)
+      ~error:(fun _ -> cancel ()) in
+  let move workspace x =
+    match !drag with
+    | Some d when d.workspace = workspace ->
+        d.x <- x;
+        Option.iter (show d) d.slots
+    | _ -> () in
+  let drop workspace x =
+    match !drag with
+    | Some d when d.workspace = workspace ->
+        d.x <- x;
+        cancel ();
+        Option.iter (fun slots ->
+          let p = tab_preview d slots in
+          if p.from_index <> p.to_index then begin
+            let layout = Runtime.signal_get st.Layout_state.layout in
+            let others = List.filter (fun (w : L.workspace) -> w.ws_id <> workspace)
+                layout.L.workspaces in
+            let before = match List.nth_opt others (d.window.first + p.to_index) with
+              | Some tab -> tab.ws_id | None -> -1 in
+            Layout_state.reorder_workspace st workspace before
+          end) d.slots
+    | _ -> () in
+  { preview = Signal.value preview; width = Signal.value width; measure;
+    start; move; drop; check_window; cancel }
+
+let tab_motion index motion tab =
+  let lifted = function
+    | Some p when p.from_index = index -> 1
+    | _ -> 0 in
+  (* Web animates relative offsets via CSS. Native includes those offsets
+     in layout transitions, so the grabbed tab must opt out there. *)
+  let css = Ui_services.env_css_animations () in
+  let transition = function
+    | _ when Ui_services.env_reduced_motion () -> "left 0ms"
+    | None -> "layout 300ms ease-in-out"
+    | Some p when p.from_index = index -> if css then "layout 130ms ease-out" else "left 0ms"
+    | Some _ -> if css then "left 130ms ease-out" else "layout 130ms ease-out" in
+  let tab = Ui_parts.int_prop Lui_protocol.ZIndex ~value:(reactive lifted motion) tab in
+  let tab = Ui_parts.float_prop Lui_protocol.InsetLeft
+      ~value:(reactive (tab_offset index) motion) tab in
+  Ui_parts.string_prop Lui_protocol.Transition ~value:(reactive transition motion) tab
 
 let hover_opacity context hover =
   let target over = if over then 1. else 0. in
   if Ui_services.env_css_animations () then Logseq_el.own context (Signal.map target hover)
   else Ui_effect.transition_progress context ~duration_ms:140 ~target hover
 
-(* The drag surface switches workspaces on press and reorders them
-   against the positions measured when the drag started. *)
 let workspace_title (w : L.workspace) =
   match L.leaves w.root with
   | l :: _ -> payload_title (Pane_items.find_item l.leaf_id) l.payload
   | [] -> {js|…|js}
 
-let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~visible ~limit =
+let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
+    ~window ~gestures index =
   let key = Printf.sprintf "ws-%d" w.ws_id in
   let title = workspace_title w in
   Lui_elements.scoped (fun context ->
@@ -493,53 +620,6 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~vi
           (box ~key:"hover" ~inert:true ~corner_radius:13 ~background:surface
              ~opacity:(reactive Fun.id opacity) ~transition:"opacity 140ms ease-out" [])
     in
-    let rec live_reorder () =
-      let x = the_ws_drag.wd_latest_x in
-      let commit slots =
-        (* positional insertion index from the frozen drag-start slots:
-           how many slot midpoints sit left of the cursor. Comparing an
-           index instead of a workspace identity keeps multi-position
-           drags consistent as the arrangement reshuffles underneath *)
-        let insert_at = ref 0 in
-        Array.iter (fun (tleft, _, twidth, _) ->
-          if x >= tleft +. twidth /. 2. then incr insert_at) slots;
-        let layout = Runtime.signal_get st.Layout_state.layout in
-        let others = List.filter (fun (ow : L.workspace) -> ow.ws_id <> w.ws_id) layout.L.workspaces in
-        let before_id =
-          if first + !insert_at >= List.length others then -1
-          else (List.nth others (first + !insert_at)).L.ws_id
-        in
-        if before_id <> the_ws_drag.wd_last_before then begin
-          the_ws_drag.wd_last_before <- before_id;
-          Layout_state.reorder_workspace st w.ws_id before_id
-        end
-      in
-      match the_ws_drag.wd_slots with
-      | Some slots -> commit slots
-      | None when not the_ws_drag.wd_measuring ->
-        (* slots are the OTHER tabs' drag-start positions: the insertion
-           index counted over their midpoints maps directly onto the
-           arrangement with the dragged tab removed. One measurement per
-           drag: extra move events only refresh wd_latest_x, and the
-           completion commits that latest position *)
-        the_ws_drag.wd_measuring <- true;
-        let others0 = List.filter (fun (ow : L.workspace) -> ow.ws_id <> w.ws_id) visible in
-        let tasks =
-          List.map (fun (ow : L.workspace) ->
-            Ui_services.dom_measure_rect (Printf.sprintf "ws-%d" ow.ws_id)) others0
-        in
-        Ui_effect.task ~scope:context.Lui_ui.ui_scope
-          (Ui_task.all (Array.of_list tasks))
-          ~ok:(fun slots ->
-            the_ws_drag.wd_measuring <- false;
-            if the_ws_drag.wd_ws = w.ws_id then begin
-              the_ws_drag.wd_slots <- Some slots;
-              the_ws_drag.wd_last_before <- w.ws_id;
-              live_reorder ()
-            end)
-          ~error:(fun _ -> the_ws_drag.wd_measuring <- false)
-      | None -> ()
-    in
     Ui_components.with_props
       [ Ui_components.Prop.overflow `hidden
       ; Ui_components.Prop.position `relative ]
@@ -547,9 +627,8 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~vi
          ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:13
          ~border_width:1
          ~border_color:"hsl(var(--foreground) / 0.09)"
-         ~max_width:limit ~shrink:0. ~min_width:48
+         ~max_width:window.limit ~shrink:0. ~min_width:48
          ~data_attrs:["data-tooltip", title; "data-workspace-id", string_of_int w.ws_id]
-         ~transition:"layout 300ms ease-in-out"
          ~background:(if active then surface else "transparent")
          ~on_pointer_enter:(fun _ -> Signal.set hovered_tab (Some w.ws_id))
          ~on_pointer_leave:(fun _ ->
@@ -567,31 +646,12 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~vi
                  (* activation on down is the Rex feel: a background tab
                     springs forward immediately and the drag can continue *)
                  if not active then Layout_state.switch_workspace st w.ws_id;
-                 the_ws_drag.wd_ws <- w.ws_id;
-                 the_ws_drag.wd_dragged <- false;
-                 the_ws_drag.wd_slots <- None;
-                 the_ws_drag.wd_measuring <- false;
-                 the_ws_drag.wd_latest_x <- d.x;
-                 the_ws_drag.wd_last_before <- min_int;
-                 the_ws_drag.wd_origin <- Some (d.x, d.y)
+                 gestures.start w.ws_id index window d.x
                end)
-             ~on_pointer_move:(fun (d : pointer_detail) ->
-               if the_ws_drag.wd_ws = w.ws_id then begin
-                 (match the_ws_drag.wd_origin with
-                  | Some (ox, oy) when Float.abs (d.x -. ox) +. Float.abs (d.y -. oy) >= 6. ->
-                      the_ws_drag.wd_dragged <- true
-                  | _ -> ());
-                 the_ws_drag.wd_latest_x <- d.x;
-                 if the_ws_drag.wd_dragged then live_reorder ()
-               end)
+             ~on_pointer_move:(fun (d : pointer_detail) -> gestures.move w.ws_id d.x)
              ~on_pointer_up:(fun (d : pointer_detail) ->
-               if d.button = 0 then begin
-                 the_ws_drag.wd_origin <- None;
-                 the_ws_drag.wd_ws <- 0
-               end)
-             ~on_pointer_cancel:(fun _ ->
-               the_ws_drag.wd_origin <- None;
-               the_ws_drag.wd_ws <- 0)
+               if d.button = 0 then gestures.drop w.ws_id d.x)
+             ~on_pointer_cancel:(fun _ -> gestures.cancel ())
              [ text ~key:"t" ~value:(truncate_title title)
                  ~font_size:"0.75rem" ~line_height:"1.125rem" ~white_space:`nowrap
                  ~truncate:true ~min_width:0 ~text_overflow:`ellipsis
@@ -625,7 +685,8 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab ~first ~vi
                        ~main:`center ~cross:`center ~corner_radius:8
                        ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id)
                        [ icon ~key:"wxi" ~name:(`app "x") ~point_size:13
-                           ~foreground:"hsl(var(--muted-foreground))" [] ]) ])) ]))
+                           ~foreground:"hsl(var(--muted-foreground))" [] ]) ])) ])
+    |> tab_motion index gestures.preview)
 
 let workspace_menu st layout dismiss =
   let row_height = 32 in
@@ -644,17 +705,8 @@ let workspace_menu st layout dismiss =
        [ scroll ~orientation:`vertical ~max_height:(11 * row_height)
            [ column (List.map item layout.L.workspaces) ] ])
 
-let tab_gap = 2
 let strip_padding = 4
 let control_size = 20
-
-type tab_window = {
-  first : int;
-  visible : L.workspace list;
-  limit : int;
-  show_more : bool;
-  show_new : bool;
-}
 
 (* Reserve buttons before dividing the available width. Until the first
    frame arrives only mount the active tab. *)
@@ -692,21 +744,17 @@ let main_tab_strip ms : t =
     let journals = Logseq_el.own context (Signal.cutoff Bool.equal
       (Logseq_el.own context (Signal.map (fun (model : Model.t) ->
         match model.route with Model.Home | Model.Journals -> true | _ -> false) ms))) in
+    let gestures = tab_gestures context st in
     let hovered_tab = Signal.state scheduler None in
-    let width = Signal.state scheduler None in
     let menu = Signal.state scheduler false in
     let dismiss () = Signal.set menu false in
-    let measure (frame : frame) =
-      (* The web host reports zero before attaching the strip. Replacing
-         children during that mount leaves a duplicate set of controls. *)
-      let next = Some (int_of_float frame.width) in
-      if frame.width > 0. && next <> Signal.get_state width then Signal.set width next in
     let start = ref 0 in
     let window = Logseq_el.own context (Signal.map2 (fun layout width ->
       let window = tab_window layout width !start in
+      gestures.check_window window;
       start := window.first;
       layout, window)
-      (Signal.value st.Layout_state.layout) (Signal.value width)) in
+      (Signal.value st.Layout_state.layout) gestures.width) in
     let new_tab () =
       Ui_components.icon_button ~key:"ws-new" ~accessibility_identifier:"ws-new"
         ~variant:`ghost ~size:`icon ~transition:"layout 300ms ease-in-out"
@@ -723,15 +771,15 @@ let main_tab_strip ms : t =
       ; reactive (fun show -> if show then workspace_menu st layout dismiss
           else Logseq_el.nothing) (Signal.value menu) ] in
     row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~min_width:0
-      ~grow:1. ~width:0 ~on_frame:measure ~style_class:"ls-tab-strip"
+      ~grow:1. ~width:0 ~on_frame:gestures.measure ~style_class:"ls-tab-strip"
       [ reactive (fun (layout, window) _gen on_journals ->
           let closable = List.length layout.L.workspaces > 1 in
           if on_journals && not closable then Logseq_el.nothing else
-          let tab (w : L.workspace) =
-            workspace_tab st w ~first:window.first ~visible:window.visible ~limit:window.limit
+          let tab index (w : L.workspace) =
+            workspace_tab st w ~gestures ~window index
               ~closable ~hovered_tab ~active:(w.ws_id = layout.active_ws) in
           row ~key:"ws-items" ~cross:`center ~gap:tab_gap ~padding_horizontal:strip_padding ~min_width:0
-            (List.map tab window.visible
+            (List.mapi tab window.visible
              @ (if window.show_new then [new_tab ()] else [])
              @ (if window.show_more then more layout else [])))
           window (Signal.value st.Layout_state.gen) journals ])

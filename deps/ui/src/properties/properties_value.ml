@@ -1951,18 +1951,17 @@ let closed_value_view ?(register_control = true) ?(icon_size = 18.) ~positioned 
   let many = D.row_many row in
   let ident = D.row_ident row |> Option.value ~default:"" in
   let empty = D.value_empty_p value in
-  let display = if empty then "" else D.value_display value in
   let anchor_id = "property-closed-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
-  let label = if display = "" then I18n.t "ui/empty" else display in
   let items =
     if many && not empty then
-      List.map (fun item -> closed_value_icon_id item, D.value_display item) (D.value_elems value)
+      List.map (fun item -> closed_value_icon_id item, D.choice_label item) (D.value_elems value)
     else
       let icon_id = match closed_value_icon_id value with
         | None when empty && not table_view ->
             Some (Option.value (closed_value_icon_id (D.row_prop row)) ~default:"line-dashed")
         | id -> id in
-      [icon_id, display] in
+      [icon_id, (if empty then "" else D.choice_label value)] in
+  let label = if empty then I18n.t "ui/empty" else String.concat ", " (List.map snd items) in
   let icons =
     if not positioned || bottom_pill || table_view then None
     else match items with
@@ -2019,7 +2018,7 @@ let closed_value_view ?(register_control = true) ?(icon_size = 18.) ~positioned 
                          match choice_visible c tag_ids exclusions with
                          | false -> None
                          | true -> (
-                             let title = D.ref_title c in
+                             let title = D.choice_label c in
                              match D.entity_id_of c with
                              | Some id ->
                                  Some

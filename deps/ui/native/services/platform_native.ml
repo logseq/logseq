@@ -754,6 +754,8 @@ let theme_apply_dataset effective = document_set_data "theme" effective
    the application tokens before the ui-state mode flip that follows
    apply_dataset/apply_classes. *)
 let theme_apply_snapshot (snap : Ui_services.theme_snapshot) =
+  let snap = Omarchy_theme.select ~system:(theme_mode () = "system")
+      ~custom:(Option.is_some (Ui_theme.active_theme_id ())) snap in
   Hashtbl.replace theme_snapshots snap.mode snap;
   push_theme_snapshot snap
 

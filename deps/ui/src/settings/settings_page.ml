@@ -245,12 +245,6 @@ let advanced_pane () =
                service.set_auto automatic;
                updater := Some {service with automatic};
                S.poke ()) ())
-    ; C.toggle_row ~key:"usage"
-        ~label:(T.t "settings.advanced/disable-sentry")
-        ~detail:
-          [ toggle_detail ~key:"usage-d" "settings.advanced/disable-sentry-desc" ]
-        ~on:(not (S.instrument_disabled ()))
-        ~on_checked:S.set_usage_diagnostics ()
     ; C.action_row ~key:"syncurl"
         ~label:(T.t "settings.sync-server/url")
         ~actions:
@@ -646,6 +640,7 @@ module Account_settings = struct
     in
     let revoke id =
       Dialogs_state.ask ~title:(pat "revoke") ~desc:(pat "revoke-confirm")
+        ~destructive:true ~confirm_label:(pat "revoke")
         ~on_confirm:(fun () ->
           set pending true;
           run ctx (graph_token_request Fetch.Delete (url ^ "/" ^ Ui_services.uri_encode_component id))

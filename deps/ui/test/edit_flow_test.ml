@@ -990,7 +990,16 @@ let test_reference_preview (h : host) =
     | "thread-api/get-blocks",_ ->
         Js.Promise.resolve (W.Array [W.Map [W.kw "block",summary target "Target block";
           W.kw "children",W.Array []]])
-    | "thread-api/get-block-parents",_ -> Js.Promise.resolve (W.Array [])
+    | "thread-api/get-render-snapshots",[_;request]
+      when W.get request "resources" =
+        Some (W.Array [W.Array [W.kw "block-breadcrumb"; W.Uuid target; W.Int 8]]) ->
+        let key = List.hd (W.elems (Option.get (W.get request "resources"))) in
+        let path = W.Map [W.kw "ancestors", W.Array [summary parent "Containing Page"];
+                          W.kw "ref-titles", W.Map []] in
+        Js.Promise.resolve (W.Map [W.kw "slots", W.Map
+          [W.Array [W.kw "resource"; key], W.Map [W.kw "value", path;
+             W.kw "watch", W.Map [W.kw "all?", W.Bool false;
+               W.kw "keys", W.Array [Subs_state.watch_key_uuid "entity" parent]]]]])
     | "thread-api/get-page-blocks-tree",_ ->
         if !failed_tree then h.reject_promise "preview tree transport"
         else Js.Promise.resolve (if !empty then W.Array [] else body)
@@ -1047,8 +1056,11 @@ let test_reference_preview (h : host) =
   let* restored = Sidebar_state.refresh_item h.repo saved_item in
   check "Restored block-reference panes retain their kind and their visible target block"
     (restored.kind="block-ref" && restored.title="Target block"
-     && restored.key=saved_item.key
+     && restored.breadcrumb=["Containing Page"] && restored.key=saved_item.key
      && List.map (fun block -> block.Model.block_uuid) restored.blocks=[Some target]);
+  check "pinned breadcrumbs refresh for watched ancestors only"
+    (Sidebar_state.item_hits [Subs_state.watch_key_uuid "entity" parent] restored &&
+     not (Sidebar_state.item_hits [Subs_state.watch_key_uuid "entity" "other"] restored));
   empty := true;
   let batches = List.length !requested_counts in
   let* blank = Popups_state.fetch_preview h.repo "Containing Page" in
@@ -3437,6 +3449,15 @@ let test_quick_add_opening (h : host) =
         Js.Promise.resolve (W.List [W.Map [W.kw "block/uuid", W.Uuid "quick-note";
           W.kw "block/title", W.String "Note"]])
     | _ -> worker.Worker_client.invoke_fn name args)};
+  let acquired = ref 0 and released = ref 0 in
+  Quick_add_state.try_lock_editor := Some (fun () -> None);
+  A.open_quick_add ();
+  let* () = settle h 40 in
+  check "A busy standalone editor prevents a competing Quick Add dialog"
+    (not (Dialogs_state.is_open "quick-add"));
+  Quick_add_state.try_lock_editor := Some (fun () ->
+    incr acquired; Some (fun () -> incr released));
+  A.open_quick_add ();
   A.open_quick_add ();
   let* () = h.wait_ms 25 in
   let* () = settle h 40 in
@@ -3460,7 +3481,26 @@ let test_quick_add_opening (h : host) =
   A.clear_selection ~scope ();
   check "The capture chord also works without a selection"
     (Editor_keys.quick_add_key_event chord);
+  check "Opening twice claims the draft once and closing help retains it"
+    (!acquired = 1 && !released = 0);
+  let lookup = ref false and finish = ref (fun () -> ()) in
+  let journal = Js.Promise.make (fun ~resolve ~reject:_ ->
+    finish := (fun () -> resolve W.Nil [@u])) in
+  let quick_worker = Option.get !Runtime.worker in
+  Runtime.worker := Some {quick_worker with Worker_client.invoke_fn = (fun name args ->
+    if name = "thread-api/get-journal-page-by-day" then (lookup := true; journal)
+    else quick_worker.invoke_fn name args)};
+  A.quick_add_blocks_to_today ();
+  let* () = h.wait_ms 20 in
   Dialogs_state.close_named "quick-add";
+  A.open_quick_add ();
+  check "Dismissal during journal lookup keeps the draft locked"
+    (!lookup && !released = 0 && !acquired = 1);
+  !finish ();
+  let* () = h.wait_ms 0 in
+  check "Completing the dismissed submission releases the draft"
+    (!released = 1 && not (Dialogs_state.is_open "quick-add"));
+  Quick_add_state.try_lock_editor := None;
   Runtime.worker := Some worker;
   check "The capture chord does not submit outside Quick Add"
     (not (Editor_keys.quick_add_key_event chord));

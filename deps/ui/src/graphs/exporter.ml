@@ -186,6 +186,7 @@ let export_edn = with_graph (fun graph ->
     Dialogs_state.ask
       ~title:(T.t "export/validation-repair-title")
       ~desc:(T.t "export/validation-repair-required")
+      ~destructive:false
       ~confirm_label:(T.t "export/validation-repair-action")
       ~on_confirm:(fun () -> repair_graph_before_export graph)
       ();
@@ -216,7 +217,7 @@ let export_markdown = with_graph (fun graph ->
     | Some (Wire.Keyword "two-spaces") -> "  "
     | Some (Wire.Keyword "four-spaces") -> "    "
     | Some (Wire.Keyword "eight-spaces") -> "        "
-    | Some _ -> invalid_arg "Invalid export/bullet-indentation in graph config"
+    | Some _ -> "\t"
   in
   let* w =
     Runtime.invoke2 "thread-api/export-get-all-markdown-files"

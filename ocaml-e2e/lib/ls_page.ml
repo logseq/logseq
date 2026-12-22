@@ -85,7 +85,7 @@ let delete_page env page_name =
   let* () = goto_page env page_name in
   let* () = Pw.click env ".toolbar-dots-btn" in
   let* () = Pw.click env ".ui__dropdown-menu-item:has-text('Delete page')" in
-  Pw.click env "[role='alertdialog'] button:has-text('Confirm')"
+  Pw.click env "[role='alertdialog'] button:has-text('Delete page')"
 
 let rename_page env old_name new_name =
   let* () = goto_page env old_name in

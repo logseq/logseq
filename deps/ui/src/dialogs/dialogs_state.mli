@@ -88,7 +88,7 @@ val ask :
   desc:string ->
   ?warning:string ->
   ?details:string ->
-  ?destructive:bool ->
+  destructive:bool ->
   ?autofocus_confirm:bool ->
   ?confirm_label:string ->
   ?cancel_label:string ->

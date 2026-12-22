@@ -335,6 +335,48 @@ let rewrite_page_refs ?(ranges = source_ranges) title refs =
         ~pat:("[[" ^ name ^ "]]") ~rep:("[[" ^ uuid ^ "]]"))
     title refs
 
+let breadcrumb_titles ~refs ancestors =
+  let titles = match refs with
+    | Some (Wire.Map entries) ->
+        List.filter_map (function
+          | Wire.Uuid id, Wire.String name -> Some (id, name)
+          | _ -> None) entries
+    | _ -> [] in
+  (* The worker returns an unordered, transitive map. Expand at the point
+     of use so that siblings can share a target and cycles stay literal. *)
+  let display title =
+    if titles = [] || not (String.contains title '[') then title else
+    let out = Buffer.create (String.length title) in
+    let rec expand path text =
+      let ranges = source_ranges text in
+      let rec loop i =
+        if i < String.length text then
+          match source_end_containing ranges i with
+          | Some stop -> Buffer.add_substring out text i (stop - i); loop stop
+          | None ->
+              let next () = Buffer.add_char out text.[i]; loop (i + 1) in
+              (* Bound expansion of heavily shared reference trees. *)
+              if Buffer.length out < 4096 && i + 40 <= String.length text
+                 && Str_util.starts_at text i "[[" && Str_util.starts_at text (i + 38) "]]" then
+                let id = String.sub text (i + 2) 36 in
+                match List.assoc_opt id titles with
+                | Some name when not (List.mem id path) ->
+                    Buffer.add_string out "[[";
+                    expand (id :: path) name;
+                    Buffer.add_string out "]]";
+                    loop (i + 40)
+                | _ -> next ()
+              else next ()
+      in loop 0
+    in
+    expand [] title;
+    Buffer.contents out in
+  Wire.elems ancestors |> List.filter_map (fun ancestor ->
+    let title = match Wire.map_get_string ancestor "block/title" with
+      | Some _ as title -> title
+      | None -> Wire.map_get_string ancestor "block/name" in
+    Option.map display title)
+
 let rewrite_title ?(ranges = source_ranges) title resolved =
   (* [[name]] -> [[uuid]] first — also fixes #[[name]] -> #[[uuid]] *)
   let title = rewrite_page_refs ~ranges title (List.map (fun r -> r.name, r.uuid) resolved) in

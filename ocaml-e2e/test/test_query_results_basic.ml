@@ -374,8 +374,10 @@ let () =
         (Ls_locator.filter env ~has_text:reference
            ".cp__query-builder .query-clause")
     in
-    let* () = Pw.click_l (Util.get_by_text env "Delete" true) in
-    let* () = add_reference empty_reference in
+    let* () = Pw.click_l
+        (Ls_locator.filter env ~has_text:empty_reference
+           ".query-builder-picker .ls-view-select-option") in
+    let* () = E2e_assert.have_count env ".cp__query-builder .query-clause" 1 in
     let* _ = assert_query_count env 0 in
     let* () =
       E2e_assert.have_count env ".custom-query-results .ls-table-row" 0

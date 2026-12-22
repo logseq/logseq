@@ -1513,8 +1513,6 @@
  :settings.advanced/auto-updater "Automatisches Update"
  :settings.advanced/developer-mode "Entwicklermodus"
  :settings.advanced/developer-mode-desc "Der Entwicklermodus hilft Mitwirkenden und Entwicklern von Erweiterungen, ihre Integration mit Logseq effizienter zu testen."
- :settings.advanced/disable-sentry "Nutzungs- und Diagnostik-Daten an Logseq senden"
- :settings.advanced/disable-sentry-desc "Logseq wird niemals Ihre lokale Graphdatenbank sammeln oder Ihre Daten verkaufen."
  :settings.advanced/network-proxy "Netzwerk-Proxy"
  :settings.advanced/server-url-warning "Ihre Logseq-Authentifizierungstokens werden an diesen Server gesendet, daher sollten Sie nur eine vertrauenswürdige URL verwenden."
 

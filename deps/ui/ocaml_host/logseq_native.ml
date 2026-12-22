@@ -47,7 +47,7 @@ let quick_capture_window =
   let rec find i =
     if i >= Array.length Sys.argv then None
     else if Sys.argv.(i) <> "--quick-capture" then find (i + 1)
-    else if not Host_platform.is_macos then invalid_arg "Quick capture requires macOS"
+    else if Sys.win32 then invalid_arg "Quick capture requires macOS or Linux"
     else if i + 1 = Array.length Sys.argv then Some (Boot.Quick_capture (Capture_service.preferred_repo ()))
     else if Sys.argv.(i + 1) = "" then invalid_arg "Empty capture graph"
     else Some (Boot.Quick_capture (Some Sys.argv.(i + 1)))
@@ -1470,6 +1470,15 @@ let () =
     | Some _, Some _ -> invalid_arg "A window cannot be both Settings and Quick Capture"
   in
   let capture_window = Option.is_some quick_capture_window in
+  if Host_platform.platform_code = 4 then begin
+    if capture_window then begin
+      (match Capture_service.try_lock_editor () with
+       | None -> exit 0
+       | Some release -> at_exit release);
+      let priority = Sdl3.T.(hint_priority_to_enum HINT_OVERRIDE) in
+      sdl_ok (Sdl3.Sdl.Hint.set_with_priority "SDL_APP_ID" "LogseqQuickCapture" priority)
+    end else Quick_add_state.try_lock_editor := Some Capture_service.try_lock_editor
+  end;
   let mac_main_window = Host_platform.is_macos && not capture_window &&
     not Settings_window.is_child && not offscreen_test in
   if Host_platform.is_macos then
@@ -1541,13 +1550,16 @@ let () =
   Plugin_packages.register_font_files_hook := Host_platform.register_font_files;
   Plugin_packages.unregister_font_files_hook := Host_platform.unregister_font_files;
   let linux = Host_platform.platform_code = 4 in
+  let poll_theme = if linux then Omarchy_theme.start () else fun _ -> false in
   let sdl_prefers_dark () =
-    Sdl3.Sdl.SystemTheme.get () = Sdl3.Sdl.system_theme_dark
+    Omarchy_theme.prefers_dark (fun () ->
+      Sdl3.Sdl.SystemTheme.get () = Sdl3.Sdl.system_theme_dark)
   in
   let init_sdl () = sdl_ok (Sdl.init Sdl.Init.(video + events)) in
   let prefers_dark =
     if linux then begin
       init_sdl ();
+      ignore (poll_theme (perf_s ()));
       Some (sdl_prefers_dark ())
     end else None
   in
@@ -1570,7 +1582,7 @@ let () =
       let domain = Domain.spawn initialize in
       fun () -> Domain.join domain
   in
-  if accessory || offscreen_test then
+  if (accessory && Host_platform.is_macos) || offscreen_test then
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_MAC_BACKGROUND_APP" "1");
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
     (* Request SDL preedit events for the self-drawn editor and let Windows
@@ -7813,7 +7825,9 @@ let () =
       && not !quit_preparing && (!capture_dialog_seen ||
         match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false) in
     if capture_window && (metrics.layout_count > layout_before || first_capture) then begin
-      if fit_capture () || not layout_current then host_req_repaint := true
+      (* A compositor can enforce tiling or ignore position requests.
+         Keep the Linux panel scrollable at its assigned size. *)
+      if (Host_platform.is_macos && fit_capture ()) || not layout_current then host_req_repaint := true
       else if first_capture then show_capture ()
     end;
     if Host_platform.Accessibility.active linux_a11y then begin
@@ -8034,6 +8048,7 @@ let () =
     previous_loop := Some t0;
     Lui_shell.pump ();
     poll_network t0;
+    if poll_theme t0 then Native_embed.enqueue_system_appearance ~refresh:true (sdl_prefers_dark ());
     if Atomic.exchange capture_close_requested false then request_quit ();
     (* See the raise_window note above: re-raise briefly after boot so a
        racing frontmost app cannot permanently steal input routing. *)

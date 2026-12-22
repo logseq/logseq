@@ -563,6 +563,8 @@ let installed_card (pl : Js.Json.t) =
                                 ~title:""
                                 ~desc:
                                   (I18n.tf "plugin/delete-alert" [ name ])
+                                ~destructive:true
+                                ~confirm_label:(t "plugin/uninstall")
                                 ~on_confirm:(fun () ->
                                   unregister_plugin pid)
                                 ())
@@ -685,6 +687,8 @@ let portable_package_card ~key (info : Package_host.info) : t =
                      ~on_press:(fun _ ->
                        Dialogs_state.ask ~title:""
                          ~desc:(I18n.tf "plugin/delete-alert" [ info.name ])
+                         ~destructive:true
+                         ~confirm_label:(t "plugin/uninstall")
                          ~on_confirm:(fun () -> Package_host.uninstall id) ())
                      []
                  ; switch_btn ~checked:(not info.disabled)

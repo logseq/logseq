@@ -29,6 +29,7 @@ type item =
   ; title : string
   ; icon : Node_icon.t option
   ; breadcrumb : string list
+  ; breadcrumb_watch : Wire.t list * bool
   ; blocks : Model.block list
   ; linked_refs : Model.block list
   ; page_ref : string option
@@ -310,7 +311,9 @@ let fraction_of_storage ~key ~default =
       let s = Ui_services.storage_unquote s |> String.trim in
       match Float.of_string_opt s with
       | Some f when f > 0. && f < 1. -> f
-      | _ -> default)
+      | _ ->
+          Toast.warning_when_ready (I18n.tf "settings.preference/invalid-ignored" [ key ]);
+          default)
   | None -> default
 
 let store_fraction key f =
@@ -743,7 +746,7 @@ let item_of_page (p : Model.page) =
   ; uuid = p.Model.page_uuid
   ; title = p.Model.page_title
   ; icon = p.Model.page_icon
-  ; breadcrumb = []
+  ; breadcrumb = []; breadcrumb_watch = ([], false)
   ; blocks = p.Model.page_blocks
   ; linked_refs = p.Model.page_linked_refs
   ; page = Some p
@@ -804,13 +807,10 @@ let is_page_entity w =
 let block_of_pair pair =
   match Wire.block_of_pair pair with Some b -> b | None -> Wire.Nil
 
-let breadcrumb_titles w =
-  List.filter_map
-    (fun p ->
-      match Wire.map_get_string p "block/title" with
-      | Some s -> Some s
-      | None -> Wire.map_get_string p "block/name")
-    (Wire.elems w)
+let breadcrumb_titles resource =
+  match Wire.get resource "ancestors" with
+  | Some ancestors -> Title_refs.breadcrumb_titles ~refs:(Wire.get resource "ref-titles") ancestors
+  | None -> failwith "Missing breadcrumb ancestors"
 
 let block_item_of_uuid repo uuid : item option Js.Promise.t =
   let* w =
@@ -840,13 +840,14 @@ let block_item_of_uuid repo uuid : item option Js.Promise.t =
             | Some w -> Decode.block_of_wire w
             | None -> Decode.block_of_wire blk
           in
-          let* parents =
-            Runtime.invoke3 "thread-api/get-block-parents"
-              (Wire.String repo)
-              (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ])
-              (Wire.Int 8)
-          in
-          let crumbs = breadcrumb_titles parents in
+          let key = Wire.Array [Wire.kw "block-breadcrumb"; Wire.Uuid uuid; Wire.Int 8] in
+          let* snapshot = Runtime.invoke2 "thread-api/get-render-snapshots" (Wire.String repo)
+              (Wire.Map [Wire.kw "blocks", Wire.Array []; Wire.kw "children", Wire.Array [];
+                         Wire.kw "resources", Wire.Array [key]]) in
+          Outliner_ops.check_loader_result snapshot;
+          let crumbs = match Views_db.snapshot_value snapshot key with
+            | Some resource -> breadcrumb_titles resource
+            | None -> failwith "Missing block breadcrumb" in
           Js.Promise.resolve
             (Some
                { key = "block-" ^ uuid
@@ -855,6 +856,7 @@ let block_item_of_uuid repo uuid : item option Js.Promise.t =
                ; title = b.Model.block_title
                ; icon = None
                ; breadcrumb = crumbs
+               ; breadcrumb_watch = Views_wire.snapshot_slot_watch snapshot key
                ; blocks = [ b ]
                ; linked_refs = []
                ; page = None
@@ -883,7 +885,7 @@ let static_item key kind title =
     ; uuid = None
     ; title = t title
     ; icon = None
-    ; breadcrumb = []
+    ; breadcrumb = []; breadcrumb_watch = ([], false)
     ; blocks = []
     ; linked_refs = []
     ; page = None
@@ -934,7 +936,7 @@ let add_search_item st q =
         ; uuid = None
         ; title = q
         ; icon = Some (Node_icon.tabler ~color:"gray" "search")
-        ; breadcrumb = []
+        ; breadcrumb = []; breadcrumb_watch = ([], false)
         ; blocks = []
         ; linked_refs = []
         ; page = None
@@ -1312,8 +1314,10 @@ let item_hits affected =
     Option.exists hit b.block_uuid || List.exists block_hits b.block_children
   in
   fun (item : item) ->
-    Hashtbl.length changed > 0 &&
-    (Option.exists hit item.uuid || List.exists block_hits item.blocks)
+    let keys, all = item.breadcrumb_watch in
+    all || List.exists (fun key -> List.mem key affected) keys ||
+    (Hashtbl.length changed > 0 &&
+     (Option.exists hit item.uuid || List.exists block_hits item.blocks))
 
 let navigation_hits affected pages =
   let hit uuid = List.mem (Subs_state.watch_key_uuid "entity" uuid) affected in
@@ -1759,7 +1763,17 @@ let init (ms : Model.t Signal.signal) : t =
             Signal.state owner
               (match Ui_services.storage_get left_width_key with
                | None -> left_width_default
-               | Some value -> Float.of_string (Ui_services.storage_unquote value))
+               | Some value -> (
+                   match Float.of_string_opt (Ui_services.storage_unquote value) with
+                   | Some width
+                     when width >= float left_width_min
+                          && width <= float left_width_max ->
+                       width
+                   | _ ->
+                       Toast.warning_when_ready
+                         (I18n.tf "settings.preference/invalid-ignored"
+                            [ left_width_key ]);
+                       left_width_default))
         ; right_fraction =
             Signal.state owner
               (fraction_of_storage ~key:"ls-right-sidebar-width"

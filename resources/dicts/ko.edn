@@ -1513,8 +1513,6 @@
  :settings.advanced/auto-updater "자동 업데이트"
  :settings.advanced/developer-mode "개발자 모드"
  :settings.advanced/developer-mode-desc "개발자 모드는 컨트리뷰터와 확장 프로그램 개발자들이 Logseq과의 연동을 더 쉽고 효율적으로 테스트할 수 있게 도와줍니다."
- :settings.advanced/disable-sentry "사용 통계와 분석을 Logseq에 전송"
- :settings.advanced/disable-sentry-desc "Logseq는 사용자의 로컬 그래프 데이터베이스 정보를 수집하지 않습니다."
  :settings.advanced/network-proxy "네트워크 프록시"
  :settings.advanced/server-url-warning "Logseq 인증 토큰이 이 서버로 전송되므로 신뢰할 수 있는 URL만 사용하세요."
 

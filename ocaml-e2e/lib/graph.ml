@@ -148,7 +148,7 @@ let wait_for_remote_graph env graph_name =
   Util.repeat_until_visible env 5 target (fun () ->
       refresh_all_remote_graphs env)
 
-let remove_graph env ~menu_item graph_name =
+let remove_graph env ~menu_item ~confirm_label graph_name =
   let* () = wait_for_remote_graph env graph_name in
   let action_btn =
     Playwright.locator_first
@@ -158,13 +158,16 @@ let remove_graph env ~menu_item graph_name =
   in
   let* () = Pw.click_l action_btn in
   let* () = Pw.click env menu_item in
-  Pw.click env "[role='alertdialog'] button:has-text('Confirm')"
+  Pw.click env
+    (Printf.sprintf "[role='alertdialog'] button:has-text('%s')" confirm_label)
 
 let remove_local_graph env graph_name =
-  remove_graph env ~menu_item:".delete-local-graph-menu-item" graph_name
+  remove_graph env ~menu_item:".delete-local-graph-menu-item"
+    ~confirm_label:"Delete local graph" graph_name
 
 let remove_remote_graph env graph_name =
-  remove_graph env ~menu_item:".delete-remote-graph-menu-item" graph_name
+  remove_graph env ~menu_item:".delete-remote-graph-menu-item"
+    ~confirm_label:"Delete from server" graph_name
 
 let switch_graph env to_graph_name ~wait_sync ~need_input_password =
   (* The graph list can re-render during the click. Wait for the route to

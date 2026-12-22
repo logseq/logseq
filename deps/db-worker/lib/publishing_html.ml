@@ -209,10 +209,6 @@ let publishing_html (transit_db : string) (app_state : value)
           ; Hmap [ "defer", Some "true"; "type", Some "module"; "src", Some "static/js/pdfjs/pdf_viewer.mjs" ] ]
       ; Hvec
           [ Hstr "script"
-          ; Hmap [ "defer", Some "true"; "src", Some "static/js/html2canvas.min.js" ] ]
-
-      ; Hvec
-          [ Hstr "script"
           ; Hmap [ "defer", Some "true"; "src", Some "static/js/custom.js" ] ] ]
   in
   "<!DOCTYPE html>\n" ^ html (Hseq [ head; body ])

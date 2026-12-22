@@ -10228,9 +10228,14 @@ let () = with_test_entry (fun () ->
             Js.Promise.make (fun ~resolve ~reject:_ -> complete:=(fun () ->
               resolve (Wire.Array [map ["id",uuid;"block",map ["block/uuid",uuid;
                 "db/id",Wire.Int 101;"block/title",Wire.String ""];"children",Wire.Array []]]) [@u]))
-        | "thread-api/get-block-parents",_ -> Js.Promise.resolve (Wire.Array [])
-        | "thread-api/get-render-snapshots",_ ->
-            Js.Promise.resolve (Wire.Map [Wire.kw "slots",Wire.Map []])
+        | "thread-api/get-render-snapshots",[_;request] ->
+            let slots = match Wire.get request "resources" with
+              | Some (Wire.Array [Wire.Array [Wire.Keyword "block-breadcrumb"; Wire.Uuid uuid; Wire.Int 8] as key])
+                when Some uuid = !inserted ->
+                  [Wire.Array [Wire.kw "resource"; key],
+                   map ["value", map ["ancestors", Wire.Array []; "ref-titles", Wire.Map []]]]
+              | _ -> [] in
+            Js.Promise.resolve (map ["slots", Wire.Map slots])
         | "thread-api/get-class-properties",_ | "thread-api/get-all-properties",_
         | "thread-api/pull-many",_ -> Js.Promise.resolve (Wire.Array [])
         | _ -> failwith ("Unexpected New object fixture request: " ^ method_));
@@ -18699,3 +18704,73 @@ let () =
     ; "https://twitter.com/jack/status/20", "twitter"
     ; "https://x.com/jack/status/20", "twitter" ];
   print_endline "native media paste: OK"
+
+let () =
+  let palette mode accent = Printf.sprintf {|mode = "%s"
+background = "#1a1b26"
+foreground = "#a9b1d6"
+lighter_background = "#24283b"
+muted = "#414868"
+selection = "#292e42"
+accent = "%s"
+red = "#ff0000"
+|} mode accent in
+  let dark = palette "dark" "#7aa2f7" in
+  List.iter (fun input ->
+    check "Invalid Omarchy palettes do not override system colors" (Omarchy_theme.parse input = None))
+    ["mode = \"dark\""; palette "dark" "#zzzzzz"; palette "dark" "#fff"; dark ^ "mode = \"light\""];
+  let path = Filename.temp_file "omarchy" ".toml" in
+  let write source = Out_channel.with_open_text path (fun out -> output_string out source) in
+  let poll = Omarchy_theme.watch path in
+  write dark;
+  check "Load the initial dark palette" (poll 0. && Omarchy_theme.prefers_dark (fun () -> false));
+  let base = Ui_theme.to_service (Ui_theme.base_snapshot Ui_theme.Dark) in
+  let select = Omarchy_theme.select in
+  check "Manual and portable themes take priority"
+    (select ~system:false ~custom:false base == base && select ~system:true ~custom:true base == base);
+  let accent () = List.assoc "--ls-link-text-color"
+    (select ~system:true ~custom:false base).palette_overrides in
+  check "Use the desktop accent for links" (accent () = "#7aa2f7");
+  write (palette "dark" "#c0caf5" ^ "\n");
+  check "Refresh colors even when the appearance stays dark"
+    (not (poll 0.5) && poll 1. && accent () = "#c0caf5");
+  write (palette "light" "#1e66f5" ^ "\n");
+  check "Honor an explicit light appearance" (poll 2. && not (Omarchy_theme.prefers_dark (fun () -> true)));
+  Sys.remove path;
+  check "Return to SDL after removal" (poll 3. && Omarchy_theme.prefers_dark (fun () -> true)
+    && select ~system:true ~custom:false base == base)
+
+let () =
+  let generated background = Printf.sprintf {|accent = "#3366ff"
+selection = "#eeeeee"
+background = "%s"
+foreground = "#eeeeee"
+color0 = "#222222"
+color8 = "#888888"
+|} background in
+  let dark = generated "#101010" in
+  let palette = Option.get (Omarchy_theme.parse dark) in
+  let color key = List.assoc key (Ui_theme.to_service palette).palette_overrides in
+  check "Import an Alacritty-generated Omarchy palette"
+    (palette.mode = Ui_theme.Dark && color "--ls-secondary-background-color" = "#222222"
+     && color "--ls-border-color" = "#888888" && color "--ls-selection-text-color" = "#101010");
+  check "Infer light appearance from the background"
+    ((Option.get (Omarchy_theme.parse (generated "#fefefe"))).mode = Ui_theme.Light);
+  check "Reject invalid named fields even when indexed colors are present"
+    (Omarchy_theme.parse (dark ^ "muted = \"#bad\"") = None);
+  let dir = Filename.temp_dir "omarchy" "" in
+  let path = Filename.concat dir "colors.toml" and marker = Filename.concat dir "light.mode" in
+  Fun.protect ~finally:(fun () ->
+    List.iter (fun file -> if Sys.file_exists file then Sys.remove file) [path; marker];
+    Unix.rmdir dir) (fun () ->
+    let poll = Omarchy_theme.watch path in
+    let write source = Out_channel.with_open_text path (fun out -> output_string out source) in
+    write dark;
+    check "Start without an appearance marker" (poll 0. && Omarchy_theme.prefers_dark (fun () -> false));
+    Out_channel.with_open_text marker ignore;
+    check "Notice a marker added without changing the colors"
+      (poll 1. && not (Omarchy_theme.prefers_dark (fun () -> true)));
+    write (dark ^ "mode = \"dark\"");
+    check "Explicit mode takes priority over light.mode" (poll 2. && Omarchy_theme.prefers_dark (fun () -> false));
+    Sys.remove path;
+    ignore (poll 3.))

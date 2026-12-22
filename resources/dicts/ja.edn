@@ -1688,8 +1688,6 @@
  :settings.advanced/auto-updater "自動更新"
  :settings.advanced/developer-mode "開発者モード"
  :settings.advanced/developer-mode-desc "開発者モードはコントリビューターと機能拡張の開発者がLogseqとの統合をより効率的にテストする助けになります。"
- :settings.advanced/disable-sentry "使用状況データと診断内容をLogseqへ送信します。"
- :settings.advanced/disable-sentry-desc "Logseqはあなたのローカルなグラフを決して取得しませんし、あなたのデータを売ることも決してありません。 "
  :settings.advanced/network-proxy "ネットワークプロキシ"
  :settings.advanced/server-url-warning "Logseq の認証トークンはこのサーバーに送信されるため、信頼できる URL のみを使用してください。"
 

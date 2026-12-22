@@ -381,7 +381,7 @@ let confirm_clipboard_paths ~upload ~prepare paths =
       ~title:(I18n.t "asset/paste-files-confirm-title")
       ~desc:(I18n.t "asset/paste-files-confirm-description")
       ~details:(String.concat "\n" (List.map display_clipboard_path paths))
-      ~autofocus_confirm:false
+      ~destructive:false ~autofocus_confirm:false
       ~on_confirm:(fun () -> upload_path_sources ~upload ~prepare paths) ()
 
 let upload_paths ?upload paths =

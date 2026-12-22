@@ -52,8 +52,7 @@ let search_entries ~updates items =
       ; "sttip", "settings.editor/enable-shortcut-tooltip"; "tooltips", "settings.editor/enable-tooltip"
       ; "puball", "settings.editor/enable-all-pages-public" ]
   @ rows "advanced"
-      ([ "usage", "settings.advanced/disable-sentry"
-       ; "syncurl", "settings.sync-server/url"; "puburl", "settings-page/publish-server-url" ]
+      ([ "syncurl", "settings.sync-server/url"; "puburl", "settings-page/publish-server-url" ]
        @ if updates then ["auto-update", "settings.advanced/auto-updater"] else [])
   @ rows "features"
       ([ "homep", "settings.features/home-default-page"; "plugs", "settings/plugins"
