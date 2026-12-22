@@ -26,7 +26,26 @@
   (:import (com.microsoft.playwright Page$EmulateMediaOptions)
            (com.microsoft.playwright.options ReducedMotion)))
 
-(use-fixtures :once fixtures/open-page)
+(def ^:private under-load?
+  "Whether the suite runs on a machine kept busy on purpose (a load run sets
+  LOGSEQ_E2E_UNDER_LOAD=1). Only then may an ease the browser painted too few
+  frames of to show its steps go unchecked; never inferred from timing."
+  (= "1" (System/getenv "LOGSEQ_E2E_UNDER_LOAD")))
+
+(def ^:private *ease-step-skips
+  "The eases whose steps went unchecked under load, for the summary."
+  (atom 0))
+
+(defn- report-ease-step-skips
+  [f]
+  (reset! *ease-step-skips 0)
+  (try
+    (f)
+    (finally
+      (println (str "Eases whose steps went unchecked, too few frames painted under load"
+                    " (LOGSEQ_E2E_UNDER_LOAD=" (if under-load? "1" "unset") "): " @*ease-step-skips)))))
+
+(use-fixtures :once report-ease-step-skips fixtures/open-page)
 (use-fixtures :each fixtures/new-logseq-page fixtures/validate-graph)
 
 (def ^:private dialog "div[role='dialog'].ls-dialog-cmdk")
@@ -470,11 +489,22 @@
               settled (ts (last moved))
               at-most (- settled (ts (first moved)))
               at-least (- settled (ts (dec (first moved))))
+              painted (inc (- (last moved) (first moved)))
               timing (str "it moved over the frames at ms "
                           (pr-str (map #(Math/round (double (- (ts %) (ts (dec (first moved))))))
                                        (range (first moved) (inc (last moved)))))
                           " after it last rested")]
-          (is (>= steps 2) (str what ": the body eases there over frames, " (pr-str (distinct scrolls)) ", " timing))
+          ;; Its steps show only in the frames the browser paints while it
+          ;; eases: 2 of them take 3 frames. A busy machine can paint fewer.
+          (if (and under-load? (< painted 3))
+            (do (swap! *ease-step-skips inc)
+                (println (str "EASE STEPS UNCHECKED, under load: " what ", a " (- end start) "px scroll, "
+                              painted " frames painted as it eased, " timing)))
+            (do
+              (is (>= painted 3)
+                  (str what ": the browser painted " painted " frames as the body eased, 3 show 2 steps"
+                       " (unchecked only under load, LOGSEQ_E2E_UNDER_LOAD=1), " timing))
+              (is (>= steps 2) (str what ": the body eases there over frames, " (pr-str (distinct scrolls)) ", " timing))))
           (is (<= at-most 330) (str what ": in about 150-200ms, not more, took "
                                     (Math/round (double at-most)) "ms from the frame it first moved in, " timing))
           (is (>= at-least 100) (str what ": in about 150-200ms, not less, took "
