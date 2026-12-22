@@ -250,9 +250,8 @@ let initial_property_height row =
 (* The full source stays available to editor operations. Only nearby rows
    and pinned controls have a native subtree. A gap preserves the measured
    height of each contiguous run of unmounted rows. *)
-let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_window_target ~on_end source : t =
+let window_rows ?(journals = false) ~preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_window_target ~on_end source : t =
  Lui_elements.custom (fun ctx parent ->
-  let journals = match Runtime.route () with Model.Home | Model.Journals -> true | _ -> false in
   let key = Outliner_projection.key in
   let canonical = Lui_runtime.canonical_node ctx.Lui_ui.ui_application in
   let mounted = Hashtbl.create 32 in
@@ -709,11 +708,11 @@ let export_windows_end () =
   Virt_list.set_exporting false;
   List.iter (fun view -> view.export_end ()) !windows
 
-let main_rows ~preview:preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_scroll_target
+let main_rows ~journals ~preview:preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_scroll_target
     ~on_window_target ~on_end source : t =
  Lui_elements.custom (fun ctx parent ->
   if !windowed_rows_enabled then
-    Lui_elements.mount ctx ?parent (window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height
+    Lui_elements.mount ctx ?parent (window_rows ~journals ~preview_row ~mount ~estimate_height ~estimate_block_height
       ~active_key ~on_window_target ~on_end source)
   else
     let rows = D.own ctx (Signal.map Outliner_projection.rows source) in

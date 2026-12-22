@@ -239,7 +239,7 @@ let can_preview_journal = function
   | Header _ | Footer _ -> false
 
 (* Keep the measured gap while painting inline titles without editor controls. *)
-let journal_preview ~library item height =
+let outline_preview ~journals ~library item height =
   let contents = match item with
     | Outliner_projection.Header section ->
         [text ~font_size:"var(--ls-page-title-size, 32px)" ~font_weight:500
@@ -249,7 +249,7 @@ let journal_preview ~library item height =
         let b = item.block in
         let uuid = Option.value b.block_uuid ~default:"" in
         let title = b.block_title in
-        let query = Platform.desktop && Render.is_query_block b in
+        let query = journals && Platform.desktop && Render.is_query_block b in
         let placeholder =
           if query then
             Views_view.query_title_el ~block_uuid:uuid
@@ -283,7 +283,7 @@ let journal_preview ~library item height =
         in
         let indent = Tree.children_indent * item.depth - 20 in
         let below =
-          if not Platform.desktop || uuid = "" || S.effective_collapsed ~scope:item.scope b then []
+          if not journals || not Platform.desktop || uuid = "" || S.effective_collapsed ~scope:item.scope b then []
           else if query then
             [column ~margin_left:indent ~min_width:0
               (Views_view.query_settings_on_page ~page_title:None ~block_uuid:uuid
@@ -306,6 +306,8 @@ let journal_preview ~library item height =
   if Float.is_integer height then Ui_components.with_props [Ui_components.Prop.overflow `hidden]
     (box ~height:(int_of_float height) ~data_attrs:attrs contents)
   else Logseq_el.el ~attrs ~ext_props:["height", Lui_protocol.StringValue (string_of_float height)] contents
+
+let journal_preview ~library = outline_preview ~journals:false ~library
 
 let reference_row rows : Tree.row_setup = fun ctx block_source ->
   let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
@@ -713,7 +715,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
         (Logseq_el.own ctx (Signal.map (function "" -> None | key -> Some key)
           state.editing_target))) in
       let estimate_block_height = P.estimated_block_height in
-      Lazy_children.main_rows ~preview:(journal_preview ~library)
+      Lazy_children.main_rows ~journals ~preview:(outline_preview ~journals ~library)
         ~mount:(fun ~measured -> mount ?measured) ~active_key:active
         ~estimate_height:(if journals then journal_height else estimate_height) ~estimate_block_height
         ~on_scroll_target:(Outline_viewport_state.register_scroll_target state)
