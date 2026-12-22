@@ -550,12 +550,12 @@ let test_offset_shift_work ~env () =
       eqs "insertion updates source" ("x" ^ source) (ed h).M.source)
     [10; 500]
 
-let test_web_flow ~env () =
+let test_multiline_flow ~env ~units () =
   let source = List.init 500 (fun i -> "Line " ^ string_of_int i) |> String.concat "\n" in
-  let h = mount_editor ~env ~units:M.U16 source in
-  check "plain multiline web surface has bounded retained nodes"
+  let h = mount_editor ~env ~units source in
+  check "plain multiline surface has bounded retained nodes"
     (DM.node_count h.s.S.tree < 64);
-  let source_of_surface () =
+  let source_of_surface h =
     cls_nodes h "ed-line"
     |> List.map (fun row ->
       DM.children (tree h) row.DM.id
@@ -564,20 +564,33 @@ let test_web_flow ~env () =
       |> String.concat "")
     |> String.concat "\n"
   in
-  check "web flow bounds the text reflow region"
+  check "multiline flow bounds the text reflow region"
     (List.for_all
        (fun n -> List.length (String.split_on_char '\n'
           (Option.value (DM.string_prop n "text") ~default:"")) <= 32)
        (cls_nodes h "ed-r"));
-  eqs "web flow preserves newline source" source (source_of_surface ());
+  eqs "multiline flow preserves newline source" source (source_of_surface h);
   send h (In (E.Insert "x"));
-  eqs "web flow updates source without line nodes" ("x" ^ source) (source_of_surface ());
-  let h = mount_editor ~env ~units:M.U16 "first\n\nlast\n" in
-  eqi "web flow retains one final caret landing pad" 1 (List.length (cls_nodes h "ed-pad"));
+  eqs "multiline flow updates source without line nodes" ("x" ^ source) (source_of_surface h);
+  let offset = 1 + Option.get (Str_util.index_of source "\nLine 32\n") in
+  send h (In (E.Pointer {offset; extend = false; upstream = false}));
+  send h (In (E.Insert "\n"));
+  eqs "splitting at a flow boundary keeps empty lines" (ed h).M.source (source_of_surface h);
+  let source = List.init 65 (fun i ->
+    if (i + 1) mod 32 = 0 then "" else string_of_int (i + 1)) |> String.concat "\n" in
+  let h = mount_editor ~env ~units source in
+  send h (In (E.Insert "\n"));
+  eqs "regrouping refreshes a changed row even when its offsets match"
+    ("\n" ^ source) (source_of_surface h);
   let prefix = List.init 30 (fun _ -> "plain") |> String.concat "\n" in
   let atomic = "$$" ^ (List.init 20 (fun _ -> "x") |> String.concat "\n") ^ "$$" in
-  let h = mount_editor ~env ~units:M.U16 (prefix ^ "\n" ^ atomic ^ "\ntail") in
-  eqi "web flow does not split a multiline atomic construct" 1 (List.length (cls_nodes h "ed-pill"))
+  let h = mount_editor ~env ~units (prefix ^ "\n" ^ atomic ^ "\ntail") in
+  eqi "multiline flow does not split a multiline atomic construct" 1 (List.length (cls_nodes h "ed-pill"))
+
+let test_web_flow ~env () =
+  test_multiline_flow ~env ~units:M.U16 ();
+  let h = mount_editor ~env ~units:M.U16 "first\n\nlast\n" in
+  eqi "multiline flow retains one final caret landing pad" 1 (List.length (cls_nodes h "ed-pad"))
 
 let test_pointer_selection ~env () =
   let source = "[[Page]] **bold** [link](https://example.org) tail" in
@@ -651,6 +664,7 @@ let run ~env =
   test_emit_structure ~env ();
   test_canonical_tag_pill ~env ();
   test_empty_line_pad ~env ();
+  test_multiline_flow ~env ~units:M.Bytes ();
   test_incremental ();
   test_shape_gated ~env ();
   test_inline_code_padding ~env ();

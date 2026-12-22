@@ -2201,6 +2201,66 @@ let test_indent_undo_restores_start_pos (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_reference_undo_caret_after_pointer (h : host) =
+  let source = "Before [[11111111-2222-4333-8444-555555555555]] after" in
+  let key name = Editor_keys.apply_input "b1" (EI.Key (EM.key_ev name, false)) in
+  let pointer offset extend =
+    Editor_keys.apply_input "b1" (EI.Pointer {offset; extend; upstream = false}) in
+  let* () = settle h 40 in
+  List.iter (fun (label, start, extend, edit, before, after) ->
+    reset_editor ();
+    S.history_input_before := None;
+    S.clear_editor_start_pos ();
+    stage_page h [Test_check.block "b1" source];
+    set_editing ~uuid:"b1" ~buffer:source ~caret:0 ~base:source;
+    key "Home";
+    pointer start false;
+    Option.iter (fun stop -> pointer stop true) extend;
+    edit ();
+    let save = Option.get (Ops.pending_save_for "b1") in
+    let before_cursor =
+      Option.get (W.map_get save.Ops.opts "undo-redo/editor-info") in
+    let after_cursor =
+      Option.get (W.map_get save.Ops.opts "undo-redo/editor-info-after") in
+    check (label ^ " records the pointer position for undo")
+      (W.get before_cursor "start-pos" = Some (W.Int before));
+    check (label ^ " records the post-edit position for redo")
+      (W.get after_cursor "end-pos" = Some (W.Int after)))
+    [ "Backspace", 47, None, (fun () -> key "Backspace"), 47, 7
+    ; "Delete", 7, None, (fun () -> key "Delete"), 7, 7
+    ; "drag/shift-click replace selection", 7, Some 47,
+      (fun () -> Editor_keys.apply_input "b1" (EI.Insert "X")), 47, 8 ];
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_restore_history_pointer_selection (h : host) =
+  let source = "weekend westlake ride" in
+  let pointer offset extend =
+    Editor_keys.apply_input "b1" (EI.Pointer {offset; extend; upstream = false})
+  in
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [Test_check.block "b1" source];
+  set_editing ~uuid:"b1" ~buffer:source ~caret:0 ~base:source;
+  install_worker ~repo:h.repo h;
+  pointer 8 false;
+  pointer 16 true;
+  Editor_keys.apply_input "b1" (EI.Insert "X");
+  let save = Option.get (Ops.pending_save_for "b1") in
+  let before_cursor =
+    Option.get (W.map_get save.Ops.opts "undo-redo/editor-info")
+  in
+  let* () = A.restore_history
+      (W.Map [ W.Keyword "undo?", W.Bool true
+             ; W.Keyword "editor-cursors", W.List [before_cursor] ]) in
+  check "undo restores the replaced pointer selection"
+    (EM.selection_range (editing_now ()).S.model = Some (8, 16));
+  Editor_keys.apply_input "b1" (EI.Insert "Y");
+  check "typing after undo replaces the restored selection"
+    ((editing_now ()).S.buffer = "weekend Y ride");
+  reset_editor ();
+  Js.Promise.resolve ()
+
 (* ---------- run ---------- *)
 
 let test_exit_waits_for_save (h : host) =
@@ -5131,6 +5191,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_indent_undo_key_dispatch h in
   let* () = test_indent_type_double_undo_caret h in
   let* () = test_indent_undo_restores_start_pos h in
+  let* () = test_reference_undo_caret_after_pointer h in
+  let* () = test_restore_history_pointer_selection h in
   let* () = test_exit_waits_for_save h in
   let* () = test_modifier_select_preserves_sidebar_scope h in
   let* () = test_sidebar_escape_selection h in

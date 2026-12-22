@@ -153,7 +153,7 @@ accept a repository argument or return a truncated success when limits are
 exceeded: oversized complete results reject with `Resource_limit`. Today-page
 lookup uses the application date captured at invocation, not a JS/browser clock.
 
-Registered command handlers return `insertText`, `replaceBlock`,
+Registered command handlers return `insertText`, `replaceRange`, `replaceBlock`,
 `showDatePicker`, or `exitEditing` actions. `replaceBlock` replaces the whole
 active editing block through the configured editor transaction; inside a slash
 command, editing-content reads expose the document with the reserved typed
@@ -162,6 +162,32 @@ and the existing configured editor executor. Read/query calls inside a handler
 still need their separate grants. The command slice requires a noncomposing,
 collapsed editor selection; delayed UI commits retain the plugin/editor lease.
 See [the command migration notes](../docs/api-migrations.md).
+
+### Replace a range in the active block
+
+Return `{kind: "replaceRange", from, to, text}` from a registered command.
+The half-open interval `[from, to)` uses JavaScript UTF-16 offsets in the
+string returned by `getEditingBlockContent()`, with the slash trigger removed.
+Use equal offsets to insert or an empty string to delete. The caret lands
+after the replacement. A range edit may be followed by `showDatePicker` or
+`exitEditing`. It must be the only text edit in the program.
+
+The host rejects reversed or out-of-bounds ranges and endpoints inside a
+surrogate pair or a protected reference. Invalid edits preserve the command
+trigger. If the editing session changes while a command is pending, the host
+discards the stale result.
+
+```ts
+await logseq.Commands.registerEditorCommand(
+  { key: 'expand-todo', label: 'Expand TODO' },
+  async () => {
+    const source = await logseq.Editor.getEditingBlockContent()
+    const from = source?.indexOf('TODO') ?? -1
+    if (from < 0) return []
+    return [{ kind: 'replaceRange', from, to: from + 4, text: 'In progress' }]
+  }
+)
+```
 
 ## Editor graph writes
 

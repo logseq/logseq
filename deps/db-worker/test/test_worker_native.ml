@@ -611,6 +611,19 @@ let sqlite_transaction_cases =
             sqlite_check_reusable db)) ]
 
 let () =
+  let title = String.concat "\n" (List.init 2500 (fun _ -> "Plan 周末骑行 🦉 08:00")) in
+  let before = Gc.allocated_bytes () in
+  let missing = Common_util.str_index_of title "[[" in
+  let allocated = Gc.allocated_bytes () -. before in
+  check "Missing markers scan a block without allocating per byte"
+    (missing = None && allocated < float (String.length title));
+  let title = title ^ "[[Weekend]] #Bike" in
+  check "Marker scans return byte positions after Unicode text and at boundaries"
+    (Common_util.str_index_of title "[[" = Some (String.length title - 17)
+     && Common_util.str_last_index_of title "#Bike" = Some (String.length title - 5)
+     && Common_util.str_index_of title "" = Some 0
+     && Common_util.str_last_index_of title "" = Some (String.length title)
+     && Common_util.str_index_of "aaab" "aab" = Some 1);
   check "capitalize whole scalars in journal titles"
     (Date_time_util.capitalize_all "中文  éCOLE 𐐨" = "中文  École 𐐀");
   check "page keys apply contextual final sigma"

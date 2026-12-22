@@ -2159,17 +2159,39 @@ let display_math_rows ~source_offsets ~source_end pieces =
   in
   split [] [] pieces
 
-let hard_break_text_flow ~source_end render pieces =
+let hard_break_text_flow ~source ~group_plain ~source_offsets render pieces =
+  let source_end = String.length source in
   let add_line stop run lines = List.rev_append (render stop (List.rev run)) lines in
+  (* Only combine complete, verbatim rows. A rich row keeps its own hit
+     targets and the original byte offset of its trailing margin. *)
+  let rec take start stop count = function
+    | Plain (offset, value) :: Hard_break last :: rest
+      when count < Str_util.flow_lines && offset = stop + 1
+           && offset + String.length value = last && last - start <= 4096 ->
+        take start last (count + 1) rest
+    | rest -> stop, rest
+  in
   let rec split run lines = function
     | [] -> List.rev (add_line source_end run lines)
+    | Plain (start, value) :: Hard_break stop :: rest
+      when group_plain && run = [] && start + String.length value = stop ->
+        let last, rest = take start stop 1 rest in
+        let lines =
+          if last = stop then add_line stop [Plain (start, value)] lines
+          else
+            let value = String.sub source start (last - start) in
+            let data_attrs = if source_offsets then read_source_attrs start else [] in
+            text ~style_class:"block-title-lines" ~value ~data_attrs [] :: lines
+        in
+        split [] lines rest
     | Hard_break stop :: rest -> split [] (add_line stop run lines) rest
     | piece :: rest -> split (piece :: run) lines rest
   in
   column ~cross:`stretch (split [] [] pieces)
 
 let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
-    ~source_end pieces =
+    ~source pieces =
+  let source_end = String.length source in
   let text_width =
     display_math_row = `Text_width
     && List.exists (function Display_math _ -> true | _ -> false) pieces
@@ -2182,6 +2204,7 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
   in
   let render = List.map (render_phrasing ~source_offsets ~display_math_row:true) in
   if hard_breaks && List.exists (function Hard_break _ -> true | _ -> false) pieces then
+    let group_plain = not text_width && Str_util.long_multiline source in
     let line stop run =
       let data_attrs = read_source_row_attrs ~source_offsets stop in
       match run with
@@ -2189,7 +2212,7 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
       | _ when text_width -> display_math_rows ~source_offsets ~source_end:stop run
       | _ -> [ row ~data_attrs ~flex_wrap:`wrap (render run) ]
     in
-    [ hard_break_text_flow ~source_end line pieces ]
+    [ hard_break_text_flow ~source ~group_plain ~source_offsets line pieces ]
   else if text_width then
     [ column ~cross:`stretch (display_math_rows ~source_offsets ~source_end pieces) ]
   else render pieces
@@ -2355,7 +2378,7 @@ let rec parse ?(refs = []) ?(self = "") ?(table = false) ?query_function
   else
     List.concat_map (lift_flow_boundaries ~hard_breaks) pieces
     |> render_native_flow ~source_offsets ~display_math_row ~hard_breaks
-         ~source_end:(String.length s)
+         ~source:s
 
 and parse_phrasing ~refs ~self ~table ~query_function ?highlight s =
   let find = substring_finder s in
@@ -3157,7 +3180,7 @@ let native_heading_lines ~self ?query_function ?highlight s =
     | Hard_break _ :: body ->
         let body =
           render_native_flow ~display_math_row:`Text_width ~hard_breaks:true
-            ~source_end:(String.length s) body
+            ~source:s body
         in
         render_heading (List.rev head), Some body
     | piece :: rest -> split (piece :: head) rest

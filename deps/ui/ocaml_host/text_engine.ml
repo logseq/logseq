@@ -64,6 +64,7 @@ type flow_body = {
   flow_range_table : (int, flow_projection) Hashtbl.t;
   flow_pieces : flow_piece array;
   flow_objects : flow_range list;
+  multiline_cache : Lui_text.Cache.t option;
   mutable title_layout : (Lui_text.layout * float * Lui_text.layout) option;
 }
 
@@ -106,6 +107,7 @@ type t = {
   flow_bodies : (int, int * int * flow_body option) Hashtbl.t;
   flow_placements : (int, Lui_paint.text_placement) Hashtbl.t;
   mutable flow_placement_stamp : (Lui_store.t * int) option;
+  multiline_layouts : (string, Lui_text.Cache.t) Hashtbl.t;
   mutable flow_revision : int;
   mutable input_node : int;
   mutable input_session : int;
@@ -128,6 +130,7 @@ let create_with_coverage ~coverage ~scene ~scale ~store =
     font_cache = {fonts=Hashtbl.create 64; font_metrics=Hashtbl.create 64; font_stamp=None};
     editing_layouts = Hashtbl.create 4; layout_revision = -1;
     flow_bodies = Hashtbl.create 4; flow_placements = Hashtbl.create 64;
+    multiline_layouts = Hashtbl.create 16;
     flow_placement_stamp = None; flow_revision = -1;
     input_node = 0; input_session = 0; input_caret = 0; input_anchor = 0;
     input_text = ""; input_ime = Lui_ime.initial; input_visible = false;
@@ -672,6 +675,7 @@ let flow_body t id =
   let revision = Lui_store.layout_rev store in
   if revision <> t.flow_revision then begin
     t.flow_revision <- revision;
+    Hashtbl.clear t.multiline_layouts;
     Hashtbl.filter_map_inplace (fun node cached ->
       if is_flow_root store node then Some cached else None)
       t.flow_bodies
@@ -799,11 +803,28 @@ let flow_body t id =
           fill (count - 1) pieces;
           array
       in
-      Some {flow_spans=List.rev_map (fun (range,style) -> {Lui_text.text;range;style}) !spans;
+      let flow_spans = List.rev_map (fun (range,style) -> {Lui_text.text;range;style}) !spans in
+      (* Identical multiline runs can share shapes within this revision.
+         Only an unchanged live flow may carry them into the next one. *)
+      let multiline_cache =
+        if Lui_store.string_prop store id "style-class" <> Some "ed-line"
+           || not (String.contains text '\n') then None
+        else match Hashtbl.find_opt t.multiline_layouts text with
+          | Some cache -> Some cache
+          | None ->
+            let cache = match previous with
+              | Some (_,_,Some {flow_spans=old;multiline_cache=Some cache;_})
+                when old = flow_spans -> cache
+              | _ -> Lui_text.Cache.create 4
+            in
+            Hashtbl.add t.multiline_layouts text cache;
+            Some cache
+      in
+      Some {flow_spans;multiline_cache;
         flow_ranges=ranges;flow_range_table=range_table;
         flow_pieces;flow_objects=List.rev !objects;title_layout=None} in
     (match previous,body with
-     | Some (_,_,Some old),Some body when old.flow_spans<>body.flow_spans ->
+     | Some (_,_,Some old),Some body when Option.is_none old.multiline_cache && old.flow_spans<>body.flow_spans ->
        Lui_text.Cache.clear (layout_cache t id)
      | _ -> ());
     Hashtbl.replace t.flow_bodies id (revision, !Theme_vars.generation,body);
@@ -813,6 +834,24 @@ let flow_body t id =
    up to one device pixel narrower than the width used for measurement. *)
 let text_fit_width width =
   if width > 0. then width +. 1. else width
+
+(* Native measurement may offer a natural width and several snapped
+   widths. Rows that fit can use the same glyphs and hit positions. *)
+let fit_multiline shape width =
+  let natural = shape 0. in
+  (* LUI splits LF before shaping. Other mandatory breaks can be
+     handled by the platform only when it receives a finite width. *)
+  let text = natural.Lui_text.lay_text in
+  let rec can_fit i =
+    i = String.length text ||
+    match text.[i] with
+    | '\r' | '\011' | '\012' -> false
+    | '\xc2' when Str_util.starts_at text i "\u{85}" -> false
+    | '\xe2' when Str_util.starts_at text i "\u{2028}" || Str_util.starts_at text i "\u{2029}" -> false
+    | _ -> can_fit (i + 1)
+  in
+  if width <= 0. || (natural.lay_width < width && can_fit 0) then natural
+  else shape width
 
 let shaped_flow t id offered =
   match flow_body t id with
@@ -830,10 +869,18 @@ let shaped_flow t id offered =
     in
     let line_height = cached_line_height t store id in
     let font = cached_font t store id in
-    let layout=Lui_text.Cache.layout_spans (layout_cache t id) ~width
+    let cache = match body.multiline_cache with
+      | Some cache -> cache
+      | None -> layout_cache t id
+    in
+    let shape width = Lui_text.Cache.layout_spans cache ~width
       ?line_height:(if title then None else line_height)
       ?max_lines:(Option.map int_of_float (num_prop store id "line-clamp"))
       font body.flow_spans in
+    let layout = match body.multiline_cache with
+      | Some _ -> fit_multiline shape width
+      | None -> shape width
+    in
     let layout =
       match title, line_height, body.title_layout with
       | true, Some minimum, Some (source, height, adjusted)
@@ -1023,6 +1070,8 @@ let layout_string t store id ~width ~display_only s =
   let font = cached_font t store id and line_height = cached_line_height t store id in
   if display_only && String.length s > 2048 && is_code_editor store id then
     Lui_text.layout ~breaks:[||] ~width ?line_height font s
+  else if Lui_store.string_prop store id "style-class" = Some "block-title-lines" then
+    fit_multiline (fun width -> Lui_text.Cache.layout t.layouts ~width ?line_height font s) width
   else
     Lui_text.Cache.layout (layout_cache t id) ~width ?line_height font s
 
@@ -1558,11 +1607,21 @@ let code_accessibility_bounds t id region ~clip ~text ~caret =
     add caret caret { cursor with x = cursor.x -. pan; w = scale };
     !bounds
 
-let input_hit ?(pan_y = 0.) t g ~pan ~x ~y =
+(* Newline selection boxes extend past the last glyph. A margin click
+   still belongs to this row, even beyond the selection box. *)
+let block_hit layout (x, y) =
+  let offset = Lui_text.hit_test layout (x, y) in
+  if offset = 0 || layout.lay_text.[offset - 1] <> '\n' then offset
+  else match Array.find_opt (fun (line : Lui_text.line_layout) ->
+    y < line.ll_top +. line.ll_height) layout.lay_lines with
+    | Some line -> min offset line.ll_line.stop
+    | None -> offset
+
+let input_hit ?(hit = Lui_text.hit_test) ?(pan_y = 0.) t g ~pan ~x ~y =
   let scale = t.scale () in
   let y = (y -. g.origin_y +. pan_y) /. scale in
   let x = (x -. g.origin_x +. pan -. input_line_offset g y scale) /. scale in
-  Lui_text.hit_test g.shaped (x, y)
+  hit g.shaped (x, y)
 
 let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
     ~(rect : Lui_scene.rect) ~x ~y =
@@ -1689,7 +1748,7 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
           Option.bind line (fun line ->
             let right = layout.origin_x +. input_line_offset layout local_y scale
                         +. line.ll_line.width *. scale in
-            if x >= right then Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y))
+            if x >= right then Some (source_byte node start (input_hit ~hit:block_hit t layout ~pan:0. ~x ~y))
             else None))
     in
     let row_end = List.find_map (fun (row, stop) ->
@@ -1723,7 +1782,7 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
               else if Array.length layout.shaped.lay_lines < 2 && implicit_row
                       && Option.is_none (wrapped_title_final_row t title title_rect ~rect_of)
               then None
-              else Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y))
+              else Some (source_byte node start (input_hit ~hit:block_hit t layout ~pan:0. ~x ~y))
         | _ -> atomic_element_hit node
 
 let bind_input t ui =

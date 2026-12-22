@@ -191,7 +191,12 @@ type reply =
   | Asset_deleted
   | Network_response of network_response
   | Network_stream_started of int
-type action = Insert_text of string | Replace_block of string | Show_date_picker | Exit_editing
+type action =
+  | Insert_text of string
+  | Replace_block of string
+  | Replace_range of { from : int; to_ : int; text : string }
+  | Show_date_picker
+  | Exit_editing
 type error =
   | Invalid_request
   | Unsupported

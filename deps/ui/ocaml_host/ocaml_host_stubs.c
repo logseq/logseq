@@ -64,6 +64,51 @@
 #include <Security/Security.h>
 #endif
 
+/* The native model uses UTF-8 byte offsets. Core Foundation indexes UTF-16. */
+CAMLprim value logseq_word_segment(value source, value offset) {
+  CAMLparam2(source, offset);
+  CAMLlocal1(result);
+#ifdef __APPLE__
+  CFIndex length = caml_string_length(source);
+  CFIndex pos = Long_val(offset);
+  if (pos < 0 || pos >= length) caml_invalid_argument("word offset");
+  const UInt8 *bytes = (const UInt8 *)String_val(source);
+  CFStringRef text = CFStringCreateWithBytes(NULL, bytes, length, kCFStringEncodingUTF8, false);
+  CFStringRef prefix = CFStringCreateWithBytes(NULL, bytes, pos, kCFStringEncodingUTF8, false);
+  if (!text || !prefix) {
+    if (prefix) CFRelease(prefix);
+    if (text) CFRelease(text);
+    caml_invalid_argument("Invalid UTF-8 word offset");
+  }
+  CFIndex index = CFStringGetLength(prefix);
+  CFRelease(prefix);
+  CFStringTokenizerRef tokenizer = CFStringTokenizerCreate(NULL, text,
+      CFRangeMake(0, CFStringGetLength(text)), kCFStringTokenizerUnitWordBoundary, NULL);
+  if (!tokenizer) {
+    CFRelease(text);
+    caml_failwith("Failed to create word tokenizer");
+  }
+  CFStringTokenizerGoToTokenAtIndex(tokenizer, index);
+  CFRange range = CFStringTokenizerGetCurrentTokenRange(tokenizer);
+  CFRelease(tokenizer);
+  if (range.location == kCFNotFound || range.length <= 0) {
+    CFRelease(text);
+    caml_failwith("Missing word at source offset");
+  }
+  CFIndex start, size;
+  CFStringGetBytes(text, CFRangeMake(0, range.location), kCFStringEncodingUTF8,
+                   0, false, NULL, 0, &start);
+  CFStringGetBytes(text, range, kCFStringEncodingUTF8, 0, false, NULL, 0, &size);
+  CFRelease(text);
+  result = caml_alloc_tuple(2);
+  Store_field(result, 0, Val_long(start));
+  Store_field(result, 1, Val_long(start + size));
+  CAMLreturn(result);
+#else
+  caml_failwith("Core Foundation word segmentation requires macOS");
+#endif
+}
+
 CAMLprim value logseq_native_pool_push(value unit) {
 #ifdef __APPLE__
   extern void *objc_autoreleasePoolPush(void);

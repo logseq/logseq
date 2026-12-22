@@ -64,6 +64,18 @@ let cases = [
     {|export async function run(host) { const c = await host.getEditingContext();
       return [{kind:"insertText",text:c.text},{kind:"showDatePicker"}]; }|}
     (Ok [Insert_text "portable 中文 🦉"; Show_date_picker]);
+  case "range edit followed by a terminal action"
+    {|export function run() { return [{kind:"replaceRange",from:0,to:2,text:"中"},{kind:"exitEditing"}]; }|}
+    (Ok [Replace_range {from=0; to_=2; text="中"}; Exit_editing]);
+  case "range edit cannot be mixed with another edit"
+    {|export function run() { return [{kind:"insertText",text:"x"},{kind:"replaceRange",from:0,to:2,text:""}]; }|}
+    (Error Invalid_request);
+  case "range rejects fractional positions"
+    {|export function run() { return [{kind:"replaceRange",from:0.5,to:2,text:""}]; }|}
+    (Error Invalid_request);
+  case "range rejects inverted positions"
+    {|export function run() { return [{kind:"replaceRange",from:3,to:2,text:""}]; }|}
+    (Error Invalid_request);
   case "latex regex semantics"
     {|export function run() {
       const display=/\$\$([^$]+?)\$\$/.exec('$$E=mc^2$$');

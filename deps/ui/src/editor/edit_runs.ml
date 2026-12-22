@@ -92,31 +92,29 @@ let rec seg (acc : run list) sb lo hi ~cls : run list =
   if !cur < hi then acc := plain sb !cur hi cls :: !acc;
   !acc
 
-(* Merge adjacent Plain runs that share a class (e.g. a matched literal
-   like a <2026-01-01> timestamp between plain gaps) — cosmetic only,
-   byte coverage is unchanged. *)
-let merge_plains (rs : run list) : run list =
-  match rs with
-  | [] -> []
-  | r0 :: tl ->
-      let acc, last =
-        List.fold_left
-          (fun (acc, (last : run)) (r : run) ->
-            match last.kind, r.kind with
-            | Plain, Plain
-              when last.cls = r.cls && last.end_off = r.start_off ->
-                (acc, { last with end_off = r.end_off
-                                ; text = last.text ^ r.text })
-            | _ -> (last :: acc, r))
-          ([], r0) tl
-      in
-      List.rev (last :: acc)
+(* [seg] returns runs in reverse order. Keep the right edge fixed while
+   walking left, then slice each merged span once from the original source. *)
+let merge_plains sb last rest =
+  let finish first stop =
+    if first.end_off = stop then first
+    else { first with end_off = stop; text = sub_of sb first.start_off (stop - first.start_off) }
+  in
+  let rec loop acc first stop = function
+    | left :: rest when left.kind = Plain && first.kind = Plain
+                        && left.end_off = first.start_off && left.cls = first.cls ->
+        loop acc left stop rest
+    | left :: rest -> loop (finish first stop :: acc) left left.end_off rest
+    | [] -> finish first stop :: acc
+  in
+  loop [] last last.end_off rest
 
 let runs s : run list =
   (* one O(n) conversion up front; every slice/extraction below is
      O(slice) on both runtimes *)
   let sb = Bytes.of_string s in
-  merge_plains (List.rev (seg [] sb 0 (String.length s) ~cls:""))
+  match seg [] sb 0 (String.length s) ~cls:"" with
+  | ([] | [_]) as runs -> runs
+  | last :: rest -> merge_plains sb last rest
 
 (* Reuse the editor's tokenizer. Complete constructs retain their source,
    while a selection inside a label or an emphasis span stays literal. *)

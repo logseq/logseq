@@ -265,6 +265,7 @@ let main root =
   Page.webview_view_hook := Some Webview_view.view;
   Properties_view.install ();
   Editor_commands.install ();
+  Web_dom.add_document_listener "keydown" Logseq_editor.restart_caret_on_keydown true;
   Editor_keys.install_once ();
   (* OS file drops produce raw DataTransfer File objects that
      Asset_dom.upload_files consumes — web-only (native drops arrive

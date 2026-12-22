@@ -25,6 +25,7 @@ type env = {
   toggle_native_performance : unit -> unit;
 }
 val install : ?test_dir:string -> env -> unit
+external word_segment : string -> int -> int * int = "logseq_word_segment"
 val inflate_zip_entry : expected_size:int -> string -> string
 type pending_scroll_top = { scroll_node : int; scroll_top : float; }
 val flush_pending_scroll_tops : unit -> unit
@@ -58,6 +59,7 @@ type editor_pointer = { mutable drag : (string * editor_hit) option; }
 type pending_multi_click = {
   multi_bid : string;
   multi_clicks : int;
+  multi_point : float * float;
   multi_at : float;
 }
 val editor_pointer : unit -> editor_pointer
@@ -100,8 +102,13 @@ val try_set_input_focus : env -> string -> bool -> bool
 val handle : ?keyboard_focus:bool -> string -> unit
 val dom_op : ?keyboard_focus:bool -> env -> string -> string -> unit
 val laid_out_editor_caret : ?ime:Lui_ime.state -> env -> Lui_scene.rect option
+val reveal_editor : env -> int -> unit
 val model_caret_rect : env -> ed_ctx -> int -> float * float * float
 val scroll_height : env -> ed_ctx -> float
+val flow_atomic_boundary :
+  Lui_text.layout ->
+  Text_engine.flow_projection ->
+  x:float -> y:float -> int -> int -> int -> int option
 val source_offset : ?tag_hit:(int -> int -> int -> int option) -> ?before_opening:bool -> ed_ctx -> ed_group -> Text_engine.flow_surface -> bias:[< `After | `Before | `Hit > `After `Hit ] -> int -> int
 val run_of_off : ed_ctx -> int -> int
 val display_offset : ed_ctx -> Text_engine.flow_surface -> int -> int -> int

@@ -129,6 +129,12 @@ export type QuickjsCapability = (typeof capabilityNames)[number]
 export type EditorCommandAction =
   | { readonly kind: 'insertText'; readonly text: string }
   | { readonly kind: 'replaceBlock'; readonly text: string }
+  | {
+      readonly kind: 'replaceRange'
+      readonly from: number
+      readonly to: number
+      readonly text: string
+    }
   | { readonly kind: 'showDatePicker' }
   | { readonly kind: 'exitEditing' }
 export type EditorCommandProgram = readonly EditorCommandAction[]

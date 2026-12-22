@@ -206,7 +206,8 @@ let resolve_initial_click (request : S.focus_request) (editing : S.editing) =
       | None -> false
       | Some offset ->
           let offset = Edit_model.pointer_offset editing.S.model offset in
-          let model = Edit_model.select editing.S.model ~anchor:offset ~focus:offset in
+          let model = Edit_model.select editing.S.model ~anchor:offset ~focus:offset
+            |> Edit_model.at_read_hit in
           S.set_silent (fun st ->
               match st.S.editing with
               | Some current when current.S.epoch == editing.S.epoch
@@ -796,6 +797,9 @@ let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = fals
             (if Lazy.force perf_keys then
                Printf.eprintf "PERF editing-set src=enter_edit uuid=%s\n%!" uuid);
             let editing = S.mk_editing ~caret ~submit_on_enter ~uuid ~buffer ~scope ~base:buffer () in
+            let editing = match read_offset with
+              | Some _ -> S.with_model editing (Edit_model.at_read_hit editing.S.model)
+              | None -> editing in
             S.history_input_before := None;
             S.clear_editor_start_pos ();
             arm_focus ~schedule:false
@@ -4173,6 +4177,13 @@ let restore_history result =
              | _ -> Option.fold ~none:false ~some:(fun source ->
                  source.S.source_kind = S.Field_editor) (S.block_source scope) in
            let e = S.mk_editing ~caret ~submit_on_enter ~uuid ~buffer:title ~scope ~base:title () in
+           (* A movement before a structural edit can supply a different
+              start position. Only restore an anchor for its recorded focus. *)
+           let e = match Wire.map_get cursor "anchor", Wire.map_get cursor "end-pos" with
+             | Some (Wire.Int anchor), Some (Wire.Int focus)
+               when undo && caret = focus && anchor <> caret ->
+                 S.with_model e (Edit_model.select e.S.model ~anchor ~focus)
+             | _ -> e in
            S.clear_editor_start_pos ();
            S.set (fun st -> { st with S.editing = Some e;
              S.selected = S.String_set.empty; anchor = None; action_bar = false });

@@ -9,6 +9,16 @@ let () =
 
 let check message condition = if not condition then failwith message
 
+let () =
+  if Host_platform.is_macos then begin
+    let source = "周末去西湖骑行，带上水壶。🦉Logseq" in
+    let segment = Host_requests.word_segment in
+    check "Native word selection reports UTF-8 offsets for Chinese text"
+      (Edit_model.word_bounds ~segment Edit_model.Bytes source 9 = (9, 15));
+    check "Native word selection preserves supplementary characters"
+      (Edit_model.word_bounds ~segment Edit_model.Bytes "𠮷，" 0 = (0, 4))
+  end
+
 let set_structure_gate_pending pending =
   if pending then
     Editor_state.structure_owner := Some
@@ -348,6 +358,30 @@ let () =
     (moved.caret = target && Edit_model.selection_range selected = Some (0, target))
 
 let () =
+  let insertion_cost count =
+    let line = "Plan 周末骑行 🦉 08:00" in
+    let source = String.concat "\n" (List.init count (fun _ -> line)) in
+    let pos = count / 2 * (String.length line + 1) + 5 in
+    let model = Edit_model.select (Edit_model.create source) ~anchor:pos ~focus:pos in
+    let before = Gc.allocated_bytes () in
+    let edited = Edit_model.insert_text model "中" in
+    let allocated = Gc.allocated_bytes () -. before in
+    check "The insertion changes only the requested position"
+      (edited.source = String.sub source 0 pos ^ "中" ^ String.sub source pos (String.length source - pos));
+    check "Editing a multiline plain block preserves one contiguous run"
+      (match edited.runs with
+       | [run] -> run.kind = Edit_runs.Plain && run.text = edited.source
+                  && run.start_off = 0 && run.end_off = String.length edited.source
+       | _ -> false);
+    allocated
+  in
+  let small = insertion_cost 500 in
+  let large = insertion_cost 2500 in
+  check (Printf.sprintf "Five times more lines should allocate under eight times as much (%.0f to %.0f bytes)"
+           small large)
+    (large < 8. *. small)
+
+let () =
   let store = Lui_store.create () in
   let first = "First " and bold = "粗体" and last = " after" in
   List.iter (Lui_store.apply_op store)
@@ -581,6 +615,37 @@ let () =
     && hit (edge -. 2.) final_y = Some false
     && hit (bounds.x +. bounds.w -. 2.) earlier_y = Some false
   in
+  List.iter (fun separator ->
+    let source = "a" ^ separator ^ "b\nend" in
+    let shape width = Host_platform.Text.layout ~width (Text_engine.font_of store 4) source in
+    let rows layout = Array.map (fun (line : Host_platform.Text.line_layout) ->
+      line.ll_line.start, line.ll_line.stop) layout.Host_platform.Text.lay_lines in
+    check "Natural measurement must preserve mandatory platform line breaks"
+      (rows (Text_engine.fit_multiline shape 300.) = rows (shape 300.)))
+    ["\u{2028}"; "\u{2029}"; "\u{85}"; "\r"; "\011"; "\012"];
+  let reference = "[[A long first line of a reference\nshort]]" in
+  let layout = Host_platform.Text.layout ~width:500. (Text_engine.font_of store 4) reference in
+  let stop = String.length reference in
+  let projection = Text_engine.{flow_lo=0; flow_hi=stop; content_lo=0; content_hi=stop} in
+  let last = List.hd (List.rev (Text_engine.flow_span_rects layout 0 stop)) in
+  let hit fraction =
+    Host_requests.flow_atomic_boundary layout projection
+      ~x:(last.rx +. fraction *. last.rw) ~y:(last.ry +. last.rh /. 2.)
+      (stop - 4) 7 47 in
+  check "The short final reference row has its own left and right halves"
+    (hit 0.25 = Some 7 && hit 0.75 = Some 47);
+  let multiline = "中\n\nend" in
+  Lui_store.apply_op store (SetProp (4, TextValue, StringValue multiline));
+  let bounds = {rect with h = 120.} in
+  let shaped, _, y0 = Text_engine.text_layout engine 4 bounds multiline in
+  List.iteri (fun index ending ->
+    let line = shaped.lay_lines.(index) in
+    let y = y0 +. line.ll_top +. line.ll_height /. 2. in
+    check "A title margin click stops before the hard break on the clicked line"
+      (Text_engine.wrapped_title_text_hit engine ~title:1 ~title_rect:bounds ~rect_of
+         ~node:4 ~rect:bounds ~x:(bounds.x +. bounds.w -. 2.) ~y = Some (source_start + ending)))
+    [3; 4];
+  Lui_store.apply_op store (SetProp (4, TextValue, StringValue wrapped));
   let after_prose = check_final_row ~prefix:true 34. in
   let bold_rect = { rect with y = 34.; h = 88. } in
   let title_rect = { rect with h = 112. } in
@@ -3011,6 +3076,25 @@ let () =
       text_layout=(fun id text -> Text_engine.text_layout engine id (rect_of id) text)};
     match Host_requests.editor_overlay_ops ~ime:Lui_ime.initial ~color with
     | [Lui_scene.Fill {frect=visible; _}] ->
+      (* A pasted block can be much taller than the scrollport. Keep
+         the visible caret still, then reveal only a clipped caret. *)
+      let env = Option.get !Host_requests.env in
+      let tall = { env with rect_of = (function
+        | 32 -> Lui_scene.rect 0. (-500.) 400. 2000.
+        | id -> rect_of id) } in
+      Lui_window.Ui.set_scroll_cap ui 31 1800.;
+      ignore (Lui_window.Ui.scroll_to ui store 31 500.);
+      Host_requests.reveal_editor tall 32;
+      check "Visible line in a tall editor must stay in place"
+        (Lui_window.Ui.scroll_offset ui 31 = 500.);
+      shift := visible.y +. visible.h -. (inner.y +. inner.h +. 16.);
+      Host_requests.reveal_editor tall 32;
+      check "Tall editor reveals the caret by only the missing distance"
+        (abs_float (Lui_window.Ui.scroll_offset ui 31 -. 516.) < 0.01);
+      shift := visible.y -. (outer.y -. 15.);
+      Host_requests.reveal_editor tall 32;
+      check "Tall editor reveals a line hidden by the outer scroll edge"
+        (abs_float (Lui_window.Ui.scroll_offset ui 31 -. 501.) < 0.01);
       shift := visible.y -. outer.y +. visible.h /. 2.;
       let clipped = {visible with y=outer.y; h=visible.h /. 2.} in
       check "The native caret must stop at the outer scroll edge"
@@ -5818,6 +5902,7 @@ let () = with_test_entry (fun () ->
   Logseq_katex.register registry;
   Logseq_codemirror.register registry;
   Logseq_editor.register registry;
+  let rows = String.concat "\n" (List.init 32 (fun _ -> "读 🦉")) in
   let app =
     Lui_app.create_with_extensions backend registry () (fun () () -> ())
       (fun _ _ _ ->
@@ -5825,6 +5910,7 @@ let () = with_test_entry (fun () ->
           [ Render.content "First line\nSecond line"
           ; Render.content "### Markdown heading\nMarkdown body"
           ; Render.content ~heading:2 "Property heading\nProperty body"
+          ; Render.content (rows ^ "\n**After group**\n" ^ rows ^ "\nlast")
           ; Render.content "Before break\n**Bold after break**"
           ; Render.content "### **Bold heading\nBold continuation**"
           ; Render.content "Prose before code\n~~~text\n**Literal code**\n~~~"
@@ -5858,6 +5944,8 @@ let () = with_test_entry (fun () ->
     in
     check "A native plain title keeps the newline in one text value"
       (Option.is_some (node "First line\nSecond line"));
+    check "Large native titles preserve hard breaks and rich rows between text groups"
+      (below rows "After group" (Some 700) && below "After group" "last" None);
     check "A native title lays out formatted text below a hard break"
       (below "Before break" "Bold after break" (Some 700));
     List.iter (fun (heading, body) ->
@@ -15419,6 +15507,57 @@ let () = with_test_entry (fun () ->
           (Array.length context.groups=line_count
            && abs_float (Host_requests.scroll_height env context/.scale-.float line_count*.24.)<1.))
         ["";"**bold**";"hello\n\nworld";"\n"];
+      let rows = List.init 66 (fun i -> if i = 4 || i = 31 || i = 65 then "" else "中𐐀") in
+      let source = String.concat "\n" rows in
+      Signal.set (Option.get !model_cell) (Edit_model.create ~units:Edit_model.Bytes source);
+      ignore (Lui_app.flush app); ignore (Lui_host.repaint h);
+      let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let starts = List.fold_left_map (fun offset row ->
+        offset + String.length row + 1, offset) 0 rows |> snd in
+      expect "Large native edits bound the number of retained flows"
+        (Array.length context.groups <= 3);
+      expect "Native flow boundaries retain every visual line"
+        (List.length (String.split_on_char ';' (Host_requests.line_ranges env context)) = 66);
+      List.iter (fun index ->
+        let offset = List.nth starts index in
+        let x,y,height = Host_requests.caret_rect env context offset in
+        let hit = Host_requests.offset_at env context
+          (int_of_float (Float.round x)) (int_of_float (y +. height /. 2.)) in
+        expect (Printf.sprintf "Native hit on row %d must recover byte %d, got %d" index offset hit)
+          (hit = offset);
+        let ending = offset + String.length (List.nth rows index) in
+        let hit = Host_requests.offset_at env context
+          (int_of_float (x +. 100. *. scale)) (int_of_float (y +. height /. 2.)) in
+        expect (Printf.sprintf "A margin click on row %d must stop at byte %d, got %d" index ending hit)
+          (hit = ending)) [0; 4; 30; 31; 32; 33; 63; 64; 65];
+      let folded = Edit_model.create ~units:Edit_model.Bytes "**abcdefghijk**"
+        |> (fun m -> Edit_model.select m ~anchor:4 ~focus:4) |> Edit_model.at_read_hit in
+      Signal.set (Option.get !model_cell) folded;
+      ignore (Lui_app.flush app); ignore (Lui_host.repaint h);
+      let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let x,y,height = Host_requests.caret_rect env context 13 in
+      let offset = Host_requests.offset_at env context
+        (int_of_float (x +. 40. *. scale)) (int_of_float (y +. height /. 2.)) in
+      let dragged = Edit_input.handle ~route:Edit_input.no_route
+        ~conduit:Edit_input.no_conduit folded
+        (Edit_input.Pointer {offset; extend=true; upstream=false}) in
+      expect "Replacing a drag into the native margin retains the closing delimiter"
+        ((Edit_model.insert_text dragged "X").source = "**abX**");
+      let source = "a\n**bold**\n" ^ source in
+      Signal.set (Option.get !model_cell) (Edit_model.create ~units:Edit_model.Bytes source);
+      ignore (Lui_app.flush app); ignore (Lui_host.repaint h);
+      let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let measured = Host_requests.line_ranges env context in
+      expect ("Opening delimiters at a hard break must remain in the measured source: " ^ measured)
+        (String.starts_with ~prefix:"0,1;2,10;" measured);
+      let wide = String.concat " " (List.init 40 (fun _ -> "alphabet")) in
+      let source = wide ^ "\n" ^ source in
+      Signal.set (Option.get !model_cell) (Edit_model.create ~units:Edit_model.Bytes source);
+      ignore (Lui_app.flush app); ignore (Lui_host.repaint h);
+      let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let measured = Host_requests.line_ranges env context |> String.split_on_char ';' in
+      expect "A multiline flow must still wrap a line wider than the column"
+        (List.length measured > 69);
       let image = "![image](../assets/fixture.png)" in
       let source = "before\n" ^ image ^ "\nafter" in
       let after = 8 + String.length image in
@@ -15556,7 +15695,7 @@ let () = with_test_entry (fun () ->
         expect "Secondary buttons and overlaid controls must not collapse rich-editor selection"
           (not (dispatch (Lui_window.Input.Button_down (px,py,Right,1,Lui_window.Input.mods_none)) [editor])
            && not (dispatch (Lui_window.Input.Button_down (px,py,Left,1,Lui_window.Input.mods_none)) [])
-           && (Signal.sample (Signal.value (Option.get !model_cell)))=selected);
+           && Signal.sample (Signal.value (Option.get !model_cell)) == selected);
         let context=Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
         let surface=Option.get (env.text_flow context.groups.(0).group_node) in
         let lo=Host_requests.display_offset context surface (Host_requests.run_of_off context (first+1)) (first+1)

@@ -2124,9 +2124,11 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
              [uuid, m'.source])
       end;
       (match ev, S.editing () with
-       | Edit_input.Key
+       (* A pointer establishes a new editing position just like plain
+          arrow motion. Replace any pre-navigation undo cursor. *)
+       | (Edit_input.Pointer _ | Edit_input.Dblclick _ | Edit_input.Key
            ({ Edit_model.key = "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
-            ; meta = false; ctrl = false; alt = false; shift = false; _ }, _), Some current
+            ; meta = false; ctrl = false; alt = false; shift = false; _ }, _)), Some current
          when current.S.epoch == e.S.epoch ->
            S.note_editor_start_pos_from_arrow current.S.model.Edit_model.caret;
            S.record_history_start ~force:true current
@@ -2274,8 +2276,12 @@ let dispatch_command cid =
         | "editor/up" -> "ArrowUp" | "editor/down" -> "ArrowDown"
         | "editor/left" -> "ArrowLeft" | _ -> "ArrowRight"
       in
-      apply_input ?frame:!S.active_frame editing.S.uuid
-        (Edit_input.Key (Edit_model.key_ev key, false))
+      (* Web shortcuts bypass the surface event handler and its synchronous
+         flush. Publish the measured caret with the movement in one pass. *)
+      let move () = apply_input ?frame:!S.active_frame editing.S.uuid
+          (Edit_input.Key (Edit_model.key_ev key, false)) in
+      if Ui_services.env_edit_units () = `U16 then Runtime.publish_together move
+      else move ()
   | Some _, "editor/insert-link" -> update insert_link_model
   | Some editing, ("editor/follow-link" | "editor/open-link-in-sidebar") ->
       follow_link editing.S.model ~sidebar:(cid = "editor/open-link-in-sidebar")

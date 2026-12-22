@@ -37,6 +37,7 @@ type flow_body = {
   flow_range_table : (int, flow_projection) Hashtbl.t;
   flow_pieces : flow_piece array;
   flow_objects : flow_range list;
+  multiline_cache : Lui_text.Cache.t option;
   mutable title_layout : (Lui_text.layout * float * Lui_text.layout) option;
 }
 type flow_surface = {
@@ -71,6 +72,7 @@ type t = {
   flow_bodies : (int, int * int * flow_body option) Hashtbl.t;
   flow_placements : (int, Lui_paint.text_placement) Hashtbl.t;
   mutable flow_placement_stamp : (Lui_store.t * int) option;
+  multiline_layouts : (string, Lui_text.Cache.t) Hashtbl.t;
   mutable flow_revision : int;
   mutable input_node : int;
   mutable input_session : int;
@@ -108,6 +110,9 @@ val text_ops :
   int -> Lui_scene.rect -> Lui_scene.color -> string -> Lui_scene.op list
 val measure : Lui_store.t -> int -> scale:float -> float * float
 val measure_text : ?width:float -> t -> int -> string -> float * float
+val fit_multiline : (float -> Lui_text.layout) -> float -> Lui_text.layout
+val flow_span_rects : Lui_text.layout -> int -> int -> Lui_text.rect list
+val block_hit : Lui_text.layout -> float * float -> int
 type input_layout = {
   shaped : Lui_text.layout;
   origin_x : float;

@@ -3,6 +3,8 @@ val index_from : string -> int -> string -> int option
 val contains : string -> string -> bool
 val contains_ci : string -> string -> bool
 val index_of : string -> string -> int option
+val flow_lines : int
+val long_multiline : string -> bool
 val index_ci : string -> string -> int option
 val starts_with : string -> string -> bool
 val ends_with : string -> string -> bool

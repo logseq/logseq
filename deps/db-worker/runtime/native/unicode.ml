@@ -57,24 +57,38 @@ let is_js_whitespace cp =
   | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF -> true
   | _ -> cp >= 0x2000 && cp <= 0x200A
 
-(* List.drop_while is OCaml >= 5.3; this tree still builds on 5.1 *)
-let rec drop_while_js_ws cps =
-  match cps with
-  | cp :: rest when is_js_whitespace cp -> drop_while_js_ws rest
-  | _ -> cps
+(* Walk only the ends of the UTF-8 string. A title can contain thousands
+   of lines and passes through several trim calls during a single save. *)
+let whitespace_at s i =
+  let decoded = String.get_utf_8_uchar s i in
+  if is_js_whitespace (Uchar.to_int (Uchar.utf_decode_uchar decoded))
+  then Uchar.utf_decode_length decoded else 0
 
-let trim (s : string) : string =
-  match decode_utf8 s with
-  | [] -> ""
-  | cps ->
-      let cps = List.rev (drop_while_js_ws (List.rev (drop_while_js_ws cps))) in
-      encode_utf8 cps
+let rec skip_left s i =
+  if i = String.length s then i
+  else match whitespace_at s i with
+    | 0 -> i
+    | n -> skip_left s (i + n)
 
-let triml (s : string) : string =
-  encode_utf8 (drop_while_js_ws (decode_utf8 s))
+let rec skip_right s start stop =
+  if stop <= start then start
+  else
+    let rec lead i =
+      if i > start && Char.code s.[i] land 0xc0 = 0x80 then lead (i - 1) else i
+    in
+    let i = lead (stop - 1) in
+    if i + whitespace_at s i = stop then skip_right s start i else stop
 
-let trimr (s : string) : string =
-  encode_utf8 (List.rev (drop_while_js_ws (List.rev (decode_utf8 s))))
+let slice s start stop =
+  if start = 0 && stop = String.length s then s
+  else String.sub s start (stop - start)
+
+let trim s =
+  let start = skip_left s 0 in
+  slice s start (skip_right s start (String.length s))
+
+let triml s = slice s (skip_left s 0) (String.length s)
+let trimr s = slice s 0 (skip_right s 0 (String.length s))
 
 let capitalize s =
   if s = "" then s

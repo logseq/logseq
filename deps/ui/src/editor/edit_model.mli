@@ -1,20 +1,24 @@
 module E = Edit_runs
-type units = Bytes | U16
+type units = Block_document.units = Bytes | U16
 val cp_len : units -> string -> int -> int
 val decode_cp : units -> string -> int -> int
 val prev_cp : units -> string -> int -> int
 val next_off : units -> string -> int -> int
 val next_caret_off : units -> string -> int -> int
+val prev_caret_off : units -> string -> int -> int
 val prev_off : units -> string -> int -> int
 val clamp_caret : units -> string -> int -> int
 type cp_class = Space | Word | Punct
-val word_bounds : units -> string -> int -> int * int
+val word_bounds :
+  ?segment:(string -> int -> int * int) -> units -> string -> int -> int * int
 type t = {
   source : string;
+  document : Block_document.t;
   version : int;
   runs : E.run list;
   units : units;
   caret : int;
+  folded_entry : bool;
   caret_upstream : bool;
   anchor : int option;
   pending_ref_closers : int;
@@ -29,6 +33,7 @@ val lines_of_source : string -> (int * int) list
 val is_uuid_tag : string -> bool
 val snap_ref : t -> int -> forward:bool -> int
 val create : ?units:units -> string -> t
+val offset_of_utf16 : t -> int -> int option
 val set_source : t -> string -> t
 val selection_range : t -> (int * int) option
 val has_selection : t -> bool
@@ -40,6 +45,7 @@ val last_line : t -> bool
 val line_bounds_at : t -> int -> int * int
 val line_bounds : t -> int * int
 val delim_shown : t -> E.run -> bool
+val at_read_hit : t -> t
 val atomic_expanded : t -> E.run -> bool
 val pointer_offset : ?extend:bool -> t -> int -> int
 val revealed_delims : t -> E.run list

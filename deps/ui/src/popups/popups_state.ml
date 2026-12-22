@@ -2526,13 +2526,25 @@ let configured_property_ref = function
   | Wire.Int id -> id > 0
   | _ -> false
 
-let configured_program ?(at_block_start = false) output =
+let configured_program ?command_document ?(at_block_start = false) output =
   let step value =
     match configured_steps ~at_block_start (Wire.Array [value]) with
     | Some models -> Some (Configured_models models)
     | None ->
       let terminal action = Some (Configured_terminal action) in
       match value with
+      | Wire.Array [Wire.Keyword "editor/replace-range"; Wire.Int from; Wire.Int to_; Wire.String text] ->
+          Option.bind command_document (fun document ->
+            let model = Lazy.force document in
+            match Edit_model.offset_of_utf16 model from, Edit_model.offset_of_utf16 model to_ with
+            | Some lo, Some hi when lo <= hi
+                && Edit_model.snap_ref model lo ~forward:false = lo
+                && Edit_model.snap_ref model hi ~forward:true = hi ->
+                (* The view last saw the physical slash text. The splice's
+                   dirty span only describes the second of the two edits. *)
+                let edited = Edit_model.splice model lo hi text in
+                Some (Configured_models [(fun _ -> {edited with dirty = None})])
+            | _ -> None)
       | Wire.Array [Wire.Keyword "editor/exit"] -> terminal Configured_exit
       | Wire.Array [Wire.Keyword "editor/search-page"] -> terminal (Configured_search Page_ref)
       | Wire.Array [Wire.Keyword "editor/search-page-hashtag"] -> terminal (Configured_search Tag_search)
@@ -2791,6 +2803,7 @@ type command_ticket =
   ; ticket_writes : Plugin_broker.write_services
   ; ticket_handle : Plugin_protocol.command_handle
   ; ticket_at_start : bool
+  ; ticket_document : Edit_model.t Lazy.t
   ; mutable ticket_consumed : bool
   }
 
@@ -2810,19 +2823,20 @@ let prepare_command t ac handle =
              applies. Reads expose the logical document with that menu input
              removed, while the configured editor transaction still replaces
              the physical trigger atomically after validation. *)
-          let editing_transform text =
+          let logical_text text =
             let n = S.length text in
             let tpos = max 0 (min ac.tpos n) in
             let pos = max tpos (min editor.model.caret n) in
-            if pos <= n then Some (S.sub text 0 tpos ^ S.sub text pos (n - pos))
-            else None
+            S.sub text 0 tpos ^ S.sub text pos (n - pos)
           in
+          let editing_transform text = Some (logical_text text) in
           let services, reads, writes = Plugin_read_services.capture_editor_with_editing_transform ~editing_transform
             ~id:(Plugin_protocol.command_plugin handle) in
           let services = {services with Plugin_broker.current =
             (fun () -> current () && services.current ())} in
           Ok {ticket_current=current; ticket_execute=execute;
               ticket_services=services; ticket_reads=reads; ticket_writes=writes; ticket_handle=handle;
+              ticket_document=lazy (Edit_model.set_source editor.model (logical_text editor.model.source));
               ticket_at_start=ac.tpos = 0; ticket_consumed=false})
   | Some _ | None -> Error Plugin_protocol.Invalid_request
 
@@ -2831,7 +2845,8 @@ let execute_command ticket program =
   else begin
     ticket.ticket_consumed <- true;
     if not (ticket.ticket_current ()) then Ui_task.resolve (Error Plugin_protocol.Stale_context)
-    else match configured_program ~at_block_start:ticket.ticket_at_start (Plugin_configured.output program) with
+    else match configured_program ~command_document:ticket.ticket_document
+        ~at_block_start:ticket.ticket_at_start (Plugin_configured.output program) with
     | None -> Ui_task.resolve (Error Plugin_protocol.Invalid_request)
     | Some steps ->
         Ui_task.create (fun ~resolve ~reject:_ ->
