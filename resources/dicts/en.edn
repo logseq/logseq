@@ -443,6 +443,8 @@
  :command.sidebar/close-top "Closes the top item in the right sidebar"
  :command.sidebar/open-today-page "Open today's page in the right sidebar"
 
+ :command.tabs/close "Close tab"
+
  :command.ui/clear-all-notifications "Clear all notifications"
  :command.ui/customize-appearance "Customize appearance"
  :command.ui/goto-plugins "Go to plugins dashboard"

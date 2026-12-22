@@ -67,7 +67,7 @@ let current_table ?(desktop = false) () =
       { command with sc = Keymap_data.effective_shortcut command.id })
     (Lazy.force table @ if desktop then List.map (fun id ->
        {id; label = "command." ^ id; i18n = true; dev = false; sc = Unbound})
-       ["editor/copy-page-url"; "window/close"] else [])
+       ["editor/copy-page-url"; "tabs/close"; "window/close"] else [])
 
 (* cljs shortcut-utils/decorate-binding (literal replace order matters:
    "shift+/" -> "?" before "shift" -> shift glyph). *)

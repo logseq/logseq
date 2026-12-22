@@ -1842,7 +1842,9 @@ enum {
   kMenuKeyboardShortcuts,
   kMenuZoomIn,
   kMenuZoomOut,
-  kMenuResetZoom
+  kMenuResetZoom,
+  kMenuCloseTab,
+  kMenuCloseWindow
 };
 
 static id logseq_menu_target = nil;
@@ -1866,9 +1868,9 @@ static bool logseq_menu_key_equivalent(id sender, id event) {
 static void logseq_menu_dispatch(id sender, id event) {
   long tag = ((long (*)(id, SEL))objc_msgSend)(sender,
                                                sel_registerName("tag"));
-  /* SDL already receives physical Edit shortcuts. Only direct menu
-     actions need a synthetic key; reinjecting an equivalent executes twice. */
-  if (tag >= kMenuUndo && tag <= kMenuSelectAll &&
+  /* SDL already receives these shortcuts. Only dispatch direct menu actions. */
+  if (((tag >= kMenuUndo && tag <= kMenuSelectAll) ||
+       tag == kMenuCloseTab || tag == kMenuCloseWindow) &&
       logseq_menu_key_equivalent(sender, event)) return;
   /* AppKit also dispatches menus inside SDL's unlocked event wait. */
   bool acquire = Caml_state_opt == NULL;
@@ -1973,7 +1975,7 @@ static void menu_add_edit_items(id edit, bool include_copy) {
   menu_add_item(edit, "Select All", "a", modCmd, kMenuSelectAll);
 }
 
-CAMLprim void logseq_native_install_menus(void) {
+CAMLprim value logseq_native_install_menus(value workspace) {
   id pool = ((id(*)(id, SEL))objc_msgSend)(
       menu_alloc(objc_getClass("NSAutoreleasePool")),
       sel_registerName("init"));
@@ -2027,7 +2029,12 @@ CAMLprim void logseq_native_install_menus(void) {
     menu_add_item(winm, "Minimize", "m", modCmd, kMenuMinimize);
     menu_add_item(winm, "Zoom", "", 0, kMenuZoom);
     menu_add_sep(winm);
-    menu_add_item(winm, "Close", "w", modCmd, kMenuClose);
+    if (Bool_val(workspace)) {
+      menu_add_item(winm, "Close Tab", "w", modCmd, kMenuCloseTab);
+      menu_add_item(winm, "Close Window", "w", modCmd | modShift, kMenuCloseWindow);
+    } else {
+      menu_add_item(winm, "Close", "w", modCmd, kMenuClose);
+    }
     menu_add_sep(winm);
     menu_add_item(winm, "Always on Top", "", 0, kMenuAlwaysOnTop);
     ((void (*)(id, SEL, id))objc_msgSend)(
@@ -2045,6 +2052,22 @@ CAMLprim void logseq_native_install_menus(void) {
     ((void (*)(id, SEL))objc_msgSend)(main, sel_registerName("release"));
   }
   ((void (*)(id, SEL))objc_msgSend)(pool, sel_registerName("drain"));
+  return Val_unit;
+}
+
+/* A customized shortcut belongs to the application keymap. Remove any
+   stale default from the menu without disturbing direct menu actions. */
+CAMLprim value logseq_native_close_menu_keys(value tab, value window) {
+  id app = ((id(*)(Class, SEL))objc_msgSend)(
+      objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+  id menu = ((id(*)(id, SEL))objc_msgSend)(app, sel_registerName("windowsMenu"));
+  for (long tag = kMenuCloseTab; tag <= kMenuCloseWindow; ++tag) {
+    id item = ((id(*)(id, SEL, long))objc_msgSend)(menu, sel_registerName("itemWithTag:"), tag);
+    bool bound = Bool_val(tag == kMenuCloseTab ? tab : window);
+    ((void(*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setKeyEquivalent:"),
+                                        menu_nsstr(bound ? "w" : ""));
+  }
+  return Val_unit;
 }
 
 /* AppKit verbs the menu routes back out of the OCaml dispatch — they
@@ -4727,6 +4750,12 @@ CAMLprim value logseq_native_menu_theme(value dark) {
 /* Linux and Windows render menus through LUI. */
 CAMLprim value logseq_native_install_menus(value unit) {
   (void)unit;
+  caml_failwith("logseq_native: AppKit menus require macOS");
+}
+
+CAMLprim value logseq_native_close_menu_keys(value tab, value window) {
+  (void)tab;
+  (void)window;
   caml_failwith("logseq_native: AppKit menus require macOS");
 }
 
