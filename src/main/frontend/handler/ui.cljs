@@ -133,6 +133,25 @@
         (outliner-op/collapse-expand-blocks! [uuid] false))
        (state/set-collapsed-block! uuid false)))))
 
+(defn- <reveal-hidden-property-value!
+  "A block that is the value of a hidden property has no row until its owner
+   shows hidden properties. Shows them for that owner only, as the
+   show-empty-and-hidden-properties command does for a selected block."
+  [repo anchor-id]
+  (p/let [block (<invoke-db-worker :thread-api/pull repo
+                                   [{:block/parent [:block/uuid]}
+                                    {:logseq.property/created-from-property [:logseq.property/hide?]}]
+                                   [:block/uuid anchor-id])
+          owner-id (get-in block [:block/parent :block/uuid])
+          hidden? (get-in block [:logseq.property/created-from-property :logseq.property/hide?])
+          {:keys [mode show?]} (state/get-state :ui/show-empty-and-hidden-properties?)]
+    (when (and owner-id hidden?
+               (not (and show? (= mode :global))))
+      (state/set-state! :ui/show-empty-and-hidden-properties?
+                        {:mode :block
+                         :ids #{owner-id}
+                         :show? true}))))
+
 (defn- wait-for-anchor-element!
   "Polls until the anchor block's row is mounted (lazy children mount
    asynchronously), then scrolls to it and highlights it."
@@ -170,7 +189,8 @@
     (when-let [repo (state/get-current-repo)]
       (p/let [block (<pull-anchor-block repo anchor-id)
               parents (when-let [db-id (:db/id block)]
-                        (<get-block-parents repo db-id))]
+                        (<get-block-parents repo db-id))
+              _ (<reveal-hidden-property-value! repo anchor-id)]
         ;; Lets long (virtualized) child lists on the path scroll to the
         ;; ancestor they contain; cleared once the anchor is highlighted.
         (state/set-state! :ui/anchor-target
