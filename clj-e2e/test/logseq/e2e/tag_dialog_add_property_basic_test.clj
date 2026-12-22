@@ -972,6 +972,12 @@
               for (const n of r.addedNodes) {
                 if (n.classList && n.classList.contains('" (subs ghost-selector 1) "')) {
                   observer.disconnect();
+                  // Test-only override: the copy lives well under a second and
+                  // each Playwright call takes 100ms or more (slow-mo), more on a
+                  // busy machine, so it could be gone before getByRole counts the
+                  // dialogs. Its own remove (the app's only way to take it out)
+                  // waits until the test releases it; nothing else about it
+                  // changes, and the release removes it if the app asked.
                   let removeAsked = false;
                   n.remove = () => { removeAsked = true; };
                   window.__e2eGhostRelease = () => {
@@ -1017,6 +1023,8 @@
           (w/click (str popup " .menu-link:has-text('New option')"))
           (w/wait-for ".ls-property-type-options [role=option]")
           (util/wait-timeout 800)
+          ;; Holds the copy's removal (a test-only override of its `remove`)
+          ;; until the `finally` below: getByRole runs from outside the page.
           (w/eval-js ghost-a11y-probe-js)
           (try
             (w/click ".ls-property-type-options .ls-property-type-option-name:text-is('Date')")
