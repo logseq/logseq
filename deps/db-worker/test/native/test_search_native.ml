@@ -754,6 +754,35 @@ let test_palette_same_block_terms () =
       check "literal callers still require adjacency"
         (not (List.mem "15 pending page" (search false))))
 
+let test_palette_overflow_intersection_and_fuzzy_alias_rank () =
+  let fillers =
+    List.init 410 (fun i -> Printf.sprintf "quartz filler %d" i)
+    @ List.init 410 (fun i -> Printf.sprintf "review filler %d" i)
+    @ [ "quartz weekly review" ]
+  in
+  let conn, sdb = graph_with_blocks fillers in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      let opts = { (opts ~enable_snippet:false ()) with opt_exact_built_in_properties = true } in
+      let titles = run_search conn sdb "quartz review" ~opts () |> outcome_rows |> result_titles in
+      check_list "Cmd-K intersects overflowing posting lists for separated terms"
+        ["quartz weekly review"] titles Fun.id);
+  let conn = T.create_conn () in
+  let sdb = open_search_db () in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      let alias_uid = test_uuid_string 9001
+      and aliased_uid = test_uuid_string 9002
+      and canonical_uid = test_uuid_string 9003 in
+      ignore (Datascript.transact_conn_string conn (Printf.sprintf
+        "[{:block/uuid #uuid %S :block/title \"release private new\" :block/name \"release private new\" :block/tags [:logseq.class/Page]}
+          {:block/uuid #uuid %S :block/title \"release private active\" :block/name \"release private active\" :block/tags [:logseq.class/Page] :block/alias [[:block/uuid #uuid %S]]}
+          {:block/uuid #uuid %S :block/title \"release planning notes\" :block/name \"release planning notes\" :block/tags [:logseq.class/Page]}]"
+        alias_uid aliased_uid alias_uid canonical_uid));
+      ignore (index_conn_blocks conn sdb);
+      let opts = { (opts ~enable_snippet:false ()) with opt_exact_built_in_properties = true } in
+      let titles = run_search conn sdb "rpn" ~opts () |> outcome_rows |> result_titles in
+      check_list "Cmd-K ranks canonical page fuzzy match ahead of alias fuzzy match"
+        ["release planning notes"; "release private active"] titles Fun.id)
+
 let test_node_picker_scope_and_reference () =
   let conn, sdb = graph_with_blocks ["Orchid field"; "Orchid outside"] in
   Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
@@ -2637,10 +2666,123 @@ module Baseline = struct
     Sqlite.close db
 end
 
+module Scale = struct
+  module S = Search_index
+
+  let graph n pages =
+    let seed = db (T.create_conn ()) in
+    let tag = Option.get (entid seed "db/ident" (Keyword "logseq.class/Page")) in
+    let records = ref (List.of_seq (datoms seed Eavt ())) in
+    let add e a v = records := datom ~e ~a ~v () :: !records in
+    let first = 10000 in
+    for i = pages + n downto 1 do
+      let e = first + i in
+      add e "block/uuid" (Uuid (test_uuid_string e));
+      if i <= pages then begin
+        let name = if i = pages then "项目云" else Printf.sprintf "Archive %06d" i in
+        add e "block/name" (String (String.lowercase_ascii name));
+        add e "block/tags" (Ref tag);
+        add e "block/title" (String name)
+      end else begin
+        let owner = first + 1 + (i mod pages) in
+        add e "block/page" (Ref owner);
+        add e "block/parent" (Ref owner);
+        let title =
+          if i = pages + n then "quartz weekly review"
+          else if i = pages + n - 1 then "notes on 鲸鱼"
+          else match i mod 4 with
+            | 0 -> "review project milestones and team notes"
+            | 1 -> "quartz planning and follow-up"
+            | 2 -> "项目进展与会议记录"
+            | _ -> Printf.sprintf "Café 预算 draft %d" i
+        in
+        add e "block/title" (String title)
+      end
+    done;
+    conn_from_db (init_db ~schema:(schema seed) !records)
+
+  let measure label f =
+    let allocated = Gc.allocated_bytes () in
+    let start = Time.monotonic_now () in
+    let correct = f () in
+    let elapsed = Time.diff_monotonic_ms start (Time.monotonic_now ()) in
+    Printf.printf "%s,%.4f,%.0f,%b\n%!" label elapsed
+      (Gc.allocated_bytes () -. allocated) correct
+
+  let run n path =
+    if Sys.file_exists path then invalid_arg "expected a fresh search DB";
+    let pages = n / (if n <= 10000 then 10 else if n <= 100000 then 20 else 50) in
+    let conn = graph n pages in
+    let target i = test_uuid_string (10000 + pages + i) in
+    let first id = function
+      | row :: _ -> br_uuid row "block/uuid" = Some id
+      | [] -> false in
+    let exact = first (target 0) in
+    let open_index () =
+      let index = Sqlite.open_db ~path in
+      Common_sqlite.enable_wal ~manual_checkpoint:false index;
+      S.create_tables_and_triggers index;
+      index in
+    let opts = { (opts ~limit:10 ~search_limit:100 ~built_in:true ()) with
+                 opt_exact_built_in_properties = true } in
+    let search index q = outcome_rows (run_search conn index q ~opts ()) in
+    let navigate index q = S.search_navigation ~conn index ~q ~opts in
+    Gc.compact ();
+    measure "rebuild" (fun () ->
+      let index = open_index () in
+      let graph = db conn in
+      let rec batches = function
+        | [] -> ()
+        | ids ->
+            S.index_batch graph ~include_vector_title:false (List.take 200 ids)
+            |> S.upsert_blocks index;
+            batches (List.drop 200 ids)
+      in
+      batches (S.get_all_block_ids graph);
+      Sqlite.close index;
+      true);
+    Printf.eprintf "index bytes: %d\n%!" (Unix.stat path).st_size;
+    for _ = 1 to 30 do
+      measure "reopen" (fun () ->
+        let index = open_index () in
+        let ok = exact (navigate index "项目云") in
+        Sqlite.close index;
+        ok)
+    done;
+    let index = open_index () in
+    let any rows = rows <> [] in
+    let cases =
+      [ "short", "项", any; "common", "项目", any; "exact", "项目云", exact;
+        "backspace", "项目", any; "rare", "鲸鱼", first (target (n - 1));
+        "short-miss", "鳕", List.is_empty; "paste", "quartz weekly review", first (target n);
+        "apart", "quartz review", first (target n);
+        "miss", "nonexistent", List.is_empty; "prefix", "arch", any ]
+    in
+    List.iter (fun (_, q, _) -> ignore (search index q)) cases;
+    for i = 1 to 100 do
+      measure "navigation" (fun () -> exact (navigate index "项目云"));
+      List.iter (fun (label, q, check) ->
+        measure label (fun () -> check (search index q))) cases;
+      let title = Printf.sprintf "edited%06d" i in
+      let tx = Printf.sprintf "[[:db/add [:block/uuid #uuid \"%s\"] :block/title \"%s\"]]"
+          (target 1) title in
+      measure "edit" (fun () ->
+        let report = transact_conn_string conn tx in
+        let delta = Option.get (S.sync_search_indice report) in
+        S.delete_blocks index delta.blocks_to_remove;
+        S.upsert_blocks index delta.blocks_to_add;
+        first (target 1) (search index title))
+    done;
+    Sqlite.close index
+end
+
 let () =
+  if Array.length Sys.argv = 4 && Sys.argv.(1) = "--scale" then
+    (Scale.run (int_of_string Sys.argv.(2)) Sys.argv.(3); exit 0);
   if Array.length Sys.argv = 2 && List.mem Sys.argv.(1) ["--baseline"; "--baseline-rows"]
   then (Baseline.run ~export:(Sys.argv.(1) = "--baseline-rows"); exit 0);
   test_palette_same_block_terms ();
+  test_palette_overflow_intersection_and_fuzzy_alias_rank ();
   test_node_picker_scope_and_reference ();
   test_node_picker_large_scope ();
   test_node_picker_ranks_multiword ();
