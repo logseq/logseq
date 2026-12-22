@@ -6402,8 +6402,28 @@ let test_notion () =
   check "Notion refuses an incomplete directory even with a readable first page"
     (try ignore (Zip.checked_entries broken); false with Invalid_argument _ -> true)
 
+let test_roam () =
+  let parse = Roam_import.parse ~builtins:[] in
+  List.iter (fun (label, source) ->
+      check ("Reject Roam " ^ label)
+        (try ignore (parse source); false with Invalid_argument _ -> true))
+    ["invalid JSON", "{";
+     "empty graph", "[]";
+     "non-page data", {|[{"uid":"x"}]|};
+     "blank page title", {|[{"title":"  "}]|};
+     "duplicate page", {|[{"title":"A"},{"title":"A"}]|};
+     "duplicate uid", {|[{"title":"A","uid":"x","children":[{"string":"B","uid":"x"}]}]|};
+     "malformed children", {|[{"title":"A","children":null}]|};
+     "invalid time", {|[{"title":"A","edit-time":"yesterday"}]|}];
+  let data = parse {|[{"title":"A","children":[{"string":"((missing)) {{[[DONE]]}}"}]}]|} in
+  let first x k = List.hd (Wire.elems (Option.get (Wire.get x k))) in
+  let block = first (first data "pages-and-blocks") "blocks" in
+  check "Roam preserves unresolved references and inline macro text"
+    (Wire.map_get_string block "block/title" = Some "((missing)) {{[[DONE]]}}")
+
 let () =
   test_notion ();
+  test_roam ();
   test_delta_merge_sibling_order ();
   test_coalesced_root_insertions ();
   test_delta_preserves_embed_children ();

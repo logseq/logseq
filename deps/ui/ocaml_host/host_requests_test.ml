@@ -14098,6 +14098,13 @@ let () =
     (Notion_csv.to_markdown "Name,Notes\r\n中,\"😀x\r\nnext\"" = "- 中\n\t- Notes: 😀x\n\t  next\n")
 
 let () = with_test_entry (fun () ->
+  let data = Roam_import.parse ~builtins:[] {|[{"title":"Page","children":[{"string":"\u4e2d\ud83d\ude00x"}]}]|} in
+  let first x k = List.hd (Wire.elems (Option.get (Wire.get x k))) in
+  let block = first (first data "pages-and-blocks") "blocks" in
+  check "Native Roam JSON preserves escaped Unicode and the next character"
+    (Wire.map_get_string block "block/title" = Some "中😀x"))
+
+let () = with_test_entry (fun () ->
   let previous_host = !Host.host_op and previous_flush = !Runtime.app_flush
   and previous_width=Host.inner_width () and previous_height=Host.inner_height () in
   Host.set_window_size 1280. 1000.;
@@ -14130,10 +14137,14 @@ let () = with_test_entry (fun () ->
     let title=find_text "import/notes" and subtitle=find_text "import/destination"
     and folder=find_text "import/file-to-db-title" and description=find_text "import/sqlite-desc" in
     let title_label=List.find (fun id -> Lui_store.string_prop store id "text"=Some "SQLite") ids in
-    let choices=List.filter_map (fun name -> Option.map (fun id -> name,id)
-      (List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"=Some name) ids))
-      ["import-file-graph";"import-sqlite-zip";"import-notion";"import-sqlite-db";"import-db-edn";"import-debug-transit"] in
-    expect "All six Import choices must be shared pressable controls" (List.length choices=6);
+    let choices=List.filter_map (fun id ->
+      match Lui_store.string_prop store id "accessibility-identifier" with
+      | Some ("import-options" | "import-choices") -> None
+      | Some name when String.starts_with ~prefix:"import-" name -> Some (name,id)
+      | _ -> None) ids in
+    List.iter (fun name ->
+      expect ("Missing Import control: "^name) (List.mem_assoc name choices))
+      ["import-file-graph";"import-sqlite-zip";"import-roam";"import-sqlite-db";"import-db-edn";"import-debug-transit"];
     List.iter (fun (name,id) ->
       ignore (Lui_app.dispatch_event app (Press id));ignore (Lui_app.flush app);
       expect ("Import choice must open exactly one file picker: "^name) (Queue.length requests=1);
@@ -14144,6 +14155,8 @@ let () = with_test_entry (fun () ->
           (member "directory" payload=(`Bool (name="import-file-graph")));
         if name="import-notion" then
           expect "Notion picker must filter by export format" (member "accept" payload=`String ".zip");
+        if name="import-roam" then
+          expect "Roam Research picker must filter by export format" (member "accept" payload=`String ".json");
         let request=member "request" payload |> to_int in
         Platform.emit_event "files-picked" (Js.Json.JObject
           ["request",Js.Json.JNumber (float_of_int request);"files",Js.Json.JArray [||]]);Host.drain ();
