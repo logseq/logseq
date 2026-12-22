@@ -623,12 +623,13 @@ jobs:
           "$mingw\bin" >> $env:GITHUB_PATH
       - name: Install WebView2 host dependencies
         if: steps.web-deps.outputs.cache-hit != 'true'
-        shell: bash
         env:
           TRANSIT: ${{ needs.prepare.outputs.transit }}
         run: |
           opam install -y ./.release-lui/platform/desktop/lui-desktop.opam --deps-only
-          opam pin add -y -n melange-transit-core "git+https://github.com/logseq/melange-transit.git#$TRANSIT"
+          if ($LASTEXITCODE) { throw 'Failed to install LUI host dependencies' }
+          opam pin add -y -n melange-transit-core "git+https://github.com/logseq/melange-transit.git#$env:TRANSIT"
+          if ($LASTEXITCODE) { throw 'Failed to pin melange-transit-core' }
           opam install -y ctypes-foreign re melange-transit-core ptime
       - name: Assemble LUI Web for Windows 11 on Arm under x64 emulation
         run: |
