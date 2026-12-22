@@ -548,6 +548,12 @@ jobs:
         working-directory: ocaml-e2e
         run: opam exec -- dune build @native/test_native
 
+      - name: Select packaged binaries for macOS native tests
+        run: |
+          app="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents"
+          echo "LOGSEQ_NATIVE_HOST_BIN=$app/MacOS/LogseqNative" >> "$GITHUB_ENV"
+          echo "LOGSEQ_DB_WORKER_BIN=$app/Resources/logseq-db-worker" >> "$GITHUB_ENV"
+
       - name: Run shared macOS native editor lane
         run: |
           # SDL3_LIBRARY is a build-time locator for the homebrew SDL3.
@@ -559,8 +565,6 @@ jobs:
           # spurious casting failures ("Accessibility requires a Cocoa
           # content view"). The lane must exercise the bundled runtime.
           unset SDL3_LIBRARY
-          LOGSEQ_NATIVE_HOST_BIN="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents/MacOS/LogseqNative" \
-          LOGSEQ_DB_WORKER_BIN="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents/Resources/logseq-db-worker" \
           LUI_GPU=metal node --test \
             --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart|page-reference-appears-in-linked-references)|native-(code-block-opens-editor|search-result-keys|search-enter-after-restoring-split))$' \
             ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js \
@@ -570,11 +574,7 @@ jobs:
         env:
           LOGSEQ_NATIVE_E2E_OPEN_URL: "1"
         timeout-minutes: 5
-        run: |
-          app="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents"
-          LOGSEQ_NATIVE_HOST_BIN="$app/MacOS/LogseqNative" \
-          LOGSEQ_DB_WORKER_BIN="$app/Resources/logseq-db-worker" \
-          LUI_GPU=metal node --test ocaml-e2e/native/test_http_api.cjs
+        run: LUI_GPU=metal node --test ocaml-e2e/native/test_http_api.cjs
 
       - name: Test native database snapshots and Markdown Mirror
         id: mirror
@@ -582,11 +582,7 @@ jobs:
         env:
           LOGSEQ_BOOT_TRACE: '1'
           LOGSEQ_NATIVE_E2E_SYNC_URL: http://127.0.0.1:0
-        run: |
-          app="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents"
-          export LOGSEQ_NATIVE_HOST_BIN="$app/MacOS/LogseqNative"
-          export LOGSEQ_DB_WORKER_BIN="$app/Resources/logseq-db-worker"
-          node --test ocaml-e2e/native/test_markdown_mirror.cjs
+        run: node --test ocaml-e2e/native/test_markdown_mirror.cjs
 
       - name: Report native crash on macOS
         if: failure() && steps.mirror.outcome == 'failure'
