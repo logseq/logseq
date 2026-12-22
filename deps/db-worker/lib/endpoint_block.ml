@@ -453,13 +453,18 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
         in
         let m =
           if opts.gb_reference_breadcrumb then
-            let breadcrumb =
+            let crumbs =
               Block_breadcrumb.block_breadcrumb ~depth:1000 db (Entity_view.of_entity block)
-              |> List.map (fun attrs ->
+            in
+            let titles = Block_breadcrumb.breadcrumb_ref_titles db ~nodes:[] ~crumbs in
+            let breadcrumb =
+              crumbs |> List.map (fun attrs ->
                      Wire.Map (List.map (fun (a, v) ->
                          Wire.keyword a, Ds_wire.transit_of_value v) attrs))
             in
-            Plain_value.assoc "block.temp/reference-breadcrumb" (Wire.Array breadcrumb) m
+            let m = Plain_value.assoc "block.temp/reference-breadcrumb" (Wire.Array breadcrumb) m in
+            Plain_value.assoc "block.temp/breadcrumb-ref-titles"
+              (Wire.Map (List.map (fun (u, t) -> Wire.Uuid u, Wire.String t) titles)) m
           else m
         in
         Wire.Map m

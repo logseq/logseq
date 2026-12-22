@@ -1098,7 +1098,7 @@ let configured_query ~(page : Model.page) query : t =
                        | [] | [_] -> acc
                        | _page :: blocks ->
                            let refs = W.get breadcrumb "ref-titles" in
-                           V.Smap.add uuid (Views_table.breadcrumb_blocks ?refs blocks) acc)
+                           V.Smap.add uuid (Views_table.breadcrumb_blocks ~refs blocks) acc)
                   | None -> acc)
                   parents keys in
                 resume (fun () -> if fresh () then load parents rest)
