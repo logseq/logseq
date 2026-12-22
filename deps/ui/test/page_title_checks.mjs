@@ -20,7 +20,8 @@ export function measurePageTitleLayout() {
     trailingInset: bounds.right - content.right,
     icon: control ? {
       width: control.width, height: control.height,
-      topInset: control.top - content.top,
+      center: control.top + control.height / 2 - content.top,
+      firstLine: parseFloat(getComputedStyle(title.querySelector('.ls-page-title-container')).lineHeight),
       glyphInset: glyph ? glyph.top - control.top : null
     } : null
   };
@@ -37,7 +38,7 @@ export function assertPageTitleLayout(value) {
   if (value.icon) {
     near(value.icon.width, 38, 'Title icon width');
     near(value.icon.height, 38, 'Title icon height');
-    near(value.icon.topInset, 8, 'Title icon top inset');
+    assert.ok(Math.abs(value.icon.center - value.icon.firstLine / 2) < 2, 'Icon centers on the first title line');
     near(value.icon.glyphInset, 0, 'Title icon glyph alignment');
   }
 }

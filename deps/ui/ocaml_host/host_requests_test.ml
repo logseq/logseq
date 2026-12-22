@@ -10273,9 +10273,9 @@ let () = with_test_entry (fun () ->
             expect "Object panels retain the reference eight-point top gap on both hosts"
               (abs_float (panel.y-.container.y-.8.*.scale)<0.1)) panels;
           let control=rect (find "ls-page-icon-btn") in
-          expect "Page icon controls retain their reference square and top inset"
+          expect "Page icon controls center in the first title line"
             (abs_float (control.w-.38.*.scale)<0.1 && abs_float (control.h-.38.*.scale)<0.1
-             && abs_float (control.y-.row.y-.8.*.scale)<0.1)
+             && abs_float (control.y+.control.h/.2.-.row.y-.27.*.scale)<0.1)
         end)) [false,false;true,false;false,true;true,true]) [400.;1000.]) [1.;2.]);
   List.iter prerr_endline (List.rev !failures);
   check "Native page title padding, negative margins and icon geometry" (!failures=[]);

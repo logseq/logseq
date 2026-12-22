@@ -82,7 +82,7 @@ test('Emoji header actions keep popup focus and never enter title editing', () =
   browser('wait', '--fn', "document.querySelector('.ls-page-icon-btn') !== null");
   button('Set icon');
   browser('wait', '--fn', "document.activeElement?.placeholder === 'Search all'");
-  browser('click', ':nth-match(.ls-emoji-cell:has(em-emoji[id="smile"]), 1)');
+  browser('click', '.ls-emoji-preview em-emoji[id="smile"]');
   browser('wait', '--fn', "document.querySelector('.ls-page-icon-btn em-emoji[id=smile]') !== null");
   assert.equal(evaluate("document.querySelector('.ls-page-title .editor-wrapper') !== null"), false);
   browser('click', '.ls-page-icon-btn em-emoji');
@@ -140,7 +140,45 @@ test('Page titles retain block padding and their trailing content edge', () => {
   browser('wait', '--fn', "document.querySelector('.page-tabs .ls-view-head') !== null");
   const objects = evaluate(`(${measurePageTitleLayout.toString()})()`);
   assert.notEqual(objects.objectHeadGap, null);
+  assert.ok(objects.icon);
   assertPageTitleLayout(objects);
+  browser('hover', '.ls-page-title');
+  const toggle = '.ls-page-title .is-page-title-row .block-control-wrap';
+  browser('click', toggle);
+  browser('wait', '--fn', "document.querySelectorAll('.ls-page-title .property-k').length >= 6");
+  const panel = evaluate(`(() => {
+    const area = document.querySelector('.ls-page-title .ls-page-properties');
+    const start = area.getBoundingClientRect().left;
+    const keys = [...area.querySelectorAll('.property-k')].map(key => ({
+      label: key.textContent.trim(), inset: key.getBoundingClientRect().left - start,
+      fits: key.scrollWidth <= key.clientWidth, size: getComputedStyle(key).fontSize,
+      weight: getComputedStyle(key).fontWeight
+    }));
+    const description = [...area.querySelectorAll('.lui-text')].find(el =>
+      el.textContent.startsWith('Tag properties are inherited'));
+    return {keys, description: description.getBoundingClientRect().left - start,
+      button: area.querySelector('.ls-new-property button').getBoundingClientRect().left - start,
+      parent: area.querySelector('.property-value-panel').textContent.trim()};
+  })()`);
+  assert.equal(panel.parent, 'Root Tag');
+  assert.equal(panel.description, 20);
+  assert.equal(panel.button, 20);
+  for (const label of ['Extends', 'Tag Properties', 'Status', 'Priority', 'Deadline', 'Scheduled']) {
+    assert.deepEqual(panel.keys.find(key => key.label === label), {
+      label, inset: 20, fits: true, size: label === 'Tag Properties' ? '15px' : '16px', weight: '400'
+    });
+  }
+  browser('click', toggle);
+  browser('wait', '--fn', "!document.querySelector('.ls-page-title .property-k')");
+  browser('click', '.ls-page-title .block-title-wrap');
+  browser('fill', '.ls-page-title .ed-input', 'A long draft title that wraps onto another line '.repeat(3));
+  browser('wait', '--fn', "document.querySelector('.ls-page-title-container').offsetHeight > 90");
+  const wrapped = evaluate(`(${measurePageTitleLayout.toString()})()`);
+  assert.ok(wrapped.icon);
+  assertPageTitleLayout(wrapped);
+  browser('press', 'Escape');
+  evaluate("location.hash = '#/journals'");
+  browser('wait', '--fn', "document.querySelector('.block-add-button') !== null");
 });
 
 test('Table title actions retain hover and isolate navigation from sidebar opening', () => {
