@@ -901,12 +901,14 @@ let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_c
       let progress = Ui_effect.transition_progress ctx ~duration_ms:150
         ~target:(fun closed -> if closed then 0. else 1.) collapsed in
       let height pages fraction =
-        let full = match pages with
-          | [] -> 28
-          | _ -> sidebar_row_height * List.length pages in
-        Float.to_int (Float.round (float full *. fraction)) in
+        if fraction = 0. then 0
+        else
+          let rows = max 1 (List.length pages) in
+          Float.to_int (Float.round (float (sidebar_row_height * rows) *. fraction)) in
+      (* A positive fraction can still round to zero, leaving the list unclipped. *)
+      let visible pages fraction = height pages fraction > 0 in
       (paint ~width:16 ~height:16 ~ops:(reactive disclosure_triangle progress) [],
-       if_ ~test:(reactive (fun f -> f > 0.) progress)
+       if_ ~test:(reactive visible items_sig progress)
          (Ui_parts.int_prop P.MaxHeight ~value:(reactive height items_sig progress)
             (Ui_components.with_props [Ui_components.Prop.overflow `hidden]
                (box ~key:(key ^ "-bd") ~style_class:"bd"
