@@ -191,6 +191,53 @@ let worker_call_lifetime ~finish =
     Ui_services.log_error ("Worker lifetime test failed", error);
     Js.Promise.resolve ()) |> Js.Promise.then_ (fun () -> finish (); Js.Promise.resolve ()))
 
+(* A desktop host whose create request fails either way: a rejected command or
+   a tagged worker error. *)
+let set_desktop_host : (string -> string Js.Promise.t) -> Js.Json.t = [%mel.raw
+  "function (reply) {
+    const calls = [];
+    window.luiDesktop = {invoke(name, request) {
+      if (name === 'logseq.graphs.open') { calls.push('open'); return Promise.resolve(''); }
+      const method = JSON.parse(request).method;
+      calls.push(method);
+      return reply(method);
+    }};
+    return calls;
+  }"]
+
+let clear_desktop_host : unit -> unit = [%mel.raw
+  "function () { delete window.luiDesktop; }"]
+
+let desktop_create_reservation ~finish =
+  let open Promise_ext in
+  let create_method = "thread-api/create-or-open-db" in
+  let create reply =
+    let calls = set_desktop_host (fun name ->
+      if name = create_method then reply ()
+      else Js.Promise.resolve (Transit.to_string W.Nil)) in
+    let* _ =
+      Desktop_client.invoke (Desktop_client.create_transport ()) create_method
+        [W.String "logseq_db_target"; W.Map [W.kw "background?", W.Bool true]]
+      |> Js.Promise.catch (fun _ -> Js.Promise.resolve W.Nil) in
+    Js.Promise.resolve (Js.Json.stringify calls) in
+  let released =
+    {|["open","thread-api/create-or-open-db","ui/finish-file-graph-import"]|} in
+  let task =
+    let* calls = create (fun () -> Js.Promise.reject (Failure "exists")) in
+    check "Rejected desktop creation releases the import reservation" (calls = released);
+    let* calls = create (fun () -> Js.Promise.resolve
+      (Transit.to_string (W.Tagged ("error", W.Map [W.kw "message", W.String "exists"])))) in
+    check "Desktop creation error result releases the import reservation" (calls = released);
+    let* calls = create (fun () -> Js.Promise.resolve (Transit.to_string W.Nil)) in
+    check "Successful desktop creation keeps the import reservation"
+      (calls = {|["open","thread-api/create-or-open-db"]|});
+    Js.Promise.resolve () in
+  ignore (task |> Js.Promise.catch (fun error ->
+    check "Desktop creation reservation test completes" false;
+    Ui_services.log_error ("Desktop creation reservation test failed", error);
+    Js.Promise.resolve ()) |> Js.Promise.then_ (fun () ->
+      clear_desktop_host (); finish (); Js.Promise.resolve ()))
+
 let page_rename_route ~finish =
   let open Promise_ext in
   let old_editor = !Editor_state.st in
