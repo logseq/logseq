@@ -252,7 +252,7 @@ let first_page_by_title db page_name : entity_id option =
   |> List.of_seq
   |> List.filter_map (fun d ->
          match ent_of_id db d.e with
-         | Some e when is_page e && not (expired_recycled_page e) -> Some d.e
+         | Some e when is_page e && not (is_journal e) && not (expired_recycled_page e) -> Some d.e
          | _ -> None)
   |> List.sort compare
   |> fun l -> List.nth_opt l 0

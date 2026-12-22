@@ -2,11 +2,15 @@
 
 - Master commit `fa4ec18f5647fafaa75709f6d9c6fc12eb1d5988`
 - Previous audited master commit `e7967480bbf88cdfa227030739e30b50f2e293a0`
-- LUI base `91bd75c07f6603ef8f9fe27768131aae05ba4141`
+- LUI base for full recheck `800bedfd9b8d24e7c2307657e04fbcca031c9546`
 - Audit date 2026-12-22
 
 | Master change | LUI sync |
 | --- | --- |
+| #14082 | Replay shared DB batches with one live transaction ID without repeating delete expansion or history updates. |
+| #14214 | Use the configured journal format in the shared DB. Exclude journals from exact ordinary-page title matches in both DB implementations. Keep native day and UUID lookup. |
+| #14054 | Check the choice block UUID in the shared property builder. |
+| #14103, #14106, #14997 | Document existing push configuration and failed transaction recovery. Do not port the old renderer indicator. |
 | `20e16238b7` | Look up property cardinality outside the touched entity set when validating imports. Cover a class import in the native transaction-scope regression. |
 | `d61c2880c1` | Skip the Base UI checkbox DOM fix. LUI does not use the Shui confirm dialog. |
 | `3acd4b6f1c` | Keep existing deterministic graph IDs, bounded snapshot pages and journal-prefix checksums. Pin staging receipts even without an attempt, reject invalid receipts, resume interrupted unpublished uploads and prevent double compression. Keep strict final checksum validation: the native uploader sends a receipt. |
