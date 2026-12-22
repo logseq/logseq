@@ -6642,6 +6642,30 @@
             (is (every? some? orders))
             (is (= (count orders) (count (distinct orders))))))))))
 
+(deftest offline-journal-template-preserves-remote-edit-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Templates"}
+                :blocks [{:block/title "Daily"
+                          :build/children [{:block/title "Notes"
+                                            :build/children [{:block/title ""}]}]}]}])
+        template (db-test/find-block-by-content @conn "Daily")]
+    (d/transact! conn [[:db/add (:db/id template) :logseq.property/template-applied-to :logseq.class/Journal]])
+    (reset! ldb/*transact-pipeline-fn worker-pipeline/transact-pipeline)
+    (with-datascript-conns conn (new-client-ops-db)
+      (fn []
+        (let [{:keys [tx-data page-uuid]} (outliner-page/create @conn "Dec 16th, 2024" {:today-journal? true})]
+          (ldb/transact! conn tx-data {:outliner-op :save-block})
+          (let [page (d/entity @conn [:block/uuid page-uuid])
+                child (-> page :block/_parent first :block/_parent first)
+                child-ref [:block/uuid (:block/uuid child)]
+                creation (first (sync-apply/pending-txs test-repo))]
+            (is (= "" (:block/title child)))
+            (sync-apply/apply-remote-txs!
+             test-repo nil
+             [{:tx-data (:tx creation)}
+              {:tx-data [[:db/add child-ref :block/title "Desktop note"]]}])
+            (is (= "Desktop note" (:block/title (d/entity @conn child-ref))))))))))
+
 (deftest create-today-journal-does-not-rewrite-existing-journal-timestamps-test
   (testing "create today journal skips timestamp rewrite when the journal page already exists"
     (let [conn (db-test/create-conn)
