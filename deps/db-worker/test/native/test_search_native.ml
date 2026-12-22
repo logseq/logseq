@@ -740,6 +740,20 @@ let graph_with_blocks titles =
   let _items = index_conn_blocks conn sdb in
   (conn, sdb)
 
+let test_palette_same_block_terms () =
+  let conn, sdb = graph_with_blocks
+    ["15 pending page"; "page 51"; "see page 15"; "page 15"] in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      let search palette =
+        let opts = { (opts ~enable_snippet:false ()) with
+                     opt_exact_built_in_properties = palette } in
+        run_search conn sdb "page 15" ~opts () |> outcome_rows |> result_titles
+      in
+      check_list "Cmd-K keeps literal numbers and ranks separated words below phrases"
+        ["page 15"; "see page 15"; "15 pending page"] (search true) Fun.id;
+      check "literal callers still require adjacency"
+        (not (List.mem "15 pending page" (search false))))
+
 let test_node_picker_scope_and_reference () =
   let conn, sdb = graph_with_blocks ["Orchid field"; "Orchid outside"] in
   Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
@@ -2555,7 +2569,10 @@ module Baseline = struct
     (* Replay retrieval once per task during warmup, outside all timings.
        The wider replay distinguishes cutoffs from query semantics. *)
     let diagnose q opts target labels complete backend shown =
-      let pool = S.keyword_candidates graph db q false 10 100 opts false in
+      let pool =
+        if S.Cmdk.plain opts q then
+          S.Cmdk.candidates ~conn db q opts |> List.map (fun (h : S.Cmdk.hit) -> h.row)
+        else S.keyword_candidates graph db q false 10 100 opts false in
       let candidates = List.map (fun (r : S.result) -> r.id) pool in
       let grades =
         if labels = "" then [] else
@@ -2623,6 +2640,7 @@ end
 let () =
   if Array.length Sys.argv = 2 && List.mem Sys.argv.(1) ["--baseline"; "--baseline-rows"]
   then (Baseline.run ~export:(Sys.argv.(1) = "--baseline-rows"); exit 0);
+  test_palette_same_block_terms ();
   test_node_picker_scope_and_reference ();
   test_node_picker_large_scope ();
   test_node_picker_ranks_multiword ();
