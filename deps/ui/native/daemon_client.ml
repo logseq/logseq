@@ -1641,8 +1641,10 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
       import_graph t repo name args
   | None, "thread-api/create-or-open-db", Wire.String repo :: options :: _
     when Wire.get options "background?" = Some (Wire.Bool true) ->
+        let target_dir = Filename.concat (graphs_dir ()) (encode_graph repo) in
+        let target_existed = Sys.file_exists target_dir in
         if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo
-           || Graph_assets.occupied (Filename.concat (graphs_dir ()) (encode_graph repo))
+           || Graph_assets.occupied target_dir
         then Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
         else begin
           (* Only import and rollback use this worker until normal activation.
@@ -1653,6 +1655,10 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
            Hashtbl.replace t.importing repo (Some base);
            post_invoke base name args)
           |> Js.Promise.catch (fun error ->
+                 (* The importer only rolls back after a successful creation,
+                    so no cleanup call follows a rejected one. Release the
+                    reservation here or every retry stays "already in use". *)
+                 if not target_existed then Graph_assets.remove_unoccupied target_dir;
                  Hashtbl.remove t.importing repo;
                  Js.Promise.reject error)
         end
