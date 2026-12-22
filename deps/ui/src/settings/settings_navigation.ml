@@ -61,6 +61,9 @@ let search_entries ~updates items =
        @ (if Worker_client.supports_markdown_mirror () && Runtime.repo () <> "" then
             ["markdown-mirror", "settings.features/markdown-mirror"] else []))
 
+  @ (if List.exists (fun (id, _, _, _) -> id = "ai") items then
+       rows "ai" ["chatgpt", "settings.ai/chatgpt"]
+     else [])
   @ rows "developer"
       (["devm", "settings.advanced/developer-mode"]
        @ (if Option.is_some (Ui_services.desktop_server ()) then

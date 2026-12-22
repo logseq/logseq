@@ -399,7 +399,7 @@ helper in the source tree or in an adjacent `chatgpt` directory. Set
 `LOGSEQ_CHATGPT_HELPER` to an absolute helper.mjs path for a custom install.
 Node must be on the desktop process PATH.
 
-In Settings → General, choose Continue with ChatGPT and approve plan usage.
+In Settings → AI, choose Continue with ChatGPT and approve plan usage.
 The same row links to usage controls and disconnects the local session.
 Plugins declaring `chatgpt` can call
 `await logseq.ChatGPT.generate(prompt, { onChunk, onDone, onError })`.

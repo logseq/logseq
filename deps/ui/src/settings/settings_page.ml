@@ -91,48 +91,9 @@ let file_row ~key ~label ~button file =
          Dialogs_state.close_named "settings";
          !S.open_file file) []] ()
 
-type chatgpt_status = [ `Connected of string * bool | `Disconnected | `Failed ]
-type chatgpt_account =
-  [ `Status | `Login | `Disconnect ] -> (chatgpt_status -> unit) -> unit
-
-let chatgpt_account : chatgpt_account option ref = ref None
-let install_chatgpt service = chatgpt_account := Some service
-
-let chatgpt_rows ctx service =
-  let state = Signal.state ctx.Lui_ui.ui_scheduler None in
-  let request action =
-    Runtime.signal_set state None;
-    service action (fun status ->
-      if Ui_effect.alive ctx.Lui_ui.ui_scope then Runtime.signal_set state (Some status))
-  in
-  request `Status;
-  let button key action =
-    Ui_components.button ~key ~variant:`outline ~size:`sm
-      ~text:(T.t ("settings.general/" ^ key)) ~on_press:(fun _ -> request action) []
-  in
-  let caption value = text ~font_size:"0.875rem" ~value [] in
-  let actions = function
-    | None -> caption (T.t "settings.general/chatgpt-wait")
-    | Some `Failed ->
-        row ~gap:8 ~cross:`center ~flex_wrap:`wrap
-          [caption (T.t "settings.general/chatgpt-error"); button "chatgpt-retry" `Status]
-    | Some `Disconnected -> button "chatgpt-login" `Login
-    | Some (`Connected (label, sharing)) ->
-        row ~gap:8 ~cross:`center ~flex_wrap:`wrap
-          [caption label;
-           (if sharing then Ui_components.faded_link ~key:"chatgpt-usage"
-              ~url:"https://chatgpt.com/settings/usage"
-              ~text:(T.t "settings.general/chatgpt-usage") ()
-            else button "chatgpt-enable" `Login);
-           button "chatgpt-disconnect" `Disconnect]
-  in
-  [C.action_row ~key:"chatgpt" ~label:"ChatGPT"
-     ~actions:[reactive actions (Signal.value state)] ()]
-
 let general_pane ctx =
   column ~key:"pane-general" ~style_class:"panel-wrap" ~gap:18 ~min_width:0
-    [ C.group ~key:"about" ([version_row (); language_row ctx]
-        @ (match !chatgpt_account with None -> [] | Some service -> chatgpt_rows ctx service))
+    [ C.group ~key:"about" [version_row (); language_row ctx]
     ; A.group ~shortcut_hint ~compact:false ctx
     ; C.group ~key:"typography" [A.editor_font_row ()]
     ; C.group ~key:"configuration"
@@ -307,6 +268,52 @@ let advanced_pane () =
           ]
         ()
     ]
+
+(* ---- AI pane ---- *)
+
+type chatgpt_status = [ `Connected of string * bool | `Disconnected | `Failed ]
+type chatgpt_account =
+  [ `Status | `Login | `Disconnect ] -> (chatgpt_status -> unit) -> unit
+
+let chatgpt_account : chatgpt_account option ref = ref None
+let install_chatgpt service = chatgpt_account := Some service
+
+let chatgpt_rows ctx service =
+  let state = Signal.state ctx.Lui_ui.ui_scheduler None in
+  let request action =
+    Runtime.signal_set state None;
+    service action (fun status ->
+      if Ui_effect.alive ctx.Lui_ui.ui_scope then Runtime.signal_set state (Some status))
+  in
+  request `Status;
+  let button key action =
+    Ui_components.button ~key ~variant:`outline ~size:`sm
+      ~text:(T.t ("settings.ai/" ^ key)) ~on_press:(fun _ -> request action) []
+  in
+  let caption value = text ~font_size:"0.875rem" ~value [] in
+  let actions = function
+    | None -> caption (T.t "settings.ai/chatgpt-wait")
+    | Some `Failed ->
+        row ~gap:8 ~cross:`center ~flex_wrap:`wrap
+          [caption (T.t "settings.ai/chatgpt-error"); button "chatgpt-retry" `Status]
+    | Some `Disconnected -> button "chatgpt-login" `Login
+    | Some (`Connected (label, sharing)) ->
+        row ~gap:8 ~cross:`center ~flex_wrap:`wrap
+          [caption label;
+           (if sharing then Ui_components.faded_link ~key:"chatgpt-usage"
+              ~url:"https://chatgpt.com/settings/usage"
+              ~text:(T.t "settings.ai/chatgpt-usage") ()
+            else button "chatgpt-enable" `Login);
+           button "chatgpt-disconnect" `Disconnect]
+  in
+  [C.action_row ~key:"chatgpt" ~label:(T.t "settings.ai/chatgpt")
+     ~actions:[reactive actions (Signal.value state)] ()]
+
+let ai_pane ctx =
+  column ~key:"pane-ai" ~style_class:"panel-wrap" ~min_width:0
+    (match !chatgpt_account with
+     | Some service -> [C.group ~key:"chatgpt-account" (chatgpt_rows ctx service)]
+     | None -> [])
 
 (* ---- features pane ---- *)
 
@@ -958,6 +965,7 @@ let nav_items () =
     ; item "keymap" "keyboard" "#7354c6"
     ; item "advanced" "bulb" "#b58a15"
     ; item "features" "app-feature" "#d76a22" ]
+  @ (if Option.is_some !chatgpt_account then [item "ai" "message-circle" "#159486"] else [])
   @ (if Rtc_flows.logged_in () then
        [ item "collaboration" "users" "#159486"; item "encryption" "lock" "#36934e" ]
      else [])
@@ -972,6 +980,7 @@ let pane_of ~keymap ms ctx tab =
       Settings_shortcuts.keymap_pane ~state:keymap ~placement:`Settings ()
   | "advanced" -> advanced_pane ()
   | "features" -> features_pane ctx
+  | "ai" -> ai_pane ctx
   | "developer" -> developer_pane ()
   | "account" when Account_settings.enabled -> Account_settings.account
   | "encryption" when Rtc_flows.logged_in () -> Account_settings.encryption
