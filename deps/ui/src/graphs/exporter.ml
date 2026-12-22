@@ -138,26 +138,14 @@ let with_graph ?(error_key="export/error-unexpected") f () =
        Toast.error (T.t error_key);
        Js.Promise.resolve ())
 
-let snapshot graph =
-  let* w = Runtime.invoke1 "thread-api/export-db-binary" (Wire.String graph) in
-  match w with
-  | Wire.Binary data -> Js.Promise.resolve data
-  | _ -> Js.Promise.reject (Failure "Could not export the database snapshot")
+let download graph format =
+  let extension = match format with `Sqlite -> "sqlite" | `Zip -> "zip" in
+  let filename = Printf.sprintf "%s_%d.%s"
+      (export_name (Graphs_ops.short_name graph)) (secs ()) extension in
+  Graph_download.save ~graph ~filename format
 
-let export_binary = with_graph (fun graph ->
-  let* data = snapshot graph in
-  Ui_services.files_download_binary
-    ~filename:(Printf.sprintf "%s_%d.sqlite" (export_name (Graphs_ops.short_name graph)) (secs ()))
-    ~mime:"application/octet-stream" data;
-  Js.Promise.resolve ())
-
-let export_zip = with_graph ~error_key:"export/zip-error" (fun graph ->
-  let* data = snapshot graph in
-  let* assets = Asset_store.backup_entries ~repo:graph in
-  let archive = Zip.build (("db.sqlite", data) :: assets) in
-  let filename = Printf.sprintf "%s_%d.zip" (export_name (Graphs_ops.short_name graph)) (secs ()) in
-  Ui_services.files_download_binary ~filename ~mime:"application/zip" archive;
-  Js.Promise.resolve ())
+let export_binary = with_graph (fun graph -> download graph `Sqlite)
+let export_zip = with_graph ~error_key:"export/zip-error" (fun graph -> download graph `Zip)
 
 let validation_has_errors validation =
   match Wire.get validation "errors" with
@@ -401,7 +389,7 @@ let write_backup backup =
      let$ f = fh.Ui_services.fh_file () in
      let$ fbin = f.Ui_services.file_binary () in
      if not (current backup) then Ui_task.resolve `err else
-     let$ data = task_of (snapshot backup.graph) in
+     let$ data = task_of (Graphs_ops.snapshot backup.graph) in
      if not (current backup) then Ui_task.resolve `err
      else if fbin = data then Ui_task.resolve `unchanged
      else

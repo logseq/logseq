@@ -1455,14 +1455,14 @@ let accept_filters accept =
          Some (String.sub part 1 (String.length part - 1))
        else Some part)
 
+let download_destination name =
+  match !test_download_dir with
+  | Some dir -> Some (Filename.concat dir (Filename.basename name))
+  | None -> Lui_shell.save_dialog ~default_name:name ()
+
 let save_download ~binary parsed =
   let name = Option.value (jstr_opt "name" parsed) ~default:"download" in
-  (* The offscreen host saves real exports in the validated test directory. *)
-  let destination =
-    match !test_download_dir with
-    | Some dir -> Some (Filename.concat dir (Filename.basename name))
-    | None -> Lui_shell.save_dialog ~default_name:name () in
-  match destination with
+  match download_destination name with
   | None -> ()
   | Some path -> (
       Random.self_init ();
@@ -2385,7 +2385,8 @@ let drain () =
          Daemon_client.boot_mark
            (Printf.sprintf "hostreq %.0fms %s" (dt *. 1000.)
               (name_of req)))
-    (Bridge.take_requests ())
+    (Bridge.take_requests ());
+  Graph_download.drain ~choose:download_destination
 
 let drain_dom_focus ?(keyboard_focus = false) () =
   let focus_request req =

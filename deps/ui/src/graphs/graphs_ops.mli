@@ -1,5 +1,6 @@
 module T = I18n
 val repos : unit -> string list
+val snapshot : string -> string Js.Promise.t
 type transfer = Downloading of string | Uploading of string
 val active_transfer : transfer option ref
 val transfer_signal :
