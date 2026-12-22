@@ -1,5 +1,6 @@
 val layout_scancode : scancode:int -> keycode:int -> int
-val shortcut_scancode : mac:bool -> scancode:int -> keycode:int -> keymod:int -> int
+val shortcut_scancode :
+  mac:bool -> scancode:int -> modified_keycode:int -> keymod:int -> int
 val with_autorelease_pool : (unit -> 'a) -> 'a
 external updater_start : unit -> int = "logseq_updater_start"
 external updater_check : unit -> unit = "logseq_updater_check"
