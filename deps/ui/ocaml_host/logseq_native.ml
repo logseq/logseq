@@ -4928,7 +4928,8 @@ let () =
      | Some direction when not recording ->
          if down && not repeat then apply_content_zoom direction
      | _ ->
-    let key_name = dom_key (Native_window.shortcut_scancode ~mac:Host_platform.is_macos ~scancode ~keycode ~keymod) in
+    let key_name = dom_key (Native_window.shortcut_scancode ~mac:Host_platform.is_macos ~scancode
+      ~modified_keycode ~keymod) in
     let query_selection =
       if key_name = "c" && target = Ui.focused ui
          && Lui_store.string_prop store target "style-class" = Some "cp__cmdk-search-input"
