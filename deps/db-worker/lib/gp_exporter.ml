@@ -129,6 +129,7 @@ type import_state =
   ; mutable page_names_to_uuids : string String_map.t
   ; journal_page_name_uuids : (string, string) Hashtbl.t
   ; all_idents : (string, string) Hashtbl.t
+  ; allocated_idents : (string, unit) Hashtbl.t
   ; classes_from_property_parents : (string, unit) Hashtbl.t
   ; custom_status_markers : (string, value) Hashtbl.t
   ; block_properties_text_values : (string, BM.t) Hashtbl.t
@@ -147,6 +148,7 @@ let new_import_state () : import_state =
   ; page_names_to_uuids = String_map.empty
   ; journal_page_name_uuids = Hashtbl.create 63
   ; all_idents = Hashtbl.create 255
+  ; allocated_idents = Hashtbl.create 255
   ; classes_from_property_parents = Hashtbl.create 7
   ; custom_status_markers = Hashtbl.create 7
   ; block_properties_text_values = Hashtbl.create 511
@@ -227,7 +229,8 @@ let page_uuid_fold (index : page_uuid_index) f acc =
 (* per-file-state map keys in cljs; here a small record *)
 type per_file_state =
   { pfs_page_names_to_uuids : page_uuid_index
-  ; pfs_classes_tx : BM.t list ref }
+  ; pfs_classes_tx : BM.t list ref
+  ; pfs_allocated_idents : (string, unit) Hashtbl.t }
 
 exception Import_cancelled
 
@@ -626,24 +629,25 @@ let replace_namespace_with_parent (block : BM.t)
 let build_class_ident_name (class_name : string) : string =
   Common_util.str_replace_all class_name "/" "___"
 
-let import_ident_in_use db all_idents ident =
+let import_ident_in_use db allocated_idents ident =
   Option.is_some (Datascript.entity db (Ident ident))
-  || Hashtbl.fold (fun _ existing acc -> acc || existing = ident) all_idents false
+  || Hashtbl.mem allocated_idents ident
 
-let unique_import_ident db all_idents ident =
+let unique_import_ident db allocated_idents ident =
   let rec loop suffix =
     let candidate =
       if suffix = 0 then ident
       else ident ^ "-" ^ string_of_int suffix
     in
-    if import_ident_in_use db all_idents candidate then loop (suffix + 1)
+    if import_ident_in_use db allocated_idents candidate then loop (suffix + 1)
     else candidate
   in
   loop 0
 
 (* returns (m, new-class?) — cljs uses (meta m) {:new-class?} *)
 let find_or_create_class (db : db) (class_name : string)
-    (all_idents : (string, string) Hashtbl.t) ?(class_block : BM.t option) ()
+    (all_idents : (string, string) Hashtbl.t)
+    (allocated_idents : (string, unit) Hashtbl.t) ?(class_block : BM.t option) ()
     : BM.t * bool =
   let ident = class_name in
   match Hashtbl.find_opt all_idents ident with
@@ -682,8 +686,9 @@ let find_or_create_class (db : db) (class_name : string)
     let m =
       match getv m "db/ident" with
       | Some (Keyword class_ident) ->
-        let db_ident = unique_import_ident db all_idents class_ident in
+        let db_ident = unique_import_ident db allocated_idents class_ident in
         Hashtbl.replace all_idents ident db_ident;
+        Hashtbl.replace allocated_idents db_ident ();
         if db_ident <> class_ident then BM.put m "db/ident" (Keyword db_ident)
         else m
       | _ -> m
@@ -795,7 +800,8 @@ let convert_tag_to_class (db : db) (tag_block : BM.t)
       match new_class_v with String s -> s | _ -> ""
     in
     let class_m, new_class_flag =
-      find_or_create_class db new_class all_idents ()
+      find_or_create_class db new_class all_idents
+        per_file_state.pfs_allocated_idents ()
     in
     let class_m' =
       BM.merge class_m
@@ -825,7 +831,8 @@ let convert_tag_to_class (db : db) (tag_block : BM.t)
         | _ ->
           let title = Option.value ~default:name (get_string tag_block "block/title") in
           let class_m, new_class_flag =
-            find_or_create_class db title all_idents ~class_block:tag_block ()
+            find_or_create_class db title all_idents
+              per_file_state.pfs_allocated_idents ~class_block:tag_block ()
           in
           let class_m' =
             BM.merge tag_block class_m
@@ -1702,12 +1709,13 @@ let text_with_refs (prop_vals : string list) (val_text : string) : bool =
 
 (* create-property-ident *)
 let create_property_ident (db : db) (all_idents : (string, string) Hashtbl.t)
-    (property_name : string) : unit =
+    (allocated_idents : (string, unit) Hashtbl.t) (property_name : string) : unit =
   let db_ident =
     Db_property.create_user_property_ident_from_name property_name
     |> Db_ident.ensure_unique_db_ident db
   in
-  Hashtbl.replace all_idents property_name db_ident
+  Hashtbl.replace all_idents property_name db_ident;
+  Hashtbl.replace allocated_idents db_ident ()
 
 (* infer-property-schema-and-get-property-change — returns (from,to) option *)
 let infer_property_schema_and_get_property_change (db : db) (prop_val : value)
@@ -1767,7 +1775,7 @@ let infer_property_schema_and_get_property_change (db : db) (prop_val : value)
   in
   (match Hashtbl.find_opt import_state.property_schemas prop with
    | None ->
-     create_property_ident db import_state.all_idents prop;
+     create_property_ident db import_state.all_idents import_state.allocated_idents prop;
      let schema =
        [ "logseq.property/type", kw prop_type ]
        @ (if List.mem prop_type [ "node"; "date" ] then
@@ -2448,10 +2456,11 @@ let handle_page_properties (block_star : BM.t) (db : db)
         in
         let class_m, _ =
           find_or_create_class db class_title import_state.all_idents
-            ~class_block:block ()
+            import_state.allocated_idents ~class_block:block ()
         in
         let parent_class_m, parent_new_class =
-          find_or_create_class db new_class import_state.all_idents ()
+          find_or_create_class db new_class import_state.all_idents
+            import_state.allocated_idents ()
         in
         let parent_class_m' =
           BM.merge parent_class_m
@@ -5214,7 +5223,8 @@ let build_pages_tx (conn : conn) (pages : BM.t list) (blocks : BM.t list)
     all_new_page_uuids;
   let per_file_state =
     { pfs_page_names_to_uuids = page_names_to_uuids
-    ; pfs_classes_tx = options.classes_tx }
+    ; pfs_classes_tx = options.classes_tx
+    ; pfs_allocated_idents = import_state.allocated_idents }
   in
   let all_pages_m =
     List.map
