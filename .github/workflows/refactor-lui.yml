@@ -576,6 +576,29 @@ jobs:
           LOGSEQ_DB_WORKER_BIN="$app/Resources/logseq-db-worker" \
           LUI_GPU=metal node --test ocaml-e2e/native/test_http_api.cjs
 
+      - name: Test native database snapshots and Markdown Mirror
+        id: mirror
+        timeout-minutes: 5
+        env:
+          LOGSEQ_BOOT_TRACE: '1'
+          LOGSEQ_NATIVE_E2E_SYNC_URL: http://127.0.0.1:0
+          LUI_GPU: metal
+        run: |
+          app="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents"
+          export LOGSEQ_NATIVE_HOST_BIN="$app/MacOS/LogseqNative"
+          export LOGSEQ_DB_WORKER_BIN="$app/Resources/logseq-db-worker"
+          node --test ocaml-e2e/native/test_markdown_mirror.cjs
+
+      - name: Report native crash on macOS
+        if: failure() && steps.mirror.outcome == 'failure'
+        run: |
+          sleep 5
+          for report in "$HOME"/Library/Logs/DiagnosticReports/{LogseqNative,logseq-db-worker}*.ips; do
+            if [[ -f "$report" ]]; then
+              tail -n +2 "$report" | jq '{procName, exception, termination, asi, frames: .threads[.faultingThread].frames[:24]}'
+            fi
+          done
+
       - name: Archive native application
         run: ditto -c -k --sequesterRsrc --keepParent deps/ui/_build/native-experimental/LogseqNative.app deps/ui/_build/native-experimental/LogseqNative-macos-arm64.zip
 
