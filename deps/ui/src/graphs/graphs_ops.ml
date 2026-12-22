@@ -8,6 +8,12 @@ module T = I18n
 (* The reducer owns local graph membership for views and operations. *)
 let repos () = (Runtime.model ()).Model.repos
 
+let snapshot graph =
+  let* w = Runtime.invoke1 "thread-api/export-db-binary" (Wire.String graph) in
+  match w with
+  | Wire.Binary data -> Js.Promise.resolve data
+  | _ -> Js.Promise.reject (Failure "Could not export the database snapshot")
+
 type transfer = Downloading of string | Uploading of string
 
 let active_transfer = ref None

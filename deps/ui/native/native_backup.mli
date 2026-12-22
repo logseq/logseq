@@ -1,3 +1,4 @@
+val snapshot : string -> string -> unit Js.Promise.t
 val stop : unit -> unit
 val start : string -> unit
 val db : string -> string

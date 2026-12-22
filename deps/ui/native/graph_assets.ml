@@ -4,7 +4,7 @@ let occupied dir =
   | files -> Array.exists ((<>) "log") files
   | exception Sys_error _ when not (Sys.file_exists dir) -> false
 
-let backup dir =
+let backup_files dir =
   let rec collect rel =
     let full = if rel = "" then dir else Filename.concat dir rel in
     let names = Sys.readdir full in
@@ -14,8 +14,7 @@ let backup dir =
         let path = Filename.concat full name in
         match (Unix.lstat path).Unix.st_kind with
         | Unix.S_REG ->
-            ["assets/" ^ child_rel,
-             In_channel.with_open_bin path In_channel.input_all]
+            ["assets/" ^ child_rel, path]
         | Unix.S_DIR -> collect child_rel
         | _ -> [])
   in
@@ -23,6 +22,10 @@ let backup dir =
   | { Unix.st_kind = Unix.S_DIR; _ } -> collect ""
   | _ -> failwith "Graph assets path is not a directory"
   | exception Unix.Unix_error (Unix.ENOENT, _, _) -> []
+
+let backup dir =
+  backup_files dir |> List.map (fun (name, path) ->
+    name, In_channel.with_open_bin path In_channel.input_all)
 
 let components path =
   let parts = String.split_on_char '/' path in
