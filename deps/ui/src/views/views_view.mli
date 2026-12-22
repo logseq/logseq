@@ -28,6 +28,7 @@ val query_view_el : V.inst -> t
 val load_blocks :
   ?merge:bool ->
   ?fresh:(unit -> bool) ->
+  ?on_error:(unit -> unit) ->
   ?finally:(unit -> unit) ->
   ?fetch_limit:int ->
   ?list_row_uuids:V.Sset.elt list ->

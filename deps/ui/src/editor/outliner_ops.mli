@@ -104,8 +104,8 @@ val fetch_page_tree_for :
 val prime_rows :
   current:(unit -> bool) ->
   ?task:String.t -> ?visible_query_rows:int -> Model.block list -> unit Js.Promise.t
-(** [visible_query_rows] limits row hydration in flat query tables. The mounted
-    query refresh hydrates the remaining rows. *)
+(** [visible_query_rows] limits how many rows of a flat query table priming
+    waits for. The remaining rows load in the background. *)
 val fetch_page_blocks_for :
   current:(unit -> bool) ->
   ?plain:bool ->

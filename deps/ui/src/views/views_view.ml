@@ -559,8 +559,8 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
         |> Db.catch_quiet ~on_error:fail))
 
 let load_blocks ?(merge = false) ?(fresh = fun () -> true)
-    ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) ?breadcrumb_uuids inst uuids f =
-  fetch_blocks ~merge ~fresh ~finally ?breadcrumb_uuids (V.get inst) ~list_row_uuids uuids
+    ?on_error ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) ?breadcrumb_uuids inst uuids f =
+  fetch_blocks ~merge ~fresh ?on_error ~finally ?breadcrumb_uuids (V.get inst) ~list_row_uuids uuids
     (fun blocks collapse ->
       collapse ~current:fresh;
       V.update inst (fun s ->
@@ -661,11 +661,13 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
   in
   let remaining_rows = ref [] in
   (* Start before the first paint so the rest of the table is ready when it
-     scrolls into view. A mount refresh must not discard these rows. *)
+     scrolls into view. The first mount does not refetch, so a failure here
+     must reload the query. *)
   let hydrate_remaining () =
     if !remaining_rows <> [] then begin
       let data = (V.get inst).V.data in
       load_blocks ~merge:true ~fresh:(fun () -> (V.get inst).V.data == data)
+        ~on_error:(fun () -> (V.ops ()).V.o_refresh inst)
         inst !remaining_rows ignore
     end in
   let commit_watch () = V.set_resource_watch inst !watch_keys !watch_all in
@@ -1800,6 +1802,16 @@ let install_ops () =
 
 (* Keep results for distinct embed host pages separate. Placements with
    the same context share their source editor and function macro results. *)
+(* A primed query is not live until it mounts, so it cannot observe database
+   changes itself. Its first mount reuses the result only when none arrived. *)
+let query_data_revision = ref 0
+let primed_queries : (int, int) Hashtbl.t = Hashtbl.create 8
+
+let take_primed inst =
+  let revision = Hashtbl.find_opt primed_queries inst.V.id in
+  Hashtbl.remove primed_queries inst.V.id;
+  revision = Some !query_data_revision
+
 let query_insts : (string * string * string option, V.inst) Hashtbl.t = Hashtbl.create 8
 
 (* Currently-mounted instances are refreshed on sync-db-changes.
@@ -2003,7 +2015,7 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
                     ignore (Signal.own ctx.ui_scope
                       (Signal.subscribe settled (fun ready ->
                         if ready && Runtime.repo () = repo then refresh inst)))
-                | _ -> refresh inst)
+                | _ -> if not (take_primed inst) then refresh inst)
            | V.KLinkedRefs, Some prepared when prepared.state.V.view_uuid <> "" ->
                Views_head.load_ref_filters inst;
                kick_page_extras inst
@@ -2068,7 +2080,12 @@ let prime_query ?page_title ?visible_rows ~sched block_uuid : unit Js.Promise.t 
         end
       in
       ignore (Ui_services.timers_timeout settle 800);
-      refresh ?visible_rows ~after:settle inst)
+      let revision = !query_data_revision in
+      refresh ?visible_rows ~after:(fun () ->
+        let s = V.get inst in
+        if s.V.query_rows <> [] && s.V.query_error = None && s.V.view_error = None then
+          Hashtbl.replace primed_queries inst.V.id revision;
+        settle ()) inst)
 
 let cached_table block_uuid =
   Option.bind (Hashtbl.find_opt query_insts (Runtime.repo (), block_uuid, None)) (fun inst ->
@@ -2157,6 +2174,7 @@ let refresh_live_insts affected =
 let () =
   install_ops ();
   Runtime.refresh_full_text_queries := (fun () ->
+    incr query_data_revision;
     Hashtbl.iter (fun _ inst ->
       match inst.V.kind with
       | V.KQuery _ ->
@@ -2178,4 +2196,5 @@ let () =
           Js.Promise.resolve ());
   ignore (Runtime.on_sync (fun affected ->
     Hashtbl.clear journal_refs;
+    incr query_data_revision;
     refresh_live_insts affected))

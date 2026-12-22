@@ -878,8 +878,8 @@ let navigate ?boot_config ?sidebar_page requested =
     let rows, footers = Outliner_projection.initial_journal_window
         ~height:(Ui_services.dom_viewport_height ()) pages in
     let views = !prepare_views ~current route footers in
-    (* Two viewports cover immediate scrolling while the mounted query
-       hydrates its remaining rows. *)
+    (* Two viewports cover immediate scrolling while the query loads
+       its remaining rows. *)
     let visible_query_rows =
       int_of_float (ceil (2. *. Ui_services.dom_viewport_height () /. 33.)) in
     let* () = Outliner_ops.prime_rows ~current ~visible_query_rows rows in
