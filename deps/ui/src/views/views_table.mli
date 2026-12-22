@@ -75,3 +75,5 @@ val refs_count_column : unit -> V.column
 val delete_selected : V.inst -> V.vstate -> (unit -> bool) -> unit -> unit
 val title_cell : V.inst -> row_uuid:string -> blk:W.t -> V.column -> Lui_elements.t
 val title_column : unit -> V.column
+
+val query_preview : V.inst -> t

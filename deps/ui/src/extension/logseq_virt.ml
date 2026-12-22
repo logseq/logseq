@@ -418,7 +418,9 @@ let sync () =
 
 (* measure every mounted [data-index] row, then prune dropped nodes *)
 let measure_rows ?(journals = false) list_el (v : V.t) =
-  let items = nl_to_array (query_selector_all list_el "[data-index]") in
+  (* Nested table windows own their own row indices. *)
+  let selector = if journals then ":scope > * > [data-index]" else "[data-index]" in
+  let items = nl_to_array (query_selector_all list_el selector) in
   Array.iter
     (fun el -> V.measure_element v (Js.Nullable.return el))
     items;
@@ -739,7 +741,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
             width_measure_timer := set_timeout_id
               (fun () ->
                 width_measure_timer := -1;
-                if !phase = `Active then measure_rows list_el v)
+                if !phase = `Active then measure_rows ~journals:(Option.is_some can_preview) list_el v)
               0
         | _ -> ()
       in
@@ -903,7 +905,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
           ~observeElementOffset:V.observe_element_offset
           ~onChange:(fun inst sync_scroll -> publish ~sync_scroll inst)
           ~getItemKey:(fun i -> key_of !data.(i))
-          ~overscan ~scrollMargin:!margin
+          ~overscan ~scrollMargin:!margin ~initialOffset:(scroll_top scroll_el)
           ~useAnimationFrameWithResizeObserver:true
           (* the default measurement is offsetHeight (integer) —
              fractional row heights (headings, code blocks) get
@@ -1023,7 +1025,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
             else (
               if !measure_timer >= 0 then clear_timeout !measure_timer;
               measure_timer :=
-                set_timeout_id (fun () -> measure_rows list_el v) 50)) in
+                set_timeout_id (fun () -> measure_rows ~journals:(Option.is_some can_preview) list_el v) 50)) in
           observe obs list_el (observe_opts ~childList:true ~subtree:true);
           Some obs
       in
@@ -1043,7 +1045,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
       (* Initial observer notifications are synchronous. Complete ownership
          before publication can flush and dispose this list reentrantly. *)
       V.will_update v;
-      if not fixed_rows then measure_rows list_el v;
+      if not fixed_rows then measure_rows ~journals:(Option.is_some can_preview) list_el v;
       phase:=`Active;
       publish v
   | _ -> ()

@@ -249,23 +249,25 @@ let journal_preview ~library item height =
         let b = item.block in
         let uuid = Option.value b.block_uuid ~default:"" in
         let title = b.block_title in
-        let placeholder = match media_box b with
+        let query = Platform.desktop && Render.is_query_block b in
+        let placeholder =
+          if query then
+            Views_view.query_title_el ~block_uuid:uuid
+              ~title:(if String.trim title = "" then None else Some (Render.content ~self:uuid title))
+          else match media_box b with
           | Some (width, height) ->
               box ~width ~height ~corner_radius:4 ~background:"hsl(var(--secondary))" []
           | None ->
               let short = short_title title in
               let plain =
-                if short && b.block_heading = None then
-                  Render_inline.plain_text ~allow_newlines:(not Platform.desktop) title
+                if (short || Platform.desktop) && b.block_heading = None then
+                  Render_inline.plain_text ~allow_newlines:true title
                 else None in
               match plain with
-              | Some value when Platform.desktop ->
-                  text ~font_size:"1rem" ~line_height:"24px"
-                    ~line_clamp:1 ~text_overflow:`ellipsis ~overflow:`hidden ~value []
               | Some value ->
                   text ~font_size:"1rem" ~line_height:"24px"
                     ~white_space:`pre_wrap ~overflow:`hidden ~value []
-              | None when (short || Str_util.contains title "[[")
+              | None when (Platform.desktop || short || Str_util.contains title "[[")
                           && not b.block_is_query && Render.title_outer_kind b = Some `inline ->
                   Ui_components.with_props [Ui_components.Prop.pointer_enabled false]
                     (row ~min_height:24 ~min_width:0 ~cross:`center ~flex_wrap:`wrap
@@ -279,9 +281,20 @@ let journal_preview ~library item height =
           else Lui_elements.scoped (fun ctx ->
             Tree.positioned_line ctx ~scope:item.scope ~uuid ~key:item.row_key ~extras:[] b content)
         in
-        [row ~margin_left:(Tree.children_indent * item.depth - 20)
+        let indent = Tree.children_indent * item.depth - 20 in
+        let below =
+          if not Platform.desktop || uuid = "" || S.effective_collapsed ~scope:item.scope b then []
+          else if query then
+            [column ~margin_left:indent ~min_width:0
+              (Views_view.query_settings_on_page ~page_title:None ~block_uuid:uuid
+               :: List.map (Ui_components.with_props [Ui_components.Prop.padding_left 42])
+                    (Option.to_list (Views_view.query_preview uuid)))]
+          else if Properties_state.block_needs_area b && Properties_state.block_area_primed uuid then
+            [column ~margin_left:indent [Properties_area.block_area ~scope:item.scope ~uuid ~guide:Logseq_el.nothing]]
+          else [] in
+        [row ~margin_left:indent ~margin_right:(if Platform.desktop then 4 else 0)
            ~gap:4 ~cross:`start ~margin_top:2 ~min_width:0
-           [Tree.preview_marker ~library ~scope:item.scope uuid b; line]]
+           [Tree.preview_marker ~library ~scope:item.scope uuid b; line]] @ below
     | Footer section when section.page.page_outline_pending ->
         List.map (fun width ->
           box ~margin_top:16 ~margin_left:20 ~width ~height:12 ~corner_radius:4
@@ -699,7 +712,8 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
           state.editing_target))) in
       let estimate_block_height = P.estimated_block_height in
       Lazy_children.main_rows ~preview:(journal_preview ~library)
-        ~mount:(fun ~measured -> mount ?measured) ~active_key:active ~estimate_height ~estimate_block_height
+        ~mount:(fun ~measured -> mount ?measured) ~active_key:active
+        ~estimate_height:(if journals then journal_height else estimate_height) ~estimate_block_height
         ~on_scroll_target:(Outline_viewport_state.register_scroll_target state)
         ~on_window_target:(Outline_viewport_state.register_window_target state)
         ~on_end:(fun () -> if Signal.get state.row_count > 0 then on_end ()) state.projection

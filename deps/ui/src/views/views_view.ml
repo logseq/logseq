@@ -427,6 +427,21 @@ let share_blocks old blocks =
   then old
   else blocks
 
+(* Repeated journal queries often return the same entities. Keep just the
+   last result for comparison and share immutable values, not mutable maps. *)
+let share_journal_blocks =
+  let previous = ref None in
+  fun blocks ->
+    let repo = Runtime.repo () in
+    (match !previous with
+     | Some (source, old) when source = repo && blocks != old ->
+         Hashtbl.filter_map_inplace (fun uuid block ->
+           match Hashtbl.find_opt old uuid with
+           | Some prior when prior = block -> Some prior
+           | _ -> Some block) blocks
+     | _ -> ());
+    previous := Some (repo, blocks)
+
 let fail_view inst gen () =
   if V.fetch_fresh inst gen then
     V.update inst (fun s -> { s with V.loading = false; view_error = Some "" })
@@ -741,6 +756,9 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           else fun () -> ()
         in
         let blocks_loaded blocks collapse =
+          (match inst.V.kind, Runtime.route () with
+           | V.KQuery _, (Model.Home | Model.Journals) -> share_journal_blocks blocks
+           | _ -> ());
           Hashtbl.iter
             (fun uuid block ->
               V.watch_entity inst uuid;
@@ -2019,14 +2037,25 @@ let prime_query ?page_title ~sched block_uuid : unit Js.Promise.t =
       ignore (Ui_services.timers_timeout settle 800);
       refresh ~after:settle inst)
 
-let query_table_height block_uuid =
+let cached_table block_uuid =
   Option.bind (Hashtbl.find_opt query_insts (Runtime.repo (), block_uuid, None)) (fun inst ->
     let s = V.get inst in
     match s.V.data with
     | Wr.VFlat {rows=_::_ as rows; _} when s.display_type = "table"
         && not (V.Sset.mem "qr" s.collapsed_groups) && query_content_key s = `Table ->
-        Some (28 + Views_table.table_height rows)
+        Some (inst, rows)
     | _ -> None)
+
+let query_table_height block_uuid =
+  Option.map (fun (_, rows) -> 28 + Views_table.table_height rows) (cached_table block_uuid)
+
+let query_preview block_uuid =
+  Option.map (fun (inst, _) ->
+    Views_table.foldable inst ~key:"qr"
+      ~title:(Views_head.render_head inst)
+      ~body:(column ~margin_top:4 ~min_width:0
+        [Views_head.filters_row ~margin_bottom:8 inst; Views_table.query_preview inst]))
+    (cached_table block_uuid)
 
 let query_view ?page_title block_uuid =
   attached_view ~page_title ~kind:(V.KQuery { block_uuid }) ~owner:(W.Uuid block_uuid)

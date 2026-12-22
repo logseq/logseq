@@ -22,6 +22,7 @@ external options :
   getItemKey:(int -> string) ->
   overscan:int ->
   scrollMargin:float ->
+  initialOffset:float ->
   (* defer ResizeObserver work (rect + item measurement) to the next
      frame so layout written by onChange cannot re-trigger observers in
      the same delivery ("ResizeObserver loop completed with undelivered

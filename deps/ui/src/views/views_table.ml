@@ -1666,6 +1666,9 @@ let preview_row inst columns (uuid, block) =
     let width = column_width state c in
     let content = match c.V.c_id with
       | "select" -> []
+      | ("block/created-at" | "block/updated-at") when Platform.desktop ->
+          [text ~line_clamp:1 ~text_overflow:`ellipsis ~overflow:`hidden
+             ~value:(fmt_cell_value c (cell_value block c)) []]
       | "block/title" ->
           [paragraph ~as_:`Span ~truncate:true ~grow:1.
              (Render_inline.parse ~self:uuid ~table:true (Wr.prop_text (cell_value block c)))]
@@ -1952,7 +1955,13 @@ let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
     | Wr.VFlat { count; _ } -> List.length items < count
     | _ -> false
   in
-  if virtualize_rows inst ~more:more_rows (List.length items)
+  (* Large embedded tables share the journal scroller. Window their
+     fixed-height rows rather than mounting hundreds of cell editors. *)
+  let journal_table = match inst.V.kind, Runtime.route () with
+    | V.KQuery _, (Model.Home | Model.Journals) ->
+        not inst.V.virtualize && List.length items >= 64
+    | _ -> false in
+  if journal_table || virtualize_rows inst ~more:more_rows (List.length items)
   then
     (* Share one visibility signal per column across the recycled rows.
        Cell shells keep their full width, borders and keyboard targets. *)
@@ -2375,6 +2384,20 @@ let retains_flat_table inst (s : V.vstate) =
      | Wr.VFlat { rows; count; _ } ->
          virtualize_rows inst ~more:(List.length rows < count) count
      | _ -> false
+
+let query_preview inst =
+  let s = V.get inst in
+  let cols = visible_columns s in
+  let body = Lui_elements.scoped (fun ctx ->
+    let items = Signal.constant ctx.ui_scheduler (flat_items s) in
+    Virt_list.table ~initial_rows ~key_of:fst ~row_height:table_row_height ~items
+      ~on_end:ignore ~render:(preview_row inst cols)
+      ~render_live:(fun _ item -> reactive (preview_row inst cols) item)) in
+  Ui_components.with_props
+    [ Ui_components.Prop.font_size "0.875rem"
+    ; Ui_components.Prop.line_height "1.25rem" ]
+    (column ~min_width:0
+       [overlay [table_header inst cols]; body])
 
 let table_el ?(paginate = false) inst (s : V.vstate) : t =
   let cols = visible_columns s in
