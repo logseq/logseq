@@ -39,7 +39,7 @@ val gallery_dimensions : V.vstate -> string option * string list -> int * int
 val ref_view : V.inst -> bool
 val retains_flat_table : V.inst -> V.vstate -> bool
 val error_el : title:string -> content:string -> Lui_elements.t
-val breadcrumb_blocks : ?refs:Wire.t -> Wire.t list -> Model.block list
+val breadcrumb_blocks : refs:Wire.t option -> Wire.t list -> Model.block list
 val result_breadcrumb_row :
   ?shift_activate:(string -> unit) -> Model.block list -> Lui_elements.t
 val foldable :

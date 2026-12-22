@@ -2511,18 +2511,7 @@ let row_title s u =
       | None -> "")
   | None -> ""
 
-let breadcrumb_blocks ?refs ancestors =
-  let refs = match refs with
-    | Some _ -> refs
-    | None ->
-        (* Inline reference breadcrumbs carry targets on each ancestor. *)
-        let entries = List.concat_map (fun ancestor ->
-          Option.fold ~none:[] ~some:W.elems (W.get ancestor "block/refs")
-          |> List.filter_map (fun target ->
-            match W.get target "block/uuid", W.get target "block/title" with
-            | Some uuid, Some title -> Some (uuid, title)
-            | _ -> None)) ancestors in
-        Some (W.Map entries) in
+let breadcrumb_blocks ~refs ancestors =
   let display = Title_refs.breadcrumb_display ~refs in
   List.map (fun ancestor ->
     let block = Decode.block_of_wire ancestor in
@@ -2834,7 +2823,7 @@ let group_breadcrumb inst uuid : t =
     if alive () then
       Option.iter (fun breadcrumb ->
         let blocks = Option.fold ~none:[] ~some:W.elems (W.get breadcrumb "ancestors")
-          |> breadcrumb_blocks ?refs:(W.get breadcrumb "ref-titles") in
+          |> breadcrumb_blocks ~refs:(W.get breadcrumb "ref-titles") in
         (* The group header already names the owning page. *)
         Signal.set parents
           (match blocks with
@@ -2846,7 +2835,8 @@ let group_breadcrumb inst uuid : t =
 let reference_group_breadcrumb (s : V.vstate) uuid =
   let parents = match Hashtbl.find_opt s.V.blocks uuid with
     | Some block ->
-        Option.fold ~none:[] ~some:(fun value -> breadcrumb_blocks (W.elems value))
+        let refs = W.get block "block.temp/breadcrumb-ref-titles" in
+        Option.fold ~none:[] ~some:(fun value -> breadcrumb_blocks ~refs (W.elems value))
           (W.get block "block.temp/reference-breadcrumb")
     | None -> []
   in
