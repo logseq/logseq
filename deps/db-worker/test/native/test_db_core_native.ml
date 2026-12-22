@@ -2310,6 +2310,34 @@ let test_import_file_graph_strips_utf8_bom () =
           | _ -> false)
      | None -> false)
 
+(* A BOM glued to the first property key used to abort the whole import once
+   a later property referenced a namespaced page. *)
+let test_import_file_graph_bom_properties_do_not_abort () =
+  let repo = fresh_repo () in
+  let conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn repo conn;
+  let file path content =
+    Wire.Map
+      [ kw "path", Wire.String path; kw "file/content", Wire.String content ]
+  in
+  let files =
+    Wire.Array
+      [ import_config_file
+      ; file "pages/Bom.md"
+          "\xEF\xBB\xBFcorpus-index:: 789\ncorpus-related:: [[Corpus/Namespace/Leaf]]"
+      ; file "pages/Later.md" "- later block" ]
+  in
+  let result =
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  check "BOM property import completed without issues"
+    (wire_str "status" result = Some "completed"
+     || wire_field "status" result = Some (Wire.Keyword "completed"));
+  check "files after the BOM page are imported"
+    (find_block_by_content (db_of conn) "later block" <> None);
+  check "namespaced page referenced by the BOM page exists"
+    (Ldb.get_page (db_of conn) (String "leaf") <> None)
+
 let test_import_terminal_includes_validation_details () =
   let validation_error =
     Wire.Map
@@ -5352,6 +5380,8 @@ let cases =
       test_import_file_graph_imports_documents
   ; Alcotest.test_case "import-file-graph-strips-utf8-bom" `Quick
       test_import_file_graph_strips_utf8_bom
+  ; Alcotest.test_case "import-file-graph-bom-properties-do-not-abort" `Quick
+      test_import_file_graph_bom_properties_do_not_abort
   ; Alcotest.test_case "import-terminal-includes-validation-details" `Quick
       test_import_terminal_includes_validation_details
   ; Alcotest.test_case "import-file-graph-reuses-scan-cache" `Quick
