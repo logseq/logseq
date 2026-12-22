@@ -2527,7 +2527,9 @@ module Cmdk = struct
              || (page && Option.is_some (find_datom graph Avet ~a:"block/alias" ~v:(Ref d.e) ()))
              || (match opts.opt_page with
                  | None -> false
-                 | Some p -> Option.bind (Ev.ref_node block "block/page") Ev.uuid <> Some p)
+                 | Some p ->
+                     let owner = Option.bind (Ev.ref_node block "block/page") Ev.uuid in
+                     Option.value owner ~default:id <> p)
           then None else
           let result = result_of_row ~id ~block ~page:(bind_text row.(1)) () in
           let field source text =
@@ -2558,7 +2560,7 @@ module Cmdk = struct
     let literal row source text units =
       match locate units needle with
       | None -> None
-      | Some (0, _) when (source = Page_name || source = Alias_name) && text <> query ->
+      | Some (0, _) when opts.opt_page = None && (source = Page_name || source = Alias_name) && text <> query ->
           (* Prefix hits have their own budget, not a second one in FTS. *)
           None
       | Some span ->
