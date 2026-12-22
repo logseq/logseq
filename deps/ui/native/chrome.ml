@@ -183,24 +183,34 @@ let leading_spacer (ms : Model.t Signal.signal) inset : t =
       (Signal.value st.Sidebar_state.viewport_w))
     (box ~key:"head-leading" ~shrink:0. ~height:header_height ~min_height:header_height []))
 
-let leading_overlay inset action =
-  Ui_parts.int_prop Lui_protocol.MarginLeft ~value:(reactive Fun.id inset)
-    (Ui_components.with_props
-       [ Ui_components.Prop.position `absolute
-       ; Ui_components.Prop.inset_top 0.
-       ; Ui_components.Prop.inset_left 0.
-       ; Ui_components.Prop.z_index 30 ]
-       (row ~key:"leading-overlay" ~height:header_height ~min_height:header_height
-          ~cross:`center ~main:`space_between [left_menu_btn (); action]))
+let leading_overlay action =
+  Ui_components.with_props
+    [ Ui_components.Prop.inset_top 0.
+    ; Ui_components.Prop.inset_left 0.
+    ; Ui_components.Prop.z_index 30 ]
+    (row ~key:"leading-overlay" ~height:header_height ~min_height:header_height
+       ~cross:`center ~main:`space_between [left_menu_btn (); action])
 
-let workspace_controls ms (st : Sidebar_state.t) inset =
-  let width (m : Model.t) left sidebar viewport =
+let workspace_controls ms (st : Sidebar_state.t) ~window_inset ~workspace_inset =
+ Lui_elements.scoped (fun context ->
+  let viewport = Signal.value st.viewport_w in
+  (* The narrow sidebar overlays the entire window, including any PDF pane. *)
+  let floating = Logseq_el.own context (Signal.map2 (fun (m : Model.t) width ->
+    m.left_sidebar_open && not (Sidebar_state.left_docked true width)) ms viewport) in
+  let offset fixed window workspace = if fixed then window else workspace in
+  let width (m : Model.t) fixed window workspace sidebar viewport =
     if m.left_sidebar_open then
+      let left = offset fixed window workspace in
       max leading_controls_width (Sidebar_state.left_inner_width sidebar viewport - left - 12)
     else leading_controls_width in
-  Ui_parts.int_prop Lui_protocol.WidthValue
-    ~value:(reactive width ms inset (Signal.value st.left_width) (Signal.value st.viewport_w))
-    (leading_overlay inset (back_and_forward ms))
+  Ui_parts.string_prop Lui_protocol.Position
+    ~value:(reactive (fun fixed -> if fixed then "fixed" else "absolute") floating)
+    (Ui_parts.int_prop Lui_protocol.MarginLeft
+       ~value:(reactive offset floating window_inset workspace_inset)
+       (Ui_parts.int_prop Lui_protocol.WidthValue
+          ~value:(reactive width ms floating window_inset workspace_inset
+            (Signal.value st.left_width) viewport)
+          (leading_overlay (back_and_forward ms)))))
 
 let local_graph_upload_action repo cloud_graphs : t =
   Lui_elements.scoped (fun ctx ->
@@ -683,7 +693,7 @@ let shell_contents (ms : Model.t Signal.signal) : t =
             ; Ui_components.Prop.inset_right 0.
             ; Ui_components.Prop.z_index 2 ]
             (topbar ~inset:workspace_inset ms)
-        ; workspace_controls ms st workspace_inset ]) in
+        ; workspace_controls ms st ~window_inset:inset ~workspace_inset ]) in
     right_split ms st panes (right_sidebar ms)
   in
   (stack ~key:"shell-content"
@@ -693,8 +703,10 @@ let shell_contents (ms : Model.t Signal.signal) : t =
                (if pdf_popout then
                   [pdf;
                    if_ ~test:(reactive Option.is_some (Pdf.asset_signal context))
-                     (Ui_components.with_props [Ui_components.Prop.width pdf_controls_width]
-                        (leading_overlay inset (search_btn ())));
+                     (Ui_parts.int_prop Lui_protocol.MarginLeft ~value:(reactive Fun.id inset)
+                        (Ui_components.with_props
+                           [Ui_components.Prop.position `fixed; Ui_components.Prop.width pdf_controls_width]
+                           (leading_overlay (search_btn ()))));
                    if_ ~test:(reactive Option.is_none (Pdf.asset_signal context))
                      (workspace ());
                    Host_metrics.panel ()]
