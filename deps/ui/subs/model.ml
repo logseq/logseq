@@ -432,7 +432,6 @@ let map_siblings_where (here : block -> bool) f blocks =
   let rec map_list parent = function
     | [] -> []
     | blocks ->
-        let updated = if List.exists here blocks then f parent blocks else blocks in
         let rec walk acc tail = function
           | [] -> List.rev_append acc tail
           | (b :: rest as current) ->
@@ -457,7 +456,10 @@ let map_siblings_where (here : block -> bool) f blocks =
                 let fresh = {b with block_children = children; block_embed_children = embeds} in
                 walk (fresh :: prefix acc tail) rest rest
         in
-        walk [] updated updated
+        (* Match the original tree and edit bottom-up so a moved block
+           is never visited again at its new depth. *)
+        let next = walk [] blocks blocks in
+        if List.exists here blocks then f parent next else next
   in
   let next = map_list None blocks in
   if next == blocks then None else Some next
@@ -613,8 +615,6 @@ let indent_in_blocks (blocks : block list) (uuids : string list) : block list op
     match b.block_uuid with Some u -> List.mem u sel | None -> false
   in
   let changed = ref false in
-  (* the selection sits inside one siblings list — absorb_runs there;
-     deeper lists are unreachable by a real indent selection *)
   let absorb_runs (blocks : block list) : block list =
     let rec loop acc = function
       | b1 :: b2 :: rest when (not (is_sel b1)) && is_sel b2 -> (
