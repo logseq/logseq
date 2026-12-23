@@ -11470,7 +11470,7 @@ let () = with_test_entry (fun () ->
           click trigger;
           apply (A.handle surface (W.Input.Text_input "Fresh type fixture"));
           key W.Input.Return W.Input.mods_none;
-          let type_control = List.find_opt (fun id -> Lui_store.kind store id="combobox") (ids ()) in
+          let type_control = List.find_opt (fun id -> Lui_store.kind store id="select") (ids ()) in
           expect "New property type selection is missing its control" (Option.is_some type_control);
           Option.iter (fun control ->
             let menu () = List.find_opt (fun id -> Lui_store.kind store id="dropdown-menu") (ids ()) in
@@ -11501,6 +11501,9 @@ let () = with_test_entry (fun () ->
             expect "The type selector cannot reopen with the keyboard" (Option.is_some (menu ()));
             expect "ArrowUp does not focus the final type"
               (Lui_store.string_prop store (W.Ui.hl_item (A.ui surface)) "text"=Some (I18n.t "property/type-asset"));
+            apply (A.handle surface (W.Input.Text_input "n"));
+            expect "Typing n does not highlight Number"
+              (Lui_store.string_prop store (W.Ui.hl_item (A.ui surface)) "text"=Some (I18n.t "property/type-number"));
             key W.Input.Escape W.Input.mods_none;
             key W.Input.Escape W.Input.mods_none;
             expect "Outer Escape leaves the property workflow open" (not (Properties_dialog.is_open ()))) type_control;

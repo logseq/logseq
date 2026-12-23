@@ -5867,6 +5867,8 @@ let run_views ~registry ~profile ~finish =
                 (List.find_map (fun n -> match M.string_prop n "text" with
                   | Some value when value=name -> Some value | _ -> None) (nodes picker) |> Option.value ~default:"");
               let menu = List.hd (menus ()) in
+              check "web picker can find the sibling select for keyboard focus"
+                (Option.is_some control.M.parent && menu.M.parent=control.M.parent);
               S.dismiss picker menu.M.id;
               check "type dismissal preserves the property workflow and control"
                 (menus ()=[] && List.exists (fun n -> n.M.id=control.M.id) (nodes picker));
