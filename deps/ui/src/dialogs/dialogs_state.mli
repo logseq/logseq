@@ -70,6 +70,11 @@ type t = {
   docinfo : docinfo option;
   tag : tag option;
 }
+type focus_return = {
+  return_element : Ui_services.el option;
+  return_editing : Editor_state.editing option;
+  return_selection : Editor_state.selection_snapshot option;
+}
 val initial : t
 val st : t Signal.state option ref
 val mount : Lui_ui.ui_context -> t -> unit
@@ -123,5 +128,7 @@ val open_tag : uuid:string -> db_id:int -> title:string -> unit
 val close_tag : unit -> unit
 val known : string -> bool
 val init : unit -> unit
-val focus_returns : (layer * (Ui_services.el option * Editor_state.editing option)) list ref
+val focus_returns : (layer * focus_return) list ref
 val set_editing_restore_hook : (Editor_state.editing -> unit) -> unit
+val set_selection_restore_hook : (Editor_state.selection_snapshot -> unit) -> unit
+val set_editing_exit_hook : (Editor_state.editing -> (unit -> unit) -> unit) -> unit

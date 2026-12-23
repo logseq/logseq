@@ -109,16 +109,34 @@ let sync_layers (d : t) =
 
 let push_layer layer order = List.filter (( <> ) layer) order @ [ layer ]
 
+type focus_return =
+  { return_element : Ui_services.el option
+  ; return_editing : Editor_state.editing option
+  ; return_selection : Editor_state.selection_snapshot option
+  }
+
 (* Host focus handles are captured before mounting a layer. Each nested
    close returns to its own trigger; a newer layer invalidates the return.
    Mounting a dialog commits an active editor, so keep its logical session
-   as the fallback when the physical textarea is retired with that commit. *)
-let focus_returns : (layer * (Ui_services.el option * Editor_state.editing option)) list ref = ref []
+   as the fallback when the physical textarea is retired with that commit.
+   Logical block selection has no focused host element at all, so it needs
+   its own snapshot for overlay-owned editors such as Quick add. *)
+let focus_returns : (layer * focus_return) list ref = ref []
 
 (* Editor_actions installs the concrete session restoration once the editor
    command layer is initialized. Dialog state stays below that layer. *)
 let editing_restore_hook : (Editor_state.editing -> unit) ref = ref (fun _ -> ())
 let set_editing_restore_hook hook = editing_restore_hook := hook
+let selection_restore_hook : (Editor_state.selection_snapshot -> unit) ref = ref (fun _ -> ())
+let set_selection_restore_hook hook = selection_restore_hook := hook
+let editing_exit_hook : (Editor_state.editing -> (unit -> unit) -> unit) ref =
+  ref (fun _ after -> after ())
+let set_editing_exit_hook hook = editing_exit_hook := hook
+
+let same_editing_session (a : Editor_state.editing) (b : Editor_state.editing) =
+  a.Editor_state.epoch == b.Editor_state.epoch
+  && a.Editor_state.uuid = b.Editor_state.uuid
+  && a.Editor_state.scope = b.Editor_state.scope
 
 let has_layer (d : t) =
   d.dialogs <> [] || Option.is_some d.confirm
@@ -130,6 +148,7 @@ let set ?(dismiss = true) f =
   let next = sync_layers (f before) in
   let opened = List.filter (fun layer -> not (List.mem layer before.order)) next.order in
   List.iter (fun layer ->
+      let selection = Editor_state.selection_snapshot () in
       let editing =
         match Editor_state.editing () with
         | Some _ as current -> current
@@ -137,11 +156,16 @@ let set ?(dismiss = true) f =
             (* Clicking an overlay trigger commonly blur-commits the editor
                before the layer exists. Use that logical exit context only
                when Escape did not already leave a block selection. *)
-            if Editor_state.String_set.is_empty (Editor_state.selected ())
+            if Option.is_none selection
             then Editor_state.exited_editing ()
             else None
       in
-      focus_returns := (layer, (Ui_services.dom_active_element (), editing))
+      focus_returns :=
+        (layer,
+         { return_element = Ui_services.dom_active_element ()
+         ; return_editing = editing
+         ; return_selection = selection
+         })
         :: List.remove_assoc layer !focus_returns) opened;
   let closed = List.filter (fun layer -> not (List.mem layer next.order)) before.order in
   let return_to = match List.rev before.order with
@@ -156,23 +180,70 @@ let set ?(dismiss = true) f =
   then Settings_state.deactivate ();
   Signal.set (state ()) next;
   Runtime.flush ();
+  (* An editing session first created inside the closing layer is retired
+     with that layer. Its DOM sink can disappear without a host blur (the
+     close control is pressed in the same gesture), so waiting for focus
+     events would leave a stale logical editor swallowing normal-mode keys.
+     A session captured from the outer surface is not owned by this layer. *)
+  let overlay_editing =
+    match return_to, Editor_state.editing () with
+    | Some { return_editing = prior; _ }, Some current ->
+        let outer_session =
+          match prior with
+          | Some prior -> same_editing_session prior current
+          | None -> false
+        in
+        if outer_session then None else Some current
+    | _ -> None
+  in
+  let element_takes_return =
+    match return_to with
+    | Some { return_element = Some el; _ } -> el.Ui_services.connected ()
+    | _ -> false
+  in
+  let editing_to_restore =
+    match return_to with
+    | Some { return_editing = Some editing; _ } when not element_takes_return ->
+        Some editing
+    | _ -> None
+  in
+  let schedule_editing_restore editing =
+    Ui_services.timers_later ~ms:0 (fun () ->
+        let superseded =
+          match Editor_state.editing () with
+          | Some current when same_editing_session current editing -> false
+          | Some _ -> true
+          | None -> false
+        in
+        if (value ()).order = next.order && not superseded
+        then !editing_restore_hook editing)
+  in
+  let after_overlay_exit () =
+    Option.iter schedule_editing_restore editing_to_restore
+  in
+  (match overlay_editing with
+   | Some editing -> !editing_exit_hook editing after_overlay_exit
+   | None -> after_overlay_exit ());
   if List.mem (Named "quick-add") closed then Option.iter (fun f -> f ()) !Quick_add_state.on_close;
   (match return_to with
-   | Some (Some el, _) when el.Ui_services.connected () ->
+   | Some { return_element = Some el; _ } when el.Ui_services.connected () ->
        Ui_services.timers_later ~ms:0 (fun () ->
            if (value ()).order = next.order && el.Ui_services.connected ()
            then el.Ui_services.focus ())
-   | Some (_, Some editing) ->
+   | _ -> ());
+  (match return_to with
+   | Some { return_editing = None; return_selection = Some selection; _ } ->
        Ui_services.timers_later ~ms:0 (fun () ->
+           (* A still-visible selection in the snapshot's owner was never
+              displaced by the layer (or has already been superseded). An
+              overlay-owned selection lives in another scope and is retired
+              with that overlay, so it does not count as a replacement. *)
            let superseded =
-             match Editor_state.editing () with
-             | Some current ->
-                 current.Editor_state.uuid <> editing.Editor_state.uuid
-                 || current.Editor_state.scope <> editing.Editor_state.scope
-             | None -> false
+             Editor_state.selection_active ()
+             && Editor_state.selection_scope () = selection.Editor_state.snapshot_scope
            in
            if (value ()).order = next.order && not superseded
-           then !editing_restore_hook editing)
+           then !selection_restore_hook selection)
    | _ -> ());
   if dismiss && before.prompt != next.prompt then
     Option.iter (fun p -> p.on_dismiss ()) before.prompt
