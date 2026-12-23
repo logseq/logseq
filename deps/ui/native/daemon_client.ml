@@ -411,7 +411,7 @@ type daemon_probe =
 
 let daemon_health ~pid ~port =
   match http_get ~port ~path:"/healthz" with
-  | Some (status, body) when status >= 200 && status < 300 -> (
+  | Some (status, body) when status = 200 || status = 503 -> (
       try
         let open Yojson.Safe.Util in
         let health = Yojson.Safe.from_string body in
@@ -428,7 +428,7 @@ let daemon_health ~pid ~port =
           member "invoke-protocol" health = `String "bare-transit-v1"
           && member "native-shutdown-guard" health = `Bool true
         in
-        if member "status" health = `String "ready"
+        if (status = 503 || member "status" health = `String "ready")
            && member "pid" health = `Int pid && member "port" health = `Int port
         then
           let fingerprint =
@@ -441,22 +441,33 @@ let daemon_health ~pid ~port =
              , path "graphsDir"
              , path "lifecycleDir"
              , member "repo" health |> to_string )
-            , fingerprint)
+            , if status = 503 then `Unavailable else `Ready fingerprint)
         else None
       with _ -> None)
   | _ -> None
 
 let daemon_identity ~pid ~port =
   match daemon_health ~pid ~port with
-  | Some (identity, _) -> Some identity
-  | None -> None
+  | Some (identity, `Ready _) -> Some identity
+  | _ -> None
 
 let probe_daemon ~pid ~port ~key =
-  match daemon_health ~pid ~port with
-  | Some (identity, fingerprint) when identity = key ->
-      if fingerprint = Some (embedding_config_fingerprint ()) then Probe_reusable
-      else Probe_embedding_mismatch
-  | _ -> Probe_missing
+  (* A closing worker returns 503 before it releases SQLite ownership.
+     Only wait for the exact graph, never an unrelated server-list entry. *)
+  let deadline = Unix.gettimeofday () +. 15. in
+  let rec probe () =
+    match daemon_health ~pid ~port with
+    | Some (identity, `Unavailable) when identity = key ->
+        if Unix.gettimeofday () >= deadline then
+          failwith "Timed out waiting for the graph worker to become ready or stop";
+        Unix.sleepf 0.05;
+        probe ()
+    | Some (identity, `Ready fingerprint) when identity = key ->
+        if fingerprint = Some (embedding_config_fingerprint ()) then Probe_reusable
+        else Probe_embedding_mismatch
+    | _ -> Probe_missing
+  in
+  probe ()
 
 let request_daemon_shutdown ~(port : int) : unit =
   try
