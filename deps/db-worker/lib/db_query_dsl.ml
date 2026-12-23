@@ -799,11 +799,6 @@ let valid_journal_title = Date_time_util.valid_journal_title
 let journal_title_to_int t = Date_time_util.journal_title_to_int ~formatters:journal_title_formatters t
 let journal_title_to_long t = Date_time_util.parse_journal_title ~formatters:journal_title_formatters t
 
-(* journal-name — default-journal-title-formatter "MMM do, yyyy" *)
-let journal_name (ms : int64) : string =
-  let day = Date_time_util.date_to_int ms in
-  Ldb.journal_title_of_day day "MMM do, yyyy"
-
 (* current-time — "h:mm a" *)
 let current_time () : string =
   let _, _, _, hour, minute, _, _ =
@@ -812,6 +807,23 @@ let current_time () : string =
   in
   let h12 = match hour mod 12 with 0 -> 12 | h -> h in
   Printf.sprintf "%d:%02d %s" h12 minute (if hour < 12 then "AM" else "PM")
+
+let query_day_offset today = function
+  | "last week" -> Some (-7)
+  | "next week" -> Some 7
+  | variable ->
+      match String.split_on_char ' ' variable with
+      | [ ("next" | "last" | "this" as direction); weekday ] ->
+          Option.map (fun index ->
+            (* Monday starts the week for "next"; "last" means strictly earlier. *)
+            let delta = index mod 7 - Date_time_util.weekday_index today in
+            let forward = (delta + 7) mod 7 in
+            match direction with
+            | "next" -> delta + 7
+            | "last" -> forward - 7
+            | _ -> forward)
+            (Array.find_index (String.equal weekday) Date_time_util.weekday_names)
+      | _ -> Outliner_template.journal_offset variable
 
 let variable_rules ~current_page_title ~today_day =
   (* An explicit today_day is a calendar day in its own tz; resolving the
@@ -840,20 +852,17 @@ let variable_rules ~current_page_title ~today_day =
     Ldb.journal_title_of_day ((year * 10000) + (month * 100) + day)
       "MMM do, yyyy"
   in
-  let today = journal_title year month day in
-  [ ("today", Page_ref.to_page_ref today);
-    ("yesterday",
-     Page_ref.to_page_ref (journal_title year month (day - 1)));
-    ("tomorrow",
-     Page_ref.to_page_ref (journal_title year month (day + 1)));
-    ("time", current_time ());
-    ( "current page",
-      Page_ref.to_page_ref
-        (match current_page_title with Some t -> t | None -> today) ) ]
-
-(* chrono-node is a JS-only npm dep — deferred: always None, so the cljs
-   `if-let` falls through to returning the raw match text. *)
-let nld_parse (_ : string) : int64 option = None
+  let journal_ref offset =
+    Page_ref.to_page_ref (journal_title year month (day + offset))
+  in
+  let time = lazy (current_time ()) in
+  function
+  | "time" -> Some (Lazy.force time)
+  | "current page" ->
+      Some (match current_page_title with
+            | Some title -> Page_ref.to_page_ref title
+            | None -> journal_ref 0)
+  | key -> Option.map journal_ref (query_day_offset day_fields key)
 
 (* resolve-dynamic-template — #<%([^%].*?)%> replace-all *)
 let resolve_dynamic_template (content : string) ~current_page_title ~today_day : string =
@@ -877,12 +886,7 @@ let resolve_dynamic_template (content : string) ~current_page_title ~today_day :
             let rep =
               if matched = "" then ""
               else
-                match List.assoc_opt key (Lazy.force rules) with
-                | Some r -> r
-                | None ->
-                    (match nld_parse matched with
-                     | Some d -> Page_ref.to_page_ref (journal_name d)
-                     | None -> matched)
+                Option.value ((Lazy.force rules) key) ~default:matched
             in
             Buffer.add_string b rep;
             loop (j + 2)

@@ -1975,7 +1975,7 @@ let resolve_created_from_property (db : db) (v : value option) : entity option =
   | None -> None
 
 (* assign-temp-id *)
-let assign_temp_id (blocks : Block_map.t list) (target_block : entity)
+let assign_temp_id ~temp_id (blocks : Block_map.t list) (target_block : entity)
     ~replace_empty_target ~replace_with_asset : Block_map.t list =
   List.mapi
     (fun idx block ->
@@ -1992,8 +1992,12 @@ let assign_temp_id (blocks : Block_map.t list) (target_block : entity)
             | Some (Bool true) -> mget_int block "db/id"
             | _ -> None
           in
-          let db_id = Option.value old_id ~default:(-(idx + 1)) in
-          Block_map.put block "db/id" (Int64 (Int64.of_int db_id))
+          let db_id =
+            match old_id with
+            | Some id -> Int64 (Int64.of_int id)
+            | None -> temp_id idx block
+          in
+          Block_map.put block "db/id" db_id
       in
       if replacing then
         match Ldb.string_value target_block "block/order" with
@@ -2748,7 +2752,8 @@ let link_copied_assets db blocks (target : entity) ~sibling assets =
   loop [] None (blocks_with_level blocks)
 
 (* insert-blocks — full port *)
-let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_map.t)
+let insert_blocks ?(temp_id = fun idx _ -> Int64 (Int64.of_int (-(idx + 1))))
+    (db : db) (blocks : Block_map.t list) (target_block : Block_map.t)
     (opts : insert_opts) : tx_result * Block_map.t list =
   let insert_block_tree = opts.outliner_real_op = Some "insert-block-tree" in
   if insert_block_tree then begin
@@ -2763,6 +2768,20 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
   end;
   let list_attr = "logseq.property/order-list-type" in
   let clipboard_snapshot = opts.outliner_op = Some "paste" && not opts.inherit_list_type in
+  (* Strip assignments after merging the source entity. Otherwise a nested
+     template copy becomes another source for every subsequent tag addition. *)
+  let dissoc_keys =
+    let keys =
+      match opts.outliner_op with
+      | Some "insert-template-blocks" -> [ "logseq.property/template-applied-to"; "block/tx-id" ]
+      | _ -> [ "block/tx-id" ]
+    in
+    match opts.outliner_op with
+    | Some ("insert-template-blocks" | "paste")
+      when opts.outliner_real_op <> Some "paste-text" && not insert_block_tree ->
+        "block/refs" :: keys
+    | _ -> keys
+  in
   let blocks =
     List.filter_map
       (fun b ->
@@ -2799,16 +2818,6 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
                 let base = if clipboard_snapshot then Block_map.dissoc base [list_attr] else base in
                 Block_map.merge base b
             | None -> b
-          in
-          let dissoc_keys =
-            "block/tx-id"
-            :: (if
-                  (opts.outliner_op = Some "insert-template-blocks"
-                   || opts.outliner_op = Some "paste")
-                  && opts.outliner_real_op <> Some "paste-text"
-                  && not insert_block_tree
-                then [ "block/refs" ]
-                else [])
           in
           Some (Block_map.dissoc b' dissoc_keys)
         else Some b)
@@ -2923,7 +2932,7 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
             in
             if invalid then raise Invalid_outliner_data
             else
-              let tx = assign_temp_id blocks_tx target_block
+              let tx = assign_temp_id ~temp_id blocks_tx target_block
                   ~replace_empty_target ~replace_with_asset in
               let old_db_id_blocks =
                 List.filter_map

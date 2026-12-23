@@ -561,6 +561,8 @@ let load_dictionary () =
    | Js.Promise.Pending -> failwith "Native dictionary loading must finish before view construction")
 
 let boot (window : Boot.window) =
+  Graph_registry.install ();
+  Native_shortcuts.install ();
   let t2 = perf_ms () in
   Graph.boot_trace := Daemon_client.boot_trace;
   ignore
@@ -695,7 +697,13 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
       let changed = Lui_app.send app action in
       Sdk_config.sync_markdown_mirror action;
       (match action with
-       | Action.Boot_graph_ready (repo, _) when window = Main -> Native_backup.start repo
+       | Action.Boot_graph_ready _ | Action.Graph_config_loaded _ | Action.Graph_closed ->
+           Keymap_data.reload_shortcuts ()
+       | _ -> ());
+      (match action with
+       | Action.Boot_graph_ready (repo, _) when window = Main ->
+          Graph_registry.register repo;
+          Native_backup.start repo
        | Action.Graph_config_loaded _ -> !config_changed ()
        | Action.Graph_closed -> Native_backup.stop ()
        | _ -> ());

@@ -1814,10 +1814,9 @@ let all_built_in_property_file_ids : string list =
 
 let all_built_in_names : string list =
   all_built_in_property_file_ids
-  @ List.map
-      (fun (c : Db_class.built_in_class) ->
-        Unicode.lowercase c.Db_class.title)
-      Db_class.built_in_classes
+  @ List.filter_map
+      (fun c -> Option.map Unicode.lowercase c.Builtin_data.c_title)
+      Builtin_data.built_in_classes
   @ [ Unicode.lowercase Common_config.library_page_name ]
 
 let file_built_in_property_names : string list =

@@ -584,11 +584,14 @@ let test_ac_template_display_title st (s : ('m, 'a) S.t) ~finish =
   Runtime.worker := Some { (Option.get previous_worker) with Worker_client.invoke_fn =
     (fun name args ->
       match name, args with
-      | "thread-api/q", [_; W.Array [W.String query]]
-        when Str_util.index_of query ":logseq.class/Template" <> None ->
+      | "thread-api/pull", [_; _; W.Keyword "logseq.class/Template"] ->
+          Js.Promise.resolve (W.Map [W.Keyword "db/id", W.Int 42])
+      | "thread-api/get-class-objects", [_; W.Int 42] ->
           Js.Promise.resolve
             (W.Array
-               [ W.Array [ W.Uuid template_uuid; W.String raw_title ] ])
+               [ W.Map
+                   [ W.Keyword "block/uuid", W.Uuid template_uuid
+                   ; W.Keyword "block/title", W.String raw_title ] ])
       | "thread-api/pull",
         [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid uuid]]
         when uuid = tag_uuid || uuid = page_uuid ->

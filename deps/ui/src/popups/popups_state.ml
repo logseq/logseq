@@ -1470,51 +1470,45 @@ let load_tag_titles t =
             Ui_services.log_error ("popups classes failed", e);            Js.Promise.resolve ()))
 ;;
 
-(* template-search: blocks tagged logseq.class/Template (cljs
-   search/template-search = get-tag-objects + fuzzy) *)
 let load_templates t =
   let session = !(t.session) and graph = repo () in
+  let current () = session = !(t.session) && graph = repo () in
   ignore
-    (let* w =
-      Runtime.invoke2 "thread-api/q" (Wire.String graph)
-        (Wire.Array
-           [ Wire.String
-               "[:find ?u ?ti :where [?b :block/tags ?t] \
-                [?t :db/ident :logseq.class/Template] \
-                [?b :block/uuid ?u] [?b :block/title ?ti]]"
-           ])
-    in
-    let rows =
-      List.filter_map
-        (fun row ->
-          match Wire.elems row with
-          | [ u; ti ] -> (
-              match (u, Wire.as_string ti) with
-              | Wire.Uuid u, Some ti -> Some (u, ti)
-              | Wire.String u, Some ti -> Some (u, ti)
-              | _ -> None)
-          | _ -> None)
-        (Wire.elems w)
-    in
-    (* Picker rows are plain labels, not inline-rich titles. Reuse the
-       edit-buffer conversion so stored UUID refs become readable names;
-       unresolved refs keep their stored text. *)
-    let* templates =
-      Js.Promise.all
-        (Array.of_list
-           (List.map
-              (fun (uuid, title) ->
-                let* label = Outliner_ops.title_for_edit title in
-                Js.Promise.resolve (uuid, label))
-              rows))
-    in
-    if session = !(t.session) && graph = repo () then (
-      t.templates := Array.to_list templates;
+    ((let* tag = Runtime.invoke3 "thread-api/pull" (Wire.String graph)
+         (Wire.Array [Wire.Keyword "db/id"]) (Wire.Keyword "logseq.class/Template") in
+      if not (current ()) then Js.Promise.resolve () else
+      let id = match Wire.map_get_int tag "db/id" with
+        | Some id -> id
+        | None -> failwith "Missing Template class" in
+      let* objects = Runtime.invoke2 "thread-api/get-class-objects"
+          (Wire.String graph) (Wire.Int id) in
+      let rows = match objects with
+        | Wire.Array rows -> rows
+        | _ -> failwith "Invalid Template class objects" in
+      let parsed = List.filter_map (fun row ->
+        match Wire.map_get_uuid row "block/uuid", Wire.map_get_string row "block/title" with
+        | Some uuid, Some title -> Some (uuid, title)
+        | _ -> None) rows in
+      (* Picker rows are plain labels, not inline-rich titles. Reuse the
+         edit-buffer conversion so stored UUID refs become readable names;
+         unresolved refs keep their stored text. *)
+      let* templates =
+        Js.Promise.all
+          (Array.of_list
+             (List.map
+                (fun (uuid, title) ->
+                  let* label = Outliner_ops.title_for_edit title in
+                  Js.Promise.resolve (uuid, label))
+                parsed))
+      in
       (match (get t).ac with
-       | Some ({ kind = Template_search; _ } as ac) ->
+       | Some ({ kind = Template_search; _ } as ac) when current () ->
+           t.templates := Array.to_list templates;
            set_ac t (Some (refresh_items t ac))
-       | _ -> ()));
-    Js.Promise.resolve ())
+       | _ -> ());
+      Js.Promise.resolve ())
+     |> Views_db.catch_quiet ~on_error:(fun () ->
+          if current () then Toast.error (U.t "editor/template-load-error")))
 ;;
 
 (* ---- open / update ---- *)
@@ -1700,11 +1694,12 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source
   (match kind with
    | Page_ref -> load_page_titles t
    | Tag_search -> load_tag_titles t
-   | Template_search -> load_templates t
+   | Template_search -> t.templates := []
    | Embed_ref | Slash | Emoji_search -> ());
   set_cm t None;
   if query = "" then set_ac t (Some (refresh_items t ac))
   else ac_update t ac query;
+  if kind = Template_search then load_templates t;
   position_ac t ac
   end
 ;;
@@ -2196,6 +2191,7 @@ let apply_template t ac uuid =
       close_ac t;
       ignore
         ((let* sop = Outliner_ops.save_block_parsed buuid buf in
+         if not (current ()) then Js.Promise.resolve () else
          let* result = Outliner_ops.apply_and_refresh_result
            ~opts:(Outliner_ops.op_opts "apply-template")
            [ sop; Outliner_ops.apply_template uuid buuid ] in
@@ -2206,7 +2202,11 @@ let apply_template t ac uuid =
                   && live.buffer = buf
               | _ -> false in
          let* () =
-           if unchanged () && Option.is_some (Outliner_ops.last_inserted_uuid result) then begin
+           if not (unchanged ()) then Js.Promise.resolve ()
+           else if Option.bind result (fun r -> Wire.get r "result") = Some Wire.Nil then begin
+             Toast.warning (U.t "editor/template-empty-hint");
+             Js.Promise.resolve ()
+           end else if Option.is_some (Outliner_ops.last_inserted_uuid result) then begin
              Editor_state.set_silent (fun st ->
                match st.Editor_state.editing with
                | Some e -> {st with Editor_state.editing = Some {e with base = buf}}

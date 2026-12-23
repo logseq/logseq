@@ -617,6 +617,15 @@ let t name body =
       Fixtures.validate_graph env)
 
 
+let open_quick_add env =
+  let* () = K.press env (if Util.is_mac () then "Meta+e" else "Control+Alt+e") in
+  Pw.wait_for env ".ls-dialog-quick-add textarea"
+
+let submit_quick_add env =
+  let* () = Pw.click_l
+    (Loc.filter env ".ls-dialog-quick-add button" ~has_text:"Add to today") in
+  Pw.wait_for_hidden env ".ls-dialog-quick-add"
+
 let new_editor_test_page env =
   let name = "editor-test-" ^ Util.random_uuid () in
   let* page = Api.ls_api_call env "editor.createPage" [| Api.str name |] in
@@ -3312,19 +3321,11 @@ let () =
              ~has_text:"reference autocomplete updated target"));
 
     t "quick-add-moves-all-blocks-to-today-test" (fun env ->
-        let key = if Util.is_mac () then "Meta+e" else "Control+Alt+e" in
-        let* () = K.press env key in
-        let* _ = Assert.is_visible env ".ls-dialog-quick-add" in
-        let* () = Pw.wait_for env Util.editor_q in
+        let* () = open_quick_add env in
         let* () =
           B.new_blocks env [ "quick add first"; "quick add second" ]
         in
-        let* () =
-          Pw.click_l
-            (Loc.filter env ".ls-dialog-quick-add button"
-               ~has_text:"Add to today")
-        in
-        let* () = Pw.wait_for_hidden env ".ls-dialog-quick-add" in
+        let* () = submit_quick_add env in
         let* () = Util.goto_journals env in
         let* _ =
           Assert.have_count_l
@@ -3336,6 +3337,49 @@ let () =
           (Loc.filter env "#journals .block-title-wrap"
              ~has_text:"quick add second")
           1);
+
+    t "quick-add-submission-releases-moved-selection" (fun env ->
+        let title = "Review the sprint plan" in
+        let* _ = Api.ls_api_call env "editor.appendBlockInPage"
+          [| Api.str "Quick add"; Api.str title |] in
+        let* _ = Api.ls_api_call env "app.pushState"
+          [| Api.str "page"; Api.obj ["name", Api.str "Quick add"] |] in
+        let* () = Pw.click_l (Loc.filter env ".block-title-wrap" ~has_text:title) in
+        let* () = K.esc env in
+        let* _ = Assert.selected_block_text env title in
+        let* () = open_quick_add env in
+        let* () = submit_quick_add env in
+        let* () = Assert.have_count_l (Loc.filter env ".block-title-wrap" ~has_text:title) 0 in
+        let* selected = Api.ls_api_call env "editor.getSelectedBlocks" [||] in
+        Fest.deep_equal (Array.length selected) 0 Fest.expect;
+        Js.Promise.resolve ());
+
+    Fest.Promise.test "quick-add-restores-only-an-empty-journal-footer" (fun () ->
+      Fixtures.with_page_open (fun env ->
+        let* (previous : string) = Pw.eval_js env {|
+          (async () => {
+            const day = new Date();
+            day.setDate(day.getDate() - 1);
+            const page = await logseq.api.create_journal_page(day.getTime());
+            return (await logseq.api.insert_block(page.uuid, "Previous day", {sibling: false})).uuid;
+          })()
+        |} in
+        let* _ = Pw.refresh env in
+        let* () = Pw.click env ("#block-content-" ^ previous) in
+        let* () = K.esc env in
+        let* () = K.arrow_up env in
+        let footer = "#journals .block-add-button.selected" in
+        let* () = Assert.have_count env footer 1 in
+        let* () = open_quick_add env in
+        let* () = Pw.click env ".ls-dialog-quick-add button[aria-label='Close']" in
+        let* () = Pw.wait_for_hidden env ".ls-dialog-quick-add" in
+        let* () = Assert.have_count env footer 1 in
+        let* () = open_quick_add env in
+        let* () = Util.press_seq env "Make a plan" in
+        let* () = submit_quick_add env in
+        let* _ = Assert.is_visible env "#journals .block-title-wrap:text('Make a plan')" in
+        let* () = Assert.have_count env footer 0 in
+        Fixtures.validate_graph env));
 
     t "external-property-update-preserves-edit-buffer-test" (fun env ->
         let* () = B.new_block env "active editor text" in
