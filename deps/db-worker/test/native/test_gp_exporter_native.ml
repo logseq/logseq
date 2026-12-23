@@ -2742,6 +2742,78 @@ let test_import_missing_local_pdf_asset_link_is_ignored_quietly () =
      asset entry + clean validation) is asserted. *)
   check_valid "Imported graph validates" db
 
+let test_import_pre_block_asset_link_rebuilds_block_refs () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{:file/name-format :triple-lowbar}")
+      ; ( "pages/opening-asset.md",
+          "Opening paragraph [x](../assets/opening.png) before any outline.\n\n- first bullet\n" )
+      ; ("assets/opening.png", "png") ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let block = find_block_re_exn db "Opening paragraph" in
+  let asset = find_block_exn db "opening" in
+  check "opening paragraph asset link resolves through the imported asset uuid"
+    (match getv' block "block/title", getv' asset "block/uuid" with
+     | Some (String title), Some (Uuid asset_uuid) ->
+         str_includes title asset_uuid
+     | _ -> false)
+    "";
+  check "opening paragraph refs include the imported asset entity"
+    (List.exists (fun e -> e.id = asset.id) (ref_ents' block "block/refs"))
+    ""
+
+let test_import_org_file_directives_are_not_duplicated_in_content () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/directives.org",
+          "#+title: directive page\n#+filetags: :PUBLIC:\n\nOpening org text survives.\n\n#+hugo: more\n\nTrailing org text survives.\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "directive page" in
+  let titles =
+    List.filter_map
+      (fun b -> Ldb.string_value b "block/title")
+      (ordered_children page)
+  in
+  eq "org file directives are removed while opening body text survives"
+    [ "Opening org text survives.\n\n\nTrailing org text survives." ]
+    titles "";
+  check "org title directive is not duplicated"
+    (not (List.exists (fun title -> str_contains title "#+title") titles)) "";
+  check "other org property directives are not duplicated"
+    (not (List.exists (fun title -> str_contains title "#+filetags" || str_contains title "#+hugo") titles)) ""
+
+let test_import_markdown_fence_drawer_text_survives_before_first_block () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/fenced-drawer.md",
+          "```text\n:PROPERTIES:\n:ID: not-metadata\n:END:\n```\n\n- first bullet\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let fence = find_block_re_exn db ":ID: not-metadata" in
+  check "fenced drawer-looking markdown remains visible code content"
+    (match getv' fence "block/title" with
+     | Some (String title) ->
+         str_includes title ":PROPERTIES:"
+         && str_includes title ":ID: not-metadata"
+         && str_includes title ":END:"
+     | _ -> false)
+    ""
+
 let test_import_asset_link_rebuilds_block_refs () =
   let block_uuid = "aaaaaaaa-0000-4000-8000-000000000001" in
   let graph_dir =
@@ -5910,6 +5982,12 @@ let cases : unit Alcotest.test_case list =
       test_export_doc_file_accepts_numeric_last_modified_at;
     tc "update-asset-links-in-block-title"
       test_update_asset_links_in_block_title;
+    tc "import-pre-block-asset-link-rebuilds-block-refs"
+      test_import_pre_block_asset_link_rebuilds_block_refs;
+    tc "import-org-file-directives-are-not-duplicated-in-content"
+      test_import_org_file_directives_are_not_duplicated_in_content;
+    tc "import-markdown-fence-drawer-text-survives-before-first-block"
+      test_import_markdown_fence_drawer_text_survives_before_first_block;
     tc "import-asset-link-rebuilds-block-refs"
       test_import_asset_link_rebuilds_block_refs;
     tc "import-missing-local-pdf-asset-link-is-ignored-quietly"

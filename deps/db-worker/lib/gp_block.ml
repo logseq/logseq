@@ -1050,6 +1050,40 @@ type extract_options =
       string -> value list -> string -> extract_options -> string option list option
   ; skip_journal : bool }
 
+let normalize_org_directive_key (key : string) : string =
+  String.map
+    (fun c -> if c = '_' || c = ' ' || c = '/' then '-' else c)
+    (Unicode.lowercase key)
+
+let org_directive_key (line : string) : string option =
+  let n = String.length line in
+  if n < 4 || not (line.[0] = '#' && line.[1] = '+') then None
+  else
+    let rec find_colon i =
+      if i >= n then None
+      else if line.[i] = ':' then Some i
+      else if line.[i] = ' ' || line.[i] = '\t' then None
+      else find_colon (i + 1)
+    in
+    match find_colon 2 with
+    | Some colon when colon > 2 ->
+      Some (normalize_org_directive_key (String.sub line 2 (colon - 2)))
+    | _ -> None
+
+(* File-level Org directives collected by the parser become page properties.
+   Remove exactly those directive lines from the raw pre-block body; other Org
+   text, including non-property directives, remains visible content. *)
+let remove_org_page_property_directives (content : string) (property_keys : string list) : string =
+  if property_keys = [] then content
+  else
+    content
+    |> Gp_property.split_lines
+    |> List.filter (fun line ->
+         match org_directive_key line with
+         | Some key -> not (List.mem key property_keys)
+         | None -> true)
+    |> String.concat "\n"
+
 (* gp-block/with-pre-block-if-exists *)
 let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
     (pre_block_properties : extract_properties_result)
@@ -1089,8 +1123,19 @@ let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
       in
       let title =
         if opts.export_to_db_graph_flag then
+          let content =
+            if format = "org" then
+              remove_org_page_property_directives content
+                (List.map fst pre_block_properties.properties)
+            else content
+          in
           Unicode.trim (Gp_property.remove_properties format content)
         else content
+      in
+      let ast_blocks_field =
+        if opts.export_to_db_graph_flag then
+          [ "block.temp/ast-blocks", List body ]
+        else []
       in
       let b : Block_map.t =
         [ "block/uuid", Uuid id
@@ -1111,6 +1156,7 @@ let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
         ; "block/pre-block?", Bool heading_prop
         ; "block/macros", extract_macros_from_ast body
         ; "block.temp/ast-body", List body ]
+        @ ast_blocks_field
       in
       let b =
         let b' =
