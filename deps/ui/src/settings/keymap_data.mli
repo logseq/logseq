@@ -170,6 +170,7 @@ val binding_conflicts : string -> string -> conflicts
 val conflicting_rows : string -> string -> row list
 val bindings : Command_map.key -> string list
 val already_bound : Command_map.key -> string -> bool
+val custom_binding_exists : string -> bool
 val remove_binding :
   Command_map.key -> string -> (Command_map.key * shortcut option) list
 val reassign_binding :
