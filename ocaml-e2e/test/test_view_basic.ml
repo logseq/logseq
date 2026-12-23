@@ -123,18 +123,22 @@ let () =
     let* _ = pin "Status" in
     let* _ = pin "Priority" in
     let* _ = Pw.eval_js env
-      {|document.querySelector('.ls-view-body .ls-table-rows').style.maxWidth = '170px'|} in
+      {|(() => {
+        const table = document.querySelector('.ls-view-body .ls-table-rows');
+        table.style.maxWidth = '170px';
+        table.scrollLeft = table.scrollWidth - table.clientWidth - 100;
+      })()|} in
     let* x, y = Pw.bounding_xy_l (Pw.q env ".ls-view-body .ls-table-rows") in
     let mouse = Playwright.page_mouse (Pw.page env) in
     let* () = Playwright.mouse_move mouse (x +. 56.) (y +. 16.) in
     let* () = Playwright.mouse_down mouse in
     let* () = Playwright.mouse_move mouse (x +. 165.) (y +. 16.) in
     let* _ = Playwright.wait_for_function (Pw.page env)
-      {|() => {
+      {|(() => {
         const table = document.querySelector('.ls-view-body .ls-table-rows');
         const pinned = table.querySelector('.sticky-columns:has(.ls-table-resize-handle)');
         return table.scrollLeft > 0 && pinned.getBoundingClientRect().right <= table.getBoundingClientRect().right + 1;
-      }|} in
+      })()|} in
     let* () = Keyboard.esc env in
     let* () = Playwright.mouse_up mouse in
     Fixtures.validate_graph env)
@@ -909,9 +913,44 @@ let () =
       Fest.equal (held : int) scroll Fest.expect;
       let* () = Playwright.mouse_move mouse (x +. 8.) (y +. 48.) in
       let* _ = Playwright.wait_for_function page (Printf.sprintf
-        {|() => document.querySelector('.ls-all-pages .ls-table-rows').scrollLeft < %d|} scroll) in
+        {|(() => document.querySelector('.ls-all-pages .ls-table-rows').scrollLeft < %d)()|} scroll) in
       let* () = Keyboard.esc env in
       let* () = Playwright.mouse_up mouse in
+      Fixtures.validate_graph env))
+
+let cancel_resize env =
+  Pw.eval_js env
+    {|(() => {
+      const grip = document.querySelector('.ls-all-pages .ls-table-resize-handle:active');
+      grip.dispatchEvent(new PointerEvent('pointercancel', {bubbles:true, pointerId:1}));
+    })()|}
+
+let () =
+  Fest.Promise.test "all-pages-resize-preserves-the-scroll-position-on-cancel" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let header = has_text env "Tags" ".ls-all-pages .ls-table-header-cell" in
+      let* _ = E2e_assert.is_visible_l header in
+      let* (right : int) = Pw.eval_js env
+        {|(() => {
+          const table = document.querySelector('.ls-all-pages .ls-table-rows');
+          table.style.maxWidth = '480px';
+          table.scrollLeft = table.scrollWidth;
+          return table.scrollLeft;
+        })()|} in
+      Fest.equal (right > 60) true Fest.expect;
+      let offset () = Pw.eval_js env {|document.querySelector('.ls-all-pages .ls-table-rows').scrollLeft|} in
+      let* x, y = Pw.bounding_xy_l (Pw.sub header ".ls-table-resize-handle") in
+      let mouse = Playwright.page_mouse (Pw.page env) in
+      let* () = Playwright.mouse_move mouse (x +. 1.) (y +. 16.) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_move mouse (x -. 59.) (y +. 16.) in
+      let* during = offset () in
+      let* () = cancel_resize env in
+      let* () = Playwright.mouse_up mouse in
+      let* after = offset () in
+      Fest.equal after right Fest.expect;
+      Fest.equal during right Fest.expect;
       Fixtures.validate_graph env))
 
 let () =
@@ -950,20 +989,28 @@ let () =
               return body.left === header.left && body.width === header.width;
             })()|} in
           Fest.equal aligned true Fest.expect;
-          let* () =
-            if cancel then Pw.eval_js env
-              {|document.querySelector('.ls-all-pages .ls-table-resize-handle:active')
-                  .dispatchEvent(new PointerEvent('pointercancel', {bubbles:true, pointerId:1}))|}
-            else Js.Promise.resolve () in
+          let* () = if cancel then cancel_resize env else Js.Promise.resolve () in
           let* () = Playwright.mouse_up mouse in
           let* after = measure () in
           Fest.equal after (if cancel then before else preview) Fest.expect;
           Js.Promise.resolve after in
         let* _ = drag ~cancel:true 70. in
         let* saved = drag 10. in
+        let* x, _ = Pw.bounding_xy_l column in
+        let next_width = if width = 960 then 1440 else 960 in
+        let* () = set_viewport_size page [%mel.obj { width = next_width; height = 680 }] in
+        let* _ = Playwright.wait_for_function page (Printf.sprintf
+          {|(() => {
+            const headers = [...document.querySelectorAll('.ls-all-pages .ls-table-header-cell')];
+            const rect = headers.find(h => h.innerText === 'Backlinks').getBoundingClientRect();
+            return Math.abs(rect.left - %f) > 10 && rect.width === %f;
+          })()|} x saved) in
+        let* adapted, _ = Pw.bounding_xy_l column in
         let* () = Pw.refresh env in
         let* restored = measure () in
         Fest.equal restored saved Fest.expect;
+        let* reopened, _ = Pw.bounding_xy_l column in
+        Fest.equal reopened adapted Fest.expect;
         let* _ = drag (-7.) in
         Fixtures.validate_graph env) in
     let* () = check_width 960 in

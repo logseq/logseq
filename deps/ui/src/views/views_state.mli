@@ -150,6 +150,7 @@ type vstate = {
   edited_row : (string * int) option;
   table_cell_focus : (string option * string * string) option;
   table_resize : table_resize option;
+  table_flex_widths : int Smap.t;
   hidden : Sset.t;
   hidden_explicit : bool;
   ordered : string list;
