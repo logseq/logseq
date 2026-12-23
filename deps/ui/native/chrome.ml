@@ -295,11 +295,19 @@ let window_controls initial =
       ; control "close" "x" Host.request_window_close ])
 
 let topbar ~inset (ms : Model.t Signal.signal) : t =
+  let with_controls items =
+    match !maximized with
+    | None -> items
+    | Some initial ->
+        [ Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+            (row ~width:0 ~min_width:0 ~grow:1. ~cross:`center items)
+        ; window_controls initial ]
+  in
   row ~key:"head" ~accessibility_identifier:"head"
       ~style_class:"cp__header" ~cross:`center ~main:`space_between
       ~height:header_height ~min_height:header_height
       ~data_attrs:[ ("data-window-titlebar", "true") ]
-      ([ leading_spacer ms inset
+      (with_controls [ leading_spacer ms inset
       ; row ~key:"head-tabs" ~width:0 ~main:`start ~grow:1. ~shrink:0. ~min_width:50 ~cross:`center
           [ Layout_view.main_tab_strip ms ]
       ; Ui_components.with_props [Ui_components.Prop.overflow `hidden;Ui_components.Prop.padding_right 6]
@@ -314,8 +322,7 @@ let topbar ~inset (ms : Model.t Signal.signal) : t =
             ; Settings_server_view.server_indicator ()
             ; Left_sidebar_view.plugins_toolbar ms
             ; dots_btn
-            ; right_toggle_btn ms ]) ]
-       @ List.map window_controls (Option.to_list !maximized))
+            ; right_toggle_btn ms ]) ])
 
 let performance_bar_height = 29
 

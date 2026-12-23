@@ -4579,6 +4579,11 @@ let () = with_test_entry (fun () ->
     Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
     press "window-restore";
     press "window-close";
+    Lui_layout.sync ~scale:3. ~width:720. ~height:1200. layout store;
+    let close = bounds "window-close" in
+    check "Close remains visible in a narrow zoomed window"
+      (close.w > 0. && close.x >= 0. && close.x +. close.w <= 720.);
+    Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
     print_endline "native borderless window controls: OK");
   let closed_menu_rect = Option.get (Lui_layout.rect layout closed_menu) in
   check (Printf.sprintf "Zero titlebar inset must leave controls at the window origin, got %.2f" closed_menu_rect.x)
