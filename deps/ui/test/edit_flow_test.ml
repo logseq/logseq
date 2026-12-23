@@ -2998,6 +2998,33 @@ let test_task_cycle (h : host) =
   Runtime.worker := Some worker;
   Js.Promise.resolve ()
 
+let test_number_list_shortcut (h : host) =
+  reset_editor ();
+  stage_page h [Test_check.block "b1" "first"; Test_check.block "b2" "second"];
+  let toggle = (Cmdk_host.services ()).Cmdk_services.toggle_own_list in
+  let prop = W.kw "logseq.property/order-list-type" and number = W.String "number" in
+  let ids = W.List [W.Uuid "b1"; W.Uuid "b2"] in
+  let block numbered =
+    W.Map [W.kw "block", W.Map (if numbered then [prop, number] else [])] in
+  let run label states expected =
+    install_worker ~repo:h.repo { h with base_handler = (fun name args ->
+      if name = "thread-api/get-blocks" then W.List (List.map block states)
+      else h.base_handler name args) };
+    toggle ["b1"; "b2"];
+    let* () = h.wait_ms 0 in
+    let* () = settle h 40 in
+    check ("t n applies one selection-wide transaction: " ^ label)
+      (List.filter ((=) "thread-api/apply-outliner-ops") !calls = ["thread-api/apply-outliner-ops"]
+       && !ops = [expected]);
+    Js.Promise.resolve () in
+  let set = W.Array [W.kw "batch-set-property"; W.Array [ids; prop; number; W.Map []]] in
+  let* () = run "plain" [false; false] set in
+  let* () = run "mixed" [true; false] set in
+  let* () = run "numbered" [true; true]
+      (W.Array [W.kw "batch-remove-property"; W.Array [ids; prop]]) in
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
 let test_code_conversion_focus (h : host) =
   let previous_focus = !S.code_focus in
   let mounted = ref false and focused = ref [] in
@@ -5178,6 +5205,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_sidebar_escape_selection h in
   let* () = test_select_all_exit h in
   let* () = test_task_cycle h in
+  let* () = test_number_list_shortcut h in
   let* () = test_enter_edit_origin h in
   let* () = test_exit_after_navigation h in
   let* () = test_navigation_retires_dirty_editor h in
