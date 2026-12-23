@@ -17482,6 +17482,10 @@ let () = with_test_entry (fun () ->
     key W.Input.Tab shift;
     expect node "A no-op Shift-Tab stays in the code block" reindented;
     check "A no-op Shift-Tab does not publish a new edit" (!published == events);
+    key (W.Input.Other 48) ctrl;
+    expect node "Ctrl-] indents the selection" "  function f() {\n    return 1;\n  }";
+    key (W.Input.Other 47) ctrl;
+    expect node "Ctrl-[ removes one indent unit" reindented;
     let replace_source text =
       key (W.Input.Other 4) ctrl;
       ignore (W.Ui.handle ui store rects (W.Input.Paste text))

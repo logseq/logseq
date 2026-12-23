@@ -165,6 +165,25 @@ try {
   assert(typed.selectionStart === typed.value.length, "selection must track the typed character in UTF-16 units");
   assert(typed.focused, "clicking the content must focus the editor");
 
+  await page.evaluate(() => {
+    const {editor} = window.fixture;
+    editor.setValue("function f() {\nreturn 1;\n}");
+    editor.setCursorOffset(15);
+  });
+  const code = () => page.evaluate(() => window.fixture.editor.getValue());
+  await page.keyboard.press("Tab");
+  assert(await code() === "function f() {\n\treturn 1;\n}", "Tab inserts a literal tab at the caret");
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Tab");
+  assert(await code() === "  function f() {\n      return 1;\n  }", "Tab adds one indent unit to selected lines");
+  await page.keyboard.press("Shift+Tab");
+  assert(await code() === "function f() {\n  return 1;\n}", "Shift-Tab restores syntax indentation");
+  await page.evaluate(() => window.fixture.editor.setCursorOffset(14));
+  await page.keyboard.press("Enter");
+  assert(await code() === "function f() {\n  \n  return 1;\n}", "Enter indents the new blank line");
+  await page.keyboard.press("Backspace");
+  assert(await code() === "function f() {\n \n  return 1;\n}", "Backspace removes one space, not a whole indent");
+
   const controlled = await page.evaluate(() => {
     const {CM, editor, changes} = window.fixture;
     const before = changes.length;
