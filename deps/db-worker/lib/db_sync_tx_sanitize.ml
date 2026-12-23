@@ -279,6 +279,53 @@ let touched_entity_eid db item : entity_id option =
         | _ -> None
       else None
 
+let item_asserts_attr attr item =
+  match item with
+  | Map _ -> map_get attr item <> None
+  | _ -> (
+      match vec_items item with
+      | Some (Keyword "db/add" :: _ :: Keyword a :: _) -> a = attr
+      | _ -> false)
+
+(* The server drops an offload object as soon as a client writes an inline
+   title, even when that title is empty. Mirror that rule in scratch replay;
+   otherwise the stale object makes a real empty title look like a download
+   placeholder forever. *)
+let remove_replaced_title_objects (db : db) (tx_data : value list) : value list =
+  let title_updates =
+    List.filter (item_asserts_attr "block/title") tx_data
+  in
+  if title_updates = [] then tx_data
+  else
+    let offloaded =
+      List.fold_left
+        (fun acc item ->
+           if item_asserts_attr Db_sync_checksum.large_title_object_attr item then
+             match touched_entity_eid db item with
+             | Some eid -> Int_set.add eid acc
+             | None -> acc
+           else acc)
+        Int_set.empty tx_data
+    in
+    let _, retractions =
+      List.fold_left
+        (fun (seen, acc) item ->
+           match touched_entity_eid db item with
+           | Some eid
+             when not (Int_set.mem eid offloaded)
+                  && not (Int_set.mem eid seen) -> (
+               match Db_sync_checksum.first_datom_v db eid Db_sync_checksum.large_title_object_attr with
+               | Some old ->
+                   ( Int_set.add eid seen
+                   , Vector [ Keyword "db/retract"; Ref eid
+                            ; Keyword Db_sync_checksum.large_title_object_attr; old ]
+                     :: acc )
+               | None -> (Int_set.add eid seen, acc))
+           | _ -> (seen, acc))
+        (Int_set.empty, []) title_updates
+    in
+    tx_data @ List.rev retractions
+
 (* cljs (when (:block/uuid entity) ...) — any truthy block/uuid counts *)
 let entity_has_uuid db eid =
   match entity db (Entity_id eid) with
@@ -670,6 +717,7 @@ let sanitize_tx ?(drop_missing_retract_ops = false)
     else tx_data
   in
   let tx_data = drop_conflicted_encrypted_retracts tx_data in
+  let tx_data = remove_replaced_title_objects db tx_data in
   let retract_eids =
     List.fold_left
       (fun acc item ->
