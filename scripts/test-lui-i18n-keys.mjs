@@ -178,25 +178,14 @@ test("LUI UI text props do not take hardcoded English literals", () => {
   );
 });
 
-test("Recycle retention copy states ordinary block deletion is permanent", () => {
+test("Recycle describes page retention and permanent ordinary block deletion", () => {
   const text = readFileSync(enEdn, "utf8");
   const match = text.match(
     /:storage\.recycle\/retention-desc\s+"((?:\\[\s\S]|[^"\\])*)"/,
   );
   assert.ok(match, "storage.recycle/retention-desc exists");
-  const copy = unescapeOcaml(match[1]);
-  // Ordinary delete-blocks is a hard delete (see outliner test
-  // delete-blocks-hard-retracts-subtree), so the copy must explicitly tell
-  // users that ordinary block deletion is permanent instead of implying
-  // every deleted block is retained here.
-  assert.match(
-    copy,
-    /ordinary block deletion is permanent/i,
-    "Recycle retention copy must explicitly state that ordinary block deletion is permanent",
-  );
-  assert.doesNotMatch(
-    copy,
-    /deleted pages and blocks\b/i,
-    "Recycle retention copy must not claim that all deleted blocks are retained",
+  assert.equal(
+    unescapeOcaml(match[1]),
+    "Deleted pages stay here until restored or automatically garbage collected after 30 days. Ordinary block deletion is permanent.",
   );
 });

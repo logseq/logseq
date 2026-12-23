@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "تم حذف الصفحة «{1}»"
  :storage.recycle/readonly "سلة المهملات (للقراءة فقط)"
  :storage.recycle/restore "استعادة"
- :storage.recycle/retention-desc "تبقى الصفحات المحذوفة والكتل القابلة للاسترداد هنا حتى تتم استعادتها أو يتم تنظيفها تلقائيًا بعد 30 يومًا. حذف الكتل بالطريقة العادية نهائي."
+ :storage.recycle/retention-desc "تبقى الصفحات المحذوفة هنا حتى تتم استعادتها أو يتم تنظيفها تلقائيًا بعد 30 يومًا. حذف الكتل بالطريقة العادية نهائي."
  :storage.recycle/title "سلة المحذوفات"
 
  :sync/assets-downloading-count "تنزيل الأصول ({1})"

@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "Strona usunięta {1}"
  :storage.recycle/readonly "Kosz (tylko do odczytu)"
  :storage.recycle/restore "Przywróć"
- :storage.recycle/retention-desc "Usunięte strony i możliwe do przywrócenia bloki pozostają tutaj, dopóki nie zostaną przywrócone lub automatycznie usunięte po 30 dniach. Zwykłe usuwanie bloków jest trwałe."
+ :storage.recycle/retention-desc "Usunięte strony pozostają tutaj, dopóki nie zostaną przywrócone lub automatycznie usunięte po 30 dniach. Zwykłe usuwanie bloków jest trwałe."
  :storage.recycle/title "Kosz"
 
  :sync/assets-downloading-count "Pobieranie zasobów ({1})"

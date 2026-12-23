@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "Página excluída {1}"
  :storage.recycle/readonly "Lixeira (somente leitura)"
  :storage.recycle/restore "Restaurar"
- :storage.recycle/retention-desc "Páginas excluídas e blocos recuperáveis ficam aqui até serem restaurados ou coletados automaticamente após 30 dias. A exclusão comum de blocos é permanente."
+ :storage.recycle/retention-desc "Páginas excluídas ficam aqui até serem restauradas ou coletadas automaticamente após 30 dias. A exclusão comum de blocos é permanente."
  :storage.recycle/title "Lixeira"
 
  :sync/assets-downloading-count "Baixando arquivos ({1})"

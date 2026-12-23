@@ -1741,7 +1741,7 @@
  :storage.recycle/page-deleted-at "頁面已刪除 {1}"
  :storage.recycle/readonly "回收站是唯讀的。"
  :storage.recycle/restore "還原"
- :storage.recycle/retention-desc "已刪除的頁面和可還原的區塊會保留在這裡，直到被還原或在 30 天後自動垃圾回收。一般刪除區塊的操作是永久性的，不會進入回收站。"
+ :storage.recycle/retention-desc "已刪除的頁面會保留在這裡，直到被還原或在 30 天後自動垃圾回收。一般刪除區塊的操作是永久性的，不會進入回收站。"
  :storage.recycle/title "資源回收筒"
 
  :sync/assets-downloading "正在下載附件"
