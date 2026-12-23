@@ -710,7 +710,7 @@ let scope_of_uuid uuid =
    the editor that accepted it still owns the buffer. *)
 let drain_navigation_input = ref (fun () -> ())
 
-let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = false) uuid position =
+let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = false) ?reopen uuid position =
   (* A measured arrow owns the queued keystrokes until its destination
      is ready. Draining here would replay them against the source block. *)
   if not vertical_navigation && S.editing_uuid () <> Some uuid then
@@ -795,7 +795,7 @@ let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = fals
             in
             (if Lazy.force perf_keys then
                Printf.eprintf "PERF editing-set src=enter_edit uuid=%s\n%!" uuid);
-            let editing = S.mk_editing ~caret ~submit_on_enter ~uuid ~buffer ~scope ~base:buffer () in
+            let editing = S.mk_editing ~caret ~submit_on_enter ?reopen ~uuid ~buffer ~scope ~base:buffer () in
             S.history_input_before := None;
             S.clear_editor_start_pos ();
             arm_focus ~schedule:false
@@ -827,17 +827,17 @@ let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = fals
   | None -> ())
   in enter ()
 
-let enter_edit ?scope ?submit_on_enter uuid caret =
-  enter_edit_at ?scope ?submit_on_enter uuid (fun buffer ->
+let enter_edit ?scope ?submit_on_enter ?reopen uuid caret =
+  enter_edit_at ?scope ?submit_on_enter ?reopen uuid (fun buffer ->
     if caret = -1 then String.length buffer else caret)
 
 (* Re-entering a still-live session must not reset its caret, but an
    explicit caller can still request focus for it. *)
-let focus_or_enter_edit ~scope uuid caret =
+let focus_or_enter_edit ?submit_on_enter ?reopen ~scope uuid caret =
   match S.editing () with
   | Some e when e.S.uuid = uuid && e.S.scope = scope ->
       request_focus uuid e.S.model.Edit_model.caret
-  | _ -> enter_edit ~scope uuid caret
+  | _ -> enter_edit ?submit_on_enter ?reopen ~scope uuid caret
 
 (* block that was under edit most recently — cljs keeps state/editing
    until another edit starts; our mousedown-blur commits earlier, so

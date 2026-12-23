@@ -58,17 +58,18 @@ let () = S.on_edit_exit (fun uuid ->
   | Some session when session.uuid = uuid && (S.read ()).S.selection_scope = scope -> retire session
   | _ -> ())
 
-let rec show ~anchor ~column_width (block : Model.block) =
+let rec show ?caret ~anchor ~column_width (block : Model.block) =
   let context = Runtime.repo (), Runtime.route () in
   let later () = S.enqueue_edit_action ~real:true (fun () ->
     if context = (Runtime.repo (), Runtime.route ()) && !active = None
-       && S.editing () = None then show ~anchor ~column_width block) in
+       && S.editing () = None then show ?caret ~anchor ~column_width block) in
   if S.structure_pending () then
     S.enqueue_edit_action ~real:true (fun () ->
-      if context = (Runtime.repo (), Runtime.route ()) then show ~anchor ~column_width block)
+      if context = (Runtime.repo (), Runtime.route ()) then show ?caret ~anchor ~column_width block)
   else match !active, S.editing () with
   | Some session, _ when Some session.uuid = block.Model.block_uuid ->
-      A.request_focus session.uuid (String.length (A.live_buffer session.uuid))
+      A.request_focus session.uuid
+        (Option.value caret ~default:(String.length (A.live_buffer session.uuid)))
   | Some session, _ -> close session; later ()
   | None, Some _ -> A.exit_edit ~select:false; later ()
   | None, None ->
@@ -105,6 +106,13 @@ let rec show ~anchor ~column_width (block : Model.block) =
               (row ~width ~max_width:width ~padding_vertical:2
                 ~min_width:0 ~style_class:"ls-table-block"
                 [Editor_surface.mount ~left_gutter:card_padding uuid scope])])))));
+      let reopen restore_caret =
+        match Ui_services.dom_by_id anchor with
+        | Some _ ->
+            let current = Option.value (S.find uuid) ~default:block in
+            show ~caret:restore_caret ~anchor ~column_width current
+        | None -> ()
+      in
       (* Native press activation can run before the originating mousedown
          reaches the document blur handler. Deferring edit activation lets
          that gesture finish first; otherwise the same opening click is
@@ -117,5 +125,6 @@ let rec show ~anchor ~column_width (block : Model.block) =
              geometry belongs to the read row, not this overlay editor,
              and can leave the initial focus arm waiting forever. *)
           S.click_point := None;
-          A.enter_edit ~scope ~submit_on_enter:true uuid (-1)
+          A.enter_edit ~scope ~submit_on_enter:true ~reopen uuid
+            (Option.value caret ~default:(-1))
         end) 0)

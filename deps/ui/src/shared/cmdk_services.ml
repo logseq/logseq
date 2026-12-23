@@ -75,6 +75,8 @@ type editor_target =
   { target_uuid : string
   ; target_scope : string
   ; target_caret : int
+  ; target_submit_on_enter : bool
+  ; target_reopen : (int -> unit) option
   }
 
 type t =

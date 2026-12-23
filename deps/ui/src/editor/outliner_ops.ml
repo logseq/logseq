@@ -189,6 +189,30 @@ let code_block uuid =
 (* Prose is trimmed at editing boundaries, never during autosave. *)
 let trim_title uuid title = if source_block uuid then title else String.trim title
 
+let trim_char = function
+  | ' ' | '\t' | '\r' | '\n' | '\012' -> true
+  | _ -> false
+
+(* Map a caret in the pre-commit edit buffer onto the title that remains
+   after the editing boundary trim. The removed characters are ASCII
+   whitespace, so their width is one unit in both editor unit kinds. *)
+let caret_after_title_trim uuid title caret =
+  if source_block uuid then caret
+  else begin
+    let len = String.length title in
+    if caret < 0 || caret > len then invalid_arg "caret_after_title_trim";
+    let rec first i = if i < len && trim_char title.[i] then first (i + 1) else i in
+    let first = first 0 in
+    if first = len then 0
+    else begin
+      let rec last i = if trim_char title.[i] then last (i - 1) else i in
+      let content_end = last (len - 1) + 1 in
+      if caret <= first then 0
+      else if caret >= content_end then content_end - first
+      else caret - first
+    end
+  end
+
 (* Explicit saves and newer input supersede preparation only within the
    same origin repo. Navigation retires UI actions, not committed text. *)
 let autosave_revisions : (string option * string, int) Hashtbl.t = Hashtbl.create 4

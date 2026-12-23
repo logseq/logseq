@@ -2167,8 +2167,40 @@ let button_style_overrides ~registry ~profile =
         (M.string_prop (button label) "border-color" = Some "hsl(var(--border))"))
       ["Outline"; "Border"])
 
+let cmdk_editor_restore_target () =
+  eqi "a caret after trimmed leading text keeps its logical character position"
+    1 (Outliner_ops.caret_after_title_trim "missing-block" "  abcde" 3);
+  eqi "a caret inside trimmed leading whitespace clamps to the start"
+    0 (Outliner_ops.caret_after_title_trim "missing-block" "  abcde" 2);
+  eqi "a caret after trailing whitespace clamps to the trimmed end"
+    5 (Outliner_ops.caret_after_title_trim "missing-block" "abcde  " 7);
+  eqi "an all-whitespace title restores its caret at the empty start"
+    0 (Outliner_ops.caret_after_title_trim "missing-block" "   " 2);
+  let editing =
+    Editor_state.mk_editing ~caret:3 ~submit_on_enter:true
+      ~uuid:"missing-block" ~buffer:"  abcde" ~scope:"main"
+      ~base:"  abcde" ()
+  in
+  let target = Cmdk_host_core.editing_target_of editing in
+  check "editor capture preserves Enter-submit semantics for property cells"
+    target.Cmdk_services.target_submit_on_enter;
+  eqi "editor capture stores the post-trim caret" 1
+    target.Cmdk_services.target_caret;
+  let reopened = ref None in
+  let services = Cmdk_host.services () in
+  services.Cmdk_services.restore_editing
+    { Cmdk_services.target_uuid = "transient-table-block"
+    ; target_scope = "table-title"
+    ; target_caret = 4
+    ; target_submit_on_enter = true
+    ; target_reopen = Some (fun caret -> reopened := Some caret)
+    };
+  check "a transient editor session uses its captured reopen continuation"
+    (!reopened = Some 4)
+
 let run_views ~registry ~profile ~finish =
   export_request_contract ();
+  cmdk_editor_restore_target ();
   button_style_overrides ~registry ~profile;
   hidden_property_scope ();
   let finish () = bottom_pills_commit ~profile ~finish in
@@ -7937,7 +7969,8 @@ let run_views ~registry ~profile ~finish =
         (not (Cmdk_state.get search_st).open_
          && Stub_dom.get_field document "activeElement" == body)) [pages;[]];
     let target = {Cmdk_services.target_uuid="block-under-edit";
-      target_scope="main"; target_caret=7} in
+      target_scope="main"; target_caret=7; target_submit_on_enter=false;
+      target_reopen=None} in
     restored_edits := [];
     open_search pages;
     Cmdk_state.set search_st {(Cmdk_state.get search_st) with

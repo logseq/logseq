@@ -48,6 +48,10 @@ type editing =
   { uuid : string; buffer : string; scope : string; base : string
   ; model : Edit_model.t
   ; submit_on_enter : bool
+  ; reopen : (int -> unit) option
+      (* transient editor owners (such as a detached table-title popup)
+         supply the activation needed to recreate their editor source at a
+         requested caret after the session has been committed *)
   ; owner : editing_owner
   ; epoch : int ref
       (* identity for one edit session: shared through {e with} rebuilds,
@@ -55,14 +59,14 @@ type editing =
          applied to this session" from "a different record was restored" *)
   }
 
-let mk_editing ?(caret = 0) ?(submit_on_enter = false) ?(owner = Persisted)
+let mk_editing ?(caret = 0) ?(submit_on_enter = false) ?reopen ?(owner = Persisted)
     ~uuid ~buffer ~scope ~base () =
   Editor_sink.invalidate uuid;
   let model =
     Edit_model.select (Edit_model.create ~units:edit_units buffer)
       ~anchor:caret ~focus:caret
   in
-  { uuid; buffer; scope; base; model; submit_on_enter; owner; epoch = ref 0 }
+  { uuid; buffer; scope; base; model; submit_on_enter; reopen; owner; epoch = ref 0 }
 
 let is_draft e = match e.owner with Explicit_draft _ -> true | Persisted -> false
 

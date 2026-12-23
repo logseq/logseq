@@ -24,6 +24,7 @@ val markdown_heading_level : string -> int option
 val strip_markdown_heading : string -> int -> string
 val is_source_block : Model.block -> bool
 val trim_title : String.t -> string -> string
+val caret_after_title_trim : String.t -> string -> int -> int
 val pending_autosave_revision : string -> int option
 val invalidate_autosave : string -> unit
 val saves_in_flight : string -> bool

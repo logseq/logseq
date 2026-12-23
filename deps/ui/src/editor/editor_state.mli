@@ -65,12 +65,14 @@ type editing = {
   base : string;
   model : Edit_model.t;
   submit_on_enter : bool;
+  reopen : (int -> unit) option;
   owner : editing_owner;
   epoch : int ref;
 }
 val mk_editing :
   ?caret:int ->
   ?submit_on_enter:bool ->
+  ?reopen:(int -> unit) ->
   ?owner:editing_owner ->
   uuid:string ->
   buffer:string -> scope:string -> base:string -> unit -> editing

@@ -7,4 +7,4 @@ type session = {
   return_scope : string;
   return_cell : string option;
 }
-val show : anchor:string -> column_width:int -> Model.block -> unit
+val show : ?caret:int -> anchor:string -> column_width:int -> Model.block -> unit
