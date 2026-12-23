@@ -5536,10 +5536,10 @@ let () =
     edge_scroll_due := None;
     edge_scroll_clear_timer ()
   in
-  let edge_scroll_in_gutter x scroll =
+  let edge_scroll_in_gutter ?(gutter = vertical_gutter ()) x scroll =
     let scale = !scale_cell in
     let r = shifted_rect scroll in
-    x *. scale >= r.Lui_scene.x +. r.Lui_scene.w -. vertical_gutter ()
+    x *. scale >= r.Lui_scene.x +. r.Lui_scene.w -. gutter
   in
   let edge_scroll_speed_at x y scroll =
     let scale = !scale_cell in
@@ -5551,7 +5551,7 @@ let () =
     let speed distance =
       600. *. scale *. Float.min 1.25 (distance /. zone)
     in
-    if edge_scroll_in_gutter x scroll then 0.
+    if edge_scroll_in_gutter ~gutter:(normal_gutter ()) x scroll then 0.
     else if above > 0. then -. speed above
     else if below > 0. then speed below
     else 0.
