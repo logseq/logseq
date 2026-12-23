@@ -32,6 +32,7 @@ val start_prewarm : string option -> unit
 val ipc : Wire.t list -> Wire.t Js.Promise.t
 type sse_state = {
   stopped : bool Atomic.t;
+  subscribed : unit Js.Promise.t;
   mutex : Mutex.t;
   mutable socket : Unix.file_descr option;
 }

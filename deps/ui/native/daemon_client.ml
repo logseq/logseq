@@ -984,12 +984,14 @@ let endpoint_post key job =
 
 type sse_state =
   { stopped : bool Atomic.t
+  ; subscribed : unit Js.Promise.t
   ; mutex : Mutex.t
   ; mutable socket : Unix.file_descr option
   }
 
 let stop_events state =
   Atomic.set state.stopped true;
+  Js.Promise.unsafe_reject state.subscribed (Failure "Worker subscription superseded");
   Mutex.protect state.mutex (fun () ->
       Option.iter (fun fd ->
           try Unix.shutdown fd Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> ())
@@ -1023,6 +1025,7 @@ let http_get_stream ~(host : string) ~(port : int) ~(path : string)
       | _ -> failwith "Cannot subscribe to db-worker events");
      skip_headers ();
      let first_line = input_line ic in
+     if String.trim first_line = "0" then raise End_of_file;
      on_ready ();
      on_line first_line;
      while not (Atomic.get state.stopped) do on_line (input_line ic) done
@@ -1268,8 +1271,10 @@ let sse_thread ~host ~port ~path ~state ~on_ready ~emit =
 let subscribe_events ?(on_loss = fun _ -> ()) ~active_graph base_url ~emit =
   let host, port = host_port base_url in
   let path = if active_graph then "/v1/events?client=native" else "/v1/events" in
-  let state = { stopped = Atomic.make false; mutex = Mutex.create (); socket = None } in
   let ready, resolve, reject = Js.Promise.pending () in
+  let state =
+    { stopped = Atomic.make false; subscribed = ready; mutex = Mutex.create (); socket = None }
+  in
   ignore (Thread.create (fun () ->
       try sse_thread ~host ~port ~path ~state ~emit
           ~on_ready:(fun () -> Host.enqueue (fun () -> resolve ()))
@@ -1597,6 +1602,32 @@ let release_runtime_after_writes t repo =
       Js.Promise.resolve ())
      |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
 
+(* Discovery does not pin a shared worker. If its owner exits before
+   subscription, rediscover once before sending any graph operations. *)
+let open_runtime t repo =
+  let current state = Option.exists (fun active -> active == state) t.sse in
+  let rec connect ~retry base =
+    (match t.sse with
+     | Some state when base = t.base_url && repo = t.repo && not (Atomic.get state.stopped) -> ()
+     | _ ->
+         if t.repo <> "" && t.repo <> repo then release_runtime_after_writes t t.repo;
+         attach t repo base);
+    let state = Option.get t.sse in
+    if not Sys.win32 then Js.Promise.resolve base
+    else
+      Js.Promise.chain state.subscribed
+        (fun () -> Js.Promise.resolve base)
+        (fun error ->
+           if retry && current state && not (Atomic.exchange state.stopped true) then
+             (* Own this retry instead of scheduling a second background reconnect. *)
+             let* replacement = runtime_base repo (Wire.Map []) in
+             if current state then connect ~retry:false replacement
+             else Js.Promise.reject error
+           else Js.Promise.reject error)
+  in
+  let* base = runtime_base repo (Wire.Map []) in
+  connect ~retry:true base
+
 let invoke (t : transport) (name : string) (args : Wire.t list) :
     Wire.t Js.Promise.t =
   let account_reply =
@@ -1689,15 +1720,7 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
               if creating then ipc [ Wire.String "createGraph"; Wire.String repo ]
               else Js.Promise.resolve Wire.Nil
             in
-            let* base = runtime_base repo (Wire.Map []) in
-            let subscribed =
-              Option.exists (fun state -> not (Atomic.get state.stopped)) t.sse
-            in
-            if base <> t.base_url || repo <> t.repo || not subscribed then begin
-              if t.repo <> "" && t.repo <> repo then
-                release_runtime_after_writes t t.repo;
-              attach t repo base
-            end;
+            let* base = open_runtime t repo in
             let* _ = flush_pending t in
             post_invoke base name args
           in
