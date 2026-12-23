@@ -261,12 +261,16 @@ let toggle_hidden_row key =
 
 (* ---------- mounted area registry (declarative) ---------- *)
 
+type status_change =
+  { id : int; title : string; created_at : float; choice : W.t option }
+
 (* Decoded row set for one mounted property surface. left/below are the
    positioned rows (block-left chips, block-below pills); rows/hidden
    the panel rows; class_rows a tag page's class schema; bidi the
    bidirectional groups {title, entities}. *)
 type area_data =
   { left : W.t list
+  ; task_time : (int * status_change list) option
   ; right : W.t list
   ; below : W.t list
   ; rows : W.t list
@@ -292,7 +296,7 @@ let block_properties_height data =
 
 let empty_area_data =
   { left = []; right = []; below = []; rows = []; hidden = []
-  ; class_rows = []; bidi = [] }
+  ; class_rows = []; bidi = []; task_time = None }
 
 (* One entry per surface key. Its signal and fetch are shared until the
    last consuming view scope is disposed. *)
@@ -464,7 +468,24 @@ let area_data_of_block_wire block_w : area_data =
                   W.Map ((W.Keyword "block.temp/owner-repeated?", repeated) :: fields)
               | _ -> row)
         | _ -> Fun.id in
-      { empty_area_data with left = dates left; right = dates right; below = dates below;
+      let task_time = match W.get block_w "block.temp/task-spent-time" with
+        | Some (W.Array [W.Array history; W.Int seconds]) ->
+            let choices = List.find_map (fun r ->
+              if D.row_ident r = Some "logseq.property/status" then Some (D.row_closed_values r)
+              else None) (left @ right @ below @ rows @ hidden)
+              |> Option.value ~default:[] in
+            let change item =
+              match D.geti item "db/id", D.gets item "logseq.property.history/ref-value-title",
+                    Option.bind (W.get item "block/created-at") Views_wire.as_float with
+              | Some id, Some title, Some created_at ->
+                  let uuid = W.map_get_uuid item "logseq.property.history/ref-value-uuid" in
+                  let choice = List.find_opt (fun value -> D.entity_uuid_of value = uuid) choices in
+                  Some { id; title; created_at; choice }
+              | _ -> None in
+            Some (seconds, List.filter_map change history)
+        | None -> None
+        | _ -> invalid_arg "Invalid task time" in
+      { empty_area_data with task_time; left = dates left; right = dates right; below = dates below;
                              rows = dates rows; hidden = dates hidden }
   | _ -> empty_area_data
 

@@ -863,6 +863,53 @@ let block_left_chips ~page_title ~first_line ~scope ~uuid : t =
        (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.left = b.left)))
 
+let elapsed_label seconds =
+  let part n suffix = if n = 0 then "" else string_of_int n ^ suffix in
+  let hours = seconds / 3600 in
+  if hours >= 24 then part (hours / 24) "d" ^ part (hours mod 24) "h"
+  else if seconds >= 60 then part hours "h" ^ part (seconds / 60 mod 60) "m"
+  else part seconds "s"
+
+let history_row (change : S.status_change) =
+  let f = Dates.fields change.created_at in
+  let stamp = Printf.sprintf "%04d-%02d-%02d %02d:%02d" f.year f.month f.day f.hours f.minutes in
+  let icon = Option.bind change.choice V.closed_value_icon_id in
+  row ~cross:`center ~gap:4
+    (Option.to_list (Option.map (Icons.icon ~size:14.) icon)
+     @ [text ~value:change.title []; spacer []; text ~value:stamp []])
+
+let history_popover ~label ~opened history =
+  scoped (fun ctx ->
+    let desc = Signal.state ctx.ui_scheduler true in
+    let rows = Logseq_el.own ctx (Signal.map (fun newest ->
+      if newest then List.rev history else history) (Signal.value desc)) in
+    Ui_components.popover_card ~key:"task-history" ~anchor:`below ~anchor_alignment:`end_
+      ~on_dismiss:(fun _ -> Signal.set opened false)
+      [column ~padding:4 ~gap:8 ~min_width:240
+         [row ~cross:`center ~gap:8
+            [text ~value:label ~font_weight:500 [];
+             Ui_components.icon_button ~variant:`ghost ~size:`sm
+               ~label:(I18n.t "block/sort-order")
+               ~icon:(reactive (fun d -> `app (if d then "arrow-down" else "arrow-up")) (Signal.value desc))
+               ~on_press:(fun _ -> Signal.update desc not) []];
+          scroll ~orientation:`vertical ~max_height:340
+            [column ~gap:4
+               [keyed ~source:rows ~key:(fun (item : S.status_change) -> item.id) ~cmp:Int.compare
+                  ~mount:(fun item -> history_row (Signal.get item))]]]])
+
+let task_time_button (data : S.area_data) =
+  match data.task_time with
+  | None -> []
+  | Some (seconds, history) ->
+      let label = I18n.t "block/status-history" in
+      [scoped (fun ctx ->
+         let opened = Signal.state ctx.ui_scheduler false in
+         box
+           [ Ui_components.button ~variant:`ghost ~size:`sm ~height:24
+               ~padding_horizontal:4 ~padding_vertical:0 ~foreground:"hsl(var(--muted-foreground))"
+               ~label ~text:(elapsed_label seconds) ~on_press:(fun _ -> Signal.update opened not) []
+           ; if_ ~test:(Signal.value opened) (history_popover ~label ~opened history) ])]
+
 (* right chips: .positioned-properties.block-right inside
    .ls-block-right (cljs block-positioned-properties :block-right —
    e.g. the task priority pill) *)
