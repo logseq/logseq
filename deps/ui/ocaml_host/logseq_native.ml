@@ -5364,6 +5364,7 @@ let () =
     Platform_native.reduced_motion := Native_window.reduced_motion;
   Platform_native.document_restart := Some restart_renderer;
 
+  let new_window () = Native_embed.platform_event "menu-new-window\n{}" in
   let menu_command tag =
     dbg "menu-command %d" tag;
     match tag with
@@ -5392,7 +5393,7 @@ let () =
         (Unix.create_process "open"
            [| "open"; "https://docs.logseq.com" |]
            Unix.stdin Unix.stdout Unix.stderr)
-    | 19 -> Native_embed.platform_event "menu-new-window\n{}"
+    | 19 -> new_window ()
     | 20 ->
       always_on_top := not !always_on_top;
       always_on_top_dirty := true
@@ -6360,8 +6361,8 @@ let () =
          | Some (Input.Key_down _ | Input.Text_input _ | Input.Text_editing _) ->
              Host_requests.drain_dom_focus ()
          | _ -> ());
-        (match input with
-         | Some (Input.Key_down (Input.Other scancode, mods, false))
+        (match input, event.kind with
+         | Some (Input.Key_down (Input.Other scancode, mods, false)), _
            when Sys.win32 && event.window_id = Sdl.get_window_id !win
              && not (mods.Input.ctrl || mods.meta || mods.alt)
              && (match scancode with
@@ -6369,6 +6370,15 @@ let () =
                  | 101 -> not mods.shift (* Application / context-menu key *)
                  | _ -> false) ->
              if open_link_block_menu () then on_component_input ()
+         | Some (Input.Key_down (_, mods, repeat)), Sdl.Event.Key_down { scancode; keycode; _ }
+           when Sys.win32 && event.window_id = Sdl.get_window_id !win
+             && mods.ctrl && not (Keyboard_capture.active ())
+             && (current_ime ()).Lui_ime.marked_text = "" ->
+             let key = dom_key (Native_window.layout_scancode ~scancode ~keycode) in
+             (match Host_interaction.windows_window_shortcut mods ~repeat key with
+              | Some `Restart -> on_component_input (); restart_renderer ()
+              | Some `New_window -> on_component_input (); new_window ()
+              | None -> ())
          | _ -> ());
         (match input with
          | Some (Input.Key_down _ | Input.Text_input _) when not (Keyboard_capture.active ())
