@@ -226,6 +226,21 @@ let unfold_effects folds ~from ~to_ should_unfold =
     true);
   !effects
 
+let reveal_fold_before_delete tr =
+  let open State in
+  if Transaction.is_user_event tr "delete.forward"
+     || Transaction.is_user_event tr "delete.backward" then begin
+    let folds = Fold.folded_ranges (Transaction.start_state tr) in
+    let effects = ref [] in
+    Change_set.iter_changed_ranges (Transaction.changes tr) (fun from to_ _ _ ->
+      let crossed = unfold_effects folds ~from ~to_
+          (fun first last -> first < to_ && last > from) in
+      effects := List.rev_append crossed !effects);
+    match !effects with
+    | [] -> Editor_state.Transaction tr
+    | effects -> Editor_state.Specs [Transaction.spec ~effects ()]
+  end else Editor_state.Transaction tr
+
 let unfold_placeholder ~node ~first =
   match Hashtbl.find_opt mounted_editors node with
   | None -> ()
@@ -337,6 +352,7 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
       ; State.Compartment.of_ comp_gutter (gutter_extension options)
       ; State.Compartment.of_ comp_active (active_line_extension options)
       ; Commands.History.history ()
+      ; State.Facet.of_ State.Editor_state.transaction_filter reveal_fold_before_delete
       ; State.Facet.of_ State.Editor_state.transaction_extender (fun tr ->
           (* Keep subsequent typing separate from paste, as in the web editor. *)
           if State.Transaction.is_user_event tr "input.paste" then

@@ -18598,6 +18598,14 @@ let () = with_test_entry (fun () ->
     refresh changed;
     check "An external edit inside a native fold reveals the updated source"
       (shown changed = None && W.Ui.shadow ui = changed);
+    let compact = "{\"a\":\n1}" in
+    refresh compact;
+    ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:0);
+    fold ();
+    check "The compact object is folded" (shown compact = Some "{…}");
+    key W.Input.Delete { plain with ctrl = true };
+    check "Word deletion crossing a fold reveals it without deleting hidden text"
+      (W.Ui.shadow ui = compact && shown compact = None);
     let python_source = "value = \"\"\"a\nb\n\"\"\"" in
     refresh ~lang:"Python" python_source;
     ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:0);
