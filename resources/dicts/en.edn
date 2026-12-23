@@ -722,6 +722,7 @@
  :export.backup/unsupported-native-desc "Scheduled backup folders are not available in the native app. Use an export action above to save a backup file."
  :export.backup/zip-desc "Full backup with attachments"
 
+ :file/chooser-schema-missing "Can't open the file chooser. Install the GTK 3 settings schemas and restart Logseq."
  :file/config-duplicate-keys "The file '{1}' has duplicate keys. The key '{2}' is assigned multiple times."
  :file/config-invalid "The file 'logseq/config.edn' is invalid. Please reload the app to in order to see the error and fix it."
  :file/format-not-supported "Format .{1} is not supported."

@@ -4942,6 +4942,15 @@ CAMLprim value logseq_native_test_menu_key_action(value tag, value key,
 #if defined(__linux__)
 static GSettings *gnome_settings;
 
+/* GTK3 aborts during chooser construction if this schema is absent. */
+CAMLprim value logseq_has_chooser_schema(value unit_v) {
+  GSettingsSchemaSource *source = g_settings_schema_source_get_default();
+  if (!source) return Val_false;
+  g_autoptr(GSettingsSchema) schema =
+      g_settings_schema_source_lookup(source, "org.gtk.Settings.FileChooser", TRUE);
+  return Val_bool(schema != NULL);
+}
+
 CAMLprim value logseq_pump_settings(value unit_v) {
   if (gnome_settings) g_main_context_iteration(NULL, FALSE);
   return Val_unit;
