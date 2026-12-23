@@ -1587,8 +1587,7 @@ let open_ref_in_tab ref_ =
     !Layout_state.st_ref
 
 let on_doc_auxclick (ev : Ui_services.ev) =
-  if ev.button = 1 && not ev.default_prevented && Option.is_some !Layout_state.st_ref
-     && click_target "[data-cmdk-owner]" ev = None then
+  if ev.button = 1 && not ev.default_prevented && click_target "[data-cmdk-owner]" ev = None then
     let target =
       match page_ref_target ev with
       | Some el -> page_ref_destination el
