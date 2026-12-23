@@ -313,6 +313,12 @@ let close_named name =
   set (fun d ->
       { d with dialogs = List.filter (fun n -> n <> name) d.dialogs })
 
+let update_return_selection layer f =
+  focus_returns := List.map (fun (key, target) ->
+    if key = layer then
+      key, {target with return_selection = Option.bind target.return_selection f}
+    else key, target) !focus_returns
+
 let close_all () =
   (match (value ()).ui_request with
    | Some r -> r.ur_reject ()

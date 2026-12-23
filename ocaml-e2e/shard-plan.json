@@ -179,12 +179,14 @@
         "create-nested-pages-in-library",
         "empty-enter-and-soft-line-break-test",
         "quick-add-moves-all-blocks-to-today-test",
+        "quick-add-submission-releases-moved-selection",
+        "quick-add-restores-only-an-empty-journal-footer",
         "cmdk-block-results-render-breadcrumbs-test",
         "escape-save-never-paints-stale-block-content-test",
         "block-context-menu-tab-does-not-overflow-test",
         "saved-page-reference-reopens-with-page-title-test"
       ],
-      "namePattern": "^(move-pages-to-library|cursor-boundaries-word-motion-and-kill-test|task-date-and-priority-slash-lifecycle-test|journals-list-remounts-complete-long-journal-with-one-scroller|create-nested-pages-in-library|empty-enter-and-soft-line-break-test|quick-add-moves-all-blocks-to-today-test|cmdk-block-results-render-breadcrumbs-test|escape-save-never-paints-stale-block-content-test|block-context-menu-tab-does-not-overflow-test|saved-page-reference-reopens-with-page-title-test)$",
+      "namePattern": "^(move-pages-to-library|cursor-boundaries-word-motion-and-kill-test|task-date-and-priority-slash-lifecycle-test|journals-list-remounts-complete-long-journal-with-one-scroller|create-nested-pages-in-library|empty-enter-and-soft-line-break-test|quick-add-moves-all-blocks-to-today-test|quick-add-submission-releases-moved-selection|quick-add-restores-only-an-empty-journal-footer|cmdk-block-results-render-breadcrumbs-test|escape-save-never-paints-stale-block-content-test|block-context-menu-tab-does-not-overflow-test|saved-page-reference-reopens-with-page-title-test)$",
       "slow": false,
       "estSecs": 43.981135831
     },
@@ -232,6 +234,7 @@
       "shard": "4/4",
       "shardNames": [
         "indent-outdent-embed-page-test",
+        "quick-add-keeps-selected-embed",
         "node-embed-keyboard-boundaries",
         "node-embed-mixed-history",
         "indent-selected-block-into-collapsed-block-expands-it-test",
@@ -242,7 +245,7 @@
         "delete-concat-test-3-blocks",
         "delete-end-test"
       ],
-      "namePattern": "^(indent-outdent-embed-page-test|node-embed-keyboard-boundaries|node-embed-mixed-history|indent-selected-block-into-collapsed-block-expands-it-test|drag-reorders-once-and-is-undoable-test|backspace-at-parent-start-keeps-children-test|move-up-down-test|focused-root-block-cannot-indent-or-move-test|delete-concat-test-3-blocks|delete-end-test)$",
+      "namePattern": "^(indent-outdent-embed-page-test|quick-add-keeps-selected-embed|node-embed-keyboard-boundaries|node-embed-mixed-history|indent-selected-block-into-collapsed-block-expands-it-test|drag-reorders-once-and-is-undoable-test|backspace-at-parent-start-keeps-children-test|move-up-down-test|focused-root-block-cannot-indent-or-move-test|delete-concat-test-3-blocks|delete-end-test)$",
       "slow": false,
       "estSecs": 41.307527288
     },
