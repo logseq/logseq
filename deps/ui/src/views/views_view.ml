@@ -499,6 +499,83 @@ let rec wire_references acc = function
       List.fold_left (fun acc (_, value) -> wire_references acc value) acc kvs
   | _ -> acc
 
+let embed_children_key = "block.temp/embed-children"
+
+let assoc_wire_value key value = function
+  | W.Map kvs -> W.Map (Decode.map_assoc key value kvs)
+  | _ -> invalid_arg "Expected a block wire map"
+
+let link_id_of_wire w =
+  match W.get w "block/link" with
+  | Some link -> (
+      match W.map_get_int link "db/id" with
+      | Some _ as id -> id
+      | None -> W.as_int link)
+  | None -> None
+
+(* View rows stay in wire form until the list renderer decodes them, so
+   the page-outline embed hydration in Outliner_ops cannot attach its
+   decoded block_embed_children here. Materialize the same target tree as
+   wire data instead. The linked db-id chain mirrors fill_embed_children
+   and stops recursive embeds before they can expand forever. *)
+let rec hydrate_embed_wire ~current repo ancestors (w : W.t) : W.t Js.Promise.t =
+  if not (current ()) then Js.Promise.resolve w
+  else
+    let* w =
+      match W.get w "block/children" with
+      | Some (W.List children) | Some (W.Array children) ->
+          let* children = hydrate_embed_wires ~current repo ancestors children in
+          Js.Promise.resolve
+            (assoc_wire_value "block/children" (W.Array children) w)
+      | _ -> Js.Promise.resolve w
+    in
+    match link_id_of_wire w with
+    | Some link_id when not (List.mem link_id ancestors) ->
+        let link_wire = Option.get (W.get w "block/link") in
+        let* tree =
+          Runtime.invoke3 "thread-api/get-page-blocks-tree"
+            (W.String repo) (W.Int link_id) W.Nil
+        in
+        Outliner_ops.check_loader_result tree;
+        if not (current ()) then Js.Promise.resolve w
+        else
+          let nodes = W.elems tree in
+          let root =
+            match nodes with
+            | root :: _ when W.map_get_int root "db/id" = Some link_id -> root
+            | _ -> assoc_wire_value "block/children" (W.Array nodes) link_wire
+          in
+          let* root =
+            hydrate_embed_wire ~current repo (link_id :: ancestors) root
+          in
+          Js.Promise.resolve
+            (assoc_wire_value embed_children_key (W.Array [ root ]) w)
+    | _ -> Js.Promise.resolve w
+
+and hydrate_embed_wires ~current repo ancestors ws : W.t list Js.Promise.t =
+  let* arr =
+    Js.Promise.all
+      (Array.of_list
+         (List.map (hydrate_embed_wire ~current repo ancestors) ws))
+  in
+  Js.Promise.resolve (Array.to_list arr)
+
+let hydrate_list_row_embeds ~current repo row_uuids (blocks : W.t list) =
+  if row_uuids = [] then Js.Promise.resolve blocks
+  else
+    let row_set = Hashtbl.create (max 1 (List.length row_uuids)) in
+    List.iter (fun uuid -> Hashtbl.replace row_set uuid ()) row_uuids;
+    let hydrate b =
+      match W.map_get_uuid b "block/uuid" with
+      | Some uuid when Hashtbl.mem row_set uuid ->
+          hydrate_embed_wire ~current repo [] b
+      | _ -> Js.Promise.resolve b
+    in
+    let* arr =
+      Js.Promise.all (Array.of_list (List.map hydrate blocks))
+    in
+    Js.Promise.resolve (Array.to_list arr)
+
 (* Hydrate the requested window without publishing any intermediate state. *)
 let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
     ?(on_error = fun () -> ())
@@ -544,15 +621,18 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
         if Hashtbl.mem child_uuids uuid then Db.Complete_tree
         else Db.No_children)
       ~on_error:fail (fun bs ->
+        ignore ((let* bs =
+          hydrate_list_row_embeds ~current:fresh (Db.repo ()) list_row_uuids bs
+        in
         let rows = List.filter_map (fun b ->
           match W.map_get_uuid b "block/uuid" with
           | Some uuid ->
               Hashtbl.replace blocks uuid b;
               if Hashtbl.mem child_uuids uuid then Some (Decode.block_of_wire b) else None
           | None -> None) bs in
-        ignore ((let* () = Properties_state.prime_block_tree_areas ~current:fresh rows in
-          apply ~loaded_wire:bs blocks;
-          Js.Promise.resolve ())
+        let* () = Properties_state.prime_block_tree_areas ~current:fresh rows in
+        apply ~loaded_wire:bs blocks;
+        Js.Promise.resolve ())
         |> Db.catch_quiet ~on_error:fail))
 
 let load_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)

@@ -333,6 +333,16 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
     | Some l -> Wire.map_get_int l "db/id"
     | None -> None
   in
+  (* Generic view rows are stored as wire values rather than the decoded
+     page-tree model. The view loader materializes linked embed targets
+     under this client-only field so row rendering uses the same
+     block_embed_children projection as a page outline. *)
+  let embed_children =
+    match Wire.get w "block.temp/embed-children" with
+    | Some (Wire.List xs) | Some (Wire.Array xs) ->
+        assign_order_indices [] (List.filter renderable_child xs)
+    | _ -> []
+  in
   let tag_entries =
     match Wire.get w "block/tags" with
     | Some (Wire.List xs) | Some (Wire.Array xs) | Some (Wire.Set xs) -> xs
@@ -427,7 +437,7 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
   ; block_children = children
   ; block_link = link
   ; block_ref_count = Option.value (Wire.map_get_int w "block.temp/refs-count") ~default:0
-  ; block_embed_children = []
+  ; block_embed_children = embed_children
   ; block_original = None
   ; block_is_page =
       Option.is_some (Wire.map_get_string w "block/name")

@@ -468,7 +468,36 @@ let test_decode () =
   eqs "child title" "child" (List.hd b.block_children).block_title;
   (* block/name fallback when block/title missing *)
   let w2 = Wire.Map [ (Wire.kw "block/name", Wire.String "nm") ] in
-  eqs "name fallback" "nm" (Decode.block_of_wire w2).block_title
+  eqs "name fallback" "nm" (Decode.block_of_wire w2).block_title;
+  (* Linked-reference rows keep their entities as wire values. When the
+     loader materializes a block embed target there, decoding must carry
+     it into the same projection used by page outlines; otherwise the
+     empty synthetic link row renders as a blank bullet. *)
+  let target =
+    Wire.Map
+      [ (Wire.kw "block/uuid", Wire.String "target")
+      ; (Wire.kw "block/title", Wire.String "Linked source")
+      ; ( Wire.kw "block/children"
+        , Wire.Array
+            [ Wire.Map
+                [ (Wire.kw "block/uuid", Wire.String "target-child")
+                ; (Wire.kw "block/title", Wire.String "Embedded child") ] ] )
+      ]
+  in
+  let host =
+    Wire.Map
+      [ (Wire.kw "block/uuid", Wire.String "host")
+      ; (Wire.kw "block/title", Wire.String "")
+      ; ( Wire.kw "block/link"
+        , Wire.Map [ (Wire.kw "db/id", Wire.Int 42) ] )
+      ; (Wire.kw "block.temp/embed-children", Wire.Array [ target ]) ]
+  in
+  let decoded = Decode.block_of_wire host in
+  check "wire embed retains its link id" (decoded.Model.block_link = Some 42);
+  let rendered = Editor_state.rendered_block ~scope:"linked-references" decoded in
+  eqs "wire embed projects linked content" "Linked source" rendered.block_title;
+  eqs "wire embed projects linked children" "Embedded child"
+    (List.hd rendered.block_children).block_title
 
 (* ---- Wire helpers ---- *)
 

@@ -3777,6 +3777,76 @@ let run_views ~registry ~profile ~finish =
       ignore (Lui_app.dispose selector.S.app);Runtime.worker:=previous_worker;
       Runtime.read_model:=previous_model;done_ ())
   in
+  let linked_embed_hydration_check done_ =
+    let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model in
+    Runtime.read_model:=(fun () -> {Model.initial with repo=Some "linked-embed-fixture"});
+    let tree_requests=ref [] in
+    let child=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "embed-target-child"
+      ; Wire.kw "db/id",Wire.Int 43
+      ; Wire.kw "block/title",Wire.String "Embedded child"
+      ; Wire.kw "block/children",Wire.Array [] ] in
+    let target=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "embed-target"
+      ; Wire.kw "db/id",Wire.Int 42
+      ; Wire.kw "block/title",Wire.String "Linked source"
+      ; Wire.kw "block/children",Wire.Array [child] ] in
+    Runtime.worker:=Some {Worker_client.invoke_fn=(fun method_ args ->
+      let response=
+        if method_="thread-api/get-page-blocks-tree" then
+          match args with
+          | [_;Wire.Int 42;_] -> tree_requests:= !tree_requests @ [42]; Wire.Array [target]
+          | _ -> Wire.Nil
+        else if method_="thread-api/get-blocks" then
+          match args with
+          | [_;Wire.Array requests] ->
+              Wire.List (List.map (fun request ->
+                let uuid=Option.get (Option.bind (Wire.get request "id") Wire.as_uuid) in
+                let block=
+                  if uuid="embed-host" then Wire.Map
+                    [ Wire.kw "block/uuid",Wire.Uuid uuid
+                    ; Wire.kw "db/id",Wire.Int 20
+                    ; Wire.kw "block/title",Wire.String ""
+                    ; Wire.kw "block/link",Wire.Map
+                        [ Wire.kw "db/id",Wire.Int 42
+                        ; Wire.kw "block/uuid",Wire.Uuid "embed-target"
+                        ; Wire.kw "block/title",Wire.String "Linked source" ] ]
+                  else Wire.Map
+                    [ Wire.kw "block/uuid",Wire.Uuid uuid
+                    ; Wire.kw "db/id",Wire.Int 30
+                    ; Wire.kw "block/title",Wire.String "Normal reference" ] in
+                Wire.Map [Wire.kw "id",Wire.Uuid uuid;Wire.kw "block",block;
+                  Wire.kw "children",Wire.Array []]) requests)
+          | _ -> Wire.List []
+        else Wire.Nil in
+      Js.Promise.resolve response);on_message=(fun _ _ -> ());
+      dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    let instance=ref None in
+    let mounted=mount (fun _ -> Lui_elements.scoped (fun context ->
+      let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
+        ~kind:Views_state.KLinkedRefs ~feature:"linked-references" ~owner:Wire.Nil in
+      instance:=Some inst;Logseq_el.nothing)) in
+    let inst=Option.get !instance in
+    Views_state.update inst (fun state -> {state with Views_state.display_type="list"});
+    Views_view.load_blocks ~metadata:false inst ~list_row_uuids:["embed-host";"normal-row"]
+      ["embed-host";"normal-row"] (fun () ->
+        let state=Views_state.get inst in
+        let host_wire=Hashtbl.find state.Views_state.blocks "embed-host"
+        and normal_wire=Hashtbl.find state.Views_state.blocks "normal-row" in
+        check "list hydration fetches an embed target tree once" (!tree_requests=[42]);
+        check "list hydration does not fetch a tree for a normal reference"
+          (Wire.get normal_wire "block.temp/embed-children"=None);
+        let decoded=Decode.block_of_wire host_wire in
+        let rendered=Editor_state.rendered_block ~scope:"linked-references-test" decoded in
+        check "hydrated linked-reference embed projects its source title"
+          (rendered.Model.block_title="Linked source");
+        check "hydrated linked-reference embed projects its source children"
+          ((List.hd rendered.Model.block_children).Model.block_title="Embedded child");
+        check "normal references keep their own row content"
+          ((Decode.block_of_wire normal_wire).Model.block_title="Normal reference");
+        ignore (Lui_app.dispose mounted.S.app);Runtime.worker:=previous_worker;
+        Runtime.read_model:=previous_model;done_ ())
+  in
   let filter_edit_check done_ =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
     and previous_stack= !Views_popup.stack_cells in
@@ -8779,7 +8849,7 @@ let run_views ~registry ~profile ~finish =
       Graphs_ops.on_repos_changed := repos_changed_before;
       builder_property_values_check (fun () ->
       async_selection_check (fun () -> reference_facet_check (fun () -> filter_value_check (fun () ->
-        filter_reference_titles_check (fun () -> filter_edit_check (fun () -> filter_operator_check (fun () -> page_name_filter_check (fun () -> filter_input_check ();filter_scope_check ();config_boot_check (fun () -> config_save_check (fun () -> custom_date_check (fun () -> property_date_check (fun () -> type_choice_check (fun () -> Runtime.app_flush := previous_flush;finish ())))))))))))));
+        linked_embed_hydration_check (fun () -> filter_reference_titles_check (fun () -> filter_edit_check (fun () -> filter_operator_check (fun () -> page_name_filter_check (fun () -> filter_input_check ();filter_scope_check ();config_boot_check (fun () -> config_save_check (fun () -> custom_date_check (fun () -> property_date_check (fun () -> type_choice_check (fun () -> Runtime.app_flush := previous_flush;finish ()))))))))))))));
       Js.Promise.resolve ()) (Js.Promise.resolve ()))))
 
 let popup_press (ev : Ui_services.ev) =

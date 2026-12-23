@@ -2504,6 +2504,11 @@ let list_row_el inst ~row_uuid ~blk : t =
     | Some _ -> b
     | None -> { b with Model.block_uuid = Some row_uuid }
   in
+  (* Generic list rows must use the same embed projection as page
+     outlines. Without it a synthetic :block/link row keeps its empty
+     host title even after its target tree has been hydrated. *)
+  let scope = list_row_scope inst row_uuid in
+  let b = Editor_state.rendered_block ~scope b in
   let b = Decode.mark_default_collapsed b in
   let persist_collapse =
     match inst.V.kind with
@@ -2528,7 +2533,7 @@ let list_row_el inst ~row_uuid ~blk : t =
     | _ -> None
   in
   !Render_state.block_row_static ?highlight
-    ~collapse_scope:(list_row_scope inst row_uuid) ~persist_collapse b
+    ~collapse_scope:scope ~persist_collapse b
 
 let row_title s u =
   match Hashtbl.find_opt s.V.blocks u with
