@@ -8348,7 +8348,7 @@ let () =
     if !frame < 3 then Daemon_client.boot_mark "pumps drained";
     (* platform_request envelopes the app emitted are serviced here. *)
     let requests_started = perf_s () in
-    Host_requests.drain ();
+    Host_requests.drain ~open_graph_link:Host_deep_link.open_from_ui ();
     service_png_export ();
     service_pdf_export ();
     Renderer_metrics.record_phase metrics Requests ((perf_s () -. requests_started) *. 1000.);

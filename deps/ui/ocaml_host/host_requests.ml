@@ -2212,7 +2212,7 @@ let keychain payload =
   reply "keychain-result" (`Assoc (["request-id",`String id; "status",`String status]
     @ match value with Some value -> ["value",`String value] | None -> []))
 
-let handle ?(keyboard_focus = false) (envelope : string) =
+let handle ?open_graph_link ?(keyboard_focus = false) (envelope : string) =
   match String.index_opt envelope '\n' with
   | None when envelope = "clipboard-write" ->
       invalid_arg "Invalid native clipboard write request"
@@ -2262,7 +2262,10 @@ let handle ?(keyboard_focus = false) (envelope : string) =
                  browser. *)
               open_native_window Sys.executable_name ["--initial-hash"; url]
             end
-            else ignore (Lui_shell.open_url url)
+            else (match open_graph_link with
+              | Some open_link when String.starts_with ~prefix:"logseq://graph/" url ->
+                  open_link url
+              | _ -> ignore (Lui_shell.open_url url))
           | "ui-state" ->
             let state = J.from_string payload in
             let data = J.Util.member "data" state in
@@ -2378,11 +2381,11 @@ let start_accessory initialize =
     | Ok patches -> patches
     | Error (exn, bt) -> Printexc.raise_with_backtrace exn bt
 
-let drain () =
+let drain ?open_graph_link () =
   List.iter
     (fun req ->
        let t0 = Unix.gettimeofday () in
-       handle req;
+       handle ?open_graph_link req;
        let dt = Unix.gettimeofday () -. t0 in
        if dt > 0.005 then
          Daemon_client.boot_mark

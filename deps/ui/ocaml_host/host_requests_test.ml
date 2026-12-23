@@ -3123,6 +3123,10 @@ let () =
       Host_requests.env := Some env;
       Host_requests.handle "native-performance-toggle\n{}";
       check "Native metrics request must reach its installed toggle callback" (!metric_toggles=1);
+      let link = "logseq://graph/Other?block-id=22222222-2222-4222-8222-222222222222" in
+      let opened = ref None in
+      Host_requests.handle ~open_graph_link:(fun url -> opened := Some url) ("open-url\n" ^ link);
+      check "Cross-graph requests reach the in-app resolver" (!opened = Some link);
       Host_requests.editor_focus_bid := None;
       Host_requests.pending_focus := [];
       check "The mounted editor did not accept focus"

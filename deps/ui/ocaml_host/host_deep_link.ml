@@ -85,6 +85,13 @@ let handle raw =
       graph_link ~force_new:(host = "new-window") (target 0) (param "page") (param "block-id")
   | _ -> invalid_link ()
 
+(* In-app links can reach the graph resolver without an OS protocol handler. *)
+let open_from_ui url =
+  Host.enqueue (fun () ->
+    ignore (handle url |> Js.Promise.catch (fun error ->
+      Ui_services.log_error ("Opening Logseq link failed", error);
+      invalid_link ())))
+
 external install : unit -> unit = "logseq_install_url_handler"
 external pending : unit -> bool = "logseq_url_pending"
 external take_url : unit -> string = "logseq_take_url"
