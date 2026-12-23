@@ -347,6 +347,24 @@ let journal_markdown_path (day : int) : string =
   and date = day mod 100 in
   Printf.sprintf "journals/%04d_%02d_%02d.md" year month date
 
+(* Keep ordinary-page archive stems inside one path component and outside
+   the legacy file-graph namespace syntax. The importer percent-decodes the
+   stem only after stripping the raw .md extension and replacing literal dots,
+   so these escapes decode back to title characters rather than archive
+   structure. *)
+let archive_page_filename_stem (title : string) : string =
+  let buf = Buffer.create (String.length title) in
+  String.iter
+    (fun c ->
+      match c with
+      | '.' -> Buffer.add_string buf "%2E"
+      | '/' -> Buffer.add_string buf "%2F"
+      | '\\' -> Buffer.add_string buf "%5C"
+      | '%' -> Buffer.add_string buf "%25"
+      | _ -> Buffer.add_char buf c)
+    title;
+  Buffer.contents buf
+
 let archive_config_files (db : db) : (string * string) list =
   let journal_format = Ldb.journal_title_format db in
   if journal_format = Date_time_util.default_journal_title_formatter then []
@@ -362,9 +380,12 @@ let archive_config_files (db : db) : (string * string) list =
    file-graph journals/yyyy_MM_dd.md convention so the exported archive
    carries the journal identity that Markdown content itself cannot
    represent. Ordinary pages live under pages/, keeping them distinct from
-   journal files even when their visible titles are date-shaped. A custom
-   journal title format is carried in config.edn because the canonical
-   journal stem intentionally does not encode that format. *)
+   journal files even when their visible titles are date-shaped. Structural
+   characters in ordinary-page stems are percent-encoded by
+   archive_page_filename_stem so legacy filename parsing cannot reinterpret
+   them as archive structure. A custom journal title format is carried in
+   config.edn because the canonical journal stem intentionally does not
+   encode that format. *)
 let export_all_markdown_files (db : db) (options_v : value) :
     (string * string) list =
   archive_config_files db
@@ -373,7 +394,10 @@ let export_all_markdown_files (db : db) (options_v : value) :
          let path =
            match journal_day with
            | Some day -> journal_markdown_path day
-           | None -> "pages/" ^ Option.value ~default:"" title ^ ".md"
+           | None ->
+             "pages/"
+             ^ archive_page_filename_stem (Option.value ~default:"" title)
+             ^ ".md"
          in
          ( path
          , Export_text_impl.export_helper ~content

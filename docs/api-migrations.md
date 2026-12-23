@@ -112,6 +112,20 @@ ordinary date-named page distinct from a same-titled journal in the archive,
 and the Notes-folder importer treats the explicit non-journal file as the
 owner of that file's blocks.
 
+Ordinary-page filename stems percent-encode only the structural characters
+`.`, `/`, `\`, and `%` as uppercase `%2E`, `%2F`, `%5C`, and `%25`; all other
+bytes, including UTF-8 bytes and spaces, remain literal. For example, a page
+titled `contents.planning` is exported as `pages/contents%2Eplanning.md`, and
+`100% sure` is exported as `pages/100%25 sure.md`. The encoding is injective
+because literal percent signs are themselves escaped. The Notes-folder
+importer percent-decodes these stems after applying its legacy extension and
+dot handling, so encoded dots remain title text rather than namespace syntax.
+Encoded slashes keep the entry in one archive path component; because `/` is
+Logseq namespace syntax, the decoded title still imports as that namespace.
+Downstream consumers that enumerate Markdown export entries must not treat an
+ordinary-page filename stem as the literal page title without reversing this
+encoding.
+
 The canonical journal stem does not encode the graph's journal title format.
 When that format differs from the default `MMM do, yyyy`, the export also
 contains `logseq/config.edn` with `:journal/page-title-format` so the
