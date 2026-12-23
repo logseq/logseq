@@ -12,6 +12,12 @@ let recent_controls_visible ~graphs ~resolved (model : Model.t) =
 let recent_slider (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun ctx ->
   Settings_state.ensure ctx;
   let preferences = Settings_state.signal () in
+  let auth = Rtc_flows.auth_signal ctx in
+  let requested = Logseq_el.own ctx (Signal.map2
+    (fun state session -> state.Settings_state.highlight_recent, session) preferences auth) in
+  ignore (Signal.own ctx.ui_scope
+    (Signal.subscribe ~emit_initial:true requested (fun (enabled, _) ->
+      if enabled && Rtc_flows.rtc_group () then Graphs_ops.ensure_remote_graphs ())));
   let refresh () = Settings_state.refresh_recent (Lazy_children.all_mounted_uuids ctx) in
   let label state =
     if state.Settings_state.recent_days = 0 then I18n.t "header/highlight-recent-blocks"
@@ -20,7 +26,7 @@ let recent_slider (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun ct
   if_ ~test:(reactive (fun state model graphs resolved _ ->
       state.Settings_state.highlight_recent && recent_controls_visible ~graphs ~resolved model)
       preferences ms (Graphs_ops.remote_graphs_signal ctx)
-      (Rtc_flows.resolved_rtc_repo_signal ctx) (Rtc_flows.auth_signal ctx))
+      (Rtc_flows.resolved_rtc_repo_signal ctx) auth)
     (keyed ~source:(reactive (fun model -> [model.Model.repo, model.route]) ms)
       ~key:Fun.id ~cmp:Stdlib.compare ~mount:(fun _ -> Lui_elements.scoped (fun context ->
         Signal.on_dispose context.Lui_ui.ui_scope Settings_state.clear_recent;
