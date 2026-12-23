@@ -524,7 +524,7 @@ let comment_row ~scope ~area_uuid st (comment : Model.block Signal.signal) =
   let uuid = Option.value (Signal.get comment).block_uuid ~default:"" in
   let hover = Signal.state ctx.Lui_ui.ui_scheduler false in
   let focus_within = Signal.state ctx.Lui_ui.ui_scheduler false in
-  overlay ~key:("comment-" ^ uuid) ~min_width:0
+  row ~key:("comment-" ^ uuid) ~min_width:0 ~cross:`start
     ~accessibility_identifier:("comment-" ^ uuid)
     ~on_pointer_enter:(fun _ ->
       Signal.set hover true;
@@ -533,7 +533,7 @@ let comment_row ~scope ~area_uuid st (comment : Model.block Signal.signal) =
       if Runtime.signal_get hover then (
         Signal.set hover false;
         Runtime.flush ()))
-    [ row ~style_class:"ls-comment-row" ~gap:8 ~cross:`start
+    [ row ~style_class:"ls-comment-row" ~gap:8 ~cross:`start ~grow:1.
         ~padding_horizontal:2 ~padding_vertical:6 ~min_width:0
         ((if Rtc_flows.user_uuid () = None then [] else
             [box ~margin_top:4 [reactive comment_avatar comment]])
@@ -556,7 +556,7 @@ let comment_row ~scope ~area_uuid st (comment : Model.block Signal.signal) =
                   typography "0.75rem" 600 (text ~value:name [])) author))
                @ time_children)) comment
         ; comment_body ~scope ~area_uuid st comment ]])
-    ; reactive (fun comment -> align `top_trailing (comment_actions ~hover ~focus_within st comment)) comment ])
+    ; reactive (comment_actions ~hover ~focus_within st) comment ])
 
 let add_box ~scope area_uuid : t =
  Lui_elements.scoped (fun ctx ->
