@@ -3245,7 +3245,8 @@ and try_block_url s i =
     let url = sub s i (stop - i) in
     let graph = sub s start (j - start) in
     let element = Lui_elements.scoped (fun _ ->
-      if graph = Ui_services.uri_encode_component (Runtime.short_graph_name (Runtime.repo ())) then
+      if graph = Ui_services.uri_encode_component (Runtime.short_graph_name (Runtime.repo ()))
+         || (Wire.is_canonical_uuid_string graph && !Runtime.current_graph_uuid = Some graph) then
         page_link ~tag:false ~label:(Ref_label_plain url) uuid
       else external_link ~label:url url [ D.txt url ])
     in

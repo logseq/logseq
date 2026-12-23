@@ -682,6 +682,14 @@ let check_pasted_block_url () =
         (List.filter_map (fun id ->
           if Lui_store.kind store id = "link" then Lui_store.string_prop store id "url"
           else None) (Lui_store.preorder store) = ["https://example.org"]));
+    let graph_id = "11111111-1111-4111-8111-111111111111" in
+    let saved_graph = !Runtime.current_graph_uuid in
+    Fun.protect ~finally:(fun () -> Runtime.current_graph_uuid := saved_graph) (fun () ->
+      Runtime.current_graph_uuid := Some graph_id;
+      with_read_title ("logseq://graph/" ^ graph_id ^ "?block-id=" ^ uuid) (fun store _ _ _ ->
+        check "The current graph UUID also resolves locally"
+          (List.exists (fun id -> Lui_query.data_attr store id "data-ref" = Some uuid)
+             (Lui_store.preorder store))));
     let other = "logseq://graph/Other?block-id=" ^ uuid in
     with_read_title ("See " ^ other ^ ".") (fun store _ _ _ ->
       check "An inline URL to another graph keeps its destination without trailing punctuation"
