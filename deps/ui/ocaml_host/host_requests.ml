@@ -2378,11 +2378,19 @@ let start_accessory initialize =
     | Ok patches -> patches
     | Error (exn, bt) -> Printexc.raise_with_backtrace exn bt
 
-let drain () =
+let drain window =
+  let module Window = Sdl3.Categories.Video.Window in
+  let apply action = match action window with
+    | Ok () -> ()
+    | Error (`Msg message) -> log "Window action failed: %s" message in
   List.iter
     (fun req ->
        let t0 = Unix.gettimeofday () in
-       handle req;
+       (match req with
+        | "window-minimize\n" -> apply Window.minimize
+        | "window-maximize\n" -> apply Window.maximize
+        | "window-restore\n" -> apply Window.restore
+        | _ -> handle req);
        let dt = Unix.gettimeofday () -. t0 in
        if dt > 0.005 then
          Daemon_client.boot_mark

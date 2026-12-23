@@ -1,4 +1,5 @@
 val header_height : int
+val set_window_controls : maximized:bool option -> unit
 val overlays : ?quick_capture:bool -> Model.t Signal.signal -> Lui_elements.t
 val help_area : Model.t Signal.signal -> Lui_elements.t
 val not_found_page : Lui_elements.t

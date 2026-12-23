@@ -1973,6 +1973,7 @@
  :settings.general/manage-themes "管理主题"
  :settings.general/native-titlebar "原生标题栏"
  :settings.general/native-titlebar-desc "在Windows和Linux上启用系统原生风格的窗口标题栏。"
+ :settings.general/native-titlebar-new-windows "在新开的主窗口中显示系统标题栏。重新打开当前窗口即可应用更改。"
  :settings.general/portable-theme "主题包"
  :settings.general/preview "预览"
  :settings.general/preview-link "[[灵感]]"

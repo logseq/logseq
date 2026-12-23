@@ -268,12 +268,38 @@ let local_graph_sync_button (ms : Model.t Signal.signal) : t =
             transfer
       | _ -> hidden) local_repo auth)
 
+let maximized = ref None
+let maximize_state = ref None
+
+let set_window_controls ~maximized:value =
+  maximized := value;
+  Option.iter (fun enlarged ->
+    Option.iter (fun state -> Signal.set state enlarged) !maximize_state) value
+
+let window_controls initial =
+  Lui_elements.scoped (fun ctx ->
+    let state = Signal.state ctx.ui_scheduler initial in
+    maximize_state := Some state;
+    Signal.on_dispose ctx.ui_scope (fun () ->
+      match !maximize_state with
+      | Some active when active == state -> maximize_state := None
+      | _ -> ());
+    let control name icon_name press =
+      icon_btn ~key:("window-" ^ name) ~icon_name ~label:(I18n.t ("window/" ^ name)) press in
+    row ~key:"window-controls" ~cross:`center ~shrink:0. ~margin_left:32 ~margin_right:8
+      [ control "minimize" "minus" (fun () -> Platform.request_host "window-minimize" "")
+      ; reactive (fun enlarged ->
+          if enlarged then control "restore" "copy" (fun () -> Platform.request_host "window-restore" "")
+          else control "maximize" "square" (fun () -> Platform.request_host "window-maximize" ""))
+          (Signal.value state)
+      ; control "close" "x" Host.request_window_close ])
+
 let topbar ~inset (ms : Model.t Signal.signal) : t =
   row ~key:"head" ~accessibility_identifier:"head"
       ~style_class:"cp__header" ~cross:`center ~main:`space_between
       ~height:header_height ~min_height:header_height
       ~data_attrs:[ ("data-window-titlebar", "true") ]
-      [ leading_spacer ms inset
+      ([ leading_spacer ms inset
       ; row ~key:"head-tabs" ~width:0 ~main:`start ~grow:1. ~shrink:0. ~min_width:50 ~cross:`center
           [ Layout_view.main_tab_strip ms ]
       ; Ui_components.with_props [Ui_components.Prop.overflow `hidden;Ui_components.Prop.padding_right 6]
@@ -289,6 +315,7 @@ let topbar ~inset (ms : Model.t Signal.signal) : t =
             ; Left_sidebar_view.plugins_toolbar ms
             ; dots_btn
             ; right_toggle_btn ms ]) ]
+       @ List.map window_controls (Option.to_list !maximized))
 
 let performance_bar_height = 29
 
