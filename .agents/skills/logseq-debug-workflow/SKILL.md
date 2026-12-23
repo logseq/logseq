@@ -83,6 +83,15 @@ The final response must include these sections or an equivalent structure:
 6. **Additional verification** — tests/checks run, and what was not verified
 7. **Gaps or blockers** — any missing evidence and why
 
+## Mobile playback for UI pull requests
+
+1. Record the same interaction before and after the fix. Compare the behavior with master and label each build accurately.
+2. Use an MP4 with H.264 video, yuv420p pixel format and fast start (`-movflags +faststart`). Keep recordings outside Git. Avoid animated WebP.
+3. Attach the MP4 directly to the GitHub PR description with `gh pr edit NUMBER --attach ./comparison.mp4` or the GitHub attachment control. Verify the published description.
+4. Open the video from the PR in GitHub on iPhone. Check that it starts and seeks. Playback inside the chat app only verifies that delivery path.
+5. If playback fails, inspect the final video response with `curl -sSL -D - -o /dev/null -H 'Range: bytes=0-1' "$VIDEO_URL"`. Expect HTTP 206, `Content-Type: video/mp4`, and `Content-Range: bytes 0-1/TOTAL`. A full HTTP 200 response with `Content-Disposition: attachment` can force a download. Keep signed URLs and response credentials private.
+6. If uploads are blocked, share the MP4 directly in chat and report the GitHub upload error. Avoid substituting a chat download proxy in the PR. Mark mobile playback unverified until tested from GitHub on a phone.
+
 ## Quick checklist
 
 Before ending, make sure the answer is yes to all:
