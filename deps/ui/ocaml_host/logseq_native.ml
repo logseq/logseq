@@ -6372,10 +6372,15 @@ let () =
              && mods.ctrl && not (Keyboard_capture.active ())
              && (current_ime ()).Lui_ime.marked_text = "" ->
              let key = dom_key (Native_window.layout_scancode ~scancode ~keycode) in
+             let available binding =
+               Native_embed.with_entry_lock (fun () -> not (Keymap_data.custom_binding_exists binding))
+             in
              (match Host_interaction.windows_window_shortcut mods ~repeat key with
-              | Some `Restart -> on_component_input (); restart_renderer ()
-              | Some `New_window -> on_component_input (); new_window ()
-              | None -> ())
+              | Some `Restart when available "ctrl+r" ->
+                  on_component_input (); restart_renderer ()
+              | Some `New_window when available "ctrl+shift+n" ->
+                  on_component_input (); new_window ()
+              | _ -> ())
          | _ -> ());
         (match input with
          | Some (Input.Key_down _ | Input.Text_input _) when not (Keyboard_capture.active ())

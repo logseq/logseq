@@ -549,6 +549,9 @@ let already_bound id binding =
       | [head], first :: _ | first :: _, [head] -> head = first
       | _ -> false) (bindings id)
 
+let custom_binding_exists binding =
+  Command_map.exists (fun id _ -> already_bound id binding) !user_shortcuts
+
 let binding_value values : shortcut option =
   Some (match values with [] -> Disabled | bindings -> Binds bindings)
 
