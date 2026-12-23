@@ -124,6 +124,7 @@ type area = {
 val areas : (string, area) Hashtbl.t
 type snapshot = {
   hidden : bool;
+  task_history : bool;
   data : area_data;
   mutable last_used : int;
   mutable stale : bool;
@@ -132,7 +133,7 @@ val primed : (string, snapshot) Hashtbl.t
 val primed_height_revision : int ref
 (** Increases when a cached value that changes its row height arrives or is dropped. *)
 val primed_area : String_set.elt -> area_data option
-val prime_area : String_set.elt -> area_data -> unit
+val prime_area : ?task_history:bool -> String_set.elt -> area_data -> unit
 val is_panel_row : D.W.t -> bool
 val page_area_key : string -> string
 val class_schema_row : D.W.t -> W.t option
@@ -151,7 +152,7 @@ val prime_block_areas :
 val prime_block_tree_areas :
   current:(unit -> bool) -> Model.block list -> unit Js.Promise.t
 val prime_tree_areas : current:(unit -> bool) -> Model.block list -> unit Js.Promise.t
-val prime_tree_in_background : Model.block list -> unit
+val prime_tree_in_background : ?current:(unit -> bool) -> Model.block list -> unit
 (** Loads the missing property values of these trees without blocking the caller.
     Loads again if a property value changes first; stops if the graph changes. *)
 val area :

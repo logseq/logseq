@@ -2948,6 +2948,89 @@ let test_class_objects_view_data_returns_first_window_ids () =
          | _ -> false)
   | None -> check "preview" false
 
+(* property-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test *)
+let test_property_objects_view_data_returns_first_window_ids () =
+  let conn, u = render_resource_fixture () in
+  let property_view = add_view ~owner:(u "property-page") conn "property-objects" in
+  let atlas_uuid = "00000000-0000-4000-9000-00000000a71a" in
+  let second_uuid = "00000000-0000-4000-9000-00000000a71b" in
+  tx conn
+    (Printf.sprintf
+       "[{:db/id -101 :block/uuid %s :block/tx-id 25 :block/title \"Atlas\" :block/name \"atlas\" :block/tags :logseq.class/Page}
+         {:db/id -102 :block/uuid %s :block/tx-id 25 :block/title \"Zebra discuss [[%s]]\" :block/page [:block/uuid %s] :block/parent [:block/uuid %s] :block/order \"c0\" :block/refs -101 :user.property/page-mode \"set\"}]"
+       (quid atlas_uuid) (quid second_uuid) atlas_uuid
+       (quid (u "property-page")) (quid (u "property-page")));
+  let db = db_of conn in
+  let first_key =
+    wkey [ kw "view-data"; wu property_view
+         ; Wire.Map
+             [ kw "feature-type", kw "property-objects"
+             ; kw "sorting", sorting_title_asc
+             ; kw "initial-row-count", Wire.Int 1 ] ]
+  in
+  let r = call_resource db first_key in
+  let rows =
+    match slot_get (kw "rows") r.value with
+    | Some w -> Wire.as_seq w
+    | None -> []
+  in
+  check "first window has one row" (List.length rows = 1);
+  check "first window total count is 2"
+    (slot_get (kw "count") r.value = Some (Wire.Int 2));
+  check "first row is property-filtered-child"
+    (List.exists (wire_eq (wu (u "property-filtered-child"))) rows);
+  check "no block slot"
+    (not (wire_mem (wkey [ kw "block"; wu (u "property-filtered-child") ]) (Wire.Map r.slots_all)));
+  check "row preview present"
+    (Option.is_some (get_in r.value [ kw "row-previews"; wu (u "property-filtered-child") ]));
+  let second_key =
+    wkey [ kw "view-data"; wu property_view
+         ; Wire.Map
+             [ kw "feature-type", kw "property-objects"
+             ; kw "sorting", sorting_title_asc
+             ; kw "initial-row-count", Wire.Int 1
+             ; kw "row-offset", Wire.Int 1 ] ]
+  in
+  let r2 = call_resource db second_key in
+  let rows2 =
+    match slot_get (kw "rows") r2.value with
+    | Some w -> Wire.as_seq w
+    | None -> []
+  in
+  check "second window has one row" (List.length rows2 = 1);
+  check "second row is second_uuid"
+    (List.exists (wire_eq (wu second_uuid)) rows2);
+  let search_key =
+    wkey [ kw "view-data"; wu property_view
+         ; Wire.Map
+             [ kw "feature-type", kw "property-objects"
+             ; kw "sorting", sorting_title_asc
+             ; kw "input", Wire.String "Atlas" ] ]
+  in
+  let r_search = call_resource db search_key in
+  let search_rows =
+    match slot_get (kw "rows") r_search.value with
+    | Some w -> Wire.as_seq w
+    | None -> []
+  in
+  check "search by linked page name finds UUID-referenced row"
+    (List.length search_rows = 1 && List.exists (wire_eq (wu second_uuid)) search_rows);
+  let uuid_search_key =
+    wkey [ kw "view-data"; wu property_view
+         ; Wire.Map
+             [ kw "feature-type", kw "property-objects"
+             ; kw "sorting", sorting_title_asc
+             ; kw "input", Wire.String "00000000a71a" ] ]
+  in
+  let r_uuid_search = call_resource db uuid_search_key in
+  let uuid_search_rows =
+    match slot_get (kw "rows") r_uuid_search.value with
+    | Some w -> Wire.as_seq w
+    | None -> []
+  in
+  check "search by raw referenced UUID does not match resolved title"
+    (uuid_search_rows = [])
+
 (* all-pages-view-data-row-offset-returns-the-scrolled-window-without-remaining-ids-test *)
 let test_all_pages_view_data_row_offset () =
   let conn, _ = render_resource_fixture () in
@@ -4020,6 +4103,8 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case "all-pages-pinned-window" `Quick test_all_pages_pinned_window
   ; Alcotest.test_case "class-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test" `Quick
       test_class_objects_view_data_returns_first_window_ids
+  ; Alcotest.test_case "property-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test" `Quick
+      test_property_objects_view_data_returns_first_window_ids
   ; Alcotest.test_case "all-pages-view-data-row-offset-returns-the-scrolled-window-without-remaining-ids-test" `Quick
       test_all_pages_view_data_row_offset
   ; Alcotest.test_case "opaque-query-resource-declares-watch-all-test" `Quick
