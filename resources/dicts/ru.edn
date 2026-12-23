@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "Страница удалена {1}"
  :storage.recycle/readonly "Корзина (только чтение)"
  :storage.recycle/restore "Восстановить"
- :storage.recycle/retention-desc "Удалённые страницы и блоки остаются здесь, пока их не восстановят или они не будут автоматически очищены через 30 дней."
+ :storage.recycle/retention-desc "Удалённые страницы остаются здесь, пока их не восстановят или они не будут автоматически очищены через 30 дней. Обычное удаление блоков необратимо."
  :storage.recycle/title "Корзина"
 
  :sync/assets-downloading-count "Загрузка активов ({1})"

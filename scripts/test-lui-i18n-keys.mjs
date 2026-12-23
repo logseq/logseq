@@ -177,3 +177,15 @@ test("LUI UI text props do not take hardcoded English literals", () => {
     `Hardcoded UI string props (route through I18n or add to HARDCODED_ALLOW):\n${hits.join("\n")}`,
   );
 });
+
+test("Recycle describes page retention and permanent ordinary block deletion", () => {
+  const text = readFileSync(enEdn, "utf8");
+  const match = text.match(
+    /:storage\.recycle\/retention-desc\s+"((?:\\[\s\S]|[^"\\])*)"/,
+  );
+  assert.ok(match, "storage.recycle/retention-desc exists");
+  assert.equal(
+    unescapeOcaml(match[1]),
+    "Deleted pages stay here until restored or automatically garbage collected after 30 days. Ordinary block deletion is permanent.",
+  );
+});
