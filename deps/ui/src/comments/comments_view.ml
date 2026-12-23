@@ -214,6 +214,57 @@ let reaction_badges uuid reactions =
                ~label:(I.t "command.editor/add-reaction") ~icon:(`app "plus")
                ~on_press:(fun _ -> open_reaction_picker uuid ("rx-add-" ^ uuid)) [] ])
 
+let pending_reactions : (string * (Wire.t * (Wire.t -> unit))) list ref = ref []
+let reactions_flush_scheduled = ref false
+
+let flush_pending_reactions () =
+  reactions_flush_scheduled := false;
+  let queued = List.rev !pending_reactions in
+  pending_reactions := [];
+  let by_repo = Hashtbl.create 2 in
+  List.iter
+    (fun (repo, item) ->
+      let prev = Option.value (Hashtbl.find_opt by_repo repo) ~default:[] in
+      Hashtbl.replace by_repo repo (item :: prev))
+    queued;
+  Hashtbl.iter
+    (fun repo items ->
+      let grouped = Hashtbl.create 16 in
+      let order = ref [] in
+      List.iter
+        (fun (key, deliver) ->
+          match Hashtbl.find_opt grouped key with
+          | Some delivers -> Hashtbl.replace grouped key (deliver :: delivers)
+          | None ->
+              Hashtbl.add grouped key [ deliver ];
+              order := key :: !order)
+        (List.rev items);
+      let rec send_batches = function
+        | [] -> ()
+        | keys ->
+            let batch = List.take 25 keys in
+            let rest = List.drop 25 keys in
+            Views_db.snapshots ~repo batch ~f:(fun snapshot ->
+                List.iter
+                  (fun key ->
+                    List.iter
+                      (fun deliver -> deliver snapshot)
+                      (List.rev (Option.value (Hashtbl.find_opt grouped key) ~default:[])))
+                  batch);
+            send_batches rest
+      in
+      send_batches (List.rev !order))
+    by_repo
+
+let queue_reaction_snapshot ~repo key deliver =
+  pending_reactions := (repo, (key, deliver)) :: !pending_reactions;
+  if not !reactions_flush_scheduled then begin
+    reactions_flush_scheduled := true;
+    ignore (Ui_task.bind (Ui_task.resolve ()) (fun () ->
+      flush_pending_reactions ();
+      Ui_task.resolve ()))
+  end
+
 let reactions_el ?(initial_reactions = []) ?(load_initially = false) uuid : t =
  Lui_elements.custom (fun ctx parent ->
   if uuid = "" || (Runtime.model ()).Model.repo = None then
@@ -236,7 +287,7 @@ let reactions_el ?(initial_reactions = []) ?(load_initially = false) uuid : t =
       let token = !generation in
       let user = match Rtc_flows.user_uuid () with Some id -> Wire.Uuid id | None -> Wire.Nil in
       let key = Wire.Array [Wire.kw "block-reactions"; Wire.Uuid uuid; user] in
-      Views_db.snapshots [key] ~f:(fun snapshot ->
+      queue_reaction_snapshot ~repo key (fun snapshot ->
         if !alive && token = !generation && Runtime.repo () = repo then
           Option.iter (fun value ->
             let keys, all = Views_wire.snapshot_slot_watch snapshot key in

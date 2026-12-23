@@ -275,11 +275,136 @@ let task_history_visibility ~registry ~profile =
          let config = Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool enabled] in
          ignore (Lui_app.send session.S.app (Action.Graph_config_loaded (repo, config)));
          S.flush session in
-       check "task history is visible by default" (visible ());
-       show false;
-       check "hiding task history removes the elapsed time from a mounted task" (not (visible ()));
+       check "task history is hidden by default" (not (visible ()));
        show true;
-       check "showing task history restores the existing elapsed time" (visible ()))
+       check "showing task history reveals the elapsed time on a mounted task" (visible ());
+       show false;
+       check "hiding task history removes the elapsed time from a mounted task" (not (visible ())))
+
+let task_history_refetch_on_enable ~registry ~profile ~finish =
+  let previous_model_source = !Runtime.model_source
+  and previous_read_model = !Runtime.read_model
+  and previous_worker = !Runtime.worker
+  and previous_flush = !Runtime.app_flush in
+  let repo = "task-history-refetch" in
+  let block_uuid = "00000000-0000-4000-9000-000000007a5c" in
+  let requested_history = ref [] in
+  let current_model = ref { Model.initial with repo = Some repo; graph_config = Wire.Map [] } in
+  Runtime.read_model := (fun () -> !current_model);
+  Runtime.worker := Some {
+    Worker_client.invoke_fn = (fun name args -> Js.Promise.resolve (match name, args with
+      | "thread-api/get-block-property-areas", [_; Wire.Array [Wire.Map entry]] ->
+          let include_history =
+            match List.assoc_opt (Wire.String "opts") entry with
+            | Some opts -> Wire.get opts "include-task-spent-time?" = Some (Wire.Bool true)
+            | None -> false
+          in
+          requested_history := !requested_history @ [include_history];
+          let area_fields =
+            [ Wire.kw "block.temp/positioned-properties", Wire.Map []
+            ; Wire.kw "block.temp/display-properties", Wire.Map [] ]
+            @ (if include_history then
+                 [ Wire.kw "block.temp/task-spent-time",
+                   Wire.Array
+                     [ Wire.Array
+                         [ Wire.Map
+                             [ Wire.kw "db/id", Wire.Int 1
+                             ; Wire.kw "logseq.property.history/ref-value-title", Wire.String "Doing"
+                             ; Wire.kw "block/created-at", Wire.Int 1000 ] ]
+                     ; Wire.Int 65 ] ]
+               else [])
+          in
+          Wire.Map
+            [ Wire.kw "properties", Wire.Map []
+            ; Wire.kw "areas", Wire.Map [ Wire.Uuid block_uuid, Wire.Map area_fields ] ]
+      | _ -> Wire.Nil));
+    on_message = (fun _ _ -> ());
+    dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  let mounted_area = ref None in
+  let session = S.mount ~registry ~profile
+      ~initial:!current_model
+      ~reducer:(fun m a ->
+        let m' = Update.update m a in
+        current_model := m';
+        m')
+      ~view:(fun _ model _ ->
+        Runtime.model_source := Some model;
+        Lui_elements.scoped (fun context ->
+          let area = Properties_state.block_data context block_uuid in
+          mounted_area := Some area;
+          Lui_elements.row [])) () in
+  Runtime.app_flush := (fun () -> S.flush session);
+  let has_task_time () =
+    match !mounted_area with
+    | Some area -> Option.is_some (Runtime.signal_get area.Properties_state.a_state).task_time
+    | None -> false
+  in
+  let restore () =
+    ignore (Lui_app.dispose session.S.app);
+    Runtime.model_source := previous_model_source;
+    Runtime.read_model := previous_read_model;
+    Runtime.worker := previous_worker;
+    Runtime.app_flush := previous_flush;
+    finish ()
+  in
+  ignore (Js.Global.setTimeout ~f:(fun () ->
+    S.flush session;
+    check "initial mounted block fetch omits task history when setting is off"
+      (!requested_history = [false] && not (has_task_time ()));
+    ignore (Lui_app.send session.S.app
+      (Action.Graph_config_loaded
+         (repo, Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool true])));
+    S.flush session;
+    ignore (Js.Global.setTimeout ~f:(fun () ->
+      S.flush session;
+      check "enabling task history refetches mounted block areas with task spent time"
+        (!requested_history = [false; true] && has_task_time ());
+      restore ()) 20)) 20)
+
+let cross_window_routing_config_refresh ~finish =
+  let previous_read_model = !Runtime.read_model
+  and previous_worker = !Runtime.worker
+  and previous_send = !Runtime.app_send
+  and previous_published = !Sdk_config.published_config in
+  let repo = "cross-window-routing-config" in
+  let file_content = ref "{:default-home {:page \"Inbox\"}}" in
+  let current_model = ref {
+    Model.initial with
+    repo = Some repo;
+    graph_config = Wire.Map [Wire.kw "default-home", Wire.Map [Wire.kw "page", Wire.String "Inbox"]];
+  } in
+  let file_reads = ref 0 in
+  Sdk_config.published_config := None;
+  Runtime.read_model := (fun () -> !current_model);
+  Runtime.app_send := (fun a -> current_model := Update.update !current_model a; true);
+  Runtime.worker := Some {
+    Worker_client.invoke_fn = (fun name args -> Js.Promise.resolve (match name, args with
+      | "thread-api/get-file-content", [Wire.String r; Wire.String "logseq/config.edn"] when r = repo ->
+          incr file_reads;
+          Wire.String !file_content
+      | _ -> Wire.Nil));
+    on_message = (fun _ _ -> ());
+    dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  let restore () =
+    Runtime.read_model := previous_read_model;
+    Runtime.worker := previous_worker;
+    Runtime.app_send := previous_send;
+    Sdk_config.published_config := previous_published;
+    finish ()
+  in
+  ignore (Js.Promise.then_ (fun target_before ->
+    check "go_to_journals_target uses cached default-home config when clean"
+      (target_before = "#/all-journals");
+    file_content := "{}";
+    Subs_state.mark_graph_config_dirty ();
+    let reads_before = !file_reads in
+    Js.Promise.then_ (fun target_after ->
+      check "go_to_journals_target rereads config.edn after cross-window config change"
+        (!file_reads = reads_before + 1 && target_after = "#/");
+      restore ();
+      Js.Promise.resolve ())
+      (Router.go_to_journals_target ()))
+    (Router.go_to_journals_target ()))
 
 let settings_config ~registry ~profile ~finish =
   let previous_settings = !Settings_state.st and previous_model = !Runtime.read_model
@@ -345,9 +470,9 @@ let settings_config ~registry ~profile ~finish =
           =Some (I18n.t label)) (nodes session)) in
       let switch () = switch_for "settings.editor/show-brackets" in
       if owner <> "appearance" then
-        check (owner ^ " shows the task history switch enabled by default")
+        check (owner ^ " shows the task history switch disabled by default")
           (Hashtbl.find_opt (switch_for "settings.editor/show-task-history").M.props "checked"
-           = Some (P.BoolValue true));
+           = Some (P.BoolValue false));
       check (owner ^ " reads persisted config before Settings has loaded")
         (Hashtbl.find_opt (switch ()).M.props "checked"=Some (P.BoolValue false));
       let publish repo cfg =
@@ -356,10 +481,10 @@ let settings_config ~registry ~profile ~finish =
         S.flush session in
       if owner <> "appearance" then begin
         publish "settings-config-fixture"
-          (Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool false]);
-        check (owner ^ " reflects the graph setting when task history is hidden")
+          (Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool true]);
+        check (owner ^ " reflects the graph setting when task history is enabled")
           (Hashtbl.find_opt (switch_for "settings.editor/show-task-history").M.props "checked"
-           = Some (P.BoolValue false))
+           = Some (P.BoolValue true))
       end;
       publish "settings-config-fixture" (config true);
       check (owner ^ " follows a live graph configuration edit")
@@ -2183,6 +2308,15 @@ let property_panel_navigation ~registry ~profile =
     (List.length values = 3 && List.for_all (fun node ->
        List.mem_assoc "data-edit-scope" (attrs node)
        && not (List.mem_assoc "data-tooltip" (attrs node))) values);
+  let outline = List.hd (matching "property-block-container") in
+  let fold = List.hd (matching "block-control") in
+  let int node key = match Hashtbl.find node.M.props key with P.IntValue n -> n | _ -> assert false in
+  check "Text folds fit between columns and leave the bullet aligned with other panel values"
+    (let width = int fold "min-width" in
+     int outline "margin-left" + width = 0 && int (List.hd (matching "property-panel-row")) "gap" >= width);
+  let number = List.find (fun n -> button_label n = Some "0") (matching "pv-scalar") in
+  check "Panel numbers use full-size value typography"
+    (M.string_prop number "font-size" = Some "1rem" && M.string_prop number "line-height" = Some "1.5rem");
   check "Property children have the normal outline guide and draggable bullets"
     (List.length (matching "block-children-indent-guide") = 1
      && List.for_all (fun id ->
@@ -2304,10 +2438,12 @@ let run_views ~registry ~profile ~finish =
   preview_reference_disclosure ~registry ~profile;
   show_brackets_rendering ~registry ~profile;
   task_history_visibility ~registry ~profile;
-  let finish () = preview_block_editing ~registry ~profile ~finish:(fun () ->
+  let finish () = task_history_refetch_on_enable ~registry ~profile ~finish:(fun () ->
+    cross_window_routing_config_refresh ~finish:(fun () ->
+    preview_block_editing ~registry ~profile ~finish:(fun () ->
     sidebar_history ~registry ~profile ~finish:(fun () ->
     keymap_recording_workflow ~registry ~profile
-      ~finish:(fun () -> configured_continuations finish))) in
+      ~finish:(fun () -> configured_continuations finish))))) in
   configured_popup_ownership ();
   table_resize_transaction ();
   table_range_selection ();

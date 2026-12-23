@@ -1022,41 +1022,66 @@ let fetch_page_tree_for ~current ~plain ~prefetch_refs ?publish_collapsed repo (
   if not (current ()) then Js.Promise.resolve [] else
   Js.Promise.resolve (Model.page_outliner_blocks p blocks)
 
-(* The input is flat. Following children here would cross the viewport boundary. *)
-let prime_rows ~current ?task ?visible_query_rows rows =
-  let rich, queries = List.fold_left (fun (rich, queries) (block : Model.block) ->
+let query_uuids_of_rows ?(collapsed = S.String_set.empty) rows =
+  List.fold_left (fun queries (block : Model.block) ->
     match block.block_uuid with
-    | None -> rich, queries
-    | Some uuid ->
-        let rich = if Properties_state.block_needs_area block then uuid :: rich else rich in
-        let queries =
-          if List.mem "logseq.class/Query" block.block_tag_idents
-             && not (Editor_state.effective_collapsed ~scope:"main" block)
-          then uuid :: queries else queries in
-        rich, queries) ([], []) rows in
-  let rich = match task with None -> rich | Some uuid -> uuid :: rich in
-  let* () = Properties_state.prime_block_areas ~current rich in
+    | Some uuid
+      when List.mem "logseq.class/Query" block.block_tag_idents ->
+        let block =
+          if S.String_set.mem uuid collapsed then
+            { block with Model.block_default_collapsed = true }
+          else block
+        in
+        if Editor_state.effective_collapsed ~scope:"main" block then queries
+        else uuid :: queries
+    | _ -> queries) [] rows
+
+let prime_query_rows ~current ?collapsed ?visible_query_rows rows =
+  let queries = query_uuids_of_rows ?collapsed rows in
   if queries <> [] && current () && Sys.getenv_opt "LOGSEQ_NO_PRIME" <> Some "1"
   then !prime_queries_hook ?visible_rows:visible_query_rows queries
   else Js.Promise.resolve ()
 
+(* The input is flat. Following children here would cross the viewport boundary. *)
+let prime_rows ~current ?collapsed ?task ?visible_query_rows ?(prime_queries = true) rows =
+  let rich = List.fold_left (fun rich (block : Model.block) ->
+    match block.block_uuid with
+    | Some uuid when Properties_state.block_needs_area block -> uuid :: rich
+    | _ -> rich) [] rows in
+  let rich = match task with None -> rich | Some uuid -> uuid :: rich in
+  let* () = Properties_state.prime_block_areas ~current rich in
+  if prime_queries then prime_query_rows ~current ?collapsed ?visible_query_rows rows
+  else Js.Promise.resolve ()
+
 let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
-    ?publish_collapsed repo (p : Model.page) =
-  let* blocks = fetch_page_tree_for ~current ~plain ~prefetch_refs:true ?publish_collapsed repo p in
+    ?(prime_queries = true) ?publish_collapsed repo (p : Model.page) =
+  let fetched_collapsed = ref S.String_set.empty in
+  let capture_collapsed ~current flags =
+    fetched_collapsed := S.String_set.union !fetched_collapsed flags;
+    match publish_collapsed with
+    | Some publish -> publish ~current flags
+    | None -> set_collapsed ~current flags
+  in
+  let* blocks =
+    fetch_page_tree_for ~current ~plain ~prefetch_refs:true
+      ~publish_collapsed:capture_collapsed repo p
+  in
   if not (current ()) then Js.Promise.resolve [] else
   let rec collect acc (block : Model.block) =
     List.fold_left collect (block :: acc) block.block_children in
   let all = List.fold_left collect [] blocks in
   Properties_state.prime_empty_block_areas (List.filter_map (fun block ->
     if Properties_state.block_needs_area block then None else block.Model.block_uuid) all);
-  let rows = if initial_viewport then
-      fst (Outliner_projection.initial_page_window
-        ~height:(Ui_services.dom_viewport_height ()) {p with Model.page_blocks = blocks})
-    else List.rev all in
+  let height = Ui_services.dom_viewport_height () in
+  let collapsed = !fetched_collapsed in
+  let rows, visible_query_rows =
+    if initial_viewport then
+      fst (Outliner_projection.initial_page_window ~collapsed ~height {p with Model.page_blocks = blocks}),
+      Some (int_of_float (ceil (2. *. height /. 33.)))
+    else List.rev all, None in
   let task = if not plain && List.mem "logseq.class/Task" p.page_tag_idents
     then p.page_uuid else None in
-  let* () = prime_rows ~current ?task rows in
-  if initial_viewport && current () then Properties_state.prime_tree_in_background blocks;
+  let* () = prime_rows ~current ~collapsed ?task ?visible_query_rows ~prime_queries rows in
   Js.Promise.resolve blocks
 
 let fetch_page_blocks ?plain repo p =
@@ -2419,8 +2444,9 @@ let restore_history ?owner ?(wait_for_properties = true) result =
   else Js.Promise.resolve ()
 
 let apply_history_result ?owner result =
-  match Wire.get result "ui-state-str" with
-  | Some (Wire.String _) -> !(S.restore_history) result
+  let data_action = match Wire.get result "editor-cursors" with Some _ -> true | None -> false in
+  match Wire.get result "ui-state-str", data_action with
+  | Some (Wire.String _), false -> !(S.restore_history) result
   | _ ->
       let* () =
         match Wire.get result "delta" with

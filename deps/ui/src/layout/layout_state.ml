@@ -434,6 +434,43 @@ let close_active_workspace st =
   | [_] when Platform.desktop -> Cmdk_state.dispatch_id "window/close"
   | _ -> close_workspace st layout.L.active_ws
 
+(* ---------- rename tracking ----------
+
+   Tab titles resolve through the shared reference-metadata cache (see
+   layout_view.payload_title). A page/block rename never mutates the
+   layout tree and the debounced route reload can lag a broadcast by
+   seconds, so without a trigger here nothing ever recomputed the tab
+   strip: the label kept the title committed at navigation time. Bump
+   the content generation when a broadcast touches an entity a leaf
+   points at — the recompute then misses the invalidated cache,
+   re-pulls it and lands the fresh title. *)
+
+let payload_uuid (p : L.payload) =
+  match p with
+  | L.Page u | L.Anchored_page (u, _) | L.Block u ->
+      if Wire.is_canonical_uuid_string u then Some u else None
+  | _ -> None
+
+let layout_uuids (layout : L.t) =
+  let acc = ref [] in
+  let collect (leaf : L.leaf) =
+    match payload_uuid leaf.L.payload with
+    | Some u -> acc := u :: !acc
+    | None -> ()
+  in
+  List.iter
+    (fun (w : L.workspace) ->
+      List.iter collect (L.leaves w.L.root);
+      List.iter (fun (f : L.floating) -> collect f.L.flo_leaf) w.L.floating)
+    layout.L.workspaces;
+  List.iter collect layout.L.strip;
+  !acc
+
+let entity_key_hit uuids key =
+  match key with
+  | Wire.Array [ Wire.Keyword "entity"; Wire.Uuid u ] -> List.mem u uuids
+  | _ -> false
+
 (* ---------- init ---------- *)
 
 let init (ms : Model.t Signal.signal) : t =
@@ -474,6 +511,22 @@ let init (ms : Model.t Signal.signal) : t =
              | Some _ when st.last_synced_route <> Some m.route ->
                  sync_pane_from_route st m.route
              | _ -> ()));
+      (* rename broadcasts carry no layout mutation — recompute titles
+         when a touched entity is one a leaf points at. [] means the
+         keys are unknown, so refresh conservatively *)
+      ignore
+        (Runtime.on_sync (fun affected ->
+           match !st_ref with
+           | Some live when live == st ->
+               let hit =
+                 affected = []
+                 || (match layout_uuids (Runtime.signal_get st.layout) with
+                     | [] -> false
+                     | uuids -> List.exists (entity_key_hit uuids) affected)
+               in
+               if hit then
+                 Runtime.signal_set st.gen (Runtime.signal_get st.gen + 1)
+           | _ -> ()));
       st
 
 let ensure ms = init ms

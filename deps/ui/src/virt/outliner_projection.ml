@@ -492,12 +492,18 @@ let block_prefix ~scope ~collapsed ~height blocks =
   let remaining, visible = prefix height [] blocks in
   List.rev visible, remaining
 
-let page_prefix ~height (page : Model.page) =
-  block_prefix ~scope:"main" ~collapsed:(fun b -> b.Model.block_default_collapsed)
+let page_prefix ?(collapsed = Editor_state.String_set.empty) ~height (page : Model.page) =
+  let is_collapsed (b : Model.block) =
+    b.Model.block_default_collapsed
+    || Option.fold ~none:false
+         ~some:(fun u -> Editor_state.String_set.mem u collapsed)
+         b.Model.block_uuid
+  in
+  block_prefix ~scope:"main" ~collapsed:is_collapsed
     ~height:(height -. estimated_heading_height) page.page_blocks
 
-let initial_page_window ~height page =
-  let visible, remaining = page_prefix ~height:(initial_viewport_stop height) page in
+let initial_page_window ?collapsed ~height page =
+  let visible, remaining = page_prefix ?collapsed ~height:(initial_viewport_stop height) page in
   visible, remaining > 0.
 
 let journal_min_height = 500.

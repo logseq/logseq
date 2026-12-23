@@ -196,6 +196,8 @@ let key_tag (k : Wire.t) =
    on non-empty keys would suppress the common case. Spurious edges are
    harmless — the signal is advisory and rate-limited downstream. *)
 let graph_changed_hook : (unit -> unit) ref = ref (fun () -> ())
+let graph_config_dirty_gen = ref 0
+let mark_graph_config_dirty () = incr graph_config_dirty_gen
 
 let run_sync_subs (affected : Wire.t list) =
   !graph_changed_hook ();
