@@ -15922,12 +15922,32 @@ let () = with_test_entry (fun () ->
   and previous_dialog_signal = !Properties_dialog.current_sig in
   let map fields = Wire.Map (List.map (fun (key,value) -> Wire.Keyword key,value) fields) in
   let choice = map ["db/id",Wire.Int 202;"block/title",Wire.String "High"] in
-  let property = map ["db/ident",Wire.Keyword "logseq.property/priority";
+  let mapped id title checked = map ["db/id",Wire.Int id;"block/title",Wire.String title;
+    "logseq.property/choice-checkbox-state",Wire.Bool checked] in
+  let low = mapped 203 "Low" false and urgent = mapped 204 "Urgent" true in
+  let property = map ["db/id",Wire.Int 201;"db/ident",Wire.Keyword "logseq.property/priority";
     "block/title",Wire.String "Priority";"logseq.property/type",Wire.Keyword "default";
-    "property/closed-values",Wire.List [choice]] in
-  Runtime.worker:=Some {Worker_client.invoke_fn=(fun name _ ->
+    "property/closed-values",Wire.List [choice;low;urgent]] in
+  let configured = map ["logseq.property/checkbox-display-properties",
+    Wire.Set [map ["db/id",Wire.Int 201]]] in
+  let tagged = map ["block/tags",Wire.Set [map [];configured]] in
+  let owner = ref Wire.Nil and writes = ref [] in
+  Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
     Js.Promise.resolve (match name with
-      | "thread-api/pull" | "thread-api/entity" -> map ["block/tags",Wire.List []]
+      | "thread-api/pull" | "thread-api/entity" -> !owner
+      | "thread-api/get-property-values" -> Wire.Array [low]
+      | "thread-api/get-latest-journals" -> Wire.Array []
+      | "thread-api/apply-outliner-ops" ->
+          let op = List.nth args 1 in
+          (match op with
+           | Wire.Array [Wire.Array [Wire.Keyword name; Wire.Array [Wire.Uuid "empty-property-owner";
+               Wire.Keyword "logseq.property/checkbox-display-properties";Wire.Int 201]]] ->
+               owner := (match name with
+                 | "delete-property-value" -> Wire.Nil
+                 | "set-block-property" -> configured
+                 | _ -> failwith name)
+           | _ -> writes := op :: !writes);
+          map ["result",Wire.Nil]
       | _ -> failwith ("Unexpected empty-property fixture request: "^name)));
     on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
   Runtime.read_model:=(fun () -> {Model.initial with repo=Some "empty-property-fixture"});
@@ -15937,7 +15957,9 @@ let () = with_test_entry (fun () ->
     Properties_state.view_overlays_state:=previous_overlays;
     Properties_dialog.current:=previous_dialog;Properties_dialog.current_sig:=previous_dialog_signal) (fun () ->
     List.iter (fun scale ->
-      List.iter (fun (table,value,shown,dashed) ->
+      List.iter (fun (table,value,display,expected) ->
+        owner := display;
+        writes := [];
         let surface = A.create ~layout:(module Lui_layout) ~scale_cell:(ref scale)
           ~text:{measure=(fun _ text -> float_of_int (String.length text)*.7.*.scale,20.*.scale);
             text_ops=(fun _ _ _ _ -> []);hit_text=(fun _ _ ~lx:_ ~ly:_ ~lw:_ ~lh:_ -> 0);
@@ -15960,11 +15982,16 @@ let () = with_test_entry (fun () ->
               let blk = map ["db/id",Wire.Int 100;"logseq.property/priority",value] in
               let item = Signal.constant context.Lui_ui.ui_scheduler ("empty-property-owner", blk) in
               Views_table.item_cell ~reuse:false ~group_key:None inst item column
-            else Properties_value.view ~hover:None
-              {owner_key="empty-property-panel";navigation_owner=Property_navigation.owner ~scope:"main" ~container:("empty-property-panel");block_uuid="empty-property-owner";
-               block_id=Some 100;refresh=(fun () -> ());is_page=false;class_schema=false}
-              (map ["property",property;"property-id",Wire.Keyword "logseq.property/priority";
-                "value",value]) in
+            else
+              let row = map ["property",property;"property-id",Wire.Keyword "logseq.property/priority";
+                "value",value] in
+              let cell = Properties_value.view ~hover:None
+                {owner_key="empty-property-panel";navigation_owner=Property_navigation.owner ~scope:"main" ~container:"empty-property-panel";block_uuid="empty-property-owner";
+                 block_id=Some 100;refresh=(fun () -> ());is_page=false;class_schema=false} row in
+              if value <> low || display <> configured then cell
+              else Lui_elements.column [cell;
+                Properties_menu.menu_view ~owner_uuid:"empty-property-owner" ~owner_id:(Some 100)
+                  ~owner_is_tag:false ~owner_title:"" ~refresh:ignore ~close:ignore row] in
             Lui_elements.column ~width:180 [cell; Properties_view.overlays]) in
         Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));
         Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
@@ -15988,6 +16015,29 @@ let () = with_test_entry (fun () ->
           let apply actions = List.iter (function W.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ()) actions;refresh () in
           refresh ();
           let ids () = Lui_store.preorder store in
+          match expected with
+          | `Checkbox (checked,target) ->
+              let box = List.find_opt (fun id -> Lui_store.kind store id="checkbox") (ids ()) in
+              expect "A mapped choice must render as a checkbox on configured or tagged nodes" (Option.is_some box);
+              Option.iter (fun id ->
+                expect "Choice mapping sets the checkbox state" (Lui_store.bool_prop store id "checked"=checked);
+                let r = W.Rects.get (A.rects surface) id in
+                let x,y = (r.x+.r.w/.2.)/.scale,(r.y+.r.h/.2.)/.scale in
+                apply (A.handle surface (W.Input.Button_down (x,y,W.Input.Left,1,W.Input.mods_none)));
+                apply (A.handle surface (W.Input.Button_up (x,y,W.Input.Left,W.Input.mods_none)));
+                expect "Toggling writes the opposite choice ID on the node"
+                  (!writes=[Wire.Array [Wire.Array [Wire.Keyword "set-block-property";
+                    Wire.Array [Wire.Uuid "empty-property-owner"; Wire.Keyword "logseq.property/priority";
+                      Wire.Int target]]]])) box;
+              if display = configured then List.iter (fun enabled ->
+                let item = List.find (fun id -> Lui_store.string_prop store id "accessibility-label" =
+                  Some (I18n.t "property/show-as-checkbox-on-node")) (ids ()) in
+                ignore (Lui_app.dispatch_event app (Press item));
+                refresh ();
+                expect "The display menu must update an already mounted choice"
+                  (List.exists (fun id -> Lui_store.kind store id="checkbox") (ids ())=enabled))
+                [false;true]
+          | `Picker (shown,dashed) ->
           let trigger = List.find (fun id -> Lui_store.kind store id="button"
             && Lui_store.string_prop store id "style-class"=Some "pv-closed-value") (ids ()) in
           let text = List.filter_map (fun id ->
@@ -16013,14 +16063,17 @@ let () = with_test_entry (fun () ->
           expect "Escape must close the empty property chooser" (popups ()=[]);
           expect "Escape must return focus to the empty property trigger"
             (W.Ui.focused (A.ui surface)=trigger)))
-        [true,Wire.Nil,"",false;false,Wire.Nil,"",true;
-         true,Wire.Keyword "logseq.property/empty-placeholder","",true;
+        [true,Wire.Nil,Wire.Nil,`Picker ("",false);false,Wire.Nil,configured,`Picker ("",true);
+         true,Wire.Keyword "logseq.property/empty-placeholder",Wire.Nil,`Picker ("",true);
          true,map ["db/ident",Wire.Keyword "logseq.property/empty-placeholder";
-           "block/title",Wire.String "Empty"],"",true;
-         true,choice,"High",false]) [1.;2.]);
+           "block/title",Wire.String "Empty"],Wire.Nil,`Picker ("",true);
+         true,choice,configured,`Picker ("High",false);
+         false,low,Wire.Nil,`Picker ("Low",false);
+         false,low,configured,`Checkbox (false,204);
+         false,urgent,tagged,`Checkbox (true,203)]) [1.;2.]);
   List.iter prerr_endline (List.rev !failures);
-  check "Native empty property presentation and focus" (!failures=[]);
-  print_endline "native empty property presentation and focus: OK")
+  check "Native choice checkboxes and empty property focus" (!failures=[]);
+  print_endline "native choice checkboxes and empty property focus: OK")
 
 let () =
   let module U = Lui_window.Ui in

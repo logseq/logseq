@@ -1061,14 +1061,37 @@ let toggle_checkbox ctx row =
   let checked = match D.row_value row with W.Bool b -> b | _ -> false in
   write_checkbox ctx row (not checked)
 
-let checkbox_view ~table_view ?(register_control = true) ctx row : t =
-  let checked = match D.row_value row with W.Bool b -> b | _ -> false in
-  let activate () = toggle_checkbox ctx row in
+let checkbox_view ~table_view ~register_control ctx row ~checked ~on_toggle : t =
+  let activate () = on_toggle (not checked) in
   value_control ctx row ~enabled:register_control ~activate (Ui_components.checkbox ~checked
     ?border_color:(if table_view then Some "hsl(var(--muted-foreground))" else None)
     ~label:(D.row_title row) ~data_attrs:["data-table-edit", "true"]
-    ~on_toggle:(write_checkbox ctx row)
+    ~on_toggle
     [])
+
+let choice_view ~table_view ~register_control ctx row picker =
+  let choices = D.row_closed_values row in
+  let state choice = D.getf (D.untag choice) "logseq.property/choice-checkbox-state" in
+  let selected = if D.row_many row then None
+    else List.find_opt (choice_selected (D.row_value row)) choices in
+  match D.entity_id_of (D.row_prop row), Option.bind selected state with
+  | Some property_id, Some (W.Bool checked) ->
+      let on_toggle next =
+        choices |> List.find_opt (fun choice -> state choice = Some (W.Bool next))
+        |> Option.iter (fun choice ->
+          set_scalar ctx ~ident:(Option.get (D.row_ident row))
+            ~value:(W.Int (Option.get (D.entity_id_of choice)))) in
+      scoped (fun context ->
+        let version = S.choice_display_version context property_id in
+        reactive (fun _ -> scoped (fun scope ->
+          let enabled = Signal.state scope.ui_scheduler false in
+          ignore (let* show = D.choice_checkbox_enabled ctx.block_uuid property_id in
+            if Ui_effect.alive scope.ui_scope then Runtime.signal_set enabled show;
+            Js.Promise.resolve ());
+          reactive (fun show -> if show then
+            checkbox_view ~table_view ~register_control ctx row ~checked ~on_toggle
+            else picker) (Signal.value enabled))) version)
+  | _ -> picker
 
 (* ---------- repeat column (cljs repeat-setting) ----------
 
@@ -2440,8 +2463,10 @@ let rec view ?bind_edit ?panel_active ?(register_control = true) ?(positioned = 
     let cell =
     if ident = "logseq.property/icon" then icon_view ~register_control ctx row'
   else if D.row_many row' && List.mem ty ["date"; "datetime"] then many_dates_view ~register_control ~hover ctx row'
-  else if D.row_closed_values row' <> [] then closed_value_view ~register_control
-    ~icon_size:positioned_icon_size ~positioned ~table_view ~bottom_pill ctx row'
+  else if D.row_closed_values row' <> [] then
+    choice_view ~table_view ~register_control ctx row'
+      (closed_value_view ~register_control ~icon_size:positioned_icon_size
+         ~positioned ~table_view ~bottom_pill ctx row')
   else if D.row_many row' && List.mem ty ["default";"url"] then
     if table_view then table_many_text_values_view ~compact ctx row
     else many_text_values_view ~register_control ~panel_indent ctx row
@@ -2455,6 +2480,7 @@ let rec view ?bind_edit ?panel_active ?(register_control = true) ?(positioned = 
   else
     match ty with
     | "checkbox" -> checkbox_view ~table_view ~register_control ctx row'
+        ~checked:(D.row_value row' = W.Bool true) ~on_toggle:(write_checkbox ctx row')
     | "number" ->
         if D.row_many row then many_number_values_view ~register_control ctx row'
         else scalar_edit_cell ?bind_edit ~register_control ~bottom_pill ~table_view ctx row'
