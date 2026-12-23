@@ -1813,6 +1813,92 @@ let test_master_boundary_parity (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_comments_area_arrow_navigation (h : host) =
+  let stage blocks ~uuid ~buffer =
+    reset_editor ();
+    stage_page h blocks;
+    set_editing ~uuid ~buffer ~caret:(String.length buffer) ~base:buffer;
+    install_worker ~repo:h.repo h
+  in
+  let comment = Test_check.block "comment-child" "A comment" in
+  let second_comment = {(Test_check.block "second-comment" "Another comment") with
+    Model.block_is_comment = true} in
+  let area = {(Test_check.block ~children:[comment; second_comment] "comments-area" "Comments") with
+    Model.block_is_comments_area = true} in
+  let before = Test_check.block ~children:[area] "before-comments" "before" in
+  let blocks = [ before; Test_check.block "after-comments" "after" ] in
+  let key uuid name = Editor_keys.apply_input uuid (EI.Key (EM.key_ev name, false)) in
+  let* () = settle h 40 in
+  stage blocks ~uuid:"before-comments" ~buffer:"before";
+  key "before-comments" "ArrowDown";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowDown skips static comments chrome as an editing destination"
+    (S.editing_uuid () = Some "after-comments");
+  stage blocks ~uuid:"after-comments" ~buffer:"after";
+  key "after-comments" "ArrowUp";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowUp skips static comments chrome as an editing destination"
+    (S.editing_uuid () = Some "before-comments");
+  stage [before] ~uuid:"before-comments" ~buffer:"before";
+  key "before-comments" "ArrowDown";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowDown onto terminal comments chrome preserves the current editor"
+    (S.editing_uuid () = Some "before-comments"
+     && (editing_now ()).S.buffer = "before");
+  let sidebar_scope = "comments-sidebar" in
+  let unregister_sidebar =
+    S.register_block_source ~scope:sidebar_scope ~kind:S.Outliner (fun () -> blocks)
+  in
+  let stage_sidebar uuid buffer =
+    stage blocks ~uuid ~buffer;
+    S.set (fun st ->
+      { st with
+        S.editing = Some { (editing_now ()) with scope = sidebar_scope }
+      ; selection_scope = sidebar_scope
+      ; selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      })
+  in
+  stage_sidebar "before-comments" "before";
+  key "before-comments" "ArrowDown";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowDown skips sidebar comment replies as persisted editing destinations"
+    (S.editing_uuid () = Some "after-comments"
+     && (editing_now ()).S.scope = sidebar_scope);
+  stage_sidebar "after-comments" "after";
+  key "after-comments" "ArrowUp";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowUp skips sidebar comment replies as persisted editing destinations"
+    (S.editing_uuid () = Some "before-comments"
+     && (editing_now ()).S.scope = sidebar_scope);
+  reset_editor ();
+  let owner = object
+    method asset_target = "comments-area"
+    method changed _ = ()
+    method current = true
+    method dismiss = ()
+    method submit _ = ()
+  end in
+  A.enter_draft ~uuid:"comment-child" ~scope:sidebar_scope ~buffer:"A comment" ~owner;
+  let* () = settle h 40 in
+  check "explicit comment draft editing still activates on a sidebar reply"
+    (match S.editing () with
+     | Some editing ->
+         editing.S.uuid = "comment-child" && editing.S.scope = sidebar_scope
+         && (match editing.S.owner with
+             | S.Explicit_draft active -> active == owner
+             | S.Persisted -> false)
+     | None -> false);
+  unregister_sidebar ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_backspace_crosses_journal_boundary (h : host) =
   let* () = settle h 40 in
   let saved = h.snapshot () and previous_worker = !Runtime.worker in
@@ -3109,6 +3195,33 @@ let test_task_cycle (h : host) =
   check "The shortcut host rejects unavailable task values without writing"
     (!writes = [Some 31;Some 32;Some 33;None;Some 31]);
   Runtime.worker := Some worker;
+  Js.Promise.resolve ()
+
+let test_number_list_shortcut (h : host) =
+  reset_editor ();
+  stage_page h [Test_check.block "b1" "first"; Test_check.block "b2" "second"];
+  let toggle = (Cmdk_host.services ()).Cmdk_services.toggle_own_list in
+  let prop = W.kw "logseq.property/order-list-type" and number = W.String "number" in
+  let ids = W.List [W.Uuid "b1"; W.Uuid "b2"] in
+  let block numbered =
+    W.Map [W.kw "block", W.Map (if numbered then [prop, number] else [])] in
+  let run label states expected =
+    install_worker ~repo:h.repo { h with base_handler = (fun name args ->
+      if name = "thread-api/get-blocks" then W.List (List.map block states)
+      else h.base_handler name args) };
+    toggle ["b1"; "b2"];
+    let* () = h.wait_ms 0 in
+    let* () = settle h 40 in
+    check ("t n applies one selection-wide transaction: " ^ label)
+      (List.filter ((=) "thread-api/apply-outliner-ops") !calls = ["thread-api/apply-outliner-ops"]
+       && !ops = [expected]);
+    Js.Promise.resolve () in
+  let set = W.Array [W.kw "batch-set-property"; W.Array [ids; prop; number; W.Map []]] in
+  let* () = run "plain" [false; false] set in
+  let* () = run "mixed" [true; false] set in
+  let* () = run "numbered" [true; true]
+      (W.Array [W.kw "batch-remove-property"; W.Array [ids; prop]]) in
+  install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
 let test_code_conversion_focus (h : host) =
@@ -5297,6 +5410,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_continuous_delete_xfail h in
   let* () = test_backspace_merge_prev h in
   let* () = test_master_boundary_parity h in
+  let* () = test_comments_area_arrow_navigation h in
   let* () = test_backspace_crosses_journal_boundary h in
   let* () = test_cross_journal_move_keeps_descendants h in
   let* () = test_indent_outdent h in
@@ -5308,6 +5422,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_sidebar_escape_selection h in
   let* () = test_select_all_exit h in
   let* () = test_task_cycle h in
+  let* () = test_number_list_shortcut h in
   let* () = test_enter_edit_origin h in
   let* () = test_exit_after_navigation h in
   let* () = test_navigation_retires_dirty_editor h in

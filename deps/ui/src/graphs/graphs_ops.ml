@@ -88,12 +88,7 @@ let is_demo repo =
   || let lr = String.length repo and ls = String.length suffixed in
      lr > ls && String.sub repo (lr - ls) ls = suffixed
 
-let short_name repo =
-  let p = "logseq_db_" in
-  let lp = String.length p in
-  if String.length repo > lp && String.sub repo 0 lp = p then
-    String.sub repo lp (String.length repo - lp)
-  else repo
+let short_name = Runtime.short_graph_name
 
 let resolve_link ~uuid_of repos target =
   let normalize s = Js.String.toLowerCase (String.trim s) in

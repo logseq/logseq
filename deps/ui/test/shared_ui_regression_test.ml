@@ -1467,27 +1467,65 @@ let sidebar_history ~registry ~profile ~finish =
     |> Js.Promise.catch (fun _ -> check "Sidebar history workflow completes" false;
       cleanup ();Js.Promise.resolve ()))
 
-let preview_block_spacing ~registry ~profile =
+let preview_sections ~registry ~profile ~rows =
+  let uuid = "preview-containing-page" in
+  let key = Properties_area.page_key uuid in
   let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
   and previous_settings = !Settings_state.st and previous_popup = !Popups_state.active in
   Fun.protect ~finally:(fun () ->
     Editor_state.st:=previous_editor; Editor_state.field_sigs_opt:=previous_fields;
-    Settings_state.st:=previous_settings; Popups_state.active:=previous_popup) (fun () ->
-    let page = {(Test_check.page []) with Model.page_title="Containing page"} in
-    List.iter (fun (root_uuid,block_preview) ->
+    Settings_state.st:=previous_settings; Popups_state.active:=previous_popup;
+    Hashtbl.remove Properties_state.primed key) (fun () ->
+    let value_uuid = "00000000-0000-4000-8000-000000000036" in
+    let text_row = Wire.(Map [kw "property-id", kw "fixture/text";
+      kw "property", Map [kw "block/title", String "Text"; kw "logseq.property/type", kw "default"];
+      kw "value", Map [kw "block/uuid", Uuid value_uuid; kw "block/title", String "Note"]]) in
+    Properties_state.prime_area key {Properties_state.empty_area_data with rows=text_row::rows};
+    let page = {(Test_check.page []) with Model.page_title="Containing page"; page_uuid=Some uuid} in
+    List.iter (fun (page,block_preview) ->
+      let root_uuid = if block_preview then Some "preview-spacing-root" else Some uuid in
+      let captured = ref None in
       Editor_state.st:=None; Editor_state.field_sigs_opt:=None; Settings_state.st:=None;
       let session = S.mount ~registry ~profile ~initial:Model.initial
         ~reducer:(fun model () -> model) ~view:(fun _ _ _ -> Lui_elements.scoped (fun context ->
-          (Popups_view.pv_popover (Popups_state.make context.Lui_ui.ui_scheduler)
-            {Popups_state.pv_rect=(10.,10.,80.,20.);pv_content={pc_title="Containing page";
+          let st = Popups_state.make context.Lui_ui.ui_scheduler in
+          let pv = {Popups_state.pv_rect=(10.,10.,80.,20.);pv_content={pc_title="Containing page";
               pc_page=Some page;pc_root_uuid=root_uuid;pc_ref_counts=None;
               pc_blocks=[Test_check.block "preview-spacing-root" "Preview parent"
-                ~children:[Test_check.block "preview-spacing-child" "Preview child"]]}}))) () in
+                ~children:[Test_check.block "preview-spacing-child" "Preview child"]]}} in
+          captured := Some st;
+          Popups_state.set_pv st (Some pv);
+          Lui_elements.column [Properties_area.page_area ~scope:"main" page;
+                               Popups_view.pv_popover st pv])) () in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app)) (fun () ->
         let sections=List.find (fun n -> class_has n "page") (nodes session) in
         let title=List.find (fun n -> M.string_prop n "accessibility-identifier"
           =Some "page title") (nodes session) in
         let prop n key value = Hashtbl.find_opt n.M.props key=Some (P.IntValue value) in
+        let anchors = List.filter_map (fun n -> M.string_prop n "accessibility-identifier")
+            (nodes session) |> List.filter (fun id -> String.starts_with ~prefix:"property-node-" id
+              && String.ends_with ~suffix:"fixture/bottom-node" id) in
+        if page.page_is_tag || page.page_is_property then
+          check "Collapsed class and property pages show properties only in the preview"
+            (List.length anchors = 1 && Property_navigation.page "preview" <> None
+             && Property_navigation.page "main" = None)
+        else if block_preview then
+          check "Block previews omit containing page properties" (List.length anchors = 1)
+        else begin
+          check "Page and preview have distinct picker anchors"
+            (match anchors with [a;b] -> a <> b | _ -> false);
+          let st = Option.get !captured in
+          let submit scope =
+            let owner = Option.get (Property_navigation.page scope) in
+            match Property_navigation.stops owner with
+            | Property_navigation.Field {scope;uuid} :: _ when uuid = value_uuid ->
+                Editor_state.notify_edit_exit ~scope uuid
+            | _ -> check "Text property field is registered" false in
+          submit "preview";
+          check "Submitting preview text keeps the card open" ((Popups_state.get st).pv <> None);
+          submit "main";
+          check "Submitting the same text outside the preview closes it" ((Popups_state.get st).pv = None)
+        end;
         check "Page and block previews retain Master's section gap and page-inner bottom margin"
           (prop sections "gap" 32 && prop sections "margin-bottom" 64);
         check "Block preview breadcrumbs retain both my-2 margins without changing page titles"
@@ -1495,7 +1533,8 @@ let preview_block_spacing ~registry ~profile =
            && prop title "margin-bottom" (if block_preview then 8 else 0));
         check "Page preview titles retain Master's ls-block vertical padding, unlike breadcrumbs"
           (prop title "padding-vertical" (if block_preview then 0 else 2))))
-      [Some "preview-spacing-root",true;page.Model.page_uuid,false])
+      [page,true; page,false; {page with page_is_tag=true},false;
+       {page with page_is_property=true},false])
 
 let preview_block_editing ~registry ~profile ~finish =
   let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
@@ -1583,7 +1622,7 @@ let preview_block_editing ~registry ~profile ~finish =
        && Option.is_some (Editor_state.block_source "preview"));
     (match !captured with
      | Some st ->
-         Editor_state.notify_edit_exit uuid;
+         Editor_state.notify_edit_exit ~scope:"preview" uuid;
          check "Leaving a preview block editor keeps the hover preview open"
            ((Popups_state.get st).Popups_state.pv<>None);
          check "A non-Escape preview edit exit does not arm the Escape guard"
@@ -1594,7 +1633,7 @@ let preview_block_editing ~registry ~profile ~finish =
            ((Popups_state.get st).Popups_state.pv=None);
          Popups_state.set_pv st preview_before_close;
          Editor_actions.with_escape_edit_exit (fun () ->
-           Editor_state.notify_edit_exit uuid);
+           Editor_state.notify_edit_exit ~scope:"preview" uuid);
          Popups_view.handle_keydown st escape_event;
          check "A synchronous Escape edit exit keeps the preview open for that key"
            ((Popups_state.get st).Popups_state.pv<>None);
@@ -1604,7 +1643,7 @@ let preview_block_editing ~registry ~profile ~finish =
          Popups_state.set_pv st preview_before_close;
          Popups_state.suppress_preview_edit_exit uuid;
          Editor_actions.with_escape_edit_exit (fun () ->
-           Editor_state.notify_edit_exit uuid);
+           Editor_state.notify_edit_exit ~scope:"preview" uuid);
          Popups_view.handle_keydown st escape_event;
          check "A popup-first synchronous Escape edit exit leaves no stale guard"
            ((Popups_state.get st).Popups_state.pv=None)
@@ -2430,7 +2469,7 @@ let run_views ~registry ~profile ~finish =
   in
   with_outline many_text_property_rendering;
   with_outline property_panel_navigation;
-  preview_block_spacing ~registry ~profile;
+  preview_sections ~registry ~profile ~rows:(bottom_pills_rows ());
   zoom_breadcrumb_links ~registry ~profile;
   page_disclosure ~registry ~profile;
   tag_hover ~registry ~profile;
@@ -5828,6 +5867,8 @@ let run_views ~registry ~profile ~finish =
                 (List.find_map (fun n -> match M.string_prop n "text" with
                   | Some value when value=name -> Some value | _ -> None) (nodes picker) |> Option.value ~default:"");
               let menu = List.hd (menus ()) in
+              check "web picker can find the sibling select for keyboard focus"
+                (Option.is_some control.M.parent && menu.M.parent=control.M.parent);
               S.dismiss picker menu.M.id;
               check "type dismissal preserves the property workflow and control"
                 (menus ()=[] && List.exists (fun n -> n.M.id=control.M.id) (nodes picker));

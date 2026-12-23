@@ -88,6 +88,8 @@ val show_empty : show_empty_state ref
 val show_empty_enabled : String_set.elt -> bool
 val toggle_hidden :
   ?selected:String_set.elt list -> ?editing:String_set.elt -> unit -> unit
+val choice_display_version : Lui_ui.ui_context -> int -> int Signal.signal
+val refresh_choice_display : int -> unit
 val hidden_rows_signal : Lui_ui.ui_context -> int Signal.signal
 val hidden_row_visible : string -> bool
 val toggle_hidden_row : string -> unit

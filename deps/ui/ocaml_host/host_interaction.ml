@@ -109,7 +109,8 @@ let native_menu_position store menu ~rect_of ~window_scale =
 
 let native_menu_spec ?anchor store menu ~x ~y =
   let kind = Lui_store.kind store menu in
-  let ordinary_menu = kind = "context-menu" || kind = "dropdown-menu" in
+  let ordinary_menu = kind = "context-menu" ||
+    (kind = "dropdown-menu" && Lui_query.data_attr store menu "data-app-menu" <> Some "false") in
   let role_menu = kind = "popover" && Lui_query.data_attr store menu "data-app-menu" = Some "true" in
   let unsupported = ref false in
   (* Layout containers also admit Press events. Only a registered

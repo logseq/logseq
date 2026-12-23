@@ -1275,22 +1275,10 @@ let show_as_checkbox_item m : t =
  Lui_elements.scoped (fun context ->
   let checked = Signal.state context.Lui_ui.ui_scheduler false in
   let prop_id = D.entity_id_of (prop_entity m) in
-  let ref_id w =
-    match D.untag w with
-    | W.Int i -> Some i
-    | W.Map _ as e -> D.geti e "db/id"
-    | _ -> None
-  in
   ignore
     (let* owner = D.entity_by_uuid m.owner_uuid in
-     let ids =
-       match D.getf (D.untag owner) "logseq.property/checkbox-display-properties" with
-       | Some w -> List.filter_map ref_id (W.elems w)
-       | None -> []
-     in
      if Ui_effect.alive context.Lui_ui.ui_scope then
-       Runtime.signal_set checked
-         (match prop_id with Some id -> List.mem id ids | None -> false);
+       Runtime.signal_set checked (Option.exists (D.displays_checkbox owner) prop_id);
      Js.Promise.resolve ());
   let title =
     I18n.t
@@ -1312,6 +1300,7 @@ let show_as_checkbox_item m : t =
                       D.set_block_property ~block_uuid:m.owner_uuid ~ident ~value:(W.Int id) in
                     Outliner_ops.check_loader_result result;
                     if Ui_effect.alive context.ui_scope then Runtime.signal_set checked (not on);
+                    S.refresh_choice_display id;
                     S.refresh_all ();
                     Js.Promise.resolve ())
               | None -> ())

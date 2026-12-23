@@ -24,6 +24,13 @@ let model_signal () =
 
 let repo () = Option.value (model ()).Model.repo ~default:""
 
+let short_graph_name repo =
+  let prefix = "logseq_db_" in
+  let len = String.length prefix in
+  if String.length repo > len && String.starts_with ~prefix repo then
+    String.sub repo len (String.length repo - len)
+  else repo
+
 let route () = (model ()).Model.route
 
 (* mirrors of model fields for non-view consumers (sdk bridge, events) *)

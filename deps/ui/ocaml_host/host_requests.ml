@@ -96,6 +96,7 @@ type env = {
   set_ime_rect : Lui_scene.rect -> unit;
   focused_text_input : int -> unit;
   repaint : unit -> unit;
+  open_graph_link : string -> unit;
   toggle_native_performance : unit -> unit;
 }
 
@@ -2262,6 +2263,8 @@ let handle ?(keyboard_focus = false) (envelope : string) =
                  browser. *)
               open_native_window Sys.executable_name ["--initial-hash"; url]
             end
+            else if String.starts_with ~prefix:"logseq://graph/" url then
+              e.open_graph_link url
             else ignore (Lui_shell.open_url url)
           | "ui-state" ->
             let state = J.from_string payload in
@@ -2313,6 +2316,7 @@ let handle ?(keyboard_focus = false) (envelope : string) =
                     ["--initial-hash"; hash; "--pdf-open"; uuid]
                     @ optional "--pdf-dbid" (jstr_opt "dbid" j)
                     @ optional "--pdf-page" (jstr_opt "page" j)
+                    @ optional "--pdf-highlight" (jstr_opt "highlight" j)
                     @ optional "--pdf-external-url" (jstr_opt "external_url" j)
                     @ optional "--pdf-path" (jstr_opt "path" j)
                   in

@@ -172,8 +172,8 @@ val close_property_editor : (unit -> unit) ref
 val commit_route_draft : (unit -> unit Js.Promise.t) ref
 val on_window_close :
   scope:Signal.scope -> (unit -> unit Js.Promise.t) -> unit
-val on_edit_exit : (string -> unit) -> unit
-val notify_edit_exit : string -> unit
+val on_edit_exit : (scope:string -> string -> unit) -> unit
+val notify_edit_exit : scope:string -> string -> unit
 val caret_changed : (string -> unit) ref
 val premeasured_model : Edit_model.t option ref
 val scroll_key_into_view : (string -> unit) ref

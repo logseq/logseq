@@ -1135,7 +1135,8 @@ let page_state context (page : Model.page) =
     ~fetch:(page_fetch ~uuid ~is_tag:page.page_is_tag ~db_id:page.page_db_id)
 
 let page_ctx ~scope (p : Model.page) key uuid : V.ctx =
-  { owner_key = key
+  (* Share the page data, but not picker anchors or editor identities. *)
+  { owner_key = (if scope = "preview" then scope ^ ":" ^ key else key)
   ; navigation_owner = Property_navigation.owner ~scope ~container:uuid
   ; block_uuid = uuid
   ; block_id = p.Model.page_db_id
@@ -1162,7 +1163,9 @@ let page_area ~scope (p : Model.page) : t =
          (fun (collapse : Editor_state.collapse_view) ->
           reactive (fun (d : S.area_data) ->
             let title_collapsed =
-              not (Editor_state.String_set.mem uuid collapse.cv_expanded)
+              (* Preview titles have no disclosure control. *)
+              scope <> "preview"
+              && not (Editor_state.String_set.mem uuid collapse.cv_expanded)
               && (Editor_state.String_set.mem uuid collapse.cv_collapsed
                   || p.Model.page_is_tag || p.Model.page_is_property)
             in
