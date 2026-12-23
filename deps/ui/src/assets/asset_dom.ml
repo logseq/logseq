@@ -231,7 +231,7 @@ let asset_block_map ~block_id ~title ~ext ~size ~checksum =
 (* one file -> block map option; writes the pfs file on the way. idx=0
    reuses the editing block's uuid when its content is empty
    (cljs empty-target?) *)
-let asset_of_file ~upload ~idx f =
+let asset_of_file ~upload ~idx ~collected f =
   Editor_actions.check_asset_upload upload;
   let name = B.file_name f in
   let ext = ext_of_name name in
@@ -246,7 +246,11 @@ let asset_of_file ~upload ~idx f =
     let u8 = Js.Typed_array.Uint8Array.fromBuffer buf () in
     let* checksum = A.sha256_hex u8 in
     Editor_actions.check_asset_upload upload;
-    find_by_checksum ~upload checksum (function
+    if Option.is_some upload.upload_property &&
+       List.exists (fun block -> W.map_get_string block "logseq.property.asset/checksum"
+                                 = Some checksum) collected then
+      Js.Promise.resolve None
+    else find_by_checksum ~upload checksum (function
       | Some (uuid, _) when Option.is_some upload.upload_property ->
           Js.Promise.resolve (Some (W.Uuid uuid))
       | Some (uuid, t) ->
@@ -284,7 +288,7 @@ let collect_files upload files =
   let rec go i acc =
     if i >= Array.length files then Js.Promise.resolve (List.rev acc)
     else
-      let* v = asset_of_file ~upload ~idx:i files.(i) in
+      let* v = asset_of_file ~upload ~idx:i ~collected:acc files.(i) in
       match v with Some b -> go (i + 1) (b :: acc)
     | None -> go (i + 1) acc
   in
