@@ -1899,6 +1899,115 @@ let test_comments_area_arrow_navigation (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_draft_selection_restoration (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "first"; Test_check.block "b2" "second" ];
+  install_worker ~repo:h.repo h;
+  let make_owner () = object
+    method asset_target = "comments-area"
+    method changed _ = ()
+    method current = true
+    method dismiss = ()
+    method submit _ = ()
+  end in
+  let select uuids =
+    S.set (fun st ->
+      { st with
+        S.editing = None
+      ; selected = S.String_set.of_list uuids
+      ; selection_scope = "main"
+      ; selected_footer = None
+      ; anchor = List.nth_opt uuids 0
+      ; action_bar = true
+      })
+  in
+  let clear_selection () =
+    S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; selected_footer = None
+      ; anchor = None
+      ; action_bar = false
+      })
+  in
+  let activate uuid =
+    let owner = make_owner () in
+    A.enter_draft ~uuid ~scope:"main" ~buffer:"draft" ~owner;
+    let* () = h.wait_ms 25 in
+    Js.Promise.resolve owner
+  in
+  let dismiss_active () =
+    match S.editing () with
+    | Some editing -> A.dismiss_draft editing
+    | None -> check "draft activation produced an editing session" false
+  in
+  let selected_is uuids =
+    S.String_set.equal (S.selected ()) (S.String_set.of_list uuids)
+  in
+
+  select [ "b1"; "b2" ];
+  let* _owner = activate "comment-restore-basic" in
+  check "comment draft activation temporarily replaces block selection"
+    (not (S.selection_active ()));
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "dismissing a comment draft restores the prior block selection"
+    (S.editing () = None && selected_is [ "b1"; "b2" ]
+     && (S.selection_state ()).S.anchor = Some "b1"
+     && (S.selection_state ()).S.action_bar);
+
+  clear_selection ();
+  select [ "b1" ];
+  let* _owner = activate "comment-restore-superseded-selection" in
+  S.set (fun st ->
+    { st with
+      S.selected = S.String_set.singleton "b2"
+    ; anchor = Some "b2"
+    ; action_bar = true
+    });
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a replacement block selection supersedes comment draft restoration"
+    (selected_is [ "b2" ] && (S.selection_state ()).S.anchor = Some "b2");
+
+  clear_selection ();
+  select [ "b1" ];
+  let* _owner = activate "comment-restore-superseded-editing" in
+  dismiss_active ();
+  S.set (fun st ->
+    { st with
+      S.editing =
+        Some (S.mk_editing ~uuid:"b2" ~buffer:"second" ~scope:"main" ~base:"second" ())
+    });
+  let* () = h.wait_ms 25 in
+  check "a replacement editing session supersedes comment draft restoration"
+    ((match S.editing () with Some editing -> editing.S.uuid = "b2" | None -> false)
+     && not (S.selection_active ()));
+
+  reset_editor ();
+  clear_selection ();
+  select [ "b1" ];
+  let* _owner = activate "comment-restore-superseded-structure" in
+  dismiss_active ();
+  hold_structure_input ();
+  let* () = h.wait_ms 25 in
+  check "a pending replacement structure supersedes comment draft restoration"
+    (not (S.selection_active ()));
+  release_structure_input ();
+
+  clear_selection ();
+  select [ "b1" ];
+  let* _owner = activate "comment-restore-navigated" in
+  Runtime.send (Action.Navigate_to Model.All_graphs);
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "navigating away supersedes comment draft selection restoration"
+    (not (S.selection_active ()));
+  stage_page h [ Test_check.block "b1" "first"; Test_check.block "b2" "second" ];
+  reset_editor ();
+  clear_selection ();
+  Js.Promise.resolve ()
+
 let test_backspace_crosses_journal_boundary (h : host) =
   let* () = settle h 40 in
   let saved = h.snapshot () and previous_worker = !Runtime.worker in
@@ -5678,6 +5787,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_backspace_merge_prev h in
   let* () = test_master_boundary_parity h in
   let* () = test_comments_area_arrow_navigation h in
+  let* () = test_draft_selection_restoration h in
   let* () = test_backspace_crosses_journal_boundary h in
   let* () = test_cross_journal_move_keeps_descendants h in
   let* () = test_indent_outdent h in

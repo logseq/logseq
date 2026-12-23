@@ -432,6 +432,49 @@ let arm_focus ?(schedule = true) request =
 
 let request_focus uuid caret = arm_focus (make_focus_request uuid caret)
 
+let restore_selection_snapshot (snapshot : S.selection_snapshot) =
+  S.set (fun st ->
+      { st with
+        S.selected = snapshot.S.snapshot_selected
+      ; selection_scope = snapshot.S.snapshot_scope
+      ; selected_footer = snapshot.S.snapshot_footer
+      ; anchor = snapshot.S.snapshot_anchor
+      ; action_bar = snapshot.S.snapshot_action_bar
+      })
+
+(* Explicit drafts are inline editing sessions rather than dialog layers,
+   but they use the same logical selection snapshot. Restoration waits one
+   turn so a dismissal can first finish closing its composer or installing
+   the replacement editor used by the empty-comment Enter flow. *)
+let schedule_draft_selection_restore (editing : S.editing) =
+  match editing.S.owner, editing.S.selection_return with
+  | S.Explicit_draft _, Some return ->
+      let structure_at_dismiss = !S.structure_owner in
+      Ui_services.timers_later ~ms:0 (fun () ->
+          let repo, route = return.S.draft_context in
+          let context_current =
+            Runtime.repo () = repo && Runtime.route () = route
+          in
+          (* The submit operation may still own the structure gate when it
+             dismisses its draft; only a newer operation or queued input is
+             a replacement editing context. *)
+          let replacement_structure =
+            match structure_at_dismiss, !S.structure_owner with
+            | None, Some _ -> true
+            | Some before, Some now ->
+                not (before.S.structure_token == now.S.structure_token)
+            | _ -> false
+          in
+          let superseded =
+            Option.is_some (S.editing ())
+            || S.selection_active ()
+            || replacement_structure
+            || not (Queue.is_empty S.pending_edit_actions)
+          in
+          if context_current && not superseded then
+            restore_selection_snapshot return.S.draft_snapshot)
+  | _ -> ()
+
 let dismiss_draft ?(notify = true) (editing : S.editing) =
   match editing.S.owner, S.editing () with
   | S.Explicit_draft owner, Some live when live.S.epoch == editing.S.epoch ->
@@ -442,7 +485,8 @@ let dismiss_draft ?(notify = true) (editing : S.editing) =
       S.history_input_before := None;
       S.set (fun st -> {st with S.editing = None});
       S.notify_edit_exit ~scope:editing.scope editing.S.uuid;
-      if notify then owner#dismiss
+      if notify then owner#dismiss;
+      schedule_draft_selection_restore editing
   | _ -> ()
 
 let submit_draft uuid =
@@ -874,16 +918,6 @@ let restore_editing_session (e : S.editing) =
       focus_or_enter_edit ~submit_on_enter:e.S.submit_on_enter ~scope:e.S.scope
         e.S.uuid caret
 
-let restore_selection_snapshot (snapshot : S.selection_snapshot) =
-  S.set (fun st ->
-      { st with
-        S.selected = snapshot.S.snapshot_selected
-      ; selection_scope = snapshot.S.snapshot_scope
-      ; selected_footer = snapshot.S.snapshot_footer
-      ; anchor = snapshot.S.snapshot_anchor
-      ; action_bar = snapshot.S.snapshot_action_bar
-      })
-
 let () = Dialogs_state.set_editing_restore_hook restore_editing_session
 let () = Dialogs_state.set_selection_restore_hook restore_selection_snapshot
 
@@ -1185,13 +1219,19 @@ let after_pending_input ?(dismiss_drafts = true) commit =
 let enter_draft ~uuid ~scope ~buffer ~(owner : S.draft_owner) =
   if not (Ui_services.env_publishing ()) && owner#current then begin
     let context = Runtime.repo (), Runtime.route () in
+    let selection_return =
+      match S.selection_snapshot () with
+      | None -> None
+      | Some snapshot ->
+          Some { S.draft_snapshot = snapshot; draft_context = context }
+    in
     let install () =
       if context = (Runtime.repo (), Runtime.route ()) && owner#current then begin
         !(S.close_property_editor) ();
         S.history_input_before := None;
         let caret = String.length buffer in
         let editing = S.mk_editing ~caret ~owner:(S.Explicit_draft owner)
-            ~uuid ~scope ~buffer ~base:buffer () in
+            ~selection_return ~uuid ~scope ~buffer ~base:buffer () in
         S.set (fun st -> {st with S.editing = Some editing;
           selection_scope = scope; selected = S.String_set.empty;
           anchor = None; action_bar = false});

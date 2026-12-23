@@ -44,6 +44,23 @@ type drag_preview =
 
 let drag_owner ~scope uuid : drag_owner = { uuid; scope }
 
+(* Logical block selection is orthogonal to DOM focus: a selected outliner
+   normally leaves document.activeElement on <body>. Overlays and explicit
+   drafts snapshot this complete selection context so their editor can
+   temporarily replace it without losing the user's keyboard anchor. *)
+type selection_snapshot =
+  { snapshot_selected : String_set.t
+  ; snapshot_scope : string
+  ; snapshot_footer : string option
+  ; snapshot_anchor : string option
+  ; snapshot_action_bar : bool
+  }
+
+type draft_selection_return =
+  { draft_snapshot : selection_snapshot
+  ; draft_context : string * Model.route
+  }
+
 type editing =
   { uuid : string; buffer : string; scope : string; base : string
   ; model : Edit_model.t
@@ -53,6 +70,7 @@ type editing =
          supply the activation needed to recreate their editor source at a
          requested caret after the session has been committed *)
   ; owner : editing_owner
+  ; selection_return : draft_selection_return option
   ; epoch : int ref
       (* identity for one edit session: shared through {e with} rebuilds,
          fresh per mk_editing — lets queued input shadows tell "already
@@ -60,13 +78,14 @@ type editing =
   }
 
 let mk_editing ?(caret = 0) ?(submit_on_enter = false) ?reopen ?(owner = Persisted)
-    ~uuid ~buffer ~scope ~base () =
+    ?(selection_return = None) ~uuid ~buffer ~scope ~base () =
   Editor_sink.invalidate uuid;
   let model =
     Edit_model.select (Edit_model.create ~units:edit_units buffer)
       ~anchor:caret ~focus:caret
   in
-  { uuid; buffer; scope; base; model; submit_on_enter; reopen; owner; epoch = ref 0 }
+  { uuid; buffer; scope; base; model; submit_on_enter; reopen; owner; selection_return
+  ; epoch = ref 0 }
 
 let is_draft e = match e.owner with Explicit_draft _ -> true | Persisted -> false
 
@@ -127,18 +146,6 @@ let initial =
   ; expanded_ui = String_set.empty
   ; inv_tick = 0
   ; drag = None
-  }
-
-(* Logical block selection is orthogonal to DOM focus: a selected outliner
-   normally leaves document.activeElement on <body>. Dialogs snapshot this
-   complete selection context so an overlay-owned editor can temporarily
-   replace it without losing the user's keyboard anchor. *)
-type selection_snapshot =
-  { snapshot_selected : String_set.t
-  ; snapshot_scope : string
-  ; snapshot_footer : string option
-  ; snapshot_anchor : string option
-  ; snapshot_action_bar : bool
   }
 
 include State_cell.Make (struct
