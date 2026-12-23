@@ -2141,6 +2141,9 @@ let asset_picker ~block_uuids ~ident ~many ~close ~refresh =
     let current () = repo = Runtime.repo () && route = Runtime.route () in
     let alive () = current () && Ui_effect.alive context.ui_scope in
     let items = Signal.state sched `Loading and selected = Signal.state sched [] in
+    let query = Signal.state sched "" in
+    let saving = Signal.state sched false in
+    let set_saving busy = if alive () then Runtime.signal_set saving busy in
     let mixed = Signal.state sched [] in
     let key id = "entity-" ^ string_of_int id in
     let read_selection () =
@@ -2202,7 +2205,9 @@ let asset_picker ~block_uuids ~ident ~many ~close ~refresh =
       if not (current ()) || Array.length ops = 0 then Js.Promise.resolve () else
       let* () = Outliner_ops.apply (Array.to_list ops) in
       finish ();
-      if many && alive () then load ();
+      if many && alive () then (
+        Runtime.signal_set query "";
+        load ());
       Js.Promise.resolve ()
     in
     let upload _ =
@@ -2213,7 +2218,7 @@ let asset_picker ~block_uuids ~ident ~many ~close ~refresh =
             { Editor_actions.upload_repo = repo; upload_route = route;
               upload_target = Option.get (D.entity_uuid_of page);
               upload_edit = None; upload_sibling = false; upload_empty = false;
-              upload_confirmed = false; upload_property = Some select_uploaded };
+              upload_confirmed = false; upload_property = Some (select_uploaded, set_saving) };
         Js.Promise.resolve ())
         |> Js.Promise.catch (fun error ->
           Ui_services.log_error ("Could not open asset upload", error);
@@ -2225,11 +2230,14 @@ let asset_picker ~block_uuids ~ident ~many ~close ~refresh =
     let height = min 480 (int_of_float (Ui_services.dom_viewport_height ()) - 96) in
     let columns = max 1 ((width - 16) / 148) in
     let size = (width - 16) / columns - 8 in
-    Ui_components.with_props [Ui_components.Prop.overflow `auto]
-      (column ~width ~max_height:height ~padding:12 ~gap:8
-        [row ~main:`end_ [Ui_components.button ~variant:`outline ~size:`sm ~gap:4
-           ~autofocus:true ~icon:(`app "upload") ~text:(I18n.t "asset/add-assets") ~on_press:upload []];
-         reactive (fun items selected mixed ->
+    column ~width ~max_height:height ~padding:12 ~gap:8
+        [row ~cross:`center ~gap:8
+          [Ui_components.text_field ~grow:1. ~placeholder:(I18n.t "asset/picker-search")
+             ~text:(reactive Fun.id (Signal.value query))
+             ~on_input:(Runtime.signal_set query) [];
+           Ui_components.button ~variant:`outline ~size:`sm ~gap:4
+           ~disabled:(reactive Fun.id (Signal.value saving)) ~autofocus:true ~icon:(`app "upload") ~text:(I18n.t "asset/add-assets") ~on_press:upload []];
+         reactive (fun items selected mixed query ->
            match items with
            | `Failed -> Ui_components.button ~variant:`outline ~text:(I18n.t "ui/retry") ~on_press:(fun _ -> load ()) []
            | `Loading -> text ~value:(I18n.t "ui/loading") []
@@ -2239,14 +2247,20 @@ let asset_picker ~block_uuids ~ident ~many ~close ~refresh =
                 text ~font_size:"0.875rem" ~foreground:"hsl(var(--muted-foreground))"
                   ~value:(I18n.t "asset/picker-empty-hint") []]
            | `Ready items ->
+             let term = String.lowercase_ascii (String.trim query) in
+             let items = if term = "" then items else
+               List.filter (fun (_, asset) ->
+                 contains_substring (String.lowercase_ascii (D.ref_title asset)) term) items in
+             if items = [] then text ~value:(I18n.t "search/no-result") [] else
              let checked (id, _) = List.mem (key id) selected in
              let first, rest = List.partition checked items in
-             row ~flex_wrap:`wrap ~gap:8
+             Ui_components.with_props [Ui_components.Prop.overflow `auto]
+               (row ~max_height:(max 1 (height - 68)) ~flex_wrap:`wrap ~gap:8
                (List.map (fun ((id, _) as item) ->
                  asset_tile ~size ~checked:(checked item) ~partial:(List.mem (key id) mixed)
-                   ~pick item) (first @ rest)))
+                   ~pick item) (first @ rest))))
            (Signal.value items)
-           (Signal.value selected) (Signal.value mixed)]))
+           (Signal.value selected) (Signal.value mixed) (Signal.value query)])
 
 (* node/page/class/asset: ref chips + picker button *)
 let node_view ~positioned ?(register_control = true) ?(surface = `Default) ?(bottom_pill = false)

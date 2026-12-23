@@ -311,7 +311,8 @@ let upload_files ?upload ?drop_target (files : Js.Json.t array) =
           Ui_services.log_error ("Asset upload failed", error);
           if Editor_actions.asset_upload_current upload then
             Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
-          Js.Promise.resolve ()))
+          Js.Promise.resolve ())
+        |> Editor_actions.track_asset_upload upload)
   | _ -> ()
 
 (* cljs image-uploader hid an <input type=file> per editor; here the

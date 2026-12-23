@@ -4808,13 +4808,22 @@ type asset_upload =
   ; upload_sibling : bool
   ; upload_empty : bool
   ; upload_confirmed : bool
-  ; upload_property : (string list -> unit Js.Promise.t) option
+  ; upload_property : ((string list -> unit Js.Promise.t) * (bool -> unit)) option
   }
 
 let active_asset_clauses =
   "[?b :block/tags ?t] [?t :db/ident :logseq.class/Asset] \
    (not [?b :logseq.property/deleted-at]) \
    (not-join [?b] [?b :block/page ?page] [?page :logseq.property/deleted-at])"
+
+let track_asset_upload upload promise =
+  match upload.upload_property with
+  | None -> promise
+  | Some (_, saving) ->
+      saving true;
+      Js.Promise.then_ (fun () ->
+        saving false;
+        Js.Promise.resolve ()) promise
 
 let asset_checksum_query upload =
   let filter = if Option.is_some upload.upload_property then active_asset_clauses else "" in
@@ -4897,7 +4906,7 @@ let rec with_asset_upload_save upload commit =
    It never consumes the active editor or replaces an empty outline block. *)
 let commit_uploaded_assets upload blocks =
   match upload.upload_property with
-  | Some select ->
+  | Some (select, _) ->
       check_asset_upload upload;
       let fresh = List.filter (function Wire.Uuid _ -> false | _ -> true) blocks in
       let* () = match fresh with

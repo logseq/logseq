@@ -304,6 +304,7 @@ let upload_sources ?upload sources =
           Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
         Js.Promise.resolve ())
       imported
+    |> Editor_actions.track_asset_upload upload
     |> ignore
   | _ -> ()
 
