@@ -4684,6 +4684,39 @@ let test_native_drag_embed_top_pending_release_uses_preview (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_native_drag_embed_top_pending_ignores_other_row_preview (h : host) =
+  let* () = settle h 40 in
+  let embed, displayed, embedded_scope =
+    embed_projection "other-row-embed-host" "other-row-embed-target" "embedded target" in
+  stage_page h [ Test_check.block "other-row-first" "first";
+                 Test_check.block "other-row-previous" "previous"; embed;
+                 Test_check.block "other-row-source" "source" ];
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let unregister = S.register_block_source ~scope:embedded_scope ~kind:S.Outliner
+      (fun () -> [displayed]) in
+  install_worker ~repo:h.repo h;
+  A.select_single_in ~scope:"main" "other-row-source";
+  Editor_keys.arm_drag (native_drag_event ~scope:"main" ~uuid:"other-row-source"
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
+  Editor_keys.on_native_pointermove (native_drag_event ~scope:"main" ~uuid:"other-row-previous"
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:20. ~y:20.);
+  check "ordinary row preview starts at the same insertion point"
+    (match S.drag () with
+     | Some { S.target = Some (owner, Block_drag.Sibling); _ } ->
+         owner.S.scope = "main" && owner.S.uuid = "other-row-previous"
+     | _ -> false);
+  Editor_keys.on_native_pointermove (native_drag_event ~scope:embedded_scope ~uuid:"other-row-embed-target"
+    ~content_left:0. ~pending:(ref true) ~buttons:1 ~x:20. ~y:6.);
+  check "pending measurement cannot reuse another row's coincident preview"
+    (match S.drag () with
+     | Some drag -> drag.S.target = None
+     | None -> false);
+  unregister ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_native_drag_embed_top_journal_day_boundary (h : host) =
   let* () = settle h 40 in
   let saved = h.snapshot () and previous_worker = !Runtime.worker in
@@ -5627,6 +5660,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_native_drag_scoped_drop h in
   let* () = test_native_drag_embed_top_drops_before_host h in
   let* () = test_native_drag_embed_top_pending_release_uses_preview h in
+  let* () = test_native_drag_embed_top_pending_ignores_other_row_preview h in
   let* () = test_native_drag_embed_top_journal_day_boundary h in
   let* () = test_native_drag_embed_top_alt_targets_structural_host h in
   let* () = test_drag_selection_state h in
