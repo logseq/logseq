@@ -2444,6 +2444,11 @@ let () =
     end
   in
   let window_thumb = ref None in
+  let hovered_scrollbar = ref None in
+  let expanded_width = 2. *. Lui_theme.scrollbar_width in
+  let scrollbar_gutter axis =
+    let width = if Sys.win32 && axis = Ui.Y then expanded_width else Lui_theme.scrollbar_width in
+    (width +. Lui_theme.scrollbar_margin) *. !scale_cell in
   let window_thumb_offset store id =
     match !window_thumb with
     | Some (list, scroll, offset) when id = scroll
@@ -2461,7 +2466,7 @@ let () =
       let width = (engine_rect id).Lui_scene.w in
       Some (Ui.X, cap, Lui_paint.{ sm_offset = Ui.scroll_offset_x ui id /. cap;
                                   sm_extent = width /. (width +. cap) })
-    else if painting && not (Ui.scrollbar_visible ui id ||
+    else if painting && not (!hovered_scrollbar = Some id || Ui.scrollbar_visible ui id ||
         (Lui_store.find_identifier store "main-content-container" = Some id
          && Lui_store.find_identifier store "all-pages-window" <> None)) then None
     else
@@ -2513,6 +2518,8 @@ let () =
         state_of = interaction_state;
         scroll_of = (fun id ->
           Option.map (fun (_, _, metrics) -> metrics) (scrollbar_metrics ~painting:true id));
+        scrollbar_width = (fun id ->
+          if !hovered_scrollbar = Some id then expanded_width else Lui_theme.scrollbar_width);
         text_flow = Text_engine.text_flow text_engine;
         text_flow_ops =
           (fun ctx id r fg ->
@@ -3495,16 +3502,23 @@ let () =
         else Some { axis; cap; pos; edge; thumb; travel; start = travel *. metrics.sm_offset }
   in
   let scrollbar_hit x y =
-    let gutter = (Lui_theme.scrollbar_width +. Lui_theme.scrollbar_margin) *. !scale_cell in
     hit_path ~spatial:(spatial_index ()) store rects ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)
     |> List.find_map (fun scroll ->
       if not (Ui.scrollable store scroll) then None
       else match scrollbar_track scroll x y with
-      | Some { pos; edge; thumb; travel; start; _ }
-        when edge >= 0. && edge <= gutter && pos >= 0. && pos <= travel +. thumb ->
+      | Some { axis; pos; edge; thumb; travel; start; _ }
+        when edge >= 0. && edge <= scrollbar_gutter axis && pos >= 0. && pos <= travel +. thumb ->
           let grab = if pos >= start && pos <= start +. thumb then pos -. start else thumb /. 2. in
-          Some (scroll, grab)
+          Some (scroll, axis, grab)
       | _ -> None)
+  in
+  let set_hovered_scrollbar next =
+    if next <> !hovered_scrollbar then begin
+      let repaint id = if Lui_store.mem store id then repaint_node id in
+      Option.iter repaint !hovered_scrollbar;
+      hovered_scrollbar := next;
+      Option.iter repaint next
+    end
   in
   let scrollbar_apply scroll grab x y =
     match scrollbar_track scroll x y with
@@ -3549,7 +3563,7 @@ let () =
     | Input.Button_down (x, y, Input.Left, _, _) ->
         (match scrollbar_hit x y with
          | None -> None
-         | Some (scroll, grab) ->
+         | Some (scroll, _, grab) ->
              scrollbar_drag := Some (scroll, grab);
              Some (scrollbar_apply scroll grab x y))
     | _ -> None
@@ -5516,10 +5530,7 @@ let () =
   let edge_scroll_in_gutter x scroll =
     let scale = !scale_cell in
     let r = shifted_rect scroll in
-    let gutter =
-      (Lui_theme.scrollbar_width +. Lui_theme.scrollbar_margin) *. scale
-    in
-    x *. scale >= r.Lui_scene.x +. r.Lui_scene.w -. gutter
+    x *. scale >= r.Lui_scene.x +. r.Lui_scene.w -. scrollbar_gutter Ui.Y
   in
   let edge_scroll_speed_at x y scroll =
     let scale = !scale_cell in
@@ -5760,8 +5771,7 @@ let () =
       | Input.Button_down (x, y, Input.Left, _, _) when cap > 0. && on_scroll x y ->
           let r, thumb = track () in
           let x = x *. !scale_cell and dy = y *. !scale_cell -. r.y in
-          let gutter = (Lui_theme.scrollbar_width +. Lui_theme.scrollbar_margin) *. !scale_cell in
-          if x < r.x +. r.w -. gutter then false
+          if x < r.x +. r.w -. scrollbar_gutter Ui.Y then false
           else begin
             let top = (r.h -. thumb) *. min cap (window_thumb_offset store scroll) /. cap in
             let grab = if dy >= top && dy <= top +. thumb then dy -. top else thumb /. 2. in
@@ -5820,6 +5830,14 @@ let () =
   let vertical_wheel = ref false in
   let fast_journals = ref false in
   let handle_input ?key_name input =
+    (if Sys.win32 then match input with
+     | Input.Move _ when !scrollbar_drag <> None || !window_drag <> None -> ()
+     | Input.Move (x, y) | Input.Button_down (x, y, Input.Left, _, _)
+     | Input.Button_up (x, y, Input.Left, _) ->
+         set_hovered_scrollbar (match scrollbar_hit x y with
+           | Some (scroll, Ui.Y, _) -> Some scroll
+           | _ -> None)
+     | _ -> ());
     (match input with
      | Input.Button_down (x, y, Input.Left, _, _) when !read_selection <> None ->
          if not (in_block_context_menu (dom_hit ~x ~y ())) then clear_read_selection ()
@@ -6199,6 +6217,8 @@ let () =
            Native_embed.enqueue_system_appearance (sdl_prefers_dark ())
          | Sdl.Event.Window ((Focus_lost | Hidden | Minimized), _, _)
            when event.window_id = Sdl.get_window_id !win ->
+           scrollbar_drag := None;
+           set_hovered_scrollbar None;
            if Host_media.cancel_pointer store then begin
              Lui_host.invalidate_paint host;
              host_req_repaint := true
@@ -6225,6 +6245,11 @@ let () =
            Logseq_codemirror.sync_window_focus ()
          | _ -> ());
         (match event.kind with
+         | Sdl.Event.Window (Other_window kind, _, _)
+           when Sys.win32 && event.window_id = Sdl.get_window_id !win
+             && kind = Sdl3.Sdl.event_window_mouse_leave
+             && !scrollbar_drag = None && !window_drag = None ->
+           set_hovered_scrollbar None
          | Sdl.Event.Window (Exposed, _, _)
            when wayland && event.window_id = Sdl.get_window_id !win ->
            host_req_repaint := true

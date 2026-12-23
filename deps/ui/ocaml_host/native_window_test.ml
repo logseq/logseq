@@ -10,6 +10,7 @@ external menu_key_action : int -> string -> int -> string -> int -> unit
   = "logseq_native_test_menu_key_action"
 external titlebar_press : int -> float -> float -> bool * bool
   = "logseq_native_test_titlebar_press"
+external client_hit : int -> int -> int -> bool = "logseq_native_test_client_hit"
 external control_gesture : int -> float -> float -> bool * bool
   = "logseq_native_test_control_gesture"
 external titlebar_click : int -> bool * bool * bool = "logseq_native_test_titlebar_click"
@@ -677,8 +678,16 @@ let () =
   let sdl_ok = function Ok x -> x | Error (`Msg message) -> failwith message in
   sdl_ok (Lui_sdl3.init Lui_sdl3.Init.video);
   let window = sdl_ok (Lui_sdl3.create_window "Native window regression"
-      ~w:400 ~h:300 Lui_sdl3.Window.hidden) in
+      ~w:400 ~h:300 Lui_sdl3.Window.(hidden + resizable)) in
   Native_window.set_drag_regions (Lui_sdl3.get_window_id window) regions;
+  if Sys.win32 then begin
+    let id = Lui_sdl3.get_window_id window in
+    let width, height = Lui_sdl3.get_window_size window in
+    check "The Windows resize frame must not consume the scrollbar"
+      (client_hit id (width - 5) 100 && client_hit id (width - 1) 100
+       && client_hit id 100 (height - 1));
+    check "Titlebar space must still drag the window" (not (client_hit id 200 20))
+  end;
   if Host_platform.is_macos then begin
     List.iter (fun (x,y,expected) ->
       let draggable, background = titlebar_press (Lui_sdl3.get_window_id window) x y in

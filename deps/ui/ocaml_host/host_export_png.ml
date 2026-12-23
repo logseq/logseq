@@ -359,6 +359,7 @@ let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface o
                       (not (Hashtbl.mem target_nodes id))
                       && not (Hashtbl.mem target_ancestors id))
                 ; scroll_of = (fun _ -> None)
+                ; scrollbar_width = default_hooks.scrollbar_width
                 ; mounted_children = (fun _ -> None)
                 ; text_ops =
                     (fun id r fg s ->
