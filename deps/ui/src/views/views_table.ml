@@ -2301,6 +2301,11 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
   let add_property =
     if Ui_services.env_publishing () then None else show_add_property inst
   in
+  let add_property_width = if Option.is_some add_property then 160 else 0 in
+  let header_min_width s =
+    List.fold_left (fun width c -> width + column_layout_min_width inst s c)
+      add_property_width cols
+  in
   let free_row =
     let items =
       List.map (cell_item free) free
@@ -2331,7 +2336,7 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
                  (row ~cross:`center ~style_class:"ls-table-header-cell"
                     [ add_property_button ])
              in
-             [ box ~grow:1. ~min_width:160
+             [ box ~grow:1. ~min_width:add_property_width
                  ~accessibility_identifier:"add property" [ header_cell ] ]
          | None -> [])
       @ [ dnd_described "1"; dnd_live "1" ]
@@ -2345,6 +2350,7 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
     ; Ui_components.Prop.z_index 11
     ; Ui_components.Prop.shadow
         "inset 0 1px 0 hsl(var(--border)), inset 0 -1px 0 hsl(var(--border))" ]
+  (Ui_parts.int_prop L.MinWidth ~value:(reactive header_min_width (sig_of inst))
   (row ~style_class:"ls-table-header" ~cross:`center ~height:34
     ~container_relative_frame:`horizontal
     ~background:
@@ -2357,7 +2363,7 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
        ; free_row
        (* Keep actions ahead of the body in focus order. They scroll with
           the header so narrow panes can reach its trailing actions. *)
-       ; action_bar ~header_inset:selection_width inst ])))
+       ; action_bar ~header_inset:selection_width inst ]))))
 
 (* footer add-new-row (cljs: property-objects always; class-objects for
    non-private classes; all-pages/query never) *)
