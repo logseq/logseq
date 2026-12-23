@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "Pagina verwijderd {1}"
  :storage.recycle/readonly "Prullenbak (alleen-lezen)"
  :storage.recycle/restore "Herstellen"
- :storage.recycle/retention-desc "Verwijderde pagina's en blokken blijven hier totdat ze worden hersteld of na 30 dagen automatisch worden opgeschoond."
+ :storage.recycle/retention-desc "Verwijderde pagina's blijven hier totdat ze worden hersteld of na 30 dagen automatisch worden opgeschoond. Gewone verwijdering van blokken is definitief."
  :storage.recycle/title "Prullenbak"
 
  :sync/assets-downloading-count "Elementen worden gedownload ({1})"

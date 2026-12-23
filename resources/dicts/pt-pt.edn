@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "Página eliminada {1}"
  :storage.recycle/readonly "Lixeira (somente leitura)"
  :storage.recycle/restore "Restaurar"
- :storage.recycle/retention-desc "As páginas e blocos eliminados ficam aqui até serem restaurados ou recolhidos automaticamente após 30 dias."
+ :storage.recycle/retention-desc "As páginas eliminadas ficam aqui até serem restauradas ou recolhidas automaticamente após 30 dias. A eliminação comum de blocos é permanente."
  :storage.recycle/title "Reciclagem"
 
  :sync/assets-downloading-count "A descarregar ficheiros ({1})"

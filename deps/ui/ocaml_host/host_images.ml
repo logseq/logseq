@@ -19,7 +19,13 @@ type decoded =
   | Still of Lui_scene.image * (int * int) * (unit -> bytes) option
   | Animated of playback
   | Deferred_preview of Lui_scene.image * string
-type owner={url:string;max_edge:int;scope:Signal.scope;entry:decoded Resource.entry}
+type owner =
+  { url : string
+  ; max_edge : int
+  ; scope : Signal.scope
+  ; entry : decoded Resource.entry
+  ; mutable preview : Lui_scene.image option
+  }
 type t={pixel_scale:(unit -> float) option;cache:decoded Resource.t;owners:(int,owner) Hashtbl.t;
   pending:(int,string) Hashtbl.t;visible:int -> bool;
   playing:(int,playback) Hashtbl.t;executor:Resource.executor;
@@ -203,8 +209,18 @@ let sync_node t retired store id =
          | _ -> 0)
     | _ -> 0 in
   match url, Hashtbl.find_opt t.owners id with
-  | Some url, Some owner when owner.url = url && owner.max_edge = max_edge -> ()
-  | url, _ ->
+  | Some url, Some owner when owner.url = url &&
+      (owner.max_edge = max_edge ||
+       (lazy_image && Lui_query.data_attr store id "data-asset-resizing" = Some "true")) -> ()
+  | url, previous ->
+      (* Keep the last pixels on screen while the final resolution decodes. *)
+      let preview = match url, previous with
+        | Some url, Some owner when lazy_image && owner.url = url ->
+            (match Resource.state owner.entry with
+             | Ready (Still (image, _, _)) -> Some image
+             | Loading -> owner.preview
+             | _ -> None)
+        | _ -> None in
       release t retired id;
       Option.iter
         (fun url ->
@@ -223,8 +239,11 @@ let sync_node t retired store id =
               Resource.request t.cache ~scope ~load
                 (Loaders.key_of_source ~kind:("img:" ^ string_of_int max_edge) source)
             in
-            Hashtbl.add t.owners id { url; max_edge; scope; entry };
+            let owner = { url; max_edge; scope; entry; preview } in
+            Hashtbl.add t.owners id owner;
             Resource.watch ~scope entry (fun entry ->
+              let had_preview = Option.is_some owner.preview in
+              owner.preview <- None;
               match Resource.state entry with
               | Loading -> ()
               | Ready (Still _) -> t.on_change id
@@ -236,6 +255,7 @@ let sync_node t retired store id =
                   if p.next <> Stopped then Hashtbl.replace t.playing p.image.iid p;
                   t.on_change id
               | Failed error ->
+                  if had_preview then t.on_change id;
                   Printf.eprintf "[native image] %s: %s\n%!" url error)
           end)
         url
@@ -256,6 +276,8 @@ let sync_batch t store batch =
       | CreateExtension (id, _, _) ->
           dropped := true;
           release t retired id
+      | SetProp (id, DataAttrs, _) | RemoveProp (id, DataAttrs)
+        when Hashtbl.mem t.owners id -> Hashtbl.replace dirty id ()
       | SetProp (id, (UrlValue | ImageIdValue | LoadingValue | WidthValue | HeightValue | SourceWidth), _)
       | RemoveProp (id, (UrlValue | ImageIdValue | LoadingValue | WidthValue | HeightValue | SourceWidth)) ->
           Hashtbl.replace dirty id ()
@@ -302,7 +324,8 @@ let image_of t id = match Hashtbl.find_opt t.owners id with
   | Some owner -> (match Resource.state owner.entry with
       | Ready (Still (image, _, _) | Deferred_preview (image, _)) -> Some image
       | Ready (Animated p) -> Some p.image
-      | _ -> None)
+      | Loading -> owner.preview
+      | Failed _ -> None)
   | None -> None
 
 let natural_size t id =
@@ -310,7 +333,8 @@ let natural_size t id =
   | Some owner ->
       (match Resource.state owner.entry with
        | Ready (Still (_, size, _)) -> Some size
-       | _ -> Option.map (fun image -> image.Lui_scene.iw, image.ih) (image_of t id))
+       | Ready (Animated {image; _} | Deferred_preview (image, _)) -> Some (image.iw, image.ih)
+       | Loading | Failed _ -> None)
   | None -> None
 
 let clipboard_png t id =

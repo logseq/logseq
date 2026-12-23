@@ -791,6 +791,48 @@ let () =
       check_width ()))
 
 let () =
+  Fest.Promise.test "table-header-drag-previews-cancels-and-persists" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let* () = set_viewport_size page [%mel.obj { width = 1320; height = 680 }] in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let header name = has_text env name ".ls-all-pages .ls-table-header-cell" in
+      let* _ = E2e_assert.is_visible_l (header "Backlinks") in
+      let* bounds = Playwright.bounding_box (header "Backlinks") in
+      let box = Option.get (Js.Nullable.toOption bounds) in
+      let x, y = Playwright.box_x box, Playwright.box_y box in
+      let* left, _ = Pw.bounding_xy_l (header "Updated At") in
+      let shifted = left +. Playwright.box_width box in
+      let mouse = Playwright.page_mouse page in
+      let move pos = Playwright.mouse_move mouse (pos +. 30.) (y +. 16.) in
+      let grab () =
+        let* () = move x in
+        Playwright.mouse_down mouse in
+      let expect_positions backlinks updated =
+        Playwright.wait_for_function page (Printf.sprintf
+          {|(() => {
+            const headers = [...document.querySelectorAll('.ls-all-pages .ls-table-header-cell')];
+            const rect = name => headers.find(h => h.innerText === name)?.getBoundingClientRect();
+            const a = rect('Backlinks'), b = rect('Updated At');
+            return a && b && Math.abs(a.left - %f) < 1 && Math.abs(b.left - %f) < 1;
+          })()|} backlinks updated) in
+      let* () = grab () in
+      let* () = move (x -. 24.) in
+      let* _ = expect_positions (x -. 24.) left in
+      let* () = move left in
+      let* _ = expect_positions left shifted in
+      let* () = Keyboard.esc env in
+      let* () = Playwright.mouse_up mouse in
+      let* _ = expect_positions x left in
+      let* () = grab () in
+      let* () = move left in
+      let* () = Playwright.mouse_up mouse in
+      let* _ = expect_positions left shifted in
+      let* () = Pw.refresh env in
+      let* _ = expect_positions left shifted in
+      Fixtures.validate_graph env))
+
+let () =
   Fest.Promise.test "all-pages-resize-starts-at-the-rendered-column-width" (fun () ->
     let check_width width =
       Fixtures.with_page_open (fun env ->

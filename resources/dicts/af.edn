@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "Bladsy uitgevee {1}"
  :storage.recycle/readonly "Prullenbak (alleen-lezen)"
  :storage.recycle/restore "Herstel"
- :storage.recycle/retention-desc "Geskrapte bladsye en blokke bly hier totdat hulle herstel word of na 30 dae outomaties opgeskoon word."
+ :storage.recycle/retention-desc "Uitgevee bladsye bly hier totdat hulle herstel word of na 30 dae outomaties opgeskoon word. Gewone blokverwydering is permanent."
  :storage.recycle/title "Herwinning"
 
  :sync/assets-downloading-count "Bates word afgelaai ({1})"
