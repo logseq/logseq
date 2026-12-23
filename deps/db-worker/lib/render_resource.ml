@@ -1665,7 +1665,7 @@ let with_block_pull_identity (query_forms : query_form list) : query_form list =
   | _ -> query_forms
 
 (* normalize-query-cell on wire: entities are Tagged. *)
-let rec normalize_query_cell (w : Wire.t) db : Wire.t =
+let rec normalize_query_cell ?(named_row = false) (w : Wire.t) db : Wire.t =
   match w with
   | Wire.Tagged ("datascript/Entity", Wire.Int eid) -> (
       match Ldb.ent_of_id db eid with
@@ -1681,7 +1681,7 @@ let rec normalize_query_cell (w : Wire.t) db : Wire.t =
       | None -> Wire.Map [ (Wire.keyword "db/id", Wire.Int eid) ])
   | Wire.Map kvs -> (
       match Plain_value.map_get "block/uuid" kvs with
-      | Some (Wire.Uuid u) -> Wire.Uuid u
+      | Some (Wire.Uuid u) when not named_row -> Wire.Uuid u
       | _ ->
           Wire.Map
             (List.map (fun (k, v) -> (k, normalize_query_cell v db)) kvs))
@@ -1974,8 +1974,9 @@ let query_edn_labels query_forms =
 let query_result_rows db ~kind ~query_forms (rows : query_result list list)
     (spec_kvs : (Wire.t * Wire.t) list) =
   let get k = List.assoc_opt (Wire.keyword k) spec_kvs in
+  let labels = lazy (query_edn_labels query_forms) in
   let edn_rows ~normalized rows =
-    match query_edn_labels query_forms with
+    match Lazy.force labels with
     | None -> rows
     | Some labels ->
         let single = normalized && List.length labels = 1 in
@@ -2029,11 +2030,16 @@ let query_result_rows db ~kind ~query_forms (rows : query_result list list)
          | _ -> fail "Query result transform must return rows" [ (Wire.keyword "result", out) ])
     | _ -> List.map (fun row -> Wire.Array (List.map wire_cell_of_query_result row)) rows'
   in
+  let named_row =
+    Option.is_some transform
+    && Option.fold ~none:false ~some:(List.mem (Wire.keyword "block/uuid"))
+         (Lazy.force labels)
+  in
   let normalized_rows =
     List.map
       (function
         | Wire.Array cells -> normalize_query_row db cells
-        | cell -> normalize_query_cell cell db)
+        | cell -> normalize_query_cell ~named_row cell db)
       rows_wire
   in
   (* Master calls :view only when the final normalized result has rows. *)
