@@ -7334,6 +7334,8 @@ let run_views ~registry ~profile ~finish =
              ~kind:(Views_state.KQuery {block_uuid="group-query-fixture"}) ~feature:"query" ~owner:Wire.Nil in
            let state = Views_state.empty_vstate () in
            Hashtbl.replace state.Views_state.ref_titles "group-journal-fixture" "T94 Journal";
+           Hashtbl.replace state.Views_state.blocks "group-choice-fixture"
+             (Wire.Map [Wire.kw "logseq.property/value", Wire.Int 125]);
            Hashtbl.replace state.Views_state.blocks "group-row-fixture"
              (Wire.Map [Wire.kw "block/title", Wire.String "Grouped row"]);
            let state = {state with Views_state.loading=false;
@@ -7350,6 +7352,12 @@ let run_views ~registry ~profile ~finish =
                  [Views_table.table_el {grouped with Views_state.kind=Views_state.KAllPages} state]
              ; Views_table.table_group_heading grouped state
                  (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "group-journal-fixture"])
+             ; Views_table.table_group_heading grouped state
+                 (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "group-choice-fixture"])
+             ; Views_table.table_group_heading grouped state
+                 (Wire.Map [Wire.kw "kind", Wire.Keyword "scalar"; Wire.kw "value", Wire.Float 123.45678])
+             ; Views_table.table_group_heading grouped state
+                 (Wire.Map [Wire.kw "kind", Wire.Keyword "scalar"; Wire.kw "value", Wire.Float 1e20])
              ; Views_table.table_group_heading grouped state Wire.Nil
              ; Views_table.table_group_heading grouped state
                  (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "unavailable-group-fixture"]) ])));
@@ -7432,9 +7440,16 @@ let run_views ~registry ~profile ~finish =
   check "Pinned cells share the horizontal scroller in all table bodies"
     (List.for_all (fun uuid -> M.string_prop (body_of uuid) "overflow" = None)
       ["flat-select-fixture"; "grouped-select-fixture"; "pages-select-fixture"]);
-  let journal = List.find (fun n -> M.string_prop n "text"=Some "group-journal-fixture") (nodes sorting) in
   let attr node key = List.assoc_opt key (P.data_attrs_decode
     (Option.value (M.string_prop node "data-attrs") ~default:"")) in
+  let heading uuid = List.find (fun n -> attr n "data-uuid" = Some uuid) (nodes sorting) in
+  let journal = heading "group-journal-fixture" in
+  check "Table group headings show numeric choices without a block title"
+    (M.string_prop (heading "group-choice-fixture") "text" = Some "125");
+  check "Group headings preserve whole numbers outside the integer range"
+    (List.exists (fun n -> M.string_prop n "text" = Some (string_of_float 1e20)) (nodes sorting));
+  check "Table group headings preserve decimal values"
+    (List.exists (fun n -> M.string_prop n "text" = Some "123.45678") (nodes sorting));
   let row_tab_stops uuid enabled =
     List.for_all (fun column ->
       let cell = width_cell uuid column in
@@ -7460,7 +7475,7 @@ let run_views ~registry ~profile ~finish =
        created_cells);
   check "Entity table group headings use the navigating page-reference target and link color"
     (class_has journal "page-ref"
-     && attr journal "data-uuid"=Some "group-journal-fixture"
+     && M.string_prop journal "text" = Some "T94 Journal"
      && M.string_prop journal "foreground"=Some "var(--lx-accent-11, var(--ls-link-text-color))");
   check "Empty and unavailable table groups do not fabricate reference links"
     (not (List.exists (fun n -> attr n "data-uuid"=Some "unavailable-group-fixture") (nodes sorting)));
