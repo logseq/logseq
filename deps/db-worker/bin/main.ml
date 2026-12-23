@@ -184,7 +184,8 @@ let run_account_auth ?(scan=false) keys_root =
         ; Wire.Array args ] when not interactive ->
         E.timeout (Dispatcher.invoke name args) 10000.
     | Wire.Array
-        [ Wire.String ("thread-api/scan-file-graph" as name); Wire.Array args ]
+        [ Wire.String (("thread-api/scan-file-graph"
+                        | "thread-api/discard-file-graph-scan") as name); Wire.Array args ]
       when not interactive ->
         Worker_core.invoke name (Transit_codec.to_string (Wire.Array args))
         |> E.map Transit_codec.of_string

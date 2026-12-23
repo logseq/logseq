@@ -187,7 +187,7 @@ let lazy_rows ?on_end:(_ : (unit -> unit) option) ?initial_rows:(_ : int option)
   ignore active_key;
   Lui_elements.keyed ~source ~key ~cmp ~mount
 
-let main_rows ~journals:_ ~preview:_ ~mount ~estimate_height ~estimate_block_height:_ ~active_key ~on_scroll_target
+let main_rows ?can_preview_journal:_ ~preview:_ ~mount ~estimate_height ~estimate_block_height:_ ~active_key ~on_scroll_target
     ~on_window_target:_ ~on_end source =
  Lui_elements.scoped (fun ctx ->
   let rows = Logseq_el.own ctx (Signal.map Outliner_projection.rows source) in

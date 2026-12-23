@@ -2,6 +2,18 @@
 let is_macos = false
 let platform_code = 4
 
+(* GLib caches its data directories on first use. Search the bundled GTK3
+   schema last so distribution settings and overrides take precedence. *)
+let () =
+  let exe_dir = Filename.dirname (Unix.realpath Sys.executable_name) in
+  let resources = Filename.concat exe_dir "../Resources" in
+  if Sys.file_exists (Filename.concat resources "glib-2.0/schemas/gschemas.compiled") then
+    let dirs = match Sys.getenv_opt "XDG_DATA_DIRS" with
+      | None | Some "" -> "/usr/local/share:/usr/share"
+      | Some dirs -> dirs
+    in
+    Unix.putenv "XDG_DATA_DIRS" (dirs ^ ":" ^ Unix.realpath resources)
+
 module Text = struct
   include Lui_text_pango
 
@@ -62,7 +74,12 @@ module Shell = struct
       && clipboard_write_text_sdl text
     else Lui_shell_linux.clipboard_write text
 
-  let pump () = ignore (Lui_shell_linux.pump ())
+  external pump_settings : unit -> unit = "logseq_pump_settings"
+
+  let pump () =
+    ignore (Lui_shell_linux.pump ());
+    (* The shell only dispatches GLib callbacks when GTK initialized. *)
+    if not (Lui_shell_linux.gui_available ()) then pump_settings ()
 
   let close_pending () =
     (* GTK runs a nested loop on this thread. Pump SDL so the window manager
@@ -71,12 +88,21 @@ module Shell = struct
     let open Sdl3.Sdl in
     Event.has event_quit || Event.has event_window_close_requested
 
+  external has_chooser_schema : unit -> bool = "logseq_has_chooser_schema"
+
+  let with_chooser show =
+    if has_chooser_schema () then show ()
+    else begin
+      Host.enqueue (fun () -> Toast.error (I18n.t "file/chooser-schema-missing"));
+      None
+    end
+
   let open_dialog ?dirs ?files ?multi ?filters () =
-    Lui_shell_linux.open_dialog ?dirs ?files ?multi ?filters
-      ~should_cancel:close_pending ()
+    with_chooser (Lui_shell_linux.open_dialog ?dirs ?files ?multi ?filters
+                    ~should_cancel:close_pending)
 
   let save_dialog ?default_name () =
-    Lui_shell_linux.save_dialog ?default_name ~should_cancel:close_pending ()
+    with_chooser (Lui_shell_linux.save_dialog ?default_name ~should_cancel:close_pending)
 end
 
 module Accessibility = struct

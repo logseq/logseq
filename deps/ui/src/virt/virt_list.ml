@@ -38,7 +38,6 @@ let section_spacings ?(blocks_only = false) ctx ~minimum ~rows =
   let pending : (string, unit) Hashtbl.t = Hashtbl.create 16 in
   let rows_now = ref [] in
   let width = ref None in
-  let timer = ref (-1) in
   let spacing_state section =
     match Hashtbl.find_opt spacing_states section with
     | Some state -> state
@@ -78,15 +77,14 @@ let section_spacings ?(blocks_only = false) ctx ~minimum ~rows =
     if changed then Logseq_virt.flush_now ()
   in
   let schedule_spacing section =
-    Hashtbl.replace pending section ();
-    if !timer < 0 then
-      timer := Logseq_virt.set_timeout_id
-        (fun () ->
-          timer := -1;
-          let changed = Hashtbl.fold (fun key () acc -> key :: acc) pending [] in
-          Hashtbl.reset pending;
-          flush_spacings changed)
-        0
+    (* Apply all measured sections before the next paint. A timer lets the
+       next date appear at the unpadded offset for one frame. *)
+    if Hashtbl.length pending = 0 then
+      Outline_viewport_state.after_attachment ctx (fun () ->
+        let changed = Hashtbl.fold (fun key () acc -> key :: acc) pending [] in
+        Hashtbl.reset pending;
+        flush_spacings changed);
+    Hashtbl.replace pending section ()
   in
   let identity = function
     | P.Header section ->
@@ -186,7 +184,6 @@ let section_spacings ?(blocks_only = false) ctx ~minimum ~rows =
     Signal.subscribe ~emit_initial:true rows update
   in
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
-    if !timer >= 0 then Logseq_virt.clear_timeout !timer;
     Signal.dispose_subscription row_subscription;
     Hashtbl.clear extents;
     Hashtbl.clear measured_rows;

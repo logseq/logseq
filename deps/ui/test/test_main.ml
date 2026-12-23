@@ -2830,10 +2830,11 @@ let test_model_indent () =
              (uus b'.Model.block_children = [ "c" ])
        | _ -> check "indent past link: c under b" false)
    | None -> check "indent past link: c under b" false);
-  (* nested level *)
+  (* Indent once, after the previous sibling's existing children. *)
+  let x = block ~children:[ block "z" "Z" ] "x" "X" in
   let pn =
     page
-      [ block ~children:[ block "x" "X"; block "y" "Y" ] "p" "P" ]
+      [ block ~children:[ x; block "y" "Y" ] "p" "P" ]
   in
   (match Model.indent_blocks pn [ "y" ] with
    | Some p' -> (
@@ -2842,7 +2843,7 @@ let test_model_indent () =
            match pr.Model.block_children with
            | [ x ] ->
                check "indent nested: y under x"
-                 (uus x.Model.block_children = [ "y" ])
+                 (uus x.Model.block_children = [ "z"; "y" ])
            | _ -> check "indent nested: y under x" false)
        | _ -> check "indent nested" false)
    | None -> check "indent nested" false);
@@ -6702,6 +6703,7 @@ let () =
      stage, so it does not depend on the shared drive mount. *)
   Ui_dom_web_regression_test.backup_pruning ~finish:(fun () ->
   Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
+  Ui_dom_web_regression_test.desktop_create_reservation ~finish:(fun () ->
   Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
   Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
@@ -6720,4 +6722,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))
+          test_editor_cmds ())))))))))))))))))

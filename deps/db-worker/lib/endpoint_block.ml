@@ -453,13 +453,18 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
         in
         let m =
           if opts.gb_reference_breadcrumb then
-            let breadcrumb =
+            let crumbs =
               Block_breadcrumb.block_breadcrumb ~depth:1000 db (Entity_view.of_entity block)
-              |> List.map (fun attrs ->
+            in
+            let titles = Block_breadcrumb.breadcrumb_ref_titles db ~nodes:[] ~crumbs in
+            let breadcrumb =
+              crumbs |> List.map (fun attrs ->
                      Wire.Map (List.map (fun (a, v) ->
                          Wire.keyword a, Ds_wire.transit_of_value v) attrs))
             in
-            Plain_value.assoc "block.temp/reference-breadcrumb" (Wire.Array breadcrumb) m
+            let m = Plain_value.assoc "block.temp/reference-breadcrumb" (Wire.Array breadcrumb) m in
+            Plain_value.assoc "block.temp/breadcrumb-ref-titles"
+              (Wire.Map (List.map (fun (u, t) -> Wire.Uuid u, Wire.String t) titles)) m
           else m
         in
         Wire.Map m
@@ -678,6 +683,7 @@ let opts_of_wire (opts : Wire.t) : gb_opts =
    every block and every row. *)
 let pack_property_areas db requests =
   Outliner_tree.with_property_cache db @@ fun cache ->
+  let now_ms = Time.now () in
   let properties = Hashtbl.create 32 in
   let pack_property property =
     match Wire.get "db/ident" property with
@@ -726,6 +732,15 @@ let pack_property_areas db requests =
           ~keep:(fun key -> Hashtbl.mem positioned_idents (Wire.keyword key))
         |> Wire.as_map
         |> List.filter (fun (key, _) -> key <> Wire.keyword "db/id")
+    in
+    let values =
+      match Ldb.value block "logseq.property/status" with
+      | None -> values
+      | Some _ ->
+          match Endpoint_query.task_spent_time_impl db block.id now_ms with
+          | Wire.Array [_; Wire.Int seconds] as time when seconds > 0 ->
+              (Wire.keyword "block.temp/task-spent-time", time) :: values
+          | _ -> values
     in
     Wire.Map
       ((Wire.keyword "block.temp/positioned-properties", Wire.Map groups)

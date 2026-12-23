@@ -513,11 +513,8 @@ exception Worker_load_error of Wire.t
 let check_loader_result value =
   if Rtc_error.is_error value then raise (Worker_load_error value)
 
-let tree_ref_counts repo blocks =
-  let rec collect acc blocks = List.fold_left (fun acc (b : Model.block) ->
-    collect (match b.block_uuid with Some uuid -> uuid :: acc | None -> acc)
-      b.block_children) acc blocks in
-  let uuids = List.sort_uniq String.compare (collect [] blocks) in
+let block_ref_counts repo uuids =
+  let uuids = List.sort_uniq String.compare uuids in
   let counts = Hashtbl.create (List.length uuids) in
   let rec fetch = function
     | [] -> Js.Promise.resolve counts
@@ -539,6 +536,12 @@ let tree_ref_counts repo blocks =
         fetch rest
   in
   fetch (Views_wire.ref_count_batches uuids)
+
+let tree_ref_counts repo blocks =
+  let rec collect acc blocks = List.fold_left (fun acc (b : Model.block) ->
+    collect (match b.block_uuid with Some uuid -> uuid :: acc | None -> acc)
+      b.block_children) acc blocks in
+  block_ref_counts repo (collect [] blocks)
 
 let resolve_embed_ref_counts repo blocks =
   let* counts = tree_ref_counts repo blocks in

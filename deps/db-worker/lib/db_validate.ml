@@ -220,6 +220,149 @@ type db_validation_result =
   ; errors : grouped_error list (* grouped + humanized in worker layer *)
   }
 
+type db_validation_streaming_result =
+  { sv_datom_count : int
+  ; sv_entity_count : int
+  ; sv_page_count : int
+  ; sv_block_count : int
+  ; sv_property_pair_count : int
+  ; sv_errors : grouped_error list }
+
+let cardinality_entity_fn (db : db) : attr -> ent_map option =
+  let tbl : (attr, ent_map) Hashtbl.t = Hashtbl.create 63 in
+  Seq.iter
+    (fun (d : datom) ->
+      match d.v with
+      | Keyword ident when not (Hashtbl.mem tbl ident) ->
+          let cardinality =
+            Seq.fold_left
+              (fun found (cd : datom) -> if found <> None then found else Some cd.v)
+              None
+              (datoms db Eavt ~e:d.e ~a:"db/cardinality" ())
+          in
+          Hashtbl.replace tbl ident
+            (match cardinality with
+             | Some v -> [ "db/cardinality", v ]
+             | None -> [])
+      | _ -> ())
+    (datoms db Avet ~a:"db/ident" ());
+  fun ident -> Hashtbl.find_opt tbl ident
+
+let grouped_error_of_entity (db : db) (ent : ent_map) (errs : Malli.error list)
+    : grouped_error =
+  let ent' =
+    match Db_malli_schema.mget "block/page" ent with
+    | Some (Ref pid) ->
+        let page_ent = Ldb.ent_of_id db pid in
+        let page_map =
+          match page_ent with
+          | Some pe ->
+              let base =
+                List.filter_map
+                  (fun a -> Option.map (fun v -> (Keyword a, v)) (Ldb.value pe a))
+                  [ "block/name"; "db/id"; "block/created-at" ]
+              in
+              let tags =
+                List.filter_map
+                  (fun t -> Option.map (fun e -> Keyword e) (Ldb.ident_of t))
+                  (Ldb.ref_ents pe "block/tags")
+              in
+              if tags <> [] then base @ [ (Keyword "block/tags", Vector tags) ]
+              else base
+          | None -> []
+        in
+        List.map
+          (fun (a, v) ->
+            if a = "block/page" then (a, Map page_map) else (a, v))
+          ent
+    | _ -> ent
+  in
+  { ge_entity = map_value_of_ent_map ent'
+  ; ge_dispatch_key =
+      Db_malli_schema.entity_dispatch_key db (List.remove_assoc "db/id" ent)
+  ; ge_errors = errs }
+
+let validate_db_streaming (db : db) : db_validation_streaming_result =
+  let entity_fn = cardinality_entity_fn db in
+  let update_properties = Db_malli_schema.properties_in_ent_updater db in
+  let schema = Malli.closed_schema Db_malli_schema.data_schema in
+  let ctx = ctx_of db in
+  let datom_count = ref 0 in
+  let entity_count = ref 0 in
+  let page_count = ref 0 in
+  let block_count = ref 0 in
+  let property_pair_count = ref 0 in
+  let errors_rev = ref [] in
+  let process_entity entity_index chunk =
+    match datoms_to_entity_maps ~entity_fn chunk with
+    | [] -> ()
+    | (eid, m) :: _ ->
+        let raw = m @ [ "db/id", Int64 (Int64.of_int eid) ] in
+        incr entity_count;
+        if mget "block/name" raw <> None then incr page_count;
+        if mget "block/page" raw <> None then incr block_count;
+        property_pair_count :=
+          !property_pair_count
+          + List.length
+              (List.filter
+                 (fun (a, _) -> a <> "block/tags")
+                 (Db_property.properties raw));
+        let filtered =
+          List.filter
+            (fun (a, _) ->
+              a <> "block.temp/load-status" && a <> "block.temp/has-children?")
+            raw
+        in
+        let ent = update_properties filtered in
+        let errs =
+          Malli.validate ctx schema
+            (map_value_of_ent_map (List.remove_assoc "db/id" ent))
+            ~in_:[] ~path:[]
+          |> List.map (fun e ->
+                 { e with Malli.e_in = Int64 (Int64.of_int entity_index) :: e.Malli.e_in })
+        in
+        if errs <> [] then
+          errors_rev := grouped_error_of_entity db ent errs :: !errors_rev
+  in
+  let current_entity = ref None in
+  let current_chunk = ref [] in
+  let entity_index = ref 0 in
+  let flush_entity () =
+    match !current_entity with
+    | None -> ()
+    | Some _ ->
+        process_entity !entity_index (List.rev !current_chunk);
+        incr entity_index;
+        current_entity := None;
+        current_chunk := []
+  in
+  datom_count := List.length db.duplicate_datoms;
+  let scan_db =
+    if db.duplicate_datoms = [] then db
+    else { db with duplicate_datoms = [] }
+  in
+  ignore
+    (fold_datoms
+       (fun () (d : datom) ->
+         incr datom_count;
+         match !current_entity with
+         | Some e when e <> d.e ->
+             flush_entity ();
+             current_entity := Some d.e;
+             current_chunk := [ d ]
+         | Some _ -> current_chunk := d :: !current_chunk
+         | None ->
+             current_entity := Some d.e;
+             current_chunk := [ d ])
+       () scan_db Eavt ());
+  flush_entity ();
+  { sv_datom_count = !datom_count
+  ; sv_entity_count = !entity_count
+  ; sv_page_count = !page_count
+  ; sv_block_count = !block_count
+  ; sv_property_pair_count = !property_pair_count
+  ; sv_errors = List.rev !errors_rev }
+
 (* validate-db *)
 let validate_db (db : db) : db_validation_result =
   let datoms_list = List.of_seq (datoms db Eavt ()) in

@@ -18,28 +18,39 @@
   "Resolve a stored page name or an exact current/default-format journal title."
   [db page-name]
   (when (and db (string? page-name))
-    (let [stored-id (first (sort (map :e (entity-util/get-pages-by-name db page-name))))]
-      (or (when (and stored-id (not (entity-util/journal? (d/entity db stored-id))))
+    (let [stored-ids (sort (map :e (entity-util/get-pages-by-name db page-name)))
+          stored-id (first stored-ids)
+          stored-page (when stored-id (d/entity db stored-id))]
+      (or (when-not (entity-util/journal? stored-page)
             stored-id)
-        (when-let [formatter (:logseq.property.journal/title-format (d/entity db :logseq.class/Journal))]
-          (some (fn [format]
-                  (let [journal-day (date-time-util/journal-title->int page-name [format])]
-                    (when (and journal-day
-                               (= (common-util/page-name-sanity-lc page-name)
-                                  (common-util/page-name-sanity-lc
-                                   (date-time-util/int->journal-title journal-day format))))
-                      (:e (first (d/datoms db :avet :block/journal-day journal-day))))))
-                (distinct [formatter date-time-util/default-journal-title-formatter])))
+          ;; Preserve ordinary page lookup when a journal's custom name collides.
+          (when-let [day (and (next stored-ids) (:block/journal-day stored-page))]
+            (when (not= (:block/name stored-page)
+                        (common-util/page-name-sanity-lc
+                         (date-time-util/int->journal-title day date-time-util/default-journal-title-formatter)))
+              (some #(when-not (entity-util/journal? (d/entity db %)) %) (next stored-ids))))
+          (when-let [formatter (:logseq.property.journal/title-format (d/entity db :logseq.class/Journal))]
+            (let [normalized-name (common-util/page-name-sanity-lc page-name)]
+              (some (fn [format]
+                      (let [journal-day (date-time-util/journal-title->int page-name [format])]
+                        (when (and journal-day
+                                   (= normalized-name
+                                      (common-util/page-name-sanity-lc
+                                       (date-time-util/int->journal-title journal-day format))))
+                          (:e (first (d/datoms db :avet :block/journal-day journal-day))))))
+                    (distinct [formatter date-time-util/default-journal-title-formatter]))))
           stored-id))))
 
 (defn get-first-page-by-title
-  "Return the oldest page's db id for :block/title"
+  "Return the oldest non-journal page's db id for :block/title.
+  Journals are identified by :block/journal-day, not title."
   [db page-name]
   {:pre [(string? page-name)]}
   (->> (d/datoms db :avet :block/title page-name)
        (filter (fn [d]
                  (let [e (d/entity db (:e d))]
-                   (entity-util/page? e))))
+                   (and (entity-util/page? e)
+                        (not (entity-util/journal? e))))))
        (map :e)
        sort
        first))

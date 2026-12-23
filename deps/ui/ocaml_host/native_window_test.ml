@@ -10,6 +10,7 @@ external menu_key_action : int -> string -> int -> string -> int -> unit
   = "logseq_native_test_menu_key_action"
 external titlebar_press : int -> float -> float -> bool * bool
   = "logseq_native_test_titlebar_press"
+external client_hit : int -> int -> int -> bool = "logseq_native_test_client_hit"
 external control_gesture : int -> float -> float -> bool * bool
   = "logseq_native_test_control_gesture"
 external titlebar_click : int -> bool * bool * bool = "logseq_native_test_titlebar_click"
@@ -677,8 +678,16 @@ let () =
   let sdl_ok = function Ok x -> x | Error (`Msg message) -> failwith message in
   sdl_ok (Lui_sdl3.init Lui_sdl3.Init.video);
   let window = sdl_ok (Lui_sdl3.create_window "Native window regression"
-      ~w:400 ~h:300 Lui_sdl3.Window.hidden) in
+      ~w:400 ~h:300 Lui_sdl3.Window.(hidden + resizable)) in
   Native_window.set_drag_regions (Lui_sdl3.get_window_id window) regions;
+  if Sys.win32 then begin
+    let id = Lui_sdl3.get_window_id window in
+    let width, height = Lui_sdl3.get_window_size window in
+    check "The Windows resize frame must not consume the scrollbar"
+      (client_hit id (width - 5) 100 && client_hit id (width - 1) 100
+       && client_hit id 100 (height - 1));
+    check "Titlebar space must still drag the window" (not (client_hit id 200 20))
+  end;
   if Host_platform.is_macos then begin
     List.iter (fun (x,y,expected) ->
       let draggable, background = titlebar_press (Lui_sdl3.get_window_id window) x y in
@@ -881,21 +890,27 @@ let () =
       | Some (I.Button_down (_,_,_,_,m) | I.Button_up (_,_,_,m)
               | I.Wheel_mods (_,_,m)) -> m
       | _ -> failwith "Expected a pointer input" in
-    let state = Native_window.input_state ~keymod:0 in
-    if Host_platform.is_macos then begin
-      let azerty keymod scancode letter =
-        let payload = S.Event.{scancode; keycode=Char.code letter;
-                               modified_keycode=0; keymod; repeat=false} in
-        match Native_window.input_of_event state (event (S.Event.Key_down payload)) with
-        | Some (I.Key_down (I.Other sc,_,_)) -> sc
-        | _ -> failwith "Expected a letter"
-      in
-      let w = S.Scancode.a + 22 in
-      expect "AZERTY Command+W became Undo" (azerty S.Kmod.gui S.Scancode.z 'w' = w);
-      expect "AZERTY Command+Shift+Z became Close Window"
-        (azerty (S.Kmod.gui lor S.Kmod.shift) w 'z' = S.Scancode.z);
-      expect "Typing lost its physical key" (azerty 0 w 'z' = w)
-    end;
+    let state = Native_window.input_state ~keymod:0 ~mac:Host_platform.is_macos in
+    let mac_state = Native_window.input_state ~keymod:0 ~mac:true in
+    let layout_key keymod scancode letter modified =
+      let payload = S.Event.{scancode; keycode=Char.code letter;
+                             modified_keycode=Char.code modified; keymod; repeat=false} in
+      match Native_window.input_of_event mac_state (event (S.Event.Key_down payload)) with
+      | Some (I.Key_down (I.Other sc,_,_)) -> sc
+      | _ -> failwith "Expected a letter"
+    in
+    let w = S.Scancode.a + 22 in
+    expect "AZERTY Command+W became Undo" (layout_key S.Kmod.gui S.Scancode.z 'w' 'w' = w);
+    expect "AZERTY Command+Shift+Z became Close Window"
+      (layout_key (S.Kmod.gui lor S.Kmod.shift) w 'z' 'Z' = S.Scancode.z);
+    expect "AZERTY Control+W became Undo"
+      (layout_key S.Kmod.ctrl S.Scancode.z 'w' 'w' = w);
+    expect "Dvorak-QWERTY Command+W uses the Command layout"
+      (layout_key S.Kmod.gui S.Scancode.z 'z' 'w' = w);
+    expect "Dvorak Control+Option+B keeps the Dvorak letter"
+      (layout_key (S.Kmod.ctrl lor S.Kmod.alt) (S.Scancode.a + 13) 'b' '#'
+       = S.Scancode.a + 1);
+    expect "Typing lost its physical key" (layout_key 0 w 'z' 'z' = w);
     expect "SDL3 pointer coordinates lost their fractional precision"
       (match mouse state ~down:true with
        | Some (I.Button_down (x,y,_,_,_)) -> x = 216.25 && y = 342.5
@@ -935,7 +950,7 @@ let () =
     expect "AltGr text must remain admissible" (text state = Some (I.Text_input "x"));
     ignore (key state ~down:true S.Kmod.lgui);
     expect "A queued Meta shortcut also inserts its committed text" (text state = None);
-    let initial = Native_window.input_state ~keymod:S.Kmod.lshift in
+    let initial = Native_window.input_state ~keymod:S.Kmod.lshift ~mac:Host_platform.is_macos in
     expect "The initial held modifier is not preserved"
       (mods (mouse initial ~down:true)).I.shift;
     let loss = event (S.Event.Window (Focus_lost, 0, 0)) in

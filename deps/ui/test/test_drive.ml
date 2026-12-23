@@ -394,6 +394,29 @@ let test_block_edit () =
          (subtree_contains b1 (fun n -> has_tok n "block-content-wrapper"))
    | None -> check "row b1" false)
 
+let test_workspace_page_title () =
+  let module L = Layout_model in
+  let layout = (Layout_state.get ()).layout in
+  let saved = Runtime.signal_get layout and model = !drive_model in
+  let uuid = "ab000000-0000-4000-8000-000000000005" in
+  let title = "Current workspace page" in
+  let current = { (page []) with page_uuid = Some uuid; page_title = title } in
+  Fun.protect ~finally:(fun () ->
+    drive_model := model;
+    Runtime.signal_set layout saved;
+    flush ()) (fun () ->
+    drive_model := { model with route_page = Some current; route = Model.Page uuid };
+    Runtime.signal_set layout (L.of_page (L.Page uuid));
+    flush ();
+    check "UUID tab has its loaded title before any worker response"
+      (List.exists (fun n -> Option.is_some (attr_val n "data-workspace-id"))
+         (find_attr "data-tooltip" title));
+    Runtime.signal_set layout (L.of_page (L.Page "Another page"));
+    flush ();
+    check "A different workspace keeps its own title"
+      (List.exists (fun n -> Option.is_some (attr_val n "data-workspace-id"))
+         (find_attr "data-tooltip" "Another page")))
+
 (* ---------------- cmdk ---------------- *)
 
 let cmdk_items () = find_attr "data-cmdk-item" "true"
@@ -1765,6 +1788,36 @@ let test_virtualizer_signal_splices () =
         check "an empty window retires every row" (id "Last" = None));
     resolve ()))
 
+let test_journal_spacing () =
+  let module P = Outliner_projection in
+  let section = {P.section_key="short"; repository=Some "test"; scope="main";
+                 page=page []; is_last=false} in
+  let header = P.Header section and footer = P.Footer section in
+  let key = P.key header in
+  let measured = ref None in
+  let session = S.mount ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
+    ~initial:() ~reducer:(fun () () -> ())
+    ~view:(fun ctx _ _ ->
+      let rows = lazy (Signal.constant ctx.Lui_ui.ui_scheduler [header; footer]) in
+      let spacing = Virt_list.section_spacings ctx ~minimum:P.journal_min_height ~rows in
+      measured := Some (spacing, spacing.spacing_for key);
+      Lui_elements.column []) () in
+  let spacing, gap = Option.get !measured in
+  let open Promise_ext in
+  let check_height height expected =
+    spacing.on_row_measure (P.key footer) key "footer" height;
+    let* () = Js.Promise.resolve () in
+    S.flush session;
+    check "The next date has its final offset before the next browser task"
+      (106. +. height +. Signal.get gap = expected);
+    Js.Promise.resolve () in
+  spacing.on_row_measure key key "header" 106.;
+  let* () = check_height 245. 500. in
+  let* () = check_height 440. 546. in
+  let* () = check_height 245. 500. in
+  ignore (Lui_app.dispose session.S.app);
+  Js.Promise.resolve ()
+
 let test_virtualizer_first_window () =
   let run ~dispose =
     let scroll_id = "virtualizer-first-window-scroll" in
@@ -1789,6 +1842,7 @@ let test_virtualizer_first_window () =
   in
   Js.Promise.then_ (fun () -> run ~dispose:true) (run ~dispose:false)
   |> Js.Promise.then_ test_virtualizer_signal_splices
+  |> Js.Promise.then_ test_journal_spacing
 
 let test_virtualizer_measurements () =
   let open Outline_motion in
@@ -1812,7 +1866,7 @@ let test_virtualizer_measurements () =
   let day1 = page [block "a" "first"] in
   let day2 = page [block ~children:[block "c" "nested"] "b" "second"] in
   let rows, footers = Outliner_projection.initial_journal_window ~height:625. [day1; day2] in
-  check "short journals share one viewport and skipped children and footers stay cold"
+  check "short journals share one query preload window"
     (List.map (fun b -> b.Model.block_uuid) rows = [Some "a"; Some "b"]
      && footers = [day1]);
   let rows, footers = Outliner_projection.initial_journal_window ~height:400. [day1; day2] in
@@ -2917,7 +2971,7 @@ let test_journal_reference_remount () =
   Runtime.read_model := (fun () ->
     { Model.initial with repo = Some repo; route = Model.Journals });
   let owner = W.Uuid sdk_page_u and kind = Views_state.KLinkedRefs in
-  let calls = ref [] in
+  let calls = ref [] and lookups = ref 0 and areas = ref [] in
   ignore (Fake_worker.install (fun method_ args ->
     calls := method_ :: !calls;
     match method_, args with
@@ -2926,32 +2980,79 @@ let test_journal_reference_remount () =
         W.Map [W.kw "slots", W.Map (List.map (fun key ->
           let value = match W.elems key with
             | W.Keyword "views" :: _ -> W.Array []
-            | [W.Keyword "block-ref-count"; _] -> W.Int 0
+            | [W.Keyword "block-ref-count"; W.Uuid uuid] -> W.Int (if uuid = sdk_u1 then 1 else 0)
+            | [W.Keyword "page-identity"; W.String "$$$views"] -> incr lookups; W.Nil
             | _ -> W.Nil in
           W.Array [W.kw "resource"; key], W.Map [W.kw "value", value])
           (W.elems resources))]
+    | "thread-api/get-block-property-areas", [_; W.Array requests] ->
+        areas := List.filter_map (fun request -> W.get request "id") requests;
+        Fake_worker.empty_property_areas
+    | "thread-api/pull", _ -> W.Map [W.kw "db/id", W.Int 42]
+    | "thread-api/get-view-data", [_; W.Nil; ctx] ->
+        check "Unpersisted references use the default page grouping"
+          (W.get ctx "view-for-id" = Some (W.Int 42)
+           && W.get ctx "group-by-property-ident" = Some (W.kw "block/page"));
+        W.Map [W.kw "count", W.Int 1; W.kw "rows", W.Array [W.Uuid row_uuid_1]]
+    | "thread-api/get-blocks", _ -> blocks_response (List.nth_opt args 1)
     | _ -> W.Nil));
-  let mount () =
+  let mount owner =
     S.mount ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
       ~initial:() ~reducer:(fun () () -> ())
       ~view:(fun _ _ _ -> Views_view.route_view ~virtualize:false ~kind ~owner) () in
   let operation =
-    let* _ = Views_view.prepare ~current:(fun () -> true) ~kind ~owner in
+    let* prepared = Views_view.prepare ~route:Model.Journals ~current:(fun () -> true) ~kind ~owner in
     check "empty journal references need no empty block fetch"
       (!calls = ["thread-api/get-render-snapshots"; "thread-api/get-render-snapshots"]);
     calls := [];
-    let session = mount () in
+    let session = mount owner in
     let* () = Js.Promise.resolve () in
     check "remounting confirmed empty journal references makes no worker calls" (!calls = []);
     ignore (Lui_app.dispose session.S.app);
     let module Refs = Views_db.Journal_refs in
+    let publish views = Views_view.publish_prepared ~repo ~route:Model.Journals views in
+    let block uuid = Model.empty_block ~uuid ~title:"" ~is_page:false in
+    let rich = {(block sdk_u1) with block_db_collapsable=true} in
+    let embed = {(block sdk_page_u) with block_link=Some 42; block_embed_children=[rich]} in
+    let* () = Properties_state.prime_tree_areas ~current:(fun () -> true) [embed] in
+    check "Embedded journal children are primed before they first appear"
+      (!areas = [W.Uuid sdk_u1]);
+    let linked = W.Uuid sdk_u1 in
+    let* unsaved = Views_view.prepare ~route:Model.Journals ~current:(fun () -> true) ~owner:linked ~kind in
+    check "A journal prepares backlinks without starting default view creation"
+      (!lookups = 0 && unsaved.create_on_mount && unsaved.state.items_count = 1
+       && not unsaved.state.loading);
+    publish [unsaved];
+    let mounted = mount linked in
+    let* () = (edit_flow_host ()).wait_ms 0 in
+    check "Only mounting a journal starts default view creation" (!lookups = 1);
+    ignore (Lui_app.dispose mounted.S.app);
+    let first = {prepared with owner = W.Uuid "previous-day"} in
+    publish [first];
+    publish [prepared];
+    calls := [];
+    let previous_day = mount first.owner in
+    let* () = Js.Promise.resolve () in
+    let* () = Js.Promise.resolve () in
+    check "Appending journals keeps an unmounted day's prepared references" (!calls = []);
+    ignore (Lui_app.dispose previous_day.S.app);
+    let failed = {first with state={first.state with view_error=Some "Unavailable"}} in
+    publish [failed];
+    calls := [];
+    let retry = mount failed.owner in
+    let* () = Js.Promise.resolve () in
+    let* () = Js.Promise.resolve () in
+    check "A failed preparation lets the journal request references again"
+      (List.mem "thread-api/get-render-snapshots" !calls);
+    ignore (Lui_app.dispose retry.S.app);
     let stale = Refs.table repo in
     Subs_state.run_sync_subs [Subs_state.watch_key_uuid "refs" sdk_page_u];
+    publish [prepared];
     Refs.remember stale sdk_page_u Empty_catalog_and_no_refs;
     check "a stale reference response cannot undo sync invalidation"
       (Refs.find (Refs.table repo) sdk_page_u = None);
     calls := [];
-    let session = mount () in
+    let session = mount owner in
     let* () = Js.Promise.resolve () in
     let* () = Js.Promise.resolve () in
     check "a journal remount after sync requests current references"
@@ -3083,6 +3184,42 @@ let test_title_refs_class_identity () =
   |> Js.Promise.catch (fun _ -> Runtime.worker := previous_worker; operation)
 
 external test_published_globals : string Js.Nullable.t Js.Dict.t = "globalThis"
+
+let test_split_draft_focus (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let module L = Layout_model in
+  let st = Layout_state.get () and model = Runtime.model () in
+  let saved = Runtime.signal_get st.layout and hash = Ui_services.nav_hash () in
+  let reader = !Runtime.read_model and commit = !Editor_state.commit_route_draft in
+  let config = Sdk_config.config_path in
+  let tab = L.of_page (L.Page "Contents") in
+  let split = L.split_leaf tab (L.active tab).focus L.H (L.File config) in
+  let main = Web_dom.create_element "div" and editor = Web_dom.create_element "textarea" in
+  Web_dom.el_set_attr main "id" "main-content-container";
+  Web_dom.el_append_child Web_dom.document_body main;
+  Web_dom.el_append_child main editor;
+  Web_dom.el_focus editor;
+  Runtime.read_model := (fun () -> { model with route = Model.File config });
+  Runtime.signal_set st.layout split;
+  Editor_state.commit_route_draft := (fun () ->
+    let* _ = host.reject_promise "Invalid configuration" in Js.Promise.resolve ());
+  Layout_state.close_leaf st (L.active split).focus;
+  let* () = host.wait_ms 0 in
+  check "A rejected config save keeps the split and editor focus"
+    (Runtime.signal_get st.layout = split && Option.get (Web_dom.active_element ()) == editor);
+  Editor_state.commit_route_draft := (fun () -> Js.Promise.resolve ());
+  Layout_state.close_leaf st (L.active split).focus;
+  let* () = host.wait_ms 0 in
+  let* () = host.wait_ms 0 in
+  check "Closing the saved config pane focuses the surviving page"
+    (L.leaf_count (Runtime.signal_get st.layout) = 1 && Option.get (Web_dom.active_element ()) == main);
+  Web_dom.el_blur main;
+  Web_dom.el_remove main;
+  Editor_state.commit_route_draft := commit;
+  Runtime.read_model := reader;
+  Runtime.signal_set st.layout saved;
+  Ui_services.nav_replace_hash hash;
+  Js.Promise.resolve ()
 
 let test_empty_published_home (host : Edit_flow_test.host) =
   let original = host.snapshot () in
@@ -3255,6 +3392,204 @@ let test_directory_import_preview (host : Edit_flow_test.host) =
   in
   Js.Promise.catch (fun _ -> Runtime.worker := original_worker; task) task
 
+let test_directory_import_create_failure_recovery (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "- A note" in
+  let file path : Ui_services.file =
+    { file_name = Filename.basename path; file_parent_name = Some "Notes"
+    ; file_size = 8.; file_relative_path = Some path; file_last_modified = None
+    ; file_fs_path = Some ("/picked-root/" ^ path)
+    ; file_text = read; file_binary = read }
+  in
+  let original_worker = !Runtime.worker in
+  let worker = Option.get original_worker in
+  let events = ref [] in
+  let target = "logseq_db_create-failure-recovery" in
+  let remember name args =
+    let repo = match args with Wire.String repo :: _ -> repo | _ -> "" in
+    events := (name ^ ":" ^ repo) :: !events
+  in
+  Runtime.worker := Some { worker with invoke_fn = (fun name args ->
+    remember name args;
+    if name = "thread-api/scan-file-graph" then
+      Js.Promise.resolve (Wire.Map
+        [ Wire.kw "page-count", Wire.Int 1; Wire.kw "block-count", Wire.Int 1
+        ; Wire.kw "journal-count", Wire.Int 0; Wire.kw "org-file-count", Wire.Int 0 ])
+    else if name = "thread-api/create-or-open-db"
+            && args <> [] && List.hd args = Wire.String target then
+      (* Native transports report worker failures as resolved tagged errors,
+         not promise rejections — exercise that path. *)
+      Js.Promise.resolve
+        (Wire.Tagged
+           ( "js/Error"
+           , Wire.Map [ Wire.kw "message", Wire.String "Import target is already in use" ] ))
+    else worker.invoke_fn name args) };
+  let current = (host.snapshot ()).Model.repo in
+  let operation =
+    Importer.run_files "import-file-graph" [file "notes.md"];
+    let* () = host.wait_ms 30 in
+    check "Create-failure fixture reaches the import name prompt"
+      ((Dialogs_state.value ()).prompt <> None);
+    Dialogs_state.submit_prompt "create-failure-recovery";
+    let* () = host.wait_ms 80 in
+    let has event = List.mem event !events in
+    check "A rejected creation never unlinks the target, which this import did not create"
+      (not (has ("thread-api/unsafe-unlink-db:" ^ target)));
+    check "A graph creation failure reopens the previously open graph"
+      (match current with
+       | Some repo -> has ("thread-api/create-or-open-db:" ^ repo)
+       | None -> false);
+    Runtime.worker := original_worker;
+    Js.Promise.resolve ()
+  in
+  Js.Promise.catch (fun _ -> Runtime.worker := original_worker; operation) operation
+
+let test_directory_import_failure_after_creation_rolls_back (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "- A note" in
+  let file path : Ui_services.file =
+    { file_name = Filename.basename path; file_parent_name = Some "Notes"
+    ; file_size = 8.; file_relative_path = Some path; file_last_modified = None
+    ; file_fs_path = Some ("/picked-root/" ^ path)
+    ; file_text = read; file_binary = read }
+  in
+  let original_worker = !Runtime.worker in
+  let worker = Option.get original_worker in
+  let events = ref [] in
+  let target = "logseq_db_import-failure-rollback" in
+  let remember name args =
+    let repo = match args with Wire.String repo :: _ -> repo | _ -> "" in
+    events := (name ^ ":" ^ repo) :: !events
+  in
+  Runtime.worker := Some { worker with invoke_fn = (fun name args ->
+    remember name args;
+    if name = "thread-api/scan-file-graph" then
+      Js.Promise.resolve (Wire.Map
+        [ Wire.kw "page-count", Wire.Int 1; Wire.kw "block-count", Wire.Int 1
+        ; Wire.kw "journal-count", Wire.Int 0; Wire.kw "org-file-count", Wire.Int 0 ])
+    else if name = "thread-api/import-file-graph" then
+      host.reject_promise "simulated import failure"
+    else worker.invoke_fn name args) };
+  let operation =
+    Importer.run_files "import-file-graph" [file "notes.md"];
+    let* () = host.wait_ms 30 in
+    Dialogs_state.submit_prompt "import-failure-rollback";
+    let* () = host.wait_ms 80 in
+    check "A failure after successful creation unlinks the graph this import created"
+      (List.mem ("thread-api/unsafe-unlink-db:" ^ target) !events);
+    Runtime.worker := original_worker;
+    Js.Promise.resolve ()
+  in
+  Js.Promise.catch (fun _ -> Runtime.worker := original_worker; operation) operation
+
+let test_directory_import_validation_failure_details (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "- A note" in
+  let file path : Ui_services.file =
+    { file_name = Filename.basename path; file_parent_name = Some "Notes"
+    ; file_size = 8.; file_relative_path = Some path; file_last_modified = None
+    ; file_fs_path = Some ("/picked-root/" ^ path)
+    ; file_text = read; file_binary = read }
+  in
+  let original_worker = !Runtime.worker in
+  let worker = Option.get original_worker in
+  Runtime.worker := Some { worker with invoke_fn = (fun name args ->
+    if name = "thread-api/scan-file-graph" then
+      Js.Promise.resolve (Wire.Map
+        [ Wire.kw "page-count", Wire.Int 1; Wire.kw "block-count", Wire.Int 1
+        ; Wire.kw "journal-count", Wire.Int 0; Wire.kw "org-file-count", Wire.Int 0 ])
+    else if name = "thread-api/import-file-graph" then
+      Js.Promise.resolve (Wire.Map
+        [ Wire.kw "status", Wire.kw "completed-with-errors"
+        ; Wire.kw "validation-error-count", Wire.Int 1
+        ; ( Wire.kw "validation-errors-detail"
+          , Wire.Array
+              [ Wire.Map
+                  [ Wire.kw "entity", Wire.Map [ Wire.kw "block/title", Wire.String "notes.md" ]
+                  ; Wire.kw "errors", Wire.Map
+                      [ Wire.kw "block/tags", Wire.Array [ Wire.String "invalid imported block" ] ] ] ] )
+        ; Wire.kw "persisted?", Wire.Bool true
+        ; Wire.kw "issue-count", Wire.Int 1
+        ; ( Wire.kw "validation"
+          , Wire.Map [ Wire.kw "status", Wire.kw "failed"; Wire.kw "error-count", Wire.Int 1 ] ) ])
+    else worker.invoke_fn name args) };
+  let operation =
+    Importer.run_files "import-file-graph" [file "notes.md"];
+    let* () = host.wait_ms 30 in
+    Dialogs_state.submit_prompt "validation-failure-details";
+    let* () = host.wait_ms 80 in
+    check "Validation failures open a dialog with the validation details"
+      (match (Dialogs_state.value ()).Dialogs_state.confirm with
+       | Some confirm -> Str_util.contains confirm.Dialogs_state.details "invalid imported block"
+       | None -> false);
+    Dialogs_state.close_all ();
+    Runtime.worker := original_worker;
+    Js.Promise.resolve ()
+  in
+  Js.Promise.catch (fun _ ->
+    Dialogs_state.close_all ();
+    Runtime.worker := original_worker;
+    operation) operation
+
+let test_directory_import_empty_selection (host : Edit_flow_test.host) =
+  Importer.run_files "import-file-graph" [];
+  check "An empty directory selection explains that nothing can be imported"
+    (List.exists
+       (fun (toast : Model.toast) ->
+         toast.toast_kind = "warning"
+         && toast.toast_text = I18n.t "import/empty-directory")
+       (host.snapshot ()).Model.toasts);
+  check "An empty directory selection does not open the import name prompt"
+    ((Dialogs_state.value ()).prompt = None);
+  Js.Promise.resolve ()
+
+let test_directory_import_duplicate_config_message (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "{}" in
+  let file suffix : Ui_services.file =
+    { file_name = "config.edn"; file_parent_name = Some "logseq"
+    ; file_size = 2.; file_relative_path = Some "logseq/config.edn"; file_last_modified = None
+    ; file_fs_path = Some ("/picked-root/" ^ suffix ^ "/logseq/config.edn")
+    ; file_text = read; file_binary = read }
+  in
+  Importer.run_files "import-file-graph" [file "one"; file "two"];
+  let* () = host.wait_ms 30 in
+  check "A duplicate logseq/config.edn explains the actual problem"
+    (List.exists
+       (fun (toast : Model.toast) ->
+         toast.toast_kind = "error"
+         && toast.toast_text = I18n.t "import/duplicate-config")
+       (host.snapshot ()).Model.toasts);
+  check "A duplicate logseq/config.edn does not open the import name prompt"
+    ((Dialogs_state.value ()).prompt = None);
+  Js.Promise.resolve ()
+
+let test_directory_import_malformed_config_message (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "{ not valid edn" in
+  let file : Ui_services.file =
+    { file_name = "config.edn"; file_parent_name = Some "logseq"
+    ; file_size = 14.; file_relative_path = Some "logseq/config.edn"; file_last_modified = None
+    ; file_fs_path = Some "/picked-root/logseq/config.edn"
+    ; file_text = read; file_binary = read }
+  in
+  let invalid_edn_toasts () =
+    List.filter
+      (fun (toast : Model.toast) ->
+        toast.toast_kind = "error"
+        && toast.toast_text = I18n.t "import/invalid-edn-file")
+      (host.snapshot ()).Model.toasts
+    |> List.length
+  in
+  let before = invalid_edn_toasts () in
+  Importer.run_files "import-file-graph" [file];
+  let* () = host.wait_ms 30 in
+  check "A malformed logseq/config.edn explains that the EDN file is invalid"
+    (invalid_edn_toasts () > before);
+  check "A malformed logseq/config.edn does not open the import name prompt"
+    ((Dialogs_state.value ()).prompt = None);
+  Js.Promise.resolve ()
+
 let run ~finish =
   test_fsrs_timestamp_roundtrip ~check;
   ignore (Fake_worker.install worker_handler);
@@ -3280,6 +3615,7 @@ let run ~finish =
   Web_dom.el_append_child popup target;
   Shared_ui_regression_test.popup_press
     (Ui_dom_web.ev_of (Js.Json.object_ (Js.Dict.fromList [ "target", target ])));
+  test_workspace_page_title ();
   test_cmdk ();
   test_key_leaks ();
   test_selection_bar_arrows ();
@@ -3343,10 +3679,17 @@ let run ~finish =
                       Runtime.read_model := (fun () -> Lui_app.model (s ()).S.app);
                       let operation =
                         try Edit_flow_test.async_stage host
+                            |> Js.Promise.then_ (fun () -> test_split_draft_focus host)
                             |> Js.Promise.then_ (fun () -> test_empty_published_home host)
                             |> Js.Promise.then_ (fun () -> test_upload_encryption_choice host)
                             |> Js.Promise.then_ test_zip_size
                             |> Js.Promise.then_ (fun () -> test_directory_import_preview host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_create_failure_recovery host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_failure_after_creation_rolls_back host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_validation_failure_details host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_empty_selection host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_duplicate_config_message host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_malformed_config_message host)
                         with error -> cleanup (); raise error
                       in
                       let settled =

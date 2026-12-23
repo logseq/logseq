@@ -98,7 +98,13 @@ let payload_title item payload =
   | L.Page name | L.Anchored_page (name, _) | L.Block name ->
       let raw = match item with
         | Some it when it.Sidebar_state.title <> "" -> it.title
-        | _ -> name in
+        | _ ->
+            (* A UUID route already carries its page title at commit. Avoid
+               a second pull and a placeholder on the first frame. *)
+            (match (Runtime.model ()).route_page with
+             | Some page when page.page_uuid = Some name && page.page_title <> "" ->
+                 page.page_title
+             | _ -> name) in
       display_title lookup_title raw
   | L.Plugin (id, _) | L.Sidebar_item id ->
       (match item with

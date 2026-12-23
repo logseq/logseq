@@ -318,16 +318,42 @@ let class_object_hidden_index db : class_object_hidden_index =
   ; built_in_eids = eids_with_attr_value db "logseq.property/built-in?" (Bool true)
   }
 
+(* Reverse parent seeks are local to the parent index. Stop if the
+   hidden subtrees outgrow the budget for checking the candidates. *)
+let descendant_set db ~budget roots =
+  let hidden = Hashtbl.create 64 in
+  let pending = Queue.create () in
+  let visit id =
+    if not (Hashtbl.mem hidden id) then begin
+      Hashtbl.add hidden id ();
+      Queue.add id pending
+    end in
+  List.iter visit roots;
+  let rec walk () =
+    if Hashtbl.length hidden > budget then None
+    else if Queue.is_empty pending then Some hidden
+    else
+      let parent = Queue.take pending in
+      if Seq.for_all (fun (d : datom) ->
+        visit d.e;
+        Hashtbl.length hidden <= budget)
+        (datoms db Avet ~a:"block/parent" ~v:(Ref parent) ())
+      then walk () else None
+  in
+  walk ()
+
 (* db-class/hidden-class-object-eid? *)
-let hidden_class_object_eid db (eid : entity_id) (idx : class_object_hidden_index) : bool =
+let hidden_class_object_eid ?descendants db (eid : entity_id) (idx : class_object_hidden_index) : bool =
   if List.mem eid idx.property_eids then
     List.mem eid idx.deleted_eids
     || (List.mem eid idx.built_in_eids
         && not (eid_has_true_attr db eid "logseq.property/public?"))
   else
     (idx.hide_eids <> [] || idx.deleted_eids <> [])
-    && hidden_by_ancestor db eid ~hide_eids:idx.hide_eids
-         ~deleted_eids:idx.deleted_eids
+    && (match descendants with
+        | Some hidden -> Hashtbl.mem hidden eid
+        | None -> hidden_by_ancestor db eid ~hide_eids:idx.hide_eids
+                    ~deleted_eids:idx.deleted_eids)
 
 (* Share visibility checks across classes, stopping at the requested window. *)
 let class_object_ids_for_classes db class_ids limit =
@@ -347,13 +373,21 @@ let class_object_ids_for_classes db class_ids limit =
 (* db-class/filter-visible-class-object-ids *)
 let filter_visible_class_object_ids db (eids : entity_id list) : entity_id list =
   let idx = class_object_hidden_index db in
+  (* A cold EAVT parent lookup per candidate touches many storage pages.
+     In a large graph, walking 2,404 descendants in AVET was cheaper than
+     tracing 778 candidates. Cap the walk at four visits per candidate. *)
+  let descendants =
+    let budget = 4 * List.length eids in
+    if List.length idx.hide_eids + List.length idx.deleted_eids > budget then None
+    else descendant_set db ~budget (idx.hide_eids @ idx.deleted_eids)
+  in
   let seen = Hashtbl.create 31 in
   List.filter
     (fun eid ->
        if Hashtbl.mem seen eid then false
        else begin
          Hashtbl.replace seen eid ();
-         not (hidden_class_object_eid db eid idx)
+         not (hidden_class_object_eid ?descendants db eid idx)
        end)
     eids
 

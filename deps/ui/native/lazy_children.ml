@@ -250,8 +250,9 @@ let initial_property_height row =
 (* The full source stays available to editor operations. Only nearby rows
    and pinned controls have a native subtree. A gap preserves the measured
    height of each contiguous run of unmounted rows. *)
-let window_rows ?(journals = false) ~preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_window_target ~on_end source : t =
+let window_rows ?can_preview_journal ~preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_window_target ~on_end source : t =
  Lui_elements.custom (fun ctx parent ->
+  let journals = Option.is_some can_preview_journal in
   let key = Outliner_projection.key in
   let canonical = Lui_runtime.canonical_node ctx.Lui_ui.ui_application in
   let mounted = Hashtbl.create 32 in
@@ -389,26 +390,21 @@ let window_rows ?(journals = false) ~preview_row ~mount ~estimate_height ~estima
            | Outliner_projection.Block _ -> not retained
            | _ -> false in
       let fresh = in_window && not defer && not pinned && not retained in
-      (* Do not start loading a day that has already passed above the
-         viewport. Its body would displace the current day on arrival. *)
-      let above = pending && last <= bounds.visible_start && fresh in
-      if above then pending_above := Some last;
+      (* A jump can leave no mounted row to anchor the landing. Keep the
+         estimated space of cold rows above it until they enter the viewport. *)
+      let previewable = fresh && (pending || Option.for_all (fun eligible -> eligible row) can_preview_journal) in
+      let leading = fresh && last <= bounds.visible_start
+        && (pending || (journals && not !exporting && not (Hashtbl.mem measured id))) in
+      if leading then pending_above := Some last;
+      let above = leading && (pending || not previewable) in
       (* Earlier cold rows may push a code editor out of the preload band.
          Measure them before constructing an offscreen editor and its tail. *)
       if fresh && bounds.motion = Steady && first >= required_stop
          && !mount_budget < mount_limit Steady && code_row row
          && not (Hashtbl.mem measured id) then mount_budget := 0;
-      (* Measuring cold rows above the viewport changes the scroll offset
-         on reversal. Keep their previews until they enter the viewport. *)
-      let leading = journals && fresh && not !exporting && not pending
-                    && last <= bounds.visible_start && not (Hashtbl.mem measured id) in
-      if leading then pending_above := Some last;
-      (* Nested guides span both the parent and its children. *)
-      let guide = journals && fresh && match row with
-        | Outliner_projection.Block {block; ancestors; _} ->
-            ancestors <> [] || Editor_state.children_of block <> []
-        | _ -> false in
-      let preview = not above && (leading || (not guide && defer_row bounds.motion mount_budget ~fresh)) in
+      (* A clipped preview cannot represent a property tree or a references
+         footer. Measure those rows on entry, including during a reversal. *)
+      let preview = not above && (leading || defer_row bounds.motion mount_budget ~fresh:previewable) in
       if preview && not leading && bounds.motion <> Fling then mount_debt := true;
       (* Keep visible previews painted until their interactive rows take
          over, even on the first visit before we have a measurement. *)
@@ -715,11 +711,11 @@ let export_windows_end () =
   Virt_list.set_exporting false;
   List.iter (fun view -> view.export_end ()) !windows
 
-let main_rows ~journals ~preview:preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_scroll_target
+let main_rows ?can_preview_journal ~preview:preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_scroll_target
     ~on_window_target ~on_end source : t =
  Lui_elements.custom (fun ctx parent ->
   if !windowed_rows_enabled then
-    Lui_elements.mount ctx ?parent (window_rows ~journals ~preview_row ~mount ~estimate_height ~estimate_block_height
+    Lui_elements.mount ctx ?parent (window_rows ?can_preview_journal ~preview_row ~mount ~estimate_height ~estimate_block_height
       ~active_key ~on_window_target ~on_end source)
   else
     let rows = D.own ctx (Signal.map Outliner_projection.rows source) in

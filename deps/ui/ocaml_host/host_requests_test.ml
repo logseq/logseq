@@ -6774,6 +6774,62 @@ let () = with_test_entry (fun () ->
   print_endline "native sparse outline, cold reveal and pinned row lifetime: OK")
 
 let () = with_test_entry (fun () ->
+  let module P = Outliner_projection in
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry; Logseq_codemirror.register registry; Logseq_editor.register registry;
+  let summary = Option.get (Decode.page_of_summary
+    (Wire.Map [Wire.Keyword "block/uuid", Wire.Uuid "journal";
+               Wire.Keyword "block/title", Wire.String "Journal"])) in
+  let page = {summary with Model.page_blocks = List.init 100 (fun i ->
+    let block = Model.empty_block ~uuid:(string_of_int i) ~title:"Line" ~is_page:false in
+    {block with block_db_collapsable = i = 98})} in
+  let projection = P.create ~expanded:(fun ~scope:_ _ -> true)
+      ~children_of:Editor_state.children_of
+      [{P.section_key="journal"; repository=Some "test"; scope="main"; page; is_last=false};
+       {P.section_key="next"; repository=Some "test"; scope="main"; is_last=true;
+        page={summary with page_uuid=Some "next"; page_blocks=List.init 32 (fun i ->
+          Model.empty_block ~uuid:("next-" ^ string_of_int i) ~title:"Next" ~is_page:false)}}] in
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+      Lazy_children.window_rows ~can_preview_journal:Flat_outliner.can_preview_journal
+        ~preview_row:(fun _ _ -> Lui_elements.text ~value:"Preview" [])
+        ~estimate_height:(fun _ -> 32.) ~estimate_block_height:32.
+        ~active_key:(Signal.constant ctx.ui_scheduler None)
+        ~on_window_target:(fun _ _ -> ()) ~on_end:ignore
+        ~mount:(fun ~measured:_ row ->
+          let value = match Signal.get row with
+            | P.Footer section when section.section_key = "journal" -> "Linked references"
+            | P.Block {block; _} when block.block_db_collapsable -> "Expanded properties"
+            | _ -> "Line" in
+          Lui_elements.text ~value [])
+        (Signal.constant ctx.ui_scheduler projection)) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.flush app);
+    let root = List.hd (Lui_store.root_ids store) in
+    let painted text = List.exists (fun id -> Lui_store.string_prop store id "text" = Some text)
+        (Lui_store.preorder store) in
+    check "The last journal rows start offscreen" (not (painted "Expanded properties"));
+    let jump offset =
+      Lazy_children.update_windows ~fast:true ~height:420. ~pinned:(fun _ -> false)
+        ~rect_of:(fun id -> if id = root then Some (-.offset, 600., 4352.) else None)
+        ~reveal:ignore ();
+      ignore (Lui_app.flush app)
+    in
+    jump 3270.;
+    check "A cold footer above the landing cannot displace the next date"
+      (not (painted "Linked references"));
+    jump 3260.;
+    check "Reversing into the footer immediately paints its references"
+      (painted "Linked references");
+    jump 2900.;
+    check "A fling paints complete journal properties and references alongside plain previews"
+      (painted "Preview" && painted "Expanded properties" && painted "Linked references")))
+
+let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
   let backend = {backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
@@ -17432,17 +17488,16 @@ let () = with_test_entry (fun () ->
     in
     key W.Input.Home plain;
     key W.Input.Tab plain;
-    expect node "Tab inserts a literal tab at the caret" ("\t" ^ source);
+    expect node "Tab indents the caret line by one unit" ("  " ^ source);
     key (W.Input.Other 29) ctrl;
     key (W.Input.Other 4) ctrl;
     key W.Input.Tab plain;
     expect node "Tab indents every selected line" "  function f() {\n  return 1;\n  }";
     key W.Input.Tab shift;
-    let reindented = "function f() {\n  return 1;\n}" in
-    expect node "Shift-Tab applies syntax indentation to the selection" reindented;
+    expect node "Shift-Tab removes one unit from the selected lines" source;
     let events = !published in
     key W.Input.Tab shift;
-    expect node "A no-op Shift-Tab stays in the code block" reindented;
+    expect node "A no-op Shift-Tab stays in the code block" source;
     check "A no-op Shift-Tab does not publish a new edit" (!published == events);
     let replace_source text =
       key (W.Input.Other 4) ctrl;
@@ -17460,28 +17515,32 @@ let () = with_test_entry (fun () ->
       (W.Ui.shadow ui)) after_enter;
     check "Enter leaves the caret after its indentation and publishes one edit"
       (W.Ui.caret ui = end_of_line + 3 && !published = after_enter :: before_enter);
+    key W.Input.Backspace plain;
+    expect node "Backspace removes one indentation unit" (brace ^ "\n\n  return 1;\n}");
     replace_source "function f() {\n \n}";
     ignore (W.Ui.set_selection ui store node ~anchor:16 ~caret:16);
     key W.Input.Tab shift;
-    expect node "Shift-Tab indents the blank line under the caret" "function f() {\n  \n}";
+    expect node "Shift-Tab removes partial indentation on a blank line" "function f() {\n\n}";
     replace_source "function f() {\n\treturn 1;\n}";
     key (W.Input.Other 4) ctrl;
     key W.Input.Tab plain;
-    expect node "Tab adds columns to a selected line with a leading tab"
-      "  function f() {\n      return 1;\n  }";
+    expect node "Tab prefixes the indent unit without rewriting existing tabs"
+      "  function f() {\n  \treturn 1;\n  }";
     let pasted_line = "\u{00A0}return 1;\n" in
     replace_source (pasted_line ^ "next();");
     ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:(Lui_text.utf16_length pasted_line));
     key W.Input.Tab plain;
-    expect node "Tab normalizes pasted whitespace and leaves the next line untouched"
-      "   return 1;\nnext();";
+    expect node "Tab preserves pasted whitespace and leaves the next line untouched"
+      "  \u{00A0}return 1;\nnext();";
     let plain_node = List.find
       (fun id -> id <> node && Lui_store.kind store id = "textarea")
       (Lui_store.preorder store) in
     W.Ui.set_focused ui store plain_node;
     ignore (W.Ui.set_selection ui store plain_node ~anchor:9 ~caret:9);
-    key W.Input.Tab shift;
-    expect plain_node "Shift-Tab without a language copies previous indentation" "  first\n  x";
+    key (W.Input.Other 48) ctrl;
+    expect plain_node "Ctrl-] indents the caret line" "  first\n  x";
+    key (W.Input.Other 47) ctrl;
+    expect plain_node "Ctrl-[ removes one indent unit" "  first\nx";
     let python_node = List.find
       (fun id -> id <> node && id <> plain_node && Lui_store.kind store id = "textarea")
       (Lui_store.preorder store) in
@@ -17494,7 +17553,9 @@ let () = with_test_entry (fun () ->
     check "Python Enter puts the caret before the body"
       (W.Ui.caret ui = String.length python_body);
     key (W.Input.Other 29) ctrl;
-    expect python_node "Undo groups Enter with adjacent typing" "if True";
+    expect python_node "Undo of Enter preserves adjacent typing" "if True:";
+    key (W.Input.Other 29) ctrl;
+    expect python_node "The next undo removes the typed colon" "if True";
     ignore (W.Ui.handle ui store rects (W.Input.Paste ":"));
     key W.Input.Return plain;
     expect python_node "Enter indents after paste" python_body;
@@ -18555,6 +18616,17 @@ let () = with_test_entry (fun () ->
     refresh changed;
     check "An external edit inside a native fold reveals the updated source"
       (shown changed = None && W.Ui.shadow ui = changed);
+    let compact = "[{},\n[\n1\n]\n]" in
+    refresh compact;
+    ignore (W.Ui.set_selection ui store node ~anchor:5 ~caret:5);
+    fold ();
+    check "The inner array is folded" (shown compact = Some "[{},\n[…]\n]");
+    ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:0);
+    fold ();
+    check "The outer array is folded" (shown compact = Some "[…]");
+    key W.Input.Delete { plain with ctrl = true };
+    check "Word deletion crossing a fold reveals it without deleting hidden text"
+      (W.Ui.shadow ui = compact && shown compact = Some "[{},\n[…]\n]");
     let python_source = "value = \"\"\"a\nb\n\"\"\"" in
     refresh ~lang:"Python" python_source;
     ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:0);

@@ -1,8 +1,7 @@
 # OCaml native host (experimental)
 
 The desktop release workflow packages this self-drawn host using the pinned LUI SDK
-and the current `logseq_ui_native` application library. Windows 11 on Arm has a
-separate LUI WebView2 package. Both use the native SQLite worker.
+and the current `logseq_ui_native` application library.
 
 The application name and bundle identifier explicitly identify this backend
 as experimental. Only the native SQLite database worker is shipped; SQLite WASM
@@ -92,9 +91,7 @@ Run **Build-Desktop-Release** on the desired branch. On `master` and
 signs and notarizes macOS apps and signs Windows executables. It uploads
 CI artifacts without publishing a release or signing a Sparkle feed.
 Other branches and forks can build unsigned test artifacts only.
-For a WebView2-only signed build, reuse desktop runs from the same branch
-with an already signed Windows worker. Choose `nightly`, `beta`, or
-`stable` on an official branch for a release.
+Choose `nightly`, `beta`, or `stable` on an official branch for a release.
 The workflow starts in draft mode. Each release uses its own
 `native-<channel>-<version>-<build>` tag and the selected commit.
 
@@ -104,11 +101,8 @@ The workflow starts in draft mode. Each release uses its own
   General and automatic checks under Advanced.
 - Linux ships x64 and arm64 tarballs. Windows ships an x64 ZIP.
   These packages require manual upgrades.
-- The Windows on Arm ZIP launches `LogseqWeb/app.exe` with Microsoft
-  Edge WebView2. Both the host and worker are x64 binaries and require
-  Windows 11 x64 emulation. Validate this build on Windows on Arm.
-  The WebView host supports Markdown Mirror. The scheduled native snapshot
-  service runs only in the self-drawn host.
+  On Windows 11 on Arm, try the Windows x64 ZIP under emulation. This
+  configuration has not been tested on Arm hardware.
 
 The release job reuses the Apple and Azure signing credentials and reads
 `LOGSEQ_NATIVE_SPARKLE_PRIVATE_KEY` only in the macOS signing step.
@@ -170,6 +164,11 @@ Linux needs the tools and development packages listed in the workflow,
 including Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng,
 Little CMS, libwebp-dev, libffi, and GMP. The bundle includes the Little CMS
 and WebP runtimes and uses `patchelf` to locate them relative to the executable.
+For Wayland window controls, install `libdecor-0-dev` before building SDL3
+and `libdecor-0-plugin-1-cairo` before packaging. Rebuild cached SDL3
+if it was compiled without libdecor support.
+Linux packaging also requires `libgtk-3-common` and `libglib2.0-bin` to
+compile the GTK 3 file chooser schema for systems that lack it.
 For a custom build, set `LCMS2_LICENSE_FILE` or `LIBWEBP_LICENSE_FILE` to the
 corresponding license notice.
 For hosted YouTube playback, install the system GStreamer libav plugin

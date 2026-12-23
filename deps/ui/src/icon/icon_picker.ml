@@ -24,18 +24,7 @@ module S = Properties_state
 type choice = Emoji of string | Tabler of (string * string option) | Remove
 type tab = Tab_all | Tab_emoji | Tab_icon
 
-let icon_el ?key ?(size = 18.) ?(cls = "") (value : Node_icon.t) : t =
-  let element = match value.icon_kind with
-    | "emoji" ->
-        Ui_components.with_props
-          [Ui_components.Prop.font_size (Printf.sprintf "%gpx" size);Ui_components.Prop.line_height "1"]
-          (row ?key ~width:(int_of_float size) ~height:(int_of_float size)
-             ~cross:`center ~main:`center ~style_class:cls [Logseq_emoji.el ~name:value.icon_id ()])
-    | "tabler-icon" -> Icons.icon ?key ~size ~cls value.icon_id
-    | kind -> invalid_arg ("Unsupported icon type: " ^ kind) in
-  match value.icon_color with
-  | None -> element
-  | Some color -> Ui_components.with_props [Ui_components.Prop.foreground color] element
+let icon_el = Node_icon_view.el
 
 let page_icon_el ?(size = 16.) page =
   let value = Option.value (Model.page_node_icon page) ~default:(Node_icon.tabler "file") in

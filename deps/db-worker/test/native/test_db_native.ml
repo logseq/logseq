@@ -1499,7 +1499,18 @@ let test_get_class_objects_filters_hidden_objects_test () =
          (Db_class.get_class_objects db parent_id))
   in
   check "get-class-objects-filters-hidden-objects titles"
-    (titles = [ "Nested visible"; "Visible" ])
+    (titles = [ "Nested visible"; "Visible" ]);
+  let hidden = Option.get (Ldb.get_page db (String "hidden parent")) in
+  let child = (List.hd (Ldb.get_children hidden)).id in
+  check "never use an incomplete hidden subtree"
+    (Db_class.descendant_set db ~budget:1 [hidden.id] = None);
+  let subtree = Option.get (Db_class.descendant_set db ~budget:2 [hidden.id; hidden.id]) in
+  check "count distinct descendants, including the hidden root"
+    (Hashtbl.mem subtree hidden.id && Hashtbl.mem subtree child);
+  let visible = (Option.get (Ldb.get_page db (String "visible"))).id in
+  check "batch and point visibility checks preserve order and deduplicate"
+    (Db_class.filter_visible_class_object_ids db [child; visible; hidden.id; visible]
+     = [visible])
 
 (* (deftest get-class-objects-includes-hide-by-default-properties-test ...) *)
 let test_get_class_objects_includes_hide_by_default_properties_test () =
@@ -4443,6 +4454,9 @@ let test_migrate_repairs_journals ~minor () =
   check "ordinary name resolves to the ordinary page after a journal rename"
     (uuid (Ldb.get_page db (String "02.01.2024"))
      = Some "33333333-3333-3333-3333-333333333333");
+  check "exact title import targets the ordinary page, not the older journal"
+    (uuid (Ldb.get_case_page db (String "02.01.2024"))
+     = Some "33333333-3333-3333-3333-333333333333");
   check "the journal remains addressable by its day"
     (uuid (Ldb.get_journal_page_by_day db 20240102)
      = Some "22222222-2222-2222-2222-222222222222");
@@ -4454,7 +4468,9 @@ let test_migrate_repairs_journals ~minor () =
   check "migration is idempotent" (Db_migrate.migrate conn = None)
 
 let () =
-  Alcotest.run "db-worker"
+  if Graph_corpus.write_graph_cli Sys.argv then ()
+  else
+    Alcotest.run "db-worker"
     [ "connection-lifetime", connection_lifetime_cases
     ; "db_test", db_test_cases
     ; "endpoint", endpoint_cases

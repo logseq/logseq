@@ -2328,7 +2328,7 @@ let normalized_local_tx_data (tx_report : tx_report) =
    can remove a subtree. Placement is one field across all three attributes. *)
 type history_scope = Watch | Incoming | Upload of string option
 
-let history_keys ?confirmed db scope items =
+let history_keys ?confirmed ?(for_overwrite = false) db scope items =
   let local = scope <> Incoming in
   let watch = scope = Watch in
   let relocatable = match scope with
@@ -2366,14 +2366,73 @@ let history_keys ?confirmed db scope items =
   let schema ident =
     let known = Hashtbl.mem keys ("schema:" ^ ident) in
     add "schema:" ident;
-    if local && not known then
+    (* Broad undo dependencies treat every use of a schema object as a
+       dependency on that object. Upload overwrite detection must not:
+       two independent blocks using the same property are compatible.
+       Overwrite keys add the schema's lifetime separately below. *)
+    if local && not known && not for_overwrite then
       Option.iter (fun (d : datom) ->
           Option.iter (add "object:") (Db_sync_order.block_uuid_of db d.e))
         (find_datom db Avet ~a:"db/ident" ~v:(Keyword ident) ())
   in
+  let schema_ident_of_item item =
+    match tx_item_entity item with
+    | Wire.Keyword ident -> Some ident
+    | _ -> (
+        match tx_item_entity_block_uuid ~temp_id_uuid db item with
+        | None -> None
+        | Some uuid ->
+            let in_db graph =
+              match Datascript.entid graph "block/uuid" (Uuid uuid) with
+              | Some eid -> Option.bind (Ldb.ent_of_id graph eid) Ldb.ident_of
+              | None -> None
+            in
+            (match in_db db with
+             | Some _ as ident -> ident
+             | None -> Option.bind confirmed in_db))
+  in
+  let schema_uuid_of_ident =
+    let cache = Hashtbl.create 16 in
+    fun ident ->
+      match Hashtbl.find_opt cache ident with
+      | Some uuid -> uuid
+      | None ->
+          let in_db graph =
+            match find_datom graph Avet ~a:"db/ident" ~v:(Keyword ident) () with
+            | Some d -> Db_sync_order.block_uuid_of graph d.e
+            | None -> None
+          in
+          let uuid =
+            match in_db db with
+            | Some _ as uuid -> uuid
+            | None -> Option.bind confirmed in_db
+          in
+          Hashtbl.add cache ident uuid;
+          uuid
+  in
   let visit item =
     let attr = tx_item_attr item in
     let subject = tx_item_entity item in
+    (match attr with
+     | Wire.Keyword a ->
+         let schema_write =
+           List.mem a
+             [ "db/ident"; "db/cardinality"; "db/valueType"
+             ; "logseq.property/type" ]
+         in
+         (* Schema writes and schema uses conflict in opposite directions:
+            a pending schema write conflicts with a peer use, while a pending
+            use conflicts with a peer schema write. `uses:` and `schema:`
+            preserve that direction without making two ordinary uses collide. *)
+         if schema_write then
+           Option.iter
+             (fun ident ->
+                schema ident;
+                if local then add "uses:" ident)
+             (schema_ident_of_item item);
+         if for_overwrite && local then
+           Option.iter (add "alive:") (schema_uuid_of_ident a)
+     | _ -> ());
     if watch || not local then begin
       List.iter reference (tx_item_ref_block_uuids item);
       List.iter reference (tx_item_ref_value_uuids db item)
@@ -2402,7 +2461,26 @@ let history_keys ?confirmed db scope items =
             let field = match a with
               | "block/order" | "block/parent" | "block/page" -> "placement"
               | _ -> a in
-            add ("field:" ^ id ^ ":") field
+            (* block/refs is a derived index of semantic refs, not a user
+               field. Treating it as one makes every pair of property
+               writes on a block collide. Cardinality-many fields merge
+               by member. Adds and retracts of the same member conflict,
+               while repeating the same side is idempotent. *)
+            if not (for_overwrite && a = "block/refs") then
+              let field =
+                if for_overwrite && a <> "placement" && Ldb.many_attr db a then
+                  let polarity =
+                    if tx_item_add item then "add" else "retract" in
+                  let conflicting_polarity =
+                    if local then
+                      if polarity = "add" then "retract" else "add"
+                    else polarity
+                  in
+                  field ^ ":" ^ asserted_v_key_of_wire db a (item_nth item 3)
+                  ^ ":" ^ conflicting_polarity
+                else field
+              in
+              add ("field:" ^ id ^ ":") field
         | _ -> ()
   in
   List.iter visit items;
@@ -2519,6 +2597,17 @@ let persistable_local_tx_meta (tx_meta : tx_meta) : bool =
   && flag "persist-op?" true
   && tx_meta_get "outliner-op" tx_meta <> Some (Keyword "rebase")
 
+let graph_remote (db : db) : bool =
+  Ldb.get_key_value db "logseq.kv/graph-remote?" = Some (Bool true)
+
+let file_graph_imported_data tx_meta =
+  Db_tx.tx_meta_flag tx_meta "logseq.graph-parser.exporter/imported-data?"
+
+let persistable_local_tx_report (tx_report : tx_report) : bool =
+  persistable_local_tx_meta tx_report.tx_meta
+  && (not (file_graph_imported_data tx_report.tx_meta)
+      || graph_remote tx_report.db_after)
+
 let enqueue_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report : tx_report) : unit =
   match Worker_state.datascript_conn repo with
   | None -> ()
@@ -2527,14 +2616,14 @@ let enqueue_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
       let batch_tx_report =
         tx_meta_get "batch-tx-report?" tx_meta = Some (Bool true)
       in
-      if persistable_local_tx_meta tx_meta
+      if persistable_local_tx_report tx_report
          && not batch_tx_report
          && tx_meta_get "reverse?" tx_meta <> Some (Bool true)
          && tx_report.tx_data <> [] then
         ignore (enqueue_local_tx_aux ~after_commit repo tx_report)
 
 let handle_local_tx_impl ~after_commit repo (tx_report : tx_report) : unit =
-  if tx_report.tx_data <> [] && persistable_local_tx_meta tx_report.tx_meta
+  if tx_report.tx_data <> [] && persistable_local_tx_report tx_report
      && not !Sync_state.pending_replay
   then begin
     enqueue_local_tx ~after_commit repo tx_report;

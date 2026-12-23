@@ -340,11 +340,59 @@ let seed_remote_graph repo db ops conn ~tx_meta tx =
           ignore (Db_tx.commit_tx_report conn report)));
   finish_bootstrap_outbox repo db ops intent
 
-let initialize_db ~ensure_open ~before_restore args =
+let remove_path_if_present path =
+  Db_worker_effect.bind (File_sys.exists path) (fun exists ->
+      if not exists then Db_worker_effect.pure () else File_sys.remove path)
+
+let remove_file_if_present path =
+  Db_worker_effect.bind (File_sys.exists path) (fun exists ->
+      if not exists then Db_worker_effect.pure ()
+      else
+        Db_worker_effect.bind (File_sys.is_directory path) (fun is_dir ->
+            (* Search database names can collide with the encoded directory
+               name of an unrelated graph. Never recursively remove a directory
+               through this sidecar cleanup path. *)
+            if is_dir then Db_worker_effect.pure () else File_sys.remove path))
+
+(* A creation-owned target may already contain the worker's log directory
+   before the first request (native lifecycle admission creates the graph
+   directory). Anything else means the name belongs to an existing graph or
+   another import and must not be opened as a fresh import target. *)
+let graph_storage_occupied repo =
+  if Sqlite.pooled_runtime () then Sqlite.db_exists ~repo
+  else
+    let dir = db_dir repo in
+    Db_worker_effect.bind (File_sys.exists dir) (function
+      | false -> Db_worker_effect.pure false
+      | true ->
+          Db_worker_effect.map
+            (fun entries -> List.exists ((<>) "log") entries)
+            (File_sys.readdir dir))
+
+(* Remove only storage created after an empty creation-owned target was
+   admitted. The worker log directory predates creation and stays behind;
+   explicit graph deletion remains responsible for removing it. *)
+let remove_created_graph_storage repo =
+  if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
+  else
+    let dir = db_dir repo in
+    let search_db = Endpoint_search.search_db_path repo in
+    let graph_db = db_path repo in
+    Db_worker_effect.map (fun _ -> ())
+      (Db_worker_effect.all
+         (List.map remove_file_if_present
+            [ search_db; search_db ^ "-shm"; search_db ^ "-wal" ]
+          @ List.map remove_path_if_present
+              [ graph_db; graph_db ^ "-shm"; graph_db ^ "-wal"; graph_db ^ "-journal"
+              ; Filename.concat dir "client-ops-"; Filename.concat dir "search" ]))
+
+let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
   match args with
   | Wire.String repo :: opts_rest ->
       let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
       let creating_remote_graph = opt_bool "creating-remote-graph?" false opts in
+      let create_only = opt_bool "create-only?" false opts in
+      let start () =
            if opt_bool "close-other-db?" true opts then
              Worker_state.close_other_sqlite_conns repo;
            Db_worker_effect.bind
@@ -426,6 +474,29 @@ let initialize_db ~ensure_open ~before_restore args =
                 before the initial transact so sync bookkeeping (local-tx
                 seed, handle-local-tx!) can see it. *)
              Worker_state.set_datascript_conn repo conn;
+             (* A foreign graph can appear after the asynchronous preflight
+                occupancy check. Detect it before schema repair or seeding
+                writes anything, and explicitly withdraw this open's creation
+                claim so initialization cleanup cannot delete it. *)
+             let stored_initial_data_exists =
+               let stored = Datascript.db conn in
+               (match Ldb.ent_of_ref stored (Datascript.Ident "logseq.class/Root") with
+                | Some _ -> true
+                | None -> false)
+               && (match Ldb.ent_of_ref stored (Datascript.Ident "logseq.kv/db-type") with
+                   | Some e -> Ldb.value e "kv/value" = Some (Datascript.String "db")
+                   | None -> false)
+             in
+             if create_only then begin
+               if stored_initial_data_exists then begin
+                 fresh_creation := false;
+                 failwith "Import target is already in use"
+               end;
+               (* Only a successfully opened empty database is creation-owned.
+                  Earlier failures may be caused by another creator's lock and
+                  must never remove that creator's storage. *)
+               fresh_creation := true
+             end;
              let sync_download = opt_bool "sync-download-graph?" false opts in
              (* cljs db-fix/check-and-fix-schema! right after
                 get-storage-conn, before datoms/initial-data. Skipped on
@@ -584,6 +655,13 @@ let initialize_db ~ensure_open ~before_restore args =
                                  finish ())
                           end)
                  | None -> finish ()))))
+      in
+      if create_only then
+        Db_worker_effect.bind (graph_storage_occupied repo) (fun occupied ->
+            if occupied then
+              Db_worker_effect.error (Failure "Import target is already in use")
+            else start ())
+      else start ()
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
 
 (* close-db-aux!: checkpoint + close every sqlite conn, close import
@@ -591,16 +669,6 @@ let initialize_db ~ensure_open ~before_restore args =
    cljs db-core/close-db-aux! — each step is attempted independently
    and collected errors are thrown together at the end (AggregateError).
    The OPFS pool pause/drop applies only on the pooled runtime. *)
-let remove_file_if_present path =
-  Db_worker_effect.bind (File_sys.exists path) (fun exists ->
-      if not exists then Db_worker_effect.pure ()
-      else
-        Db_worker_effect.bind (File_sys.is_directory path) (fun is_dir ->
-            (* Search database names can collide with the encoded directory
-               name of an unrelated graph. Never recursively remove a directory
-               through this sidecar cleanup path. *)
-            if is_dir then Db_worker_effect.pure () else File_sys.remove path))
-
 let close_db_aux repo =
   Outliner_tree.clear_page_tree_cache ();
   let opening_resolver =
@@ -711,6 +779,10 @@ let create_or_open_db ?before_restore args =
       (if creating_remote_graph && Sync_state.has_client_ops_conn repo
          && Sync_client_op.get_local_tx repo = None
        then Sync_client_op.update_local_tx repo 0);
+      let create_only = opt_bool "create-only?" false opts in
+      if create_only && Hashtbl.mem open_states repo then
+        Db_worker_effect.error (Failure "Import target is already in use")
+      else
       (match Hashtbl.find_opt open_states repo, Worker_state.datascript_conn repo with
        | Some (Opening _), _ when Option.is_some before_restore ->
            Db_worker_effect.error (Failure "Graph is already opening")
@@ -720,6 +792,7 @@ let create_or_open_db ?before_restore args =
            Db_worker_effect.error (Failure "Graph resources are closing")
        | (Some Ready | None), _ ->
            let task, resolver = Db_worker_effect.wait () in
+           let fresh_creation = ref false in
            Hashtbl.replace open_states repo (Opening (task, resolver));
            let owns_open () =
              match Hashtbl.find_opt open_states repo with
@@ -739,7 +812,7 @@ let create_or_open_db ?before_restore args =
                    |> List.iter close_db_aux;
                  Sync_assets.after_asset_writes repo (fun () ->
                      ensure_open ();
-                     initialize_db ~ensure_open ~before_restore args))
+                     initialize_db ~ensure_open ~before_restore ~fresh_creation args))
            in
            Db_worker_effect.on_any initialization
              (fun value ->
@@ -757,7 +830,19 @@ let create_or_open_db ?before_restore args =
                         (Printf.sprintf "Graph initialization failed: %s; cleanup failed: %s"
                            (Printexc.to_string exn) (Printexc.to_string cleanup_exn))
                   in
-                  Db_worker_effect.reject resolver error
+                  if not !fresh_creation then
+                    Db_worker_effect.reject resolver error
+                  else
+                    Db_worker_effect.on_any
+                      (remove_created_graph_storage repo)
+                      (fun () -> Db_worker_effect.reject resolver error)
+                      (fun storage_cleanup_exn ->
+                         Db_worker_effect.reject resolver
+                           (Failure
+                              (Printf.sprintf
+                                 "Graph initialization failed: %s; created storage cleanup failed: %s"
+                                 (Printexc.to_string error)
+                                 (Printexc.to_string storage_cleanup_exn))))
                 end);
            task)
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
@@ -798,13 +883,26 @@ let wire_open_snapshot () =
       (* Reserve the normal open lifecycle before yielding to SQLite/OPFS.
          Other opens share this initialization, including recovery. *)
       Sync_state.with_graph_access (fun () ->
+          let was_ready = graph_ready repo in
           cancel_ui_requests "db-sync-close-db" repo;
           close_db_aux repo;
-          create_or_open_db ~before_restore:install
+          let args =
             [ Wire.String repo
             ; Wire.Map
                 [ Wire.Keyword "close-other-db?", Wire.Bool true
-                ; Wire.Keyword "sync-download-graph?", Wire.Bool true ] ]))
+                ; Wire.Keyword "sync-download-graph?", Wire.Bool true ] ]
+          in
+          (* Only recover a live graph when replacement itself failed. A later
+             checkpoint failure must keep the new graph fenced from old edits. *)
+          let exception Install_failed of exn in
+          let before_restore db =
+            try install db with exn when was_ready -> raise (Install_failed exn)
+          in
+          Db_worker_effect.catch (create_or_open_db ~before_restore args) (function
+            | Install_failed exn ->
+                Db_worker_effect.bind (create_or_open_db args) (fun _ ->
+                    Db_worker_effect.error exn)
+            | exn -> Db_worker_effect.error exn)))
 
 (* :thread-api/unsafe-unlink-db [repo options?] — cancel requests, close,
    then delete the graph's storage file (node storage root). Internal

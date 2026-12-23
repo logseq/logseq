@@ -97,10 +97,16 @@ let run ~graphs_dir ~repo ~now ~snapshot ~defer =
   end
 
 let timer = ref None
+let preference_subscription = ref None
 
-let stop () =
+let cancel_timer () =
   Option.iter Host.clear_timeout !timer;
   timer := None
+
+let stop () =
+  Option.iter Signal.dispose_subscription !preference_subscription;
+  preference_subscription := None;
+  cancel_timer ()
 
 let snapshot repo path =
   let* result = Runtime.invoke2 "thread-api/backup-db-sqlite" (Wire.String repo) (Wire.String path) in
@@ -109,9 +115,10 @@ let snapshot repo path =
 
 let start repo =
   stop ();
+  let active () = Runtime.repo () = repo && Settings_state.automatic_backups () in
   let rec tick () =
     timer := None;
-    if Runtime.repo () = repo then begin
+    if active () then begin
       let next = Host.set_timeout tick hour_ms in
       timer := Some next;
       let defer delay =
@@ -122,7 +129,11 @@ let start repo =
           ~now:(int_of_float (Js.Date.now ())) ~snapshot:(snapshot repo) in
       ignore (Js.Promise.catch (fun error ->
         Ui_services.log_error ("Automatic graph backup failed", error);
-        if Runtime.repo () = repo then Toast.error (I18n.t "export.backup/automatic-error");
+        if active () then Toast.error (I18n.t "export.backup/automatic-error");
         Js.Promise.resolve ()) backup)
     end in
-  timer := Some (Host.set_timeout tick 0)
+  let sync _ =
+    if not (Settings_state.automatic_backups ()) then cancel_timer ()
+    else if !timer = None then timer := Some (Host.set_timeout tick 0)
+  in
+  preference_subscription := Some (Signal.subscribe (Settings_state.signal ()) sync)

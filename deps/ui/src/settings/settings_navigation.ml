@@ -47,12 +47,15 @@ let search_entries ~updates items =
   @ rows "editor"
       [ "dfmt", "settings.editor/custom-date-format"; "brackets", "settings.editor/show-brackets"
       ; "wide", "settings.editor/wide-mode"; "outdent", "settings.editor/preferred-outdenting"
-      ; "fullb", "settings.editor/show-full-blocks"; "pasting", "settings.editor/preferred-pasting-file"
+      ; "fullb", "settings.editor/show-full-blocks"; "task-history", "settings.editor/show-task-history"
+      ; "pasting", "settings.editor/preferred-pasting-file"
       ; "autoexp", "settings.editor/auto-expand-block-refs"
       ; "sttip", "settings.editor/enable-shortcut-tooltip"; "tooltips", "settings.editor/enable-tooltip"
       ; "puball", "settings.editor/enable-all-pages-public" ]
   @ rows "advanced"
       ([ "syncurl", "settings.sync-server/url"; "puburl", "settings-page/publish-server-url" ]
+       @ (if S.supports_automatic_backups () then
+            ["automatic-backups", "settings.advanced/automatic-backups"] else [])
        @ if updates then ["auto-update", "settings.advanced/auto-updater"] else [])
   @ rows "features"
       ([ "homep", "settings.features/home-default-page"; "plugs", "settings/plugins"

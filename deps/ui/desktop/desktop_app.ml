@@ -183,6 +183,7 @@ let open_graph encoded = locked (fun () ->
   let import_open = match Json.member "import" request with
     | `Bool value -> value
     | _ -> false in
+  let target_existed = Sys.file_exists (graph_path repo) in
   if Hashtbl.mem importing repo || (creating && graph_db_exists repo)
      || (import_open && Graph_assets.occupied (graph_path repo)) then
     failwith "Native graph already exists";
@@ -194,6 +195,8 @@ let open_graph encoded = locked (fun () ->
     if not (Hashtbl.mem workers repo) then (
       let worker = spawn repo in Hashtbl.add workers repo worker; start_events worker)
   with error ->
+    if (creating || import_open) && not target_existed then
+      Graph_assets.remove_unoccupied (graph_path repo);
     if import_open then Hashtbl.remove importing repo;
     raise error))
 
@@ -255,7 +258,9 @@ let drain_errors input =
 
 let account_invoke method_ args_transit =
   let binary = worker_binary () in
-  let mode = if method_ = "thread-api/scan-file-graph" then "--scan-file-graph" else "--account-auth" in
+  let mode =
+    if method_ = "thread-api/scan-file-graph" || method_ = "thread-api/discard-file-graph-scan"
+    then "--scan-file-graph" else "--account-auth" in
   let input, output, errors =
     Unix.open_process_args_full binary [|binary; mode|] (Unix.environment ()) in
   let account = { output; write_mutex = Mutex.create () } in
@@ -301,7 +306,8 @@ let invoke encoded =
   let args_transit = text "argsTransit" input in
   match route_ui_reply method_ args_transit with
   | Some result -> result
-  | None when method_ = "thread-api/scan-file-graph" || method_ = "thread-api/validate-export" ->
+  | None when method_ = "thread-api/scan-file-graph" || method_ = "thread-api/discard-file-graph-scan"
+      || method_ = "thread-api/validate-export" ->
       account_invoke method_ args_transit
   | None when method_ = "ui/finish-file-graph-import" ->
       release_import repo;

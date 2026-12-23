@@ -2752,7 +2752,7 @@ let split_applied_journal journal remote_txs =
 (* Include recovered rows even if the graph committed before a crash.
    Temporary IDs are scoped to a single journal transaction. *)
 let invalidate_foreign_history repo conn display_before ~confirmed_ids ~receipts local_txs remote_txs =
-  let touched = List.fold_left (fun acc row ->
+  let touched, overwrite_touched = List.fold_left (fun ((touched, overwrite_touched) as acc) row ->
       match Wire.get "tx-id" row with
       | Some (Wire.String id | Wire.Uuid id)
         when SSet.mem id confirmed_ids || SSet.mem id (Lazy.force receipts).Sync_client_op.fragment_ids
@@ -2760,9 +2760,16 @@ let invalidate_foreign_history repo conn display_before ~confirmed_ids ~receipts
       | _ ->
           match Wire.get "tx-data" row with
           | Some data ->
-              List.fold_left (fun keys key -> SSet.add key keys) acc
-                (history_keys ~confirmed:(Conn.db conn) display_before Incoming (tx_items_of data))
-          | None -> acc) SSet.empty remote_txs in
+              let items = tx_items_of data in
+              let add_all keys new_keys =
+                List.fold_left (fun keys key -> SSet.add key keys) keys new_keys
+              in
+              ( add_all touched
+                  (history_keys ~confirmed:(Conn.db conn) display_before Incoming items)
+              , add_all overwrite_touched
+                  (history_keys ~confirmed:(Conn.db conn) ~for_overwrite:true
+                     display_before Incoming items) )
+          | None -> acc) (SSet.empty, SSet.empty) remote_txs in
   if not (SSet.is_empty touched) then begin
     let pending = Hashtbl.create 16 in
     List.iter (fun (row : Sync_client_op.pending_tx_row) ->
@@ -2774,8 +2781,9 @@ let invalidate_foreign_history repo conn display_before ~confirmed_ids ~receipts
       | Some row ->
           tx_items_of row.tx
           |> unacknowledged_items receipts row.tx_id ~required:[]
-          |> history_keys display_before (Upload (original_upload_kind row))
-          |> List.exists (fun key -> SSet.mem key touched)
+          |> history_keys ~for_overwrite:true display_before
+               (Upload (original_upload_kind row))
+          |> List.exists (fun key -> SSet.mem key overwrite_touched)
     in
     (* Identical concurrent page creation needs no second upload.
        Still invalidate its inverse: neither creator exclusively

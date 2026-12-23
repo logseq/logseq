@@ -22,6 +22,7 @@ val block_left_chips :
   page_title:bool ->
   first_line:(int * int) option ->
   scope:string -> uuid:S.String_set.elt -> Lui_elements.t
+val task_time_button : S.area_data -> Lui_elements.t list
 val block_right_data_signal :
   Lui_ui.ui_context -> S.String_set.elt -> S.area_data Signal.signal
 val block_right_chips :

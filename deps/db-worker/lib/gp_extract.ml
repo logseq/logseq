@@ -462,12 +462,42 @@ let extract_pages_and_blocks (format : string) (ast : value list)
     Worker_log.error "exception" [ "e", Printexc.to_string e ];
     None
 
+let strip_utf8_bom content =
+  if String.length content >= 3
+     && Char.code content.[0] = 0xef
+     && Char.code content.[1] = 0xbb
+     && Char.code content.[2] = 0xbf
+  then String.sub content 3 (String.length content - 3)
+  else content
+
+let extract_blank_page ~(file_path : string) (opts : Gp_block.extract_options)
+    : Block_map.t list * Block_map.t list * value list =
+  let format = Common_util.get_format file_path in
+  let page =
+    get_page_name ~file_path ~ast:[] ~uri_encoded:false
+      ~filename_format:(Option.value ~default:"legacy" opts.filename_format)
+  in
+  let page', page_name, _journal_day =
+    if opts.skip_journal then (page, Ldb.page_name_sanity_lc page, None)
+    else
+      Gp_block.convert_page_if_journal ~export_to_db_graph:false page
+        opts.date_formatter
+  in
+  let page_map, _ =
+    build_page_map ~properties:[] ~invalid_properties:[]
+      ~properties_text_values:[] ~file:file_path ~page:page' ~page_name
+      ~date_formatter:opts.date_formatter ~db:opts.db ~from_page:page'
+      ~skip_journal:opts.skip_journal
+  in
+  (build_pages_aux opts.db page_map [] opts.date_formatter format, [], [])
+
 (* extract/extract *)
 let extract ~(file_path : string) ~(content : string)
     ~(user_config : (attr * value) list) ?(verbose = false)
     ?(parse_outline_only = false) (opts : Gp_block.extract_options) :
     Block_map.t list * Block_map.t list * value list =
-  if Unicode.trim content = "" then ([], [], [])
+  let content = strip_utf8_bom content in
+  if Unicode.trim content = "" then extract_blank_page ~file_path opts
   else
     let format = Common_util.get_format file_path in
     if verbose then

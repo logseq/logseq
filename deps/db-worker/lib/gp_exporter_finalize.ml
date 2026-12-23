@@ -191,9 +191,7 @@ let finalize_imported_graph (conn : conn) : tx_report option =
       (fun (d : datom) ->
         match Ldb.ent_of_id db d.e with
         | Some e ->
-          if Ldb.value e "block/title" <> None
-             && Ldb.value e "block/tx-id" = None
-          then Some e
+          if Ldb.value e "block/title" <> None then Some e
           else None
         | None -> None)
       (datoms db Aevt ~a:"block/uuid" ())
@@ -202,6 +200,7 @@ let finalize_imported_graph (conn : conn) : tx_report option =
   if blocks = [] then None
   else
     let tx_id = db.max_tx + 1 in
+    let rebuild_refs = Outliner_pipeline.db_rebuild_block_refs_fn db in
     let ops =
       List.concat_map
         (fun (block : entity) ->
@@ -209,7 +208,7 @@ let finalize_imported_graph (conn : conn) : tx_report option =
           let refs =
             match Ldb.value block "logseq.property.reaction/target" with
             | Some _ -> []
-            | None -> Outliner_pipeline.db_rebuild_block_refs db block ()
+            | None -> rebuild_refs block
           in
           let old_refs =
             if refs = [] then []
@@ -222,11 +221,13 @@ let finalize_imported_graph (conn : conn) : tx_report option =
           let missing_in a b =
             List.filter (fun x -> not (List.mem x b)) a
           in
-          Add (Entity_id id, "block/tx-id", Int64 (Int64.of_int tx_id))
-          :: List.map
-               (fun r ->
-                 Retract (Entity_id id, "block/refs", Some (Ref r)))
-               (missing_in old_refs refs)
+          (if Ldb.value block "block/tx-id" = None then
+             [ Add (Entity_id id, "block/tx-id", Int64 (Int64.of_int tx_id)) ]
+           else [])
+          @ List.map
+              (fun r ->
+                Retract (Entity_id id, "block/refs", Some (Ref r)))
+              (missing_in old_refs refs)
           @ List.map
               (fun r -> Add (Entity_id id, "block/refs", Ref r))
               (missing_in refs old_refs))

@@ -869,7 +869,7 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
       | _ -> reactive content_of item in
   let content = match shown with
     | None -> content
-    | Some visible -> reactive (fun show -> if show then content else Logseq_el.nothing) visible in
+    | Some visible -> if_ ~test:visible content in
   (* The row supplies a 32-point content band to both pinned and free
      cells. Standalone cells need their own height and selection scope. *)
   let size, height, attrs = match in_row with
@@ -2511,7 +2511,13 @@ let row_title s u =
       | None -> "")
   | None -> ""
 
-let result_breadcrumb_row ?property ?shift_activate blocks : t =
+let breadcrumb_blocks ~refs ancestors =
+  let display = Title_refs.breadcrumb_display ~refs in
+  List.map (fun ancestor ->
+    let block = Decode.block_of_wire ancestor in
+    { block with Model.block_title = display block.Model.block_title }) ancestors
+
+let result_breadcrumb_row ?shift_activate blocks : t =
   let crumb ~label uuid children =
     match shift_activate with
     | None ->
@@ -2539,9 +2545,6 @@ let result_breadcrumb_row ?property ?shift_activate blocks : t =
     else crumb ~label:(Some b.block_title) uuid []
   in
   let crumbs = List.map block_crumb blocks in
-  let crumbs = match property with
-    | Some (title, uuid) -> crumbs @ [crumb ~label:(Some title) uuid []]
-    | None -> crumbs in
   if crumbs = [] then Logseq_el.nothing else
   let separator =
     Ui_components.with_props [Ui_components.Prop.opacity 0.5] (text ~value:"/" [])
@@ -2815,44 +2818,25 @@ let group_breadcrumb inst uuid : t =
   let parents = Signal.state ctx.Lui_ui.ui_scheduler [] in
   let current = V.current_view inst in
   let alive () = current () && not (Signal.scope_is_disposed ctx.Lui_ui.ui_scope) in
-  ignore (Js.Promise.then_ (fun blocks ->
-    if alive () then begin
-      (* the group header already names the owning page; deeper page
-         ancestors (e.g. a property-value block's property) stay *)
-      Signal.set parents
-        (match blocks with
-         | (root : Model.block) :: rest when root.block_is_page -> rest
-         | _ -> blocks);
-      Ui_services.request_flush ()
-    end;
-    Js.Promise.resolve ()) (Outliner_ops.fetch_page_parents (Runtime.repo ()) uuid)
-    |> Views_db.catch_quiet);
-  (* cljs block-breadcrumb appends the created-from-property entity
-     (e.g. the Query property of a query's value block) *)
-  let property_seg = Signal.state ctx.Lui_ui.ui_scheduler None in
-  ignore (Js.Promise.then_ (fun w ->
-    (match Wire.get w "logseq.property/created-from-property" with
-     | Some prop when alive () -> (
-         match Wire.map_get_string prop "block/title",
-               Wire.map_get_uuid prop "block/uuid" with
-         | Some title, Some prop_uuid ->
-             Signal.set property_seg (Some (title, prop_uuid));
-             Ui_services.request_flush ()
-         | _ -> ())
-     | _ -> ());
-    Js.Promise.resolve ())
-    (Runtime.invoke3 "thread-api/pull" (Wire.String (Runtime.repo ()))
-       (Wire.String
-          "[{:logseq.property/created-from-property [:block/uuid :block/title]}]")
-       (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ]))
-    |> Views_db.catch_quiet);
-  (reactive (fun blocks property -> result_breadcrumb_row ?property blocks)
-    (Signal.value parents) (Signal.value property_seg)))
+  let key = W.Array [W.kw "block-breadcrumb"; W.Uuid uuid; W.Int 1000] in
+  Views_db.snapshots [key] ~f:(fun snap ->
+    if alive () then
+      Option.iter (fun breadcrumb ->
+        let blocks = Option.fold ~none:[] ~some:W.elems (W.get breadcrumb "ancestors")
+          |> breadcrumb_blocks ~refs:(W.get breadcrumb "ref-titles") in
+        (* The group header already names the owning page. *)
+        Signal.set parents
+          (match blocks with
+           | root :: rest when root.Model.block_is_page -> rest
+           | _ -> blocks);
+        Ui_services.request_flush ()) (Views_db.snapshot_value snap key));
+  reactive (fun blocks -> result_breadcrumb_row blocks) (Signal.value parents))
 
 let reference_group_breadcrumb (s : V.vstate) uuid =
   let parents = match Hashtbl.find_opt s.V.blocks uuid with
     | Some block ->
-        Option.fold ~none:[] ~some:(fun value -> List.map Decode.block_of_wire (W.elems value))
+        let refs = W.get block "block.temp/breadcrumb-ref-titles" in
+        Option.fold ~none:[] ~some:(fun value -> breadcrumb_blocks ~refs (W.elems value))
           (W.get block "block.temp/reference-breadcrumb")
     | None -> []
   in

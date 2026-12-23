@@ -424,11 +424,12 @@ let daemon_health ~pid ~port =
           if p = "" || Filename.is_relative p then invalid_arg "daemon storage";
           Unix.realpath p
         in
-        (* an invoke-protocol mismatch (a pre-upgrade daemon still
+        (* A protocol mismatch (a pre-upgrade daemon still
            running) is reported through the same fingerprint slot so the
            caller recycles the incompatible daemon and spawns a fresh one *)
         let compatible =
           member "invoke-protocol" health = `String "bare-transit-v1"
+          && member "native-shutdown-guard" health = `Bool true
         in
         if member "status" health = `String "ready"
            && member "pid" health = `Int pid && member "port" health = `Int port
@@ -1231,8 +1232,8 @@ let post_ordered_invoke t base_url name args =
 
 (* SSE: lines "data: {json}"; payload is a transit string carrying
    [<kw> ...]. *)
-let sse_thread ~host ~port ~state ~on_ready ~emit =
-  http_get_stream ~host ~port ~path:"/v1/events" ~state ~on_ready
+let sse_thread ~host ~port ~path ~state ~on_ready ~emit =
+  http_get_stream ~host ~port ~path ~state ~on_ready
     ~on_line:(fun line ->
       let line = String.trim line in
       if String.length line > 5 && String.sub line 0 5 = "data:" then
@@ -1265,12 +1266,13 @@ let sse_thread ~host ~port ~state ~on_ready ~emit =
              | None -> ())
          | None -> ()))
 
-let subscribe_events ?(on_loss = fun _ -> ()) base_url ~emit =
+let subscribe_events ?(on_loss = fun _ -> ()) ~active_graph base_url ~emit =
   let host, port = host_port base_url in
+  let path = if active_graph then "/v1/events?client=native" else "/v1/events" in
   let state = { stopped = Atomic.make false; mutex = Mutex.create (); socket = None } in
   let ready, resolve, reject = Js.Promise.pending () in
   ignore (Thread.create (fun () ->
-      try sse_thread ~host ~port ~state ~emit
+      try sse_thread ~host ~port ~path ~state ~emit
           ~on_ready:(fun () -> Host.enqueue (fun () -> resolve ()))
       with error ->
         if not (Atomic.get state.stopped) then begin
@@ -1337,7 +1339,7 @@ let rec attach (t : transport) (repo : string) (base_url : string) : unit =
   t.repo <- repo;
   boot_mark ("sse attach " ^ repo);
   let state, ready =
-    subscribe_events base_url ~emit:(fun kind payload -> t.sink kind payload)
+    subscribe_events ~active_graph:true base_url ~emit:(fun kind payload -> t.sink kind payload)
       ~on_loss:(reconnect t repo)
   in
   t.sse <- Some state;
@@ -1554,7 +1556,7 @@ let download_remote_graph t repo uuid e2ee app_state config schema =
            t.sink kind payload
        | _ -> ()
      in
-     let state, ready = subscribe_events base ~emit in
+     let state, ready = subscribe_events ~active_graph:false base ~emit in
      events := Some state;
      let* () = ready in
      (* Apply and renew the login on the daemon that will fetch the snapshot. *)
@@ -1633,7 +1635,8 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
       if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request t name args
       else post_invoke t.base_url name args
   | None, "thread-api/validate-export", [_] -> post_account_request t name args
-  | None, "thread-api/scan-file-graph", _ -> post_account_request t name args
+  | None, ("thread-api/scan-file-graph" | "thread-api/discard-file-graph-scan"), _ ->
+      post_account_request t name args
   | None, "thread-api/list-db", _ -> list_graphs t
   | None, "thread-api/import-db-binary", [Wire.String repo; Wire.Binary _; Wire.Map _] ->
       import_graph t repo name args
@@ -1641,8 +1644,10 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
       import_graph t repo name args
   | None, "thread-api/create-or-open-db", Wire.String repo :: options :: _
     when Wire.get options "background?" = Some (Wire.Bool true) ->
+        let target_dir = Filename.concat (graphs_dir ()) (encode_graph repo) in
+        let target_existed = Sys.file_exists target_dir in
         if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo
-           || Graph_assets.occupied (Filename.concat (graphs_dir ()) (encode_graph repo))
+           || Graph_assets.occupied target_dir
         then Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
         else begin
           (* Only import and rollback use this worker until normal activation.
@@ -1653,6 +1658,10 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
            Hashtbl.replace t.importing repo (Some base);
            post_invoke base name args)
           |> Js.Promise.catch (fun error ->
+                 (* The importer only rolls back after a successful creation,
+                    so no cleanup call follows a rejected one. Release the
+                    reservation here or every retry stays "already in use". *)
+                 if not target_existed then Graph_assets.remove_unoccupied target_dir;
                  Hashtbl.remove t.importing repo;
                  Js.Promise.reject error)
         end

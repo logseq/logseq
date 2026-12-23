@@ -1,6 +1,13 @@
+import io
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from desktop_toolchain import CI, select_toolchain
+from desktop_toolchain import CI, api, select_toolchain
 
 REPO = "logseq/logseq"
 BRANCH = "master"
@@ -24,6 +31,74 @@ def make_artifact(name=KEY, run_id=1, sha="sha", expired=False, **overrides):
     return data
 
 
+@patch.dict(os.environ, GITHUB_REPOSITORY=REPO)
+@patch("sys.stderr", io.StringIO())
+@patch("time.sleep")
+@patch("subprocess.check_output")
+class ToolchainApiTest(unittest.TestCase):
+    def test_retry_unavailable_service(self, request, sleep):
+        unavailable = subprocess.CalledProcessError(1, "gh", stderr="gh: Service Unavailable (HTTP 503)")
+        request.side_effect = [unavailable, '{"workflow_runs": []}']
+        self.assertEqual(api("workflows/build-desktop-release.yml/runs", branch=BRANCH), {"workflow_runs": []})
+        self.assertEqual(request.call_args_list[0], request.call_args_list[1])
+        sleep.assert_called_once()
+
+    def test_bound_retries_and_propagate_errors(self, request, sleep):
+        for status, attempts in [(503, 3), (403, 1), (404, 1)]:
+            with self.subTest(status=status):
+                request.reset_mock()
+                request.side_effect = subprocess.CalledProcessError(1, "gh", stderr=f"gh: Error (HTTP {status})")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    api("artifacts")
+                self.assertEqual(request.call_count, attempts)
+
+
+class ArchiveToolchainTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.files = [self.home / ".opam/compiler", self.home / "_opam/package"]
+        for path in self.files:
+            path.parent.mkdir()
+
+    def archive(self, operation, *, check=True):
+        script = Path(__file__).resolve().with_name("desktop-switch-archive.sh")
+        env = dict(os.environ, HOME=self.home, RUNNER_TEMP=self.home, RUNNER_OS="Linux")
+        return subprocess.run(["bash", script, operation], cwd=self.home, env=env,
+                              check=check, capture_output=True)
+
+    def save_and_clear(self, version):
+        for path in self.files:
+            path.write_text(version)
+        self.archive("save")
+        for path in self.files:
+            shutil.rmtree(path.parent)
+
+    def test_save_updated_switch_after_restore(self):
+        for version in ("original", "updated"):
+            self.save_and_clear(version)
+            self.archive("restore")
+            for path in self.files:
+                self.assertEqual(path.read_text(), version)
+
+    def test_restore_preserves_an_existing_switch(self):
+        self.save_and_clear("original")
+        switch = self.files[1]
+        switch.parent.mkdir()
+        switch.write_text("local")
+        self.assertNotEqual(self.archive("restore", check=False).returncode, 0)
+        self.assertEqual(switch.read_text(), "local")
+        self.assertFalse(self.files[0].parent.exists())
+
+    def test_corrupt_second_archive_leaves_no_partial_roots(self):
+        self.save_and_clear("original")
+        (self.home / "desktop-switch/switch.tar.zst").write_bytes(b"corrupt")
+        self.assertNotEqual(self.archive("restore", check=False).returncode, 0)
+        for path in self.files:
+            self.assertFalse(path.parent.exists())
+
+
 class SelectToolchainTest(unittest.TestCase):
     def select(self, artifacts, runs):
         return select_toolchain(artifacts, runs, repo=REPO, branch=BRANCH,
@@ -35,6 +110,11 @@ class SelectToolchainTest(unittest.TestCase):
         exact = make_artifact(KEY, 1, "exact-sha")
         newer = make_artifact(PREFIX + "other", 2, "newer-sha")
         self.assertEqual(self.select([newer, exact], [exact_run, newer_run]), exact)
+
+    def test_skip_artifact_without_a_workflow_run(self):
+        orphan = make_artifact(run_id=2, workflow_run=None)
+        trusted = make_artifact()
+        self.assertEqual(self.select([orphan, trusted], [make_run()]), trusted)
 
     def test_latest_prefix_match_when_key_is_absent(self):
         older_run = make_run(1, "older-sha")

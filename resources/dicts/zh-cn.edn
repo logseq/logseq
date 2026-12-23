@@ -706,6 +706,7 @@
 
  :export.backup/automatic-error "数据库自动备份失败。请检查图谱文件夹及剩余磁盘空间。"
  :export.backup/automatic-native-desc "打开图谱期间，应用每小时将数据库备份到图谱的 backup 文件夹，保留最近 12 份自动备份，不含附件。"
+ :export.backup/automatic-native-off "自动备份已关闭。可在「设置 → 高级」中开启。"
  :export.backup/backup-now "立即备份"
  :export.backup/cancel "取消备份"
  :export.backup/enabled-desc "已为此知识库启用每小时备份，{1}。"
@@ -731,10 +732,13 @@
  :file/saving "正在保存…"
  :file/title "文件 {1}"
 
+ :file.config/changed "设置已更改，草稿尚未保存。"
  :file.config/deprecation-title "文件 {1} 有以下弃用项："
+ :file.config/discard-draft "放弃草稿"
  :file.config/error-title "文件 {1} 有以下错误："
  :file.config/invalid-desc "请确保配置被 {} 包裹。"
  :file.config/invalid-title "文件 {1} 无效。"
+ :file.config/overwrite "覆盖设置"
  :file.config/read-failed-desc "请确保你的配置被 {} 包裹。同时请确保字符 '( { [' 都有对应的闭合字符 ') } ]'。"
  :file.config/read-failed-title "读取文件 {1} 失败"
 
@@ -980,6 +984,8 @@
  :import/debug-transit-desc "调试数据（.transit、.json）"
  :import/default-db-graph-behavior "数据库图谱的默认行为"
  :import/destination "笔记将导入新图谱，当前图谱保持不变。"
+ :import/duplicate-config "这个文件夹包含多个 logseq/config.edn。请只保留一个，然后重试。"
+ :import/empty-directory "此文件夹中没有可导入的文件。"
  :import/empty-graph-name "图谱名称不能为空。"
  :import/error-block-location "{1}（块：{2}）"
  :import/error-file-unreadable "无法读取此文件。请确认文件仍存在且可以打开，然后重新导入。"
@@ -1894,6 +1900,8 @@
  :settings.advanced/auto-chmod "自动更改文件权限"
  :settings.advanced/auto-chmod-desc "禁用此功能可以允许多个用户在拥有用户组权限的情况下编辑文件。"
  :settings.advanced/auto-updater "自动更新"
+ :settings.advanced/automatic-backups "自动备份"
+ :settings.advanced/automatic-backups-desc "每小时备份已打开图谱的数据库。每个图谱保留最近 12 份自动备份，不含附件。"
  :settings.advanced/developer-mode "开发者模式"
  :settings.advanced/developer-mode-desc "显示用于测试和调试集成的工具。"
  :settings.advanced/network-proxy "网络代理"
@@ -1915,6 +1923,7 @@
  :settings.editor/preferred-pasting-file-hint "启用后，从互联网粘贴图片将自动下载并保存到本地"
  :settings.editor/show-brackets "显示括号 [[]]"
  :settings.editor/show-full-blocks "显示块引用的所有行"
+ :settings.editor/show-task-history "显示任务历史"
  :settings.editor/spell-checker "单词拼写检查"
  :settings.editor/wide-mode "宽屏模式"
 

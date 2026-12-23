@@ -88,10 +88,40 @@ let check_asset_restore () =
      | exception Sys_error _ -> ()
      | () -> failwith "restore overwrote a file");
     List.iter (fun path -> assert (Graph_assets.read root path = payload)) paths;
-    assert (Graph_assets.backup root = List.map (fun path -> "assets/" ^ path, payload) paths))
+    assert (Graph_assets.backup root = List.map (fun path -> "assets/" ^ path, payload) paths);
+    let empty = Filename.temp_file "graph-create-cleanup" "" in
+    Sys.remove empty;
+    Unix.mkdir empty 0o700;
+    Unix.mkdir (Filename.concat empty "log") 0o700;
+    Graph_assets.remove_unoccupied empty;
+    assert (not (Sys.file_exists empty));
+    let occupied = Filename.temp_file "graph-create-cleanup" "" in
+    Sys.remove occupied;
+    Unix.mkdir occupied 0o700;
+    Out_channel.with_open_bin (Filename.concat occupied "db.sqlite")
+      (fun output -> output_string output "foreign");
+    Graph_assets.remove_unoccupied occupied;
+    assert (Sys.file_exists (Filename.concat occupied "db.sqlite"));
+    Sys.remove (Filename.concat occupied "db.sqlite");
+    Unix.rmdir occupied)
+
+let check_import_registration_gate () =
+  let transport = create_transport () in
+  let repo = "logseq_db_import-registration-check" in
+  let options = Wire.Map [ Wire.kw "background?", Wire.Bool true ] in
+  Hashtbl.replace transport.importing repo None;
+  (match (invoke transport "thread-api/create-or-open-db" [ Wire.String repo; options ]).state with
+   | Rejected _ -> ()
+   | _ -> failwith "background create opened a target registered to another import");
+  match (invoke transport "thread-api/unsafe-unlink-db" [ Wire.String repo; options ]).state with
+  | Resolved Wire.Nil ->
+      if Hashtbl.mem transport.importing repo then
+        failwith "rollback without a worker base kept the import registration"
+  | _ -> failwith "rollback without a worker base was not a no-op"
 
 let () =
   check_asset_restore ();
+  check_import_registration_gate ();
   check_failure "Transfer-Encoding: chunked\r\n\r\na\r\n[";
   check_failure "Transfer-Encoding: chunked\r\n\r\n4\r\nnull\r\n";
   check_failure "Content-Length: 1\r\n\r\n[";

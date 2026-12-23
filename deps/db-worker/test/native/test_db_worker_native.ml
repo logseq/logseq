@@ -421,6 +421,97 @@ let test_graph_import_reserves_a_fresh_target () =
       (not (await (Sqlite.db_exists ~repo:broken))
        && Option.get (Worker_state.datascript_conn source) == original))
 
+let create_only_args repo =
+  [ Wire.String repo
+  ; Wire.Map [ kw "create-only?", Wire.Bool true ] ]
+
+let test_create_only_create_or_open_protects_existing_graphs () =
+  with_repo_env (fun () ->
+      let hidden = "create-only-hidden" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String hidden ]);
+      ignore (invoke "thread-api/close-db" [ Wire.String hidden ]);
+      ignore
+        (await_error
+           (Dispatcher.invoke "thread-api/create-or-open-db"
+              (create_only_args hidden)));
+      check "create-only reopen keeps a hidden existing graph"
+        (await (Sqlite.db_exists ~repo:hidden));
+      let fresh = "create-only-fresh" in
+      ignore
+        (Dispatcher.invoke "thread-api/create-or-open-db" (create_only_args fresh)
+         |> await);
+      check "create-only creates an empty target"
+        (await (Sqlite.db_exists ~repo:fresh)
+         && Worker_state.datascript_conn fresh <> None);
+      ignore
+        (await_error
+           (Dispatcher.invoke "thread-api/create-or-open-db"
+              (create_only_args fresh)));
+      check "create-only rejects an already open target"
+        (Worker_state.datascript_conn fresh <> None);
+      ignore (invoke "thread-api/close-db" [ Wire.String fresh ]);
+      ignore
+        (await_error
+           (Dispatcher.invoke "thread-api/create-or-open-db"
+              (create_only_args fresh)));
+      check "create-only rejects the closed graph without deleting it"
+        (await (Sqlite.db_exists ~repo:fresh)))
+
+let test_create_only_initialization_failure_removes_only_created_storage () =
+  with_repo_env (fun () ->
+      let repo = "create-only-partial" in
+      let dir = Endpoint_lifecycle.db_dir repo in
+      Unix.mkdir dir 0o700;
+      let worker_log = Filename.concat dir "log" in
+      Unix.mkdir worker_log 0o700;
+      ignore
+        (await_error
+           (Dispatcher.invoke "thread-api/create-or-open-db"
+              [ Wire.String repo
+              ; Wire.Map
+                  [ kw "create-only?", Wire.Bool true
+                  ; kw "datoms", Wire.String "bad transit" ] ]));
+      check "failed creation removes the database it created"
+        (not (Sys.file_exists (Endpoint_lifecycle.db_path repo)));
+      check "failed creation removes generated storage but keeps the worker log"
+        (Sys.file_exists worker_log
+         && List.sort String.compare (Array.to_list (Sys.readdir dir)) = [ "log" ]);
+      let search_db = Endpoint_search.search_db_path repo in
+      check "failed creation removes the search database sidecar"
+        (not (Sys.file_exists search_db)
+         && not (Sys.file_exists (search_db ^ "-wal"))
+         && not (Sys.file_exists (search_db ^ "-shm"))))
+
+let test_create_only_foreign_data_during_open_is_preserved () =
+  with_repo_env (fun () ->
+      let repo = "create-only-foreign-race" in
+      let before_restore db =
+        let foreign = Db_test_util.create_conn_bare () in
+        ignore
+          (transact_conn foreign
+             (Sqlite_create_graph.initial_tx_data ~db:(Conn.db foreign)
+                ~config_content:Templates.config_edn ()));
+        ignore
+          (Datascript.store ~storage:(Graph_store.storage db)
+             (Conn.db foreign));
+        None
+      in
+      let error =
+        await_error
+          (Endpoint_lifecycle.create_or_open_db ~before_restore
+             (create_only_args repo))
+      in
+      check "foreign data appearing during open rejects creation"
+        (error = Failure "Import target is already in use");
+      check "foreign data appearing during open is not deleted"
+        (await (Sqlite.db_exists ~repo));
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+      let conn = Option.get (Worker_state.datascript_conn repo) in
+      let stored = Conn.db conn in
+      check "the foreign graph can still be opened after the rejected create"
+        (Ldb.ent_of_ref stored (Datascript.Ident "logseq.class/Root") <> None
+         && Ldb.ent_of_ref stored (Datascript.Ident "logseq.kv/db-type") <> None))
+
 let test_binary_import_requires_graph_root () =
   with_repo_env (fun () ->
       let repo = "empty-import" in
@@ -859,11 +950,6 @@ let test_redownload_preserves_existing_graph failure () =
           incr decrypted_batches;
           if !decrypted_batches = 1 then Db_worker_effect.pure datoms
           else Db_worker_effect.error (Failure "snapshot decryption failed"));
-      let _, graph_path = Common_sqlite.get_db_full_path (Sync_state.db_dir ()) repo in
-      let with_graph_db write =
-        let db = Sqlite.open_db ~path:graph_path in
-        Fun.protect (fun () -> write db) ~finally:(fun () -> Sqlite.close db)
-      in
       (if failure = `Install then begin
          let db = Option.get (Worker_state.sqlite_conn repo) in
          Sqlite.exec db ~bind:[||]
@@ -923,8 +1009,11 @@ let test_redownload_preserves_existing_graph failure () =
               && match message with
               | Some (Wire.String s) -> Graph_dir.contains_substring s "CONSTRAINT"
               | _ -> false);
-           with_graph_db (fun db ->
-               Sqlite.exec db ~sql:"drop trigger reject_snapshot_replace" ~bind:[||])
+           check "the original graph is available without a manual reopen"
+             (Option.exists (fun live -> Db_sync_checksum.recompute_checksum (Conn.db live) = checksum)
+                (Worker_state.datascript_conn repo));
+           Sqlite.exec (Option.get (Worker_state.sqlite_conn repo))
+             ~sql:"drop trigger reject_snapshot_replace" ~bind:[||]
        | `Client_ops ->
            check "failed recovery never exposes the new graph with the old cursor"
              (Worker_state.datascript_conn repo = None);
@@ -1085,6 +1174,17 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
              Sqlite.exec (ops ()) ~bind:[||] ~sql:"drop trigger repair_failed";
              open_graph ()
            end else if trigger <> `Manual then begin
+             if trigger = `Upload then begin
+               Endpoint_lifecycle.close_db_aux repo;
+               open_graph ()
+             end;
+             let announced_download = ref false in
+             Broadcast.set_post_fn (fun ~kind ~payload ->
+                 if kind = "rtc-log" then
+                   match Transit_codec.of_string payload with
+                   | Wire.Array [ _; entry ] when Wire.get "type" entry = Some (kw "rtc.log/download") ->
+                       announced_download := true
+                   | _ -> ());
              let client = Sync_state.new_client repo in
              client.graph_id <- Some graph_id;
              client.ws <- Some (Sync_state.fake_ws ~ready_state:1
@@ -1125,7 +1225,8 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
                   in
                   await (Sync_handle_message.handle_message_effect repo client
                     (Json_codec.encode message));
-                  await !(client.send_queue))
+                  await !(client.send_queue));
+             check "sync repair does not announce a separate graph download" (not !announced_download)
            end else ignore (await (repair ()));
            let reopen () = Endpoint_lifecycle.close_db_aux repo; open_graph () in
            let assert_repaired () =
@@ -1974,6 +2075,12 @@ let cases : unit Alcotest.test_case list =
       test_live_graph_wal_checkpoint_debounces_and_close_cancels
   ; Alcotest.test_case "graph-import-reserves-a-fresh-target" `Quick
       test_graph_import_reserves_a_fresh_target
+  ; Alcotest.test_case "create-only-create-or-open-protects-existing-graphs" `Quick
+      test_create_only_create_or_open_protects_existing_graphs
+  ; Alcotest.test_case "create-only-initialization-failure-removes-created-storage" `Quick
+      test_create_only_initialization_failure_removes_only_created_storage
+  ; Alcotest.test_case "create-only-foreign-data-during-open-is-preserved" `Quick
+      test_create_only_foreign_data_during_open_is_preserved
   ; Alcotest.test_case "binary-import-requires-graph-root" `Quick
       test_binary_import_requires_graph_root
   ; Alcotest.test_case "binary-import-preserves-existing-graph-on-invalid-payload" `Quick

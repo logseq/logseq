@@ -162,22 +162,20 @@ let submenu_id coordinator title =
       Hashtbl.add coordinator.ids title !submenu_dom_seq;
       !submenu_dom_seq
 
-let submenu_row_enter coordinator row_submenu =
-  match coordinator.active, row_submenu with
-  | Some (active_id, _), Some row_id when active_id = row_id -> true
-  | Some (_, close), _ -> close ()
-  | None, _ -> true
+let prepare_submenu_open coordinator id =
+  match coordinator.active with
+  | Some (active_id, close) when active_id <> id -> close ()
+  | _ -> true
 
 (* dropdown-menu-sub: trigger row with desc + chevron, items in a
    popover at the trigger's right edge. Opening uses base-ui's 100ms
-   submenu dwell; pointer dismissal arms a short close delay when the
-   pointer leaves either surface, while entering the trigger, submenu,
-   or a nested popup cancels it. *)
-let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordinator ~icon_name ~title
+   submenu dwell. A diagonal path to the panel can cross plain rows,
+   so only another submenu trigger should bypass the close delay. *)
+let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu = false) ~coordinator ~icon_name ~title
     ?desc ?subtitle items_of_hover : t =
  Lui_elements.scoped (fun context ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler false in
-  let keyboard_open = ref false in
+  let focus_on_open = ref false in
   let id = submenu_id coordinator title in
   let key_id = id in
   let trigger_id = Printf.sprintf "property-submenu-trigger-%d" key_id in
@@ -206,7 +204,7 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
           Some (id, fun () ->
             if Option.is_some !child then false else (cancel_close (); set_open false; true))
       else begin
-        keyboard_open := false;
+        focus_on_open := false;
         child := None;
         deactivate ()
       end)
@@ -219,7 +217,7 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
              (fun () ->
                close_timer := None;
                set_open false)
-             120)
+             400)
   in
   let schedule_open () =
     if (not (Runtime.signal_get open_)) && Option.is_none !open_timer then
@@ -228,7 +226,7 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
           (Ui_services.timers_timeout
              (fun () ->
                open_timer := None;
-               if submenu_row_enter coordinator (Some id) then set_open true)
+               if prepare_submenu_open coordinator id then set_open true)
              100)
   in
   let cancel_timers () =
@@ -236,8 +234,8 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
     cancel_open ()
   in
   let focus_first_row (panel : Ui_services.el) =
-    if !keyboard_open then begin
-      keyboard_open := false;
+    if !focus_on_open then begin
+      focus_on_open := false;
       match
         panel.Ui_services.query
           "input, textarea, menuitem, [role='menuitem'], [role='option'], button"
@@ -254,8 +252,8 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
   let open_from_keyboard () =
     cancel_timers ();
     let already_open = Runtime.signal_get open_ in
-    if submenu_row_enter coordinator (Some id) then (
-      keyboard_open := true;
+    if prepare_submenu_open coordinator id then (
+      focus_on_open := true;
       set_open true;
       if already_open then focus_panel_first_row ())
   in
@@ -286,13 +284,14 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
      ~accessibility_identifier:trigger_id
      ~on_press:(fun _ ->
        cancel_timers ();
-       keyboard_open := false;
        (* one trigger toggle like the value pickers' anchored popups:
           pressing an open submenu's trigger closes it *)
        if Runtime.signal_get open_ then dismiss ()
-       else if submenu_row_enter coordinator (Some id) then set_open true)
+       else if prepare_submenu_open coordinator id then (
+         focus_on_open := role = `dialog;
+         set_open true))
      ~on_pointer_enter:(fun _ ->
-       if submenu_row_enter coordinator (Some id) then (
+       if prepare_submenu_open coordinator id then (
          cancel_close ();
          schedule_open ()))
      ~on_pointer_leave:(fun _ ->
@@ -302,7 +301,7 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
      ; if_ ~test:(Signal.value open_)
          (popover ~key:("property-submenu-" ^ string_of_int key_id)
             ~target:(Anchor { side = `right; source = Target trigger_id;
-                       align = `start; offset = (-4.); align_offset = 0. }) ~role:`menu ~min_width:128 ?width ~padding
+                       align = `start; offset = (-4.); align_offset = 0. }) ~role ~min_width:128 ?width ~padding
             ~data_attrs:(if native_menu then ["data-app-menu", "true"] else [])
             ~accessibility_identifier:panel_id
             ~on_appear:(fun _ ->
@@ -359,13 +358,11 @@ let rec type_submenu coordinator m ~update : t =
   (reactive
      (fun locked ->
        if schema_locked m || locked then
-         Ui_parts.pointer_enter
-           ~on_pointer_enter:(fun () -> ignore (submenu_row_enter coordinator None))
-           (Ui_components.with_props
-              [ Ui_components.Prop.accessibility_label (I18n.t "property/type") ]
-              (Ui_components.menu_item ~disabled:true
-                 [ config_content ~icon_name:"letter-t" ?desc ~forbid:true
-                     (I18n.t "property/type") ]))
+         Ui_components.with_props
+           [ Ui_components.Prop.accessibility_label (I18n.t "property/type") ]
+           (Ui_components.menu_item ~disabled:true
+              [ config_content ~icon_name:"letter-t" ?desc ~forbid:true
+                  (I18n.t "property/type") ])
        else type_sub_open coordinator m ~update ?desc ())
      (Signal.value used)))
 
@@ -1315,31 +1312,25 @@ let show_as_checkbox_item m : t =
      (Signal.value checked)))
 
 let main_items coordinator context m ~update ~close =
-  let plain_row item =
-    Ui_parts.pointer_enter
-      ~on_pointer_enter:(fun () -> ignore (submenu_row_enter coordinator None))
-      item
-  in
   let toggle_view label ident_key =
     let checked = Signal.state context.Lui_ui.ui_scheduler
       (D.getb (prop_entity m) ident_key) in
-    plain_row
-      (Ui_components.with_props [ Ui_components.Prop.accessibility_label label ]
-       @@ Ui_components.menu_item
-         ~on_press:(fun _ ->
-           match prop_uuid m with
-           | Some pu ->
-               let next = not (Runtime.signal_get checked) in
-               Runtime.signal_set checked next;
-               ignore
-                 (D.set_block_property ~block_uuid:pu ~ident:ident_key
-                    ~value:(W.Bool next));
-               S.refresh_all ()
-           | None -> ())
-         [ reactive
-             (fun current ->
-               config_content ~icon_name:"eye-off" ~toggle:current label)
-             (Signal.value checked) ])
+    Ui_components.with_props [ Ui_components.Prop.accessibility_label label ]
+    @@ Ui_components.menu_item
+      ~on_press:(fun _ ->
+        match prop_uuid m with
+        | Some pu ->
+            let next = not (Runtime.signal_get checked) in
+            Runtime.signal_set checked next;
+            ignore
+              (D.set_block_property ~block_uuid:pu ~ident:ident_key
+                 ~value:(W.Bool next));
+            S.refresh_all ()
+        | None -> ())
+      [ reactive
+          (fun current ->
+            config_content ~icon_name:"eye-off" ~toggle:current label)
+          (Signal.value checked) ]
   in
   let sep k = Menu_item.separator ~key:("cfg-sep-" ^ k) ~mv:8 ~mh:0 () in
   let name_description = Ui_components.with_props
@@ -1353,15 +1344,15 @@ let main_items coordinator context m ~update ~close =
   let special = List.mem (prop_ident m)
     ["block/title"; "block/tags"; "block/created-at"; "block/updated-at"] in
   (if special then [] else
-     [config_sub ~coordinator ~icon_name:"pencil" ~title:(I18n.t "property/name")
+     [config_sub ~coordinator ~role:`dialog ~icon_name:"pencil" ~title:(I18n.t "property/name")
         ~subtitle:name_description ~min_height:44 ~width:260
         (fun hover -> [name_pane_view m hover ~update])])
     @ [type_submenu coordinator m ~update]
     @ (if prop_type m = "node" && prop_ident m <> "logseq.property.class/extends" then
          let title = I18n.t "property/specify-node-tags" in
          [ if schema_locked m then
-             plain_row (Ui_components.menu_item ~disabled:true
-               [config_content ~icon_name:"hash" ~forbid:true title])
+             Ui_components.menu_item ~disabled:true
+               [config_content ~icon_name:"hash" ~forbid:true title]
            else
              config_sub ~coordinator ~icon_name:"hash" ~title ~width:240
                (fun hover -> [node_tags_view m hover]) ]
@@ -1371,7 +1362,7 @@ let main_items coordinator context m ~update ~close =
        if prop_type m = "checkbox" then
          let ident = "logseq.property/scalar-default-value" in
          let checked = D.getb (prop_entity m) ident in
-         [plain_row (Ui_components.with_props [Ui_components.Prop.accessibility_label title]
+         [Ui_components.with_props [Ui_components.Prop.accessibility_label title]
            (Ui_components.menu_item ~checked
              ~on_press:(fun _ ->
                ignore (let* result = D.set_block_property
@@ -1380,12 +1371,12 @@ let main_items coordinator context m ~update ~close =
                  update [ident, W.Bool (not checked)];
                  S.refresh_all ();
                  Js.Promise.resolve ()))
-             [config_content ~icon_name:"settings-2" title]))]
+             [config_content ~icon_name:"settings-2" title])]
        else
          let desc = match D.getf (prop_entity m) "logseq.property/default-value" with
            | Some value -> D.value_display value
            | None -> I18n.t "property/set-value" in
-         [config_sub ~coordinator ~icon_name:"settings-2" ~title ~desc ~width:240
+         [config_sub ~coordinator ~role:`dialog ~icon_name:"settings-2" ~title ~desc ~width:240
             (fun hover -> [default_value_pane_view m hover ~update])]
        else [])
     @ (if D.row_supports_choices m.row then
@@ -1401,7 +1392,7 @@ let main_items coordinator context m ~update ~close =
           && List.length (closed_values m) >= 2 then
       [ checkbox_mapping_item coordinator m ] else [])
     @ (if D.row_supports_many m.row && not (schema_locked m) then
-      [ plain_row (multiple_values_item m ~update) ] else [])
+      [ multiple_values_item m ~update ] else [])
     @ (if special || List.mem (prop_ident m)
         ["logseq.property/enable-history?"; "logseq.property.class/extends";
          "logseq.property.class/properties"]
@@ -1413,7 +1404,7 @@ let main_items coordinator context m ~update ~close =
     (* cljs: go-to / delete only when opened for an owner block *)
     @ (if not m.has_owner || special then [] else
       [ sep "owner"
-      ; plain_row (Ui_components.menu_item ~icon:(Icons.name_ref "share-3")
+      ; Ui_components.menu_item ~icon:(Icons.name_ref "share-3")
           ~text:(I18n.t "property/go-to-this-property")
           ~on_press:(fun _ ->
             (match prop_uuid m with
@@ -1423,20 +1414,20 @@ let main_items coordinator context m ~update ~close =
                    (Runtime.nav_hash ("#/page/" ^ u))
              | None -> ());
             close ())
-          []) ])
+          [] ])
     @ (if m.has_owner && D.row_supports_choices m.row
           && List.length (closed_values m) >= 2 then
-         [ plain_row (show_as_checkbox_item m) ] else [])
+         [ show_as_checkbox_item m ] else [])
     @ (if not m.has_owner || (not (removes_from_tag m)
        && List.mem (prop_ident m)
             ["logseq.property.class/extends"; "logseq.property.class/properties"]) then [] else
-       [ plain_row (Ui_components.menu_item ~variant:`destructive ~icon:(Icons.name_ref "x")
+       [ Ui_components.menu_item ~variant:`destructive ~icon:(Icons.name_ref "x")
           ~text:
             (I18n.t
                (if removes_from_tag m then "property/delete-from-tag"
                 else "property/delete-from-node"))
           ~on_press:(fun _ -> delete_confirm_dialog m ~close)
-          [])
+          []
       ])
 
 let fields_with changes = function
@@ -1458,8 +1449,6 @@ let menu_body_view ~more_options ~with_title m ~close : t =
         let property = fields_with changes (D.untag (D.row_prop current)) in
         Runtime.signal_set row (fields_with ["property", property] current))
     in
-    let more_options = List.map (Ui_parts.pointer_enter
-      ~on_pointer_enter:(fun () -> ignore (submenu_row_enter coordinator None))) more_options in
     let title = if with_title then
       [ Ui_components.with_props
           [ Ui_components.Prop.padding_vertical 8

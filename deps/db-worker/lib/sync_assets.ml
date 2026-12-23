@@ -586,6 +586,37 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
         Sync_state.with_graph_access (fun () ->
             if is_current () then notify_asset_progress repo asset_uuid "download" loaded total)
       in
+      (* Some encrypted graphs also have raw attachments. The graph stores
+         the plaintext digest, so even a JSON file needs no format guess. *)
+      let rec verify_and_write key payload =
+        Crypto.sha256_hex payload >>= fun digest ->
+        let write = Sync_state.with_graph_access (fun () ->
+            if not (is_current ()) then raise (download_target_changed ());
+            match current_asset_checksum (Conn.db conn) asset_uuid at with
+            | None ->
+                raise (err "rtc.exception/download-asset-failed"
+                         "asset no longer has a verifiable remote file")
+            | Some expected when expected = digest ->
+                Some (write_asset_bytes repo asset_uuid at payload)
+            | Some _ -> None)
+        in
+        match write, key with
+        | Some result, _ -> result
+        | None, None ->
+            Db_worker_effect.error (err "rtc.exception/download-asset-failed"
+              "asset bytes do not match the current checksum")
+        | None, Some aes_key ->
+            let encrypted =
+              match Transit_codec.of_string (Worker_text.decode_utf8 payload) with
+              | value -> value
+              | exception _ ->
+                  (* Parser errors can include bytes from the attachment. *)
+                  raise (err "rtc.exception/download-asset-failed"
+                           "asset checksum mismatch and invalid encrypted payload")
+            in
+            Sync_deps.require "decrypt_bytes" Sync_deps.decrypt_bytes aes_key encrypted
+            >>= verify_and_write None
+      in
       Db_worker_effect.catch
         (Sync_state.with_graph_access (fun () ->
              if is_current () then graph_aes_key repo
@@ -635,22 +666,7 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
                       collect ()
                 in
                 collect ())
-            >>= fun body ->
-            (match aes_key with
-             | None -> Db_worker_effect.pure body
-             | Some key ->
-                 let untransited = Transit_codec.of_string (Worker_text.decode_utf8 body) in
-                 Sync_deps.require "decrypt_bytes" Sync_deps.decrypt_bytes key untransited)
-            >>= fun bytes ->
-            Crypto.sha256_hex bytes >>= fun actual_checksum ->
-            Sync_state.with_graph_access (fun () ->
-                if not (is_current ()) then Db_worker_effect.error (download_target_changed ())
-                else match current_asset_checksum (Conn.db conn) asset_id at with
-                  | Some checksum when checksum = actual_checksum -> write_asset_bytes repo asset_id at bytes
-                  | Some _ -> Db_worker_effect.error (err "rtc.exception/download-asset-failed"
-                      "asset bytes do not match the current checksum")
-                  | None -> Db_worker_effect.error (err "rtc.exception/download-asset-failed"
-                      "asset no longer has a verifiable remote file"))
+            >>= verify_and_write aes_key
             >>= fun () ->
             Sync_state.with_graph_access (fun () ->
                 if is_current () then begin

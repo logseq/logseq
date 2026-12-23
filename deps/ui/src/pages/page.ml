@@ -989,18 +989,18 @@ let () =
       | Some uuid when not page.page_recycled ->
           let owner = Wire.Uuid uuid in
           let refs = if linked_references then
-              [Views_view.prepare ~current ~owner ~kind:Views_state.KLinkedRefs] else [] in
+              [Views_view.prepare ~route ~current ~owner ~kind:Views_state.KLinkedRefs] else [] in
           (match route with
            | Model.Home | Model.Journals -> refs
            | _ when page.page_is_tag ->
-               Views_view.prepare ~current ~owner ~kind:(Views_state.KTagPage uuid) :: refs
+               Views_view.prepare ~route ~current ~owner ~kind:(Views_state.KTagPage uuid) :: refs
            | _ when page.page_is_property ->
-               Views_view.prepare ~current ~owner ~kind:(Views_state.KPropertyPage uuid) :: refs
+               Views_view.prepare ~route ~current ~owner ~kind:(Views_state.KPropertyPage uuid) :: refs
            | _ -> refs)
       | Some _ -> [] in
     let views = match route with
       | Model.All_pages ->
-          [Views_view.prepare ~current ~owner:(Wire.String "$$$views") ~kind:Views_state.KAllPages]
+          [Views_view.prepare ~route ~current ~owner:(Wire.String "$$$views") ~kind:Views_state.KAllPages]
       | Model.Page "Recycle" -> []
       | _ -> List.concat_map prepare pages in
     match views with
@@ -1063,7 +1063,7 @@ let unlinked_references_view (m : Model.t) : t =
                      model.Model.route_page
               in
               let open Promise_ext in
-              ignore (let* prepared = Views_view.prepare ~current ~kind ~owner in
+              ignore (let* prepared = Views_view.prepare ~route ~current ~kind ~owner in
                 if current () then begin
                   Views_view.publish_prepared ~repo ~route [{prepared with create_on_mount = create}];
                   Runtime.send Action.Unlinked_toggle_open
@@ -1145,6 +1145,12 @@ let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
  Lui_elements.scoped (fun ctx ->
   let section = Signal.get source in
   let p0 = section.Outliner_projection.page in
+  (* The body minimum already contributes to the section minimum. Allocate
+     both gaps together so the next date never moves by the body padding. *)
+  let spacing = match spacing, body_spacing with
+    | Some total, Some body ->
+        Some (Logseq_el.own ctx (Signal.map2 (fun gap used -> Float.max 0. (gap -. used)) total body))
+    | _ -> spacing in
   let ps = Signal.own_signal ctx.Lui_ui.ui_scope
       (Signal.map (fun section -> section.Outliner_projection.page) source) in
   let title_eq ((a : Model.page), ea) ((b : Model.page), eb) =
@@ -1193,7 +1199,8 @@ let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
                         | Some body_spacing ->
                             Ui_parts.int_prop Lui_protocol.HeightValue
                               ~value:(reactive (fun value -> int_of_float (Float.ceil value)) body_spacing)
-                              (box ~key:"journal-blocks-minimum-spacer" ~min_height:0 [])) ])
+                              (box ~key:"journal-blocks-minimum-spacer" ~min_height:0
+                          ~data_attrs:["data-projection-spacer", ""] [])) ])
                ; column ~key:"journal-references" ~gap:32 ~margin_left:4
                    [ reactive
                        ~equal:(fun (a : Model.page) (b : Model.page) ->

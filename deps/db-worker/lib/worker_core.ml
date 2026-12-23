@@ -157,13 +157,20 @@ let on_become_master (repo : string) (start_opts : Wire.t) : unit E.t =
       match Wire.get "import-type" start_opts with
       | Some w when w <> Wire.Nil -> E.pure ()
       | _ ->
-          E.bind
-            (Endpoint_lifecycle.create_or_open_db
-               [ Wire.String repo; start_opts ])
-            (fun _ ->
-               (* cljs asserts the datascript conn opened *)
-               assert (Worker_state.datascript_conn repo <> None);
-               E.pure ()))
+          (match Wire.get "create-only?" start_opts with
+           | Some (Wire.Bool true) ->
+               (* The proxied create-or-open call itself performs a
+                  create-only open. Opening it here first would make that
+                  authoritative call look like a second creator. *)
+               E.pure ()
+           | _ ->
+               E.bind
+                 (Endpoint_lifecycle.create_or_open_db
+                    [ Wire.String repo; start_opts ])
+                 (fun _ ->
+                    (* cljs asserts the datascript conn opened *)
+                    assert (Worker_state.datascript_conn repo <> None);
+                    E.pure ())))
 
 (* cljs <init-service! — per-graph shared-service creation. *)
 let init_service (graph : string option) (start_opts : Wire.t)

@@ -91,8 +91,12 @@ val toggle_hidden :
 val hidden_rows_signal : Lui_ui.ui_context -> int Signal.signal
 val hidden_row_visible : string -> bool
 val toggle_hidden_row : string -> unit
+type status_change =
+  { id : int; title : string; created_at : float; choice : W.t option }
+
 type area_data = {
   left : W.t list;
+  task_time : (int * status_change list) option;
   right : W.t list;
   below : W.t list;
   rows : W.t list;
@@ -144,6 +148,7 @@ val prime_block_areas :
   current:(unit -> bool) -> String.t list -> unit Js.Promise.t
 val prime_block_tree_areas :
   current:(unit -> bool) -> Model.block list -> unit Js.Promise.t
+val prime_tree_areas : current:(unit -> bool) -> Model.block list -> unit Js.Promise.t
 val prime_tree_in_background : Model.block list -> unit
 (** Loads the missing property values of these trees without blocking the caller.
     Loads again if a property value changes first; stops if the graph changes. *)

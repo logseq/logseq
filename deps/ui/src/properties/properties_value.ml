@@ -225,7 +225,7 @@ let ymd_of_datetime_value (v : W.t) : (int * int * int) option =
 
 let date_display value =
   match ymd_of_datetime_value value with
-  | Some (y, m, d) -> Render_inline.date_label y m d
+  | Some (y, m, d) -> Render_inline.date_label ?title:(D.entity_title_of value) y m d
   | _ -> D.value_display value
 
 (* ---------- select pickers (choices / node refs) ---------- *)
@@ -1421,7 +1421,8 @@ let date_picker_pop ~anchor_target ctx ~ident ~is_datetime ~value ~on_dismiss : 
            on_dismiss ();
            Js.Promise.resolve ())) ~on_dismiss])))
 
-let date_view ?panel_active ?(register_control = true) ?(bottom_pill = false) ?(bottom_expanded = false) ?raw_value
+let date_view ?panel_active ?(register_control = true) ?(table_view = false)
+    ?(bottom_pill = false) ?(bottom_expanded = false) ?raw_value
     ~(hover : bool Signal.state option) ctx row : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
@@ -1500,6 +1501,14 @@ let date_view ?panel_active ?(register_control = true) ?(bottom_pill = false) ?(
   (* Bottom pills share hover with their label. Panel dates use
      the value container's hover and keyboard focus. *)
   let cell_hover = bottom_pill && Option.is_none hover in
+  let date_label element =
+    if not table_view then element
+    else
+      let open Ui_components.Prop in
+      Ui_components.with_props
+        [min_width 0; white_space `nowrap; overflow `hidden; text_overflow `ellipsis]
+        element
+  in
   let hover =
     match hover with Some h -> h | None -> Signal.state sched false
   in
@@ -1541,25 +1550,23 @@ let date_view ?panel_active ?(register_control = true) ?(bottom_pill = false) ?(
           (Lui_elements.row ~cross:`center ~gap:4
             ~data_attrs:(reactive overdue_attrs (Signal.value now) (Signal.value repeated))
             ~foreground:(reactive foreground (Signal.value now) (Signal.value repeated))
-            [(match ymd_of_datetime_value value with
+            [date_label (match ymd_of_datetime_value value with
            | Some (y, m, d) ->
+               let target = match D.ref_uuid value with
+                 | Some uuid -> uuid
+                 | None -> Ui_services.uri_encode_component (Dates.journal_title_ymd ~y ~m ~d)
+               in
+               let url = "#/page/" ^ target in
                Ui_parts.string_prop Lui_protocol.HoverForeground
                  ~value:(reactive link_foreground (Signal.value now) (Signal.value repeated))
                (link ~style_class:"page-ref"
                  ~data_attrs:(reactive overdue_attrs (Signal.value now) (Signal.value repeated))
                  ~foreground:(reactive link_foreground (Signal.value now) (Signal.value repeated))
-                 ~url:
-                   ("#/page/"
-                   ^ Ui_services.uri_encode_component
-                       (Dates.journal_title_ymd ~y ~m ~d))
+                 ~url
                  ~target:`self_
                  ~on_press:(fun _ ->
                    Runtime.mark_nav ();
-                   Ui_services.nav_set_hash
-                     (Runtime.nav_hash
-                        ("#/page/"
-                         ^ Ui_services.uri_encode_component
-                             (Dates.journal_title_ymd ~y ~m ~d))))
+                   Ui_services.nav_set_hash (Runtime.nav_hash url))
                  ~text:(date_display value) [])
            | None ->
                value_button
@@ -1569,7 +1576,10 @@ let date_view ?panel_active ?(register_control = true) ?(bottom_pill = false) ?(
               | true, Some ms ->
                   let date = Dates.fields ms in
                   if date.hours = 0 && date.minutes = 0 then Logseq_el.nothing
-                  else text ~value:(Printf.sprintf "%02d:%02d" date.hours date.minutes) []
+                  else
+                    let value = Printf.sprintf "%02d:%02d" date.hours date.minutes in
+                    if table_view then text ~value ~min_width:44 ~white_space:`nowrap []
+                    else text ~value []
               | _ -> Logseq_el.nothing)]))
      ; (if (if bottom_pill then not has_pill_value else D.value_empty_p value)
         then Logseq_el.nothing
@@ -2449,7 +2459,7 @@ let rec view ?bind_edit ?panel_active ?(register_control = true) ?(positioned = 
         if D.row_many row then many_number_values_view ~register_control ctx row'
         else scalar_edit_cell ?bind_edit ~register_control ~bottom_pill ~table_view ctx row'
     | "date" | "datetime" ->
-        date_view ?panel_active ~register_control ~bottom_pill ~bottom_expanded
+        date_view ?panel_active ~register_control ~table_view ~bottom_pill ~bottom_expanded
           ~raw_value:(D.row_value row) ~hover ctx row'
     | "url" when ident <> Publish_view.published_url_ident
                  && D.ref_uuid (D.row_value row) <> None ->

@@ -233,17 +233,36 @@ let anchor_leaf st leaf_id =
   | Some leaf -> anchor_scroll st leaf_id leaf.L.scroll
   | None -> ()
 
-let go_back st leaf_id =
+(* Workspace history is persisted before the router sees the new hash.
+   Check the outgoing draft before changing the active tab or leaf. *)
+let before_navigation st change =
+  match Runtime.route () with
+  | Model.File path when path = Sdk_config.config_path ->
+      let repo = Runtime.repo () and active = (Runtime.signal_get st.layout).active_ws in
+      ignore (!(Editor_state.commit_route_draft) ()
+        |> Js.Promise.then_ (fun () ->
+          if Runtime.repo () = repo && Runtime.route () = Model.File path
+             && (Runtime.signal_get st.layout).active_ws = active then change ();
+          Js.Promise.resolve ())
+        |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+  | _ -> change ()
+
+let before_leaf_navigation st leaf_id change =
+  if leaf_id = main_leaf_id (Runtime.signal_get st.layout) then
+    before_navigation st change
+  else change ()
+
+let go_back st leaf_id = before_leaf_navigation st leaf_id (fun () ->
   apply ~save:flush_persist st (fun l -> L.go_back l leaf_id);
   anchor_leaf st leaf_id;
   let layout = Runtime.signal_get st.layout in
-  if leaf_id = main_leaf_id layout then follow_main_leaf st
+  if leaf_id = main_leaf_id layout then follow_main_leaf st)
 
-let go_fwd st leaf_id =
+let go_fwd st leaf_id = before_leaf_navigation st leaf_id (fun () ->
   apply ~save:flush_persist st (fun l -> L.go_fwd l leaf_id);
   anchor_leaf st leaf_id;
   let layout = Runtime.signal_get st.layout in
-  if leaf_id = main_leaf_id layout then follow_main_leaf st
+  if leaf_id = main_leaf_id layout then follow_main_leaf st)
 
 (* Capture the outgoing scroll positions before changing which leaf
    owns the router. Never persist an intermediate collapse ratio. *)
@@ -251,10 +270,15 @@ let restore_scrolls st =
   let layout = Runtime.signal_get st.layout in
   List.iter (fun (leaf : L.leaf) -> anchor_leaf st leaf.leaf_id) (L.all_leaves layout)
 
-let change_panes st change =
+let focus_control selector =
+  ignore (Ui_services.timers_timeout (fun () ->
+    Option.iter (fun (el : Ui_services.el) -> el.focus ()) (Ui_services.dom_query selector)) 0)
+
+let change_panes ?focus st change = before_navigation st (fun () ->
   apply ~save:flush_persist st change;
   follow_main_leaf st;
-  restore_scrolls st
+  restore_scrolls st;
+  Option.iter focus_control focus)
 
 let can_split (w : L.workspace) =
   match w.root with
@@ -263,10 +287,6 @@ let can_split (w : L.workspace) =
 
 let open_split st leaf_id dir payload =
   change_panes st (fun l -> L.split_leaf l leaf_id dir payload)
-
-let focus_control selector =
-  ignore (Ui_services.timers_timeout (fun () ->
-    Option.iter (fun (el : Ui_services.el) -> el.focus ()) (Ui_services.dom_query selector)) 0)
 
 let split_right st =
   let w = L.active (Runtime.signal_get st.layout) in
@@ -297,20 +317,16 @@ let separate_workspace st id =
 let divider = ".ls-workspace-split > .lui-split-divider"
 
 let minimize_leaf st id =
-  change_panes st (fun l -> L.minimize_leaf l id);
-  focus_control ".ls-pane [id$='-restore']"
+  change_panes ~focus:".ls-pane [id$='-restore']" st (fun l -> L.minimize_leaf l id)
 
 let restore_split st =
-  change_panes st L.restore_split;
-  focus_control divider
+  change_panes ~focus:divider st L.restore_split
 
 let swap_panes st = change_panes st L.swap_panes
 
 let close_leaf st leaf_id =
-  if L.leaf_count (Runtime.signal_get st.layout) > 1 then begin
-    change_panes st (fun l -> L.close_leaf_real l leaf_id);
-    focus_control "#main-content-container"
-  end
+  if L.leaf_count (Runtime.signal_get st.layout) > 1 then
+    change_panes ~focus:"#main-content-container" st (fun l -> L.close_leaf_real l leaf_id)
 
 (* ⇧click target: the right strip — a dock-owned column of content-sized
    panes outside the split tree *)
@@ -369,19 +385,22 @@ let nav_fwd st =
 
 (* ---------- workspaces ---------- *)
 
-let open_in_new_workspace st payload =
+let open_in_new_workspace st payload = before_navigation st (fun () ->
   apply ~save:flush_persist st (fun l -> L.open_workspace l payload);
-  follow_main_leaf st
+  follow_main_leaf st)
 
-let new_workspace st = apply ~save:flush_persist st L.new_workspace
+let new_workspace st = before_navigation st (fun () -> apply ~save:flush_persist st L.new_workspace)
 
 let switch_workspace st ws_id =
   change_panes st (fun l -> L.switch_workspace l ws_id)
 
 let close_workspace st ws_id =
   let active = (Runtime.signal_get st.layout).active_ws in
-  apply ~save:flush_persist st (fun l -> L.close_workspace l ws_id);
-  if active <> (Runtime.signal_get st.layout).active_ws then follow_main_leaf st
+  let close () =
+    apply ~save:flush_persist st (fun l -> L.close_workspace l ws_id);
+    if active <> (Runtime.signal_get st.layout).active_ws then follow_main_leaf st
+  in
+  if active = ws_id then before_navigation st close else close ()
 
 let reorder_workspace st ws_id before_id = apply st (fun l -> L.reorder_workspace l ws_id before_id)
 
@@ -474,8 +493,7 @@ let switch_pane st =
   let l = Runtime.signal_get st.layout in
   match List.find_opt (fun (leaf : L.leaf) -> leaf.leaf_id <> main_leaf_id l) (L.all_leaves l) with
   | Some leaf ->
-      focus st leaf.leaf_id;
-      focus_control ".ls-pane [id$='-switch']"
+      change_panes ~focus:".ls-pane [id$='-switch']" st (fun l -> L.focus_leaf l leaf.leaf_id)
   | None -> ()
 
 (* The split host owns its separator, including its arrow and Home/End handlers. *)

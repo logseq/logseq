@@ -1029,6 +1029,20 @@ let test_reference_preview (h : host) =
   check "Preview reference counts include nested blocks and omit zero badges"
     (preview.pc_ref_counts=Some [child,3]
      && !requested_counts = [[Views_wire.key_ref_counts [target;child]]]);
+  let module Counts = Views_db.Journal_refs in
+  let saved_counts = !Counts.current in
+  Counts.current := None;
+  requested_counts := [];
+  let row = { (Test_check.block child "Visible") with block_db_id = Some 42;
+    block_children = [Test_check.block target "Collapsed"] } in
+  let* () = Counts.prime_page h.repo [row; row] in
+  let* () = Counts.prime_page h.repo [row] in
+  check "Page preparation resolves visible reference badges once before mount"
+    (!requested_counts = [[Views_wire.key_ref_counts [child]]] &&
+     match !Counts.current with
+     | Some (repo, _, counts) -> repo = h.repo && Hashtbl.find_opt counts child = Some (Counts.Block_count 3)
+     | None -> false);
+  Counts.current := saved_counts;
   let check_embed size =
     requested_counts := [];
     let nested = List.init (size - 2) (fun index ->
@@ -2938,11 +2952,12 @@ let test_task_cycle (h : host) =
          | _ -> ());
       worker.Worker_client.invoke_fn name args
     end) };
+  let mac = Ui_services.env_is_mac () in
+  let primary_enter = EM.key_ev ~meta:mac ~ctrl:(not mac) "Enter" in
   let rec cycle = function
     | [] -> Js.Promise.resolve ()
-    | (meta, expected) :: rest ->
-        Editor_keys.apply_input "b1"
-          (EI.Key (EM.key_ev ~meta ~ctrl:(not meta) "Enter", false));
+    | expected :: rest ->
+        Editor_keys.apply_input "b1" (EI.Key (primary_enter, false));
         let* () = h.wait_ms 25 in
         let* () = settle h 40 in
         check "Modified Enter cycles the latest task status without splitting or exiting"
@@ -2950,7 +2965,7 @@ let test_task_cycle (h : host) =
            && current_titles () = ["task fixture"]
            && (editing_now ()).S.model.EM.caret = 4);
         cycle rest in
-  let* () = cycle [true,Some 31; false,Some 32; true,Some 33; false,None] in
+  let* () = cycle [Some 31; Some 32; Some 33; None] in
   check "Task cycling reads authoritative properties for every step"
     (!reads = 4 && !writes = [Some 31;Some 32;Some 33;None]);
   available := false;

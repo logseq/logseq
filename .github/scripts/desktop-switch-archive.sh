@@ -11,17 +11,27 @@ if [[ "$RUNNER_OS" == Windows ]]; then
   archive=$(cygpath -u "$archive")
 fi
 mkdir -p "$archive"
-transfer() {
-  local dir=$1 file="$archive/$2.tar.zst"
-  case "$mode" in
-    save) tar -C "$dir" -cf - . | zstd -T0 -1 -o "$file" ;;
-    restore)
-      mkdir -p "$dir"
-      zstd -dc "$file" | tar -C "$dir" -xf -
-      ;;
-  esac
-}
-mode=${1:?Missing archive operation}
-case "$mode" in save|restore) ;; *) exit 2 ;; esac
-transfer "$root" root
-transfer _opam switch
+case "${1:?Missing archive operation}" in
+  save)
+    tar -C "$root" -cf - . | zstd -T0 -1 -f -o "$archive/root.tar.zst"
+    tar -C _opam -cf - . | zstd -T0 -1 -f -o "$archive/switch.tar.zst"
+    ;;
+  restore)
+    # Stage beside each destination so moves stay on the same volume.
+    if [[ -e "$root" || -L "$root" || -e _opam || -L _opam ]]; then
+      echo "Cannot unpack a toolchain over an existing opam root or switch" >&2
+      exit 1
+    fi
+    staged_root=$(mktemp -d "$root.XXXXXX")
+    trap 'rm -rf "$staged_root" "${staged_switch:-}"' EXIT
+    staged_switch=$(mktemp -d _opam.XXXXXX)
+    zstd -dc "$archive/root.tar.zst" | tar -C "$staged_root" -xf -
+    zstd -dc "$archive/switch.tar.zst" | tar -C "$staged_switch" -xf -
+    mv "$staged_root" "$root"
+    if ! mv "$staged_switch" _opam; then
+      mv "$root" "$staged_root"
+      exit 1
+    fi
+    ;;
+  *) exit 2 ;;
+esac

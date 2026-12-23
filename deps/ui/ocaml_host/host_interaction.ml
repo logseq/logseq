@@ -15,6 +15,13 @@ module Editor_ime = struct
     session := if Lui_ime.composing after then Some (sink, after) else None
 end
 
+let windows_window_shortcut (mods : Lui_window.Input.mods) ~repeat key =
+  if repeat || not mods.ctrl || mods.alt || mods.meta then None
+  else match key, mods.shift with
+    | "r", false -> Some `Restart
+    | "n", true -> Some `New_window
+    | _ -> None
+
 let text_entry kind =
   match kind with
   | "input" | "search-field" | "text-field" | "secure-field"

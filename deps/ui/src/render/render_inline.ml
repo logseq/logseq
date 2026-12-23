@@ -109,7 +109,13 @@ type ref_label =
   | Ref_label_plain of string
   | Ref_label_rich of t
 
-let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
+let reference_icon (icon : Node_icon.t) =
+  Ui_components.with_props
+    [ Ui_components.Prop.margin_left 1
+    ; Ui_components.Prop.margin_right (if icon.icon_kind = "emoji" then 3 else 2) ]
+    (Node_icon_view.el ~size:14. icon)
+
+let page_link ~(tag : bool) ?label ?uuid_sig ?node_icon ?(preview = false) name : t =
  Lui_elements.scoped (fun context ->
   let name = String.trim name in
   (* SwiftUI Link activation also comes from keyboard/accessibility actions,
@@ -120,11 +126,17 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
     | _ -> "#" in
   let native = Lui_ui.host context = Lui_protocol.GenericHost in
   let link_target = if native then None else Some `self_ in
+  let plain value =
+    match node_icon with
+    | None -> Some value, []
+    | Some icon -> None, [reference_icon icon; text ~value []]
+  in
   let label_text, label_children =
     match label with
-    | Some (Ref_label_plain l) when String.trim l <> "" -> Some l, []
-    | Some (Ref_label_rich content) -> None, [content]
-    | _ -> Some (if tag then "#" ^ name else name), []
+    | Some (Ref_label_plain l) when String.trim l <> "" -> plain l
+    | Some (Ref_label_rich content) ->
+        None, List.map reference_icon (Option.to_list node_icon) @ [content]
+    | _ -> plain (if tag then "#" ^ name else name)
   in
   let cls =
     (if preview then "preview-ref-link " else "")
@@ -192,31 +204,34 @@ type ref_meta =
   { title : string
   ; is_page : bool
   ; is_math : bool
+  ; node_icon : Node_icon.t option
   ; asset : Model.block option
   ; hl_page : int option (* Pdf-annotation → "P1" prefix on page-refs *)
   }
 
 let ref_meta_fields =
   [ "block/uuid"; "block/title"; "block/name"
-  ; "logseq.property.node/display-type"
+  ; "logseq.property.node/display-type"; "logseq.property/icon"
   ; "logseq.property.asset/type"; "logseq.property.asset/external-url"
   ; "logseq.property.asset/width"; "logseq.property.asset/height"
   ; "logseq.property.asset/resize-metadata"; "logseq.property.asset/align"
   ; "logseq.property/ls-type"; "logseq.property.pdf/hl-page" ]
 
-let ref_meta_properties = List.map (fun k -> Wire.Keyword k) ref_meta_fields
+let ref_meta_properties = List.map (fun k -> Wire.Keyword k) ("block/tags" :: ref_meta_fields)
 
 let ref_meta_pattern =
   Wire.String
-    ("[" ^ String.concat " " (List.map (fun k -> ":" ^ k) ref_meta_fields) ^ "]")
+    ("[" ^ String.concat " " (List.map (fun k -> ":" ^ k) ref_meta_fields)
+     ^ " {:block/tags [:db/id :db/ident :logseq.property/icon]}]")
 
 let plain_ref_meta title is_page is_math =
-  { title; is_page; is_math; asset = None; hl_page = None }
+  { title; is_page; is_math; node_icon = None; asset = None; hl_page = None }
 
 let ref_meta_of_wire w =
   Option.map
     (fun title ->
       { title
+      ; node_icon = Node_icon.of_entity ~for_reference:true ~fallback:None w
       ; is_page =
           (match Wire.map_get_string w "block/name" with
            | Some n -> String.trim n <> ""
@@ -469,7 +484,9 @@ let name_uuid_state context name =
                    seeded := true;
                    Hashtbl.replace cache.c_name_uuid key u;
                    Hashtbl.replace cache.c_uuid_meta u
-                     (plain_ref_meta p.Model.page_title true false);
+                     { (plain_ref_meta p.Model.page_title true false) with
+                       node_icon = (if p.page_is_tag || p.page_is_property then p.page_icon
+                                    else Model.page_node_icon p) };
                    resolve u
                | None -> ())
            | _ -> ());
@@ -478,13 +495,14 @@ let name_uuid_state context name =
             ignore
               ((let* w =
                   Runtime.invoke3 "thread-api/pull" (Wire.String repo)
-                    (Wire.String "[:block/uuid]")
+                    ref_meta_pattern
                     (Wire.Array
                        [ Wire.Keyword "block/name"; Wire.String key ])
                 in
                 (match Wire.map_get_uuid w "block/uuid" with
                  | Some u ->
                      Hashtbl.replace cache.c_name_uuid key u;
+                     Option.iter (Hashtbl.replace cache.c_uuid_meta u) (ref_meta_of_wire w);
                      resolve u
                  | None -> if w = Wire.Nil then remember_missing cache generation key);
                 Js.Promise.resolve ())));
@@ -792,12 +810,12 @@ let day_diff ~y ~m ~d =
   let t1 = utc_of (float y) (float m) (float d) in
   int_of_float ((t1 -. t0) /. 86400000. +. 0.5)
 
-let date_label y m d =
+let date_label ?title y m d =
   match day_diff ~y ~m ~d with
   | 0 -> I18n.t "date.nlp/today"
   | -1 -> I18n.t "date.nlp/yesterday"
   | 1 -> I18n.t "date.nlp/tomorrow"
-  | _ -> Dates.journal_title_ymd ~y ~m ~d
+  | _ -> (match title with Some s -> s | None -> Dates.journal_title_ymd ~y ~m ~d)
 
 (* cljs components/block.cljs timestamp: span.timestamp keeps the
    literal <YYYY-MM-DD ...> text inline (active attr marks <..> vs [..]) *)
@@ -2593,7 +2611,11 @@ and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
       let left, right = reference_brackets context ~table in
       let children =
         [ bracket_if_shown model_source left
-        ; page_link ~tag:false ?label ~uuid_sig ~preview:true name
+        ; reactive (fun uuid ->
+            let cache = repo_cache (Runtime.repo ()) in
+            let node_icon = Option.bind (Hashtbl.find_opt cache.c_uuid_meta uuid)
+              (fun meta -> meta.node_icon) in
+            page_link ~tag:false ?label ~uuid_sig ?node_icon ~preview:true name) uuid_sig
         ; bracket_if_shown model_source right ]
       in
       Lui_elements.mount context ?parent
@@ -2623,7 +2645,7 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
      being suppressed. *)
   let child_refs = self :: uuid :: refs in
   (reactive
-    (fun { title; is_page; is_math; asset; hl_page } ->
+    (fun { title; is_page; is_math; node_icon; asset; hl_page } ->
       match asset with
       | Some b when b.Model.block_asset_type <> None ->
           (match !inline_asset_renderer with
@@ -2668,7 +2690,7 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
                   ~data_attrs:[ ("data-uuid", uuid); ("tabindex", "0")
                               ; ("draggable", "true")
                               ; ("data-ref", data_ref) ]
-                  (hl_prefix
+                  (List.map reference_icon (Option.to_list node_icon) @ hl_prefix
                    @
                    match alias_label with
                    | Some (Ref_label_plain label) -> [ text ~value:label [] ]

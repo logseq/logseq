@@ -1665,7 +1665,7 @@ let with_block_pull_identity (query_forms : query_form list) : query_form list =
   | _ -> query_forms
 
 (* normalize-query-cell on wire: entities are Tagged. *)
-let rec normalize_query_cell (w : Wire.t) db : Wire.t =
+let rec normalize_query_cell ?(named_row = false) (w : Wire.t) db : Wire.t =
   match w with
   | Wire.Tagged ("datascript/Entity", Wire.Int eid) -> (
       match Ldb.ent_of_id db eid with
@@ -1681,7 +1681,7 @@ let rec normalize_query_cell (w : Wire.t) db : Wire.t =
       | None -> Wire.Map [ (Wire.keyword "db/id", Wire.Int eid) ])
   | Wire.Map kvs -> (
       match Plain_value.map_get "block/uuid" kvs with
-      | Some (Wire.Uuid u) -> Wire.Uuid u
+      | Some (Wire.Uuid u) when not named_row -> Wire.Uuid u
       | _ ->
           Wire.Map
             (List.map (fun (k, v) -> (k, normalize_query_cell v db)) kvs))
@@ -1956,9 +1956,37 @@ let query_macro_property_title db =
         Hashtbl.add titles ident title;
         title
 
-let query_result_rows db ~kind (rows : query_result list list)
+(* q_string returns positional rows. Restore named columns for EDN functions
+   without changing the renderer's row format or relabeling transformed rows. *)
+let query_edn_labels query_forms =
+  let labels make forms =
+    List.map (function
+      | QueryFormSymbol name -> make name
+      | _ -> invalid_arg "Expected a query return-map label") forms
+  in
+  Db_query_dsl.query_map_sections query_forms
+  |> List.find_map (function
+       | Some "keys", forms -> Some (labels Wire.keyword forms)
+       | Some "strs", forms -> Some (labels (fun s -> Wire.String s) forms)
+       | Some "syms", forms -> Some (labels (fun s -> Wire.Symbol s) forms)
+       | _ -> None)
+
+let query_result_rows db ~kind ~query_forms (rows : query_result list list)
     (spec_kvs : (Wire.t * Wire.t) list) =
   let get k = List.assoc_opt (Wire.keyword k) spec_kvs in
+  let labels = lazy (query_edn_labels query_forms) in
+  let edn_rows ~normalized rows =
+    match Lazy.force labels with
+    | None -> rows
+    | Some labels ->
+        let single = normalized && List.length labels = 1 in
+        List.map (fun row ->
+          let cells = match row with
+            | Wire.Array xs when not single -> xs
+            | _ -> [ row ]
+          in
+          Wire.Map (List.combine labels cells)) rows
+  in
   let rows' =
     if block_query_result db rows then
       filter_block_query_result db (List.map (fun r -> List.hd r) rows)
@@ -1976,13 +2004,22 @@ let query_result_rows db ~kind (rows : query_result list list)
      flat cell list for block results, tuples otherwise. *)
   let entity_attr eid attr =
     match Ldb.ent_of_id db eid with
-    | Some e -> (match Ldb.value e attr with Some v -> v | None -> Nil)
+    | Some e ->
+        (* Only tagged query cells are entities. Attribute refs are scalar IDs. *)
+        (match Ldb.value e attr with
+         | Some (Ref id) -> Int64 (Int64.of_int id)
+         | Some v -> v
+         | None -> Nil)
     | None -> Nil
   in
   let is_block_result = block_query_result db rows' in
+  let transform = match get "result-transform-edn" with
+    | Some (Wire.String edn) when Unicode.trim edn <> "" -> Some edn
+    | _ -> None
+  in
   let rows_wire =
-    match get "result-transform-edn" with
-    | Some (Wire.String edn) when Unicode.trim edn <> "" ->
+    match transform with
+    | Some edn ->
         let encoded =
           if is_block_result then
             List.map
@@ -1991,17 +2028,23 @@ let query_result_rows db ~kind (rows : query_result list list)
           else
             List.map (fun row -> Wire.Array (List.map wire_cell_of_query_result row)) rows'
         in
-        let out = Render_deps.apply_result_transform ~entity_attr edn encoded in
+        let out = Render_deps.apply_result_transform ~entity_attr edn
+            (edn_rows ~normalized:false encoded) in
         (match out with
          | Wire.Array rs | Wire.List rs | Wire.Set rs -> rs
          | _ -> fail "Query result transform must return rows" [ (Wire.keyword "result", out) ])
     | _ -> List.map (fun row -> Wire.Array (List.map wire_cell_of_query_result row)) rows'
   in
+  let named_row =
+    Option.is_some transform
+    && Option.fold ~none:false ~some:(List.mem (Wire.keyword "block/uuid"))
+         (Lazy.force labels)
+  in
   let normalized_rows =
     List.map
       (function
         | Wire.Array cells -> normalize_query_row db cells
-        | cell -> normalize_query_cell cell db)
+        | cell -> normalize_query_cell ~named_row cell db)
       rows_wire
   in
   (* Master calls :view only when the final normalized result has rows. *)
@@ -2009,7 +2052,11 @@ let query_result_rows db ~kind (rows : query_result list list)
     match normalized_rows, get "view-edn" with
     | (_ :: _), Some (Wire.String edn) when Unicode.trim edn <> "" ->
         (try
-           let view = Render_deps.apply_result_transform ~entity_attr edn normalized_rows in
+           let input = match transform with
+             | None -> edn_rows ~normalized:true normalized_rows
+             | Some _ -> normalized_rows
+           in
+           let view = Render_deps.apply_result_transform ~entity_attr edn input in
            [ Wire.keyword "view", normalize_query_cell view db ]
          with e ->
            let message, _ = query_exn_message_data e in
@@ -2021,8 +2068,8 @@ let query_result_rows db ~kind (rows : query_result list list)
     match get "function-macros" with
     | Some (Wire.Array (_ :: _ as expressions)) ->
         let macro_rows =
-          match get "result-transform-edn" with
-          | Some (Wire.String source) when Unicode.trim source <> "" -> rows_wire
+          match transform with
+          | Some _ -> rows_wire
           | _ when is_block_result ->
               let properties = if kind = "dsl" then query_macro_property_row db else Fun.id in
               List.map (function Wire.Array [ row ] -> properties row | row -> row) rows_wire
@@ -2096,7 +2143,7 @@ let render_query db key runtime =
         query_string runtime
     in
     let rows_wire, view_fields, functions =
-      query_result_rows db ~kind:kind_str rows spec_kvs in
+      query_result_rows db ~kind:kind_str ~query_forms rows spec_kvs in
     ( watch
     , Wire.Map
         ([ (Wire.keyword "rows", Wire.Array rows_wire) ]

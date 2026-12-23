@@ -1,7 +1,5 @@
 val standard_kind : Lui_ui.ui_context -> int -> Lui_protocol.node_kind
 val pressable : on_press:(unit -> unit) -> Lui_elements.t -> Lui_elements.t
-val pointer_enter :
-  on_pointer_enter:(unit -> unit) -> Lui_elements.t -> Lui_elements.t
 val class_signal :
   'a Signal.signal -> ('a -> string) -> Lui_elements.t -> Lui_elements.t
 val prop_signal :

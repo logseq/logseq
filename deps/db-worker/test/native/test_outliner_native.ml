@@ -1259,6 +1259,11 @@ let test_direct_plugin_many_page_property_appends_values () =
    fallback only accepts the [:block/uuid u] lookup-ref form (cljs passes
    a raw uuid because it supplies :template-blocks explicitly). *)
 let test_apply_template_op_resolves_dynamic_variables () =
+  let week =
+    List.init 7 (fun i ->
+      let variable = if i = 0 then "today" else Printf.sprintf "in %d days" i in
+      { default_block with b_title = Some ("## <%" ^ variable ^ "%>") })
+  in
   let conn =
     create_conn_with_blocks
       ~properties:
@@ -1276,7 +1281,7 @@ let test_apply_template_op_resolves_dynamic_variables () =
                       { default_block with
                         b_title = Some "time block";
                         b_properties =
-                          [ "log-time", Str "<%time%>" ] } ] } ] } ]
+                          [ "log-time", Str "<%time%>" ] } ] @ week } ] } ]
       ()
   in
   let db = db_of conn in
@@ -1298,6 +1303,15 @@ let test_apply_template_op_resolves_dynamic_variables () =
   in
   check "apply-template-op-resolves-dynamic-variables page var"
     (page_var_block <> None);
+  let today = Date_time_util.today_ms () in
+  List.iteri (fun i _ ->
+    let day = Date_time_util.(date_to_int (plus Days i today)) in
+    let journal = Ldb.get_journal_page_by_day (db_of conn) day in
+    check (Printf.sprintf "template links to journal %d" day)
+      (Option.fold ~none:false ~some:(fun page ->
+         find_block_by_content (db_of conn)
+           ("## " ^ Db_content.page_ref (uuid_of page)) <> None) journal))
+    week;
   let time_block =
     match
       Datascript.q_string (db_of conn)
@@ -1548,6 +1562,11 @@ let test_blocks_vec_tree_data_preserves_caller_field_policy () =
         ; Keyword "block/parent", Pulled_scalar (Ref 1)
         ; Keyword "block/tx-id", Pulled_scalar (Int64 9L) ] }
   in
+  let check_parent pairs =
+    check "one canonical parent per child"
+      (List.filter (fun (key, _) -> key = Wire.keyword "block/parent") pairs
+       = [Wire.keyword "block/parent", Wire.Map [Wire.keyword "db/id", Wire.Int 1]])
+  in
   let result =
     Outliner_tree.vec_tree_data ~include_root:false ~db:(Datascript.empty_db ()) ~root:None ~root_id:1
       [ child ]
@@ -1555,17 +1574,26 @@ let test_blocks_vec_tree_data_preserves_caller_field_policy () =
   check "blocks->vec-tree-data vector" (List.length result = 1);
   (match result with
    | [ Wire.Map pairs ] ->
+       check_parent pairs;
        check "blocks->vec-tree-data level"
          (Wire.get "block/level" (Wire.Map pairs) = Some (Wire.Int 1));
        check "blocks->vec-tree-data tx-id dropped"
          (Wire.get "block/tx-id" (Wire.Map pairs) = None)
    | _ -> check "blocks->vec-tree-data vector" false);
+  let zoom =
+    Outliner_tree.vec_tree_data ~include_root:true ~db:(Datascript.empty_db ())
+      ~root:(Some child) ~root_id:2 []
+  in
+  check "zoom root retains its original parent"
+    (Wire.get "block/parent" (List.hd zoom)
+     = Wire.get "block/parent" (Ds_wire.transit_of_pulled child));
   let renderer_result =
     Outliner_tree.vec_tree_data ~include_root:false ~db:(Datascript.empty_db ())
       ~keep_block_tx_id:true ~root:None ~root_id:1 [ child ]
   in
   (match renderer_result with
    | [ Wire.Map pairs ] ->
+       check_parent pairs;
        check "blocks->vec-tree-data keep-tx-id"
          (Wire.get "block/tx-id" (Wire.Map pairs) = Some (Wire.Int 9))
    | _ -> check "blocks->vec-tree-data keep-tx-id" false)

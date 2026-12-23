@@ -708,6 +708,7 @@
 
  :export.backup/automatic-error "Automatic database backup failed. Check the graph folder and available disk space."
  :export.backup/automatic-native-desc "While this graph is open, a database backup is saved every hour in its backup folder. The latest 12 automatic backups are kept. Assets are excluded."
+ :export.backup/automatic-native-off "Automatic backups are off. Turn them on in Settings → Advanced."
  :export.backup/backup-now "Backup now"
  :export.backup/cancel "Cancel backup"
  :export.backup/enabled-desc "Hourly backups are enabled for this graph, {1}."
@@ -721,6 +722,7 @@
  :export.backup/unsupported-native-desc "Scheduled backup folders are not available in the native app. Use an export action above to save a backup file."
  :export.backup/zip-desc "Full backup with attachments"
 
+ :file/chooser-schema-missing "Can't open the file chooser. Install the GTK 3 settings schemas and restart Logseq."
  :file/config-duplicate-keys "The file '{1}' has duplicate keys. The key '{2}' is assigned multiple times."
  :file/config-invalid "The file 'logseq/config.edn' is invalid. Please reload the app to in order to see the error and fix it."
  :file/format-not-supported "Format .{1} is not supported."
@@ -733,10 +735,13 @@
  :file/saving "Saving…"
  :file/title "File {1}"
 
+ :file.config/changed "Settings changed. Your draft hasn’t been saved."
  :file.config/deprecation-title "The file {1} has the following deprecations:"
+ :file.config/discard-draft "Discard draft"
  :file.config/error-title "The file {1} has the following errors:"
  :file.config/invalid-desc "Make sure the config is wrapped in {}."
  :file.config/invalid-title "The file {1} is not valid."
+ :file.config/overwrite "Overwrite settings"
  :file.config/read-failed-desc "Make sure your config is wrapped in {}. Also make sure that the characters '( { [' have their corresponding closing character ') } ]'."
  :file.config/read-failed-title "Failed to read file {1}"
 
@@ -801,6 +806,7 @@
  :graph/create-error "Create graph failed."
  :graph/create-new "Create a new graph"
  :graph/creating "Creating graph"
+ :graph/db-worker-in-use-warning "This graph is open in Logseq Native. Quit Logseq Native before opening it in another version of Logseq."
  :graph/db-worker-recovery-failed-error "Unable to reconnect to the database worker for graph \"{1}\". Please try again or reopen the graph."
  :graph/delete-local-action "Delete local graph"
  :graph/delete-local-confirm-desc "Are you sure you want to permanently delete the graph \"{1}\" from Logseq?"
@@ -985,6 +991,8 @@
  :import/debug-transit-desc "Debug export (.transit, .json)"
  :import/default-db-graph-behavior "Default behavior for DB graphs"
  :import/destination "Import into a new graph. Your current graph stays unchanged."
+ :import/duplicate-config "This folder contains more than one logseq/config.edn. Keep only one and try again."
+ :import/empty-directory "This folder does not contain any files to import."
  :import/empty-graph-name "Empty graph name."
  :import/error-block-location "{1} (block: {2})"
  :import/error-file-unreadable "This file could not be read. Check that it still exists and can be opened, then try the import again."
@@ -1901,6 +1909,8 @@
  :settings.advanced/auto-chmod "Automatically change file permissions"
  :settings.advanced/auto-chmod-desc "Disable to allow editing by multiple users with permissions granted by group membership."
  :settings.advanced/auto-updater "Auto updater"
+ :settings.advanced/automatic-backups "Automatic backups"
+ :settings.advanced/automatic-backups-desc "Back up each open graph’s database every hour. Keep the latest 12 backups per graph. Assets are excluded."
  :settings.advanced/developer-mode "Developer mode"
  :settings.advanced/developer-mode-desc "Show tools for testing and debugging integrations."
  :settings.advanced/network-proxy "Network proxy"
@@ -1922,6 +1932,7 @@
  :settings.editor/preferred-pasting-file-hint "When enabled, pasting an image from the internet will download and insert the image. When disabled, it will paste the link to the image."
  :settings.editor/show-brackets "Show brackets"
  :settings.editor/show-full-blocks "Show all lines of a block reference"
+ :settings.editor/show-task-history "Show task history"
  :settings.editor/spell-checker "Spell checker"
  :settings.editor/wide-mode "Wide mode"
 

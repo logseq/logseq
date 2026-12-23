@@ -709,22 +709,29 @@ let test_editor_format_wraps () =
    | None -> check "editing survives removing markers" false);
   clear_editing ()
 
-(* cljs config: ctrl+shift+b/f are the mac word-movement bindings. *)
+(* macOS Cocoa owns ctrl+shift+b/f inside editable text: they extend the
+   selection by one character, replacing the old app word-movement chords. *)
 let test_editor_word_nav () =
   stage_main_session [ block "b1" "hello world" ];
   set_editing "b1" "hello world" ~caret:11;
   Editor_keys.on_keydown (key_event ~ctrl:true ~shift:true "b");
   (match Editor_state.editing () with
    | Some e ->
-       check "ctrl+shift+b moves a word left"
-         (e.Editor_state.model.Edit_model.caret = 5)
-   | None -> check "editing survives word-left" false);
+       check "ctrl+shift+b extends one character left"
+         (e.Editor_state.model.Edit_model.caret = 10
+          && Edit_model.selection_range e.model = Some (10, 11))
+   | None -> check "editing survives cocoa backward selection" false);
+  clear_editing ();
+  stage_main_session [ block "b1" "hello world" ];
+  set_editing "b1" "hello world" ~caret:0;
   Editor_keys.on_keydown (key_event ~ctrl:true ~shift:true "f");
   (match Editor_state.editing () with
    | Some e ->
-       check "ctrl+shift+f moves a word right"
-         (e.Editor_state.model.Edit_model.caret = 11)
-   | None -> check "editing survives word-right" false);
+       check "ctrl+shift+f extends one character right"
+         (e.Editor_state.model.Edit_model.caret = 1
+          && Edit_model.selection_range e.model = Some (0, 1))
+   | None -> check "editing survives cocoa forward selection" false);
+  set_editing "b1" "hello world" ~caret:11;
   Editor_keys.on_keydown (key_event ~ctrl:true "w");
   check "ctrl+w at the block end has no forward word to delete"
     (Editor_actions.live_buffer "b1" = "hello world");
@@ -811,8 +818,8 @@ let test_follow_link_sidebar () =
       | _ -> (Option.get previous_worker).Worker_client.invoke_fn name args) };
   stage_main_session [ block "b1" "see [[Target]] here" ];
   set_editing "b1" "see [[Target]] here" ~caret:8;
-  Editor_keys.on_keydown (key_event ~ctrl:true ~shift:true "o");
-  check "Ctrl+Shift+O looks up the page title for the right sidebar"
+  Editor_keys.on_keydown (key_event ~meta:true ~shift:true "o");
+  check "Mod+Shift+O looks up the page title for the right sidebar"
     (List.mem (W.String "Target") !targets);
   clear_editing ();
   Sidebar_state.st_ref := previous_sidebar;
@@ -1030,22 +1037,54 @@ let test_selected_clipboard_paste () =
   Editor_state.clipboard := clipboard;
   Editor_state.set (fun _ -> previous)
 
+(* Cocoa control keys that are not plain editor operations must not fall
+   through to destructive block editing or document shortcuts. *)
+let test_editor_cocoa_key_guards () =
+  stage_main_session [ block "b1" "first"; block "b2" "second" ];
+  set_editing "b1" "first" ~caret:5;
+  Editor_state.merge_plan_seq := None;
+  Editor_keys.on_keydown (key_event ~ctrl:true "Delete");
+  check "ctrl+delete does not arm a block merge"
+    (!Editor_state.merge_plan_seq = None
+     && Editor_actions.live_buffer "b1" = "first");
+  clear_editing ();
+  stage_main_session [ block "b1" "alpha" ];
+  set_editing "b1" "alpha" ~caret:0;
+  Editor_actions.update_model "b1"
+    (fun m -> Edit_model.select m ~anchor:0 ~focus:5);
+  Editor_keys.on_keydown (key_event ~ctrl:true "y");
+  check "empty ctrl+y preserves the selection"
+    (Editor_actions.live_buffer "b1" = "alpha"
+     && (match Editor_state.editing () with
+        | Some e -> Edit_model.selection_range e.Editor_state.model = Some (0, 5)
+        | None -> false));
+  let prevented = ref false in
+  Editor_keys.on_global_key
+    { (key_event ~ctrl:true "l") with
+      Ui_services.prevent_default = (fun () -> prevented := true) };
+  check "ctrl+l does not dispatch clear-block"
+    (not !prevented && Editor_actions.live_buffer "b1" = "alpha");
+  clear_editing ()
+
+(* macOS Cocoa owns ctrl+p/ctrl+n inside editable text. With no measured
+   multi-line geometry in this harness they must not fall through to the
+   old block-navigation chords. *)
 let test_editor_ctrl_np () =
   stage_main_session
     [ block "b1" "first"; block "b2" "second"; block "b3" "third" ];
   set_editing "b2" "second" ~caret:0;
-  Editor_keys.on_keydown (key_event ~ctrl:true "p");
-  (* cljs editor/up / editor/down: arrow_nav saves the buffer then
-     enters the neighboring block's edit session — enter_edit resolves
-     its title asynchronously *)
-  after 8 (fun () ->
-      check "ctrl+p navigates to the previous block"
-        (Editor_state.editing_uuid () = Some "b1");
-      Editor_keys.on_keydown (key_event ~ctrl:true "n");
-      after 8 (fun () ->
-          check "ctrl+n navigates to the next block"
-            (Editor_state.editing_uuid () = Some "b2");
-          clear_editing ()))
+  let prevented key =
+    let hit = ref false in
+    Editor_keys.on_global_key
+      { (key_event ~ctrl:true key) with
+        Ui_services.prevent_default = (fun () -> hit := true) };
+    !hit
+  in
+  check "ctrl+p is not consumed by block navigation"
+    (not (prevented "p") && Editor_state.editing_uuid () = Some "b2");
+  check "ctrl+n is not consumed by block navigation"
+    (not (prevented "n") && Editor_state.editing_uuid () = Some "b2");
+  clear_editing ()
 
 (* cljs move-to-block-when-cross-boundary :left — the page title is an
    .ls-block neighbour of the first content row. Finish_exit needs a
@@ -2094,6 +2133,40 @@ let async_checks () =
          && Editor_state.editing_uuid () <> None))
 
 
+let test_comments_area () =
+  let editor = !Editor_state.st and fields = !Editor_state.field_sigs_opt in
+  Editor_state.st := None;
+  Editor_state.field_sigs_opt := None;
+  let area = { (block "thread" "") with Model.block_is_comments_area = true } in
+  let comment = { (block "reply" "First reply") with
+    Model.block_created_at = Some 1704110400000.; block_reactions_loaded = true } in
+  let session =
+    S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+      ~initial:area ~reducer:(fun m children -> { m with Model.block_children = children })
+      ~view:(fun ctx blocks _ -> Editor_state.ensure ctx; Comments_view.area_el blocks) ()
+  in
+  let matches cls = find_where session (fun n -> has_tok n cls) in
+  Fun.protect ~finally:(fun () ->
+      ignore (Lui_app.dispose session.S.app);
+      Editor_state.st := editor;
+      Editor_state.field_sigs_opt := fields)
+    (fun () ->
+      S.flush session;
+      check "empty thread shows reply without a scroll region"
+        (matches "ls-comment-reply-placeholder" <> [] && matches "ls-comments-list" = []);
+      ignore (Lui_app.send session.S.app [comment]);
+      S.flush session;
+      check "first reply mounts the list and exposes the full local timestamp"
+        (matches "ls-comments-list" <> [] &&
+         match matches "ls-comment-time" with
+         | [time] -> Option.fold ~none:false ~some:(fun date -> String.length date = 16)
+                       (data_attr time "data-tooltip")
+         | _ -> false);
+      ignore (Lui_app.send session.S.app []);
+      S.flush session;
+      check "removing the last reply leaves the composer mounted"
+        (matches "ls-comments-list" = [] && matches "ls-comment-reply-placeholder" <> []))
+
 (* G4 add-comment-ctrl-space: ctrl+space while editing ensures a comments
    area for the edited block (cljs add-comment-to-current-context!). *)
 let test_add_comment_ctrl_space () =
@@ -2472,10 +2545,12 @@ let run ~finish =
   test_add_comment_blank_ctrl_space_scalar_tag ();
   test_editor_shift_enter ();
   test_editor_format_wraps ();
+  test_editor_cocoa_key_guards ();
   test_editor_word_nav ();
   test_editor_link ();
   test_follow_link_sidebar ();
   test_add_comment_ctrl_space ();
+  test_comments_area ();
   test_go_back_fwd_brackets ();
   test_modified_escape_preserves_selection ();
   test_select_theme_color ();

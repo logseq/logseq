@@ -494,20 +494,15 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                      | None -> "") (Signal.value st))
                    ~scroll_token:(reactive (fun state -> state.scroll_token) (Signal.value st))
                    ~scroll_anchor:`nearest
-                   ~height:(if vis = [] then 0
+                   ?height:(if vis = [] then Some 0
                      else if compact then
                        let height = if stable_selection then
                          List.fold_left (fun h item ->
                            h + if item.it_detail = "" then compact_row_height else 48) 0 vis
                          else 32 * List.length vis in
-                       min results_max_height height
-                     else if node_picker then
-                       min (node_results_max_height ())
-                       ((if multiple_choices then
-                          List.fold_left (fun height item ->
-                            height + if item.it_has_header then 36 else 32) 0 vis
-                        else 36 * List.length vis) + 8)
-                     else 280)
+                       Some (min results_max_height height)
+                     else if node_picker then None
+                     else Some 280)
                    (List.mapi
                      (fun index it ->
                        let title = if it.it_new then I18n.t1 "select/new-option" it.it_title else it.it_title in
@@ -523,8 +518,11 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                            | None -> if it.it_checked then
                                [icon ~name:(`app "check") ~point_size:14 []] else []
                        in
+                       (* Measure the title alongside the checkmark, not as
+                          the list item's own text behind its children. *)
+                       let custom_row = compact || node_picker in
                        let item_children =
-                         if compact then
+                         if custom_row && not multiple_choices then
                            [ row ~gap:0 ~cross:`center ~grow:1.0
                                ((if it.it_icon = "" then [] else
                                    let slot = if property_name then 15 else 18 in
@@ -532,7 +530,8 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                                    [ row ~width:slot ~margin_right:4 ~main:`center ~cross:`center
                                        [ Icons.icon ~size:(float size) it.it_icon ] ])
                                 @ [ text ~value:title ~grow:1.0 ~min_width:0
-                                      ~white_space:(if property_name then `nowrap else `normal) [] ]
+                                      ~white_space:(if node_picker then `pre_wrap
+                                        else if property_name then `nowrap else `normal) [] ]
                                 @ (if it.it_detail = "" then [] else
                                     [ Ui_components.with_props [Ui_components.Prop.margin_left 8]
                                         (text ~value:it.it_detail ~font_size:"12px"
@@ -554,7 +553,8 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                              [Ui_components.Prop.hover_background highlight_background;
                               Ui_components.Prop.hover_foreground "var(--ls-secondary-text-color, hsl(var(--popover-foreground)))"]
                              (list_item ~key:(item_key index) ~disabled:(not actionable)
-                               ~height:row_height ~min_height:row_height ~corner_radius:4
+                               ?height:(if node_picker then None else Some row_height)
+                               ~min_height:row_height ~corner_radius:4
                                ~padding_horizontal:8 ~padding_vertical:4
                                ~background:(reactive (fun state ->
                                  if state.active = index then highlight_background else "transparent")
@@ -582,7 +582,8 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                                            | None -> false) mixed_sig)
                                          ~on_toggle:(fun _ -> choose_item ()) [])
                                    ; text ~key:"label" ~value:title ~grow:1. ~min_width:0
-                                       ~white_space:`nowrap ~text_overflow:`ellipsis [] ] ])
+                                       ~white_space:(if node_picker then `pre_wrap else `nowrap)
+                                       ?text_overflow:(if node_picker then None else Some `ellipsis) [] ] ])
                          | None ->
                            Ui_components.with_props
                              [Ui_components.Prop.hover_background highlight_background;
@@ -591,7 +592,7 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                            ~data_attrs:(reactive (fun state ->
                              if state.active = index then ["data-highlighted", ""] else [])
                              (Signal.value st))
-                           ?height:(if node_picker then Some 36 else if compact then Some 32 else None)
+                           ?height:(if compact && not node_picker then Some 32 else None)
                            ?min_height:(if node_picker then Some 36 else if compact then Some 32 else None)
                            ?padding_horizontal:(if node_picker then Some 8 else if compact then Some 8 else None)
                            ?padding_vertical:(if node_picker then Some 8 else if compact then Some 4 else None)
@@ -604,12 +605,16 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                                "var(--ls-secondary-text-color, hsl(var(--popover-foreground)))"
                              else if property_name then "hsl(var(--popover-foreground))"
                              else "hsl(var(--popover-foreground) / 0.75)") (Signal.value st))
-                           ?text:(if compact then None else Some title)
-                           ?icon:(if compact || it.it_icon="" then None else Some (Icons.name_ref it.it_icon))
+                           ?label:(if node_picker then Some title else None)
+                           ?text:(if custom_row then None else Some title)
+                           ?icon:(if custom_row || it.it_icon="" then None else Some (Icons.name_ref it.it_icon))
                            ~on_pointer_enter:(fun _ -> select index) ~on_press:(fun _ -> choose it.on_choose)
                            item_children)
                        in
-                       item_view)
+                       (* The web list is a capped flex column: scroll its
+                          content instead of shrinking rows to their minima. *)
+                       if node_picker then column ~key:(item_key index) ~shrink:0. [item_view]
+                       else item_view)
                      vis))]
             @ (if compact && vis <> [] then [box ~height:4 []] else []))
   in

@@ -1,4 +1,6 @@
-val shortcut_scancode : scancode:int -> keycode:int -> keymod:int -> int
+val layout_scancode : scancode:int -> keycode:int -> int
+val shortcut_scancode :
+  mac:bool -> scancode:int -> keycode:int -> modified_keycode:int -> keymod:int -> int
 val with_autorelease_pool : (unit -> 'a) -> 'a
 external updater_start : unit -> int = "logseq_updater_start"
 external updater_check : unit -> unit = "logseq_updater_check"
@@ -47,8 +49,8 @@ val install : Sdl3.T.window -> 'a -> unit
 val dispose : Sdl3.T.window -> unit
 module Sdl = Lui_sdl3
 module Input = Lui_window.Input
-type input_state = { mutable keymod : int; }
-val input_state : keymod:int -> input_state
+type input_state = { mutable keymod : int; mac : bool; }
+val input_state : keymod:int -> mac:bool -> input_state
 val input_of_event : input_state -> Sdl.Event.t -> Input.t option
 external software_dispose : int -> unit = "logseq_native_software_dispose"
 val mods_of_keymod : int -> Input.mods

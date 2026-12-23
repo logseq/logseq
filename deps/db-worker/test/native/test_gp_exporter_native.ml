@@ -1387,6 +1387,36 @@ let test_import_empty_journal_file () =
   check_valid "Empty imported files do not transact nil block refs"
     (Datascript.db conn)
 
+let test_import_empty_page_file_creates_page () =
+  let file = write_temp_graph_file "pages/empty.md" "" in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  check_some "Empty page file creates its page" (find_page db "empty") "";
+  check_valid "Imported empty page graph validates" db
+
+let test_import_unicode_only_tags_convert_to_distinct_classes () =
+  let file =
+    write_temp_graph_file "pages/tags.md"
+      "- first #家族👨‍👩‍👧‍👦\n- second #表情😀\n"
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_files_to_db [ file ] conn
+       { (default_import_opts ()) with convert_all_tags = true });
+  let db = Datascript.db conn in
+  let first = find_page db "家族👨‍👩‍👧‍👦" in
+  let second = find_page db "表情😀" in
+  check_some "first Unicode-only tag becomes a class" first "";
+  check_some "second Unicode-only tag becomes a class" second "";
+  (match first, second with
+   | Some first, Some second ->
+       check "Unicode-only tag classes are distinct entities" (first.id <> second.id) ""
+   | _ -> ());
+  check_valid "Unicode-only tag class import validates" db
+
 let test_import_repeated_deadline_and_scheduled () =
   let file =
     write_temp_graph_file "pages/repeated-tasks.md"
@@ -1848,6 +1878,226 @@ let test_import_generated_markdown_file_graph_fuzz () =
     (assert_generated_md_file_graph_imports
        "import-generated-markdown-file-graph-fuzz")
     (List.init 100 (fun i -> i + 1))
+
+let test_import_seeded_graph_corpus () =
+  let corpus_config =
+    Graph_corpus.config ~seed:42 ~scale:12 ~profile:Graph_corpus.Basic
+  in
+  let model = Graph_corpus.generate corpus_config in
+  let graph_dir = Filename.temp_dir "logseq-generated-corpus-test-" "" in
+  ignore (Graph_corpus.write_graph corpus_config graph_dir);
+  let manifest_path = Filename.concat graph_dir "manifest.json" in
+  let manifest_ic = open_in_bin manifest_path in
+  let manifest =
+    really_input_string manifest_ic (in_channel_length manifest_ic)
+  in
+  close_in manifest_ic;
+  check_includes "generated corpus manifest records the seed" manifest "\"seed\":42"
+    "";
+  check "generated corpus model includes ordinary pages"
+    (List.exists
+       (fun page -> not (Graph_corpus.page_is_journal page))
+       (Graph_corpus.graph_pages model)) "";
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_file_graph_to_db graph_dir conn
+       { (default_import_opts ()) with convert_all_tags = true });
+  let db = Datascript.db conn in
+  List.iter
+    (fun page ->
+      if Graph_corpus.page_is_journal page then
+        check_some
+          ("generated journal imports: " ^ Graph_corpus.page_title page)
+          (find_journal db
+             (Option.value ~default:0 (Graph_corpus.page_journal_day page)))
+          ""
+      else
+        check_some
+          ("generated page imports: " ^ Graph_corpus.page_title page)
+          (find_page db (Graph_corpus.page_title page)) "")
+    (Graph_corpus.graph_pages model);
+  let expected_block_count = Graph_corpus.graph_block_count model in
+  let imported_block_count =
+    List.length
+      (List.filter
+         (fun v ->
+           match v with
+           | String title -> str_starts_with title "corpus block"
+           | _ -> false)
+         (q_values db "[:find [?title ...] :where [?b :block/title ?title]]"))
+  in
+  Alcotest.(check int) "generated corpus block count imports"
+    expected_block_count imported_block_count;
+  let comparison = Graph_corpus_compare.compare_graph db model in
+  if comparison.Graph_corpus_compare.mismatch_count <> 0 then
+    Alcotest.failf "seeded corpus manifest mismatch:
+%s"
+      (Graph_corpus_compare.comparison_summary comparison);
+  check_valid "Generated corpus import validates" db
+
+let generated_corpus_validation_errors db =
+  Db_validate.validate_local_db db
+  |> List.concat_map
+       (fun (ge : Db_validate.grouped_error) ->
+         List.map
+           (fun (e : Malli.error) ->
+             Printf.sprintf "validation error in=%s msg=%s"
+               (String.concat "."
+                  (List.map
+                     (fun v -> match v with Keyword k -> k | _ -> "?")
+                     e.Malli.e_in))
+               e.Malli.e_message)
+           ge.Db_validate.ge_errors)
+
+let generated_corpus_import_errors profile seed scale =
+  try
+    let corpus_config = Graph_corpus.config ~seed ~scale ~profile in
+    let model = Graph_corpus.generate corpus_config in
+    let graph_dir = Filename.temp_dir "logseq-generated-corpus-profile-" "" in
+    ignore (Graph_corpus.write_graph corpus_config graph_dir);
+    let conn = create_conn () in
+    Outliner_db_pipeline.add_listener conn;
+    ignore
+      (import_file_graph_to_db graph_dir conn
+         { (default_import_opts ()) with convert_all_tags = true });
+    let db = Datascript.db conn in
+    let comparison = Graph_corpus_compare.compare_graph db model in
+    let comparison_errors =
+      if comparison.Graph_corpus_compare.mismatch_count = 0 then []
+      else
+        [ "manifest mismatch:\n"
+          ^ Graph_corpus_compare.comparison_summary comparison ]
+    in
+    comparison_errors @ generated_corpus_validation_errors db
+  with exn ->
+    [ "import raised " ^ Printexc.to_string exn ]
+
+let import_generated_corpus_profile profile seed scale =
+  match generated_corpus_import_errors profile seed scale with
+  | [] -> ()
+  | errors ->
+      Alcotest.failf "generated %s corpus mismatch (seed %d):\n%s"
+        (Graph_corpus.profile_to_string profile) seed
+        (String.concat "\n" errors)
+
+let test_import_feature_profile_graph_corpora () =
+  List.iter
+    (fun (profile, seed, scale) -> import_generated_corpus_profile profile seed scale)
+    [ Graph_corpus.Rich, 7, 10
+    ; Graph_corpus.Unicode, 8, 10
+    ; Graph_corpus.Org, 42, 10
+    ; Graph_corpus.Legacy, 10, 10 ]
+
+let corpus_matrix_cases =
+  [ Graph_corpus.Basic, 1, 8
+  ; Graph_corpus.Basic, 42, 12
+  ; Graph_corpus.Basic, 9, 8
+  ; Graph_corpus.Rich, 7, 10
+  ; Graph_corpus.Rich, 11, 8
+  ; Graph_corpus.Rich, 23, 8
+  ; Graph_corpus.Unicode, 8, 10
+  ; Graph_corpus.Unicode, 18, 10
+  ; Graph_corpus.Unicode, 31, 8
+  ; Graph_corpus.Org, 42, 10
+  ; Graph_corpus.Org, 5, 8
+  ; Graph_corpus.Org, 17, 8
+  ; Graph_corpus.Legacy, 10, 10
+  ; Graph_corpus.Legacy, 3, 8
+  ; Graph_corpus.Legacy, 7, 8
+  ; Graph_corpus.Malformed, 13, 8
+  ; Graph_corpus.Malformed, 21, 8
+  ; Graph_corpus.Malformed, 33, 8
+  ; Graph_corpus.Stress, 2, 8
+  ; Graph_corpus.Stress, 17, 8
+  ; Graph_corpus.Stress, 5, 8 ]
+
+let test_import_graph_corpus_matrix () =
+  let always_on, integration_only =
+    match corpus_matrix_cases with
+    | first :: second :: rest -> [ first; second ], rest
+    | _ -> corpus_matrix_cases, []
+  in
+  List.iter
+    (fun (profile, seed, scale) -> import_generated_corpus_profile profile seed scale)
+    always_on;
+  if integration_tests_enabled () then
+    List.iter
+      (fun (profile, seed, scale) -> import_generated_corpus_profile profile seed scale)
+      integration_only
+
+let snapshot_difference_prefix a b =
+  let len = min (String.length a) (String.length b) in
+  let rec loop i =
+    if i < len && a.[i] = b.[i] then loop (i + 1) else i
+  in
+  let i = loop 0 in
+  let excerpt s =
+    let start = max 0 (i - 80) in
+    if start >= String.length s then "<end>"
+    else String.sub s start (min 240 (String.length s - start))
+  in
+  Printf.sprintf "first difference at byte %d
+first:
+%s
+second:
+%s" i
+    (excerpt a) (excerpt b)
+
+let test_import_graph_corpus_seed_sweep () =
+  if Sys.getenv_opt "CORPUS_SEED_SWEEP" <> Some "1" then Alcotest.skip ();
+  let failures = ref [] in
+  let case_count = ref 0 in
+  List.iter
+    (fun profile ->
+      List.iter
+        (fun seed ->
+          incr case_count;
+          let scale = (match seed mod 3 with 0 -> 4 | 1 -> 8 | _ -> 12) in
+          match generated_corpus_import_errors profile seed scale with
+          | [] -> ()
+          | errors -> failures := (profile, seed, scale, errors) :: !failures)
+        (List.init 50 (fun i -> i + 1)))
+    [ Graph_corpus.Basic; Graph_corpus.Rich; Graph_corpus.Unicode
+    ; Graph_corpus.Org; Graph_corpus.Legacy; Graph_corpus.Malformed
+    ; Graph_corpus.Stress ];
+  if !failures <> [] then begin
+    let rendered =
+      !failures
+      |> List.rev
+      |> List.map
+           (fun (profile, seed, scale, errors) ->
+             Printf.sprintf "%s seed %d scale %d:\n%s"
+               (Graph_corpus.profile_to_string profile) seed scale
+               (String.concat "\n" errors))
+      |> String.concat "\n\n"
+    in
+    Alcotest.failf "corpus seed sweep failed for %d of %d cases:\n%s"
+      (List.length !failures) !case_count rendered
+  end
+
+let test_import_graph_corpus_repeat () =
+  List.iter
+    (fun (profile, seed, scale) ->
+      let corpus_config = Graph_corpus.config ~seed ~scale ~profile in
+      let graph_dir = Filename.temp_dir "logseq-generated-corpus-repeat-" "" in
+      ignore (Graph_corpus.write_graph corpus_config graph_dir);
+      let import_once () =
+        let conn = create_conn () in
+        Outliner_db_pipeline.add_listener conn;
+        ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+        Graph_corpus_compare.snapshot (Datascript.db conn)
+      in
+      let first = import_once () in
+      let second = import_once () in
+      if first <> second then
+        Alcotest.failf "repeat import mismatch for %s seed %d:
+%s"
+          (Graph_corpus.profile_to_string profile) seed
+          (snapshot_difference_prefix first second))
+    [ Graph_corpus.Basic, 1, 8
+    ; Graph_corpus.Rich, 7, 10
+    ; Graph_corpus.Unicode, 8, 10 ]
 
 let test_export_doc_files_propagates_missing_block_ref_cleanup_report () =
   let missing_uuid = "55555555-5555-5555-5555-555555555555" in
@@ -2348,6 +2598,35 @@ let test_import_missing_local_pdf_asset_link_is_ignored_quietly () =
      interception — not interceptable natively; the observable state (ignored
      asset entry + clean validation) is asserted. *)
   check_valid "Imported graph validates" db
+
+let test_import_asset_link_rebuilds_block_refs () =
+  let block_uuid = "aaaaaaaa-0000-4000-8000-000000000001" in
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{:file/name-format :triple-lowbar}")
+      ; ("pages/Corpus___Collision___Leaf.md", "- prior page block\n")
+      ; ( "pages/Corpus%2FCollision%2FLeaf.md",
+          Printf.sprintf
+            "- asset link {{embed ((bbbbbbbb-0000-4000-8000-000000000001))}} [x](../assets/x.png)\n  id:: %s\n"
+            block_uuid )
+      ; ("pages/Target.md", "- target\n  id:: bbbbbbbb-0000-4000-8000-000000000001\n")
+      ; ("assets/x.png", "png") ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let block = entity_exn db (Lookup_ref ("block/uuid", Uuid block_uuid)) in
+  let asset = find_block_exn db "x" in
+  check "asset link title resolves through the imported asset uuid"
+    (match getv' block "block/title", getv' asset "block/uuid" with
+     | Some (String title), Some (Uuid asset_uuid) ->
+         str_includes title asset_uuid
+     | _ -> false)
+    "";
+  check "final block/refs includes the imported asset entity"
+    (List.exists (fun e -> e.id = asset.id) (ref_ents' block "block/refs"))
+    ""
 
 let test_extract_template_blocks () =
   let page_uuid = gen_uuid () in
@@ -2874,10 +3153,12 @@ let test_finalize_imported_graph_avoids_unchanged_ref_writes () =
   ignore
     (Datascript.transact_conn_string conn
        (Printf.sprintf
-          "[{:db/id -1 :block/uuid #uuid \"%s\" :block/title \"target\"} {:db/id -2 :block/uuid #uuid \"%s\" :block/title \"%s\" :block/refs [-1]} {:db/id -3 :block/uuid #uuid \"%s\" :block/title \"already stamped\" :block/tx-id 42 :block/refs [-1]} {:db/id -4 :block/uuid #uuid \"%s\" :block/title \"%s\" :logseq.property.reaction/target -2}]"
+          "[{:db/id -1 :block/uuid #uuid \"%s\" :block/title \"target\"} {:db/id -2 :block/uuid #uuid \"%s\" :block/title \"%s\" :block/refs [-1]} {:db/id -3 :block/uuid #uuid \"%s\" :block/title \"%s\" :block/tx-id 42} {:db/id -4 :block/uuid #uuid \"%s\" :block/title \"%s\" :logseq.property.reaction/target -2}]"
           target_uuid block_uuid
           (Page_ref.to_page_ref target_uuid)
-          skipped_uuid reaction_uuid
+          skipped_uuid
+          (Page_ref.to_page_ref target_uuid)
+          reaction_uuid
           (Page_ref.to_page_ref target_uuid)));
   let db = Datascript.db conn in
   let block_id =
@@ -2906,9 +3187,17 @@ let test_finalize_imported_graph_avoids_unchanged_ref_writes () =
            r.tx_data)
        !reports)
     "";
-  check "skipped block keeps its tx-id"
+  check "stamped block keeps its tx-id"
     ((entity_exn db (Lookup_ref ("block/uuid", Uuid skipped_uuid)))
      |> fun e -> getv' e "block/tx-id" = Some (Int64 42L))
+    "";
+  check "stamped block still gets final refs rebuilt"
+    (List.exists
+       (fun e ->
+         getv' e "block/uuid" = Some (Uuid target_uuid))
+       (ref_ents'
+          (entity_exn db (Lookup_ref ("block/uuid", Uuid skipped_uuid)))
+          "block/refs"))
     "";
   check "reaction target block has no refs written"
     (ref_ents'
@@ -4510,6 +4799,87 @@ let test_import_namespaced_pages_order_after_parent_content_blocks () =
     && String.compare page_order content_order > 0)
     ""
 
+let test_import_namespaced_pages_have_deterministic_sibling_order () =
+  let leaf_names =
+    [ "Delta"; "Alpha"; "Hotel"; "Bravo"; "Golf"; "Charlie"; "Foxtrot"; "Echo" ]
+  in
+  let dir =
+    write_temp_file_graph
+      ([ ("logseq/config.edn", "{:file/name-format :triple-lowbar}\n") ]
+       @ List.map
+           (fun name ->
+             (Printf.sprintf "pages/Country___%s.md" name,
+              Printf.sprintf "- %s content\n" name))
+           leaf_names)
+  in
+  let import_once () =
+    let conn = create_conn () in
+    ignore (import_file_graph_to_db dir conn (default_import_opts ()));
+    let db = Datascript.db conn in
+    let country = find_page_exn db "Country" in
+    Ldb.sort_by_order (children_of country)
+    |> List.filter_map (fun e -> Ldb.string_value e "block/title")
+  in
+  let first = import_once () in
+  let second = import_once () in
+  check_v "Repeated imports order namespace siblings identically"
+    (Vector (List.map (fun t -> String t) first))
+    (Vector (List.map (fun t -> String t) second)) "";
+  check_v "Namespace sibling order does not depend on random page uuids"
+    (Vector (List.map (fun t -> String t) (List.sort String.compare leaf_names)))
+    (Vector (List.map (fun t -> String t) first)) ""
+
+let test_imported_block_properties_export_in_deterministic_order () =
+  let names =
+    [ "zeta"; "alpha"; "hotel"; "bravo"; "golf"; "charlie"; "foxtrot"; "echo" ]
+  in
+  let content =
+    "- property order probe\n"
+    ^ String.concat ""
+        (List.mapi (fun i n -> Printf.sprintf "  %s:: %d\n" n (i + 1)) names)
+  in
+  let file = write_temp_graph_file "pages/property-order.md" content in
+  let export_once () =
+    let conn = create_conn () in
+    ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+    let db = Datascript.db conn in
+    let block = find_block_exn db "property order probe" in
+    match getv' block "block/uuid" with
+    | Some (Uuid block_uuid) ->
+        Export_file.block_to_content db ~block_uuid
+          ~opts:Export_file.default_tree_opts ~ctx:Export_file.mirror_context
+    | _ -> failwith "imported block has no uuid"
+  in
+  let first = export_once () in
+  let second = export_once () in
+  eq "Repeated imports export block properties identically" first second "";
+  let value_of name =
+    let rec loop i = function
+      | n :: _ when n = name -> i + 1
+      | _ :: rest -> loop (i + 1) rest
+      | [] -> 0
+    in
+    loop 0 names
+  in
+  let expected_lines =
+    List.map
+      (fun n -> Printf.sprintf "* %s:: %d" n (value_of n))
+      (List.sort String.compare names)
+  in
+  let rec positions_in_order pos = function
+    | line :: rest ->
+        let rec find_from i =
+          if i + String.length line > String.length first then -1
+          else if String.sub first i (String.length line) = line then i
+          else find_from (i + 1)
+        in
+        let next = find_from pos in
+        next >= 0 && positions_in_order (next + String.length line) rest
+    | [] -> true
+  in
+  check "Imported block properties export in stable ident order"
+    (positions_in_order 0 expected_lines) ""
+
 let test_import_normalizes_existing_random_journal_uuid_and_text_refs () =
   let old_journal_uuid = gen_uuid () in
   let standard_journal_uuid =
@@ -5335,6 +5705,9 @@ let cases : unit Alcotest.test_case list =
     tc "import-org-page-title-when-property-appears-in-middle"
       test_import_org_page_title_when_property_appears_in_middle;
     tc "import-empty-journal-file" test_import_empty_journal_file;
+    tc "import-empty-page-file-creates-page" test_import_empty_page_file_creates_page;
+    tc "import-unicode-only-tags-convert-to-distinct-classes"
+      test_import_unicode_only_tags_convert_to_distinct_classes;
     tc "import-repeated-deadline-and-scheduled"
       test_import_repeated_deadline_and_scheduled;
     tc "import-preserves-legacy-task-markers-as-status-choices"
@@ -5351,6 +5724,11 @@ let cases : unit Alcotest.test_case list =
       test_import_generated_markdown_file_graph;
     tc "import-generated-markdown-file-graph-fuzz"
       test_import_generated_markdown_file_graph_fuzz;
+    tc "import-seeded-graph-corpus" test_import_seeded_graph_corpus;
+    tc "import-feature-profile-graph-corpora" test_import_feature_profile_graph_corpora;
+    tc "import-graph-corpus-matrix" test_import_graph_corpus_matrix;
+    tc "import-graph-corpus-seed-sweep" test_import_graph_corpus_seed_sweep;
+    tc "import-graph-corpus-repeat" test_import_graph_corpus_repeat;
     tc "export-doc-files-propagates-missing-block-ref-cleanup-report"
       test_export_doc_files_propagates_missing_block_ref_cleanup_report;
     tc "export-doc-files-continues-after-export-file-failure"
@@ -5387,6 +5765,8 @@ let cases : unit Alcotest.test_case list =
       test_export_doc_file_accepts_numeric_last_modified_at;
     tc "update-asset-links-in-block-title"
       test_update_asset_links_in_block_title;
+    tc "import-asset-link-rebuilds-block-refs"
+      test_import_asset_link_rebuilds_block_refs;
     tc "import-missing-local-pdf-asset-link-is-ignored-quietly"
       test_import_missing_local_pdf_asset_link_is_ignored_quietly;
     tc "extract-template-blocks" test_extract_template_blocks;
@@ -5434,6 +5814,10 @@ let cases : unit Alcotest.test_case list =
       test_import_namespaced_pages_assign_block_order;
     tc "import-namespaced-pages-order-after-parent-content-blocks"
       test_import_namespaced_pages_order_after_parent_content_blocks;
+    tc "import-namespaced-pages-deterministic-sibling-order"
+      test_import_namespaced_pages_have_deterministic_sibling_order;
+    tc "imported-block-properties-export-deterministic-order"
+      test_imported_block_properties_export_in_deterministic_order;
     tc "import-normalizes-existing-random-journal-uuid-and-text-refs"
       test_import_normalizes_existing_random_journal_uuid_and_text_refs;
     tc "export-files-with-tag-classes-option"

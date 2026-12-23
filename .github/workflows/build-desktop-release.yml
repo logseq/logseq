@@ -14,16 +14,10 @@ on:
         type: boolean
         default: true
       only:
-        description: Limit a non-release build to one runner or the WebView2 package
+        description: Limit a non-release build to one native target
         type: choice
-        options: [all, macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, webview]
+        options: [all, macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
         default: all
-      frontend-run:
-        description: WebView2-only build source run for web-frontend
-        type: string
-      windows-run:
-        description: WebView2-only build source run for desktop-windows-2025
-        type: string
   release:
     types: [published]
 
@@ -42,10 +36,8 @@ jobs:
       build: ${{ steps.meta.outputs.build }}
       channel: ${{ steps.meta.outputs.channel }}
       lui: ${{ steps.meta.outputs.lui }}
-      transit: ${{ steps.meta.outputs.transit }}
       pins: ${{ steps.meta.outputs.pins }}
-      web-inputs: ${{ steps.meta.outputs.web-inputs }}
-      native-only: ${{ steps.meta.outputs.native-only }}
+      runners: ${{ steps.meta.outputs.runners }}
       fingerprint: ${{ steps.meta.outputs.fingerprint }}
       sign: ${{ steps.meta.outputs.sign }}
     steps:
@@ -58,23 +50,15 @@ jobs:
         env:
           TARGET: ${{ inputs.build-target }}
           ONLY: ${{ inputs.only }}
-          FRONTEND_RUN: ${{ inputs.frontend-run }}
-          WINDOWS_RUN: ${{ inputs.windows-run }}
         run: |
           set -euo pipefail
-          # WebView2 needs the Linux x64 frontend and the signed Windows worker.
-          select_runners() {
-            jq -cn --arg os "$ONLY" --args '$ARGS.positional | map(select($os == "all" or . == $os))' "$@"
-          }
-          web_inputs=$(select_runners ubuntu-24.04 windows-2025)
-          native_only=$(select_runners macos-15 macos-15-intel ubuntu-24.04-arm)
-          if [[ "$ONLY" == webview ]]; then
-            [[ "$FRONTEND_RUN" =~ ^[0-9]+$ && "$WINDOWS_RUN" =~ ^[0-9]+$ ]]
-          else
-            [[ "$web_inputs" != '[]' || "$native_only" != '[]' ]]
+          runners=$(jq -cn --arg os "$ONLY" --args '$ARGS.positional | map(select($os == "all" or . == $os))' \
+            macos-15 macos-15-intel ubuntu-24.04 ubuntu-24.04-arm windows-2025)
+          if [[ "$runners" == '[]' ]]; then
+            echo "Unknown native desktop target: $ONLY" >&2
+            exit 1
           fi
-          echo "web-inputs=$web_inputs" >> "$GITHUB_OUTPUT"
-          echo "native-only=$native_only" >> "$GITHUB_OUTPUT"
+          echo "runners=$runners" >> "$GITHUB_OUTPUT"
           # Code signing applies to trusted desktop builds independently of publication.
           sign=false
           if [[ "$GITHUB_REPOSITORY" == logseq/logseq &&
@@ -100,9 +84,6 @@ jobs:
           done > pins.txt
           sort -o pins.txt pins.txt
           cat pins.txt
-          transit=$(awk '$1 == "logseq/melange-transit.git" && $2 == "main" {print $3}' pins.txt)
-          [[ "$transit" =~ ^[0-9a-f]{40}$ ]]
-          echo "transit=$transit" >> "$GITHUB_OUTPUT"
           echo "fingerprint=$(sha256sum pins.txt | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
           pins=$(base64 < pins.txt | tr -d '\n')
           echo "pins=$pins" >> "$GITHUB_OUTPUT"
@@ -121,26 +102,25 @@ jobs:
 
   build:
     needs: prepare
-    permissions: &build-permissions
+    permissions:
       contents: read
       actions: read
-    if: needs.prepare.outputs.web-inputs != '[]'
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.prepare.outputs.web-inputs) }}
+        os: ${{ fromJSON(needs.prepare.outputs.runners) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
-    env: &build-env
+    env:
       LOGSEQ_NATIVE_BUILD: ${{ needs.prepare.outputs.build }}
       LOGSEQ_NATIVE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       TAG: ${{ needs.prepare.outputs.tag }}
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       DIST: deps/ui/_build/native-experimental
-    defaults: &build-defaults
+    defaults:
       run:
         shell: bash
-    steps: &build-steps
+    steps:
       - name: Identify runner architecture
         run: echo "ARCH=$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
       - name: Enable Windows symlinks and long paths
@@ -164,11 +144,6 @@ jobs:
         with:
           node-version: '22'
           cache: ${{ matrix.os == 'ubuntu-24.04' && 'pnpm' || '' }}
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            deps/db-worker/pnpm-lock.yaml
-            deps/ui/pnpm-lock.yaml
-            libs/pnpm-lock.yaml
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -182,7 +157,24 @@ jobs:
         id: sdl
         with:
           path: ${{ runner.temp }}/sdl3
-          key: sdl3-${{ runner.os == 'Linux' && 'ubuntu' || 'intel' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.release-lui/tooling/install_sdl3.py') }}
+          key: sdl3-${{ runner.os == 'Linux' && 'ubuntu-libdecor' || 'intel' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.release-lui/tooling/install_sdl3.py') }}
+      # Intel runners build the keg-only libffi formula from source.
+      - name: Locate Intel Homebrew libffi
+        if: matrix.os == 'macos-15-intel'
+        id: ffi
+        run: |
+          if ! brew list --formula --versions libffi > /dev/null; then
+            echo "prefix=$(brew --prefix)"
+            echo "image=$ImageVersion"
+          fi >> "$GITHUB_OUTPUT"
+      - name: Cache Intel Homebrew libffi
+        if: steps.ffi.outputs.prefix != ''
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.ffi.outputs.prefix }}/Cellar/libffi
+            ${{ steps.ffi.outputs.prefix }}/opt/libffi
+          key: desktop-libffi-${{ matrix.os }}-${{ steps.ffi.outputs.image }}
       - name: macOS libraries
         if: runner.os == 'macOS'
         run: |
@@ -201,7 +193,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config patchelf libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libasound2-dev libpulse-dev libudev-dev
+          sudo apt-get install -y pkg-config patchelf libgtk-3-common libglib2.0-bin libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libdecor-0-plugin-1-cairo libasound2-dev libpulse-dev libudev-dev
           echo "OCAMLPARAM=_,cclib=-L$(dirname "$(cc -print-file-name=librt.a)")" >> "$GITHUB_ENV"
       - name: Build pinned SDL3
         if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.sdl.outputs.cache-hit != 'true'
@@ -297,14 +289,9 @@ jobs:
           $env:PATH = "$env:SystemRoot\System32"
           & "$bin\ocamlobjinfo.opt.exe" -help
       - name: Install native theme generator dependencies
-        if: matrix.os != 'ubuntu-24.04'
         run: pnpm install --dev --ignore-scripts --frozen-lockfile
-      - name: Install JavaScript dependencies for the WebView2 frontend
-        if: matrix.os == 'ubuntu-24.04'
-        run: |
-          pnpm install --frozen-lockfile
-          for dir in deps/db-worker deps/ui libs; do pnpm --dir "$dir" install --ignore-workspace --frozen-lockfile; done
       - name: Pin Dune 3.24.2
+        if: steps.deps.outputs.cache-hit != 'true'
         run: opam pin add --no-action --yes dune 3.24.2
       - name: Install worker dependencies
         id: worker
@@ -359,9 +346,10 @@ jobs:
         id: dune
         uses: actions/cache/restore@v4
         with:
-          path: ${{ runner.temp }}/desktop-dune
-          key: desktop-dune-${{ steps.switch.outputs.key }}-${{ hashFiles('deps/ui/ocaml_host/dune', 'deps/ui/native/dune', 'deps/db-worker/bin/dune') }}
-          restore-keys: ${{ steps.switch.outputs.prefix && format('desktop-dune-{0}', steps.switch.outputs.prefix) || '' }}
+          # Intel macOS and Windows keep the incremental build trees, isolated
+          # from the packaged apps. Dune rechecks sources on every build.
+          path: &dune-path ${{ runner.temp }}/${{ steps.switch.outputs.family && 'native-build' || 'desktop-dune' }}
+          key: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-${{ hashFiles('deps/ui/ocaml_host/dune', 'deps/ui/native/dune', 'deps/db-worker/bin/dune') }}
       - name: Import Developer ID
         if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
         uses: apple-actions/import-codesign-certs@v3
@@ -392,18 +380,19 @@ jobs:
           fi
       - name: Build Native application and SQLite worker
         env:
-          DUNE_CACHE: enabled
+          DUNE_CACHE: ${{ steps.switch.outputs.family && 'disabled' || 'enabled' }}
           DUNE_CACHE_STORAGE_MODE: copy
           DUNE_CACHE_ROOT: ${{ runner.temp }}/desktop-dune
         run: |
           mkdir -p builds
-          if [[ "$RUNNER_OS" == Windows ]]; then
+          if [[ "$DUNE_CACHE" == disabled ]]; then
             python deps/ui/ocaml_host/build.py --build-root "$RUNNER_TEMP/native-build"
           else
             python3 deps/ui/ocaml_host/build.py
+            opam exec -- dune cache trim --size=150MB
           fi
-          opam exec -- dune cache trim --size=150MB
       - name: Persist validated desktop toolchains
+        continue-on-error: true
         if: steps.deps.outputs.persist == 'true'
         uses: ./.github/actions/save-desktop-switch
         with:
@@ -413,23 +402,8 @@ jobs:
         if: steps.dune.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ runner.temp }}/desktop-dune
+          path: *dune-path
           key: ${{ steps.dune.outputs.cache-primary-key }}
-      - name: Generate LUI Web frontend for Windows on Arm
-        if: matrix.os == 'ubuntu-24.04'
-        run: |
-          pnpm gulp:build
-          pnpm css:build
-          (cd deps/db-worker && opam exec -- dune build js_api)
-          (cd deps/ui && opam exec -- dune build js_app && ../../node_modules/.bin/vite build --mode desktop)
-          python3 deps/ui/desktop/build.py --lui-source .release-lui --output web-stage --stage-only
-          tar -czf web-frontend.tar.gz -C web-stage frontend
-      - uses: actions/upload-artifact@v4
-        if: matrix.os == 'ubuntu-24.04'
-        with:
-          name: web-frontend
-          path: web-frontend.tar.gz
-          if-no-files-found: error
       - name: Archive Linux bundle
         if: runner.os == 'Linux'
         run: |
@@ -493,165 +467,8 @@ jobs:
           path: builds/
           if-no-files-found: error
 
-
-  native-only:
-    needs: prepare
-    permissions: *build-permissions
-    if: needs.prepare.outputs.native-only != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.prepare.outputs.native-only) }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
-    env: *build-env
-    defaults: *build-defaults
-    steps: *build-steps
-
-  webview:
-    needs: [prepare, build]
-    if: >-
-      !cancelled() && needs.prepare.result == 'success' &&
-      ((inputs.only == 'all' && needs.build.result == 'success') ||
-       (inputs.only == 'webview' && inputs.build-target == 'non-release'))
-    permissions:
-      contents: read
-      actions: read
-    runs-on: windows-2025
-    timeout-minutes: 90
-    env:
-      TAG: ${{ needs.prepare.outputs.tag }}
-    steps:
-      - run: |
-          git config --global core.symlinks true
-          git config --global core.longpaths true
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: logseq/lui
-          ref: ${{ needs.prepare.outputs.lui }}
-          path: .release-lui
-          persist-credentials: false
-      - name: Check the source of reused WebView2 inputs before signing
-        if: inputs.only == 'webview' && needs.prepare.outputs.sign == 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FRONTEND_RUN: ${{ inputs.frontend-run }}
-          WINDOWS_RUN: ${{ inputs.windows-run }}
-        run: |
-          for run in "$FRONTEND_RUN" "$WINDOWS_RUN"; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
-              jq -e --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" '
-                .head_repository.full_name == $repo and .head_branch == $branch and
-                .event == "workflow_dispatch" and .path == ".github/workflows/build-desktop-release.yml"'
-          done
-      - uses: actions/download-artifact@v4
-        with:
-          name: web-frontend
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.only == 'webview' && inputs.frontend-run || github.run_id }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: desktop-windows-2025
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.only == 'webview' && inputs.windows-run || github.run_id }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Restore WebView2 host toolchain
-        id: web-deps
-        uses: ./.github/actions/restore-desktop-switch
-        with:
-          root: C:/.opam
-          prefix: desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-
-          key: &web-key desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-${{ hashFiles('.release-lui/platform/desktop/lui-desktop.opam') }}-${{ needs.prepare.outputs.transit }}
-      - uses: ocaml/setup-ocaml@v3
-        if: "!steps.web-deps.outputs.cache-matched-key"
-        with:
-          ocaml-compiler: ${{ env.OCAML_VERSION }}
-          windows-compiler: mingw
-          windows-environment: cygwin
-          opam-pin: false
-      - name: Select cached WebView2 switch
-        if: steps.web-deps.outputs.cache-matched-key
-        shell: bash
-        env:
-          CACHE_HIT: 'true'
-        run: bash .github/scripts/desktop-opam.sh
-      - name: Prepare WebView2 and MinGW
-        run: |
-          Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.1150.38/microsoft.web.webview2.1.0.1150.38.nupkg' -OutFile wv.zip
-          if ((Get-FileHash wv.zip).Hash -ne "921c004bd1764b585496b2eb3eec0a59a9a98e698246f1d9a3f1c08d1d84ebd5") { throw 'Invalid WebView2 archive' }
-          Expand-Archive wv.zip "$env:RUNNER_TEMP\wv"
-          $cyg = Join-Path (opam var root) '.cygwin'
-          $mingw = "$cyg\root\usr\x86_64-w64-mingw32\sys-root\mingw"
-          # setup-ocaml can restore a compiler linked against zstd without
-          # restoring the corresponding MinGW development files.
-          if (!(Test-Path "$cyg\root\bin\x86_64-w64-mingw32-g++.exe") -or !(Test-Path "$mingw\lib\libzstd*.a")) {
-            # Use the same unattended Cygwin installation and package cache as opam.
-            $setup = Start-Process "$cyg\setup-x86_64.exe" -Wait -PassThru -ArgumentList @(
-              '--root', "$cyg\root", '--quiet-mode', 'noinput', '--no-shortcuts', '--no-startmenu',
-              '--no-desktop', '--no-admin', '--no-version-check', '--no-write-registry',
-              '--symlink-type', 'native', '--local-package-dir', "$cyg\cache",
-              '--only-site', '--site', 'https://cygwin.mirror.constant.com/',
-              '--packages', 'mingw64-x86_64-gcc-g++,mingw64-x86_64-zstd,mingw64-x86_64-libffi'
-            )
-            if ($setup.ExitCode) {
-              Get-Content "$cyg\root\var\log\setup.log.full" -Tail 60
-              throw "Cygwin setup exited with code $($setup.ExitCode)"
-            }
-          }
-          if (!(Test-Path "$mingw\lib\libzstd*.a")) { throw 'Missing MinGW zstd library' }
-          "$cyg\root\bin" >> $env:GITHUB_PATH
-          "$mingw\bin" >> $env:GITHUB_PATH
-      - name: Install WebView2 host dependencies
-        if: steps.web-deps.outputs.cache-hit != 'true'
-        env:
-          TRANSIT: ${{ needs.prepare.outputs.transit }}
-        run: |
-          opam install -y ./.release-lui/platform/desktop/lui-desktop.opam --deps-only
-          if ($LASTEXITCODE) { throw 'Failed to install LUI host dependencies' }
-          opam pin add -y -n melange-transit-core "git+https://github.com/logseq/melange-transit.git#$env:TRANSIT"
-          if ($LASTEXITCODE) { throw 'Failed to pin melange-transit-core' }
-          opam install -y ctypes-foreign re melange-transit-core ptime
-      - name: Assemble LUI Web for Windows 11 on Arm under x64 emulation
-        run: |
-          tar -xzf web-frontend.tar.gz
-          Expand-Archive 'Logseq-win-x64-*.zip' native
-          python deps/ui/desktop/build.py --lui-source .release-lui --frontend frontend --output web-dist --webview2-headers "$env:RUNNER_TEMP\wv\build\native\include" --native-bin native/logseq-native/bin
-      - name: Persist validated WebView2 host toolchain
-        if: steps.web-deps.outputs.persist == 'true'
-        uses: ./.github/actions/save-desktop-switch
-        with:
-          key: *web-key
-      - name: Sign LUI WebView2 host
-        if: needs.prepare.outputs.sign == 'true'
-        uses: azure/artifact-signing-action@v2
-        with:
-          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-          endpoint: https://eus.codesigning.azure.net/
-          signing-account-name: logseqwin
-          certificate-profile-name: Logseq
-          # The worker was already signed by the native Windows job.
-          files: ${{ github.workspace }}\web-dist\LogseqWeb\app.exe
-          file-digest: SHA256
-      - name: Verify WebView2 host and worker signatures
-        if: needs.prepare.outputs.sign == 'true'
-        run: ./.github/scripts/verify-desktop-signatures.ps1 web-dist/LogseqWeb app.exe
-      - run: Compress-Archive -Path web-dist/LogseqWeb -DestinationPath "Logseq-WebView2-Windows-on-Arm-x64-$env:TAG.zip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: desktop-webview
-          path: Logseq-WebView2-*.zip
-          if-no-files-found: error
-
   release:
-    needs: [prepare, build, native-only, webview]
+    needs: [prepare, build]
     if: inputs.build-target != 'non-release'
     runs-on: ubuntu-24.04
     permissions:
@@ -677,8 +494,7 @@ jobs:
           cat > notes.md <<'NOTES'
           Native builds for macOS (Apple silicon and Intel), Linux (ARM64 and x64) and Windows (x64).
           macOS includes signed automatic updates. Install other platform updates manually.
-          Windows 11 on Arm users can try the separate LUI WebView2 package. It needs the WebView2 Runtime and x64 emulation for the host and SQLite worker.
-          The build runs the database and Markdown Mirror smoke test on macOS. Linux, Windows and Windows on Arm require runtime validation.
+          On Windows 11 on Arm, try the Windows x64 ZIP under emulation. This configuration has not been tested on Arm hardware.
           NOTES
           gh release create "$TAG" builds/* --target "$GITHUB_SHA" --title "Logseq Native $TAG" --notes-file notes.md "${args[@]}"
 

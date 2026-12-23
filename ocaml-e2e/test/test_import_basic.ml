@@ -121,6 +121,51 @@ let () =
     imported_favorites env)
 
 let () =
+  Fest.Promise.test "directory-import-cancel-during-import-preserves-current-graph" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let graph () = Api.ls_api_call env "app.getCurrentGraph" [||] in
+    let* original = graph () in
+    let* () = open_import env in
+    let folder = Node.Path.join2 (process_cwd Node.Process.process)
+        "resources/og-favorites-graph" in
+    let* choice_count = Pw.count env "#import-choices button" in
+    let* () = choose_file env "import-file-graph" folder in
+    let* () = E2e_assert.is_visible_l
+        (Util.get_by_text env {js|Pages 7 · Blocks 11 · Journals 1|js} true) in
+    let name = "cancel-md-" ^ Js.String.make (Js.Date.now ()) in
+    let* () = Pw.fill env ".form-input" name in
+    (* Hold the first Markdown lazy read until cancellation has been requested. *)
+    let* _ = Pw.eval_js env
+      {|(() => {
+        const read = File.prototype.text;
+        File.prototype.text = function () {
+          if (!this.name.endsWith('.md')) return read.call(this);
+          delete File.prototype.text;
+          return new Promise(resolve => {
+            window.resumeImportFile = () => resolve(read.call(this));
+          });
+        };
+      })()|} in
+    let* () = submit_import env in
+    let* _ = Playwright.wait_for_function (Env.page env)
+        "typeof window.resumeImportFile === 'function'" in
+    let* () = E2e_assert.have_count env "#import-choices button:disabled" choice_count in
+    let* () = Pw.click env "#import-active button" in
+    let* () = E2e_assert.is_visible_l (Util.get_by_text env "Cancelling import" false) in
+    let* () = E2e_assert.have_count env "#import-active button:disabled" 1 in
+    let* _ = Pw.eval_js env
+        "window.resumeImportFile(); delete window.resumeImportFile" in
+    let* _ = E2e_assert.is_hidden env "#import-active" in
+    let* () = E2e_assert.have_count env "#import-choices button:enabled" choice_count in
+    let* current = graph () in
+    Fest.deep_equal current original Fest.expect;
+    let* () = Graph.goto_all_graphs env in
+    let* _ = E2e_assert.is_hidden_l
+        (Ls_locator.filter env ~has_text:name "#main-content-container") in
+    Fixtures.validate_graph env)
+
+let () =
   Fest.Promise.test "import-notion-validates-and-persists" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in

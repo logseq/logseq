@@ -97,6 +97,9 @@ val config_toggle : string -> default:bool -> unit
 type home_result = Home_ok | Home_missing | Home_error
 val set_home_page : string -> (home_result -> unit) -> unit
 val storage_bool : string -> default:bool -> bool
+val supports_automatic_backups : unit -> bool
+val automatic_backups : unit -> bool
+val set_automatic_backups : bool -> unit
 val document_mode : unit -> bool
 val toggle_document_mode : unit -> unit
 val doc_mode_newline : unit -> bool
