@@ -796,7 +796,8 @@ test('workspace tabs follow the grab point through a reversal and drop into the 
     browser('mouse', 'up');
   }
   waitAt(first.id, first.x);
-  waitAt(third.id, second.x);
+  const gap = second.x - first.x - first.width;
+  waitAt(third.id, first.x + positions()[0].width + gap);
   middleClick(`#${third.id}`);
   browser('wait', '--fn', `document.querySelectorAll('${tab}').length === 0`);
   browser('wait', '--fn', `Object.entries(localStorage).some(([key, value]) =>
@@ -825,12 +826,12 @@ test('dragging the home tab continues when activation hides the Home button', ()
     evaluate("location.hash = '#/page/Property'");
     browser('wait', '--fn', `document.querySelectorAll('${tab}')[1]?.dataset.tooltip === 'Property'`);
     const width = evaluate("document.querySelector('.ls-tab-strip').offsetWidth");
-    const {x, y} = evaluate(`document.querySelector('${tab}').getBoundingClientRect().toJSON()`);
+    const {x, y, width: tabWidth} = evaluate(`document.querySelector('${tab}').getBoundingClientRect().toJSON()`);
     browser('mouse', 'move', String(Math.round(x + 16)), String(Math.round(y + 13)));
     browser('mouse', 'down');
     try {
       browser('wait', '--fn', `document.querySelector('.ls-tab-strip').offsetWidth > ${width}`);
-      browser('mouse', 'move', String(Math.round(x + 100)), String(Math.round(y + 13)));
+      browser('mouse', 'move', String(Math.round(x + 16 + tabWidth * 0.75)), String(Math.round(y + 13)));
     } finally {
       browser('mouse', 'up');
     }
