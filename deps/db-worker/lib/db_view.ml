@@ -1114,6 +1114,28 @@ let indexed_attr_value db (eid : entity_id) (a : attr) : value option =
 let indexed_attr_values db (eid : entity_id) (a : attr) : value list =
   List.map (fun (d : datom) -> d.v) (List.of_seq (datoms db Eavt ~e:eid ~a ()))
 
+let eid_has_uuid_logged db (eid : entity_id) : bool =
+  match indexed_attr_value db eid "block/uuid" with
+  | Some (Uuid _) -> true
+  | _ ->
+      Worker_log.warn "renderer-resource/row-missing-uuid"
+        [ ("db-id", string_of_int eid) ];
+      false
+
+let filter_eids_with_uuid db (eids : entity_id list) : entity_id list =
+  List.filter (eid_has_uuid_logged db) eids
+
+let filter_ents_with_uuid (ents : entity list) : entity list =
+  List.filter
+    (fun (e : entity) ->
+      match Ldb.value e "block/uuid" with
+      | Some (Uuid _) -> true
+      | _ ->
+          Worker_log.warn "renderer-resource/row-missing-uuid"
+            [ ("db-id", string_of_int e.id) ];
+          false)
+    ents
+
 (* view/attr-keyword — ref values resolve to their :db/ident *)
 let attr_keyword db (eid : entity_id) (a : attr) : value option =
   match indexed_attr_value db eid a with
@@ -2262,7 +2284,7 @@ let with_descendant_eids db (eids : entity_id list) : entity_id list =
    page-eid set is cached the same way for the same reason. *)
 let exclude_page_ids_memo : (Datascript.db * entity_id list) option ref = ref None
 
-let page_eids_memo : (Datascript.db * (int * (entity_id, unit) Hashtbl.t)) option ref = ref None
+let page_eids_memo : (Datascript.db * bool * (int * (entity_id, unit) Hashtbl.t)) option ref = ref None
 
 (* view/get-exclude-page-ids — shared by the entity and eid paths *)
 let get_exclude_page_ids_uncached db : entity_id list =
@@ -2300,16 +2322,19 @@ let get_exclude_page_ids db : entity_id list =
    its all-in-memory indexes; for storage-backed indexes each check is a
    separate seek, so the set is built once here and memoized per db
    snapshot. Same result: all-pages-eid? = not excluded && has block/name. *)
-let page_eids_tbl db (excluded : (entity_id, unit) Hashtbl.t) :
+let page_eids_tbl ?(require_uuid = false) db (excluded : (entity_id, unit) Hashtbl.t) :
     int * (entity_id, unit) Hashtbl.t =
   match !page_eids_memo with
-  | Some (cached_db, memo) when cached_db == db -> memo
+  | Some (cached_db, cached_require_uuid, memo)
+      when cached_db == db && cached_require_uuid = require_uuid -> memo
   | _ ->
       let pages = Hashtbl.create 1024 in
       let count =
         Seq.fold_left
           (fun n (d : datom) ->
-             if Hashtbl.mem excluded d.e then n
+             if Hashtbl.mem excluded d.e
+                || (require_uuid && not (eid_has_uuid_logged db d.e))
+             then n
              else begin
                Hashtbl.replace pages d.e ();
                n + 1
@@ -2317,7 +2342,7 @@ let page_eids_tbl db (excluded : (entity_id, unit) Hashtbl.t) :
           0
           (datoms db Avet ~a:"block/name" ())
       in
-      page_eids_memo := Some (db, (count, pages));
+      page_eids_memo := Some (db, require_uuid, (count, pages));
       (count, pages)
 
 (* view/get-all-page-ids *)
@@ -2381,26 +2406,31 @@ let indexed_page_window db match_page (_, eids) =
     (* A missing sort key needs the full sort with its nil tie-breakers. *)
     try Some (window pin offset length) with Missing_rank -> None
 
-let all_pages_indexed_window db match_page sorting offset length pin =
+let all_pages_indexed_window ~require_uuid db match_page sorting offset length pin =
   let cursor =
     match !all_pages_rank_memo with
-    | Some (cached_db, cached_sorting, read)
-        when cached_db == db && cached_sorting = sorting -> Some read
+    | Some (cached_db, cached_require_uuid, cached_sorting, read)
+        when cached_db == db && cached_require_uuid = require_uuid
+             && cached_sorting = sorting -> Some read
     | _ ->
         let cursor = Option.map (indexed_page_window db match_page)
             (avet_sorted_eids db match_page sorting) in
-        all_pages_rank_memo := Option.map (fun read -> db, sorting, read) cursor;
+        all_pages_rank_memo :=
+          Option.map (fun read -> db, require_uuid, sorting, read) cursor;
         cursor
   in
   Option.bind cursor (fun read -> read pin offset length)
 
 (* view/first-window-feature-row-data *)
-let first_window_feature_row_data ?pin db (feat_type : string) (class_id : entity_id option)
-    (sorting : sorting_item list) (row_limit : int option) (row_offset : int option) :
+let first_window_feature_row_data ?(require_uuid = false) ?pin db (feat_type : string)
+    (class_id : entity_id option) (sorting : sorting_item list)
+    (row_limit : int option) (row_offset : int option) :
     (int * entity_id list) option =
   match feat_type with
   | "all-pages" ->
-      let count, pages = page_eids_tbl db (exclude_tbl (get_exclude_page_ids db)) in
+      let count, pages =
+        page_eids_tbl ~require_uuid db (exclude_tbl (get_exclude_page_ids db))
+      in
       let offset = min count (Option.value ~default:0 row_offset) in
       let length = min (count - offset) (Option.value ~default:count row_limit) in
       let match_page e = Hashtbl.mem pages e in
@@ -2414,11 +2444,13 @@ let first_window_feature_row_data ?pin db (feat_type : string) (class_id : entit
       in
       let data = match !all_pages_sorted_memo with
         | _ when length = 0 -> []
-        | Some (cached_db, cached_sorting, window)
-            when cached_db == db && cached_sorting = sorting -> window pin offset length
+        | Some (cached_db, cached_require_uuid, cached_sorting, window)
+            when cached_db == db && cached_require_uuid = require_uuid
+                 && cached_sorting = sorting -> window pin offset length
         | _ ->
             let indexed =
-              if use_avet then all_pages_indexed_window db match_page sorting offset length pin
+              if use_avet then
+                all_pages_indexed_window ~require_uuid db match_page sorting offset length pin
               else None in
             match indexed with
             | Some rows -> rows
@@ -2436,13 +2468,16 @@ let first_window_feature_row_data ?pin db (feat_type : string) (class_id : entit
                 in
                 let window = page_window db match_page (Array.get (Array.of_list sorted)) in
                 all_pages_rank_memo := None;
-                all_pages_sorted_memo := Some (db, sorting, window);
+                all_pages_sorted_memo := Some (db, require_uuid, sorting, window);
                 window pin offset length in
       Some (count, data)
   | "class-objects" ->
       (match class_id with
        | Some cid ->
            let tag_eids = Db_class.class_object_eids db cid in
+           let tag_eids =
+             if require_uuid then filter_eids_with_uuid db tag_eids else tag_eids
+           in
            Some
              ( List.length tag_eids,
                take_sorted_eids db tag_eids sorting row_limit row_offset )
@@ -2455,6 +2490,9 @@ let first_window_feature_row_data ?pin db (feat_type : string) (class_id : entit
                let prop_eids =
                  Db_class.property_object_eids db prop_ident
                  |> Db_class.filter_visible_property_object_ids db
+               in
+               let prop_eids =
+                 if require_uuid then filter_eids_with_uuid db prop_eids else prop_eids
                in
                Some
                  ( List.length prop_eids,
@@ -2794,15 +2832,17 @@ let filter_eids db eids ~or_ compiled input pin =
   end
 
 (* view/get-feature-row-data *)
-let get_feature_row_data ?pin db (feat_type : string) (class_id : entity_id option)
-    (sorting : sorting_item list) (filters : view_filters) (input : string)
+let get_feature_row_data ?(require_uuid = false) ?pin db (feat_type : string)
+    (class_id : entity_id option) (sorting : sorting_item list)
+    (filters : view_filters) (input : string)
     (row_limit : int option) (row_offset : int option) : (int * entity_id list) option =
   let first_window =
     match row_limit with Some _ -> not (feature_filters filters input) | None -> false
   in
   match
     if first_window then
-      first_window_feature_row_data ?pin db feat_type class_id sorting row_limit row_offset
+      first_window_feature_row_data ~require_uuid ?pin db feat_type class_id sorting
+        row_limit row_offset
     else None
   with
   | Some r -> Some r
@@ -2826,6 +2866,7 @@ let get_feature_row_data ?pin db (feat_type : string) (class_id : entity_id opti
       in
       (match eids_opt with
        | Some eids ->
+           let eids = if require_uuid then filter_eids_with_uuid db eids else eids in
            let pin = Option.bind pin (fun (uuid, index) ->
              Option.map (fun eid -> eid, index) (uuid_to_eid db uuid)) in
            let filtered, reserved = filter_eids db eids ~or_:filters.vf_or compiled input pin in
@@ -3214,8 +3255,9 @@ let get_query_properties db (query : Wire.t option) (entities : entity list) :
 
 (* Count the same distinct, visible references as the full query. Tag
    instances belong to the objects view. Only hydrate the requested rows. *)
-let linked_refs_window db (id : entity_id) ~limit : entity list * int =
+let linked_refs_window ?(require_uuid = false) db (id : entity_id) ~limit : entity list * int =
   let visible, _ = linked_reference_ids db id (Ldb.ent_of_id db id) in
+  let visible = if require_uuid then filter_eids_with_uuid db visible else visible in
   List.filter_map (Ldb.ent_of_id db) (list_take limit visible), List.length visible
 
 (* view/get-view-data *)
@@ -3237,8 +3279,14 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
     | Some (Wire.Keyword s) | Some (Wire.String s) -> Some s
     | _ -> None
   in
+  let require_uuid = opt_bool "require-uuid?" in
   if opt_bool "journals?" then begin
     let journal_days = latest_journal_day_pairs db in
+    let journal_days =
+      if require_uuid then
+        List.filter (fun (eid, _) -> eid_has_uuid_logged db eid) journal_days
+      else journal_days
+    in
     let offset = Option.value ~default:0 (opt_int "row-offset") in
     let limit = opt_int "row-limit" in
     let window =
@@ -3376,7 +3424,7 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
                    the flat array into the grouped normalizer produced
                    groups of raw db/ids with no rows. *)
              (group_by_ident = None || (list_view && group_by_ident = Some "block/page")) ->
-          let ents, total = linked_refs_window db id ~limit:n in
+          let ents, total = linked_refs_window ~require_uuid db id ~limit:n in
           let result =
             { ref_blocks = ents
             ; ref_matched_children_ids = None
@@ -3407,7 +3455,7 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
             | Some "all-pages", Some _, Some (Wire.Array [Wire.Uuid uuid; Wire.Int index]) when index >= 0 ->
                 Some (uuid, index)
             | _ -> None in
-          get_feature_row_data ?pin db (Option.get ft) class_id sorting filters input
+          get_feature_row_data ~require_uuid ?pin db (Option.get ft) class_id sorting filters input
             row_limit row_offset
       | _ -> None
     in
@@ -3460,6 +3508,9 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
           | Linked r -> r.ref_blocks
           | Entities es -> es
           | No_entities -> []
+        in
+        let entities =
+          if require_uuid then filter_ents_with_uuid entities else entities
         in
         let filtered =
           if filters.vf_present || Unicode.trim input <> "" then
@@ -3645,13 +3696,7 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
           in
           let pairs =
             if is_query then
-              match
-                get_query_properties db (opt_v "query")
-                  (match entities_result with
-                   | Entities es -> es
-                   | Linked r -> r.ref_blocks
-                   | No_entities -> [])
-              with
+              match get_query_properties db (opt_v "query") entities with
               | Some p -> pairs @ [ (Wire.Keyword "properties", p) ]
               | None -> pairs
             else pairs

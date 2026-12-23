@@ -4201,6 +4201,27 @@ let test_get_page_route_info () =
        && Option.is_some (Option.bind (Wire.get "db/id" tag) Wire.as_int)
        && Wire.get "id" (Wire.get_exn "icon" tag) = Some (Wire.String "wave")) tags)
 
+let test_expired_page_restore () =
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Old trip" }; blocks = [] } ]
+      ()
+  in
+  register_conn conn;
+  let page = Option.get (Ldb.get_page (db_of conn) (String "Old trip")) in
+  let uuid = uuid_of page in
+  let tx = Outliner_recycle.recycle_page_tx_data (db_of conn) page
+      ~now_ms:(Time.epoch_ms 1L) () in
+  ignore (Db_tx.transact conn ~tx_meta:[ "outliner-op", Keyword "delete-page" ] tx);
+  let info = api "get-page-route-info" [ Wire.String test_repo; Wire.Uuid uuid ] in
+  check "expired page keeps its recycled route"
+    (Wire.get "recycled?" info = Some (Wire.Bool true));
+  check "stale manual restore cannot revive an expired page"
+    (not (Outliner_recycle.restore conn uuid));
+  check "expired route has no restore action"
+    (Wire.get "can-restore?" info = Some (Wire.Bool false))
+
 (* ---------- reset-db / class-objects / page-titles ---------- *)
 
 (* (deftest reset-db-replaces-conn-db ...) *)
@@ -5479,6 +5500,7 @@ let cases =
   ; Alcotest.test_case "get-page-blocks-tree-shape-contract" `Quick
       test_get_page_blocks_tree_shape_contract
   ; Alcotest.test_case "get-page-route-info" `Quick test_get_page_route_info
+  ; Alcotest.test_case "expired-page-restore" `Quick test_expired_page_restore
   ; Alcotest.test_case "reset-db-replaces-conn-db" `Quick test_reset_db
   ; Alcotest.test_case "get-class-objects-returns-entities-for-class-test" `Quick
       test_get_class_objects

@@ -2050,6 +2050,7 @@
  :storage.recycle/delete-block-confirm-desc "从回收站永久删除此块？此操作无法撤销。"
  :storage.recycle/delete-page-confirm-desc "从回收站永久删除此页面？此操作无法撤销。"
  :storage.recycle/empty "回收站为空。"
+ :storage.recycle/open "打开回收站"
  :storage.recycle/page-deleted-at "页面已删除 {1}"
  :storage.recycle/readonly "回收站是只读的。"
  :storage.recycle/restore "恢复"
