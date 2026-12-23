@@ -282,6 +282,7 @@ let task_history_visibility ~registry ~profile =
        check "hiding task history removes the elapsed time from a mounted task" (not (visible ())))
 
 let task_history_refetch_on_enable ~registry ~profile ~finish =
+  let open Promise_ext in
   let previous_model_source = !Runtime.model_source
   and previous_read_model = !Runtime.read_model
   and previous_worker = !Runtime.worker
@@ -293,30 +294,37 @@ let task_history_refetch_on_enable ~registry ~profile ~finish =
   Runtime.read_model := (fun () -> !current_model);
   Runtime.worker := Some {
     Worker_client.invoke_fn = (fun name args -> Js.Promise.resolve (match name, args with
-      | "thread-api/get-block-property-areas", [_; Wire.Array [Wire.Map entry]] ->
-          let include_history =
-            match List.assoc_opt (Wire.String "opts") entry with
-            | Some opts -> Wire.get opts "include-task-spent-time?" = Some (Wire.Bool true)
-            | None -> false
+      | "thread-api/get-block-property-areas", [_; Wire.Array entries] ->
+          let target_history =
+            List.find_map (function
+              | Wire.Map entry
+                when List.assoc_opt (Wire.String "id") entry = Some (Wire.Uuid block_uuid) ->
+                  Some (match List.assoc_opt (Wire.String "opts") entry with
+                    | Some opts -> Wire.get opts "include-task-spent-time?" = Some (Wire.Bool true)
+                    | None -> false)
+              | _ -> None) entries
           in
-          requested_history := !requested_history @ [include_history];
-          let area_fields =
-            [ Wire.kw "block.temp/positioned-properties", Wire.Map []
-            ; Wire.kw "block.temp/display-properties", Wire.Map [] ]
-            @ (if include_history then
-                 [ Wire.kw "block.temp/task-spent-time",
-                   Wire.Array
-                     [ Wire.Array
-                         [ Wire.Map
-                             [ Wire.kw "db/id", Wire.Int 1
-                             ; Wire.kw "logseq.property.history/ref-value-title", Wire.String "Doing"
-                             ; Wire.kw "block/created-at", Wire.Int 1000 ] ]
-                     ; Wire.Int 65 ] ]
-               else [])
-          in
-          Wire.Map
-            [ Wire.kw "properties", Wire.Map []
-            ; Wire.kw "areas", Wire.Map [ Wire.Uuid block_uuid, Wire.Map area_fields ] ]
+          (match target_history with
+           | Some include_history ->
+               requested_history := !requested_history @ [include_history];
+               let area_fields =
+                 [ Wire.kw "block.temp/positioned-properties", Wire.Map []
+                 ; Wire.kw "block.temp/display-properties", Wire.Map [] ]
+                 @ (if include_history then
+                      [ Wire.kw "block.temp/task-spent-time",
+                        Wire.Array
+                          [ Wire.Array
+                              [ Wire.Map
+                                  [ Wire.kw "db/id", Wire.Int 1
+                                  ; Wire.kw "logseq.property.history/ref-value-title", Wire.String "Doing"
+                                  ; Wire.kw "block/created-at", Wire.Int 1000 ] ]
+                          ; Wire.Int 65 ] ]
+                    else [])
+               in
+               Wire.Map
+                 [ Wire.kw "properties", Wire.Map []
+                 ; Wire.kw "areas", Wire.Map [ Wire.Uuid block_uuid, Wire.Map area_fields ] ]
+           | None -> Wire.Nil)
       | _ -> Wire.Nil));
     on_message = (fun _ _ -> ());
     dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
@@ -347,7 +355,27 @@ let task_history_refetch_on_enable ~registry ~profile ~finish =
     Runtime.app_flush := previous_flush;
     finish ()
   in
-  ignore (Js.Global.setTimeout ~f:(fun () ->
+  let wait_ms ms =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+      ignore (Js.Global.setTimeout ~f:(fun () ->
+        let value = () in
+        resolve value [@u]) ms))
+  in
+  let rec wait_until remaining predicate =
+    if predicate () || remaining = 0 then Js.Promise.resolve ()
+    else
+      let* () = wait_ms 10 in
+      wait_until (remaining - 1) predicate
+  in
+  let initial_load =
+    match !mounted_area with
+    | Some { Properties_state.a_initial_load = Some load; _ } -> load
+    | _ -> failwith "mounted block area did not start its initial fetch"
+  in
+  (* The initial load exposes its own promise. The refetch does not, so
+     poll for its observable completion instead of guessing timer lengths. *)
+  ignore (
+    let* () = initial_load in
     S.flush session;
     check "initial mounted block fetch omits task history when setting is off"
       (!requested_history = [false] && not (has_task_time ()));
@@ -355,17 +383,13 @@ let task_history_refetch_on_enable ~registry ~profile ~finish =
       (Action.Graph_config_loaded
          (repo, Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool true])));
     S.flush session;
-    let rec wait_refetch attempts =
-      S.flush session;
-      let completed = !requested_history = [false; true] && has_task_time () in
-      if completed || attempts = 0 then (
-        check "enabling task history refetches mounted block areas with task spent time"
-          completed;
-        restore ())
-      else
-        ignore (Js.Global.setTimeout ~f:(fun () -> wait_refetch (attempts - 1)) 5)
-    in
-    wait_refetch 20) 20)
+    let* () = wait_until 100 (fun () ->
+      !requested_history = [false; true] && has_task_time ()) in
+    S.flush session;
+    check "enabling task history refetches mounted block areas with task spent time"
+      (!requested_history = [false; true] && has_task_time ());
+    restore ();
+    Js.Promise.resolve ())
 
 let cross_window_routing_config_refresh ~finish =
   let previous_read_model = !Runtime.read_model

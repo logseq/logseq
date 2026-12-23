@@ -774,25 +774,35 @@ let resolve_block_tags_for ?(load_titles = tag_titles) repo (blocks : Model.bloc
 let resolve_block_tags blocks =
   resolve_block_tags_for (Runtime.model ()).Model.repo blocks
 
-(* the page entity's own block/tags -> resolved titles (page-title chips) *)
+let fetch_page_parents repo uuid : Model.block list Js.Promise.t =
+  let* parents_w =
+    Runtime.invoke3 "thread-api/get-block-parents" (Wire.String repo)
+      (Wire.List [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ])
+      (Wire.Int 1000)
+  in
+  check_loader_result parents_w;
+  Js.Promise.resolve
+    (Wire.elems parents_w
+     |> List.filter_map (fun w ->
+            match w with
+            | Wire.Map _ -> Some (Decode.block_of_wire w)
+            | _ -> None))
+
 (* Worker ldb/recycled? including ancestor soft-deletes — used after
    history/subscription refreshes so undo of delete-page clears the
    recycle shell (page_recycled is otherwise sticky from route load). *)
-let fetch_page_recycled repo (page : Model.page) : bool Js.Promise.t =
+let fetch_page_recycle_state repo (page : Model.page) =
   match page.Model.page_uuid with
-  | None -> Js.Promise.resolve page.page_recycled
+  | None -> Js.Promise.resolve (page.page_recycled, page.page_can_restore)
   | Some u ->
       let* info =
         Runtime.invoke2 "thread-api/get-page-route-info" (Wire.String repo)
           (Wire.Uuid u)
       in
       check_loader_result info;
-      Js.Promise.resolve
-        (match Option.bind (Wire.get info "recycled?") Wire.as_bool with
-         | Some b -> b
-         | None ->
-             Option.is_some (Wire.get info "logseq.property/deleted-at"))
+      Js.Promise.resolve (Decode.page_recycle_state info)
 
+(* the page entity's own block/tags -> resolved titles (page-title chips) *)
 let resolve_page_tags repo (page : Model.page) : Model.page Js.Promise.t =
   (* Prefer UUID — title "Asset" collides with logseq.property/asset
      (lower eid), which made the Asset class page show "# Property". *)
@@ -829,7 +839,12 @@ let resolve_page_tags repo (page : Model.page) : Model.page Js.Promise.t =
     List.mem i ids && ident <> "logseq.class/Page"
   in
   let kept = List.filter keep titles in
-  let* page_recycled = fetch_page_recycled repo page in
+  let* page_recycled, page_can_restore = fetch_page_recycle_state repo page in
+  let* page_parents =
+    match page.page_uuid with
+    | Some uuid when page_recycled <> page.page_recycled -> fetch_page_parents repo uuid
+    | _ -> Js.Promise.resolve page.page_parents
+  in
   Js.Promise.resolve
     { page with
       Model.page_icon = Node_icon.own w
@@ -851,6 +866,8 @@ let resolve_page_tags repo (page : Model.page) : Model.page Js.Promise.t =
             && ident = "logseq.class/Page")
           titles
     ; page_recycled
+    ; page_can_restore
+    ; page_parents
     }
 
 (* block zoom: the route root is a block, not a page — refetch it via
@@ -1087,22 +1104,6 @@ let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
 let fetch_page_blocks ?plain repo p =
   let context = Runtime.model () in
   fetch_page_blocks_for ~current:(fun () -> context_current context) ?plain repo p
-
-(* block-zoom breadcrumb chain: ancestor titles must be refetched on
-   refresh too — a renamed parent shows stale text otherwise *)
-let fetch_page_parents repo uuid : Model.block list Js.Promise.t =
-  let* parents_w =
-    Runtime.invoke3 "thread-api/get-block-parents" (Wire.String repo)
-      (Wire.List [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ])
-      (Wire.Int 1000)
-  in
-  check_loader_result parents_w;
-  Js.Promise.resolve
-    (Wire.elems parents_w
-     |> List.filter_map (fun w ->
-            match w with
-            | Wire.Map _ -> Some (Decode.block_of_wire w)
-            | _ -> None))
 
 (* cljs :block-unlinked-ref-exists resource — a cheap search-based check
    that gates whether the collapsed .unlinked-references section renders

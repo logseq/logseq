@@ -177,6 +177,7 @@ type page =
   ; page_recycled : bool
     (* cljs ldb/recycled? — soft-deleted pages stay on route and show
        :page/moved-to-recycle instead of the outliner *)
+  ; page_can_restore : bool
   }
 
 let navigation_title page =

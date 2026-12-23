@@ -23,6 +23,8 @@ val navigation_offset :
   height:float ->
   scale:float ->
   [< `End | `Line of float | `Page of float | `Start ] -> float
+val logical_scroll_offset :
+  current_scale:float -> pending_rescale:float option -> float -> float
 val navigation_pane :
   Lui_store.t ->
   overlay:int ->
