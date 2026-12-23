@@ -193,6 +193,14 @@ let columns_of root =
 
 let columns st = columns_of (active st).root
 
+let workspace_with_main_payload st payload =
+  List.find_opt
+    (fun (w : workspace) ->
+      match columns_of w.root with
+      | (l :: _) :: _ -> l.payload = payload
+      | _ -> false)
+    st.workspaces
+
 let column_id col = match col with [] -> 0 | l :: _ -> l.leaf_id
 
 let column_of_leaf st leaf_id =

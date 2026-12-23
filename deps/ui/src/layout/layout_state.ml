@@ -296,14 +296,23 @@ let anchor_scroll st leaf_id px =
      commits. Keep retrying long enough for the initial reload render. *)
   attempt 40
 
-let restores_route_scroll payload px =
-  match payload with
-  | L.Anchored_page _ -> px > 0.5
+type scroll_restore_context =
+  | Fresh_route_commit
+  | Stored_position
+
+(* A stored visit owns even a zero offset: it can mean that the user
+   deliberately returned to the top. Only a fresh route commit treats zero
+   as ambiguous, because an anchored navigation starts at zero before its
+   block reveal runs. *)
+let restores_scroll context payload px =
+  match context, payload with
+  | Fresh_route_commit, L.Anchored_page _ -> px > 0.5
   | _ -> true
 
 let anchor_leaf st leaf_id =
   match L.find_leaf_in (Runtime.signal_get st.layout) leaf_id with
-  | Some leaf when restores_route_scroll leaf.L.payload leaf.L.scroll ->
+  | Some leaf
+    when restores_scroll Stored_position leaf.L.payload leaf.L.scroll ->
       anchor_scroll st leaf_id leaf.L.scroll
   | _ -> ()
 
@@ -312,6 +321,24 @@ let anchor_workspace st =
   let w = L.active layout in
   List.iter (fun (leaf : L.leaf) -> anchor_leaf st leaf.L.leaf_id) (L.leaves w.L.root);
   List.iter (fun (f : L.floating) -> anchor_leaf st f.flo_leaf.L.leaf_id) w.L.floating
+
+(* Initial route resolution owns the browser URL, but not the destination
+   of whichever workspace happened to be active in shared storage. When a
+   restored inactive workspace already shows that URL, activate it instead
+   of navigating the active workspace away from its own destination. This
+   is deliberately limited to initial resolution: ordinary in-app clicks
+   still navigate the current pane. *)
+let activate_workspace_for_route st route =
+  match payload_of_route route with
+  | Some payload when current_payload st <> Some payload ->
+      let layout = Runtime.signal_get st.layout in
+      (match L.workspace_with_main_payload layout payload with
+       | Some w when w.L.ws_id <> layout.L.active_ws ->
+           Runtime.signal_set st.layout (L.switch_workspace layout w.L.ws_id);
+           persist_now st;
+           anchor_workspace st
+       | _ -> ())
+  | _ -> ()
 
 (* The router commits after the route data has been published. That is the
    earliest point at which a reloaded route owns enough content for its
@@ -324,7 +351,7 @@ let route_committed st route =
       let leaf_id = main_leaf_id layout in
       let restore =
         match L.find_leaf_in layout leaf_id with
-        | Some leaf -> restores_route_scroll payload leaf.L.scroll
+        | Some leaf -> restores_scroll Fresh_route_commit payload leaf.L.scroll
         | None -> false
       in
       (* An anchored visit names an explicit block target. Navigation_reveal

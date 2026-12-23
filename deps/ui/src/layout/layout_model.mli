@@ -75,6 +75,7 @@ val leaves : node -> leaf list
 val all_leaves : t -> leaf list
 val leaf_count : t -> int
 val columns : t -> leaf list list
+val workspace_with_main_payload : t -> payload -> workspace option
 val column_id : leaf list -> id
 val column_of_leaf : t -> id -> leaf list option
 val set_scroll : t -> id -> float -> t

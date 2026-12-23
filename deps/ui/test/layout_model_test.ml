@@ -235,11 +235,23 @@ let () =
      | Some leaf -> leaf.scroll = 0.
      | None -> false);
   check "a new anchored visit lets block reveal own scrolling"
-    (not (Layout_state.restores_route_scroll (L.Anchored_page ("p1", "ls-block-b")) 0.));
+    (not
+       (Layout_state.restores_scroll Layout_state.Fresh_route_commit
+          (L.Anchored_page ("p1", "ls-block-b")) 0.));
   check "a nonzero anchored visit keeps its saved scroll"
-    (Layout_state.restores_route_scroll (L.Anchored_page ("p1", "ls-block-b")) 320.);
+    (Layout_state.restores_scroll Layout_state.Fresh_route_commit
+       (L.Anchored_page ("p1", "ls-block-b")) 320.);
+  check "a stored anchored visit restores its zero scroll"
+    (Layout_state.restores_scroll Layout_state.Stored_position
+       (L.Anchored_page ("p1", "ls-block-b")) 0.);
   check "an unanchored zero visit still resets the shared scroller"
-    (Layout_state.restores_route_scroll (pg "p1") 0.)
+    (Layout_state.restores_scroll Layout_state.Fresh_route_commit (pg "p1") 0.);
+  check "initial route matching finds an inactive workspace by main payload"
+    (match L.workspace_with_main_payload newer (pg "p1"),
+           L.workspace_with_main_payload newer (pg "new-tab") with
+     | Some first, Some second ->
+         first.L.ws_id = base.L.active_ws && second.L.ws_id = newer.L.active_ws
+     | _ -> false)
 
 let force = ()
 

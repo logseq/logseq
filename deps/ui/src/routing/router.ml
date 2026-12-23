@@ -1073,6 +1073,9 @@ let resolve_initial ~config ~on_ready () =
      actual link. The model still holds Home while booting a deep link. *)
   if parse_hash () = Model.Home then
     Option.iter Ui_services.nav_replace_hash (saved_destination ());
+  Option.iter
+    (fun st -> Layout_state.activate_workspace_for_route st (parse_hash ()))
+    !Layout_state.st_ref;
   initial_route_ready := on_ready;
   resolve ~boot_config:config ()
 
