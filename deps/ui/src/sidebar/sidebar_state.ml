@@ -1587,7 +1587,8 @@ let open_ref_in_tab ref_ =
     !Layout_state.st_ref
 
 let on_doc_auxclick (ev : Ui_services.ev) =
-  if ev.button = 1 && not ev.default_prevented && click_target "[data-cmdk-owner]" ev = None then
+  if ev.button = 1 && not ev.default_prevented && Option.is_some !Layout_state.st_ref
+     && click_target "[data-cmdk-owner]" ev = None then
     let target =
       match page_ref_target ev with
       | Some el -> page_ref_destination el
@@ -1601,7 +1602,8 @@ let on_doc_auxclick (ev : Ui_services.ev) =
 (* workspace tab gesture vocabulary — aligned with browsers/Obsidian:
    plain click navigates in place, mod+click opens a new tab, shift+click
    opens the right sidebar (long-standing Logseq vocabulary) *)
-let tab_modifier ~ctrl ~meta = if Ui_services.env_is_mac () then meta else ctrl
+let tab_modifier ~ctrl ~meta =
+  Option.is_some !Layout_state.st_ref && (if Ui_services.env_is_mac () then meta else ctrl)
 
 let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt:_ ref_ =
   if tab_modifier ~ctrl ~meta then open_ref_in_tab ref_
