@@ -34,6 +34,11 @@ type icon_choice =
     Icon_remove
   | Icon_emoji of string
   | Icon_tabler of string * string option
+type editor_target = {
+  target_uuid : string;
+  target_scope : string;
+  target_caret : int;
+}
 type t = {
   publishing : unit -> bool;
   breadcrumb_titles : refs:Wire.t option -> Wire.t -> string list;
@@ -91,6 +96,8 @@ type t = {
   hook_app : string -> unit;
   editor_ready : unit -> bool;
   editing_uuid : unit -> string option;
+  editing_target : unit -> editor_target option;
+  restore_editing : editor_target -> unit;
   editing : unit -> bool;
   selected_uuids : unit -> string list;
   selected_set : unit -> string list;

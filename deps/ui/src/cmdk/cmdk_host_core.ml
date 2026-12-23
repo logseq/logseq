@@ -221,6 +221,20 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
       (fun name -> Plugin_host.hook_app name Js.Json.null Js.Json.null)
   ; editor_ready = Editor_state.ready
   ; editing_uuid = Editor_state.editing_uuid
+  ; editing_target =
+      (fun () ->
+        match Editor_state.editing () with
+        | Some e ->
+            Some
+              { Svs.target_uuid = e.Editor_state.uuid
+              ; target_scope = e.Editor_state.scope
+              ; target_caret = (e.Editor_state.model).Edit_model.caret
+              }
+        | None -> None)
+  ; restore_editing =
+      (fun target ->
+        Editor_actions.focus_or_enter_edit ~scope:target.Svs.target_scope
+          target.Svs.target_uuid target.Svs.target_caret)
   ; editing = (fun () -> Editor_state.editing () <> None)
   ; selected_uuids = Editor_actions.selected_uuids
   ; selected_set =

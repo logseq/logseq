@@ -7670,6 +7670,7 @@ let run_views ~registry ~profile ~finish =
   let shortcut_dialogs = ref [] in
   let highlight_toggles = ref 0 in
   let routed_commands = ref [] and legacy_selection = ref 0 in
+  let restored_edits = ref [] in
   let services =
     { (Cmdk_host.services ()) with
       repo = (fun () -> None)
@@ -7686,6 +7687,7 @@ let run_views ~registry ~profile ~finish =
     ; move_blocks_vert = (fun _ -> incr legacy_selection)
     ; toggle_collapse = (fun _ -> incr legacy_selection)
     ; set_collapsed = (fun _ _ -> incr legacy_selection)
+    ; restore_editing = (fun target -> restored_edits := target :: !restored_edits)
     }
   in
   let search = mount (fun ms -> Cmdk_view.render ~services ms) in
@@ -7934,6 +7936,17 @@ let run_views ~registry ~profile ~finish =
       check "Palette Escape focuses BODY after deferred host trigger restoration"
         (not (Cmdk_state.get search_st).open_
          && Stub_dom.get_field document "activeElement" == body)) [pages;[]];
+    let target = {Cmdk_services.target_uuid="block-under-edit";
+      target_scope="main"; target_caret=7} in
+    restored_edits := [];
+    open_search pages;
+    Cmdk_state.set search_st {(Cmdk_state.get search_st) with
+      restore_edit_at_open=Some target};
+    escape (); drain ();
+    check "Palette Escape restores the edit session captured when it opened"
+      (!restored_edits = [target]
+       && not (Cmdk_state.get search_st).open_);
+    Cmdk_state.set search_st Cmdk_state.initial_view;
     open_search pages; escape ();
     run_timer (); run_timer ();
     Cmdk_state.set search_st {Cmdk_state.initial_view with open_=true};

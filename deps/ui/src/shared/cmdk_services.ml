@@ -67,6 +67,16 @@ type icon_choice =
   | Icon_emoji of string
   | Icon_tabler of string * string option
 
+(* Logical block-editor focus target. The DOM node belonging to an edit
+   session is transient: opening a modal commits the session and unmounts
+   that node, so focus restoration has to re-enter the block/scope/caret
+   rather than hold an element handle. *)
+type editor_target =
+  { target_uuid : string
+  ; target_scope : string
+  ; target_caret : int
+  }
+
 type t =
   {
     (* -- host facts -------------------------------------------------- *)
@@ -133,6 +143,8 @@ type t =
     (* -- editor state ----------------------------------------------------- *)
   ; editor_ready : unit -> bool
   ; editing_uuid : unit -> string option
+  ; editing_target : unit -> editor_target option
+  ; restore_editing : editor_target -> unit
   ; editing : unit -> bool
   ; selected_uuids : unit -> string list (* document order *)
   ; selected_set : unit -> string list (* unordered selection *)
