@@ -164,6 +164,9 @@ Linux needs the tools and development packages listed in the workflow,
 including Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng,
 Little CMS, libwebp-dev, libffi, and GMP. The bundle includes the Little CMS
 and WebP runtimes and uses `patchelf` to locate them relative to the executable.
+For Wayland window controls, install `libdecor-0-dev` before building SDL3
+and `libdecor-0-plugin-1-cairo` before packaging. Rebuild cached SDL3
+if it was compiled without libdecor support.
 For a custom build, set `LCMS2_LICENSE_FILE` or `LIBWEBP_LICENSE_FILE` to the
 corresponding license notice.
 For hosted YouTube playback, install the system GStreamer libav plugin

@@ -229,6 +229,24 @@ def bundle_little_cms(libraries, resources, env):
     shutil.copy2(license_file, licenses / "LICENSE")
 
 
+def bundle_linux_decor(libraries, resources, env):
+    sdl = libraries / "libSDL3.so.0"
+    if b"libdecor-0.so.0" not in sdl.read_bytes():
+        raise ValueError("Rebuild SDL3 with libdecor-0-dev installed for Wayland decorations")
+    runtime = Path(subprocess.check_output(
+        ["pkg-config", "--variable=libdir", "libdecor-0"], text=True, env=env).strip())
+    shutil.copy2(runtime / "libdecor-0.so.0", libraries)
+    plugins = libraries / "libdecor/plugins-1"
+    plugins.mkdir(parents=True)
+    shutil.copy2(runtime / "libdecor/plugins-1/libdecor-cairo.so", plugins)
+    # SDL loads libdecor dynamically, outside the executable's RUNPATH.
+    sdl.chmod(sdl.stat().st_mode | 0o200)
+    run("patchelf", "--set-rpath", "$ORIGIN", sdl, env=env)
+    licenses = resources / "licenses/libdecor"
+    licenses.mkdir(parents=True)
+    shutil.copy2("/usr/share/doc/libdecor-0-plugin-1-cairo/copyright", licenses / "LICENSE")
+
+
 def bundle_linux_webp(libraries, resources, env):
     def pkg_variable(package, variable):
         return Path(subprocess.check_output(
@@ -450,8 +468,9 @@ def build(output, lui_source=None, build_root=None, identity=None):
             sdl = Path(subprocess.check_output(
                 ["pkg-config", "--variable=libdir", "sdl3"], text=True, env=build_environment).strip())
             shutil.copy2(sdl / "libSDL3.so.0", staged / "lib/libSDL3.so.0")
+            bundle_linux_decor(staged / "lib", resources, build_environment)
             host.chmod(host.stat().st_mode | 0o200)
-            run("patchelf", "--add-rpath", "$ORIGIN/../lib", host, env=build_environment)
+            run("patchelf", "--set-rpath", "$ORIGIN/../lib", host, env=build_environment)
             shutil.copy2(HERE / "README-linux.md", staged / "README.md")
             (resources / "icons").mkdir()
             shutil.copy2(ROOT / "resources/icons/logseq.png", resources / "icons")

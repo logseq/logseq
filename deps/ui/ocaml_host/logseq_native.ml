@@ -1563,6 +1563,12 @@ let () =
   Plugin_packages.register_font_files_hook := Host_platform.register_font_files;
   Plugin_packages.unregister_font_files_hook := Host_platform.unregister_font_files;
   let linux = Host_platform.platform_code = 4 in
+  (* Wayland loads its decoration plugin during SDL video initialization. *)
+  if linux && Sys.getenv_opt "LIBDECOR_PLUGIN_DIR" = None then begin
+    let plugins = Filename.concat exe_dir "../lib/libdecor/plugins-1" in
+    if Sys.file_exists (Filename.concat plugins "libdecor-cairo.so") then
+      Unix.putenv "LIBDECOR_PLUGIN_DIR" (Unix.realpath plugins)
+  end;
   let poll_theme = if linux then Omarchy_theme.start () else fun _ -> false in
   let gnome = linux && Option.fold ~none:false
     ~some:(fun desktop -> List.mem "GNOME" (String.split_on_char ':' desktop))
