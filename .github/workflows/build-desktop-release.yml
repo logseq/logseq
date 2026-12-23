@@ -157,7 +157,7 @@ jobs:
         id: sdl
         with:
           path: ${{ runner.temp }}/sdl3
-          key: sdl3-${{ runner.os == 'Linux' && 'ubuntu' || 'intel' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.release-lui/tooling/install_sdl3.py') }}
+          key: sdl3-${{ runner.os == 'Linux' && 'ubuntu-libdecor' || 'intel' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.release-lui/tooling/install_sdl3.py') }}
       # Intel runners build the keg-only libffi formula from source.
       - name: Locate Intel Homebrew libffi
         if: matrix.os == 'macos-15-intel'
@@ -193,7 +193,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config patchelf libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libasound2-dev libpulse-dev libudev-dev
+          sudo apt-get install -y pkg-config patchelf libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libdecor-0-plugin-1-cairo libasound2-dev libpulse-dev libudev-dev
           echo "OCAMLPARAM=_,cclib=-L$(dirname "$(cc -print-file-name=librt.a)")" >> "$GITHUB_ENV"
       - name: Build pinned SDL3
         if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.sdl.outputs.cache-hit != 'true'
