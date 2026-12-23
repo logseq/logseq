@@ -1255,9 +1255,9 @@ let menu_surface ?max_height element =
     ; Prop.overflow `auto ]
     element
 
-let dropdown_menu_card ~key ?(cls = "") ~anchor ~anchor_alignment ~on_dismiss
+let dropdown_menu_card ~key ?(cls = "") ~anchor ~anchor_alignment ?(offset = 0.) ~on_dismiss
     ?width ?max_height ?(data_attrs = []) items =
-  dropdown_menu ~key ~target:(Menu_anchor {side=anchor; align=anchor_alignment; offset=0.}) ~on_dismiss
+  dropdown_menu ~key ~target:(Menu_anchor {side=anchor; align=anchor_alignment; offset}) ~on_dismiss
     ~min_width:128 ?width ?max_height
     ~gap:0 ~padding:4
     ~background:"hsl(var(--popover))" ~foreground:"inherit"
@@ -1268,9 +1268,9 @@ let submenu ?key ?text ?icon ?label ?disabled ?disabled_signal ?on_dismiss items
   menu_trigger ?key ?text ?icon ?label ?disabled ?disabled_signal
     (dropdown_menu ?on_dismiss items)
 
-let menu_card ~key ?cls ~anchor ~anchor_alignment ~on_dismiss
+let menu_card ~key ?cls ~anchor ~anchor_alignment ?offset ~on_dismiss
     ?max_height ?data_attrs items : t =
-  dropdown_menu_view (dropdown_menu_card ~key ?cls ~anchor ~anchor_alignment
+  dropdown_menu_view (dropdown_menu_card ~key ?cls ~anchor ~anchor_alignment ?offset
     ~on_dismiss ?max_height ?data_attrs items)
 
 (* Same chrome on a popover surface — for anchored popups whose children

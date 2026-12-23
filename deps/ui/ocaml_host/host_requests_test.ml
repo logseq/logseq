@@ -11470,7 +11470,7 @@ let () = with_test_entry (fun () ->
           click trigger;
           apply (A.handle surface (W.Input.Text_input "Fresh type fixture"));
           key W.Input.Return W.Input.mods_none;
-          let type_control = List.find_opt (fun id -> Lui_store.kind store id="select") (ids ()) in
+          let type_control = List.find_opt (fun id -> Lui_store.kind store id="combobox") (ids ()) in
           expect "New property type selection is missing its control" (Option.is_some type_control);
           Option.iter (fun control ->
             let menu () = List.find_opt (fun id -> Lui_store.kind store id="dropdown-menu") (ids ()) in
@@ -11481,6 +11481,12 @@ let () = with_test_entry (fun () ->
             expect "The first type is not highlighted on entry" (W.Ui.hl_item (A.ui surface)=first);
             let type_popup = List.find (fun id -> Lui_store.kind store id="popover") (ids ()) in
             let p = rect type_popup and c = rect control in
+            let options = rect (Option.get (menu ())) in
+            expect "AppKit would replace the anchored property type picker"
+              (Host_interaction.native_menu_spec store (Option.get (menu ())) ~x:0. ~y:0. = None);
+            expect "Type menu narrower than its trigger" (options.w >= c.w);
+            expect (Printf.sprintf "Type menu overlaps the control (%.1f, %.1f, %.1f)" options.y c.y c.h)
+              (options.y >= c.y +. c.h || options.y +. options.h <= c.y);
             expect "Type selection retains the tall property results popup" (abs_float (p.h-.34.*.scale)<0.1);
             expect "The type control is not aligned with the property name" (abs_float (c.y-.p.y-.scale)<0.1);
             expect "The type control differs from the 32-point reference height" (abs_float (c.h-.32.*.scale)<0.1);

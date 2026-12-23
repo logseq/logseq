@@ -1107,6 +1107,7 @@ val menu_card :
   ?cls:string ->
   anchor:Lui_elements.anchor ->
   anchor_alignment:Lui_elements.anchor_alignment ->
+  ?offset:float ->
   on_dismiss:(unit -> unit) ->
   ?max_height:int ->
   ?data_attrs:(string * string) list ->
