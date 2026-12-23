@@ -6422,6 +6422,21 @@ let run_views ~registry ~profile ~finish =
       S.dispatch property_menu (P.PointerEnter (submenu ()).M.id);
       fire_timers ();
       check "Entering the UI-position submenu cancels its close grace" (popover_count () = 2);
+      let panel = (submenu ()).M.id in
+      S.dispatch property_menu (P.PointerEnter position_row.M.id);
+      S.dispatch property_menu (P.PointerLeave panel);
+      fire_timers ();
+      check "Returning through the overlap keeps the submenu open over its trigger"
+        (popover_count () = 2);
+      S.dispatch property_menu (P.PointerEnter panel);
+      S.dispatch property_menu (P.PointerLeave position_row.M.id);
+      fire_timers ();
+      check "Crossing the overlap keeps the submenu open over its panel" (popover_count () = 2);
+      S.dispatch property_menu (P.PointerLeave panel);
+      fire_timers ();
+      check "Leaving both surfaces closes the submenu" (popover_count () = 1);
+      S.dispatch property_menu (P.PointerEnter position_row.M.id);
+      fire_timers ();
       S.press property_menu position_row.M.id;
       check "Pressing an open UI-position row closes only its submenu" (popover_count () = 1);
       let default_row = List.find (fun node ->
