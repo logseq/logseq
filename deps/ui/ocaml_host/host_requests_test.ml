@@ -3387,8 +3387,9 @@ let () = with_test_entry (fun () ->
        List.init Native_backup.keep (fun i -> time (Native_backup.keep - i))
        && Sys.file_exists (Native_backup.db manual))))
 
-let () =
+let test_pdf_asset_link () =
   with_test_entry (fun () ->
+    Pdf.install ();
     let store = Lui_store.create () in
     let backend =
       { backend_profile = profile MacOS GenericHost
@@ -3405,8 +3406,11 @@ let () =
       block_asset_type = Some "pdf"; block_asset_url = Some "file:///docs/source.pdf" } in
     let previous = !Pdf_assets.current_asset_state in
     Pdf_assets.current_asset_state := None;
-    let app = Lui_app.create_with_extensions backend registry () (fun () () -> ())
-        (fun _ _ _ -> Asset_dom.content_view uuid block) in
+    let app = Lui_app.create_with_extensions backend registry Model.initial (fun model () -> model)
+        (fun _ model _ ->
+          ignore (Layout_state.ensure model);
+          ignore (Sidebar_state.ensure model);
+          Asset_dom.content_view uuid block) in
     Fun.protect ~finally:(fun () ->
       ignore (Lui_app.dispose app);
       Pdf_assets.current_asset_state := previous) (fun () ->
@@ -3414,7 +3418,31 @@ let () =
       ignore (Lui_app.flush app);
       let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text")
           (Lui_store.preorder store) in
-      check "PDF asset renders the block title once" (labels = [title])))
+      check "PDF asset renders the block title once" (labels = [title]);
+      let id = List.find (fun id -> Lui_store.string_prop store id "text" = Some title)
+          (Lui_store.preorder store) in
+      let layout = Layout_state.get () in
+      let original = Runtime.signal_get layout.layout in
+      let previous_request = !Platform.host_request and windows = ref 0 in
+      Fun.protect ~finally:(fun () -> Platform.host_request := previous_request)
+        (fun () ->
+          Platform.host_request := (fun request ->
+            if String.starts_with ~prefix:"pdf-popout\n" request then incr windows);
+          let modifiers = if Ui_services.env_is_mac () then 4 else 1 in
+          let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
+          ignore (Lui_app.dispatch_event app (PressDetail (id, detail)));
+          ignore (Lui_app.flush app);
+          check "Modified PDF click opens a separate window without a tab"
+            (!windows = 1 && Runtime.signal_get layout.layout = original);
+          let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
+          Platform.emit_event "auxclick" (Js.Json.JObject ["target", target; "button", Js.Json.JNumber 1.]);
+          let after = Runtime.signal_get layout.layout in
+          check "Middle-click opens the PDF block in a new workspace without another window"
+            (!windows = 1 && after.active_ws <> original.active_ws
+             && List.length after.workspaces = List.length original.workspaces + 1
+             && match (Layout_model.active after).root with
+                | Leaf leaf -> leaf.payload = Layout_model.Page uuid
+                | Split _ -> false))))
 
 let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote () =
   with_test_entry (fun () ->
@@ -19545,3 +19573,7 @@ color8 = "#888888"
     check "Explicit mode takes priority over light.mode" (poll 2. && Omarchy_theme.prefers_dark (fun () -> false));
     Sys.remove path;
     ignore (poll 3.))
+
+let () =
+  test_pdf_asset_link ();
+  print_endline "native PDF link workspace and window gestures: OK"
