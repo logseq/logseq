@@ -431,6 +431,8 @@ let goto_annotations_page ?id (asset : Model.pdf_asset) =
         (Runtime.nav_hash ("#/page/" ^ u ^ anchor))
   | None -> ()
 
+let open_block_ref_in_new_window = None
+
 (* cljs db-based-open-block-ref! — annotation-block click opens its pdf
    and arms :pdf/ref-highlight for the next viewer boot *)
 let open_block_ref (b : Model.block) =

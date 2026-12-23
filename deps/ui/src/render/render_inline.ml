@@ -2694,9 +2694,10 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
                   ~style_class:"preview-ref-link page-ref"
                   ~foreground:
                     "var(--lx-accent-11, var(--ls-link-text-color))"
-                  ~data_attrs:[ ("data-uuid", uuid); ("tabindex", "0")
-                              ; ("draggable", "true")
-                              ; ("data-ref", data_ref) ]
+                  ~data_attrs:([ ("data-uuid", uuid); ("tabindex", "0")
+                               ; ("draggable", "true")
+                               ; ("data-ref", data_ref) ]
+                               @ if Option.is_some hl_page then ["data-pdf-annotation", "true"] else [])
                   (List.map reference_icon (Option.to_list node_icon) @ hl_prefix
                    @
                    match alias_label with

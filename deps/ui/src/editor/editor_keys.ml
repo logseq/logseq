@@ -2483,7 +2483,7 @@ let last_block_click_seen = ref false
 let last_block_race_closed = ref false
 
 let () =
-  S.on_edit_exit (fun uuid ->
+  S.on_edit_exit (fun ~scope:_ uuid ->
       let (u, _, stale) = !last_block_mousedown in
       if u = uuid || (u = "*" && uuid <> stale) then
         last_block_race_closed := true)
@@ -2910,6 +2910,14 @@ let on_click ev =
     if Block_selection.consume_suppress () then ev.Ui_services.stop_immediate ()
     else begin
       let target = ev.Ui_services.target in
+      let enter_row_edit ~scope uuid caret =
+        (* Comments areas render as panel chrome plus composer/comment controls.
+           Their backing block has no editable row title, so generic row clicks
+           must never turn it into an edit session. *)
+        match S.find uuid with
+        | Some block when Comments_ops.is_comments_area block -> ()
+        | _ -> A.enter_edit ~scope uuid caret
+      in
       match closest ".block-add-button" target with
   | Some _ -> ()
   | None ->
@@ -2963,12 +2971,10 @@ let on_click ev =
                     | None when readonly_block_target target -> ()
                     | None -> (
                         match closest ".ls-comments-label" target with
-                        | Some el -> (
-                            match el.Ui_services.attr "data-area-uuid" with
-                            | Some u ->
-                                (* edit-comments-area-title! *)
-                                A.enter_edit u (-1)
-                            | None -> ())
+                        | Some _ ->
+                            (* The localized Comments header is static UI chrome,
+                               not a click-to-edit rendering of the area title. *)
+                            ()
                         | None -> (
                             match closest ".ls-comment-submit" target with
                             | Some el -> (
@@ -3024,9 +3030,9 @@ let on_click ev =
                                                   (* Blank space after the read title belongs to its
                                                      end even when the edit surface is wider. *)
                                                   S.click_point := None;
-                                                  A.enter_edit ~scope u (-1)
+                                                  enter_row_edit ~scope u (-1)
                                                 end
-                                                else A.enter_edit ~scope u (String.length title)
+                                                else enter_row_edit ~scope u (String.length title)
                                             | None -> ())
                                         | None -> (
                                             (* web parity: .block-content
@@ -3061,7 +3067,7 @@ let on_click ev =
                                                     with
                                                     | Some u ->
                                                         let scope = A.scope_of_el el in
-                                                        A.enter_edit ~scope
+                                                        enter_row_edit ~scope
                                                           u
                                                           (String.length
                                                              (A.model_title
@@ -3232,7 +3238,6 @@ let on_mousedown (ev : Ui_services.ev) =
                     closest ".block-add-button" ev.Ui_services.target <> None
                     || (matches ".block-content" "data-blockid" e.S.uuid
                         && matches ".block-content" "data-edit-scope" e.S.scope)
-                    || matches ".ls-comments-label" "data-area-uuid" e.S.uuid
                     || (match closest "[data-field-editor-scope]" ev.Ui_services.target with
                         | Some field ->
                             field.Ui_services.attr "data-field-editor-scope" = Some e.S.scope

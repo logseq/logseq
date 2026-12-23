@@ -1165,6 +1165,32 @@ let header_cell_id ?group_key inst (c : V.column) =
   let group = match group_key with Some key -> key ^ "-" | None -> "" in
   "vhc-" ^ string_of_int inst.V.id ^ "-" ^ group ^ c.V.c_id
 
+let fitted_label c blk =
+  let value = fmt_cell_value c (cell_value blk c) in
+  if c.V.c_id <> "block/title" || not (String.contains value '[') then value
+  else
+    Edit_runs.runs value
+    |> List.map (fun (run : Edit_runs.run) ->
+         match run.kind with
+         | Plain -> run.text
+         | Atomic -> run.display
+         | Delim -> "")
+    |> String.concat ""
+
+let fitted_column_width ~apple (s : V.vstate) (c : V.column) =
+  let labels = all_row_uuids s |> List.filter_map (fun uuid ->
+    Option.map (fitted_label c) (Hashtbl.find_opt s.blocks uuid)) in
+  let font_family = Settings_state.application_font_family ~apple () in
+  let measure = Platform.text_width ~font_family in
+  match measure ~font_size:"0.875rem" [c.c_name], measure ~font_size:"1rem" labels with
+  | Some header, Some body ->
+      let sort = if List.exists (fun item -> item.V.s_id = c.c_id) s.sorting then 28 else 0 in
+      let header_width = int_of_float (Float.ceil header) + 14 + 5 + sort in
+      let content = max header_width (int_of_float (Float.ceil body)) in
+      (* Both cells have eight points of padding per side and a divider. *)
+      Some (max 40 (min 500 (content + 17)))
+  | _ -> None
+
 let resize_handle ?group_key inst (c : V.column) : t =
  (* Read geometry once at pointer-down. An unsized column has a grow
     weight, so its configured width is not the visible drag origin. *)
@@ -1176,12 +1202,41 @@ let resize_handle ?group_key inst (c : V.column) : t =
    else Some (column_width s c) in
  Lui_elements.custom (fun context parent ->
   let mounted_node = ref None in
+  (* Box pointer events do not include the platform click count. *)
+  let last_click = ref None in
+  let dragged = ref false in
+  let move owner x =
+    V.update inst (fun s ->
+      (match s.V.table_resize with
+       | Some resize when resize.resize_owner = owner && abs_float (x -. resize.resize_x) > 1. ->
+           dragged := true
+       | _ -> ());
+      match inst.V.kind with
+      | V.KQuery _ when not !dragged -> s
+      | _ -> V.move_table_resize s ~owner ~x)
+  in
   let finish owner commit =
-    match (V.get inst).V.table_resize with
+    let s = V.get inst in
+    match s.V.table_resize with
     | Some resize when resize.V.resize_owner = owner ->
-        let commit = commit && resize.V.resize_view = (V.get inst).V.view_uuid in
-        V.update inst (fun s -> V.finish_table_resize s ~owner ~commit);
-        if commit then V.persist_sized inst
+        let previous = !last_click in
+        last_click := None;
+        let result = match inst.V.kind with
+          | _ when not commit || resize.resize_view <> s.view_uuid -> None
+          | V.KQuery _ when not !dragged ->
+              let now = Js.Date.now () in
+              (match previous with
+               | Some (view, time) when view = s.view_uuid && now -. time <= 500. ->
+                   let apple = Lui_ui.host context = L.SwiftUIHost in
+                   Option.map (fun width -> {resize with resize_preview = width})
+                     (fitted_column_width ~apple s c)
+               | _ -> last_click := Some (s.view_uuid, now); None)
+          | _ -> Some resize in
+        (match result with
+         | None -> V.set inst (V.finish_table_resize s ~owner ~commit:false)
+         | Some resized ->
+             V.set inst (V.finish_table_resize {s with table_resize = Some resized} ~owner ~commit:true);
+             V.persist_sized inst)
     | _ -> ()
   in
   let inset_right =
@@ -1213,14 +1268,15 @@ let resize_handle ?group_key inst (c : V.column) : t =
           if detail.L.button = 0 then
               let owner = Option.get !mounted_node in
               Option.iter (fun width ->
+                dragged := false;
                 V.update inst (fun s -> V.start_table_resize s ~owner
                   ~column:c.V.c_id ~x:detail.L.x ~width)) (start_width (V.get inst)))
         ~on_pointer_move:(fun detail ->
               let owner = Option.get !mounted_node in
-              V.update inst (fun s -> V.move_table_resize s ~owner ~x:detail.L.x))
+              move owner detail.L.x)
         ~on_pointer_up:(fun detail ->
               let owner = Option.get !mounted_node in
-              V.update inst (fun s -> V.move_table_resize s ~owner ~x:detail.L.x);
+              move owner detail.L.x;
               finish owner true)
         ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) [])))
   in
@@ -2245,6 +2301,11 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
   let add_property =
     if Ui_services.env_publishing () then None else show_add_property inst
   in
+  let add_property_width = if Option.is_some add_property then 160 else 0 in
+  let header_min_width s =
+    List.fold_left (fun width c -> width + column_layout_min_width inst s c)
+      add_property_width cols
+  in
   let free_row =
     let items =
       List.map (cell_item free) free
@@ -2275,7 +2336,7 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
                  (row ~cross:`center ~style_class:"ls-table-header-cell"
                     [ add_property_button ])
              in
-             [ box ~grow:1. ~min_width:160
+             [ box ~grow:1. ~min_width:add_property_width
                  ~accessibility_identifier:"add property" [ header_cell ] ]
          | None -> [])
       @ [ dnd_described "1"; dnd_live "1" ]
@@ -2289,6 +2350,7 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
     ; Ui_components.Prop.z_index 11
     ; Ui_components.Prop.shadow
         "inset 0 1px 0 hsl(var(--border)), inset 0 -1px 0 hsl(var(--border))" ]
+  (Ui_parts.int_prop L.MinWidth ~value:(reactive header_min_width (sig_of inst))
   (row ~style_class:"ls-table-header" ~cross:`center ~height:34
     ~container_relative_frame:`horizontal
     ~background:
@@ -2301,7 +2363,7 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
        ; free_row
        (* Keep actions ahead of the body in focus order. They scroll with
           the header so narrow panes can reach its trailing actions. *)
-       ; action_bar ~header_inset:selection_width inst ])))
+       ; action_bar ~header_inset:selection_width inst ]))))
 
 (* footer add-new-row (cljs: property-objects always; class-objects for
    non-private classes; all-pages/query never) *)
@@ -2661,7 +2723,7 @@ let empty_group_value gv =
   | W.Map _ -> W.get gv "kind" = Some (W.Keyword "empty")
   | _ -> false
 
-let group_title inst s gv =
+let group_title s gv =
   let missing_group () =
     let ident = Option.value s.V.group_by ~default:"" in
     let title =
@@ -2674,16 +2736,19 @@ let group_title inst s gv =
   let gv = if empty_group_value gv then W.Nil else gv in
   match Wr.group_value_uuid gv with
   | Some uuid ->
-      if Hashtbl.mem s.V.blocks uuid || Hashtbl.mem s.V.ref_titles uuid then
-        let title = (V.ops ()).V.o_title_of_uuid inst uuid in
-        if title = "" then missing_group () else title
-      else missing_group ()
+      let title =
+        match Hashtbl.find_opt s.V.blocks uuid with
+        | Some block -> Properties_data.ref_title block
+        | None -> Option.value (Hashtbl.find_opt s.V.ref_titles uuid) ~default:""
+      in
+      if title = "" then missing_group () else title
   | None -> (
       match gv with
       | W.Map _ -> (
           match W.get gv "kind" with
           | Some (W.Keyword "scalar") -> (
               match W.get gv "value" with
+              | Some ((W.Int64 _ | W.Float _) as value) -> Properties_data.value_display value
               | Some value -> Wr.prop_text value
               | None -> missing_group ())
           | _ -> (
@@ -2697,7 +2762,7 @@ let group_title inst s gv =
 
 let table_group_heading inst s gv : t =
  Lui_elements.custom (fun ctx parent ->
-  let title = group_title inst s gv in
+  let title = group_title s gv in
   match Wr.group_value_uuid gv with
   | Some uuid when Hashtbl.mem s.V.blocks uuid || Hashtbl.mem s.V.ref_titles uuid ->
       Lui_elements.mount ctx ?parent (Render_inline.page_link ~tag:false ~label:(Render_inline.Ref_label_plain title)
@@ -2936,7 +3001,7 @@ let ref_grouped_lines inst (s : V.vstate) (gs : Wr.vrow_group list) : t list =
          let key = "g" ^ string_of_int i in
          let header =
            ref_header inst ~key ~first:(i = 0)
-             ~title:(text ~value:(group_title inst s g.Wr.gv) [])
+             ~title:(text ~value:(group_title s g.Wr.gv) [])
          in
          header :: ref_group_body inst key s (fun () -> List.map (block_line inst s) g.Wr.grows))
        gs)
@@ -2945,7 +3010,7 @@ let ref_grouped_list_lines inst (s : V.vstate)
     (gs : Wr.vrow_group_list list) : t list =
   List.concat (List.mapi (fun i g ->
     let key = "g" ^ string_of_int i in
-    let title = group_title inst s g.Wr.glv in
+    let title = group_title s g.Wr.glv in
     let header = ref_header inst ~key ~first:(i = 0)
         ~title:(if empty_group_value g.Wr.glv then
           text ~font_size:"14px" ~foreground:"hsl(var(--muted-foreground))" ~value:title []
@@ -3012,7 +3077,7 @@ let render_list ?list_row_prefix inst s : t =
         (List.mapi
            (fun i g ->
              foldable inst ~key:("g" ^ string_of_int i)
-               ~title:(text ~value:(group_title inst s g.Wr.gv) [])
+               ~title:(text ~value:(group_title s g.Wr.gv) [])
                ~body:
                  (box ~margin_left:(-8)
                     [ list_stream ?list_row_prefix ~paginate:(more && i = last) inst g.Wr.grows ]))
@@ -3138,7 +3203,12 @@ let gallery_card ?rows inst ~width:card_width ~height ~config:(s, (cover, displa
                  (cell_content inst ~row_uuid ~blk c)] ])
     | _ -> None) display in
   let open_button ~height children =
-    Ui_components.button ~variant:`ghost ~text:""
+    let data_attrs =
+      match W.map_get_string blk "logseq.property.asset/type" with
+      | Some "pdf" -> ["data-lp-ref", row_uuid]
+      | _ -> []
+    in
+    Ui_components.button ~data_attrs ~variant:`ghost ~text:""
       ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~main:`start
       ~width ~height ~min_height:0 ~padding:0 ~on_press:open_node children in
   let fields_height = 24 * List.length properties in

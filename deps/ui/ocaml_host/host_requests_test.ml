@@ -1190,9 +1190,68 @@ let () =
   ignore (input (Lui_window.Input.Move (100., 200.)));
   let blocked = input (Lui_window.Input.Wheel (-100., 0.)) && Pdf.current_page state attrs = 1 in
   let moved = input (Lui_window.Input.Wheel (100., 0.)) && Pdf.current_page state attrs = 2 in
+  check "One PDF wheel unit moves the same 44 points as the main scroller"
+    (input (Lui_window.Input.Wheel (0., -1.)) && state.scroll_y = 44.);
+  check "Fractional PDF wheel input preserves direction and distance"
+    (input (Lui_window.Input.Wheel (0., 0.5)) && state.scroll_y = 22.);
   Pdf.last_pointer := pointer;
   Hashtbl.remove Pdf.states id;
   check "Blocked PDF pans preserve the selected page; moving pans can update it" (blocked && moved)
+
+let () =
+  let module Pdf = Host_pdf_viewer in
+  let module Input = Lui_window.Input in
+  let store = Lui_store.create () and id = 1 in
+  Lui_store.apply_op store (CreateExtension (id, "logseq-pdf", ""));
+  Lui_store.apply_op store (SetExtensionProp (id, "attrs",
+    StringValue {|{"path":"scrollbar-fixture.pdf","page":"1","scale":"page-actual"}|}));
+  let attrs = Option.get (Pdf.attrs_of store id) in
+  let state = { (Pdf.state_for id attrs) with page_count = 3 } in
+  Hashtbl.replace Pdf.states id state;
+  let pointer = !Pdf.last_pointer in
+  Fun.protect ~finally:(fun () -> Pdf.last_pointer := pointer; Hashtbl.remove Pdf.states id) (fun () ->
+    let node = Option.get (Lui_store.find_opt store id) in
+    let frame = Lui_scene.rect 0. 0. 640. 640. in
+    let ctx = Pdf.pdf_context 1. frame in
+    let viewport = (Pdf.geometry ctx attrs frame).content in
+    let thumb () =
+      Pdf.paint ~repaint:ignore ctx store node frame
+      |> List.find_map (function
+        | Lui_scene.Fill f when f.frect.x >= viewport.x +. viewport.w -. 12. && f.frect.y >= viewport.y
+                                && f.frect.h > f.frect.w -> Some f.frect
+        | _ -> None)
+    in
+    List.iteri (fun i h -> Hashtbl.replace state.page_sizes (i + 1) (300., h)) [100.; 120.; 150.];
+    check "A PDF that fits has no scrollbar" (thumb () = None);
+    Hashtbl.replace state.page_sizes 1 (300., 800.);
+    Hashtbl.replace state.page_sizes 2 (300., 700.);
+    let top = thumb () in
+    check "An overflowing PDF paints a vertical scrollbar" (Option.is_some top);
+    let top = Option.get top in
+    let input = Pdf.handle_input store ~scale:1. ~rect_of:(fun _ -> frame)
+        ~hit_path:(fun ~x:_ ~y:_ -> [id]) in
+    let x = top.x +. top.w /. 2. and bottom = viewport.y +. viewport.h in
+    Hashtbl.replace state.page_sizes 1 (1000., 800.);
+    let y = bottom -. 20. in
+    check "Zoomed page content below the thumb accepts selection drags"
+      (input (Input.Button_down (x, y, Input.Left, 1, Input.mods_none))
+       && state.scrollbar_grab = None && Option.is_some state.drag);
+    ignore (input (Input.Button_up (x, y, Input.Left, Input.mods_none)));
+    Hashtbl.replace state.page_sizes 1 (300., 800.);
+    check "Dragging the PDF thumb reaches the last short page"
+      (input (Input.Button_down (x, top.y +. 2., Input.Left, 1, Input.mods_none))
+       && input (Input.Move (x, top.y +. 42.))
+       && abs_float ((Option.get (thumb ())).y -. top.y -. 40.) < 0.001
+       && input (Input.Move (x, bottom))
+       && input (Input.Button_up (x, bottom, Input.Left, Input.mods_none))
+       && state.anchor_page = 2 && state.scroll_y > 0. && state.menu = None);
+    let last = Option.get (thumb ()) in
+    check "The PDF thumb tracks the bottom of a mixed-height document"
+      (last.y > top.y && abs_float (last.y +. last.h -. bottom) < 0.001);
+    check "Clicking the PDF track returns to the top"
+      (input (Input.Button_down (x, viewport.y, Input.Left, 1, Input.mods_none))
+       && input (Input.Button_up (x, viewport.y, Input.Left, Input.mods_none))
+       && state.anchor_page = 1 && state.scroll_y = 0.))
 
 (* Keep the fit calculation independent of the PDF backend installed on CI. *)
 let () =
@@ -1384,6 +1443,60 @@ let () =
      && preview 64. 32. None = (Some 64, Some 32)
      && preview 64. 32. (Some 200) = (Some 200, Some 100)
      && preview 0. 50. None = (None, None))
+
+let check_pdf_annotation_click () =
+  let open Model in
+  let hl_bounding = { hl_x1 = 10.; hl_y1 = 20.; hl_x2 = 40.; hl_y2 = 35.; hl_w = 600.; hl_h = 800. } in
+  let hl = { hl_bounding; hl_id = Some "second"; hl_page = 7; hl_rects = [];
+             hl_text = "target"; hl_image = None; hl_color = None } in
+  let block = { (empty_block ~uuid:"note" ~title:"target" ~is_page:false) with
+                block_hl = Some hl; block_hl_page = Some 7; block_asset_ref = Some 42 } in
+  let store = Lui_store.create () in
+  let backend = { backend_profile = profile MacOS GenericHost;
+                  apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let app = Lui_app.create_with_extensions backend (Lui_extension.registry ()) ()
+      (fun () () -> ()) (fun _ _ _ -> Pdf_annotation.prefix_el block) in
+  let worker = !Runtime.worker and request = !Platform.host_request
+  and read_model = !Runtime.read_model
+  and current = !Pdf_state.current and highlight = !Pdf_state.ref_hl in
+  let requests = ref [] and url = "file://" ^ Unix.realpath Sys.executable_name in
+  Fun.protect ~finally:(fun () ->
+    Runtime.read_model := read_model;
+    Runtime.worker := worker; Platform.host_request := request;
+    Pdf_state.current := current; Pdf_state.ref_hl := highlight;
+    ignore (Lui_app.dispose app)) (fun () ->
+    Runtime.read_model := (fun () -> { initial with repo = Some "pdf-test" });
+    Runtime.worker := Some {
+      Worker_client.invoke_fn = (fun _ _ -> Js.Promise.resolve
+        (Wire.Map [Wire.kw "block/uuid", Wire.Uuid "document";
+                   Wire.kw "logseq.property.asset/external-url", Wire.String url]));
+      on_message = (fun _ _ -> ()); dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+    Platform.host_request := (fun r -> requests := r :: !requests);
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    let id = List.find (fun id -> Lui_store.kind store id = "text") (Lui_store.preorder store) in
+    let click modifiers =
+      let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
+      check "Annotation accepts a pointer down" (Lui_app.dispatch_event app (PointerDown (id, detail)));
+      ignore (Lui_app.flush app);
+      Host.drain () in
+    click 1;
+    check "Ctrl-click opens a separate PDF at the exact annotation without changing the source viewer"
+      (!Pdf_state.current = current && !Pdf_state.ref_hl = highlight &&
+       match !requests with
+       | [r] -> (match String.split_on_char '\n' r with
+          | ["pdf-popout"; payload] ->
+            let open Yojson.Safe.Util in
+            let json = Yojson.Safe.from_string payload in
+            List.for_all (fun (key, value) -> member key json = `String value)
+              ["uuid", "document"; "dbid", "42"; "external_url", url; "page", "7"; "highlight", "second"]
+          | _ -> false)
+       | _ -> false);
+    requests := [];
+    click 0;
+    check "A plain annotation click stays in the current viewer"
+      (!requests = [] && !Pdf_state.ref_hl = Some hl);
+    print_endline "native PDF annotation window targeting: OK")
 
 let () =
   let open Pdf in
@@ -3274,8 +3387,9 @@ let () = with_test_entry (fun () ->
        List.init Native_backup.keep (fun i -> time (Native_backup.keep - i))
        && Sys.file_exists (Native_backup.db manual))))
 
-let () =
+let test_pdf_asset_link () =
   with_test_entry (fun () ->
+    Pdf.install ();
     let store = Lui_store.create () in
     let backend =
       { backend_profile = profile MacOS GenericHost
@@ -3292,8 +3406,11 @@ let () =
       block_asset_type = Some "pdf"; block_asset_url = Some "file:///docs/source.pdf" } in
     let previous = !Pdf_assets.current_asset_state in
     Pdf_assets.current_asset_state := None;
-    let app = Lui_app.create_with_extensions backend registry () (fun () () -> ())
-        (fun _ _ _ -> Asset_dom.content_view uuid block) in
+    let app = Lui_app.create_with_extensions backend registry Model.initial (fun model () -> model)
+        (fun _ model _ ->
+          ignore (Layout_state.ensure model);
+          ignore (Sidebar_state.ensure model);
+          Asset_dom.content_view uuid block) in
     Fun.protect ~finally:(fun () ->
       ignore (Lui_app.dispose app);
       Pdf_assets.current_asset_state := previous) (fun () ->
@@ -3301,7 +3418,31 @@ let () =
       ignore (Lui_app.flush app);
       let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text")
           (Lui_store.preorder store) in
-      check "PDF asset renders the block title once" (labels = [title])))
+      check "PDF asset renders the block title once" (labels = [title]);
+      let id = List.find (fun id -> Lui_store.string_prop store id "text" = Some title)
+          (Lui_store.preorder store) in
+      let layout = Layout_state.get () in
+      let original = Runtime.signal_get layout.layout in
+      let previous_request = !Platform.host_request and windows = ref 0 in
+      Fun.protect ~finally:(fun () -> Platform.host_request := previous_request)
+        (fun () ->
+          Platform.host_request := (fun request ->
+            if String.starts_with ~prefix:"pdf-popout\n" request then incr windows);
+          let modifiers = if Ui_services.env_is_mac () then 4 else 1 in
+          let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
+          ignore (Lui_app.dispatch_event app (PressDetail (id, detail)));
+          ignore (Lui_app.flush app);
+          check "Modified PDF click opens a separate window without a tab"
+            (!windows = 1 && Runtime.signal_get layout.layout = original);
+          let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
+          Platform.emit_event "auxclick" (Js.Json.JObject ["target", target; "button", Js.Json.JNumber 1.]);
+          let after = Runtime.signal_get layout.layout in
+          check "Middle-click opens the PDF block in a new workspace without another window"
+            (!windows = 1 && after.active_ws <> original.active_ws
+             && List.length after.workspaces = List.length original.workspaces + 1
+             && match (Layout_model.active after).root with
+                | Leaf leaf -> leaf.payload = Layout_model.Page uuid
+                | Split _ -> false))))
 
 let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote () =
   with_test_entry (fun () ->
@@ -4094,6 +4235,7 @@ let () = with_test_entry (fun () ->
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  check_pdf_annotation_click ();
   test_moved_subtree ();
   let wrapped =
     Edit_model.set_lines (Edit_model.create "abcdefghijkl") [0, 4; 4, 8; 8, 12]
@@ -10825,6 +10967,12 @@ let () = with_test_entry (fun () ->
           (offset>200.*.scale && abs_float (before.x-.final.x-.offset)<0.1);
         expect "The final table header stays clipped after horizontal scrolling"
           (final.x>=viewport.x && final.x+.final.w<=viewport.x+.viewport.w+.1.);
+        let strip = List.find (fun id ->
+          Lui_store.string_prop store id "style-class"=Some "ls-table-header") ids in
+        let bounds = rect strip in
+        expect "The header highlight stops before the final column after horizontal scrolling"
+          (Option.is_some (Lui_store.string_prop store strip "background")
+           && bounds.x+.bounds.w>=final.x+.final.w-.1.);
         expect "The final table header is not hit-testable after horizontal scrolling"
           (List.mem updated (W.hit_path store (A.rects surface)
             ~x:(final.x+.10.*.scale) ~y:(final.y+.10.*.scale)));
@@ -16426,6 +16574,58 @@ let () =
       (Lui_window.Ui.shadow ui = "z"));
   print_endline "native selection dom-op wiring: OK"
 
+let verify_reverse_links key view =
+  let map fields = Wire.Map (List.map (fun (key,value) -> Wire.Keyword key,value) fields) in
+  let entity uuid title = map ["block/uuid", Wire.Uuid uuid; "block/title", Wire.String title] in
+  let group uuid title sources = map
+    ["class", entity uuid title; "title", Wire.String title;
+     "entities", Wire.List (List.map (fun source -> Wire.Tagged ("datascript/Entity", source)) sources)] in
+  let page = Option.get (Decode.page_of_summary (entity "inverse-target" "Target")) in
+  let bidi = [group "people" "People" [entity "alice" "Alice"; entity "bob" "Bob"];
+              group "projects" "Projects" [entity "roadmap" "Roadmap"]] in
+  Properties_state.prime_area key {Properties_state.empty_area_data with bidi};
+  let host = Lui_host.create ~hooks:Lui_paint.default_hooks ~layout:(module Lui_layout)
+    ~measure:(fun _ _ _ _ -> Some (80.,20.))
+    ~renderer:{Lui_host.name="reverse-links";render=(fun _ -> Bytes.empty)}
+    ~width:800 ~height:600 ~scale:1. () in
+  let store = Lui_host.store host in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry; Logseq_katex.register registry;
+  Logseq_codemirror.register registry; Logseq_editor.register registry;
+  let app = Lui_app.create_with_extensions (Lui_host.backend host (profile MacOS GenericHost))
+    registry () (fun () () -> ()) (fun _ _ _ -> view page) in
+  let previous = !Render_inline.page_ref_gesture_press and opened = ref [] in
+  Fun.protect ~finally:(fun () -> Render_inline.page_ref_gesture_press := previous;
+    ignore (Lui_app.dispose app)) (fun () ->
+    Render_inline.page_ref_gesture_press := (fun ~ctrl:_ ~shift:_ ~meta:_ ~alt:_ uuid ->
+      opened := uuid :: !opened);
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let find key = List.find_opt (fun id -> Lui_store.string_prop store id
+      "accessibility-label" = Some key) (Lui_store.preorder store) in
+    let press key =
+      ignore (Lui_app.dispatch_event app (Press (Option.get (find key))));
+      ignore (Lui_app.flush app) in
+    check "Reverse links show only the first class's sources initially"
+      (Option.is_some (find "Alice") && Option.is_some (find "Bob")
+       && Option.is_none (find "Roadmap"));
+    ignore (Lui_host.repaint host);
+    let rect name = Option.get (Lui_host.layout_rect host (Option.get (find name))) in
+    check "Reverse links occupy separate rows below the class tabs"
+      ((rect "People").y = (rect "Projects").y && (rect "People").y < (rect "Alice").y
+       && (rect "Alice").y < (rect "Bob").y);
+    press "Bob";
+    press "Projects";
+    check "Switching reverse link classes replaces the source list"
+      (Option.is_none (find "Bob") && Option.is_some (find "Roadmap"));
+    press "Roadmap";
+    check "Reverse links open their sources rather than the target" (!opened = ["roadmap"; "bob"]))
+
+let () = with_test_entry (fun () ->
+  verify_reverse_links (Properties_state.page_area_key "inverse-target") Properties_area.bidi_area;
+  verify_reverse_links "sb:test:inverse-target" (fun page -> Properties_area.sidebar_area ~scope:"test"
+    ~uuid:"inverse-target" ~db_id:(Some 7) ~title:page.page_title ~is_tag:false);
+  print_endline "native bidirectional property links: OK")
+
 let () = with_test_entry (fun () ->
   let module A = Lui_window.Assembly in
   let module W = Lui_window in
@@ -19431,3 +19631,7 @@ color8 = "#888888"
     check "Explicit mode takes priority over light.mode" (poll 2. && Omarchy_theme.prefers_dark (fun () -> false));
     Sys.remove path;
     ignore (poll 3.))
+
+let () =
+  test_pdf_asset_link ();
+  print_endline "native PDF link workspace and window gestures: OK"

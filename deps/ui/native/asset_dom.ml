@@ -1531,6 +1531,7 @@ let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (v
             ; Ui_components.Prop.text_overflow `ellipsis ] in
           if ext = "pdf" then
             truncate (Lui_elements.text ~value:label ~white_space:`nowrap
+                ~data_attrs:[ "data-lp-ref", uuid ]
                 ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
                 ~on_press_detail:(fun detail ->
                   if detail.Lui_protocol.button = 0 then
@@ -1659,7 +1660,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
              if is_open asset then "var(--lx-accent-04, var(--rx-accent-04))"
              else "transparent") (Pdf_assets.current_asset_signal context))
            ~corner_radius:4 ~padding_horizontal:3
-           ~data_attrs:[ filename_attr, "true" ]
+           ~data_attrs:[ filename_attr, "true"; "data-lp-ref", uuid ]
            ~on_press_detail:(fun detail ->
              if detail.Lui_protocol.button = 0 then
                let mod_click =

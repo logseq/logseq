@@ -24,6 +24,7 @@ val copy_hl_ref : Model.hl -> unit
 val goto_block_ref : Model.hl -> unit
 val goto_annotations_page : ?id:string -> Model.pdf_asset -> unit
 val open_block_ref : Model.block -> unit
+val open_block_ref_in_new_window : (Model.block -> unit) option
 val hl_image_block : Model.block -> (string option * int option) Js.Promise.t
 val persist_hl_area_image :
   viewer:Pdf_state.viewer ->
