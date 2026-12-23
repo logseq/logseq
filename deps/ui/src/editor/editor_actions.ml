@@ -500,8 +500,11 @@ let visible_selection_snapshot (snapshot : S.selection_snapshot) =
           {empty with snapshot_footer = snapshot.snapshot_footer} (S.flat_visible ~scope ())
     | None -> empty
   in
+  (* A footer that survives after every originally selected row disappeared
+     is a degraded mixed selection, not a standalone footer choice. *)
   if not (Set.is_empty current.snapshot_selected)
-     || Option.exists (empty_journal ~scope) current.snapshot_footer
+     || (Set.is_empty snapshot.snapshot_selected
+         && Option.exists (empty_journal ~scope) current.snapshot_footer)
   then Some current
   else None
 

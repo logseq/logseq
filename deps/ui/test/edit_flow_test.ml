@@ -2100,6 +2100,26 @@ let test_draft_selection_restoration (h : host) =
     ((S.selection_state ()).selected_footer = Some "empty-day" && selected_is []);
   h.restore saved;
 
+  let page_saved = h.snapshot () in
+  let removal_day blocks =
+    {(Test_check.page blocks) with Model.page_uuid = Some "removal-day";
+      page_journal_day = Some 20261006}
+  in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded
+    [removal_day [Test_check.block "removed-tail" "removed tail"]]);
+  select ["removed-tail"];
+  A.extend_selection false;
+  check "the final journal block extends to the page footer"
+    ((S.selection_state ()).selected_footer = Some "removal-day");
+  let* () = activate "comment-removed-footer-range" in
+  Runtime.send (Action.Journals_loaded [removal_day []]);
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "removing the last selected row does not restore a standalone journal footer"
+    (not (S.selection_active ()));
+  h.restore page_saved;
+
   let embed, displayed, embed_scope = embed_projection "link" "target" "embedded" in
   stage_page h [embed; Test_check.block "host-row" "host"];
   let unregister_embed = S.register_block_source ~scope:embed_scope ~kind:S.Outliner
