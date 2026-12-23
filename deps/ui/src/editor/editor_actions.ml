@@ -4455,8 +4455,20 @@ let move_to_neighbor ?(vertical_navigation = false) ~horizontal ~up ~position or
           if not (edit && Property_navigation.activate_property id) then el.focus ())
           (Ui_services.dom_by_id id);
         None in
-  let neighbor ~scope uuid =
+  let rec editing_neighbor ~scope uuid =
     match visible_neighbor ~scope ~selection:false ~vertical:(not horizontal) uuid up with
+    | Some (`Block (block, target_scope)) when Comments_ops.is_comments_area block ->
+        (* Comments chrome is not an editing destination. Its panel occupies
+           one visible row while its children are rendered inside that panel,
+           so continue to the next outliner row instead of closing the current
+           editor for a title that cannot mount an editor. *)
+        (match block.Model.block_uuid with
+         | Some target when target <> uuid -> editing_neighbor ~scope:target_scope target
+         | _ -> None)
+    | row -> row
+  in
+  let neighbor ~scope uuid =
+    match editing_neighbor ~scope uuid with
     | Some (`Footer (owner, scope)) ->
         exit_edit ~select:false;
         select_footer ~scope owner;

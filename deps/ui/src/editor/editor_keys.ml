@@ -2847,6 +2847,14 @@ let on_click ev =
     if Block_selection.consume_suppress () then ev.Ui_services.stop_immediate ()
     else begin
       let target = ev.Ui_services.target in
+      let enter_row_edit ~scope uuid caret =
+        (* Comments areas render as panel chrome plus composer/comment controls.
+           Their backing block has no editable row title, so generic row clicks
+           must never turn it into an edit session. *)
+        match S.find uuid with
+        | Some block when Comments_ops.is_comments_area block -> ()
+        | _ -> A.enter_edit ~scope uuid caret
+      in
       match closest ".block-add-button" target with
   | Some _ -> ()
   | None ->
@@ -2959,9 +2967,9 @@ let on_click ev =
                                                   (* Blank space after the read title belongs to its
                                                      end even when the edit surface is wider. *)
                                                   S.click_point := None;
-                                                  A.enter_edit ~scope u (-1)
+                                                  enter_row_edit ~scope u (-1)
                                                 end
-                                                else A.enter_edit ~scope u (String.length title)
+                                                else enter_row_edit ~scope u (String.length title)
                                             | None -> ())
                                         | None -> (
                                             (* web parity: .block-content
@@ -2996,7 +3004,7 @@ let on_click ev =
                                                     with
                                                     | Some u ->
                                                         let scope = A.scope_of_el el in
-                                                        A.enter_edit ~scope
+                                                        enter_row_edit ~scope
                                                           u
                                                           (String.length
                                                              (A.model_title

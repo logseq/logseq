@@ -1813,6 +1813,43 @@ let test_master_boundary_parity (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_comments_area_arrow_navigation (h : host) =
+  let stage blocks ~uuid ~buffer =
+    reset_editor ();
+    stage_page h blocks;
+    set_editing ~uuid ~buffer ~caret:(String.length buffer) ~base:buffer;
+    install_worker ~repo:h.repo h
+  in
+  let comment = {(Test_check.block "comment-child" "A comment") with
+    Model.block_is_comment = true} in
+  let area = {(Test_check.block ~children:[comment] "comments-area" "Comments") with
+    Model.block_is_comments_area = true} in
+  let before = Test_check.block ~children:[area] "before-comments" "before" in
+  let blocks = [ before; Test_check.block "after-comments" "after" ] in
+  let key uuid name = Editor_keys.apply_input uuid (EI.Key (EM.key_ev name, false)) in
+  let* () = settle h 40 in
+  stage blocks ~uuid:"before-comments" ~buffer:"before";
+  key "before-comments" "ArrowDown";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowDown skips static comments chrome as an editing destination"
+    (S.editing_uuid () = Some "after-comments");
+  stage blocks ~uuid:"after-comments" ~buffer:"after";
+  key "after-comments" "ArrowUp";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowUp skips static comments chrome as an editing destination"
+    (S.editing_uuid () = Some "before-comments");
+  stage [before] ~uuid:"before-comments" ~buffer:"before";
+  key "before-comments" "ArrowDown";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowDown onto terminal comments chrome preserves the current editor"
+    (S.editing_uuid () = Some "before-comments"
+     && (editing_now ()).S.buffer = "before");
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_backspace_crosses_journal_boundary (h : host) =
   let* () = settle h 40 in
   let saved = h.snapshot () and previous_worker = !Runtime.worker in
@@ -5167,6 +5204,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_continuous_delete_xfail h in
   let* () = test_backspace_merge_prev h in
   let* () = test_master_boundary_parity h in
+  let* () = test_comments_area_arrow_navigation h in
   let* () = test_backspace_crosses_journal_boundary h in
   let* () = test_cross_journal_move_keeps_descendants h in
   let* () = test_indent_outdent h in
