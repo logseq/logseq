@@ -106,7 +106,7 @@ val doc_mode_newline : unit -> bool
 val toggle_recent : unit -> unit
 val set_recent_days : int -> unit
 val clear_recent : unit -> unit
-val refresh_recent : string list -> unit
+val refresh_recent : current:(unit -> bool) -> string list -> unit
 val apply_wide_mode : bool -> unit
 val set_wide_mode : bool -> unit
 val toggle_wide_mode : unit -> unit

@@ -1105,12 +1105,13 @@ let test_all_graphs_upload_availability () =
         Rtc_flows.bump_auth ();
         check "Signing out removes upload from the mounted graph row" (not (upload_visible ())))))
 
-let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
+let test_toolbar_graph_actions ~signed_in_at_mount =
   Native_embed.with_entry_lock (fun () ->
     let local_repo = "logseq_db_Local"
     and synced = "logseq_db_Synced"
     and slow = "logseq_db_Slow"
     and remote = "logseq_db_Preparing" in
+    let block = "10000000-0000-4000-8000-000000000002" in
     let model = { Model.initial with phase = Model.Ready; repo = Some local_repo;
       repos = [local_repo; synced; slow; remote] } in
     let previous_tokens = !Platform.auth_tokens
@@ -1122,8 +1123,10 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
     and previous_transfer_state = !Graphs_ops.transfer_state
     and previous_sidebar = !Sidebar_state.st_ref
     and previous_dialogs = !Dialogs_state.st
-    and previous_focus = !Dialogs_state.focus_returns in
+    and previous_focus = !Dialogs_state.focus_returns
+    and previous_settings = !Settings_state.st in
     Fun.protect ~finally:(fun () ->
+      Settings_state.st := previous_settings;
       Platform.auth_tokens := previous_tokens;
       Runtime.worker := previous_worker;
       Runtime.read_model := previous_model;
@@ -1134,9 +1137,11 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
       Sidebar_state.st_ref := previous_sidebar;
       Dialogs_state.st := previous_dialogs;
       Dialogs_state.focus_returns := previous_focus) (fun () ->
+      Settings_state.st := None;
       let slow_lookup, finish_slow_lookup, _ = Js.Promise.pending () in
       let cloud_list, finish_cloud_list, reject_cloud_list = Js.Promise.pending () in
       let cloud_reply = ref cloud_list in
+      let visible = ref None in
       let tokens =
         ["id-token", "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImNvZ25pdG86Z3JvdXBzIjpbInRlYW0iXX0.fixture"] in
       Platform.auth_tokens := if signed_in_at_mount then tokens else [];
@@ -1149,6 +1154,13 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
         { Worker_client.invoke_fn = (fun endpoint args ->
             match endpoint, args with
             | "thread-api/db-sync-list-remote-graphs", _ -> !cloud_reply
+            | "thread-api/get-blocks", [Wire.String repo; Wire.Array []] when repo = synced ->
+                Js.Promise.resolve (Wire.Array [])
+            | "thread-api/get-blocks", [Wire.String repo; Wire.Array [request]]
+                when repo = synced && Wire.get request "id" = Some (Wire.Uuid block) ->
+                Js.Promise.resolve (Wire.Array [Wire.Map [Wire.kw "block", Wire.Map
+                  [Wire.kw "block/uuid", Wire.Uuid block;
+                   Wire.kw "block/updated-at", Wire.Float (Ui_services.time_now () -. 86400000.)]]])
             | "thread-api/get-rtc-graph-uuid", [Wire.String repo] when repo = slow ->
                 slow_lookup
             | "thread-api/get-rtc-graph-uuid", [Wire.String repo] when repo = synced ->
@@ -1170,7 +1182,12 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
       let app = Lui_app.create_with_extensions backend registry model (fun _ next -> next)
         (fun context models _ ->
           let inset = Signal.constant context.Lui_ui.ui_scheduler 0 in
-          Lui_elements.column [Chrome.topbar ~inset models; Dialogs_view.render models])
+          Settings_state.ensure context;
+          let mounted = Signal.state context.ui_scheduler true in
+          visible := Some mounted;
+          Lui_elements.column [Chrome.topbar ~inset models; Dialogs_view.render models;
+            Lui_elements.if_ ~test:(Signal.value mounted)
+              (Lazy_children.track_mounted ~scope:"main" ~uuid:block (Lui_elements.row []))])
       in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
         Runtime.read_model := (fun () -> Lui_app.model app);
@@ -1250,7 +1267,47 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
         Graphs_ops.set_remote_graphs [];
         settle ();
         check "Removing the cloud collision restores the toolbar upload button"
-          (upload_button () <> None))))
+          (upload_button () <> None);
+        let slider () = List.find_opt (fun id -> Lui_store.kind store id = "slider")
+          (Lui_store.preorder store) in
+        Settings_state.toggle_recent ();
+        settle ();
+        check "Local graphs have no recent slider" (slider () = None);
+        select synced;
+        Graphs_ops.set_remote_graphs
+          [{name = "Synced"; uuid = "10000000-0000-4000-8000-000000000001"; role = "manager";
+            ready = true; e2ee = false; schema_version = None; created_at = None}];
+        settle ();
+        check "A synced graph shows the recent slider when its cloud entry arrives"
+          (slider () <> None);
+        let highlighted () = Settings_state.Recent_blocks.mem block (Settings_state.value ()).recent_blocks in
+        check "The default window includes yesterday's mounted block without moving the slider"
+          (highlighted ());
+        Signal.set (Option.get !visible) false;
+        settle ();
+        check "Unmounted rows leave the recent set" (not (highlighted ()));
+        Signal.set (Option.get !visible) true;
+        settle ();
+        check "Remounted recent rows are highlighted without moving the slider" (highlighted ());
+        let days = Option.get (slider ()) in
+        let layout = Lui_layout.create () in
+        Lui_layout.sync ~width:900. ~height:600. layout store;
+        check "Recent days slider has a visible track and pointer target"
+          (match Lui_layout.rect layout days with
+           | Some rect -> rect.Lui_scene.w >= 100. && rect.h >= 16.
+           | None -> false);
+        ignore (Lui_app.dispatch_event app (ValueChanged (days, 0.)));
+        settle ();
+        check "Zero days excludes yesterday's block" (not (highlighted ()));
+        ignore (Lui_app.dispatch_event app (ValueChanged (days, 0.03)));
+        settle ();
+        check "Widening the window restores the highlight" (highlighted ());
+        let quit = List.find (fun id -> Lui_store.string_prop store id "accessibility-label"
+          = Some (I18n.t "header/quit-highlight-recent-blocks")) (Lui_store.preorder store) in
+        ignore (Lui_app.dispatch_event app (Press quit));
+        settle ();
+        check "Quit removes the native slider and highlights"
+          (slider () = None && Settings_state.Recent_blocks.is_empty (Settings_state.value ()).recent_blocks))))
 
 let test_collaborator_toolbar () =
   Native_embed.with_entry_lock (fun () ->
@@ -1424,7 +1481,7 @@ let () =
     test_publish_linear_png ();
   test_graph_upload_replaces_main_content ();
   List.iter (fun signed_in_at_mount ->
-    test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount) [false; true];
+    test_toolbar_graph_actions ~signed_in_at_mount) [false; true];
   test_native_graph_downloads ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
   if !failures<>0 then exit 1
