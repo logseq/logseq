@@ -2122,10 +2122,7 @@ let () =
     Lui_host.note_paint host id;
     host_req_repaint:=true) () in
   images_cell := Some images;
-  Asset_dom.image_png := (fun id ->
-    Option.map (fun (image : Lui_scene.image) () ->
-      Host_png.encode_compressed ~w:image.iw ~h:image.ih (Host_png.unpremultiply image.ipix))
-      (Host_images.image_of images id));
+  Asset_dom.image_png := Host_images.clipboard_png images;
   let rects = Rects.create () in
   let ui = Ui.create () in
   Ui.set_scale ui scale;
@@ -4915,6 +4912,11 @@ let () =
     else if cmdk_activation key || sidebar_search_keydown key mods
             || focused_editor_escape key mods || search_field_key key
             || handbook_escape key || move_block_key key mods then true
+    (* Give the configured tab shortcuts a chance to prevent native focus traversal. *)
+    else if key = Input.Tab && mods.Input.ctrl && not (mods.Input.alt || mods.Input.meta)
+    then not (Settings_window.is_child || capture_window) && Ui.overlay_top ui = 0
+         && Native_embed.with_entry_lock (fun () ->
+           Editor_keys.modified_tab_chord ~shift:mods.Input.shift)
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false
@@ -5105,7 +5107,7 @@ let () =
                 && (current_ime ()).Lui_ime.marked_text = "" ->
            scroll_by_key (vertical_scroll_ancestor target) step
          | _ -> ());
-        if before_default then on_component_input ();
+        if before_default && (prevented || key <> Input.Tab || not mods.Input.ctrl) then on_component_input ();
         (* A key binding can cancel the default paste on any platform. *)
         prevented && (windows_clipboard_insert || clipboard_action = Some `Paste)
       end

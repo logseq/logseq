@@ -6110,6 +6110,7 @@ let () = with_test_entry (fun () ->
   Logseq_codemirror.register registry; Logseq_editor.register registry;
   let uuid = "10000000-0000-4000-8000-000000000015" and title = "Trail map" in
   let block = { (Model.empty_block ~uuid ~title ~is_page:false) with
+    block_children = [Model.empty_block ~uuid:"note" ~title:"Trail notes" ~is_page:false];
     block_asset_type = Some "png"; block_asset_url = Some "https://example.org/map.png";
     block_asset_width = Some 400; block_asset_height = Some 300 } in
   let tiny = {block with block_uuid = Some "tiny"; block_title = "Pin";
@@ -6175,9 +6176,10 @@ let () = with_test_entry (fun () ->
     press Return;
     press End;
     press Return;
-    check "Delete image asks for confirmation before changing the graph"
+    check "Delete image warns that nested blocks will also be deleted"
       (match (Dialogs_state.value ()).confirm with
        | Some dialog -> dialog.destructive && dialog.title = I18n.t "asset/confirm-delete-image"
+           && dialog.desc = I18n.t "asset/confirm-delete-image-desc"
        | None -> false);
     print_endline "native image title, pointer and keyboard menu, and delete confirmation: OK"))
 
@@ -9393,6 +9395,22 @@ let () =
               dispatch (Press clear_keys);
               expect "Native key-filter clear must restore grouped commands"
                 (count_class "th" > 0);
+              ignore (A.store_changed surface);
+              ignore (A.repaint surface);
+              scroll (-10000.);
+              let last = List.hd (List.rev (row_ids ())) in
+              dispatch (Press last);
+              ignore (A.store_changed surface);
+              ignore (A.repaint surface);
+              let editor = List.find (fun id -> Lui_store.kind store id = "popover")
+                  (Lui_store.preorder ~root:last store) in
+              let trigger = Option.get (Lui_store.find_identifier store
+                  (Option.get (Lui_store.string_prop store editor "anchor-target"))) in
+              let gap = (rect trigger).y -. (rect editor).y -. (rect editor).h in
+              expect (Printf.sprintf "Shortcut editor must touch the last visible binding (gap %.1f)" gap)
+                (abs_float gap <= 1. && (rect editor).y >= 24.);
+              key "Escape" false;
+              scroll 10000.;
               let saved_shortcuts = Ui_services.storage_get "ls-shortcuts" in
               let refresh () =
                 let target = List.find (fun id ->
@@ -11251,6 +11269,7 @@ let () = with_test_entry (fun () ->
       "db/id",Wire.Int (if uuid="row-a" then 123 else 124)] @ stored) in
   let metadata_request uuid = map ["id",Wire.Uuid uuid;"opts",map
     ["block-metadata?",Wire.Bool true;"children?",Wire.Bool false;
+     "include-task-spent-time?",Wire.Bool false;
      "include-property-block?",Wire.Bool false]] in
   let owner_request uuid = Wire.Map [Wire.String "id",Wire.Uuid uuid;
     Wire.String "opts",map ["children?",Wire.Bool false]] in

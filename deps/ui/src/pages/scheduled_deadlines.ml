@@ -244,10 +244,22 @@ let view (page : Model.page) : t =
         let seq = ref 0 in
         incr seq;
         let my = !seq in
-        fetch ~day (fun groups ->
-            if !seq = my then (
-              Runtime.signal_set groups_st groups;
-              Runtime.flush ()));
+        let timer = ref None in
+        timer :=
+          Some
+            (Ui_services.timers_timeout
+               (fun () ->
+                 timer := None;
+                 if Ui_effect.alive ctx.Lui_ui.ui_scope && !seq = my then
+                   fetch ~day (fun groups ->
+                       if Ui_effect.alive ctx.Lui_ui.ui_scope && !seq = my then (
+                         Runtime.signal_set groups_st groups;
+                         Runtime.flush ())))
+               0);
+        Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
+            incr seq;
+            Option.iter Ui_services.timers_clear_timeout !timer;
+            timer := None);
         Lui_elements.mount ctx ?parent (reactive
            (fun groups ->
              if groups = [] then Logseq_el.nothing
