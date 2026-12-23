@@ -1,4 +1,4 @@
-/* Vendored from logseq/lui at 2f1599c6725787e8ce955c0bf272f8979bc32e0c. */
+/* Vendored from logseq/lui at 95c044c3b7a1ae8ffd361605dff1fb0fa0987b48. */
 @import "tailwindcss" source(none);
 
 @custom-variant dark (&:where(.dark, .dark *, [data-kb-theme=dark], [data-kb-theme=dark] *));
