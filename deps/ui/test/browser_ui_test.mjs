@@ -731,6 +731,27 @@ test('middle-click opens one workspace and closes it from the tab strip', () => 
   checkOpenAndClose(result, 'See Wheel fixture');
 });
 
+test('sidebar navigation keeps the workspace tab and new tab button in place', () => {
+  openWithSidebar();
+  const geometry = title => {
+    browser('wait', '--fn', `document.querySelector('.ls-tab-strip [data-workspace-id]')?.dataset.tooltip === '${title}' &&
+      !document.querySelector('.ls-tab-strip').getAnimations({subtree:true}).length`);
+    return evaluate(`({
+      tabWidth: document.querySelector('.ls-tab-strip [data-workspace-id]').getBoundingClientRect().width,
+      newTabX: document.querySelector('#ws-new').getBoundingClientRect().x
+    })`);
+  };
+  try {
+    evaluate("location.hash = '#/page/Task'");
+    const before = geometry('Task');
+    browser('click', '.all-pages-nav .item');
+    assert.deepEqual(geometry('Pages'), before);
+  } finally {
+    evaluate("location.hash = '#/journals'");
+    browser('wait', '--fn', "document.querySelector('.journals-nav .item.active') !== null");
+  }
+});
+
 test('workspace tabs follow the grab point through a reversal and drop into the previewed gap', () => {
   open();
   const tab = '.ls-tab-strip [data-workspace-id]';
