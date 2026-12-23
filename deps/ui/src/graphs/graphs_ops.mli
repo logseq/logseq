@@ -60,3 +60,4 @@ val upload : graph_e2ee:bool -> string -> unit Js.Promise.t
 val remote_views : remote_graph list option Signal.state list ref
 val nav_req : int ref
 val with_transfer : transfer -> on_error:(Js.Promise.error -> unit) -> (unit -> unit Js.Promise.t) -> unit Js.Promise.t
+val on_cloud_graph : (repo:string -> uuid:string -> unit) ref

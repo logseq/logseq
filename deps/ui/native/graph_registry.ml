@@ -35,11 +35,14 @@ let remember repo local_id graph_id =
     let remaining = List.filter unrelated (parse text) in
     Edn.to_string (Wire.Array (entry :: remaining)), ())
 
-let register repo =
+let register ?uuid repo =
   let open Promise_ext in
   let update =
     let* local = Runtime.invoke1 "thread-api/ensure-local-graph-uuid" (Wire.String repo) in
-    let* graph = Runtime.invoke1 "thread-api/get-graph-uuid" (Wire.String repo) in
+    let* graph = match uuid with
+      | Some id -> Js.Promise.resolve (Wire.String id)
+      | None -> Runtime.invoke1 "thread-api/get-graph-uuid" (Wire.String repo)
+    in
     Option.iter (fun local_id ->
       remember repo local_id (Option.value (Wire.as_uuid graph) ~default:local_id))
       (Wire.as_uuid local);
@@ -50,5 +53,11 @@ let register repo =
     Js.Promise.resolve ()))
 
 let install () =
+  Graphs_ops.on_cloud_graph := (fun ~repo ~uuid ->
+    Graphs_meta.remember_uuid repo uuid;
+    Runtime.current_graph_uuid := Some uuid;
+    Ui_services.session_set "ls-tab-graph-id" uuid;
+    Runtime.sync_hash_graph_id ();
+    register ~uuid repo);
   Graphs_meta.registry_uuid := (fun repo -> lookup "repo" repo "graph-id");
   Graphs_meta.registry_repo := (fun id -> lookup "graph-id" id "repo")
