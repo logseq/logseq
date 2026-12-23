@@ -522,7 +522,8 @@ let type_select_view d name : t =
              else
                (* A vertical override suppresses native select-item centering.
                   Without PopupX the menu still uses the trigger as its anchor. *)
-               Ui_parts.float_prop Lui_protocol.PopupY ~value:0. @@
+               (if Lui_ui.host context = Lui_protocol.WebHost then Fun.id
+                else fun menu -> Ui_parts.float_prop Lui_protocol.PopupY ~value:0. menu) @@
                Ui_components.with_props [Ui_components.Prop.min_width 208;
                  Ui_components.Prop.position `fixed] @@
                Ui_components.menu_card ~key:"type-options" ~offset:6.
