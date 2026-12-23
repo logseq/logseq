@@ -705,7 +705,9 @@ let pointer_cursor ?(shift=false) ui store rects node =
     if id <= 0 || depth > 64 then "default"
     else
       let kind = Lui_store.kind store id in
-      if Lui_store.string_prop store id "style-class" = Some "image-resize" then "col-resize"
+      if (match Lui_store.string_prop store id "style-class" with
+          | Some ("image-resize" | "ls-table-resize-handle") -> true
+          | _ -> false) then "col-resize"
       else if shift && shift_target id kind then "e-resize"
       else
       match Lui_query.data_attr store id "data-plugin-cursor" with

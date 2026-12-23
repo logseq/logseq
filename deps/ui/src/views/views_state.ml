@@ -27,6 +27,7 @@ type table_resize =
   ; resize_column : string
   ; resize_x : float
   ; resize_width : int
+  ; resize_prefix : int Smap.t
   ; resize_preview : int
   }
 
@@ -80,6 +81,7 @@ type vstate =
   ; table_cell_focus : (string option * string * string) option
     (* Group key, row UUID, column ID. A row can appear in multiple groups. *)
   ; table_resize : table_resize option
+  ; table_flex_widths : int Smap.t
   ; hidden : Sset.t
   ; hidden_explicit : bool
   ; ordered : string list
@@ -195,6 +197,7 @@ let empty_vstate () : vstate =
   ; edited_row = None
   ; table_cell_focus = None
   ; table_resize = None
+  ; table_flex_widths = Smap.empty
   ; hidden = Sset.empty
   ; hidden_explicit = false
   ; ordered = []
@@ -413,12 +416,12 @@ let table_select_row (s : vstate) ~rows ~uuid ~checked ~shift =
         else if s.table_anchor = Some uuid then None else s.table_anchor
     }
 
-let start_table_resize (s : vstate) ~owner ~column ~x ~width =
+let start_table_resize (s : vstate) ~owner ~column ~x ~width ~prefix =
   if s.view_uuid = "" || not (Float.is_finite x) then s
   else
     { s with table_resize = Some
         { resize_owner = owner; resize_view = s.view_uuid; resize_column = column
-        ; resize_x = x; resize_width = width; resize_preview = width } }
+        ; resize_x = x; resize_width = width; resize_prefix = prefix; resize_preview = width } }
 
 let move_table_resize (s : vstate) ~owner ~x =
   match s.table_resize with
@@ -430,18 +433,18 @@ let move_table_resize (s : vstate) ~owner ~x =
         (* A flexible column can already be wider than the manual sizing limit. *)
         let upper = float_of_int (max 500 resize.resize_width) in
         let preview = int_of_float (Float.round (Float.max 40. (Float.min upper width))) in
-        { s with table_resize = Some { resize with resize_preview = preview } }
+        if preview = resize.resize_preview then s
+        else { s with table_resize = Some { resize with resize_preview = preview } }
   | _ -> s
 
 let finish_table_resize (s : vstate) ~owner ~commit =
   match s.table_resize with
   | Some resize when resize.resize_owner = owner ->
-      { s with table_resize = None
-      ; sized =
-          if commit && resize.resize_view = s.view_uuid then
-            Smap.add resize.resize_column resize.resize_preview s.sized
-          else s.sized
-      }
+      if commit && resize.resize_view = s.view_uuid then
+        { s with table_resize = None
+        ; table_flex_widths = resize.resize_prefix
+        ; sized = Smap.add resize.resize_column resize.resize_preview s.sized }
+      else { s with table_resize = None }
   | _ -> s
 
 (* -- wire encode/decode of persisted table state -- *)
@@ -626,7 +629,8 @@ let ctx_of ?state inst : W.t =
 (* apply persisted view-entity state — pure vstate -> vstate *)
 let apply_view_entity s (v : Views_wire.view_ent) : vstate =
   let s = if s.view_uuid = v.vu then s else
-    { (table_clear_selection s) with table_resize = None; edited_row = None; new_row_title = None } in
+    { (table_clear_selection s) with table_resize = None; table_flex_widths = Smap.empty;
+        edited_row = None; new_row_title = None } in
   let display_type =
     match v.vtype with
     | "logseq.property.view/type.list" -> "list"
