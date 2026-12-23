@@ -4801,17 +4801,18 @@ let selection_after_quick_add ~journal ~blocks (snapshot : S.selection_snapshot)
       List.fold_left collect moved block.block_children
     in
     let moved = List.fold_left collect S.String_set.empty blocks in
-    (* A zoomed outliner follows its root to the new page. *)
-    match focused_outliner_root snapshot.snapshot_scope with
-    | Some root when S.String_set.mem root moved -> Some snapshot
-    | _ ->
-        let selected = S.String_set.diff snapshot.snapshot_selected moved in
-        if S.String_set.is_empty selected then None
-        else
-          let snapshot_anchor = match snapshot.snapshot_anchor with
-            | Some uuid when S.String_set.mem uuid moved -> S.String_set.choose_opt selected
-            | anchor -> anchor in
-          Some {snapshot with snapshot_selected = selected; snapshot_anchor}
+    (* An embed or zoom can still display a moved note in the same scope. *)
+    let still_present uuid =
+      not (S.String_set.mem uuid moved)
+      || Option.is_some (find_outliner_block ~scope:snapshot.snapshot_scope uuid)
+    in
+    let selected = S.String_set.filter still_present snapshot.snapshot_selected in
+    if S.String_set.is_empty selected then None
+    else
+      let snapshot_anchor = match snapshot.snapshot_anchor with
+        | Some uuid when not (S.String_set.mem uuid selected) -> S.String_set.choose_opt selected
+        | anchor -> anchor in
+      Some {snapshot with snapshot_selected = selected; snapshot_anchor}
 
 (* move every "Quick add" child to the end of today's journal *)
 let move_qa_blocks_to_today repo blocks uuids =

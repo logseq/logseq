@@ -234,6 +234,7 @@
       "shard": "4/4",
       "shardNames": [
         "indent-outdent-embed-page-test",
+        "quick-add-keeps-selected-embed",
         "node-embed-keyboard-boundaries",
         "node-embed-mixed-history",
         "indent-selected-block-into-collapsed-block-expands-it-test",
@@ -244,7 +245,7 @@
         "delete-concat-test-3-blocks",
         "delete-end-test"
       ],
-      "namePattern": "^(indent-outdent-embed-page-test|node-embed-keyboard-boundaries|node-embed-mixed-history|indent-selected-block-into-collapsed-block-expands-it-test|drag-reorders-once-and-is-undoable-test|backspace-at-parent-start-keeps-children-test|move-up-down-test|focused-root-block-cannot-indent-or-move-test|delete-concat-test-3-blocks|delete-end-test)$",
+      "namePattern": "^(indent-outdent-embed-page-test|quick-add-keeps-selected-embed|node-embed-keyboard-boundaries|node-embed-mixed-history|indent-selected-block-into-collapsed-block-expands-it-test|drag-reorders-once-and-is-undoable-test|backspace-at-parent-start-keeps-children-test|move-up-down-test|focused-root-block-cannot-indent-or-move-test|delete-concat-test-3-blocks|delete-end-test)$",
       "slow": false,
       "estSecs": 41.307527288
     },
