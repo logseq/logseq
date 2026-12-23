@@ -9063,6 +9063,142 @@ let test_reopen_after_lost_fragment_ack ?(paged = false) outcome () =
                      (Db_sync_checksum.recompute_checksum (Conn.db server))
                      (Db_sync_checksum.recompute_checksum (Conn.db display))))))
 
+let test_partial_entry_waits_for_fresh_request () =
+  with_remote_upload (fun _display _confirmed server client sent _p owner target _ ->
+      let title uuid value =
+        db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title"
+          (Wire.String value)
+      in
+      let owner_uuid = ent_block_uuid owner
+      and target_uuid = ent_block_uuid target in
+      let tx1 = fresh_uuid () and tx2 = fresh_uuid () in
+      seed_client_op_txs test_repo
+        [ seed_tx ~created_at:1 ~outliner_op:"save-block"
+            ~tx_data_v:(Wire.Array [ title owner_uuid "first owner"; title target_uuid "first target" ]) tx1
+        ; seed_tx ~created_at:2 ~outliner_op:"save-block"
+            ~tx_data_v:(Wire.Array [ title owner_uuid "second owner"; title target_uuid "second target" ]) tx2 ];
+      let cap = !Sync_apply.max_upload_request_datoms in
+      Fun.protect
+        ~finally:(fun () -> Sync_apply.max_upload_request_datoms := cap)
+        (fun () ->
+          Sync_apply.max_upload_request_datoms := 3;
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let first_entries = payload_txs (List.hd !sent) in
+          check "the second logical edit is not split behind a complete entry"
+            (List.length first_entries = 1);
+          let first = List.hd first_entries in
+          check "the complete first edit uses its parent transaction id"
+            (str_field "tx-id" first = tx1);
+          check "the first edit ships whole"
+            (List.length (uploaded_tx_of first) = 2);
+          ack_journal client 0 1 [ journal_uploaded_entry server 1 first ];
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let second_entries = payload_txs (List.nth !sent 1) in
+          check "the deferred edit starts the next request"
+            (List.length second_entries = 1);
+          let second = List.hd second_entries in
+          check "the deferred edit keeps its parent transaction id"
+            (str_field "tx-id" second = tx2);
+          check "the deferred edit ships whole"
+            (List.length (uploaded_tx_of second) = 2)))
+
+let test_fragmented_refs_reconciliation_keeps_correction () =
+  with_remote_upload (fun display confirmed server client sent _p owner target _ ->
+      let owner_uuid = ent_block_uuid owner
+      and target_uuid = ent_block_uuid target in
+      let owner_ref = block_uuid_lookup (Wire.Uuid owner_uuid)
+      and target_ref = block_uuid_lookup (Wire.Uuid target_uuid) in
+      let has_target_ref conn =
+        match ent_by_block_uuid (Conn.db conn) owner_uuid,
+              ent_by_block_uuid (Conn.db conn) target_uuid with
+        | Some owner_ent, Some target_ent ->
+            Ldb.ref_ents owner_ent "block/refs"
+            |> List.exists (fun (r : entity) -> r.id = target_ent.id)
+        | _ -> false
+      in
+      let base_items =
+        [ db_add owner_ref "block/refs" target_ref
+        ; db_add owner_ref "block/link" target_ref ]
+      in
+      raw_transact_string (Option.get (Sync_state.server_conn test_repo)) base_items;
+      raw_transact_string server base_items;
+      check "the confirmed base starts with the stale backlink"
+        (has_target_ref confirmed && has_target_ref server);
+      let stale_retract = db_retract owner_ref "block/refs" target_ref in
+      let filler =
+        db_add owner_ref "block/title" (Wire.String "A title without the link")
+      in
+      let tx_id = fresh_uuid () in
+      seed_client_op_txs test_repo
+        [ seed_tx ~created_at:1 ~outliner_op:"save-block"
+            ~tx_data_v:(Wire.Array [ stale_retract; filler ]) tx_id ];
+      let cap = !Sync_apply.max_upload_request_datoms in
+      Fun.protect
+        ~finally:(fun () -> Sync_apply.max_upload_request_datoms := cap)
+        (fun () ->
+          Sync_apply.max_upload_request_datoms := 2;
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let first = payload_tx_entry (List.hd !sent) in
+          check "the refs edit is fragmented under the tiny cap"
+            (wire_get_str "tx-id" first <> Some tx_id);
+          let first_items = uploaded_tx_of first in
+          let refs_op op =
+            List.exists
+              (fun item ->
+                 match Wire.as_seq item with
+                 | item_op :: e :: a :: v :: _ ->
+                     item_op = kw op && e = owner_ref
+                     && a = kw "block/refs" && v = target_ref
+                 | _ -> false)
+              first_items
+          in
+          check "the first fragment carries the stale retraction"
+            (refs_op "db/retract");
+          check "the correction stays with the committed fragment"
+            (refs_op "db/add");
+          check "the independent tail is left for the next fragment"
+            (not
+               (List.exists
+                  (fun item ->
+                     match Wire.as_seq item with
+                     | _ :: _ :: a :: _ -> a = kw "block/title"
+                     | _ -> false)
+                  first_items));
+          let first_row = journal_uploaded_entry server 1 first in
+          check "the first committed fragment preserves the semantic backlink"
+            (has_target_ref server);
+          ack_journal client 0 1 [ first_row ];
+          check "the unuploaded tail keeps the logical edit pending"
+            (List.map (fun (row : Sync_client_op.pending_tx_row) -> row.tx_id)
+               (Sync_apply.pending_tx_rows test_repo ())
+             = [ tx_id ]);
+          let rec drain t i =
+            if Sync_apply.pending_tx_rows test_repo () <> [] then begin
+              check "fragmented refs upload settles within four requests" (i < 4);
+              await_unit (Sync_apply.flush_pending test_repo client);
+              let entry = payload_tx_entry (List.nth !sent i) in
+              ack_journal client t (t + 1)
+                [ journal_uploaded_entry server (t + 1) entry ];
+              drain (t + 1) (i + 1)
+            end
+          in
+          drain 1 1;
+          check "the logical edit settles after its tail"
+            (Sync_apply.pending_tx_rows test_repo () = []);
+          check "the server keeps the reconciled backlink"
+            (has_target_ref server);
+          check "the display projection keeps the reconciled backlink"
+            (has_target_ref display);
+          let final_title conn =
+            Option.bind (ent_by_block_uuid (Conn.db conn) owner_uuid)
+              (fun e -> Ldb.string_value e "block/title")
+          in
+          List.iter
+            (fun (name, conn) ->
+               check (name ^ " keeps the independent tail title")
+                 (final_title conn = Some "A title without the link"))
+            [ "server", server; "confirmed", confirmed; "display", display ]))
+
 let test_own_fragment_does_not_conflict_with_newer_edit () =
   with_remote_upload (fun display _confirmed server client sent _p first second _c3 ->
       let title uuid value =
@@ -20364,6 +20500,10 @@ let () =
             (test_reopen_after_lost_fragment_ack ~paged:true Committed_then_edited)
         ; Alcotest.test_case "own-fragment-does-not-conflict-with-newer-edit" `Quick
             test_own_fragment_does_not_conflict_with_newer_edit
+        ; Alcotest.test_case "partial-entry-waits-for-fresh-request" `Quick
+            test_partial_entry_waits_for_fresh_request
+        ; Alcotest.test_case "fragmented-refs-reconciliation-keeps-correction" `Quick
+            test_fragmented_refs_reconciliation_keeps_correction
         ; Alcotest.test_case "stale-upload-retries-after-pull" `Quick
             test_stale_upload_retries_after_pull
         ; Alcotest.test_case "pull-does-not-forget-active-upload" `Quick

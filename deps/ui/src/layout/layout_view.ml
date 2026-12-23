@@ -729,7 +729,8 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
                        ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id)
                        [ icon ~key:"wxi" ~name:(`app "x") ~point_size:13
                            ~foreground:"hsl(var(--muted-foreground))" [] ]) ])) ])
-    |> Tab_reorder.motion (Signal.constant context.Lui_ui.ui_scheduler index) gestures.preview)
+    |> Tab_reorder.motion ~animate_idle_layout:false
+         (Signal.constant context.Lui_ui.ui_scheduler index) gestures.preview)
 
 let workspace_menu st layout dismiss =
   let row_height = 32 in
@@ -804,7 +805,7 @@ let main_tab_strip ms : t =
       (Signal.value st.Layout_state.layout) gestures.width) in
     let new_tab () =
       Ui_components.icon_button ~key:"ws-new" ~accessibility_identifier:"ws-new"
-        ~variant:`ghost ~size:`icon ~transition:"layout 300ms ease-in-out"
+        ~variant:`ghost ~size:`icon
         ~width:control_size ~height:control_size ~padding:2 ~corner_radius:4
         ~label:(t "ui/new-tab") ~icon:(`app "plus")
         ~on_press:(fun _ -> Layout_state.new_workspace st) []
