@@ -88,6 +88,7 @@ let tree_opts_of_value (v : value) : Export_file.tree_opts =
 let get_all_page_content (db : db) (options_v : value) :
     (string option * string) list =
   Export_file.get_all_page_content db ~ctx:(context_of_value options_v)
+  |> List.map (fun (title, content, _journal_day) -> (title, content))
 
 (* cljs string/trim-newline *)
 let trim_newline (s : string) : string =
@@ -340,15 +341,28 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
         ~format:(format_string format_v) ~options:options_v
 
 
+let journal_markdown_path (day : int) : string =
+  let year = day / 10000
+  and month = (day / 100) mod 100
+  and date = day mod 100 in
+  Printf.sprintf "journals/%04d_%02d_%02d.md" year month date
+
 (* cljs export-files-as-markdown over every page returned by
    get-all-page->content. The first pass renders each page tree; the
    second pass runs the same markdown export-helper pipeline as master,
-   including its final newline/canonical formatting. *)
+   including its final newline/canonical formatting. Journals use the
+   file-graph journals/yyyy_MM_dd.md convention so the exported archive
+   carries the journal identity that Markdown content itself cannot
+   represent. *)
 let export_all_markdown_files (db : db) (options_v : value) :
     (string * string) list =
-  get_all_page_content db options_v
-  |> List.map (fun (title, content) ->
-      let title = Option.value ~default:"" title in
-      ( title ^ ".md"
+  Export_file.get_all_page_content db ~ctx:(context_of_value options_v)
+  |> List.map (fun (title, content, journal_day) ->
+      let path =
+        match journal_day with
+        | Some day -> journal_markdown_path day
+        | None -> Option.value ~default:"" title ^ ".md"
+      in
+      ( path
       , Export_text_impl.export_helper ~content
           ~format:"markdown" ~options:Nil ))

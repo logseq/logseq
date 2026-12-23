@@ -2285,6 +2285,84 @@ let test_import_file_graph_imports_documents () =
      | None -> false)
 
 
+(* Whole-graph Markdown export must preserve journal identity in the file
+   path: the exported Markdown content has no journal marker, while the
+   Notes-folder importer uses the file-graph journals/yyyy_MM_dd.md
+   convention to distinguish journals from ordinary date-named pages. *)
+let test_markdown_export_import_journal_roundtrip () =
+  let file path content =
+    Wire.Map
+      [ kw "path", Wire.String path; kw "file/content", Wire.String content ]
+  in
+  let import_files repo conn files =
+    Worker_state.set_datascript_conn repo conn;
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  let source_files =
+    Wire.Array
+      [ import_config_file
+      ; file "journals/2026_12_23.md" "- roundtrip journal block"
+      ; file "pages/Roundtrip Note.md" "- ordinary note" ]
+  in
+  let source_result = import_files source_repo source_conn source_files in
+  check "source import completed"
+    (wire_str "status" source_result = Some "completed"
+     || wire_field "status" source_result = Some (Wire.Keyword "completed"));
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files =
+    wire_array_items exported
+    |> List.filter_map (function
+      | Wire.Array [ Wire.String path; Wire.String content ]
+      | Wire.List [ Wire.String path; Wire.String content ] ->
+          if String.trim content = "" then None else Some (path, content)
+      | _ -> None)
+  in
+  check "Markdown export uses the journal file-graph path"
+    (List.exists
+       (fun (path, _) -> path = "journals/2026_12_23.md")
+       exported_files);
+  check "Markdown export does not use the ambiguous journal title path"
+    (not
+       (List.exists
+          (fun (path, _) -> path = "Dec 23rd, 2026.md")
+          exported_files));
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_files =
+    Wire.Array
+      (import_config_file
+       :: List.map (fun (path, content) -> file path content) exported_files)
+  in
+  let target_result = import_files target_repo target_conn target_files in
+  check "roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let journal = Ldb.get_journal_page_by_day target_db 20261223 in
+  check "roundtrip import creates the journal" (journal <> None);
+  let journal_title_datoms =
+    List.of_seq
+      (Datascript.datoms target_db Avet ~a:"block/title"
+         ~v:(String "Dec 23rd, 2026") ())
+  in
+  check "roundtrip import has one visible journal-titled entity"
+    (List.length journal_title_datoms = 1);
+  check "the visible journal-titled entity is the journal"
+    (match journal, journal_title_datoms with
+     | Some journal, [ d ] -> d.e = journal.id
+     | _ -> false);
+  check "imported journal content belongs to the journal"
+    (match journal, find_block_by_content target_db "roundtrip journal block" with
+     | Some journal, Some block ->
+         (match Ldb.ref_ent block "block/page" with
+          | Some page -> page.id = journal.id
+          | None -> false)
+     | _ -> false)
+
 let test_import_file_graph_strips_utf8_bom () =
   let repo = fresh_repo () in
   let conn = create_pipeline_conn () in
@@ -5405,6 +5483,8 @@ let cases =
       test_get_all_properties_entity_context
   ; Alcotest.test_case "import-file-graph-imports-documents-test" `Quick
       test_import_file_graph_imports_documents
+  ; Alcotest.test_case "markdown-export-import-journal-roundtrip" `Quick
+      test_markdown_export_import_journal_roundtrip
   ; Alcotest.test_case "import-file-graph-strips-utf8-bom" `Quick
       test_import_file_graph_strips_utf8_bom
   ; Alcotest.test_case "import-file-graph-bom-properties-do-not-abort" `Quick
