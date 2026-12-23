@@ -566,6 +566,63 @@ let test_ac_template st (s : ('m, 'a) S.t) =
   check "Enter on empty template search closes" (ac_of st = None);
   clear_editing ()
 
+(* Stored DB titles encode references as UUIDs. The picker label must use
+   readable reference text while retaining the template UUID as the row identity. *)
+let test_ac_template_display_title st (s : ('m, 'a) S.t) ~finish =
+  stage_main_session [ block "b1" "" ];
+  set_editing "b1" "";
+  let template_uuid = "00000000-0000-0000-0000-0000000000a1"
+  and tag_uuid = "00000000-0000-0000-0000-0000000000a2"
+  and page_uuid = "00000000-0000-0000-0000-0000000000a3"
+  and missing_uuid = "00000000-0000-0000-0000-0000000000a4" in
+  let raw_title =
+    "fixture template root #[[" ^ tag_uuid ^ "]] [[" ^ page_uuid ^ "]]"
+    ^ " [[" ^ missing_uuid ^ "]]"
+  in
+  let previous_worker = !Runtime.worker in
+  Runtime.worker := Some { (Option.get previous_worker) with Worker_client.invoke_fn =
+    (fun name args ->
+      match name, args with
+      | "thread-api/q", [_; W.Array [W.String query]]
+        when Str_util.index_of query ":logseq.class/Template" <> None ->
+          Js.Promise.resolve
+            (W.Array
+               [ W.Array [ W.Uuid template_uuid; W.String raw_title ] ])
+      | "thread-api/pull",
+        [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid uuid]]
+        when uuid = tag_uuid || uuid = page_uuid ->
+          let title = if uuid = tag_uuid then "AlphaTag" else "AlphaPage" in
+          Js.Promise.resolve
+            (W.Map
+               [ W.kw "block/title", W.String title
+               ; W.kw "block/name", W.String (String.lowercase_ascii title)
+               ; W.kw "block/uuid", W.Uuid uuid ])
+      | _ -> (Option.get previous_worker).Worker_client.invoke_fn name args) };
+  P.open_ac ~query:"Alpha" st P.Template_search;
+  S.flush s;
+  after 30 (fun () ->
+    (match ac_of st with
+     | Some ac -> (
+         match ac.P.items with
+         | [ item ] ->
+             eqs "template picker resolves reference UUIDs to readable text"
+               ("fixture template root #AlphaTag [[AlphaPage]] [["
+                ^ missing_uuid ^ "]]")
+               item.P.ai_label;
+             check "template picker rows retain template UUID identity"
+               (item.P.ai_key = "tpl:" ^ template_uuid
+                && item.P.ai_act = P.Template_apply template_uuid)
+         | items ->
+             check
+               ("template picker produced one row (got "
+                ^ string_of_int (List.length items) ^ ")")
+               false)
+     | None -> check "template picker remains open while templates load" false);
+    Runtime.worker := previous_worker;
+    P.close_ac st;
+    clear_editing ();
+    finish ())
+
 (* cljs: "#" at a word boundary opens the tag search; "# " closes it *)
 let test_ac_tag st (s : ('m, 'a) S.t) =
   stage_main_session [ block "b1" "" ];
@@ -2598,6 +2655,7 @@ let run ~finish =
   (* G. sidebar *)
   test_sidebar_nav ();
   after 30 (fun () ->
+      test_ac_template_display_title st s ~finish:(fun () ->
       test_editor_tab ~finish:(fun () ->
       async_checks ();
       test_editor_escape ~finish:(fun () ->
@@ -2616,4 +2674,4 @@ let run ~finish =
       P.close_cm st;
       ignore (Lui_app.dispose s.S.app);
       restore snap;
-      finish ()))))))
+      finish ())))))))

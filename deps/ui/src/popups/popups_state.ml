@@ -1484,9 +1484,7 @@ let load_templates t =
                 [?b :block/uuid ?u] [?b :block/title ?ti]]"
            ])
     in
-    let rows = Wire.elems w in
-    if session = !(t.session) && graph = repo () then (
-    t.templates :=
+    let rows =
       List.filter_map
         (fun row ->
           match Wire.elems row with
@@ -1496,11 +1494,26 @@ let load_templates t =
               | Wire.String u, Some ti -> Some (u, ti)
               | _ -> None)
           | _ -> None)
-        rows;
-    (match (get t).ac with
-     | Some ({ kind = Template_search; _ } as ac) ->
-         set_ac t (Some (refresh_items t ac))
-     | _ -> ()));
+        (Wire.elems w)
+    in
+    (* Picker rows are plain labels, not inline-rich titles. Reuse the
+       edit-buffer conversion so stored UUID refs become readable names;
+       unresolved refs keep their stored text. *)
+    let* templates =
+      Js.Promise.all
+        (Array.of_list
+           (List.map
+              (fun (uuid, title) ->
+                let* label = Outliner_ops.title_for_edit title in
+                Js.Promise.resolve (uuid, label))
+              rows))
+    in
+    if session = !(t.session) && graph = repo () then (
+      t.templates := Array.to_list templates;
+      (match (get t).ac with
+       | Some ({ kind = Template_search; _ } as ac) ->
+           set_ac t (Some (refresh_items t ac))
+       | _ -> ()));
     Js.Promise.resolve ())
 ;;
 
