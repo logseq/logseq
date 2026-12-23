@@ -2116,8 +2116,13 @@ let asset_thumbnail ~size asset =
       [icon ~name:(`app name) ~point_size:40 [];
        text ~font_size:"0.75rem" ~value:(String.uppercase_ascii ext) []]
 
+let asset_title asset =
+  match String.trim (D.ref_title asset) with
+  | "" -> I18n.t "ui/untitled"
+  | title -> title
+
 let asset_tile ~size ~checked ~partial ~pick (id, asset) =
-  let title = D.ref_title asset in
+  let title = asset_title asset in
   let accent = "hsl(var(--primary))" in
   let marker = if partial then "square-minus" else if checked then "square-check" else "square" in
   Ui_components.button ~key:(string_of_int id) ~text:"" ~label:title ~tooltip:title
@@ -2250,7 +2255,7 @@ let asset_picker ~block_uuids ~ident ~many ~close ~refresh =
              let term = String.lowercase_ascii (String.trim query) in
              let items = if term = "" then items else
                List.filter (fun (_, asset) ->
-                 contains_substring (String.lowercase_ascii (D.ref_title asset)) term) items in
+                 contains_substring (String.lowercase_ascii (asset_title asset)) term) items in
              if items = [] then text ~value:(I18n.t "search/no-result") [] else
              let checked (id, _) = List.mem (key id) selected in
              let first, rest = List.partition checked items in
