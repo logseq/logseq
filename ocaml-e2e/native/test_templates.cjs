@@ -17,14 +17,20 @@ async function editor(fixture) {
   const waitText = text => waitFor(text, 5000, () => visible(text));
   const { repo, journals } = await waitFor('the initial journal', 15000, async () => {
     const snapshot = await state();
-    return snapshot.journals.length && snapshot;
+    return snapshot.journalsStatus === 'loaded' && snapshot.journals.length && snapshot;
   });
   const add = async parentBlockUuid => {
     const target = { parentBlockUuid };
     await waitFor('add block button', 5000, async () =>
       (await send('tree', { visible: true, target })).nodes.length > 0);
     await input('click', { target });
-    await waitFor('new block editor', 5000, async () => (await state()).editing?.text === '');
+    await waitFor('focused editor on the new block', 5000, async () => {
+      const { editing, journals, page } = await state();
+      const parent = page?.uuid === parentBlockUuid ? page : journals.find(j => j.uuid === parentBlockUuid);
+      if (editing?.text !== '' || !parent?.blocks.some(b => b.uuid === editing.uuid)) return false;
+      const { nodes } = await send('tree', { target: { kind: 'extension:logseq-editor' } });
+      return nodes.some(node => node.focused);
+    });
   };
   const tag = async name => {
     await type('#');
@@ -114,10 +120,20 @@ test('native empty template leaves the editor ready and explains how to add cont
 test('native tag templates keep independent ordered copies on each target', () => withHost(async fixture => {
   const { state, type, key, add, tag, template, invoke, op, journal } = await editor(fixture);
   const task = await invoke('q', ['[:find ?t . :where [?t :db/ident :logseq.class/Task]]']);
-  for (const [name, child] of [['Start', 'First action'], ['End', 'Last action']]) {
-    const source = await template(journal, name, child);
+  const sources = [
+    await template(journal, 'Start', 'First action'),
+    await template(journal, 'End', 'Last action'),
+  ];
+  for (const source of sources) {
     await op('set-block-property', source, kw('logseq.property/template-applied-to'), task);
   }
+  // Load the saved assignments before clicking into the journal. Direct worker
+  // writes can still be refreshing the previous editor when the call returns.
+  await fixture.restart();
+  const assigned = await invoke('q', [
+    '[:find (count ?t) . :where [?t :logseq.property/template-applied-to ?task] [?task :db/ident :logseq.class/Task]]',
+  ]);
+  assert.equal(assigned, sources.length);
   await add(journal);
   await type('Check ');
   await tag('Task');
