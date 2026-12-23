@@ -37,12 +37,9 @@ let source_ranges title =
       match Str_util.source_fence_at title i with
       | Some fence -> go fence.stop ((i, fence.stop) :: ranges)
       | None ->
-          if title.[i] = '`' then
-            match String.index_from_opt title (i + 1) '`' with
-            | Some close when close > i + 1 ->
-                go (close + 1) ((i, close + 1) :: ranges)
-            | _ -> go (i + 1) ranges
-          else go (i + 1) ranges
+          match String.index_from_opt title i '\n' with
+          | Some newline -> go (newline + 1) ranges
+          | None -> List.rev ranges
   in
   let fences = go 0 [] in
   (* A Markdown link owns its label and destination. In particular, issue

@@ -8808,9 +8808,16 @@ let source_blocks () =
   let refs, tags, hash = Title_refs.scan_title "```calc\n[[Page]] #tag\n```" in
   check "Markdown source contents are not saved as references"
     (refs = [] && tags = [] && hash = []);
-  let refs, tags, hash = Title_refs.scan_title "`[[Page]] #tag`" in
-  check "Inline code contents are not saved as references"
+  let refs, tags, hash =
+    Title_refs.scan_title "prose `\n```md\n[[Page]]\n```"
+  in
+  check "Unmatched prose backticks cannot expose fenced references"
     (refs = [] && tags = [] && hash = []);
+  let refs, tags, hash =
+    Title_refs.scan_title "[[Foo`bar]] then [[Page]] `code`"
+  in
+  check "Backticks inside page names cannot hide later references"
+    (refs = [ "Page"; "Foo`bar" ] && tags = [] && hash = []);
   let refs, tags, hash =
     Title_refs.scan_title "```inline` [[Page]] #tag\n```"
   in
@@ -8847,10 +8854,7 @@ let source_blocks () =
   in
   eqs "source fences do not rewrite code links"
     "[[page-uuid]]\n```calc\n[[Page]]\n```"
-    (Title_refs.rewrite_title "[[Page]]\n```calc\n[[Page]]\n```" resolved);
-  eqs "inline code does not rewrite code links"
-    "[[page-uuid]] `[[Page]]`"
-    (Title_refs.rewrite_title "[[Page]] `[[Page]]`" resolved)
+    (Title_refs.rewrite_title "[[Page]]\n```calc\n[[Page]]\n```" resolved)
 
 let dates () =
   for month = 1 to 12 do
