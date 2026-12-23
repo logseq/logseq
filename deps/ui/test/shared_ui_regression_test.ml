@@ -4876,7 +4876,7 @@ let run_views ~registry ~profile ~finish =
       let option = List.find (fun n ->
         if multiple_choices then
           n.M.kind = "checkbox" && M.string_prop n "accessibility-label" = Some title
-        else n.M.kind = "list-item" && M.string_prop n "text" = Some title) (nodes selector) in
+        else n.M.kind = "list-item" && button_label n = Some title) (nodes selector) in
       let highlight_row =
         if multiple_choices then begin
           let parent n = Hashtbl.find selector.S.tree.M.nodes (Option.get n.M.parent) in
