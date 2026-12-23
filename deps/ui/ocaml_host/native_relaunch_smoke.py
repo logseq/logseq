@@ -32,7 +32,7 @@ def check_relaunch(source, root, managed=False):
     state.mkdir(mode=0o700, parents=True)
     for folder in ("graphs", "root"):
         (root / folder).mkdir(mode=0o700)
-    env = dict(LOGSEQ_UI_STATE_DIR=str(root / "state"), LOGSEQ_GRAPHS_DIR=str(root / "graphs"),
+    env = dict(HOME=str(root), LOGSEQ_UI_STATE_DIR=str(root / "state"), LOGSEQ_GRAPHS_DIR=str(root / "graphs"),
                LOGSEQ_ROOT_DIR=str(root / "root"), LOGSEQ_NO_LOGIN_DAEMON="1")
     if managed:
         env = dict(HOME=str(root), LOGSEQ_NO_LOGIN_DAEMON="1")

@@ -211,6 +211,8 @@ let start ~supported =
            || stat.st_perm land 0o777 <> 0o700 then
           failwith ("Expected an owned mode-0700 test directory: " ^ path) in
       check_private dir;
+      if Sys.getenv_opt "HOME" <> Some dir then
+        failwith ("HOME must point to " ^ dir ^ " in test mode");
       List.iter (fun (variable, leaf) ->
         let path = Filename.concat dir leaf in
         if Sys.getenv_opt variable <> Some path then
