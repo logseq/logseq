@@ -4765,6 +4765,54 @@ let test_native_drag_embed_top_journal_day_boundary (h : host) =
   h.restore saved;
   Js.Promise.resolve ()
 
+let test_native_drag_embed_top_journal_copy_does_not_shadow_host (h : host) =
+  let* () = settle h 40 in
+  let saved = h.snapshot () in
+  let day uuid date blocks =
+    {(Test_check.page blocks) with Model.page_uuid = Some uuid; page_journal_day = Some date} in
+  let embedded_target = Test_check.block "journal-copy-target" "embedded target" in
+  let real_host = {(Test_check.block "journal-copy-host" "") with
+    Model.block_link = Some 1; block_embed_children = [embedded_target]} in
+  let shadow_copy = {real_host with
+    Model.block_original = Some ("journal-shadow-embed", "main")} in
+  let shadow_embed = {(Test_check.block "journal-shadow-embed" "") with
+    Model.block_link = Some 2; block_embed_children = [shadow_copy]} in
+  let displayed = S.rendered_block ~scope:"main" real_host in
+  let embedded_scope = Outliner_projection.embedded_scope ~scope:"main" real_host in
+  let first = day "journal-copy-day-one" 20261005 [shadow_embed] in
+  let second = day "journal-copy-day-two" 20261004
+      [ Test_check.block "journal-copy-previous" "previous"; real_host;
+        Test_check.block "journal-copy-source" "source" ] in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded [first; second]);
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let unregister = S.register_block_source ~scope:embedded_scope ~kind:S.Outliner
+      (fun () -> [displayed]) in
+  install_worker ~repo:h.repo h;
+  ops := [];
+  A.select_single_in ~scope:"main" "journal-copy-source";
+  Editor_keys.arm_drag (native_drag_event ~scope:"main" ~uuid:"journal-copy-source"
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
+  let move = native_drag_event ~scope:embedded_scope ~uuid:"journal-copy-target"
+      ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:20. ~y:6. in
+  Editor_keys.on_native_pointermove move;
+  check "an embedded copy in an earlier journal does not shadow the real host root"
+    (match S.drag () with
+     | Some { S.target = Some (owner, Block_drag.Sibling); _ } ->
+         owner.S.scope = "main" && owner.S.uuid = "journal-copy-previous"
+     | _ -> false);
+  Editor_keys.on_native_pointerup { move with Ui_services.buttons = 0 };
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "journal copy precedence release inserts after the real host's previous sibling"
+    (!ops = [ Ops.move_blocks [ "journal-copy-source" ] "journal-copy-previous" ~sibling:true ]);
+  unregister ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  h.restore saved;
+  Js.Promise.resolve ()
+
 let test_native_drag_embed_top_alt_targets_structural_host (h : host) =
   let* () = settle h 40 in
   let first_embed, _, _ =
@@ -5662,6 +5710,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_native_drag_embed_top_pending_release_uses_preview h in
   let* () = test_native_drag_embed_top_pending_ignores_other_row_preview h in
   let* () = test_native_drag_embed_top_journal_day_boundary h in
+  let* () = test_native_drag_embed_top_journal_copy_does_not_shadow_host h in
   let* () = test_native_drag_embed_top_alt_targets_structural_host h in
   let* () = test_drag_selection_state h in
   let* () = test_drop_top_owner h in

@@ -83,28 +83,56 @@ let structural_owner ~scope (block : Model.block) =
 (* Journal roots are concatenated for display, but a day boundary is still
    a structural boundary. Look up root siblings inside their owning day so
    the last block of the previous day is never treated as the preceding
-   sibling of the first block of the next day. *)
+   sibling of the first block of the next day. Embedded projections are not
+   structural occurrences: their roots carry block_original, and their trees
+   are stored in block_embed_children rather than in the host block's real
+   children. Never let either projection shadow the original occurrence. *)
 let structural_siblings_in_scope ~scope uuid =
-  let rec root_index index = function
+  let structural blocks =
+    List.filter (fun (block : Model.block) -> block.Model.block_original = None) blocks in
+  let children_of (block : Model.block) =
+    let children = structural block.Model.block_children in
+    match block.Model.block_cover with
+    | Some cover ->
+        List.filter (fun (child : Model.block) -> child.Model.block_uuid <> Some cover) children
+    | None -> children in
+  let rec sibling_index index = function
     | [] -> None
     | block :: _ when Model.block_has_uuid uuid block -> Some index
-    | _ :: rest -> root_index (index + 1) rest in
-  let in_page page =
-    let roots = page.Model.page_blocks in
-    let found =
-      match root_index 0 roots with
-      | Some index -> Some (None, index)
-      | None -> S.find_parent_in roots uuid in
-    match found with
-    | Some (parent, index) ->
-        let siblings = match parent with
-          | Some block -> S.children_of block
-          | None -> roots in
-        Some (siblings, index)
-    | None -> None in
+    | _ :: rest -> sibling_index (index + 1) rest in
+  let rec find_nested blocks =
+    match blocks with
+    | [] -> None
+    | block :: rest -> (
+        let children = children_of block in
+        match sibling_index 0 children with
+        | Some index -> Some (children, index)
+        | None -> (
+            match find_nested children with
+            | Some _ as found -> found
+            | None -> find_nested rest)) in
+  let find_in_page page =
+    let roots = structural page.Model.page_blocks in
+    find_nested roots in
+  let rec find_journal_root = function
+    | [] -> None
+    | page :: rest ->
+        let roots = structural page.Model.page_blocks in
+        (match sibling_index 0 roots with
+         | Some index -> Some (roots, index)
+         | None -> find_journal_root rest) in
   match S.journals_in_scope scope with
-  | Some journals -> List.find_map in_page journals
-  | None -> S.find_siblings_in_scope ~scope uuid
+  | Some journals -> (
+      (* A real journal root outranks every nested projection in preceding
+         days, but its siblings remain scoped to its own day. *)
+      match find_journal_root journals with
+      | Some _ as found -> found
+      | None -> List.find_map find_in_page journals)
+  | None ->
+      let roots = structural (S.blocks_in_scope scope) in
+      (match sibling_index 0 roots with
+       | Some index -> Some (roots, index)
+       | None -> find_nested roots)
 
 (* An embedded root is projected as the first row of its embedded scope.
    Its top edge represents the position before the embed host in the host
