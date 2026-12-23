@@ -2558,6 +2558,201 @@ let test_markdown_export_import_encoded_page_filenames () =
   check "slash block belongs to the slash/name namespace page"
     (block_in_page "slash ordinary block" "slash/name")
 
+(* 79 UTF-8 Japanese characters (237 bytes) + "ab" + six percent signs:
+   245 raw stem bytes, so the unescaped component including .md fits the
+   255-byte filesystem budget at 249 bytes, but percent-escaping the six
+   structural % characters inflates the encoded component to 261 bytes. *)
+let long_percent_title =
+  let buf = Buffer.create 256 in
+  for _ = 1 to 79 do
+    Buffer.add_string buf "日"
+  done;
+  Buffer.add_string buf "ab";
+  Buffer.add_string buf (String.make 6 '%');
+  Buffer.contents buf
+
+let markdown_page_component_lengths exported_files =
+  List.filter_map
+    (fun (path, _) ->
+      let prefix = "pages/" in
+      if Common_util.str_starts_with path prefix then
+        Some (String.length path - String.length prefix)
+      else None)
+    exported_files
+
+let title_datom_count db title =
+  List.length
+    (List.of_seq
+       (Datascript.datoms db Avet ~a:"block/title" ~v:(String title) ()))
+
+let block_titles_containing db needle =
+  List.of_seq (Datascript.datoms db Avet ~a:"block/title" ())
+  |> List.filter (fun (d : Datascript.datom) ->
+         match d.v with
+         | String s -> Common_util.str_includes s needle
+         | _ -> false)
+
+(* Regression: a long non-ASCII title whose structural escapes push the
+   encoded archive component past the 255-byte filesystem budget must still
+   round-trip. The exporter bounds the filename with a deterministic digest
+   stem and carries the full title in the file-head title property that the
+   legacy importer already prefers over the filename. *)
+let test_markdown_export_import_long_title_byte_budget () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let page_uuid = "eeeeeeee-0000-4000-8000-000000000301" in
+  let block_uuid = "eeeeeeee-0000-4000-8000-000000000311" in
+  transact_maps source_conn
+    [ [ "block/uuid", Uuid page_uuid
+      ; "block/title", Str long_percent_title
+      ; "block/name", Str long_percent_title
+      ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+      ; "block/created-at", Int64 1
+      ; "block/updated-at", Int64 1 ]
+    ; [ "block/uuid", Uuid block_uuid
+      ; "block/title", Str "long title ordinary block"
+      ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+      ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+      ; "block/order", Str "a0"
+      ; "block/created-at", Int64 1
+      ; "block/updated-at", Int64 1 ] ];
+  check "fixture title fits the byte budget before escaping"
+    (String.length long_percent_title + String.length ".md" <= 255);
+  check "fixture escaping would exceed the byte budget"
+    (String.length long_percent_title + (2 * 6) + String.length ".md" > 255);
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let component_lengths = markdown_page_component_lengths exported_files in
+  check "long-title export emits a pages/ file" (component_lengths <> []);
+  List.iter
+    (fun len ->
+      check "archive filename component stays within the 255-byte budget"
+        (len <= 255))
+    component_lengths;
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "long-title roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  check "long-title roundtrip keeps exactly one visibly titled entity"
+    (title_datom_count target_db long_percent_title = 1);
+  check "long-title roundtrip block belongs to the original page"
+    (match
+       Ldb.get_page target_db (String long_percent_title),
+       page_id_of_block_content target_db "long title ordinary block"
+     with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false);
+  check "long-title roundtrip adds no visible title:: block noise"
+    (block_titles_containing target_db "title::" = []);
+  let blocks_in_page =
+    match Ldb.get_page target_db (String long_percent_title) with
+    | Some page ->
+      Datascript.q_string target_db
+        ~inputs:
+          [ Arg_scalar (Result_value (Int64 (Int64.of_int page.id))) ]
+        "[:find [?b ...] :in $ ?page-id :where [?b :block/page ?page-id]]"
+    | None -> []
+  in
+  check "long-title roundtrip creates only the original content block"
+    (List.length blocks_in_page = 1)
+
+(* Two long titles that share their whole visible truncated prefix must
+   still produce distinct archive filenames: the deterministic digest of
+   the full title disambiguates stems that truncation alone cannot. *)
+let test_markdown_export_import_long_title_prefix_collision () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let shared =
+    let buf = Buffer.create 256 in
+    for _ = 1 to 80 do
+      Buffer.add_string buf "日"
+    done;
+    Buffer.contents buf
+  in
+  let title_a = shared ^ "aaaaaa" ^ String.make 2 '%' in
+  let title_b = shared ^ "bbbbbb" ^ String.make 2 '%' in
+  let page uuid title =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/name", Str title
+    ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let block uuid page_uuid content =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str content
+    ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/order", Str "a0"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let uuid_a = "eeeeeeee-0000-4000-8000-000000000401" in
+  let uuid_b = "eeeeeeee-0000-4000-8000-000000000402" in
+  transact_maps source_conn
+    [ page uuid_a title_a
+    ; page uuid_b title_b
+    ; block "eeeeeeee-0000-4000-8000-000000000411" uuid_a
+        "shared prefix block alpha"
+    ; block "eeeeeeee-0000-4000-8000-000000000412" uuid_b
+        "shared prefix block omega" ];
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let page_paths =
+    List.filter_map
+      (fun (path, _) ->
+        if Common_util.str_starts_with path "pages/" then Some path else None)
+      exported_files
+  in
+  check "long-titled export emits two distinct page files"
+    (List.length page_paths = 2
+     && (match page_paths with
+        | [ a; b ] -> a <> b
+        | _ -> false));
+  List.iter
+    (fun path ->
+      check "shared-prefix filename stays within the byte budget"
+        (String.length path - String.length "pages/" <= 255))
+    page_paths;
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "shared-prefix roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  check "shared-prefix roundtrip keeps both full titles"
+    (title_datom_count target_db title_a = 1
+     && title_datom_count target_db title_b = 1);
+  check "shared-prefix alpha block belongs to title a page"
+    (match
+       Ldb.get_page target_db (String title_a),
+       page_id_of_block_content target_db "shared prefix block alpha"
+     with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false);
+  check "shared-prefix omega block belongs to title b page"
+    (match
+       Ldb.get_page target_db (String title_b),
+       page_id_of_block_content target_db "shared prefix block omega"
+     with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false)
+
 (* An ordinary page may intentionally have the same visible title as a
    journal in a DB graph. The Markdown archive keeps those two files in
    separate file-graph locations, and importing the ordinary file must own
@@ -5843,6 +6038,10 @@ let cases =
       test_markdown_export_import_contents_prefix_collision
   ; Alcotest.test_case "markdown-export-import-encoded-page-filenames" `Quick
       test_markdown_export_import_encoded_page_filenames
+  ; Alcotest.test_case "markdown-export-import-long-title-byte-budget" `Quick
+      test_markdown_export_import_long_title_byte_budget
+  ; Alcotest.test_case "markdown-export-import-long-title-prefix-collision" `Quick
+      test_markdown_export_import_long_title_prefix_collision
   ; Alcotest.test_case "markdown-export-import-journal-page-collision" `Quick
       test_markdown_export_import_journal_page_collision
   ; Alcotest.test_case "markdown-export-import-custom-journal-title-roundtrip" `Quick
