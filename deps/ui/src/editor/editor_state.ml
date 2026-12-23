@@ -575,7 +575,11 @@ let block_source scope =
 let rec selection_owner_scope scope =
   match block_source scope with
   | Some source -> (match source.source_blocks () with
-      | {Model.block_original = Some (_, owner); _} :: _ -> selection_owner_scope owner
+      | {Model.block_original = Some (_, owner); _} :: _ ->
+          (* Static list rows project their root embed in the same scope that
+             owns the host row. That self-reference is the fixed point, not a
+             recursive owner chain. *)
+          if owner = scope then scope else selection_owner_scope owner
       | _ -> scope)
   | None -> scope
 

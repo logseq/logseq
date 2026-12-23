@@ -331,7 +331,8 @@ let watch_entity inst uuid = Hashtbl.replace inst.watch_entities uuid ()
 let watch_entities_hit inst affected =
   List.exists
     (function
-      | W.Array [ W.Keyword "entity"; W.Uuid uuid ] ->
+      | W.Array [ W.Keyword tag; W.Uuid uuid ]
+        when tag = "entity" || tag = "children" ->
           Hashtbl.mem inst.watch_entities uuid
       | _ -> false)
     affected

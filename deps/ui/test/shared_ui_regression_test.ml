@@ -3910,6 +3910,20 @@ let run_views ~registry ~profile ~finish =
         check "hydrated embed targets and descendants are watched"
           (List.for_all (Hashtbl.mem inst.Views_state.watch_entities)
             ["embed-target";"nested-host";"nested-target";"cycle-target";"cycle-inner"]);
+        Views_state.set_catalog_watch inst [] false;
+        Views_state.set_resource_watch inst [] false;
+        check "hydrated embed parents invalidate on structural child changes"
+          (Views_state.resource_watch_hit inst
+            [Wire.Array [Wire.Keyword "children";Wire.Uuid "embed-target"]]);
+        let row_scope="linked-references-test:embed-host" in
+        let rendered_row=Editor_state.rendered_block_tree ~scope:row_scope host_model in
+        let remove_source=Editor_state.register_block_source ~scope:row_scope
+          ~kind:Editor_state.Outliner (fun () -> [rendered_row]) in
+        check "self-owned static embed scope resolves without recursion"
+          (Editor_state.selection_owner_scope row_scope=row_scope);
+        Editor_state.clear_collapse_scope ~descendants:true
+          ~scope:"linked-references-test" ();
+        remove_source ();
         ignore (Lui_app.dispose mounted.S.app);restore ();done_ ())
   in
   let filter_edit_check done_ =
