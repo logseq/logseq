@@ -41,7 +41,10 @@ let ready : bool ref = ref false
    tests can inject a fake client (cljs rebinds #js {:write ...}; res
    is abstract in the spec). *)
 type sse_sink =
-  { sink_id : int; write : string -> unit; close : unit -> unit }
+  { sink_id : int
+  ; native_graph : bool
+  ; write : string -> unit
+  ; close : unit -> unit }
 
 let sse_clients : sse_sink list ref = ref []
 let next_sse_sink_id = ref 0
@@ -206,7 +209,7 @@ let handle_event (type_ : string) (payload : string) : unit =
          Worker_log.error "sse-write-failed" [ ("source", "handle-event") ])
     !sse_clients
 
-let sse_handler (req : Http_server.req) (res : Http_server.res) : unit =
+let sse_handler ~native_graph (req : Http_server.req) (res : Http_server.res) : unit =
   Http_server.write_head res ~status:200
     ~headers:
       (response_headers
@@ -214,7 +217,7 @@ let sse_handler (req : Http_server.req) (res : Http_server.res) : unit =
          ; "Cache-Control", "no-cache"
          ; "Connection", "keep-alive" ]);
   let sink =
-    { sink_id = fresh_sse_sink_id (); write = Http_server.write res
+    { sink_id = fresh_sse_sink_id (); native_graph; write = Http_server.write res
     ; close = (fun () -> Http_server.res_end res) }
   in
   sse_clients := sink :: !sse_clients;
@@ -559,12 +562,20 @@ let handle_invoke (proxy : proxy) (bound_repo : string)
               E.pure ())))
     (fun error -> log_invoke_error res error None; E.pure ())
 
-let handle_shutdown (stop_fn : unit -> unit) (res : Http_server.res) : unit =
-  stopping := true;
-  ignore
-    (Timers.set_timeout 10 (fun () ->
-         stop_fn ()));
-  send_json res 200 (smap [ "ok", Wire.Bool true ])
+let handle_shutdown ~bound_repo (stop_fn : unit -> unit) (res : Http_server.res) : unit =
+  (* Electron retires workers with a different revision at startup. Only
+     an attached native graph should veto this, not an idle daemon. *)
+  if List.exists (fun sink -> sink.native_graph) !sse_clients then begin
+    send_json res 409
+      (smap [ "ok", Wire.Bool false; "error", Wire.String "Graph open in Logseq Native" ]);
+    handle_event "daemon-shutdown-blocked"
+      (Transit_codec.to_string
+         (Wire.Array [ Wire.Keyword "daemon-shutdown-blocked"; Wire.String bound_repo ]))
+  end else begin
+    stopping := true;
+    ignore (Timers.set_timeout 10 stop_fn);
+    send_json res 200 (smap [ "ok", Wire.Bool true ])
+  end
 
 let non_blank_env name =
   match Runtime_env.env name with
@@ -676,7 +687,10 @@ let handle_request (proxy : proxy) ~(bound_repo : string)
              ; "message", Wire.String "Graph runtime is closed" ] ]);
     E.pure ()
   end
-  else if request_path = "/v1/events" then (sse_handler req res; E.pure ())
+  else if request_path = "/v1/events" then begin
+    sse_handler ~native_graph:(Node_url.search_param parsed_url "client" = Some "native") req res;
+    E.pure ()
+  end
   else if request_path = "/v1/import-db-binary" then
     if http_method = "POST" then
       handle_import_db_binary proxy bound_repo parsed_url req res
@@ -686,7 +700,7 @@ let handle_request (proxy : proxy) ~(bound_repo : string)
       handle_invoke proxy bound_repo parsed_url req res
     else (send_text res 405 "method-not-allowed"; E.pure ())
   else if url = "/v1/shutdown" then
-    if http_method = "POST" then (handle_shutdown stop_fn res; E.pure ())
+    if http_method = "POST" then (handle_shutdown ~bound_repo stop_fn res; E.pure ())
     else (send_text res 405 "method-not-allowed"; E.pure ())
   else (send_text res 404 "not-found"; E.pure ())
 

@@ -19,7 +19,7 @@
      server-list, hit /healthz, invoke on the advertised port).
    - `repo-error` tests pass method names as strings (cljs also
      exercised keyword args, which OCaml does not model).
-   - `*sse-clients` entries are {sink_id; write; close} sinks rather
+   - `*sse-clients` entries are {sink_id; native_graph; write; close} sinks rather
      than raw http response objects (cljs used #js {:write}).
    - cljs bound `style/*color-enabled?*`; the OCaml seam is
      `Cli_style.color_enabled_override`.
@@ -950,6 +950,7 @@ let () =
       let writes = ref [] in
       Db_worker_node.sse_clients :=
         [ { Db_worker_node.sink_id = -1
+          ; native_graph = false
           ; write = (fun m -> writes := !writes @ [ m ])
           ; close = (fun () -> ()) } ];
       Db_worker_node.handle_event "sync-db-changes"
@@ -972,6 +973,7 @@ let () =
       let writes = ref [] in
       Db_worker_node.sse_clients :=
         [ { Db_worker_node.sink_id = -1
+          ; native_graph = false
           ; write = (fun m -> writes := !writes @ [ m ])
           ; close = (fun () -> ()) } ];
       Db_worker_node.handle_event "db-worker/ui-request"

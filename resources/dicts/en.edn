@@ -801,6 +801,7 @@
  :graph/create-error "Create graph failed."
  :graph/create-new "Create a new graph"
  :graph/creating "Creating graph"
+ :graph/db-worker-in-use-warning "This graph is open in Logseq Native. Quit Logseq Native before opening it in another version of Logseq."
  :graph/db-worker-recovery-failed-error "Unable to reconnect to the database worker for graph \"{1}\". Please try again or reopen the graph."
  :graph/delete-local-action "Delete local graph"
  :graph/delete-local-confirm-desc "Are you sure you want to permanently delete the graph \"{1}\" from Logseq?"

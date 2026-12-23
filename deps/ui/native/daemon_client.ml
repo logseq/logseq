@@ -1231,8 +1231,8 @@ let post_ordered_invoke t base_url name args =
 
 (* SSE: lines "data: {json}"; payload is a transit string carrying
    [<kw> ...]. *)
-let sse_thread ~host ~port ~state ~on_ready ~emit =
-  http_get_stream ~host ~port ~path:"/v1/events" ~state ~on_ready
+let sse_thread ~host ~port ~path ~state ~on_ready ~emit =
+  http_get_stream ~host ~port ~path ~state ~on_ready
     ~on_line:(fun line ->
       let line = String.trim line in
       if String.length line > 5 && String.sub line 0 5 = "data:" then
@@ -1265,12 +1265,13 @@ let sse_thread ~host ~port ~state ~on_ready ~emit =
              | None -> ())
          | None -> ()))
 
-let subscribe_events ?(on_loss = fun _ -> ()) base_url ~emit =
+let subscribe_events ?(on_loss = fun _ -> ()) ~active_graph base_url ~emit =
   let host, port = host_port base_url in
+  let path = if active_graph then "/v1/events?client=native" else "/v1/events" in
   let state = { stopped = Atomic.make false; mutex = Mutex.create (); socket = None } in
   let ready, resolve, reject = Js.Promise.pending () in
   ignore (Thread.create (fun () ->
-      try sse_thread ~host ~port ~state ~emit
+      try sse_thread ~host ~port ~path ~state ~emit
           ~on_ready:(fun () -> Host.enqueue (fun () -> resolve ()))
       with error ->
         if not (Atomic.get state.stopped) then begin
@@ -1337,7 +1338,7 @@ let rec attach (t : transport) (repo : string) (base_url : string) : unit =
   t.repo <- repo;
   boot_mark ("sse attach " ^ repo);
   let state, ready =
-    subscribe_events base_url ~emit:(fun kind payload -> t.sink kind payload)
+    subscribe_events ~active_graph:true base_url ~emit:(fun kind payload -> t.sink kind payload)
       ~on_loss:(reconnect t repo)
   in
   t.sse <- Some state;
@@ -1554,7 +1555,7 @@ let download_remote_graph t repo uuid e2ee app_state config schema =
            t.sink kind payload
        | _ -> ()
      in
-     let state, ready = subscribe_events base ~emit in
+     let state, ready = subscribe_events ~active_graph:false base ~emit in
      events := Some state;
      let* () = ready in
      (* Apply and renew the login on the daemon that will fetch the snapshot. *)
