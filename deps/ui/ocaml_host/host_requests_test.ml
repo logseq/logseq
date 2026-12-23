@@ -16509,6 +16509,12 @@ let () = with_test_entry (fun () ->
       let content = List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier"
         = Some ("block-content-" ^ uuid)) nodes in
       let target = Native_embed.ext_snapshot (Lui_app.runtime app) content in
+      let prior = Editor_state.editing () in
+      Editor_keys.on_click (Ui_dom_native.ev_of (Js.Json.JObject
+        ["target",target; "shiftKey",Js.Json.JBoolean true]));
+      settle ();
+      expect "Shift-clicking property text must leave editing to the sidebar gesture"
+        (Editor_state.editing () == prior);
       Editor_keys.on_click (Ui_dom_native.ev_of (Js.Json.JObject ["target",target]));
       settle ();
       expect ("Page Text property must edit inline: " ^ uuid) (editing uuid title)) values;
