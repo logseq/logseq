@@ -1246,7 +1246,8 @@ let bidi_groups context st =
           column ~key:uuid
             [ Ui_components.button ~variant:`ghost ~label:title ~text:"" ~height:30
                 ~padding:0 ~gap:6 ~on_press:(fun () -> Signal.set selected (Some uuid))
-                ~data_attrs:["data-entity-count", string_of_int (List.length entities)]
+                ~data_attrs:["aria-pressed", string_of_bool (uuid = active);
+                             "data-entity-count", string_of_int (List.length entities)]
                 (icon @ [text ~value:title ~font_size:"1rem" []])
             ; box ~height:2 ~background:(if uuid = active then "var(--ls-link-text-color)" else "transparent") [] ]
         in
