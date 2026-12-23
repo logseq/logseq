@@ -771,7 +771,7 @@ let () = Native_embed.with_entry_lock (fun () ->
       check "An unsupported external scheme stays inert" (!opened = []);
       click ".md" W.Input.Right;
       check "Secondary click leaves file attachments closed" (!opened = []);
-      click ".md" W.Input.Left;
+      click "notes.md" W.Input.Left;
       check "A file block opens its external URL exactly once" (!opened = [remote]);
       click ".json" W.Input.Left;
       check "A missing gallery attachment requests a download before it can open"
