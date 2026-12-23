@@ -578,6 +578,8 @@ let test_ac_template_display_title st (s : ('m, 'a) S.t) ~finish =
   let raw_title =
     "fixture template root #[[" ^ tag_uuid ^ "]] [[" ^ page_uuid ^ "]]"
     ^ " [[" ^ missing_uuid ^ "]]"
+    ^ "\n```md\nliteral [[" ^ page_uuid ^ "]]\n```"
+    ^ "\n`inline [[" ^ page_uuid ^ "]]`"
   in
   let previous_worker = !Runtime.worker in
   Runtime.worker := Some { (Option.get previous_worker) with Worker_client.invoke_fn =
@@ -607,11 +609,21 @@ let test_ac_template_display_title st (s : ('m, 'a) S.t) ~finish =
          | [ item ] ->
              eqs "template picker resolves reference UUIDs to readable text"
                ("fixture template root #AlphaTag [[AlphaPage]] [["
-                ^ missing_uuid ^ "]]")
+                ^ missing_uuid ^ "]]"
+                ^ "\n```md\nliteral [[" ^ page_uuid ^ "]]\n```"
+                ^ "\n`inline [[" ^ page_uuid ^ "]]`")
                item.P.ai_label;
              check "template picker rows retain template UUID identity"
                (item.P.ai_key = "tpl:" ^ template_uuid
-                && item.P.ai_act = P.Template_apply template_uuid)
+                && item.P.ai_act = P.Template_apply template_uuid);
+             P.ac_update st ac page_uuid;
+             (match ac_of st with
+              | Some ac' ->
+                  check "literal UUID text remains searchable in templates"
+                    (List.exists
+                       (fun row -> row.P.ai_key = "tpl:" ^ template_uuid)
+                       ac'.P.items)
+              | None -> check "template picker remains open for UUID search" false)
          | items ->
              check
                ("template picker produced one row (got "

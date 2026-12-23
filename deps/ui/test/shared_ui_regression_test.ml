@@ -8808,6 +8808,9 @@ let source_blocks () =
   let refs, tags, hash = Title_refs.scan_title "```calc\n[[Page]] #tag\n```" in
   check "Markdown source contents are not saved as references"
     (refs = [] && tags = [] && hash = []);
+  let refs, tags, hash = Title_refs.scan_title "`[[Page]] #tag`" in
+  check "Inline code contents are not saved as references"
+    (refs = [] && tags = [] && hash = []);
   let refs, tags, hash =
     Title_refs.scan_title "```inline` [[Page]] #tag\n```"
   in
@@ -8844,7 +8847,10 @@ let source_blocks () =
   in
   eqs "source fences do not rewrite code links"
     "[[page-uuid]]\n```calc\n[[Page]]\n```"
-    (Title_refs.rewrite_title "[[Page]]\n```calc\n[[Page]]\n```" resolved)
+    (Title_refs.rewrite_title "[[Page]]\n```calc\n[[Page]]\n```" resolved);
+  eqs "inline code does not rewrite code links"
+    "[[page-uuid]] `[[Page]]`"
+    (Title_refs.rewrite_title "[[Page]] `[[Page]]`" resolved)
 
 let dates () =
   for month = 1 to 12 do
