@@ -600,6 +600,21 @@ let test_selection_bar_arrows () =
         find_where (fun n -> n.M.kind = "popover" && has_tok n "selection-action-bar")
       in
       check "selection action bar is mounted after the first arrow" (toolbars () <> []);
+      let pointer_fields =
+        ["shiftKey", Js.Json.boolean false;
+         "metaKey", Js.Json.boolean false;
+         "ctrlKey", Js.Json.boolean false]
+      in
+      let outside_input = Web_dom.create_element "input" in
+      Stub_dom.fire_on outside_input "pointerdown" ~fields:pointer_fields;
+      check "ordinary outside input presses hide the selection action bar"
+        (not (E.read ()).E.action_bar);
+      Editor_actions.show_action_bar ();
+      let keep_trigger = Web_dom.create_element "button" in
+      Web_dom.el_set_attr keep_trigger "data-keep-selection" "true";
+      Stub_dom.fire_on keep_trigger "pointerdown" ~fields:pointer_fields;
+      check "selection-preserving triggers keep the action bar armed"
+        (E.read ()).E.action_bar;
       let original_bar = List.map (fun n -> n.M.id) (toolbars ()) in
       let refresh_page () =
         Option.iter (fun page -> send (Action.Page_loaded page)) (Runtime.model ()).Model.route_page

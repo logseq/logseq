@@ -806,10 +806,12 @@ let restore_focus_after_close st target selection =
             | None -> Ui_services.dom_focus_body ())) 0)) 0)
 
 let close_as_cancel st =
-  let target = (S.get st).S.restore_edit_at_open in
-  let selection = (S.get st).S.restore_selection_at_open in
-  S.close st;
-  restore_focus_after_close st target selection
+  if (S.get st).S.open_ then begin
+    let target = (S.get st).S.restore_edit_at_open in
+    let selection = (S.get st).S.restore_selection_at_open in
+    S.close st;
+    restore_focus_after_close st target selection
+  end
 
 let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
   let v = S.get st in
@@ -958,7 +960,7 @@ let handle_click st (ev : Svs.click_ev) =
   else (
     (* outside click closes: the (unstyled) LUI backdrop does not
        cover the page, so dismiss here too *)
-    if (S.get st).S.open_ && not ev.Svs.inside_modal then S.close st;
+    if (S.get st).S.open_ && not ev.Svs.inside_modal then close_as_cancel st;
     match ev.Svs.item_key with
     | Some key ->
         let v = S.get st in

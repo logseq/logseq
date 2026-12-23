@@ -8389,6 +8389,19 @@ let run_views ~registry ~profile ~finish =
       (!restored_selections = [selection]
        && not (Cmdk_state.get search_st).open_
        && Stub_dom.get_field document "activeElement" == body);
+    restored_selections := [];
+    open_search pages;
+    Cmdk_state.set search_st {(Cmdk_state.get search_st) with
+      restore_selection_at_open = Some selection};
+    let outside_click () = Cmdk_view.handle_click search_st
+      {search_button=false; inside_modal=false; mod_key=false; item_key=None; shift=false} in
+    outside_click ();
+    outside_click ();
+    drain ();
+    check "Palette outside dismissal restores its captured selection once"
+      (!restored_selections = [selection]
+       && not (Cmdk_state.get search_st).open_
+       && Stub_dom.get_field document "activeElement" == body);
     Cmdk_state.set search_st Cmdk_state.initial_view;
     open_search pages; escape ();
     run_timer (); run_timer ();
