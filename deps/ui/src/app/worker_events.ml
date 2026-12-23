@@ -88,6 +88,10 @@ let dispatch kind payload =
           Toast.show ?key:t.Model.toast_key ?duration:t.toast_duration ~kind:t.toast_kind
             t.toast_text
       | None -> ())
+  | "daemon-shutdown-blocked" ->
+      if payload = Wire.String (Runtime.repo ()) then
+        Toast.show ~key:kind ~duration:10000 ~kind:"warning"
+          (I18n.t "graph/db-worker-in-use-warning")
   | "daemon-stream-restored" ->
       if payload = Wire.String (Runtime.repo ()) then begin
         Subs.on_stream_restored ();
