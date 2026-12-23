@@ -335,9 +335,9 @@ let on_window_close ~scope commit =
       commit_route_draft := (fun () -> Js.Promise.resolve ()))
 
 (* Owners release block-attached popups after the live buffer is saved. *)
-let edit_exit_handlers : (string -> unit) list ref = ref []
+let edit_exit_handlers : (scope:string -> string -> unit) list ref = ref []
 let on_edit_exit f = edit_exit_handlers := f :: !edit_exit_handlers
-let notify_edit_exit uuid = List.iter (fun f -> f uuid) !edit_exit_handlers
+let notify_edit_exit ~scope uuid = List.iter (fun f -> f ~scope uuid) !edit_exit_handlers
 let caret_changed : (string -> unit) ref = ref (fun _ -> ())
 
 (* A caret-only input measures unchanged text before publication. The web

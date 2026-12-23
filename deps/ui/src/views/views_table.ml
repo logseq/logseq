@@ -782,7 +782,7 @@ let property_cell inst ~row_uuid ~blk (c : V.column) p value =
   in
   pctx, row
 
-let cell_content ?bind_edit inst ~row_uuid ~blk (c : V.column) : t =
+let cell_content ?bind_edit ?bind_toggle inst ~row_uuid ~blk (c : V.column) : t =
   match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
        | "block/title" -> title_cell inst ~row_uuid ~blk c
@@ -796,7 +796,7 @@ let cell_content ?bind_edit inst ~row_uuid ~blk (c : V.column) : t =
                   property-panel cell on a row synthesized from the
                   column's property entity + this row's value *)
                let pctx, row = property_cell inst ~row_uuid ~blk c p (cell_value blk c) in
-               let value = Properties_value.view ?bind_edit ~table_view:true ~compact:true ~hover:None pctx row in
+               let value = Properties_value.view ?bind_edit ?bind_toggle ~table_view:true ~compact:true ~hover:None pctx row in
                (* Read-only inline fragments need a parent even in a recycled cell. *)
                if Properties_value.read_only_in_table p then inner_cell [value] else value
            | None -> (
@@ -848,13 +848,14 @@ let cell_attributes =
 
 let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item (c : V.column) : t =
  Lui_elements.scoped (fun ctx ->
-  let editor = ref None in
-  let bind_edit scope start =
-    editor := Some start;
+  let editor = ref None and toggle = ref None in
+  let bind action scope start =
+    action := Some start;
     Signal.on_dispose scope (fun () ->
-      match !editor with Some active when active == start -> editor := None | _ -> ())
+      match !action with Some active when active == start -> action := None | _ -> ())
   in
-  let content_of (row_uuid, blk) = cell_content ~bind_edit inst ~row_uuid ~blk c in
+  let content_of (row_uuid, blk) =
+    cell_content ~bind_edit:(bind editor) ~bind_toggle:(bind toggle) inst ~row_uuid ~blk c in
   let content =
     if not reuse then content_of (Signal.get item)
     else match c.V.c_id with
@@ -886,14 +887,6 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
       let tab = if inst.V.kind = V.KAllPages && not Platform.desktop then "-1" else "0" in
       Some ["tabindex", tab; "data-table-keyboard-nav", "true"]
     else None in
-  let activate =
-    match c.V.c_prop with
-    | Some p when c.c_type = "checkbox" && not (Properties_value.read_only_in_table p) ->
-        Some (fun () ->
-          let row_uuid, blk = Signal.get item in
-          let pctx, row = property_cell inst ~row_uuid ~blk c p (cell_value blk c) in
-          Properties_value.toggle_checkbox (Properties_value.with_refresh ~table_view:true pctx) row)
-    | _ -> None in
   (* A save can move a row between groups. Keep the logical cell while
      the old and new groups exchange their mounted rows. *)
   let on_focus_within focused =
@@ -915,7 +908,7 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
         cell_id inst ~group_key uuid c.V.c_id) item)
       ?data_attrs
       ~on_navigation_key:(fun event ->
-        table_cell_navigation ?activate ?edit:!editor inst ~group_key ~row_uuid:(fst (Signal.get item))
+        table_cell_navigation ?activate:!toggle ?edit:!editor inst ~group_key ~row_uuid:(fst (Signal.get item))
           ~rows ~column:c event)
       [ content ] in
   let cell = if Option.is_some data_attrs then cell else Ui_parts.string_prop L.DataAttrs ~value_signal:attrs cell in

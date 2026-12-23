@@ -2444,8 +2444,9 @@ let restore_history ?owner ?(wait_for_properties = true) result =
   else Js.Promise.resolve ()
 
 let apply_history_result ?owner result =
-  match Wire.get result "ui-state-str" with
-  | Some (Wire.String _) -> !(S.restore_history) result
+  let data_action = match Wire.get result "editor-cursors" with Some _ -> true | None -> false in
+  match Wire.get result "ui-state-str", data_action with
+  | Some (Wire.String _), false -> !(S.restore_history) result
   | _ ->
       let* () =
         match Wire.get result "delta" with

@@ -2122,6 +2122,7 @@ let () =
     Lui_host.note_paint host id;
     host_req_repaint:=true) () in
   images_cell := Some images;
+  Asset_dom.image_png := Host_images.clipboard_png images;
   let rects = Rects.create () in
   let ui = Ui.create () in
   Ui.set_scale ui scale;
@@ -7526,6 +7527,7 @@ let () =
       apply_actions;
       set_ime_rect;
       focused_text_input;
+      open_graph_link = Host_deep_link.open_from_ui;
       toggle_native_performance;
       (* host requests mark dirty instead of repainting inline: the
          loop already coalesces all pending work into one paint per

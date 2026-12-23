@@ -1934,7 +1934,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
       A.with_escape_edit_exit (fun () ->
         A.flush_edit ();
         if not editing.S.submit_on_enter then A.select_single_in ~scope:editing.S.scope uuid;
-        S.notify_edit_exit uuid)
+        S.notify_edit_exit ~scope:editing.scope uuid)
   | _ ->
   let real_input = match ev with
     | Edit_input.Insert _ | Edit_input.Composition _ | Edit_input.Delete _
@@ -2999,12 +2999,12 @@ let on_click ev =
                                           closest ".block-content"
                                             target
                                         with
-                                        | Some _
-                                          when closest
-                                                 ".ls-page-title" target
-                                               <> None ->
-                                            (* the page title's own click
-                                               handler starts Title_edit *)
+                                        | Some el
+                                          when Block_selection.shift_page_title_uuid ev <> None
+                                               || el.Ui_services.attr "data-edit-scope" = None
+                                               && closest ".ls-page-title" target <> None ->
+                                            (* The title owns its clicks, but nested property
+                                               blocks have their own editing scope. *)
                                             ()
                                         | Some el -> (
                                             match

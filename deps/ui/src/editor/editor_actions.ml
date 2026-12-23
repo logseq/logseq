@@ -441,7 +441,7 @@ let dismiss_draft ?(notify = true) (editing : S.editing) =
       Editor_sink.invalidate editing.S.uuid;
       S.history_input_before := None;
       S.set (fun st -> {st with S.editing = None});
-      S.notify_edit_exit editing.S.uuid;
+      S.notify_edit_exit ~scope:editing.scope editing.S.uuid;
       if notify then owner#dismiss
   | _ -> ()
 
@@ -1018,7 +1018,7 @@ let rec exit_edit_impl ~remember_editing ~select =
                   ; action_bar =
                       (if select then false else st.action_bar)
                   });
-              S.notify_edit_exit e.uuid;
+              S.notify_edit_exit ~scope:e.scope e.uuid;
               (* Publish the cleared target before re-entering raw mode; the
                  same uuid/scope pair would otherwise coalesce and the row
                  would never observe the raw-mode transition. *)
@@ -4143,6 +4143,8 @@ module History_ui = struct
         | _ -> None
 
   let restoring : string option ref = ref None
+  let navigation_started = ref false
+  let navigation_target = ref None
 
   let active_workspace () =
     Option.map (fun (st : Layout_state.t) ->
@@ -4186,12 +4188,16 @@ module History_ui = struct
         let states = Transit.of_string payload in
         let key = if Wire.get result "undo?" = Some (Wire.Bool true) then "old-state" else "new-state" in
         let state = Option.get (Wire.get states key) in
+        navigation_started := false;
+        navigation_target := None;
         (* Undo is graph-wide. A visit from another tab cannot replace
            this tab's route, even when the two tabs show the same page. *)
         (match href state with
          | Some target when Wire.map_get_int states "workspace-id" = active_workspace ()
                             && href (snapshot (Runtime.route ())) <> Some target ->
              restoring := Some target;
+             navigation_started := true;
+             navigation_target := Some target;
              Ui_services.nav_set_hash (Runtime.nav_hash target)
          | _ -> ());
         paused := true;
@@ -4228,8 +4234,23 @@ let history_scope scope uuid =
     if Option.is_some (S.find_in (S.page_blocks ()) uuid) then page_scope
     else scope
 
-let restore_history result =
-  if History_ui.restore result then !(History_ui.restore_task) else
+let history_scope_contains scope uuid =
+  Option.is_some (S.find_in (S.blocks_in_scope scope) uuid)
+
+let wait_restored_navigation () =
+  if not !(History_ui.navigation_started) then Js.Promise.resolve ()
+  else
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        let unregister = ref (fun () -> ()) in
+        let remove =
+          Runtime.add_nav_load_done_listener (fun () ->
+              !unregister ();
+              let done_ = () in
+              resolve done_ [@u])
+        in
+        unregister := remove)
+
+let restore_editor_history result =
   let context = action_context () in
   let editing = S.editing () in
   let current () = context = action_context ()
@@ -4256,7 +4277,9 @@ let restore_history result =
            in
            let* title = Ops.title_for_edit restored in
            if not (current ()) then Js.Promise.resolve () else
-           if not (history_scope_mounted scope) then Js.Promise.resolve () else
+           if not (history_scope_mounted scope && history_scope_contains scope uuid)
+           then Js.Promise.resolve ()
+           else
            (* Master restore-cursor!: undo prefers start-pos, redo end-pos. *)
            let rec position = function
              | [] -> invalid_arg "history cursor has no position"
@@ -4298,6 +4321,31 @@ let restore_history result =
                 Editor_sink.focus_input uuid
             | _ -> ());
            Js.Promise.resolve ())
+
+let restore_history result =
+  let has_editor_cursor = Option.is_some (Ops.history_cursor result) in
+  let ui_restored = History_ui.restore result in
+  if ui_restored && not has_editor_cursor then !(History_ui.restore_task) else
+  if ui_restored && !(History_ui.navigation_started) then begin
+    (* Route loading must not be tied to this structure operation: navigation
+       itself waits for pending editor input to finish. Complete undo now,
+       then restore the editor cursor once the restored route is mounted. *)
+    let restore_after_navigation =
+      let* () = wait_restored_navigation () in
+      let* () = !(History_ui.restore_task) in
+      let expected = !(History_ui.navigation_target) in
+      History_ui.navigation_target := None;
+      let current = History_ui.href (History_ui.snapshot (Runtime.route ())) in
+      if expected <> None && current = expected then restore_editor_history result
+      else Js.Promise.resolve () in
+    ignore (restore_after_navigation
+      |> Js.Promise.catch (fun error ->
+        Ui_services.log_error ("history cursor restoration failed", error);
+        Js.Promise.resolve ()));
+    !(History_ui.restore_task)
+  end else
+  let* () = if ui_restored then !(History_ui.restore_task) else Js.Promise.resolve () in
+  restore_editor_history result
 
 let () = S.restore_history := restore_history
 
@@ -4846,7 +4894,27 @@ type asset_upload =
   ; upload_sibling : bool
   ; upload_empty : bool
   ; upload_confirmed : bool
+  ; upload_property : ((string list -> unit Js.Promise.t) * (bool -> unit)) option
   }
+
+let active_asset_clauses =
+  "[?b :block/tags ?t] [?t :db/ident :logseq.class/Asset] \
+   (not [?b :logseq.property/deleted-at]) \
+   (not-join [?b] [?b :block/page ?page] [?page :logseq.property/deleted-at])"
+
+let track_asset_upload upload promise =
+  match upload.upload_property with
+  | None -> promise
+  | Some (_, saving) ->
+      saving true;
+      Js.Promise.then_ (fun () ->
+        saving false;
+        Js.Promise.resolve ()) promise
+
+let asset_checksum_query upload =
+  let filter = if Option.is_some upload.upload_property then active_asset_clauses else "" in
+  Wire.String ("[:find (pull ?b [:block/uuid :block/title]) . :in $ ?c \
+                :where [?b :logseq.property.asset/checksum ?c] " ^ filter ^ "]")
 
 let block_title_empty uuid =
   match S.find uuid with
@@ -4884,17 +4952,17 @@ let capture_asset_upload ?drop_target () =
   Option.bind model.Model.repo (fun repo -> Option.map (fun target ->
     {upload_repo = repo; upload_route = Runtime.route (); upload_target = target;
      upload_edit = edit; upload_sibling = sibling; upload_empty = empty;
-     upload_confirmed = false}) target)
+     upload_confirmed = false; upload_property = None}) target)
 
 let asset_upload_current upload =
   upload.upload_repo = Runtime.repo () && upload.upload_route = Runtime.route ()
   && not (Ui_services.env_publishing ())
-  && match upload.upload_edit, S.editing () with
+  && (Option.is_some upload.upload_property || match upload.upload_edit, S.editing () with
      | None, None -> true
      | Some before, Some live when before.S.epoch == live.S.epoch ->
          (match live.S.owner with S.Persisted -> true | S.Explicit_draft owner -> owner#current)
      | Some _, None -> upload.upload_confirmed
-     | _ -> false
+     | _ -> false)
 
 let check_asset_upload upload =
   if not (asset_upload_current upload) then failwith "Asset upload activation ended"
@@ -4920,11 +4988,30 @@ let rec with_asset_upload_save upload commit =
   else if S.editing () != edit then with_asset_upload_save upload commit
   else commit save_ops
 
+(* A property upload saves new blocks under Asset and reuses existing UUIDs.
+   It never consumes the active editor or replaces an empty outline block. *)
 let commit_uploaded_assets upload blocks =
-  if blocks = [] then Js.Promise.resolve () else
-  with_asset_upload_save upload (fun save_ops -> insert_uploaded_assets upload save_ops blocks)
+  match upload.upload_property with
+  | Some (select, _) ->
+      check_asset_upload upload;
+      let fresh = List.filter (function Wire.Uuid _ -> false | _ -> true) blocks in
+      let* () = match fresh with
+        | [] -> Js.Promise.resolve ()
+        | _ -> Ops.apply ~opts:(Ops.op_opts "insert-blocks")
+            [Ops.insert_blocks ~bottom:true fresh upload.upload_target ~sibling:false] in
+      check_asset_upload upload;
+      select (List.map (function
+        | Wire.Uuid uuid -> uuid
+        | block -> Option.get (Wire.map_get_uuid block "block/uuid")) blocks)
+  | None ->
+      if blocks = [] then Js.Promise.resolve () else
+      with_asset_upload_save upload (fun save_ops -> insert_uploaded_assets upload save_ops blocks)
 
 let commit_prepared_asset_upload upload write =
+  if Option.is_some upload.upload_property then
+    let* blocks = write upload in
+    commit_uploaded_assets upload blocks
+  else
   with_asset_upload_save upload (fun save_ops ->
     (* The file is written before the worker can reject replacement. Only
        reuse the UUID of a known empty leaf in the current editor snapshot. *)
