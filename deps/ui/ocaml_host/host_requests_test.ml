@@ -663,6 +663,20 @@ let with_read_title ?query_function source f =
       ~scene:(fun () -> failwith "Text hit testing should not paint") in
     f store engine title (Lui_store.child_ids store column))
 
+let () =
+  let uuid = "22222222-2222-4222-8222-222222222222" in
+  let url = "logseq://graph/My%20Notes?block-id=" ^ uuid in
+  let previous = !Runtime.read_model in
+  Runtime.read_model := (fun () -> { Model.initial with repo = Some "logseq_db_My Notes" });
+  Fun.protect ~finally:(fun () -> Runtime.read_model := previous) (fun () ->
+    with_read_title ("**See** " ^ url ^ ".") (fun store _ _ _ ->
+      check "Pasted block URL links its original text to the local block"
+        (List.exists (fun id ->
+           Lui_store.kind store id = "link"
+           && Lui_store.string_prop store id "text" = Some url
+           && Lui_query.data_attr store id "data-ref" = Some uuid)
+           (Lui_store.preorder store))))
+
 let check_explicit_title_rows () =
   let prefix = "é猫 FIRST [^note]" in
   let first = prefix ^ " ROWONE" in
