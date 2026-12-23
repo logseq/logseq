@@ -70,8 +70,16 @@ let install_opening_close_queue : lightbox -> unit = [%mel.raw {|
       lb.pswp?.close();
     };
 
+    const pointerReleaseEvent = window.PointerEvent ? 'pointerup' : 'mouseup';
+    let mouseRelease = false;
+    const onPointerRelease = event => {
+      // Upstream applies image/backdrop click actions only to mouse release.
+      mouseRelease = !event.pointerType || event.pointerType === 'mouse';
+    };
     const onClick = event => {
-      if (!isOpening()) return;
+      const wasMouseRelease = mouseRelease;
+      mouseRelease = false;
+      if (!isOpening() || !wasMouseRelease) return;
       const target = event.target;
       const pswp = lb.pswp;
       const options = pswp?.options;
@@ -101,6 +109,7 @@ let install_opening_close_queue : lightbox -> unit = [%mel.raw {|
 
     const unbind = () => {
       if (!boundElement) return;
+      boundElement.removeEventListener(pointerReleaseEvent, onPointerRelease, true);
       boundElement.removeEventListener('click', onClick, true);
       document.removeEventListener('keydown', onKeydown, true);
       boundElement = null;
@@ -110,6 +119,7 @@ let install_opening_close_queue : lightbox -> unit = [%mel.raw {|
       const pswp = lb.pswp;
       if (!pswp?.element || boundElement) return;
       boundElement = pswp.element;
+      boundElement.addEventListener(pointerReleaseEvent, onPointerRelease, true);
       boundElement.addEventListener('click', onClick, true);
       document.addEventListener('keydown', onKeydown, true);
     };
