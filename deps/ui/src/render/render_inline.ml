@@ -2511,6 +2511,7 @@ and try_inline ~find ~refs ~self ~table ~query_function s i =
   | '#' -> try_hash ~refs ~self ~table s i
   | '!' -> try_image s i
   | 'h' -> try_url s i
+  | 'l' when Str_util.starts_at s i "logseq://graph/" -> try_block_url s i
   | _ -> None
 
 (* [[page]] / [label]([[page]]) / [label](url) *)
@@ -3221,6 +3222,34 @@ and plain_text ?(refs = []) ?(self = "") ?(allow_newlines = false) s =
       | None -> go (i + 1)
   in
   go 0
+
+and try_block_url s i =
+  let start = i + String.length "logseq://graph/" in
+  let rec graph_end j =
+    if j = String.length s then None
+    else match s.[j] with
+      | '?' when j > start && Str_util.starts_at s j "?block-id=" -> Some j
+      | ' ' | '\t' | '\n' | '\r' | '?' | '#' -> None
+      | _ -> graph_end (j + 1)
+  in
+  Option.bind (graph_end start) (fun j ->
+    let id_start = j + String.length "?block-id=" in
+    let stop = id_start + 36 in
+    let at_end = stop = String.length s ||
+      (stop < String.length s && match s.[stop] with
+       | ' ' | '\t' | '\r' | '\n' | ')' | ']' | '"' | '.' | ',' | ';' | ':' | '!' -> true
+       | _ -> false) in
+    if not at_end then None else
+    let uuid = sub s id_start 36 in
+    if not (Wire.is_canonical_uuid_string uuid) then None else
+    let url = sub s i (stop - i) in
+    let graph = sub s start (j - start) in
+    let element = Lui_elements.scoped (fun _ ->
+      if graph = Ui_services.uri_encode_component (Runtime.short_graph_name (Runtime.repo ())) then
+        page_link ~tag:false ~label:(Ref_label_plain url) uuid
+      else external_link ~label:url url [ D.txt url ])
+    in
+    Some (element, stop - i, Rs_atomic (url, "ed-url")))
 
 (* bare http(s):// url *)
 and try_url s i =

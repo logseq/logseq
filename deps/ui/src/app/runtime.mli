@@ -9,6 +9,7 @@ val model_source : Model.t Signal.signal option ref
 val app_scheduler : Signal.scheduler option ref
 val model_signal : unit -> Model.t Signal.signal
 val repo : unit -> string
+val short_graph_name : string -> string
 val route : unit -> Model.route
 val current_repo : string option ref
 val current_page : Model.page option ref
