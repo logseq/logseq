@@ -10,7 +10,7 @@
    manipulation (map/filter/remove/keep/group-by/sort-by/take/drop/...),
    map access (get/assoc/dissoc/select-keys/update-in/...), fn shorthand
    (#(%), fn with & rest and basic destructuring), threading (->, ->>,
-   cond->, some->), let/if/when/cond/case, clojure.string basics, and
+   cond->, some->), let/for/if/when/cond/case, clojure.string basics, and
    try/catch via Throw_value. Unsupported forms fail fast with Eval_error
    rather than guessing. *)
 
@@ -393,6 +393,7 @@ and eval_list env xs =
           | [ x ] -> V x
           | _ -> eval_error "quote takes one form")
       | Symbol ("fn" | "fn*") -> make_fn env args
+      | Symbol "for" -> eval_for env args
       | Symbol "let" | Symbol "let*" | Symbol "loop" -> eval_let env args
       | Symbol "if" -> (
           match args with
@@ -628,18 +629,50 @@ and bind_pattern env pat value =
         pats
   | _ -> eval_error "unsupported binding pattern"
 
+and let_env env bindings =
+  let local = env_create (Some env) in
+  let rec go = function
+    | pat :: expr :: rest ->
+        bind_pattern local pat (eval_form local expr);
+        go rest
+    | [] -> local
+    | _ -> eval_error "let wants even bindings"
+  in
+  go bindings
+
 and eval_let env = function
-  | Vector bindings :: body ->
-      let env' = env_create (Some env) in
-      let rec go = function
-        | pat :: expr :: rest ->
-            bind_pattern env' pat (eval_form env' expr);
-            go rest
-        | [] -> eval_do env' body
-        | _ -> eval_error "let wants even bindings"
-      in
-      go bindings
+  | Vector bindings :: body -> eval_do (let_env env bindings) body
   | _ -> eval_error "let wants a bindings vector"
+
+and eval_for env = function
+  | [ Vector bindings; body ] ->
+      let rec collect env acc = function
+        | [] -> eval_form env body :: acc
+        | Keyword _ :: _ -> eval_error "for modifier requires a binding"
+        | pat :: expr :: rest ->
+            let rec loop acc = function
+              | [] -> acc
+              | item :: tail ->
+                  let local = env_create (Some env) in
+                  bind_pattern local pat item;
+                  modifiers local acc tail rest
+            and modifiers local acc tail = function
+              | Keyword "let" :: Vector bs :: more ->
+                  modifiers (let_env local bs) acc tail more
+              | Keyword "when" :: test :: more ->
+                  if truthy (eval_form local test) then modifiers local acc tail more
+                  else loop acc tail
+              | Keyword "while" :: test :: more ->
+                  if truthy (eval_form local test) then modifiers local acc tail more
+                  else acc
+              | Keyword k :: _ -> eval_error "invalid for modifier :%s" k
+              | more -> loop (collect local acc more) tail
+            in
+            loop acc (elems_of_rt (eval_form env expr))
+        | _ -> eval_error "for wants even bindings"
+      in
+      Seq (List.rev (collect env [] bindings))
+  | _ -> eval_error "for wants a bindings vector and a body"
 
 and is_pct_sym s =
   String.length s > 0
