@@ -1577,14 +1577,35 @@ let page_tabs_el (m : Model.t) : t =
   | _ -> Logseq_el.nothing
 
 (* cljs page.cljs recycled? branch — soft-delete keeps the route and
-   replaces the outliner with :page/moved-to-recycle *)
-let recycled_page_view () =
+   replaces the outliner with :page/moved-to-recycle. The native route also
+   keeps recovery explicit instead of leaving the notice as a dead end. *)
+let recycled_page_view (page : Model.page) =
+  let restore_button =
+    match page.Model.page_uuid with
+    | Some uuid ->
+        Ui_components.button ~key:"recycled-restore"
+          ~accessibility_identifier:"recycled-restore"
+          ~variant:`primary ~size:`sm
+          ~text:(I18n.t "storage.recycle/restore")
+          ~on_press:(fun _ ->
+            ignore (Page_ops.restore_recycled uuid page.Model.page_title))
+          []
+    | None -> Logseq_el.nothing
+  in
   column ~key:"page-recycled" ~style_class:"page cp__page-inner-wrap" ~grow:1.
     ~padding_horizontal:8
-    [ column ~key:"page-inner" ~gap:32 ~margin_bottom:64
+    [ column ~key:"page-inner" ~gap:16 ~margin_bottom:64
         [ box ~key:"moved" ~opacity:0.75
             [ paragraph ~key:"moved-t" ~margin:0
-                ~value:(I18n.t "page/moved-to-recycle") [] ] ] ]
+                ~value:(I18n.t "page/moved-to-recycle") [] ]
+        ; row ~key:"recycled-actions" ~gap:8
+            [ restore_button
+            ; Ui_components.button ~key:"recycled-open-recycle"
+                ~accessibility_identifier:"recycled-open-recycle"
+                ~variant:`outline ~size:`sm
+                ~text:(I18n.t "storage.recycle/open")
+                ~on_press:(fun _ -> Page_ops.open_recycle ())
+                [] ] ] ]
 
 let page_view_live (ms : Model.t Signal.signal) : t =
  Lui_elements.custom (fun ctx parent ->
@@ -1657,7 +1678,7 @@ let page_view_ms (ms : Model.t Signal.signal) : t =
       && page_key a.route_page = page_key b.route_page)
     (fun (m : Model.t) ->
       match m.route_page with
-      | Some p when p.page_recycled -> recycled_page_view ()
+      | Some p when p.page_recycled -> recycled_page_view p
       | _ -> page_view_live ms)
     ms
 

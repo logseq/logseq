@@ -2058,6 +2058,7 @@
  :storage.recycle/delete-block-confirm-desc "Permanently delete this block from Recycle? This cannot be undone."
  :storage.recycle/delete-page-confirm-desc "Permanently delete this page from Recycle? This cannot be undone."
  :storage.recycle/empty "Recycle is empty."
+ :storage.recycle/open "Open Recycle"
  :storage.recycle/page-deleted-at "Page deleted {1}"
  :storage.recycle/readonly "Recycle is read-only."
  :storage.recycle/restore "Restore"
