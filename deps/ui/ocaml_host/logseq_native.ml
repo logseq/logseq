@@ -35,6 +35,7 @@ external native_titlebar_insets : int -> int -> float * float * float
 external native_text_menu : int -> float -> float -> string -> editing:bool -> bool
   = "logseq_native_text_menu"
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
+external gnome_prefers_dark : unit -> bool = "logseq_gnome_prefers_dark"
 external native_push_pinch : int -> int -> float -> unit = "logseq_native_push_pinch"
 external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
 external prepare_accessory : unit -> unit = "logseq_native_prepare_accessory"
@@ -1563,9 +1564,14 @@ let () =
   Plugin_packages.unregister_font_files_hook := Host_platform.unregister_font_files;
   let linux = Host_platform.platform_code = 4 in
   let poll_theme = if linux then Omarchy_theme.start () else fun _ -> false in
+  let gnome = linux && Option.fold ~none:false
+    ~some:(fun desktop -> List.mem "GNOME" (String.split_on_char ':' desktop))
+    (Sys.getenv_opt "XDG_CURRENT_DESKTOP") in
   let sdl_prefers_dark () =
     Omarchy_theme.prefers_dark (fun () ->
-      Sdl3.Sdl.SystemTheme.get () = Sdl3.Sdl.system_theme_dark)
+      let theme = Sdl3.Sdl.SystemTheme.get () in
+      theme = Sdl3.Sdl.system_theme_dark ||
+      (gnome && theme = Sdl3.Sdl.system_theme_unknown && gnome_prefers_dark ()))
   in
   let init_sdl () = sdl_ok (Sdl.init Sdl.Init.(video + events)) in
   let prefers_dark =

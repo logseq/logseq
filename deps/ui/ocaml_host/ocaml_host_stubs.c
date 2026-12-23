@@ -41,6 +41,7 @@
 #include <webp/demux.h>
 #if defined(__linux__)
 #include <jpeglib.h>
+#include <gio/gio.h>
 #include <lcms2.h>
 #include <png.h>
 #include <setjmp.h>
@@ -4936,6 +4937,37 @@ CAMLprim value logseq_native_test_menu_key_action(value tag, value key,
   caml_invalid_argument("Native menu dispatch requires macOS");
 #endif
   CAMLreturn(Val_unit);
+}
+
+#if defined(__linux__)
+static void gnome_scheme_changed(GSettings *settings, gchar *key, gpointer data) {
+  SDL_Event event = { .type = SDL_EVENT_SYSTEM_THEME_CHANGED };
+  SDL_PushEvent(&event);
+}
+
+static GSettings *gnome_interface_settings(void) {
+  GSettingsSchemaSource *source = g_settings_schema_source_get_default();
+  if (!source) return NULL;
+  g_autoptr(GSettingsSchema) schema =
+      g_settings_schema_source_lookup(source, "org.gnome.desktop.interface", TRUE);
+  if (!schema || !g_settings_schema_has_key(schema, "color-scheme")) return NULL;
+
+  GSettings *settings = g_settings_new_full(schema, NULL, NULL);
+  g_signal_connect(settings, "changed::color-scheme", G_CALLBACK(gnome_scheme_changed), NULL);
+  return settings;
+}
+#endif
+
+CAMLprim value logseq_gnome_prefers_dark(value unit_v) {
+#if defined(__linux__)
+  static GSettings *settings;
+  if (!settings) settings = gnome_interface_settings();
+  if (settings) {
+    g_autofree gchar *scheme = g_settings_get_string(settings, "color-scheme");
+    return Val_bool(g_str_equal(scheme, "prefer-dark"));
+  }
+#endif
+  return Val_false;
 }
 
 CAMLprim value logseq_native_prefers_dark(value unit_v) {
