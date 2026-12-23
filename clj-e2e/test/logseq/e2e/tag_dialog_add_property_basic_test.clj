@@ -37,15 +37,29 @@
   without their check of steps, and of their floor: for the summary."
   (atom {:steps 0 :floor 0}))
 
+(defn- ci?
+  []
+  (not (contains? #{nil "" "0" "false"} (some-> (System/getenv "CI") string/lower-case))))
+
 (defn- report-ease-skips
+  "Counts the eases left unchecked under load and prints them after the
+  suite. First, in CI, refuses LOGSEQ_E2E_UNDER_LOAD: the floor's guarantee
+  that it rejects a too-short ease is proven only without it (at idle), so
+  CI must run the floor without it (`assert-eased-scroll`)."
   [f]
+  (when (and (ci?) (not (string/blank? (System/getenv "LOGSEQ_E2E_UNDER_LOAD"))))
+    (throw (ex-info (str "LOGSEQ_E2E_UNDER_LOAD is set while CI is: CI must run the Add property"
+                         " ease floor without it, where its rejection of a too-short ease is proven."
+                         " Unset LOGSEQ_E2E_UNDER_LOAD (it is for deliberately loaded local runs).")
+                    {:ci (System/getenv "CI") :LOGSEQ_E2E_UNDER_LOAD (System/getenv "LOGSEQ_E2E_UNDER_LOAD")})))
   (reset! *ease-skips {:steps 0 :floor 0})
   (try
     (f)
     (finally
       (let [{:keys [steps floor]} @*ease-skips]
         (println (str "Eases unchecked, too few frames painted under load (LOGSEQ_E2E_UNDER_LOAD="
-                      (if under-load? "1" "unset") "), skips: steps=" steps " floor=" floor))))))
+                      (if under-load? "1" "unset") "), skips: steps=" steps " floor=" floor
+                      (when under-load? "; floor under load: informational; rejection proven at idle")))))))
 
 (use-fixtures :once report-ease-skips fixtures/open-page)
 (use-fixtures :each fixtures/new-logseq-page fixtures/validate-graph)
@@ -504,7 +518,14 @@
   logged, counted skip. Its floor is read from its own bounds, whatever the
   frames: under way 100ms or more after its trigger passes; over by (the
   first frame it was over in) within 100ms fails, under load too; between
-  them it is open: a fail, or under load a logged, counted skip."
+  them it is open: a fail, or under load a logged, counted skip.
+
+  Its rejection of a too-short ease is proven at idle, without
+  LOGSEQ_E2E_UNDER_LOAD, where every open bracket fails. Under the opt-in
+  the floor is informational: a bracket can be open by construction, as for
+  a 60ms ease triggered at 0ms with frames at 25ms (still easing) and 125ms
+  (over), which the steps' guard skips too and the cap passes. So CI runs it
+  without the opt-in, which `report-ease-skips` enforces."
   [what instant? fs]
   (let [fs (vec fs)
         scrolls (mapv #(get % "scroll") fs)
@@ -551,6 +572,11 @@
           ;; passes; over by within 100ms, it was too short, and fails,
           ;; under load too; between them, the frames leave it open: under
           ;; load (LOGSEQ_E2E_UNDER_LOAD=1) unchecked, counted, else a fail.
+          ;; So its rejection of a too-short ease is proven at idle only:
+          ;; under load a 60ms ease with frames at 25ms (still easing) and
+          ;; 125ms (over) is open by construction, and the floor is but
+          ;; informational. The idle guarantee rests on CI running without
+          ;; the opt-in, which `report-ease-skips` enforces.
           (if (and under-load? started
                    (not (and at-least (>= at-least 100)))
                    (not (and at-most-eased (< at-most-eased 100))))
