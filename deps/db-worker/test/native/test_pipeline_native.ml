@@ -1641,6 +1641,59 @@ let test_built_in_tag_must_not_convert_page_child_block_to_class_test () =
      raise e);
   Db_tx.transact_pipeline_fn := Some (fun r -> r)
 
+let test_automatic_templates ~templates ~targets ~hidden =
+  let block title children =
+    Db_test_util.{ default_block with b_title = Some title; b_children = children }
+  in
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Destination" }
+            ; blocks = List.map (fun title -> block title []) targets }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "Templates" }
+            ; blocks =
+                [ block "Folder"
+                    [ block "Second" [block "Summary" []]
+                    ; block "First" [block "Notes" [block "For <% current page %>" []]] ] ] } ]
+      ~classes:["Entry", Db_test_util.default_class] ()
+  in
+  let find title = Option.get (Db_test_util.find_block_by_content (db_of conn) title) in
+  let page title = Option.get (Ldb.get_page (db_of conn) (String title)) in
+  let tag = Ref_to (Entity_id (page "Entry").id) in
+  let setup =
+    List.mapi (fun i title ->
+        let root = find title in
+        [ add root.id "logseq.property/template-applied-to" tag
+        ; add root.id "block/created-at" (Int64 (Int64.of_int (i + 1))) ]) templates
+    |> List.concat
+  in
+  let setup =
+    match hidden with
+    | None -> setup
+    | Some (attr, value) -> add (find "Folder").id attr value :: setup
+  in
+  ignore (transact conn setup);
+  with_transact_pipeline (fun () ->
+    ignore (transact conn (List.map (fun title -> add (find title).id "block/tags" tag) targets)));
+  List.iter (fun title ->
+    let copies = Ldb.get_children (find title) in
+    if Option.is_some hidden then check "excluded template has no copies" (copies = [])
+    else begin
+      let source copy = Option.bind (Ldb.ref_ent copy "logseq.property/used-template") ent_title in
+      check "copies follow template creation order"
+        (List.map source copies = List.map Option.some templates);
+      check "each sibling has its own order"
+        (List.length (List.sort_uniq compare (List.map (fun b -> Ldb.string_value b "block/order") copies))
+         = List.length templates);
+      let nested = Ldb.get_children (List.hd copies) in
+      check "nested copy references its destination"
+        (match nested with
+         | [child] -> Ldb.ref_ids child "block/refs" = [(page "Destination").id]
+         | _ -> false)
+    end) targets
+
 (* ---------- tag-template-insertion-resolves-dynamic-variable-test ---- *)
 let test_tag_template_insertion_resolves_dynamic_variable_test () =
   let conn =
@@ -2079,7 +2132,9 @@ let test_journal_tag_template_applied_on_repeating_task_reschedule_test () =
                   ; b_tags = [ "logseq.class/Template" ]
                   ; b_children =
                       [ { default_block with
-                          b_title = Some "journal template body" } ] } ] } ]
+                          b_title = Some "journal template body"
+                        ; b_tags = [ "logseq.class/Template" ]
+                        ; b_children = [{ default_block with b_title = Some "shared leaf" }] } ] } ] } ]
       ()
   in
   let task =
@@ -2090,6 +2145,8 @@ let test_journal_tag_template_applied_on_repeating_task_reschedule_test () =
     Option.get
       (Db_test_util.find_block_by_content (db_of conn) "journal template")
   in
+  let inner = List.hd (Ldb.get_children template_root) in
+  let leaf = List.hd (Ldb.get_children inner) in
   let journal_class =
     match entity (db_of conn) (Ident "logseq.class/Journal") with
     | Some e -> e
@@ -2123,6 +2180,8 @@ let test_journal_tag_template_applied_on_repeating_task_reschedule_test () =
                (Ident "logseq.property.repeat/recur-unit.day") ]
        ; add task.id "logseq.property.repeat/repeat-type"
             (Ref_to (Ident "logseq.property.repeat/repeat-type.double-plus"))
+       ; add inner.id "logseq.property/template-applied-to"
+            (Ref_to (Entity_id journal_class.id))
        ; add template_root.id "logseq.property/template-applied-to"
             (Ref_to (Entity_id journal_class.id)) ]);
   Db_tx.transact_pipeline_fn := Some (fun r -> Worker_pipeline.transact_pipeline r);
@@ -2154,6 +2213,18 @@ let test_journal_tag_template_applied_on_repeating_task_reschedule_test () =
                (Ldb.ref_ents next_journal "block/_parent")
            with
            | Some inserted ->
+               let journal_uuid = uuid_of next_journal in
+               check "journal copy has a deterministic UUID"
+                 (uuid_of inserted = Common_uuid.gen_journal_template_block journal_uuid (uuid_of inner));
+               let direct = List.find (fun b -> ent_title b = Some "shared leaf")
+                   (Ldb.get_children next_journal) in
+               let nested = List.hd (Ldb.get_children inserted) in
+               let copy_id copy =
+                 Common_uuid.gen_journal_template_block ~copy journal_uuid (uuid_of leaf) in
+               check "nested journal templates have independent deterministic copies"
+                 (uuid_of direct <> uuid_of nested &&
+                  List.sort String.compare [uuid_of direct; uuid_of nested] =
+                  List.sort String.compare [copy_id 0; copy_id 1]);
                check "reschedule template child used-template"
                  (match
                     Ldb.ref_ent inserted "logseq.property/used-template"
@@ -3108,6 +3179,18 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "apply-template-today-dynamic-variable-persists-journal-ref-test" `Quick test_apply_template_today_dynamic_variable_persists_journal_ref_test;
     Alcotest.test_case "apply-template-tomorrow-dynamic-variable-creates-missing-journal-ref-test" `Quick test_apply_template_tomorrow_dynamic_variable_creates_missing_journal_ref_test;
     Alcotest.test_case "built-in-tag-must-not-convert-page-child-block-to-class-test" `Quick test_built_in_tag_must_not_convert_page_child_block_to_class_test;
+    Alcotest.test_case "automatic templates on one target" `Quick (fun () ->
+      test_automatic_templates ~templates:["First"; "Second"] ~targets:["A"] ~hidden:None);
+    Alcotest.test_case "an outer and nested template both contribute independent copies" `Quick (fun () ->
+      test_automatic_templates ~templates:["First"; "Notes"] ~targets:["A"] ~hidden:None);
+    Alcotest.test_case "automatic templates on multiple targets" `Quick (fun () ->
+      test_automatic_templates ~templates:["First"] ~targets:["A"; "B"] ~hidden:None);
+    Alcotest.test_case "automatic templates under hidden ancestor" `Quick (fun () ->
+      test_automatic_templates ~templates:["First"] ~targets:["A"]
+        ~hidden:(Some ("logseq.property/hide?", Bool true)));
+    Alcotest.test_case "automatic templates under deleted ancestor" `Quick (fun () ->
+      test_automatic_templates ~templates:["First"] ~targets:["A"]
+        ~hidden:(Some ("logseq.property/deleted-at", Int64 1L)));
     Alcotest.test_case "tag-template-insertion-resolves-dynamic-variable-test" `Quick test_tag_template_insertion_resolves_dynamic_variable_test;
     Alcotest.test_case "tag-template-insertion-creates-missing-journal-ref-test" `Quick test_tag_template_insertion_creates_missing_journal_ref_test;
     Alcotest.test_case "tag-template-journal-ref-survives-cli-upsert-property-history-tx-test" `Quick test_tag_template_journal_ref_survives_cli_upsert_property_history_tx_test;

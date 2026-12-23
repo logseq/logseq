@@ -1,0 +1,159 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { request, waitFor, withHost } = require('./native_runtime.cjs');
+
+const kw = kw => ({ kw });
+
+async function editor(fixture) {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const state = () => send('state');
+  const input = async (op, fields) => {
+    await send(op, fields);
+    await send('wait');
+  };
+  const type = text => input('type', { text });
+  const key = key => input('key', { key });
+  const visible = async text => (await send('tree', { visible: true, target: { text } })).nodes.length > 0;
+  const waitText = text => waitFor(text, 5000, () => visible(text));
+  const { repo, journals } = await waitFor('the initial journal', 15000, async () => {
+    const snapshot = await state();
+    return snapshot.journals.length && snapshot;
+  });
+  const add = async parentBlockUuid => {
+    const target = { parentBlockUuid };
+    await waitFor('add block button', 5000, async () =>
+      (await send('tree', { visible: true, target })).nodes.length > 0);
+    await input('click', { target });
+    await waitFor('new block editor', 5000, async () => (await state()).editing?.text === '');
+  };
+  const tag = async name => {
+    await type('#');
+    await type(name);
+    await waitText(name);
+    await key('Return');
+  };
+  const template = async (parent, name, child) => {
+    await add(parent);
+    const { uuid } = (await state()).editing;
+    await type(name + ' ');
+    await tag('Template');
+    if (child) {
+      await key('Return');
+      await key('Tab');
+      await type(child);
+    }
+    await key('Escape');
+    await key('Escape');
+    await waitText(child || name);
+    return { uuid };
+  };
+  const invoke = async (name, ...args) =>
+    (await send('invoke', { name: 'thread-api/' + name, args: [repo, ...args] })).wire;
+  const op = async (name, ...args) => {
+    await invoke('apply-outliner-ops', [[kw(name), args]], { map: [[kw('outliner-op'), kw(name)]] });
+    await send('wait');
+  };
+  return { send, state, input, type, key, visible, waitText, add, tag, template, invoke, op, journal: journals[0].uuid };
+}
+
+test('native template picker skips recycled pages and edits the best match in place', () => withHost(async fixture => {
+  const { send, state, input, type, key, visible, waitText, add, template, op, journal } = await editor(fixture);
+  await template(journal, 'Long planning', 'Partial match');
+  await template(journal, 'Plan', 'Exact match');
+  await add(journal);
+  await type('[[Old templates]]');
+  await key('Escape');
+  await key('Escape');
+  await waitText('Old templates');
+  await input('click', { target: { kind: 'link', text: 'Old templates' } });
+  const page = await waitFor('template page', 5000, async () => (await state()).page);
+  await template(page.uuid, 'Plan archived', 'Obsolete');
+  await input('navigate', { path: '/' });
+  await waitText('Exact match');
+  await op('delete-page', { uuid: page.uuid }, { map: [] });
+  await add(journal);
+  const target = (await state()).editing.uuid;
+  await type('/');
+  await type('template');
+  await key('Return');
+  await type('plan');
+  await waitFor('both matching templates in the picker', 5000, async () =>
+    (await send('tree', { visible: true, target: { text: 'Long planning' } })).nodes.length === 2);
+  assert.equal(await visible('Plan archived'), false, 'A recycled template is not selectable');
+  await key('Return');
+  await waitFor('the exact match in the original editor', 5000, async () => {
+    const { editing } = await state();
+    return editing?.uuid === target && editing.text === 'Exact match';
+  });
+  await type(' edited');
+  await key('Escape');
+  await fixture.restart();
+  const blocks = (await state()).journals[0].blocks;
+  assert.equal(blocks.find(b => b.uuid === target)?.title, 'Exact match edited');
+  assert.equal(blocks.find(b => b.title === 'Plan').children[0].title, 'Exact match');
+}));
+
+test('native empty template leaves the editor ready and explains how to add content', () => withHost(async fixture => {
+  const { send, state, type, key, waitText, add, template, journal } = await editor(fixture);
+  await template(journal, 'Hollow');
+  await add(journal);
+  const target = (await state()).editing.uuid;
+  await type('/');
+  await type('template');
+  await key('Return');
+  await type('Hollow');
+  await waitFor('empty template in picker', 5000, async () =>
+    (await send('tree', { visible: true, target: { text: 'Hollow' } })).nodes.length === 2);
+  await key('Return');
+  await waitText('No blocks were inserted. Add child blocks to the template and try again.');
+  const { editing } = await state();
+  assert.equal(editing.uuid, target);
+  assert.equal(editing.text, '');
+}));
+
+test('native tag templates keep independent ordered copies on each target', () => withHost(async fixture => {
+  const { state, type, key, add, tag, template, invoke, op, journal } = await editor(fixture);
+  const task = await invoke('q', ['[:find ?t . :where [?t :db/ident :logseq.class/Task]]']);
+  for (const [name, child] of [['Start', 'First action'], ['End', 'Last action']]) {
+    const source = await template(journal, name, child);
+    await op('set-block-property', source, kw('logseq.property/template-applied-to'), task);
+  }
+  await add(journal);
+  await type('Check ');
+  await tag('Task');
+  await key('Escape');
+  await key('Escape');
+  const targets = [];
+  for (const name of ['Batch A', 'Batch B']) {
+    await add(journal);
+    targets.push({ uuid: (await state()).editing.uuid });
+    await type(name);
+    await key('Escape');
+    await key('Escape');
+  }
+  await op('batch-set-property', targets, kw('block/tags'), task, { map: [[kw('entity-id?'), true]] });
+  await fixture.restart();
+  const blocks = (await state()).journals[0].blocks;
+  const copies = ['Check', 'Batch A', 'Batch B'].map(name => blocks.find(b => b.title === name).children);
+  for (const children of copies) assert.deepEqual(children.map(c => c.title), ['First action', 'Last action']);
+  assert.equal(new Set(copies.flat().map(c => c.uuid)).size, 6);
+
+  const between = end => invoke('query-dsl-query', '(between today <%' + end + '%>)',
+    { map: [[kw('block-attrs'), [kw('block/title')]]] });
+  const tomorrow = await between('tomorrow');
+  assert.ok(tomorrow.length > 0);
+  assert.deepEqual(await between('in 1 day'), tomorrow);
+}));
+
+test('native Template schema protects tag assignments', () => withHost(async fixture => {
+  const { send, invoke } = await editor(fixture);
+  const wire = await invoke('q', ['[:find ?u . :where [?e :db/ident :logseq.class/Template] [?e :block/uuid ?u]]']);
+  await send('navigate', { path: '/page/' + wire.uuid });
+  const has = async target => (await send('tree', { visible: true, target })).nodes.length > 0;
+  const target = { kind: 'button', label: 'Apply template to tags' };
+  await waitFor('template column', 5000, () => has(target));
+  await send('click', { target });
+  await waitFor('the property menu', 5000, () => has({ text: 'Go to this property' }));
+  await send('wait');
+  assert.equal(await has({ text: 'Delete property from tag' }), false);
+}));
