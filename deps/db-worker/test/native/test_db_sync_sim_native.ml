@@ -7279,6 +7279,82 @@ let test_independent_concurrent_property_writes_merge () =
   run_case "different-blocks" `Different_blocks;
   run_case "task-dates" `Task_dates
 
+(* Derived block/refs are part of the synced fact stream even though they
+   are generated from titles, tags, links, and property values. Concurrent
+   semantic edits can therefore make an originally correct refs delta stale:
+   removing a title reference must not erase the backlink while a peer-added
+   property still points at the same target. *)
+let test_block_refs_reconcile_independent_edits () =
+  let page = "64111111-1111-1111-1111-111111111111"
+  and block = "64222222-2222-2222-2222-222222222222"
+  and target = "64333333-3333-3333-3333-333333333333" in
+  let run_order label ordered_repos =
+    let a = create_remote_conn () and b = create_remote_conn () in
+    let server = make_server () in
+    let client repo conn =
+      { repo; conn; client = make_client repo; online = true; gen_uuid = None }
+    in
+    let ca = client repo_a a and cb = client repo_b b in
+    let by_repo = function
+      | r when r = repo_a -> ca
+      | _ -> cb
+    in
+    with_test_repos
+      [ repo_a, { conn = a; ops_conn = Some (new_client_ops_db ()) }
+      ; repo_b, { conn = b; ops_conn = Some (new_client_ops_db ()) } ]
+      (fun () ->
+        Hashtbl.reset Sync_apply.repo_latest_remote_tx;
+        List.iter (fun r -> Sync_client_op.update_local_tx r 0) [ repo_a; repo_b ];
+        ensure_base_page_bang a page;
+        sync_loop_bang server [ ca; cb ];
+        let page_ent = Option.get (ent_at_uuid (db_of_conn a) page) in
+        create_block_bang a page_ent "uses [[Refs Target]]" block;
+        create_page_bang a "Refs Target" target;
+        ignore
+          (ensure_property_bang a "Refs Property"
+             (edn_wire
+                "{:logseq.property/type :node :db/cardinality :db.cardinality/one}"));
+        sync_loop_bang server [ ca; cb ];
+        let target_id = (Option.get (ent_at_uuid (db_of_conn b) target)).id in
+        let property_ident =
+          Option.get
+            (Ldb.ident_of
+               (Option.get (find_property_by_title (db_of_conn b) "Refs Property")))
+        in
+        update_title_bang a block "uses no link";
+        let block_id = (Option.get (ent_at_uuid (db_of_conn b) block)).id in
+        ignore
+          (apply_ops_bang b
+             (edn_wire
+                (Printf.sprintf "[[:set-block-property [%d :%s %d]]]"
+                   block_id property_ident target_id))
+             (Wire.Map []));
+        sync_loop_bang server (List.map by_repo ordered_repos);
+        List.iter
+          (fun (name, conn) ->
+            let db = db_of_conn conn in
+            let block_ent = Option.get (ent_at_uuid db block) in
+            let actual =
+              Ldb.ref_ents block_ent "block/refs"
+              |> List.map (fun (r : entity) -> r.id)
+              |> List.sort_uniq compare
+            in
+            let expected =
+              Outliner_pipeline.db_rebuild_block_refs db block_ent ()
+              |> List.sort_uniq compare
+            in
+            check (label ^ "/" ^ name ^ "/target backlink")
+              (List.mem target_id actual);
+            check (label ^ "/" ^ name ^ "/refs match semantic state")
+              (actual = expected))
+          [ "A", a; "B", b; "server", server.srv_conn ];
+        check (label ^ "/no failed writes")
+          (Sync_client_op.get_failed_local_tx_count repo_a = 0
+           && Sync_client_op.get_failed_local_tx_count repo_b = 0))
+  in
+  run_order "title-first" [ repo_a; repo_b ];
+  run_order "property-first" [ repo_b; repo_a ]
+
 module History_preservation = struct
   type event =
     | Edit | Undo | Redo | Peer of string | Child | Side | Sync | Peer_sync
@@ -7760,6 +7836,8 @@ let () =
             `Quick test_pending_property_attrs_verbatim_replay
         ; Alcotest.test_case "independent-concurrent-property-writes-merge"
             `Quick test_independent_concurrent_property_writes_merge
+        ; Alcotest.test_case "block-refs-reconcile-independent-edits"
+            `Quick test_block_refs_reconcile_independent_edits
         ; Alcotest.test_case "three-clients-single-repo-sim-test" `Quick
             test_three_clients_single_repo_sim
         ; Alcotest.test_case
