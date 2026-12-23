@@ -48,7 +48,7 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
   libgl1-mesa-dev libegl1-mesa-dev \
   libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
   libxss-dev libxtst-dev libxkbcommon-dev \
-  libwayland-dev wayland-protocols \
+  libwayland-dev wayland-protocols libdecor-0-dev libdecor-0-plugin-1-cairo \
   libasound2-dev libpulse-dev libudev-dev \
   xvfb xauth xclip xdotool x11-utils
 
@@ -76,7 +76,7 @@ opam option --global 'wrap-remove-commands=[]'
 SDL3_VERSION="3.4.18"
 SDL3_SHA256="9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3"
 SDL3_PREFIX="${HOME}/.local/sdl3"
-if [ ! -f "${SDL3_PREFIX}/lib/libSDL3.so.0" ]; then
+if ! grep -aqF libdecor-0.so.0 "${SDL3_PREFIX}/lib/libSDL3.so.0"; then
   curl -fsSL -o /tmp/SDL3.tar.gz \
     "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz"
   echo "${SDL3_SHA256}  /tmp/SDL3.tar.gz" | sha256sum -c -
