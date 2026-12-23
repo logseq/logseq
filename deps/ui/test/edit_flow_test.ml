@@ -1820,9 +1820,10 @@ let test_comments_area_arrow_navigation (h : host) =
     set_editing ~uuid ~buffer ~caret:(String.length buffer) ~base:buffer;
     install_worker ~repo:h.repo h
   in
-  let comment = {(Test_check.block "comment-child" "A comment") with
+  let comment = Test_check.block "comment-child" "A comment" in
+  let second_comment = {(Test_check.block "second-comment" "Another comment") with
     Model.block_is_comment = true} in
-  let area = {(Test_check.block ~children:[comment] "comments-area" "Comments") with
+  let area = {(Test_check.block ~children:[comment; second_comment] "comments-area" "Comments") with
     Model.block_is_comments_area = true} in
   let before = Test_check.block ~children:[area] "before-comments" "before" in
   let blocks = [ before; Test_check.block "after-comments" "after" ] in
@@ -1847,6 +1848,54 @@ let test_comments_area_arrow_navigation (h : host) =
   check "ArrowDown onto terminal comments chrome preserves the current editor"
     (S.editing_uuid () = Some "before-comments"
      && (editing_now ()).S.buffer = "before");
+  let sidebar_scope = "comments-sidebar" in
+  let unregister_sidebar =
+    S.register_block_source ~scope:sidebar_scope ~kind:S.Outliner (fun () -> blocks)
+  in
+  let stage_sidebar uuid buffer =
+    stage blocks ~uuid ~buffer;
+    S.set (fun st ->
+      { st with
+        S.editing = Some { (editing_now ()) with scope = sidebar_scope }
+      ; selection_scope = sidebar_scope
+      ; selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      })
+  in
+  stage_sidebar "before-comments" "before";
+  key "before-comments" "ArrowDown";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowDown skips sidebar comment replies as persisted editing destinations"
+    (S.editing_uuid () = Some "after-comments"
+     && (editing_now ()).S.scope = sidebar_scope);
+  stage_sidebar "after-comments" "after";
+  key "after-comments" "ArrowUp";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowUp skips sidebar comment replies as persisted editing destinations"
+    (S.editing_uuid () = Some "before-comments"
+     && (editing_now ()).S.scope = sidebar_scope);
+  reset_editor ();
+  let owner = object
+    method asset_target = "comments-area"
+    method changed _ = ()
+    method current = true
+    method dismiss = ()
+    method submit _ = ()
+  end in
+  A.enter_draft ~uuid:"comment-child" ~scope:sidebar_scope ~buffer:"A comment" ~owner;
+  let* () = settle h 40 in
+  check "explicit comment draft editing still activates on a sidebar reply"
+    (match S.editing () with
+     | Some editing ->
+         editing.S.uuid = "comment-child" && editing.S.scope = sidebar_scope
+         && (match editing.S.owner with
+             | S.Explicit_draft active -> active == owner
+             | S.Persisted -> false)
+     | None -> false);
+  unregister_sidebar ();
   reset_editor ();
   Js.Promise.resolve ()
 

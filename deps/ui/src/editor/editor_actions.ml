@@ -4455,13 +4455,26 @@ let move_to_neighbor ?(vertical_navigation = false) ~horizontal ~up ~position or
           if not (edit && Property_navigation.activate_property id) then el.focus ())
           (Ui_services.dom_by_id id);
         None in
+  let comment_panel_row ~scope (block : Model.block) =
+    if Comments_ops.is_comments_area block || Comments_ops.is_comment block then true
+    else
+      let parent =
+        match block.Model.block_uuid with
+        | Some uuid -> (
+            match S.find_parent_in_scope ~scope uuid with
+            | Some (parent, _) -> parent
+            | None -> None)
+        | None -> None
+      in
+      Comments_ops.is_comment ?parent block
+  in
   let rec editing_neighbor ~scope uuid =
     match visible_neighbor ~scope ~selection:false ~vertical:(not horizontal) uuid up with
-    | Some (`Block (block, target_scope)) when Comments_ops.is_comments_area block ->
-        (* Comments chrome is not an editing destination. Its panel occupies
-           one visible row while its children are rendered inside that panel,
-           so continue to the next outliner row instead of closing the current
-           editor for a title that cannot mount an editor. *)
+    | Some (`Block (block, target_scope)) when comment_panel_row ~scope:target_scope block ->
+        (* Comments chrome and replies do not own generic persisted editors;
+           their composers use explicit draft owners. Continue to the next
+           outliner row instead of closing the current editor for a row whose
+           persisted editor cannot mount. *)
         (match block.Model.block_uuid with
          | Some target when target <> uuid -> editing_neighbor ~scope:target_scope target
          | _ -> None)
