@@ -25,7 +25,13 @@ let scene_text_params =
     && Sys.getenv_opt "LUI_TEXT_ANTIALIAS" = Some "gray"
   in
   if Host_platform.is_macos || linux_grayscale then default_text_params
-  else { default_text_params with gamma_ratios = gamma_ratios 2.2 }
+  else
+    match Lui_text_dwrite.rendering_params () with
+    | Some params ->
+        { gamma_ratios = gamma_ratios params.gamma;
+          contrast = params.contrast;
+          subpixel_contrast = params.subpixel_contrast }
+    | None -> { default_text_params with gamma_ratios = gamma_ratios 2.2 }
 
 (* Cache key for one rasterized glyph in an atlas. *)
 type glyph_key = {
