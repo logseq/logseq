@@ -84,6 +84,7 @@ type view = {
   input : string;
   results_query : string;
   move_mode : bool;
+  editing_at_open : string option;
   groups : group list;
   expanded : group_id list;
   locked : bool;
