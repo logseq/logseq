@@ -11,7 +11,7 @@ external path_absolute : string -> string = "resolve" [@@mel.module "node:path"]
 
 let asset_path_abs rel = path_absolute (asset_path rel)
 
-let img_q = ".ls-page-blocks .asset-container img"
+let img_q = "#main-content-container .asset-container img"
 
 let () =
   Fest.Promise.test "worker-events-reach-secondary-tab-test" (fun () ->
@@ -125,11 +125,6 @@ let () =
     in
     let* () = check_src 0 in
     let first_image = Playwright.locator_first imgs in
-    let first_block =
-      Playwright.locator_first
-        (Pw.q env ".ls-page-blocks .ls-block:has(.asset-container img)")
-    in
-    let* block_uuid = Playwright.get_attribute first_block "blockid" in
     let* () = Pw.click_l first_image in
     let* _ = E2e_assert.is_visible env ".pswp.pswp--open" in
     let* _ =
@@ -140,37 +135,45 @@ let () =
         (Playwright.locator_first (Pw.get_by_label env "Close"))
     in
     let* _ = E2e_assert.is_hidden env ".pswp.pswp--open" in
-    let* () =
-      Playwright.hover
-        (Playwright.locator_first (Pw.q env ".ls-page-blocks .ls-resize-image"))
+    let frame = Playwright.locator_first (Pw.q env "#main-content-container .ls-resize-image") in
+    let bounds () =
+      let* rect = Playwright.bounding_box frame in
+      let box = Option.get (Js.Nullable.toOption rect) in
+      let width = Playwright.box_width box in
+      Js.Promise.resolve (Playwright.box_x box +. width /. 2., width)
     in
-    let handle =
-      Playwright.locator_first
-        (Pw.q env ".ls-page-blocks .image-resize.handle-right")
+    let* () = Pw.click_l (Playwright.locator_first
+      (Pw.q env "#main-content-container [id^=asset-menu-btn-]")) in
+    let* () = Playwright.hover (Util.get_by_text env "Align" true) in
+    let* () = Pw.click_l (Util.get_by_text env "Align center" true) in
+    let* _ = Playwright.wait_for_function page
+      {|() => {
+        const image = document.querySelector('#main-content-container .ls-resize-image').getBoundingClientRect();
+        const container = document.querySelector('#main-content-container .asset-container').getBoundingClientRect();
+        return Math.abs(image.left + image.right - container.left - container.right) < 2;
+      }|} in
+    let* () = Playwright.hover frame in
+    let* center, width = bounds () in
+    let handle = Playwright.locator_first (Pw.q env "#main-content-container .image-resize.handle-right") in
+    let* () = Playwright.hover handle in
+    let* x, y = Pw.bounding_xy_l handle in
+    let mouse = Playwright.page_mouse page in
+    let* () = Playwright.mouse_move mouse (x +. 3.) (y +. 10.) in
+    let* () = Playwright.mouse_down mouse in
+    let* () = Playwright.mouse_move mouse (x +. 23.) (y +. 10.) in
+    let check_resize () =
+      let* midpoint, size = bounds () in
+      Fest.equal (Float.abs (midpoint -. center) < 1.) true Fest.expect;
+      Fest.equal (Float.abs (size -. width -. 40.) < 1.) true Fest.expect;
+      Js.Promise.resolve ()
     in
-    let target =
-      Playwright.locator_first (Pw.q env ".ls-page-blocks .block-content")
-    in
-    let* _ = E2e_assert.is_visible_l handle in
-    let* () = Playwright.drag_to handle target in
+    let* () = check_resize () in
+    let* () = Playwright.mouse_up mouse in
     let* () = Util.wait_timeout env 250. in
-    let rec wait_props i =
-      let* block =
-        Api.ls_api_call env "editor.getBlock"
-          [| Api.str (Option.value ~default:"" block_uuid) |]
-      in
-      let metadata = Api.get block "properties" in
-      if Js.Nullable.toOption metadata <> None then
-        Js.Promise.resolve true
-      else if i <= 0 then Js.Promise.resolve false
-      else
-        let* () = Util.wait_timeout env 500. in
-        wait_props (i - 1)
-    in
-    let* has_metadata = wait_props 6 in
-    Fest.equal has_metadata true Fest.expect;
+    let* () = check_resize () in
     let* () = Pw.refresh env in
     let* () = E2e_assert.have_count env img_q 3 in
+    let* () = check_resize () in
     let* asset_tag =
       Api.ls_api_call env "editor.getTag"
         [| Api.str "logseq.class/Asset" |]
@@ -258,15 +261,15 @@ let () =
     Playwright.off_event page "filechooser" chooser_handler;
     let* () = Util.double_esc env in
     let container =
-      Playwright.locator_first (Pw.q env ".ls-page-blocks .asset-container")
+      Playwright.locator_first (Pw.q env "#main-content-container .asset-container")
     in
     let* () = Playwright.hover container in
     let* () =
       Pw.click_l
         (Playwright.locator_first
-           (Pw.q env ".ls-page-blocks .asset-action-bar button"))
+           (Pw.q env "#main-content-container .asset-container button[id^=asset-menu-btn-]"))
     in
-    let* _ = E2e_assert.is_visible env "[role=menu]" in
+    let* _ = E2e_assert.is_visible env "[role=menu]:visible" in
     let* () =
       Pw.click_l (Playwright.locator_first (Util.get_by_text env "Delete image" true))
     in
@@ -277,7 +280,7 @@ let () =
               true))
     in
     let* () =
-      Pw.click_l (Playwright.locator_first (Util.get_by_text env "Confirm" true))
+      Pw.click_l (Playwright.locator_first (Util.get_by_text env "Delete image" true))
     in
     let* () = E2e_assert.have_count env img_q 0 in
     Fixtures.validate_graph env)

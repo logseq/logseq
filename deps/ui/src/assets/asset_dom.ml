@@ -501,16 +501,16 @@ let set_align uuid alignment =
        [ align_op uuid alignment ])
 
 let alignment_menu_items uuid align_v =
-  let item value checked =
+  let item value label checked =
     Views_popup.MCheckGroup
       ( "asset-align"
-      , I18n.t ("asset/align-" ^ value)
+      , label
       , checked
       , fun _ -> set_align uuid value )
   in
-  [ item "left" (align_v = None || align_v = Some "left")
-  ; item "center" (align_v = Some "center")
-  ; item "right" (align_v = Some "right")
+  [ item "left" (I18n.t "asset/align-left") (align_v = None || align_v = Some "left")
+  ; item "center" (I18n.t "asset/align-center") (align_v = Some "center")
+  ; item "right" (I18n.t "asset/align-right") (align_v = Some "right")
   ]
 
 let menu_items uuid (b : Model.block) : Views_popup.menu_item list =
