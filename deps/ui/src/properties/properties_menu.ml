@@ -1417,14 +1417,22 @@ let main_items coordinator context m ~update ~close =
     @ (if not m.has_owner || (not (removes_from_tag m)
        && List.mem (prop_ident m)
             ["logseq.property.class/extends"; "logseq.property.class/properties"]) then [] else
-       [ Ui_components.menu_item ~variant:`destructive ~icon:(Icons.name_ref "x")
-          ~text:
-            (I18n.t
-               (if removes_from_tag m then "property/delete-from-tag"
-                else "property/delete-from-node"))
-          ~on_press:(fun _ -> delete_confirm_dialog m ~close)
-          []
-      ])
+       let from_tag = removes_from_tag m in
+       let item = Ui_components.menu_item ~variant:`destructive ~icon:(Icons.name_ref "x")
+           ~text:(I18n.t (if from_tag then "property/delete-from-tag"
+                          else "property/delete-from-node"))
+           ~on_press:(fun _ -> delete_confirm_dialog m ~close) [] in
+       if from_tag && prop_ident m = "logseq.property/template-applied-to" then
+         [ scoped (fun ctx ->
+             let owner = Ui_effect.load ~sched:ctx.ui_scheduler ~scope:ctx.ui_scope
+                 (Subs_state.task_of_promise (D.entity_by_uuid m.owner_uuid)) in
+             let removable = function
+               | Ui_effect.Ready entity ->
+                   D.entity_id_of entity <> None
+                   && D.getk (D.untag entity) "db/ident" <> Some "logseq.class/Template"
+               | Ui_effect.Loading | Ui_effect.Failed _ -> false in
+             if_ ~test:(reactive removable owner) item) ]
+       else [item])
 
 let fields_with changes = function
   | W.Map fields ->

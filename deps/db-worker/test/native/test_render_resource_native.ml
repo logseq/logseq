@@ -778,13 +778,19 @@ let test_recycle_roots_resource_returns_newest_first_canonical_blocks () =
   let newer_uuid = next_uuid () in
   tx conn
     (Printf.sprintf
-       "[{:block/uuid %s :block/tx-id 1 :block/title \"Older recycled page\" :block/name \"older recycled page\" :logseq.property/deleted-at 1000}
+       "[{:block/uuid %s :block/tx-id 1 :block/title \"Older recycled page\" :block/name \"older recycled page\" :block/tags :logseq.class/Page :logseq.property/deleted-at 1000}
          {:block/uuid %s :block/tx-id 1 :block/title \"Newer recycled block\" :logseq.property/deleted-at 2000}]"
        (quid older_uuid) (quid newer_uuid));
   let db = db_of conn in
   let r = call_resource db (wkey [ kw "recycle-roots" ]) in
   check "recycle-roots watch"
     (wire_list_eq r.watch_keys [ wkey [ kw "recycle-roots" ] ]);
+  check "expired page keeps its delete action but cannot be restored"
+    (match r.value with
+     | Wire.Array [ block; page ] ->
+         slot_get (kw "can-restore?") block = Some (Wire.Bool true)
+         && slot_get (kw "can-restore?") page = Some (Wire.Bool false)
+     | _ -> false);
   check "recycle-roots order"
     (match r.value with
      | Wire.Array [ Wire.Map _ as a; Wire.Map _ as b ] ->
@@ -2727,6 +2733,156 @@ let test_view_data_returns_empty_rows_after_view_deleted () =
      | Some v -> wire_eq v empty_value
      | None -> false)
 
+(* query-view-data-skips-stale-query-row-uuids-test *)
+let test_query_view_data_skips_stale_query_row_uuids () =
+  let conn, u = render_resource_fixture () in
+  let query_view = add_view conn "query-result" in
+  let resource_key =
+    wkey [ kw "view-data"; wu query_view
+         ; Wire.Map
+             [ kw "feature-type", kw "query-result"
+             ; kw "sorting", sorting_title_asc
+             ; kw "query-row-uuids"
+             , Wire.Array [ wu (u "view-row"); wu (u "resource-block") ] ] ]
+  in
+  let linked_key =
+    wkey [ kw "view-data"; wu (u "other-view")
+         ; Wire.Map
+             [ kw "feature-type", kw "linked-references"
+             ; kw "sorting", sorting_title_asc ] ]
+  in
+  let live = call_resource (db_of conn) resource_key in
+  let live_rows =
+    match get_in live.value [ kw "rows" ] with
+    | Some w -> Wire.as_seq w
+    | None -> []
+  in
+  check "live query view returns both rows"
+    (List.length live_rows = 2
+     && List.exists (wire_eq (wu (u "view-row"))) live_rows
+     && List.exists (wire_eq (wu (u "resource-block"))) live_rows);
+  tx conn
+    (Printf.sprintf "[[:db/retractEntity [:block/uuid %s]]]"
+       (quid (u "view-row")));
+  let db = db_of conn in
+  let stale = call_resource_raw db resource_key in
+  check "stale query row dropped"
+    (match get_in stale.value [ kw "rows" ] with
+     | Some (Wire.Array [ Wire.Uuid x ]) -> x = u "resource-block"
+     | _ -> false);
+  check "stale query row count"
+    (get_in stale.value [ kw "count" ] = Some (Wire.Int 1));
+  check "stale query row partition"
+    (get_in stale.value [ kw "partition" ] = Some (kw "flat"));
+  let batch =
+    Render_resource.render_snapshots db
+      (Wire.Map
+         [ kw "blocks", Wire.Array []
+         ; kw "children", Wire.Array []
+         ; kw "resources", Wire.Array [ resource_key; linked_key ] ])
+      default_runtime
+  in
+  check "sibling view-data ok in batch"
+    (match get_in batch [ kw "slots"; wkey [ kw "resource"; linked_key ]; kw "value" ] with
+     | Some (Wire.Map _) -> true
+     | _ -> false);
+  check "stale query-result ok in batch"
+    (match get_in batch [ kw "slots"; wkey [ kw "resource"; resource_key ]; kw "value"; kw "rows" ] with
+     | Some (Wire.Array [ Wire.Uuid x ]) -> x = u "resource-block"
+     | _ -> false)
+
+let test_view_data_skips_rows_without_uuid () =
+  let conn, u = render_resource_fixture () in
+  let owner_id = entity_id (db_of conn) (u "view-owner") in
+  let row_a = next_uuid () in
+  let row_c = next_uuid () in
+  let row_d = next_uuid () in
+  tx conn
+    (Printf.sprintf
+       "[[:db/retractEntity [:block/uuid %s]]
+         {:db/id -901 :block/uuid %s :block/tx-id 20 :block/title \"A valid\" :block/tags %d}
+         {:db/id -902 :block/title \"B missing uuid\" :block/tags %d}
+         {:db/id -903 :block/uuid %s :block/tx-id 20 :block/title \"C valid\" :block/tags %d}
+         {:db/id -904 :block/uuid %s :block/tx-id 20 :block/title \"D valid\" :block/tags %d}]"
+       (quid (u "view-row")) (quid row_a) owner_id owner_id (quid row_c) owner_id
+       (quid row_d) owner_id);
+  let db = db_of conn in
+  let class_key extra =
+    wkey [ kw "view-data"; wu (u "view-a")
+         ; Wire.Map
+             ([ kw "feature-type", kw "class-objects"
+              ; kw "sorting", sorting_title_asc ] @ extra) ]
+  in
+  let first = call_resource_raw db (class_key [ kw "initial-row-count", Wire.Int 2 ]) in
+  check "class first window count excludes uuid-less row"
+    (get_in first.value [ kw "count" ] = Some (Wire.Int 3));
+  check "class first window fills 2 valid rows"
+    (match get_in first.value [ kw "rows" ] with
+     | Some (Wire.Array [ Wire.Uuid a; Wire.Uuid c ]) -> a = row_a && c = row_c
+     | _ -> false);
+  let next =
+    call_resource_raw db
+      (class_key [ kw "initial-row-count", Wire.Int 2; kw "row-offset", Wire.Int 2 ])
+  in
+  check "class next page count matches"
+    (get_in next.value [ kw "count" ] = Some (Wire.Int 3));
+  check "class next page reaches remaining row without duplicate"
+    (match get_in next.value [ kw "rows" ] with
+     | Some (Wire.Array [ Wire.Uuid d ]) -> d = row_d
+     | _ -> false);
+  let full = call_resource_raw db (class_key []) in
+  check "class unwindowed count matches valid rows"
+    (get_in full.value [ kw "count" ] = Some (Wire.Int 3));
+  check "class unwindowed rows match valid rows"
+    (match get_in full.value [ kw "rows" ] with
+     | Some (Wire.Array [ Wire.Uuid a; Wire.Uuid c; Wire.Uuid d ]) ->
+         a = row_a && c = row_c && d = row_d
+     | _ -> false);
+  let all_pages_view = add_view conn "all-pages" in
+  let page_a = next_uuid () in
+  let page_c = next_uuid () in
+  let page_d = next_uuid () in
+  tx conn
+    (Printf.sprintf
+       "[{:db/id -911 :block/uuid %s :block/tx-id 20 :block/title \"00 A page\" :block/name \"00 a page\"}
+         {:db/id -912 :block/title \"00 B missing uuid\" :block/name \"00 b missing uuid\"}
+         {:db/id -913 :block/uuid %s :block/tx-id 20 :block/title \"00 C page\" :block/name \"00 c page\"}
+         {:db/id -914 :block/uuid %s :block/tx-id 20 :block/title \"00 D page\" :block/name \"00 d page\"}]"
+       (quid page_a) (quid page_c) (quid page_d));
+  let db = db_of conn in
+  let all_pages_key extra =
+    wkey [ kw "view-data"; wu all_pages_view
+         ; Wire.Map
+             ([ kw "feature-type", kw "all-pages"
+              ; kw "sorting", sorting_title_asc ] @ extra) ]
+  in
+  let ap_full = call_resource_raw db (all_pages_key []) in
+  let ap_full_rows =
+    match get_in ap_full.value [ kw "rows" ] with
+    | Some w -> Wire.as_seq w
+    | None -> []
+  in
+  let ap_total = List.length ap_full_rows in
+  check "all-pages unwindowed count equals returned valid rows"
+    (get_in ap_full.value [ kw "count" ] = Some (Wire.Int ap_total));
+  let ap_first = call_resource_raw db (all_pages_key [ kw "initial-row-count", Wire.Int 2 ]) in
+  check "all-pages first window count matches unwindowed total"
+    (get_in ap_first.value [ kw "count" ] = Some (Wire.Int ap_total));
+  check "all-pages first window skips uuid-less page before last valid row"
+    (match get_in ap_first.value [ kw "rows" ] with
+     | Some (Wire.Array [ Wire.Uuid a; Wire.Uuid c ]) -> a = page_a && c = page_c
+     | _ -> false);
+  let ap_next =
+    call_resource_raw db
+      (all_pages_key [ kw "initial-row-count", Wire.Int 2; kw "row-offset", Wire.Int 2 ])
+  in
+  check "all-pages next page count matches unwindowed total"
+    (get_in ap_next.value [ kw "count" ] = Some (Wire.Int ap_total));
+  check "all-pages next page starts at 00 D page without duplicate"
+    (match get_in ap_next.value [ kw "rows" ] with
+     | Some (Wire.Array (Wire.Uuid d :: _)) -> d = page_d
+     | _ -> false)
+
 (* bug 39: switching a created-at filter to :before while it holds a
    date drops the match, so the frontend persists and re-sends
    [:block/created-at :before]. The clause is a no-op — the view
@@ -4094,6 +4250,10 @@ let cases : unit Alcotest.test_case list =
       test_query_view_data_keeps_projected_columns
   ; Alcotest.test_case "view-data-resource-returns-empty-rows-after-the-view-is-deleted-test" `Quick
       test_view_data_returns_empty_rows_after_view_deleted
+  ; Alcotest.test_case "query-view-data-skips-stale-query-row-uuids-test" `Quick
+      test_query_view_data_skips_stale_query_row_uuids
+  ; Alcotest.test_case "view-data-resource-skips-rows-without-uuid-test" `Quick
+      test_view_data_skips_rows_without_uuid
   ; Alcotest.test_case "view-data-resource-tolerates-a-matchless-filter-clause-test" `Quick
       test_view_data_tolerates_matchless_filter_clause
   ; Alcotest.test_case "all-pages-view-data-returns-the-first-window-ids-without-row-snapshots-test" `Quick

@@ -1607,7 +1607,9 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
   | "set-scroll-top" ->
     (match target with
      | Some id ->
-       let top = jfloat "top" parsed in
+       (* Element coordinates cross the host boundary in logical pixels;
+          LUI scroll offsets are device pixels. *)
+       let top = jfloat "top" parsed *. e.scale () in
        let already_queued =
          List.exists (fun job -> job.scroll_node = id) !pending_scroll_tops
        in

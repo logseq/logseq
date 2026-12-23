@@ -133,6 +133,7 @@ type page = {
   page_parents : block list;
   page_db_collapsable : bool;
   page_recycled : bool;
+  page_can_restore : bool;
 }
 val navigation_title : page -> string
 val page_node_icon : page -> Node_icon.t option

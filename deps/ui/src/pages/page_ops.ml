@@ -6,6 +6,10 @@ let repo = Runtime.repo
 
 let reload () = Router.resolve ()
 
+let open_recycle () =
+  Runtime.mark_nav ();
+  Ui_services.nav_set_hash "#/page/Recycle"
+
 let active_title_commit : (unit -> bool Js.Promise.t) option ref = ref None
 
 let register_title_commit ~scope ~editor_id commit =
@@ -107,6 +111,16 @@ let rename uuid new_title =
       reload ();
       Js.Promise.resolve ()
     end
+
+let restore_recycled uuid title =
+  let* response = Outliner_ops.apply_result
+      [ Outliner_ops.op "restore-recycled" [ Wire.Uuid uuid ] ] in
+  (match Option.bind response (fun r -> Wire.get r "result") with
+   | Some (Wire.Bool true) ->
+       Toast.success (I18n.t1 "storage.recycle/restored-feedback" title)
+   | Some (Wire.Bool false) -> reload ()
+   | _ -> ());
+  Js.Promise.resolve ()
 
 let delete uuid =
   let context = Runtime.model () in

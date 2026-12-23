@@ -199,6 +199,14 @@ let popout_uuid () = argv_value "--pdf-open"
 
 let popout_mode () = popout_uuid () <> None
 
+(* The inline PDF and workspace are the two children of the native pane row.
+   Keep the workspace share derived from the PDF grow value so responsive
+   chrome measures the same width the row allocates. *)
+let inline_pdf_grow = 0.72
+
+let inline_workspace_width viewport =
+  viewport *. (1. /. (inline_pdf_grow +. 1.))
+
 let pending_writes = ref 0
 
 (* Context and entity lookups can still be preparing a write while the
@@ -1506,7 +1514,7 @@ let viewer_el ~toolbar_left : Lui_elements.t =
 let container_el ~key ~id ~toolbar_left : Lui_elements.t =
   Lui_elements.scoped (fun context ->
     Lui_elements.column ~key ~accessibility_identifier:id
-     ~grow:(reactive (fun ao -> if Option.is_some ao then (if popout_mode () then 1. else 0.72) else 0.)
+     ~grow:(reactive (fun ao -> if Option.is_some ao then (if popout_mode () then 1. else inline_pdf_grow) else 0.)
               (asset_signal context))
      [ viewer_el ~toolbar_left ])
 

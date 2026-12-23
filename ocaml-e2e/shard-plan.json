@@ -92,6 +92,7 @@
       "file": "test_editor_basic.js",
       "shard": "7/7",
       "shardNames": [
+        "restore-page-from-recycled-route-test",
         "recycle-restore-removes-row-immediately-test",
         "virtualized-late-editor-and-code-editor-test",
         "page-icon-in-library",
@@ -104,7 +105,7 @@
         "shift-arrow-up-selects-inside-a-block-test",
         "click-rendered-block-focuses-editor"
       ],
-      "namePattern": "^(recycle-restore-removes-row-immediately-test|virtualized-late-editor-and-code-editor-test|page-icon-in-library|favorite-menu-and-sidebar-follow-page-updates-test|plain-multiline-and-html-paste-test|text-format-shortcuts-and-source-roundtrip-test|selection-direction-and-hierarchical-select-all-test|shift-click-page-title-opens-in-sidebar|external-property-update-preserves-edit-buffer-test|shift-arrow-up-selects-inside-a-block-test|click-rendered-block-focuses-editor)$",
+      "namePattern": "^(restore-page-from-recycled-route-test|recycle-restore-removes-row-immediately-test|virtualized-late-editor-and-code-editor-test|page-icon-in-library|favorite-menu-and-sidebar-follow-page-updates-test|plain-multiline-and-html-paste-test|text-format-shortcuts-and-source-roundtrip-test|selection-direction-and-hierarchical-select-all-test|shift-click-page-title-opens-in-sidebar|external-property-update-preserves-edit-buffer-test|shift-arrow-up-selects-inside-a-block-test|click-rendered-block-focuses-editor)$",
       "slow": false,
       "estSecs": 44.07810647300002
     },

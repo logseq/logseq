@@ -17,8 +17,11 @@ val item_body :
 val plugin_popup_overlay :
   Lui_ui.ui_context -> Lui_elements.general Lui_elements.el
 val inner :
+  ?viewport:float Signal.signal ->
   Sidebar_state.t ->
   Model.t Signal.signal ->
   cap_dock_width:bool -> Lui_elements.general Lui_elements.el
-val render : ?cap_dock_width:bool -> Model.t Signal.signal -> Lui_elements.t
+val render :
+  ?cap_dock_width:bool ->
+  ?viewport:float Signal.signal -> Model.t Signal.signal -> Lui_elements.t
 val object_tabs_host : Sidebar_state.item -> Lui_elements.t list

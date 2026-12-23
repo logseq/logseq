@@ -5182,6 +5182,57 @@ let () = with_test_entry (fun () ->
        (overlay_forward.x +. overlay_forward.w <= 1000.
         && overlay_forward.x = (bounds "search-button").x
         && (bounds "left-menu").x = menu_rect.x);
+     let sidebar_state = Option.get !Sidebar_state.st_ref in
+     Signal.set sidebar_state.Sidebar_state.right_fraction 0.3;
+     ignore (Lui_app.send app {initial with right_sidebar_open=false});
+     set_width 990.;
+     let previous_read = !Runtime.read_model and previous_send = !Runtime.app_send in
+     Fun.protect
+       ~finally:(fun () ->
+         Runtime.read_model := previous_read;
+         Runtime.app_send := previous_send)
+       (fun () ->
+         Runtime.read_model := (fun () -> {initial with repo=Some "logseq_db_Demo"; right_sidebar_open=false});
+         Runtime.app_send := (fun action ->
+           match action with
+           | Action.Toggle_right_sidebar ->
+               Lui_app.send app {initial with repo=Some "logseq_db_Demo"; right_sidebar_open=true}
+           | _ -> false);
+         Sidebar_state.open_shortcuts ());
+     set_width 990.;
+     let narrow_pdf = bounds "app-single-container" in
+     let narrow_right = bounds "right-sidebar-container" in
+     let shortcut_panel = bounds "sbi-shortcut-settings" in
+     let narrow_content = bounds "main-content-container" in
+     check "A command-opened sidebar overlays a narrow PDF workspace"
+       (narrow_right.w >= 640.
+        && narrow_right.x >= narrow_pdf.x +. narrow_pdf.w -. 1.
+        && narrow_right.x +. narrow_right.w <= 1980.5
+        && shortcut_panel.w > 0.
+        && shortcut_panel.x >= narrow_right.x
+        && shortcut_panel.x +. shortcut_panel.w <= narrow_right.x +. narrow_right.w +. 1.);
+     check "The overlaid right dock leaves readable journal width beside a narrow PDF"
+       (narrow_content.w >= 600.);
+     let scroller = toggle "rs-scroll" in
+     let ui = Lui_window.Ui.create () in
+     Lui_window.Ui.set_scroll_cap ui scroller 1200.;
+     ignore (Lui_window.Ui.scroll_to ui store scroller 480.);
+     let check_scroll message =
+       check message (Lui_window.Ui.scroll_offset ui (toggle "rs-scroll") = 480.) in
+     Pdf_assets.publish_current_asset None;
+     set_width 990.;
+     check_scroll "Closing an inline PDF keeps the scrolled sidebar at fixed window width";
+     Pdf_assets.publish_current_asset
+       (Some (Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf"));
+     set_width 990.;
+     check_scroll "Opening an inline PDF keeps the scrolled sidebar at fixed window width";
+     List.iter (fun scale ->
+       Signal.set viewport (2300. /. scale);
+       ignore (Lui_app.flush app);
+       Lui_layout.sync ~scale ~width:2300. ~height:1400. layout store;
+       check "Zoom keeps the existing scroller for native DPI restoration"
+         (toggle "rs-scroll" = scroller)) [2.; 2.2; 2.];
+     ignore (Lui_app.send app initial);
      set_width previous_width);
   show_pdf None;
   check "Returning from a PDF restores history above Search"
@@ -5642,6 +5693,15 @@ let () = with_test_entry (fun () ->
   List.iter prerr_endline (List.rev !failures);
   check "Native sidebar reference widths, independent resize and persistence" (!failures=[]);
   print_endline "native sidebar reference widths, independent resize and persistence: OK")
+
+let () = with_test_entry (fun () ->
+  let logical = Host_interaction.logical_scroll_offset in
+  let close expected actual = abs_float (actual -. expected) < 0.0001 in
+  check "A pending DPI restore reads scroll offsets with the old scale"
+    (close 240. (logical ~current_scale:1.1 ~pending_rescale:(Some 1.0) 240.));
+  check "Settled scroll offsets use the current scale"
+    (close (240. /. 1.1) (logical ~current_scale:1.1 ~pending_rescale:None 240.));
+  print_endline "native scroll scale transition conversion: OK")
 
 let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
@@ -17637,7 +17697,13 @@ let () = with_test_entry (fun () ->
             if width<640. then begin
               expect ("Small left dock still consumes the detail frame: "^tag)
                 (abs_float (rect detail).x<0.1 && abs_float ((rect detail).w-.width*.scale)<0.1);
-              expect ("Small right dock still consumes space: "^tag) ((rect right).w<0.1);
+              if right_open then begin
+                let panel = rect (find "right-sidebar-container") in
+                expect ("Right overlay must cover the trailing 74 percent: "^tag)
+                  (abs_float (panel.w /. scale -. width *. 0.74) <= 1.
+                   && abs_float (panel.x +. panel.w -. width *. scale) <= 1.)
+              end else
+                expect ("Closed right sidebar still consumes space: "^tag) ((rect right).w<0.1);
               if left_open then begin
                 let inner=List.find (fun id -> Lui_store.string_prop store id "style-class"
                   =Some "left-sidebar-inner as-container") (Lui_store.preorder store) in
@@ -17659,29 +17725,31 @@ let () = with_test_entry (fun () ->
                     && x>=f.frect.x && x<f.frect.x+.f.frect.w
                     && y>=f.frect.y && y<f.frect.y+.f.frect.h -> Some f.fcolor
                   | _ -> result) None ops in
+                (* An open small-right overlay intentionally dims every surface below it. *)
                 expect ("Detail paints over the overlay sidebar: "^tag)
-                  (final=Theme_vars.color_of "var(--left-sidebar-bg-color)")
+                  (right_open || final=Theme_vars.color_of "var(--left-sidebar-bg-color)")
               end
             end) [true,false;false,false;true,true;false,true])
           [1280.;360.;600.;639.;640.;800.;360.;1280.];
         set_model (fun model -> {model with left_sidebar_open=true;right_sidebar_open=false});
         Host.set_window_size 360. 720.;Platform.emit_event "resize" (Js.Json.JObject []);
         Lui_host.resize (A.host surface) ~width:(int_of_float (360.*.scale)) ~height:(int_of_float (720.*.scale)) ~scale;refresh ();
-        let down=A.handle surface (W.Input.Button_down (340.,160.,W.Input.Left,1,W.Input.mods_none)) in
-        let up=A.handle surface (W.Input.Button_up (340.,160.,W.Input.Left,W.Input.mods_none)) in
-        let actions=down @ up in
-        List.iter (function W.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ()) actions;
-        refresh ();
+        let click x y =
+          let down=A.handle surface (W.Input.Button_down (x,y,W.Input.Left,1,W.Input.mods_none)) in
+          let up=A.handle surface (W.Input.Button_up (x,y,W.Input.Left,W.Input.mods_none)) in
+          List.iter (function W.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ()) (down @ up);
+          refresh () in
+        click 340. 160.;
         expect "Pressing the overlay shade must close the left sidebar" (not (Lui_app.model app).left_sidebar_open);
+        set_model (fun model -> {model with right_sidebar_open=true});
+        click 20. 160.;
+        expect "Pressing the overlay shade must close the right sidebar" (not (Lui_app.model app).right_sidebar_open);
         let old_request= !Platform.host_request and requests=ref [] in
         Fun.protect ~finally:(fun () -> Platform.host_request:=old_request) (fun () ->
           Platform.host_request:=(fun request -> requests:=request::!requests);
           let r=rect toggle in
           let x=(r.x+.r.w/.2.)/.scale and y=(r.y+.r.h/.2.)/.scale in
-          let down=A.handle surface (W.Input.Button_down (x,y,W.Input.Left,1,W.Input.mods_none)) in
-          let up=A.handle surface (W.Input.Button_up (x,y,W.Input.Left,W.Input.mods_none)) in
-          List.iter (function W.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ()) (down @ up);
-          refresh ();
+          click x y;
           expect "The narrow diagnostics button must dispatch exactly one toggle"
             (!requests=["native-performance-toggle\n{}"])));
       expect "Narrow shell disposal leaks a metrics subscription"

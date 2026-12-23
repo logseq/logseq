@@ -1351,6 +1351,10 @@ let test_apply_tagged_template_to_blank_target () =
         { page = {default_page with pg_title = Some "Template target"};
           blocks = [{default_block with b_title = Some ""; b_uuid = Some target_uuid}] } ] () in
   let template = find_block conn "T83 Useful Template" in
+  let child = find_block conn "T83 Template inserted child" in
+  let assignment = "logseq.property/template-applied-to" in
+  let task = ident_ent_exn (db_of conn) "logseq.class/Task" in
+  ignore (Datascript.transact_conn conn [Add (Entity_id child.id, assignment, Ref task.id)]);
   let apply template_uuid = ignore (Outliner_op.apply_ops conn
     (Wire.List [Wire.List [Wire.Keyword "save-block"; Wire.List
        [Wire.Map [Wire.Keyword "block/uuid",Wire.Uuid target_uuid;
@@ -1367,6 +1371,9 @@ let test_apply_tagged_template_to_blank_target () =
     (Ldb.parent_children target = []);
   check "applying a tagged template records the source template"
     (Option.map (fun (e : entity) -> e.id) (Ldb.ref_ent target "logseq.property/used-template") = Some template.id);
+  check "manual insertion keeps automatic assignments only on the source"
+    (Ldb.ref_ids target assignment = []
+     && Ldb.ref_ids (entity_by_uuid_exn conn (uuid_of child)) assignment = [task.id]);
   check "applying a tagged template leaves the source tree intact"
     (List.map ent_title (Ldb.parent_children (entity_by_uuid_exn conn (uuid_of template)))
       = [Some "T83 Template inserted child"]);
@@ -2556,6 +2563,44 @@ let test_restore_namespace_parent_before_child_reattaches () =
   assert_namespace_restored ~name:"restore-namespace-parent-first"
     (db_of conn) parent_uuid child_uuid
 
+let test_restore_namespace_child_without_own_deleted_at_is_rejected () =
+  let conn = create_conn_with_blocks () in
+  let parent, _, parent_uuid, child_uuid, parent_id =
+    create_namespace_parent_child conn "Foo" "Bar"
+  in
+  recycle_page_bang conn parent;
+  check "restore-namespace-ancestor-only parent recycled"
+    (Outliner_recycle.recycled (entity_by_uuid_exn conn parent_uuid));
+  check "restore-namespace-ancestor-only child not recycled"
+    (not (Outliner_recycle.recycled (entity_by_uuid_exn conn child_uuid)));
+  check "restore-namespace-ancestor-only child restore rejected"
+    (not (Outliner_recycle.restore conn child_uuid));
+  let child' = entity_by_uuid_exn conn child_uuid in
+  check "restore-namespace-ancestor-only child stays attached"
+    (match Ldb.ref_ent child' "block/parent" with
+     | Some p -> p.id = parent_id
+     | None -> false);
+  check "restore-namespace-ancestor-only child still has no deleted-at"
+    (not (Outliner_recycle.recycled child'))
+
+let test_restore_namespace_page_twice_keeps_parent () =
+  let conn = create_conn_with_blocks () in
+  let parent, child, parent_uuid, child_uuid, _ =
+    create_namespace_parent_child conn "Foo" "Bar"
+  in
+  recycle_page_bang conn child;
+  recycle_page_bang conn parent;
+  check "restore-namespace-twice parent restored"
+    (Outliner_recycle.restore conn parent_uuid);
+  check "restore-namespace-twice child restored"
+    (Outliner_recycle.restore conn child_uuid);
+  assert_namespace_restored ~name:"restore-namespace-twice first"
+    (db_of conn) parent_uuid child_uuid;
+  check "restore-namespace-twice second child restore rejected"
+    (not (Outliner_recycle.restore conn child_uuid));
+  assert_namespace_restored ~name:"restore-namespace-twice second"
+    (db_of conn) parent_uuid child_uuid
+
 (* (deftest apply-ops-restore-namespace-child-before-parent-reattaches ...) *)
 let test_apply_ops_restore_namespace_child_before_parent_reattaches () =
   let conn = create_conn_with_blocks () in
@@ -2680,6 +2725,8 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "apply-ops-permanently-delete-recycled-block-removes-subtree-only" `Quick test_apply_ops_permanently_delete_recycled_block;
     Alcotest.test_case "restore-namespace-child-before-parent-reattaches" `Quick test_restore_namespace_child_before_parent_reattaches;
     Alcotest.test_case "restore-namespace-parent-before-child-reattaches" `Quick test_restore_namespace_parent_before_child_reattaches;
+    Alcotest.test_case "restore-namespace-child-without-own-deleted-at-is-rejected" `Quick test_restore_namespace_child_without_own_deleted_at_is_rejected;
+    Alcotest.test_case "restore-namespace-page-twice-keeps-parent" `Quick test_restore_namespace_page_twice_keeps_parent;
     Alcotest.test_case "apply-ops-restore-namespace-child-before-parent-reattaches" `Quick test_apply_ops_restore_namespace_child_before_parent_reattaches;
     Alcotest.test_case "restore-namespace-children-then-parent-reattaches-all" `Quick test_restore_namespace_children_then_parent_reattaches_all;
     Alcotest.test_case "restore-namespace-parent-skips-child-moved-elsewhere" `Quick test_restore_namespace_parent_skips_child_moved_elsewhere;

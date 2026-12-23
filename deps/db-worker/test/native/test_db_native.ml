@@ -3441,6 +3441,28 @@ let test_class_remove_property () =
           = [ "user.property/p2" ])
    | None -> check "class-remove-property! removes property" false)
 
+let test_template_schema () =
+  let conn = Db_test_util.create_conn_bare () in
+  ignore (Datascript.transact_conn conn
+    (Sqlite_create_graph.initial_tx_data ~db:(db_of conn) ~config_content:"" ()));
+  let template () = Option.get (ent_ident (db_of conn) "logseq.class/Template") in
+  let property = "logseq.property/template-applied-to" in
+  let attr = "logseq.property.class/properties" in
+  let properties () = List.map ident_kw (Ldb.ref_ents (template ()) attr) in
+  check "template is seeded with the assignment property" (properties () = [property]);
+  Outliner_property.class_remove_property conn (uuid_of (template ())) property;
+  check "the assignment property cannot be removed" (properties () = [property]);
+  let other = "logseq.property/priority" in
+  let id = Datascript.Entity_id (template ()).id in
+  ignore (Datascript.transact_conn conn
+    [ Datascript.Add (id, attr, Ref_to (Ident other))
+    ; Datascript.Retract (id, attr, Some (Ref_to (Ident property))) ]);
+  check "simulate a graph saved with the link removed" (properties () = [other]);
+  check "opening the graph repairs the link" (Db_migrate.migrate conn <> None);
+  check "the repair preserves other properties"
+    (List.sort String.compare (properties ()) = [other; property]);
+  check "the repair only runs once" (Db_migrate.migrate conn = None)
+
 (* (deftest get-block-classes-properties ...) *)
 let test_get_block_classes_properties () =
   let conn =
@@ -4326,6 +4348,7 @@ let endpoint_cases : unit Alcotest.test_case list =
     Alcotest.test_case "reorder-property-closed-value" `Quick test_reorder_property_closed_value;
     Alcotest.test_case "delete-closed-value" `Quick test_delete_closed_value;
     Alcotest.test_case "class-add-property" `Quick test_class_add_property;
+    Alcotest.test_case "protect and repair template schema" `Quick test_template_schema;
     Alcotest.test_case "class-remove-property" `Quick test_class_remove_property;
     Alcotest.test_case "get-block-classes-properties" `Quick test_get_block_classes_properties;
     Alcotest.test_case "validate-block-title-unique-for-properties" `Quick test_validate_block_title_unique_for_properties;
