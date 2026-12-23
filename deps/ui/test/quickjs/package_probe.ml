@@ -65,6 +65,7 @@ let loaded () =
   | None -> false
 
 let run command_source read_source url_base =
+  check "owned plugin home" (Daemon_client.home () = Sys.getenv "LOGSEQ_ROOT_DIR");
   check "owned graph root"
     (Sys.file_exists (Filename.concat (Sys.getenv "LOGSEQ_ROOT_DIR") ".quickjs-sdk-probe"));
   let owner = Thread.id (Thread.self ()) in
@@ -130,14 +131,10 @@ let run command_source read_source url_base =
   Plugin_packages.set_disabled "lifecycle-probe" true;
   check "disable unloads" (not (loaded ()));
   check "commands revoked" (not (List.mem "lifecycle-echo" (portable_command_keys ())));
-  let prefs = read_file (Plugin_packages.prefs_path ()) in
+  let settings = Filename.concat (Sys.getenv "HOME") ".logseq/settings/lifecycle-probe.json" in
   check "disabled persisted"
-    (match Js.Json.parseExn prefs with
-     | Js.Json.JObject kvs -> (
-         match List.assoc_opt "disabled" kvs with
-         | Some (Js.Json.JArray ids) -> Array.length ids = 1
-         | _ -> false)
-     | _ -> false);
+    (Json.get "disabled" (Sdk_json.of_js (Js.Json.parseExn (read_file settings)))
+     = Some (Json.Bool true));
   check "autoload skips disabled" (task (Plugin_packages.autoload ()) = [] && not (loaded ()));
 
   (* re-enable hot-loads without restart *)
@@ -278,7 +275,7 @@ let run command_source read_source url_base =
     ((Ui_theme.snapshot Ui_theme.Dark).colors.foreground = "#ffffff");
   let theme_path =
     Filename.concat
-      (Filename.concat (Filename.concat (Daemon_client.root_dir ()) "plugins") "night-owl-test")
+      (Filename.concat (Plugin_packages.plugins_dir ()) "night-owl-test")
       "theme.json"
   in
   write_file theme_path {|{"specVersion":1,"shared":{"colors":{"text":{"invented":"#fff"}}}}|};

@@ -67,6 +67,7 @@ val default_shortcut : Command_map.key -> shortcut
 val has_custom_shortcuts : unit -> bool
 val revision : unit -> int
 val on_shortcuts_changed : ?scope:Signal.scope -> (int -> unit) -> unit
+val read_storage : (unit -> string option) ref
 val reload_shortcuts : unit -> unit
 val effective_shortcut : Command_map.key -> shortcut
 val tooltip_keys : Command_map.key -> string

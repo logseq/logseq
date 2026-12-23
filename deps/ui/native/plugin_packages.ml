@@ -1,9 +1,10 @@
 (* Native portable plugin package store and hot lifecycle.
 
-   Layout under <LOGSEQ_ROOT_DIR>/plugins:
-     <id>/manifest.json   — validated by Plugin_manifest (contracts)
-     <id>/<main>          — the DOM-free ESM bundle (default main.js)
-     preferences.json     — {"disabled": [<id>, ...]}
+   Layout under ~/.logseq:
+     plugins/<id>/manifest.json   — validated by Plugin_manifest (contracts)
+     plugins/<id>/<main>          — the DOM-free ESM bundle (default main.js)
+     settings/<id>.json  — plugin settings including disabled
+     preferences.json    — shared user preferences
 
    Install/uninstall/enable/disable are hot operations: loading creates a
    fresh QuickJS runtime through Plugin_host, unloading closes it and
@@ -32,8 +33,8 @@ type scan_error = {
   scan_error : string;
 }
 
-let plugins_dir () = Filename.concat (Daemon_client.root_dir ()) "plugins"
-let prefs_path () = Filename.concat (plugins_dir ()) "preferences.json"
+let plugins_dir () = Global_files.dot_path "plugins"
+let prefs_path () = Global_files.dot_path "preferences.json"
 
 let mkdir_p path =
   let rec loop path =
@@ -55,100 +56,61 @@ let write_file path contents =
   Fun.protect ~finally:(fun () -> close_out_noerr oc)
     (fun () -> output_string oc contents)
 
-(* ---------- preferences (disabled list + active theme) ---------- *)
+let settings_path id =
+  if not (Plugin_manifest.valid_id id) then invalid_arg "Invalid plugin id";
+  Filename.concat (Global_files.dot_path "settings") (id ^ ".json")
 
-type preferences = {
-  pref_disabled : string list;
-  pref_active_theme : string option;
-}
+let json_fields text =
+  match Sdk_json.of_js (Js.Json.parseExn text) with
+  | Json.Object fields -> fields
+  | _ -> invalid_arg "Expected a plugin settings object"
 
-let read_preferences () =
-  if not (Sys.file_exists (prefs_path ())) then { pref_disabled = []; pref_active_theme = None }
-  else
-    try
-      match Js.Json.parseExn (read_file (prefs_path ())) with
-      | Js.Json.JObject kvs ->
-          let disabled =
-            match List.assoc_opt "disabled" kvs with
-            | Some (Js.Json.JArray ids) ->
-                Array.to_list ids
-                |> List.filter_map (fun (v : Js.Json.t) ->
-                       match v with
-                       | Js.Json.JString s when Plugin_manifest.valid_id s -> Some s
-                       | _ -> None)
-            | _ -> []
-          in
-          let active_theme =
-            match List.assoc_opt "activeTheme" kvs with
-            | Some (Js.Json.JString id) when Plugin_manifest.valid_id id -> Some id
-            | _ -> None
-          in
-          { pref_disabled = disabled; pref_active_theme = active_theme }
-      | _ -> { pref_disabled = []; pref_active_theme = None }
-    with _ -> { pref_disabled = []; pref_active_theme = None }
+let read_fields path =
+  match Global_files.read path with
+  | None -> []
+  | Some text -> json_fields text
 
-let read_prefs () = (read_preferences ()).pref_disabled
+(* Other runtimes own additional fields in both shared JSON files. *)
+let edit_fields path change =
+  Global_files.update_file path (fun () -> "{}") (fun text ->
+    Json.stringify_pretty (Json.Object (change (json_fields text))), ())
 
-let write_preferences prefs =
-  let active =
-    match prefs.pref_active_theme with
-    | Some id -> [ "activeTheme", Js.Json.JString id ]
-    | None -> []
-  in
-  let json =
-    Js.Json.JObject
-      (( "disabled"
-       , Js.Json.JArray
-           (Array.of_list (List.map (fun id -> Js.Json.JString id) prefs.pref_disabled)) )
-       :: active)
-  in
-  write_file (prefs_path ()) (Js.Json.stringify json)
+let put fields (key, value) = (key, value) :: List.remove_assoc key fields
 
-let write_prefs disabled =
-  let prefs = read_preferences () in
-  write_preferences { prefs with pref_disabled = disabled }
-
-let active_theme_pref () = (read_preferences ()).pref_active_theme
+let active_theme_pref () =
+  try
+    match List.assoc_opt "activeTheme" (read_fields (prefs_path ())) with
+    | Some (Json.String id) when Plugin_manifest.valid_id id -> Some id
+    | _ -> None
+  with error ->
+    Ui_services.log_error ("Failed to read plugin preferences", error);
+    None
 
 let theme_changed = ref (fun () -> ())
 
 let write_active_theme_pref id =
-  let prefs = read_preferences () in
-  write_preferences { prefs with pref_active_theme = id };
+  edit_fields (prefs_path ()) (fun fields ->
+    match id with
+    | None -> List.remove_assoc "activeTheme" fields
+    | Some id -> put fields ("activeTheme", Json.String id));
   !theme_changed ()
 
-(* ---------- settings persistence ---------- *)
-
-let settings_path id =
-  Filename.concat (plugins_dir ()) ("settings-" ^ Plugin_protocol.plugin_id_value id ^ ".json")
+let disabled id =
+  try List.assoc_opt "disabled" (read_fields (settings_path id)) = Some (Json.Bool true)
+  with error ->
+    Ui_services.log_error ("Failed to read plugin settings for " ^ id, error);
+    true
 
 let persist_settings id values =
-  (* atomic through write-temp-then-rename: a failure mid-write must not
-     truncate the previous snapshot, or the next launch silently falls
-     back to defaults for every setting *)
-  try
-    mkdir_p (plugins_dir ());
-    let target = settings_path id in
-    let temp = target ^ ".tmp" in
-    write_file temp (Json.stringify (Json.Object values));
-    (try Unix.rename temp target with Unix.Unix_error _ -> ())
-  with _ -> ()
+  edit_fields (settings_path (Plugin_protocol.plugin_id_value id)) (fun fields ->
+    List.fold_left put fields (List.remove_assoc "disabled" values))
 
 let load_persisted_settings id =
-  let path = settings_path id in
-  if not (Sys.file_exists path) then []
-  else
-    try
-      match Sdk_json.of_js (Js.Json.parseExn (read_file path)) with
-      | Json.Object values ->
-          (* keep only scalar values: anything else cannot have come from
-             a validated write and must not reenter the session *)
-          List.filter (fun (_, value) ->
-            match value with
-            | Json.Bool _ | Json.Number _ | Json.String _ -> true
-            | _ -> false) values
-      | _ -> []
-    with _ -> []
+  read_fields (settings_path (Plugin_protocol.plugin_id_value id))
+  |> List.filter (function
+       | "disabled", _ -> false
+       | _, (Json.Bool _ | Json.Number _ | Json.String _) -> true
+       | _ -> false)
 
 let () =
   Plugin_broker.settings_load_hook := load_persisted_settings;
@@ -157,6 +119,7 @@ let () =
 (* ---------- scanning ---------- *)
 
 let packages = Hashtbl.create 8
+
 let scan_errors : scan_error list ref = ref []
 let theme_catalog : (string, Theme_compile.compiled) Hashtbl.t = Hashtbl.create 4
 
@@ -374,6 +337,8 @@ let parse_manifest dir =
       | Error error -> Error (Plugin_manifest.error_name error)
     with _ -> Error "manifest:invalid-json"
 
+let electron_package dir = Sys.file_exists (Filename.concat dir "package.json")
+
 (* Rescanning must not forget the live state of packages that are still
    on disk: a naive reset would unload nothing yet lose the loaded runtime
    handles, and a following autoload would hit duplicate-id rejections. *)
@@ -385,7 +350,7 @@ let scan () =
     Sys.readdir root
     |> Array.iter (fun entry ->
            let dir = Filename.concat root entry in
-           if Sys.is_directory dir then
+           if Sys.file_exists dir && Sys.is_directory dir && not (electron_package dir) then
              match parse_manifest dir with
              | Ok manifest ->
                  if manifest.Plugin_manifest.id <> entry then
@@ -455,7 +420,7 @@ let rec load_all pkgs errors =
 let activate_theme id =
   match find id, Hashtbl.find_opt theme_catalog id with
   | Some pkg, Some compiled
-    when pkg.loaded = Some Theme && not (List.mem id (read_prefs ())) ->
+    when pkg.loaded = Some Theme && not (disabled id) ->
       write_active_theme_pref (Some id);
       install_active_theme id compiled;
       reapply_theme ();
@@ -472,7 +437,7 @@ let restore_active_theme () =
   | Some id -> (
       match find id, Hashtbl.find_opt theme_catalog id with
       | Some pkg, Some compiled
-        when pkg.loaded = Some Theme && not (List.mem id (read_prefs ())) ->
+        when pkg.loaded = Some Theme && not (disabled id) ->
           install_active_theme id compiled
       | _ ->
           (* The package directory is gone for good — the theme was removed
@@ -490,7 +455,7 @@ let refresh_active_theme () =
   ignore (scan ());
   match Option.bind (active_theme_pref ()) find with
   | Some ({manifest = {kind = Plugin_manifest.Theme _; _}; _} as pkg)
-    when not (List.mem pkg.manifest.id (read_prefs ()))
+    when not (disabled pkg.manifest.id)
          && (pkg.loaded = None || main_stamp pkg <> pkg.attempted_stamp) ->
       unload_package pkg;
       ignore (load_package pkg)
@@ -502,10 +467,12 @@ let refresh_active_theme () =
    Safe to call again after a manual rescan; already-loaded packages are
    skipped by load_package. *)
 let autoload () =
+  (* Only marketplace installs have the repository metadata for this file. *)
+  (try ignore (Global_files.ensure "plugins.edn" (fun () -> "{}\n"))
+   with Sys_error _ as error -> Ui_services.log_error ("Cannot initialize plugins.edn", error));
   let scanned = scan () in
-  let disabled = read_prefs () in
   let enabled =
-    List.filter (fun pkg -> not (List.mem pkg.manifest.Plugin_manifest.id disabled)) scanned
+    List.filter (fun pkg -> not (disabled pkg.manifest.Plugin_manifest.id)) scanned
   in
   Ui_task.bind (load_all enabled []) (fun errors -> restore_active_theme (); Ui_task.resolve errors)
 
@@ -519,13 +486,12 @@ let autoload () =
    when nothing changed. *)
 let check_reload () =
   let scanned = scan () in
-  let disabled = read_prefs () in
   let rec loop pkgs errors =
     match pkgs with
     | [] -> Ui_task.resolve (List.rev errors)
     | pkg :: rest ->
         let id = pkg.manifest.Plugin_manifest.id in
-        if List.mem id disabled then loop rest errors
+        if disabled id then loop rest errors
         else if main_stamp pkg = pkg.attempted_stamp && pkg.loaded <> None then
           loop rest errors
         else if main_stamp pkg = pkg.attempted_stamp && pkg.attempted_stamp <> None then
@@ -545,13 +511,8 @@ let check_reload () =
   loop scanned []
 
 let set_disabled id disabled =
-  let current = read_prefs () in
-  let next =
-    if disabled then
-      if List.mem id current then current else current @ [ id ]
-    else List.filter (fun x -> x <> id) current
-  in
-  write_prefs next;
+  if electron_package (Filename.concat (plugins_dir ()) id) then invalid_arg "Not a native plugin";
+  edit_fields (settings_path id) (fun fields -> put fields ("disabled", Json.Bool disabled));
   (match find id with
    | None -> ()
    | Some pkg ->
@@ -583,6 +544,8 @@ let install_files ~theme_text ~manifest_text ~main_text =
      with _ -> Error Plugin_manifest.(Invalid_field "json"))
   with
   | Error error -> Error (Plugin_manifest.error_name error)
+  | Ok manifest when electron_package (Filename.concat (plugins_dir ()) manifest.id) ->
+      Error "package:id-in-use"
   | Ok manifest ->
       (match manifest.Plugin_manifest.kind with
        | Plugin_manifest.Theme { entry } -> (
@@ -678,7 +641,7 @@ let install_from_url base_url =
                    (match install_files ~theme_text ~manifest_text:response.body ~main_text with
                     | Error error -> resolve (Error error)
                     | Ok id ->
-                        if List.mem id (read_prefs ()) then resolve (Ok id)
+                        if disabled id then resolve (Ok id)
                         else
                           (match find id with
                            | None -> resolve (Ok id)
@@ -689,6 +652,8 @@ let install_from_url base_url =
                                bind (load_package package) (fun _ -> resolve (Ok id)))))))
 
 let uninstall id =
+  if not (Plugin_manifest.valid_id id) || electron_package (Filename.concat (plugins_dir ()) id)
+  then invalid_arg "Not a native plugin";
   (match find id with
    | Some pkg -> unload_package pkg
    | None -> ());
@@ -698,7 +663,8 @@ let uninstall id =
     clear_theme_generation ();
     reapply_theme ()
   end;
-  write_prefs (List.filter (fun x -> x <> id) (read_prefs ()));
+  let settings = settings_path id in
+  if Sys.file_exists settings then Sys.remove settings;
   let dir = Filename.concat (plugins_dir ()) id in
   let rec rm_rf path =
     match (try Some (Unix.lstat path).st_kind with _ -> None) with
@@ -754,7 +720,7 @@ let theme_infos () =
                ; name = pkg.manifest.name
                ; version = pkg.manifest.version
                ; active = Ui_theme.active_theme_id () = Some pkg.manifest.id
-               ; disabled = List.mem pkg.manifest.id (read_prefs ())
+               ; disabled = disabled pkg.manifest.id
                ; error = pkg.load_error
                }
          | Plugin_manifest.Headless | Plugin_manifest.Webview _ -> None)
@@ -772,7 +738,7 @@ let package_infos () =
          ; author = Option.value ~default:"" pkg.manifest.author
          ; is_theme = (match pkg.manifest.kind with Theme _ -> true | Headless | Webview _ -> false)
          ; active = Ui_theme.active_theme_id () = Some pkg.manifest.id
-         ; disabled = List.mem pkg.manifest.id (read_prefs ())
+         ; disabled = disabled pkg.manifest.id
          ; error = pkg.load_error
          })
 

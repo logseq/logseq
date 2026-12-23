@@ -171,9 +171,11 @@ let parse_stored_shortcuts text =
   try parse_user_shortcuts (Edn.parse text)
   with Edn.Parse_error _ -> Command_map.empty, true
 
+let read_storage = ref (fun () -> Ui_services.storage_get "ls-shortcuts")
+
 let reload_shortcuts () =
   let configured, invalid =
-    match Ui_services.storage_get "ls-shortcuts" with
+    match !read_storage () with
     | None -> Command_map.empty, false
     | Some value -> parse_stored_shortcuts value
   in

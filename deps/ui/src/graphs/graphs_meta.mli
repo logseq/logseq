@@ -11,3 +11,5 @@ val remember_uuid : string -> string -> unit
 val uuid_of : string -> string option
 val repo_of_uuid : string -> string option
 val key : string
+val registry_uuid : (string -> string option) ref
+val registry_repo : (string -> string option) ref

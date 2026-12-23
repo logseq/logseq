@@ -145,7 +145,7 @@ let show ~activate ~prepare_pipe tab =
 
 let install ~accessory_enabled ~prepare_pipe ~raise_window ~quit ~control =
   Keymap_data.update_storage := (fun compute ->
-    let result = Platform_native.update_shortcuts compute in
+    let result = Native_shortcuts.update compute in
     if not is_child then update_window "@shortcuts";
     result);
   if is_child then begin
@@ -182,7 +182,8 @@ let install ~accessory_enabled ~prepare_pipe ~raise_window ~quit ~control =
       | ["@server-error"] -> Toast.error (I18n.t "ui/save-changes-error")
       | ["@shortcuts"] ->
           Platform_native.with_state_lock Platform_native.reload_state_unlocked;
-          Keymap_data.reload_shortcuts ()
+          Keymap_data.reload_shortcuts ();
+          refresh_config (Runtime.repo ())
       | [""] -> visit None
       | _ -> visit (Some command))
   end else begin

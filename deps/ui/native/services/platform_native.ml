@@ -344,12 +344,6 @@ let update_preferences update =
   !preferences_changed ();
   result
 
-let update_shortcuts compute =
-  update_preferences (fun () ->
-    let data, snapshot = compute () in
-    Hashtbl.replace ls "ls-shortcuts" data;
-    snapshot)
-
 let local_storage_set k v =
   if is_auth_token k then invalid_arg "Authentication requires OS keychain storage";
   update_preferences (fun () -> Hashtbl.replace ls k v)

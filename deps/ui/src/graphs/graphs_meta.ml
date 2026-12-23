@@ -92,12 +92,15 @@ let drop repo =
 let remember_uuid repo uuid =
   upsert repo [ (Wire.kw "graph-uuid", Wire.String uuid) ]
 
+let registry_uuid = ref (fun (_ : string) -> None)
+let registry_repo = ref (fun (_ : string) -> None)
+
 let uuid_of repo =
   match field repo "graph-uuid" with
   | Some w -> Wire.as_uuid w
-  | None -> None
+  | None -> !registry_uuid repo
 
-let repo_of_uuid uuid =
+let cached_repo_of_uuid uuid =
   List.find_map
     (fun (k, v) ->
       match v with
@@ -110,3 +113,8 @@ let repo_of_uuid uuid =
           | _ -> None)
       | _ -> None)
     (read ())
+
+let repo_of_uuid uuid =
+  match cached_repo_of_uuid uuid with
+  | None -> !registry_repo uuid
+  | repo -> repo
