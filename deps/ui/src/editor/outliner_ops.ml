@@ -2194,12 +2194,14 @@ let tag_ends_at source stop =
    Reuse metadata loaded by the renderer and resolve only cache misses. *)
 let title_for_edit (title : string) : string Js.Promise.t =
   let n = String.length title in
+  let literal = Title_refs.source_ranges title in
   (* collect (start, end_excl, has_hash, uuid) tokens *)
   let toks = ref [] in
   let rec scan i =
     if i + 3 >= n then ()
     else if
       title.[i] = '[' && title.[i + 1] = '['
+      && not (Title_refs.in_source literal i)
       && i + 40 <= n
       && Block_parse.uuid_shaped (String.sub title (i + 2) 36)
       && title.[i + 38] = ']' && title.[i + 39] = ']'
