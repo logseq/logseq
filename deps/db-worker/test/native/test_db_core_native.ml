@@ -2285,6 +2285,91 @@ let test_import_file_graph_imports_documents () =
      | None -> false)
 
 
+let markdown_import_files (path : string) (content : string) : Wire.t =
+  Wire.Array
+    [ import_config_file
+    ; Wire.Map
+        [ kw "path", Wire.String path
+        ; kw "file/content", Wire.String content ] ]
+
+let import_single_markdown_file (path : string) (content : string) : conn =
+  let repo = fresh_repo () in
+  let conn = create_app_seeded_import_conn () in
+  Worker_state.set_datascript_conn repo conn;
+  let files = markdown_import_files path content in
+  let result =
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  check "plain markdown import completed"
+    (wire_str "status" result = Some "completed"
+     || wire_field "status" result = Some (Wire.Keyword "completed"));
+  conn
+
+let check_markdown_scan_block_count (path : string) (content : string)
+    (expected : int) : unit =
+  let files = markdown_import_files path content in
+  let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+  check "markdown scan reports imported block count"
+    (wire_field "block-count" scan = Some (Wire.Int expected));
+  match wire_field "scan-cache" scan with
+  | Some scan_cache -> ignore (api "discard-file-graph-scan" [ scan_cache ])
+  | None -> ()
+
+let page_block_titles (db : db) (page_name : string) : string list =
+  match Ldb.get_page db (String page_name) with
+  | None -> Alcotest.fail ("missing page: " ^ page_name)
+  | Some page ->
+    datoms db Avet ~a:"block/page" ~v:(Ref page.id) ()
+    |> List.of_seq
+    |> List.filter_map (fun (d : datom) ->
+       match Ldb.ent_of_id db d.e with
+       | Some e ->
+         (match Ldb.value e "block/title" with
+          | Some (String title) -> Some title
+          | _ -> None)
+       | None -> None)
+    |> List.sort String.compare
+
+let test_import_file_graph_plain_markdown_paragraphs () =
+  let paragraph_conn =
+    import_single_markdown_file "PlainOnlyA.md"
+      "plain only alpha unique r24plainonlya"
+  in
+  let paragraph_titles = page_block_titles (db_of paragraph_conn) "plainonlya" in
+  check "paragraph-only markdown imports its paragraph"
+    (paragraph_titles
+     = [ "plain only alpha unique r24plainonlya" ]);
+  check_markdown_scan_block_count "PlainOnlyA.md"
+    "plain only alpha unique r24plainonlya" 1;
+  let multi_conn =
+    import_single_markdown_file "MultiParagraph.md"
+      "first paragraph r24plainmulti\n\nsecond paragraph r24plainmulti"
+  in
+  check "blank-line-separated paragraphs stay separated"
+    (page_block_titles (db_of multi_conn) "multiparagraph"
+     = [ "first paragraph r24plainmulti\n\nsecond paragraph r24plainmulti" ]);
+  let heading_conn =
+    import_single_markdown_file "PlainNote.md"
+      "# Plain Heading\n\nplain paragraph unique r24plain\n\n- bullet control unique r24bullet"
+  in
+  let heading_titles = page_block_titles (db_of heading_conn) "plainnote" in
+  check "heading paragraph keeps blank-line boundary"
+    (List.mem "Plain Heading\n\nplain paragraph unique r24plain" heading_titles);
+  check "heading paragraph is not concatenated"
+    (not (List.mem "Plain Headingplain paragraph unique r24plain" heading_titles));
+  check "bullet control remains a separate block"
+    (List.mem "bullet control unique r24bullet" heading_titles);
+  let bullet_conn =
+    import_single_markdown_file "ControlPage.md" "- control markdown body"
+  in
+  check "bullet-only control remains unchanged"
+    (page_block_titles (db_of bullet_conn) "controlpage"
+     = [ "control markdown body" ]);
+  let empty_conn = import_single_markdown_file "empty.md" "" in
+  check "truly empty markdown remains empty"
+    (page_block_titles (db_of empty_conn) "empty" = []);
+  check_markdown_scan_block_count "empty.md" "" 0
+
 let test_import_file_graph_strips_utf8_bom () =
   let repo = fresh_repo () in
   let conn = create_pipeline_conn () in
@@ -5405,6 +5490,8 @@ let cases =
       test_get_all_properties_entity_context
   ; Alcotest.test_case "import-file-graph-imports-documents-test" `Quick
       test_import_file_graph_imports_documents
+  ; Alcotest.test_case "import-file-graph-plain-markdown-paragraphs" `Quick
+      test_import_file_graph_plain_markdown_paragraphs
   ; Alcotest.test_case "import-file-graph-strips-utf8-bom" `Quick
       test_import_file_graph_strips_utf8_bom
   ; Alcotest.test_case "import-file-graph-bom-properties-do-not-abort" `Quick

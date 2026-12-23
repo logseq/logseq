@@ -1053,7 +1053,7 @@ type extract_options =
 (* gp-block/with-pre-block-if-exists *)
 let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
     (pre_block_properties : extract_properties_result)
-    (encoded_content : Gp_utf8.source) (opts : extract_options) : Block_map.t list =
+    (encoded_content : Gp_utf8.source) (format : string) (opts : extract_options) : Block_map.t list =
   let first_block = List.nth_opt blocks 0 in
   let first_block_start_pos =
     match first_block with
@@ -1067,8 +1067,7 @@ let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
     (match first_block_start_pos with Some p -> p > 0 | None -> false)
     || blocks = []
   then
-    let start_pos = match first_block_start_pos with Some p -> p | None -> 0 in
-    let content = Gp_utf8.slice encoded_content 0 ~end_:start_pos () in
+    let content = Gp_utf8.slice encoded_content 0 ?end_:first_block_start_pos () in
     let id = get_custom_id_or_new_id pre_block_properties.properties in
     let property_refs =
       List.filter_map
@@ -1088,9 +1087,14 @@ let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
         | Some _ -> false
         | None -> true
       in
+      let title =
+        if opts.export_to_db_graph_flag then
+          Unicode.trim (Gp_property.remove_properties format content)
+        else content
+      in
       let b : Block_map.t =
         [ "block/uuid", Uuid id
-        ; "block/title", String content
+        ; "block/title", String title
         ; "block/level", Int64 1L
         ; "block/properties",
           Map (List.map (fun (k, v) -> (Keyword k, v)) pre_block_properties.properties)
@@ -1575,7 +1579,7 @@ let extract_blocks (ast : value list) (content : string) (format : string)
   in
   let result =
     with_pre_block_if_exists headings body pre_block_properties
-      encoded_content opts
+      encoded_content format opts
   in
   List.map
     (fun b -> List.filter (fun (k, _) -> k <> "block/meta") b)

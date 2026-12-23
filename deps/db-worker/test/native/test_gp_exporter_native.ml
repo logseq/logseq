@@ -1715,6 +1715,11 @@ let test_import_removes_pre_block_marker_and_missing_block_refs () =
        (Seq.exists (fun (d : datom) -> d.a = "block/pre-block?")
           (Datascript.datoms db Eavt ())))
     "";
+  eq "Non-property content before the first outline block is imported"
+    "Plain pre-block"
+    (Option.value ~default:""
+       (get_string' (find_block_exn db "Plain pre-block") "block/title"))
+    "";
   eq "Missing OG block refs are removed from imported content" "Missing ref"
     (Option.value ~default:"" (get_string' missing_block "block/title"))
     "";
@@ -1770,6 +1775,144 @@ let test_import_removes_pre_block_marker_and_missing_block_refs () =
     (List.map (fun e -> e.id) (ref_ents' existing_block "block/refs"))
     "";
   check_valid "Imported graph validates" db
+
+let test_import_preserves_non_outline_pre_block_content () =
+  (* cljs import-preserves-non-outline-pre-block-content — plain files,
+     page properties, property-only files, and content before the first
+     outline block. *)
+  let file =
+    write_temp_graph_file "pages/winsock.md"
+      "This is a paragraph about winsock.\n\nAnother paragraph.\n\n```javascript\nconsole.log('hi')\n```\n"
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "winsock" in
+  let children = ordered_children page in
+  let titles =
+    List.filter_map (fun b -> Ldb.string_value b "block/title") children
+  in
+  let nested_titles =
+    List.concat_map
+      (fun b ->
+        List.filter_map
+          (fun child -> Ldb.string_value child "block/title")
+          (ordered_children b))
+      children
+  in
+  check "A file with no outline bullets or headings still imports content"
+    (children <> []) "";
+  check "Paragraph content is imported"
+    (List.exists
+       (fun title -> str_contains title "This is a paragraph about winsock.")
+       titles)
+    "";
+  check "Fenced code content is imported"
+    (List.exists (fun title -> str_contains title "console.log") titles
+     || List.exists (fun title -> str_contains title "console.log") nested_titles)
+    "";
+  check "Legacy pre-block markers are never transacted"
+    (not
+       (Seq.exists (fun (d : datom) -> d.a = "block/pre-block?")
+          (Datascript.datoms db Eavt ())))
+    "";
+  check_valid "Plain pre-block import validates" db;
+
+  let file =
+    write_temp_graph_file "pages/notes.md"
+      "note-type:: draft\ntopic:: networking\n\nWinsock is a Windows API.\n"
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "notes" in
+  let titles =
+    List.filter_map
+      (fun b -> Ldb.string_value b "block/title")
+      (ordered_children page)
+  in
+  check_v "Page-level properties are imported onto the page"
+    (Map
+       [ Keyword "user.property/note-type", String "draft"
+       ; Keyword "user.property/topic", String "networking"
+       ; Keyword "block/tags", Vector [ Keyword "logseq.class/Page" ] ])
+    (props_select
+       [ "user.property/note-type"; "user.property/topic"; "block/tags" ]
+       page)
+    "";
+  check "Non-property body is imported as block content"
+    (List.exists
+       (fun title -> str_contains title "Winsock is a Windows API.")
+       titles)
+    "";
+  check "Page property text is not duplicated into the block title"
+    (not
+       (List.exists
+          (fun title ->
+            str_contains title "note-type::" || str_contains title "topic::")
+          titles))
+    "";
+  check "Legacy pre-block markers are never transacted for property body import"
+    (not
+       (Seq.exists (fun (d : datom) -> d.a = "block/pre-block?")
+          (Datascript.datoms db Eavt ())))
+    "";
+  check_valid "Property body import validates" db;
+
+  let file =
+    write_temp_graph_file "pages/only-props.md" "note-type:: draft\n"
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "only-props" in
+  check_v "Property-only files still import page properties"
+    (Map
+       [ Keyword "user.property/note-type", String "draft"
+       ; Keyword "block/tags", Vector [ Keyword "logseq.class/Page" ] ])
+    (props_select [ "user.property/note-type"; "block/tags" ] page)
+    "";
+  check "Property-only pre-blocks are omitted as empty blocks"
+    (ordered_children page = []) "";
+  check "Legacy pre-block markers are never transacted for property-only import"
+    (not
+       (Seq.exists (fun (d : datom) -> d.a = "block/pre-block?")
+          (Datascript.datoms db Eavt ())))
+    "";
+  check_valid "Property-only import validates" db;
+
+  let file =
+    write_temp_graph_file "pages/intro.md"
+      "note-type:: open\n\nIntro paragraph before any outline.\n\n- first bullet\n- second bullet\n"
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "intro" in
+  let titles =
+    List.filter_map
+      (fun b -> Ldb.string_value b "block/title")
+      (ordered_children page)
+  in
+  check_v "Intro page-level properties are imported onto the page"
+    (Map
+       [ Keyword "user.property/note-type", String "open"
+       ; Keyword "block/tags", Vector [ Keyword "logseq.class/Page" ] ])
+    (props_select [ "user.property/note-type"; "block/tags" ] page)
+    "";
+  eq "Intro content is imported as a sibling of later outline blocks"
+    [ "Intro paragraph before any outline."; "first bullet"; "second bullet" ]
+    titles "";
+  check "Legacy pre-block markers are never transacted for intro import"
+    (not
+       (Seq.exists (fun (d : datom) -> d.a = "block/pre-block?")
+          (Datascript.datoms db Eavt ())))
+    "";
+  check_valid "Intro import validates" db
 
 let test_import_converts_markdown_headings_to_db_heading_metadata () =
   let file =
@@ -5718,6 +5861,8 @@ let cases : unit Alcotest.test_case list =
       test_import_repairs_duplicated_block_ids;
     tc "import-removes-pre-block-marker-and-missing-block-refs"
       test_import_removes_pre_block_marker_and_missing_block_refs;
+    tc "import-preserves-non-outline-pre-block-content"
+      test_import_preserves_non_outline_pre_block_content;
     tc "import-converts-markdown-headings-to-db-heading-metadata"
       test_import_converts_markdown_headings_to_db_heading_metadata;
     tc "import-generated-markdown-file-graph"

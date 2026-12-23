@@ -707,7 +707,7 @@ let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = 
             ~cls:"block-title-wrap as-heading" ~self ?query_function ~wrap_attrs ~prefix
             ?highlight
         in
-        (match (if Platform.desktop then String.index_opt rest '\n' else None) with
+        (match String.index_opt rest '\n' with
          | None -> heading_line rest
          | Some i ->
              (* Master renders the text after the first break as block body. *)

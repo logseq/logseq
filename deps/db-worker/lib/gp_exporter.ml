@@ -4562,18 +4562,51 @@ let walked_of (walked_by_uuid : (string, walked_ast) Hashtbl.t)
      | None -> empty_walked ())
   | None -> empty_walked ()
 
+(* imported-pre-block-content? — cljs ~3167: non-property body survives as a
+   regular block, while property-only pre-blocks are omitted. *)
+let imported_pre_block_content (block : BM.t) : bool =
+  truthy_opt (getv block "block/pre-block?")
+  &&
+  match get_string block "block/title" with
+  | Some title -> Unicode.trim title <> ""
+  | None -> false
+
+(* dropped-pre-block-uuids — only property-only pre-blocks are omitted and
+   need their children re-parented. *)
+let dropped_pre_block_uuids (blocks : BM.t list) : (string, unit) Hashtbl.t =
+  let tbl = Hashtbl.create 63 in
+  List.iter
+    (fun block ->
+      if truthy_opt (getv block "block/pre-block?")
+         && not (imported_pre_block_content block)
+      then
+        match get_uuid block "block/uuid" with
+        | Some uuid -> Hashtbl.replace tbl uuid ()
+        | None -> ())
+    blocks;
+  tbl
+
+(* prepare-blocks-for-db-tx — cljs ~3186. *)
+let prepare_blocks_for_db_tx (blocks : BM.t list) : BM.t list =
+  List.filter_map
+    (fun block ->
+      if not (truthy_opt (getv block "block/pre-block?")) then
+        Some (BM.dissoc block [ "block/pre-block?" ])
+      else if imported_pre_block_content block then
+        Some
+          (BM.dissoc block
+             [ "block/pre-block?"; "block/properties"; "block/properties-order"
+             ; "block/properties-text-values"; "block/invalid-properties"
+             ; "block/macros" ])
+      else None)
+    blocks
+
 (* <build-blocks-tx *)
 let build_blocks_tx (conn : conn) (blocks : BM.t list)
     (pre_blocks : (string, unit) Hashtbl.t) (per_file_state : per_file_state)
     (tx_options : options) (walked_by_uuid : (string, walked_ast) Hashtbl.t) :
     BM.t list Eff.t =
-  let blocks' =
-    List.filter_map
-      (fun b ->
-        if truthy_opt (getv b "block/pre-block?") then None
-        else Some (BM.dissoc b [ "block/pre-block?" ]))
-      blocks
-  in
+  let blocks' = prepare_blocks_for_db_tx blocks in
   let rec loop acc = function
     | [] -> Eff.pure (List.rev acc)
     | block :: rest ->
@@ -6217,17 +6250,7 @@ let add_file_to_db_graph (conn : conn) (file : string) (content : string)
   in
   let pt = build_pages_tx conn pages blocks tx_options in
   log_phase_ms options "pages-tx" pages_start [ ("file", String file) ];
-  let pre_blocks =
-    let tbl = Hashtbl.create 63 in
-    List.iter
-      (fun b ->
-        if truthy_opt (getv b "block/pre-block?") then
-          match get_uuid b "block/uuid" with
-          | Some u -> Hashtbl.replace tbl u ()
-          | None -> ())
-      blocks;
-    tbl
-  in
+  let pre_blocks = dropped_pre_block_uuids blocks in
   import_progress options
     [ ("phase", kw "blocks-tx"); ("file", String file) ];
   let blocks_start =
