@@ -4911,6 +4911,9 @@ let () =
     else if cmdk_activation key || sidebar_search_keydown key mods
             || focused_editor_escape key mods || search_field_key key
             || handbook_escape key || move_block_key key mods then true
+    (* Give the configured tab shortcuts a chance to prevent native focus traversal. *)
+    else if key = Input.Tab && mods.Input.ctrl && not (mods.Input.alt || mods.Input.meta)
+    then Ui.overlay_top ui = 0
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false
