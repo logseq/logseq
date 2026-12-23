@@ -504,12 +504,17 @@ let displays_checkbox owner property_id =
       | W.Int id -> id = property_id
       | ref_map -> entity_id_of ref_map = Some property_id) (W.elems refs)
 
-let choice_checkbox_enabled block_uuid property_id =
+let choice_checkbox_scope block_uuid property_id =
   let selector = W.String
-    "[{:logseq.property/checkbox-display-properties [:db/id]} {:block/tags [{:logseq.property/checkbox-display-properties [:db/id]}]}]" in
+    "[{:logseq.property/checkbox-display-properties [:db/id]} {:block/tags [:db/id {:logseq.property/checkbox-display-properties [:db/id]} {:logseq.property/choice-exclusions [:db/id]}]}]" in
   let* block = invoke "pull" [repo (); selector; uuid_ref block_uuid] in
   let tags = Option.fold ~none:[] ~some:W.elems (getf block "block/tags") in
-  Js.Promise.resolve (List.exists (fun owner -> displays_checkbox owner property_id) (block :: tags))
+  if not (List.exists (fun owner -> displays_checkbox owner property_id) (block :: tags)) then
+    Js.Promise.resolve None
+  else
+    let exclusions = List.concat_map (fun tag ->
+      Option.fold ~none:[] ~some:W.elems (getf tag "logseq.property/choice-exclusions")) tags in
+    Js.Promise.resolve (Some (List.filter_map entity_id_of tags, List.filter_map entity_id_of exclusions))
 
 (* Journal pages arrive in separate batches. Share identical definitions
    across them, but always use the incoming data when a definition changes. *)

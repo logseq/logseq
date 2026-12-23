@@ -15925,12 +15925,19 @@ let () = with_test_entry (fun () ->
   let mapped id title checked = map ["db/id",Wire.Int id;"block/title",Wire.String title;
     "logseq.property/choice-checkbox-state",Wire.Bool checked] in
   let low = mapped 203 "Low" false and urgent = mapped 204 "Urgent" true in
-  let property = map ["db/id",Wire.Int 201;"db/ident",Wire.Keyword "logseq.property/priority";
+  let property_with choices = map ["db/id",Wire.Int 201;"db/ident",Wire.Keyword "logseq.property/priority";
     "block/title",Wire.String "Priority";"logseq.property/type",Wire.Keyword "default";
-    "property/closed-values",Wire.List [choice;low;urgent]] in
+    "property/closed-values",Wire.List choices] in
+  let property = property_with [choice;low;urgent] in
+  let one_sided = property_with [choice;low] in
+  let scoped = property_with [low;map ["db/id",Wire.Int 204;"block/title",Wire.String "Urgent";
+    "logseq.property/choice-checkbox-state",Wire.Bool true;
+    "logseq.property/choice-classes",Wire.Set [map ["db/id",Wire.Int 301]]]] in
   let configured = map ["logseq.property/checkbox-display-properties",
     Wire.Set [map ["db/id",Wire.Int 201]]] in
-  let tagged = map ["block/tags",Wire.Set [map [];configured]] in
+  let tagged = map ["block/tags",Wire.Set [map ["db/id",Wire.Int 301];configured]] in
+  let excluded = map ["block/tags",Wire.Set [configured;map ["db/id",Wire.Int 302;
+    "logseq.property/choice-exclusions",Wire.Set [map ["db/id",Wire.Int 204]]]]] in
   let owner = ref Wire.Nil and writes = ref [] in
   Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
     Js.Promise.resolve (match name with
@@ -15957,7 +15964,7 @@ let () = with_test_entry (fun () ->
     Properties_state.view_overlays_state:=previous_overlays;
     Properties_dialog.current:=previous_dialog;Properties_dialog.current_sig:=previous_dialog_signal) (fun () ->
     List.iter (fun scale ->
-      List.iter (fun (table,value,display,expected) ->
+      List.iter (fun (prop,table,value,display,expected) ->
         owner := display;
         writes := [];
         let surface = A.create ~layout:(module Lui_layout) ~scale_cell:(ref scale)
@@ -15977,13 +15984,13 @@ let () = with_test_entry (fun () ->
               let inst = Views_state.make ~sched:context.Lui_ui.ui_scheduler
                 ~kind:(Views_state.KTagPage "tag") ~feature:"empty-property" ~owner:Wire.Nil in
               let column : Views_state.column = {c_id="logseq.property/priority";
-                c_name="Priority";c_type="default";c_prop=Some property;
+                c_name="Priority";c_type="default";c_prop=Some prop;
                 c_disable_hide=false;c_many=false} in
               let blk = map ["db/id",Wire.Int 100;"logseq.property/priority",value] in
               let item = Signal.constant context.Lui_ui.ui_scheduler ("empty-property-owner", blk) in
               Views_table.item_cell ~reuse:false ~group_key:None inst item column
             else
-              let row = map ["property",property;"property-id",Wire.Keyword "logseq.property/priority";
+              let row = map ["property",prop;"property-id",Wire.Keyword "logseq.property/priority";
                 "value",value] in
               let cell = Properties_value.view ~hover:None
                 {owner_key="empty-property-panel";navigation_owner=Property_navigation.owner ~scope:"main" ~container:"empty-property-panel";block_uuid="empty-property-owner";
@@ -16021,10 +16028,16 @@ let () = with_test_entry (fun () ->
               expect "A mapped choice must render as a checkbox on configured or tagged nodes" (Option.is_some box);
               Option.iter (fun id ->
                 expect "Choice mapping sets the checkbox state" (Lui_store.bool_prop store id "checked"=checked);
-                let r = W.Rects.get (A.rects surface) id in
-                let x,y = (r.x+.r.w/.2.)/.scale,(r.y+.r.h/.2.)/.scale in
-                apply (A.handle surface (W.Input.Button_down (x,y,W.Input.Left,1,W.Input.mods_none)));
-                apply (A.handle surface (W.Input.Button_up (x,y,W.Input.Left,W.Input.mods_none)));
+                if table then begin
+                  let cell = List.find (fun node -> Lui_query.data_attr store node "data-table-keyboard-nav"=Some "true") (ids ()) in
+                  ignore (Lui_app.dispatch_event app (NavigationKey (cell," ",false)));
+                  refresh ()
+                end else begin
+                  let r = W.Rects.get (A.rects surface) id in
+                  let x,y = (r.x+.r.w/.2.)/.scale,(r.y+.r.h/.2.)/.scale in
+                  apply (A.handle surface (W.Input.Button_down (x,y,W.Input.Left,1,W.Input.mods_none)));
+                  apply (A.handle surface (W.Input.Button_up (x,y,W.Input.Left,W.Input.mods_none)))
+                end;
                 expect "Toggling writes the opposite choice ID on the node"
                   (!writes=[Wire.Array [Wire.Array [Wire.Keyword "set-block-property";
                     Wire.Array [Wire.Uuid "empty-property-owner"; Wire.Keyword "logseq.property/priority";
@@ -16063,14 +16076,18 @@ let () = with_test_entry (fun () ->
           expect "Escape must close the empty property chooser" (popups ()=[]);
           expect "Escape must return focus to the empty property trigger"
             (W.Ui.focused (A.ui surface)=trigger)))
-        [true,Wire.Nil,Wire.Nil,`Picker ("",false);false,Wire.Nil,configured,`Picker ("",true);
-         true,Wire.Keyword "logseq.property/empty-placeholder",Wire.Nil,`Picker ("",true);
-         true,map ["db/ident",Wire.Keyword "logseq.property/empty-placeholder";
+        [property,true,Wire.Nil,Wire.Nil,`Picker ("",false);property,false,Wire.Nil,configured,`Picker ("",true);
+         property,true,Wire.Keyword "logseq.property/empty-placeholder",Wire.Nil,`Picker ("",true);
+         property,true,map ["db/ident",Wire.Keyword "logseq.property/empty-placeholder";
            "block/title",Wire.String "Empty"],Wire.Nil,`Picker ("",true);
-         true,choice,configured,`Picker ("High",false);
-         false,low,Wire.Nil,`Picker ("Low",false);
-         false,low,configured,`Checkbox (false,204);
-         false,urgent,tagged,`Checkbox (true,203)]) [1.;2.]);
+         property,true,choice,configured,`Picker ("High",false);
+         property,false,low,Wire.Nil,`Picker ("Low",false);
+         one_sided,true,low,configured,`Picker ("Low",false);
+         property,true,low,excluded,`Picker ("Low",false);
+         scoped,true,low,configured,`Picker ("Low",false);
+         scoped,true,low,tagged,`Checkbox (false,204);
+         property,false,low,configured,`Checkbox (false,204);
+         property,false,urgent,tagged,`Checkbox (true,203)]) [1.;2.]);
   List.iter prerr_endline (List.rev !failures);
   check "Native choice checkboxes and empty property focus" (!failures=[]);
   print_endline "native choice checkboxes and empty property focus: OK")

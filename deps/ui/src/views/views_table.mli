@@ -56,6 +56,7 @@ val result_el :
 val list_row_el : V.inst -> row_uuid:string -> blk:W.t -> t
 val cell_content :
   ?bind_edit:(Signal.scope -> (unit -> unit) -> unit) ->
+  ?bind_toggle:(Signal.scope -> (unit -> unit) -> unit) ->
   V.inst -> row_uuid:string -> blk:W.t -> V.column -> t
 val block_line : V.inst -> V.vstate -> string -> Lui_elements.t
 val ref_grouped_list_lines : V.inst -> V.vstate -> Wr.vrow_group_list list -> t list
