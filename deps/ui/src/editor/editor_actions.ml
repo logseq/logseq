@@ -4057,7 +4057,9 @@ let toggle_open_blocks () =
   if pairs <> [] then begin
     S.set (fun st ->
         List.fold_left (fun st (uuid, value) ->
-            S.collapsed_ui_transform ~scope uuid value st)
+            let st = S.collapsed_ui_transform ~scope uuid value st in
+            if value then { st with S.expanded = S.String_set.remove uuid st.S.expanded }
+            else st)
           st pairs);
     if not (Ui_services.env_publishing ()) then
       ignore (Ops.apply [ Ops.collapse_expand pairs ])
