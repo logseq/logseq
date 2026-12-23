@@ -2446,9 +2446,10 @@ let () =
   let window_thumb = ref None in
   let hovered_scrollbar = ref None in
   let expanded_width = 2. *. Lui_theme.scrollbar_width in
-  let scrollbar_gutter axis =
-    let width = if Sys.win32 && axis = Ui.Y then expanded_width else Lui_theme.scrollbar_width in
+  let scrollbar_gutter width =
     (width +. Lui_theme.scrollbar_margin) *. !scale_cell in
+  let normal_gutter () = scrollbar_gutter Lui_theme.scrollbar_width in
+  let vertical_gutter () = if Sys.win32 then scrollbar_gutter expanded_width else normal_gutter () in
   let window_thumb_offset store id =
     match !window_thumb with
     | Some (list, scroll, offset) when id = scroll
@@ -3501,13 +3502,21 @@ let () =
         if travel <= 0. then None
         else Some { axis; cap; pos; edge; thumb; travel; start = travel *. metrics.sm_offset }
   in
-  let scrollbar_hit x y =
+  let scrollbar_path x y =
     hit_path ~spatial:(spatial_index ()) store rects ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)
+  in
+  let in_scrollbar_gutter axis edge x y =
+    let control id = Lui_store.bool_prop store id "press-enabled" || Lui_query.focus_candidate store id in
+    edge >= 0. && (edge <= normal_gutter () ||
+      (axis = Ui.Y && edge <= vertical_gutter () && not (List.exists control (scrollbar_path x y))))
+  in
+  let scrollbar_hit x y =
+    scrollbar_path x y
     |> List.find_map (fun scroll ->
       if not (Ui.scrollable store scroll) then None
       else match scrollbar_track scroll x y with
       | Some { axis; pos; edge; thumb; travel; start; _ }
-        when edge >= 0. && edge <= scrollbar_gutter axis && pos >= 0. && pos <= travel +. thumb ->
+        when in_scrollbar_gutter axis edge x y && pos >= 0. && pos <= travel +. thumb ->
           let grab = if pos >= start && pos <= start +. thumb then pos -. start else thumb /. 2. in
           Some (scroll, axis, grab)
       | _ -> None)
@@ -5530,7 +5539,7 @@ let () =
   let edge_scroll_in_gutter x scroll =
     let scale = !scale_cell in
     let r = shifted_rect scroll in
-    x *. scale >= r.Lui_scene.x +. r.Lui_scene.w -. scrollbar_gutter Ui.Y
+    x *. scale >= r.Lui_scene.x +. r.Lui_scene.w -. vertical_gutter ()
   in
   let edge_scroll_speed_at x y scroll =
     let scale = !scale_cell in
@@ -5770,8 +5779,8 @@ let () =
           (match state with Some (id, grab) when id = list -> drag grab y | _ -> false)
       | Input.Button_down (x, y, Input.Left, _, _) when cap > 0. && on_scroll x y ->
           let r, thumb = track () in
-          let x = x *. !scale_cell and dy = y *. !scale_cell -. r.y in
-          if x < r.x +. r.w -. scrollbar_gutter Ui.Y then false
+          let edge = r.x +. r.w -. x *. !scale_cell and dy = y *. !scale_cell -. r.y in
+          if not (in_scrollbar_gutter Ui.Y edge x y) then false
           else begin
             let top = (r.h -. thumb) *. min cap (window_thumb_offset store scroll) /. cap in
             let grab = if dy >= top && dy <= top +. thumb then dy -. top else thumb /. 2. in
