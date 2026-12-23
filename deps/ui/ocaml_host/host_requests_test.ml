@@ -10633,6 +10633,12 @@ let () = with_test_entry (fun () ->
           (offset>200.*.scale && abs_float (before.x-.final.x-.offset)<0.1);
         expect "The final table header stays clipped after horizontal scrolling"
           (final.x>=viewport.x && final.x+.final.w<=viewport.x+.viewport.w+.1.);
+        let strip = List.find (fun id ->
+          Lui_store.string_prop store id "style-class"=Some "ls-table-header") ids in
+        let bounds = rect strip in
+        expect "The header highlight stops before the final column after horizontal scrolling"
+          (Option.is_some (Lui_store.string_prop store strip "background")
+           && bounds.x+.bounds.w>=final.x+.final.w-.1.);
         expect "The final table header is not hit-testable after horizontal scrolling"
           (List.mem updated (W.hit_path store (A.rects surface)
             ~x:(final.x+.10.*.scale) ~y:(final.y+.10.*.scale)));
