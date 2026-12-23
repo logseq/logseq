@@ -4790,8 +4790,31 @@ let open_quick_add () =
               Js.Promise.resolve ())))
           (acquire ())
 
+let selection_after_quick_add ~journal ~blocks (snapshot : S.selection_snapshot) =
+  if S.String_set.is_empty snapshot.snapshot_selected then
+    if snapshot.snapshot_footer = Some journal then None else Some snapshot
+  else
+    let rec collect moved (block : Model.block) =
+      let moved = match block.block_uuid with
+        | Some uuid -> S.String_set.add uuid moved
+        | None -> moved in
+      List.fold_left collect moved block.block_children
+    in
+    let moved = List.fold_left collect S.String_set.empty blocks in
+    (* A zoomed outliner follows its root to the new page. *)
+    match focused_outliner_root snapshot.snapshot_scope with
+    | Some root when S.String_set.mem root moved -> Some snapshot
+    | _ ->
+        let selected = S.String_set.diff snapshot.snapshot_selected moved in
+        if S.String_set.is_empty selected then None
+        else
+          let snapshot_anchor = match snapshot.snapshot_anchor with
+            | Some uuid when S.String_set.mem uuid moved -> S.String_set.choose_opt selected
+            | anchor -> anchor in
+          Some {snapshot with snapshot_selected = selected; snapshot_anchor}
+
 (* move every "Quick add" child to the end of today's journal *)
-let move_qa_blocks_to_today repo uuids =
+let move_qa_blocks_to_today repo blocks uuids =
   let day = Dates.today_journal_day () in
   let* page_w =
     Runtime.invoke2 "thread-api/get-journal-page-by-day" (Wire.String repo)
@@ -4820,6 +4843,9 @@ let move_qa_blocks_to_today repo uuids =
         | None -> Ops.move_blocks uuids tuuid ~sibling:false
       in
       let* () = Ops.apply_and_refresh [ move_op ] in
+      if S.selection_scope () = "quick-add" then clear_selection ();
+      Dialogs_state.update_return_selection (Named "quick-add")
+        (selection_after_quick_add ~journal:tuuid ~blocks);
       Dialogs_state.close_named "quick-add";
       Quick_add_state.reset ();
       Toast.success
@@ -4837,13 +4863,13 @@ let quick_add_blocks_to_today () =
           Option.iter (fun close -> close ()) !Quick_add_state.on_close in
       let submit =
         after_pending_input (fun () ->
-          match List.filter_map (fun b -> b.Model.block_uuid)
-              (Quick_add_state.value ()).Quick_add_state.blocks with
+          let blocks = (Quick_add_state.value ()).Quick_add_state.blocks in
+          match List.filter_map (fun b -> b.Model.block_uuid) blocks with
           | [] ->
               Dialogs_state.close_named "quick-add";
               Quick_add_state.reset ();
               Js.Promise.resolve ()
-          | uuids -> move_qa_blocks_to_today repo uuids)
+          | uuids -> move_qa_blocks_to_today repo blocks uuids)
       in
       ignore
         (submit

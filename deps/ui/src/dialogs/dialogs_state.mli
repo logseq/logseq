@@ -97,6 +97,8 @@ val open_ui_request : ui_request -> unit
 val clear_ui_request : unit -> unit
 val expire_ui_request : string -> unit
 val close_named : string -> unit
+val update_return_selection :
+  layer -> (Editor_state.selection_snapshot -> Editor_state.selection_snapshot option) -> unit
 val close_all : unit -> unit
 val ask :
   title:string ->
