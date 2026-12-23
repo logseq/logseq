@@ -1145,6 +1145,10 @@ let () =
   ignore (input (Lui_window.Input.Move (100., 200.)));
   let blocked = input (Lui_window.Input.Wheel (-100., 0.)) && Pdf.current_page state attrs = 1 in
   let moved = input (Lui_window.Input.Wheel (100., 0.)) && Pdf.current_page state attrs = 2 in
+  check "One PDF wheel unit moves the same 44 points as the main scroller"
+    (input (Lui_window.Input.Wheel (0., -1.)) && state.scroll_y = 44.);
+  check "Fractional PDF wheel input preserves direction and distance"
+    (input (Lui_window.Input.Wheel (0., 0.5)) && state.scroll_y = 22.);
   Pdf.last_pointer := pointer;
   Hashtbl.remove Pdf.states id;
   check "Blocked PDF pans preserve the selected page; moving pans can update it" (blocked && moved)

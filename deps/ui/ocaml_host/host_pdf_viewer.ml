@@ -2744,8 +2744,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                 if zoom then begin
                   if dy <> 0. then zoom_at_pointer id attrs current_attrs state geom ~x ~y ~dy
                 end else begin
-                  (* Use the same points per SDL wheel unit as the Linux graph scroller. *)
-                  let wheel_scale = if Host_platform.platform_code = 4 then 44. *. scale else scale in
+                  (* Match Lui_scroll's points per SDL wheel unit. *)
+                  let wheel_scale = 44. *. scale in
                   scroll_document id attrs state geom
                     ~dx:(dx *. wheel_scale) (`By (-1. *. dy *. wheel_scale))
                 end
