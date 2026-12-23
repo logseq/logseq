@@ -874,7 +874,18 @@ let restore_editing_session (e : S.editing) =
       focus_or_enter_edit ~submit_on_enter:e.S.submit_on_enter ~scope:e.S.scope
         e.S.uuid caret
 
+let restore_selection_snapshot (snapshot : S.selection_snapshot) =
+  S.set (fun st ->
+      { st with
+        S.selected = snapshot.S.snapshot_selected
+      ; selection_scope = snapshot.S.snapshot_scope
+      ; selected_footer = snapshot.S.snapshot_footer
+      ; anchor = snapshot.S.snapshot_anchor
+      ; action_bar = snapshot.S.snapshot_action_bar
+      })
+
 let () = Dialogs_state.set_editing_restore_hook restore_editing_session
+let () = Dialogs_state.set_selection_restore_hook restore_selection_snapshot
 
 (* block that was under edit most recently — cljs keeps state/editing
    until another edit starts; our mousedown-blur commits earlier, so
@@ -1039,6 +1050,20 @@ let rec exit_edit_impl ~remember_editing ~select =
 
 (* click outside the editor commits without selecting *)
 let exit_edit ~select = exit_edit_impl ~remember_editing:false ~select
+
+let exit_editing_session (expected : S.editing) after =
+  match S.editing () with
+  | Some current when current.S.epoch == expected.S.epoch
+                      && current.S.uuid = expected.S.uuid
+                      && current.S.scope = expected.S.scope ->
+      let already_pending = S.structure_pending () in
+      exit_edit ~select:false;
+      if already_pending || S.structure_pending ()
+      then enqueue_after_structure after
+      else after ()
+  | _ -> after ()
+
+let () = Dialogs_state.set_editing_exit_hook exit_editing_session
 
 let blur_commit () = exit_edit_impl ~remember_editing:true ~select:false
 

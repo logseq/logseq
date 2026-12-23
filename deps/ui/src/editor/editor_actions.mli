@@ -84,6 +84,7 @@ val focus_or_enter_edit :
   ?submit_on_enter:bool ->
   ?reopen:(int -> unit) -> scope:string -> String.t -> int -> unit
 val restore_editing_session : S.editing -> unit
+val restore_selection_snapshot : S.selection_snapshot -> unit
 val last_edit_uuid : string option ref
 val library_context : scope:string -> unit -> bool
 val with_escape_edit_exit : (unit -> 'a) -> 'a

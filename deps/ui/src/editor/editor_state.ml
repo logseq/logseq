@@ -129,6 +129,18 @@ let initial =
   ; drag = None
   }
 
+(* Logical block selection is orthogonal to DOM focus: a selected outliner
+   normally leaves document.activeElement on <body>. Dialogs snapshot this
+   complete selection context so an overlay-owned editor can temporarily
+   replace it without losing the user's keyboard anchor. *)
+type selection_snapshot =
+  { snapshot_selected : String_set.t
+  ; snapshot_scope : string
+  ; snapshot_footer : string option
+  ; snapshot_anchor : string option
+  ; snapshot_action_bar : bool
+  }
+
 include State_cell.Make (struct
   type nonrec t = t
   let name = "editor"
@@ -509,6 +521,17 @@ let clear_exited_editing () = last_exited_editing := None
 let exited_editing () = !last_exited_editing
 
 let selection_state () = if ready () then value () else initial
+let selection_snapshot () =
+  let st = selection_state () in
+  if String_set.is_empty st.selected && st.selected_footer = None then None
+  else
+    Some
+      { snapshot_selected = st.selected
+      ; snapshot_scope = st.selection_scope
+      ; snapshot_footer = st.selected_footer
+      ; snapshot_anchor = st.anchor
+      ; snapshot_action_bar = st.action_bar
+      }
 let selected () = (selection_state ()).selected
 let selection_scope () = (selection_state ()).selection_scope
 let interaction_scope () =
