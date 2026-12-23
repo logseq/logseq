@@ -1170,10 +1170,21 @@ let header_cell_id ?group_key inst (c : V.column) =
   let group = match group_key with Some key -> key ^ "-" | None -> "" in
   "vhc-" ^ string_of_int inst.V.id ^ "-" ^ group ^ c.V.c_id
 
+let fitted_label c blk =
+  let value = fmt_cell_value c (cell_value blk c) in
+  if c.V.c_id <> "block/title" || not (String.contains value '[') then value
+  else
+    Edit_runs.runs value
+    |> List.map (fun (run : Edit_runs.run) ->
+         match run.kind with
+         | Plain -> run.text
+         | Atomic -> run.display
+         | Delim -> "")
+    |> String.concat ""
+
 let fitted_column_width ~apple (s : V.vstate) (c : V.column) =
   let labels = all_row_uuids s |> List.filter_map (fun uuid ->
-    Option.map (fun blk -> fmt_cell_value c (cell_value blk c))
-      (Hashtbl.find_opt s.blocks uuid)) in
+    Option.map (fitted_label c) (Hashtbl.find_opt s.blocks uuid)) in
   let font_family = Settings_state.application_font_family ~apple () in
   let measure = Platform.text_width ~font_family in
   match measure ~font_size:"0.875rem" [c.c_name], measure ~font_size:"1rem" labels with
@@ -1198,6 +1209,15 @@ let resize_handle ?group_key inst (c : V.column) : t =
   let mounted_node = ref None in
   (* Box pointer events do not include the platform click count. *)
   let last_click = ref None in
+  let dragged = ref false in
+  let move owner x =
+    V.update inst (fun s ->
+      (match s.V.table_resize with
+       | Some resize when resize.resize_owner = owner && abs_float (x -. resize.resize_x) > 3. ->
+           dragged := true
+       | _ -> ());
+      V.move_table_resize s ~owner ~x)
+  in
   let finish owner commit =
     let s = V.get inst in
     match s.V.table_resize with
@@ -1206,7 +1226,7 @@ let resize_handle ?group_key inst (c : V.column) : t =
         last_click := None;
         let result = match inst.V.kind with
           | _ when not commit || resize.resize_view <> s.view_uuid -> None
-          | V.KQuery _ when resize.resize_preview = resize.resize_width ->
+          | V.KQuery _ when not !dragged ->
               let now = Js.Date.now () in
               (match previous with
                | Some (view, time) when view = s.view_uuid && now -. time <= 500. ->
@@ -1251,14 +1271,15 @@ let resize_handle ?group_key inst (c : V.column) : t =
           if detail.L.button = 0 then
               let owner = Option.get !mounted_node in
               Option.iter (fun width ->
+                dragged := false;
                 V.update inst (fun s -> V.start_table_resize s ~owner
                   ~column:c.V.c_id ~x:detail.L.x ~width)) (start_width (V.get inst)))
         ~on_pointer_move:(fun detail ->
               let owner = Option.get !mounted_node in
-              V.update inst (fun s -> V.move_table_resize s ~owner ~x:detail.L.x))
+              move owner detail.L.x)
         ~on_pointer_up:(fun detail ->
               let owner = Option.get !mounted_node in
-              V.update inst (fun s -> V.move_table_resize s ~owner ~x:detail.L.x);
+              move owner detail.L.x;
               finish owner true)
         ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) [])))
   in
