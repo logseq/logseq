@@ -469,34 +469,44 @@ let test_decode () =
   (* block/name fallback when block/title missing *)
   let w2 = Wire.Map [ (Wire.kw "block/name", Wire.String "nm") ] in
   eqs "name fallback" "nm" (Decode.block_of_wire w2).block_title;
-  (* Linked-reference rows keep their entities as wire values. When the
-     loader materializes a block embed target there, decoding must carry
-     it into the same projection used by page outlines; otherwise the
-     empty synthetic link row renders as a blank bullet. *)
+  (* Linked-reference rows use the same embed projection as page
+     outlines. Static rows must project nested embed descendants too;
+     otherwise the empty synthetic link row renders as a blank bullet. *)
+  let nested_target =
+    Decode.block_of_wire
+      (Wire.Map
+         [ (Wire.kw "block/uuid", Wire.String "nested-target")
+         ; (Wire.kw "block/title", Wire.String "Nested target") ])
+  in
+  let nested_host =
+    { (Decode.block_of_wire
+         (Wire.Map
+            [ (Wire.kw "block/uuid", Wire.String "nested-host")
+            ; (Wire.kw "block/title", Wire.String "")
+            ; ( Wire.kw "block/link"
+              , Wire.Map [ (Wire.kw "db/id", Wire.Int 43) ]) ])) with
+      Model.block_embed_children = [ nested_target ] }
+  in
   let target =
-    Wire.Map
-      [ (Wire.kw "block/uuid", Wire.String "target")
-      ; (Wire.kw "block/title", Wire.String "Linked source")
-      ; ( Wire.kw "block/children"
-        , Wire.Array
-            [ Wire.Map
-                [ (Wire.kw "block/uuid", Wire.String "target-child")
-                ; (Wire.kw "block/title", Wire.String "Embedded child") ] ] )
-      ]
+    { (Decode.block_of_wire
+         (Wire.Map
+            [ (Wire.kw "block/uuid", Wire.String "target")
+            ; (Wire.kw "block/title", Wire.String "Linked source") ])) with
+      Model.block_children = [ nested_host ] }
   in
   let host =
-    Wire.Map
-      [ (Wire.kw "block/uuid", Wire.String "host")
-      ; (Wire.kw "block/title", Wire.String "")
-      ; ( Wire.kw "block/link"
-        , Wire.Map [ (Wire.kw "db/id", Wire.Int 42) ] )
-      ; (Wire.kw "block.temp/embed-children", Wire.Array [ target ]) ]
+    { (Decode.block_of_wire
+         (Wire.Map
+            [ (Wire.kw "block/uuid", Wire.String "host")
+            ; (Wire.kw "block/title", Wire.String "")
+            ; ( Wire.kw "block/link"
+              , Wire.Map [ (Wire.kw "db/id", Wire.Int 42) ]) ])) with
+      Model.block_embed_children = [ target ] }
   in
-  let decoded = Decode.block_of_wire host in
-  check "wire embed retains its link id" (decoded.Model.block_link = Some 42);
-  let rendered = Editor_state.rendered_block ~scope:"linked-references" decoded in
+  check "wire embed retains its link id" (host.Model.block_link = Some 42);
+  let rendered = Editor_state.rendered_block_tree ~scope:"linked-references" host in
   eqs "wire embed projects linked content" "Linked source" rendered.block_title;
-  eqs "wire embed projects linked children" "Embedded child"
+  eqs "wire embed projects nested linked content" "Nested target"
     (List.hd rendered.block_children).block_title
 
 (* ---- Wire helpers ---- *)

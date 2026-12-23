@@ -2498,7 +2498,11 @@ let grouped_table ?(paginate = false) ~group_key inst ~rows : t =
 let list_row_scope inst uuid = inst.V.collapse_scope ^ ":" ^ uuid
 
 let list_row_el inst ~row_uuid ~blk : t =
-  let b = Decode.block_of_wire blk in
+  let b =
+    match Hashtbl.find_opt (V.get inst).V.list_models row_uuid with
+    | Some model -> model
+    | None -> Decode.block_of_wire blk
+  in
   let b =
     match b.Model.block_uuid with
     | Some _ -> b
@@ -2508,7 +2512,7 @@ let list_row_el inst ~row_uuid ~blk : t =
      outlines. Without it a synthetic :block/link row keeps its empty
      host title even after its target tree has been hydrated. *)
   let scope = list_row_scope inst row_uuid in
-  let b = Editor_state.rendered_block ~scope b in
+  let b = Editor_state.rendered_block_tree ~scope b in
   let b = Decode.mark_default_collapsed b in
   let persist_collapse =
     match inst.V.kind with

@@ -3779,45 +3779,95 @@ let run_views ~registry ~profile ~finish =
   in
   let linked_embed_hydration_check done_ =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model in
+    let previous_collapsed=(Editor_state.read()).Editor_state.collapsed in
     Runtime.read_model:=(fun () -> {Model.initial with repo=Some "linked-embed-fixture"});
     let tree_requests=ref [] in
-    let child=Wire.Map
-      [ Wire.kw "block/uuid",Wire.Uuid "embed-target-child"
-      ; Wire.kw "db/id",Wire.Int 43
-      ; Wire.kw "block/title",Wire.String "Embedded child"
+    let nested_target=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "nested-target"
+      ; Wire.kw "db/id",Wire.Int 60
+      ; Wire.kw "block/title",Wire.String "Nested target"
       ; Wire.kw "block/children",Wire.Array [] ] in
-    let target=Wire.Map
+    let nested_host=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "nested-host"
+      ; Wire.kw "db/id",Wire.Int 43
+      ; Wire.kw "block/title",Wire.String ""
+      ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 60]
+      ; Wire.kw "block/children",Wire.Array [] ] in
+    let fallback_target=Wire.Map
       [ Wire.kw "block/uuid",Wire.Uuid "embed-target"
       ; Wire.kw "db/id",Wire.Int 42
       ; Wire.kw "block/title",Wire.String "Linked source"
-      ; Wire.kw "block/children",Wire.Array [child] ] in
+      ; Wire.kw "block/collapsed?",Wire.Bool true ] in
+    let cycle_inner=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "cycle-inner"
+      ; Wire.kw "db/id",Wire.Int 72
+      ; Wire.kw "block/title",Wire.String ""
+      ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 70]
+      ; Wire.kw "block/children",Wire.Array [] ] in
+    let cycle_target=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "cycle-target"
+      ; Wire.kw "db/id",Wire.Int 70
+      ; Wire.kw "block/title",Wire.String "Cycle target"
+      ; Wire.kw "block/children",Wire.Array [cycle_inner] ] in
+    let restore () =
+      Runtime.worker:=previous_worker;
+      Runtime.read_model:=previous_model;
+      Editor_state.set (fun st -> {st with Editor_state.collapsed=previous_collapsed})
+    in
+    let snapshot_response resources =
+      let value_for key =
+        match key with
+        | Wire.Array [Wire.Keyword "block-ref-counts"; Wire.Array uuids] ->
+            Wire.Map (List.map (fun uuid ->
+              uuid, Wire.Int (if uuid=Wire.Uuid "embed-target" then 7 else 0)) uuids)
+        | _ -> Wire.Map [] in
+      Wire.Map
+        [ Wire.kw "slots", Wire.Map (List.map (fun key ->
+            Wire.Array [Wire.Keyword "resource";key],
+            Wire.Map [Wire.kw "value",value_for key]) resources) ] in
     Runtime.worker:=Some {Worker_client.invoke_fn=(fun method_ args ->
       let response=
         if method_="thread-api/get-page-blocks-tree" then
           match args with
-          | [_;Wire.Int 42;_] -> tree_requests:= !tree_requests @ [42]; Wire.Array [target]
+          | [_;Wire.Int 42;_] -> tree_requests:= !tree_requests @ [42]; Wire.Array [nested_host]
+          | [_;Wire.Int 60;_] -> tree_requests:= !tree_requests @ [60]; Wire.Array [nested_target]
+          | [_;Wire.Int 70;_] -> tree_requests:= !tree_requests @ [70]; Wire.Array [cycle_target]
           | _ -> Wire.Nil
         else if method_="thread-api/get-blocks" then
           match args with
           | [_;Wire.Array requests] ->
               Wire.List (List.map (fun request ->
-                let uuid=Option.get (Option.bind (Wire.get request "id") Wire.as_uuid) in
-                let block=
-                  if uuid="embed-host" then Wire.Map
-                    [ Wire.kw "block/uuid",Wire.Uuid uuid
-                    ; Wire.kw "db/id",Wire.Int 20
-                    ; Wire.kw "block/title",Wire.String ""
-                    ; Wire.kw "block/link",Wire.Map
-                        [ Wire.kw "db/id",Wire.Int 42
-                        ; Wire.kw "block/uuid",Wire.Uuid "embed-target"
-                        ; Wire.kw "block/title",Wire.String "Linked source" ] ]
-                  else Wire.Map
-                    [ Wire.kw "block/uuid",Wire.Uuid uuid
-                    ; Wire.kw "db/id",Wire.Int 30
-                    ; Wire.kw "block/title",Wire.String "Normal reference" ] in
-                Wire.Map [Wire.kw "id",Wire.Uuid uuid;Wire.kw "block",block;
-                  Wire.kw "children",Wire.Array []]) requests)
+                match Wire.get request "id" with
+                | Some (Wire.Int 42) ->
+                    Wire.Map [Wire.kw "id",Wire.Int 42;Wire.kw "block",fallback_target]
+                | Some id -> (
+                    let uuid=Option.get (Wire.as_uuid id) in
+                    let block=
+                      if uuid="embed-host" then Wire.Map
+                        [ Wire.kw "block/uuid",Wire.Uuid uuid
+                        ; Wire.kw "db/id",Wire.Int 20
+                        ; Wire.kw "block/title",Wire.String ""
+                        ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 42] ]
+                      else if uuid="cycle-host" then Wire.Map
+                        [ Wire.kw "block/uuid",Wire.Uuid uuid
+                        ; Wire.kw "db/id",Wire.Int 21
+                        ; Wire.kw "block/title",Wire.String ""
+                        ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 70] ]
+                      else Wire.Map
+                        [ Wire.kw "block/uuid",Wire.Uuid uuid
+                        ; Wire.kw "db/id",Wire.Int 30
+                        ; Wire.kw "block/title",Wire.String "Normal reference" ] in
+                    Wire.Map [Wire.kw "id",Wire.Uuid uuid;Wire.kw "block",block;
+                      Wire.kw "children",Wire.Array []])
+                | None -> invalid_arg "Unexpected get-blocks id") requests)
           | _ -> Wire.List []
+        else if method_="thread-api/get-render-snapshots" then
+          match args with
+          | [_;Wire.Map fields] -> (
+              match Wire.get (Wire.Map fields) "resources" with
+              | Some resources -> snapshot_response (Wire.elems resources)
+              | None -> Wire.Map [])
+          | _ -> Wire.Map []
         else Wire.Nil in
       Js.Promise.resolve response);on_message=(fun _ _ -> ());
       dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
@@ -3828,24 +3878,31 @@ let run_views ~registry ~profile ~finish =
       instance:=Some inst;Logseq_el.nothing)) in
     let inst=Option.get !instance in
     Views_state.update inst (fun state -> {state with Views_state.display_type="list"});
-    Views_view.load_blocks ~metadata:false inst ~list_row_uuids:["embed-host";"normal-row"]
-      ["embed-host";"normal-row"] (fun () ->
+    Views_view.load_blocks ~metadata:false inst ~list_row_uuids:["embed-host";"cycle-host";"normal-row"]
+      ["embed-host";"cycle-host";"normal-row"] (fun () ->
         let state=Views_state.get inst in
-        let host_wire=Hashtbl.find state.Views_state.blocks "embed-host"
-        and normal_wire=Hashtbl.find state.Views_state.blocks "normal-row" in
-        check "list hydration fetches an embed target tree once" (!tree_requests=[42]);
-        check "list hydration does not fetch a tree for a normal reference"
-          (Wire.get normal_wire "block.temp/embed-children"=None);
-        let decoded=Decode.block_of_wire host_wire in
-        let rendered=Editor_state.rendered_block ~scope:"linked-references-test" decoded in
-        check "hydrated linked-reference embed projects its source title"
+        let host_model=Hashtbl.find state.Views_state.list_models "embed-host"
+        and cycle_model=Hashtbl.find state.Views_state.list_models "cycle-host"
+        and normal_model=Hashtbl.find state.Views_state.list_models "normal-row" in
+        let count id=List.length (List.filter (fun x -> x=id) !tree_requests) in
+        check "list hydration fetches each independent embed target once" (count 42=1 && count 70=1);
+        check "list hydration follows a nested embed target" (count 60=1);
+        let rendered=Editor_state.rendered_block_tree ~scope:"linked-references-test" host_model in
+        check "hydrated linked-reference embed uses the fallback entity root"
           (rendered.Model.block_title="Linked source");
-        check "hydrated linked-reference embed projects its source children"
-          ((List.hd rendered.Model.block_children).Model.block_title="Embedded child");
+        check "hydrated linked-reference embed resolves target reference counts"
+          (rendered.Model.block_ref_count=7);
+        check "hydrated linked-reference embed projects nested linked content"
+          ((List.hd rendered.Model.block_children).Model.block_title="Nested target");
+        let rendered_cycle=Editor_state.rendered_block_tree ~scope:"linked-references-test" cycle_model in
+        check "cyclic embed hydration terminates at the guarded child"
+          (rendered_cycle.Model.block_title="Cycle target"
+           && (List.hd rendered_cycle.Model.block_children).Model.block_title="");
         check "normal references keep their own row content"
-          ((Decode.block_of_wire normal_wire).Model.block_title="Normal reference");
-        ignore (Lui_app.dispose mounted.S.app);Runtime.worker:=previous_worker;
-        Runtime.read_model:=previous_model;done_ ())
+          (normal_model.Model.block_title="Normal reference");
+        check "embedded target collapse state is collected"
+          (Editor_state.is_collapsed_in ~scope:"linked-references-test" "embed-target");
+        ignore (Lui_app.dispose mounted.S.app);restore ();done_ ())
   in
   let filter_edit_check done_ =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model

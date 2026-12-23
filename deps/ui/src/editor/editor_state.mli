@@ -289,6 +289,7 @@ val children_of : Model.block -> Model.block list
 val has_query_body : Model.block -> bool
 val can_fold_block : Model.block -> bool
 val rendered_block : scope:string -> Model.block -> Model.block
+val rendered_block_tree : scope:string -> Model.block -> Model.block
 val find_in : Model.block list -> String.t -> Model.block option
 val remove_block_source : scope:string -> unit
 val register_block_source :

@@ -806,6 +806,13 @@ let rendered_block ~scope (b : Model.block) =
   | Some _, _ -> invalid_arg "Expected one linked embed root"
   | None, _ -> b
 
+(* Static rows do not re-run children_of for every descendant, so project
+   nested embeds recursively before handing a snapshot tree to them. *)
+let rec rendered_block_tree ~scope (b : Model.block) =
+  let b = rendered_block ~scope b in
+  { b with Model.block_children =
+      List.map (rendered_block_tree ~scope) b.block_children }
+
 let rec find_in blocks uuid =
   match blocks with
   | [] -> None
