@@ -3808,9 +3808,10 @@ let run_views ~registry ~profile ~finish =
       let repo="config-mutation-fixture" in
       let stored={|{:start-of-week 2.0
  ;; Keep this note
- :ui/enable-tooltip? false
+ :ui/enable-tooltip?"false"
  :commands [["good" "echo"] [1 "bad"]]
- :macros {cm-symbol "x"}}|} in
+ :macros {cm-symbol "x"}
+ #_ignored}|} in
       let written=ref "" in
       let state=ref {Model.initial with repo=Some repo} in
       Runtime.read_model:=(fun () -> !state);
