@@ -1002,6 +1002,16 @@ let rec is_prefix xs ys =
   | x :: xt, y :: yt -> x = y && is_prefix xt yt
   | _ -> false
 
+let modified_tab_chord ~shift =
+  let mods = if shift then ["ctrl"; "shift"] else ["ctrl"] in
+  let stroke = Shortcut_key.canonical_stroke mods "tab" in
+  let table, changed = current_chords () in
+  if changed then cancel_pending_chord ();
+  let pending = !chord_seq <> [] && Ui_services.time_now () -. !chord_ms <= chord_window_ms in
+  let candidate = !chord_seq @ [stroke] in
+  List.exists (fun (sequence, _) ->
+      is_prefix [stroke] sequence || (pending && is_prefix candidate sequence)) table
+
 let binding_has_stroke stroke binding =
   List.mem stroke (binding_strokes binding)
 
