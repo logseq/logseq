@@ -16,5 +16,5 @@ val release :
   ('context, 'block) t -> ('context, 'block) t * 'block drop option
 val cancel : ('context, 'block) t -> ('context, 'block) t
 val consume_click : ('context, 'block) t -> ('context, 'block) t * bool
-val zone : first:bool -> left:float -> top:float -> x:float -> y:float -> zone
+val zone : first:bool -> nesting_start:float -> top:float -> x:float -> y:float -> zone
 val zone_name : zone -> string

@@ -2877,8 +2877,8 @@ let insert_dragged_reference ~scope src tgt move_to =
       let uuid = Ui_services.env_random_uuid () in
       let sibling direction =
         Runtime.invoke3 "thread-api/get-block-sibling"
-          (Wire.String origin.Runtime.reload_repo) (Wire.Uuid tgt)
-          (Wire.Keyword direction)
+          (Wire.String origin.Runtime.reload_repo)
+          (Wire.Array [ Wire.kw "block/uuid"; Wire.Uuid tgt ]) (Wire.Keyword direction)
       in
       ignore
         (let* anchor =
@@ -2938,7 +2938,10 @@ let insert_dragged_reference ~scope src tgt move_to =
 (* cljs dnd/move-blocks: :top -> first child of the target's parent (page
    when top-level); :nested -> first child of target; :sibling -> after
    target *)
-let drop_dragged_block ~alt ~scope src tgt move_to =
+let drop_dragged_block ~alt ~scope:display_scope src target move_to =
+  let tgt, scope =
+    if move_to = "nested" then target, display_scope
+    else S.original_owner_in_scope ~scope:display_scope target in
   if not (can_drop_dragged_block src tgt) then ()
   else
     let selected = S.selected () in
@@ -2949,7 +2952,6 @@ let drop_dragged_block ~alt ~scope src tgt move_to =
     if alt && count = 1 then insert_dragged_reference ~scope src tgt move_to
     else
     let sources = dragged_block_uuids src in
-    let tgt = if move_to = "nested" then tgt else structural_uuid ~scope tgt in
     if sources = [] then () else
     let project position =
       optimistic_structure_edit (fun blocks -> Model.reorder_in_blocks blocks sources position)
