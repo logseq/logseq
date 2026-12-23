@@ -102,6 +102,15 @@ Graph Markdown export honors the effective `:export/bullet-indentation`
 setting. Nested bullets use tabs by default. For example, set
 `:export/bullet-indentation :four-spaces` to use four spaces per level.
 
+## Graph Markdown export journal paths
+
+Whole-graph Markdown exports write journal files using the file-graph journal
+convention `journals/yyyy_MM_dd.md` instead of naming them after the visible
+journal title. Ordinary pages keep their title-based filenames. The journal
+path lets the Notes-folder importer preserve journal identity when the export
+is imported again. Downstream consumers that enumerate Markdown export entries
+must not assume that every entry is a flat title-based filename.
+
 ## Graph name conflicts
 
 Creating or importing a graph checks name conflicts against local graphs,
