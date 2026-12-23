@@ -15935,6 +15935,8 @@ let () = with_test_entry (fun () ->
     "logseq.property/choice-classes",Wire.Set [map ["db/id",Wire.Int 301]]]] in
   let configured = map ["logseq.property/checkbox-display-properties",
     Wire.Set [map ["db/id",Wire.Int 201]]] in
+  let tag_page = map ["db/id",Wire.Int 301;"logseq.property/checkbox-display-properties",
+    Wire.Set [map ["db/id",Wire.Int 201]]] in
   let tagged = map ["block/tags",Wire.Set [map ["db/id",Wire.Int 301];configured]] in
   let excluded = map ["block/tags",Wire.Set [configured;map ["db/id",Wire.Int 302;
     "logseq.property/choice-exclusions",Wire.Set [map ["db/id",Wire.Int 204]]]]] in
@@ -16085,6 +16087,7 @@ let () = with_test_entry (fun () ->
          one_sided,true,low,configured,`Picker ("Low",false);
          property,true,low,excluded,`Picker ("Low",false);
          scoped,true,low,configured,`Picker ("Low",false);
+         scoped,true,low,tag_page,`Checkbox (false,204);
          scoped,true,low,tagged,`Checkbox (false,204);
          property,false,low,configured,`Checkbox (false,204);
          property,false,urgent,tagged,`Checkbox (true,203)]) [1.;2.]);
