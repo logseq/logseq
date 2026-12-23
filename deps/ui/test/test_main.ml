@@ -1848,6 +1848,28 @@ let test_asset_alignment_menu () =
          && not left_checked && center_checked && not right_checked
      | _ -> false)
 
+let test_asset_resize_width () =
+  (* centered images grow symmetrically around the column center, so the
+     width delta is twice the pointer travel — this is what keeps the
+     dragged handle coherent with the re-centered preview *)
+  check "centered resize doubles the right-handle pointer delta"
+    (Asset_dom.drag_width ~centered:true ~side:`Right ~start_x:100. ~x:150. ~start_w:200.
+     = 300.);
+  check "centered resize doubles the left-handle pointer delta"
+    (Asset_dom.drag_width ~centered:true ~side:`Left ~start_x:150. ~x:100. ~start_w:200.
+     = 300.);
+  check "non-centered resize tracks the pointer delta one to one"
+    (Asset_dom.drag_width ~centered:false ~side:`Right ~start_x:100. ~x:150. ~start_w:200.
+     = 250.);
+  check "non-centered resize shrinks when the handle moves inward"
+    (Asset_dom.drag_width ~centered:false ~side:`Right ~start_x:100. ~x:80. ~start_w:200.
+     = 180.);
+  check "resize width is floored at 60px"
+    (Asset_dom.drag_width ~centered:true ~side:`Right ~start_x:100. ~x:500. ~start_w:200.
+     = 1000.
+     && Asset_dom.drag_width ~centered:false ~side:`Right ~start_x:100. ~x:0. ~start_w:100.
+        = 60.)
+
 let test_outliner_ops5 () =
   (* collect_collapsed walks children for block/collapsed? *)
   let w =
@@ -6639,6 +6661,7 @@ let () =
   test_outliner_ops3 ();
   test_outliner_ops4 ();
   test_asset_alignment_menu ();
+  test_asset_resize_width ();
   test_outliner_ops5 ();
   test_cmdk_items ();
   test_cmdk_rows ();

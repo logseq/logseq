@@ -382,6 +382,16 @@ let finish_drag uuid w =
            "logseq.property.asset/resize-metadata"
            (W.Map [ W.Keyword "width", W.Int (int_of_float w) ]) ])
 
+(* resize gesture width: centered images grow symmetrically around the
+   column center, so one side of pointer travel maps to twice the width
+   delta; the 60px floor matches the cljs resize handler *)
+let drag_width ~centered ~side ~start_x ~x ~start_w =
+  let dx =
+    (if side = `Left then start_x -. x else x -. start_x)
+    *. (if centered then 2. else 1.)
+  in
+  max 60. (start_w +. dx)
+
 let start_drag ~scope ~side ~uuid ~start_x =
   match B.query_selector ("#asset-resize-" ^ uuid) with
   | None -> ()
@@ -390,9 +400,26 @@ let start_drag ~scope ~side ~uuid ~start_x =
       | Some frame, Some origin when not (Ui_services.env_publishing ()) ->
           let start_w = B.el_offset_width frame in
           let start_h = B.el_offset_height frame in
+          (* the outer alignment row positions a fixed-width column; unless
+             the column (and its wrap row) track the same live width, a
+             centered preview keeps its left edge pinned during the gesture
+             and jumps sideways once the saved width re-centers it. The
+             column gets width only — its height stays auto so the action
+             bar below the image is not clipped. *)
+          let width_only =
+            match B.query_selector ("#asset-col-" ^ uuid) with
+            | Some el -> [ el ]
+            | None -> []
+          in
+          let sized =
+            [ box; frame ]
+            @ (match B.query_selector ("#asset-row-" ^ uuid) with
+               | Some el -> [ el ]
+               | None -> [])
+          in
           let original = List.map (fun el ->
             el, B.el_style_get_property el "width", B.el_style_get_property el "height")
-            [box; frame] in
+            (width_only @ sized) in
           let width = ref start_w in
           let active = ref true in
           let current () =
@@ -425,17 +452,15 @@ let start_drag ~scope ~side ~uuid ~start_x =
                 | Some b -> b.Model.block_asset_align = Some "center"
                 | None -> false
               in
-              let dx =
-                (if side = `Left then start_x -. Web_dom.ev_client_x ev
-                 else Web_dom.ev_client_x ev -. start_x)
-                *. (if centered then 2. else 1.)
-              in
-              width := max 60. (start_w +. dx);
+              width := drag_width ~centered ~side ~start_x
+                         ~x:(Web_dom.ev_client_x ev) ~start_w;
               let w = string_of_int (int_of_float !width) ^ "px" in
               let h = string_of_int (int_of_float (start_h *. !width /. start_w)) ^ "px" in
               List.iter (fun el ->
+                B.el_style_set_property el "width" w) width_only;
+              List.iter (fun el ->
                 B.el_style_set_property el "width" w;
-                B.el_style_set_property el "height" h) [box; frame]
+                B.el_style_set_property el "height" h) sized
             end
           and on_up _ev =
             let save = !active && current () && !width <> start_w in
@@ -692,9 +717,11 @@ let asset_container uuid (b : Model.block) : t =
     (box ~key:("ac-" ^ uuid) ~style_class:"asset-container"
        [ row ~key:("acw-" ^ uuid) ~main
            [ column ~key:("aci-" ^ uuid) ~width:w
+               ~accessibility_identifier:("asset-col-" ^ uuid)
                ([ reactive (fun r ->
                      if r then
                        row ~width:w ~height:h
+                         ~accessibility_identifier:("asset-row-" ^ uuid)
                        [ overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
                          ~accessibility_identifier:("asset-resize-" ^ uuid)
                          ~style_class:"ls-resize-image"
