@@ -182,8 +182,14 @@ let get_standalone_uuid () = Option.map fst !standalone_editor
 
 (* editing keys that arrive while a structure op's editor is still
    remounting (keydown landed on <body>): queued here and replayed by
-   focus_pending once the refreshed model and DOM exist *)
-let pending_focus_actions : (unit -> unit) list ref = ref []
+   focus_pending once the refreshed model and DOM exist. Waiting actions
+   are still tied to an edit entry that has not landed yet; forced drains
+   must defer them instead of treating their requeue as a stuck replay. *)
+type focus_replay_result =
+  | Focus_replay_consumed
+  | Focus_replay_waiting
+
+let pending_focus_actions : (unit -> focus_replay_result) list ref = ref []
 
 (* Structural edits depend on the preceding worker transaction. Input
    received while it commits is replayed in order against the resulting

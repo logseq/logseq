@@ -123,7 +123,11 @@ val surface_input :
 val focused_block : string option ref
 val get_standalone_buffer : unit -> string option
 val get_standalone_uuid : unit -> string option
-val pending_focus_actions : (unit -> unit) list ref
+type focus_replay_result =
+  | Focus_replay_consumed
+  | Focus_replay_waiting
+
+val pending_focus_actions : (unit -> focus_replay_result) list ref
 type structure_phase = Structure_committing | Structure_finishing
 type structure_operation = {
   structure_token : unit ref;

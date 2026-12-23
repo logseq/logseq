@@ -376,7 +376,7 @@ and drain_pending_focus_actions () =
     | f :: rest ->
         drain_gate := true;
         S.pending_focus_actions := List.rev rest;
-        (try f () with e -> Ui_services.log_error ("queued key replay failed", e));
+        (try ignore (f ()) with e -> Ui_services.log_error ("queued key replay failed", e));
         drain_gate := false;
         if !S.pending_focus_actions <> [] then schedule_focus_retry (retry_delay_ms 0)
 
@@ -742,7 +742,9 @@ let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = fals
   then ()
   else if (match S.editing () with Some e -> initial_click_pending e.S.uuid | None -> false) then
     S.pending_focus_actions :=
-      (fun () -> if context = (Runtime.repo (), Runtime.route ()) then enter ())
+      (fun () ->
+        if context = (Runtime.repo (), Runtime.route ()) then enter ();
+        S.Focus_replay_consumed)
       :: !S.pending_focus_actions
   else if S.structure_pending () then
     enqueue_after_structure (fun () ->
@@ -874,10 +876,14 @@ let replay_focus_action action rest =
   S.pending_focus_actions := List.rev rest;
   drain_gate := true;
   match action () with
-  | () ->
+  | result ->
       drain_gate := false;
-      if not (S.structure_pending ()) && List.length !S.pending_focus_actions >= List.length before then
-        failwith "Editor input has not reached its editing session"
+      (match result with
+       | S.Focus_replay_consumed ->
+           if not (S.structure_pending ()) && List.length !S.pending_focus_actions >= List.length before then
+             failwith "Editor input has not reached its editing session"
+       | S.Focus_replay_waiting -> ());
+      result
   | exception error ->
       drain_gate := false;
       S.pending_focus_actions := before;
@@ -889,8 +895,9 @@ let rec drain_exit_input () =
     match List.rev !S.pending_focus_actions with
     | [] -> ()
     | action :: rest ->
-        replay_focus_action action rest;
-        drain_exit_input ()
+        (match replay_focus_action action rest with
+         | S.Focus_replay_consumed -> drain_exit_input ()
+         | S.Focus_replay_waiting -> ())
 
 (* cljs insert-as-sibling?: every insert whose owning page is Library lands
    as a sibling *page* — library children are always page-typed. The owning
@@ -932,7 +939,8 @@ let rec exit_edit_impl ~remember_editing ~select =
     | Some e when S.is_draft e -> dismiss_draft e
     | Some e when initial_click_pending e.S.uuid ->
         S.pending_focus_actions := (fun () ->
-          if S.replay_current before (S.editing ()) then exit_edit_impl ~remember_editing ~select)
+          if S.replay_current before (S.editing ()) then exit_edit_impl ~remember_editing ~select;
+          S.Focus_replay_consumed)
           :: !S.pending_focus_actions
     | Some e ->
         last_edit_uuid := Some e.uuid;
@@ -1075,7 +1083,11 @@ let after_pending_input ?(dismiss_drafts = true) commit =
     else match List.rev !S.pending_focus_actions with
     | action :: rest ->
         (match replay_focus_action action rest with
-         | () -> drain ()
+         | S.Focus_replay_consumed -> drain ()
+         | S.Focus_replay_waiting ->
+             let* _ = Js.Promise.make (fun ~resolve ~reject:_ ->
+               ignore (Ui_services.timers_timeout (fun () -> resolve Wire.Nil [@u]) (retry_delay_ms 0))) in
+             drain ()
          | exception error -> Js.Promise.reject error)
     | [] ->
         let* () = Ops.flush_pending_save () in
@@ -1168,7 +1180,8 @@ let schedule_blur_commit ?(keep = fun () -> false) () =
                   end
                 in
                 if initial_click_pending u then
-                  S.pending_focus_actions := finish :: !S.pending_focus_actions
+                  S.pending_focus_actions :=
+                    (fun () -> finish (); S.Focus_replay_consumed) :: !S.pending_focus_actions
                 else finish ()
             | None -> ())
           0)
