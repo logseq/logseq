@@ -17,6 +17,8 @@ val jstr : Js.Json.t -> string -> string option
 val leave_graph : uuid:string -> bool Js.Promise.t
 val uuid_color : string -> string
 val initials : string -> string
+val user_avatar :
+  ?key:string -> ?uuid:string -> ?tooltip:string -> size:int -> string -> Lui_elements.t
 val body : Model.t Signal.signal -> Lui_elements.general Lui_elements.el
 val settings_body :
   Model.t Signal.signal -> Lui_elements.general Lui_elements.el

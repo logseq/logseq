@@ -1176,6 +1176,17 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
              Sqlite.exec (ops ()) ~bind:[||] ~sql:"drop trigger repair_failed";
              open_graph ()
            end else if trigger <> `Manual then begin
+             if trigger = `Upload then begin
+               Endpoint_lifecycle.close_db_aux repo;
+               open_graph ()
+             end;
+             let announced_download = ref false in
+             Broadcast.set_post_fn (fun ~kind ~payload ->
+                 if kind = "rtc-log" then
+                   match Transit_codec.of_string payload with
+                   | Wire.Array [ _; entry ] when Wire.get "type" entry = Some (kw "rtc.log/download") ->
+                       announced_download := true
+                   | _ -> ());
              let client = Sync_state.new_client repo in
              client.graph_id <- Some graph_id;
              client.ws <- Some (Sync_state.fake_ws ~ready_state:1
@@ -1216,7 +1227,8 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
                   in
                   await (Sync_handle_message.handle_message_effect repo client
                     (Json_codec.encode message));
-                  await !(client.send_queue))
+                  await !(client.send_queue));
+             check "sync repair does not announce a separate graph download" (not !announced_download)
            end else ignore (await (repair ()));
            let reopen () = Endpoint_lifecycle.close_db_aux repo; open_graph () in
            let assert_repaired () =

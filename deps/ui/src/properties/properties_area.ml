@@ -797,18 +797,24 @@ let block_area ~scope ~uuid ~guide : t =
             empty_block_properties
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":panel:" ^ key) uuid key in
-            indent
+            let can_toggle = can_toggle_hidden ctx ~below_rows:d.below in
+            let panel = indent
               [ column ~key:("parea-" ^ uuid)
                   ~accessibility_identifier:uuid
                   ~style_class:"ls-properties-area ls-block-properties"
                   ~margin_top:S.block_panel_margin ~margin_left:7
                   [ panel_view ctx ~owner_is_tag:false
                       ~owner_title:""
-                      ~can_toggle:
-                        (can_toggle_hidden ctx ~below_rows:d.below)
-                      d
+                      ~can_toggle d
                   ]
-              ])
+              ] in
+            if d.rows <> [] || can_toggle then panel
+            else
+              if_ ~test:(reactive (fun _version editing ->
+                S.hidden_row_visible ctx.owner_key
+                || Option.is_some (active_hidden_row ctx editing d))
+                (S.hidden_rows_signal context) (Editor_state.editing_target_sig ()))
+                panel)
        (Signal.value st)))
 
 (* below pills: .positioned-properties.block-below mounts inside the
