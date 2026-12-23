@@ -2860,10 +2860,14 @@ let on_paste ev =
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ();
         let context = Runtime.repo (), Runtime.route () in
-        let before = S.editing () in
+        let current =
+          if selection_target then A.paste_session_current ()
+          else
+            let before = S.editing () in
+            fun () -> S.replay_current before (S.editing ())
+        in
         A.enqueue_after_structure (fun () ->
-            if context = (Runtime.repo (), Runtime.route ())
-               && S.replay_current before (S.editing ()) then
+            if context = (Runtime.repo (), Runtime.route ()) && current () then
               A.paste_from_clipboard ~cached saved))
       else A.paste_from_clipboard ~cached saved
 

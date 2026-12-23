@@ -3481,11 +3481,11 @@ let edit_last_inserted ?scope resp =
 
 let paste_session_current () =
   let editing = S.editing () in
-  let selection = S.history_cursor () in
+  let selection = S.selection_snapshot () in
   fun () ->
     match editing, S.editing () with
     | Some before, Some current -> before.S.epoch == current.S.epoch
-    | None, None -> S.history_cursor () = selection
+    | None, None -> S.selection_snapshot () = selection
     | _ -> false
 
 let paste_context_current () =
@@ -3494,6 +3494,23 @@ let paste_context_current () =
   let session_current = paste_session_current () in
   fun () ->
     context = action_context () && generation = !Runtime.load_gen && session_current ()
+
+let after_paste apply =
+  let context = Runtime.repo (), Runtime.route () in
+  let session_current = paste_session_current () in
+  let scope = match S.editing () with Some e -> e.S.scope | None -> S.selection_scope () in
+  fun resp ->
+    if context = (Runtime.repo (), Runtime.route ()) && session_current ()
+    then apply ~scope resp
+
+let footer_paste_focus owner =
+  if (S.value ()).S.selected_footer <> Some owner then ignore
+  else after_paste (fun ~scope result ->
+    match Option.bind (Ops.last_inserted_uuid result) S.find with
+    | Some block ->
+        let scope, displayed = Outliner_projection.displayed_block ~scope block in
+        Option.iter (select_single_in ~scope) displayed.Model.block_uuid
+    | None -> ())
 
 (* Slash search has a DB id. A clipboard entry has a stable UUID that
    must first be resolved in the destination graph. *)
@@ -3533,6 +3550,7 @@ let insert_link ?(sibling = true) host target =
      match target_id with
      | Some id when current () ->
          let owner = Ops.refresh_owner_for None in
+         let focus = footer_paste_focus host in
          let* result = Ops.apply_result_for ~current context
            [ Ops.insert_blocks ~replace_empty_target:(Option.is_some buffer)
                [ Ops.block_map ~title:"" ~link:id (Ui_services.env_random_uuid ()) ]
@@ -3540,7 +3558,9 @@ let insert_link ?(sibling = true) host target =
          if Option.is_none result || not (current ()) then Js.Promise.resolve ()
          else begin
            S.set (fun st -> { st with S.editing = None });
-           Ops.refresh_via_delta ?owner result
+           let* () = Ops.refresh_via_delta ?owner result in
+           focus result;
+           Js.Promise.resolve ()
          end
      | _ -> Js.Promise.resolve ())
 
@@ -3597,13 +3617,7 @@ let paste_clipboard_structured uuid =
               (synthetic_clipboard_event text);
           Ui_task.resolve ())
 
-let paste_focus () =
-  let context = Runtime.repo (), Runtime.route () in
-  let session_current = paste_session_current () in
-  let scope = match S.editing () with Some e -> e.S.scope | None -> S.selection_scope () in
-  fun resp ->
-    if context = (Runtime.repo (), Runtime.route ()) && session_current ()
-    then edit_last_inserted ~scope resp
+let paste_focus () = after_paste (fun ~scope resp -> edit_last_inserted ~scope resp)
 
 let paste_history_opts target_uuid ~after_caret =
   (match S.editing () with
@@ -3708,38 +3722,39 @@ let paste_markdown_blocks ~scope uuid text ~replace_empty ~sibling =
       Js.Promise.resolve ())
   | _ -> Js.Promise.resolve ()
 
-(* A selected empty-journal footer is the journal's insertion row rather
-   than a block selection. Enter appends a child to that journal; paste uses
-   the same owner as its target. *)
-let selected_empty_journal_footer () =
+let selected_paste_target () =
   let scope = S.selection_scope () in
-  match (S.value ()).S.selected_footer with
-  | Some owner when empty_journal ~scope owner -> Some owner
-  | _ -> None
+  match List.rev (selected_uuids ()) with
+  | uuid :: _ ->
+      let host, owner = S.original_owner_in_scope ~scope uuid in
+      Some (owner, host, true)
+  | [] ->
+      match (S.value ()).S.selected_footer with
+      | Some owner when empty_journal ~scope owner -> Some (scope, owner, false)
+      | _ -> None
 
 let external_paste_target () =
-  match List.rev (selected_uuids ()) with
-  | uuid :: _ -> Some (S.selection_scope (), uuid, true)
-  | [] -> (
-      match selected_empty_journal_footer () with
-      | Some owner -> Some (S.selection_scope (), owner, false)
-      | None ->
-          (* With no selection the existing append target is the main page. *)
-          Option.bind (Runtime.model ()).Model.route_page (fun page ->
-            match List.rev (S.page_blocks ()) with
-            | last :: _ -> Option.map (fun uuid -> "main", uuid, true) last.Model.block_uuid
-            | [] -> Option.map (fun uuid -> "main", uuid, false) page.Model.page_uuid))
+  match selected_paste_target () with
+  | Some _ as target -> target
+  | None ->
+      Option.bind (Runtime.model ()).Model.route_page (fun page ->
+        match List.rev (S.page_blocks ()) with
+        | last :: _ -> Option.map (fun uuid -> "main", uuid, true) last.Model.block_uuid
+        | [] -> Option.map (fun uuid -> "main", uuid, false) page.Model.page_uuid)
 
 let paste_lines ~scope uuid ~sibling lines =
   let library = library_context ~scope () in
-  let context = Runtime.repo (), Runtime.route () in
+  let current = paste_context_current () in
   ignore
     (let* blocks = Js.Promise.all (Array.of_list
        (List.map (fun title -> Ops.block_map_parsed ~page:library
            (Ui_services.env_random_uuid ()) (String.trim title)) lines)) in
-     if context = (Runtime.repo (), Runtime.route ()) then
-       Ops.apply_and_refresh [ Ops.insert_blocks (Array.to_list blocks) uuid ~sibling ]
-     else Js.Promise.resolve ())
+     if not (current ()) then Js.Promise.resolve () else
+     let focus = footer_paste_focus uuid in
+     let* result = Ops.apply_and_refresh_result
+         [ Ops.insert_blocks (Array.to_list blocks) uuid ~sibling ] in
+     focus result;
+     Js.Promise.resolve ())
 
 (* splice external clipboard text into the live model at the selection,
    repainting the surface and scheduling the debounced save like a
@@ -3864,20 +3879,12 @@ let paste_blocks ~clipboard ev =
       match clipboard with
       | Some payload ->
           ev.Ui_services.prevent_default ();
-          let target =
-            match List.rev (selected_uuids ()) with
-            | uuid :: _ ->
-                Some (structural_uuid ~scope:(S.selection_scope ()) uuid, true)
-            | [] ->
-                Option.map (fun owner -> (owner, false))
-                  (selected_empty_journal_footer ())
-          in
-          Option.iter (fun (host, sibling) ->
+          Option.iter (fun (_, host, sibling) ->
             match payload with
             | Clipboard_embed target -> insert_link ~sibling host (`Uuid target)
             | Clipboard_blocks (cut, blocks) ->
                 ignore (paste_copied_blocks (cut, blocks) host
-                          ~sibling ~replace_empty:false)) target
+                          ~sibling ~replace_empty:false)) (selected_paste_target ())
       | None ->
           paste_external ev
             ~text:(ev.Ui_services.clipboard_get "text/plain")

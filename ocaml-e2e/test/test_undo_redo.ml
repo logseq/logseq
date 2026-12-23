@@ -350,15 +350,16 @@ let journal_paste_navigation kind source_date target_date =
     let* () = press "ArrowUp" in
     let* _ = E2e_assert.selected_block_text env previous in
     let* () = press "ArrowDown" in
-    let* () = Util.clipboard_write env "Next note" in
+    let next = "next note after " ^ kind in
+    let* () = Util.clipboard_write env next in
     let* () = press "ControlOrMeta+v" in
-    let* () = Pw.wait_for env ".ls-block:has-text('Next note')" in
+    let* _ = E2e_assert.is_visible_l (Util.get_by_text env next true) in
     let* tree =
       Api.ls_api_call env "editor.getPageBlocksTree"
         [| Api.str (Option.get (Api.get_string target "title")) |]
     in
     Fest.equal (Array.length tree) 2 Fest.expect;
-    Fest.equal (Api.get_string tree.(1) "content") (Some "Next note") Fest.expect;
+    Fest.equal (Api.get_string tree.(1) "content") (Some next) Fest.expect;
     Fixtures.validate_graph env)
 
 let () =
