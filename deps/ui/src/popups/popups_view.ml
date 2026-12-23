@@ -1090,14 +1090,14 @@ let pv_cancel_hide () =
 
 let preview_editing () =
   match Editor_state.editing () with
-  | Some e -> e.Editor_state.scope = "preview"
+  | Some e -> S.preview_editor_scope e.Editor_state.scope
   | None -> false
 
 let close_pv st =
   pv_cancel_show ();
   pv_cancel_hide ();
   (match Editor_state.editing () with
-   | Some e when e.Editor_state.scope = "preview" ->
+   | Some e when S.preview_editor_scope e.Editor_state.scope ->
        Editor_actions.exit_edit ~select:false
    | _ -> ());
   ignore (S.consume_preview_edit_exit ());
@@ -1234,7 +1234,7 @@ let pv_popover (st : S.t) (p : S.pv) : t =
         ~style_class:"ui__popover-content ls-preview-popup"
         ~on_dismiss:(fun _ ->
           match Editor_state.editing () with
-          | Some e when e.Editor_state.scope = "preview" ->
+          | Some e when S.preview_editor_scope e.Editor_state.scope ->
               S.suppress_preview_edit_exit e.Editor_state.uuid;
               Editor_actions.exit_edit ~select:false
           | _ ->
@@ -1514,7 +1514,7 @@ let handle_keydown (st : S.t) (ev : Ui_services.ev) =
         ev.Ui_services.stop_immediate ()
     | Some "Escape" when (S.get st).S.pv <> None ->
         (match Editor_state.editing () with
-         | Some e when e.Editor_state.scope = "preview" ->
+         | Some e when S.preview_editor_scope e.Editor_state.scope ->
              S.suppress_preview_edit_exit e.Editor_state.uuid
          | _ ->
              if S.consume_preview_edit_exit () then (

@@ -775,7 +775,7 @@ let test_context_menu () =
   (match !Popups_state.active with
    | Some t ->
        Popups_state.open_cm ~scope:"main" t ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1" ~multi:false;
-       Editor_state.notify_edit_exit "b1";
+       Editor_state.notify_edit_exit ~scope:"main" "b1";
        flush ();
        let menu =
          find_where (fun n -> has_tok n "ls-context-menu-content")
