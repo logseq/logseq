@@ -346,7 +346,7 @@ let set_recent_days days =
 let clear_recent () =
   if ready () then set (fun state -> {state with recent_blocks = Recent_blocks.empty})
 
-let refresh_recent uuids =
+let refresh_recent ~current:is_latest uuids =
   let state = value () in
   let current = capture_context () in
   let route = (Runtime.model ()).Model.route in
@@ -356,7 +356,7 @@ let refresh_recent uuids =
       Wire.kw "opts", Wire.Map [Wire.kw "children?", Wire.Bool false]]) uuids in
   ignore (let* result = Runtime.invoke2 "thread-api/get-blocks"
       (Wire.String (Runtime.repo ())) (Wire.Array items) in
-    if current () && (Runtime.model ()).Model.route = route
+    if is_latest () && current () && (Runtime.model ()).Model.route = route
        && (value ()).highlight_recent && (value ()).recent_days = state.recent_days then begin
       let rows = match result with Wire.Array rows | Wire.List rows -> rows
         | _ -> invalid_arg "recent blocks: invalid get-blocks response" in

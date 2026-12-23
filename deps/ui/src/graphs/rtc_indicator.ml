@@ -18,7 +18,6 @@ let recent_slider (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun ct
   ignore (Signal.own ctx.ui_scope
     (Signal.subscribe ~emit_initial:true requested (fun (enabled, _) ->
       if enabled && Rtc_flows.rtc_group () then Graphs_ops.ensure_remote_graphs ())));
-  let refresh () = Settings_state.refresh_recent (Lazy_children.all_mounted_uuids ctx) in
   let label state =
     if state.Settings_state.recent_days = 0 then I18n.t "header/highlight-recent-blocks"
     else I18n.tf "header/highlight-recent-blocks-days-ago" [string_of_int state.recent_days]
@@ -30,6 +29,16 @@ let recent_slider (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun ct
     (keyed ~source:(reactive (fun model -> [model.Model.repo, model.route]) ms)
       ~key:Fun.id ~cmp:Stdlib.compare ~mount:(fun _ -> Lui_elements.scoped (fun context ->
         Signal.on_dispose context.Lui_ui.ui_scope Settings_state.clear_recent;
+        let request = Ui_effect.request () in
+        let refresh () =
+          let ticket = Ui_effect.issue request in
+          Settings_state.refresh_recent
+            ~current:(fun () -> Ui_effect.alive context.ui_scope && Ui_effect.is_current request ticket)
+            (Lazy_children.all_mounted_uuids context)
+        in
+        let mounted = Lazy_children.mounted_uuids ~scope:"main" context in
+        ignore (Signal.own context.ui_scope
+          (Signal.subscribe ~emit_initial:false mounted (fun _ -> refresh ())));
         ignore (Ui_effect.timeout ~scope:context.ui_scope 0 refresh);
         row ~key:"recent-slider" ~gap:4 ~cross:`center ~width:280
           [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel

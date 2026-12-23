@@ -1141,6 +1141,7 @@ let test_toolbar_graph_actions ~signed_in_at_mount =
       let slow_lookup, finish_slow_lookup, _ = Js.Promise.pending () in
       let cloud_list, finish_cloud_list, reject_cloud_list = Js.Promise.pending () in
       let cloud_reply = ref cloud_list in
+      let visible = ref None in
       let tokens =
         ["id-token", "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImNvZ25pdG86Z3JvdXBzIjpbInRlYW0iXX0.fixture"] in
       Platform.auth_tokens := if signed_in_at_mount then tokens else [];
@@ -1153,6 +1154,8 @@ let test_toolbar_graph_actions ~signed_in_at_mount =
         { Worker_client.invoke_fn = (fun endpoint args ->
             match endpoint, args with
             | "thread-api/db-sync-list-remote-graphs", _ -> !cloud_reply
+            | "thread-api/get-blocks", [Wire.String repo; Wire.Array []] when repo = synced ->
+                Js.Promise.resolve (Wire.Array [])
             | "thread-api/get-blocks", [Wire.String repo; Wire.Array [request]]
                 when repo = synced && Wire.get request "id" = Some (Wire.Uuid block) ->
                 Js.Promise.resolve (Wire.Array [Wire.Map [Wire.kw "block", Wire.Map
@@ -1180,8 +1183,11 @@ let test_toolbar_graph_actions ~signed_in_at_mount =
         (fun context models _ ->
           let inset = Signal.constant context.Lui_ui.ui_scheduler 0 in
           Settings_state.ensure context;
+          let mounted = Signal.state context.ui_scheduler true in
+          visible := Some mounted;
           Lui_elements.column [Chrome.topbar ~inset models; Dialogs_view.render models;
-            Lazy_children.track_mounted ~scope:"main" ~uuid:block (Lui_elements.row [])])
+            Lui_elements.if_ ~test:(Signal.value mounted)
+              (Lazy_children.track_mounted ~scope:"main" ~uuid:block (Lui_elements.row []))])
       in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
         Runtime.read_model := (fun () -> Lui_app.model app);
@@ -1277,6 +1283,12 @@ let test_toolbar_graph_actions ~signed_in_at_mount =
         let highlighted () = Settings_state.Recent_blocks.mem block (Settings_state.value ()).recent_blocks in
         check "The default window includes yesterday's mounted block without moving the slider"
           (highlighted ());
+        Signal.set (Option.get !visible) false;
+        settle ();
+        check "Unmounted rows leave the recent set" (not (highlighted ()));
+        Signal.set (Option.get !visible) true;
+        settle ();
+        check "Remounted recent rows are highlighted without moving the slider" (highlighted ());
         let days = Option.get (slider ()) in
         let layout = Lui_layout.create () in
         Lui_layout.sync ~width:900. ~height:600. layout store;
