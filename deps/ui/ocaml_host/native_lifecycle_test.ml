@@ -858,6 +858,8 @@ let () = Native_embed.with_entry_lock (fun () ->
     check "Double-click fits the widest query cell plus padding and divider" (width () = Some 222);
     click 160.;
     check "Dragging after fitting still resizes the query column" (width () = Some 202);
+    click 180.; click 182.;
+    check "A two-pixel drag after a click commits the manual width" (width () = Some 204);
     wide := 10.;
     click 180.; click 180.;
     check "A shorter column shrinks only as far as its header" (width () = Some 68);

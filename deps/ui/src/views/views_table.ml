@@ -1213,10 +1213,12 @@ let resize_handle ?group_key inst (c : V.column) : t =
   let move owner x =
     V.update inst (fun s ->
       (match s.V.table_resize with
-       | Some resize when resize.resize_owner = owner && abs_float (x -. resize.resize_x) > 3. ->
+       | Some resize when resize.resize_owner = owner && abs_float (x -. resize.resize_x) > 1. ->
            dragged := true
        | _ -> ());
-      V.move_table_resize s ~owner ~x)
+      match inst.V.kind with
+      | V.KQuery _ when not !dragged -> s
+      | _ -> V.move_table_resize s ~owner ~x)
   in
   let finish owner commit =
     let s = V.get inst in
