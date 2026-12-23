@@ -62,7 +62,12 @@ module Shell = struct
       && clipboard_write_text_sdl text
     else Lui_shell_linux.clipboard_write text
 
-  let pump () = ignore (Lui_shell_linux.pump ())
+  external pump_settings : unit -> unit = "logseq_pump_settings"
+
+  let pump () =
+    ignore (Lui_shell_linux.pump ());
+    (* The shell only dispatches GLib callbacks when GTK initialized. *)
+    if not (Lui_shell_linux.gui_available ()) then pump_settings ()
 
   let close_pending () =
     (* GTK runs a nested loop on this thread. Pump SDL so the window manager
