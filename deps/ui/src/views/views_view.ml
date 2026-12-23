@@ -585,7 +585,7 @@ let fetch_column_properties inst ~fresh ~on_error all_props f =
   | V.KTagPage owner_uuid ->
       (* cljs objects.cljs build-class-object-columns: the Asset class
          gets an extra "File" column — detect it by the class ident *)
-      Db.get_blocks [ owner_uuid ] ~on_error (fun ents ->
+      Db.pull_many "[:db/ident]" [ owner_uuid ] ~on_error (fun ents ->
         if fresh () then begin
           let asset_class =
             match ents with
@@ -1398,7 +1398,7 @@ let load_views ?(on_error = fun () -> ()) inst ~on_done =
               if V.fetch_fresh inst gen then on_done () end
           in
           if us = [] then accept []
-          else Db.get_blocks us ~metadata:true ~on_error:fail accept)
+          else Db.get_blocks us ~on_error:fail accept)
       | _ -> fail ()
       end)
     [ Db.resource_views inst.V.owner inst.V.feature ]
