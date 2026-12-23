@@ -4852,6 +4852,50 @@ let test_native_drag_embed_top_alt_targets_structural_host (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_native_drag_nested_embed_top_drops_before_host (h : host) =
+  let* () = settle h 40 in
+  let nested_target = Test_check.block "nested-embed-target" "nested embedded target" in
+  let nested_host = {(Test_check.block "nested-embed-host" "") with
+    Model.block_link = Some 2; block_embed_children = [nested_target]} in
+  let outer_target = Test_check.block "outer-embed-target" "outer embedded target"
+      ~children:[ Test_check.block "nested-embed-previous" "previous"; nested_host ] in
+  let outer_host = {(Test_check.block "outer-embed-host" "") with
+    Model.block_link = Some 1; block_embed_children = [outer_target]} in
+  let outer_scope = Outliner_projection.embedded_scope ~scope:"main" outer_host in
+  let outer_displayed = S.rendered_block ~scope:"main" outer_host in
+  let nested_scope = Outliner_projection.embedded_scope ~scope:outer_scope nested_host in
+  let nested_displayed = S.rendered_block ~scope:outer_scope nested_host in
+  stage_page h [ Test_check.block "nested-embed-source" "source"; outer_host ];
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let unregister_outer = S.register_block_source ~scope:outer_scope ~kind:S.Outliner
+      (fun () -> [outer_displayed]) in
+  let unregister_nested = S.register_block_source ~scope:nested_scope ~kind:S.Outliner
+      (fun () -> [nested_displayed]) in
+  install_worker ~repo:h.repo h;
+  ops := [];
+  A.select_single_in ~scope:"main" "nested-embed-source";
+  Editor_keys.arm_drag (native_drag_event ~scope:"main" ~uuid:"nested-embed-source"
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
+  let move = native_drag_event ~scope:nested_scope ~uuid:"nested-embed-target"
+      ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:20. ~y:6. in
+  Editor_keys.on_native_pointermove move;
+  check "top edge of a nested embedded root targets the preceding sibling inside the outer embed"
+    (match S.drag () with
+     | Some { S.target = Some (owner, Block_drag.Sibling); _ } ->
+         owner.S.scope = outer_scope && owner.S.uuid = "nested-embed-previous"
+     | _ -> false);
+  Editor_keys.on_native_pointerup { move with Ui_services.buttons = 0 };
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "nested embedded top-edge release inserts before the nested embed host"
+    (!ops = [ Ops.move_blocks [ "nested-embed-source" ] "nested-embed-previous" ~sibling:true ]);
+  unregister_nested ();
+  unregister_outer ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_drag_selection_state (h : host) =
   let saved = h.snapshot () in
   reset_editor ();
@@ -5712,6 +5756,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_native_drag_embed_top_journal_day_boundary h in
   let* () = test_native_drag_embed_top_journal_copy_does_not_shadow_host h in
   let* () = test_native_drag_embed_top_alt_targets_structural_host h in
+  let* () = test_native_drag_nested_embed_top_drops_before_host h in
   let* () = test_drag_selection_state h in
   let* () = test_drop_top_owner h in
   let* () = test_zoom_out_origin h in
