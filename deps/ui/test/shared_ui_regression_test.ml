@@ -355,11 +355,17 @@ let task_history_refetch_on_enable ~registry ~profile ~finish =
       (Action.Graph_config_loaded
          (repo, Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool true])));
     S.flush session;
-    ignore (Js.Global.setTimeout ~f:(fun () ->
+    let rec wait_refetch attempts =
       S.flush session;
-      check "enabling task history refetches mounted block areas with task spent time"
-        (!requested_history = [false; true] && has_task_time ());
-      restore ()) 20)) 20)
+      let completed = !requested_history = [false; true] && has_task_time () in
+      if completed || attempts = 0 then (
+        check "enabling task history refetches mounted block areas with task spent time"
+          completed;
+        restore ())
+      else
+        ignore (Js.Global.setTimeout ~f:(fun () -> wait_refetch (attempts - 1)) 5)
+    in
+    wait_refetch 20) 20)
 
 let cross_window_routing_config_refresh ~finish =
   let previous_read_model = !Runtime.read_model
