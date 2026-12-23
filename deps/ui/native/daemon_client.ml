@@ -216,9 +216,7 @@ let attachment_key repo =
   (realpath (root_dir ()), graphs_dir (), realpath (lifecycle_dir ()), repo)
 
 (* (canonical storage, repo) -> pid, port and base-url of the attached
-   daemon. Daemons outlive the app on purpose: a live daemon keeps its
-   repo admission and the graph open, so a later launch re-attaches in
-   one healthz round-trip instead of paying a cold spawn + graph open. *)
+   daemon. Outside Windows, daemons outlive the app for warm launches. *)
 let attached : (string * string * string * string, int * int * string) Hashtbl.t =
   Hashtbl.create 4
 
@@ -265,6 +263,10 @@ let embedding_daemon_args () =
      | Some model -> [ "--embedding-model-id"; model ]
      | None -> [])
 
+(* Only this host holds the writer. Windows closes it on process exit,
+   including during prewarm, without relying on the attachment cache. *)
+let host_pipe = lazy (Unix.pipe ~cloexec:true ())
+
 (* spawn main.exe for [repo] (canonical "logseq_db_<name>"), wait for it
    to publish its port. Returns base-url. Blocking — caller runs this on
    a systhread. *)
@@ -281,31 +283,28 @@ let spawn_daemon (repo : string) =
     Unix.openfile log_path [ Unix.O_CREAT; Unix.O_WRONLY; Unix.O_APPEND ]
       0o644
   in
-  let devnull = Unix.openfile (if Sys.win32 then "NUL" else "/dev/null") [ Unix.O_RDONLY ] 0 in
-  let process =
-    Unix.create_process bin
-      (Array.of_list
-         ([ bin
-          ; "--root-dir"
-          ; root_dir ()
-          ; "--graphs-dir"
-          ; graphs_dir ()
-          ; "--repo"
-          ; repo
-          ; "--owner-source"
-          ; "electron"
-          ; "--shutdown-on-graph-delete" ]
-          @ embedding_daemon_args ()))
-      devnull log_fd log_fd
+  let input, lifetime_args =
+    if Sys.win32 then fst (Lazy.force host_pipe), [ "--parent-pipe" ]
+    else Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0, []
   in
-  Unix.close devnull;
-  Unix.close log_fd;
+  let args =
+    [ "--root-dir"; root_dir (); "--graphs-dir"; graphs_dir (); "--repo"; repo
+    ; "--owner-source"; "electron"; "--shutdown-on-graph-delete" ]
+    @ embedding_daemon_args ()
+  in
+  let process =
+    Fun.protect
+      ~finally:(fun () ->
+        Unix.close log_fd;
+        if not Sys.win32 then Unix.close input)
+      (fun () ->
+        Unix.create_process bin (Array.of_list (bin :: lifetime_args @ args))
+          input log_fd log_fd)
+  in
   let pid = Platform_native.process_id process in
   boot_mark ("daemon spawned pid=" ^ string_of_int pid);
   let exited = Atomic.make false in
-  (* Reap daemon children that exit while this host is still running;
-     the waiter does not otherwise affect the daemon's intentional
-     independent lifetime. *)
+  (* Reap daemon children that exit while this host is still running. *)
   ignore
     (Thread.create
        (fun () ->
