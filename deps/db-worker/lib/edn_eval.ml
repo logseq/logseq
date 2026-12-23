@@ -94,9 +94,8 @@ let literal_pattern text =
    their elements, but [value] collections cannot hold [Ent]/[Fn]. Seq ops
    that just select or reorder elements (map/filter/take/drop/...) return
    [Seq] so entity rows keep keyword attr access and tagged re-emission on
-   the way back out. Concrete constructors (vec/set/hash-map, mapv/filterv,
-   values nested inside maps) still collapse to [value] — the cljs values
-   they hold are not entities either. *)
+   the way back out. Named row maps hold entity cells as [Ref] values
+   until lookup or re-emission. *)
 type rt =
   | V of value
   | Ent of entity_id
@@ -139,14 +138,23 @@ let rec env_lookup env name =
 
 (* ---- wire <-> rt marshalling ---- *)
 
-let rt_of_wire (w : Wire.t) : rt =
+let cell_of_wire (w : Wire.t) : value =
   match w with
-  | Wire.Tagged ("datascript/Entity", Wire.Int eid) -> Ent eid
-  | Wire.Tagged ("datascript/Entity", Wire.Int64 n) -> Ent (Int64.to_int n)
-  | _ -> V (Ds_wire.value_of_transit w)
+  | Wire.Tagged ("datascript/Entity", Wire.Int eid) -> Ref eid
+  | Wire.Tagged ("datascript/Entity", Wire.Int64 n) -> Ref (Int64.to_int n)
+  | _ -> Ds_wire.value_of_transit w
+
+let rt_of_cell = function Ref eid -> Ent eid | v -> V v
+
+let rt_of_wire = function
+  | Wire.Map pairs ->
+      V (Map (List.map (fun (k, v) -> Ds_wire.value_of_transit k, cell_of_wire v) pairs))
+  | w -> rt_of_cell (cell_of_wire w)
 
 let rec wire_of_rt (r : rt) : Wire.t =
   match r with
+  | V (Map pairs) ->
+      Wire.Map (List.map (fun (k, v) -> Ds_wire.transit_of_value k, wire_of_rt (rt_of_cell v)) pairs)
   | V v -> Ds_wire.transit_of_value v
   | Ent eid -> Wire.Tagged ("datascript/Entity", Wire.Int eid)
   | Fn _ -> eval_error "function escapes result-transform"
@@ -293,7 +301,7 @@ let rt_get m k ~default =
           (fun (mk, mv) -> if Util.value_equal mk kv then Some mv else None)
           kvs
       with
-      | Some v -> V v
+      | Some v -> rt_of_cell v
       | None -> default)
   | Ent e, V (Keyword a) -> V ((ctx ()).entity_attr e a)
   | Ent e, V (String a) -> V ((ctx ()).entity_attr e a)
