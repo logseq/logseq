@@ -440,6 +440,30 @@ let get_page_by_parent db (parent : entity) (child_title : string)
            Some page
        | _ -> None)
 
+(* The first segment of a namespace path denotes a root page, so only a
+   page whose parent is absent or the Library itself is eligible — a
+   nested page that merely shares the segment title must not capture the
+   root position. Class hierarchies use logseq.property.class/extends
+   instead of block/parent, so a nested class is not a root either. *)
+let get_root_page db (name : string) (class_ : bool) : entity option =
+  Ldb.pages_by_name db name
+  |> List.map (fun (d : datom) -> d.e)
+  |> List.sort compare
+  |> List.find_map (fun id ->
+       match Ldb.ent_of_id db id with
+       | Some page when not (Ldb.expired_recycled_page page) ->
+           let parent_ok =
+             match Ldb.ref_ent page "block/parent" with
+             | None -> true
+             | Some parent -> Ldb.is_library parent
+           in
+           let class_ok =
+             (not class_)
+             || Ldb.ref_ents page "logseq.property.class/extends" = []
+           in
+           if parent_ok && class_ok then Some page else None
+       | _ -> None)
+
 (* outliner-page/page-with-parent-and-order *)
 let page_with_parent_and_order db (page : Wire.t) ~(parent : Wire.t) : Wire.t =
   let library =
@@ -502,7 +526,7 @@ let split_namespace_pages db (page : Wire.t) (date_formatter : string option)
           let part = List.nth parts idx in
           let last_part = idx = n - 1 in
           let existing =
-            if idx = 0 then Ldb.get_page db (String part)
+            if idx = 0 then get_root_page db part create_class
             else
               match parent_item with
               | Some (Existing parent) ->

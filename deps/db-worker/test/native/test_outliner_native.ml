@@ -3556,6 +3556,65 @@ let test_save_block_sibling_namespaced_refs_share_parent () =
      | Some a, Some g -> a.id = g.id
      | _ -> false)
 
+(* The first segment of a namespace path denotes a root page. A nested
+   leaf that merely shares the segment title must not capture the root
+   position, no matter which reference the speculative snapshot
+   populated first: both reference orders must build the same two
+   independent hierarchies. *)
+let test_save_block_nested_leaf_does_not_capture_namespace_root () =
+  [ "nested-first", [ "Projects/Alpha"; "Alpha/Beta" ]
+  ; "root-first", [ "Alpha/Beta"; "Projects/Alpha" ] ]
+  |> List.iter (fun (label, titles) ->
+       let conn = conn_with_target () in
+       let block_uuid =
+         uuid_of (Option.get (find_block_by_content (db_of conn) "anchor"))
+       in
+       let uuids = List.map (fun title -> title, gen_uuid ()) titles in
+       let refs =
+         List.map
+           (fun (title, uuid) -> canonical_inline_ref title uuid, uuid)
+           uuids
+       in
+       save_canonical_inline_refs conn block_uuid refs;
+       let db = db_of conn in
+       check (label ^ ": one shared Projects root")
+         (page_count db "projects" = 1);
+       check (label ^ ": nested and root Alpha stay independent")
+         (page_count db "alpha" = 2);
+       check (label ^ ": exactly one Beta leaf")
+         (page_count db "beta" = 1);
+       let beta_uuid = List.assoc "Alpha/Beta" uuids in
+       let leaf_uuid = List.assoc "Projects/Alpha" uuids in
+       let beta =
+         match eids_named db "beta" with
+         | [ id ] -> Option.get (Ldb.ent_of_id db id)
+         | _ -> failwith "expected exactly one beta"
+       in
+       check (label ^ ": Beta leaf keeps its requested uuid")
+         (Ldb.uuid_value beta "block/uuid" = Some beta_uuid);
+       let beta_parent =
+         Option.get (Ldb.ref_ent beta "block/parent")
+       in
+       check (label ^ ": Beta nests under a root Alpha")
+         (ent_title beta_parent = Some "Alpha"
+          && (match Ldb.ref_ent beta_parent "block/parent" with
+              | None -> true
+              | Some grandparent -> Ldb.is_library grandparent));
+       let nested_alpha =
+         eids_named db "alpha"
+         |> List.filter_map (Ldb.ent_of_id db)
+         |> List.find (fun e ->
+              match Ldb.ref_ent e "block/parent" with
+              | Some parent -> ent_title parent = Some "Projects"
+              | None -> false)
+       in
+       check (label ^ ": nested Alpha leaf keeps its requested uuid")
+         (Ldb.uuid_value nested_alpha "block/uuid" = Some leaf_uuid);
+       check (label ^ ": nested Alpha has no Beta child")
+         (Ldb.reverse_attr_values db nested_alpha.id "block/_parent"
+          |> List.filter_map (function Ref id -> Ldb.ent_of_id db id | _ -> None)
+          |> List.for_all (fun child -> ent_title child <> Some "Beta")))
+
 let test_insert_cross_block_repeated_page_refs_creates_one_page () =
   let conn = conn_with_target () in
   paste_blocks conn
@@ -4352,6 +4411,7 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "save-block-resolves-namespaced-page-refs" `Quick test_save_block_resolves_namespaced_page_refs;
     Alcotest.test_case "save-block-namespaced-ref-matches-parent-identity" `Quick test_save_block_namespaced_ref_matches_parent_identity;
     Alcotest.test_case "save-block-sibling-namespaced-refs-share-parent" `Quick test_save_block_sibling_namespaced_refs_share_parent;
+    Alcotest.test_case "save-block-nested-leaf-does-not-capture-namespace-root" `Quick test_save_block_nested_leaf_does_not_capture_namespace_root;
     Alcotest.test_case "insert-cross-block-repeated-page-refs-creates-one-page" `Quick test_insert_cross_block_repeated_page_refs_creates_one_page;
     Alcotest.test_case "insert-case-distinct-class-refs-creates-both" `Quick test_insert_case_distinct_class_refs_creates_both;
     Alcotest.test_case "all-pages-classifies-paste-created-pages-as-pages" `Quick test_all_pages_classifies_paste_created_pages_as_pages;
