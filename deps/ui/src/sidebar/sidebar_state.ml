@@ -55,6 +55,16 @@ type favorite_drop =
   ; drop_at_end : bool
   }
 
+type right_scroll_backup =
+  { backup_offset : float
+  ; backup_repo : string option
+  ; backup_items : string list
+  }
+
+(* The sidebar state is a singleton (see [st_ref]); keep this transient
+   placement handoff out of the publicly constructed record. *)
+let right_scroll_backup : right_scroll_backup option ref = ref None
+
 type t =
   { favorites : Model.page list Signal.state
   ; home_page : Model.page option Signal.state
@@ -187,6 +197,48 @@ let bind_editor_sources st (ctx : Lui_ui.ui_context) =
   let subscription = Signal.subscribe ~emit_initial:false (Editor_state.editing_target_sig ())
       (fun _ -> retire_missing_sources st) in
   Signal.on_dispose ctx.ui_scope (fun () -> Signal.dispose_subscription subscription)
+
+
+(* The docked and overlaid native placements are separate mounts. Capture
+   the logical scroller before viewport observers react to a resize so a
+   breakpoint swap can restore it on the replacement mount. The item keys
+   and repo make the backup single-use and prevent stale restores after
+   intentional sidebar content changes. *)
+let right_scroll_id = "rs-scroll"
+
+let right_scroll_items st =
+  List.map (fun (item : item) -> item.key) (Runtime.signal_get st.items)
+
+let capture_right_scroll st =
+  let backup =
+    if (Runtime.model ()).Model.right_sidebar_open then
+      match Ui_services.dom_by_id right_scroll_id with
+      | Some el when el.Ui_services.connected () ->
+          let offset = el.Ui_services.scroll_top () in
+          if offset > 0.5 then
+            Some
+              { backup_offset = offset
+              ; backup_repo = (Runtime.model ()).Model.repo
+              ; backup_items = right_scroll_items st
+              }
+          else None
+      | _ -> None
+    else None
+  in
+  right_scroll_backup := backup
+
+let restore_right_scroll st =
+  match !right_scroll_backup with
+  | None -> ()
+  | Some backup ->
+      right_scroll_backup := None;
+      let model = Runtime.model () in
+      if model.Model.right_sidebar_open
+         && backup.backup_repo = model.Model.repo
+         && backup.backup_items = right_scroll_items st then
+        match Ui_services.dom_by_id right_scroll_id with
+        | Some el -> el.Ui_services.set_scroll_top backup.backup_offset
+        | None -> ()
 
 let set_items ?save_item_order st items =
   let repo = Runtime.repo () in
@@ -1474,6 +1526,7 @@ let restore_right_sidebar st (m : Model.t) =
   | _ -> ()
 
 let on_model st (m : Model.t) =
+  if not m.Model.right_sidebar_open then right_scroll_backup := None;
   if !(st.history_repo) <> m.repo then ignore (Ui_effect.issue history_request);
   restore_right_sidebar st m;
   persist_right_sidebar st;
@@ -1808,6 +1861,9 @@ let init (ms : Model.t Signal.signal) : t =
       in
       st_ref := Some st;
       model_signal := Some ms;
+      ignore
+        (Signal.subscribe ~emit_initial:false (Signal.value st.viewport_w)
+           (fun _ -> capture_right_scroll st));
       bind_history st;
       ignore (Signal.subscribe ~emit_initial:false ms (on_model st));
       Ui_services.dom_on_document_event "ls:open-right-sidebar" (fun ev ->

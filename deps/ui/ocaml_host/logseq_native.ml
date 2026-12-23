@@ -4255,6 +4255,10 @@ let () =
     match dom_hit_path ~x ~y () with
     | id :: _ -> dom_target id
     | [] -> None);
+  Platform.scroll_top_of := (fun identifier ->
+    match Lui_store.find_identifier store identifier with
+    | Some id -> Some (Ui.scroll_offset ui id /. !scale_cell)
+    | None -> None);
   (* Give backdrop presses to the active modal, even with a child popup
      above it. The modal also owns the release so it cannot click through. *)
   let backdrop_pressed = ref false in

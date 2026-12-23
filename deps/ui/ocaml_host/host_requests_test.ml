@@ -5648,6 +5648,64 @@ let () = with_test_entry (fun () ->
   print_endline "native sidebar reference widths, independent resize and persistence: OK")
 
 let () = with_test_entry (fun () ->
+  let scheduler = Signal.scheduler () in
+  let state value = Signal.state scheduler value in
+  let st : Sidebar_state.t =
+    { favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];
+      nav_checked=state [];nav_tag_uuids=state [];items=state [];
+      block_sources=Hashtbl.create 4;open_menu=state "";groups_collapsed=state [];
+      left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1000.;
+      restored_repo=ref None;restoring=ref false;history_repo=ref None;history_state=ref None } in
+  let open_model = {Model.initial with repo=Some "right-scroll-fixture";right_sidebar_open=true} in
+  let current_model = ref open_model in
+  let writes = ref [] in
+  let previous_hook = !Platform.scroll_top_of and previous_host = !Host.host_op
+  and previous_read = !Runtime.read_model and previous_flush = !Runtime.app_flush in
+  Fun.protect ~finally:(fun () ->
+    current_model := {!current_model with Model.right_sidebar_open=false};
+    Sidebar_state.capture_right_scroll st;
+    Platform.scroll_top_of := previous_hook;
+    Host.host_op := previous_host;
+    Runtime.read_model := previous_read;
+    Runtime.app_flush := previous_flush) (fun () ->
+    Runtime.read_model := (fun () -> !current_model);
+    Runtime.app_flush := (fun () -> Signal.stabilize scheduler);
+    Platform.scroll_top_of := (fun identifier ->
+      if identifier = "rs-scroll" then Some 240. else None);
+    Host.host_op := (fun operation payload ->
+      if operation = "dom-op" then writes := payload :: !writes);
+    let help = Option.get (Sidebar_state.static_item "help" "help" "help") in
+    Runtime.signal_set st.Sidebar_state.items [help];
+    Sidebar_state.capture_right_scroll st;
+    Sidebar_state.restore_right_scroll st;
+    check "Right-sidebar restore writes exactly one logical scroll request" (List.length !writes = 1);
+    let write = List.hd !writes in
+    let newline = String.index write '\n' in
+    let op = String.sub write 0 newline in
+    let json = Yojson.Safe.from_string
+      (String.sub write (newline + 1) (String.length write - newline - 1)) in
+    let open Yojson.Safe.Util in
+    check "Right-sidebar restore targets the logical scroller"
+      (op = "set-scroll-top"
+       && member "ref" json |> member "#ref" |> to_string = "rs-scroll"
+       && member "top" json |> to_number = 240.);
+    Sidebar_state.restore_right_scroll st;
+    check "Right-sidebar scroll backup is single-use" (List.length !writes = 1);
+    Sidebar_state.capture_right_scroll st;
+    let other = Option.get (Sidebar_state.static_item "other" "help" "help") in
+    Runtime.signal_set st.Sidebar_state.items [other];
+    Sidebar_state.restore_right_scroll st;
+    check "Changed sidebar contents invalidate a pending scroll restore" (List.length !writes = 1);
+    Runtime.signal_set st.Sidebar_state.items [help];
+    Sidebar_state.capture_right_scroll st;
+    current_model := {!current_model with Model.right_sidebar_open=false};
+    Sidebar_state.capture_right_scroll st;
+    current_model := open_model;
+    Sidebar_state.restore_right_scroll st;
+    check "A closed sidebar has no scroll position to restore" (List.length !writes = 1));
+  print_endline "right-sidebar logical scroll handoff: OK")
+
+let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
   let backend = {backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
