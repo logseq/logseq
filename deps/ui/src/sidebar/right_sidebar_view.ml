@@ -1098,17 +1098,9 @@ let inner ?viewport st ms ~cap_dock_width =
        ~background:"var(--lx-gray-02, var(--ls-secondary-background-color))"
        ~style_class:"cp__right-sidebar-inner"
     [ topbar st
-    ; Lui_elements.scoped (fun scroll_ctx ->
-        scroll ~key:"rs-scroll" ~orientation:`vertical ~grow:1. ~min_height:0
-          ~accessibility_identifier:"rs-scroll"
-          ~on_appear:(fun () ->
-            (* A replacement mount can briefly overlap the outgoing placement
-               while independent conditional branches react to the same width
-               publication. Defer one turn so the accessibility identifier
-               resolves to the surviving scroller. *)
-            ignore (Ui_effect.timeout ~scope:scroll_ctx.Lui_ui.ui_scope 0 (fun () ->
-              Sidebar_state.restore_right_scroll st)))
-          ~style_class:"cp__right-sidebar-scrollable"
+    ; scroll ~key:"rs-scroll" ~orientation:`vertical ~grow:1. ~min_height:0
+        ~accessibility_identifier:"rs-scroll"
+        ~style_class:"cp__right-sidebar-scrollable"
         [ Ui_components.with_props [ Ui_components.Prop.padding_bottom 150 ]
           (column ~key:"rs-items" ~padding_horizontal:8
             ~margin_left:4 ~style_class:"sidebar-item-list scrollbar-spacing"
@@ -1130,7 +1122,7 @@ let inner ?viewport st ms ~cap_dock_width =
                     (fun (_, (item : Sidebar_state.item)) -> item.blocks) entry) in
                   reactive ~equal:same_panel
                     (fun (idx, it) -> sidebar_item ?search ~blocks st idx it) entry))
-            ; Lui_elements.scoped (fun ctx -> plugin_surfaces ctx) ]) ])
+            ; Lui_elements.scoped (fun ctx -> plugin_surfaces ctx) ]) ]
     ])
 
 let render ?(cap_dock_width=false) ?viewport (ms : Model.t Signal.signal) : t =

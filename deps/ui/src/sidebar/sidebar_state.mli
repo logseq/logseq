@@ -55,8 +55,6 @@ val right_sidebar_snapshot :
   previous:Wire.t -> repo:string -> open_:bool -> item list -> Wire.t
 val persist_right_sidebar : ?save_item_order:bool -> t -> unit
 val bind_editor_sources : t -> Lui_ui.ui_context -> unit
-val capture_right_scroll : t -> unit
-val restore_right_scroll : t -> unit
 val set_items : ?save_item_order:bool -> t -> item list -> unit
 val model_signal : Model.t Signal.signal option ref
 val loaded_repo : string option ref

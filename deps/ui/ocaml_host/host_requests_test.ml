@@ -5213,6 +5213,25 @@ let () = with_test_entry (fun () ->
         && shortcut_panel.x +. shortcut_panel.w <= narrow_right.x +. narrow_right.w +. 1.);
      check "The overlaid right dock leaves readable journal width beside a narrow PDF"
        (narrow_content.w >= 600.);
+     let scroller = toggle "rs-scroll" in
+     let ui = Lui_window.Ui.create () in
+     Lui_window.Ui.set_scroll_cap ui scroller 1200.;
+     ignore (Lui_window.Ui.scroll_to ui store scroller 480.);
+     let check_scroll message =
+       check message (Lui_window.Ui.scroll_offset ui (toggle "rs-scroll") = 480.) in
+     Pdf_assets.publish_current_asset None;
+     set_width 990.;
+     check_scroll "Closing an inline PDF keeps the scrolled sidebar at fixed window width";
+     Pdf_assets.publish_current_asset
+       (Some (Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf"));
+     set_width 990.;
+     check_scroll "Opening an inline PDF keeps the scrolled sidebar at fixed window width";
+     List.iter (fun scale ->
+       Signal.set viewport (2300. /. scale);
+       ignore (Lui_app.flush app);
+       Lui_layout.sync ~scale ~width:2300. ~height:1400. layout store;
+       check "Zoom keeps the existing scroller for native DPI restoration"
+         (toggle "rs-scroll" = scroller)) [2.; 2.2; 2.];
      ignore (Lui_app.send app initial);
      set_width previous_width);
   show_pdf None;
@@ -5683,64 +5702,6 @@ let () = with_test_entry (fun () ->
   check "Settled scroll offsets use the current scale"
     (close (240. /. 1.1) (logical ~current_scale:1.1 ~pending_rescale:None 240.));
   print_endline "native scroll scale transition conversion: OK")
-
-let () = with_test_entry (fun () ->
-  let scheduler = Signal.scheduler () in
-  let state value = Signal.state scheduler value in
-  let st : Sidebar_state.t =
-    { favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];
-      nav_checked=state [];nav_tag_uuids=state [];items=state [];
-      block_sources=Hashtbl.create 4;open_menu=state "";groups_collapsed=state [];
-      left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1000.;
-      restored_repo=ref None;restoring=ref false;history_repo=ref None;history_state=ref None } in
-  let open_model = {Model.initial with repo=Some "right-scroll-fixture";right_sidebar_open=true} in
-  let current_model = ref open_model in
-  let writes = ref [] in
-  let previous_hook = !Platform.scroll_top_of and previous_host = !Host.host_op
-  and previous_read = !Runtime.read_model and previous_flush = !Runtime.app_flush in
-  Fun.protect ~finally:(fun () ->
-    current_model := {!current_model with Model.right_sidebar_open=false};
-    Sidebar_state.capture_right_scroll st;
-    Platform.scroll_top_of := previous_hook;
-    Host.host_op := previous_host;
-    Runtime.read_model := previous_read;
-    Runtime.app_flush := previous_flush) (fun () ->
-    Runtime.read_model := (fun () -> !current_model);
-    Runtime.app_flush := (fun () -> Signal.stabilize scheduler);
-    Platform.scroll_top_of := (fun identifier ->
-      if identifier = "rs-scroll" then Some 240. else None);
-    Host.host_op := (fun operation payload ->
-      if operation = "dom-op" then writes := payload :: !writes);
-    let help = Option.get (Sidebar_state.static_item "help" "help" "help") in
-    Runtime.signal_set st.Sidebar_state.items [help];
-    Sidebar_state.capture_right_scroll st;
-    Sidebar_state.restore_right_scroll st;
-    check "Right-sidebar restore writes exactly one logical scroll request" (List.length !writes = 1);
-    let write = List.hd !writes in
-    let newline = String.index write '\n' in
-    let op = String.sub write 0 newline in
-    let json = Yojson.Safe.from_string
-      (String.sub write (newline + 1) (String.length write - newline - 1)) in
-    let open Yojson.Safe.Util in
-    check "Right-sidebar restore targets the logical scroller"
-      (op = "set-scroll-top"
-       && member "ref" json |> member "#ref" |> to_string = "rs-scroll"
-       && member "top" json |> to_number = 240.);
-    Sidebar_state.restore_right_scroll st;
-    check "Right-sidebar scroll backup is single-use" (List.length !writes = 1);
-    Sidebar_state.capture_right_scroll st;
-    let other = Option.get (Sidebar_state.static_item "other" "help" "help") in
-    Runtime.signal_set st.Sidebar_state.items [other];
-    Sidebar_state.restore_right_scroll st;
-    check "Changed sidebar contents invalidate a pending scroll restore" (List.length !writes = 1);
-    Runtime.signal_set st.Sidebar_state.items [help];
-    Sidebar_state.capture_right_scroll st;
-    current_model := {!current_model with Model.right_sidebar_open=false};
-    Sidebar_state.capture_right_scroll st;
-    current_model := open_model;
-    Sidebar_state.restore_right_scroll st;
-    check "A closed sidebar has no scroll position to restore" (List.length !writes = 1));
-  print_endline "right-sidebar logical scroll handoff: OK")
 
 let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
@@ -17736,7 +17697,13 @@ let () = with_test_entry (fun () ->
             if width<640. then begin
               expect ("Small left dock still consumes the detail frame: "^tag)
                 (abs_float (rect detail).x<0.1 && abs_float ((rect detail).w-.width*.scale)<0.1);
-              expect ("Small right dock still consumes space: "^tag) ((rect right).w<0.1);
+              if right_open then begin
+                let panel = rect (find "right-sidebar-container") in
+                expect ("Right overlay must cover the trailing 74 percent: "^tag)
+                  (abs_float (panel.w /. scale -. width *. 0.74) <= 1.
+                   && abs_float (panel.x +. panel.w -. width *. scale) <= 1.)
+              end else
+                expect ("Closed right sidebar still consumes space: "^tag) ((rect right).w<0.1);
               if left_open then begin
                 let inner=List.find (fun id -> Lui_store.string_prop store id "style-class"
                   =Some "left-sidebar-inner as-container") (Lui_store.preorder store) in
@@ -17767,21 +17734,22 @@ let () = with_test_entry (fun () ->
         set_model (fun model -> {model with left_sidebar_open=true;right_sidebar_open=false});
         Host.set_window_size 360. 720.;Platform.emit_event "resize" (Js.Json.JObject []);
         Lui_host.resize (A.host surface) ~width:(int_of_float (360.*.scale)) ~height:(int_of_float (720.*.scale)) ~scale;refresh ();
-        let down=A.handle surface (W.Input.Button_down (340.,160.,W.Input.Left,1,W.Input.mods_none)) in
-        let up=A.handle surface (W.Input.Button_up (340.,160.,W.Input.Left,W.Input.mods_none)) in
-        let actions=down @ up in
-        List.iter (function W.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ()) actions;
-        refresh ();
+        let click x y =
+          let down=A.handle surface (W.Input.Button_down (x,y,W.Input.Left,1,W.Input.mods_none)) in
+          let up=A.handle surface (W.Input.Button_up (x,y,W.Input.Left,W.Input.mods_none)) in
+          List.iter (function W.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ()) (down @ up);
+          refresh () in
+        click 340. 160.;
         expect "Pressing the overlay shade must close the left sidebar" (not (Lui_app.model app).left_sidebar_open);
+        set_model (fun model -> {model with right_sidebar_open=true});
+        click 20. 160.;
+        expect "Pressing the overlay shade must close the right sidebar" (not (Lui_app.model app).right_sidebar_open);
         let old_request= !Platform.host_request and requests=ref [] in
         Fun.protect ~finally:(fun () -> Platform.host_request:=old_request) (fun () ->
           Platform.host_request:=(fun request -> requests:=request::!requests);
           let r=rect toggle in
           let x=(r.x+.r.w/.2.)/.scale and y=(r.y+.r.h/.2.)/.scale in
-          let down=A.handle surface (W.Input.Button_down (x,y,W.Input.Left,1,W.Input.mods_none)) in
-          let up=A.handle surface (W.Input.Button_up (x,y,W.Input.Left,W.Input.mods_none)) in
-          List.iter (function W.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ()) (down @ up);
-          refresh ();
+          click x y;
           expect "The narrow diagnostics button must dispatch exactly one toggle"
             (!requests=["native-performance-toggle\n{}"])));
       expect "Narrow shell disposal leaks a metrics subscription"
