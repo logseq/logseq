@@ -228,14 +228,23 @@ let unfold_effects folds ~from ~to_ should_unfold =
 
 let reveal_fold_before_delete tr =
   let open State in
-  if Transaction.is_user_event tr "delete.forward"
-     || Transaction.is_user_event tr "delete.backward" then begin
+  let forward = Transaction.is_user_event tr "delete.forward" in
+  if forward || Transaction.is_user_event tr "delete.backward" then begin
     let folds = Fold.folded_ranges (Transaction.start_state tr) in
     let effects = ref [] in
     Change_set.iter_changed_ranges (Transaction.changes tr) (fun from to_ _ _ ->
-      let crossed = unfold_effects folds ~from ~to_
-          (fun first last -> first < to_ && last > from) in
-      effects := List.rev_append crossed !effects);
+      let nearest = ref None in
+      let order first last = if forward then first, -last else -last, first in
+      Range_set.between folds ~from ~to_ (fun first last _ ->
+        if first < to_ && last > from then begin
+          match !nearest with
+          | Some (a, b) when order a b <= order first last -> ()
+          | _ -> nearest := Some (first, last)
+        end;
+        true);
+      Option.iter (fun (from, to_) ->
+        effects := State_effect.of_ Fold.unfold_effect { from; to_ } :: !effects)
+        !nearest);
     match !effects with
     | [] -> Editor_state.Transaction tr
     | effects -> Editor_state.Specs [Transaction.spec ~effects ()]
