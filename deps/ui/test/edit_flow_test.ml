@@ -2528,7 +2528,7 @@ let test_navigation_retires_dirty_editor (h : host) =
         A.run_structure ~restore:(S.editing ()) structure (fun () -> ());
         Editor_keys.apply_input "b1" (EI.Delete EI.Del_backward);
         Editor_keys.apply_input "b1" (EI.Insert "q");
-        S.pending_focus_actions := [ (fun () -> Editor_keys.apply_input "b1" (EI.Insert "x")) ];
+        S.pending_focus_actions := [ (fun () -> Editor_keys.apply_input "b1" (EI.Insert "x"); S.Focus_replay_consumed) ];
         let saved = ref W.Nil and complete = ref (fun () -> ()) in
         Runtime.worker := Some
           { Worker_client.invoke_fn = (fun name args ->

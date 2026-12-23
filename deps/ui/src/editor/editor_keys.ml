@@ -1948,11 +1948,12 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     let before = S.editing () in
     S.pending_focus_actions :=
       (fun () ->
-        match S.editing () with
-        | Some current when context = (Runtime.repo (), Runtime.route ())
-                            && S.replay_current before (Some current) ->
-            apply_input ~vertical_retry ?frame:!S.active_frame current.S.uuid ev
-        | _ -> Ui_services.log_error "queued editor input cancelled after its editing context ended")
+        (match S.editing () with
+         | Some current when context = (Runtime.repo (), Runtime.route ())
+                             && S.replay_current before (Some current) ->
+             apply_input ~vertical_retry ?frame:!S.active_frame current.S.uuid ev
+         | _ -> Ui_services.log_error "queued editor input cancelled after its editing context ended");
+        S.Focus_replay_consumed)
       :: !S.pending_focus_actions;
     Runtime.flush ()
   end else begin
@@ -1966,11 +1967,13 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
    | Edit_input.Blur when A.initial_click_pending uuid && !S.pending_focus_actions <> [] ->
        let before = S.editing () in
        S.pending_focus_actions :=
-         (fun () -> match S.editing () with
-          | Some current when S.replay_current before (Some current) ->
-              A.update_model current.S.uuid Edit_model.composition_cancel
-          | Some _ -> ()
-          | None -> ())
+         (fun () ->
+           (match S.editing () with
+            | Some current when S.replay_current before (Some current) ->
+                A.update_model current.S.uuid Edit_model.composition_cancel
+            | Some _ -> ()
+            | None -> ());
+           S.Focus_replay_consumed)
          :: !S.pending_focus_actions
    | _ -> ());
   let caret_frame = match frame with Some _ -> frame | None -> !S.active_frame in
@@ -2467,20 +2470,49 @@ let on_pending_focus_key ev e =
    replay into the landed block instead. *)
 let last_block_mousedown : (string * float * string) ref = ref ("", 0.0, "")
 
+(* A key can physically arrive while the mouse is still down, before the
+   click event that starts enter_edit. At that point none of the editor-entry
+   markers exist yet, so the race is keyed by whether the click half of the
+   press has arrived as well as by asynchronous entry progress. *)
+let last_block_click_seen = ref false
+
+(* Successful entries close permanently when their edit session exits. This
+   latch is also armed below the first time a post-click race is observed
+   with no entry serialization left; later unrelated structure work must not
+   resurrect a race whose entry is already over. *)
+let last_block_race_closed = ref false
+
+let () =
+  S.on_edit_exit (fun uuid ->
+      let (u, _, stale) = !last_block_mousedown in
+      if u = uuid || (u = "*" && uuid <> stale) then
+        last_block_race_closed := true)
+
 let racing_edit_uuid () =
   let (u, t, stale) = !last_block_mousedown in
-  (* the gap stays open only until the mousedown's own enter_edit
-     resolves: while the replaced record (or no record) is still the
-     editing one, keys belong to the incoming block. Once editing
-     lands on a third uuid — e.g. Enter split the clicked block — the
-     mousedown's intent is spent and queueing for it drops keys. *)
+  (* The gap stays open while the press has not produced its click yet,
+     and after that only while the mousedown's own enter_edit is still
+     making progress: while the replaced record (or no record) is still
+     the editing one, keys belong to the incoming block. Once the entry
+     finishes, is superseded, or is cancelled — including Escape after a
+     landed edit — later keys are normal-mode input again, not text
+     racing toward a dead click. *)
   let e = S.editing_uuid () in
   let gap_open =
     (stale <> "" && e = Some stale)
     || (stale = "" && e = None)
     || e = Some u
   in
-  if u <> "" && gap_open && Ui_services.time_now () -. t < 5000.0
+  let entry_markers =
+    Option.is_some !S.pending_focus
+    || Option.is_some !S.structure_owner
+    || not (Queue.is_empty S.pending_edit_actions)
+  in
+  let entry_in_flight = not !last_block_click_seen || entry_markers in
+  if !last_block_click_seen && not entry_markers then
+    last_block_race_closed := true;
+  if u <> "" && not !last_block_race_closed && gap_open && entry_in_flight
+     && Ui_services.time_now () -. t < 5000.0
   then Some u
   else None
 
@@ -2493,9 +2525,9 @@ let racing_edit_uuid () =
    base=buffer="" while the model holds a title — replaying into it
    would commit the bare key over the block's real text, so drop the
    key instead. The queued action re-queues itself while the click is
-   still racing so an unrelated drain can't drop it; a click that
-   never enters edit lets the window expire and the key is dropped
-   like a normal-mode shortcut miss. *)
+   still racing so an unrelated drain can't drop it; once the click's
+   entry is over — or immediately if it never started — the key is
+   dropped like a normal-mode shortcut miss. *)
 let queue_racing_key ev uuid =
   ev.Ui_services.stop_propagation ();
   let (_, _, stale) = !last_block_mousedown in
@@ -2508,11 +2540,22 @@ let queue_racing_key ev uuid =
   in
   let rec action () =
     match S.editing () with
-    | Some e when e.S.uuid = uuid -> replay e
-    | Some e when uuid = "*" && e.S.uuid <> stale -> replay e
+    | Some e when e.S.uuid = uuid ->
+        replay e;
+        S.Focus_replay_consumed
+    | Some e when uuid = "*" && e.S.uuid <> stale ->
+        replay e;
+        S.Focus_replay_consumed
     | _ ->
-        if Option.is_some (racing_edit_uuid ()) then
-          S.pending_focus_actions := action :: !S.pending_focus_actions
+        (match racing_edit_uuid () with
+         | Some current when current = uuid ->
+             (* Only the current click's entry may keep this key waiting.
+                A later mousedown supersedes the race; without that identity
+                check every refresh of the five-second window kept dead
+                actions alive indefinitely. *)
+             S.pending_focus_actions := action :: !S.pending_focus_actions;
+             S.Focus_replay_waiting
+         | _ -> S.Focus_replay_consumed)
   in
   S.pending_focus_actions := action :: !S.pending_focus_actions
 
@@ -2844,6 +2887,7 @@ let on_cut ev =
   end
 
 let on_click ev =
+  last_block_click_seen := true;
   if consume_drag_click () then begin
     ev.Ui_services.prevent_default ();
     ev.Ui_services.stop_immediate ()
@@ -3119,6 +3163,8 @@ let on_mousedown (ev : Ui_services.ev) =
                            ~default:""
                        , now, stale )
                    | None -> ("", now, stale)))));
+    last_block_click_seen := false;
+    last_block_race_closed := false;
     (match !last_block_mousedown with
      (* Zoom can reopen the same UUID. The bullet is outside its text runs. *)
      | _ when closest ".bullet-container" ev.Ui_services.target <> None ->
