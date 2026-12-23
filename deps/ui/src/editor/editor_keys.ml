@@ -2799,7 +2799,9 @@ let on_click ev =
                            entry, leaving history.back() stuck on the
                            zoom route *)
                         ev.Ui_services.prevent_default ();
-                        if ev.Ui_services.shift then
+                        if Sidebar_state.tab_modifier ~ctrl:ev.ctrl ~meta:ev.meta then
+                          Sidebar_state.open_ref_in_tab u
+                        else if ev.Ui_services.shift then
                           (* cljs bullet-on-click shiftKey: opens the
                              block in the right sidebar *)
                           Ui_services.dom_dispatch_json "ls:open-right-sidebar"
