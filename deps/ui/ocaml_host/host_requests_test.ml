@@ -11485,8 +11485,10 @@ let () = with_test_entry (fun () ->
             expect "AppKit would replace the anchored property type picker"
               (Host_interaction.native_menu_spec store (Option.get (menu ())) ~x:0. ~y:0. = None);
             expect "Type menu narrower than its trigger" (options.w >= c.w);
-            expect (Printf.sprintf "Type menu overlaps the control (%.1f, %.1f, %.1f)" options.y c.y c.h)
-              (options.y >= c.y +. c.h || options.y +. options.h <= c.y);
+            let clearance = max (options.y -. c.y -. c.h) (c.y -. options.y -. options.h) in
+            expect (Printf.sprintf "Type menu clips the focus ring (gap %.1f)" clearance)
+              (clearance >= 4. *. scale);
+            expect "Type picker truncates long labels" (c.w >= 208. *. scale);
             expect "Type selection retains the tall property results popup" (abs_float (p.h-.34.*.scale)<0.1);
             expect "The type control is not aligned with the property name" (abs_float (c.y-.p.y-.scale)<0.1);
             expect "The type control differs from the 32-point reference height" (abs_float (c.h-.32.*.scale)<0.1);
