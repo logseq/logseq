@@ -1636,8 +1636,8 @@ let resizable_image context uuid b width_state trigger =
           if not (Runtime.reload_origin_current origin) || Ui_services.env_publishing () then cancel detail
           else begin
             let dx = int_of_float (detail.x -. start_x) in
-            let width = if dx = 0 then start_width else
-              max 60 (start_width + (if side = `Left then -dx else dx)) in
+            let minimum = min 60 start_width in
+            let width = max minimum (start_width + (if side = `Left then -dx else dx)) in
             Runtime.signal_set width_state width;
             if finish then begin
               Runtime.signal_set drag None;

@@ -789,7 +789,7 @@ let () = Native_embed.with_entry_lock (fun () ->
       check "Tab and Return activate each available file exactly once"
         (!opened = [file; remote]))))
 
-let () = Native_embed.with_entry_lock (fun () ->
+let test_image_resize ~start_width ~minimum = Native_embed.with_entry_lock (fun () ->
   let store = Lui_store.create () in
   let backend = Lui_protocol.{backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
@@ -801,7 +801,7 @@ let () = Native_embed.with_entry_lock (fun () ->
   let uuid = "00000000-0000-4000-8000-000000000092" in
   let block = {(Model.empty_block ~uuid ~title:"Photo" ~is_page:false) with
     block_asset_type=Some "png"; block_asset_url=Some "https://example.invalid/photo.png";
-    block_asset_width=Some 800; block_asset_height=Some 400; block_asset_resize=Some 200} in
+    block_asset_width=Some 800; block_asset_height=Some 400; block_asset_resize=Some start_width} in
   let writes = ref [] in
   let previous_model = !Runtime.read_model and previous_worker = !Runtime.worker in
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
@@ -820,7 +820,7 @@ let () = Native_embed.with_entry_lock (fun () ->
     let image = List.find (fun id -> Lui_store.kind store id = "image") nodes in
     let size w h = Lui_store.int_prop store image "width" = Some w
       && Lui_store.int_prop store image "height" = Some h in
-    check "Images reopen at the saved width" (size 200 100);
+    check "Images reopen at the saved width" (size start_width (start_width / 2));
     let handle side =
       let found = List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"
         = Some ("asset-resize-" ^ side ^ "-" ^ uuid)) nodes in
@@ -838,13 +838,20 @@ let () = Native_embed.with_entry_lock (fun () ->
     dispatch (PointerLeave overlay);
     check "Handles remain visible during capture" (visible left && visible right);
     dispatch (PointerMove (left, point 180.));
-    check "Left drag previews the minimum width without saving" (size 60 30 && !writes = []);
+    check "Left drag previews the minimum width without saving" (size minimum (minimum / 2) && !writes = []);
     dispatch (PointerCancel (left, point 180.));
-    check "Cancel restores the original size" (size 200 100 && !writes = [] && not (visible left));
-    dispatch (PointerDown (right, point 200.));
-    dispatch (PointerUp (right, point 200.));
+    check "Cancel restores the original size" (size start_width (start_width / 2) && !writes = [] && not (visible left));
+    let start = float_of_int start_width in
+    if start_width = minimum then begin
+      dispatch (PointerDown (right, point start));
+      dispatch (PointerUp (right, point (start -. 5.)));
+      check "Inward drag on a small image does not enlarge or save it"
+        (size start_width (start_width / 2) && !writes = [])
+    end;
+    dispatch (PointerDown (right, point start));
+    dispatch (PointerUp (right, point start));
     check "Click without dragging does not save" (!writes = []);
-    dispatch (PointerDown (right, point 200.));
+    dispatch (PointerDown (right, point start));
     dispatch (PointerMove (right, point 270.));
     check "Right drag preserves aspect ratio" (size 270 135 && !writes = []);
     dispatch (PointerUp (right, point 280.));
@@ -853,8 +860,12 @@ let () = Native_embed.with_entry_lock (fun () ->
       | [[Wire.String "resize"; Wire.Array [op]; _]] ->
           op = Outliner_ops.set_block_property uuid "logseq.property.asset/resize-metadata"
             (Wire.Map [Wire.Keyword "width", Wire.Int 280])
-      | _ -> false);
-    print_endline "native image resize: OK"))
+      | _ -> false)))
+
+let () =
+  test_image_resize ~start_width:200 ~minimum:60;
+  test_image_resize ~start_width:40 ~minimum:40;
+  print_endline "native image resize: OK"
 
 let () = Native_embed.with_entry_lock (fun () ->
   let store = Lui_store.create () in
