@@ -899,6 +899,60 @@ let () =
       Fixtures.validate_graph env))
 
 let () =
+  Fest.Promise.test "table-header-drag-without-release-click-allows-later-click" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let* () = set_viewport_size page [%mel.obj { width = 1320; height = 680 }] in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let header name = has_text env name ".ls-all-pages .ls-table-header-cell" in
+      let* _ = E2e_assert.is_visible_l (header "Backlinks") in
+      let* bounds = Playwright.bounding_box (header "Backlinks") in
+      let box = Option.get (Js.Nullable.toOption bounds) in
+      let* left, _ = Pw.bounding_xy_l (header "Updated At") in
+      let shifted = left +. Playwright.box_width box in
+      let expect_positions backlinks updated =
+        Playwright.wait_for_function page (Printf.sprintf
+          {|(() => {
+            const headers = [...document.querySelectorAll('.ls-all-pages .ls-table-header-cell')];
+            const rect = name => headers.find(h => h.innerText === name)?.getBoundingClientRect();
+            const a = rect('Backlinks'), b = rect('Updated At');
+            return a && b && Math.abs(a.left - %f) < 1 && Math.abs(b.left - %f) < 1;
+          })()|} backlinks updated) in
+      (* Synthetic pointer events exercise the native-style path where the
+         release itself produces no click. They are asynchronous so the drag
+         measurement can complete and the drop can commit the reorder. *)
+      let* (release : float array) = Pw.eval_js env
+        {|(async () => {
+          const headers = [...document.querySelectorAll('.ls-all-pages .ls-table-header-cell')];
+          const source = headers.find(h => h.innerText === 'Backlinks');
+          const target = headers.find(h => h.innerText === 'Updated At');
+          const sourceRect = source.getBoundingClientRect();
+          const targetRect = target.getBoundingClientRect();
+          const sx = sourceRect.left + 30, y = sourceRect.top + 16, rx = targetRect.left + 30;
+          const common = {bubbles: true, cancelable: true, pointerId: 77, pointerType: 'mouse', isPrimary: true};
+          const at = document.elementFromPoint(sx, y) || source;
+          const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          at.dispatchEvent(new PointerEvent('pointerdown', {...common, clientX: sx, clientY: y, button: 0, buttons: 1}));
+          for (const x of [sx + 12, (sx + rx) / 2, rx]) {
+            window.dispatchEvent(new PointerEvent('pointermove', {...common, clientX: x, clientY: y, button: 0, buttons: 1}));
+            await frame();
+          }
+          window.dispatchEvent(new PointerEvent('pointerup', {...common, clientX: rx, clientY: y, button: 0, buttons: 0}));
+          return [rx, y];
+        })()|} in
+      let* _ = expect_positions left shifted in
+      (* Once the release-click dispatch window has passed, a fresh click at
+         the same coordinates belongs to the remounted header and must not be
+         intercepted by the completed drag's one-shot release suppression. *)
+      let* () = Pw.wait_timeout env 50. in
+      let mouse = Playwright.page_mouse page in
+      let* () = Playwright.mouse_move mouse release.(0) release.(1) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_up mouse in
+      let* _ = E2e_assert.is_visible env "[role='menu']" in
+      Fixtures.validate_graph env))
+
+let () =
   Fest.Promise.test "table-header-drag-scrolls-only-after-horizontal-motion" (fun () ->
     Fixtures.with_page_open (fun env ->
       let page = Pw.page env in

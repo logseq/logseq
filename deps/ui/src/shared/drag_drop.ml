@@ -249,7 +249,13 @@ module Pointer = struct
       in
       remove_listener :=
         Some ((Ui_services.get ()).dom.subscribe_document_event ~capture:true "click" on_click);
-      session.release_click <- Some cleanup
+      session.release_click <- Some cleanup;
+      (* Native hosts can omit the release click when the pointer is over a
+         different node. The document listener only needs to live through the
+         release click's synchronous/one-turn dispatch window. Do not clear
+         [dragged] here: a typed press queued behind that release still has to
+         consume it, while a later fresh gesture resets the session first. *)
+      Ui_services.timers_later ~ms:0 cleanup
     in
     let abort ?(wait_for_release = false) () =
       stop ();
