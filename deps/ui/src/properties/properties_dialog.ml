@@ -507,7 +507,7 @@ let type_select_view d name : t =
          [ Ui_components.with_props
              [Ui_components.Prop.font_size "14px";
               Ui_components.Prop.line_height "20px"]
-             (select ~key:"type-control"
+             (select ~key:"type-control" ~min_width:208
                 ~placeholder:(I18n.t "property/select-type-placeholder")
                 ~height:32 ~padding_horizontal:8 ~padding_vertical:0
                 ~gap:0 ~corner_radius:6 ~border_width:1
@@ -520,7 +520,14 @@ let type_select_view d name : t =
          ; reactive (fun open_ ->
              if not open_ then spacer []
              else
-               Ui_components.menu_card ~key:"type-options"
+               (* A vertical override suppresses native select-item centering.
+                  Without PopupX the menu still uses the trigger as its anchor. *)
+               (if Lui_ui.host context = Lui_protocol.WebHost then Fun.id
+                else fun menu -> Ui_parts.float_prop Lui_protocol.PopupY ~value:0. menu) @@
+               Ui_components.with_props [Ui_components.Prop.min_width 208;
+                 Ui_components.Prop.position `fixed] @@
+               Ui_components.menu_card ~key:"type-options" ~offset:6.
+                 ~data_attrs:["data-app-menu", "false"]
                  ~anchor:`below
                  ~anchor_alignment:`start ~on_dismiss:dismiss
                  (List.map (fun (ty,label) ->

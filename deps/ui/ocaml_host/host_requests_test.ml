@@ -11481,6 +11481,14 @@ let () = with_test_entry (fun () ->
             expect "The first type is not highlighted on entry" (W.Ui.hl_item (A.ui surface)=first);
             let type_popup = List.find (fun id -> Lui_store.kind store id="popover") (ids ()) in
             let p = rect type_popup and c = rect control in
+            let options = rect (Option.get (menu ())) in
+            expect "AppKit would replace the anchored property type picker"
+              (Host_interaction.native_menu_spec store (Option.get (menu ())) ~x:0. ~y:0. = None);
+            expect "Type menu narrower than its trigger" (options.w >= c.w);
+            let clearance = max (options.y -. c.y -. c.h) (c.y -. options.y -. options.h) in
+            expect (Printf.sprintf "Type menu clips the focus ring (gap %.1f)" clearance)
+              (clearance >= 4. *. scale);
+            expect "Type picker truncates long labels" (c.w >= 208. *. scale);
             expect "Type selection retains the tall property results popup" (abs_float (p.h-.34.*.scale)<0.1);
             expect "The type control is not aligned with the property name" (abs_float (c.y-.p.y-.scale)<0.1);
             expect "The type control differs from the 32-point reference height" (abs_float (c.h-.32.*.scale)<0.1);
@@ -11495,6 +11503,9 @@ let () = with_test_entry (fun () ->
             expect "The type selector cannot reopen with the keyboard" (Option.is_some (menu ()));
             expect "ArrowUp does not focus the final type"
               (Lui_store.string_prop store (W.Ui.hl_item (A.ui surface)) "text"=Some (I18n.t "property/type-asset"));
+            apply (A.handle surface (W.Input.Text_input "n"));
+            expect "Typing n does not highlight Number"
+              (Lui_store.string_prop store (W.Ui.hl_item (A.ui surface)) "text"=Some (I18n.t "property/type-number"));
             key W.Input.Escape W.Input.mods_none;
             key W.Input.Escape W.Input.mods_none;
             expect "Outer Escape leaves the property workflow open" (not (Properties_dialog.is_open ()))) type_control;
