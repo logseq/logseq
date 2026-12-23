@@ -3171,6 +3171,22 @@ let handle_queries (block : BM.t) (db : db)
 
 (* ---------- handle-block-properties (cljs ~1452) ---------- *)
 
+(* A single query can own the block. Mixed opening prose must keep its source. *)
+let standalone_query block =
+  let meaningful item =
+    match coll_items item with
+    | [ String "Break_Line" ] -> false
+    | [ String "Plain"; String s ] -> Unicode.trim s <> ""
+    | _ -> true
+  in
+  match List.map coll_items (collv (getv block "block.temp/ast-blocks")) with
+  | [ String "Custom" :: String "query" :: _ ] -> true
+  | [ [ String "Paragraph"; content ] ] ->
+    (match List.filter meaningful (coll_items content) with
+     | [ Vector (String "Macro" :: _) ] -> true
+     | _ -> false)
+  | _ -> false
+
 let handle_block_properties (block : BM.t) (db : db)
     (page_names_to_uuids : page_uuid_index) (refs : value list)
     (walked : walked_ast) (options : options) : BM.t * BM.t list =
@@ -3178,7 +3194,9 @@ let handle_block_properties (block : BM.t) (db : db)
     handle_page_and_block_properties block db page_names_to_uuids refs options
   in
   let block'', pvalues_tx =
-    handle_queries block' db page_names_to_uuids walked options
+    if truthy_opt (getv block "block/pre-block?") && not (standalone_query block)
+    then (block', [])
+    else handle_queries block' db page_names_to_uuids walked options
   in
   let block''' =
     match options.user_options.property_classes, collv (getv block "block/refs")
@@ -3333,6 +3351,40 @@ let link_full_text (asset_link : value) : string option =
   match nth1 asset_link with
   | Some ((Map _) as m) -> get_string (bm_of_value (Some m)) "full_text"
   | _ -> None
+
+let map_outside_code format title transform =
+  let fields = Gp_mldoc.default_config_map format in
+  let config =
+    Json.stringify (Gp_mldoc.wire_obj (("inline_type_with_pos", Wire.Bool true) :: fields))
+  in
+  let source = Gp_utf8.encode title in
+  let output = Buffer.create (String.length title) in
+  let cursor = ref 0 in
+  let preserve start stop =
+    Buffer.add_string output (transform (Gp_utf8.slice source !cursor ~end_:start ()));
+    Buffer.add_string output (Gp_utf8.slice source start ~end_:stop ());
+    cursor := stop
+  in
+  let iter_nodes raw f =
+    Common_util.json_clj_of_wire (Json.parse raw) |> coll_items
+    |> List.iter (fun pair ->
+      match coll_items pair with
+      | [node; pos] ->
+        f (coll_items node) (Option.get (Clj_value.map_get_int pos "start_pos"))
+          (Option.get (Clj_value.map_get_int pos "end_pos"))
+      | _ -> ())
+  in
+  iter_nodes (Gp_mldoc.parse_json ~content:title ~config) (fun node start stop ->
+    match node with
+    | String ("Src" | "Example") :: _ -> preserve start stop
+    | _ ->
+      let text = Gp_utf8.slice source start ~end_:stop () in
+      iter_nodes (Gp_mldoc.inline_parse_json ~text ~config) (fun inline lo hi ->
+        match inline with
+        | String ("Code" | "Verbatim") :: _ -> preserve (start + lo) (start + hi)
+        | _ -> ()));
+  Buffer.add_string output (transform (Gp_utf8.slice source !cursor ()));
+  Buffer.contents output
 
 (* update-asset-links-in-block-title — replace only the exact attachment
    link text. Bare autolinks are not rewritten because their full_text can
@@ -4003,13 +4055,14 @@ let handle_assets_in_block (block : BM.t) (walked : walked_ast)
                  else Some (link_text, uuid))
                asset_maps
            in
-           let block' =
-             BM.put block "block/title"
-               (strv
-                  (update_asset_links_in_block_title
-                     (Option.value ~default:"" (get_string block "block/title"))
-                     link_text_uuids))
+           let title = Option.value ~default:"" (get_string block "block/title") in
+           let rewrite text = update_asset_links_in_block_title text link_text_uuids in
+           let title =
+             if String.contains title '`' || Common_util.str_includes title "~~~" then
+               map_outside_code (Option.get (get_string block "block/format")) title rewrite
+             else rewrite title
            in
+           let block' = BM.put block "block/title" (strv title) in
            (block', asset_blocks))
 
 (* ---------- hls linked pdfs (cljs ~1900-1930) ---------- *)
@@ -4175,7 +4228,7 @@ let handle_quotes (block : BM.t) (options : options) : BM.t =
            (fun t -> String.trim t <> "")
            (List.map
               (fun el -> quote_node_to_markdown el options 0)
-              body_elements))
+              (if heading = None then List.rev body_elements else body_elements)))
     in
     BM.merge block
       [ "block/title", String combined_title
@@ -4208,16 +4261,17 @@ let handle_quotes (block : BM.t) (options : options) : BM.t =
           else Some (el_type el = Some "Quote", text))
         ordered_blocks
     in
-    let combined, _ =
-      List.fold_left
-        (fun (result, prev_quote) (is_quote, text) ->
-          ( (if String.trim result = "" then text
-             else
-               result ^ (if prev_quote then "\n\n" else "\n") ^ text)
-          , is_quote ))
-        ("", false) tagged_parts
+    let combined = Buffer.create 128 in
+    let rec append prev_quote = function
+      | [] -> ()
+      | (is_quote, text) :: rest ->
+        if Buffer.length combined > 0 then
+          Buffer.add_string combined (if prev_quote then "\n\n" else "\n");
+        Buffer.add_string combined text;
+        append is_quote rest
     in
-    BM.put block "block/title" (String combined)
+    append false tagged_parts;
+    BM.put block "block/title" (String (Buffer.contents combined))
   end
   else block
 
@@ -4487,7 +4541,7 @@ let complete_block_tx_data (db : db) (block_src : BM.t)
             options.import_state.all_idents)
     |> (fun b ->
           handle_embeds b per_file_state.pfs_page_names_to_uuids walked options)
-    |> (fun b -> handle_quotes b options)
+    |> (fun b -> if !(walked.wa_asset_links) = [] then handle_quotes b options else b)
     |> (fun b -> update_block_marker b db options)
     |> handle_math
     |> (fun b -> update_block_priority b options)
@@ -4495,7 +4549,7 @@ let complete_block_tx_data (db : db) (block_src : BM.t)
     |> (fun b -> add_missing_timestamps_opts options b)
     |> fun b ->
        BM.dissoc b
-         [ "block/format"; "block.temp/ast-blocks"; "block.temp/clock-entries" ]
+         [ "block/format"; "block/pre-block?"; "block.temp/ast-blocks"; "block.temp/clock-entries" ]
   in
   let embed_links = collv (getv block' "block.temp/embed-links") in
   let final_block, code_children = handle_code_blocks (BM.dissoc block' ["block.temp/embed-links"]) options in
@@ -4519,7 +4573,8 @@ let build_block_tx (db : db) (block : BM.t)
     build_block_tx_core db block per_file_state walked options
   in
   if !(walked.wa_asset_links) <> [] then
-    handle_assets_in_block block_after walked options.import_state options
+    (* Quote formatting rebuilds the title from source, before asset UUIDs replace links. *)
+    handle_assets_in_block (handle_quotes block_after options) walked options.import_state options
     |> Eff.map
          (fun (block_after_assets, asset_blocks_tx) ->
            complete_block_tx_data db block block_after_assets pre_blocks
@@ -4563,43 +4618,18 @@ let walked_of (walked_by_uuid : (string, walked_ast) Hashtbl.t)
      | None -> empty_walked ())
   | None -> empty_walked ()
 
-(* imported-pre-block-content? — cljs ~3167: non-property body survives as a
-   regular block, while property-only pre-blocks are omitted. *)
-let imported_pre_block_content (block : BM.t) : bool =
-  truthy_opt (getv block "block/pre-block?")
-  &&
-  match get_string block "block/title" with
-  | Some title -> Unicode.trim title <> ""
-  | None -> false
-
-(* dropped-pre-block-uuids — only property-only pre-blocks are omitted and
-   need their children re-parented. *)
-let dropped_pre_block_uuids (blocks : BM.t list) : (string, unit) Hashtbl.t =
-  let tbl = Hashtbl.create 63 in
-  List.iter
-    (fun block ->
-      if truthy_opt (getv block "block/pre-block?")
-         && not (imported_pre_block_content block)
-      then
-        match get_uuid block "block/uuid" with
-        | Some uuid -> Hashtbl.replace tbl uuid ()
-        | None -> ())
-    blocks;
-  tbl
-
-(* prepare-blocks-for-db-tx — cljs ~3186. *)
 let prepare_blocks_for_db_tx (blocks : BM.t list) : BM.t list =
   List.filter_map
     (fun block ->
-      if not (truthy_opt (getv block "block/pre-block?")) then
-        Some (BM.dissoc block [ "block/pre-block?" ])
-      else if imported_pre_block_content block then
-        Some
-          (BM.dissoc block
-             [ "block/pre-block?"; "block/properties"; "block/properties-order"
-             ; "block/properties-text-values"; "block/invalid-properties"
-             ; "block/macros" ])
-      else None)
+      if not (truthy_opt (getv block "block/pre-block?")) then Some block
+      else
+        match get_string block "block/title" with
+        | Some title when Unicode.trim title <> "" ->
+          Some (BM.dissoc block
+                  [ "block/properties"; "block/properties-order"
+                  ; "block/properties-text-values"; "block/invalid-properties"
+                  ; "block/macros" ])
+        | _ -> None)
     blocks
 
 (* <build-blocks-tx *)
@@ -5737,7 +5767,7 @@ let get_block_pattern (format : string) : string =
    fences and would misread their property-looking contents. *)
 let import_outline_only_re =
   Regexp.compile ~caseless:true
-    "```|~~~|\\$\\$|\\{\\{|#\\+BEGIN_|:LOGBOOK:|(?:^|\\n)\\s*(?:(?:[-*+]|\\d+\\.)\\s+)?>|\\]\\(|(?:^|\\n)\\s*-\\s+\\S+::|(?:^|\\n)\\s*(?:[-*+]\\s+)?(?:-{3,}|\\*{3,}|_{3,})\\s*(?:$|\\n)"
+    "```|~~~|\\$\\$|\\{\\{|#\\+BEGIN_|:LOGBOOK:|:PROPERTIES:|(?:^|\\n)\\s*(?:(?:[-*+]|\\d+\\.)\\s+)?>|\\]\\(|(?:^|\\n)\\s*-\\s+\\S+::|(?:^|\\n)\\s*(?:[-*+]\\s+)?(?:-{3,}|\\*{3,}|_{3,})\\s*(?:$|\\n)"
 
 let import_parse_outline_only (format : string) (content : string) : bool =
   (format = "markdown" || format = "md")
@@ -6253,7 +6283,13 @@ let add_file_to_db_graph (conn : conn) (file : string) (content : string)
   in
   let pt = build_pages_tx conn pages blocks tx_options in
   log_phase_ms options "pages-tx" pages_start [ ("file", String file) ];
-  let pre_blocks = dropped_pre_block_uuids blocks in
+  (* The outline starts at the page root even when its first heading is level 2. *)
+  let pre_blocks = Hashtbl.create 1 in
+  List.iter
+    (fun b ->
+      if truthy_opt (getv b "block/pre-block?") then
+        Option.iter (fun u -> Hashtbl.replace pre_blocks u ()) (get_uuid b "block/uuid"))
+    blocks;
   import_progress options
     [ ("phase", kw "blocks-tx"); ("file", String file) ];
   let blocks_start =

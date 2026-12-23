@@ -1050,121 +1050,32 @@ type extract_options =
       string -> value list -> string -> extract_options -> string option list option
   ; skip_journal : bool }
 
-let int_value (v : value) : int option =
-  match v with
-  | Int64 n -> Datascript.Util.int64_to_int n
-  | Float f -> Some (int_of_float f)
-  | _ -> None
-
-let range_value (v : value) : (int * int) option =
-  match Clj_value.coll_items v with
-  | [ start_pos; end_pos ] ->
-    (match int_value start_pos, int_value end_pos with
-     | Some start_pos, Some end_pos when end_pos > start_pos ->
-       Some (start_pos, end_pos)
-     | _ -> None)
-  | _ -> None
-
-(* Property nodes are parser-owned metadata. Prefer the per-directive ranges
-   preserved by collect-page-properties; ordinary property drawer nodes carry
-   their own exact source span. *)
-let property_source_ranges (pos_meta : value) : (int * int) list =
-  match Clj_value.map_get_opt pos_meta "source-ranges" with
-  | Some ranges ->
-    let ranges = List.filter_map range_value (Clj_value.coll_items ranges) in
-    if ranges <> [] then ranges
-    else
-      (match
-         Clj_value.map_get_int pos_meta "start_pos",
-         Clj_value.map_get_int pos_meta "end_pos"
-       with
-       | Some start_pos, Some end_pos when end_pos > start_pos ->
-         [ start_pos, end_pos ]
-       | _ -> [])
-  | None ->
-    (match
-       Clj_value.map_get_int pos_meta "start_pos",
-       Clj_value.map_get_int pos_meta "end_pos"
-     with
-     | Some start_pos, Some end_pos when end_pos > start_pos ->
-       [ start_pos, end_pos ]
-     | _ -> [])
-
-let drawer_boundary_line line marker =
-  String.uppercase_ascii (String.trim line) = marker
-
-(* The outline-only Markdown scanner can span an unclosed legacy drawer to
-   EOF. Only a range whose final non-empty line is the drawer terminator is
-   parser-owned metadata; malformed drawer text must remain user content.
-   Markdown `key::` property runs have no terminator and are unaffected. *)
-let unclosed_legacy_drawer_range (source : Gp_utf8.source) (start_pos, end_pos) =
-  let text = Gp_utf8.slice source start_pos ~end_:end_pos () in
-  let lines = String.split_on_char '\n' text in
-  match lines with
-  | first :: _ when drawer_boundary_line first ":PROPERTIES:" ->
-    let rec closing_line = function
-      | [] -> false
-      | line :: rest ->
-        if String.trim line = "" then closing_line rest
-        else drawer_boundary_line line ":END:"
-    in
-    not (closing_line (List.rev lines))
-  | _ -> false
-
-let removable_property_source_ranges (ast_block : value) (pos_meta : value)
-    (encoded_content : Gp_utf8.source) : (int * int) list =
-  let ranges = property_source_ranges pos_meta in
-  match ast_block with
-  | Vector (String "Property_Drawer" :: _)
-  | List (String "Property_Drawer" :: _) ->
-    (match ranges with
-     | [ range ] when unclosed_legacy_drawer_range encoded_content range -> []
-     | _ -> ranges)
-  | _ -> ranges
-
-let slice_without_ranges (source : Gp_utf8.source) (end_pos : int option)
-    (ranges : (int * int) list) : string =
-  let limit = Option.value end_pos ~default:max_int in
-  let clamped =
-    List.filter_map
-      (fun (start_pos, end_pos) ->
-        let start_pos = max 0 (min start_pos limit) in
-        let end_pos = max 0 (min end_pos limit) in
-        if end_pos > start_pos then Some (start_pos, end_pos) else None)
-      ranges
+let property_source_ranges pos_meta =
+  let positions =
+    match Clj_value.map_get_opt pos_meta "source-ranges" with
+    | Some ranges -> Clj_value.coll_items ranges
+    | None -> [ pos_meta ]
   in
-  if clamped = [] then Gp_utf8.slice source 0 ?end_:end_pos ()
-  else
-    let sorted = List.sort compare clamped in
-    let merged =
-      match sorted with
-      | [] -> []
-      | first :: rest ->
-        let rec go acc start_pos end_pos = function
-          | [] -> List.rev ((start_pos, end_pos) :: acc)
-          | (s, e) :: rest when s <= end_pos ->
-            go acc start_pos (max end_pos e) rest
-          | (s, e) :: rest ->
-            go ((start_pos, end_pos) :: acc) s e rest
-        in
-        (match first with
-         | start_pos, end_pos -> go [] start_pos end_pos rest)
-    in
-    let rec build cursor parts = function
-      | [] ->
-        List.rev
-          (Gp_utf8.slice source cursor ~end_:limit () :: parts)
-      | (start_pos, end_pos) :: rest ->
-        if start_pos < cursor then build cursor parts rest
-        else
-          let part =
-            if start_pos > cursor then
-              Gp_utf8.slice source cursor ~end_:start_pos ()
-            else ""
-          in
-          build end_pos (part :: parts) rest
-    in
-    String.concat "" (build 0 [] merged)
+  List.filter_map
+    (fun pos ->
+      match Clj_value.map_get_int pos "start_pos", Clj_value.map_get_int pos "end_pos" with
+      | Some start_pos, Some end_pos when start_pos >= 0 && end_pos > start_pos ->
+        Some (start_pos, end_pos)
+      | _ -> None)
+    positions
+
+let slice_without_ranges source end_pos ranges =
+  let rec collect cursor parts = function
+    | [] -> String.concat "" (List.rev (Gp_utf8.slice source cursor ?end_:end_pos () :: parts))
+    | (start, stop) :: rest ->
+      let parts =
+        if start <= cursor then parts
+        else Gp_utf8.slice source cursor ~end_:start () :: parts
+      in
+      collect (max cursor stop) parts rest
+  in
+  let within (_, stop) = match end_pos with None -> true | Some limit -> stop <= limit in
+  collect 0 [] (List.sort compare (List.filter within ranges))
 
 (* gp-block/with-pre-block-if-exists *)
 let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
@@ -1184,7 +1095,6 @@ let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
     (match first_block_start_pos with Some p -> p > 0 | None -> false)
     || blocks = []
   then
-    let content = Gp_utf8.slice encoded_content 0 ?end_:first_block_start_pos () in
     let id = get_custom_id_or_new_id pre_block_properties.properties in
     let property_refs =
       List.filter_map
@@ -1209,7 +1119,7 @@ let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
           Unicode.trim
             (slice_without_ranges encoded_content first_block_start_pos
                property_ranges)
-        else content
+        else Gp_utf8.slice encoded_content 0 ?end_:first_block_start_pos ()
       in
       let ast_blocks_field =
         if opts.export_to_db_graph_flag then
@@ -1631,7 +1541,7 @@ let extract_blocks (ast : value list) (content : string) (format : string)
             | None -> empty_properties_result
           in
           let property_ranges =
-            removable_property_source_ranges ast_block pos_meta encoded_content
+            property_source_ranges pos_meta
           in
           loop headings rest (block_idx + 1) timestamps properties
             property_ranges body consumed' (prev_block_num + 1)
