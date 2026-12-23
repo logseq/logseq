@@ -456,6 +456,13 @@ let edit_config text transform =
   let out = Buffer.create (String.length text) in
   let copy a b = Buffer.add_substring out text a (b - a) in
   let newline = if String.contains text '\r' then "\r\n" else "\n" in
+  (* A quoted source value can touch its key; a replacement atom cannot. *)
+  let append_form sep form =
+    (match Buffer.nth out (Buffer.length out - 1) with
+     | ' ' | '\t' | '\r' | '\n' | ',' | '{' -> ()
+     | _ -> Buffer.add_string out sep);
+    Buffer.add_string out form
+  in
   let separator a b =
     let gap = String.sub text a (b - a) in
     if a = 0 || String.contains gap '\n' then gap
@@ -468,7 +475,7 @@ let edit_config text transform =
      | Some value ->
          Hashtbl.remove pending key;
          if value = old then copy start stop
-         else (copy start value_start; Buffer.add_string out (Edn.to_string value)));
+         else (copy start value_start; append_form " " (Edn.to_string value)));
     stop) 0 spans in
   let added = List.filter_map (fun (key, value) ->
     if Hashtbl.mem pending key then Some (Edn.to_string key ^ " " ^ Edn.to_string value)
@@ -478,7 +485,7 @@ let edit_config text transform =
     let gap = separator last close in
     Buffer.add_string out gap;
     if String.ends_with ~suffix:"\n" gap then Buffer.add_char out ' ';
-    Buffer.add_string out (String.concat (newline ^ " ") added);
+    append_form (newline ^ " ") (String.concat (newline ^ " ") added);
     if String.contains (String.sub text last (close - last)) '\n' then
       Buffer.add_string out newline
   end;
