@@ -88,6 +88,34 @@ let () =
     Fixtures.validate_graph env)
 
 let () =
+  Fest.Promise.test "table-header-drag-reaches-clipped-pinned-columns" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = seed_table_view env "table-pin-drag" in
+    let pin name =
+      let* () = Pw.click_l (has_text env name ".ls-table-header-cell") in
+      let* () = Pw.click_l (Pw.get_by_role env ~name:"Pin" "menuitem") in
+      E2e_assert.is_visible_l (has_text env name ".sticky-columns .ls-table-header-cell") in
+    let* _ = pin "Status" in
+    let* _ = pin "Priority" in
+    let* _ = Pw.eval_js env
+      {|document.querySelector('.ls-view-body .ls-table-rows').style.maxWidth = '170px'|} in
+    let* x, y = Pw.bounding_xy_l (Pw.q env ".ls-view-body .ls-table-rows") in
+    let mouse = Playwright.page_mouse (Pw.page env) in
+    let* () = Playwright.mouse_move mouse (x +. 56.) (y +. 16.) in
+    let* () = Playwright.mouse_down mouse in
+    let* () = Playwright.mouse_move mouse (x +. 165.) (y +. 16.) in
+    let* _ = Playwright.wait_for_function (Pw.page env)
+      {|() => {
+        const table = document.querySelector('.ls-view-body .ls-table-rows');
+        const pinned = table.querySelector('.sticky-columns:has(.ls-table-resize-handle)');
+        return table.scrollLeft > 0 && pinned.getBoundingClientRect().right <= table.getBoundingClientRect().right + 1;
+      }|} in
+    let* () = Keyboard.esc env in
+    let* () = Playwright.mouse_up mouse in
+    Fixtures.validate_graph env)
+
+let () =
   Fest.Promise.test "table-footer-saves-only-confirmed-nonempty-titles" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
@@ -830,6 +858,36 @@ let () =
       let* _ = expect_positions left shifted in
       let* () = Pw.refresh env in
       let* _ = expect_positions left shifted in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "table-header-drag-scrolls-only-after-horizontal-motion" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let header = has_text env "Backlinks" ".ls-all-pages .ls-table-header-cell" in
+      let* _ = E2e_assert.is_visible_l header in
+      let* scroll = Pw.eval_js env
+        {|(() => {
+          const table = document.querySelector('.ls-all-pages .ls-table-rows');
+          table.style.maxWidth = '360px';
+          table.scrollLeft = 335;
+          return table.scrollLeft;
+        })()|} in
+      let* x, y = Pw.bounding_xy_l header in
+      let mouse = Playwright.page_mouse page in
+      let* () = Playwright.mouse_move mouse (x +. 20.) (y +. 16.) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_move mouse (x +. 20.) (y +. 48.) in
+      let* held = Pw.eval_js env
+        {|new Promise(resolve => setTimeout(() =>
+          resolve(document.querySelector('.ls-all-pages .ls-table-rows').scrollLeft), 200))|} in
+      Fest.equal (held : int) scroll Fest.expect;
+      let* () = Playwright.mouse_move mouse (x +. 8.) (y +. 48.) in
+      let* _ = Playwright.wait_for_function page (Printf.sprintf
+        {|() => document.querySelector('.ls-all-pages .ls-table-rows').scrollLeft < %d|} scroll) in
+      let* () = Keyboard.esc env in
+      let* () = Playwright.mouse_up mouse in
       Fixtures.validate_graph env))
 
 let () =

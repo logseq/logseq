@@ -2073,6 +2073,13 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
     dispose_drag () in
   Signal.on_unmount scope cancel_drag;
   let is_select c = c.V.c_id = "select" in
+  let pinned, free =
+    List.partition (fun c -> is_pinned (V.get inst) c) cols
+  in
+  let selection, pinned = List.partition is_select pinned in
+  let selection_width =
+    List.fold_left (fun width c -> width + column_size c) 0 selection |> float_of_int
+  in
   let commit group c (p : Tab_reorder.preview) =
     let source = c.V.c_id in
     let without = List.filter_map (fun col ->
@@ -2094,8 +2101,6 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
     (V.ops ()).V.o_reconfigure inst
       (fun s -> { s with V.ordered })
       (fun ~current ~previous:_ next after ->
-        (* Replace the preview with the new column order in the same frame.
-           Waiting for the worker would expose the original order on release. *)
         if current () then begin
           V.set inst next;
           V.write_ordered ~current next after
@@ -2103,7 +2108,6 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
   in
   let start_column_drag motion group index c (detail : pointer_detail) =
     if detail.button = 0 then begin
-      (* A fast release can still be waiting for native measurements. *)
       cancel_drag ();
       Drag_drop.Pointer.reset drag_pointer;
       if List.length group > 1 then begin
@@ -2114,6 +2118,7 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
           && Option.fold ~none:false ~some:Runtime.reload_origin_current reload
         in
         let latest_x = ref detail.x in
+        let direction = ref 0 in
         let released = ref false in
         let layout = ref None in
         let clear () =
@@ -2124,8 +2129,6 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
           | _ when not (live ()) -> clear ()
           | None -> ()
           | Some (slots, strip) ->
-              (* The strip moves only with the scrollport. Measuring a moving
-                 cell here would feed its own preview offset back into the hit test. *)
               let scroll = match strip with
                 | None -> 0.
                 | Some (el, left) ->
@@ -2142,8 +2145,9 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
           let edge = width *. 0.2 in
           let x = !latest_x in
           let dx =
-            if x > detail.x then max 0. ((x -. left -. width +. edge) /. edge)
-            else min 0. ((x -. left -. edge) /. edge) in
+            if !direction > 0 then max 0. ((x -. left -. width +. edge) /. edge)
+            else if !direction < 0 then min 0. ((x -. left -. edge) /. edge)
+            else 0. in
           if dx <> 0. && live () then
             el.Ui_services.scroll_by (min 1. (max (-1.) dx) *. 24.) 0.;
           update ()
@@ -2158,13 +2162,15 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
             let open Ui_task in
             let columns = all (Array.of_list (List.map measure group)) in
             let* scroll =
-              if is_pinned (V.get inst) c then resolve None
-              else match ancestor ".ls-table-rows", ancestor ".ls-table-header" with
+              let pinned = is_pinned (V.get inst) c in
+              let strip = ancestor (if pinned then ".sticky-columns" else ".ls-table-header") in
+              match ancestor ".ls-table-rows", strip with
                 | Some port, Some strip ->
                     let viewport = Ui_services.dom_measure_element port in
                     let* origin, _, content_width, _ = Ui_services.dom_measure_element strip in
                     let* left, _, width, _ = viewport in
-                    if width > 0. && content_width > width then
+                    let available = if pinned then width -. selection_width else width in
+                    if available > 0. && content_width > available then
                       resolve (Some ((strip, origin), scroll_step port left width))
                     else resolve None
                 | _ -> resolve None in
@@ -2179,6 +2185,7 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
             ~error:(fun _ -> clear ())
         in
         let move (event : Ui_services.ev) =
+          if event.x <> !latest_x then direction := Float.compare event.x !latest_x;
           latest_x := event.x;
           if Option.is_some !drag_scope then update () else start () in
         Drag_drop.Pointer.start drag_pointer ~ghost:false ~distance:8. ~x:detail.x ~y:detail.y
@@ -2214,13 +2221,6 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
   let selection_cell c =
     with_header_column_width inst c
       (box ~accessibility_identifier:"Select" [header_cell ~preview ?rows ?group_key inst c]) in
-  let pinned, free =
-    List.partition (fun c -> is_pinned (V.get inst) c) cols
-  in
-  let selection, pinned = List.partition is_select pinned in
-  let selection_width =
-    List.fold_left (fun width c -> width + column_size c) 0 selection |> float_of_int
-  in
   let sticky_group ~left ~layer cells =
     Ui_components.with_props
       [ Ui_components.Prop.position `sticky
