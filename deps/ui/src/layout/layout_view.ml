@@ -460,7 +460,7 @@ let tab_gap = 2
 type tab_window = {
   first : int;
   visible : L.workspace list;
-  tab_width : int;
+  limit : int;
   show_more : bool;
   show_new : bool;
 }
@@ -603,7 +603,7 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
          ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:13
          ~border_width:1
          ~border_color:"hsl(var(--foreground) / 0.09)"
-         ~width:window.tab_width ~shrink:0.
+         ~max_width:window.limit ~shrink:0. ~min_width:48
          ~data_attrs:["data-tooltip", title; "data-workspace-id", string_of_int w.ws_id]
          ~background:(if active then surface else "transparent")
          ~on_pointer_enter:(fun _ -> Signal.set hovered_tab (Some w.ws_id))
@@ -662,7 +662,8 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
                        ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id)
                        [ icon ~key:"wxi" ~name:(`app "x") ~point_size:13
                            ~foreground:"hsl(var(--muted-foreground))" [] ]) ])) ])
-    |> Tab_reorder.motion (Signal.constant context.Lui_ui.ui_scheduler index) gestures.preview)
+    |> Tab_reorder.motion ~animate_idle_layout:false
+         (Signal.constant context.Lui_ui.ui_scheduler index) gestures.preview)
 
 let workspace_menu st layout dismiss =
   let row_height = 32 in
@@ -692,19 +693,19 @@ let tab_window (layout : L.t) width previous =
       layout.workspaces |> Option.get in
   let minimum = 92 + tab_gap in
   let control = control_size + tab_gap in
-  let count, tab_width, show_more, show_new = match width with
+  let count, limit, show_more, show_new = match width with
     | None -> 1, 180, false, true
     | Some width ->
         let room = width - 2 * strip_padding + tab_gap in
         let overflow = total * minimum + control > room in
         let available = room - (if overflow then 2 else 1) * control in
         let count = min total (max 0 (available / minimum)) in
-        let tab_width = if count = 0 then 180 else min 180 (available / count - tab_gap) in
-        count, tab_width, overflow && room >= control, available >= 0 in
+        let limit = if count = 0 then 180 else min 180 (available / count - tab_gap) in
+        count, limit, overflow && room >= control, available >= 0 in
   (* Move the window only as far as needed to reveal the active tab. *)
   let first = min (total - count) (max (active - count + 1) (min active previous)) in
   { first; visible = List.take count (List.drop first layout.workspaces);
-    tab_width; show_more; show_new }
+    limit; show_more; show_new }
 
 let main_tab_strip ms : t =
   let st = Layout_state.ensure ms in
@@ -733,7 +734,7 @@ let main_tab_strip ms : t =
       (Signal.value st.Layout_state.layout) gestures.width) in
     let new_tab () =
       Ui_components.icon_button ~key:"ws-new" ~accessibility_identifier:"ws-new"
-        ~variant:`ghost ~size:`icon ~transition:"layout 300ms ease-in-out"
+        ~variant:`ghost ~size:`icon
         ~width:control_size ~height:control_size ~padding:2 ~corner_radius:4
         ~label:(t "ui/new-tab") ~icon:(`app "plus")
         ~on_press:(fun _ -> Layout_state.new_workspace st) []
