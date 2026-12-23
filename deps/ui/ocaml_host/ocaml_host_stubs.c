@@ -4940,6 +4940,13 @@ CAMLprim value logseq_native_test_menu_key_action(value tag, value key,
 }
 
 #if defined(__linux__)
+static GSettings *gnome_settings;
+
+CAMLprim value logseq_pump_settings(value unit_v) {
+  if (gnome_settings) g_main_context_iteration(NULL, FALSE);
+  return Val_unit;
+}
+
 static void gnome_scheme_changed(GSettings *settings, gchar *key, gpointer data) {
   SDL_Event event = { .type = SDL_EVENT_SYSTEM_THEME_CHANGED };
   SDL_PushEvent(&event);
@@ -4960,10 +4967,9 @@ static GSettings *gnome_interface_settings(void) {
 
 CAMLprim value logseq_gnome_prefers_dark(value unit_v) {
 #if defined(__linux__)
-  static GSettings *settings;
-  if (!settings) settings = gnome_interface_settings();
-  if (settings) {
-    g_autofree gchar *scheme = g_settings_get_string(settings, "color-scheme");
+  if (!gnome_settings) gnome_settings = gnome_interface_settings();
+  if (gnome_settings) {
+    g_autofree gchar *scheme = g_settings_get_string(gnome_settings, "color-scheme");
     return Val_bool(g_str_equal(scheme, "prefer-dark"));
   }
 #endif
