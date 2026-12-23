@@ -2071,6 +2071,26 @@ let test_create_namespace_pages () =
     (fun () ->
        create_page conn "property1/class" ~split_namespace:true ~class_:true ())
 
+(* Regression: class titles are case-sensitive identities. If both root
+   tags exist, a namespaced child must extend the exact-case root rather
+   than the oldest case-insensitive :block/name collision. *)
+let test_create_namespace_class_uses_exact_case_root () =
+  let conn = create_conn_with_blocks () in
+  let _, uppercase_uuid = create_page conn "Movie" ~class_:true () in
+  let _, lowercase_uuid = create_page conn "movie" ~class_:true () in
+  let uppercase = entity_by_uuid_exn conn (Option.get uppercase_uuid) in
+  let lowercase = entity_by_uuid_exn conn (Option.get lowercase_uuid) in
+  check "case-distinct root tags coexist" (uppercase.id <> lowercase.id);
+  let _, drama_uuid =
+    create_page conn "movie/Drama" ~split_namespace:true ~class_:true ()
+  in
+  let drama = entity_by_uuid_exn conn (Option.get drama_uuid) in
+  let extends = Ldb.ref_ents drama "logseq.property.class/extends" in
+  check "namespaced class extends exact-case root"
+    (List.exists (fun parent -> parent.id = lowercase.id) extends);
+  check "namespaced class does not extend case-variant root"
+    (not (List.exists (fun parent -> parent.id = uppercase.id) extends))
+
 (* (deftest create-page ...) *)
 let test_create_page () =
   let conn = create_conn_with_blocks () in
@@ -2684,6 +2704,7 @@ let test_restore_namespace_parent_skips_child_moved_elsewhere () =
 let page_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "create-class" `Quick test_create_class;
     Alcotest.test_case "create-namespace-pages" `Quick test_create_namespace_pages;
+    Alcotest.test_case "create-namespace-class-uses-exact-case-root" `Quick test_create_namespace_class_uses_exact_case_root;
     Alcotest.test_case "create-page" `Quick test_create_page;
     Alcotest.test_case "rename-page-rejects-case-variant-of-existing-page" `Quick test_rename_page_rejects_case_variant_of_existing_page;
     Alcotest.test_case "create-page-with-tag-named-tag" `Quick test_create_page_with_tag_named_tag;

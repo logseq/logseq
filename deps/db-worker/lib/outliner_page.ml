@@ -447,8 +447,17 @@ let get_page_by_parent db (parent : entity) (child_title : string)
    instead of block/parent; extending only Root Tag is the class analogue
    of that root position, while extending another class is nested. *)
 let get_root_page db (name : string) (class_ : bool) : entity option =
+  let title_datoms =
+    (* Tags are case-sensitive identities (unlike ordinary pages), so a
+       namespaced class root must resolve by exact :block/title. Ordinary
+       page roots keep the normalized :block/name lookup, including its
+       journal-collision precedence below. *)
+    if class_ then
+      datoms db Avet ~a:"block/title" ~v:(String name) () |> List.of_seq
+    else Ldb.pages_by_name db name
+  in
   let ids =
-    Ldb.pages_by_name db name
+    title_datoms
     |> List.map (fun (d : datom) -> d.e)
     |> List.sort compare
   in
@@ -459,7 +468,8 @@ let get_root_page db (name : string) (class_ : bool) : entity option =
     List.filter_map
       (fun id ->
          match Ldb.ent_of_id db id with
-         | Some page when not (Ldb.expired_recycled_page page) ->
+         | Some page
+           when Ldb.is_page page && not (Ldb.expired_recycled_page page) ->
              let parent_ok =
                match Ldb.ref_ent page "block/parent" with
                | None -> true
