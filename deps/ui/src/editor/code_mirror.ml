@@ -651,11 +651,11 @@ let open_lang_picker uuid =
      Js.Promise.resolve ())
 
 (* .code-block-actions copy button: clipboard + "Copied!" notification *)
-let copy_button uuid =
-  match instance uuid with
-  | Some c ->
+let copy_button ~instance_key =
+  match block_instance instance_key with
+  | Some st ->
       ignore
-        (Ui_task.bind (Ui_services.clipboard_write_text (get_value c)) (fun () ->
+        (Ui_task.bind (Ui_services.clipboard_write_text (get_value st.cm)) (fun () ->
          Runtime.send
            (Action.Toast_push
               { Model.toast_id = 0

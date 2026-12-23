@@ -45,10 +45,15 @@ let calc_results_in_tree () = true
 let update_calc (_ : 'a) = ()
 
 let focus_block ~caret uuid =
-  match Ui_services.dom_query ("#edit-block-" ^ uuid) with
+  let id = "edit-block-" ^ uuid in
+  match Ui_services.dom_query ("#" ^ id) with
   | Some el when Option.is_some (el.Ui_services.attr "data-lang") ->
-      el.Ui_services.focus ();
-      el.Ui_services.set_selection_range caret caret;
+      (* A pointer focus already placed the caret before enter_edit ran. *)
+      if not (Option.exists (fun active -> active.Ui_services.id () = id)
+                (Ui_services.dom_active_element ())) then begin
+        el.Ui_services.focus ();
+        el.Ui_services.set_selection_range caret caret
+      end;
       true
   | _ -> false
 
@@ -60,13 +65,11 @@ let install () =
       | Some backend -> backend.has_instance uuid
       | None -> false)
 
-(* -- copy button — block source is the stored block_title, no editor
-   instance needed -- *)
-
-let copy_button uuid =
-  match Editor_state.find uuid with
-  | Some b ->
-      Platform.copy_to_clipboard b.Model.block_title;
+let copy_button ~instance_key =
+  match Option.bind (Native_code_backend.current ())
+          (fun backend -> backend.instance_source instance_key) with
+  | Some source ->
+      Platform.copy_to_clipboard source;
       let d = Js.Dict.empty () in
       Js.Dict.set d "msg"
         (Js.Json.string (I18n.t "notification/copied"));

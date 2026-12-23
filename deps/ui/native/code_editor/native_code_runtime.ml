@@ -734,6 +734,12 @@ let instance_keys_for instance_key =
       if (!(current.binding)).instance_key = instance_key then current :: acc else acc)
     mounted_editors []
 
+let instance_source instance_key =
+  match instance_keys_for instance_key with
+  | current :: _ ->
+      Some (storage_text !(current.binding) current.editor (Textarea.snapshot current.editor).text)
+  | [] -> None
+
 let set_line_wrap_override ~instance_key value =
   (match instance_keys_for instance_key with
    | current :: _ ->
@@ -769,6 +775,6 @@ let install () =
   Native_code_backend.register
     { languages = Grammar_catalog.languages; normalize_source
     ; projected_text; folding; highlighting
-    ; wraps; has_instance; has_focus; bracket_marks; sync_window_focus; dispose_mounted; layout
+    ; wraps; has_instance; instance_source; has_focus; bracket_marks; sync_window_focus; dispose_mounted; layout
     ; unfold_placeholder; line_count; accessibility_snapshot; accessibility_edit
     ; accessibility_fold; connect_mounted; set_line_wrap_override; refresh_options }
