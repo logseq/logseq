@@ -30,114 +30,17 @@ let extends_hidden_tags = private_tags @ block_kind_tags
 (* db-class/hidden-tags *)
 let hidden_tags = [ "logseq.class/Page"; "logseq.class/Root"; "logseq.class/Asset" ]
 
-(* db-class/built-in-classes — data needed by helpers: per class ident the
-   top-level :properties map keys, [:schema :properties] list and
-   [:schema :required-properties] list (cljs class.cljs 16-99). *)
-type built_in_class =
-  { ident : string
-  ; title : string
-  ; properties : (string * value) list (* cljs :properties map *)
-  ; schema_properties : string list (* cljs [:schema :properties] *)
-  ; schema_required_properties : string list
-  }
-
-let icon id =
-  Map [ Keyword "type", Keyword "tabler-icon"; Keyword "id", String id ]
-
-let built_in_classes =
-  [ { ident = "logseq.class/Root"; title = "Root Tag"; properties = [];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Tag"; title = "Tag"; properties = [];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Property"; title = "Property"; properties = [];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Page"; title = "Page"; properties = [];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Journal"; title = "Journal";
-      properties =
-        [ "logseq.property.class/extends", Keyword "logseq.class/Page"
-        ; "logseq.property.journal/title-format", String "MMM do, yyyy" ];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Whiteboard"; title = "Whiteboard";
-      properties =
-        [ "logseq.property.class/extends", Keyword "logseq.class/Page" ];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Task"; title = "Task"; properties = [];
-      schema_properties =
-        [ "logseq.property/status"; "logseq.property/priority";
-          "logseq.property/deadline"; "logseq.property/scheduled" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Comments"; title = "Comments";
-      properties =
-        [ "logseq.property.class/hide-from-node", Bool true
-        ; "logseq.property/icon", icon "message-circle" ];
-      schema_properties = [ "logseq.property.comments/blocks" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Comment"; title = "Comment";
-      properties = [ "logseq.property.class/hide-from-node", Bool true ];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Query"; title = "Query";
-      properties = [ "logseq.property/icon", icon "search" ];
-      schema_properties = [ "logseq.property/query" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Card"; title = "Card"; properties = [];
-      schema_properties = [ "logseq.property.fsrs/state"; "logseq.property.fsrs/due" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Cards"; title = "Cards";
-      properties =
-        [ "logseq.property/icon", icon "search"
-        ; "logseq.property.class/extends", Keyword "logseq.class/Query" ];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Asset"; title = "Asset";
-      properties =
-        [ "logseq.property.class/hide-from-node", Bool true
-        ; "logseq.property.view/type", Keyword "logseq.property.view/type.gallery" ];
-      schema_properties =
-        [ "logseq.property.asset/type"; "logseq.property.asset/size";
-          "logseq.property.asset/checksum" ];
-      schema_required_properties =
-        [ "logseq.property.asset/type"; "logseq.property.asset/size";
-          "logseq.property.asset/checksum" ] }
-  ; { ident = "logseq.class/Code-block"; title = "Code";
-      properties = [ "logseq.property.class/hide-from-node", Bool true ];
-      schema_properties =
-        [ "logseq.property.node/display-type"; "logseq.property.code/lang" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Quote-block"; title = "Quote";
-      properties = [ "logseq.property.class/hide-from-node", Bool true ];
-      schema_properties = [ "logseq.property.node/display-type" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Math-block"; title = "Math";
-      properties = [ "logseq.property.class/hide-from-node", Bool true ];
-      schema_properties = [ "logseq.property.node/display-type" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Pdf-annotation"; title = "PDF Annotation";
-      properties = [ "logseq.property.class/hide-from-node", Bool true ];
-      schema_properties =
-        [ "logseq.property/ls-type"; "logseq.property.pdf/hl-color";
-          "logseq.property/asset"; "logseq.property.pdf/hl-page";
-          "logseq.property.pdf/hl-value"; "logseq.property.pdf/hl-type";
-          "logseq.property.pdf/hl-image" ];
-      schema_required_properties =
-        [ "logseq.property/ls-type"; "logseq.property.pdf/hl-color";
-          "logseq.property/asset"; "logseq.property.pdf/hl-page";
-          "logseq.property.pdf/hl-value" ] }
-  ; { ident = "logseq.class/Template"; title = "Template"; properties = [];
-      schema_properties = [ "logseq.property.template-applied-to" ];
-      schema_required_properties = [] }
-  ]
-
-let built_in_class (ident : string) : built_in_class option =
-  List.find_opt (fun c -> c.ident = ident) built_in_classes
+let built_in_class ident =
+  List.find_opt (fun c -> c.Builtin_data.c_ident = ident) Builtin_data.built_in_classes
 
 (* db-class/page-children-classes *)
 let page_children_classes =
   List.filter_map
     (fun c ->
-       match List.assoc_opt "logseq.property.class/extends" c.properties with
-       | Some (Keyword "logseq.class/Page") -> Some c.ident
+       match List.assoc_opt "logseq.property.class/extends" c.Builtin_data.c_properties with
+       | Some (Keyword "logseq.class/Page") -> Some c.Builtin_data.c_ident
        | _ -> None)
-    built_in_classes
+    Builtin_data.built_in_classes
 
 (* db-class/page-classes *)
 let page_classes =
@@ -152,10 +55,10 @@ let disallowed_inline_tags = page_classes @ private_tags @ block_kind_tags
 let private_tag_titles =
   List.filter_map
     (fun c ->
-       if List.mem c.ident private_tags && c.ident <> "logseq.class/Page"
-       then Some c.title
+       if List.mem c.Builtin_data.c_ident private_tags && c.c_ident <> "logseq.class/Page"
+       then c.c_title
        else None)
-    built_in_classes
+    Builtin_data.built_in_classes
 
 (* db-class/private-create-page-tag? — tag is an entity or ident option pair;
    callers pass the resolved ident (or None) plus the title. *)
@@ -174,9 +77,9 @@ let private_create_page_tag ?(ident : string option) ~(title : string option) ()
 let built_in_class_property_pairs : (string * string) list =
   List.concat_map
     (fun c ->
-      List.map (fun p -> (c.ident, p))
-        ("block/tags" :: List.map fst c.properties))
-    built_in_classes
+      List.map (fun p -> (c.Builtin_data.c_ident, p))
+        ("block/tags" :: List.map fst c.Builtin_data.c_properties))
+    Builtin_data.built_in_classes
 
 (* logseq.db.frontend.db/built-in-class-property? *)
 let built_in_class_property (class_ : entity) (property : entity) : bool =
@@ -185,7 +88,7 @@ let built_in_class_property (class_ : entity) (property : entity) : bool =
   (match (Ldb.ident_of class_, Ldb.ident_of property) with
    | Some ci, Some pi ->
        (match built_in_class ci with
-        | Some c -> List.mem pi c.schema_properties
+        | Some c -> List.mem pi c.c_schema_properties
         | None -> false)
    | _ -> false)
 
