@@ -246,3 +246,69 @@ let () =
     Fest.deep_equal (children tree.(0)) [ "copy child" ] Fest.expect;
     Fest.deep_equal (children tree.(2)) [ "copy child" ] Fest.expect;
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "selection-mode-paste-into-empty-journal-footer" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* source_page =
+      Api.ls_api_call env "editor.createJournalPage"
+        [| Api.str "2026-03-02T12:00:00" |]
+    in
+    let* target_page =
+      Api.ls_api_call env "editor.createJournalPage"
+        [| Api.str "2026-03-01T12:00:00" |]
+    in
+    let source_uuid = Option.get (Api.get_string source_page "uuid") in
+    let target_uuid = Option.get (Api.get_string target_page "uuid") in
+    let target_title = Option.get (Api.get_string target_page "title") in
+    let parent_title = "journal footer copy parent" in
+    let* _ =
+      Api.ls_api_call env "editor.insertBatchBlock"
+        [| Js.Json.string source_uuid
+         ; Js.Json.array
+             [| block_json parent_title ~children:[| block_json "journal footer copy child" |]
+              ; block_json "journal footer copy sibling" |] |]
+    in
+    let* _ = Pw.eval_js env "location.hash = '#/journals'" in
+    let* () = Pw.wait_for env "#journals" in
+    let* () = Pw.click_l (Util.get_by_text env "journal footer copy sibling" true) in
+    let* () = Block.select_blocks env 3 in
+    let* () = Block.copy env in
+    let rec wait_clipboard remaining =
+      let* (clip : string) = Util.clipboard_text env in
+      if Util.contains_sub clip parent_title || remaining <= 0 then Js.Promise.resolve ()
+      else
+        let* () = Util.wait_timeout env 100. in
+        wait_clipboard (remaining - 1)
+    in
+    let* () = wait_clipboard 30 in
+    let* () = Keyboard.press env ~delay:100. "ArrowDown" in
+    let footer_selected =
+      Printf.sprintf ".block-add-button.selected[data-parentblockid='%s']" target_uuid
+    in
+    let* () = Pw.wait_for env footer_selected in
+    (* Keep the chord at document level: the footer is a logical selection,
+       not an editing surface. *)
+    let* () = Keyboard.press env ~delay:100. "ControlOrMeta+v" in
+    let rec wait_tree remaining =
+      let* blocks : 'a array =
+        Api.ls_api_call env "editor.getPageBlocksTree"
+          [| Js.Json.string target_title |]
+      in
+      if Array.length blocks = 2 || remaining <= 0 then Js.Promise.resolve blocks
+      else
+        let* () = Util.wait_timeout env 100. in
+        wait_tree (remaining - 1)
+    in
+    let* tree = wait_tree 60 in
+    let children b =
+      match Api.get_list b "children" with
+      | Some kids -> titles_of kids
+      | None -> []
+    in
+    Fest.deep_equal (titles_of tree)
+      [ parent_title; "journal footer copy sibling" ]
+      Fest.expect;
+    Fest.deep_equal (children tree.(0)) [ "journal footer copy child" ] Fest.expect;
+    Fixtures.validate_graph env)

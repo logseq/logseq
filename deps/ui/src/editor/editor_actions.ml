@@ -3470,7 +3470,7 @@ let paste_context_current () =
 
 (* Slash search has a DB id. A clipboard entry has a stable UUID that
    must first be resolved in the destination graph. *)
-let insert_link host target =
+let insert_link ?(sibling = true) host target =
   let context = Runtime.model () in
   let repo = Runtime.repo () in
   let session_current = paste_context_current () in
@@ -3509,7 +3509,7 @@ let insert_link host target =
          let* result = Ops.apply_result_for ~current context
            [ Ops.insert_blocks ~replace_empty_target:(Option.is_some buffer)
                [ Ops.block_map ~title:"" ~link:id (Ui_services.env_random_uuid ()) ]
-               host ~sibling:true ] in
+               host ~sibling ] in
          if Option.is_none result || not (current ()) then Js.Promise.resolve ()
          else begin
            S.set (fun st -> { st with S.editing = None });
@@ -3681,15 +3681,27 @@ let paste_markdown_blocks ~scope uuid text ~replace_empty ~sibling =
       Js.Promise.resolve ())
   | _ -> Js.Promise.resolve ()
 
+(* A selected empty-journal footer is the journal's insertion row rather
+   than a block selection. Enter appends a child to that journal; paste uses
+   the same owner as its target. *)
+let selected_empty_journal_footer () =
+  let scope = S.selection_scope () in
+  match (S.value ()).S.selected_footer with
+  | Some owner when empty_journal ~scope owner -> Some owner
+  | _ -> None
+
 let external_paste_target () =
   match List.rev (selected_uuids ()) with
   | uuid :: _ -> Some (S.selection_scope (), uuid, true)
-  | [] ->
-      (* With no selection the existing append target is the main page. *)
-      Option.bind (Runtime.model ()).Model.route_page (fun page ->
-        match List.rev (S.page_blocks ()) with
-        | last :: _ -> Option.map (fun uuid -> "main", uuid, true) last.Model.block_uuid
-        | [] -> Option.map (fun uuid -> "main", uuid, false) page.Model.page_uuid)
+  | [] -> (
+      match selected_empty_journal_footer () with
+      | Some owner -> Some (S.selection_scope (), owner, false)
+      | None ->
+          (* With no selection the existing append target is the main page. *)
+          Option.bind (Runtime.model ()).Model.route_page (fun page ->
+            match List.rev (S.page_blocks ()) with
+            | last :: _ -> Option.map (fun uuid -> "main", uuid, true) last.Model.block_uuid
+            | [] -> Option.map (fun uuid -> "main", uuid, false) page.Model.page_uuid))
 
 let paste_lines ~scope uuid ~sibling lines =
   let library = library_context ~scope () in
@@ -3825,15 +3837,20 @@ let paste_blocks ~clipboard ev =
       match clipboard with
       | Some payload ->
           ev.Ui_services.prevent_default ();
-          (match List.rev (selected_uuids ()) with
-           | [] -> ()
-           | uuid :: _ ->
-               let host = structural_uuid ~scope:(S.selection_scope ()) uuid in
-               match payload with
-               | Clipboard_embed target -> insert_link host (`Uuid target)
-               | Clipboard_blocks (cut, blocks) ->
-                   ignore (paste_copied_blocks (cut, blocks) host
-                             ~sibling:true ~replace_empty:false))
+          let target =
+            match List.rev (selected_uuids ()) with
+            | uuid :: _ ->
+                Some (structural_uuid ~scope:(S.selection_scope ()) uuid, true)
+            | [] ->
+                Option.map (fun owner -> (owner, false))
+                  (selected_empty_journal_footer ())
+          in
+          Option.iter (fun (host, sibling) ->
+            match payload with
+            | Clipboard_embed target -> insert_link ~sibling host (`Uuid target)
+            | Clipboard_blocks (cut, blocks) ->
+                ignore (paste_copied_blocks (cut, blocks) host
+                          ~sibling ~replace_empty:false)) target
       | None ->
           paste_external ev
             ~text:(ev.Ui_services.clipboard_get "text/plain")

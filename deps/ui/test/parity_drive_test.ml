@@ -1028,6 +1028,42 @@ let test_selected_clipboard_target () =
     (not (Editor_keys.selection_clipboard_target (Some editable)));
   Editor_state.set (fun _ -> previous)
 
+let empty_journal_owner = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+
+(* Starts the footer-selection paste; async_checks asserts the worker op
+   after the fake worker's promise chain settles. *)
+let test_empty_journal_footer_paste () =
+  let journal = { (page []) with Model.page_uuid = Some empty_journal_owner } in
+  staged_model :=
+    { Model.initial with
+      Model.repo = Some "logseq_db_test"
+    ; route = Model.Journals
+    ; journals = [ journal ] };
+  Runtime.current_page := None;
+  Editor_state.set (fun st ->
+      { st with
+        Editor_state.editing = None
+      ; selected = Editor_state.String_set.empty
+      ; selected_footer = Some empty_journal_owner
+      ; selection_scope = "main"
+      ; anchor = None });
+  let copied_uuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" in
+  let copied =
+    [ W.Map
+        [ W.kw "block/uuid", W.Uuid copied_uuid
+        ; W.kw "block/title", W.String "copied parent" ] ]
+  in
+  let data =
+    Editor_actions.encode_block_clipboard ~repo:"logseq_db_test" ~cut:false copied
+  in
+  Editor_actions.paste_from_clipboard ~cached:None
+    { (key_event "") with
+      Ui_services.clipboard_get =
+        (function
+          | "application/logseq" -> data
+          | "text/plain" -> "copied parent"
+          | _ -> "") }
+
 (* Cocoa control keys that are not plain editor operations must not fall
    through to destructive block editing or document shortcuts. *)
 let test_editor_cocoa_key_guards () =
@@ -2121,7 +2157,16 @@ let async_checks () =
   check "Enter emits the split commit"
     (ops_named "insert-blocks" <> [] || ops_named "save-block" <> []
      || (Editor_state.editing_uuid () <> Some "b1"
-         && Editor_state.editing_uuid () <> None))
+         && Editor_state.editing_uuid () <> None));
+  check "Copied blocks paste into the selected empty journal footer"
+    (List.exists
+       (function
+         | [ _; W.Uuid target; W.Map _ as opts ]
+           when target = empty_journal_owner ->
+             W.get opts "sibling?" = Some (W.Bool false)
+             && W.get opts "outliner-op" = Some (W.Keyword "paste")
+         | _ -> false)
+       (ops_named "insert-blocks"))
 
 
 let test_comments_area () =
@@ -2588,6 +2633,7 @@ let run ~finish =
   test_property_commits ();
   (* G. sidebar *)
   test_sidebar_nav ();
+  test_empty_journal_footer_paste ();
   after 30 (fun () ->
       test_editor_tab ~finish:(fun () ->
       async_checks ();
