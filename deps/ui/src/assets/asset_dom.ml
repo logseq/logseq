@@ -197,13 +197,12 @@ let clear_slash_text () =
                   Edit_model.select m' ~anchor:i ~focus:i))
       | None -> ())
 
-let find_by_checksum ~repo checksum k =
+let find_by_checksum ~upload checksum k =
+  let repo = upload.Editor_actions.upload_repo in
   (let* w =
     Runtime.invoke2 "thread-api/q" (W.String repo)
       (W.Array
-         [ W.String
-             "[:find (pull ?b [:block/uuid :block/title]) . :in $ ?c \
-              :where [?b :logseq.property.asset/checksum ?c]]"
+         [ Editor_actions.asset_checksum_query upload
          ; W.String checksum ])
   in
   let* v =
@@ -232,7 +231,7 @@ let asset_block_map ~block_id ~title ~ext ~size ~checksum =
 (* one file -> block map option; writes the pfs file on the way. idx=0
    reuses the editing block's uuid when its content is empty
    (cljs empty-target?) *)
-let asset_of_file ~upload ~idx f =
+let asset_of_file ~upload ~idx ~collected f =
   Editor_actions.check_asset_upload upload;
   let name = B.file_name f in
   let ext = ext_of_name name in
@@ -247,7 +246,13 @@ let asset_of_file ~upload ~idx f =
     let u8 = Js.Typed_array.Uint8Array.fromBuffer buf () in
     let* checksum = A.sha256_hex u8 in
     Editor_actions.check_asset_upload upload;
-    find_by_checksum ~repo:upload.Editor_actions.upload_repo checksum (function
+    if Option.is_some upload.upload_property &&
+       List.exists (fun block -> W.map_get_string block "logseq.property.asset/checksum"
+                                 = Some checksum) collected then
+      Js.Promise.resolve None
+    else find_by_checksum ~upload checksum (function
+      | Some (uuid, _) when Option.is_some upload.upload_property ->
+          Js.Promise.resolve (Some (W.Uuid uuid))
       | Some (uuid, t) ->
           if Editor_actions.asset_upload_current upload then
             Toast.warning (I18n.asset_already_exists t uuid);
@@ -283,7 +288,7 @@ let collect_files upload files =
   let rec go i acc =
     if i >= Array.length files then Js.Promise.resolve (List.rev acc)
     else
-      let* v = asset_of_file ~upload ~idx:i files.(i) in
+      let* v = asset_of_file ~upload ~idx:i ~collected:acc files.(i) in
       match v with Some b -> go (i + 1) (b :: acc)
     | None -> go (i + 1) acc
   in
@@ -306,13 +311,18 @@ let upload_files ?upload ?drop_target (files : Js.Json.t array) =
           Ui_services.log_error ("Asset upload failed", error);
           if Editor_actions.asset_upload_current upload then
             Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
-          Js.Promise.resolve ()))
+          Js.Promise.resolve ())
+        |> Editor_actions.track_asset_upload upload)
   | _ -> ()
 
 (* cljs image-uploader hid an <input type=file> per editor; here the
    picker is imperative — a transient input via the open-file-picker
    op, no persistent node in the tree. Both the slash command and
    editor_actions.trigger_asset_upload go through this. *)
+let pick_property_files ~multiple upload =
+  Web_dom.open_file_picker ~multiple (fun files ->
+    if Editor_actions.asset_upload_current upload then upload_files ~upload files)
+
 let pick_files () =
   clear_slash_text ();
   Option.iter (fun upload -> Web_dom.open_file_picker (fun files -> upload_files ~upload files))
@@ -959,14 +969,14 @@ let block_view uuid (b : Model.block) : t =
   column ~key:("abw-" ^ uuid) ~style_class:"asset-block-wrap" ~grow:1.
     ([ box ~key:("abcc-" ^ uuid) ~grow:1. [ content_view uuid b ] ] @ title_row)
 
-let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : t =
+let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : t =
   let block = Decode.block_of_wire value in
   let thumbnail uuid url =
+    let img = Ui_components.with_props
+        [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
+        (image ~url ~alt:"" ~width ~height ~loading:`lazy_ ~referrer_policy:`no_referrer []) in
     box ~width ~height ~style_class:"asset-container"
-      [lightbox_trigger uuid
-        (Ui_components.with_props [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
-          (image ~url ~alt:"" ~width ~height
-             ~loading:`lazy_ ~referrer_policy:`no_referrer []))] in
+      [if preview_image then lightbox_trigger uuid img else img] in
   match block.Model.block_uuid, block.Model.block_asset_type with
   | Some uuid, Some ext when is_image ext ->
       (match block.Model.block_asset_url with

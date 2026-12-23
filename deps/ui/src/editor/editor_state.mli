@@ -112,6 +112,7 @@ type focus_request = {
   mutable focus_owner : (string * int ref) option;
 }
 val pending_focus : focus_request option ref
+val add_block_entry_in_flight : bool ref
 type read_hit =
     Math_hit of Edit_runs.math_hit
   | Text_hit of { offset : int; source : string; }
@@ -123,7 +124,25 @@ val surface_input :
 val focused_block : string option ref
 val get_standalone_buffer : unit -> string option
 val get_standalone_uuid : unit -> string option
-val pending_focus_actions : (unit -> unit) list ref
+type focus_replay_result =
+  | Focus_replay_consumed
+  | Focus_replay_waiting
+
+type focus_action_kind =
+  | Focus_action_entry
+  | Focus_action_input
+  | Focus_action_control
+  | Focus_action_racing_key
+
+type focus_action = {
+  focus_action_run : unit -> focus_replay_result;
+  focus_action_kind : focus_action_kind;
+}
+val make_focus_action :
+  focus_action_kind -> (unit -> focus_replay_result) -> focus_action
+val pending_focus_actions : focus_action list ref
+val enqueue_focus_action_first : focus_action -> unit
+val enqueue_focus_entry_before_racing : focus_action -> unit
 type structure_phase = Structure_committing | Structure_finishing
 type structure_operation = {
   structure_token : unit ref;
@@ -153,8 +172,8 @@ val close_property_editor : (unit -> unit) ref
 val commit_route_draft : (unit -> unit Js.Promise.t) ref
 val on_window_close :
   scope:Signal.scope -> (unit -> unit Js.Promise.t) -> unit
-val on_edit_exit : (string -> unit) -> unit
-val notify_edit_exit : string -> unit
+val on_edit_exit : (scope:string -> string -> unit) -> unit
+val notify_edit_exit : scope:string -> string -> unit
 val caret_changed : (string -> unit) ref
 val premeasured_model : Edit_model.t option ref
 val scroll_key_into_view : (string -> unit) ref

@@ -380,56 +380,62 @@ type history_item =
 
 (* block-status-history — rows sorted by :block/created-at *)
 let block_status_history (db : db) (block_id : int) : history_item list =
-  let rows =
-    Ds_timed.q_string ~caller:__FUNCTION__ db
-      "[:find ?history ?created-at ?status :in $ ?block-id :where \
-       [?history :logseq.property.history/block ?block-id] \
-       [?history :logseq.property.history/property :logseq.property/status] \
-       [?history :logseq.property.history/ref-value ?status] \
-       [?history :block/created-at ?created-at]]"
-      (* Ref not Result_entity — the engine drops Arg_scalar Result_entity
-         inputs, leaving ?block-id unbound and returning every history row *)
-      ~inputs:[ Arg_scalar (Result_value (Ref block_id)) ]
-  in
-  rows
-  |> List.filter_map (fun row ->
-         match row with
-         | [ history_id; created_at; status_id ] ->
-             let int_of = function
-               | Result_entity n -> Some n
-               | Result_value (Int64 n) -> Datascript.Util.int64_to_int n
-               | Result_value (Ref n) -> Some n
-               | _ -> None
-             in
-             (* cljs untyped get: epoch-ms reads back numeric (Int/Float);
-                Instant only for legacy ~t-decoded data *)
-             let ms_of = function
-               | Result_value (Int64 n) -> Some (Time.epoch_ms n)
-               | Result_value (Float f) ->
-                 Some (Time.epoch_ms (Int64.of_float f))
-               | Result_value (Instant ms) -> Some (Time.epoch_ms ms)
-               | _ -> None
-             in
-             (match (int_of history_id, ms_of created_at, int_of status_id) with
-              | Some hid, Some cat, Some sid ->
-                  let status = entity db (Entity_id sid) in
-                  Some
-                    { history_id = hid
-                    ; created_at = cat
-                    ; status_ident =
-                        Option.bind status (fun s ->
-                            match Ldb.ident_of s with
-                            | Some ident -> Some ident
-                            | None -> None)
-                    ; status_uuid =
-                        Option.bind status (fun s -> Ldb.value s "block/uuid")
-                    ; status_title =
-                        Option.bind status (fun s -> Ldb.value s "block/title")
-                    }
-              | _ -> None)
-         | _ -> None)
-  |> List.stable_sort (fun a b ->
-         Time.compare_epoch_ms a.created_at b.created_at)
+  match
+    Seq.uncons
+      (datoms db Avet ~a:"db/ident" ~v:(Keyword "logseq.property/status") ())
+  with
+  | None -> []
+  | Some (status_prop_d, _) ->
+      let status_prop_id = status_prop_d.e in
+      (* cljs untyped get: epoch-ms reads back numeric (Int/Float);
+         Instant only for legacy ~t-decoded data *)
+      let ms_of = function
+        | Int64 n -> Some (Time.epoch_ms n)
+        | Float f -> Some (Time.epoch_ms (Int64.of_float f))
+        | Instant ms -> Some (Time.epoch_ms ms)
+        | _ -> None
+      in
+      let items = ref [] in
+      Seq.iter
+        (fun (d : datom) ->
+          let hid = d.e in
+          let is_status_prop = ref false in
+          let status_id = ref None in
+          let created_at = ref None in
+          Seq.iter
+            (fun (hd : datom) ->
+              match hd.a with
+              | "logseq.property.history/property" -> (
+                  match hd.v with
+                  | Ref pid when pid = status_prop_id -> is_status_prop := true
+                  | Keyword "logseq.property/status" -> is_status_prop := true
+                  | _ -> ())
+              | "logseq.property.history/ref-value" -> (
+                  match hd.v with
+                  | Ref sid -> status_id := Some sid
+                  | Int64 n -> status_id := Datascript.Util.int64_to_int n
+                  | _ -> ())
+              | "block/created-at" -> created_at := ms_of hd.v
+              | _ -> ())
+            (datoms db Eavt ~e:hid ());
+          match !is_status_prop, !created_at, !status_id with
+          | true, Some cat, Some sid ->
+              let status = entity db (Entity_id sid) in
+              items :=
+                { history_id = hid
+                ; created_at = cat
+                ; status_ident = Option.bind status Ldb.ident_of
+                ; status_uuid =
+                    Option.bind status (fun s -> Ldb.value s "block/uuid")
+                ; status_title =
+                    Option.bind status (fun s -> Ldb.value s "block/title")
+                }
+                :: !items
+          | _ -> ())
+        (datoms db Avet ~a:"logseq.property.history/block" ~v:(Ref block_id) ());
+      List.stable_sort
+        (fun a b -> Time.compare_epoch_ms a.created_at b.created_at)
+        (List.rev !items)
 
 (* task-spent-time — [status-history time-in-seconds] *)
 let task_spent_time_impl (db : db) (block_id : int) (now_ms : Time.epoch_ms)

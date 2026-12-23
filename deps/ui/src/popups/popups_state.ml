@@ -506,7 +506,12 @@ let consume_preview_edit_exit () =
   preview_edit_exited := false;
   pending
 
-let () = Editor_state.on_edit_exit (fun uuid ->
+let preview_editor_scope scope =
+  scope = "preview"
+  || Option.exists (fun (owner : Property_navigation.owner) -> owner.scope = "preview")
+       (Property_navigation.field_owner scope)
+
+let () = Editor_state.on_edit_exit (fun ~scope uuid ->
     let suppressed =
       match !preview_edit_exit_suppressed with
       | Some suppressed_uuid when suppressed_uuid = uuid ->
@@ -516,9 +521,7 @@ let () = Editor_state.on_edit_exit (fun uuid ->
     in
     match !active with
     | Some t ->
-        let keep_preview =
-          Editor_state.find_in (Editor_state.blocks_in_scope "preview") uuid <> None
-        in
+        let keep_preview = preview_editor_scope scope in
         if keep_preview && not suppressed
            && Editor_actions.escape_edit_exit_in_progress () then
           preview_edit_exited := true;
@@ -2307,7 +2310,7 @@ let run_query t ac ~advanced =
             Editor_state.clear_editor_start_pos ();
             Editor_state.retire_title_override buuid !conversion_buffer;
             Editor_state.set (fun st -> {st with Editor_state.editing = None});
-            Editor_state.notify_edit_exit buuid
+            Editor_state.notify_edit_exit ~scope:editing.scope buuid
           end;
           Js.Promise.resolve ())
         |> Views_db.catch_quiet ~on_error:(fun () ->

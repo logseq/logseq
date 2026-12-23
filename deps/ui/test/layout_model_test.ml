@@ -194,3 +194,41 @@ let () =
     ((L.close_workspace moved b.active_ws).active_ws = source.active_ws)
 
 let force = ()
+
+(* workspace tab rename tracking: the strip recomputes titles only when a
+   broadcast touches an entity a leaf points at, so the key matching must
+   cover tree, floating and strip leaves and ignore unrelated entities *)
+let () =
+  let uuid_a = "11111111-1111-4111-8111-111111111111" in
+  let uuid_b = "22222222-2222-4222-8222-222222222222" in
+  let uuid_c = "33333333-3333-4333-8333-333333333333" in
+  check "payload_uuid accepts canonical uuid page payloads"
+    (Layout_state.payload_uuid (pg uuid_a) = Some uuid_a);
+  check "payload_uuid rejects plain-name payloads"
+    (Layout_state.payload_uuid (pg "some-page") = None);
+  check "payload_uuid accepts anchored and block payloads"
+    (Layout_state.payload_uuid (L.Anchored_page (uuid_a, "h")) = Some uuid_a
+     && Layout_state.payload_uuid (L.Block uuid_b) = Some uuid_b);
+  check "payload_uuid ignores fixed payloads"
+    (Layout_state.payload_uuid L.Contents = None
+     && Layout_state.payload_uuid L.Home = None);
+  let st = L.of_page (pg uuid_a) in
+  let leaf_id = (L.active st).focus in
+  let st = L.open_in_strip st (pg uuid_b) in
+  let st = L.navigate st leaf_id (pg uuid_a) in
+  let uuids = Layout_state.layout_uuids st in
+  check "layout_uuids covers tree and strip leaves"
+    (List.mem uuid_a uuids && List.mem uuid_b uuids);
+  check "layout_uuids skips non-uuid payloads"
+    (not (List.mem "some-page" uuids));
+  let hit key = Layout_state.entity_key_hit uuids key in
+  check "entity key for a leaf uuid hits"
+    (hit (Wire.Array [ Wire.Keyword "entity"; Wire.Uuid uuid_a ]));
+  check "entity key for a strip uuid hits"
+    (hit (Wire.Array [ Wire.Keyword "entity"; Wire.Uuid uuid_b ]));
+  check "entity key for an unrelated uuid misses"
+    (not (hit (Wire.Array [ Wire.Keyword "entity"; Wire.Uuid uuid_c ])));
+  check "non-entity keys miss"
+    (not (hit (Wire.Array [ Wire.Keyword "route-page"; Wire.Uuid uuid_a ]))
+     && not (hit (Wire.Array [ Wire.Keyword "entity" ]))
+     && not (hit (Wire.Keyword "entity")))

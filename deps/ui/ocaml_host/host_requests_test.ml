@@ -635,7 +635,7 @@ let () =
          && Lui_query.data_attr store id Render_inline.read_source_start_attr
             = Some (string_of_int (String.length prefix))) (Lui_store.preorder store)))
 
-let with_read_title ?query_function source f =
+let with_read_title ?(table = false) ?query_function source f =
   let store = Lui_store.create () in
   let backend =
     { backend_profile = profile MacOS GenericHost
@@ -651,7 +651,8 @@ let with_read_title ?query_function source f =
     (fun model () -> model)
     (fun _ models _ ->
       Runtime.model_source := Some models;
-      Render.wrap ~source_offsets:true ?query_function source) in
+      let parsed = if table then Some (Render_inline.parse ~table:true source) else None in
+      Render.wrap ~source_offsets:true ?parsed ?query_function source) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);
     Runtime.model_source := previous_model_source) (fun () ->
@@ -662,6 +663,50 @@ let with_read_title ?query_function source f =
     let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
       ~scene:(fun () -> failwith "Text hit testing should not paint") in
     f store engine title (Lui_store.child_ids store column))
+
+let check_pasted_block_url () =
+  let uuid = "22222222-2222-4222-8222-222222222222" in
+  let url = "logseq://graph/My%20Notes?block-id=" ^ uuid in
+  let previous = !Runtime.read_model in
+  Runtime.read_model := (fun () -> { Model.initial with repo = Some "logseq_db_My Notes" });
+  Fun.protect ~finally:(fun () -> Runtime.read_model := previous) (fun () ->
+    with_read_title url (fun store _ _ _ ->
+      check "Pasted block URL links its original text to the local block"
+        (List.exists (fun id ->
+           Lui_store.kind store id = "link"
+           && Lui_store.string_prop store id "style-class" = Some "page-ref"
+           && Lui_store.string_prop store id "text" = Some url
+           && Lui_query.data_attr store id "data-ref" = Some uuid)
+           (Lui_store.preorder store)));
+    with_read_title ~table:true url (fun store _ _ _ ->
+      check "A bare block URL stays navigable inside a table title"
+        (List.exists (fun id -> Lui_query.data_attr store id "data-ref" = Some uuid)
+           (Lui_store.preorder store)));
+    List.iter (fun label ->
+      with_read_title ("[" ^ label ^ "](https://example.org)") (fun store _ _ _ ->
+        check "A block URL used as a Markdown label keeps the outer destination"
+          (List.filter_map (fun id ->
+            if Lui_store.kind store id = "link" then Lui_store.string_prop store id "url"
+            else None) (Lui_store.preorder store) = ["https://example.org"])))
+      [url; "{{cloze " ^ url ^ "}}"];
+    let graph_id = "11111111-1111-4111-8111-111111111111" in
+    let saved_graph = !Runtime.current_graph_uuid in
+    Fun.protect ~finally:(fun () -> Runtime.current_graph_uuid := saved_graph) (fun () ->
+      Runtime.current_graph_uuid := Some graph_id;
+      with_read_title ("logseq://graph/" ^ graph_id ^ "?block-id=" ^ uuid) (fun store _ _ _ ->
+        check "The current graph UUID also resolves locally"
+          (List.exists (fun id -> Lui_query.data_attr store id "data-ref" = Some uuid)
+             (Lui_store.preorder store))));
+    let other = "logseq://graph/Other?block-id=" ^ uuid in
+    with_read_title ("See " ^ other ^ ".") (fun store _ _ _ ->
+      check "An inline URL to another graph keeps its destination without trailing punctuation"
+        (List.exists (fun id -> Lui_store.kind store id = "link"
+          && Lui_store.string_prop store id "url" = Some other) (Lui_store.preorder store)));
+    check "Malformed block IDs and command URLs remain plain text"
+      (List.for_all (fun s -> Render_inline.plain_text s = Some s)
+        [url ^ "0"; "logseq://graph/My%20Notes?block-id=invalid";
+         "logseq://x-callback-url/invokeCommand?action=test"]));
+  print_endline "native pasted block URLs: OK"
 
 let check_explicit_title_rows () =
   let prefix = "é猫 FIRST [^note]" in
@@ -2894,6 +2939,7 @@ let () =
       text_flow=(fun _ -> None);text_layout=(fun id s -> Text_engine.text_layout engine id rect s);
       apply_batch=(fun _ -> ()); apply_actions=(fun _ -> ());
       set_ime_rect=(fun _ -> ()); focused_text_input=(fun _ -> ());
+      open_graph_link = (fun _ -> failwith "Unexpected graph link");
       toggle_native_performance = (fun () -> failwith "Unexpected native performance toggle");
       repaint=(fun () -> ()) } in
   let ctx : Host_requests.ed_ctx =
@@ -3105,6 +3151,7 @@ let () =
   Hashtbl.replace rects 1 (Lui_scene.rect 0. 0. 800. 600.);
   Lui_window.Ui.set_content_rect ui (Lui_window.Rects.get rects);
   Lui_window.Ui.set_scroll_cap ui 1 400.;
+  let opened = ref None in
   let metric_toggles = ref 0 in
   let env : Host_requests.env =
     {
@@ -3120,6 +3167,7 @@ let () =
       apply_actions = (fun _ -> ());
       set_ime_rect = (fun _ -> ());
       focused_text_input = (fun _ -> ());
+      open_graph_link = (fun url -> opened := Some url);
       toggle_native_performance = (fun () -> incr metric_toggles);
       repaint = (fun () -> ());
     }
@@ -3139,6 +3187,9 @@ let () =
       Host_requests.env := Some env;
       Host_requests.handle "native-performance-toggle\n{}";
       check "Native metrics request must reach its installed toggle callback" (!metric_toggles=1);
+      let link = "logseq://graph/Other?block-id=22222222-2222-4222-8222-222222222222" in
+      Host_requests.handle ("open-url\n" ^ link);
+      check "Cross-graph requests reach the in-app resolver" (!opened = Some link);
       Host_requests.editor_focus_bid := None;
       Host_requests.pending_focus := [];
       check "The mounted editor did not accept focus"
@@ -3189,6 +3240,44 @@ let with_test_entry run =
     Fun.protect ~finally:(fun () ->
       Editor_state.st := previous; Editor_state.field_sigs_opt := fields;
       Settings_state.st := preferences) run)
+
+let test_moved_subtree () =
+  let map fields = Wire.Map (List.map (fun (k,v) -> Wire.Keyword k,v) fields) in
+  let row uuid = map ["block/uuid",Wire.Uuid uuid; "block/title",Wire.String uuid] in
+  let page uuid = Option.get (Decode.page_of_summary (row uuid)) in
+  let pair = Wire.Array [Wire.Uuid "parent"; Wire.String "a0"] in
+  let patch remove upsert = map ["base-rev",Wire.Int 0; "remove",Wire.Array remove;
+                                 "upsert",Wire.Array upsert] in
+  let move = map ["rev",Wire.Int 1; "deleted",Wire.Map [];
+    "blocks",Wire.Map [Wire.Uuid "parent",row "parent"];
+    "children",Wire.Map [Wire.Uuid "source",patch [pair] [];
+                          Wire.Uuid "destination",patch [] [pair]]] in
+  let helpers : Page_delta.helpers = {resolve=Ui_task.resolve; fill_embeds=Ui_task.resolve;
+    merge_collapsed=(fun _ _ -> ()); refresh_page_fields=Ui_task.resolve} in
+  let result task =
+    let promise = Subs_state.promise_of_task task in
+    Host.drain ();
+    match promise.Js.Promise.state with
+    | Js.Promise.Resolved value -> value
+    | Js.Promise.Rejected error -> raise error
+    | Js.Promise.Pending -> failwith "Move delta did not settle" in
+  Page_delta.reset ();
+  let destination = page "destination" in
+  check "An unloaded sidebar source must trigger a refetch, not publish the moved parent as a leaf"
+    (result (Page_delta.apply_to_page ~strict:false helpers destination move) = Page_delta.Failed);
+  check "The journal broadcast must refetch when the source day is not loaded"
+    (result (Page_delta.apply_to_journals (fun _ -> helpers) [destination] move) = Page_delta.Failed);
+  let child = Model.empty_block ~uuid:"child" ~title:"Child" ~is_page:false in
+  let parent = {(Decode.block_of_wire (row "parent")) with Model.block_children=[child]} in
+  let source = {(page "source") with Model.page_blocks=[parent]} in
+  check "A loaded source must transfer the expandable subtree without a refetch"
+    (match result (Page_delta.apply_to_journals (fun _ -> helpers) [source;destination] move) with
+     | Page_delta.Applied [{page_blocks=[];_};{page_blocks=[moved];_}] ->
+         Editor_state.can_fold_block moved && List.map (fun b -> b.Model.block_uuid)
+           (Editor_state.children_of moved) = [Some "child"]
+     | _ -> false);
+  Page_delta.reset ();
+  print_endline "native moved subtree disclosure: OK"
 
 let () = with_test_entry (fun () ->
   let graphs_dir = Filename.temp_dir "logseq-auto-backup-" "" in
@@ -4060,6 +4149,7 @@ let () = with_test_entry (fun () ->
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
   check_pdf_annotation_click ();
+  test_moved_subtree ();
   let wrapped =
     Edit_model.set_lines (Edit_model.create "abcdefghijkl") [0, 4; 4, 8; 8, 12]
   in
@@ -4177,6 +4267,7 @@ let () = with_test_entry (fun () ->
       [ "ArrowUp", 10, 3; "ArrowDown", 6, 15
       ; "ArrowUp", 3, 0; "ArrowDown", 15, 18 ]
   end;
+  check_pasted_block_url ();
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
   check_explicit_title_text_box_hit ();
@@ -4388,6 +4479,7 @@ let () = with_test_entry (fun () ->
     measure=(fun _ _ -> 0.,0.);
     image_size_of=(fun _ -> None);text_flow=(fun _ -> None);text_layout=(fun _ _ -> failwith "Unexpected text layout");
     apply_batch=(fun _ -> ());apply_actions=(fun _ -> ());set_ime_rect=(fun _ -> ());
+    open_graph_link = (fun _ -> failwith "Unexpected graph link");
     focused_text_input=(fun _ -> ());toggle_native_performance=(fun () -> ());
     repaint=(fun () -> ())} in
   let previous_op = !Host.host_op and requests=Queue.create () in
@@ -5533,6 +5625,7 @@ let () = with_test_entry (fun () ->
        text_flow=(fun _ -> None);text_layout=(fun id text -> Text_engine.text_layout engine id (rect_of id) text);
        apply_batch=(fun _ -> ()); apply_actions=(fun _ -> ()); set_ime_rect=(fun _ -> ());
        focused_text_input=(fun _ -> ()); repaint=(fun () -> ());
+       open_graph_link = (fun _ -> failwith "Unexpected graph link");
        toggle_native_performance=(fun () -> failwith "Unexpected native performance toggle")} in
     List.iter (fun (scale,width) ->
       current_scale := scale;
@@ -6155,6 +6248,88 @@ let () = with_test_entry (fun () ->
        && String.ends_with
         ~suffix:" before requesting data" trigger.lay_text
        && Str_util.contains trigger.lay_text "worker")))
+
+let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry; Logseq_katex.register registry;
+  Logseq_codemirror.register registry; Logseq_editor.register registry;
+  let uuid = "10000000-0000-4000-8000-000000000015" and title = "Trail map" in
+  let block = { (Model.empty_block ~uuid ~title ~is_page:false) with
+    block_children = [Model.empty_block ~uuid:"note" ~title:"Trail notes" ~is_page:false];
+    block_asset_type = Some "png"; block_asset_url = Some "https://example.org/map.png";
+    block_asset_width = Some 400; block_asset_height = Some 300 } in
+  let tiny = {block with block_uuid = Some "tiny"; block_title = "Pin";
+    block_asset_width = Some 16; block_asset_height = Some 16} in
+  Properties_state.prime_empty_block_areas [uuid; "tiny"];
+  let previous = !Runtime.model_source and dialogs = !Dialogs_state.st in
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+    (fun context models _ ->
+      Editor_state.ensure context;
+      Dialogs_state.mount context Dialogs_state.initial;
+      Runtime.model_source := Some models;
+      Lui_elements.column [Tree.block_row block; Tree.block_row ~editable:false tiny]) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    Runtime.model_source := previous;
+    Dialogs_state.st := dialogs) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let nodes () = Lui_store.preorder store in
+    let named label id = Lui_store.string_prop store id "text" = Some label in
+    check "Image block displays its human title once" (List.length (List.filter (named title) (nodes ())) = 1);
+    check "Read-only thumbnails have one title and no editing menu"
+      (List.length (List.filter (named "Pin") (nodes ())) = 1
+       && Lui_store.find_identifier store "asset-menu-btn-tiny" = None);
+    let trigger = Option.get (Lui_store.find_identifier store ("asset-menu-btn-" ^ uuid)) in
+    let ui = Lui_window.Ui.create () and rects = Lui_window.Rects.create () in
+    ignore (Lui_window.Ui.store_changed ui store);
+    let layout = Lui_layout.create () in
+    Lui_layout.sync ~scale:1. ~width:720. ~height:600. layout store;
+    List.iter (fun id -> Option.iter (Hashtbl.replace rects id) (Lui_layout.rect layout id)) (nodes ());
+    let rect = Lui_window.Rects.get rects in
+    Lui_window.Ui.set_content_rect ui rect;
+    let button = rect trigger in
+    let image = rect (Option.get (Lui_store.find_identifier store ("asset-img-" ^ uuid))) in
+    let caption = rect (List.find (named title) (nodes ())) in
+    check "Image title sits below its preview" (caption.y >= image.y +. image.h);
+    check (Printf.sprintf "Image action button hit area %.1fx%.1f" button.w button.h)
+      (button.w >= 24. && button.h >= 24.);
+    let dispatch input =
+      Lui_window.Ui.handle ui store rects input
+      |> List.iter (function Lui_window.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ());
+      ignore (Lui_app.flush app); ignore (Lui_window.Ui.store_changed ui store) in
+    let press key = dispatch (Lui_window.Input.Key_down (key,Lui_window.Input.mods_none,false)) in
+    let menu () = Lui_window.Ui.open_menu ui in
+    let visible key = List.exists (fun id -> named (I18n.t key) id && Lui_query.is_desc store id (menu ())) (nodes ()) in
+    check "Image actions start closed" (menu () = 0);
+    let x = button.x +. button.w /. 2. and y = button.y +. button.h /. 2. in
+    dispatch (Button_down (x,y,Left,1,Lui_window.Input.mods_none));
+    dispatch (Button_up (x,y,Left,Lui_window.Input.mods_none));
+    check "Click opens image actions" (menu () <> 0);
+    press Escape;
+    press Return;
+    check "Enter opens image actions" (menu () <> 0);
+    List.iter (fun key -> check ("Image menu opens with " ^ key) (visible key))
+      ["asset/align"; "asset/copy"; "asset/open-in-browser"; "asset/delete"];
+    let top = menu () in
+    press Arrow_right;
+    check "Right opens the alignment submenu" (menu () <> 0 && menu () <> top);
+    List.iter (fun key -> check ("Image alignment has " ^ key) (visible key))
+      ["asset/align-left"; "asset/align-center"; "asset/align-right"];
+    press Escape;
+    press Escape;
+    check "Escape returns focus to image actions" (menu () = 0 && Lui_window.Ui.focused ui = trigger);
+    press Return;
+    press End;
+    press Return;
+    check "Delete image warns that nested blocks will also be deleted"
+      (match (Dialogs_state.value ()).confirm with
+       | Some dialog -> dialog.destructive && dialog.title = I18n.t "asset/confirm-delete-image"
+           && dialog.desc = I18n.t "asset/confirm-delete-image-desc"
+       | None -> false);
+    print_endline "native image title, pointer and keyboard menu, and delete confirmation: OK"))
 
 let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
@@ -9107,6 +9282,7 @@ let () =
                   apply_actions = (fun _ -> failwith "Unexpected keymap action request");
                   set_ime_rect = (fun _ -> failwith "Unexpected keymap IME request");
                   focused_text_input = (fun id -> focused_input := id);
+                  open_graph_link = (fun _ -> failwith "Unexpected graph link");
                   toggle_native_performance = (fun () -> failwith "Unexpected native performance toggle");
                   repaint = (fun () -> failwith "Unexpected keymap repaint request");
                 }
@@ -9368,6 +9544,22 @@ let () =
               dispatch (Press clear_keys);
               expect "Native key-filter clear must restore grouped commands"
                 (count_class "th" > 0);
+              ignore (A.store_changed surface);
+              ignore (A.repaint surface);
+              scroll (-10000.);
+              let last = List.hd (List.rev (row_ids ())) in
+              dispatch (Press last);
+              ignore (A.store_changed surface);
+              ignore (A.repaint surface);
+              let editor = List.find (fun id -> Lui_store.kind store id = "popover")
+                  (Lui_store.preorder ~root:last store) in
+              let trigger = Option.get (Lui_store.find_identifier store
+                  (Option.get (Lui_store.string_prop store editor "anchor-target"))) in
+              let gap = (rect trigger).y -. (rect editor).y -. (rect editor).h in
+              expect (Printf.sprintf "Shortcut editor must touch the last visible binding (gap %.1f)" gap)
+                (abs_float gap <= 1. && (rect editor).y >= 24.);
+              key "Escape" false;
+              scroll 10000.;
               let saved_shortcuts = Ui_services.storage_get "ls-shortcuts" in
               let refresh () =
                 let target = List.find (fun id ->
@@ -11014,6 +11206,7 @@ let () =
                     image_size_of = (fun _ -> None);
                     text_flow=(fun _ -> None);text_layout=(fun _ _ -> failwith "Unexpected date picker text layout");
                     apply_batch=(fun _ -> ());apply_actions=(fun _ -> ());set_ime_rect=(fun _ -> ());
+                    open_graph_link = (fun _ -> failwith "Unexpected graph link");
                     focused_text_input=(fun _ -> ());toggle_native_performance=(fun () -> ());
                     repaint=(fun () -> ())} in
                   Host.host_op := (fun kind payload ->
@@ -11226,6 +11419,7 @@ let () = with_test_entry (fun () ->
       "db/id",Wire.Int (if uuid="row-a" then 123 else 124)] @ stored) in
   let metadata_request uuid = map ["id",Wire.Uuid uuid;"opts",map
     ["block-metadata?",Wire.Bool true;"children?",Wire.Bool false;
+     "include-task-spent-time?",Wire.Bool false;
      "include-property-block?",Wire.Bool false]] in
   let owner_request uuid = Wire.Map [Wire.String "id",Wire.Uuid uuid;
     Wire.String "opts",map ["children?",Wire.Bool false]] in
@@ -11240,6 +11434,7 @@ let () = with_test_entry (fun () ->
   Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
     Js.Promise.resolve (match name,args with
       | "thread-api/get-all-properties",_ -> Wire.List properties
+      | "thread-api/pull",[_;_;Wire.List [Wire.Keyword "block/uuid";Wire.Uuid "row-a"]] -> block "row-a"
       | "thread-api/entity",[_;Wire.List [Wire.Keyword "block/uuid";Wire.Uuid uuid]]
         when List.mem uuid rows -> block uuid
       | "thread-api/entity",[_;Wire.List [Wire.Keyword "db/ident";Wire.Keyword ident]] ->
@@ -11505,6 +11700,20 @@ let () = with_test_entry (fun () ->
           expect "Unset property writes only to rows storing the property"
             (!removals=[([Wire.Uuid "row-a"],"test/property-1")]);
           expect "A successful bulk unset closes its picker" (not (Properties_dialog.is_open ()));
+          List.iter (fun (ident,title,icon,expected) ->
+            let choice = map ["db/id",Wire.Int 202;"block/title",Wire.String title;
+              "logseq.property/icon",map ["id",Wire.String icon]] in
+            let prop = map ["db/ident",Wire.Keyword ident;"logseq.property/type",Wire.Keyword "default";
+              "property/closed-values",Wire.Array [choice]] in
+            Properties_dialog.open_dialog ~anchor:(20.,20.) ~phase:(Properties_dialog.Value_edit prop)
+              {uuid="row-a";uuids=["row-a"];db_id=Some 123;is_tag=false;title=""};
+            refresh ();Host.drain ();refresh ();
+            expect (title^" shortcut choice is missing its icon")
+              (List.exists (fun row -> List.exists (fun id -> Lui_query.is_desc store id row
+                && Lui_store.string_prop store id "name"=Some expected) (ids ())) (row_ids ()));
+            key W.Input.Escape W.Input.mods_none)
+            ["logseq.property/priority","High","priorityLvlHigh","app:priority-lvl-high";
+             "logseq.property/status","Doing","InProgress50","app:in-progress50"];
           click trigger;
           apply (A.handle surface (W.Input.Text_input "Fresh type fixture"));
           key W.Input.Return W.Input.mods_none;
@@ -11519,6 +11728,14 @@ let () = with_test_entry (fun () ->
             expect "The first type is not highlighted on entry" (W.Ui.hl_item (A.ui surface)=first);
             let type_popup = List.find (fun id -> Lui_store.kind store id="popover") (ids ()) in
             let p = rect type_popup and c = rect control in
+            let options = rect (Option.get (menu ())) in
+            expect "AppKit would replace the anchored property type picker"
+              (Host_interaction.native_menu_spec store (Option.get (menu ())) ~x:0. ~y:0. = None);
+            expect "Type menu narrower than its trigger" (options.w >= c.w);
+            let clearance = max (options.y -. c.y -. c.h) (c.y -. options.y -. options.h) in
+            expect (Printf.sprintf "Type menu clips the focus ring (gap %.1f)" clearance)
+              (clearance >= 4. *. scale);
+            expect "Type picker truncates long labels" (c.w >= 208. *. scale);
             expect "Type selection retains the tall property results popup" (abs_float (p.h-.34.*.scale)<0.1);
             expect "The type control is not aligned with the property name" (abs_float (c.y-.p.y-.scale)<0.1);
             expect "The type control differs from the 32-point reference height" (abs_float (c.h-.32.*.scale)<0.1);
@@ -11533,6 +11750,9 @@ let () = with_test_entry (fun () ->
             expect "The type selector cannot reopen with the keyboard" (Option.is_some (menu ()));
             expect "ArrowUp does not focus the final type"
               (Lui_store.string_prop store (W.Ui.hl_item (A.ui surface)) "text"=Some (I18n.t "property/type-asset"));
+            apply (A.handle surface (W.Input.Text_input "n"));
+            expect "Typing n does not highlight Number"
+              (Lui_store.string_prop store (W.Ui.hl_item (A.ui surface)) "text"=Some (I18n.t "property/type-number"));
             key W.Input.Escape W.Input.mods_none;
             key W.Input.Escape W.Input.mods_none;
             expect "Outer Escape leaves the property workflow open" (not (Properties_dialog.is_open ()))) type_control;
@@ -11614,6 +11834,7 @@ let () =
     apply_actions = (fun _ -> failwith "Unexpected theme input");
     set_ime_rect = (fun _ -> failwith "Unexpected theme IME update");
     focused_text_input = (fun _ -> failwith "Unexpected theme focus");
+    open_graph_link = (fun _ -> failwith "Unexpected graph link");
     toggle_native_performance = (fun () -> failwith "Unexpected native performance toggle");
     repaint = (fun () -> incr repaint_count);
   } in
@@ -15628,6 +15849,7 @@ let () = with_test_entry (fun () ->
         text_flow=(fun id -> Text_engine.flow_surface (Lazy.force engine) id (rect id));
         apply_batch=(fun _ -> ());apply_actions=(fun _ -> ());set_ime_rect=(fun _ -> ());
         focused_text_input=(fun _ -> ());repaint=(fun () -> ());
+        open_graph_link = (fun _ -> failwith "Unexpected graph link");
         toggle_native_performance=(fun () -> failwith "Unexpected performance toggle")} in
       let context=Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
       let caret_env = {env with ui=Lui_window.Ui.create ()} in
@@ -15977,12 +16199,41 @@ let () = with_test_entry (fun () ->
   and previous_dialog_signal = !Properties_dialog.current_sig in
   let map fields = Wire.Map (List.map (fun (key,value) -> Wire.Keyword key,value) fields) in
   let choice = map ["db/id",Wire.Int 202;"block/title",Wire.String "High"] in
-  let property = map ["db/ident",Wire.Keyword "logseq.property/priority";
+  let mapped id title checked = map ["db/id",Wire.Int id;"block/title",Wire.String title;
+    "logseq.property/choice-checkbox-state",Wire.Bool checked] in
+  let low = mapped 203 "Low" false and urgent = mapped 204 "Urgent" true in
+  let property_with choices = map ["db/id",Wire.Int 201;"db/ident",Wire.Keyword "logseq.property/priority";
     "block/title",Wire.String "Priority";"logseq.property/type",Wire.Keyword "default";
-    "property/closed-values",Wire.List [choice]] in
-  Runtime.worker:=Some {Worker_client.invoke_fn=(fun name _ ->
+    "property/closed-values",Wire.List choices] in
+  let property = property_with [choice;low;urgent] in
+  let one_sided = property_with [choice;low] in
+  let scoped = property_with [low;map ["db/id",Wire.Int 204;"block/title",Wire.String "Urgent";
+    "logseq.property/choice-checkbox-state",Wire.Bool true;
+    "logseq.property/choice-classes",Wire.Set [map ["db/id",Wire.Int 301]]]] in
+  let configured = map ["logseq.property/checkbox-display-properties",
+    Wire.Set [map ["db/id",Wire.Int 201]]] in
+  let tag_page = map ["db/id",Wire.Int 301;"logseq.property/checkbox-display-properties",
+    Wire.Set [map ["db/id",Wire.Int 201]]] in
+  let tagged = map ["block/tags",Wire.Set [map ["db/id",Wire.Int 301];configured]] in
+  let excluded = map ["block/tags",Wire.Set [configured;map ["db/id",Wire.Int 302;
+    "logseq.property/choice-exclusions",Wire.Set [map ["db/id",Wire.Int 204]]]]] in
+  let owner = ref Wire.Nil and writes = ref [] in
+  Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
     Js.Promise.resolve (match name with
-      | "thread-api/pull" | "thread-api/entity" -> map ["block/tags",Wire.List []]
+      | "thread-api/pull" | "thread-api/entity" -> !owner
+      | "thread-api/get-property-values" -> Wire.Array [low]
+      | "thread-api/get-latest-journals" -> Wire.Array []
+      | "thread-api/apply-outliner-ops" ->
+          let op = List.nth args 1 in
+          (match op with
+           | Wire.Array [Wire.Array [Wire.Keyword name; Wire.Array [Wire.Uuid "empty-property-owner";
+               Wire.Keyword "logseq.property/checkbox-display-properties";Wire.Int 201]]] ->
+               owner := (match name with
+                 | "delete-property-value" -> Wire.Nil
+                 | "set-block-property" -> configured
+                 | _ -> failwith name)
+           | _ -> writes := op :: !writes);
+          map ["result",Wire.Nil]
       | _ -> failwith ("Unexpected empty-property fixture request: "^name)));
     on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
   Runtime.read_model:=(fun () -> {Model.initial with repo=Some "empty-property-fixture"});
@@ -15992,7 +16243,9 @@ let () = with_test_entry (fun () ->
     Properties_state.view_overlays_state:=previous_overlays;
     Properties_dialog.current:=previous_dialog;Properties_dialog.current_sig:=previous_dialog_signal) (fun () ->
     List.iter (fun scale ->
-      List.iter (fun (table,value,shown,dashed) ->
+      List.iter (fun (prop,table,value,display,expected) ->
+        owner := display;
+        writes := [];
         let surface = A.create ~layout:(module Lui_layout) ~scale_cell:(ref scale)
           ~text:{measure=(fun _ text -> float_of_int (String.length text)*.7.*.scale,20.*.scale);
             text_ops=(fun _ _ _ _ -> []);hit_text=(fun _ _ ~lx:_ ~ly:_ ~lw:_ ~lh:_ -> 0);
@@ -16010,16 +16263,21 @@ let () = with_test_entry (fun () ->
               let inst = Views_state.make ~sched:context.Lui_ui.ui_scheduler
                 ~kind:(Views_state.KTagPage "tag") ~feature:"empty-property" ~owner:Wire.Nil in
               let column : Views_state.column = {c_id="logseq.property/priority";
-                c_name="Priority";c_type="default";c_prop=Some property;
+                c_name="Priority";c_type="default";c_prop=Some prop;
                 c_disable_hide=false;c_many=false} in
               let blk = map ["db/id",Wire.Int 100;"logseq.property/priority",value] in
               let item = Signal.constant context.Lui_ui.ui_scheduler ("empty-property-owner", blk) in
               Views_table.item_cell ~reuse:false ~group_key:None inst item column
-            else Properties_value.view ~hover:None
-              {owner_key="empty-property-panel";navigation_owner=Property_navigation.owner ~scope:"main" ~container:("empty-property-panel");block_uuid="empty-property-owner";
-               block_id=Some 100;refresh=(fun () -> ());is_page=false;class_schema=false}
-              (map ["property",property;"property-id",Wire.Keyword "logseq.property/priority";
-                "value",value]) in
+            else
+              let row = map ["property",prop;"property-id",Wire.Keyword "logseq.property/priority";
+                "value",value] in
+              let cell = Properties_value.view ~hover:None
+                {owner_key="empty-property-panel";navigation_owner=Property_navigation.owner ~scope:"main" ~container:"empty-property-panel";block_uuid="empty-property-owner";
+                 block_id=Some 100;refresh=(fun () -> ());is_page=false;class_schema=false} row in
+              if value <> low || display <> configured then cell
+              else Lui_elements.column [cell;
+                Properties_menu.menu_view ~owner_uuid:"empty-property-owner" ~owner_id:(Some 100)
+                  ~owner_is_tag:false ~owner_title:"" ~refresh:ignore ~close:ignore row] in
             Lui_elements.column ~width:180 [cell; Properties_view.overlays]) in
         Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));
         Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
@@ -16043,6 +16301,35 @@ let () = with_test_entry (fun () ->
           let apply actions = List.iter (function W.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ()) actions;refresh () in
           refresh ();
           let ids () = Lui_store.preorder store in
+          match expected with
+          | `Checkbox (checked,target) ->
+              let box = List.find_opt (fun id -> Lui_store.kind store id="checkbox") (ids ()) in
+              expect "A mapped choice must render as a checkbox on configured or tagged nodes" (Option.is_some box);
+              Option.iter (fun id ->
+                expect "Choice mapping sets the checkbox state" (Lui_store.bool_prop store id "checked"=checked);
+                if table then begin
+                  let cell = List.find (fun node -> Lui_query.data_attr store node "data-table-keyboard-nav"=Some "true") (ids ()) in
+                  ignore (Lui_app.dispatch_event app (NavigationKey (cell," ",false)));
+                  refresh ()
+                end else begin
+                  let r = W.Rects.get (A.rects surface) id in
+                  let x,y = (r.x+.r.w/.2.)/.scale,(r.y+.r.h/.2.)/.scale in
+                  apply (A.handle surface (W.Input.Button_down (x,y,W.Input.Left,1,W.Input.mods_none)));
+                  apply (A.handle surface (W.Input.Button_up (x,y,W.Input.Left,W.Input.mods_none)))
+                end;
+                expect "Toggling writes the opposite choice ID on the node"
+                  (!writes=[Wire.Array [Wire.Array [Wire.Keyword "set-block-property";
+                    Wire.Array [Wire.Uuid "empty-property-owner"; Wire.Keyword "logseq.property/priority";
+                      Wire.Int target]]]])) box;
+              if display = configured then List.iter (fun enabled ->
+                let item = List.find (fun id -> Lui_store.string_prop store id "accessibility-label" =
+                  Some (I18n.t "property/show-as-checkbox-on-node")) (ids ()) in
+                ignore (Lui_app.dispatch_event app (Press item));
+                refresh ();
+                expect "The display menu must update an already mounted choice"
+                  (List.exists (fun id -> Lui_store.kind store id="checkbox") (ids ())=enabled))
+                [false;true]
+          | `Picker (shown,dashed) ->
           let trigger = List.find (fun id -> Lui_store.kind store id="button"
             && Lui_store.string_prop store id "style-class"=Some "pv-closed-value") (ids ()) in
           let text = List.filter_map (fun id ->
@@ -16068,14 +16355,22 @@ let () = with_test_entry (fun () ->
           expect "Escape must close the empty property chooser" (popups ()=[]);
           expect "Escape must return focus to the empty property trigger"
             (W.Ui.focused (A.ui surface)=trigger)))
-        [true,Wire.Nil,"",false;false,Wire.Nil,"",true;
-         true,Wire.Keyword "logseq.property/empty-placeholder","",true;
-         true,map ["db/ident",Wire.Keyword "logseq.property/empty-placeholder";
-           "block/title",Wire.String "Empty"],"",true;
-         true,choice,"High",false]) [1.;2.]);
+        [property,true,Wire.Nil,Wire.Nil,`Picker ("",false);property,false,Wire.Nil,configured,`Picker ("",true);
+         property,true,Wire.Keyword "logseq.property/empty-placeholder",Wire.Nil,`Picker ("",true);
+         property,true,map ["db/ident",Wire.Keyword "logseq.property/empty-placeholder";
+           "block/title",Wire.String "Empty"],Wire.Nil,`Picker ("",true);
+         property,true,choice,configured,`Picker ("High",false);
+         property,false,low,Wire.Nil,`Picker ("Low",false);
+         one_sided,true,low,configured,`Picker ("Low",false);
+         property,true,low,excluded,`Picker ("Low",false);
+         scoped,true,low,configured,`Picker ("Low",false);
+         scoped,true,low,tag_page,`Checkbox (false,204);
+         scoped,true,low,tagged,`Checkbox (false,204);
+         property,false,low,configured,`Checkbox (false,204);
+         property,false,urgent,tagged,`Checkbox (true,203)]) [1.;2.]);
   List.iter prerr_endline (List.rev !failures);
-  check "Native empty property presentation and focus" (!failures=[]);
-  print_endline "native empty property presentation and focus: OK")
+  check "Native choice checkboxes and empty property focus" (!failures=[]);
+  print_endline "native choice checkboxes and empty property focus: OK")
 
 let () =
   let module U = Lui_window.Ui in
@@ -16159,6 +16454,7 @@ let () =
     apply_actions = (fun _ -> ());
     set_ime_rect = (fun _ -> ());
     focused_text_input = (fun _ -> ());
+    open_graph_link = (fun _ -> failwith "Unexpected graph link");
     toggle_native_performance = (fun () -> ());
     repaint = (fun () -> ());
   } in

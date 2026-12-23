@@ -601,8 +601,9 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
           end
   in
   acquire_capture ~scope:ctx.ui_scope record;
+  Ui_components.with_props [Ui_components.Prop.position `fixed; Ui_components.Prop.collision_padding 12.] @@
   (popover ~key:"shortcut-customize" ~target:(Anchor { side = `below; source = Target anchor;
-                                      align = `end_; offset = 0.; align_offset = 0. })
+                                      align = `start; offset = 0.; align_offset = 0. })
     ~width:288 ~min_width:0 ~padding:12 ~corner_radius:8
     ~background:"hsl(var(--background))" ~border_width:1
     ~border_color:"hsl(var(--border))"
@@ -696,7 +697,7 @@ let keymap_row st editing ~key ~anchor (r : Keymap_data.row) =
   let id = command_id r.title in
   let editing_row selected = selected = Some (id, anchor) in
   Ui_components.row_feedback @@
-  list_item ~key ~style_class:"shortcut-row" ~accessibility_identifier:anchor
+  list_item ~key ~style_class:"shortcut-row"
     ~min_height:38 ~padding_vertical:6 ~padding_horizontal:10
     ~on_press:(fun _ -> Runtime.signal_set st
         { (Runtime.signal_get st) with km_recording = false };
@@ -730,7 +731,8 @@ let keymap_row st editing ~key ~anchor (r : Keymap_data.row) =
               Ui_parts.string_prop Lui_protocol.BorderColorValue
                 ~value:(reactive (fun selected ->
                   if editing_row selected then "hsl(var(--primary))" else "transparent") (Signal.value editing))
-              (row ~key:(key ^ "a") ~cross:`center ~main:`center ~gap:12 ~width:160
+              (row ~key:(key ^ "a") ~accessibility_identifier:anchor
+                ~cross:`center ~main:`center ~gap:12 ~width:160
                 ~min_height:26 ~padding_horizontal:6 ~flex_wrap:`wrap ~corner_radius:6
                 ~border_width:1
                 ~background:(if current.unset || Keymap_data.disabled current then "var(--lx-gray-04)"
