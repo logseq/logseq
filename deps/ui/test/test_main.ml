@@ -1830,6 +1830,24 @@ let test_outliner_ops4 () =
          Wire.get m "replace-empty-target?" = Some (Wire.Bool true)
      | _ -> false)
 
+let test_asset_alignment_menu () =
+  check "asset alignment writes the schema keyword value"
+    (match op_name_args (Asset_dom.align_op "u" "center") with
+     | Some ("set-block-property", [ Wire.Uuid "u"
+                                   ; Wire.Keyword "logseq.property.asset/align"
+                                   ; Wire.Keyword "center" ]) ->
+         true
+     | _ -> false);
+  check "asset alignment choices form one single-selection group"
+    (match Asset_dom.alignment_menu_items "u" (Some "center") with
+     | [ Views_popup.MCheckGroup (left_group, _, left_checked, _)
+       ; Views_popup.MCheckGroup (center_group, _, center_checked, _)
+       ; Views_popup.MCheckGroup (right_group, _, right_checked, _)
+       ] ->
+         left_group = center_group && center_group = right_group
+         && not left_checked && center_checked && not right_checked
+     | _ -> false)
+
 let test_outliner_ops5 () =
   (* collect_collapsed walks children for block/collapsed? *)
   let w =
@@ -6620,6 +6638,7 @@ let () =
   test_outliner_ops2 ();
   test_outliner_ops3 ();
   test_outliner_ops4 ();
+  test_asset_alignment_menu ();
   test_outliner_ops5 ();
   test_cmdk_items ();
   test_cmdk_rows ();

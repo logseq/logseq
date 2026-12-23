@@ -420,9 +420,15 @@ let start_drag ~scope ~side ~uuid ~start_x =
           and on_move ev =
             if not !active || not (current ()) then cancel ()
             else begin
+              let centered =
+                match S.find uuid with
+                | Some b -> b.Model.block_asset_align = Some "center"
+                | None -> false
+              in
               let dx =
-                if side = `Left then start_x -. Web_dom.ev_client_x ev
-                else Web_dom.ev_client_x ev -. start_x
+                (if side = `Left then start_x -. Web_dom.ev_client_x ev
+                 else Web_dom.ev_client_x ev -. start_x)
+                *. (if centered then 2. else 1.)
               in
               width := max 60. (start_w +. dx);
               let w = string_of_int (int_of_float !width) ^ "px" in
@@ -459,30 +465,33 @@ let delete_asset uuid =
     (Outliner_ops.apply_and_refresh
        [ Outliner_ops.delete_blocks [ uuid ] ])
 
-let set_align uuid a =
+let align_op uuid alignment =
+  Outliner_ops.set_block_property uuid "logseq.property.asset/align"
+    (W.Keyword alignment)
+
+let set_align uuid alignment =
   ignore
     (Outliner_ops.apply_and_refresh
        ~opts:(Outliner_ops.op_opts "set-block-property")
-       [ Outliner_ops.set_block_property uuid
-           "logseq.property.asset/align" (W.String a) ])
+       [ align_op uuid alignment ])
+
+let alignment_menu_items uuid align_v =
+  let item value checked =
+    Views_popup.MCheckGroup
+      ( "asset-align"
+      , I18n.t ("asset/align-" ^ value)
+      , checked
+      , fun _ -> set_align uuid value )
+  in
+  [ item "left" (align_v = None || align_v = Some "left")
+  ; item "center" (align_v = Some "center")
+  ; item "right" (align_v = Some "right")
+  ]
 
 let menu_items uuid (b : Model.block) : Views_popup.menu_item list =
-  let align_v = b.Model.block_asset_align in
   [ Views_popup.MSub
       ( (I18n.t "asset/align")
-      , [ Views_popup.MCheck
-            ( (I18n.t "asset/align-left")
-            , align_v = None || align_v = Some "left"
-            , fun _ -> set_align uuid "left" )
-        ; Views_popup.MCheck
-            ( (I18n.t "asset/align-center")
-            , align_v = Some "center"
-            , fun _ -> set_align uuid "center" )
-        ; Views_popup.MCheck
-            ( (I18n.t "asset/align-right")
-            , align_v = Some "right"
-            , fun _ -> set_align uuid "right" )
-        ] )
+      , alignment_menu_items uuid b.Model.block_asset_align )
   ; Views_popup.MSep
   ; Views_popup.MItem
       ( (I18n.t "asset/delete")
@@ -670,29 +679,37 @@ let asset_container uuid (b : Model.block) : t =
     let hover value = Runtime.signal_set hovered value in
     let w, h = img_dims b in
     let ready = ready_for uuid ext context in
+    let main =
+      match b.Model.block_asset_align with
+      | Some "center" -> `center
+      | Some "right" -> `end_
+      | _ -> `start
+    in
     (if not (Runtime.signal_get ready) then
        resolve_img uuid file ext ready);
     (* the lightbox press lives on the img branch only — clicks on the
        action bar (sibling, outside the pressable) must not open it *)
     (box ~key:("ac-" ^ uuid) ~style_class:"asset-container"
-       ([ reactive (fun r ->
-             if r then
-               row ~width:w ~height:h
-               [ overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
-                 ~accessibility_identifier:("asset-resize-" ^ uuid)
-                 ~style_class:"ls-resize-image"
-                 ~on_pointer_enter:(fun _ -> hover true)
-                 ~on_pointer_leave:(fun _ -> hover false)
-                 (lightbox_trigger uuid (asset_img uuid b file)
-                  :: if Ui_services.env_publishing () then [] else
-                    let height = max 30 (h * 15 / 100) in
-                    List.map (resize_handle ~scope:context.ui_scope
-                      ~hovered:(Signal.value hovered) ~height uuid)
-                      [`Left; `Right]) ]
-             else box ~key:"acph" ~width:w ~height:h ~corner_radius:4
-                    ~background:Render_inline.image_backdrop [])
-           (Signal.value (ready))
-       ] @ (if Ui_services.env_publishing () then [] else [ action_bar uuid b ]))))
+       [ row ~key:("acw-" ^ uuid) ~main
+           [ column ~key:("aci-" ^ uuid) ~width:w
+               ([ reactive (fun r ->
+                     if r then
+                       row ~width:w ~height:h
+                       [ overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
+                         ~accessibility_identifier:("asset-resize-" ^ uuid)
+                         ~style_class:"ls-resize-image"
+                         ~on_pointer_enter:(fun _ -> hover true)
+                         ~on_pointer_leave:(fun _ -> hover false)
+                         (lightbox_trigger uuid (asset_img uuid b file)
+                          :: if Ui_services.env_publishing () then [] else
+                            let height = max 30 (h * 15 / 100) in
+                            List.map (resize_handle ~scope:context.ui_scope
+                              ~hovered:(Signal.value hovered) ~height uuid)
+                              [`Left; `Right]) ]
+                     else box ~key:"acph" ~width:w ~height:h ~corner_radius:4
+                            ~background:Render_inline.image_backdrop [])
+                   (Signal.value (ready))
+               ] @ (if Ui_services.env_publishing () then [] else [ action_bar uuid b ])) ] ]))
 
 let image_block = asset_container
 

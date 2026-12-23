@@ -27,6 +27,8 @@ val upload_files :
   ?upload:Editor_actions.asset_upload ->
   ?drop_target:string -> Js.Json.t array -> unit
 val external_http_media_url : string -> string option
+val align_op : string -> string -> W.t
+val alignment_menu_items : string -> string option -> Views_popup.menu_item list
 val ready_for : string -> string -> Lui_ui.ui_context -> bool Signal.state
 val asset_container : string -> Model.block -> Lui_elements.t
 val ready_sigs : (string, string * string * bool Signal.state) Hashtbl.t
