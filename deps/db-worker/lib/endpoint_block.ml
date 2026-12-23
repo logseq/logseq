@@ -683,6 +683,7 @@ let opts_of_wire (opts : Wire.t) : gb_opts =
    every block and every row. *)
 let pack_property_areas db requests =
   Outliner_tree.with_property_cache db @@ fun cache ->
+  let now_ms = Time.now () in
   let properties = Hashtbl.create 32 in
   let pack_property property =
     match Wire.get "db/ident" property with
@@ -731,6 +732,15 @@ let pack_property_areas db requests =
           ~keep:(fun key -> Hashtbl.mem positioned_idents (Wire.keyword key))
         |> Wire.as_map
         |> List.filter (fun (key, _) -> key <> Wire.keyword "db/id")
+    in
+    let values =
+      match Ldb.value block "logseq.property/status" with
+      | None -> values
+      | Some _ ->
+          match Endpoint_query.task_spent_time_impl db block.id now_ms with
+          | Wire.Array [_; Wire.Int seconds] as time when seconds > 0 ->
+              (Wire.keyword "block.temp/task-spent-time", time) :: values
+          | _ -> values
     in
     Wire.Map
       ((Wire.keyword "block.temp/positioned-properties", Wire.Map groups)

@@ -1301,9 +1301,9 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
   let right_side =
     [ reactive
         ~equal:(fun (a : Properties_state.area_data) (b : Properties_state.area_data) ->
-          (a.right = []) = (b.right = []))
+          (a.right = []) = (b.right = []) && a.task_time = b.task_time)
         (fun (d : Properties_state.area_data) ->
-          if extras = [] && d.right = [] && right_items = [] then Logseq_el.fragment []
+          if extras = [] && d.right = [] && right_items = [] && d.task_time = None then Logseq_el.fragment []
           else
             row ~key:("br-" ^ key) ~shrink:0.
               ~style_class:"ls-block-right"
@@ -1314,7 +1314,8 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
                  position:relative;\
                  align-self:flex-start" )
                 ]
-              (extras @ (Properties_area.block_right_chips ~scope ~uuid :: right_items)))
+              (Properties_area.task_time_button d @ extras
+               @ (Properties_area.block_right_chips ~scope ~uuid :: right_items)))
         right_data ]
   in
   row ~key:("row-" ^ key)

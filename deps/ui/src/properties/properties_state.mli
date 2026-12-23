@@ -91,8 +91,12 @@ val toggle_hidden :
 val hidden_rows_signal : Lui_ui.ui_context -> int Signal.signal
 val hidden_row_visible : string -> bool
 val toggle_hidden_row : string -> unit
+type status_change =
+  { id : int; title : string; created_at : float; choice : W.t option }
+
 type area_data = {
   left : W.t list;
+  task_time : (int * status_change list) option;
   right : W.t list;
   below : W.t list;
   rows : W.t list;
