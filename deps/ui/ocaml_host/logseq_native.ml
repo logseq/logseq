@@ -2747,6 +2747,7 @@ let () =
   let layout_capture_path = Sys.getenv_opt "LOGSEQ_NATIVE_LAYOUT_CAPTURE" in
   let layout_trace = Option.map open_out_bin (Sys.getenv_opt "LOGSEQ_NATIVE_LAYOUT_TRACE") in
   let layout_moves = ref None and layout_rebuilt = ref false in
+  let rect_edits = Hashtbl.create 32 in
   let layout_engine = ref None in
   let module Timed_layout = struct
     include Lui_layout
@@ -2758,6 +2759,9 @@ let () =
 
     let take_rect_changes t =
       let moved = Lui_layout.take_rect_changes t in
+      (* A second paint can materialize virtual rows before populate_rects.
+         Keep earlier moves for hit testing without replaying them in paint. *)
+      Option.iter (Hashtbl.iter (Hashtbl.replace rect_edits)) !layout_moves;
       layout_moves := Some moved;
       moved
 
@@ -3073,7 +3077,6 @@ let () =
   in
   Lui_host.set_vport host vport_of;
   let lazy_fired : (int, unit) Hashtbl.t = Hashtbl.create 64 in
-  let rect_edits = Hashtbl.create 32 in
   let apply_batch ?event b =
     Host_interaction.note_rect_edits rect_edits store b;
     let applied = match event with
