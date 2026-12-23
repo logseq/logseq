@@ -1644,6 +1644,69 @@ let () =
         [ false; true ])
 
 let () =
+  with_counted_asset_server (fun base stored requests _ ->
+      let repo = "native-e2ee-asset-recovery" in
+      let graph = fresh_uuid () and asset = fresh_uuid () in
+      let name = asset ^ ".png" in
+      let path = "/assets/" ^ graph ^ "/" ^ name in
+      let payload = "\137PNG\r\n\026\n\000\000\000\rIHDR\255" in
+      let checksum = await (Crypto.sha256_hex payload) in
+      let conn = asset_conn ~checksum asset in
+      Sync_download.set_graph_sync_metadata conn graph true;
+      Worker_state.set_datascript_conn repo conn;
+      let previous_config = Worker_state.db_sync_config () in
+      let previous_key = !Sync_deps.ensure_graph_aes_key in
+      let key = Wire.Binary (String.init 32 Char.chr) in
+      Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> Db_worker_effect.pure key);
+      set_sync_config base;
+      set_auth_token ();
+      let scan () =
+        await_network (Sync_assets.download_remote_assets_if_missing repo graph [asset, "png"])
+      in
+      Fun.protect
+        ~finally:(fun () ->
+          Worker_state.drop_datascript_conn repo;
+          Worker_state.set_db_sync_config previous_config;
+          Sync_deps.ensure_graph_aes_key := previous_key)
+        (fun () ->
+           Hashtbl.replace stored path (payload ^ "changed");
+           check "an encrypted graph rejects plaintext with the wrong checksum"
+             (Wire.get "failed" (scan ()) = Some (Wire.Int 1)
+              && not (await (Asset_store.exists ~repo ~name)));
+           let stale = await (Sync_crypt.encrypt_uint8array_impl key (payload ^ "stale")) in
+           Hashtbl.replace stored path (Transit_codec.to_string stale);
+           check "decrypted bytes must still match the current checksum"
+             (Wire.get "failed" (scan ()) = Some (Wire.Int 1)
+              && not (await (Asset_store.exists ~repo ~name)));
+           Hashtbl.replace stored path payload;
+           check "an encrypted graph recovers matching raw PNG bytes"
+             (Wire.get "downloaded" (scan ()) = Some (Wire.Int 1)
+              && await (Asset_store.read_bytes ~repo ~name) = payload);
+           let gets = request_count requests "GET" path in
+           check "a later scan skips the recovered asset without another GET"
+             (Wire.get "skipped-existing" (scan ()) = Some (Wire.Int 1)
+              && request_count requests "GET" path = gets);
+           await_network (Sync_assets.upload_remote_asset repo (Some graph) asset
+                            (Some "png") (Some checksum));
+           let uploaded = Transit_codec.of_string (Hashtbl.find stored path) in
+           check "a recovered attachment is encrypted on upload"
+             (await (Sync_crypt.decrypt_uint8array_impl key uploaded) = payload);
+           let json = {|["~binary file"]|} in
+           let id = fresh_uuid () in
+           let json_name = id ^ ".json" in
+           let digest = await (Crypto.sha256_hex json) in
+           ignore (Datascript.transact_conn conn
+             [ Add (Temp_id "json", "block/uuid", Uuid id)
+             ; Add (Temp_id "json", "logseq.property.asset/type", String "json")
+             ; Add (Temp_id "json", "logseq.property.asset/checksum", String digest) ]);
+           Hashtbl.replace stored ("/assets/" ^ graph ^ "/" ^ json_name) json;
+           let result = await_network
+             (Sync_assets.download_remote_assets_if_missing repo graph [id, "json"]) in
+           check "matching JSON with a Transit-like prefix remains a raw file"
+             (Wire.get "downloaded" result = Some (Wire.Int 1)
+              && await (Asset_store.read_bytes ~repo ~name:json_name) = json)))
+
+let () =
   let repo = "native-asset-changed-before-read" in
   let asset_id = fresh_uuid () in
   let graph_id = "graph" in
