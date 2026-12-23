@@ -3729,6 +3729,10 @@ let () =
         handle_pointer x y input
       | Input.Wheel _ | Input.Wheel_mods _ ->
         Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
+      | Input.Key_down (key, mods, _) when Native_window.modified_tab_chord key mods ->
+        (* The shared keydown has first refusal. A modified Tab chord is not
+           focus traversal even when no application binding claims it. *)
+        []
       | Input.Key_down (key, _, true) when Hashtbl.mem overlay_key_releases key ->
         on_component_input ();
         []
@@ -4911,6 +4915,7 @@ let () =
     else if cmdk_activation key || sidebar_search_keydown key mods
             || focused_editor_escape key mods || search_field_key key
             || handbook_escape key || move_block_key key mods then true
+    else if Native_window.modified_tab_chord key mods then true
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false

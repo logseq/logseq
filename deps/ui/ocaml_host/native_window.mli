@@ -52,6 +52,7 @@ module Input = Lui_window.Input
 type input_state = { mutable keymod : int; mac : bool; }
 val input_state : keymod:int -> mac:bool -> input_state
 val input_of_event : input_state -> Sdl.Event.t -> Input.t option
+val modified_tab_chord : Input.key -> Input.mods -> bool
 external software_dispose : int -> unit = "logseq_native_software_dispose"
 val mods_of_keymod : int -> Input.mods
 external set_drag_regions : int -> float array -> unit = "logseq_native_drag_regions"

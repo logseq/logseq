@@ -133,6 +133,11 @@ let shortcut_scancode ~mac ~scancode ~keycode ~modified_keycode ~keymod =
     layout_scancode ~scancode ~keycode
   else scancode
 
+(* Native focus traversal owns only plain Tab and Shift+Tab. Modifier
+   chords such as Ctrl+Tab belong to the application shortcut table. *)
+let modified_tab_chord key (mods : Input.mods) =
+  key = Input.Tab && (mods.Input.ctrl || mods.Input.meta || mods.Input.alt)
+
 type input_state = { mutable keymod : int; mac : bool }
 let input_state ~keymod ~mac = {keymod; mac}
 let current_modifiers state = mods_of_keymod state.keymod

@@ -911,6 +911,21 @@ let () =
       (layout_key (S.Kmod.ctrl lor S.Kmod.alt) (S.Scancode.a + 13) 'b' '#'
        = S.Scancode.a + 1);
     expect "Typing lost its physical key" (layout_key 0 w 'z' 'z' = w);
+    let ctrl_tab =
+      let payload = S.Event.{scancode=43; keycode=9; modified_keycode=9;
+                             keymod=S.Kmod.lctrl; repeat=false} in
+      Native_window.input_of_event state (event (S.Event.Key_down payload))
+    in
+    expect "Ctrl+Tab is an application shortcut chord"
+      (match ctrl_tab with
+       | Some (I.Key_down (I.Tab, m, false)) ->
+           m.I.ctrl && Native_window.modified_tab_chord I.Tab m
+       | _ -> false);
+    expect "Shift+Tab remains focus traversal"
+      (not (Native_window.modified_tab_chord I.Tab
+              { I.mods_none with shift = true }));
+    expect "Plain Tab remains focus traversal"
+      (not (Native_window.modified_tab_chord I.Tab I.mods_none));
     expect "SDL3 pointer coordinates lost their fractional precision"
       (match mouse state ~down:true with
        | Some (I.Button_down (x,y,_,_,_)) -> x = 216.25 && y = 342.5
