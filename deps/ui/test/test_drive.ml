@@ -394,6 +394,29 @@ let test_block_edit () =
          (subtree_contains b1 (fun n -> has_tok n "block-content-wrapper"))
    | None -> check "row b1" false)
 
+let test_workspace_page_title () =
+  let module L = Layout_model in
+  let layout = (Layout_state.get ()).layout in
+  let saved = Runtime.signal_get layout and model = !drive_model in
+  let uuid = "ab000000-0000-4000-8000-000000000005" in
+  let title = "Current workspace page" in
+  let current = { (page []) with page_uuid = Some uuid; page_title = title } in
+  Fun.protect ~finally:(fun () ->
+    drive_model := model;
+    Runtime.signal_set layout saved;
+    flush ()) (fun () ->
+    drive_model := { model with route_page = Some current; route = Model.Page uuid };
+    Runtime.signal_set layout (L.of_page (L.Page uuid));
+    flush ();
+    check "UUID tab has its loaded title before any worker response"
+      (List.exists (fun n -> Option.is_some (attr_val n "data-workspace-id"))
+         (find_attr "data-tooltip" title));
+    Runtime.signal_set layout (L.of_page (L.Page "Another page"));
+    flush ();
+    check "A different workspace keeps its own title"
+      (List.exists (fun n -> Option.is_some (attr_val n "data-workspace-id"))
+         (find_attr "data-tooltip" "Another page")))
+
 (* ---------------- cmdk ---------------- *)
 
 let cmdk_items () = find_attr "data-cmdk-item" "true"
@@ -3549,6 +3572,7 @@ let run ~finish =
   Web_dom.el_append_child popup target;
   Shared_ui_regression_test.popup_press
     (Ui_dom_web.ev_of (Js.Json.object_ (Js.Dict.fromList [ "target", target ])));
+  test_workspace_page_title ();
   test_cmdk ();
   test_key_leaks ();
   test_selection_bar_arrows ();

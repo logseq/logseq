@@ -1339,8 +1339,11 @@ let () =
     Asset_store.install_image_variant_encoder Host_image.publish_variant_with_width;
   if Host_platform.platform_code = 4 then
     Asset_dom.install_upload_file_opener Host_requests.open_linux_picked_file;
-  (* Keep desktop heap slack small while collecting incrementally. *)
-  Gc.set { (Gc.get ()) with space_overhead = 20 };
+  (* Synchronous page mounts allocate short-lived layout and paint data.
+     Give them room to die before the next minor collection. *)
+  let gc = Gc.get () in
+  Gc.set { gc with space_overhead = 20;
+                   minor_heap_size = max gc.minor_heap_size (1024 * 1024) };
   let allocation_profile = ref None in
   let allocation_done = ref false in
   let allocation_census = ref None in

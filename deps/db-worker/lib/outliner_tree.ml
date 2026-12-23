@@ -21,11 +21,15 @@ let pulled_uuid (p : pulled_entity) : string =
   | Some (Pulled_scalar (Uuid u)) | Some (Pulled_scalar (String u)) -> u
   | _ -> ""
 
-let compare_pulled_order =
-  Ldb.compare_block_order ~order_of:pulled_order ~uuid_of:pulled_uuid
-
-let drop_key (k : string) (pairs : (Wire.t * Wire.t) list) =
-  List.filter (fun (key, _) -> key <> Wire.keyword k) pairs
+(* Read each order key once, even on a page with thousands of siblings. *)
+let sort_children = function
+  | ([] | [_]) as children -> children
+  | children ->
+      let compare = Ldb.compare_block_order ~order_of:fst
+          ~uuid_of:(fun (_, block) -> pulled_uuid block) in
+      List.map (fun block -> pulled_order block, block) children
+      |> List.stable_sort compare
+      |> List.map snd
 
 let assoc_wire k v pairs = (Wire.keyword k, v) :: pairs
 
@@ -82,8 +86,13 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summar
         Hashtbl.add authors id author;
         author
   in
-  let drop_tx_id pairs =
-    if keep_block_tx_id then pairs else drop_key "block/tx-id" pairs
+  (* Child maps get their canonical parent below. Do not serialize the
+     wildcard pull's parent a second time. Keep the root's own parent. *)
+  let block_fields ~root pairs =
+    List.filter (function
+      | Wire.Keyword "block/tx-id", _ -> keep_block_tx_id
+      | Wire.Keyword "block/parent", _ -> root
+      | _ -> true) pairs
   in
   (* the [*] pull emits :block/tags/:block/refs entries as bare {db/id}
      stubs; the UI reads tag ident/title/icon off the entity reactively in
@@ -141,7 +150,7 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summar
     blocks;
   let sorted_children parent =
     match Hashtbl.find_opt parent_children parent with
-    | Some cs -> List.stable_sort compare_pulled_order cs
+    | Some cs -> sort_children cs
     | None -> []
   in
   let rec block_wire (m : pulled_entity) (parent : entity_id) (level : int)
@@ -149,7 +158,7 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summar
     let children = children_of m.pulled_id (level + 1) in
     let pairs =
       match Ds_wire.transit_of_pulled m with
-      | Wire.Map pairs -> drop_tx_id pairs
+      | Wire.Map pairs -> block_fields ~root:false pairs
       | _ -> []
     in
     Wire.Map
@@ -169,7 +178,7 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summar
     | Some root_p ->
         let pairs =
           match Ds_wire.transit_of_pulled root_p with
-          | Wire.Map pairs -> drop_tx_id pairs
+          | Wire.Map pairs -> block_fields ~root:true pairs
           | _ -> []
         in
         [ Wire.Map
@@ -199,7 +208,7 @@ let is_property_key (k : Wire.t) : bool =
    without confusing the label with reference delimiters. *)
 let expand_page_refs ~summarize (db : db) (ws : Wire.t list) : Wire.t list =
   let convert (id : entity_id) (title : string) =
-    if not (Regexp.test Db_content.id_ref_re title) then title
+    if not (String.contains title '[' && Regexp.test Db_content.id_ref_re title) then title
     else
       match Ldb.ent_of_id db id with
       | None -> title

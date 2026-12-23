@@ -1680,9 +1680,8 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
         Lui_elements.row ~width:(max 32 width) ~height:(max 32 height)
           ~background:Render_inline.image_backdrop ~corner_radius:4
           ~main:`center ~cross:`center
-          [ Ui_components.with_props [Ui_components.Prop.accessibility_label missing]
-              (Lui_elements.icon ~name:(`app "photo") ~point_size:16
-                 ~foreground:"var(--ls-secondary-text-color)" ~tooltip:missing []) ]
+          [ Lui_elements.icon ~name:(`app "photo") ~point_size:16
+              ~foreground:"var(--ls-secondary-text-color)" ~tooltip:missing [] ]
     | Some (width, height) ->
         (* A wrapped filename can be taller than the reserved media slot. *)
         Lui_elements.column ~width ~min_height:height [Lui_elements.text ~value:missing []]
