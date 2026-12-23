@@ -13,8 +13,9 @@ val asset_path :
   uuid:string -> ext:string -> external_url:string option -> string
 val open_pdf_file : uuid:string -> ext:string -> b:Model.block -> unit
 val open_inline_pdf : src:string -> unit
-val set_open_pdf_file_in_new_window_hook :
-  (uuid:string -> ext:string -> b:Model.block -> unit) -> unit
+val request_popout :
+  uuid:string -> ?dbid:int -> ?page:int -> ?highlight:string ->
+  ?external_url:string -> ?path:string -> unit -> unit
 val open_pdf_file_in_new_window :
   uuid:string -> ext:string -> b:Model.block -> unit
 val area_highlight : Model.hl -> bool
@@ -49,7 +50,9 @@ val goto_block_ref_for :
   write_context -> Model.pdf_asset -> Model.hl -> unit Js.Promise.t
 val goto_block_ref : Model.hl -> unit
 val goto_annotations_page : ?id:string -> Model.pdf_asset -> unit
+val open_annotation : new_window:bool -> Model.block -> unit
 val open_block_ref : Model.block -> unit
+val open_block_ref_in_new_window : (Model.block -> unit) option
 val goto_asset_block : string -> unit
 val save_area_png : context:write_context -> Bytes.t -> int Js.Promise.t
 val hl_image_path : int64 -> string option Js.Promise.t

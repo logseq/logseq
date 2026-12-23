@@ -647,7 +647,7 @@ let push_page_route target =
 (* cljs db-based-open-block-ref!: a page-ref to a Pdf-annotation opens
    the PDF viewer at that highlight instead of zooming the annotation
    block page. *)
-let try_open_pdf_annotation target : bool Js.Promise.t =
+let try_open_pdf_annotation ?(open_pdf = Pdf_assets.open_block_ref) target : bool Js.Promise.t =
   if not (Wire.is_uuid_string target) then Js.Promise.resolve false
   else
     let* w =
@@ -668,7 +668,7 @@ let try_open_pdf_annotation target : bool Js.Promise.t =
     if
       is_annot && b.block_asset_ref <> None && b.block_hl <> None
     then (
-      Pdf_assets.open_block_ref b;
+      open_pdf b;
       Js.Promise.resolve true)
     else Js.Promise.resolve false
 
@@ -1641,7 +1641,13 @@ let on_doc_click st ev =
   else match page_ref_target ev with
   | Some el ->
       prevent_default ev;
-      Option.iter (activate_page_ref st ev) (page_ref_destination el)
+      Option.iter (fun target ->
+        match Pdf_assets.open_block_ref_in_new_window with
+        | Some open_pdf when (ev.ctrl || (Ui_services.env_is_mac () && ev.meta))
+                             && el.Ui_services.attr "data-pdf-annotation" = Some "true" ->
+            Page_ops.cancel_title_navigation ();
+            ignore (try_open_pdf_annotation ~open_pdf target)
+        | _ -> activate_page_ref st ev target) (page_ref_destination el)
   | None ->
       (* cljs left_sidebar.cljs: below the sm breakpoint a tap on a
          navigation target inside the open sidebar closes it *)

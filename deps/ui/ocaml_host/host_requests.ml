@@ -2316,6 +2316,7 @@ let handle ?(keyboard_focus = false) (envelope : string) =
                     ["--initial-hash"; hash; "--pdf-open"; uuid]
                     @ optional "--pdf-dbid" (jstr_opt "dbid" j)
                     @ optional "--pdf-page" (jstr_opt "page" j)
+                    @ optional "--pdf-highlight" (jstr_opt "highlight" j)
                     @ optional "--pdf-external-url" (jstr_opt "external_url" j)
                     @ optional "--pdf-path" (jstr_opt "path" j)
                   in
