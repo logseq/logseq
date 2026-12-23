@@ -2511,7 +2511,7 @@ and try_inline ~find ~refs ~self ~table ~query_function s i =
   | '#' -> try_hash ~refs ~self ~table s i
   | '!' -> try_image s i
   | 'h' -> try_url s i
-  | 'l' when Str_util.starts_at s i "logseq://graph/" -> try_block_url s i
+  | 'l' when not table && Str_util.starts_at s i "logseq://graph/" -> try_block_url s i
   | _ -> None
 
 (* [[page]] / [label]([[page]]) / [label](url) *)

@@ -677,6 +677,11 @@ let check_pasted_block_url () =
            && Lui_store.string_prop store id "text" = Some url
            && Lui_query.data_attr store id "data-ref" = Some uuid)
            (Lui_store.preorder store)));
+    with_read_title ("[" ^ url ^ "](https://example.org)") (fun store _ _ _ ->
+      check "A block URL used as a Markdown label keeps the outer destination"
+        (List.filter_map (fun id ->
+          if Lui_store.kind store id = "link" then Lui_store.string_prop store id "url"
+          else None) (Lui_store.preorder store) = ["https://example.org"]));
     let other = "logseq://graph/Other?block-id=" ^ uuid in
     with_read_title ("See " ^ other ^ ".") (fun store _ _ _ ->
       check "An inline URL to another graph keeps its destination without trailing punctuation"
