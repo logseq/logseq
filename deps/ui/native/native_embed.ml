@@ -1128,7 +1128,7 @@ let document_event name payload =
 
 let json_number value = Yojson.Safe.to_string ~std:true (`Float value)
 
-let keyboard_event node payload values =
+let keyboard_event ~editor_conduit node payload values =
   with_ordered_input_entry (fun () ->
     (* Document and conduit dispatch form one input transaction. Async
        completions must not remount the target between those phases. *)
@@ -1136,7 +1136,7 @@ let keyboard_event node payload values =
     let prevented = !Platform.default_prevented in
     Option.iter (fun app ->
       (match Lui_runtime.extension_identifier (Lui_app.runtime app) node with
-       | Some "logseq-editor" when not prevented ->
+       | Some "logseq-editor" when not prevented && editor_conduit ->
          ignore (Lui_app.dispatch_event app
            (Lui_protocol.ExtensionEvent (node,"logseq-editor","key",
              decode_extension_values values)))

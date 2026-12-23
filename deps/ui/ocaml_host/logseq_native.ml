@@ -5095,8 +5095,13 @@ let () =
           ; ",\"meta\":"; jbool (mods.Input.meta)
           ; ",\"ctrl\":"; jbool editor_ctrl
           ; ",\"repeat\":"; jbool repeat; "}" ] in
+        (* A modified Tab chord is owned by application shortcuts. If no
+           document binding claims it, it must not fall through to the
+           editor's plain Tab indent/outdent keymap. *)
+        let editor_conduit = not (Native_window.modified_tab_chord key mods) in
         let prevented, patches =
-          Native_embed.keyboard_event target (dom_payload target fields) values in
+          Native_embed.keyboard_event ~editor_conduit target
+            (dom_payload target fields) values in
         apply_patches patches;
         (* Page the editor's own pane without moving its caret. *)
         (match Host_interaction.navigation_step key mods with

@@ -7142,7 +7142,7 @@ let () =
     app) in
   let editor_id () = List.find (fun id -> Lui_store.kind store id = "extension:logseq-editor")
     (Lui_store.preorder store) in
-  let key id = Native_embed.keyboard_event id
+  let key id = Native_embed.keyboard_event ~editor_conduit:true id
       (Printf.sprintf "{\"nodeId\":%d,\"key\":\"Enter\"}" id)
       "{\"key\":\"Enter\"}" in
   Fun.protect ~finally:(fun () ->
@@ -7182,6 +7182,15 @@ let () =
       ignore (key next);
       check "A document-owned key was also delivered to a disposed editor" (!received=3);
       let next = editor_id () in
+      let document_seen = ref 0 in
+      Hashtbl.replace Platform.capture_listeners "keydown" [fun _ -> incr document_seen];
+      let editor_before = !received in
+      let prevented, _ = Native_embed.keyboard_event ~editor_conduit:false next
+        (Printf.sprintf "{\"nodeId\":%d,\"key\":\"Tab\",\"ctrl\":true}" next)
+        "{\"key\":\"Tab\",\"ctrl\":true}" in
+      check "Shortcut-only Tab missed the document keydown" (!document_seen=1);
+      check "Shortcut-only Tab reached the editor conduit" (!received=editor_before);
+      check "Shortcut-only Tab falsely looked document-owned" (not prevented);
       List.iter (fun consumed -> List.iter (fun (name, expected_source, expected_caret) ->
         current_model := Edit_model.select (Edit_model.create "abcdef") ~anchor:3 ~focus:3;
         let before = !received in
@@ -7189,7 +7198,7 @@ let () =
           (if consumed then [fun _ ->
             apply_input (Edit_input.Key (Edit_model.key_ev name, false));
             Platform.request_prevent ()] else []);
-        let prevented, _ = Native_embed.keyboard_event next
+        let prevented, _ = Native_embed.keyboard_event ~editor_conduit:true next
           (Printf.sprintf "{\"nodeId\":%d,\"key\":\"%s\"}" next name)
           (Printf.sprintf "{\"key\":\"%s\"}" name) in
         check "The keyboard transaction must return document cancellation"
