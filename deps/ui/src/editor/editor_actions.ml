@@ -4040,19 +4040,24 @@ let toggle_children_collapse () =
 (* cljs editor/toggle-open-blocks: any collapsed block -> expand all,
    else collapse all collapsible blocks *)
 let toggle_open_blocks () =
+  let scope = match Runtime.route () with
+    | Model.Block_zoom uuid -> "zoom-" ^ uuid
+    | _ -> "main"
+  in
+  let folded = S.effective_collapsed ~scope in
   let expandable = List.filter S.can_fold_block (S.flat_all ()) in
-  let collapse = not (List.exists S.effective_collapsed expandable) in
+  let collapse = not (List.exists folded expandable) in
   let pairs =
     List.filter_map (fun (block : Model.block) ->
         match block.block_uuid with
-        | Some uuid when S.effective_collapsed block <> collapse -> Some (uuid, collapse)
+        | Some uuid when folded block <> collapse -> Some (uuid, collapse)
         | _ -> None)
       expandable
   in
   if pairs <> [] then begin
     S.set (fun st ->
         List.fold_left (fun st (uuid, value) ->
-            S.collapsed_ui_transform ~scope:"main" uuid value st)
+            S.collapsed_ui_transform ~scope uuid value st)
           st pairs);
     if not (Ui_services.env_publishing ()) then
       ignore (Ops.apply [ Ops.collapse_expand pairs ])
