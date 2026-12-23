@@ -418,7 +418,8 @@ let restore_cm_focus () =
     match !active with
     | Some t -> (
         match (get t).cm with
-        | Some cm when cm.block_id <> "" -> Some (cm.scope, cm.block_id)
+        | Some cm when cm.block_id <> "" && cm.tag = None ->
+            Some (cm.scope, cm.block_id)
         | _ -> None)
     | None -> None
   in
