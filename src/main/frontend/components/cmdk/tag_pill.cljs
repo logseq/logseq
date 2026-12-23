@@ -1157,12 +1157,25 @@
         {:anchor [x (- (.-top r) pill-ring) 1 (+ (.-height r) (* 2 pill-ring))]
          :width (when narrow? (- (.-width box) (* 2 picker-inset)))}))))
 
+(defn- mark-placed!
+  "Marks the Omnibox while the popover is on screen, which cmdk.css dims it
+   behind by: from Radix placing it, in the commit that drops the
+   `animation: none` it holds inline until then (so its fade-in and the dim
+   start together), to the commit that takes it out. A mark, not a
+   `body:has()` on the popover's inline style: that made every inline-style
+   write on the page restyle the whole document."
+  [ctx placed?]
+  (some-> (input-el ctx)
+          (.closest ".cp__cmdk")
+          (.toggleAttribute "data-cmdk-tag-picker-placed" placed?)))
+
 (defn- content-props
   [ctx width]
   {:data-cmdk-tag-picker true
    ;; the listbox inside speaks for it; focus stays in the input
    :role "presentation"
    :style (when width {:width width})
+   :onPlaced #(mark-placed! ctx true)
    :onOpenAutoFocus #(.preventDefault %)
    :onCloseAutoFocus #(.preventDefault %)
    ;; Esc keeps the token as text, and turns down its Convert row
@@ -1347,8 +1360,11 @@
      (fn []
        ;; a copy still fading out where it was goes as this comes in
        (drop-exiting! ctx)
+       ;; unmarked last, as React takes the popover out right after this
+       ;; (its copy's fade-out starts with the list still dimmed)
        #(do (reset! (:*recede ctx) false)
-            (fade-out-exit! ctx)))
+            (fade-out-exit! ctx)
+            (mark-placed! ctx false)))
      [])
     [:<>
      [:div {:role "listbox"

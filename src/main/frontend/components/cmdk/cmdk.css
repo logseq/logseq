@@ -220,10 +220,11 @@
    .animate-in: 150ms, the default easing, ease), back with its copy's
    fade-out (below: 100ms ease-out). The Omnibox marks what recedes
    (.is-behind-tag-picker); it recedes only while the popover is on
-   screen: placed (Radix holds `animation: none` inline on it until then,
-   so its fade-in starts as that goes) and not yet removed (its copy, which
-   fades out where it was, is not the picker). Only the look changes: rows
-   and buttons still take the pointer, keys go where they went. */
+   screen, which the Omnibox marks too (data-cmdk-tag-picker-placed,
+   tag_pill.cljs): placed (Radix holds `animation: none` inline on it until
+   then, so its fade-in starts as that goes) and not yet removed (its copy,
+   which fades out where it was, is not the picker). Only the look changes:
+   rows and buttons still take the pointer, keys go where they went. */
 .cmdk-results-list > *,
 .cmdk-results-list > * > .search-results,
 .cmdk-results-list > * > :not(.search-results) > *,
@@ -232,23 +233,23 @@
     filter theme('transitionDuration.100') theme('transitionTimingFunction.out');
 }
 
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker > *,
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker > * > .search-results,
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker > * > :not(.search-results) > *,
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-behind-tag-picker > * {
+.cp__cmdk[data-cmdk-tag-picker-placed] .cmdk-results-list.is-behind-tag-picker > *,
+.cp__cmdk[data-cmdk-tag-picker-placed] .cmdk-results-list.is-behind-tag-picker > * > .search-results,
+.cp__cmdk[data-cmdk-tag-picker-placed] .cmdk-results-list.is-behind-tag-picker > * > :not(.search-results) > *,
+.cp__cmdk[data-cmdk-tag-picker-placed] .hints.is-behind-tag-picker > * {
   transition: opacity theme('animationDuration.DEFAULT') ease, filter theme('animationDuration.DEFAULT') ease;
 }
 
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker > *,
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-behind-tag-picker > * {
+.cp__cmdk[data-cmdk-tag-picker-placed] .cmdk-results-list.is-behind-tag-picker > *,
+.cp__cmdk[data-cmdk-tag-picker-placed] .hints.is-behind-tag-picker > * {
   opacity: 0.45;
 }
 
 /* The rows and the headers' contents go grey, not the headers' own fill:
    on a tinted theme (the teal dark one) a greyed fill would stand out. */
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker > * > .search-results,
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker > * > :not(.search-results) > *,
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-behind-tag-picker > * {
+.cp__cmdk[data-cmdk-tag-picker-placed] .cmdk-results-list.is-behind-tag-picker > * > .search-results,
+.cp__cmdk[data-cmdk-tag-picker-placed] .cmdk-results-list.is-behind-tag-picker > * > :not(.search-results) > *,
+.cp__cmdk[data-cmdk-tag-picker-placed] .hints.is-behind-tag-picker > * {
   filter: grayscale(1);
 }
 
@@ -259,18 +260,18 @@ body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-
     color theme('transitionDuration.100') theme('transitionTimingFunction.out');
 }
 
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker .list-item-icon--create {
+.cp__cmdk[data-cmdk-tag-picker-placed] .cmdk-results-list.is-behind-tag-picker .list-item-icon--create {
   background-color: var(--lx-gray-05, var(--rx-gray-05-alpha));
   border-color: transparent;
 }
 
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker .list-item-icon--create,
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker .list-item-icon--create .ui__icon {
+.cp__cmdk[data-cmdk-tag-picker-placed] .cmdk-results-list.is-behind-tag-picker .list-item-icon--create,
+.cp__cmdk[data-cmdk-tag-picker-placed] .cmdk-results-list.is-behind-tag-picker .list-item-icon--create .ui__icon {
   transition: background-color theme('animationDuration.DEFAULT') ease, border-color theme('animationDuration.DEFAULT') ease,
     color theme('animationDuration.DEFAULT') ease;
 }
 
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker .list-item-icon--create .ui__icon {
+.cp__cmdk[data-cmdk-tag-picker-placed] .cmdk-results-list.is-behind-tag-picker .list-item-icon--create .ui__icon {
   color: var(--lx-gray-12, var(--rx-gray-12));
 }
 
@@ -279,7 +280,7 @@ body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.i
     visibility theme('transitionDuration.100');
 }
 
-body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-behind-tag-picker .hint-button.is-primary {
+.cp__cmdk[data-cmdk-tag-picker-placed] .hints.is-behind-tag-picker .hint-button.is-primary {
   opacity: 0;
   visibility: hidden;
   transition: opacity theme('animationDuration.DEFAULT') ease, visibility theme('animationDuration.DEFAULT');
