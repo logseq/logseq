@@ -640,7 +640,8 @@ let value_items ?closed_values ~on_pick prop wire_values =
         let title = D.ref_title c in
         match D.entity_id_of c with
         | Some id when String.trim title <> "" ->
-            Some (Sel.item ~key:("entity-" ^ string_of_int id) title (fun () -> on_pick id))
+            Some (Sel.item ~key:("entity-" ^ string_of_int id)
+                    ?icon:(V.closed_value_icon_id c) title (fun () -> on_pick id))
         | _ -> None)
       closed
   else
