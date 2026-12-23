@@ -5364,6 +5364,26 @@ let test_template_does_not_save_search_title (h : host) =
     { kind = Template_search; anchor = None; previous_results = None
     ; flip = None; flipx = None; query = "Audit Template"; tpos = 0; tlen = 14
     ; items = []; chosen = 0; auuid = "b1"; editor = None; title_editor = None; replaced_source = None } in
+  let popup = Option.get !Popups_state.active in
+  let worker = Option.get !Runtime.worker in
+  let row i title = W.Map [W.Keyword "block/uuid", W.Uuid (string_of_int i);
+                           W.Keyword "block/title", W.String title] in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/pull", [_; _; W.Keyword "logseq.class/Template"] ->
+        Js.Promise.resolve (W.Map [W.Keyword "db/id", W.Int 42])
+    | "thread-api/get-class-objects", [_; W.Int 42] ->
+        Js.Promise.resolve (W.Array (List.init 100 (fun i -> row i "A daily audit template")
+                                     @ [row 100 "Audit Template"]))
+    | _ -> worker.invoke_fn name args)};
+  popup.templates := ["old", "Audit Template"];
+  Popups_state.open_ac ~auuid:"b1" ~tpos:0 ~query:ac.query popup Template_search;
+  let* () = h.wait_ms 20 in
+  check "Template picker replaces stale choices and ranks matches before limiting"
+    (match (Popups_state.get popup).ac with
+     | Some {items = {ai_act = Template_apply "100"; _} :: rest; _} -> List.length rest = 99
+     | _ -> false);
+  Runtime.worker := Some worker;
   Popups_state.apply_template (Option.get !Popups_state.active) ac "template";
   let* () = h.wait_ms 20 in
   check "Template search text is not persisted as a content block"
@@ -5386,7 +5406,10 @@ let test_template_does_not_save_search_title (h : host) =
           if template_op && outcome="rejected" then h.reject_promise "template rejected"
           else
             let* response = worker.invoke_fn name args in
-            if template_op && (outcome="inserted" || outcome="typed") then begin
+            if template_op && (outcome="empty" || outcome="stale") then begin
+              if outcome="stale" then A.sync_buffer "b1" "new input";
+              Js.Promise.resolve (W.Map [W.Keyword "result", W.Nil])
+            end else if template_op && (outcome="inserted" || outcome="typed") then begin
               Runtime.current_page := Option.map (fun p -> {p with Model.page_blocks =
                 [Test_check.block "b1" "T83 Template inserted child"]}) !Runtime.current_page;
               h.sync_page ();
@@ -5394,15 +5417,24 @@ let test_template_does_not_save_search_title (h : host) =
               Js.Promise.resolve (W.Map [W.Keyword "result", W.Map
                 [W.Keyword "blocks", W.Array [W.Map [W.Keyword "block/uuid",W.Uuid "b1"]]]])
             end else Js.Promise.resolve response) };
+        let hint_ids () =
+          List.filter_map (fun toast ->
+            if toast.Model.toast_text = I18n.t "editor/template-empty-hint"
+            then Some toast.Model.toast_id else None) (h.snapshot ()).Model.toasts in
+        let before = hint_ids () in
         let ac = {ac with tlen=1; query=""} in
         Popups_state.apply_template (Option.get !Popups_state.active) ac "template";
         let* () = h.wait_ms 30 in
+        let hints = List.filter (fun id -> not (List.mem id before)) (hint_ids ()) in
+        check ("Template hint only for a current empty result: " ^ outcome)
+          (List.length hints = (if outcome="empty" then 1 else 0));
+        List.iter Toast.dismiss hints;
         if outcome="inserted" then begin
           check "Template replacement refreshes the reused target editor"
             (A.live_buffer "b1"="T83 Template inserted child"
              && (editing_now ()).S.base="T83 Template inserted child");
           A.save_if_dirty "b1"
-        end else if outcome="typed" then
+        end else if outcome="typed" || outcome="stale" then
           check "Template completion preserves newer editor input"
             (A.live_buffer "b1"="new input")
         else
@@ -5417,7 +5449,7 @@ let test_template_does_not_save_search_title (h : host) =
         Runtime.worker := Some worker;
         run rest
   in
-  run ["","inserted"; "/","inserted"; "/","typed"; "/","empty"; "/","rejected"]
+  run ["","inserted"; "/","inserted"; "/","typed"; "/","empty"; "/","stale"; "/","rejected"]
 
 let test_slash_cancellation_titles (h : host) =
   let rec next = function

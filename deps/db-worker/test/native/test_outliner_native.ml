@@ -1351,6 +1351,10 @@ let test_apply_tagged_template_to_blank_target () =
         { page = {default_page with pg_title = Some "Template target"};
           blocks = [{default_block with b_title = Some ""; b_uuid = Some target_uuid}] } ] () in
   let template = find_block conn "T83 Useful Template" in
+  let child = find_block conn "T83 Template inserted child" in
+  let assignment = "logseq.property/template-applied-to" in
+  let task = ident_ent_exn (db_of conn) "logseq.class/Task" in
+  ignore (Datascript.transact_conn conn [Add (Entity_id child.id, assignment, Ref task.id)]);
   let apply template_uuid = ignore (Outliner_op.apply_ops conn
     (Wire.List [Wire.List [Wire.Keyword "save-block"; Wire.List
        [Wire.Map [Wire.Keyword "block/uuid",Wire.Uuid target_uuid;
@@ -1367,6 +1371,9 @@ let test_apply_tagged_template_to_blank_target () =
     (Ldb.parent_children target = []);
   check "applying a tagged template records the source template"
     (Option.map (fun (e : entity) -> e.id) (Ldb.ref_ent target "logseq.property/used-template") = Some template.id);
+  check "manual insertion keeps automatic assignments only on the source"
+    (Ldb.ref_ids target assignment = []
+     && Ldb.ref_ids (entity_by_uuid_exn conn (uuid_of child)) assignment = [task.id]);
   check "applying a tagged template leaves the source tree intact"
     (List.map ent_title (Ldb.parent_children (entity_by_uuid_exn conn (uuid_of template)))
       = [Some "T83 Template inserted child"]);

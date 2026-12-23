@@ -570,6 +570,9 @@ jobs:
             ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js \
             ocaml-e2e/native/test_cmdk.cjs
 
+      - name: Test templates in the packaged macOS app
+        run: LUI_GPU=metal node --test ocaml-e2e/native/test_templates.cjs
+
       - name: Test native HTTP API and relaunch on a disposable graph
         env:
           LOGSEQ_NATIVE_E2E_OPEN_URL: "1"
