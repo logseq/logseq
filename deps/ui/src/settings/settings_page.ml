@@ -245,6 +245,11 @@ let advanced_pane () =
                service.set_auto automatic;
                updater := Some {service with automatic};
                S.poke ()) ())
+    ; (if S.supports_automatic_backups () then
+         C.toggle_row ~key:"automatic-backups" ~label:(T.t "settings.advanced/automatic-backups")
+           ~detail:[toggle_detail ~key:"automatic-backups-desc" "settings.advanced/automatic-backups-desc"]
+           ~on:(S.automatic_backups ()) ~on_checked:S.set_automatic_backups ()
+       else Logseq_el.fragment [])
     ; C.action_row ~key:"syncurl"
         ~label:(T.t "settings.sync-server/url")
         ~actions:

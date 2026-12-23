@@ -706,6 +706,7 @@
 
  :export.backup/automatic-error "数据库自动备份失败。请检查图谱文件夹及剩余磁盘空间。"
  :export.backup/automatic-native-desc "打开图谱期间，应用每小时将数据库备份到图谱的 backup 文件夹，保留最近 12 份自动备份，不含附件。"
+ :export.backup/automatic-native-off "自动备份已关闭。可在「设置 → 高级」中开启。"
  :export.backup/backup-now "立即备份"
  :export.backup/cancel "取消备份"
  :export.backup/enabled-desc "已为此知识库启用每小时备份，{1}。"
@@ -1899,6 +1900,8 @@
  :settings.advanced/auto-chmod "自动更改文件权限"
  :settings.advanced/auto-chmod-desc "禁用此功能可以允许多个用户在拥有用户组权限的情况下编辑文件。"
  :settings.advanced/auto-updater "自动更新"
+ :settings.advanced/automatic-backups "自动备份"
+ :settings.advanced/automatic-backups-desc "每小时备份已打开图谱的数据库。每个图谱保留最近 12 份自动备份，不含附件。"
  :settings.advanced/developer-mode "开发者模式"
  :settings.advanced/developer-mode-desc "显示用于测试和调试集成的工具。"
  :settings.advanced/network-proxy "网络代理"

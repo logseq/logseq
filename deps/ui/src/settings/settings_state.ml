@@ -318,6 +318,14 @@ let storage_bool key ~default =
 let storage_set_bool key b =
   Ui_services.storage_set key (if b then "\"true\"" else "\"false\"")
 
+let supports_automatic_backups () =
+  String.starts_with ~prefix:"Logseq Native/" (Ui_services.env_user_agent ())
+
+let automatic_backups () = storage_bool "automatic-backups" ~default:true
+let set_automatic_backups on =
+  storage_set_bool "automatic-backups" on;
+  poke ()
+
 let document_mode () = storage_bool "mode?" ~default:false
 
 let toggle_document_mode () =
