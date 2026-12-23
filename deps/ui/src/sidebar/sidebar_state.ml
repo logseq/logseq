@@ -325,8 +325,12 @@ let on_left_split_resize st v =
   Ui_services.storage_set left_width_key (Printf.sprintf "%.8g" width)
 
 (* the right dock is the split's SECOND pane — its fraction is 1 - v *)
-let on_right_split_resize st v =
-  let viewport = Runtime.signal_get st.viewport_w in
+let on_right_split_resize ?viewport st v =
+  let viewport =
+    match viewport with
+    | Some width -> width
+    | None -> Runtime.signal_get st.viewport_w
+  in
   let minimum = Float.max right_fraction_min (320. /. viewport) in
   let f = clampf minimum right_fraction_max
     (1. -. v) in

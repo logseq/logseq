@@ -4948,6 +4948,17 @@ let () = with_test_entry (fun () ->
        (overlay_forward.x +. overlay_forward.w <= 1000.
         && overlay_forward.x = (bounds "search-button").x
         && (bounds "left-menu").x = menu_rect.x);
+     let sidebar_state = Option.get !Sidebar_state.st_ref in
+     Signal.set sidebar_state.Sidebar_state.right_fraction 0.3;
+     ignore (Lui_app.send app {initial with right_sidebar_open=true});
+     set_width 990.;
+     let narrow_right = bounds "right-sidebar" in
+     let narrow_content = bounds "main-content-container" in
+     check "A PDF narrow enough to crowd the workspace collapses the right dock"
+       (narrow_right.w < 1.);
+     check "The collapsed right dock leaves readable journal width beside a narrow PDF"
+       (narrow_content.w >= 600.);
+     ignore (Lui_app.send app initial);
      set_width previous_width);
   show_pdf None;
   check "Returning from a PDF restores history above Search"
