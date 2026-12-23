@@ -3798,6 +3798,23 @@ let test_selected_open (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_toggle_open_blocks (h : host) =
+  let parent = Test_check.block ~children:[Test_check.block "child" "child"] "parent" "parent" in
+  stage_page h [parent];
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  S.set_collapsed "parent" true;
+  A.toggle_open_blocks ();
+  let* () = settle h 40 in
+  check "Toggle open blocks expands a manually collapsed parent"
+    (not (S.effective_collapsed parent));
+  A.toggle_open_blocks ();
+  let* () = settle h 40 in
+  check "Toggle open blocks collapses the expanded parent again"
+    (S.effective_collapsed parent);
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_scoped_collapse_commands (h : host) =
   let scope = "collapse-sidebar" in
   let uuid = "collapse-target" in
@@ -5194,6 +5211,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_journal_batch_page_fields h in
   test_selection_direction h;
   let* () = test_selected_open h in
+  let* () = test_toggle_open_blocks h in
   let* () = test_scoped_collapse_commands h in
   let* () = test_indent_selected_descendant h in
   let* () = test_scoped_indent_target h in
