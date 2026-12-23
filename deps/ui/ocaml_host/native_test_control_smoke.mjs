@@ -343,6 +343,12 @@ const closeSecondTab = async () => {
 };
 await middleClick(link);
 await until('middle-click on a reference', async () => (await request('state')).page?.title === link.text);
+await request('key', {key: 'Tab', modifiers: ['Ctrl', 'Shift']});
+await until('Ctrl+Shift+Tab to return to the journal', async () =>
+  (await request('state')).page?.title !== link.text && (await nodes(link)).length);
+await request('key', {key: 'Tab', modifiers: ['Ctrl']});
+await until('Ctrl+Tab to select the reference again', async () =>
+  (await request('state')).page?.title === link.text);
 await closeSecondTab();
 const toggleLeft = async () => {
   await request('click', {target: {identifier: 'left-menu'}});

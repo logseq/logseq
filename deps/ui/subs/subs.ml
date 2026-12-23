@@ -381,6 +381,7 @@ and apply_pending () : unit Ui_task.t =
 
 let invalidate_all h =
   pending_unknown_delta := true;
+  Subs_state.mark_graph_config_dirty ();
   h.invalidate_pull_caches ()
 
 (* A stream gap needs the delta-less reload path without a synthetic
@@ -398,12 +399,18 @@ let on_db_changes (payload : Wire.t) =
    | Some delta ->
        pending_deltas := delta :: !pending_deltas;
        (* A tag icon edit changes references to nodes outside the delta. *)
-       let icon_changed =
+       let affected_keys =
          match Wire.get delta "affected-keys" with
-         | Some keys ->
-             List.mem (Wire.Array [Wire.Keyword "attr"; Wire.Keyword "logseq.property/icon"])
-               (Wire.elems keys)
-         | None -> false
+         | Some keys -> Wire.elems keys
+         | None -> []
+       in
+       if affected_keys = []
+          || List.mem (Wire.Array [Wire.Keyword "attr"; Wire.Keyword "file/content"])
+               affected_keys then
+         Subs_state.mark_graph_config_dirty ();
+       let icon_changed =
+         List.mem (Wire.Array [Wire.Keyword "attr"; Wire.Keyword "logseq.property/icon"])
+           affected_keys
        in
        if icon_changed then h.invalidate_pull_caches ()
        else h.invalidate_pull_uuids (Page_delta.delta_uuids delta)

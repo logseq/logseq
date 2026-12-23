@@ -4912,6 +4912,11 @@ let () =
     else if cmdk_activation key || sidebar_search_keydown key mods
             || focused_editor_escape key mods || search_field_key key
             || handbook_escape key || move_block_key key mods then true
+    (* Give the configured tab shortcuts a chance to prevent native focus traversal. *)
+    else if key = Input.Tab && mods.Input.ctrl && not (mods.Input.alt || mods.Input.meta)
+    then not (Settings_window.is_child || capture_window) && Ui.overlay_top ui = 0
+         && Native_embed.with_entry_lock (fun () ->
+           Editor_keys.modified_tab_chord ~shift:mods.Input.shift)
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false
@@ -5102,7 +5107,7 @@ let () =
                 && (current_ime ()).Lui_ime.marked_text = "" ->
            scroll_by_key (vertical_scroll_ancestor target) step
          | _ -> ());
-        if before_default then on_component_input ();
+        if before_default && (prevented || key <> Input.Tab || not mods.Input.ctrl) then on_component_input ();
         (* A key binding can cancel the default paste on any platform. *)
         prevented && (windows_clipboard_insert || clipboard_action = Some `Paste)
       end

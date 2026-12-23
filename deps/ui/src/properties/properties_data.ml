@@ -553,12 +553,16 @@ let unpack_property_areas wire =
       | _ -> invalid_arg "Invalid block property area")
     (fields "areas" wire)
 
+let show_task_history () =
+  W.get (Runtime.model ()).Model.graph_config "ui/show-task-history?" = Some (W.Bool true)
+
 (* Both route priming and mounted rows use the same compact reply. Each
    distinct property definition travels only once per batch. *)
 let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve []
   | _ ->
+      let include_task_history = show_task_history () in
       (try
          (let* w =
             invoke "get-block-property-areas"
@@ -571,7 +575,9 @@ let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t 
                          ; ( W.String "opts"
                            , W.Map
                                [ ( W.Keyword "show-empty-and-hidden-properties?"
-                                 , W.Bool (show_hidden_for u) ) ]
+                                 , W.Bool (show_hidden_for u) )
+                               ; ( W.Keyword "include-task-spent-time?"
+                                 , W.Bool include_task_history ) ]
                            ) ])
                      (List.sort_uniq String.compare uuids))
               ]

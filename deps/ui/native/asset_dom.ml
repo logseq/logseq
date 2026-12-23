@@ -42,14 +42,13 @@ let asset_block_map ~block_id ~title ~ext ~size ~checksum =
     ; W.String "logseq.property.asset/checksum", W.String checksum
     ; W.String "block/tags", W.Array [ W.Keyword "logseq.class/Asset" ] ]
 
-let find_by_checksum ~repo checksum k =
+let find_by_checksum ~upload checksum k =
+  let repo = upload.Editor_actions.upload_repo in
   (let* w =
      Runtime.invoke2 "thread-api/q"
        (W.String repo)
        (W.Array
-          [ W.String
-              "[:find (pull ?b [:block/uuid :block/title]) . :in $ ?c \
-               :where [?b :logseq.property.asset/checksum ?c]]"
+          [ Editor_actions.asset_checksum_query upload
           ; W.String checksum ])
    in
    let* v =
@@ -224,7 +223,9 @@ let prepare_asset_source ~upload ~seen ~retain (name, prepare) =
           Editor_actions.check_asset_upload upload;
           if Hashtbl.mem seen checksum then
             Js.Promise.resolve (Some (`Duplicate checksum))
-          else find_by_checksum ~repo checksum (function
+          else find_by_checksum ~upload checksum (function
+            | Some (uuid, _) when Option.is_some upload.upload_property ->
+                Js.Promise.resolve (Some (`Existing uuid))
             | Some (uuid, previous_title) ->
                 if Editor_actions.asset_upload_current upload then
                   Toast.warning (I18n.asset_already_exists previous_title uuid);
@@ -242,7 +243,7 @@ let prepare_asset_source ~upload ~seen ~retain (name, prepare) =
                   retain asset;
                   Js.Promise.resolve candidate)
                 else (asset.release (); Js.Promise.resolve None)
-            | Some (`Duplicate _) | None ->
+            | Some (`Duplicate _ | `Existing _) | None ->
                 asset.release ();
                 Js.Promise.resolve candidate)
           (fun error -> asset.release (); Js.Promise.reject error)
@@ -269,6 +270,7 @@ let upload_sources ?upload sources =
       let written = Hashtbl.create (Hashtbl.length seen) in
       let rec loop acc = function
         | [] -> Js.Promise.resolve (List.rev acc)
+        | `Existing uuid :: rest -> loop (W.Uuid uuid :: acc) rest
         | `Duplicate checksum :: rest ->
             let uuid, title = Hashtbl.find written checksum in
             Toast.warning (I18n.asset_already_exists title uuid);
@@ -302,6 +304,7 @@ let upload_sources ?upload sources =
           Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
         Js.Promise.resolve ())
       imported
+    |> Editor_actions.track_asset_upload upload
     |> ignore
   | _ -> ()
 
@@ -408,6 +411,10 @@ let upload_files ?upload files =
   if List.length paths <> Array.length files then
     Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:path-required")
   else upload_paths ?upload paths
+
+let pick_property_files ~multiple upload =
+  Browser_ui.open_file_picker ~multiple (fun files ->
+    if Editor_actions.asset_upload_current upload then upload_files ~upload files)
 
 let pick_files () =
   Option.iter (fun upload -> Browser_ui.open_file_picker (fun files ->
@@ -1486,7 +1493,7 @@ let file_link ?(gallery = false) ~source ~label (block : Model.block) =
       else Lui_elements.link ~url:source ~style_class:"asset-container"
           ~text:label ~foreground ~on_press []
 
-let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : Lui_elements.t =
+let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : Lui_elements.t =
   let block = Decode.block_of_wire value in
   match block.Model.block_uuid, block.Model.block_asset_type with
   | Some uuid, Some ext when ext <> "" ->
@@ -1496,13 +1503,14 @@ let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : Lui_elemen
         | _ -> asset_source file in
       let content =
         if is_image ext then
+          let thumbnail = Lui_elements.row ~width ~height ~style_class:"asset-container"
+            [Ui_components.with_props [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
+               (Lui_elements.image ~url:source ~alt:"" ~width ~height ~loading:`lazy_ [])] in
+          if not preview_image then thumbnail else
           Ui_parts.pressable
             ~on_press:(fun _ ->
               show_image_lightbox ~sources:[|source|] ~start:0 ~alt:block.Model.block_title)
-            (Lui_elements.row ~width ~height ~style_class:"asset-container"
-               [Ui_components.with_props [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
-                  (Lui_elements.image ~url:source ~alt:""
-                    ~width ~height ~loading:`lazy_ [])])
+            thumbnail
         else if audio_extension ext || video_extension ext then
           let source = media_playback_source source in
           let audio_webm =

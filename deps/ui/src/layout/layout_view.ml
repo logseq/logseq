@@ -135,15 +135,27 @@ let payload_title item payload =
   | L.Browser url -> url
   | L.Search q -> if q = "" then t "nav/search" else display_title lookup_title q
   | L.Page name | L.Anchored_page (name, _) | L.Block name ->
-      let raw = match item with
-        | Some it when it.Sidebar_state.title <> "" -> it.title
+      let raw =
+        (* A rename invalidates the shared metadata cache and a miss
+           re-pulls + bumps the generation, so the cache is the one title
+           source that tracks renames on its own. The committed item and
+           route titles are first-frame fallbacks only: they never change
+           once written, which is exactly how a stale tab label survives
+           a rename. *)
+        match
+          (if Wire.is_canonical_uuid_string name then lookup_title name else None)
+        with
+        | Some cached when cached <> "" -> cached
         | _ ->
-            (* A UUID route already carries its page title at commit. Avoid
-               a second pull and a placeholder on the first frame. *)
-            (match (Runtime.model ()).route_page with
-             | Some page when page.page_uuid = Some name && page.page_title <> "" ->
-                 page.page_title
-             | _ -> name) in
+            (match item with
+             | Some it when it.Sidebar_state.title <> "" -> it.title
+             | _ ->
+                 (* A UUID route already carries its page title at commit. Avoid
+                    a second pull and a placeholder on the first frame. *)
+                 (match (Runtime.model ()).route_page with
+                  | Some page when page.page_uuid = Some name && page.page_title <> "" ->
+                      page.page_title
+                  | _ -> name)) in
       display_title lookup_title raw
   | L.Plugin (id, _) | L.Sidebar_item id ->
       (match item with

@@ -1925,6 +1925,7 @@
  :settings.editor/show-brackets "显示括号 [[]]"
  :settings.editor/show-full-blocks "显示块引用的所有行"
  :settings.editor/show-task-history "显示任务历史"
+ :settings.editor/show-task-history-desc "开启后可能会影响页面打开速度。"
  :settings.editor/spell-checker "单词拼写检查"
  :settings.editor/wide-mode "宽屏模式"
 

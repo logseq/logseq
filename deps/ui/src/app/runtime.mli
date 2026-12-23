@@ -86,6 +86,8 @@ val push_journal_page : Model.page -> unit
 val clear_journal_items : unit -> unit
 val after_page_load : (string * (unit -> unit)) option ref
 val on_page_loaded : string -> (unit -> unit) -> unit
+val add_nav_load_done_listener : (unit -> unit) -> unit -> unit
+val notify_nav_load_done : unit -> unit
 val schedule_flush : ((unit -> unit) -> unit) ref
 val flush_is_deferred : unit -> bool
 val flush_now : unit -> unit

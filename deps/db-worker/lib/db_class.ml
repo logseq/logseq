@@ -272,16 +272,21 @@ let parent_eid db (eid : entity_id) : entity_id option =
   | None -> None
 
 (* db-class/hidden-by-ancestor? *)
-let hidden_by_ancestor db (eid : entity_id) ~hide_eids ~deleted_eids : bool =
+let hidden_by_ancestor db (eid : entity_id) ~hide_set ~deleted_set : bool =
   let rec loop id seen =
     match id with
     | None -> false
     | Some id when List.mem id seen -> false
     | Some id ->
-        if List.mem id hide_eids || List.mem id deleted_eids then true
+        if Hashtbl.mem hide_set id || Hashtbl.mem deleted_set id then true
         else loop (parent_eid db id) (id :: seen)
   in
   loop (Some eid) []
+
+let set_of_eids (eids : entity_id list) : (entity_id, unit) Hashtbl.t =
+  let tbl = Hashtbl.create (List.length eids + 4) in
+  List.iter (fun id -> Hashtbl.replace tbl id ()) eids;
+  tbl
 
 (* db-class/eid-has-true-attr? *)
 let eid_has_true_attr db (eid : entity_id) (a : attr) : bool =
@@ -300,10 +305,12 @@ let ident_eid db (ident : attr) : entity_id option =
 (* db-class/class-object-hidden-index (no WeakMap cache — recomputed per
    call like the cljs cache miss path) *)
 type class_object_hidden_index =
-  { property_eids : entity_id list
+  { property_set : (entity_id, unit) Hashtbl.t
   ; hide_eids : entity_id list
+  ; hide_set : (entity_id, unit) Hashtbl.t
   ; deleted_eids : entity_id list
-  ; built_in_eids : entity_id list
+  ; deleted_set : (entity_id, unit) Hashtbl.t
+  ; built_in_set : (entity_id, unit) Hashtbl.t
   }
 
 let class_object_hidden_index db : class_object_hidden_index =
@@ -312,10 +319,17 @@ let class_object_hidden_index db : class_object_hidden_index =
     | Some tag_id -> eids_with_attr_value db "block/tags" (Ref tag_id)
     | None -> []
   in
-  { property_eids
-  ; hide_eids = eids_with_attr_value db "logseq.property/hide?" (Bool true)
-  ; deleted_eids = eids_with_attr db "logseq.property/deleted-at"
-  ; built_in_eids = eids_with_attr_value db "logseq.property/built-in?" (Bool true)
+  let hide_eids = eids_with_attr_value db "logseq.property/hide?" (Bool true) in
+  let deleted_eids = eids_with_attr db "logseq.property/deleted-at" in
+  let built_in_eids =
+    eids_with_attr_value db "logseq.property/built-in?" (Bool true)
+  in
+  { property_set = set_of_eids property_eids
+  ; hide_eids
+  ; hide_set = set_of_eids hide_eids
+  ; deleted_eids
+  ; deleted_set = set_of_eids deleted_eids
+  ; built_in_set = set_of_eids built_in_eids
   }
 
 (* Reverse parent seeks are local to the parent index. Stop if the
@@ -344,16 +358,16 @@ let descendant_set db ~budget roots =
 
 (* db-class/hidden-class-object-eid? *)
 let hidden_class_object_eid ?descendants db (eid : entity_id) (idx : class_object_hidden_index) : bool =
-  if List.mem eid idx.property_eids then
-    List.mem eid idx.deleted_eids
-    || (List.mem eid idx.built_in_eids
+  if Hashtbl.mem idx.property_set eid then
+    Hashtbl.mem idx.deleted_set eid
+    || (Hashtbl.mem idx.built_in_set eid
         && not (eid_has_true_attr db eid "logseq.property/public?"))
   else
     (idx.hide_eids <> [] || idx.deleted_eids <> [])
     && (match descendants with
         | Some hidden -> Hashtbl.mem hidden eid
-        | None -> hidden_by_ancestor db eid ~hide_eids:idx.hide_eids
-                    ~deleted_eids:idx.deleted_eids)
+        | None -> hidden_by_ancestor db eid ~hide_set:idx.hide_set
+                    ~deleted_set:idx.deleted_set)
 
 (* Share visibility checks across classes, stopping at the requested window. *)
 let class_object_ids_for_classes db class_ids limit =
@@ -431,33 +445,56 @@ let get_class_objects db (class_id : entity_id) : entity list =
   incr get_class_objects_calls;
   List.filter_map (Ldb.ent_of_id db) (class_object_eids db class_id)
 
-(* view.cljs :property-objects — the
-   has-property-or-object-property? rules query (with
-   object-has-class-property? and class-extends deps, as
-   rules/extract-rules resolves). Callers apply hidden filtering. *)
+(* view.cljs :property-objects — direct index equivalent of
+   has-property-or-object-property? (direct attribute holders plus instances
+   of classes owning the property or any subclass of them). *)
 let property_object_eids db (prop_ident : string) : entity_id list =
-  let rules_edn =
-    "[[(class-extends ?p ?c) [?c :logseq.property.class/extends ?p]] \
-     [(class-extends ?p ?c) [?t :logseq.property.class/extends ?p] \
-      (class-extends ?t ?c)] \
-     [(object-has-class-property? ?b ?prop) \
-      [?prop-e :db/ident ?prop] \
-      [?t :logseq.property.class/properties ?prop-e] \
-      [?b :block/tags ?tc] \
-      (or [(= ?t ?tc)] (class-extends ?t ?tc))] \
-     [(has-property-or-object-property? ?b ?prop) \
-      [?prop-e :db/ident ?prop] \
-      (or [?b ?prop _] \
-          (object-has-class-property? ?b ?prop))]]"
-  in
-  Ds_timed.q_string ~caller:__FUNCTION__ db
-    "[:find [?b ...] :in $ % ?prop :where \
-     (has-property-or-object-property? ?b ?prop)]"
-    ~inputs:
-      [ Arg_rules (Parser.parse_rules (Parser.read_edn rules_edn));
-        Arg_scalar (Result_value (Keyword prop_ident)) ]
-  |> List.filter_map
-       (fun row -> match row with [ Result_entity b ] -> Some b | _ -> None)
+  match ident_eid db prop_ident with
+  | None -> []
+  | Some prop_e ->
+      let seen = Hashtbl.create 64 in
+      let acc = ref [] in
+      let add eid =
+        if not (Hashtbl.mem seen eid) then begin
+          Hashtbl.add seen eid ();
+          acc := eid :: !acc
+        end
+      in
+      Seq.iter (fun (d : datom) -> add d.e) (datoms db Aevt ~a:prop_ident ());
+      let seen_classes = Hashtbl.create 16 in
+      let add_class cid =
+        if not (Hashtbl.mem seen_classes cid) then begin
+          Hashtbl.add seen_classes cid ();
+          Seq.iter
+            (fun (d : datom) -> add d.e)
+            (datoms db Avet ~a:"block/tags" ~v:(Ref cid) ())
+        end
+      in
+      Seq.iter
+        (fun (d : datom) ->
+          add_class d.e;
+          List.iter add_class (get_structured_children db d.e))
+        (datoms db Avet ~a:"logseq.property.class/properties" ~v:(Ref prop_e) ());
+      List.rev !acc
+
+let filter_visible_property_object_ids db (eids : entity_id list) : entity_id list =
+  let hide_eids = eids_with_attr_value db "logseq.property/hide?" (Bool true) in
+  let deleted_eids = eids_with_attr db "logseq.property/deleted-at" in
+  if hide_eids = [] && deleted_eids = [] then eids
+  else
+    let hide_set = set_of_eids hide_eids in
+    let deleted_set = set_of_eids deleted_eids in
+    let descendants =
+      let budget = 4 * List.length eids in
+      if List.length hide_eids + List.length deleted_eids > budget then None
+      else descendant_set db ~budget (hide_eids @ deleted_eids)
+    in
+    let hidden eid =
+      match descendants with
+      | Some hidden_set -> Hashtbl.mem hidden_set eid
+      | None -> hidden_by_ancestor db eid ~hide_set ~deleted_set
+    in
+    List.filter (fun eid -> not (hidden eid)) eids
 
 (* db-class/build-new-class — creates a fresh :db/ident via
    create-user-class-ident-from-name then sqlite-util/build-new-class. *)
