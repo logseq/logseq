@@ -233,7 +233,7 @@ let watch_parent stop =
     ignore (Thread.create (fun () ->
         while In_channel.input_char stdin <> None do () done;
         (* Other native windows can still be using this graph. *)
-        while Db_worker_node.native_graph_open () do Thread.delay 0.25 done;
+        while not (Db_worker_node.begin_parent_shutdown ()) do Thread.delay 0.25 done;
         stop ()) ())
 
 let () =
@@ -279,6 +279,8 @@ let () =
          (fun (m, r, p) ->
             Dispatcher.invoke m [ Wire.String r; Wire.Binary p ])
          (method_str, repo, payload));
+  let clients_mutex = Mutex.create () in
+  Db_worker_node.with_clients := Mutex.protect clients_mutex;
   Db_worker_node.main ~on_ready:watch_parent ();
   (* Keep the daemon alive and maintain its native heap while idle. *)
   while true do
