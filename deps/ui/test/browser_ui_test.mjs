@@ -751,8 +751,10 @@ const workspaceAction = (name, tab = '.ls-tab-strip [data-workspace-id]', edge =
 };
 const pickSplit = name => {
   workspaceAction('Split right');
+  waitSplit("document.querySelector('.cp__cmdk-search-input')?.placeholder.includes('on the right')");
   browser('fill', '.cp__cmdk-search-input', name);
   waitSplit(`document.querySelector('[data-cmdk-item][data-item-key^=node-]')?.innerText.trim().startsWith('${name}')`);
+  waitSplit("document.querySelector('.cp__cmdk-hint')?.innerText.includes('Open on the right')");
   browser('press', 'Enter');
   waitSplit(`${paneTitle(activePane)} === '${name}' && document.querySelectorAll('${splitPanes}').length === 2`);
 };
@@ -1103,10 +1105,14 @@ const assertExited = () => {
   assert.equal(evaluate("document.querySelectorAll('#ui__ac,#date-time-picker,.ls-editor-link-form').length"), 0);
 };
 
-test('Escape saves the block and exits editing with a slash menu open', () => {
+test('Escape dismisses the slash menu before the next Escape saves and exits', () => {
   open();
   const text = 'Escape persistence /dead';
   const uuid = appendBlock(text);
+  browser('wait', '--fn', "document.querySelector('#ui__ac')?.innerText.includes('Deadline')");
+  browser('press', 'Escape');
+  browser('wait', '--fn', "document.querySelector('#ui__ac') === null");
+  assert.equal(evaluate("document.activeElement.getAttribute('data-block-id')"), uuid);
   browser('press', 'Escape');
   assertExited();
   browser('reload');
@@ -1136,11 +1142,12 @@ for (const command of ['deadline', 'scheduled']) {
     browser('wait', '300');
     browser('press', 'Escape');
     assertExited();
-    assert.ok(evaluate("document.querySelector('#main-content-container')?.textContent || document.body.textContent").includes(command === 'deadline' ? 'Deadline' : 'Scheduled'));
+    const label = command === 'deadline' ? 'Deadline' : 'Scheduled';
+    const hasDate = `document.querySelector('#ls-block-${uuid}')?.innerText.includes('${label}')`;
+    browser('wait', '--fn', hasDate);
     assert.equal(browser('errors'), '', 'calendar and repeat controls must mount without renderer errors');
     browser('reload');
-    browser('wait', '--fn', `document.querySelector('#ls-block-${uuid}') !== null`);
-    assert.ok(evaluate(`document.querySelector('#ls-block-${uuid}').textContent`).includes(command === 'deadline' ? 'Deadline' : 'Scheduled'));
+    browser('wait', '--fn', hasDate);
   });
 }
 

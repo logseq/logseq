@@ -648,6 +648,8 @@ let input_row ?(on_input_change = fun _ -> ()) ?on_blur svs st : t =
              (fun (v : S.view) ->
                if v.S.move_mode then
                  svs.Svs.i18n "cmdk.input/move-blocks-placeholder"
+               else if Option.is_some st.S.split_picker then
+                 svs.Svs.i18n "cmdk.input/split-right-placeholder"
                else svs.Svs.i18n "cmdk.input/default-placeholder")
              view_sig)
         ~on_text:(fun q ->
@@ -713,7 +715,8 @@ let action_hints svs st action =
     | Some action -> (
         match action with
         | `open_, has_ref ->
-            [ primary "cmdk.action/open" ]
+            [ primary (if has_ref && Option.is_some st.S.split_picker
+                       then "cmdk.action/open-on-right" else "cmdk.action/open") ]
             @ (if has_ref then
                  [ hint_button svs (svs.Svs.i18n "cmdk.action/open-in-new-tab")
                      [ "mod"; "return" ]

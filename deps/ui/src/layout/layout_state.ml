@@ -329,7 +329,9 @@ let separate_workspace st id =
     change_panes st (fun l -> L.separate_workspace l id)
   else apply ~save:flush_persist st (fun l -> L.separate_workspace l id)
 
-let divider = ".ls-workspace-split > .lui-split-divider"
+let divider =
+  if Platform.desktop then "#workspace-divider"
+  else ".ls-workspace-split > .lui-split-divider"
 
 let minimize_leaf st id =
   change_panes ~focus:".ls-pane [id$='-restore']" st (fun l -> L.minimize_leaf l id)
@@ -511,7 +513,7 @@ let switch_pane st =
       change_panes ~focus:".ls-pane [id$='-switch']" st (fun l -> L.focus_leaf l leaf.leaf_id)
   | None -> ()
 
-(* The split host owns its separator, including its arrow and Home/End handlers. *)
+(* The web split host creates its own separator. *)
 let identify_divider st =
   match (L.active (Runtime.signal_get st.layout)).root, Ui_services.dom_query divider with
   | L.Split { a = Leaf primary; _ }, Some el ->
@@ -532,8 +534,9 @@ let bind_split_events ~scope st =
         event.stop_propagation ();
         action primary.leaf_id split_id
     | _ -> () in
-  Ui_services.dom_subscribe_document_event ~scope ~capture:true "keydown" (fun event ->
-    if event.key = Some "Enter" && not event.repeat then
-      on_divider event (fun id _ -> minimize_leaf st id));
+  if not Platform.desktop then
+    Ui_services.dom_subscribe_document_event ~scope ~capture:true "keydown" (fun event ->
+      if event.key = Some "Enter" && not event.repeat then
+        on_divider event (fun id _ -> minimize_leaf st id));
   Ui_services.dom_subscribe_document_event ~scope "dblclick" (fun event ->
     on_divider event (fun _ split_id -> set_ratio st split_id 0.5))

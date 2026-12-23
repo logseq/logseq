@@ -4,13 +4,15 @@ const { writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { request, waitFor, withHost } = require('./native_runtime.cjs');
 
-function prepare(dir) {
+function prepare(dir, nested = false) {
   // The saved split has Contents on the left and focus on the right journal.
   const pane = (id, payload) => ({ leaf: { id, payload, scroll: 0, back: [], fwd: [] } });
-  const root = { split: { id: 4, dir: 'h', ratio: 0.5,
-    a: pane(2, ['page', 'Contents']), b: pane(3, ['home']) } };
+  const contents = pane(2, ['page', 'Contents']);
+  const left = nested ? { split: { id: 6, dir: 'h', ratio: 0.5,
+    a: contents, b: pane(5, ['page', 'Task']) } } : contents;
+  const root = { split: { id: 4, dir: 'h', ratio: 0.5, a: left, b: pane(3, ['home']) } };
   const layout = {
-    version: 2, active_ws: 1, next_id: 5, next_z: 1, strip: [],
+    version: 2, active_ws: 1, next_id: nested ? 7 : 5, next_z: 1, strip: [],
     workspaces: [{ ws_id: 1, focus: 3, zoomed: 0, root, floating: [] }],
   };
   writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({
@@ -328,3 +330,53 @@ test('native-split-editor-focus-and-inserts', () => withHost(async fixture => {
   assert.equal((await send('state')).editing?.text, 'after restart');
   assert.ok((await visible()).some(n => n.text === 'after restart'));
 }, { prepare }));
+
+test('native-split-divider-resize-swap-and-restore', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const visible = async () => (await send('tree', { visible: true })).nodes;
+  const find = async identifier => (await visible()).find(n => n.identifier === identifier);
+  const key = key => send('key', { key });
+  const divider = () => find('workspace-divider');
+  const position = async () => (await divider())?.rect.x;
+  await focusContents(send);
+  const { x, y, width, height } = (await divider()).rect;
+  const x1 = x + width / 2, y1 = y + height / 2;
+  await send('drag', { x1, y1, x2: x1 + 80, y2: y1, steps: 8, holdMs: 50 });
+  await waitFor('divider drag', 5000, async () => (await position()) > x + 60);
+  await send('wait');
+  const dragged = await position();
+  await send('click', { target: { identifier: 'ws-1' }, button: 3 });
+  const swap = await waitFor('swap menu item', 5000, async () =>
+    (await visible()).find(n => n.text === 'Swap panes' || n.label === 'Swap panes'));
+  await send('click', { target: { id: swap.id } });
+  await waitFor('swapped panes', 5000, async () => {
+    const left = await find('leaf-3');
+    return left && left.rect.x < x && (await find('leaf-2'))?.rect.x > x;
+  });
+  await send('wait');
+  assert.ok(Math.abs(await position() - dragged) <= 2);
+  await send('click', { target: { identifier: 'workspace-divider' } });
+  await key('Left');
+  await waitFor('keyboard resize', 5000, async () => (await position()) < dragged);
+  const resized = await position();
+  await key('Return');
+  await waitFor('focused restore', 5000, async () => (await find('pane-2-restore'))?.focused);
+  await key('Return');
+  await waitFor('focused divider', 5000, async () => (await divider())?.focused);
+  assert.ok(Math.abs(await position() - resized) <= 2);
+  await fixture.restart();
+  await waitFor('restored divider', 10000, async () => Math.abs(await position() - resized) <= 2);
+}, { prepare }));
+
+test('native-split-nested-widths', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  await waitFor('restored journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await send('wait');
+  const { nodes } = await send('tree', { visible: true });
+  const [a, b, c] = [2, 5, 3].map(id => nodes.find(n => n.identifier === `leaf-${id}`).rect);
+  assert.ok(a.x + a.width <= b.x && b.x + b.width <= c.x);
+  assert.ok(Math.abs(a.width - b.width) <= 2);
+}, { prepare: dir => {
+  prepare(dir, true);
+  return { LOGSEQ_WIDTH: '1600' };
+} }));

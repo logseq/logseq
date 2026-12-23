@@ -85,6 +85,11 @@ let () =
     {js|Review 路线图😀 · #路线图😀 · 路线图😀|js}
     (Layout_view.display_title lookup
       ("((" ^ block ^ "))" ^ {js| · #[[|js} ^ page ^ {js|]] · |js} ^ page));
+  eqs "block labels use readable reference names and preserve literal code"
+    {js|See 中😀x and `[[literal]]` [[unfinished|js}
+    (Layout_view.block_label {js|See [[中😀x]] and `[[literal]]` [[unfinished|js});
+  eqs "block labels still resolve stored IDs" {js|See 路线图😀|js}
+    (Layout_view.display_title lookup (Layout_view.block_label ("See [[" ^ page ^ "]]")));
   eqs "unresolved references never expose raw IDs" {js|See …|js}
     (Layout_view.display_title (fun _ -> None) ("See [[" ^ page ^ "]]"));
   eqs "cyclic references terminate" {js|…|js}

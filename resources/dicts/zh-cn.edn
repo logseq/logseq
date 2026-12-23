@@ -256,6 +256,7 @@
  :cmdk.action/open "打开"
  :cmdk.action/open-in-new-tab "在新标签页打开"
  :cmdk.action/open-in-sidebar "在侧边栏打开"
+ :cmdk.action/open-on-right "在右侧打开"
  :cmdk.action/search "搜索"
  :cmdk.action/trigger "触发"
 
@@ -290,6 +291,7 @@
 
  :cmdk.input/default-placeholder "你在找什么？"
  :cmdk.input/move-blocks-placeholder "移动块到"
+ :cmdk.input/split-right-placeholder "选择要在右侧打开的页面或块"
  :cmdk.input/type-page-name-placeholder "输入要创建的页面名称"
 
  :cmdk.tip/clear-filter "按 {1} 以清除搜索筛选"

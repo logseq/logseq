@@ -74,6 +74,14 @@ let lookup_title uuid =
            None)
   | _ -> None
 
+let block_label title =
+  if not (String.contains title '[') then title else
+  Edit_runs.runs title
+  |> List.map (fun (run : Edit_runs.run) ->
+    if run.kind = Atomic && Str_util.starts_at run.text 0 "[[" then run.display
+    else run.text)
+  |> String.concat ""
+
 let payload_title item payload =
   (* fixed payloads label themselves; only entity payloads defer to the
      mounted item's resolved title *)
@@ -97,13 +105,16 @@ let payload_title item payload =
   | L.Search q -> if q = "" then t "nav/search" else display_title lookup_title q
   | L.Page name | L.Anchored_page (name, _) | L.Block name ->
       let raw = match item with
-        | Some it when it.Sidebar_state.title <> "" -> it.title
+        | Some it when it.Sidebar_state.title <> "" ->
+            if it.kind = "block" then block_label it.title else it.title
         | _ ->
             (* A UUID route already carries its page title at commit. Avoid
                a second pull and a placeholder on the first frame. *)
             (match (Runtime.model ()).route_page with
              | Some page when page.page_uuid = Some name && page.page_title <> "" ->
-                 page.page_title
+                 (match page.page_blocks with
+                  | root :: _ when root.block_uuid = Some name -> block_label page.page_title
+                  | _ -> page.page_title)
              | _ -> name) in
       display_title lookup_title raw
   | L.Plugin (id, _) | L.Sidebar_item id ->
@@ -465,11 +476,57 @@ let pane_view st ~main_content ~paired ~minimized ~compact (leaf : L.leaf) =
            ~on_focus_within:(fun focused -> if focused then Layout_state.focus st id)
            [content] ])
 
-let rec render_node st ~width ~pane node : t =
+let split_span width = float_of_int (max (2 * min_pane) (width - split_gap))
+
+let constrain_ratio width ratio =
+  let limit = float_of_int min_pane /. split_span width in
+  Float.max limit (Float.min (1. -. limit) ratio)
+
+(* Native split handles are hit regions without keyboard focus. Keep a
+   real control between the panes, sharing the web sizing constraints. *)
+let native_split st ~key ~split_id ~primary ~width ~sizing left right =
+  let layout = Signal.value st.Layout_state.layout in
+  let pane share child =
+    Ui_parts.float_prop Lui_protocol.GrowValue
+      ~value:(reactive (fun l w -> share (sizing l w)) layout width)
+      (column ~width:0 ~min_height:0 [child]) in
+  let current () = sizing (Signal.get layout) (Signal.get width) in
+  let resize ratio =
+    Layout_state.set_ratio st split_id (constrain_ratio (Signal.get width) ratio) in
+  let navigate (event : navigation_key) =
+    match event.key with
+    | "ArrowLeft" -> resize (current () -. 0.05)
+    | "ArrowRight" -> resize (current () +. 0.05)
+    | "Home" -> resize 0.
+    | "End" -> resize 1.
+    | "Enter" -> Layout_state.minimize_leaf st primary
+    | _ -> () in
+  let grab = ref None in
+  let move (d : pointer_detail) =
+    Option.iter (fun (x, ratio) ->
+      resize (ratio +. (d.x -. x) /. split_span (Signal.get width))) !grab in
+  let handle =
+    row ~key:"divider" ~accessibility_identifier:"workspace-divider"
+      ~width:(2 * split_gap) ~shrink:0. ~margin_left:(-split_gap / 2) ~margin_right:(-split_gap / 2)
+      ~data_attrs:["role", "separator"; "aria-orientation", "vertical"]
+      ~pointer_capture:true ~on_navigation_key:navigate
+      ~on_pointer_down:(fun (d : pointer_detail) ->
+        if d.button = 0 then grab := Some (d.x, current ()))
+      ~on_pointer_move:move
+      ~on_pointer_up:(fun _ -> grab := None)
+      ~on_pointer_cancel:(fun _ -> grab := None) []
+    |> Ui_parts.string_prop Lui_protocol.AccessibilityLabel ~value:(t "ui/resize-panes")
+    |> Ui_components.with_props
+      [ Ui_components.Prop.z_index 1
+      ; Ui_components.Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))" ] in
+  row ~key ~grow:1. ~min_height:0 ~style_class:"ls-workspace-split"
+    [ pane Fun.id left; handle; pane (fun ratio -> 1. -. ratio) right ]
+
+let rec render_node st ~width ~paired ~pane node : t =
   match node with
   | L.Leaf leaf -> pane leaf
   | L.Split s ->
-      let render = render_node st ~width ~pane in
+      let render = render_node st ~width ~paired:false ~pane in
       match s.dir with
       | L.H ->
           let rec ratio = function
@@ -478,15 +535,21 @@ let rec render_node st ~width ~pane node : t =
             | L.Split sp -> (match ratio sp.a with None -> ratio sp.b | r -> r) in
           let sizing layout width =
             let preferred = Option.value (ratio (L.active layout).root) ~default:s.ratio in
-            let limit = float_of_int min_pane /. float_of_int (max (2 * min_pane) (width - split_gap)) in
-            Fraction (Float.max limit (Float.min (1. -. limit) preferred)) in
-          split ~key:(Printf.sprintf "sp-%d" s.split_id) ~grow:1. ~min_height:0
-            ~gap:split_gap ~resize_handle_width:12 ~resize_handle_offset:0.5
-            ~label:(t "ui/resize-panes") ~style_class:"ls-workspace-split"
-            ~sizing:(reactive sizing (Signal.value st.Layout_state.layout) width)
-            ~on_appear:(fun () -> Layout_state.identify_divider st)
-            ~on_resize:(fun ratio -> Layout_state.set_ratio st s.split_id ratio)
-            (render s.a) (render s.b)
+            if width = 0 then preferred else constrain_ratio width preferred in
+          let key = Printf.sprintf "sp-%d" s.split_id in
+          (match s.a, s.b with
+           | L.Leaf a, L.Leaf _ when paired && Platform.desktop ->
+               native_split st ~key ~split_id:s.split_id ~primary:a.leaf_id ~width ~sizing
+                 (render s.a) (render s.b)
+           | _ ->
+               let fraction l w = Fraction (sizing l w) in
+               split ~key ~grow:1. ~min_height:0
+                 ~gap:split_gap ~resize_handle_width:12 ~resize_handle_offset:0.5
+                 ~label:(t "ui/resize-panes") ~style_class:"ls-workspace-split"
+                 ~sizing:(reactive fraction (Signal.value st.Layout_state.layout) width)
+                 ~on_appear:(fun () -> Layout_state.identify_divider st)
+                 ~on_resize:(fun ratio -> Layout_state.set_ratio st s.split_id ratio)
+                 (render s.a) (render s.b))
       | L.V ->
           column ~key:(Printf.sprintf "vsp-%d" s.split_id) ~grow:1. ~min_height:0
             [ column ~key:"va" ~grow:s.ratio ~min_height:0 [ render s.a ]
@@ -852,11 +915,14 @@ let render ms ~main_content : t =
   let st = Layout_state.ensure ms in
   Pane_items.init st;
   let layout = Signal.value st.Layout_state.layout in
+  (* Swapping leaves keeps the measured frame. The host does not resend
+     a frame of the same size when only the children change. *)
   let equal l l' =
     let w = L.active l and w' = L.active l' in
     match w.root, w'.root with
     | L.Leaf _, L.Leaf _ -> true
-    | _ -> same_tree w.root w'.root in
+    | L.Split _, L.Split _ -> true
+    | _ -> false in
   reactive ~equal
     (fun l ->
       match (L.active l).root with
@@ -881,7 +947,8 @@ let render ms ~main_content : t =
               small, ws.zoomed, (if small then ws.focus else 0) in
             column ~key:"tiling-root" ~grow:1. ~min_width:0 ~min_height:0 ~padding:workspace_inset
               ~on_frame:measure ~background:"var(--ls-secondary-background-color)"
-              [ reactive ~equal:(fun (a, wa) (b, wb) -> mode a wa = mode b wb)
+              [ reactive ~equal:(fun (a, wa) (b, wb) ->
+                    mode a wa = mode b wb && same_tree (L.active a).root (L.active b).root)
                   (fun layout w ->
                     let ws = L.active layout in
                     let paired = L.leaf_count layout = 2 in
@@ -891,7 +958,7 @@ let render ms ~main_content : t =
                         L.Leaf (Option.get (L.find_leaf_in layout (Layout_state.main_leaf_id layout)))
                       else ws.root in
                     let pane = pane_view st ~main_content ~paired ~minimized ~compact in
-                    render_node st ~width:(Signal.value width) ~pane root)
+                    render_node st ~width:(Signal.value width) ~paired ~pane root)
                   layout (Signal.value width) ]))
     layout
 

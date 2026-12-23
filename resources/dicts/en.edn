@@ -258,6 +258,7 @@
  :cmdk.action/open "Open"
  :cmdk.action/open-in-new-tab "New tab"
  :cmdk.action/open-in-sidebar "Open in sidebar"
+ :cmdk.action/open-on-right "Open on the right"
  :cmdk.action/search "Search"
  :cmdk.action/trigger "Trigger"
 
@@ -292,6 +293,7 @@
 
  :cmdk.input/default-placeholder "What are you looking for?"
  :cmdk.input/move-blocks-placeholder "Move blocks to"
+ :cmdk.input/split-right-placeholder "Choose a page or block to open on the right"
  :cmdk.input/type-page-name-placeholder "Type a page name to create"
 
  :cmdk.tip/clear-filter "Press {1} to clear search filter"
