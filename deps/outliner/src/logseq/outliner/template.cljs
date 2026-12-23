@@ -70,10 +70,10 @@
 (defn- variable-rules
   [db target]
   (let [today (date-time-util/ms->journal-day (js/Date.))
-        time (current-time)]
+        time-str (current-time)]
     (fn [variable]
       (case variable
-        "time" time
+        "time" time-str
         "current page" (page-ref-for (or (target-page target) (journal-page-or-title db today)))
         (when-some [offset (journal-variable-offset variable)]
           (page-ref-for (journal-page-or-title db (date-time-util/journal-day-plus today offset))))))))
