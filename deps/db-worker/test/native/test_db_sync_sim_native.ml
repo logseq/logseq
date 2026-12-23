@@ -7169,6 +7169,116 @@ let test_rapid_enter_burst_rebuild_cost () =
               = List.init burst (fun i -> Printf.sprintf "b%d" (burst - i)))
        | None -> check "base page exists" false))
 
+(* Concurrent property writes that touch different fields, different
+   many-valued members, or different blocks are independent user edits.
+   History invalidation must not archive either upload merely because both
+   transactions share derived refs or the same property definition. *)
+let test_independent_concurrent_property_writes_merge () =
+  let page = "61111111-1111-1111-1111-111111111111"
+  and block1 = "62222222-2222-2222-2222-222222222222"
+  and block2 = "63333333-3333-3333-3333-333333333333" in
+  let run_case label kind =
+    let a = create_remote_conn () and b = create_remote_conn () in
+    let server = make_server () in
+    let client repo conn =
+      { repo; conn; client = make_client repo; online = true; gen_uuid = None }
+    in
+    let ca = client repo_a a and cb = client repo_b b in
+    with_test_repos
+      [ repo_a, { conn = a; ops_conn = Some (new_client_ops_db ()) }
+      ; repo_b, { conn = b; ops_conn = Some (new_client_ops_db ()) } ]
+      (fun () ->
+        Hashtbl.reset Sync_apply.repo_latest_remote_tx;
+        List.iter (fun r -> Sync_client_op.update_local_tx r 0) [ repo_a; repo_b ];
+        ensure_base_page_bang a page;
+        sync_loop_bang server [ ca; cb ];
+        let page_ent = Option.get (ent_at_uuid (db_of_conn a) page) in
+        create_block_bang a page_ent "first target" block1;
+        create_block_bang a page_ent "second target" block2;
+        ignore (ensure_property_bang a "Property A" sim_default_property_schema);
+        ignore (ensure_property_bang a "Property B" sim_default_property_schema);
+        ignore
+          (ensure_property_bang a "Property Many"
+             (edn_wire
+                "{:logseq.property/type :default :db/cardinality :db.cardinality/many}"));
+        sync_loop_bang server [ ca; cb ];
+        let ident conn title =
+          Option.get
+            (Ldb.ident_of
+               (Option.get (find_property_by_title (db_of_conn conn) title)))
+        in
+        let set_value conn block_uuid property_title value =
+          let ops =
+            Printf.sprintf "[[:set-block-property [%s :%s %S]]]"
+              (uuid_lit block_uuid) (ident conn property_title) value
+          in
+          ignore
+            (Outliner_op.apply_ops conn (edn_wire ops)
+               (wire_map [ "gen-undo-ops?", Wire.Bool true ]))
+        in
+        (match kind with
+         | `Different_properties ->
+             set_value a block1 "Property A" "text-a";
+             set_value b block1 "Property B" "text-b"
+         | `Many_values ->
+             set_value a block1 "Property Many" "many-a";
+             set_value b block1 "Property Many" "many-b"
+         | `Different_blocks ->
+             set_value a block1 "Property A" "first-value";
+             set_value b block2 "Property A" "second-value"
+         | `Task_dates ->
+             Outliner_property.batch_set_property a [ Wire.Uuid block1 ]
+               "logseq.property/scheduled" (Wire.Int64 1783612800000L) ();
+             Outliner_property.batch_set_property b [ Wire.Uuid block1 ]
+               "logseq.property/deadline" (Wire.Int64 1783699200000L) ());
+        sync_loop_bang server [ ca; cb ];
+        let values conn block_uuid property_title =
+          match ent_at_uuid (db_of_conn conn) block_uuid with
+          | None -> []
+          | Some block ->
+              Ldb.ref_ents block (ident conn property_title)
+              |> List.filter_map ent_title_value
+              |> List.sort compare
+        in
+        List.iter
+          (fun (name, conn) ->
+             let check_values block_uuid property_title expected =
+               check
+                 (label ^ "/" ^ name ^ "/" ^ property_title)
+                 (values conn block_uuid property_title = expected)
+             in
+             match kind with
+             | `Different_properties ->
+                 check_values block1 "Property A" [ "text-a" ];
+                 check_values block1 "Property B" [ "text-b" ]
+             | `Many_values ->
+                 check_values block1 "Property Many" [ "many-a"; "many-b" ]
+             | `Different_blocks ->
+                 check_values block1 "Property A" [ "first-value" ];
+                 check_values block2 "Property A" [ "second-value" ]
+             | `Task_dates ->
+                 let block = Option.get (ent_at_uuid (db_of_conn conn) block1) in
+                 check (label ^ "/" ^ name ^ "/scheduled")
+                   (Ldb.value block "logseq.property/scheduled" <> None);
+                 check (label ^ "/" ^ name ^ "/deadline")
+                   (Ldb.value block "logseq.property/deadline" <> None);
+                 let task_tags =
+                   Ldb.ref_ents block "block/tags"
+                   |> List.filter (fun tag ->
+                       Ldb.ident_of tag = Some "logseq.class/Task")
+                 in
+                 check (label ^ "/" ^ name ^ "/one task tag")
+                   (List.length task_tags = 1))
+          [ "A", a; "B", b; "server", server.srv_conn ];
+        check (label ^ "/no failed writes")
+          (Sync_client_op.get_failed_local_tx_count repo_a = 0
+           && Sync_client_op.get_failed_local_tx_count repo_b = 0))
+  in
+  run_case "different-properties" `Different_properties;
+  run_case "many-values" `Many_values;
+  run_case "different-blocks" `Different_blocks;
+  run_case "task-dates" `Task_dates
+
 module History_preservation = struct
   type event =
     | Edit | Undo | Redo | Peer of string | Child | Side | Sync | Peer_sync
@@ -7648,6 +7758,8 @@ let () =
             `Quick test_pending_replay_residue_multi_op_entry
         ; Alcotest.test_case "pending-property-attrs-verbatim-replay"
             `Quick test_pending_property_attrs_verbatim_replay
+        ; Alcotest.test_case "independent-concurrent-property-writes-merge"
+            `Quick test_independent_concurrent_property_writes_merge
         ; Alcotest.test_case "three-clients-single-repo-sim-test" `Quick
             test_three_clients_single_repo_sim
         ; Alcotest.test_case
