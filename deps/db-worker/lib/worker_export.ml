@@ -347,22 +347,34 @@ let journal_markdown_path (day : int) : string =
   and date = day mod 100 in
   Printf.sprintf "journals/%04d_%02d_%02d.md" year month date
 
+let archive_config_files (db : db) : (string * string) list =
+  let journal_format = Ldb.journal_title_format db in
+  if journal_format = Date_time_util.default_journal_title_formatter then []
+  else
+    [ ( "logseq/config.edn"
+      , Printf.sprintf "{:journal/page-title-format %s}\n"
+          (Edn_util.pr_str (String journal_format)) ) ]
+
 (* cljs export-files-as-markdown over every page returned by
    get-all-page->content. The first pass renders each page tree; the
    second pass runs the same markdown export-helper pipeline as master,
    including its final newline/canonical formatting. Journals use the
    file-graph journals/yyyy_MM_dd.md convention so the exported archive
    carries the journal identity that Markdown content itself cannot
-   represent. *)
+   represent. Ordinary pages live under pages/, keeping them distinct from
+   journal files even when their visible titles are date-shaped. A custom
+   journal title format is carried in config.edn because the canonical
+   journal stem intentionally does not encode that format. *)
 let export_all_markdown_files (db : db) (options_v : value) :
     (string * string) list =
-  Export_file.get_all_page_content db ~ctx:(context_of_value options_v)
-  |> List.map (fun (title, content, journal_day) ->
-      let path =
-        match journal_day with
-        | Some day -> journal_markdown_path day
-        | None -> Option.value ~default:"" title ^ ".md"
-      in
-      ( path
-      , Export_text_impl.export_helper ~content
-          ~format:"markdown" ~options:Nil ))
+  archive_config_files db
+  @ (Export_file.get_all_page_content db ~ctx:(context_of_value options_v)
+     |> List.map (fun (title, content, journal_day) ->
+         let path =
+           match journal_day with
+           | Some day -> journal_markdown_path day
+           | None -> "pages/" ^ Option.value ~default:"" title ^ ".md"
+         in
+         ( path
+         , Export_text_impl.export_helper ~content
+             ~format:"markdown" ~options:Nil )))

@@ -2363,6 +2363,198 @@ let test_markdown_export_import_journal_roundtrip () =
           | None -> false)
      | _ -> false)
 
+let markdown_file path content =
+  Wire.Map
+    [ kw "path", Wire.String path; kw "file/content", Wire.String content ]
+
+let markdown_export_pairs exported =
+  wire_array_items exported
+  |> List.filter_map (function
+    | Wire.Array [ Wire.String path; Wire.String content ]
+    | Wire.List [ Wire.String path; Wire.String content ] ->
+        if String.trim content = "" then None else Some (path, content)
+    | _ -> None)
+
+let import_markdown_archive ?(config_file = import_config_file) repo conn pairs =
+  Worker_state.set_datascript_conn repo conn;
+  let files =
+    Wire.Array
+      (config_file
+       :: List.filter_map
+            (fun (path, content) ->
+              if path = "logseq/config.edn" then None
+              else Some (markdown_file path content))
+            pairs)
+  in
+  api "import-file-graph" [ Wire.String repo; config_file; files; Wire.Map [] ]
+
+let page_id_of_block_content db content =
+  match find_block_by_content db content with
+  | Some block ->
+    (match Ldb.ref_ent block "block/page" with
+     | Some page -> Some page.id
+     | None -> None)
+  | None -> None
+
+(* An ordinary page may intentionally have the same visible title as a
+   journal in a DB graph. The Markdown archive keeps those two files in
+   separate file-graph locations, and importing the ordinary file must own
+   its blocks even though the journal stem is registered before it. *)
+let test_markdown_export_import_journal_page_collision () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let title = "Dec 23rd, 2026" in
+  let name = "dec 23rd, 2026" in
+  let journal_uuid = gen_journal_uuid 20261223 in
+  let ordinary_uuid = "dddddddd-0000-4000-8000-000000000101" in
+  let journal_block_uuid = "dddddddd-0000-4000-8000-000000000102" in
+  let ordinary_block_uuid = "dddddddd-0000-4000-8000-000000000103" in
+  let page uuid tags =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/name", Str name
+    ; "block/tags", Set_ tags
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let block uuid page_uuid content =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str content
+    ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/order", Str "a0"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  transact_maps source_conn
+    [ page journal_uuid [ Kw "logseq.class/Journal" ]
+      @ [ "block/journal-day", Int64 20261223 ]
+    ; page ordinary_uuid [ Kw "logseq.class/Page" ]
+    ; block journal_block_uuid journal_uuid "collision journal block"
+    ; block ordinary_block_uuid ordinary_uuid "collision ordinary block" ];
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  check "collision export uses the journal file-graph path"
+    (List.exists
+       (fun (path, _) -> path = "journals/2026_12_23.md")
+       exported_files);
+  check "collision export keeps the ordinary page under pages/"
+    (List.exists
+       (fun (path, _) -> path = "pages/Dec 23rd, 2026.md")
+       exported_files);
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "collision roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let journal = Ldb.get_journal_page_by_day target_db 20261223 in
+  check "collision roundtrip creates the journal" (journal <> None);
+  let journal_page_id = page_id_of_block_content target_db "collision journal block" in
+  let ordinary_page_id = page_id_of_block_content target_db "collision ordinary block" in
+  check "collision journal block belongs to the journal"
+    (match journal, journal_page_id with
+     | Some journal, Some page_id -> page_id = journal.id
+     | _ -> false);
+  check "collision ordinary block does not belong to the journal"
+    (match journal, ordinary_page_id with
+     | Some journal, Some page_id -> page_id <> journal.id
+     | _ -> false);
+  check "collision ordinary page keeps its visible title"
+    (match ordinary_page_id with
+     | Some page_id ->
+       (match Ldb.ent_of_id target_db page_id with
+        | Some page -> Ldb.string_value page "block/title" = Some title
+        | None -> false)
+     | None -> false)
+
+(* Custom journal title formats are archive metadata, not encoded in the
+   canonical journal stem. Re-exporting the effective format as config.edn
+   lets the existing file-graph importer canonicalize both the journal file
+   and links such as [[2026-12-23]] to the same journal entity. *)
+let test_markdown_export_import_custom_journal_title_roundtrip () =
+  let custom_config_file =
+    markdown_file "logseq/config.edn"
+      "{:journal/page-title-format \"yyyy-MM-dd\"}"
+  in
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  let source_result =
+    import_markdown_archive ~config_file:custom_config_file source_repo source_conn
+      [ "journals/2026_12_23.md", "- custom journal block"
+      ; "pages/Note.md", "- link [[2026-12-23]]" ]
+  in
+  check "custom-title source import completed"
+    (wire_str "status" source_result = Some "completed"
+     || wire_field "status" source_result = Some (Wire.Keyword "completed"));
+  let source_db = db_of source_conn in
+  check "custom-title source journal uses the custom title"
+    (match Ldb.get_journal_page_by_day source_db 20261223 with
+     | Some journal -> Ldb.string_value journal "block/title" = Some "2026-12-23"
+     | None -> false);
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let exported_config =
+    match List.assoc_opt "logseq/config.edn" exported_files with
+    | Some content -> markdown_file "logseq/config.edn" content
+    | None -> import_config_file
+  in
+  check "custom-title export carries the journal format config"
+    (List.exists
+       (fun (path, content) ->
+         path = "logseq/config.edn"
+         && Graph_dir.contains_substring content "yyyy-MM-dd")
+       exported_files);
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive ~config_file:exported_config target_repo target_conn
+      exported_files
+  in
+  check "custom-title roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let journal = Ldb.get_journal_page_by_day target_db 20261223 in
+  check "custom-title roundtrip creates the journal" (journal <> None);
+  let custom_title_datoms =
+    List.of_seq
+      (Datascript.datoms target_db Avet ~a:"block/title"
+         ~v:(String "2026-12-23") ())
+  in
+  check "custom-title roundtrip has one visible journal-titled entity"
+    (List.length custom_title_datoms = 1);
+  check "the custom-titled entity is the journal"
+    (match journal, custom_title_datoms with
+     | Some journal, [ d ] -> d.e = journal.id
+     | _ -> false);
+  check "custom-title journal content belongs to the journal"
+    (match journal, page_id_of_block_content target_db "custom journal block" with
+     | Some journal, Some page_id -> page_id = journal.id
+     | _ -> false);
+  let link_block =
+    List.of_seq (Datascript.datoms target_db Avet ~a:"block/title" ())
+    |> List.find_map (fun (d : datom) ->
+        match d.v with
+        | String title when Graph_dir.contains_substring title "link" ->
+          Ldb.ent_of_id target_db d.e
+        | _ -> None)
+  in
+  check "custom-title link references the journal"
+    (match journal, link_block with
+     | Some journal, Some block ->
+       List.exists (fun (ref_page : entity) -> ref_page.id = journal.id)
+         (Ldb.ref_ents block "block/refs")
+     | _ -> false)
+
 let test_import_file_graph_strips_utf8_bom () =
   let repo = fresh_repo () in
   let conn = create_pipeline_conn () in
@@ -5485,6 +5677,10 @@ let cases =
       test_import_file_graph_imports_documents
   ; Alcotest.test_case "markdown-export-import-journal-roundtrip" `Quick
       test_markdown_export_import_journal_roundtrip
+  ; Alcotest.test_case "markdown-export-import-journal-page-collision" `Quick
+      test_markdown_export_import_journal_page_collision
+  ; Alcotest.test_case "markdown-export-import-custom-journal-title-roundtrip" `Quick
+      test_markdown_export_import_custom_journal_title_roundtrip
   ; Alcotest.test_case "import-file-graph-strips-utf8-bom" `Quick
       test_import_file_graph_strips_utf8_bom
   ; Alcotest.test_case "import-file-graph-bom-properties-do-not-abort" `Quick

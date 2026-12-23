@@ -102,14 +102,22 @@ Graph Markdown export honors the effective `:export/bullet-indentation`
 setting. Nested bullets use tabs by default. For example, set
 `:export/bullet-indentation :four-spaces` to use four spaces per level.
 
-## Graph Markdown export journal paths
+## Graph Markdown export archive layout
 
 Whole-graph Markdown exports write journal files using the file-graph journal
 convention `journals/yyyy_MM_dd.md` instead of naming them after the visible
-journal title. Ordinary pages keep their title-based filenames. The journal
-path lets the Notes-folder importer preserve journal identity when the export
-is imported again. Downstream consumers that enumerate Markdown export entries
-must not assume that every entry is a flat title-based filename.
+journal title. Ordinary pages are written below `pages/` (for example,
+`pages/foo.md` instead of the former archive-root `foo.md`). This keeps an
+ordinary date-named page distinct from a same-titled journal in the archive,
+and the Notes-folder importer treats the explicit non-journal file as the
+owner of that file's blocks.
+
+The canonical journal stem does not encode the graph's journal title format.
+When that format differs from the default `MMM do, yyyy`, the export also
+contains `logseq/config.edn` with `:journal/page-title-format` so the
+Notes-folder importer canonicalizes journal files and journal links with the
+same visible title. Downstream consumers that enumerate Markdown export
+entries must not assume that every entry is a flat title-based Markdown file.
 
 ## Graph name conflicts
 
