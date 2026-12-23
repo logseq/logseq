@@ -49,14 +49,16 @@ let resolve ~own ~is_class ~is_property ~asset_type ~inherited ~fallback =
   | None when asset_type = Some "pdf" -> Some (tabler "book")
   | None -> (match inherited with first :: _ -> Some first | [] -> fallback)
 
-let of_entity ?(ignore_current = false) ~fallback entity =
+let of_entity ?(ignore_current = false) ?(for_reference = false) ~fallback entity =
   let tags = tags entity in
   let predicate flag ident =
     match Option.bind (Wire.get entity flag) Wire.as_bool with
     | Some value -> value
     | None -> List.exists (fun tag -> tag_ident tag = Some ident) tags in
-  resolve ~own:(if ignore_current then None else own entity)
-    ~is_class:(predicate "tag?" "logseq.class/Tag")
-    ~is_property:(predicate "property?" "logseq.class/Property")
+  let is_class = predicate "tag?" "logseq.class/Tag" in
+  let is_property = predicate "property?" "logseq.class/Property" in
+  let own = if ignore_current then None else own entity in
+  if for_reference && (is_class || is_property) then own
+  else resolve ~own ~is_class ~is_property
     ~asset_type:(Wire.map_get_string entity "logseq.property.asset/type")
     ~inherited:(inherited tags) ~fallback
