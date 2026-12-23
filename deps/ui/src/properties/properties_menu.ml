@@ -177,7 +177,7 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
     ?desc ?subtitle items_of_hover : t =
  Lui_elements.scoped (fun context ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler false in
-  let keyboard_open = ref false in
+  let focus_on_open = ref false in
   let id = submenu_id coordinator title in
   let key_id = id in
   let trigger_id = Printf.sprintf "property-submenu-trigger-%d" key_id in
@@ -206,7 +206,7 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
           Some (id, fun () ->
             if Option.is_some !child then false else (cancel_close (); set_open false; true))
       else begin
-        keyboard_open := false;
+        focus_on_open := false;
         child := None;
         deactivate ()
       end)
@@ -236,8 +236,8 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
     cancel_open ()
   in
   let focus_first_row (panel : Ui_services.el) =
-    if !keyboard_open then begin
-      keyboard_open := false;
+    if !focus_on_open then begin
+      focus_on_open := false;
       match
         panel.Ui_services.query
           "input, textarea, menuitem, [role='menuitem'], [role='option'], button"
@@ -255,7 +255,7 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
     cancel_timers ();
     let already_open = Runtime.signal_get open_ in
     if submenu_row_enter coordinator (Some id) then (
-      keyboard_open := true;
+      focus_on_open := true;
       set_open true;
       if already_open then focus_panel_first_row ())
   in
@@ -286,11 +286,12 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
      ~accessibility_identifier:trigger_id
      ~on_press:(fun _ ->
        cancel_timers ();
-       keyboard_open := false;
        (* one trigger toggle like the value pickers' anchored popups:
           pressing an open submenu's trigger closes it *)
        if Runtime.signal_get open_ then dismiss ()
-       else if submenu_row_enter coordinator (Some id) then set_open true)
+       else if submenu_row_enter coordinator (Some id) then (
+         focus_on_open := role = `dialog;
+         set_open true))
      ~on_pointer_enter:(fun _ ->
        if submenu_row_enter coordinator (Some id) then (
          cancel_close ();
