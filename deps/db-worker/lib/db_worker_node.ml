@@ -573,11 +573,12 @@ let runtime_closed () =
          true)
   | None -> true
 
+let native_graph_open () = List.exists (fun sink -> sink.native_graph) !sse_clients
+
 let handle_shutdown ~bound_repo (stop_fn : unit -> unit) (res : Http_server.res) : unit =
   (* Electron retires workers with a different revision at startup. Only
      protect a usable graph: deletion closes admission before shutdown. *)
-  if List.exists (fun sink -> sink.native_graph) !sse_clients
-     && not (runtime_closed ()) then begin
+  if native_graph_open () && not (runtime_closed ()) then begin
     send_json res 409
       (smap [ "ok", Wire.Bool false; "error", Wire.String "Graph open in Logseq Native" ]);
     handle_event "daemon-shutdown-blocked"
@@ -1090,7 +1091,7 @@ let start_daemon_fn : (daemon_opts -> daemon E.t) ref = ref start_daemon
 
 (* main — cljs load-ocaml-db-worker! is unnecessary here: this process
    IS the OCaml worker. *)
-let main () : unit =
+let main ?(on_ready = ignore) () : unit =
   let opts = parse_argv () in
   (if opts.help then begin
      show_help ();
@@ -1122,10 +1123,10 @@ let main () : unit =
               Worker_log.info "db-worker-node-ready"
                 [ "host", daemon.host
                 ; "port", string_of_int daemon.port ];
-              Node_process.on_signal "SIGINT" (fun () ->
-                  E.async (fun () -> E.map (fun _ -> ()) (daemon.stop ())));
-              Node_process.on_signal "SIGTERM" (fun () ->
-                  E.async (fun () -> E.map (fun _ -> ()) (daemon.stop ()))))
+              let stop () = E.async (fun () -> E.map (fun _ -> ()) (daemon.stop ())) in
+              Node_process.on_signal "SIGINT" stop;
+              Node_process.on_signal "SIGTERM" stop;
+              on_ready stop)
            (!start_daemon_fn
               { opt_root_dir = root_dir
               ; opt_graphs_dir = opts.graphs_dir

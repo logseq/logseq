@@ -228,6 +228,14 @@ let run_account_auth ?(scan=false) keys_root =
   in
   serve ()
 
+let watch_parent stop =
+  if Sys.win32 && Array.length Sys.argv > 1 && Sys.argv.(1) = "--parent-pipe" then
+    ignore (Thread.create (fun () ->
+        while In_channel.input_char stdin <> None do () done;
+        (* Other native windows can still be using this graph. *)
+        while Db_worker_node.native_graph_open () do Thread.delay 0.25 done;
+        stop ()) ())
+
 let () =
   (match Array.to_list Sys.argv with
    | [_; "--create-graph"; "--root-dir"; root_dir; "--graphs-dir"; graphs_dir; "--repo"; repo] ->
@@ -271,7 +279,7 @@ let () =
          (fun (m, r, p) ->
             Dispatcher.invoke m [ Wire.String r; Wire.Binary p ])
          (method_str, repo, payload));
-  Db_worker_node.main ();
+  Db_worker_node.main ~on_ready:watch_parent ();
   (* Keep the daemon alive and maintain its native heap while idle. *)
   while true do
     Thread.delay 1.0;
