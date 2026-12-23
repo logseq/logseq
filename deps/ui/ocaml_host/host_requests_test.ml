@@ -16131,6 +16131,43 @@ let () =
   print_endline "native selection dom-op wiring: OK"
 
 let () = with_test_entry (fun () ->
+  let map fields = Wire.Map (List.map (fun (key,value) -> Wire.Keyword key,value) fields) in
+  let entity uuid title = map ["block/uuid", Wire.Uuid uuid; "block/title", Wire.String title] in
+  let group uuid title sources = map
+    ["class", entity uuid title; "title", Wire.String title;
+     "entities", Wire.List (List.map (fun source -> Wire.Tagged ("datascript/Entity", source)) sources)] in
+  let page = Option.get (Decode.page_of_summary (entity "inverse-target" "Target")) in
+  let bidi = [group "people" "People" [entity "alice" "Alice"; entity "bob" "Bob"];
+              group "projects" "Projects" [entity "roadmap" "Roadmap"]] in
+  Properties_state.prime_area (Properties_state.page_area_key "inverse-target")
+    {Properties_state.empty_area_data with bidi};
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let app = Lui_app.create backend () (fun () () -> ()) (fun _ _ _ -> Properties_area.bidi_area page) in
+  let previous = !Render_inline.page_ref_gesture_press and opened = ref [] in
+  Fun.protect ~finally:(fun () -> Render_inline.page_ref_gesture_press := previous;
+    ignore (Lui_app.dispose app)) (fun () ->
+    Render_inline.page_ref_gesture_press := (fun ~ctrl:_ ~shift:_ ~meta:_ ~alt:_ uuid ->
+      opened := uuid :: !opened);
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let find key = List.find_opt (fun id -> Lui_store.string_prop store id
+      "accessibility-label" = Some key) (Lui_store.preorder store) in
+    let press key =
+      ignore (Lui_app.dispatch_event app (Press (Option.get (find key))));
+      ignore (Lui_app.flush app) in
+    check "Reverse links show only the first class's sources initially"
+      (Option.is_some (find "Alice") && Option.is_some (find "Bob")
+       && Option.is_none (find "Roadmap"));
+    press "Bob";
+    press "Projects";
+    check "Switching reverse link classes replaces the source list"
+      (Option.is_none (find "Bob") && Option.is_some (find "Roadmap"));
+    press "Roadmap";
+    check "Reverse links open their sources rather than the target" (!opened = ["roadmap"; "bob"]));
+  print_endline "native bidirectional property links: OK")
+
+let () = with_test_entry (fun () ->
   let module A = Lui_window.Assembly in
   let module W = Lui_window in
   let failures = ref [] in
