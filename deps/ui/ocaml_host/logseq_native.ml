@@ -5106,7 +5106,7 @@ let () =
                 && (current_ime ()).Lui_ime.marked_text = "" ->
            scroll_by_key (vertical_scroll_ancestor target) step
          | _ -> ());
-        if before_default then on_component_input ();
+        if before_default && (prevented || key <> Input.Tab || not mods.Input.ctrl) then on_component_input ();
         (* A key binding can cancel the default paste on any platform. *)
         prevented && (windows_clipboard_insert || clipboard_action = Some `Paste)
       end
