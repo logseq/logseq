@@ -2742,12 +2742,11 @@ let test_import_missing_local_pdf_asset_link_is_ignored_quietly () =
      asset entry + clean validation) is asserted. *)
   check_valid "Imported graph validates" db
 
-let test_import_pre_block_asset_link_rebuilds_block_refs () =
+let check_opening_asset ?literal content =
   let graph_dir =
     write_temp_file_graph
       [ ("logseq/config.edn", "{:file/name-format :triple-lowbar}")
-      ; ( "pages/opening-asset.md",
-          "Opening paragraph [x](../assets/opening.png) before any outline.\n\n- first bullet\n" )
+      ; ("pages/opening-asset.md", content)
       ; ("assets/opening.png", "png") ]
   in
   let conn = create_conn () in
@@ -2762,9 +2761,23 @@ let test_import_pre_block_asset_link_rebuilds_block_refs () =
          str_includes title asset_uuid
      | _ -> false)
     "";
+  Option.iter (fun code ->
+    check "the repeated example stays literal"
+      (str_contains (Option.get (Ldb.string_value block "block/title")) code) "") literal;
   check "opening paragraph refs include the imported asset entity"
     (List.exists (fun e -> e.id = asset.id) (ref_ents' block "block/refs"))
     ""
+
+let test_import_pre_block_asset_link_rebuilds_block_refs () =
+  check_opening_asset "Opening paragraph [x](../assets/opening.png) before any outline.\n\n- first bullet\n"
+
+let test_opening_literal_asset () =
+  let literal = "`[x](../assets/opening.png)`" in
+  check_opening_asset ~literal
+    ("Opening paragraph 😀 " ^ literal ^ " and [x](../assets/opening.png)\n")
+
+let test_opening_quote_asset () =
+  check_opening_asset "> Opening paragraph [x](../assets/opening.png)\n"
 
 let test_import_org_file_directives_are_not_duplicated_in_content () =
   let graph_dir =
@@ -2846,7 +2859,7 @@ let test_import_markdown_later_property_group_remains_content () =
     write_temp_file_graph
       [ ("logseq/config.edn", "{}")
       ; ( "pages/separated-properties.md",
-          "alpha:: one\n\nbeta:: two\n\nOpening paragraph.\n\n- first bullet\n" )
+          "alpha:: one\n\nbeta:: two\n\nOpening paragraph. 😀\n\n- first bullet\n" )
       ]
   in
   let conn = create_conn () in
@@ -2918,6 +2931,60 @@ let test_import_markdown_tilde_fence_property_text_survives_before_first_block (
       check "actual markdown page property is removed from pre-block content"
         (not (str_includes title "note-type:: draft")) ""
   | _ -> check "tilde fence pre-block title is a string" false ""
+
+let import_opening path content =
+  let graph_dir =
+    write_temp_file_graph [ "logseq/config.edn", "{}"; "pages/" ^ path, content ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn { (default_import_opts ()) with convert_all_tags = true });
+  let db = Datascript.db conn in
+  check_valid path db;
+  find_page_exn db (Filename.remove_extension path)
+
+let child_titles page =
+  List.filter_map (fun b -> Ldb.string_value b "block/title") (ordered_children page)
+
+let test_opening_drawer () =
+  let drawer = ":PROPERTIES:\n:tags: Work\n" in
+  let notes = "\nMeeting notes\n- Follow up\n" in
+  let malformed = import_opening "incomplete.md" (drawer ^ notes) in
+  Alcotest.(check (list string)) "unterminated drawer remains literal"
+    [ drawer ^ "\nMeeting notes"; "Follow up" ] (child_titles malformed);
+  let closed = import_opening "closed.md" (drawer ^ ":END:\n" ^ notes) in
+  Alcotest.(check (list string)) "only a complete drawer becomes metadata"
+    [ "Meeting notes"; "Follow up" ] (child_titles closed);
+  check "tag belongs to page" (List.mem "Work" (ref_titles closed "block/tags")) ""
+
+let test_opening_quotes () =
+  let page = import_opening "quotes.md" "> First\n\n> Second\n" in
+  Alcotest.(check (list string)) "opening quotes retain source order"
+    [ "First\nSecond" ] (child_titles page)
+
+let test_opening_outline () =
+  let page = import_opening "outline.org" "Intro\n\n** First\n*** Child\n** Second\n" in
+  Alcotest.(check (list string)) "opening prose is a sibling"
+    [ "Intro"; "First"; "Second" ] (List.map String.trim (child_titles page));
+  Alcotest.(check (list string)) "nested headings keep their parent"
+    [ "Child" ] (List.map String.trim (child_titles (List.nth (ordered_children page) 1)))
+
+let test_opening_queries () =
+  let single = import_opening "single.md" "{{query [[A]]}}\n" in
+  check "a standalone query is converted"
+    (List.exists (fun b -> Option.is_some (prop_get b "logseq.property/query"))
+       (ordered_children single)) "";
+  let page = import_opening "queries.md"
+    "Before {{query [[A]]}} keep this {{query [[B]]}} After\n" in
+  check "surrounding text survives multiple queries"
+    (List.exists (fun t -> str_contains t "keep this" && str_contains t "{{query")
+       (child_titles page)) ""
+
+let test_opening_advanced_query () =
+  let page = import_opening "advanced.md"
+    "Before\n\n#+BEGIN_QUERY\n{:title \"Open\" :query [:find ?b :where [?b :block/title]]}\n#+END_QUERY\n\nAfter\n" in
+  check "a titled query keeps surrounding prose"
+    (List.exists (fun t -> str_contains t "Before" && str_contains t "After") (child_titles page)) ""
 
 let test_import_pre_block_mixed_quote_keeps_file_order () =
   let graph_dir =
@@ -6212,4 +6279,11 @@ let cases : unit Alcotest.test_case list =
     tc "import-markdown-tilde-fence-property-text-survives-before-first-block"
       test_import_markdown_tilde_fence_property_text_survives_before_first_block;
     tc "import-pre-block-mixed-quote-keeps-file-order"
-      test_import_pre_block_mixed_quote_keeps_file_order ]
+      test_import_pre_block_mixed_quote_keeps_file_order;
+    tc "opening-drawer" test_opening_drawer;
+    tc "opening-quotes" test_opening_quotes;
+    tc "opening-outline" test_opening_outline;
+    tc "opening-queries" test_opening_queries;
+    tc "opening-quote-asset" test_opening_quote_asset;
+    tc "opening-advanced-query" test_opening_advanced_query;
+    tc "opening-literal-asset" test_opening_literal_asset ]

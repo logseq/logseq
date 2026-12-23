@@ -1367,6 +1367,29 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       assert(saved === 'boundary' && !input(), {saved, editing: input()?.id});
     });
   }
+  await test('Regression: multiline heading separates the body and preserves Markdown on copy', async () => {
+    const link = '[site](https://example.org)';
+    const {blocks} = await fixture(['# Roses\n' + link]);
+    key('Escape');
+    const block = document.querySelector('#block-content-' + blocks[0].uuid);
+    await wait(() => block.querySelector('.block-body a'));
+    const heading = block.querySelector('.block-title-wrap');
+    const body = block.querySelector('.block-body');
+    const anchor = body.querySelector('a');
+    assert(heading.textContent === 'Roses' && body.textContent === 'site', {html: block.innerHTML});
+    const selection = window.getSelection();
+    const copy = (start, end, expected) => {
+      selection.setBaseAndExtent(start, 0, end, end.childNodes.length);
+      const copied = new DataTransfer();
+      start.dispatchEvent(new ClipboardEvent('copy', {clipboardData: copied, bubbles: true, cancelable: true}));
+      selection.removeAllRanges();
+      assert(copied.getData('text/plain') === expected, {expected, copied: copied.getData('text/plain')});
+    };
+    copy(anchor, anchor, link);
+    copy(heading, heading, 'Roses');
+    copy(heading, anchor, 'Roses\n' + link);
+  });
+
   await test('Review follow-up: heading autosave retains trailing whitespace', async () => {
     const {blocks} = await fixture(['base']);
     key('a', {metaKey: true}); insert('## heading  '); await pause(650);
