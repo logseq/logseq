@@ -235,6 +235,26 @@ let toggle_hidden ?(selected = []) ?editing () =
     show_empty :=
       { se_mode = Show_empty_global; se_ids = String_set.empty; se_show = show }
 
+(* Changing the owner's display preference leaves the property row itself equal. *)
+let choice_display_versions = Hashtbl.create 4
+
+let choice_display_version (context : Lui_ui.ui_context) property_id =
+  let state, users = match Hashtbl.find_opt choice_display_versions property_id with
+    | Some entry -> entry
+    | None ->
+        let entry = Signal.state context.ui_scheduler 0, ref 0 in
+        Hashtbl.add choice_display_versions property_id entry;
+        entry in
+  incr users;
+  Signal.on_dispose context.ui_scope (fun () ->
+    decr users;
+    if !users = 0 then Hashtbl.remove choice_display_versions property_id);
+  Signal.value state
+
+let refresh_choice_display property_id =
+  Option.iter (fun (state, _) -> Signal.update state succ)
+    (Hashtbl.find_opt choice_display_versions property_id)
+
 let hidden_rows_visible : (string, bool) Hashtbl.t = Hashtbl.create 16
 let hidden_rows_version_state : int Signal.state option ref = ref None
 
