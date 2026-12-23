@@ -270,6 +270,8 @@ type asset_upload = {
   upload_confirmed : bool;
   upload_property : (string list -> unit Js.Promise.t) option;
 }
+val active_asset_clauses : string
+val asset_checksum_query : asset_upload -> Wire.t
 val capture_asset_upload :
   ?drop_target:String.t -> unit -> asset_upload option
 val asset_upload_current : asset_upload -> bool

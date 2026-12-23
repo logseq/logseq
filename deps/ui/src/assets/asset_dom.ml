@@ -197,13 +197,12 @@ let clear_slash_text () =
                   Edit_model.select m' ~anchor:i ~focus:i))
       | None -> ())
 
-let find_by_checksum ~repo checksum k =
+let find_by_checksum ~upload checksum k =
+  let repo = upload.Editor_actions.upload_repo in
   (let* w =
     Runtime.invoke2 "thread-api/q" (W.String repo)
       (W.Array
-         [ W.String
-             "[:find (pull ?b [:block/uuid :block/title]) . :in $ ?c \
-              :where [?b :logseq.property.asset/checksum ?c]]"
+         [ Editor_actions.asset_checksum_query upload
          ; W.String checksum ])
   in
   let* v =
@@ -247,7 +246,7 @@ let asset_of_file ~upload ~idx f =
     let u8 = Js.Typed_array.Uint8Array.fromBuffer buf () in
     let* checksum = A.sha256_hex u8 in
     Editor_actions.check_asset_upload upload;
-    find_by_checksum ~repo:upload.Editor_actions.upload_repo checksum (function
+    find_by_checksum ~upload checksum (function
       | Some (uuid, _) when Option.is_some upload.upload_property ->
           Js.Promise.resolve (Some (W.Uuid uuid))
       | Some (uuid, t) ->

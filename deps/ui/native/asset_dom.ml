@@ -42,14 +42,13 @@ let asset_block_map ~block_id ~title ~ext ~size ~checksum =
     ; W.String "logseq.property.asset/checksum", W.String checksum
     ; W.String "block/tags", W.Array [ W.Keyword "logseq.class/Asset" ] ]
 
-let find_by_checksum ~repo checksum k =
+let find_by_checksum ~upload checksum k =
+  let repo = upload.Editor_actions.upload_repo in
   (let* w =
      Runtime.invoke2 "thread-api/q"
        (W.String repo)
        (W.Array
-          [ W.String
-              "[:find (pull ?b [:block/uuid :block/title]) . :in $ ?c \
-               :where [?b :logseq.property.asset/checksum ?c]]"
+          [ Editor_actions.asset_checksum_query upload
           ; W.String checksum ])
    in
    let* v =
@@ -224,7 +223,7 @@ let prepare_asset_source ~upload ~seen ~retain (name, prepare) =
           Editor_actions.check_asset_upload upload;
           if Hashtbl.mem seen checksum then
             Js.Promise.resolve (Some (`Duplicate checksum))
-          else find_by_checksum ~repo checksum (function
+          else find_by_checksum ~upload checksum (function
             | Some (uuid, _) when Option.is_some upload.upload_property ->
                 Js.Promise.resolve (Some (`Existing uuid))
             | Some (uuid, previous_title) ->

@@ -4811,6 +4811,16 @@ type asset_upload =
   ; upload_property : (string list -> unit Js.Promise.t) option
   }
 
+let active_asset_clauses =
+  "[?b :block/tags ?t] [?t :db/ident :logseq.class/Asset] \
+   (not [?b :logseq.property/deleted-at]) \
+   (not-join [?b] [?b :block/page ?page] [?page :logseq.property/deleted-at])"
+
+let asset_checksum_query upload =
+  let filter = if Option.is_some upload.upload_property then active_asset_clauses else "" in
+  Wire.String ("[:find (pull ?b [:block/uuid :block/title]) . :in $ ?c \
+                :where [?b :logseq.property.asset/checksum ?c] " ^ filter ^ "]")
+
 let block_title_empty uuid =
   match S.find uuid with
   | Some b -> String.trim b.Model.block_title = ""

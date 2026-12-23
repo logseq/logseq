@@ -2148,9 +2148,8 @@ let asset_picker ~block_uuids ~ident ~title ~many ~close ~refresh =
       Runtime.signal_set failed false;
       ignore ((let* assets = Runtime.invoke2 "thread-api/q" (W.String repo)
           (W.Array [W.String
-            "[:find [(pull ?b [:db/id :block/title :logseq.property.asset/type]) ...] \
-             :where [?b :block/tags ?t] [?t :db/ident :logseq.class/Asset] \
-             (not [?b :logseq.property/deleted-at])]"]) in
+            ("[:find [(pull ?b [:db/id :block/title :logseq.property.asset/type]) ...] \
+              :where " ^ Editor_actions.active_asset_clauses ^ "]")]) in
         let* () = read_selection () in
         if alive () then (
           let choices = List.filter_map (fun asset ->
