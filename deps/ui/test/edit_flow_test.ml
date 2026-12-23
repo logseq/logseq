@@ -1899,6 +1899,14 @@ let test_comments_area_arrow_navigation (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let embed_projection host_uuid target_uuid target_title =
+  let embedded_target = Test_check.block target_uuid target_title in
+  let embed = {(Test_check.block host_uuid "") with
+    Model.block_link = Some 1; block_embed_children = [embedded_target]} in
+  let displayed = S.rendered_block ~scope:"main" embed in
+  let embedded_scope = Outliner_projection.embedded_scope ~scope:"main" embed in
+  embed, displayed, embedded_scope
+
 let test_draft_selection_restoration (h : host) =
   let* () = settle h 40 in
   stage_page h
@@ -2041,6 +2049,13 @@ let test_draft_selection_restoration (h : host) =
     (selected_is ["last"] && (S.selection_state ()).selected_footer = Some "p"
      && S.anchor () = Some "last");
 
+  select ["p"];
+  let* () = activate "comment-title-only" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "dismissing a page comment restores the selected title"
+    (selected_is ["p"] && S.anchor () = Some "p");
+
   select ["p"; "b1"];
   let* () = activate "comment-page-title" in
   dismiss_active ();
@@ -2055,6 +2070,19 @@ let test_draft_selection_restoration (h : host) =
   let* () = h.wait_ms 25 in
   check "a removed row cannot receive the restored selection"
     (selected_is ["last"] && S.anchor () = Some "last");
+
+  let embed, displayed, embed_scope = embed_projection "link" "target" "embedded" in
+  stage_page h [embed; Test_check.block "host-row" "host"];
+  let unregister_embed = S.register_block_source ~scope:embed_scope ~kind:S.Outliner
+      (fun () -> [displayed]) in
+  select ~scope:embed_scope ["target"; "host-row"];
+  let* () = activate ~scope:embed_scope "comment-embed-range" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a selection starting inside an embed retains the host row and original scope"
+    (selected_is ["target"; "host-row"] && S.anchor () = Some "target"
+     && S.selection_scope () = embed_scope);
+  unregister_embed ();
 
   let scope = "sidebar-restore" in
   let child = Test_check.block "child" "sidebar" in
@@ -4808,14 +4836,6 @@ let finish_native_drop ?(alt = false) h move =
   Editor_keys.on_native_pointerup { move with Ui_services.buttons = 0; alt };
   let* () = h.wait_ms 25 in
   settle h 40
-
-let embed_projection host_uuid target_uuid target_title =
-  let embedded_target = Test_check.block target_uuid target_title in
-  let embed = {(Test_check.block host_uuid "") with
-    Model.block_link = Some 1; block_embed_children = [embedded_target]} in
-  let displayed = S.rendered_block ~scope:"main" embed in
-  let embedded_scope = Outliner_projection.embedded_scope ~scope:"main" embed in
-  embed, displayed, embedded_scope
 
 let test_native_drag_inside_embed (h : host) =
   let* () = settle h 40 in
