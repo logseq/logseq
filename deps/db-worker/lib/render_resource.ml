@@ -2004,7 +2004,12 @@ let query_result_rows db ~kind ~query_forms (rows : query_result list list)
      flat cell list for block results, tuples otherwise. *)
   let entity_attr eid attr =
     match Ldb.ent_of_id db eid with
-    | Some e -> (match Ldb.value e attr with Some v -> v | None -> Nil)
+    | Some e ->
+        (* Only tagged query cells are entities. Attribute refs are scalar IDs. *)
+        (match Ldb.value e attr with
+         | Some (Ref id) -> Int64 (Int64.of_int id)
+         | Some v -> v
+         | None -> Nil)
     | None -> Nil
   in
   let is_block_result = block_query_result db rows' in
