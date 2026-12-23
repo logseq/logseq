@@ -95,6 +95,7 @@ let run () =
         { hash = (fun () -> !hash_ref)
         ; set_hash
         ; replace_hash = (fun h -> hash_ref := h)
+        ; cancel_navigation = (fun h -> hash_ref := h)
         ; pop_hash = (fun () ->
             match !hist with [] -> None | h :: t -> hist := t; Some h)
         ; back =

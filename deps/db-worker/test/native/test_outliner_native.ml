@@ -1259,6 +1259,11 @@ let test_direct_plugin_many_page_property_appends_values () =
    fallback only accepts the [:block/uuid u] lookup-ref form (cljs passes
    a raw uuid because it supplies :template-blocks explicitly). *)
 let test_apply_template_op_resolves_dynamic_variables () =
+  let week =
+    List.init 7 (fun i ->
+      let variable = if i = 0 then "today" else Printf.sprintf "in %d days" i in
+      { default_block with b_title = Some ("## <%" ^ variable ^ "%>") })
+  in
   let conn =
     create_conn_with_blocks
       ~properties:
@@ -1276,7 +1281,7 @@ let test_apply_template_op_resolves_dynamic_variables () =
                       { default_block with
                         b_title = Some "time block";
                         b_properties =
-                          [ "log-time", Str "<%time%>" ] } ] } ] } ]
+                          [ "log-time", Str "<%time%>" ] } ] @ week } ] } ]
       ()
   in
   let db = db_of conn in
@@ -1298,6 +1303,15 @@ let test_apply_template_op_resolves_dynamic_variables () =
   in
   check "apply-template-op-resolves-dynamic-variables page var"
     (page_var_block <> None);
+  let today = Date_time_util.today_ms () in
+  List.iteri (fun i _ ->
+    let day = Date_time_util.(date_to_int (plus Days i today)) in
+    let journal = Ldb.get_journal_page_by_day (db_of conn) day in
+    check (Printf.sprintf "template links to journal %d" day)
+      (Option.fold ~none:false ~some:(fun page ->
+         find_block_by_content (db_of conn)
+           ("## " ^ Db_content.page_ref (uuid_of page)) <> None) journal))
+    week;
   let time_block =
     match
       Datascript.q_string (db_of conn)

@@ -169,13 +169,13 @@ let prepare_submenu_open coordinator id =
 
 (* dropdown-menu-sub: trigger row with desc + chevron, items in a
    popover at the trigger's right edge. Opening uses base-ui's 100ms
-   submenu dwell. A diagonal path to the panel can cross neighboring
-   rows, so only switch submenus when the next one actually opens. *)
-let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordinator ~icon_name ~title
+   submenu dwell. A diagonal path to the panel can cross plain rows,
+   so only another submenu trigger should bypass the close delay. *)
+let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu = false) ~coordinator ~icon_name ~title
     ?desc ?subtitle items_of_hover : t =
  Lui_elements.scoped (fun context ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler false in
-  let keyboard_open = ref false in
+  let focus_on_open = ref false in
   let id = submenu_id coordinator title in
   let key_id = id in
   let trigger_id = Printf.sprintf "property-submenu-trigger-%d" key_id in
@@ -204,7 +204,7 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
           Some (id, fun () ->
             if Option.is_some !child then false else (cancel_close (); set_open false; true))
       else begin
-        keyboard_open := false;
+        focus_on_open := false;
         child := None;
         deactivate ()
       end)
@@ -234,8 +234,8 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
     cancel_open ()
   in
   let focus_first_row (panel : Ui_services.el) =
-    if !keyboard_open then begin
-      keyboard_open := false;
+    if !focus_on_open then begin
+      focus_on_open := false;
       match
         panel.Ui_services.query
           "input, textarea, menuitem, [role='menuitem'], [role='option'], button"
@@ -253,7 +253,7 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
     cancel_timers ();
     let already_open = Runtime.signal_get open_ in
     if prepare_submenu_open coordinator id then (
-      keyboard_open := true;
+      focus_on_open := true;
       set_open true;
       if already_open then focus_panel_first_row ())
   in
@@ -284,14 +284,16 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
      ~accessibility_identifier:trigger_id
      ~on_press:(fun _ ->
        cancel_timers ();
-       keyboard_open := false;
        (* one trigger toggle like the value pickers' anchored popups:
           pressing an open submenu's trigger closes it *)
        if Runtime.signal_get open_ then dismiss ()
-       else if prepare_submenu_open coordinator id then set_open true)
+       else if prepare_submenu_open coordinator id then (
+         focus_on_open := role = `dialog;
+         set_open true))
      ~on_pointer_enter:(fun _ ->
-       cancel_close ();
-       schedule_open ())
+       if prepare_submenu_open coordinator id then (
+         cancel_close ();
+         schedule_open ()))
      ~on_pointer_leave:(fun _ ->
        cancel_open ();
        schedule_close ())
@@ -299,7 +301,7 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
      ; if_ ~test:(Signal.value open_)
          (popover ~key:("property-submenu-" ^ string_of_int key_id)
             ~target:(Anchor { side = `right; source = Target trigger_id;
-                       align = `start; offset = (-4.); align_offset = 0. }) ~role:`menu ~min_width:128 ?width ~padding
+                       align = `start; offset = (-4.); align_offset = 0. }) ~role ~min_width:128 ?width ~padding
             ~data_attrs:(if native_menu then ["data-app-menu", "true"] else [])
             ~accessibility_identifier:panel_id
             ~on_appear:(fun _ ->
@@ -1342,7 +1344,7 @@ let main_items coordinator context m ~update ~close =
   let special = List.mem (prop_ident m)
     ["block/title"; "block/tags"; "block/created-at"; "block/updated-at"] in
   (if special then [] else
-     [config_sub ~coordinator ~icon_name:"pencil" ~title:(I18n.t "property/name")
+     [config_sub ~coordinator ~role:`dialog ~icon_name:"pencil" ~title:(I18n.t "property/name")
         ~subtitle:name_description ~min_height:44 ~width:260
         (fun hover -> [name_pane_view m hover ~update])])
     @ [type_submenu coordinator m ~update]
@@ -1374,7 +1376,7 @@ let main_items coordinator context m ~update ~close =
          let desc = match D.getf (prop_entity m) "logseq.property/default-value" with
            | Some value -> D.value_display value
            | None -> I18n.t "property/set-value" in
-         [config_sub ~coordinator ~icon_name:"settings-2" ~title ~desc ~width:240
+         [config_sub ~coordinator ~role:`dialog ~icon_name:"settings-2" ~title ~desc ~width:240
             (fun hover -> [default_value_pane_view m hover ~update])]
        else [])
     @ (if D.row_supports_choices m.row then

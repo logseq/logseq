@@ -3,6 +3,21 @@ open Lui_protocol
 let check message condition = if not condition then failwith message
 
 let () =
+  let shortcut = Host_interaction.windows_window_shortcut in
+  let ctrl = { Lui_window.Input.mods_none with ctrl = true } in
+  let both = { ctrl with shift = true } in
+  check "Ctrl+R restarts the renderer" (shortcut ctrl ~repeat:false "r" = Some `Restart);
+  check "Ctrl+Shift+N opens a window" (shortcut both ~repeat:false "n" = Some `New_window);
+  List.iter (fun (mods, key) ->
+    check "Window shortcuts require exact modifiers and a fresh press"
+      (shortcut mods ~repeat:true key = None
+       && shortcut { mods with ctrl = false } ~repeat:false key = None
+       && shortcut { mods with shift = not mods.shift } ~repeat:false key = None
+       && shortcut { mods with alt = true } ~repeat:false key = None
+       && shortcut { mods with meta = true } ~repeat:false key = None))
+    [ctrl, "r"; both, "n"]
+
+let () =
   let allowed = Host_interaction.read_copy_allowed in
   check "A rendered block can supply Copy on the document" (allowed ~target:"text" ~focused:"");
   List.iter (fun kind ->

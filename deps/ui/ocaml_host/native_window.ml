@@ -107,19 +107,34 @@ let mods_of_keymod km =
       alt = km land Sdl.Kmod.alt <> 0;
       meta = km land Sdl.Kmod.gui <> 0 }
 
-(* AppKit matches Command shortcuts by letter. Use SDL's layout key for
-   both native controls and shared shortcuts, keeping DOM code physical. *)
+(* AppKit matches Command shortcuts and Cocoa control editing by letter.
+   Command needs SDL's modifier-aware key for Dvorak-QWERTY Command;
+   Control chords use the unmodified layout key so Option cannot replace
+   the letter Cocoa needs. Keep DOM-style physical input elsewhere. *)
 let layout_scancode ~scancode ~keycode =
+  let keycode =
+    if keycode >= Char.code 'A' && keycode <= Char.code 'Z'
+    then keycode - Char.code 'A' + Char.code 'a'
+    else keycode
+  in
   if keycode >= Char.code 'a' && keycode <= Char.code 'z'
   then Sdl.Scancode.a + keycode - Char.code 'a'
   else scancode
 
-let shortcut_scancode ~scancode ~keycode ~keymod =
-  if keymod land Sdl.Kmod.gui <> 0 then layout_scancode ~scancode ~keycode
+let shortcut_scancode ~mac ~scancode ~keycode ~modified_keycode ~keymod =
+  let primary_chord =
+    keymod land Sdl.Kmod.gui <> 0
+    || (mac && keymod land Sdl.Kmod.ctrl <> 0)
+  in
+  if primary_chord then
+    let keycode =
+      if keymod land Sdl.Kmod.gui <> 0 then modified_keycode else keycode
+    in
+    layout_scancode ~scancode ~keycode
   else scancode
 
-type input_state = { mutable keymod : int }
-let input_state ~keymod = {keymod}
+type input_state = { mutable keymod : int; mac : bool }
+let input_state ~keymod ~mac = {keymod; mac}
 let current_modifiers state = mods_of_keymod state.keymod
 
 (* SDL pumping updates its global modifiers before queued events are
@@ -137,8 +152,9 @@ let input_of_event state e =
   | Sdl.Event.Window (Resized, w, h) -> Some (Resize (w, h))
   | Window (Close_requested, _, _) -> Some Quit_input
   | Key_down key ->
-    let scancode = shortcut_scancode ~scancode:key.scancode
-        ~keycode:key.keycode ~keymod:key.keymod in
+    let scancode = shortcut_scancode ~mac:state.mac ~scancode:key.scancode
+        ~keycode:key.keycode ~modified_keycode:key.modified_keycode
+        ~keymod:key.keymod in
     Some (Key_down (Input.key_of_sdl_scancode scancode,
                     mods_of_keymod key.keymod, key.repeat))
   | Text_input text ->

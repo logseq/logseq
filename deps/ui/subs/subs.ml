@@ -397,7 +397,16 @@ let on_db_changes (payload : Wire.t) =
   (match Wire.get payload "delta" with
    | Some delta ->
        pending_deltas := delta :: !pending_deltas;
-       h.invalidate_pull_uuids (Page_delta.delta_uuids delta)
+       (* A tag icon edit changes references to nodes outside the delta. *)
+       let icon_changed =
+         match Wire.get delta "affected-keys" with
+         | Some keys ->
+             List.mem (Wire.Array [Wire.Keyword "attr"; Wire.Keyword "logseq.property/icon"])
+               (Wire.elems keys)
+         | None -> false
+       in
+       if icon_changed then h.invalidate_pull_caches ()
+       else h.invalidate_pull_uuids (Page_delta.delta_uuids delta)
    | None -> invalidate_all h);
   (match
      Option.bind (Wire.get payload "tx-meta")

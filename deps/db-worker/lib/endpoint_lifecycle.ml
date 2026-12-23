@@ -883,13 +883,26 @@ let wire_open_snapshot () =
       (* Reserve the normal open lifecycle before yielding to SQLite/OPFS.
          Other opens share this initialization, including recovery. *)
       Sync_state.with_graph_access (fun () ->
+          let was_ready = graph_ready repo in
           cancel_ui_requests "db-sync-close-db" repo;
           close_db_aux repo;
-          create_or_open_db ~before_restore:install
+          let args =
             [ Wire.String repo
             ; Wire.Map
                 [ Wire.Keyword "close-other-db?", Wire.Bool true
-                ; Wire.Keyword "sync-download-graph?", Wire.Bool true ] ]))
+                ; Wire.Keyword "sync-download-graph?", Wire.Bool true ] ]
+          in
+          (* Only recover a live graph when replacement itself failed. A later
+             checkpoint failure must keep the new graph fenced from old edits. *)
+          let exception Install_failed of exn in
+          let before_restore db =
+            try install db with exn when was_ready -> raise (Install_failed exn)
+          in
+          Db_worker_effect.catch (create_or_open_db ~before_restore args) (function
+            | Install_failed exn ->
+                Db_worker_effect.bind (create_or_open_db args) (fun _ ->
+                    Db_worker_effect.error exn)
+            | exn -> Db_worker_effect.error exn)))
 
 (* :thread-api/unsafe-unlink-db [repo options?] — cancel requests, close,
    then delete the graph's storage file (node storage root). Internal

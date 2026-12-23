@@ -231,39 +231,112 @@ let kill_line_after (m : Edit_model.t) =
       Edit_model.splice m m.Edit_model.caret hi ""
     else Edit_model.delete_forward m
 
-(* readline ctrl+t: swap the unit before the caret with the unit
-   after; at end of buffer swap the last two *)
+let kill_ring = ref ""
+
+(* Cocoa ctrl+t: swap the unit before the caret with the unit after;
+   at the buffer boundaries transpose the edge pair. The shared LUI
+   helper owns the platform range calculation. *)
 let transpose_chars (m : Edit_model.t) =
   if Edit_model.has_selection m then m
   else
     let src = m.Edit_model.source in
-    let n = String.length src in
-    if n < 2 then m
-    else
-      let caret = m.Edit_model.caret in
-      if caret >= n then
-        let p1 = Edit_model.prev_off m.units src n in
-        let p0 = Edit_model.prev_off m.units src p1 in
-        if p0 = p1 then m
-        else
-          Edit_model.splice m p0 n
-            (String.sub src p1 (n - p1) ^ String.sub src p0 (p1 - p0))
-      else if caret > 0 then
-        let a = Edit_model.prev_off m.units src caret in
-        let b = Edit_model.next_off m.units src caret in
-        if b <= caret then m
-        else
-          Edit_model.splice m a b
-            (String.sub src caret (b - caret)
-             ^ String.sub src a (caret - a))
-      else
-        (* buffer start: readline transposes the first pair *)
-        let b = Edit_model.next_off m.units src 0 in
-        let c = Edit_model.next_off m.units src b in
-        if c <= b then m
-        else
-          Edit_model.splice m 0 c
-            (String.sub src b (c - b) ^ String.sub src 0 b)
+    let prev = Edit_model.prev_off m.Edit_model.units src in
+    let next = Edit_model.next_off m.Edit_model.units src in
+    match Lui_text_editing.transpose_edit src ~caret:m.Edit_model.caret ~prev ~next with
+    | Some (lo, hi, replacement) -> Edit_model.splice m lo hi replacement
+    | None -> m
+
+let kill_to_paragraph_end (m : Edit_model.t) =
+  match Edit_model.selection_range m with
+  | Some (lo, hi) ->
+      kill_ring := String.sub m.Edit_model.source lo (hi - lo);
+      Edit_model.splice m lo hi ""
+  | None ->
+      (match Lui_text_editing.delete_to_paragraph_end_range m.Edit_model.source m.Edit_model.caret with
+       | Some (lo, hi) ->
+           kill_ring := String.sub m.Edit_model.source lo (hi - lo);
+           Edit_model.splice m lo hi ""
+       | None -> m)
+
+(* macOS Cocoa editing commands inside the rich editor. Unlike app
+   shortcuts, these are interpreted only when Command is absent; Shift
+   extends movement selection through the shared command contract. *)
+let apply_cocoa_editing_key ~conduit (kev : Edit_model.key_event)
+    (m : Edit_model.t) =
+  if not (Ui_services.env_is_mac ()) then None
+  else
+    match
+      Lui_text_editing.cocoa_command ~shift:kev.shift
+        ~key:(Shortcut_key.normalize kev.key)
+        ~ctrl:kev.ctrl ~alt:kev.alt ~meta:kev.meta
+    with
+    | None -> None
+    | Some command ->
+        let select_to off =
+          if kev.shift then
+            Edit_model.select m
+              ~anchor:(Option.value m.Edit_model.anchor ~default:m.Edit_model.caret)
+              ~focus:off
+          else
+            let moved = Edit_model.select m ~anchor:off ~focus:off in
+            { moved with Edit_model.anchor = None }
+        in
+        let vertical_steps dir m =
+          let rec loop remaining cur =
+            if remaining = 0 then cur
+            else
+              let next = Edit_input.vertical ~conduit ~extend:kev.shift cur dir in
+              if next.Edit_model.caret = cur.Edit_model.caret
+                 && next.Edit_model.anchor = cur.Edit_model.anchor
+              then cur
+              else loop (remaining - 1) next
+          in
+          loop 10 m
+        in
+        let result =
+          match command with
+          | Lui_text_editing.Move movement -> (
+              match movement with
+              | Lui_text_editing.Paragraph_start ->
+                  select_to (fst (Lui_text_editing.paragraph_bounds m.Edit_model.source m.Edit_model.caret))
+              | Lui_text_editing.Paragraph_end ->
+                  select_to (snd (Lui_text_editing.paragraph_bounds m.Edit_model.source m.Edit_model.caret))
+              | Lui_text_editing.Backward ->
+                  Edit_model.move m Edit_model.Left ~extend:kev.shift
+              | Lui_text_editing.Forward ->
+                  Edit_model.move m Edit_model.Right ~extend:kev.shift
+              | Lui_text_editing.Up ->
+                  Edit_input.vertical ~conduit ~extend:kev.shift m Edit_model.Up
+              | Lui_text_editing.Down ->
+                  Edit_input.vertical ~conduit ~extend:kev.shift m Edit_model.Down
+              | Lui_text_editing.Line_start ->
+                  Edit_model.move m Edit_model.Home ~extend:kev.shift
+              | Lui_text_editing.Line_end ->
+                  Edit_model.move ~keep_end_row:true m Edit_model.End ~extend:kev.shift
+              | Lui_text_editing.Word_backward ->
+                  Edit_model.move m Edit_model.Word_left ~extend:kev.shift
+              | Lui_text_editing.Word_forward ->
+                  Edit_model.move m Edit_model.Word_right ~extend:kev.shift
+              | Lui_text_editing.Page_down -> vertical_steps Edit_model.Down m
+              | Lui_text_editing.Page_up -> vertical_steps Edit_model.Up m)
+          | Lui_text_editing.Delete deletion -> (
+              match deletion with
+              | Lui_text_editing.Delete_backward
+              | Lui_text_editing.Delete_backward_decomposing ->
+                  Edit_model.delete_backward m
+              | Lui_text_editing.Delete_forward -> Edit_model.delete_forward m
+              | Lui_text_editing.Delete_word_backward -> Edit_model.delete_word_backward m
+              | Lui_text_editing.Delete_to_paragraph_end -> kill_to_paragraph_end m)
+          | Lui_text_editing.Transpose -> transpose_chars m
+          | Lui_text_editing.Insert_line_break -> Edit_model.insert_text m "\n"
+          | Lui_text_editing.Insert_newline_after_caret ->
+              let inserted = Edit_model.insert_text m "\n" in
+              Edit_model.move inserted Edit_model.Left ~extend:false
+          | Lui_text_editing.Yank ->
+              if !kill_ring = "" then m else Edit_model.insert_text m !kill_ring
+          | Lui_text_editing.Center_selection -> m
+        in
+        Some result
 
 (* cljs editor/clear-block *)
 let clear_block (m : Edit_model.t) =
@@ -686,9 +759,13 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
     (kev : Edit_model.key_event) (m : Edit_model.t) =
   let key = kev.Edit_model.key in
   let shift = kev.shift and meta = kev.meta and ctrl = kev.ctrl in
+  let primary =
+    if Ui_services.env_is_mac () then meta && not ctrl else meta || ctrl
+  in
   let defer () =
     Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, repeat))
   in
+  let cocoa_editing = lazy (apply_cocoa_editing_key ~conduit kev m) in
   if Edit_model.composing m then m
   else if ac_popup_open () && ac_owned_key key then m
   else if visual_line_key kev then
@@ -722,29 +799,31 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
       else Edit_input.Del_word_forward
     in
     Edit_input.handle ~route ~conduit m (Edit_input.Delete intent)
+  else if Lazy.force cocoa_editing <> None then
+    Option.get (Lazy.force cocoa_editing)
   else if (match S.editing () with Some e -> e.S.uuid = uuid && S.is_draft e | None -> false) then
     (match key with
      | "Enter" when shift -> Edit_model.insert_text m "\n"
      | "Enter" -> A.submit_draft uuid; m
      | "Escape" -> route.Edit_input.cancel (); m
-     | "Backspace" when not (meta || ctrl || kev.alt) ->
+     | "Backspace" when not (primary || kev.alt) ->
          let paired = delete_pair m in if paired != m then paired else defer ()
      | _ -> match shortcut_key_str key with
-       | "b" when (meta || ctrl) && not shift -> wrap_model m "**"
-       | "i" when (meta || ctrl) && not shift -> wrap_model m "*"
-       | "s" when (meta || ctrl) && shift -> wrap_model m "~~"
-       | "h" when (meta || ctrl) && shift -> wrap_model m "=="
-       | "l" when (meta || ctrl) && not shift -> insert_link_model m
-       | "v" when (meta || ctrl) && shift -> paste_text_at_caret uuid; m
-       | "z" | "y" when meta || ctrl -> m
+       | "b" when primary && not shift -> wrap_model m "**"
+       | "i" when primary && not shift -> wrap_model m "*"
+       | "s" when primary && shift -> wrap_model m "~~"
+       | "h" when primary && shift -> wrap_model m "=="
+       | "l" when primary && not shift -> insert_link_model m
+       | "v" when primary && shift -> paste_text_at_caret uuid; m
+       | "z" | "y" when primary -> m
        | _ -> defer ())
   else
     match key with
-    | "Enter" when (meta || ctrl) && not shift ->
+    | "Enter" when primary && not shift ->
         (* cljs editor/cycle-todo — mod+enter never splits *)
         Editor_commands.cycle_todo uuid;
         m
-    | "Enter" when (meta || ctrl) && shift -> m
+    | "Enter" when primary && shift -> m
     | "Enter" when not kev.alt && between_code_fences m ->
         let inserted = Edit_model.insert_text m "\n\n" in
         { inserted with caret = m.caret + 1 }
@@ -757,7 +836,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         (if Lazy.force perf_keys then
            Printf.eprintf "PERF kdown-split uuid=%s\n%!" uuid);
         defer () (* keymap -> SplitBlock -> route.split_block *)
-    | "Backspace" when not (meta || ctrl || kev.alt) ->
+    | "Backspace" when not (primary || kev.alt) ->
         let paired = delete_pair m in
         if paired != m then paired else defer ()
     | "Tab" | "Escape" | "Backspace" -> defer ()
@@ -788,58 +867,50 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         (* cljs shortcut tables key on the unshifted key plus modifier
            flags — same normalization the DOM path used *)
         match shortcut_key_str key with
-        (* macOS readline edit commands precede the generic mod bindings.
-           Movement aliases are normalized before visual-line measurement. *)
-        | "k" when ctrl && not meta && Ui_services.env_is_mac () ->
-            kill_line_after m
-        | "d" when ctrl && not meta && Ui_services.env_is_mac () ->
-            Edit_model.delete_forward m
-        | "h" when ctrl && not meta && Ui_services.env_is_mac () ->
-            Edit_model.delete_backward m
-        | "t" when ctrl && not meta && Ui_services.env_is_mac () ->
-            transpose_chars m
-        (* ctrl edit keys — before the mod cases: mods ⊃ ctrl *)
-        | "l" when ctrl && not meta -> clear_block m
+        (* Non-mac ctrl edit keys — before the mod cases: mods ⊃ ctrl.
+           On macOS the shared Cocoa mapper owns the standard control
+           editing chords above. *)
+        | "l" when ctrl && not meta && not (Ui_services.env_is_mac ()) -> clear_block m
         | "u" when ctrl && not meta -> kill_line_before m
         | "w" when ctrl && not meta -> kill_word_forward m
-        | "b" when ctrl && shift ->
+        | "b" when ctrl && shift && not (Ui_services.env_is_mac ()) ->
             move_shortcut_word ~backward:true m
-        | "f" when ctrl && shift ->
+        | "f" when ctrl && shift && not (Ui_services.env_is_mac ()) ->
             move_shortcut_word ~backward:false m
-        | "n" when ctrl && not meta ->
+        | "n" when ctrl && not meta && not (Ui_services.env_is_mac ()) ->
             ignore (A.arrow_nav uuid false);
             m
-        | "p" when ctrl && not meta ->
+        | "p" when ctrl && not meta && not (Ui_services.env_is_mac ()) ->
             ignore (A.arrow_nav uuid true);
             m
-        | "z" when meta || ctrl ->
+        | "z" when primary ->
             (if shift then A.redo () else A.undo ());
             m
-        | "y" when meta || ctrl ->
+        | "y" when primary ->
             A.redo ();
             m
-        | "a" when (meta || ctrl) && not shift ->
+        | "a" when primary && not shift ->
             (* cljs editor/select-parent — only when the whole buffer is
                selected does mod+a leave editing for the block *)
             if whole_selected m then (
               A.exit_edit ~select:true;
               m)
             else defer () (* keymap mod+a -> Select_all *)
-        | "b" when (meta || ctrl) && not shift -> wrap_model m "**"
-        | "i" when (meta || ctrl) && not shift -> wrap_model m "*"
-        | "s" when (meta || ctrl) && shift -> wrap_model m "~~"
-        | "h" when (meta || ctrl) && shift -> wrap_model m "=="
-        | ";" when (meta || ctrl) && not shift ->
+        | "b" when primary && not shift -> wrap_model m "**"
+        | "i" when primary && not shift -> wrap_model m "*"
+        | "s" when primary && shift -> wrap_model m "~~"
+        | "h" when primary && shift -> wrap_model m "=="
+        | ";" when primary && not shift ->
             A.toggle_children_collapse ();
             m
-        | "," when (meta || ctrl) && not shift ->
+        | "," when primary && not shift ->
             A.zoom_out ();
             m
         | "e" when meta && shift ->
             (* editor/copy-embed *)
             A.copy_embed uuid;
             m
-        | "." when (meta || ctrl) && zoom_in_binding_live () ->
+        | "." when primary && zoom_in_binding_live () ->
             (* editor/zoom-in: mod+. and mod+shift+. both zoom — on
                non-mac ctrl is the primary modifier and does not fold
                into meta inside the editing keymap. The case is a
@@ -854,16 +925,16 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         | "a" when meta ->
             A.select_parent ();
             m
-        | "o" when meta || ctrl ->
+        | "o" when primary ->
             follow_link m ~sidebar:shift;
             m
         | "l" when meta && not shift ->
             insert_link_model m
-        | "c" when (meta || ctrl) && shift ->
+        | "c" when primary && shift ->
             (* cljs editor/copy-text — the block's text to clipboard *)
             Ui_services.clipboard_copy m.Edit_model.source;
             m
-        | "v" when (meta || ctrl) && shift ->
+        | "v" when primary && shift ->
             (* cljs editor/paste-text-in-one-block-at-point *)
             paste_text_at_caret uuid;
             m
@@ -1173,6 +1244,17 @@ let typing_text ev =
       || closest ".ed-input, .CodeMirror, .code-editor, .cp__cmdk-search-input" ev.target <> None
       || (Option.is_some (S.editing ()) && not (palette_open ())))
 
+(* Cocoa editing owns unmodified Control chords inside editable text.
+   Keep the document-level shortcut table from consuming them before the
+   input/editor handler sees the key. *)
+let cocoa_editing_key ev =
+  Ui_services.env_is_mac ()
+  && (match Lui_text_editing.cocoa_command ~shift:ev.Ui_services.shift
+        ~key:(Shortcut_key.normalize (Option.value ev.Ui_services.key ~default:""))
+        ~ctrl:ev.Ui_services.ctrl ~alt:ev.Ui_services.alt ~meta:ev.Ui_services.meta with
+      | Some _ -> true
+      | None -> false)
+
 let on_global_key ev =
   if page_menu_key ev then ()
   else if not ev.Ui_services.default_prevented
@@ -1185,6 +1267,11 @@ let on_global_key ev =
      || closest ".pswp" ev.Ui_services.target <> None
      || control_owned_key ev || table_navigation_key ev || property_navigation_key ev
      || typing_text ev
+  then cancel_pending_chord ()
+  else if cocoa_editing_key ev
+     && (is_editable_target ev.Ui_services.target
+         || closest ".ed-input, .CodeMirror, .code-editor, .cp__cmdk-search-input" ev.target <> None
+         || S.editing () <> None)
   then cancel_pending_chord ()
   else
     match stroke_of ev with
@@ -1785,18 +1872,6 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
         let normalized = normalize_nonmac_key key in
         if normalized == key then ev
         else Edit_input.Key (normalized, repeat)
-    | Edit_input.Key (key, repeat)
-      when key.Edit_model.ctrl && not (key.meta || key.alt)
-           && Ui_services.env_is_mac () ->
-        let navigation = match String.lowercase_ascii key.key with
-          | "a" -> Some "Home" | "e" -> Some "End"
-          | "b" when not key.shift -> Some "ArrowLeft"
-          | "f" when not key.shift -> Some "ArrowRight"
-          | "p" -> Some "ArrowUp" | "n" -> Some "ArrowDown"
-          | _ -> None in
-        (match navigation with
-         | Some navigation -> Edit_input.Key ({key with key = navigation; ctrl = false}, repeat)
-         | None -> ev)
     | _ -> ev
   in
   let queued_vertical, settle_vertical =
@@ -2799,7 +2874,9 @@ let on_click ev =
                            entry, leaving history.back() stuck on the
                            zoom route *)
                         ev.Ui_services.prevent_default ();
-                        if ev.Ui_services.shift then
+                        if Sidebar_state.tab_modifier ~ctrl:ev.ctrl ~meta:ev.meta then
+                          Sidebar_state.open_ref_in_tab u
+                        else if ev.Ui_services.shift then
                           (* cljs bullet-on-click shiftKey: opens the
                              block in the right sidebar *)
                           Ui_services.dom_dispatch_json "ls:open-right-sidebar"

@@ -733,10 +733,13 @@
  :file/saving "Saving…"
  :file/title "File {1}"
 
+ :file.config/changed "Settings changed. Your draft hasn’t been saved."
  :file.config/deprecation-title "The file {1} has the following deprecations:"
+ :file.config/discard-draft "Discard draft"
  :file.config/error-title "The file {1} has the following errors:"
  :file.config/invalid-desc "Make sure the config is wrapped in {}."
  :file.config/invalid-title "The file {1} is not valid."
+ :file.config/overwrite "Overwrite settings"
  :file.config/read-failed-desc "Make sure your config is wrapped in {}. Also make sure that the characters '( { [' have their corresponding closing character ') } ]'."
  :file.config/read-failed-title "Failed to read file {1}"
 
@@ -801,6 +804,7 @@
  :graph/create-error "Create graph failed."
  :graph/create-new "Create a new graph"
  :graph/creating "Creating graph"
+ :graph/db-worker-in-use-warning "This graph is open in Logseq Native. Quit Logseq Native before opening it in another version of Logseq."
  :graph/db-worker-recovery-failed-error "Unable to reconnect to the database worker for graph \"{1}\". Please try again or reopen the graph."
  :graph/delete-local-action "Delete local graph"
  :graph/delete-local-confirm-desc "Are you sure you want to permanently delete the graph \"{1}\" from Logseq?"

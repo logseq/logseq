@@ -35,6 +35,7 @@ external native_titlebar_insets : int -> int -> float * float * float
 external native_text_menu : int -> float -> float -> string -> editing:bool -> bool
   = "logseq_native_text_menu"
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
+external gnome_prefers_dark : unit -> bool = "logseq_gnome_prefers_dark"
 external native_push_pinch : int -> int -> float -> unit = "logseq_native_push_pinch"
 external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
 external prepare_accessory : unit -> unit = "logseq_native_prepare_accessory"
@@ -1563,9 +1564,14 @@ let () =
   Plugin_packages.unregister_font_files_hook := Host_platform.unregister_font_files;
   let linux = Host_platform.platform_code = 4 in
   let poll_theme = if linux then Omarchy_theme.start () else fun _ -> false in
+  let gnome = linux && Option.fold ~none:false
+    ~some:(fun desktop -> List.mem "GNOME" (String.split_on_char ':' desktop))
+    (Sys.getenv_opt "XDG_CURRENT_DESKTOP") in
   let sdl_prefers_dark () =
     Omarchy_theme.prefers_dark (fun () ->
-      Sdl3.Sdl.SystemTheme.get () = Sdl3.Sdl.system_theme_dark)
+      let theme = Sdl3.Sdl.SystemTheme.get () in
+      theme = Sdl3.Sdl.system_theme_dark ||
+      (gnome && theme = Sdl3.Sdl.system_theme_unknown && gnome_prefers_dark ()))
   in
   let init_sdl () = sdl_ok (Sdl.init Sdl.Init.(video + events)) in
   let prefers_dark =
@@ -1885,6 +1891,10 @@ let () =
     Option.is_some gctx && env <> "gl" && env <> "opengl" && software_gl_renderer ()
   in
   let create_cpu_renderer () =
+    (* SDL otherwise uploads the software window surface through GL again.
+       X11 has a native framebuffer; Wayland still needs the texture path. *)
+    if x11 && Sys.getenv_opt "SDL_FRAMEBUFFER_ACCELERATION" = None then
+      sdl_ok (Sdl3.Sdl.Hint.set "SDL_FRAMEBUFFER_ACCELERATION" "0");
     let window_id = Sdl.get_window_id !win in
     match Native_window.cpu_presenter_create window_id dw dh with
     | Some m ->
@@ -2106,6 +2116,7 @@ let () =
   let rects = Rects.create () in
   let ui = Ui.create () in
   Ui.set_scale ui scale;
+  Ui.set_cocoa_text_keys ui Host_platform.is_macos;
   let window_to_layout v = v *. (!backing_scale /. !scale_cell) in
   let window_coverage () =
     Host_platform.display_coverage ~software_window (Sdl.get_window_id !win)
@@ -2746,6 +2757,7 @@ let () =
   let layout_capture_path = Sys.getenv_opt "LOGSEQ_NATIVE_LAYOUT_CAPTURE" in
   let layout_trace = Option.map open_out_bin (Sys.getenv_opt "LOGSEQ_NATIVE_LAYOUT_TRACE") in
   let layout_moves = ref None and layout_rebuilt = ref false in
+  let rect_edits = Hashtbl.create 32 in
   let layout_engine = ref None in
   let module Timed_layout = struct
     include Lui_layout
@@ -2757,6 +2769,9 @@ let () =
 
     let take_rect_changes t =
       let moved = Lui_layout.take_rect_changes t in
+      (* A second paint can materialize virtual rows before populate_rects.
+         Keep earlier moves for hit testing without replaying them in paint. *)
+      Option.iter (Hashtbl.iter (Hashtbl.replace rect_edits)) !layout_moves;
       layout_moves := Some moved;
       moved
 
@@ -3072,7 +3087,6 @@ let () =
   in
   Lui_host.set_vport host vport_of;
   let lazy_fired : (int, unit) Hashtbl.t = Hashtbl.create 64 in
-  let rect_edits = Hashtbl.create 32 in
   let apply_batch ?event b =
     Host_interaction.note_rect_edits rect_edits store b;
     let applied = match event with
@@ -4229,7 +4243,7 @@ let () =
   (* DOM `buttons` bitmask: 1 primary, 2 secondary, 4 auxiliary. SDL
      button numbers are 1 left, 2 middle, 3 right while DOM is 0 left,
      1 middle, 2 right — map through Input.mouse_button. *)
-  let input_state = Native_window.input_state ~keymod:(Sdl.get_mod_state ()) in
+  let input_state = Native_window.input_state ~keymod:(Sdl.get_mod_state ()) ~mac:Host_platform.is_macos in
   let dom_buttons = ref 0 in
   let dom_button_bit (b : Input.mouse_button) =
     match b with
@@ -4945,7 +4959,8 @@ let () =
      | Some direction when not recording ->
          if down && not repeat then apply_content_zoom direction
      | _ ->
-    let key_name = dom_key (Native_window.shortcut_scancode ~scancode ~keycode ~keymod) in
+    let key_name = dom_key (Native_window.shortcut_scancode ~mac:Host_platform.is_macos ~scancode
+      ~keycode ~modified_keycode ~keymod) in
     let query_selection =
       if key_name = "c" && target = Ui.focused ui
          && Lui_store.string_prop store target "style-class" = Some "cp__cmdk-search-input"
@@ -5382,6 +5397,7 @@ let () =
     Platform_native.reduced_motion := Native_window.reduced_motion;
   Platform_native.document_restart := Some restart_renderer;
 
+  let new_window () = Native_embed.platform_event "menu-new-window\n{}" in
   let menu_command tag =
     dbg "menu-command %d" tag;
     match tag with
@@ -5410,7 +5426,7 @@ let () =
         (Unix.create_process "open"
            [| "open"; "https://docs.logseq.com" |]
            Unix.stdin Unix.stdout Unix.stderr)
-    | 19 -> Native_embed.platform_event "menu-new-window\n{}"
+    | 19 -> new_window ()
     | 20 ->
       always_on_top := not !always_on_top;
       always_on_top_dirty := true
@@ -5831,40 +5847,14 @@ let () =
   in
   (* Both SDL and scripted keys give the focused widget first refusal.
      Only provide a document default when it did not already scroll. *)
-  let dispatch_input ?key_name ?keycode input =
+  let dispatch_input ?key_name input =
     let apply () = apply_actions (handle_input ?key_name input) in
     match input with
-    | Input.Key_down (key, mods, repeat) when not (Keyboard_capture.active ())
+    | Input.Key_down (key, mods, _) when not (Keyboard_capture.active ())
         && Ui.open_menu ui = 0
         && (current_ime ()).Lui_ime.marked_text = "" ->
         let epoch = Ui.scroll_epoch ui and fid = Ui.focused ui and overlay = Ui.overlay_top ui in
-        (match key with
-         | Input.Other sc
-           when Host_platform.is_macos && mods.ctrl && not (mods.meta || mods.alt || mods.shift)
-                && Lui_store.string_prop store fid "style-class" = Some "cp__cmdk-search-input" ->
-             (* LUI treats Ctrl like Cmd. Translate AppKit editing commands
-                before select-all and keep them out of document shortcuts. *)
-             let edit key =
-               on_component_input ();
-               apply_actions (handle_input (Input.Key_down (key, Input.mods_none, repeat)))
-             in
-             let layout_sc = match keycode with
-               | Some keycode -> Native_window.layout_scancode ~scancode:sc ~keycode
-               | None -> sc in
-             (match dom_key layout_sc with
-              | "a" -> edit Input.Home
-              | "e" -> edit Input.End
-              | "h" -> edit Input.Backspace
-              | "d" -> edit Input.Delete
-              | "k" ->
-                  if Ui.sel_anchor ui = Ui.caret ui then
-                    Ui.set_text_selection ui store ~anchor:(Ui.caret ui)
-                      ~caret:(String.length (Ui.shadow ui));
-                  edit Input.Delete
-              (* Don't let a physical A select all on e.g. AZERTY. *)
-              | _ when sc = Sdl.Scancode.a -> ()
-              | _ -> apply ())
-         | _ -> apply ());
+        apply ();
         (match Host_interaction.navigation_step key mods with
          | Some step when epoch = Ui.scroll_epoch ui && fid = Ui.focused ui
                           && Ui.open_menu ui = 0 && Ui.overlay_top ui = overlay ->
@@ -6378,8 +6368,8 @@ let () =
          | Some (Input.Key_down _ | Input.Text_input _ | Input.Text_editing _) ->
              Host_requests.drain_dom_focus ()
          | _ -> ());
-        (match input with
-         | Some (Input.Key_down (Input.Other scancode, mods, false))
+        (match input, event.kind with
+         | Some (Input.Key_down (Input.Other scancode, mods, false)), _
            when Sys.win32 && event.window_id = Sdl.get_window_id !win
              && not (mods.Input.ctrl || mods.meta || mods.alt)
              && (match scancode with
@@ -6387,6 +6377,20 @@ let () =
                  | 101 -> not mods.shift (* Application / context-menu key *)
                  | _ -> false) ->
              if open_link_block_menu () then on_component_input ()
+         | Some (Input.Key_down (_, mods, repeat)), Sdl.Event.Key_down { scancode; keycode; _ }
+           when Sys.win32 && event.window_id = Sdl.get_window_id !win
+             && mods.ctrl && not (Keyboard_capture.active ())
+             && (current_ime ()).Lui_ime.marked_text = "" ->
+             let key = dom_key (Native_window.layout_scancode ~scancode ~keycode) in
+             let available binding =
+               Native_embed.with_entry_lock (fun () -> not (Keymap_data.custom_binding_exists binding))
+             in
+             (match Host_interaction.windows_window_shortcut mods ~repeat key with
+              | Some `Restart when available "ctrl+r" ->
+                  on_component_input (); restart_renderer ()
+              | Some `New_window when available "ctrl+shift+n" ->
+                  on_component_input (); new_window ()
+              | _ -> ())
          | _ -> ());
         (match input with
          | Some (Input.Key_down _ | Input.Text_input _) when not (Keyboard_capture.active ())
@@ -6449,11 +6453,7 @@ let () =
             | Some sink, Input.Text_input text when composing_before ->
                 Host_interaction.Editor_ime.feed editor_ime ~sink (`Commit text)
             | Some _, Input.Key_down _ when composing_before -> ()
-            | _ ->
-                let keycode = match event.kind with
-                  | Sdl.Event.Key_down key -> Some key.keycode
-                  | _ -> None in
-                dispatch_input ?key_name ?keycode input);
+            | _ -> dispatch_input ?key_name input);
            observe_edge_scroll input;
            (match input with
             | Input.Key_down _ when composing_before ->

@@ -104,6 +104,20 @@ let theme_apply_classes effective =
     body_add_class "light-theme"
   end
 
+(* A hashchange can be a history traversal, not just a new link. Return
+   to the outgoing entry without replacing the Back destination. *)
+let entry_key : unit -> string =
+  [%mel.raw "function () { return window.navigation?.currentEntry?.key || '' }"]
+
+let restore_entry : string -> string -> unit =
+  [%mel.raw {|function (key, hash) {
+    if (key && navigation.entries().some(entry => entry.key === key && new URL(entry.url).hash === hash)) {
+      navigation.traverseTo(key);
+    } else {
+      location.hash = hash;
+    }
+  }|}]
+
 let on_navigate f =
   Platform.on_hash_change f;
   (* imperative navigation re-dispatched even when the hash repeats *)
@@ -181,8 +195,14 @@ let install ~request_flush ~dom ~timers ~files =
   (* Only return to a location observed within this app. Browser history
      can include another site when the graph opened on a deep link. *)
   let current = ref (Platform.location_hash ()) and previous = ref None in
+  let key = ref (entry_key ()) and outgoing = ref "" in
   let remember hash =
-    if hash <> !current then (previous := Some !current; current := hash) in
+    if hash <> !current then begin
+      outgoing := !key;
+      key := entry_key ();
+      previous := Some !current;
+      current := hash
+    end in
   Ui_services.install
     { storage =
         { get = Platform.local_storage_get
@@ -206,6 +226,7 @@ let install ~request_flush ~dom ~timers ~files =
         { hash = Platform.location_hash
         ; set_hash = (fun hash -> Platform.set_location_hash hash; remember (Platform.location_hash ()))
         ; replace_hash = (fun hash -> current := hash; Platform.replace_url_fragment hash)
+        ; cancel_navigation = (fun hash -> restore_entry !outgoing hash)
         ; pop_hash = (fun () -> let hash = !previous in previous := None; hash)
         ; back = Platform.history_back
         ; forward = Platform.history_forward
