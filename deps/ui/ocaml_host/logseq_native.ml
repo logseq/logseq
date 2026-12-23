@@ -3505,10 +3505,16 @@ let () =
   let scrollbar_path x y =
     hit_path ~spatial:(spatial_index ()) store rects ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)
   in
-  let in_scrollbar_gutter axis edge x y =
-    let control id = Lui_store.bool_prop store id "press-enabled" || Lui_query.focus_candidate store id in
+  let in_scrollbar_gutter scroll axis edge x y =
+    let rec over_control = function
+      | [] -> false
+      | id :: _ when id = scroll -> false
+      | id :: rest ->
+          Lui_store.bool_prop store id "press-enabled" || Lui_query.focus_candidate store id
+          || over_control rest
+    in
     edge >= 0. && (edge <= normal_gutter () ||
-      (axis = Ui.Y && edge <= vertical_gutter () && not (List.exists control (scrollbar_path x y))))
+      (axis = Ui.Y && edge <= vertical_gutter () && not (over_control (scrollbar_path x y))))
   in
   let scrollbar_hit x y =
     scrollbar_path x y
@@ -3516,7 +3522,7 @@ let () =
       if not (Ui.scrollable store scroll) then None
       else match scrollbar_track scroll x y with
       | Some { axis; pos; edge; thumb; travel; start; _ }
-        when in_scrollbar_gutter axis edge x y && pos >= 0. && pos <= travel +. thumb ->
+        when in_scrollbar_gutter scroll axis edge x y && pos >= 0. && pos <= travel +. thumb ->
           let grab = if pos >= start && pos <= start +. thumb then pos -. start else thumb /. 2. in
           Some (scroll, axis, grab)
       | _ -> None)
@@ -5536,10 +5542,9 @@ let () =
     edge_scroll_due := None;
     edge_scroll_clear_timer ()
   in
-  let edge_scroll_in_gutter ?(gutter = vertical_gutter ()) x scroll =
-    let scale = !scale_cell in
+  let edge_scroll_in_gutter x y scroll =
     let r = shifted_rect scroll in
-    x *. scale >= r.Lui_scene.x +. r.Lui_scene.w -. gutter
+    in_scrollbar_gutter scroll Ui.Y (r.Lui_scene.x +. r.w -. x *. !scale_cell) x y
   in
   let edge_scroll_speed_at x y scroll =
     let scale = !scale_cell in
@@ -5551,7 +5556,7 @@ let () =
     let speed distance =
       600. *. scale *. Float.min 1.25 (distance /. zone)
     in
-    if edge_scroll_in_gutter ~gutter:(normal_gutter ()) x scroll then 0.
+    if x *. scale >= r.x +. r.w -. normal_gutter () then 0.
     else if above > 0. then -. speed above
     else if below > 0. then speed below
     else 0.
@@ -5613,7 +5618,7 @@ let () =
              let px = x *. !scale_cell and py = y *. !scale_cell in
              if px >= r.Lui_scene.x && px < r.Lui_scene.x +. r.Lui_scene.w
                 && py >= r.Lui_scene.y && py < r.Lui_scene.y +. r.Lui_scene.h
-                && not (Ui.scroll_cap ui scroll > 0.001 && edge_scroll_in_gutter x scroll)
+                && not (Ui.scroll_cap ui scroll > 0.001 && edge_scroll_in_gutter x y scroll)
              then begin
                lb_pan_scroll := scroll;
                lb_pan_start := (x, y);
@@ -5655,7 +5660,7 @@ let () =
         (match path with
          | node :: _ ->
              let scroll = vertical_scroll_ancestor node in
-             if scroll <> 0 && not (edge_scroll_in_gutter x scroll) then begin
+             if scroll <> 0 && not (edge_scroll_in_gutter x y scroll) then begin
                edge_scroll_node := scroll;
                edge_scroll_start := (x, y);
                edge_scroll_point := (x, y);
@@ -5780,7 +5785,7 @@ let () =
       | Input.Button_down (x, y, Input.Left, _, _) when cap > 0. && on_scroll x y ->
           let r, thumb = track () in
           let edge = r.x +. r.w -. x *. !scale_cell and dy = y *. !scale_cell -. r.y in
-          if not (in_scrollbar_gutter Ui.Y edge x y) then false
+          if not (in_scrollbar_gutter scroll Ui.Y edge x y) then false
           else begin
             let top = (r.h -. thumb) *. min cap (window_thumb_offset store scroll) /. cap in
             let grab = if dy >= top && dy <= top +. thumb then dy -. top else thumb /. 2. in
