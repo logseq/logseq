@@ -179,3 +179,70 @@ let () =
     let* _ = E2e_assert.is_visible_l (Util.get_by_text env "parent a" true) in
     let* _ = E2e_assert.is_visible_l (Util.get_by_text env "parent b" true) in
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "selection-mode-paste-preserves-copied-block-trees" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* page_name = Ls_page.get_page_name env in
+    let* page_block =
+      Api.ls_api_call env "editor.getBlock" [| Js.Json.string page_name |]
+    in
+    let page_uuid =
+      match Api.get_string page_block "uuid" with
+      | Some u -> u
+      | None -> failwith "no page uuid"
+    in
+    let parent_title = "copy parent [[SelectionPasteTarget]]" in
+    let* _ =
+      Api.ls_api_call env "editor.insertBatchBlock"
+        [| Js.Json.string page_uuid
+         ; Js.Json.array
+             [| block_json parent_title ~children:[| block_json "copy child" |]
+              ; block_json "copy sibling" |] |]
+    in
+    let* () = Pw.click_l (Util.get_by_text env "copy sibling" true) in
+    let* () = Block.select_blocks env 3 in
+    let* () = Block.copy env in
+    let rec wait_clipboard remaining =
+      let* (clip : string) = Util.clipboard_text env in
+      if Util.contains_sub clip "copy parent" || remaining <= 0 then Js.Promise.resolve ()
+      else
+        let* () = Util.wait_timeout env 100. in
+        wait_clipboard (remaining - 1)
+    in
+    let* () = wait_clipboard 30 in
+    (* Unlike Block.paste, this chord is delivered at document level while
+       block-selection mode is still active. *)
+    let* () = Keyboard.press env ~delay:100. "ControlOrMeta+v" in
+    let rec wait_tree remaining =
+      let* blocks : 'a array =
+        Api.ls_api_call env "editor.getPageBlocksTree"
+          [| Js.Json.string page_name |]
+      in
+      let blocks =
+        Array.of_list
+          (List.filter
+             (fun b ->
+               match Api.get_string b "content" with
+               | Some c -> String.trim c <> ""
+               | None -> false)
+             (Array.to_list blocks))
+      in
+      if Array.length blocks = 4 || remaining <= 0 then Js.Promise.resolve blocks
+      else
+        let* () = Util.wait_timeout env 100. in
+        wait_tree (remaining - 1)
+    in
+    let* tree = wait_tree 60 in
+    let children b =
+      match Api.get_list b "children" with
+      | Some kids -> titles_of kids
+      | None -> []
+    in
+    Fest.deep_equal (titles_of tree)
+      [ parent_title; "copy sibling"; parent_title; "copy sibling" ]
+      Fest.expect;
+    Fest.deep_equal (children tree.(0)) [ "copy child" ] Fest.expect;
+    Fest.deep_equal (children tree.(2)) [ "copy child" ] Fest.expect;
+    Fixtures.validate_graph env)
