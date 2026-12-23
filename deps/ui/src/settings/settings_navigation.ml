@@ -53,6 +53,8 @@ let search_entries ~updates items =
       ; "puball", "settings.editor/enable-all-pages-public" ]
   @ rows "advanced"
       ([ "syncurl", "settings.sync-server/url"; "puburl", "settings-page/publish-server-url" ]
+       @ (if S.supports_automatic_backups () then
+            ["automatic-backups", "settings.advanced/automatic-backups"] else [])
        @ if updates then ["auto-update", "settings.advanced/auto-updater"] else [])
   @ rows "features"
       ([ "homep", "settings.features/home-default-page"; "plugs", "settings/plugins"

@@ -708,6 +708,7 @@
 
  :export.backup/automatic-error "Automatic database backup failed. Check the graph folder and available disk space."
  :export.backup/automatic-native-desc "While this graph is open, a database backup is saved every hour in its backup folder. The latest 12 automatic backups are kept. Assets are excluded."
+ :export.backup/automatic-native-off "Automatic backups are off. Turn them on in Settings → Advanced."
  :export.backup/backup-now "Backup now"
  :export.backup/cancel "Cancel backup"
  :export.backup/enabled-desc "Hourly backups are enabled for this graph, {1}."
@@ -1907,6 +1908,8 @@
  :settings.advanced/auto-chmod "Automatically change file permissions"
  :settings.advanced/auto-chmod-desc "Disable to allow editing by multiple users with permissions granted by group membership."
  :settings.advanced/auto-updater "Auto updater"
+ :settings.advanced/automatic-backups "Automatic backups"
+ :settings.advanced/automatic-backups-desc "Back up each open graph’s database every hour. Keep the latest 12 backups per graph. Assets are excluded."
  :settings.advanced/developer-mode "Developer mode"
  :settings.advanced/developer-mode-desc "Show tools for testing and debugging integrations."
  :settings.advanced/network-proxy "Network proxy"
