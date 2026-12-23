@@ -432,6 +432,93 @@
       (assert-closes-at-once-and-fades rows)))
   (close-omnibox!))
 
+(def ^:private inline-style-has-rules-js
+  "The selectors of the page's style rules (nested ones too) that hang a
+   `:has()` on an inline style (`[style…]`)."
+  "(() => {
+     const out = [];
+     const walk = rules => {
+       for (const r of rules) {
+         if (r.selectorText && /:has\\([^]*\\[style/.test(r.selectorText)) out.push(r.selectorText);
+         if (r.cssRules) walk(r.cssRules);
+       }
+     };
+     for (const s of document.styleSheets) { try { walk(s.cssRules); } catch (e) {} }
+     return out;
+   })()")
+
+(defn- record-placed-frames!
+  "From the next frame on, note in each (about 90 of them) whether the
+   picker is placed (Radix has dropped the `animation: none` it holds
+   inline until then) and whether the Omnibox is marked as holding it
+   placed, which cmdk.css dims the list and the footer by."
+  []
+  (w/eval-js
+   "(() => {
+      const log = window.__placedFrames = [];
+      const loop = () => {
+        const picker = document.querySelector('[data-cmdk-tag-picker]');
+        log.push({placed: !!picker && !(picker.getAttribute('style') || '').includes('animation:'),
+                  marked: !!document.querySelector('.cp__cmdk[data-cmdk-tag-picker-placed]')});
+        if (log.length < 90) requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
+    })()"))
+
+(defn- assert-marked-while-placed
+  "In every recorded frame the Omnibox is marked exactly while the picker
+   is placed; the picker is placed in the last one or not (`placed?`)."
+  [placed?]
+  (is (wait-until #(= 90 (w/eval-js "window.__placedFrames.length"))))
+  (let [frames (json/read-value (w/eval-js "JSON.stringify(window.__placedFrames)")
+                                json/keyword-keys-object-mapper)]
+    (is (every? #(= (:placed %) (:marked %)) frames)
+        (str "marked in the frames placed: " (pr-str (map (juxt :placed :marked) frames))))
+    (is (= placed? (:placed (last frames))))))
+
+(deftest the-omnibox-is-marked-while-the-picker-is-placed
+  (testing "no style rule hangs a :has() on an inline style: then any inline-style write anywhere restyles the whole document"
+    (is (= [] (vec (w/eval-js inline-style-has-rules-js)))))
+  (ensure-tag! "Lecture")
+  (open-omnibox!)
+  (type-in-omnibox! "Marks ")
+  (util/wait-timeout 500)
+  (assert/assert-have-count ".cp__cmdk[data-cmdk-tag-picker-placed]" 0)
+
+  (testing "marked from the frame the picker is placed"
+    (record-placed-frames!)
+    (type-in-omnibox! "#lec")
+    (w/wait-for picker)
+    (assert-marked-while-placed true))
+
+  (testing "unmarked in the frame Esc takes it out"
+    (record-placed-frames!)
+    (k/esc)
+    (picker-gone!)
+    (assert-marked-while-placed false))
+
+  (testing "back into the token, then a pick: marked and unmarked with it"
+    (record-placed-frames!)
+    (k/backspace)
+    (w/wait-for picker)
+    (assert-marked-while-placed true)
+    (record-placed-frames!)
+    (k/enter)
+    (picker-gone!)
+    (assert-input-value "Marks #Lecture ")
+    (assert-marked-while-placed false))
+
+  (testing "⌫ back to a lone #: unmarked as it goes"
+    (type-in-omnibox! "#l")
+    (w/wait-for picker)
+    (util/wait-timeout 500)
+    (record-placed-frames!)
+    (k/backspace)
+    (picker-gone!)
+    (assert-input-value "Marks #Lecture #")
+    (assert-marked-while-placed false))
+  (close-omnibox!))
+
 (defn- reduce-motion!
   [reduce?]
   (.emulateMedia (w/get-page)
