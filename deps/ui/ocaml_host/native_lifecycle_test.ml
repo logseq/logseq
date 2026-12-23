@@ -791,6 +791,73 @@ let () = Native_embed.with_entry_lock (fun () ->
 
 let () = Native_embed.with_entry_lock (fun () ->
   let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_codemirror.register registry;
+  Logseq_katex.register registry;
+  Logseq_editor.register registry;
+  let uuid = "00000000-0000-4000-8000-000000000092" in
+  let block = {(Model.empty_block ~uuid ~title:"Photo" ~is_page:false) with
+    block_asset_type=Some "png"; block_asset_url=Some "https://example.invalid/photo.png";
+    block_asset_width=Some 800; block_asset_height=Some 400; block_asset_resize=Some 200} in
+  let writes = ref [] in
+  let previous_model = !Runtime.read_model and previous_worker = !Runtime.worker in
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+    (fun _ _ _ -> Asset_dom.block_view uuid block) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    Runtime.read_model := previous_model;
+    Runtime.worker := previous_worker) (fun () ->
+    Runtime.read_model := (fun () -> {Model.initial with repo=Some "resize"});
+    Runtime.worker := Some {Worker_client.invoke_fn=(fun name args ->
+        if name = "thread-api/apply-outliner-ops" then writes := args :: !writes;
+        Js.Promise.resolve (if name = "thread-api/get-latest-journals" then Wire.Array [] else Wire.Nil));
+      on_message=(fun _ _ -> ()); dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let nodes = Lui_store.preorder store in
+    let image = List.find (fun id -> Lui_store.kind store id = "image") nodes in
+    let size w h = Lui_store.int_prop store image "width" = Some w
+      && Lui_store.int_prop store image "height" = Some h in
+    check "Images reopen at the saved width" (size 200 100);
+    let handle side =
+      let found = List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"
+        = Some ("asset-resize-" ^ side ^ "-" ^ uuid)) nodes in
+      check ("Missing " ^ side ^ " image resize handle") (Option.is_some found);
+      Option.get found in
+    let left = handle "left" and right = handle "right" in
+    let dispatch event = ignore (Lui_app.dispatch_event app event); ignore (Lui_app.flush app) in
+    let point x = Lui_query.detail_of store image x 50. Lui_input.mods_none 0 in
+    let overlay = Option.get (Lui_store.parent store left) in
+    let visible id = Lui_store.float_prop store id "opacity" = Some 1. in
+    check "Handles are hidden until hover" (not (visible left || visible right));
+    dispatch (PointerEnter overlay);
+    check "Hover reveals both handles" (visible left && visible right);
+    dispatch (PointerDown (left, point 0.));
+    dispatch (PointerLeave overlay);
+    check "Handles remain visible during capture" (visible left && visible right);
+    dispatch (PointerMove (left, point 180.));
+    check "Left drag previews the minimum width without saving" (size 60 30 && !writes = []);
+    dispatch (PointerCancel (left, point 180.));
+    check "Cancel restores the original size" (size 200 100 && !writes = [] && not (visible left));
+    dispatch (PointerDown (right, point 200.));
+    dispatch (PointerUp (right, point 200.));
+    check "Click without dragging does not save" (!writes = []);
+    dispatch (PointerDown (right, point 200.));
+    dispatch (PointerMove (right, point 270.));
+    check "Right drag preserves aspect ratio" (size 270 135 && !writes = []);
+    dispatch (PointerUp (right, point 280.));
+    check "Release saves the final width once on the asset" (size 280 140 &&
+      match !writes with
+      | [[Wire.String "resize"; Wire.Array [op]; _]] ->
+          op = Outliner_ops.set_block_property uuid "logseq.property.asset/resize-metadata"
+            (Wire.Map [Wire.Keyword "width", Wire.Int 280])
+      | _ -> false);
+    print_endline "native image resize: OK"))
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let store = Lui_store.create () in
   let backend = Lui_protocol.{backend_profile=generic_profile ();
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
   let asset ext = Wire.Map [
