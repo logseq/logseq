@@ -178,6 +178,7 @@ type view =
                     prior results stay visible while a new search runs,
                     but only items associated with [input] may activate *)
   ; move_mode : bool
+  ; editing_at_open : string option
   ; groups : group list
   ; expanded : group_id list (* groups showing their full result set *)
   ; locked : bool
@@ -213,6 +214,7 @@ type t =
 
 let initial_view =
   { open_ = false; input = ""; results_query = ""; move_mode = false; groups = []
+  ; editing_at_open = None
   ; filter_results = None
   ; expanded = []; locked = false; hl = -1; mouse = false; filter = None
   ; recents = []; files = []; edited = false; tip = 0; sidebar = false }
@@ -1325,8 +1327,12 @@ let open_palette ?(move = false) st =
      in one batch, which the store/dom replay cannot survive *)
   let svs = st.svs in
   let tip = if svs.Svs.random () < 0.5 then 0 else 1 in
+  (* Mounting the dialog commits and exits the editor. Move can be
+     chosen later from the already-open command palette. *)
+  let editing_at_open = if svs.Svs.editor_ready () then svs.Svs.editing_uuid () else None in
   set_in st (fun v ->
           { v with groups = []; hl = -1; recents = []; files = []
+          ; editing_at_open
           ; input = (if move then "" else v.input)
           ; move_mode = move
           ; mouse = false
@@ -1351,6 +1357,7 @@ let close st =
   cancel_requests st;
   set_in st (fun v ->
       { v with open_ = v.sidebar
+      ; editing_at_open = None
       ; input = (if v.sidebar then v.input else "")
       ; filter = (if v.sidebar then v.filter else None) })
 
@@ -1606,7 +1613,7 @@ let run_move st target =
       (* document order, not String_set uuid order — the worker applies
          move-blocks in the given order *)
       match st.svs.Svs.selected_uuids () with
-      | [] -> Option.to_list (st.svs.Svs.editing_uuid ())
+      | [] -> Option.to_list (get st).editing_at_open
       | sel -> sel
     else []
   in
