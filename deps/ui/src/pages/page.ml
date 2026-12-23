@@ -1582,7 +1582,7 @@ let page_tabs_el (m : Model.t) : t =
 let recycled_page_view (page : Model.page) =
   let restore_button =
     match page.Model.page_uuid with
-    | Some uuid ->
+    | Some uuid when not page.Model.page_recycle_expired ->
         Ui_components.button ~key:"recycled-restore"
           ~accessibility_identifier:"recycled-restore"
           ~variant:`primary ~size:`sm
@@ -1590,7 +1590,7 @@ let recycled_page_view (page : Model.page) =
           ~on_press:(fun _ ->
             ignore (Page_ops.restore_recycled uuid page.Model.page_title))
           []
-    | None -> Logseq_el.nothing
+    | Some _ | None -> Logseq_el.nothing
   in
   column ~key:"page-recycled" ~style_class:"page cp__page-inner-wrap" ~grow:1.
     ~padding_horizontal:8

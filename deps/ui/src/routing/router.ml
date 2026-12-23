@@ -698,7 +698,8 @@ let fetch_block_zoom ~current ~source_repo uuid =
         ; page_linked_refs = []
         ; page_parents
         ; page_db_collapsable = b.block_db_collapsable
-        ; page_recycled = false })
+        ; page_recycled = false
+        ; page_recycle_expired = false })
   | _ -> Js.Promise.resolve None
 
 let finish_zoom_edit ~scope (page : Model.page) =

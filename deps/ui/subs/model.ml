@@ -177,6 +177,9 @@ type page =
   ; page_recycled : bool
     (* cljs ldb/recycled? — soft-deleted pages stay on route and show
        :page/moved-to-recycle instead of the outliner *)
+  ; page_recycle_expired : bool
+    (* Expired ordinary pages remain addressable for journal replay, but are
+       past the manual Recycle retention window. *)
   }
 
 let navigation_title page =

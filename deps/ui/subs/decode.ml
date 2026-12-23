@@ -673,6 +673,9 @@ let decode_page ~route (w : Wire.t) : Model.page option =
              | Some b -> b
              | None ->
                  Option.is_some (Wire.get w "logseq.property/deleted-at"))
+        ; page_recycle_expired =
+            Option.value ~default:false
+              (Option.bind (Wire.get w "expired?") Wire.as_bool)
         }
   | _ -> None
 

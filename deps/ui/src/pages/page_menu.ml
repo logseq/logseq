@@ -189,11 +189,11 @@ let page_items (p : Model.page) =
   if p.page_recycled then
     let restore =
       match p.page_uuid with
-      | Some uuid ->
+      | Some uuid when not p.page_recycle_expired ->
           [ icon_item "restore" (I18n.t "storage.recycle/restore") "rotate-clockwise" (fun () ->
                 Runtime.send (Action.Page_menu_set None);
                 ignore (Page_ops.restore_recycled uuid p.page_title)) ]
-      | None -> []
+      | Some _ | None -> []
     in
     restore
     @ [ icon_item "open-recycle" (I18n.t "storage.recycle/open") "trash" (fun () ->

@@ -1970,7 +1970,47 @@ let test_page_menu () =
           check "recycled route offers direct restore"
             (find_text recycled_route (I18n.t "storage.recycle/restore"));
           check "recycled route offers open-recycle"
-            (find_text recycled_route (I18n.t "storage.recycle/open"))))
+            (find_text recycled_route (I18n.t "storage.recycle/open")));
+      (* expired pages stay addressable for journal replay, but manual restore
+         is outside the retention window and would shadow replacement pages *)
+      let expired_page =
+        { recycled_page with Model.page_recycle_expired = true }
+      in
+      let expired_menu =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:Model.initial ~reducer:(fun m _ -> m)
+          ~view:(fun _ _ _ ->
+            Page_menu.view (100., 10., 100., false) (Some expired_page))
+            ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose expired_menu.S.app))
+        (fun () ->
+          S.flush expired_menu;
+          let texts () =
+            List.filter_map texts (M.all_nodes expired_menu.S.tree)
+          in
+          check "expired recycled page menu hides restore"
+            (not (List.mem (I18n.t "storage.recycle/restore") (texts ())));
+          check "expired recycled page menu keeps open-recycle"
+            (List.mem (I18n.t "storage.recycle/open") (texts ())));
+      let expired_route =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:{ Model.initial with Model.route_page = Some expired_page }
+          ~reducer:(fun m _ -> m)
+          ~view:(fun _ ms _ -> Page.page_view_ms ms)
+          ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose expired_route.S.app))
+        (fun () ->
+          S.flush expired_route;
+          check "expired recycled route keeps the moved-to-recycle notice"
+            (find_text expired_route (I18n.t "page/moved-to-recycle"));
+          check "expired recycled route hides direct restore"
+            (not (find_text expired_route (I18n.t "storage.recycle/restore")));
+          check "expired recycled route keeps open-recycle"
+            (find_text expired_route (I18n.t "storage.recycle/open"))))
 
 (* ================================================================
    E. Settings dialog — cljs components/settings.cljs: nav items
