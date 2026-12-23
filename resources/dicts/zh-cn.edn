@@ -84,6 +84,7 @@
  :asset/audio-output-unavailable "音频输出不可用。"
  :asset/cannot-embed-parent-as-own-property "不能把父块嵌入为它自己的属性"
  :asset/confirm-delete-image "确定要删除这张图片吗？"
+ :asset/confirm-delete-image-desc "图片下的所有子块也将被删除。"
  :asset/copy "复制图片"
  :asset/copy-image-unsupported-extension "不支持复制 {1} 文件中的图片"
  :asset/create-local-copy-warning "正在从外部资源创建本地附件。PDF 批注功能需要本地附件才能正常使用。"

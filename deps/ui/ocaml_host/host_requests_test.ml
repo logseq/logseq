@@ -6108,6 +6108,88 @@ let () = with_test_entry (fun () ->
   let registry = Lui_extension.registry () in
   Logseq_el.register_all registry; Logseq_katex.register registry;
   Logseq_codemirror.register registry; Logseq_editor.register registry;
+  let uuid = "10000000-0000-4000-8000-000000000015" and title = "Trail map" in
+  let block = { (Model.empty_block ~uuid ~title ~is_page:false) with
+    block_children = [Model.empty_block ~uuid:"note" ~title:"Trail notes" ~is_page:false];
+    block_asset_type = Some "png"; block_asset_url = Some "https://example.org/map.png";
+    block_asset_width = Some 400; block_asset_height = Some 300 } in
+  let tiny = {block with block_uuid = Some "tiny"; block_title = "Pin";
+    block_asset_width = Some 16; block_asset_height = Some 16} in
+  Properties_state.prime_empty_block_areas [uuid; "tiny"];
+  let previous = !Runtime.model_source and dialogs = !Dialogs_state.st in
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+    (fun context models _ ->
+      Editor_state.ensure context;
+      Dialogs_state.mount context Dialogs_state.initial;
+      Runtime.model_source := Some models;
+      Lui_elements.column [Tree.block_row block; Tree.block_row ~editable:false tiny]) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    Runtime.model_source := previous;
+    Dialogs_state.st := dialogs) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let nodes () = Lui_store.preorder store in
+    let named label id = Lui_store.string_prop store id "text" = Some label in
+    check "Image block displays its human title once" (List.length (List.filter (named title) (nodes ())) = 1);
+    check "Read-only thumbnails have one title and no editing menu"
+      (List.length (List.filter (named "Pin") (nodes ())) = 1
+       && Lui_store.find_identifier store "asset-menu-btn-tiny" = None);
+    let trigger = Option.get (Lui_store.find_identifier store ("asset-menu-btn-" ^ uuid)) in
+    let ui = Lui_window.Ui.create () and rects = Lui_window.Rects.create () in
+    ignore (Lui_window.Ui.store_changed ui store);
+    let layout = Lui_layout.create () in
+    Lui_layout.sync ~scale:1. ~width:720. ~height:600. layout store;
+    List.iter (fun id -> Option.iter (Hashtbl.replace rects id) (Lui_layout.rect layout id)) (nodes ());
+    let rect = Lui_window.Rects.get rects in
+    Lui_window.Ui.set_content_rect ui rect;
+    let button = rect trigger in
+    let image = rect (Option.get (Lui_store.find_identifier store ("asset-img-" ^ uuid))) in
+    let caption = rect (List.find (named title) (nodes ())) in
+    check "Image title sits below its preview" (caption.y >= image.y +. image.h);
+    check (Printf.sprintf "Image action button hit area %.1fx%.1f" button.w button.h)
+      (button.w >= 24. && button.h >= 24.);
+    let dispatch input =
+      Lui_window.Ui.handle ui store rects input
+      |> List.iter (function Lui_window.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ());
+      ignore (Lui_app.flush app); ignore (Lui_window.Ui.store_changed ui store) in
+    let press key = dispatch (Lui_window.Input.Key_down (key,Lui_window.Input.mods_none,false)) in
+    let menu () = Lui_window.Ui.open_menu ui in
+    let visible key = List.exists (fun id -> named (I18n.t key) id && Lui_query.is_desc store id (menu ())) (nodes ()) in
+    check "Image actions start closed" (menu () = 0);
+    let x = button.x +. button.w /. 2. and y = button.y +. button.h /. 2. in
+    dispatch (Button_down (x,y,Left,1,Lui_window.Input.mods_none));
+    dispatch (Button_up (x,y,Left,Lui_window.Input.mods_none));
+    check "Click opens image actions" (menu () <> 0);
+    press Escape;
+    press Return;
+    check "Enter opens image actions" (menu () <> 0);
+    List.iter (fun key -> check ("Image menu opens with " ^ key) (visible key))
+      ["asset/align"; "asset/copy"; "asset/open-in-browser"; "asset/delete"];
+    let top = menu () in
+    press Arrow_right;
+    check "Right opens the alignment submenu" (menu () <> 0 && menu () <> top);
+    List.iter (fun key -> check ("Image alignment has " ^ key) (visible key))
+      ["asset/align-left"; "asset/align-center"; "asset/align-right"];
+    press Escape;
+    press Escape;
+    check "Escape returns focus to image actions" (menu () = 0 && Lui_window.Ui.focused ui = trigger);
+    press Return;
+    press End;
+    press Return;
+    check "Delete image warns that nested blocks will also be deleted"
+      (match (Dialogs_state.value ()).confirm with
+       | Some dialog -> dialog.destructive && dialog.title = I18n.t "asset/confirm-delete-image"
+           && dialog.desc = I18n.t "asset/confirm-delete-image-desc"
+       | None -> false);
+    print_endline "native image title, pointer and keyboard menu, and delete confirmation: OK"))
+
+let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry; Logseq_katex.register registry;
+  Logseq_codemirror.register registry; Logseq_editor.register registry;
   let page = "Pasted link" in
   let model = {Model.initial with Model.repo = Some "native-wrapping-tag-fixture"} in
   let previous_read_model = !Runtime.read_model

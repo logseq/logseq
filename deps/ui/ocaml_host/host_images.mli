@@ -8,6 +8,7 @@ val sync_visible : t -> Lui_store.t -> unit
 val refresh_math : t -> Lui_store.t -> unit
 val natural_size : t -> int -> (int * int) option
 val image_of : t -> int -> Lui_scene.image option
+val clipboard_png : t -> int -> (unit -> string) option
 (* With [defer_webp], [image_of] returns dimensions-only placeholders for
    animated WebP. Pass this resolver to the rasterizer to decode previews on
    demand. [None] means every loaded image already has pixels. *)

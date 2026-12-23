@@ -422,6 +422,9 @@ let () =
     check "Thumbnail uses device pixels and keeps the oriented natural size"
       (preview.iw = 4 && preview.ih = 8 && Host_images.natural_size images 2 = Some (8,16));
     check "A lightbox keeps all source pixels" (full.iw = 8 && full.ih = 16);
+    let copy id = Option.get (Host_images.clipboard_png images id) () in
+    check "Copying a thumbnail yields the same PNG as copying the full image"
+      (copy 2 = copy 3);
     apply [SetProp (2, WidthValue, IntValue 4); SetProp (2, HeightValue, IntValue 8)];
     check "Resize requests the new resolution" (pump () = 1);
     Host.drain ();
