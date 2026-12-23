@@ -24,24 +24,28 @@ let enqueue (fn : unit -> unit) : unit =
   Mutex.unlock lock;
   !wakeup_cb ()
 
-(* run on the app thread from the LUI pump *)
-let drain () : unit =
-  let rec loop () =
-    Mutex.lock lock;
-    let next =
-      if Queue.is_empty queue then None else Some (Queue.pop queue)
-    in
-    Mutex.unlock lock;
-    match next with
-    | Some fn ->
-        (try fn ()
-         with e ->
-           prerr_endline
-             ("[host] task raised: " ^ Printexc.to_string e));
-        loop ()
-    | None -> ()
+let drain_up_to limit =
+  let rec loop remaining =
+    if remaining > 0 then
+      match Mutex.protect lock (fun () -> Queue.take_opt queue) with
+      | Some fn ->
+          (try fn () with e ->
+            prerr_endline ("[host] task raised: " ^ Printexc.to_string e));
+          loop (remaining - 1)
+      | None -> ()
   in
-  loop ()
+  loop limit
+
+let drain () = drain_up_to max_int
+
+(* Input and frame turns must yield even if a callback requeues itself.
+   Include all previously pending tasks and short continuation chains.
+   Each enqueue has already requested another wakeup. *)
+let drain_turn () =
+  let pending = Mutex.protect lock (fun () -> Queue.length queue) in
+  let followup_budget = 64 in
+  drain_up_to (pending + followup_budget)
+
 
 (* ---------- timers (setTimeout equivalent) ---------- *)
 
