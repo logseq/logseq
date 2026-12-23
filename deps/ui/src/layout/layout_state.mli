@@ -14,7 +14,6 @@ val entity_key_hit : string list -> Wire.t -> bool
 val shows : t -> Model.route -> bool
 val sync_pane_from_route : t -> Model.route -> unit
 val route_committed : t -> Model.route -> unit
-val activate_workspace_for_route : t -> Model.route -> unit
 type scroll_restore_context = Fresh_route_commit | Stored_position
 val restores_scroll : scroll_restore_context -> L.payload -> float -> bool
 val current_hash : ?initial:bool -> t -> string option

@@ -322,24 +322,6 @@ let anchor_workspace st =
   List.iter (fun (leaf : L.leaf) -> anchor_leaf st leaf.L.leaf_id) (L.leaves w.L.root);
   List.iter (fun (f : L.floating) -> anchor_leaf st f.flo_leaf.L.leaf_id) w.L.floating
 
-(* Initial route resolution owns the browser URL, but not the destination
-   of whichever workspace happened to be active in shared storage. When a
-   restored inactive workspace already shows that URL, activate it instead
-   of navigating the active workspace away from its own destination. This
-   is deliberately limited to initial resolution: ordinary in-app clicks
-   still navigate the current pane. *)
-let activate_workspace_for_route st route =
-  match payload_of_route route with
-  | Some payload when current_payload st <> Some payload ->
-      let layout = Runtime.signal_get st.layout in
-      (match L.workspace_with_main_payload layout payload with
-       | Some w when w.L.ws_id <> layout.L.active_ws ->
-           Runtime.signal_set st.layout (L.switch_workspace layout w.L.ws_id);
-           persist_now st;
-           anchor_workspace st
-       | _ -> ())
-  | _ -> ()
-
 (* The router commits after the route data has been published. That is the
    earliest point at which a reloaded route owns enough content for its
    saved scroll offset to stick; retrying in anchor_scroll covers the rest
