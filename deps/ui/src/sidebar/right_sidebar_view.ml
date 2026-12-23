@@ -228,14 +228,16 @@ let item_drag st (it : Sidebar_state.item) : t =
     let current () = Ui_effect.is_current request ticket
       && Option.fold ~none:false ~some:Runtime.reload_origin_current reload
       && keys () = order in
-    let measurements = Array.of_list (List.map (fun key ->
-      Ui_services.dom_measure_rect ("sbi-" ^ key)) order) in
+    let measurements = Array.of_list
+      (Ui_services.dom_measure_rect "rs-scroll"
+       :: List.map (fun key -> Ui_services.dom_measure_rect ("sbi-" ^ key)) order) in
     Ui_effect.task ~scope:context.Lui_ui.ui_scope (Ui_task.all measurements)
       ~ok:(fun rects ->
-        if current () && Array.exists (Drag_drop.contains ~x ~y) rects then begin
+        let item_rects = Array.sub rects 1 (Array.length rects - 1) in
+        if current () && Drag_drop.contains ~x ~y rects.(0) then begin
           let gap = ref 0 in
           Array.iter (fun (_, top, _, height) ->
-            if y >= top +. height /. 2. then incr gap) rects;
+            if y >= top +. height /. 2. then incr gap) item_rects;
           let rec source_index index = function
             | source :: _ when source = key -> index
             | _ :: rest -> source_index (index + 1) rest
