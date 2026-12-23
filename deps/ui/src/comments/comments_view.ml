@@ -419,19 +419,18 @@ let editor_box ?area_uuid ?comment_uuid ~scope ~activation ~current_activation ~
               [ Ui_components.button ~variant:`ghost ~size:`sm ~text:(I.t "ui/cancel")
                   ~on_press:(fun _ -> cancel ()) [] ]
           | _ -> [])
-         @ [ Ui_components.icon_button ~variant:`ghost ~size:`sm
+         @ [ reactive ~equal:Bool.equal (fun inactive ->
+             Ui_components.icon_button ~variant:`ghost ~size:`sm
                ~style_class:"ls-comment-submit" ~icon:(`app "send") ~label:(I.t "ui/submit")
                ~width:24 ~height:24 ~padding:0 ~corner_radius:5
-               ~style:(Slot_style.make ~disabled_opacity:0.45 ~hover_foreground:surface
-                 ~hover_background:"var(--ls-link-text-hover-color, var(--ls-link-text-color))" ())
-               ~disabled:(reactive disabled (Signal.value draft) (Signal.value busy))
-               ~background:(reactive (fun content saving ->
-                 if disabled content saving then "transparent" else accent)
-                 (Signal.value draft) (Signal.value busy))
-               ~foreground:(reactive (fun content saving ->
-                 if disabled content saving then secondary else surface)
-                 (Signal.value draft) (Signal.value busy))
-               ~on_press:(fun _ -> if owns () then Editor_actions.submit_draft uuid) [] ]) ]))
+               ~style:(Slot_style.make ~disabled_opacity:0.45
+                 ~hover_foreground:(if inactive then secondary else surface)
+                 ~hover_background:(if inactive then "transparent" else
+                   "var(--ls-link-text-hover-color, var(--ls-link-text-color))") ())
+               ~disabled:inactive ~background:(if inactive then "transparent" else accent)
+               ~foreground:(if inactive then secondary else surface)
+               ~on_press:(fun _ -> if owns () then Editor_actions.submit_draft uuid) [])
+             (Logseq_el.own ctx (Signal.map2 disabled (Signal.value draft) (Signal.value busy))) ]) ]))
 
 let comment_body ~scope ~area_uuid st (comment : Model.block Signal.signal) =
   let uuid = Option.value (Signal.get comment).block_uuid ~default:"" in
