@@ -47,6 +47,10 @@ type sse_sink =
   ; close : unit -> unit }
 
 let sse_clients : sse_sink list ref = ref []
+(* Native HTTP handlers and the parent watcher run on separate threads.
+   The Node runtime already serializes these callbacks. *)
+let with_clients : ((unit -> bool) -> bool) ref = ref (fun f -> f ())
+
 let next_sse_sink_id = ref 0
 
 let fresh_sse_sink_id () =
@@ -220,28 +224,39 @@ let sse_handler ~native_graph (req : Http_server.req) (res : Http_server.res) : 
     { sink_id = fresh_sse_sink_id (); native_graph; write = Http_server.write res
     ; close = (fun () -> Http_server.res_end res) }
   in
-  sse_clients := sink :: !sse_clients;
-  let keepalive_id = ref None in
-  keepalive_id :=
-    Some
-      (Timers.set_interval sse_keepalive_ms (fun () ->
-           try Http_server.write res ": keepalive\n\n"
-           with _ ->
-             (* cljs: (catch :default _ (js/clearInterval @keepalive-id)) —
-                swallow like cljs, but keep a trace of the dropped sink *)
-             Worker_log.error "sse-keepalive-write-failed"
-               [ ("source", "sse-handler") ];
-             (match !keepalive_id with
-              | Some t -> Timers.clear t
-              | None -> ())));
-  Http_server.on_close req (fun () ->
-      (match !keepalive_id with
-       | Some t -> Timers.clear t
-       | None -> ());
-      sse_clients :=
-        List.filter (fun s -> s.sink_id <> sink.sink_id) !sse_clients);
-  (* The initial chunk confirms that the event sink is registered. *)
-  Http_server.write res "\n"
+  let admitted =
+    !with_clients (fun () ->
+        if !stopping then false
+        else begin
+          sse_clients := sink :: !sse_clients;
+          true
+        end)
+  in
+  if not admitted then Http_server.res_end res
+  else begin
+    let keepalive_id = ref None in
+    keepalive_id :=
+      Some
+        (Timers.set_interval sse_keepalive_ms (fun () ->
+             try Http_server.write res ": keepalive\n\n"
+             with _ ->
+               (* cljs: (catch :default _ (js/clearInterval @keepalive-id)) —
+                  swallow like cljs, but keep a trace of the dropped sink *)
+               Worker_log.error "sse-keepalive-write-failed"
+                 [ ("source", "sse-handler") ];
+               (match !keepalive_id with
+                | Some t -> Timers.clear t
+                | None -> ())));
+    Http_server.on_close req (fun () ->
+        (match !keepalive_id with
+         | Some t -> Timers.clear t
+         | None -> ());
+        ignore (!with_clients (fun () ->
+            sse_clients := List.filter (fun s -> s != sink) !sse_clients;
+            true)));
+    (* The initial chunk confirms that the event sink is registered. *)
+    Http_server.write res "\n"
+  end
 
 (* ---- invoke plumbing ---- *)
 
@@ -573,11 +588,20 @@ let runtime_closed () =
          true)
   | None -> true
 
+let native_graph_open () = List.exists (fun sink -> sink.native_graph) !sse_clients
+
+let begin_parent_shutdown () =
+  !with_clients (fun () ->
+      if native_graph_open () then false
+      else begin
+        stopping := true;
+        true
+      end)
+
 let handle_shutdown ~bound_repo (stop_fn : unit -> unit) (res : Http_server.res) : unit =
   (* Electron retires workers with a different revision at startup. Only
      protect a usable graph: deletion closes admission before shutdown. *)
-  if List.exists (fun sink -> sink.native_graph) !sse_clients
-     && not (runtime_closed ()) then begin
+  if native_graph_open () && not (runtime_closed ()) then begin
     send_json res 409
       (smap [ "ok", Wire.Bool false; "error", Wire.String "Graph open in Logseq Native" ]);
     handle_event "daemon-shutdown-blocked"
@@ -1090,7 +1114,7 @@ let start_daemon_fn : (daemon_opts -> daemon E.t) ref = ref start_daemon
 
 (* main — cljs load-ocaml-db-worker! is unnecessary here: this process
    IS the OCaml worker. *)
-let main () : unit =
+let main ?(on_ready = ignore) () : unit =
   let opts = parse_argv () in
   (if opts.help then begin
      show_help ();
@@ -1122,10 +1146,10 @@ let main () : unit =
               Worker_log.info "db-worker-node-ready"
                 [ "host", daemon.host
                 ; "port", string_of_int daemon.port ];
-              Node_process.on_signal "SIGINT" (fun () ->
-                  E.async (fun () -> E.map (fun _ -> ()) (daemon.stop ())));
-              Node_process.on_signal "SIGTERM" (fun () ->
-                  E.async (fun () -> E.map (fun _ -> ()) (daemon.stop ()))))
+              let stop () = E.async (fun () -> E.map (fun _ -> ()) (daemon.stop ())) in
+              Node_process.on_signal "SIGINT" stop;
+              Node_process.on_signal "SIGTERM" stop;
+              on_ready stop)
            (!start_daemon_fn
               { opt_root_dir = root_dir
               ; opt_graphs_dir = opts.graphs_dir
