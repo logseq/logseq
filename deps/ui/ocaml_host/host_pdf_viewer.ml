@@ -2550,6 +2550,9 @@ let handle_input store ~scale ~rect_of ~hit_path input =
     if not dragging && (not (inside r x y) || x < r.x +. r.w -. geom.page_margin) then false
     else match scrollbar state current geom with
       | None -> dragging
+      | Some (thumb, _) when not dragging && not (inside thumb x y)
+                             && Option.is_some (page_at state current geom x y) ->
+          false
       | Some (thumb, limit) ->
           let grab = match state.scrollbar_grab with
             | Some grab -> grab

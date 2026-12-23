@@ -1186,6 +1186,13 @@ let () =
     let input = Pdf.handle_input store ~scale:1. ~rect_of:(fun _ -> frame)
         ~hit_path:(fun ~x:_ ~y:_ -> [id]) in
     let x = top.x +. top.w /. 2. and bottom = viewport.y +. viewport.h in
+    Hashtbl.replace state.page_sizes 1 (1000., 800.);
+    let y = bottom -. 20. in
+    check "Zoomed page content below the thumb accepts selection drags"
+      (input (Input.Button_down (x, y, Input.Left, 1, Input.mods_none))
+       && state.scrollbar_grab = None && Option.is_some state.drag);
+    ignore (input (Input.Button_up (x, y, Input.Left, Input.mods_none)));
+    Hashtbl.replace state.page_sizes 1 (300., 800.);
     check "Dragging the PDF thumb reaches the last short page"
       (input (Input.Button_down (x, top.y +. 2., Input.Left, 1, Input.mods_none))
        && input (Input.Move (x, top.y +. 42.))
