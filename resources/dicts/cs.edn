@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "Stránka smazána {1}"
  :storage.recycle/readonly "Koš (pouze pro čtení)"
  :storage.recycle/restore "Obnovit"
- :storage.recycle/retention-desc "Smazané stránky a bloky zde zůstávají, dokud nejsou obnoveny nebo automaticky odstraněny po 30 dnech."
+ :storage.recycle/retention-desc "Smazané stránky a obnovitelné bloky zde zůstávají, dokud nejsou obnoveny nebo automaticky odstraněny po 30 dnech. Běžné smazání bloku je trvalé."
  :storage.recycle/title "Koš"
 
  :sync/assets-downloading-count "Stahování prostředků ({1})"

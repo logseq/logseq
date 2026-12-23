@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "Seite gelöscht {1}"
  :storage.recycle/readonly "Papierkorb (Nur Lesen)"
  :storage.recycle/restore "Wiederherstellen"
- :storage.recycle/retention-desc "Gelöschte Seiten und Blöcke bleiben hier, bis sie wiederhergestellt oder nach 30 Tagen automatisch bereinigt werden."
+ :storage.recycle/retention-desc "Gelöschte Seiten und wiederherstellbare Blöcke bleiben hier, bis sie wiederhergestellt oder nach 30 Tagen automatisch bereinigt werden. Das normale Löschen von Blöcken ist endgültig."
  :storage.recycle/title "Papierkorb"
 
  :sync/assets-downloading-count "Ressourcen werden heruntergeladen ({1})"

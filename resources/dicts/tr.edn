@@ -1755,7 +1755,7 @@
  :storage.recycle/page-deleted-at "Sayfa silindi {1}"
  :storage.recycle/readonly "Çöp kutusu (salt okunur)"
  :storage.recycle/restore "Geri yükle"
- :storage.recycle/retention-desc "Silinen sayfalar ve bloklar, geri yüklenene veya 30 gün sonra otomatik olarak temizlenene kadar burada kalır."
+ :storage.recycle/retention-desc "Silinen sayfalar ve kurtarılabilir bloklar, geri yüklenene veya 30 gün sonra otomatik olarak temizlenene kadar burada kalır. Normal blok silme işlemi kalıcıdır."
  :storage.recycle/title "Geri Dönüşüm"
 
  :sync/assets-downloading "dosyalar indiriliyor"

@@ -2059,7 +2059,7 @@
  :storage.recycle/readonly "Recycle is read-only."
  :storage.recycle/restore "Restore"
  :storage.recycle/restored-feedback "{1} restored"
- :storage.recycle/retention-desc "Deleted pages and blocks stay here until restored or automatically garbage collected after 30 days."
+ :storage.recycle/retention-desc "Deleted pages and recoverable blocks stay here until restored or automatically garbage collected after 30 days. Ordinary block deletion is permanent."
  :storage.recycle/title "Recycle"
 
  :sync/assets-downloading "downloading assets"

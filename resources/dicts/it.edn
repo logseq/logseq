@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "Pagina eliminata {1}"
  :storage.recycle/readonly "Cestino (solo lettura)"
  :storage.recycle/restore "Ripristina"
- :storage.recycle/retention-desc "Le pagine e i blocchi eliminati restano qui finché non vengono ripristinati o rimossi automaticamente dopo 30 giorni."
+ :storage.recycle/retention-desc "Le pagine eliminate e i blocchi recuperabili restano qui finché non vengono ripristinati o rimossi automaticamente dopo 30 giorni. La normale eliminazione dei blocchi è definitiva."
  :storage.recycle/title "Cestino"
 
  :sync/assets-downloading-count "Download delle risorse ({1})"

@@ -1799,7 +1799,7 @@
  :storage.recycle/page-deleted-at "ページが削除されました {1}"
  :storage.recycle/readonly "ごみ箱（読み取り専用）"
  :storage.recycle/restore "復元"
- :storage.recycle/retention-desc "削除されたページとブロックは、復元されるか、30 日後に自動でガベージコレクトされるまでここに残ります。"
+ :storage.recycle/retention-desc "削除されたページと復元可能なブロックは、復元されるか 30 日後に自動でガベージコレクトされるまでここに残ります。通常のブロック削除は元に戻せません。"
  :storage.recycle/title "ごみ箱"
 
  :sync/assets-downloading "アセットをダウンロード中"

@@ -1654,7 +1654,7 @@
  :storage.recycle/page-deleted-at "Página eliminada {1}"
  :storage.recycle/readonly "Papelera (solo lectura)"
  :storage.recycle/restore "Restaurar"
- :storage.recycle/retention-desc "Las páginas y bloques eliminados permanecen aquí hasta que se restauren o se recojan automáticamente después de 30 días."
+ :storage.recycle/retention-desc "Las páginas eliminadas y los bloques recuperables permanecen aquí hasta que se restauren o se eliminen automáticamente después de 30 días. La eliminación ordinaria de bloques es permanente."
  :storage.recycle/title "Papelera"
 
  :sync/assets-downloading-count "Descargando archivos ({1})"
