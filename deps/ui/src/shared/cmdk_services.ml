@@ -79,6 +79,20 @@ type editor_target =
   ; target_reopen : (int -> unit) option
   }
 
+(* Logical block-selection return target. This mirrors the dialog focus-return
+   snapshot across the portable host boundary; the host owns conversion to and
+   from Editor_state.selection_snapshot. Repo/route context prevents a cancel
+   that also navigated from resurrecting blocks on the new surface. *)
+type selection_target =
+  { selection_uuids : string list
+  ; selection_scope : string
+  ; selection_footer : string option
+  ; selection_anchor : string option
+  ; selection_action_bar : bool
+  ; selection_repo : string
+  ; selection_route : string
+  }
+
 type t =
   {
     (* -- host facts -------------------------------------------------- *)
@@ -148,6 +162,8 @@ type t =
   ; editing_target : unit -> editor_target option
   ; restore_editing : editor_target -> unit
   ; editing : unit -> bool
+  ; selection_target : unit -> selection_target option
+  ; restore_selection : selection_target -> unit
   ; selected_uuids : unit -> string list (* document order *)
   ; selected_set : unit -> string list (* unordered selection *)
   ; find_parent_uuid : string -> string option

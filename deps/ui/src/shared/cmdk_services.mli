@@ -41,6 +41,15 @@ type editor_target = {
   target_submit_on_enter : bool;
   target_reopen : (int -> unit) option;
 }
+type selection_target = {
+  selection_uuids : string list;
+  selection_scope : string;
+  selection_footer : string option;
+  selection_anchor : string option;
+  selection_action_bar : bool;
+  selection_repo : string;
+  selection_route : string;
+}
 type t = {
   publishing : unit -> bool;
   breadcrumb_titles : refs:Wire.t option -> Wire.t -> string list;
@@ -101,6 +110,8 @@ type t = {
   editing_target : unit -> editor_target option;
   restore_editing : editor_target -> unit;
   editing : unit -> bool;
+  selection_target : unit -> selection_target option;
+  restore_selection : selection_target -> unit;
   selected_uuids : unit -> string list;
   selected_set : unit -> string list;
   find_parent_uuid : string -> string option;

@@ -235,6 +235,11 @@ let test_shell () =
   has "prop:background=\"var(--lx-gray-01, var(--ls-primary-background-color, hsl(var(--background))))\"";
   has "prop:accessibility-identifier=\"head\"";
   has "prop:accessibility-identifier=\"search-button\"";
+  (match first "prop:accessibility-identifier=\"search-button\"" with
+   | Some search_button ->
+       check "search trigger preserves logical block selection"
+         (attr_val search_button "data-keep-selection" = Some "true")
+   | None -> check "search trigger node" false);
   has "prop:accessibility-identifier=\"left-menu\"";
   has "prop:accessibility-identifier=\"left-sidebar\"";
   has "prop:accessibility-identifier=\"right-sidebar\"";
@@ -475,6 +480,19 @@ let test_cmdk () =
   send (Action.Navigate_to (Model.Page "cmdk-edit-check"));
   send (Action.Page_loaded (page [ block "cmdk-edit-block" "Search edit context" ]));
   drive_model := Lui_app.model (s ()).S.app;
+  Editor_actions.select_single_in ~scope:"main" "cmdk-edit-block";
+  Cmdk_state.open_palette search;
+  flush ();
+  check "Opening search captures logical selection for cancel restoration"
+    (match (Cmdk_state.get search).Cmdk_state.restore_selection_at_open with
+     | Some target ->
+         target.Cmdk_services.selection_uuids = ["cmdk-edit-block"]
+         && target.Cmdk_services.selection_scope = "main"
+         && target.Cmdk_services.selection_anchor = Some "cmdk-edit-block"
+     | None -> false);
+  Cmdk_state.close search;
+  Editor_actions.clear_selection ();
+  flush ();
   let title = Editor_actions.model_title "cmdk-edit-block" in
   let editing = Editor_state.mk_editing ~uuid:"cmdk-edit-block" ~scope:"main"
       ~buffer:title ~base:title () in
