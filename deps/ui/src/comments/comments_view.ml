@@ -597,26 +597,13 @@ let add_box ~scope area_uuid : t =
               open_reply ()) []))
         (Signal.value opened) ]))
 
-let header ~scope st (block : Model.block) count : t =
+let header st count : t =
  Lui_elements.scoped (fun _ ->
-  let uuid = Option.value block.block_uuid ~default:"" in
   (row ~style_class:"ls-comments-header" ~gap:8 ~cross:`center ~min_height:30
     ~padding_horizontal:10 ~padding_vertical:5
-    [ reactive (fun editing ->
-        if Option.fold ~none:false
-            ~some:(fun e -> e.Editor_state.uuid = uuid && e.scope = scope) editing then
-          column ~style_class:"ls-comments-title-editor" ~grow:1. ~min_width:0
-            [Editor_surface.mount uuid scope]
-        else
-          typography "0.75rem" 600
-            (Ui_components.button ~variant:`ghost ~style_class:"ls-comments-label"
-              ~height:20 ~min_width:0 ~padding:0 ~label:(I.t "editor/click-to-edit")
-              ~disabled:(Ui_services.env_publishing ())
-              ~data_attrs:[ ("data-area-uuid", uuid) ]
-              ~text:(let title = String.trim block.block_title in
-                if title = "" then I.t "block.comments/label" else title)
-              ~on_press:(fun _ -> Editor_actions.enter_edit ~scope uuid (-1)) []))
-        (Editor_state.editing_sig ())
+    [ text ~style_class:"ls-comments-label" ~value:(I.t "block.comments/label")
+        ~font_size:"0.75rem" ~font_weight:600 ~line_height:"20px" ~height:20
+        ~min_width:0 []
     ; typography "0.75rem" 400
         (text ~style_class:"ls-comments-count" ~foreground:secondary ~value:(string_of_int count) [])
     ; spacer ~grow:1. []
@@ -668,7 +655,7 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
                 ~text_alignment:`start
                 ~text:(collapsed_label block)
                 ~on_press:(fun _ -> Editor_state.set_collapsed ~scope uuid false) [])
-          else header ~scope st block (List.length (comments_of block))) blocks (Editor_state.collapse_sig ())
+          else header st (List.length (comments_of block))) blocks (Editor_state.collapse_sig ())
       ; if_ ~test:(reactive (fun (block : Model.block) (collapse : Editor_state.collapse_view) ->
             not (Editor_state.effective_collapsed_in_view ~scope uuid block.block_default_collapsed collapse))
             blocks (Editor_state.collapse_sig ()))

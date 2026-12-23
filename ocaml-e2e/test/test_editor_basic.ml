@@ -2065,7 +2065,7 @@ let () =
         Util.repeat_until_visible env 5 breadcrumb (fun () ->
             Util.search env title));
 
-    t "comments-update-and-title-edit" (fun env ->
+    t "comments-update-and-static-title" (fun env ->
         let* () = Page.new_page env "Comments reactivity" in
         let* () = B.new_blocks env [ "comment target" ] in
         let* () = Util.search_and_click env "Add comment" in
@@ -2082,7 +2082,10 @@ let () =
         in
         let* () = Pw.click env ".ls-comments-label" in
         let* _ =
-          Assert.is_visible env ".ls-comments-title-editor textarea"
+          Assert.is_hidden env ".ls-comments-title-editor textarea"
+        in
+        let* _ =
+          Assert.is_visible env ".ls-comments-label:text('Comments')"
         in
         Assert.is_hidden env ":text('Something went wrong')");
 

@@ -2900,12 +2900,10 @@ let on_click ev =
                     | None when readonly_block_target target -> ()
                     | None -> (
                         match closest ".ls-comments-label" target with
-                        | Some el -> (
-                            match el.Ui_services.attr "data-area-uuid" with
-                            | Some u ->
-                                (* edit-comments-area-title! *)
-                                A.enter_edit u (-1)
-                            | None -> ())
+                        | Some _ ->
+                            (* The localized Comments header is static UI chrome,
+                               not a click-to-edit rendering of the area title. *)
+                            ()
                         | None -> (
                             match closest ".ls-comment-submit" target with
                             | Some el -> (
@@ -3167,7 +3165,6 @@ let on_mousedown (ev : Ui_services.ev) =
                     closest ".block-add-button" ev.Ui_services.target <> None
                     || (matches ".block-content" "data-blockid" e.S.uuid
                         && matches ".block-content" "data-edit-scope" e.S.scope)
-                    || matches ".ls-comments-label" "data-area-uuid" e.S.uuid
                     || (match closest "[data-field-editor-scope]" ev.Ui_services.target with
                         | Some field ->
                             field.Ui_services.attr "data-field-editor-scope" = Some e.S.scope
