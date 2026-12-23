@@ -7,6 +7,9 @@ type t = {
   mutable restore_pending : bool;
 }
 val st_ref : t option ref
+val payload_uuid : L.payload -> string option
+val layout_uuids : L.t -> string list
+val entity_key_hit : string list -> Wire.t -> bool
 val shows : t -> Model.route -> bool
 val sync_pane_from_route : t -> Model.route -> unit
 val current_hash : ?initial:bool -> t -> string option
