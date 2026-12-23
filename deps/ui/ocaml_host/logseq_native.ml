@@ -1314,6 +1314,16 @@ let clipboard_files () =
                     ; "size", JNumber (float_of_int (String.length png))
                     ; "data-b64", JString (Platform_native.base64_encode png) ]))
 
+type scrollbar_track = {
+  axis : Ui.axis;
+  cap : float;
+  pos : float;
+  edge : float;
+  thumb : float;
+  travel : float;
+  start : float;
+}
+
 let () =
   let test_control =
     Host_test_control.start
@@ -2420,6 +2430,26 @@ let () =
         && Lui_store.find_identifier store "all-pages-window" = Some list ->
         offset *. !scale_cell
     | _ -> Ui.scroll_offset ui id in
+  let scrollbar_metrics ~painting id =
+    let store = store_of () in
+    let horizontal = Lui_paint.horizontal_scrollbar store id in
+    let cap = (if horizontal then Ui.scroll_cap_x else Ui.scroll_cap) ui id in
+    if cap <= 0.001 then None
+    else if horizontal then
+      let width = (engine_rect id).Lui_scene.w in
+      Some (Ui.X, cap, Lui_paint.{ sm_offset = Ui.scroll_offset_x ui id /. cap;
+                                  sm_extent = width /. (width +. cap) })
+    else if painting && not (Ui.scrollbar_visible ui id ||
+        (Lui_store.find_identifier store "main-content-container" = Some id
+         && Lui_store.find_identifier store "all-pages-window" <> None)) then None
+    else
+      let _, top, _, bottom = content_box id in
+      let content = Float.max (bottom -. top) 0.001 in
+      let extent = (engine_rect id).Lui_scene.h /. content in
+      if extent >= 1. then None
+      else Some (Ui.Y, cap, Lui_paint.{ sm_offset = min 1. (window_thumb_offset store id /. cap);
+                                       sm_extent = extent })
+  in
   let paint_states = Hashtbl.create 512 in
   let painting = ref false in
   let read_interaction_state id =
@@ -2459,23 +2489,8 @@ let () =
              | None -> None);
         layout = Lui_paint.default_hooks.layout;
         state_of = interaction_state;
-        scroll_of =
-          (fun id ->
-             let cap = Ui.scroll_cap ui id in
-             let store = store_of () in
-             let windowed =
-               Lui_store.find_identifier store "main-content-container" = Some id
-               && Lui_store.find_identifier store "all-pages-window" <> None in
-             if cap <= 0.001 || not (windowed || Ui.scrollbar_visible ui id) then None
-             else
-               let cr = engine_rect id in
-               let _, top, _, bot = content_box id in
-               let content = Float.max (bot -. top) 0.001 in
-               Some
-                 Lui_paint.
-                   { sm_offset = min 1. (window_thumb_offset store id /. cap);
-                     sm_extent =
-                       Float.min 1. (cr.Lui_scene.h /. content) });
+        scroll_of = (fun id ->
+          Option.map (fun (_, _, metrics) -> metrics) (scrollbar_metrics ~painting:true id));
         text_flow = Text_engine.text_flow text_engine;
         text_flow_ops =
           (fun ctx id r fg ->
@@ -3435,47 +3450,45 @@ let () =
     && selection_bar_chrome_active ()
   in
   let scrollbar_drag = ref None in
-  let scrollbar_metrics scroll =
-    let cap = Ui.scroll_cap ui scroll in
-    let r = shifted_rect scroll in
-    let _, top, _, bottom = content_box scroll in
-    let extent = Float.min 1. (r.Lui_scene.h /. Float.max 0.001 (bottom -. top)) in
-    if cap <= 0.001 || extent >= 1. then None
-    else
-      let thumb =
-        Float.max (Lui_theme.scrollbar_min_thumb *. !scale_cell) (r.Lui_scene.h *. extent)
-      in
-      Some (r, thumb, cap)
+  let scrollbar_track scroll x y =
+    match scrollbar_metrics ~painting:false scroll with
+    | None -> None
+    | Some (axis, cap, metrics) ->
+        let r = shifted_rect scroll in
+        let dx = x *. !scale_cell -. r.Lui_scene.x and dy = y *. !scale_cell -. r.y in
+        let pos, length, edge = match axis with
+          | Ui.X -> dx, r.w, r.h -. dy
+          | Ui.Y -> dy, r.h, r.w -. dx in
+        let thumb = Float.max (Lui_theme.scrollbar_min_thumb *. !scale_cell)
+            (length *. metrics.sm_extent) in
+        let travel = length -. thumb in
+        if travel <= 0. then None
+        else Some { axis; cap; pos; edge; thumb; travel; start = travel *. metrics.sm_offset }
   in
   let scrollbar_hit x y =
-    let sx = x *. !scale_cell and sy = y *. !scale_cell in
     let gutter = (Lui_theme.scrollbar_width +. Lui_theme.scrollbar_margin) *. !scale_cell in
-    hit_path ~spatial:(spatial_index ()) store rects ~x:sx ~y:sy
-    |> List.find_opt (fun scroll ->
-      Ui.scrollable store scroll
-      &&
-      match scrollbar_metrics scroll with
-      | Some (r, _, _) ->
-          sx >= r.Lui_scene.x +. r.Lui_scene.w -. gutter
-          && sx <= r.Lui_scene.x +. r.Lui_scene.w
-          && sy >= r.Lui_scene.y && sy <= r.Lui_scene.y +. r.Lui_scene.h
-      | None -> false)
+    hit_path ~spatial:(spatial_index ()) store rects ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)
+    |> List.find_map (fun scroll ->
+      if not (Ui.scrollable store scroll) then None
+      else match scrollbar_track scroll x y with
+      | Some { pos; edge; thumb; travel; start; _ }
+        when edge >= 0. && edge <= gutter && pos >= 0. && pos <= travel +. thumb ->
+          let grab = if pos >= start && pos <= start +. thumb then pos -. start else thumb /. 2. in
+          Some (scroll, grab)
+      | _ -> None)
   in
-  let scrollbar_apply scroll grab y =
-    match scrollbar_metrics scroll with
-    | Some (r, thumb, cap) ->
-        let usable = Float.max 1. (r.Lui_scene.h -. thumb) in
-        let ratio = (y *. !scale_cell -. r.Lui_scene.y -. grab) /. usable in
-        let target = Float.max 0. (Float.min cap (ratio *. cap)) in
-        Ui.scroll_to ui store scroll target
+  let scrollbar_apply scroll grab x y =
+    match scrollbar_track scroll x y with
+    | Some { axis; cap; pos; travel; _ } ->
+        Ui.scroll_to ~axis ui store scroll ((pos -. grab) /. travel *. cap)
     | None -> []
   in
   let handle_scrollbar_input input =
     match input with
-    | Input.Move (_, y) when !scrollbar_drag <> None ->
+    | Input.Move (x, y) when !scrollbar_drag <> None ->
         (match !scrollbar_drag with
          | Some (scroll, grab) when Lui_store.mem store scroll ->
-             Some (scrollbar_apply scroll grab y)
+             Some (scrollbar_apply scroll grab x y)
          | _ -> scrollbar_drag := None; Some [])
     | Input.Button_up (x, y, Input.Left, _) when !scrollbar_drag <> None ->
         let state = !scrollbar_drag in
@@ -3483,7 +3496,7 @@ let () =
         let scroll_actions =
           match state with
           | Some (scroll, grab) when Lui_store.mem store scroll ->
-              scrollbar_apply scroll grab y
+              scrollbar_apply scroll grab x y
           | _ -> []
         in
         let pointer_actions =
@@ -3497,18 +3510,9 @@ let () =
     | Input.Button_down (x, y, Input.Left, _, _) ->
         (match scrollbar_hit x y with
          | None -> None
-         | Some scroll ->
-             (match scrollbar_metrics scroll with
-              | None -> None
-              | Some (r, thumb, cap) ->
-                  let dy = y *. !scale_cell -. r.Lui_scene.y in
-                  let usable = Float.max 1. (r.Lui_scene.h -. thumb) in
-                  let top = usable *. Ui.scroll_offset ui scroll /. cap in
-                  let grab =
-                    if dy >= top && dy <= top +. thumb then dy -. top else thumb /. 2.
-                  in
-                  scrollbar_drag := Some (scroll, grab);
-                  Some (scrollbar_apply scroll grab y)))
+         | Some (scroll, grab) ->
+             scrollbar_drag := Some (scroll, grab);
+             Some (scrollbar_apply scroll grab x y))
     | _ -> None
   in
   let handle_input_without_scrollbar input =
