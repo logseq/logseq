@@ -61,9 +61,11 @@ let settings_path id =
   Filename.concat (Global_files.dot_path "settings") (id ^ ".json")
 
 let json_fields text =
-  match Sdk_json.of_js (Js.Json.parseExn text) with
-  | Json.Object fields -> fields
-  | _ -> invalid_arg "Expected a plugin settings object"
+  if String.trim text = "" then []
+  else
+    match Sdk_json.of_js (Js.Json.parseExn text) with
+    | Json.Object fields -> fields
+    | _ -> invalid_arg "Expected a plugin settings object"
 
 let read_fields path =
   match Global_files.read path with
@@ -101,16 +103,22 @@ let disabled id =
     Ui_services.log_error ("Failed to read plugin settings for " ^ id, error);
     true
 
-let persist_settings id values =
+(* SDK keys cannot contain '/', so this field cannot collide with a
+   declared plugin setting. Electron owns the top-level disabled flag. *)
+let disabled_setting = "logseq/disabled"
+
+let persist_settings id key value =
+  let key = if key = "disabled" then disabled_setting else key in
   edit_fields (settings_path (Plugin_protocol.plugin_id_value id)) (fun fields ->
-    List.fold_left put fields (List.remove_assoc "disabled" values))
+    put fields (key, value))
 
 let load_persisted_settings id =
   read_fields (settings_path (Plugin_protocol.plugin_id_value id))
-  |> List.filter (function
-       | "disabled", _ -> false
-       | _, (Json.Bool _ | Json.Number _ | Json.String _) -> true
-       | _ -> false)
+  |> List.filter_map (function
+       | "disabled", _ -> None
+       | key, ((Json.Bool _ | Json.Number _ | Json.String _) as value) ->
+           Some ((if key = disabled_setting then "disabled" else key), value)
+       | _ -> None)
 
 let () =
   Plugin_broker.settings_load_hook := load_persisted_settings;
@@ -652,8 +660,17 @@ let install_from_url base_url =
                                bind (load_package package) (fun _ -> resolve (Ok id)))))))
 
 let uninstall id =
-  if not (Plugin_manifest.valid_id id) || electron_package (Filename.concat (plugins_dir ()) id)
-  then invalid_arg "Not a native plugin";
+  let dir = Filename.concat (plugins_dir ()) id in
+  if not (Plugin_manifest.valid_id id) || electron_package dir then invalid_arg "Not a native plugin";
+  let rec remove path =
+    match (Unix.lstat path).st_kind with
+    | Unix.S_DIR ->
+        Array.iter (fun entry -> remove (Filename.concat path entry)) (Sys.readdir path);
+        Unix.rmdir path
+    | _ -> Unix.unlink path
+    | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ()
+  in
+  remove dir;
   (match find id with
    | Some pkg -> unload_package pkg
    | None -> ());
@@ -665,16 +682,6 @@ let uninstall id =
   end;
   let settings = settings_path id in
   if Sys.file_exists settings then Sys.remove settings;
-  let dir = Filename.concat (plugins_dir ()) id in
-  let rec rm_rf path =
-    match (try Some (Unix.lstat path).st_kind with _ -> None) with
-    | Some Unix.S_DIR ->
-        Array.iter (fun entry -> rm_rf (Filename.concat path entry)) (Sys.readdir path);
-        (try Unix.rmdir path with _ -> ())
-    | Some _ -> (try Sys.remove path with _ -> ())
-    | None -> ()
-  in
-  if Sys.file_exists dir then rm_rf dir;
   Hashtbl.remove packages id;
   Plugin_host.bump ()
 
@@ -748,4 +755,7 @@ let () =
   Theme_host.clear_hook := clear_active_theme;
   Package_host.list_hook := package_infos;
   Package_host.set_disabled_hook := set_disabled;
-  Package_host.uninstall_hook := uninstall
+  Package_host.uninstall_hook := (fun id ->
+    try uninstall id with (Sys_error _ | Unix.Unix_error _) as error ->
+      Ui_services.log_error ("Failed to uninstall " ^ id, error);
+      Toast.error (I18n.t "ui/save-changes-error"))

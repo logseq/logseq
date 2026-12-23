@@ -64,6 +64,39 @@ let loaded () =
   | Some package -> package.Plugin_packages.loaded <> None
   | None -> false
 
+let check_shared_settings () =
+  let open Plugin_protocol in
+  let success = function Ok value -> value | Error e -> failwith (error_name e) in
+  let plugin = success (plugin_id "settings-probe") in
+  let entry key = Json.Object ["key", Json.String key; "type", Json.String "boolean";
+                               "default", Json.Bool false] in
+  let schema = success (decode_request ~operation:38
+    (Json.Array [|Json.Array [|entry "disabled"; entry "first"; entry "second"|]|])) in
+  let session () =
+    let broker = Plugin_broker.create () in
+    let current = Plugin_broker.open_session broker plugin [] in
+    let invocation = Plugin_broker.begin_invocation broker current
+      { get_editing_context = (fun () -> Ui_task.resolve (Error Unsupported));
+        current = (fun () -> true) } in
+    let call request = success (task (Plugin_broker.dispatch broker current invocation request)) in
+    ignore (call schema);
+    let set key value = ignore (success (Plugin_broker.write_setting_host broker current key (Json.Bool value))) in
+    let enabled key = match call Get_settings with
+      | Settings values -> Json.get key values = Some (Json.Bool true)
+      | _ -> failwith "expected plugin settings" in
+    set, enabled in
+  let set, _ = session () in
+  set "disabled" true;
+  set "first" true;
+  let set_other, enabled = session () in
+  check "plugin disabled value survives reopening" (enabled "disabled");
+  set "first" false;
+  set_other "second" true;
+  let _, read = session () in
+  check "editing another field preserves the latest value" (not (read "first") && read "second");
+  Plugin_packages.set_disabled "settings-probe" false;
+  check "changing the host flag preserves the plugin's disabled value" ((snd (session ())) "disabled")
+
 let run command_source read_source url_base =
   check "owned plugin home" (Daemon_client.home () = Sys.getenv "LOGSEQ_ROOT_DIR");
   check "owned graph root"
@@ -74,6 +107,11 @@ let run command_source read_source url_base =
     ~request_flush:(fun () -> ()) ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers
     ~files:Ui_dom_native.files;
   Runtime.read_model := (fun () -> Model.initial);
+  check_shared_settings ();
+  write_file (Plugin_packages.prefs_path ()) "";
+  Plugin_packages.write_active_theme_pref (Some "night-owl-test");
+  check "Electron blank preferences accept a theme" (Plugin_packages.active_theme_pref () = Some "night-owl-test");
+  Plugin_packages.write_active_theme_pref None;
   let command_source = read_file command_source in
 
   (* install validation failures *)
@@ -137,6 +175,16 @@ let run command_source read_source url_base =
      = Some (Json.Bool true));
   check "autoload skips disabled" (task (Plugin_packages.autoload ()) = [] && not (loaded ()));
 
+  if Unix.geteuid () <> 0 then begin
+    let dir = Filename.concat (Plugin_packages.plugins_dir ()) "lifecycle-probe" in
+    Unix.chmod dir 0o555;
+    Fun.protect ~finally:(fun () -> Unix.chmod dir 0o755) (fun () ->
+      match Plugin_packages.uninstall "lifecycle-probe" with
+      | () -> failwith "expected read-only uninstall to fail"
+      | exception Unix.Unix_error (Unix.EACCES, _, _) -> ());
+    check "failed removal keeps the package disabled"
+      (Sys.file_exists settings && task (Plugin_packages.autoload ()) = [] && not (loaded ()))
+  end;
   (* re-enable hot-loads without restart *)
   Plugin_packages.set_disabled "lifecycle-probe" false;
   spin (fun () -> List.mem "lifecycle-echo" (portable_command_keys ()));
