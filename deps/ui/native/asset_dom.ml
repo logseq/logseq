@@ -1492,7 +1492,7 @@ let file_link ?(gallery = false) ~source ~label (block : Model.block) =
       else Lui_elements.link ~url:source ~style_class:"asset-container"
           ~text:label ~foreground ~on_press []
 
-let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : Lui_elements.t =
+let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : Lui_elements.t =
   let block = Decode.block_of_wire value in
   match block.Model.block_uuid, block.Model.block_asset_type with
   | Some uuid, Some ext when ext <> "" ->
@@ -1502,13 +1502,14 @@ let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : Lui_elemen
         | _ -> asset_source file in
       let content =
         if is_image ext then
+          let thumbnail = Lui_elements.row ~width ~height ~style_class:"asset-container"
+            [Ui_components.with_props [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
+               (Lui_elements.image ~url:source ~alt:"" ~width ~height ~loading:`lazy_ [])] in
+          if not preview_image then thumbnail else
           Ui_parts.pressable
             ~on_press:(fun _ ->
               show_image_lightbox ~sources:[|source|] ~start:0 ~alt:block.Model.block_title)
-            (Lui_elements.row ~width ~height ~style_class:"asset-container"
-               [Ui_components.with_props [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
-                  (Lui_elements.image ~url:source ~alt:""
-                    ~width ~height ~loading:`lazy_ [])])
+            thumbnail
         else if audio_extension ext || video_extension ext then
           let source = media_playback_source source in
           let audio_webm =

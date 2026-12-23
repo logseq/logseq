@@ -100,5 +100,5 @@ val fetch_repeat : ctx -> ident:string -> is_datetime:bool -> (rep -> unit) -> u
 val repeat_column : ctx -> ident:string -> is_datetime:bool -> rep:rep option Signal.state -> Lui_elements.t
 
 val asset_picker :
-  block_uuids:string list -> ident:string -> title:string -> many:bool ->
+  block_uuids:string list -> ident:string -> many:bool ->
   close:(unit -> unit) -> refresh:(unit -> unit) -> Lui_elements.t

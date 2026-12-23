@@ -968,14 +968,14 @@ let block_view uuid (b : Model.block) : t =
   column ~key:("abw-" ^ uuid) ~style_class:"asset-block-wrap" ~grow:1.
     ([ box ~key:("abcc-" ^ uuid) ~grow:1. [ content_view uuid b ] ] @ title_row)
 
-let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : t =
+let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : t =
   let block = Decode.block_of_wire value in
   let thumbnail uuid url =
+    let img = Ui_components.with_props
+        [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
+        (image ~url ~alt:"" ~width ~height ~loading:`lazy_ ~referrer_policy:`no_referrer []) in
     box ~width ~height ~style_class:"asset-container"
-      [lightbox_trigger uuid
-        (Ui_components.with_props [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
-          (image ~url ~alt:"" ~width ~height
-             ~loading:`lazy_ ~referrer_policy:`no_referrer []))] in
+      [if preview_image then lightbox_trigger uuid img else img] in
   match block.Model.block_uuid, block.Model.block_asset_type with
   | Some uuid, Some ext when is_image ext ->
       (match block.Model.block_asset_url with

@@ -885,7 +885,7 @@ let value_edit_view d prop : t =
     else if ty = "asset" then
       Lui_elements.mount context ?parent
         (V.asset_picker ~block_uuids:(owners d) ~ident:(ident_of prop)
-           ~title:(title_of prop) ~many:(is_many prop)
+           ~many:(is_many prop)
            ~close:(fun () -> close_current d) ~refresh:S.refresh_all)
     else if List.mem ty [ "node"; "page"; "class"; "property" ] then
       let _, initial, on_search, on_load_more =
@@ -929,6 +929,10 @@ let date_phase = function
   | Value_edit prop -> List.mem (type_of prop) ["date";"datetime"]
   | Prop_select | Type_select _ | Node_tags _ -> false
 
+let asset_phase = function
+  | Value_edit prop -> type_of prop = "asset"
+  | Prop_select | Type_select _ | Node_tags _ -> false
+
 let icon_phase = function
   | Value_edit prop -> ident_of prop = "logseq.property/icon"
   | Prop_select | Type_select _ | Node_tags _ -> false
@@ -957,7 +961,7 @@ let dialog_content ?compact_width ~phase d : t =
     Ui_components.with_props
       (if content_sized then [Ui_components.Prop.width_auto;
         Ui_components.Prop.min_width 224; Ui_components.Prop.max_width 600] else [])
-    (column ~gap:0 ?width:(if icon_phase p then Some 380 else if date_phase p || content_sized then None else match p with
+    (column ~gap:0 ?width:(if icon_phase p then Some 380 else if date_phase p || asset_phase p || content_sized then None else match p with
       | Prop_select -> Some 224 | Type_select _ -> None | _ -> compact_width)
       [match p with
        | Prop_select -> prop_select_view d
@@ -971,7 +975,7 @@ let trigger_popover key d phase =
     [ Ui_components.Prop.overflow `auto; Ui_components.card_shadow ]
     (Ui_parts.int_prop Lui_protocol.MaxHeight
        ~value:(reactive (fun p ->
-         if date_phase p || icon_phase p then
+         if date_phase p || icon_phase p || asset_phase p then
            max 0 (int_of_float (Ui_services.dom_viewport_height ()) - 16)
          else 288) phase)
        (popover ~target:(Anchor { side = `below; source = Target key
@@ -1046,7 +1050,7 @@ let host ~in_dialog : t =
                   ~style_class:"ls-property-dialog"
                   ~on_dismiss:(fun _ -> close ())
                   [ Ui_parts.int_prop Lui_protocol.MaxWidth
-                      ~value:(reactive (fun p -> if date_phase p then 564 else 520) phase)
+                      ~value:(reactive (fun p -> if asset_phase p then 656 else if date_phase p then 564 else 520) phase)
                       (Ui_parts.int_prop Lui_protocol.MinWidth
                          ~value:(reactive (fun p -> if date_phase p then 564 else 340) phase)
                          (Ui_parts.int_prop Lui_protocol.PaddingValue

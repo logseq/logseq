@@ -8,7 +8,7 @@ val retry_pending : unit -> unit
 val asset_url_sigs : (string, string Signal.state) Hashtbl.t
 val block_view : String.t -> Model.block -> Lui_elements.t
 val gallery_cover :
-  ?captioned:bool -> width:int -> height:int -> W.t -> Lui_elements.t
+  ?captioned:bool -> ?preview_image:bool -> width:int -> height:int -> W.t -> Lui_elements.t
 val install : unit -> unit
 val pick_files : unit -> unit
 val pick_property_files : multiple:bool -> Editor_actions.asset_upload -> unit
