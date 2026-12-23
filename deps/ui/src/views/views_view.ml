@@ -900,8 +900,8 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
         | W.Keyword "feature-type" -> Some (W.kw "view-feature-type",v)
         | _ -> Some (k,v)) fields in
       let fields = (W.kw "render?",W.Bool true) ::
-        (W.kw "query-entity-ids",W.Array (List.map (fun entity ->
-          W.Int (Option.get (W.map_get_int entity "db/id"))) (W.elems entities))) :: fields in
+        (W.kw "query-entity-ids",W.Array (List.filter_map (fun entity ->
+          Option.map (fun id -> W.Int id) (W.map_get_int entity "db/id")) (W.elems entities))) :: fields in
       let* data = Runtime.invoke3 "thread-api/get-view-data" (W.String repo) W.Nil (W.Map fields) in
       Outliner_ops.check_loader_result data;
       if fresh () then resume (fun () -> apply (Some data));
