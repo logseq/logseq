@@ -874,7 +874,18 @@ let restore_editing_session (e : S.editing) =
       focus_or_enter_edit ~submit_on_enter:e.S.submit_on_enter ~scope:e.S.scope
         e.S.uuid caret
 
+let restore_selection_snapshot (snapshot : S.selection_snapshot) =
+  S.set (fun st ->
+      { st with
+        S.selected = snapshot.S.snapshot_selected
+      ; selection_scope = snapshot.S.snapshot_scope
+      ; selected_footer = snapshot.S.snapshot_footer
+      ; anchor = snapshot.S.snapshot_anchor
+      ; action_bar = snapshot.S.snapshot_action_bar
+      })
+
 let () = Dialogs_state.set_editing_restore_hook restore_editing_session
+let () = Dialogs_state.set_selection_restore_hook restore_selection_snapshot
 
 (* block that was under edit most recently — cljs keeps state/editing
    until another edit starts; our mousedown-blur commits earlier, so
@@ -1039,6 +1050,20 @@ let rec exit_edit_impl ~remember_editing ~select =
 
 (* click outside the editor commits without selecting *)
 let exit_edit ~select = exit_edit_impl ~remember_editing:false ~select
+
+let exit_editing_session (expected : S.editing) after =
+  match S.editing () with
+  | Some current when current.S.epoch == expected.S.epoch
+                      && current.S.uuid = expected.S.uuid
+                      && current.S.scope = expected.S.scope ->
+      let already_pending = S.structure_pending () in
+      exit_edit ~select:false;
+      if already_pending || S.structure_pending ()
+      then enqueue_after_structure after
+      else after ()
+  | _ -> after ()
+
+let () = Dialogs_state.set_editing_exit_hook exit_editing_session
 
 let blur_commit () = exit_edit_impl ~remember_editing:true ~select:false
 
@@ -2852,8 +2877,8 @@ let insert_dragged_reference ~scope src tgt move_to =
       let uuid = Ui_services.env_random_uuid () in
       let sibling direction =
         Runtime.invoke3 "thread-api/get-block-sibling"
-          (Wire.String origin.Runtime.reload_repo) (Wire.Uuid tgt)
-          (Wire.Keyword direction)
+          (Wire.String origin.Runtime.reload_repo)
+          (Wire.Array [ Wire.kw "block/uuid"; Wire.Uuid tgt ]) (Wire.Keyword direction)
       in
       ignore
         (let* anchor =
@@ -2913,7 +2938,10 @@ let insert_dragged_reference ~scope src tgt move_to =
 (* cljs dnd/move-blocks: :top -> first child of the target's parent (page
    when top-level); :nested -> first child of target; :sibling -> after
    target *)
-let drop_dragged_block ~alt ~scope src tgt move_to =
+let drop_dragged_block ~alt ~scope:display_scope src target move_to =
+  let tgt, scope =
+    if move_to = "nested" then target, display_scope
+    else S.original_owner_in_scope ~scope:display_scope target in
   if not (can_drop_dragged_block src tgt) then ()
   else
     let selected = S.selected () in
@@ -2924,7 +2952,6 @@ let drop_dragged_block ~alt ~scope src tgt move_to =
     if alt && count = 1 then insert_dragged_reference ~scope src tgt move_to
     else
     let sources = dragged_block_uuids src in
-    let tgt = if move_to = "nested" then tgt else structural_uuid ~scope tgt in
     if sources = [] then () else
     let project position =
       optimistic_structure_edit (fun blocks -> Model.reorder_in_blocks blocks sources position)

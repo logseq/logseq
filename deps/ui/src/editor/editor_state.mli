@@ -93,6 +93,13 @@ type t = {
   inv_tick : int;
   drag : drag_preview option;
 }
+type selection_snapshot = {
+  snapshot_selected : String_set.t;
+  snapshot_scope : string;
+  snapshot_footer : string option;
+  snapshot_anchor : string option;
+  snapshot_action_bar : bool;
+}
 val initial : t
 val st : t Signal.state option ref
 val mount : Lui_ui.ui_context -> t -> unit
@@ -218,6 +225,7 @@ val note_exited_editing : editing -> unit
 val clear_exited_editing : unit -> unit
 val exited_editing : unit -> editing option
 val selection_state : unit -> t
+val selection_snapshot : unit -> selection_snapshot option
 val selected : unit -> String_set.t
 val selection_scope : unit -> string
 val interaction_scope : unit -> string

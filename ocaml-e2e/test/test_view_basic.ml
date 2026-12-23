@@ -88,6 +88,62 @@ let () =
     Fixtures.validate_graph env)
 
 let () =
+  Fest.Promise.test "table-resize-keeps-the-left-edge-of-a-flexible-property" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = seed_table_view env "table-resize-property" in
+    let header = has_text env "Status" ".ls-table-header-cell" in
+    let bounds loc =
+      let* rect = Playwright.bounding_box loc in
+      let box = Option.get (Js.Nullable.toOption rect) in
+      Js.Promise.resolve (Playwright.box_x box, Playwright.box_width box) in
+    let* left, width = bounds header in
+    let* x, y = Pw.bounding_xy_l (Pw.sub header ".ls-table-resize-handle") in
+    let mouse = Playwright.page_mouse (Pw.page env) in
+    let* () = Playwright.mouse_move mouse (x +. 1.) (y +. 14.) in
+    let* () = Playwright.mouse_down mouse in
+    let* () = Playwright.mouse_move mouse (x +. 41.) (y +. 14.) in
+    let* current, preview = bounds header in
+    Fest.equal preview (Float.round width +. 40.) Fest.expect;
+    Fest.equal (abs_float (current -. left) <= 1.) true Fest.expect;
+    let* () = Playwright.mouse_up mouse in
+    let* _, saved = bounds header in
+    Fest.equal saved preview Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "table-header-drag-reaches-clipped-pinned-columns" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = seed_table_view env "table-pin-drag" in
+    let pin name =
+      let* () = Pw.click_l (has_text env name ".ls-table-header-cell") in
+      let* () = Pw.click_l (Pw.get_by_role env ~name:"Pin" "menuitem") in
+      E2e_assert.is_visible_l (has_text env name ".sticky-columns .ls-table-header-cell") in
+    let* _ = pin "Status" in
+    let* _ = pin "Priority" in
+    let* _ = Pw.eval_js env
+      {|(() => {
+        const table = document.querySelector('.ls-view-body .ls-table-rows');
+        table.style.maxWidth = '170px';
+        table.scrollLeft = table.scrollWidth - table.clientWidth - 100;
+      })()|} in
+    let* x, y = Pw.bounding_xy_l (Pw.q env ".ls-view-body .ls-table-rows") in
+    let mouse = Playwright.page_mouse (Pw.page env) in
+    let* () = Playwright.mouse_move mouse (x +. 56.) (y +. 16.) in
+    let* () = Playwright.mouse_down mouse in
+    let* () = Playwright.mouse_move mouse (x +. 165.) (y +. 16.) in
+    let* _ = Playwright.wait_for_function (Pw.page env)
+      {|(() => {
+        const table = document.querySelector('.ls-view-body .ls-table-rows');
+        const pinned = table.querySelector('.sticky-columns:has(.ls-table-resize-handle)');
+        return table.scrollLeft > 0 && pinned.getBoundingClientRect().right <= table.getBoundingClientRect().right + 1;
+      })()|} in
+    let* () = Keyboard.esc env in
+    let* () = Playwright.mouse_up mouse in
+    Fixtures.validate_graph env)
+
+let () =
   Fest.Promise.test "table-footer-saves-only-confirmed-nonempty-titles" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
@@ -833,6 +889,71 @@ let () =
       Fixtures.validate_graph env))
 
 let () =
+  Fest.Promise.test "table-header-drag-scrolls-only-after-horizontal-motion" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let header = has_text env "Backlinks" ".ls-all-pages .ls-table-header-cell" in
+      let* _ = E2e_assert.is_visible_l header in
+      let* scroll = Pw.eval_js env
+        {|(() => {
+          const table = document.querySelector('.ls-all-pages .ls-table-rows');
+          table.style.maxWidth = '360px';
+          table.scrollLeft = 335;
+          return table.scrollLeft;
+        })()|} in
+      let* x, y = Pw.bounding_xy_l header in
+      let mouse = Playwright.page_mouse page in
+      let* () = Playwright.mouse_move mouse (x +. 20.) (y +. 16.) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_move mouse (x +. 20.) (y +. 48.) in
+      let* held = Pw.eval_js env
+        {|new Promise(resolve => setTimeout(() =>
+          resolve(document.querySelector('.ls-all-pages .ls-table-rows').scrollLeft), 200))|} in
+      Fest.equal (held : int) scroll Fest.expect;
+      let* () = Playwright.mouse_move mouse (x +. 8.) (y +. 48.) in
+      let* _ = Playwright.wait_for_function page (Printf.sprintf
+        {|(() => document.querySelector('.ls-all-pages .ls-table-rows').scrollLeft < %d)()|} scroll) in
+      let* () = Keyboard.esc env in
+      let* () = Playwright.mouse_up mouse in
+      Fixtures.validate_graph env))
+
+let cancel_resize env =
+  Pw.eval_js env
+    {|(() => {
+      const grip = document.querySelector('.ls-all-pages .ls-table-resize-handle:active');
+      grip.dispatchEvent(new PointerEvent('pointercancel', {bubbles:true, pointerId:1}));
+    })()|}
+
+let () =
+  Fest.Promise.test "all-pages-resize-preserves-the-scroll-position-on-cancel" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let header = has_text env "Tags" ".ls-all-pages .ls-table-header-cell" in
+      let* _ = E2e_assert.is_visible_l header in
+      let* (right : int) = Pw.eval_js env
+        {|(() => {
+          const table = document.querySelector('.ls-all-pages .ls-table-rows');
+          table.style.maxWidth = '480px';
+          table.scrollLeft = table.scrollWidth;
+          return table.scrollLeft;
+        })()|} in
+      Fest.equal (right > 60) true Fest.expect;
+      let offset () = Pw.eval_js env {|document.querySelector('.ls-all-pages .ls-table-rows').scrollLeft|} in
+      let* x, y = Pw.bounding_xy_l (Pw.sub header ".ls-table-resize-handle") in
+      let mouse = Playwright.page_mouse (Pw.page env) in
+      let* () = Playwright.mouse_move mouse (x +. 1.) (y +. 16.) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_move mouse (x -. 59.) (y +. 16.) in
+      let* during = offset () in
+      let* () = cancel_resize env in
+      let* () = Playwright.mouse_up mouse in
+      let* after = offset () in
+      Fest.equal after right Fest.expect;
+      Fest.equal during right Fest.expect;
+      Fixtures.validate_graph env))
+
+let () =
   Fest.Promise.test "all-pages-resize-starts-at-the-rendered-column-width" (fun () ->
     let check_width width =
       Fixtures.with_page_open (fun env ->
@@ -845,22 +966,51 @@ let () =
           let* _ = E2e_assert.is_visible_l column in
           let* rect = Playwright.bounding_box column in
           Js.Promise.resolve (Playwright.box_width (Option.get (Js.Nullable.toOption rect))) in
-        let drag delta =
+        let drag ?(cancel = false) delta =
           let* before = measure () in
+          let* left, _ = Pw.bounding_xy_l column in
           let* x, y = Pw.bounding_xy_l (Pw.sub column ".ls-table-resize-handle") in
           let mouse = Playwright.page_mouse page in
           let* () = Playwright.mouse_move mouse (x +. 1.5) (y +. 16.) in
           let* () = Playwright.mouse_down mouse in
           let* () = Playwright.mouse_move_opts mouse (x +. 1.5 +. delta) (y +. 16.)
             [%mel.obj { steps = 6 }] in
+          let* preview = measure () in
+          Fest.equal preview (Float.round before +. delta) Fest.expect;
+          let* current, _ = Pw.bounding_xy_l column in
+          Fest.equal (abs_float (current -. left) <= 1.) true Fest.expect;
+          let* (aligned : bool) = Pw.eval_js env
+            {|(() => {
+              const table = document.querySelector('.ls-all-pages .ls-table-rows');
+              const headers = [...table.querySelectorAll('.ls-table-header-cell')];
+              const i = headers.findIndex(h => h.innerText === 'Backlinks');
+              const header = headers[i].getBoundingClientRect();
+              const body = table.querySelector('.ls-table-row').querySelectorAll('.ls-table-cell')[i].getBoundingClientRect();
+              return body.left === header.left && body.width === header.width;
+            })()|} in
+          Fest.equal aligned true Fest.expect;
+          let* () = if cancel then cancel_resize env else Js.Promise.resolve () in
           let* () = Playwright.mouse_up mouse in
           let* after = measure () in
-          Fest.equal after (Float.round before +. delta) Fest.expect;
+          Fest.equal after (if cancel then before else preview) Fest.expect;
           Js.Promise.resolve after in
+        let* _ = drag ~cancel:true 70. in
         let* saved = drag 10. in
+        let* x, _ = Pw.bounding_xy_l column in
+        let next_width = if width = 960 then 1440 else 960 in
+        let* () = set_viewport_size page [%mel.obj { width = next_width; height = 680 }] in
+        let* _ = Playwright.wait_for_function page (Printf.sprintf
+          {|(() => {
+            const headers = [...document.querySelectorAll('.ls-all-pages .ls-table-header-cell')];
+            const rect = headers.find(h => h.innerText === 'Backlinks').getBoundingClientRect();
+            return Math.abs(rect.left - %f) > 10 && rect.width === %f;
+          })()|} x saved) in
+        let* adapted, _ = Pw.bounding_xy_l column in
         let* () = Pw.refresh env in
         let* restored = measure () in
         Fest.equal restored saved Fest.expect;
+        let* reopened, _ = Pw.bounding_xy_l column in
+        Fest.equal reopened adapted Fest.expect;
         let* _ = drag (-7.) in
         Fixtures.validate_graph env) in
     let* () = check_width 960 in

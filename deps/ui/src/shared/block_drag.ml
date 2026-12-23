@@ -18,10 +18,9 @@ let release ~context ~target state =
   let state, drop = Drag_drop.release ~context ~target state in
   state, Option.map (fun (source, (target, zone)) -> source, target, zone) drop
 
-(* Indentation is measured from the block content, past the bullet gutter. *)
-let zone ~first ~left ~top ~x ~y =
+let zone ~first ~nesting_start ~top ~x ~y =
   if first && Float.abs (y -. top) <= 16. then Top
-  else if x -. left > 30. then Nested
+  else if x > nesting_start then Nested
   else Sibling
 
 let zone_name = function Top -> "top" | Nested -> "nested" | Sibling -> "sibling"
