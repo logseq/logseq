@@ -1478,6 +1478,7 @@ let file_link ?white_space ~source ~label (block : Model.block) =
   | Some url when url <> "" && not (http_media_url url) ->
       Lui_elements.text ~value:label ?white_space []
   | _ ->
+      Ui_components.with_props Render_inline.reference_hover @@
       Lui_elements.text ~value:label ?white_space
         ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
         ~on_press:(fun () -> Platform.open_url source) []
@@ -1573,6 +1574,7 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
            | Some asset -> asset.Model.pdf_block_uuid = Some uuid
            | None -> false
          in
+         Ui_components.with_props Render_inline.reference_hover @@
          Lui_elements.text ~value:b.block_title
            ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
            ~background:(reactive (fun asset ->
@@ -1662,7 +1664,9 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
            let is_video = video_extension ext && not audio_webm in
            let label = if is_video || b.Model.block_title = "" then file else b.Model.block_title in
            media_player ~uuid ~source ~label ~is_video ~audio_webm b
-         else file_link ~source ~label:file b) ]))
+         else
+           let label = Views_wire.asset_file_label ~title:b.block_title ~uuid ~ext in
+           file_link ~source ~label b) ]))
 
 let block_view uuid (b : Model.block) : Lui_elements.t =
   let pending ext file =
@@ -1680,7 +1684,13 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
         Lui_elements.column ~width ~min_height:height [Lui_elements.text ~value:missing []]
     | None -> Lui_elements.text ~value:missing []
   in
-  with_asset_file uuid b ~pending (block_view_content uuid b)
+  let content = block_view_content uuid b in
+  (* Keep the edit-excluded asset container as narrow as the filename. *)
+  let content = match b.block_asset_type with
+    | Some ext when not (is_media ext) -> Lui_elements.column ~cross:`start [content]
+    | _ -> content
+  in
+  with_asset_file uuid b ~pending content
 
 let content_view = block_view
 
