@@ -974,16 +974,17 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
     | None when not !creating ->
         creating := true;
         let uuid = Ui_services.env_random_uuid () in
-        (* The write refreshes the property areas before it resolves. *)
-        set_pending_edit ~owner_key:ctx.owner_key ~block_uuid:ctx.block_uuid
+        (* Match the owner that text_outline will mount during the write. *)
+        let owner_key = if D.row_many row then (occurrence ctx uuid).owner_key else ctx.owner_key in
+        set_pending_edit ~owner_key ~block_uuid:ctx.block_uuid
           ~ident ~value_uuid:uuid ();
         ignore ((let* _ = D.create_property_text_block ~block_uuid:ctx.block_uuid
                     ~ident ~title:initial ~new_block_id:uuid () in
           Js.Promise.resolve ())
           |> Js.Promise.catch (fun error ->
             creating := false;
-            ignore (take_pending_edit ~owner_key:ctx.owner_key
-              ~block_uuid:ctx.block_uuid ~ident ~value_uuid:(Some uuid));
+            ignore (take_pending_edit ~owner_key ~block_uuid:ctx.block_uuid
+              ~ident ~value_uuid:(Some uuid));
             Ui_services.log_error ("Property editor activation failed", error);
             Js.Promise.resolve ()))
     | None -> ()

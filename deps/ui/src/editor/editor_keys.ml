@@ -2999,12 +2999,12 @@ let on_click ev =
                                           closest ".block-content"
                                             target
                                         with
-                                        | Some _
-                                          when closest
-                                                 ".ls-page-title" target
-                                               <> None ->
-                                            (* the page title's own click
-                                               handler starts Title_edit *)
+                                        | Some el
+                                          when Block_selection.shift_page_title_uuid ev <> None
+                                               || el.Ui_services.attr "data-edit-scope" = None
+                                               && closest ".ls-page-title" target <> None ->
+                                            (* The title owns its clicks, but nested property
+                                               blocks have their own editing scope. *)
                                             ()
                                         | Some el -> (
                                             match
