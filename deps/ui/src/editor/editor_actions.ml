@@ -3498,17 +3498,16 @@ let paste_context_current () =
 let after_paste apply =
   let context = Runtime.repo (), Runtime.route () in
   let session_current = paste_session_current () in
-  let scope = match S.editing () with Some e -> e.S.scope | None -> S.selection_scope () in
   fun resp ->
     if context = (Runtime.repo (), Runtime.route ()) && session_current ()
-    then apply ~scope resp
+    then apply resp
 
 let footer_paste_focus owner =
   if (S.value ()).S.selected_footer <> Some owner then ignore
-  else after_paste (fun ~scope result ->
+  else after_paste (fun result ->
     match Option.bind (Ops.last_inserted_uuid result) S.find with
     | Some block ->
-        let scope, displayed = Outliner_projection.displayed_block ~scope block in
+        let scope, displayed = Outliner_projection.displayed_block ~scope:(S.selection_scope ()) block in
         Option.iter (select_single_in ~scope) displayed.Model.block_uuid
     | None -> ())
 
@@ -3617,17 +3616,14 @@ let paste_clipboard_structured uuid =
               (synthetic_clipboard_event text);
           Ui_task.resolve ())
 
-let paste_focus () = after_paste (fun ~scope resp -> edit_last_inserted ~scope resp)
+let paste_focus ?(scope = S.interaction_scope ()) () = after_paste (edit_last_inserted ~scope)
 
-let paste_history_opts target_uuid ~after_caret =
+let paste_history_opts ~scope ~after_caret =
   (match S.editing () with
    | Some e ->
        S.note_editor_start_pos_from_arrow e.S.model.Edit_model.caret;
        S.record_history_start ~force:true e
    | None -> ());
-  let scope = match S.editing () with
-    | Some e -> e.S.scope
-    | None -> scope_of_uuid target_uuid in
   let after = Wire.Map
       [ Wire.Keyword "block-uuid", Wire.Keyword "last-inserted-block"
       ; Wire.Keyword "scope", Wire.String scope
@@ -3635,18 +3631,18 @@ let paste_history_opts target_uuid ~after_caret =
   let before, _ = S.consume_history_before () in
   Ops.history_opts ~opts:(Ops.op_opts "paste") ~before ~after ()
 
-let paste_copied_blocks (cut, blocks) target_uuid ~sibling ~replace_empty =
+let paste_copied_blocks ?(scope = S.interaction_scope ()) (cut, blocks) target_uuid ~sibling ~replace_empty =
   (* Master paste-blocks → edit-last-block-after-inserted!: keep editing
      the last pasted block. Stale/failed/superseded sessions retain their
      current editor instead. *)
   let context = Runtime.repo (), Runtime.route () in
   let session_current = paste_session_current () in
   let input_seq = !S.edit_input_seq in
-  let focus = paste_focus () in
+  let focus = paste_focus ~scope () in
   let after_caret = match blocks with
     | [_] when replace_empty -> Wire.Int 0
     | _ -> Wire.Keyword "end" in
-  let opts = paste_history_opts target_uuid ~after_caret in
+  let opts = paste_history_opts ~scope ~after_caret in
   let* resp = Ops.apply_and_refresh_result ~opts
       [ Ops.paste_blocks blocks target_uuid ~cut ~sibling ~replace_empty ] in
   if context = (Runtime.repo (), Runtime.route ()) && session_current ()
@@ -3681,9 +3677,9 @@ let library_paste_row row =
 let paste_markdown_blocks ~scope uuid text ~replace_empty ~sibling =
   let current = paste_context_current () in
   let repo = Runtime.repo () in
-  let focus = paste_focus () in
+  let focus = paste_focus ~scope () in
   let library = library_context ~scope () in
-  let opts = paste_history_opts uuid ~after_caret:(Wire.Keyword "end") in
+  let opts = paste_history_opts ~scope ~after_caret:(Wire.Keyword "end") in
   let* w =
     Runtime.invoke3 "thread-api/paste-extract-blocks"
       (Wire.String repo)
@@ -3751,8 +3747,13 @@ let paste_lines ~scope uuid ~sibling lines =
            (Ui_services.env_random_uuid ()) (String.trim title)) lines)) in
      if not (current ()) then Js.Promise.resolve () else
      let focus = footer_paste_focus uuid in
+     let replace_empty_target =
+       match S.find uuid with
+       | Some { Model.block_link = Some _; _ } -> Some false
+       | _ -> None
+     in
      let* result = Ops.apply_and_refresh_result
-         [ Ops.insert_blocks (Array.to_list blocks) uuid ~sibling ] in
+         [ Ops.insert_blocks ?replace_empty_target (Array.to_list blocks) uuid ~sibling ] in
      focus result;
      Js.Promise.resolve ())
 
@@ -3879,11 +3880,11 @@ let paste_blocks ~clipboard ev =
       match clipboard with
       | Some payload ->
           ev.Ui_services.prevent_default ();
-          Option.iter (fun (_, host, sibling) ->
+          Option.iter (fun (scope, host, sibling) ->
             match payload with
             | Clipboard_embed target -> insert_link ~sibling host (`Uuid target)
             | Clipboard_blocks (cut, blocks) ->
-                ignore (paste_copied_blocks (cut, blocks) host
+                ignore (paste_copied_blocks ~scope (cut, blocks) host
                           ~sibling ~replace_empty:false)) (selected_paste_target ())
       | None ->
           paste_external ev

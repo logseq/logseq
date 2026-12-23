@@ -1865,6 +1865,10 @@ let get_target_block (db : db) (blocks : Block_map.t list)
   end
   else
     match linked with
+    | Some _ when opts.outliner_op = Some "paste" && opts.sibling
+                  && opts.outliner_real_op <> Some "insert-block-tree"
+                  && opts.replace_empty_target_specified && not opts.replace_empty_target ->
+        Some (target_block, true)
     | Some l -> Some (get_last_child_or_self db l)
     | None -> Some (target_block, opts.sibling)
 
