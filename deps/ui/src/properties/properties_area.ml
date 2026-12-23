@@ -1204,58 +1204,61 @@ let page_area ~scope (p : Model.page) : t =
          (Editor_state.collapse_sig ())))
 
 (* bidirectional groups — sibling of the blocks list in .page-inner *)
-let bidi_area (p : Model.page) : t =
- Lui_elements.scoped (fun context ->
-  let uuid = Option.value ~default:"" p.Model.page_uuid in
-  let key = page_key uuid in
-  let st =
-    S.area_state context ~key
-      ~fetch:(page_fetch ~uuid ~is_tag:p.Model.page_is_tag
-                ~db_id:p.Model.page_db_id)
+let bidi_source entity =
+  let uuid = Option.get (D.ref_uuid entity) in
+  let title = D.ref_title entity in
+  let modifiers = ref 0 in
+  let navigate () =
+    let m = !modifiers in
+    modifiers := 0;
+    !Render_inline.page_ref_gesture_press ~ctrl:(m land 1 <> 0)
+      ~shift:(m land 2 <> 0) ~meta:(m land 4 <> 0) ~alt:(m land 8 <> 0) uuid
   in
-    (reactive
-       (fun (d : S.area_data) ->
-          (* cljs bidirectional-properties-section renders only
-             (when (seq groups)) — an empty .mt-8 column otherwise eats
-             the page-inner gap *)
-          if d.bidi = [] then Logseq_el.nothing
-          else
-            column ~gap:8 ~grow:1.0
-              ~style_class:"ls-bidirectional-properties" ~margin_top:32
-              ~data_attrs:[ ("style", "width:100%") ]
-              (List.map
-                 (fun group ->
-                   let title =
-                     D.gets group "title" |> Option.value ~default:""
-                   in
-                   let ents =
-                     match D.getf group "entities" with
-                     | Some w -> W.elems w
-                     | None -> []
-                   in
-                   column ~gap:2
-                     [ row ~gap:0 ~style_class:"property-key-panel"
-                         [ text ~value:title
-                             ~style_class:"property-k"
-                             ~data_attrs:
-                               [ ( "style"
-                                 , "display:flex;user-select:none;width:100%" )
-                               ] []
-                         ]
-                     ; row ~gap:4 ~cross:`center
-                         ~style_class:"ls-block property-value-container"
-                         ~transition:Ui_components.block_transition
-                         [ row ~gap:4 ~style_class:"property-value"
-                             (List.map
-                                (fun e ->
-                                  text ~value:(D.ref_title e)
-                                    ~style_class:"block-title-wrap" [])
-                                ents)
-                         ]
-                     ])
-                 d.bidi))
-       (Signal.map (fun (d : S.area_data) -> d) (Signal.value st))
-       ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.bidi = b.bidi)))
+  Ui_components.with_props (Ui_components.Prop.height_auto :: Render_inline.reference_hover)
+    (Ui_components.button ~key:uuid ~variant:`ghost ~text:"" ~label:title
+       ~main:`start ~gap:6 ~min_height:24 ~padding:0 ~text_alignment:`start
+       ~on_press_detail:(fun d -> modifiers := d.modifiers) ~on_press:navigate
+       [ Ui_components.block_bullet ()
+       ; Render_inline.title_span ~style_class:"block-title-wrap"
+           (Render_inline.parse ~self:uuid ~hard_breaks:true title) ])
+
+let bidi_groups context st =
+  let selected = Signal.state context.Lui_ui.ui_scheduler None in
+  let groups = Signal.map (fun (d : S.area_data) -> d.bidi) (Signal.value st) in
+  reactive (fun groups selection ->
+    let decode group =
+      let cls = Option.get (D.getf group "class") in
+      let uuid = Option.get (D.ref_uuid cls) in
+      let title = Option.get (D.gets group "title") in
+      let sources = W.elems (Option.get (D.getf group "entities")) in
+      uuid, (cls, title, sources)
+    in
+    match List.map decode groups with
+    | [] -> Logseq_el.nothing
+    | first :: _ as tabs ->
+        let active, (_, _, sources) =
+          List.find_opt (fun (uuid, _) -> Some uuid = selection) tabs
+          |> Option.value ~default:first in
+        let tab (uuid, (cls, title, entities)) =
+          let icon = match Node_icon.own cls with
+            | Some icon when icon.icon_id <> "hash" -> [Icon_picker.icon_el ~size:16. icon]
+            | _ -> [] in
+          column ~key:uuid
+            [ Ui_components.button ~variant:`ghost ~label:title ~text:"" ~height:30
+                ~padding:0 ~gap:6 ~on_press:(fun () -> Signal.set selected (Some uuid))
+                ~data_attrs:["data-entity-count", string_of_int (List.length entities)]
+                (icon @ [text ~value:title ~font_size:"1rem" []])
+            ; box ~height:2 ~background:(if uuid = active then "var(--ls-link-text-color)" else "transparent") [] ]
+        in
+        column ~gap:8 ~margin_top:32 ~style_class:"ls-bidirectional-properties"
+          [ row ~gap:12 ~flex_wrap:`wrap (List.map tab tabs)
+          ; column ~gap:2 ~style_class:"ls-bidirectional-block-container"
+              (List.map bidi_source sources) ]) groups (Signal.value selected)
+
+let bidi_area (p : Model.page) : t =
+  match p.page_uuid with
+  | None -> Logseq_el.nothing
+  | Some _ -> Lui_elements.scoped (fun context -> bidi_groups context (page_state context p))
 
 (* ---------- right-sidebar page properties ---------- *)
 
@@ -1302,7 +1305,8 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
     ; class_schema = false
     }
   in
-    (reactive
+  let panel =
+    reactive
        (fun (d : S.area_data) ->
           if (not is_tag) && d.rows = [] && d.hidden = [] then
             (* cljs: (and empty-full empty-hidden (not class?)) →
@@ -1322,7 +1326,9 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
                   [ new_property_btn ctx ~for_class:false
                       ~owner_title:title ]))
        )
-       (Signal.value st)))
+       (Signal.value st)
+  in
+  column [panel; bidi_groups context st])
 
 let sidebar_area = compact_page_area ~tag_dialog:false
 
