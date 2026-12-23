@@ -243,6 +243,48 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     const saved = await logseq.api.get_block(block.uuid);
     assert(!saved[':logseq.property.node/display-type'], {saved});
   });
+  await test('Regression: math prefix requires a fresh pair even after autosave', async () => {
+    const {blocks: [block]} = await fixture(['']);
+    insert('$');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === '$$');
+    insert('$');
+    await wait(() => surface()?.closest('[data-node-type]')?.dataset.nodeType === 'math');
+    assert(text() === '', {value: text()});
+  });
+  await test('Regression: math prefix ignores existing and revisited delimiters', async () => {
+    for (const source of ['$$x^2$$ tail', 'tail']) {
+      const {blocks: [block]} = await fixture([source]);
+      key('Home');
+      if (source === 'tail') insert('$');
+      await select(1, 1);
+      insert('$');
+      const expected = source === 'tail' ? '$$$$tail' : '$$$$x^2$$ tail';
+      assert(text() === expected, {source, value: text()});
+      key('Escape');
+      await wait(async () => (await logseq.api.get_block(block.uuid)).content === expected);
+      const saved = await logseq.api.get_block(block.uuid);
+      assert(!saved[':logseq.property.node/display-type'], {saved});
+    }
+  });
+  await test('Regression: Hide from node applies to direct sidebar blocks', async () => {
+    const {blocks} = await fixture(['x', 'y']);
+    key('Escape');
+    const tag = await logseq.api.get_tag('logseq.class/Math-block');
+    const hidden = 'logseq.property.class/hide-from-node';
+    try {
+      for (const [i, block] of blocks.entries()) {
+        if (i) await logseq.api.upsert_block_property(tag.uuid, hidden, false, {});
+        await logseq.api.add_block_tag(block.uuid, tag.uuid);
+        await logseq.api.open_in_right_sidebar(block.uuid);
+        const row = () => document.querySelector('#right-sidebar #ls-block-' + block.uuid);
+        await wait(() => row()?.querySelector('[data-node-type="math"]'));
+        const chip = row().querySelector('.block-tag[data-tag-uuid="' + tag.uuid + '"]');
+        assert(!!chip === (i === 1), {i, chip: chip?.textContent});
+      }
+    } finally {
+      await logseq.api.upsert_block_property(tag.uuid, hidden, true, {});
+    }
+  });
   await test('Regression: inline markers keep dollar pairing and literal greater-than', async () => {
     await fixture(['a']);
     key('End'); insert('>'); insert('$'); insert('$'); insert('x');
@@ -585,7 +627,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       await fixture(['']); insert(opener);
       assert(text() === (pairWithoutSelection ? opener + closer : opener), {opener, value: text()});
       if (pairWithoutSelection) {
-        key('Backspace'); assert(text() === '', {opener, deleted: text()});
+        key('Backspace'); await wait(() => text() === '');
       }
       await fixture(['word']); await select(0, 4); insert(opener);
       assert(text() === opener + 'word' + closer, {opener, wrapped: text()});
@@ -596,7 +638,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     await fixture(['']); insert('['); insert('['); await pause(50);
     assert(text() === '[[]]' && input().__lsEd.caret_off === 2, {value: text(), offset: input().__lsEd.caret_off});
     key('Backspace'); assert(text() === '[]' && input().__lsEd.caret_off === 1, {value: text(), offset: input().__lsEd.caret_off});
-    key('Backspace'); assert(text() === '', {value: text()});
+    key('Backspace'); await wait(() => text() === '');
     insert('['); insert('['); insert(']'); insert(']');
     assert(text() === '[[]]' && input().__lsEd.caret_off === 4, {value: text(), offset: input().__lsEd.caret_off});
     await fixture(['abc']); key('End'); insert('(');

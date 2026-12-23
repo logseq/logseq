@@ -351,18 +351,18 @@ let autopairs =
 
 let overtype (m : Edit_model.t) text =
   let pos, _ = A.sel_span_of m in
-  if m.pending_ref_closers > 0 && text = "]" then
-    { m with pending_ref_closers = m.pending_ref_closers - 1 }
-  else if
+  match m.pending_closer, text with
+  | `Ref n, "]" ->
+      { m with pending_closer = if n = 1 then `None else `Ref (n - 1) }
+  | _ when
     text <> "`" && List.exists (fun (_, closer) -> closer = text) autopairs
     && pos < String.length m.Edit_model.source
     && Edit_model.decode_cp m.Edit_model.units m.Edit_model.source
          pos
-       = Char.code text.[0]
-  then
-    let c = pos + 1 in
-    Edit_model.select m ~anchor:c ~focus:c
-  else m
+       = Char.code text.[0] ->
+      let c = pos + 1 in
+      Edit_model.select m ~anchor:c ~focus:c
+  | _ -> m
 
 let delete_pair (m : Edit_model.t) =
   let pos = m.Edit_model.caret and src = m.Edit_model.source in
@@ -429,7 +429,7 @@ let insert_autopair (m : Edit_model.t) text =
     let updated = Edit_model.insert_text m text in
     let stop = lo + String.length text in
     if updated.caret = stop + 2 && Str_util.starts_at updated.source stop "]]" then
-      { updated with pending_ref_closers = 2 }
+      { updated with pending_closer = `Ref 2 }
     else updated in
   let selected = String.sub m.source lo (hi - lo) in
   let selected_nonblank = String.trim selected <> "" in
@@ -445,7 +445,10 @@ let insert_autopair (m : Edit_model.t) text =
        && (not (Str_util.starts_at m.source (lo - 1) "$")
            || closing_display_math_dollar m.source lo)
     then overtype m text
-    else pair "$"
+    else
+      let paired = pair "$" in
+      if lo = 0 && hi = 0 then { paired with pending_closer = `Leading_dollar }
+      else paired
   else
     let skipped = overtype m text in
     if skipped != m then skipped
@@ -1615,7 +1618,7 @@ let block_prefix uuid (model : Edit_model.t) inserted =
     | "> " when lo = 0 && hi = 0 -> display `Quote 0
     | " " when lo = 1 && hi = 1 && model.source.[0] = '>' -> display `Quote 1
     | "$$" when lo = 0 && hi = 0 -> display `Math 0
-    | "$" when lo = 1 && hi = 1 && String.starts_with ~prefix:"$$" model.source ->
+    | "$" when lo = 1 && hi = 1 && model.pending_closer = `Leading_dollar ->
         display `Math 2
     | _ when lo < size && String.length inserted >= size - lo
              && not (String.starts_with ~prefix:number model.source)
