@@ -1720,6 +1720,14 @@ let compute_block_parent (_block : Block_map.t) (parent : value option)
     (target_block : entity) (top_level : bool) (sibling : bool)
     (get_new_id : value -> value option) (outliner_op : string option)
     (replace_empty_target : bool) (idx : int) : value option =
+  (* Insertion anchors are live targets, not copied nodes. A copied tree can
+     contain the target itself; raw entity ids would be rewritten to the
+     clone later in the transaction and make the clone its own parent. *)
+  let live_parent_ref (e : entity) =
+    match Ldb.uuid_value e "block/uuid" with
+    | Some uuid -> Ref_to (Lookup_ref ("block/uuid", Uuid uuid))
+    | None -> invalid_arg "insert-blocks target parent has no UUID"
+  in
   if
     (outliner_op = Some "paste" || outliner_op = Some "insert-blocks")
     && replace_empty_target
@@ -1727,14 +1735,14 @@ let compute_block_parent (_block : Block_map.t) (parent : value option)
     && idx = 0
   then
     (match Ldb.ref_ent target_block "block/parent" with
-     | Some p -> Some (Ref p.id)
+     | Some p -> Some (live_parent_ref p)
      | None -> None)
   else if top_level then
     if sibling then
       match Ldb.ref_ent target_block "block/parent" with
-      | Some p -> Some (Ref p.id)
+      | Some p -> Some (live_parent_ref p)
       | None -> None
-    else Some (Ref target_block.id)
+    else Some (live_parent_ref target_block)
   else
     match parent with
     | Some p -> get_new_id p
