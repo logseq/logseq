@@ -123,10 +123,20 @@ let initial_click_pending uuid =
   | None -> false
 
 let cancel_pending_focus () =
-  if !S.pending_focus_actions <> [] then
+  (* Racing input and deferred enter actions belong to a newer click rather
+     than to the focus/edit session being cancelled. Retain them so the old
+     session's exit cannot erase the user's next editing intent. *)
+  let cancelled, retained =
+    List.partition
+      (fun action ->
+        action.S.focus_action_kind <> S.Focus_action_racing_key
+        && action.S.focus_action_kind <> S.Focus_action_entry)
+      !S.pending_focus_actions
+  in
+  if cancelled <> [] then
     Ui_services.log_error "queued editor actions cancelled because their editing context ended";
   S.pending_focus := None;
-  S.pending_focus_actions := []
+  S.pending_focus_actions := retained
 
 let focus_owned (request : S.focus_request) (editing : S.editing) =
   request.S.focus_uuid = editing.S.uuid
@@ -376,7 +386,7 @@ and drain_pending_focus_actions () =
     | f :: rest ->
         drain_gate := true;
         S.pending_focus_actions := List.rev rest;
-        (try ignore (f ()) with e -> Ui_services.log_error ("queued key replay failed", e));
+        (try ignore (f.S.focus_action_run ()) with e -> Ui_services.log_error ("queued key replay failed", e));
         drain_gate := false;
         if !S.pending_focus_actions <> [] then schedule_focus_retry (retry_delay_ms 0)
 
@@ -741,11 +751,20 @@ let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = fals
   if (match S.editing () with Some e -> e.S.uuid = uuid && e.S.scope = scope | None -> false)
   then ()
   else if (match S.editing () with Some e -> initial_click_pending e.S.uuid | None -> false) then
-    S.pending_focus_actions :=
-      (fun () ->
-        if context = (Runtime.repo (), Runtime.route ()) then enter ();
-        S.Focus_replay_consumed)
-      :: !S.pending_focus_actions
+    let rec deferred_enter () =
+      if context <> (Runtime.repo (), Runtime.route ()) then
+        S.Focus_replay_consumed
+      else if (match S.editing () with Some e -> initial_click_pending e.S.uuid | None -> false) then begin
+        S.enqueue_focus_action_first
+          (S.make_focus_action S.Focus_action_entry deferred_enter);
+        S.Focus_replay_waiting
+      end else begin
+        enter ();
+        S.Focus_replay_consumed
+      end
+    in
+    S.enqueue_focus_entry_before_racing
+      (S.make_focus_action S.Focus_action_entry deferred_enter)
   else if S.structure_pending () then
     enqueue_after_structure (fun () ->
       if context = (Runtime.repo (), Runtime.route ()) then
@@ -875,7 +894,7 @@ let replay_focus_action action rest =
   let before = !S.pending_focus_actions in
   S.pending_focus_actions := List.rev rest;
   drain_gate := true;
-  match action () with
+  match action.S.focus_action_run () with
   | result ->
       drain_gate := false;
       (match result with
@@ -938,9 +957,10 @@ let rec exit_edit_impl ~remember_editing ~select =
     | None -> ()
     | Some e when S.is_draft e -> dismiss_draft e
     | Some e when initial_click_pending e.S.uuid ->
-        S.pending_focus_actions := (fun () ->
-          if S.replay_current before (S.editing ()) then exit_edit_impl ~remember_editing ~select;
-          S.Focus_replay_consumed)
+        S.pending_focus_actions :=
+          S.make_focus_action S.Focus_action_control (fun () ->
+            if S.replay_current before (S.editing ()) then exit_edit_impl ~remember_editing ~select;
+            S.Focus_replay_consumed)
           :: !S.pending_focus_actions
     | Some e ->
         last_edit_uuid := Some e.uuid;
@@ -1181,7 +1201,9 @@ let schedule_blur_commit ?(keep = fun () -> false) () =
                 in
                 if initial_click_pending u then
                   S.pending_focus_actions :=
-                    (fun () -> finish (); S.Focus_replay_consumed) :: !S.pending_focus_actions
+                    S.make_focus_action S.Focus_action_control (fun () ->
+                      finish (); S.Focus_replay_consumed)
+                    :: !S.pending_focus_actions
                 else finish ()
             | None -> ())
           0)

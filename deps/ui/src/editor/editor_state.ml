@@ -189,7 +189,44 @@ type focus_replay_result =
   | Focus_replay_consumed
   | Focus_replay_waiting
 
-let pending_focus_actions : (unit -> focus_replay_result) list ref = ref []
+type focus_action_kind =
+  | Focus_action_entry
+  | Focus_action_input
+  | Focus_action_control
+  | Focus_action_racing_key
+
+type focus_action =
+  { focus_action_run : unit -> focus_replay_result
+  ; focus_action_kind : focus_action_kind
+  }
+
+let make_focus_action kind focus_action_run =
+  { focus_action_run; focus_action_kind = kind }
+
+let pending_focus_actions : focus_action list ref = ref []
+
+(* The pending list is stored newest-first. Appending to the end of that
+   representation puts an action at the front of logical replay order.
+   Waiting input uses this to stay ahead of newer input; a deferred click
+   entry also uses it because queued text cannot be interpreted before that
+   entry has had a chance to open its editor. *)
+let enqueue_focus_action_first action =
+  pending_focus_actions := !pending_focus_actions @ [ action ]
+
+(* A click entry is a prerequisite for racing keys that physically preceded
+   it, but it must not jump ahead of ordinary input already accepted by the
+   previous editor. Insert it at the first queued racing key in logical
+   replay order. *)
+let enqueue_focus_entry_before_racing action =
+  let rec split prefix_rev logical =
+    match logical with
+    | x :: rest when x.focus_action_kind = Focus_action_racing_key ->
+        List.rev prefix_rev, x :: rest
+    | x :: rest -> split (x :: prefix_rev) rest
+    | [] -> List.rev prefix_rev, []
+  in
+  let before, after = split [] (List.rev !pending_focus_actions) in
+  pending_focus_actions := List.rev (before @ action :: after)
 
 (* Structural edits depend on the preceding worker transaction. Input
    received while it commits is replayed in order against the resulting

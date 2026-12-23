@@ -2317,7 +2317,7 @@ type snapshot =
   ; editor_fields : Editor_state.field_sigs option
   ; editor_pending_focus : Editor_state.focus_request option
   ; editor_focused : string option
-  ; editor_pending_actions : (unit -> Editor_state.focus_replay_result) list
+  ; editor_pending_actions : Editor_state.focus_action list
   ; editor_display_overrides : (string, Editor_state.title_override) Hashtbl.t
   ; sidebar : Sidebar_state.t option
   ; cards : Cards_state.t option
