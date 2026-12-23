@@ -67,7 +67,7 @@ val reload_result_current : reload_result -> bool
 val remote_graph_gone : (unit -> unit) ref
 val add_repo : (string -> unit) ref
 val local_graph_gone : (string -> unit) ref
-val on_navigate : (unit -> unit) ref
+val on_navigate : (Model.route option -> unit) ref
 val journal_item_key : Model.page -> string
 val journals_sig : Signal.scheduler -> Model.page array Signal.state
 val push_journals_items : Model.page list -> unit

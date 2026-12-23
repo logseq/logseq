@@ -633,10 +633,10 @@ let run_structure ?recover ?current_guard ~restore p finish =
   (Option.get !completion) complete
 
 (* Arm the optimistic editor now and again after canonical rows land. *)
-let with_focus_after ~restore uuid caret p =
+let with_focus_after ?recover ~restore uuid caret p =
   S.click_point := None;
   request_focus uuid caret;
-  run_structure ~restore p (fun () ->
+  run_structure ?recover ~restore p (fun () ->
     match S.editing () with
     | Some e when e.S.uuid = uuid -> request_focus uuid e.S.model.Edit_model.caret
     | _ -> ())
@@ -1035,7 +1035,7 @@ let flush_edit () =
 let () = S.close_block_editor := blur_commit
 
 (* Run the context commit in the same turn that observes a clean editor. *)
-let after_pending_input ?(dismiss_drafts = true) commit =
+let after_pending_input ?(dismiss_drafts = true) ?(keep_editor = fun () -> false) commit =
   let context = Runtime.repo (), Runtime.route () in
   let editing = S.editing () in
   let rec drain () =
@@ -1071,6 +1071,7 @@ let after_pending_input ?(dismiss_drafts = true) commit =
            || S.structure_pending () || not (Queue.is_empty S.pending_edit_actions)
            || !S.pending_focus_actions <> [] then drain () else
         match S.editing () with
+        | Some _ when keep_editor () -> commit ()
         | Some e when S.is_draft e ->
             clear_pending_blur ();
             if dismiss_drafts then dismiss_draft e;
@@ -4503,6 +4504,28 @@ let arrow_nav ?model uuid up =
 let arrow_edge uuid up =
   ignore (move_boundary ~horizontal:true ~up ~caret:0 (`Block (S.interaction_scope (), uuid)))
 
+(* Publish to the same outline as the pressed footer. Navigation may still
+   be loading the route for a pane that just gained focus. *)
+let append_outline scope owner =
+  match S.block_source scope with
+  | Some ({source_kind = Outliner; focused_root = None;
+           publish_blocks = Some publish; _} as source) ->
+      Some (source.source_blocks (), fun transform ->
+        if Option.exists ((==) source) (S.block_source scope) then
+          Option.iter publish (transform (source.source_blocks ())))
+  | Some {source_kind = Journal_list; _} ->
+      let find () = List.find_opt (fun page -> page.Model.page_uuid = Some owner)
+          (Runtime.model ()).Model.journals in
+      let update transform =
+        Option.iter (fun current ->
+          Option.iter (fun blocks ->
+            let pages = List.map (fun p -> if p == current then
+                {current with Model.page_blocks = blocks} else p) (Runtime.model ()).Model.journals in
+            Runtime.send (Action.Journals_spliced pages)) (transform current.Model.page_blocks))
+          (find ()) in
+      Option.map (fun page -> page.Model.page_blocks, update) (find ())
+  | _ -> None
+
 (* The add-button's owner can be a page or a zoomed block in any scope. *)
 let append_block ?for_page ?(scope = "main") ?(library = false) () =
   let owner =
@@ -4516,29 +4539,47 @@ let append_block ?for_page ?(scope = "main") ?(library = false) () =
   match owner with
   | None -> ()
   | Some (puuid, library) ->
-      let new_uuid = Ui_services.env_random_uuid () in
-      let stage st =
-        { st with
-          S.editing =
-            Some (S.mk_editing ~uuid:new_uuid ~buffer:"" ~scope ~base:"" ())
-        ; selection_scope = scope
-        ; selected = S.String_set.empty
-        ; selected_footer = None
-        ; anchor = None
-        ; action_bar = false
-        }
-      in
-      (* Empty pages initialize editor state when their first row mounts. *)
-      let restore = S.editing () in
-      flush_edit ();
-      if S.ready () then S.set stage
-      else S.defer_init stage;
-      with_focus_after ~restore new_uuid 0
-        (Ops.apply_and_refresh
-           [ Ops.insert_blocks ~bottom:true
-               [ Ops.block_map ~title:"" ~page:library new_uuid ]
-               puuid ~sibling:false
-           ])
+      let outline = append_outline scope puuid in
+      match outline, S.editing () with
+      | Some (blocks, _), Some e when e.scope = scope && live_buffer e.uuid = ""
+          && (match List.rev blocks with
+              | last :: _ -> Model.block_has_uuid e.uuid last
+              | [] -> false) ->
+          request_focus e.uuid 0
+      | _ ->
+          let new_uuid = Ui_services.env_random_uuid () in
+          let stage st =
+            { st with
+              S.editing =
+                Some (S.mk_editing ~uuid:new_uuid ~buffer:"" ~scope ~base:"" ())
+            ; selection_scope = scope
+            ; selected = S.String_set.empty
+            ; selected_footer = None
+            ; anchor = None
+            ; action_bar = false
+            }
+          in
+          (* Empty pages initialize editor state when their first row mounts. *)
+          let restore = S.editing () in
+          flush_edit ();
+          let recover = match outline with
+            | Some (_, update) ->
+                let row = Model.empty_block ~uuid:new_uuid ~title:"" ~is_page:library in
+                Runtime.publish_together (fun () ->
+                  S.set_silent stage;
+                  update (fun blocks -> Some (blocks @ [row])));
+                Some (fun _current ->
+                  update (fun blocks -> Model.delete_in_blocks blocks new_uuid);
+                  restore)
+            | None ->
+                if S.ready () then S.set stage else S.defer_init stage;
+                None in
+          with_focus_after ?recover ~restore new_uuid 0
+            (Ops.apply_and_refresh
+               [ Ops.insert_blocks ~bottom:true
+                   [ Ops.block_map ~title:"" ~page:library new_uuid ]
+                   puuid ~sibling:false
+               ])
 
 let open_selected_block ~at_end () =
   let uuids = selected_uuids () in

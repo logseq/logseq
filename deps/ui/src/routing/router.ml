@@ -249,6 +249,20 @@ let journal_summaries w =
       List.filter_map Decode.page_of_route_info xs
   | _ -> invalid_arg "Invalid latest journals response"
 
+let pane_journals ~source_repo ~current =
+  let* wire = Runtime.invoke2 "thread-api/get-latest-journals"
+      (Wire.String source_repo) (Wire.Int journals_initial) in
+  Outliner_ops.check_loader_result wire;
+  if not (current ()) then Js.Promise.resolve () else
+  let collapsed = ref Editor_state.String_set.empty in
+  let publish_collapsed ~current:_ flags =
+    collapsed := Editor_state.String_set.union !collapsed flags in
+  let* pages = journal_trees ~source_repo ~current ~publish_collapsed (journal_summaries wire) in
+  if current () then Runtime.publish_together (fun () ->
+    Outliner_ops.merge_collapsed !collapsed Editor_state.String_set.empty;
+    Runtime.send (Action.Journals_spliced pages));
+  Js.Promise.resolve ()
+
 (* cljs util/scroll-to-top on the app scroller *)
 let scroll_to_top () =
   match Ui_services.dom_by_id "main-content-container" with
@@ -741,6 +755,11 @@ let open_sidebar_page target info =
     Ui_services.nav_set_hash hash;
     Ui_services.dom_dispatch "ls:navigate")
 
+(* Activating a mounted pane changes the route asynchronously. A click can
+   already have opened the destination editor by the time navigation commits. *)
+let flush_departing_editor route =
+  if not (Layout_state.owns_editor route) then Editor_actions.flush_edit ()
+
 let navigate ?boot_config ?sidebar_page requested =
   let source_repo = repo () and origin_route = Runtime.route () in
   let ticket = ref () in
@@ -767,7 +786,7 @@ let navigate ?boot_config ?sidebar_page requested =
         arm_route route;
         let owns_route () = repo () = source_repo && Runtime.route () = route in
         (* The retained source can receive new edits while navigation loads. *)
-        if route <> origin_route then Editor_actions.flush_edit ();
+        if route <> origin_route then flush_departing_editor route;
         Runtime.publish_together (fun () ->
           if route <> origin_route || Option.is_some boot_config then
             ignore (Runtime.dispatch_action (Action.Navigate_to route));
@@ -795,7 +814,8 @@ let navigate ?boot_config ?sidebar_page requested =
         Option.iter jump_to_anchor (route_anchor ());
         (match route, result with
          | (Model.Home | Model.Journals), Some (Action.Journals_loaded _) ->
-             scroll_main_top ~current:owns_route ();
+             if Option.is_none (Layout_state.focused_split route) then
+               scroll_main_top ~current:owns_route ();
              maybe_fill_journals ~current:owns_route ()
          | Model.Block_zoom uuid, Some (Action.Page_loaded page) ->
              finish_zoom_edit ~scope:("zoom-" ^ uuid) page
@@ -806,7 +826,7 @@ let navigate ?boot_config ?sidebar_page requested =
       end;
       Js.Promise.resolve () in
     if Editor_state.structure_pending () || !Editor_state.pending_focus_actions <> [] then
-      Editor_actions.after_pending_input publish
+      Editor_actions.after_pending_input ~keep_editor:(fun () -> Layout_state.owns_editor route) publish
     else publish ()
   in
   let commit_static route result =
@@ -881,8 +901,11 @@ let navigate ?boot_config ?sidebar_page requested =
   in
   let journals route =
     Ui_services.perf_mark "nav:journals";
+    let limit = match Layout_state.focused_split route with
+      | Some _ -> max journals_initial (List.length (Runtime.model ()).Model.journals)
+      | None -> journals_initial in
     let* wire = Runtime.invoke2 "thread-api/get-latest-journals"
-        (Wire.String source_repo) (Wire.Int journals_initial) in
+        (Wire.String source_repo) (Wire.Int limit) in
     Outliner_ops.check_loader_result wire;
     if not (current ()) then Js.Promise.resolve () else
     let summaries = journal_summaries wire in
@@ -967,12 +990,12 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
       Option.iter jump_to_anchor (route_anchor ())
     end
     else if Editor_state.structure_pending () || !Editor_state.pending_focus_actions <> [] then
-      ignore (Editor_actions.after_pending_input (fun () ->
+      ignore (Editor_actions.after_pending_input ~keep_editor:(fun () -> Layout_state.owns_editor route) (fun () ->
           if source_repo = repo () && route = parse_hash () then resolve ?boot_config ?sidebar_page ~record_history ();
           Js.Promise.resolve ()))
     else begin
       let proceed () =
-        Editor_actions.flush_edit ();
+        flush_departing_editor route;
         if record_history && not (Option.exists (fun st -> Layout_state.shows st route)
                                       !Layout_state.st_ref) then
           Editor_actions.History_ui.record_navigation ~before:displayed ~after:route;

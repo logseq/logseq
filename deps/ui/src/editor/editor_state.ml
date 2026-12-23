@@ -456,7 +456,7 @@ let collapsed () = (read ()).collapsed
 let is_collapsed uuid = String_set.mem uuid (collapsed ())
 let is_expanded uuid = String_set.mem uuid (read ()).expanded
 
-type block_source_kind = Outliner | Field_editor
+type block_source_kind = Outliner | Journal_list | Field_editor
 
 type block_source =
   { source_scope : string
@@ -759,7 +759,9 @@ let is_page_scope scope =
   scope = "main" || scope = page_scope
 
 let journals_in_scope scope =
-  if is_page_scope scope then
+  if Option.exists (fun source -> source.source_kind = Journal_list) (block_source scope)
+  then Some (Runtime.model ()).Model.journals
+  else if is_page_scope scope then
     let model = Runtime.model () in
     match model.Model.route_page with
     | Some _ -> None
@@ -785,7 +787,7 @@ let outliner_blocks_in_scope scope =
   | Some _ as blocks -> blocks
   | None ->
       match block_source scope with
-      | Some { source_kind = Outliner; source_blocks; _ } -> Some (source_blocks ())
+      | Some { source_kind = (Outliner | Journal_list); source_blocks; _ } -> Some (source_blocks ())
       | Some { source_kind = Field_editor; _ } | None -> None
 
 (* A focused view owns just its root. A sibling inserted from another

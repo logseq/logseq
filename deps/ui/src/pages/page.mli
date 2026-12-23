@@ -38,6 +38,6 @@ val object_tabs_el :
          owner:Views_view.V.W.t -> Views_view.t) ->
   key_prefix:string -> Model.page -> Lui_elements.t
 val region : Model.t Signal.signal -> Lui_elements.t
-val journals_view_ms : Model.t Signal.signal -> Lui_elements.t
+val journals_view_ms : ?outline:Outline_viewport_state.t -> Model.t Signal.signal -> Lui_elements.t
 val page_tabs_el : Model.t -> Lui_elements.t
 val page_view_ms : Model.t Signal.signal -> Lui_elements.t

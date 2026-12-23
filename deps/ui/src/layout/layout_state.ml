@@ -165,6 +165,21 @@ let shows st route =
   | Some payload -> current_payload st = Some payload
   | None -> false
 
+let pane_scope id = Printf.sprintf "pane-%d" id
+
+let focused_split route =
+  Option.bind !st_ref (fun st ->
+    let layout = Runtime.signal_get st.layout in
+    match (L.active layout).root with
+    | L.Split _ when shows st route -> L.find_leaf_in layout (main_leaf_id layout)
+    | _ -> None)
+
+let owns_editor route =
+  match focused_split route, Editor_state.editing () with
+  | Some leaf, Some e when e.scope = "sidebar-" ^ pane_scope leaf.leaf_id ->
+      Option.is_some (Editor_state.find_in (Editor_state.blocks_in_scope e.scope) e.uuid)
+  | _ -> false
+
 let sync_pane_from_route st route =
   st.last_synced_route <- Some route;
   match payload_of_route route with

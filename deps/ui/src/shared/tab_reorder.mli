@@ -19,6 +19,7 @@ val offset : int -> preview option -> float
 (** Horizontal offset of the tab at an index under a preview. *)
 
 val motion :
+  ?animate_layout:bool ->
   int Signal.signal -> preview option Signal.signal -> Lui_elements.t -> Lui_elements.t
 (** Applies the preview offset, stacking and transition to the tab whose
     strip index the first signal carries. The tab must be relatively

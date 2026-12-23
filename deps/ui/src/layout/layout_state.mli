@@ -7,6 +7,9 @@ type t = {
   mutable restore_pending : bool;
 }
 val st_ref : t option ref
+val pane_scope : int -> string
+val owns_editor : Model.route -> bool
+val focused_split : Model.route -> L.leaf option
 val shows : t -> Model.route -> bool
 val sync_pane_from_route : t -> Model.route -> unit
 val current_hash : ?initial:bool -> t -> string option

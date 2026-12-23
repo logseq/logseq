@@ -202,7 +202,7 @@ val is_selected_in_view :
   scope:'a -> String_set.elt -> 'b * String_set.t -> bool
 val is_collapsed : String_set.elt -> bool
 val is_expanded : String_set.elt -> bool
-type block_source_kind = Outliner | Field_editor
+type block_source_kind = Outliner | Journal_list | Field_editor
 type block_source = {
   source_scope : string;
   source_kind : block_source_kind;

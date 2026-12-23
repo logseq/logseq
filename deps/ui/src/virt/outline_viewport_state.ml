@@ -78,13 +78,15 @@ let journal_key (page : Model.page) =
   | None, Some uuid -> "journal:" ^ uuid
   | None, None -> invalid_arg "Journal section has no day or UUID"
 
+let journal_sections scope (model : Model.t) =
+  let last_index = List.length model.journals - 1 in
+  List.mapi (fun index page ->
+    {Outliner_projection.section_key = journal_key page; repository = model.repo;
+     scope; page; is_last = index = last_index}) model.journals
+
 let sections (model : Model.t) =
   match model.route with
-  | Model.Journals | Model.Home ->
-      let last_index = List.length model.journals - 1 in
-      List.mapi (fun index page ->
-        {Outliner_projection.section_key = journal_key page; repository = model.repo;
-         scope = "main"; page; is_last = index = last_index}) model.journals
+  | Model.Journals | Model.Home -> journal_sections "main" model
   | Model.Page "Recycle" -> []
   | (Model.Page _ | Model.Block_zoom _ | Model.Library) as route ->
       (match model.route_page with
@@ -127,7 +129,7 @@ let can_reuse_expansion (projection : Outliner_projection.t) (before : S.collaps
       List.for_all (fun (section : Outliner_projection.projected_section) ->
         List.for_all unchanged_chunk section.body) projection.sections)
 
-let create ctx (model : Model.t Signal.signal) =
+let create_with_sections sections ctx (model : Model.t Signal.signal) =
   S.ensure ctx;
   let alive = ref true and cancel_navigation = ref None in
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
@@ -302,6 +304,8 @@ let create ctx (model : Model.t Signal.signal) =
    window_target = ref None;
    occurrences = Hashtbl.create 32; mounted_editor; alive; cancel_navigation}
 
+let create = create_with_sections sections
+
 let owner state = Option.map (fun native -> native.owner) state.native
 
 (* A unique application owns the state even when its route or localized
@@ -427,6 +431,17 @@ let ensure ctx model =
         applications := List.filter (fun (current, _) -> current != application) !applications);
       state
 
+(* A split journal keeps its own viewport while the other pane owns the route. *)
+let journal_pane ctx model scope =
+  let state = create_with_sections (journal_sections scope) ctx model in
+  let unregister = S.register_block_source ~scope ~kind:S.Journal_list (fun () ->
+    List.concat_map (fun page -> page.Model.page_blocks) (Signal.get model).Model.journals) in
+  applications := !applications @ [ctx.Lui_ui.ui_application, state];
+  Signal.on_dispose ctx.ui_scope (fun () ->
+    unregister ();
+    applications := List.filter (fun (_, current) -> current != state) !applications);
+  state
+
 let register_rows ctx state root =
   Hashtbl.add state.row_roots root ();
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> Hashtbl.remove state.row_roots root)
@@ -456,7 +471,12 @@ let after_attachment ctx f =
   | _ -> ignore (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope 0 run)
 
 let register_editor ctx ~node ~uuid ~scope =
-  match List.find_opt (fun (application, _) -> application == ctx.Lui_ui.ui_application) !applications with
+  let states = List.filter (fun (application, _) ->
+    application == ctx.Lui_ui.ui_application) !applications in
+  let owner = List.find_opt (fun (_, state) ->
+    Option.is_some (key_for_block (Signal.get state.projection) ~scope ~uuid)) states in
+  let target = match owner with Some _ -> owner | None -> List.nth_opt states 0 in
+  match target with
   | None -> ()
   | Some (application, state) ->
       let registration = ref () in
@@ -522,9 +542,8 @@ let register_editor ctx ~node ~uuid ~scope =
 (* This is retained ownership context, independent of DOM mounting or the
    physical window. Embedded views must render ordinary content in a row. *)
 let inside_rows ctx parent =
-  match List.find_opt (fun (application, _) -> application == ctx.Lui_ui.ui_application) !applications with
-  | None -> false
-  | Some (application, state) ->
+  List.exists (fun (application, state) ->
+    if application != ctx.Lui_ui.ui_application then false else
       let canonical = Lui_runtime.canonical_node application in
       let rec contains node =
         let node = canonical node in
@@ -533,4 +552,4 @@ let inside_rows ctx parent =
            | None -> false
            | Some parent -> contains parent
       in
-      Option.fold ~none:false ~some:contains parent
+      Option.fold ~none:false ~some:contains parent) !applications

@@ -15,7 +15,7 @@ let items : (pane_cache_key, Sidebar_state.item) Hashtbl.t = Hashtbl.create 8
 
 let find_item leaf_id = Hashtbl.find_opt items leaf_id
 
-let pane_scope leaf_id = Printf.sprintf "pane-%d" leaf_id
+let pane_scope = Layout_state.pane_scope
 
 (* ---------- per-leaf reactive block sources ----------
    natively-mapped pane/strip items never enter the legacy sidebar items
@@ -220,7 +220,7 @@ let ensure_loads st layout =
     | L.Split _ ->
         List.filter (fun (leaf : L.leaf) ->
           (workspace.zoomed = 0 || leaf.leaf_id = workspace.zoomed) &&
-          leaf.payload <> L.Screen All_pages &&
+          leaf.payload <> L.Screen All_pages && leaf.payload <> L.Home &&
           (leaf.leaf_id <> main || independent leaf.payload)) (L.leaves workspace.root) in
   let leaves = visible @ layout.strip @ List.map (fun (f : L.floating) -> f.flo_leaf) workspace.floating in
   Hashtbl.iter (fun id doc ->
@@ -269,7 +269,8 @@ let document ctx st id =
   Signal.own_signal ctx.Lui_ui.ui_scope
     (Signal.map2 (fun layout _gen ->
       Option.map (fun (leaf : L.leaf) ->
-        if Layout_state.main_leaf_id layout = id && not (independent leaf.payload) then Route
+        if leaf.payload = L.Home then Pane (leaf, None)
+        else if Layout_state.main_leaf_id layout = id && not (independent leaf.payload) then Route
         else match find_item id with
           | None when is_loading id -> Loading
           | item -> Pane (leaf, item)) (L.find_leaf_in layout id))

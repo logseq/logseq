@@ -359,6 +359,7 @@ let tree store ~visible_rect ~focused ~frame target visible =
       "identifier", prop "accessibility-identifier";
       "label", prop "accessibility-label";
       "text", prop "text";
+      "transition", prop "transition";
       "parentBlockUuid", json_option json_string (List.assoc_opt "data-parentblockid" attrs);
       "cmdkItemKey", json_option json_string (cmdk_item_key attrs);
       "key", prop "key";

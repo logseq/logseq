@@ -34,7 +34,7 @@ let offset index = function
   | Some p when p.to_index <= index && index < p.from_index -> p.shift
   | _ -> 0.
 
-let motion (index : int Signal.signal) (preview : preview option Signal.signal) tab =
+let motion ?(animate_layout = true) (index : int Signal.signal) (preview : preview option Signal.signal) tab =
   let lifted index = function
     | Some p when p.from_index = index -> 1
     | _ -> 0 in
@@ -43,6 +43,7 @@ let motion (index : int Signal.signal) (preview : preview option Signal.signal) 
   let css = Ui_services.env_css_animations () in
   let transition index = function
     | _ when Ui_services.env_reduced_motion () -> "left 0ms"
+    | None when not animate_layout && not css -> "left 0ms"
     | None -> "layout 300ms ease-in-out"
     | Some p when p.from_index = index -> if css then "layout 130ms ease-out" else "left 0ms"
     | Some _ -> if css then "left 130ms ease-out" else "layout 130ms ease-out" in

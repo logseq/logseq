@@ -238,3 +238,93 @@ test('native tab history preserves search anchors and survives graph switches', 
   await click('nav-fwd');
   await at('/page/Task');
 }));
+
+test('native-split-editor-focus-and-inserts', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const visible = async () => (await send('tree', { visible: true })).nodes;
+  const click = id => send('click', { target: { id } });
+  const focus = id => send('click', { target: { identifier: `pane-${id}-title` } });
+  const key = key => send('key', { key });
+  const journal = await waitFor('journal placeholder', 15000, async () => {
+    const nodes = await visible();
+    const right = nodes.find(n => n.identifier === 'leaf-3');
+    return right && (await send('state')).journalsStatus === 'loaded' &&
+      nodes.find(n => n.parentBlockUuid && n.rect.x > right.rect.x);
+  });
+  await click(journal.id);
+  await waitFor('journal editor', 5000, async () => (await send('state')).editing);
+  await send('type', { text: 'From journal [[Foobar]]' });
+  await key('Escape');
+  const journals = (await visible()).find(n => n.identifier === 'journals');
+  await waitFor('saved link', 5000, async () =>
+    (await visible()).find(n => n.text === 'From journal '));
+  await focus(2);
+  await waitFor('Contents', 5000, async () => (await send('state')).page?.title === 'Contents');
+  await send('navigate', { path: '#/page/Foobar' });
+  const page = await waitFor('empty page', 5000, async () => {
+    const { page } = await send('state');
+    return page?.title === 'Foobar' && page;
+  });
+  const footer = await waitFor('page placeholder', 5000, async () =>
+    (await visible()).find(n => n.parentBlockUuid === page.uuid));
+  const refs = await waitFor('linked reference', 5000, async () =>
+    (await visible()).find(n => n.text === 'Linked references'));
+  const tab = (await visible()).find(n => n.identifier?.startsWith('view-tab-') && n.rect.x < journals.rect.x);
+  assert.ok(tab, 'The reference tab is visible');
+  assert.doesNotMatch(tab.transition, /\blayout\b/, 'The idle tab moves with its section on the first frame');
+  const source = (await visible()).find(n => n.text === 'From journal ' && n.rect.x > journals.rect.x);
+  const reference = await waitFor('reference row', 5000, async () =>
+    (await visible()).find(n => n.text === 'From journal ' && n.rect.x < journals.rect.x));
+  const checkPanels = async () => {
+    const nodes = await visible();
+    assert.ok(nodes.some(n => n.id === journals.id && n.identifier === 'journals'));
+    assert.ok(nodes.some(n => n.id === reference.id && n.text === reference.text), 'The reference row stays mounted');
+    assert.ok(nodes.some(n => n.id === source.id && n.text === source.text), 'The journal row stays mounted');
+    assert.ok(nodes.some(n => n.id === refs.id && n.text === refs.text), 'The reference section stays mounted');
+  };
+  await checkPanels();
+  await focus(3);
+  await waitFor('journal focus', 5000, async () => (await send('state')).journalsStatus === 'loaded');
+  await checkPanels();
+  await click(footer.id);
+  await click(footer.id);
+  await click(footer.id);
+  await send('type', { text: 'first' });
+  await waitFor('page focus after first click', 5000, async () => (await send('state')).page?.uuid === page.uuid);
+  assert.equal((await send('state')).editing?.text, 'first');
+  await checkPanels();
+  await key('Return');
+  await send('type', { text: 'second' });
+  await key('Return');
+  await checkPanels();
+  await focus(3);
+  await waitFor('back to journal', 5000, async () => (await send('state')).journalsStatus === 'loaded');
+  await checkPanels();
+  await focus(2);
+  await waitFor('back to page', 5000, async () => (await send('state')).page?.uuid === page.uuid);
+  await checkPanels();
+  assert.deepEqual((await send('state')).page.blocks.map(b => b.title), ['first', 'second', '']);
+
+  await focus(3);
+  await waitFor('journal before direct edit', 5000, async () => (await send('state')).journalsStatus === 'loaded');
+  await click((await visible()).find(n => n.text === 'first').id);
+  await key('End');
+  await send('type', { text: ' draft' });
+  await waitFor('direct edit activates the page', 5000, async () => (await send('state')).page?.uuid === page.uuid);
+  assert.equal((await send('state')).editing?.text, 'first draft');
+  await checkPanels();
+  await send('click', { target: { identifier: 'pane-2-back' } });
+  await waitFor('pane history', 5000, async () => (await send('state')).page?.title === 'Contents');
+  assert.equal((await send('state')).editing, null);
+  await send('click', { target: { identifier: 'pane-2-forward' } });
+  await waitFor('saved draft', 5000, async () => (await send('state')).page?.blocks[0]?.title === 'first draft');
+  await fixture.restart();
+  await waitFor('restored split page', 10000, async () => (await send('state')).page?.uuid === page.uuid);
+  const add = await waitFor('inactive journal placeholder', 5000, async () =>
+    (await visible()).find(n => n.parentBlockUuid === journal.parentBlockUuid));
+  await click(add.id);
+  await send('type', { text: 'after restart' });
+  await waitFor('restored journal focus', 5000, async () => (await send('state')).journalsStatus === 'loaded');
+  assert.equal((await send('state')).editing?.text, 'after restart');
+  assert.ok((await visible()).some(n => n.text === 'after restart'));
+}, { prepare }));

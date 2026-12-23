@@ -222,14 +222,30 @@ let pane_heading st id (it : Sidebar_state.item) page =
 let pane_body st (leaf : L.leaf) =
   let scope = pane_scope leaf.leaf_id in
   let key = Printf.sprintf "pb-%d" leaf.leaf_id in
-  let scroller ?(all_pages = false) children =
-    scroll ~key ~orientation:`vertical ~grow:1. ~min_height:0 ~min_width:0
+  let scroller ?virtual_owner ?(all_pages = false) children =
+    scroll ?virtual_owner ~key ~orientation:`vertical ~grow:1. ~min_height:0 ~min_width:0
       ~style_class:"scrollbar-spacing ls-pane-scroll"
       ~accessibility_identifier:(reactive
         (fun layout -> Layout_state.scroller_dom_id layout leaf.leaf_id)
         (Signal.value st.Layout_state.layout))
       ~data_attrs:["data-all-pages", string_of_bool all_pages; "tabindex", "-1"] children in
   match leaf.L.payload with
+  | L.Home when Option.is_none (Pane_items.find_item leaf.leaf_id) ->
+      Lui_elements.scoped (fun ctx ->
+        let ms = Runtime.model_signal () in
+        let source_repo = Runtime.repo () in
+        let current () = Ui_effect.alive ctx.ui_scope && Runtime.repo () = source_repo
+          && (Runtime.model ()).Model.journals = [] in
+        if current () && Layout_state.main_leaf_id (Runtime.signal_get st.layout) <> leaf.leaf_id then
+          Outline_viewport_state.after_attachment ctx (fun () ->
+            ignore (Router.pane_journals ~source_repo ~current
+              |> Js.Promise.catch (fun error ->
+                if current () then Ui_services.log_error ("Journal pane load failed", error);
+                Js.Promise.resolve ())));
+        let outline = Outline_viewport_state.journal_pane ctx ms ("sidebar-" ^ scope) in
+        scroller ?virtual_owner:(Outline_viewport_state.owner outline)
+          [column ~padding_vertical:32 ~margin_left:32 ~margin_right:16 ~min_width:0
+             [Page.journals_view_ms ~outline ms; Selection_bar.view ~model:ms ()]])
   | L.Screen All_pages ->
       scroller ~all_pages:true
         [ column ~style_class:"ls-all-pages" ~grow:1. ~min_width:0 ~padding:16

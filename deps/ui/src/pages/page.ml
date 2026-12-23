@@ -1251,9 +1251,11 @@ let journal_row ?spacing ?body_spacing ms ~footer ~source =
         Flat_outliner.journal_preview ~library:false (Outliner_projection.Footer section)
           (Outline_motion.journal_footer_height section))) source
 
-let journals_view_ms (ms : Model.t Signal.signal) : t =
+let journals_view_ms ?outline (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
-  let outline = Outline_viewport_state.ensure ctx ms in
+  let outline = match outline with
+    | Some state -> state
+    | None -> Outline_viewport_state.ensure ctx ms in
   (column ~key:"journals" ~accessibility_identifier:"journals"
     ~grow:1. ~min_width:0 ~style_class:"content"
     [ if_ ~test:(reactive (fun count model ->
