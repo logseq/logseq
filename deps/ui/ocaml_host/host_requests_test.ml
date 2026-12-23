@@ -3387,8 +3387,9 @@ let () = with_test_entry (fun () ->
        List.init Native_backup.keep (fun i -> time (Native_backup.keep - i))
        && Sys.file_exists (Native_backup.db manual))))
 
-let () =
+let test_pdf_asset_link () =
   with_test_entry (fun () ->
+    Pdf.install ();
     let store = Lui_store.create () in
     let backend =
       { backend_profile = profile MacOS GenericHost
@@ -3405,8 +3406,11 @@ let () =
       block_asset_type = Some "pdf"; block_asset_url = Some "file:///docs/source.pdf" } in
     let previous = !Pdf_assets.current_asset_state in
     Pdf_assets.current_asset_state := None;
-    let app = Lui_app.create_with_extensions backend registry () (fun () () -> ())
-        (fun _ _ _ -> Asset_dom.content_view uuid block) in
+    let app = Lui_app.create_with_extensions backend registry Model.initial (fun model () -> model)
+        (fun _ model _ ->
+          ignore (Layout_state.ensure model);
+          ignore (Sidebar_state.ensure model);
+          Asset_dom.content_view uuid block) in
     Fun.protect ~finally:(fun () ->
       ignore (Lui_app.dispose app);
       Pdf_assets.current_asset_state := previous) (fun () ->
@@ -3414,7 +3418,31 @@ let () =
       ignore (Lui_app.flush app);
       let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text")
           (Lui_store.preorder store) in
-      check "PDF asset renders the block title once" (labels = [title])))
+      check "PDF asset renders the block title once" (labels = [title]);
+      let id = List.find (fun id -> Lui_store.string_prop store id "text" = Some title)
+          (Lui_store.preorder store) in
+      let layout = Layout_state.get () in
+      let original = Runtime.signal_get layout.layout in
+      let previous_request = !Platform.host_request and windows = ref 0 in
+      Fun.protect ~finally:(fun () -> Platform.host_request := previous_request)
+        (fun () ->
+          Platform.host_request := (fun request ->
+            if String.starts_with ~prefix:"pdf-popout\n" request then incr windows);
+          let modifiers = if Ui_services.env_is_mac () then 4 else 1 in
+          let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
+          ignore (Lui_app.dispatch_event app (PressDetail (id, detail)));
+          ignore (Lui_app.flush app);
+          check "Modified PDF click opens a separate window without a tab"
+            (!windows = 1 && Runtime.signal_get layout.layout = original);
+          let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
+          Platform.emit_event "auxclick" (Js.Json.JObject ["target", target; "button", Js.Json.JNumber 1.]);
+          let after = Runtime.signal_get layout.layout in
+          check "Middle-click opens the PDF block in a new workspace without another window"
+            (!windows = 1 && after.active_ws <> original.active_ws
+             && List.length after.workspaces = List.length original.workspaces + 1
+             && match (Layout_model.active after).root with
+                | Leaf leaf -> leaf.payload = Layout_model.Page uuid
+                | Split _ -> false))))
 
 let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote () =
   with_test_entry (fun () ->
@@ -11029,6 +11057,12 @@ let () = with_test_entry (fun () ->
           (offset>200.*.scale && abs_float (before.x-.final.x-.offset)<0.1);
         expect "The final table header stays clipped after horizontal scrolling"
           (final.x>=viewport.x && final.x+.final.w<=viewport.x+.viewport.w+.1.);
+        let strip = List.find (fun id ->
+          Lui_store.string_prop store id "style-class"=Some "ls-table-header") ids in
+        let bounds = rect strip in
+        expect "The header highlight stops before the final column after horizontal scrolling"
+          (Option.is_some (Lui_store.string_prop store strip "background")
+           && bounds.x+.bounds.w>=final.x+.final.w-.1.);
         expect "The final table header is not hit-testable after horizontal scrolling"
           (List.mem updated (W.hit_path store (A.rects surface)
             ~x:(final.x+.10.*.scale) ~y:(final.y+.10.*.scale)));
@@ -16630,6 +16664,58 @@ let () =
       (Lui_window.Ui.shadow ui = "z"));
   print_endline "native selection dom-op wiring: OK"
 
+let verify_reverse_links key view =
+  let map fields = Wire.Map (List.map (fun (key,value) -> Wire.Keyword key,value) fields) in
+  let entity uuid title = map ["block/uuid", Wire.Uuid uuid; "block/title", Wire.String title] in
+  let group uuid title sources = map
+    ["class", entity uuid title; "title", Wire.String title;
+     "entities", Wire.List (List.map (fun source -> Wire.Tagged ("datascript/Entity", source)) sources)] in
+  let page = Option.get (Decode.page_of_summary (entity "inverse-target" "Target")) in
+  let bidi = [group "people" "People" [entity "alice" "Alice"; entity "bob" "Bob"];
+              group "projects" "Projects" [entity "roadmap" "Roadmap"]] in
+  Properties_state.prime_area key {Properties_state.empty_area_data with bidi};
+  let host = Lui_host.create ~hooks:Lui_paint.default_hooks ~layout:(module Lui_layout)
+    ~measure:(fun _ _ _ _ -> Some (80.,20.))
+    ~renderer:{Lui_host.name="reverse-links";render=(fun _ -> Bytes.empty)}
+    ~width:800 ~height:600 ~scale:1. () in
+  let store = Lui_host.store host in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry; Logseq_katex.register registry;
+  Logseq_codemirror.register registry; Logseq_editor.register registry;
+  let app = Lui_app.create_with_extensions (Lui_host.backend host (profile MacOS GenericHost))
+    registry () (fun () () -> ()) (fun _ _ _ -> view page) in
+  let previous = !Render_inline.page_ref_gesture_press and opened = ref [] in
+  Fun.protect ~finally:(fun () -> Render_inline.page_ref_gesture_press := previous;
+    ignore (Lui_app.dispose app)) (fun () ->
+    Render_inline.page_ref_gesture_press := (fun ~ctrl:_ ~shift:_ ~meta:_ ~alt:_ uuid ->
+      opened := uuid :: !opened);
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let find key = List.find_opt (fun id -> Lui_store.string_prop store id
+      "accessibility-label" = Some key) (Lui_store.preorder store) in
+    let press key =
+      ignore (Lui_app.dispatch_event app (Press (Option.get (find key))));
+      ignore (Lui_app.flush app) in
+    check "Reverse links show only the first class's sources initially"
+      (Option.is_some (find "Alice") && Option.is_some (find "Bob")
+       && Option.is_none (find "Roadmap"));
+    ignore (Lui_host.repaint host);
+    let rect name = Option.get (Lui_host.layout_rect host (Option.get (find name))) in
+    check "Reverse links occupy separate rows below the class tabs"
+      ((rect "People").y = (rect "Projects").y && (rect "People").y < (rect "Alice").y
+       && (rect "Alice").y < (rect "Bob").y);
+    press "Bob";
+    press "Projects";
+    check "Switching reverse link classes replaces the source list"
+      (Option.is_none (find "Bob") && Option.is_some (find "Roadmap"));
+    press "Roadmap";
+    check "Reverse links open their sources rather than the target" (!opened = ["roadmap"; "bob"]))
+
+let () = with_test_entry (fun () ->
+  verify_reverse_links (Properties_state.page_area_key "inverse-target") Properties_area.bidi_area;
+  verify_reverse_links "sb:test:inverse-target" (fun page -> Properties_area.sidebar_area ~scope:"test"
+    ~uuid:"inverse-target" ~db_id:(Some 7) ~title:page.page_title ~is_tag:false);
+  print_endline "native bidirectional property links: OK")
+
 let () = with_test_entry (fun () ->
   let module A = Lui_window.Assembly in
   let module W = Lui_window in
@@ -19636,3 +19722,7 @@ color8 = "#888888"
     check "Explicit mode takes priority over light.mode" (poll 2. && Omarchy_theme.prefers_dark (fun () -> false));
     Sys.remove path;
     ignore (poll 3.))
+
+let () =
+  test_pdf_asset_link ();
+  print_endline "native PDF link workspace and window gestures: OK"

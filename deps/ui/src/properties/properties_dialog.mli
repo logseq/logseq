@@ -27,6 +27,7 @@ type dlg_state = {
   d_placement : placement;
   mutable d_phase : phase;
   mutable d_phase_sig : phase Signal.state option;
+  mutable d_flush_time : unit -> unit;
 }
 val current : dlg_state option ref
 val current_on_close : (unit -> unit) ref

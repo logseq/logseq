@@ -2301,6 +2301,11 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
   let add_property =
     if Ui_services.env_publishing () then None else show_add_property inst
   in
+  let add_property_width = if Option.is_some add_property then 160 else 0 in
+  let header_min_width s =
+    List.fold_left (fun width c -> width + column_layout_min_width inst s c)
+      add_property_width cols
+  in
   let free_row =
     let items =
       List.map (cell_item free) free
@@ -2331,7 +2336,7 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
                  (row ~cross:`center ~style_class:"ls-table-header-cell"
                     [ add_property_button ])
              in
-             [ box ~grow:1. ~min_width:160
+             [ box ~grow:1. ~min_width:add_property_width
                  ~accessibility_identifier:"add property" [ header_cell ] ]
          | None -> [])
       @ [ dnd_described "1"; dnd_live "1" ]
@@ -2345,6 +2350,7 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
     ; Ui_components.Prop.z_index 11
     ; Ui_components.Prop.shadow
         "inset 0 1px 0 hsl(var(--border)), inset 0 -1px 0 hsl(var(--border))" ]
+  (Ui_parts.int_prop L.MinWidth ~value:(reactive header_min_width (sig_of inst))
   (row ~style_class:"ls-table-header" ~cross:`center ~height:34
     ~container_relative_frame:`horizontal
     ~background:
@@ -2357,7 +2363,7 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
        ; free_row
        (* Keep actions ahead of the body in focus order. They scroll with
           the header so narrow panes can reach its trailing actions. *)
-       ; action_bar ~header_inset:selection_width inst ])))
+       ; action_bar ~header_inset:selection_width inst ]))))
 
 (* footer add-new-row (cljs: property-objects always; class-objects for
    non-private classes; all-pages/query never) *)
@@ -2717,7 +2723,7 @@ let empty_group_value gv =
   | W.Map _ -> W.get gv "kind" = Some (W.Keyword "empty")
   | _ -> false
 
-let group_title inst s gv =
+let group_title s gv =
   let missing_group () =
     let ident = Option.value s.V.group_by ~default:"" in
     let title =
@@ -2730,16 +2736,19 @@ let group_title inst s gv =
   let gv = if empty_group_value gv then W.Nil else gv in
   match Wr.group_value_uuid gv with
   | Some uuid ->
-      if Hashtbl.mem s.V.blocks uuid || Hashtbl.mem s.V.ref_titles uuid then
-        let title = (V.ops ()).V.o_title_of_uuid inst uuid in
-        if title = "" then missing_group () else title
-      else missing_group ()
+      let title =
+        match Hashtbl.find_opt s.V.blocks uuid with
+        | Some block -> Properties_data.ref_title block
+        | None -> Option.value (Hashtbl.find_opt s.V.ref_titles uuid) ~default:""
+      in
+      if title = "" then missing_group () else title
   | None -> (
       match gv with
       | W.Map _ -> (
           match W.get gv "kind" with
           | Some (W.Keyword "scalar") -> (
               match W.get gv "value" with
+              | Some ((W.Int64 _ | W.Float _) as value) -> Properties_data.value_display value
               | Some value -> Wr.prop_text value
               | None -> missing_group ())
           | _ -> (
@@ -2753,7 +2762,7 @@ let group_title inst s gv =
 
 let table_group_heading inst s gv : t =
  Lui_elements.custom (fun ctx parent ->
-  let title = group_title inst s gv in
+  let title = group_title s gv in
   match Wr.group_value_uuid gv with
   | Some uuid when Hashtbl.mem s.V.blocks uuid || Hashtbl.mem s.V.ref_titles uuid ->
       Lui_elements.mount ctx ?parent (Render_inline.page_link ~tag:false ~label:(Render_inline.Ref_label_plain title)
@@ -2992,7 +3001,7 @@ let ref_grouped_lines inst (s : V.vstate) (gs : Wr.vrow_group list) : t list =
          let key = "g" ^ string_of_int i in
          let header =
            ref_header inst ~key ~first:(i = 0)
-             ~title:(text ~value:(group_title inst s g.Wr.gv) [])
+             ~title:(text ~value:(group_title s g.Wr.gv) [])
          in
          header :: ref_group_body inst key s (fun () -> List.map (block_line inst s) g.Wr.grows))
        gs)
@@ -3001,7 +3010,7 @@ let ref_grouped_list_lines inst (s : V.vstate)
     (gs : Wr.vrow_group_list list) : t list =
   List.concat (List.mapi (fun i g ->
     let key = "g" ^ string_of_int i in
-    let title = group_title inst s g.Wr.glv in
+    let title = group_title s g.Wr.glv in
     let header = ref_header inst ~key ~first:(i = 0)
         ~title:(if empty_group_value g.Wr.glv then
           text ~font_size:"14px" ~foreground:"hsl(var(--muted-foreground))" ~value:title []
@@ -3068,7 +3077,7 @@ let render_list ?list_row_prefix inst s : t =
         (List.mapi
            (fun i g ->
              foldable inst ~key:("g" ^ string_of_int i)
-               ~title:(text ~value:(group_title inst s g.Wr.gv) [])
+               ~title:(text ~value:(group_title s g.Wr.gv) [])
                ~body:
                  (box ~margin_left:(-8)
                     [ list_stream ?list_row_prefix ~paginate:(more && i = last) inst g.Wr.grows ]))
@@ -3194,7 +3203,12 @@ let gallery_card ?rows inst ~width:card_width ~height ~config:(s, (cover, displa
                  (cell_content inst ~row_uuid ~blk c)] ])
     | _ -> None) display in
   let open_button ~height children =
-    Ui_components.button ~variant:`ghost ~text:""
+    let data_attrs =
+      match W.map_get_string blk "logseq.property.asset/type" with
+      | Some "pdf" -> ["data-lp-ref", row_uuid]
+      | _ -> []
+    in
+    Ui_components.button ~data_attrs ~variant:`ghost ~text:""
       ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~main:`start
       ~width ~height ~min_height:0 ~padding:0 ~on_press:open_node children in
   let fields_height = 24 * List.length properties in
