@@ -1961,7 +1961,7 @@ let positioned_icon_target row icons =
         ; P.foreground rest; P.hover_foreground hover ]
         @ if empty then [ P.opacity 0.5; P.hover_opacity 1. ] else []
 
-let closed_value_view ?(register_control = true) ?(icon_size = 18.) ~positioned ~table_view
+let closed_value_view ~panel ?(register_control = true) ?(icon_size = 18.) ~positioned ~table_view
     ~bottom_pill ctx row : t =
  Lui_elements.scoped (fun _ ->
   let value = D.row_value row in
@@ -2087,7 +2087,9 @@ let closed_value_view ?(register_control = true) ?(icon_size = 18.) ~positioned 
   (value_control ctx row ~enabled:register_control ~activate
   (column ~gap:0 ~grow:1.0
      [ Ui_components.with_props
-         ([ Ui_components.Prop.font_weight 400; Ui_components.Prop.line_height "20px" ]
+         ([ Ui_components.Prop.font_weight 400 ]
+          @ (if panel then [ Ui_components.Prop.font_size "1rem"; Ui_components.Prop.line_height "1.5rem" ]
+             else [ Ui_components.Prop.line_height "20px" ])
           @ interaction)
          (Ui_components.button ~text:"" ~variant:`ghost ~label
             ~accessibility_identifier:anchor_id
@@ -2441,7 +2443,7 @@ let rec view ?bind_edit ?panel_active ?(register_control = true) ?(positioned = 
     let cell =
     if ident = "logseq.property/icon" then icon_view ~register_control ctx row'
   else if D.row_many row' && List.mem ty ["date"; "datetime"] then many_dates_view ~register_control ~hover ctx row'
-  else if D.row_closed_values row' <> [] then closed_value_view ~register_control
+  else if D.row_closed_values row' <> [] then closed_value_view ~panel:panel_indent ~register_control
     ~icon_size:positioned_icon_size ~positioned ~table_view ~bottom_pill ctx row'
   else if D.row_many row' && List.mem ty ["default";"url"] then
     if table_view then table_many_text_values_view ~compact ctx row
