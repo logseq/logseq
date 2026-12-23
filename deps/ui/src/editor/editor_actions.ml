@@ -442,36 +442,61 @@ let restore_selection_snapshot (snapshot : S.selection_snapshot) =
       ; action_bar = snapshot.S.snapshot_action_bar
       })
 
-(* A draft can remain open while its origin outline changes. Unlike the
-   presence check used after Quick add moves blocks, draft restoration needs
-   the current visible projection: a child hidden by a collapsed ancestor must
-   not become selected again. *)
+let projected_rows ~scope =
+  let scope = S.selection_owner_scope scope in
+  let main_scope = match Runtime.route () with Model.Block_zoom uuid -> "zoom-" ^ uuid | _ -> "main" in
+  if scope <> main_scope then None else
+  let model = Runtime.model () in
+  let rows = match Outline_viewport_state.current_rows model with
+    | Some rows -> rows
+    | None ->
+        let pages = match model.Model.route_page with Some page -> [page] | None -> model.journals in
+        let sections = List.mapi (fun index page ->
+          {Outliner_projection.section_key = string_of_int index; repository = model.repo;
+            scope; page; is_last = false}) pages in
+        let projection = Outliner_projection.create ~children_of:S.children_of
+            ~expanded:(fun ~scope block -> not (S.effective_collapsed ~scope block)) sections in
+        Outliner_projection.rows projection in
+  Some rows
+
 let visible_selection_snapshot (snapshot : S.selection_snapshot) =
-  let visible =
-    List.fold_left
-      (fun visible (block : Model.block) ->
-        match block.Model.block_uuid with
-        | Some uuid -> S.String_set.add uuid visible
-        | None -> visible)
-      S.String_set.empty
-      (S.flat_visible ~scope:snapshot.S.snapshot_scope ())
+  let scope = snapshot.snapshot_scope in
+  let module Set = S.String_set in
+  (* The range anchor can be a visible row toggled out of the selection.
+     If it disappeared, start at the first surviving row in outline order. *)
+  let keep (acc : S.selection_snapshot) = function
+    | None -> acc
+    | Some uuid as row ->
+        let selected = Set.mem uuid snapshot.snapshot_selected in
+        if not selected && row <> snapshot.snapshot_anchor then acc
+        else
+          let anchor =
+            if row = snapshot.snapshot_anchor
+               || (acc.snapshot_anchor = None && snapshot.snapshot_anchor <> None)
+            then row else acc.snapshot_anchor
+          in
+          {acc with snapshot_anchor = anchor;
+            snapshot_selected = if selected then Set.add uuid acc.snapshot_selected
+                                else acc.snapshot_selected}
   in
-  let selected =
-    S.String_set.filter
-      (fun uuid -> S.String_set.mem uuid visible)
-      snapshot.S.snapshot_selected
+  let empty = {snapshot with snapshot_selected = Set.empty;
+    snapshot_anchor = None; snapshot_footer = None} in
+  let current =
+    match projected_rows ~scope with
+    | Some rows ->
+        List.fold_left (fun acc -> function
+          | Outliner_projection.Block row -> keep acc row.block.block_uuid
+          | Header section -> keep acc section.page.page_uuid
+          | Footer section when section.page.page_uuid = snapshot.snapshot_footer ->
+              {acc with S.snapshot_footer = snapshot.snapshot_footer}
+          | Footer _ -> acc) empty rows
+    | None when Option.is_some (S.outliner_blocks_in_scope scope) ->
+        List.fold_left (fun acc block -> keep acc block.Model.block_uuid)
+          {empty with snapshot_footer = snapshot.snapshot_footer} (S.flat_visible ~scope ())
+    | None -> empty
   in
-  if (not (S.String_set.is_empty snapshot.S.snapshot_selected))
-     && S.String_set.is_empty selected
-  then None
-  else
-    let snapshot_anchor =
-      match snapshot.S.snapshot_anchor with
-      | Some uuid when not (S.String_set.mem uuid selected) ->
-          S.String_set.choose_opt selected
-      | anchor -> anchor
-    in
-    Some { snapshot with S.snapshot_selected = selected; snapshot_anchor }
+  if Set.is_empty current.snapshot_selected && current.snapshot_footer = None then None
+  else Some current
 
 (* Explicit drafts are inline editing sessions rather than dialog layers,
    but they use the same logical selection snapshot. Restoration waits one
@@ -1266,7 +1291,7 @@ let enter_draft ~uuid ~scope ~buffer ~(owner : S.draft_owner) =
             ~selection_return ~uuid ~scope ~buffer ~base:buffer () in
         S.set (fun st -> {st with S.editing = Some editing;
           selection_scope = scope; selected = S.String_set.empty;
-          anchor = None; action_bar = false});
+          selected_footer = None; anchor = None; action_bar = false});
         arm_focus (make_focus_request ~owner:(scope, editing.S.epoch) uuid caret)
       end;
       Js.Promise.resolve ()
@@ -1395,23 +1420,6 @@ let within_focused_root ~outdent uuid =
              | Some (Some parent, _) -> parent.Model.block_uuid <> Some root
              | _ -> true)
   | _ -> true
-
-let projected_rows ~scope =
-  let scope = S.selection_owner_scope scope in
-  let main_scope = match Runtime.route () with Model.Block_zoom uuid -> "zoom-" ^ uuid | _ -> "main" in
-  if scope <> main_scope then None else
-  let model = Runtime.model () in
-  let rows = match Outline_viewport_state.current_rows model with
-    | Some rows -> rows
-    | None ->
-        let pages = match model.Model.route_page with Some page -> [page] | None -> model.journals in
-        let sections = List.mapi (fun index page ->
-          {Outliner_projection.section_key = string_of_int index; repository = model.repo;
-            scope; page; is_last = false}) pages in
-        let projection = Outliner_projection.create ~children_of:S.children_of
-            ~expanded:(fun ~scope block -> not (S.effective_collapsed ~scope block)) sections in
-        Outliner_projection.rows projection in
-  Some rows
 
 let outline_rows ~scope =
   Option.map (List.filter_map (function Outliner_projection.Block row -> Some row | _ -> None))
