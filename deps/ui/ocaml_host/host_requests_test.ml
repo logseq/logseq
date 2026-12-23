@@ -11185,6 +11185,7 @@ let () = with_test_entry (fun () ->
   Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
     Js.Promise.resolve (match name,args with
       | "thread-api/get-all-properties",_ -> Wire.List properties
+      | "thread-api/pull",[_;_;Wire.List [Wire.Keyword "block/uuid";Wire.Uuid "row-a"]] -> block "row-a"
       | "thread-api/entity",[_;Wire.List [Wire.Keyword "block/uuid";Wire.Uuid uuid]]
         when List.mem uuid rows -> block uuid
       | "thread-api/entity",[_;Wire.List [Wire.Keyword "db/ident";Wire.Keyword ident]] ->
@@ -11450,6 +11451,20 @@ let () = with_test_entry (fun () ->
           expect "Unset property writes only to rows storing the property"
             (!removals=[([Wire.Uuid "row-a"],"test/property-1")]);
           expect "A successful bulk unset closes its picker" (not (Properties_dialog.is_open ()));
+          List.iter (fun (ident,title,icon,expected) ->
+            let choice = map ["db/id",Wire.Int 202;"block/title",Wire.String title;
+              "logseq.property/icon",map ["id",Wire.String icon]] in
+            let prop = map ["db/ident",Wire.Keyword ident;"logseq.property/type",Wire.Keyword "default";
+              "property/closed-values",Wire.Array [choice]] in
+            Properties_dialog.open_dialog ~anchor:(20.,20.) ~phase:(Properties_dialog.Value_edit prop)
+              {uuid="row-a";uuids=["row-a"];db_id=Some 123;is_tag=false;title=""};
+            refresh ();Host.drain ();refresh ();
+            expect (title^" shortcut choice is missing its icon")
+              (List.exists (fun row -> List.exists (fun id -> Lui_query.is_desc store id row
+                && Lui_store.string_prop store id "name"=Some expected) (ids ())) (row_ids ()));
+            key W.Input.Escape W.Input.mods_none)
+            ["logseq.property/priority","High","priorityLvlHigh","app:priority-lvl-high";
+             "logseq.property/status","Doing","InProgress50","app:in-progress50"];
           click trigger;
           apply (A.handle surface (W.Input.Text_input "Fresh type fixture"));
           key W.Input.Return W.Input.mods_none;
