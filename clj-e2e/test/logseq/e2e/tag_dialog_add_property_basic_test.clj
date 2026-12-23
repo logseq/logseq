@@ -499,11 +499,12 @@
   settled in. The floor holds it to no less than from its trigger (stamped in
   the page, `record-eases-js`) to the last painted frame it was still under
   way in: it was still easing then, so it took longer than that, whatever
-  frames a busy machine paints. Its steps and its floor show only in frames
-  painted as it eases: fewer than 3 fail, or, under load
-  (LOGSEQ_E2E_UNDER_LOAD=1), are logged and counted as skips; but for its
-  floor only where those frames leave it open, and an ease over within
-  100ms of its trigger (the first frame it was over by) fails all the same."
+  frames a busy machine paints. Its steps show only in frames painted as it
+  eases: fewer than 3 fail, or, under load (LOGSEQ_E2E_UNDER_LOAD=1), are a
+  logged, counted skip. Its floor is read from its own bounds, whatever the
+  frames: under way 100ms or more after its trigger passes; over by (the
+  first frame it was over in) within 100ms fails, under load too; between
+  them it is open: a fail, or under load a logged, counted skip."
   [what instant? fs]
   (let [fs (vec fs)
         scrolls (mapv #(get % "scroll") fs)
@@ -545,10 +546,12 @@
               (is (>= steps 2) (str what ": the body eases there over frames, " (pr-str (distinct scrolls)) ", " timing))))
           (is (<= at-most 330) (str what ": in about 150-200ms, not more, took "
                                     (Math/round (double at-most)) "ms from the frame it first moved in, " timing))
-          ;; Under load, too few frames may leave 100ms between the last it
-          ;; was under way in and the first it was over by: unchecked then.
-          ;; Over within 100ms, it was too short however few frames show it.
-          (if (and under-load? (< painted 3)
+          ;; The floor is read from its own bounds, whatever frames show
+          ;; its steps: under way 100ms or more after it was triggered, it
+          ;; passes; over by within 100ms, it was too short, and fails,
+          ;; under load too; between them, the frames leave it open: under
+          ;; load (LOGSEQ_E2E_UNDER_LOAD=1) unchecked, counted, else a fail.
+          (if (and under-load? started
                    (not (and at-least (>= at-least 100)))
                    (not (and at-most-eased (< at-most-eased 100))))
             (do (swap! *ease-skips update :floor inc)
