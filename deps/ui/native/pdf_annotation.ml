@@ -98,6 +98,12 @@ let preview_size (b : Model.block) width =
       pixels w, pixels h
   | _ -> width, None
 
+let open_annotation b (detail : Lui_protocol.pointer_detail) =
+  if detail.button = 0 then
+    let new_window = detail.modifiers land 1 <> 0
+      || (Ui_services.env_is_mac () && detail.modifiers land 4 <> 0) in
+    Pdf_assets.open_annotation ~new_window b
+
 let area_display (b : Model.block) context : Lui_elements.t =
   let open Lui_elements in
   let st = hl_img_sig b context in
@@ -120,7 +126,7 @@ let area_display (b : Model.block) context : Lui_elements.t =
             ~on_pointer_enter:(fun () -> Runtime.signal_set hovered true)
             ~on_pointer_leave:(fun () -> Runtime.signal_set hovered false)
             [ box ~key:"hl-asset" ~style_class:"asset-container"
-                ~on_pointer_down:(fun _ -> Pdf_assets.open_block_ref b)
+                ~on_pointer_down:(open_annotation b)
                 [ (Lui_elements.custom (fun context parent ->
                     let node =
                       Lui_elements.mount context ?parent (image ~key:"hl-img" ~url:r.src ?width ?height
@@ -168,6 +174,6 @@ let prefix_el (b : Model.block) : Lui_elements.t =
           | _ -> "📌"
         in
         marker ^ " " ^ page) (Signal.value revision))
-      ~on_pointer_down:(fun _ -> Pdf_assets.open_block_ref b) []
+      ~on_pointer_down:(open_annotation b) []
   in
   Lui_elements.mount context ?parent link)

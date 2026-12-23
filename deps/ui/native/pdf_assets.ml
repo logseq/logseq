@@ -151,15 +151,25 @@ let open_inline_pdf ~src =
       Option.iter show_pdf path
   | `Unsupported -> ()
 
-let open_pdf_file_in_new_window_hook = ref None
+let request_popout ~uuid ?dbid ?page ?highlight ?external_url ?path () =
+  let module J = Js.Json in
+  let hash = Platform.location_hash () in
+  let hash = if String.starts_with ~prefix:"#/" hash then hash else "#/" in
+  let hash = if Option.is_some (Str_util.index_of hash "graph-id=") then hash else Runtime.nav_hash hash in
+  let optional name = function
+    | Some value when value <> "" -> [name, J.string value]
+    | _ -> [] in
+  let number name = function
+    | Some n when n > 0 -> [name, J.string (string_of_int n)]
+    | _ -> [] in
+  let fields =
+    ["uuid", J.string uuid; "hash", J.string hash]
+    @ number "dbid" dbid @ number "page" page @ optional "highlight" highlight
+    @ optional "external_url" external_url @ optional "path" path in
+  Platform.request_host "pdf-popout" (J.stringify (J.object_list fields))
 
-let set_open_pdf_file_in_new_window_hook hook =
-  open_pdf_file_in_new_window_hook := Some hook
-
-let open_pdf_file_in_new_window ~uuid ~ext ~(b : Model.block) : unit =
-  match !open_pdf_file_in_new_window_hook with
-  | Some hook -> hook ~uuid ~ext ~b
-  | None -> open_pdf_file ~uuid ~ext ~b
+let open_pdf_file_in_new_window ~uuid ~ext:_ ~(b : Model.block) =
+  request_popout ~uuid ?dbid:b.block_db_id ?external_url:b.block_asset_url ()
 
 (* ---------- hl <-> wire ---------- *)
 
@@ -604,7 +614,7 @@ let goto_annotations_page ?id (asset : Model.pdf_asset) =
 
 (* cljs db-based-open-block-ref! — annotation-block click opens its pdf
    and arms :pdf/ref-highlight for the next viewer boot *)
-let open_block_ref (b : Model.block) =
+let open_annotation ~new_window (b : Model.block) =
   match b.Model.block_asset_ref, b.block_hl with
   | Some asset_dbid, Some hl ->
       let repo = repo () in
@@ -614,13 +624,21 @@ let open_block_ref (b : Model.block) =
          | Some uuid when Runtime.repo () = repo ->
              let external_url = W.map_get_string aw "logseq.property.asset/external-url" in
              let path = asset_path ~repo ~uuid ~ext:"pdf" ~external_url in
-             if Sys.file_exists path then
-               Pdf_state.open_highlight
-                 (inflate ~uuid:(Some uuid) ~db_id:(Some asset_dbid)
-                    ~external_url ~path) hl;
+             if Sys.file_exists path then begin
+               if new_window then
+                 request_popout ~uuid ~dbid:asset_dbid ?external_url
+                   ~page:hl.hl_page ?highlight:hl.hl_id ()
+               else
+                 Pdf_state.open_highlight
+                   (inflate ~uuid:(Some uuid) ~db_id:(Some asset_dbid)
+                      ~external_url ~path) hl
+             end;
              Js.Promise.resolve ()
          | _ -> Js.Promise.resolve ())
   | _ -> ()
+
+let open_block_ref = open_annotation ~new_window:false
+let open_block_ref_in_new_window = Some (open_annotation ~new_window:true)
 
 (* cljs goto the hl-image asset block (asset-action-bar ref button) *)
 let goto_asset_block uuid =

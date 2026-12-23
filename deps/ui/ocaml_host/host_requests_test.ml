@@ -1340,6 +1340,60 @@ let () =
      && preview 64. 32. (Some 200) = (Some 200, Some 100)
      && preview 0. 50. None = (None, None))
 
+let check_pdf_annotation_click () =
+  let open Model in
+  let hl_bounding = { hl_x1 = 10.; hl_y1 = 20.; hl_x2 = 40.; hl_y2 = 35.; hl_w = 600.; hl_h = 800. } in
+  let hl = { hl_bounding; hl_id = Some "second"; hl_page = 7; hl_rects = [];
+             hl_text = "target"; hl_image = None; hl_color = None } in
+  let block = { (empty_block ~uuid:"note" ~title:"target" ~is_page:false) with
+                block_hl = Some hl; block_hl_page = Some 7; block_asset_ref = Some 42 } in
+  let store = Lui_store.create () in
+  let backend = { backend_profile = profile MacOS GenericHost;
+                  apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let app = Lui_app.create_with_extensions backend (Lui_extension.registry ()) ()
+      (fun () () -> ()) (fun _ _ _ -> Pdf_annotation.prefix_el block) in
+  let worker = !Runtime.worker and request = !Platform.host_request
+  and read_model = !Runtime.read_model
+  and current = !Pdf_state.current and highlight = !Pdf_state.ref_hl in
+  let requests = ref [] and url = "file://" ^ Unix.realpath Sys.executable_name in
+  Fun.protect ~finally:(fun () ->
+    Runtime.read_model := read_model;
+    Runtime.worker := worker; Platform.host_request := request;
+    Pdf_state.current := current; Pdf_state.ref_hl := highlight;
+    ignore (Lui_app.dispose app)) (fun () ->
+    Runtime.read_model := (fun () -> { initial with repo = Some "pdf-test" });
+    Runtime.worker := Some {
+      Worker_client.invoke_fn = (fun _ _ -> Js.Promise.resolve
+        (Wire.Map [Wire.kw "block/uuid", Wire.Uuid "document";
+                   Wire.kw "logseq.property.asset/external-url", Wire.String url]));
+      on_message = (fun _ _ -> ()); dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+    Platform.host_request := (fun r -> requests := r :: !requests);
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    let id = List.find (fun id -> Lui_store.kind store id = "text") (Lui_store.preorder store) in
+    let click modifiers =
+      let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
+      check "Annotation accepts a pointer down" (Lui_app.dispatch_event app (PointerDown (id, detail)));
+      ignore (Lui_app.flush app);
+      Host.drain () in
+    click 1;
+    check "Ctrl-click opens a separate PDF at the exact annotation without changing the source viewer"
+      (!Pdf_state.current = current && !Pdf_state.ref_hl = highlight &&
+       match !requests with
+       | [r] -> (match String.split_on_char '\n' r with
+          | ["pdf-popout"; payload] ->
+            let open Yojson.Safe.Util in
+            let json = Yojson.Safe.from_string payload in
+            List.for_all (fun (key, value) -> member key json = `String value)
+              ["uuid", "document"; "dbid", "42"; "external_url", url; "page", "7"; "highlight", "second"]
+          | _ -> false)
+       | _ -> false);
+    requests := [];
+    click 0;
+    check "A plain annotation click stays in the current viewer"
+      (!requests = [] && !Pdf_state.ref_hl = Some hl);
+    print_endline "native PDF annotation window targeting: OK")
+
 let () =
   let open Pdf in
   let asset = Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf" in
@@ -4005,6 +4059,7 @@ let () = with_test_entry (fun () ->
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  check_pdf_annotation_click ();
   let wrapped =
     Edit_model.set_lines (Edit_model.create "abcdefghijkl") [0, 4; 4, 8; 8, 12]
   in
