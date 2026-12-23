@@ -191,6 +191,77 @@ module Pointer = struct
     session.release_click <- None;
     session.dragged <- false
 
+  (* A completed drag still produces the browser click belonging to its
+     release. LUI turns that click into a typed press asynchronously, by
+     which time the drop may already have remounted the pressed header, so
+     a press-time state check alone is too late. Suppress only the click at
+     the release position, in capture phase before it can become a press.
+     Escape can end a drag before the primary pointer is released, so the
+     release position may have to be observed first. A fresh pointer or
+     keyboard activation ends the old gesture before that activation is
+     dispatched. *)
+  let suppress_release_click session release =
+    let dom = (Ui_services.get ()).dom in
+    let capture name = dom.subscribe_document_event ~capture:true name in
+    let serial = session.serial in
+    let listeners = ref [] in
+    let active = ref true in
+    let cleanup () =
+      if !active then begin
+        active := false;
+        List.iter (fun remove -> remove ()) !listeners;
+        listeners := [];
+        session.release_click <- None
+      end
+    in
+    let clear _ = reset session in
+    let position = ref release in
+    let finish () =
+      ignore
+        (Ui_services.timers_timeout
+           (fun () ->
+             if session.serial = serial then begin
+               cleanup ();
+               session.dragged <- false
+             end)
+           0)
+    in
+    let on_click (click : Ui_services.ev) =
+      match !position with
+      | Some (x, y)
+        when abs_float (click.x -. x) <= 1. && abs_float (click.y -. y) <= 1. ->
+          cleanup ();
+          click.prevent_default ();
+          click.stop_immediate ()
+      | Some _ | None ->
+          (* A mismatched click cannot be the release click. It is already a
+             fresh activation, so clear the old gesture before the click can
+             become a typed press. *)
+          clear click
+    in
+    listeners :=
+      [ capture "pointerdown" clear
+      ; dom.subscribe_window_event "pointercancel" clear
+      ; dom.subscribe_window_event "blur" clear
+      ; capture "keydown" (fun ev ->
+          match ev.key with
+          | Some ("Enter" | " ") -> clear ev
+          | _ -> ())
+      ; capture "click" on_click
+      ];
+    (match release with
+     | Some _ -> ()
+     | None ->
+         listeners :=
+           dom.subscribe_window_event "pointerup" (fun ev ->
+             if ev.button = 0 && !position = None then begin
+               position := Some (ev.x, ev.y);
+               finish ()
+             end)
+           :: !listeners);
+    session.release_click <- Some cleanup;
+    finish
+
   (* [~ghost:false] skips the floating label, for surfaces that move the
      dragged item itself. *)
   let start ?(ghost = true) session ~distance ~x ~y ~label ~move ~drop ~on_cancel =
@@ -201,11 +272,6 @@ module Pointer = struct
     let last_event = ref None in
     let listeners = ref [] in
     let frame = ref None in
-    let release_listener = ref None in
-    let cancel_release_listener () =
-      Option.iter (fun remove -> remove ()) !release_listener;
-      release_listener := None
-    in
     let clear_after_click () =
       ignore
         (Ui_services.timers_timeout
@@ -220,61 +286,14 @@ module Pointer = struct
       session.cancel <- (fun () -> ());
       List.iter (fun remove -> remove ()) !listeners;
       listeners := [];
-      cancel_release_listener ();
       if session.dragged then Preview.hide ()
-    in
-    (* A completed drag still produces the browser click belonging to its
-       release. LUI turns that click into a typed press asynchronously, by
-       which time the drop may already have remounted the pressed header, so
-       a press-time state check alone is too late. Suppress only the one
-       click at the release position, in capture phase before it can become
-       a press. A mismatched first click means the release produced no click
-       (for example a later keyboard activation); leave that click intact. *)
-    let suppress_release_click (release : Ui_services.ev) =
-      let remove_listener = ref None in
-      let active = ref true in
-      let cleanup () =
-        if !active then begin
-          active := false;
-          Option.iter (fun remove -> remove ()) !remove_listener;
-          remove_listener := None;
-          session.release_click <- None
-        end
-      in
-      let on_click (click : Ui_services.ev) =
-        let release_click =
-          abs_float (click.x -. release.x) <= 1.
-          && abs_float (click.y -. release.y) <= 1.
-        in
-        cleanup ();
-        if release_click then begin
-          click.prevent_default ();
-          click.stop_immediate ()
-        end
-      in
-      remove_listener :=
-        Some ((Ui_services.get ()).dom.subscribe_document_event ~capture:true "click" on_click);
-      session.release_click <- Some cleanup;
-      (* Native hosts can omit the release click when the pointer is over a
-         different node. The document listener only needs to live through the
-         release click's synchronous/one-turn dispatch window. [dragged] has
-         its own release-turn lifetime so a typed press queued behind the
-         release remains suppressed without becoming a stale click token. *)
-      Ui_services.timers_later ~ms:0 cleanup
     in
     let abort ?(wait_for_release = false) () =
       stop ();
       session.dragged <- true;
       if wait_for_release then begin
-        let on_release (event : Ui_services.ev) =
-          if event.Ui_services.button = 0 then begin
-            cancel_release_listener ();
-            suppress_release_click event;
-            clear_after_click ()
-          end
-        in
-        release_listener := Some (subscribe "pointerup" on_release);
-        session.cancel <- cancel_release_listener
+        let (_ : unit -> unit) = suppress_release_click session None in
+        session.cancel <- (fun () -> reset session)
       end
       else clear_after_click ();
       on_cancel ()
@@ -291,7 +310,7 @@ module Pointer = struct
     in
     let on_move (event : Ui_services.ev) =
       if session.dragged then begin
-        if event.buttons land 1 = 0 then abort ~wait_for_release:true ()
+        if event.buttons land 1 = 0 then abort ()
         else begin
           last_event := Some event;
           if !frame = None then frame := Some (Ui_services.timers_timeout next_frame 16)
@@ -308,9 +327,11 @@ module Pointer = struct
         let was_dragged = session.dragged in
         stop ();
         if was_dragged then begin
-          suppress_release_click event;
+          let finish_release =
+            suppress_release_click session (Some (event.x, event.y))
+          in
           drop event;
-          clear_after_click ()
+          finish_release ()
         end
       end
     in
