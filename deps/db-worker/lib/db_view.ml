@@ -2251,23 +2251,7 @@ let feature_filters (filters : view_filters) (input : string) : bool =
 (* view/with-descendant-eids — each eid plus every :block/parent
    descendant; recycled/hidden parents must also drop nested pages *)
 let with_descendant_eids db (eids : entity_id list) : entity_id list =
-  let seen = Hashtbl.create 61 in
-  let rec loop queue =
-    match queue with
-    | [] -> ()
-    | id :: rest ->
-        if Hashtbl.mem seen id then loop rest
-        else begin
-          Hashtbl.replace seen id ();
-          let children =
-            List.map
-              (fun (d : datom) -> d.e)
-              (List.of_seq (datoms db Avet ~a:"block/parent" ~v:(Ref id) ()))
-          in
-          loop (children @ rest)
-        end
-  in
-  loop eids;
+  let seen = Option.get (Db_class.descendant_set db ~budget:max_int eids) in
   Hashtbl.fold (fun k () acc -> k :: acc) seen []
 
 (* cljs caches get-exclude-page-ids per immutable db value in a WeakMap

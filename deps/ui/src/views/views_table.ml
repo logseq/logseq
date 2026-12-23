@@ -869,7 +869,7 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
       | _ -> reactive content_of item in
   let content = match shown with
     | None -> content
-    | Some visible -> reactive (fun show -> if show then content else Logseq_el.nothing) visible in
+    | Some visible -> if_ ~test:visible content in
   (* The row supplies a 32-point content band to both pinned and free
      cells. Standalone cells need their own height and selection scope. *)
   let size, height, attrs = match in_row with

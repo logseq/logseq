@@ -825,14 +825,19 @@ let navigate ?boot_config ?sidebar_page requested =
     let* page = hydrate_page ~current ~source_repo ~publish_collapsed
         ~initial_viewport summary in
     if not (current ()) then Js.Promise.resolve () else
+    let counts, footer_visible =
+      if initial_viewport then
+        let rows, footer_visible = Outliner_projection.initial_page_window
+            ~height:(Ui_services.dom_viewport_height ()) page in
+        Views_db.Journal_refs.prime_page source_repo rows, footer_visible
+      else Js.Promise.resolve (), false in
     let views = match views with
       | Some views -> views
       | None ->
           (* The footer mounts its own reference view when scrolled into view. *)
-          let _, footer_visible = Outliner_projection.initial_page_window
-              ~height:(Ui_services.dom_viewport_height ()) page in
           let pages = if footer_visible then [page] else [] in
           !prepare_views ~current route pages in
+    let* () = counts in
     let* publish_properties = properties in
     let* publish_views = views in
     commit route (Some (Action.Page_loaded page)) (fun () ->

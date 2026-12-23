@@ -708,6 +708,7 @@
 
  :export.backup/automatic-error "Automatic database backup failed. Check the graph folder and available disk space."
  :export.backup/automatic-native-desc "While this graph is open, a database backup is saved every hour in its backup folder. The latest 12 automatic backups are kept. Assets are excluded."
+ :export.backup/automatic-native-off "Automatic backups are off. Turn them on in Settings → Advanced."
  :export.backup/backup-now "Backup now"
  :export.backup/cancel "Cancel backup"
  :export.backup/enabled-desc "Hourly backups are enabled for this graph, {1}."
@@ -721,6 +722,7 @@
  :export.backup/unsupported-native-desc "Scheduled backup folders are not available in the native app. Use an export action above to save a backup file."
  :export.backup/zip-desc "Full backup with attachments"
 
+ :file/chooser-schema-missing "Can't open the file chooser. Install the GTK 3 settings schemas and restart Logseq."
  :file/config-duplicate-keys "The file '{1}' has duplicate keys. The key '{2}' is assigned multiple times."
  :file/config-invalid "The file 'logseq/config.edn' is invalid. Please reload the app to in order to see the error and fix it."
  :file/format-not-supported "Format .{1} is not supported."
@@ -1907,6 +1909,8 @@
  :settings.advanced/auto-chmod "Automatically change file permissions"
  :settings.advanced/auto-chmod-desc "Disable to allow editing by multiple users with permissions granted by group membership."
  :settings.advanced/auto-updater "Auto updater"
+ :settings.advanced/automatic-backups "Automatic backups"
+ :settings.advanced/automatic-backups-desc "Back up each open graph’s database every hour. Keep the latest 12 backups per graph. Assets are excluded."
  :settings.advanced/developer-mode "Developer mode"
  :settings.advanced/developer-mode-desc "Show tools for testing and debugging integrations."
  :settings.advanced/network-proxy "Network proxy"
@@ -1928,6 +1932,7 @@
  :settings.editor/preferred-pasting-file-hint "When enabled, pasting an image from the internet will download and insert the image. When disabled, it will paste the link to the image."
  :settings.editor/show-brackets "Show brackets"
  :settings.editor/show-full-blocks "Show all lines of a block reference"
+ :settings.editor/show-task-history "Show task history"
  :settings.editor/spell-checker "Spell checker"
  :settings.editor/wide-mode "Wide mode"
 

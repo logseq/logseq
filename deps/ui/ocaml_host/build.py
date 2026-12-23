@@ -229,6 +229,16 @@ def bundle_little_cms(libraries, resources, env):
     shutil.copy2(license_file, licenses / "LICENSE")
 
 
+def bundle_linux_file_chooser(resources):
+    schemas = resources / "glib-2.0/schemas"
+    schemas.mkdir(parents=True)
+    shutil.copy2("/usr/share/glib-2.0/schemas/org.gtk.Settings.FileChooser.gschema.xml", schemas)
+    run("glib-compile-schemas", "--strict", schemas)
+    licenses = resources / "licenses/gtk3"
+    licenses.mkdir(parents=True)
+    shutil.copy2("/usr/share/doc/libgtk-3-common/copyright", licenses / "LICENSE")
+
+
 def bundle_linux_decor(libraries, resources, env):
     sdl = libraries / "libSDL3.so.0"
     if b"libdecor-0.so.0" not in sdl.read_bytes():
@@ -469,6 +479,7 @@ def build(output, lui_source=None, build_root=None, identity=None):
                 ["pkg-config", "--variable=libdir", "sdl3"], text=True, env=build_environment).strip())
             shutil.copy2(sdl / "libSDL3.so.0", staged / "lib/libSDL3.so.0")
             bundle_linux_decor(staged / "lib", resources, build_environment)
+            bundle_linux_file_chooser(resources)
             host.chmod(host.stat().st_mode | 0o200)
             run("patchelf", "--set-rpath", "$ORIGIN/../lib", host, env=build_environment)
             shutil.copy2(HERE / "README-linux.md", staged / "README.md")

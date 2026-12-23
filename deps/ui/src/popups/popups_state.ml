@@ -490,9 +490,15 @@ let highlight_cm t highlighted =
 let close_pv t = set_pv t None
 
 (* The same Escape that leaves a preview block editor must not also
-   dismiss the hover card. Consume the marker from the popover's Escape
-   handler / on_dismiss on that key, then the next Escape can close it. *)
+   dismiss the hover card. A cancellation that finishes during that key's
+   dispatch needs this marker when popup handling follows the editor. When
+   popup handling runs first, the still-active editor consumes that key and
+   explicitly suppresses the marker for the exit it is about to start. *)
 let preview_edit_exited = ref false
+let preview_edit_exit_suppressed = ref None
+
+let suppress_preview_edit_exit uuid =
+  preview_edit_exit_suppressed := Some uuid
 
 let consume_preview_edit_exit () =
   let pending = !preview_edit_exited in
@@ -500,12 +506,21 @@ let consume_preview_edit_exit () =
   pending
 
 let () = Editor_state.on_edit_exit (fun uuid ->
+    let suppressed =
+      match !preview_edit_exit_suppressed with
+      | Some suppressed_uuid when suppressed_uuid = uuid ->
+          preview_edit_exit_suppressed := None;
+          true
+      | _ -> false
+    in
     match !active with
     | Some t ->
         let keep_preview =
           Editor_state.find_in (Editor_state.blocks_in_scope "preview") uuid <> None
         in
-        if keep_preview then preview_edit_exited := true;
+        if keep_preview && not suppressed
+           && Editor_actions.escape_edit_exit_in_progress () then
+          preview_edit_exited := true;
         update t (fun v ->
           { v with ac = None; pv = if keep_preview then v.pv else None });
         Outliner_ops.resume_pending_save ()

@@ -4,6 +4,7 @@ module Journal_refs :
   sig
     type entry = Block_count of int | Empty_catalog_and_no_refs
     val current : (string * int * (string, entry) Hashtbl.t) option ref
+    val prime_page : string -> Model.block list -> unit Js.Promise.t
     val table : string -> (string, entry) Hashtbl.t option
     val find : ('a, 'b) Hashtbl.t option -> 'a -> 'b option
     val remember : ('a, entry) Hashtbl.t option -> 'a -> entry -> unit

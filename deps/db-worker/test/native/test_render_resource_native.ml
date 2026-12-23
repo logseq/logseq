@@ -3497,6 +3497,28 @@ let test_query_resource_preserves_scalar_tuples () =
     (datalog_query_watch_keys resource_key)
     expected (call_resource db resource_key)
 
+let test_query_view_for_named_rows () =
+  let conn, _ = render_resource_fixture () in
+  let spec =
+    wire_of_edn
+      {|{:kind :datalog
+         :query [:find ?title ?day :keys title day
+                 :where [?page :block/journal-day ?day]
+                        [?page :block/title ?title]]
+         :view-edn "(fn [rows]
+                      [:ol (for [{:keys [title day]} (sort-by :day rows)
+                                 :let [label (str title)]
+                                 :when (> day 20200101)]
+                             [:li label day])])"}|}
+  in
+  let result = call_resource (db_of conn) (wkey [ kw "query"; spec ]) in
+  check "for binds named columns without changing the loaded tuples"
+    (match Wire.get "rows" result.value, Wire.get "view" result.value with
+     | Some (Wire.Array rows), Some view ->
+         List.exists (wire_eq (wire_of_edn {|["Jan 2nd, 2020" 20200102]|})) rows
+         && wire_eq view (wire_of_edn {|[:ol [[:li "Jan 2nd, 2020" 20200102]]]|})
+     | _ -> false)
+
 let test_query_view_uses_normalized_rows () =
   let conn, u = render_resource_fixture () in
   let db = db_of conn in
@@ -4026,6 +4048,8 @@ let cases : unit Alcotest.test_case list =
       test_query_resource_injects_builtin_rules
   ; Alcotest.test_case "query-resource-preserves-scalar-tuples-test" `Quick
       test_query_resource_preserves_scalar_tuples
+  ; Alcotest.test_case "query-view-for-named-rows" `Quick
+      test_query_view_for_named_rows
   ; Alcotest.test_case "query-view-uses-normalized-rows" `Quick
       test_query_view_uses_normalized_rows
   ; Alcotest.test_case "query-view-skips-empty-results" `Quick

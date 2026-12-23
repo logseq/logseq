@@ -1228,6 +1228,7 @@ let pv_popover (st : S.t) (p : S.pv) : t =
         ~on_dismiss:(fun _ ->
           match Editor_state.editing () with
           | Some e when e.Editor_state.scope = "preview" ->
+              S.suppress_preview_edit_exit e.Editor_state.uuid;
               Editor_actions.exit_edit ~select:false
           | _ ->
               if S.consume_preview_edit_exit () then () else close_pv st)
@@ -1509,7 +1510,8 @@ let handle_keydown (st : S.t) (ev : Ui_services.ev) =
         ev.Ui_services.stop_immediate ()
     | Some "Escape" when (S.get st).S.pv <> None ->
         (match Editor_state.editing () with
-         | Some e when e.Editor_state.scope = "preview" -> ()
+         | Some e when e.Editor_state.scope = "preview" ->
+             S.suppress_preview_edit_exit e.Editor_state.uuid
          | _ ->
              if S.consume_preview_edit_exit () then (
                ev.Ui_services.prevent_default ();

@@ -299,9 +299,11 @@ let section_heading label =
   text ~font_size:"13px" ~line_height:"18px" ~font_weight:500
     ~foreground:muted ~value:(T.t label) []
 
-let description value =
+let description_text =
   text ~font_size:"13px" ~line_height:"18px" ~font_weight:400 ~min_width:0
-    ~white_space:`normal ~foreground:muted ~value []
+    ~white_space:`normal ~foreground:muted
+
+let description value = description_text ~value []
 
 let run_export ctx pending key export () =
   if Signal.get_state pending = None then begin
@@ -445,13 +447,15 @@ let auto_backup ctx =
   if not (Ui_services.files_dir_picker_supported ()) then
     column ~gap:4
       [ section_heading "export.backup/schedule"
-      ; description
-          (if String.starts_with ~prefix:"Logseq Native/" (Ui_services.env_user_agent ()) then
-             T.t "export.backup/automatic-native-desc"
-           else
-             T.t "export.backup/unsupported-desc"
+      ; (if Settings_state.supports_automatic_backups () then begin
+           Settings_state.ensure ctx;
+           description_text ~value:(reactive (fun _ ->
+             if Settings_state.automatic_backups () then T.t "export.backup/automatic-native-desc"
+             else T.t "export.backup/automatic-native-off") (Settings_state.signal ())) []
+         end else
+           description (T.t "export.backup/unsupported-desc"
              |> I18n.replace_all ~pat:"{{" ~rep:""
-             |> I18n.replace_all ~pat:"}}" ~rep:"") ]
+             |> I18n.replace_all ~pat:"}}" ~rep:"")) ]
   else
     let state = folder_st ctx in
     column ~gap:8 ~min_width:0

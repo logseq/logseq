@@ -731,6 +731,39 @@ test('middle-click opens one workspace and closes it from the tab strip', () => 
   checkOpenAndClose(result, 'See Wheel fixture');
 });
 
+test('tabs and the new tab button follow the title on the first frame of sidebar navigation', () => {
+  openWithSidebar();
+  const tab = '.ls-tab-strip [data-workspace-id]';
+  evaluate("location.hash = '#/page/Task'");
+  browser('wait', '--fn', `document.querySelector('${tab}')?.dataset.tooltip === 'Task'`);
+  const first = evaluate(`document.querySelector('${tab}').id`);
+  browser('click', '#ws-new');
+  try {
+    browser('wait', '--fn', `document.querySelectorAll('${tab}').length === 2 &&
+      !document.querySelector('.ls-tab-strip').getAnimations({subtree:true}).length`);
+    browser('click', `#${first}`);
+    const [before, after] = evaluate(`new Promise(resolve => {
+      const geometry = () => {
+        const [a, b, plus] = [...document.querySelectorAll('${tab}, #ws-new')].map(el => el.getBoundingClientRect());
+        return {width: a.width, gaps: [b.left - a.right, plus.left - b.right]};
+      };
+      const initial = geometry();
+      document.querySelector('#all-pages-nav').click();
+      requestAnimationFrame(function check() {
+        if (document.querySelector('${tab}')?.dataset.tooltip === 'Pages') resolve([initial, geometry()]);
+        else requestAnimationFrame(check);
+      });
+    })`);
+    assert.ok(after.width > before.width);
+    assert.deepEqual(after.gaps, before.gaps);
+  } finally {
+    const other = `${tab}:not(#${first})`;
+    if (evaluate(`document.querySelector('${other}') !== null`)) middleClick(other);
+    evaluate("location.hash = '#/journals'");
+    browser('wait', '--fn', "document.querySelector('.journals-nav .item.active') !== null");
+  }
+});
+
 test('workspace tabs follow the grab point through a reversal and drop into the previewed gap', () => {
   open();
   const tab = '.ls-tab-strip [data-workspace-id]';

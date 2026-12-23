@@ -1562,6 +1562,11 @@ let test_blocks_vec_tree_data_preserves_caller_field_policy () =
         ; Keyword "block/parent", Pulled_scalar (Ref 1)
         ; Keyword "block/tx-id", Pulled_scalar (Int64 9L) ] }
   in
+  let check_parent pairs =
+    check "one canonical parent per child"
+      (List.filter (fun (key, _) -> key = Wire.keyword "block/parent") pairs
+       = [Wire.keyword "block/parent", Wire.Map [Wire.keyword "db/id", Wire.Int 1]])
+  in
   let result =
     Outliner_tree.vec_tree_data ~include_root:false ~db:(Datascript.empty_db ()) ~root:None ~root_id:1
       [ child ]
@@ -1569,17 +1574,26 @@ let test_blocks_vec_tree_data_preserves_caller_field_policy () =
   check "blocks->vec-tree-data vector" (List.length result = 1);
   (match result with
    | [ Wire.Map pairs ] ->
+       check_parent pairs;
        check "blocks->vec-tree-data level"
          (Wire.get "block/level" (Wire.Map pairs) = Some (Wire.Int 1));
        check "blocks->vec-tree-data tx-id dropped"
          (Wire.get "block/tx-id" (Wire.Map pairs) = None)
    | _ -> check "blocks->vec-tree-data vector" false);
+  let zoom =
+    Outliner_tree.vec_tree_data ~include_root:true ~db:(Datascript.empty_db ())
+      ~root:(Some child) ~root_id:2 []
+  in
+  check "zoom root retains its original parent"
+    (Wire.get "block/parent" (List.hd zoom)
+     = Wire.get "block/parent" (Ds_wire.transit_of_pulled child));
   let renderer_result =
     Outliner_tree.vec_tree_data ~include_root:false ~db:(Datascript.empty_db ())
       ~keep_block_tx_id:true ~root:None ~root_id:1 [ child ]
   in
   (match renderer_result with
    | [ Wire.Map pairs ] ->
+       check_parent pairs;
        check "blocks->vec-tree-data keep-tx-id"
          (Wire.get "block/tx-id" (Wire.Map pairs) = Some (Wire.Int 9))
    | _ -> check "blocks->vec-tree-data keep-tx-id" false)

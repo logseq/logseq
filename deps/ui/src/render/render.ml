@@ -392,7 +392,7 @@ let code_block_actions ~self ~instance_key ~calc lang =
     ; Ui_components.button ~key:"cp" ~variant:`ghost ~size:`sm
         ~icon:(`app "copy") ~icon_placement:`leading
         ~text:(I18n.t "ui/copy")
-        ~on_press:(fun _ -> Code_mirror.copy_button self)
+        ~on_press:(fun _ -> Code_mirror.copy_button ~instance_key)
         []
     ])
 

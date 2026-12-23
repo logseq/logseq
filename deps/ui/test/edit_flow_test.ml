@@ -1029,6 +1029,20 @@ let test_reference_preview (h : host) =
   check "Preview reference counts include nested blocks and omit zero badges"
     (preview.pc_ref_counts=Some [child,3]
      && !requested_counts = [[Views_wire.key_ref_counts [target;child]]]);
+  let module Counts = Views_db.Journal_refs in
+  let saved_counts = !Counts.current in
+  Counts.current := None;
+  requested_counts := [];
+  let row = { (Test_check.block child "Visible") with block_db_id = Some 42;
+    block_children = [Test_check.block target "Collapsed"] } in
+  let* () = Counts.prime_page h.repo [row; row] in
+  let* () = Counts.prime_page h.repo [row] in
+  check "Page preparation resolves visible reference badges once before mount"
+    (!requested_counts = [[Views_wire.key_ref_counts [child]]] &&
+     match !Counts.current with
+     | Some (repo, _, counts) -> repo = h.repo && Hashtbl.find_opt counts child = Some (Counts.Block_count 3)
+     | None -> false);
+  Counts.current := saved_counts;
   let check_embed size =
     requested_counts := [];
     let nested = List.init (size - 2) (fun index ->

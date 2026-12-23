@@ -253,6 +253,34 @@ let show_brackets_rendering ~registry ~profile =
       S.flush session;
       check_brackets 12 "Show brackets ignores a non-boolean graph setting")
 
+let task_history_visibility ~registry ~profile =
+  let previous = !Runtime.model_source in
+  let repo = "task-history-visibility" in
+  let change : Properties_state.status_change =
+    { id = 1; title = "Doing"; created_at = 1000.; choice = None } in
+  let task = { Properties_state.empty_area_data with task_time = Some (65, [change]) } in
+  let session = S.mount ~registry ~profile
+      ~initial:{ Model.initial with repo = Some repo; graph_config = Wire.Map [] }
+      ~reducer:Update.update
+      ~view:(fun _ model _ ->
+        Runtime.model_source := Some model;
+        Lui_elements.row (Properties_area.task_time_button task)) () in
+  Fun.protect ~finally:(fun () ->
+      ignore (Lui_app.dispose session.S.app);
+      Runtime.model_source := previous)
+    (fun () ->
+       let visible () = List.exists (fun node -> M.string_prop node "text" = Some "1m")
+           (nodes session) in
+       let show enabled =
+         let config = Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool enabled] in
+         ignore (Lui_app.send session.S.app (Action.Graph_config_loaded (repo, config)));
+         S.flush session in
+       check "task history is visible by default" (visible ());
+       show false;
+       check "hiding task history removes the elapsed time from a mounted task" (not (visible ()));
+       show true;
+       check "showing task history restores the existing elapsed time" (visible ()))
+
 let settings_config ~registry ~profile ~finish =
   let previous_settings = !Settings_state.st and previous_model = !Runtime.read_model
   and previous_worker = !Runtime.worker and previous_flush = !Runtime.app_flush
@@ -306,7 +334,7 @@ let settings_config ~registry ~profile ~finish =
          | _ -> ());
         changed);
       if owner<>"appearance" then (Settings_state.set_tab "editor";S.flush session);
-      let switch () =
+      let switch_for label =
         let rec descendant node =
           if node.M.kind="switch" then Some node else
             List.find_map descendant (M.children session.S.tree node.M.id) in
@@ -314,13 +342,25 @@ let settings_config ~registry ~profile ~finish =
           | Some control -> control
           | None -> containing (Hashtbl.find session.S.tree.M.nodes (Option.get node.M.parent)) in
         containing (List.find (fun node -> M.string_prop node "text"
-          =Some (I18n.t "settings.editor/show-brackets")) (nodes session)) in
+          =Some (I18n.t label)) (nodes session)) in
+      let switch () = switch_for "settings.editor/show-brackets" in
+      if owner <> "appearance" then
+        check (owner ^ " shows the task history switch enabled by default")
+          (Hashtbl.find_opt (switch_for "settings.editor/show-task-history").M.props "checked"
+           = Some (P.BoolValue true));
       check (owner ^ " reads persisted config before Settings has loaded")
         (Hashtbl.find_opt (switch ()).M.props "checked"=Some (P.BoolValue false));
       let publish repo cfg =
         Hashtbl.replace files repo cfg;
         ignore (Lui_app.send session.S.app (Action.Graph_config_loaded (repo,cfg)));
         S.flush session in
+      if owner <> "appearance" then begin
+        publish "settings-config-fixture"
+          (Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool false]);
+        check (owner ^ " reflects the graph setting when task history is hidden")
+          (Hashtbl.find_opt (switch_for "settings.editor/show-task-history").M.props "checked"
+           = Some (P.BoolValue false))
+      end;
       publish "settings-config-fixture" (config true);
       check (owner ^ " follows a live graph configuration edit")
         (Hashtbl.find_opt (switch ()).M.props "checked"=Some (P.BoolValue true));
@@ -1354,6 +1394,17 @@ let preview_block_editing ~registry ~profile ~finish =
     | Some attrs -> List.assoc_opt key (P.data_attrs_decode attrs)
     | None -> None
   in
+  let escape_event =
+    { Ui_services.x = 0.; y = 0.; shift = false; meta = false; ctrl = false;
+      alt = false; composing = false; key = Some "Escape"; key_char = None;
+      buttons = 0; button = 0; repeat = false; movement_x = 0.; movement_y = 0.;
+      default_prevented = false; target = None; touches = []; detail = (fun _ -> None);
+      detail_json = (fun _ -> None); clipboard_get = (fun _ -> "");
+      clipboard_snapshot = (fun () -> Ui_services.empty_clipboard_snapshot);
+      clipboard_set = (fun _ _ -> ()); data_transfer_get = (fun _ -> "");
+      files = []; has_files = false; prevent_default = (fun () -> ());
+      stop_propagation = (fun () -> ()); stop_immediate = (fun () -> ()) }
+  in
   Runtime.read_model := (fun () ->
     {Model.initial with repo=Some "preview-edit-fixture"});
   Runtime.current_page := None;
@@ -1410,7 +1461,28 @@ let preview_block_editing ~registry ~profile ~finish =
          Editor_state.notify_edit_exit uuid;
          check "Leaving a preview block editor keeps the hover preview open"
            ((Popups_state.get st).Popups_state.pv<>None);
-         ignore (Popups_state.consume_preview_edit_exit ())
+         check "A non-Escape preview edit exit does not arm the Escape guard"
+           (not (Popups_state.consume_preview_edit_exit ()));
+         let preview_before_close = (Popups_state.get st).Popups_state.pv in
+         Popups_view.handle_keydown st escape_event;
+         check "The next Escape closes the preview after an unguarded edit exit"
+           ((Popups_state.get st).Popups_state.pv=None);
+         Popups_state.set_pv st preview_before_close;
+         Editor_actions.with_escape_edit_exit (fun () ->
+           Editor_state.notify_edit_exit uuid);
+         Popups_view.handle_keydown st escape_event;
+         check "A synchronous Escape edit exit keeps the preview open for that key"
+           ((Popups_state.get st).Popups_state.pv<>None);
+         Popups_view.handle_keydown st escape_event;
+         check "The following Escape closes the preview after the guard is consumed"
+           ((Popups_state.get st).Popups_state.pv=None);
+         Popups_state.set_pv st preview_before_close;
+         Popups_state.suppress_preview_edit_exit uuid;
+         Editor_actions.with_escape_edit_exit (fun () ->
+           Editor_state.notify_edit_exit uuid);
+         Popups_view.handle_keydown st escape_event;
+         check "A popup-first synchronous Escape edit exit leaves no stale guard"
+           ((Popups_state.get st).Popups_state.pv=None)
      | None -> check "Preview popup state is captured" false);
     let host = Web_dom.create_element "div"
     and target = Web_dom.create_element "div" in
@@ -2231,6 +2303,7 @@ let run_views ~registry ~profile ~finish =
   reference_disclosure ~registry ~profile;
   preview_reference_disclosure ~registry ~profile;
   show_brackets_rendering ~registry ~profile;
+  task_history_visibility ~registry ~profile;
   let finish () = preview_block_editing ~registry ~profile ~finish:(fun () ->
     sidebar_history ~registry ~profile ~finish:(fun () ->
     keymap_recording_workflow ~registry ~profile

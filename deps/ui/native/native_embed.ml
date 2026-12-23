@@ -1153,9 +1153,8 @@ let keyboard_event node payload values =
     prevented, take_patches_dbg "keyboard")
 
 let dispose () =
-  (* daemons deliberately outlive the app — they keep the repo admitted
-     and the graph open so the next launch attaches instantly *)
   with_entry_lock (fun () ->
+    Daemon_client.dispose ();
     Native_backup.stop ();
     Editor_actions.cancel_clipboard_actions ();
     Platform.cancel_clipboard_writes ();

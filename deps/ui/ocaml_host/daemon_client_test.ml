@@ -127,7 +127,7 @@ let () =
   check_failure "Content-Length: 1\r\n\r\n[";
   with_daemon (fun listener port base ->
     let repo = "logseq_db_pool_test" in
-    Hashtbl.add attached (attachment_key repo) (Unix.getpid (), port, base);
+    Hashtbl.add attached (attachment_key repo) { pid = Unix.getpid (); port; base; lifetime = None };
     let query () = post_request base "thread-api/q" [] in
     let held = List.init invoke_worker_count (fun _ ->
       let call = query () in
@@ -158,7 +158,7 @@ let () =
       if await call <> Wire.Bool true then failwith "release lost an accepted request";
       check_closed socket;
       close_in (fst socket)) ((first, queued) :: List.tl held);
-    Hashtbl.add attached (attachment_key repo) (Unix.getpid (), port, base);
+    Hashtbl.add attached (attachment_key repo) { pid = Unix.getpid (); port; base; lifetime = None };
     let next = query () in
     let fresh = accept listener in
     ignore (request fresh);

@@ -217,139 +217,6 @@ let document value = State.Text.of_string (State.Utf16.of_utf8 value)
 
 let editor_doc editor = State.Editor_state.doc (View.state (Textarea.editor editor))
 
-let tab_command ~smart ~simulated_indent ~state ~dispatch =
-  let module Editor_state = State.Editor_state in
-  let module Editor_selection = State.Editor_selection in
-  let module Selection_range = State.Selection_range in
-  let module Text = State.Text in
-  let module Utf16 = State.Utf16 in
-  let module Change_set = State.Change_set in
-  let selection = Editor_selection.main (Editor_state.selection state) in
-  let empty = Selection_range.is_empty selection in
-  if empty && not smart then Commands.Command_state.insert_tab ~state ~dispatch
-  else
-    let doc = Editor_state.doc state in
-    let first = Text.line_bounds_at doc (Selection_range.from selection) in
-    let last = Text.line_bounds_at doc (Selection_range.to_ selection) in
-    let stop = if not empty && last.from = Selection_range.to_ selection
-      then last.number - 1 else last.number in
-    let updated = Hashtbl.create 8 in
-    let context = Indent.Indent_context.create state
-        ~override_indentation:(Hashtbl.find_opt updated) in
-    let has_language = Option.is_some (Editor_state.facet state Language.language) in
-    let previous_indent (line : Text.line) =
-      if line.number = 1 then 0
-      else Indent.Indent_context.line_indent context (Text.line_bounds doc (line.number - 1)).from
-    in
-    let leading_indent text =
-      let rec scan i =
-        if i < Utf16.length text && Indent.Text.is_ecmascript_whitespace (Utf16.get text i)
-        then scan (i + 1)
-        else i
-      in
-      scan 0
-    in
-    let caret = ref (Selection_range.head selection) in
-    let rec edits number acc =
-      if number > stop then List.rev acc
-      else
-        let line = Text.line doc number in
-        let length = leading_indent line.text in
-        let indent_end = line.from + length in
-        if empty then caret := max !caret indent_end;
-        let columns =
-          (* CM5 keeps selected blank lines empty, but indents the caret line. *)
-          if not empty && indent_end = line.to_ then Some 0
-          else if not smart then Some (Indent.Indent_context.line_indent context line.from
-                                       + Commands.Command_state.indentation_width state)
-          else if not has_language then Some (previous_indent line)
-          else
-            let indent = match simulated_indent with
-              | Some _ -> simulated_indent
-              | None -> Indent.get_indentation context line.from
-            in
-            match indent with
-            | None when empty -> Some (previous_indent line)
-            | _ -> indent
-        in
-        let acc = match columns with
-          | None -> acc
-          | Some columns ->
-              let indent = Indent.state_indent_string state ~columns in
-              if Utf16.equal (Utf16.sub line.text 0 length) indent then acc
-              else begin
-                Hashtbl.replace updated line.from columns;
-                Change_set.Edit { from = line.from; to_ = Some indent_end
-                                ; insert = Some (Change_set.String indent) } :: acc
-              end
-        in
-        edits (number + 1) acc
-    in
-    let changes = Editor_state.changes state (Change_set.Specs (edits first.number [])) in
-    let map = Change_set.map_pos changes ~assoc:1 in
-    let next =
-      if empty then Editor_selection.single (map !caret)
-      else
-        let from = Selection_range.from selection in
-        let from = if from = first.from then Change_set.map_pos changes ~assoc:(-1) from
-          else map from in
-        let to_ = map (Selection_range.to_ selection) in
-        if Selection_range.anchor selection < Selection_range.head selection then
-          Editor_selection.single ~head:to_ from
-        else Editor_selection.single ~head:from to_
-    in
-    if not (Change_set.is_empty changes)
-       || not (Editor_selection.equal next (Editor_state.selection state) ()) then
-      dispatch (Editor_state.update state
-        [State.Transaction.spec ~changes:(Change_set.Set changes) ~selection:next
-           ~user_event:"input.indent" ~scroll_into_view:empty ()]);
-    true
-
-let expand_empty_brackets =
-  (* The web close-brackets addon expands [] and {} on Enter. *)
-  let square = State.Utf16.of_utf8 "[]" in
-  let curly = State.Utf16.of_utf8 "{}" in
-  let command ~state ~dispatch =
-    let doc = State.Editor_state.doc state in
-    let inside_pair range =
-      State.Selection_range.is_empty range
-      && let pos = State.Selection_range.head range in
-         let pair = State.Text.slice_string doc ~from:(pos - 1) ~to_:(pos + 1) () in
-         State.Utf16.equal pair square || State.Utf16.equal pair curly
-    in
-    let ranges = State.Editor_selection.ranges (State.Editor_state.selection state) in
-    List.for_all inside_pair ranges
-    && Commands.Command_state.insert_newline_and_indent ~state ~dispatch
-  in
-  Commands.Command_view.of_state command
-
-let indent_newline =
-  let command ~state ~dispatch =
-    let module Transaction = State.Transaction in
-    let module Editor_state = State.Editor_state in
-    let selection = State.Editor_selection.main (Editor_state.selection state) in
-    let simulated_indent =
-      if State.Selection_range.is_empty selection then
-        let pos = State.Selection_range.head selection in
-        (* Python and other indentation services can distinguish a new
-           line from reindenting an existing blank line. *)
-        Indent.get_indentation (Indent.Indent_context.create ~simulate_break:pos state) pos
-      else None
-    in
-    (* Keep the break and its indentation in the same typing transaction. *)
-    Commands.Command_state.insert_newline ~state ~dispatch:(fun newline ->
-      let changes = ref (Transaction.changes newline) in
-      let next_selection = ref (Transaction.new_selection newline) in
-      ignore (tab_command ~smart:true ~simulated_indent ~state:(Transaction.state newline)
-        ~dispatch:(fun indent ->
-          changes := State.Change_set.compose !changes (Transaction.changes indent);
-          next_selection := Transaction.new_selection indent));
-      dispatch (Editor_state.update state
-        [Transaction.spec ~changes:(State.Change_set.Set !changes) ~selection:!next_selection
-           ~user_event:"input.type" ~scroll_into_view:true ()]))
-  in
-  Commands.Command_view.of_state command
-
 let unfold_effects folds ~from ~to_ should_unfold =
   let effects = ref [] in
   State.Range_set.between folds ~from ~to_ (fun first last _ ->
@@ -358,6 +225,30 @@ let unfold_effects folds ~from ~to_ should_unfold =
         :: !effects;
     true);
   !effects
+
+let reveal_fold_before_delete tr =
+  let open State in
+  let forward = Transaction.is_user_event tr "delete.forward" in
+  if forward || Transaction.is_user_event tr "delete.backward" then begin
+    let folds = Fold.folded_ranges (Transaction.start_state tr) in
+    let effects = ref [] in
+    Change_set.iter_changed_ranges (Transaction.changes tr) (fun from to_ _ _ ->
+      let nearest = ref None in
+      let order first last = if forward then first, -last else -last, first in
+      Range_set.between folds ~from ~to_ (fun first last _ ->
+        if first < to_ && last > from then begin
+          match !nearest with
+          | Some (a, b) when order a b <= order first last -> ()
+          | _ -> nearest := Some (first, last)
+        end;
+        true);
+      Option.iter (fun (from, to_) ->
+        effects := State_effect.of_ Fold.unfold_effect { from; to_ } :: !effects)
+        !nearest);
+    match !effects with
+    | [] -> Editor_state.Transaction tr
+    | effects -> Editor_state.Specs [Transaction.spec ~effects ()]
+  end else Editor_state.Transaction tr
 
 let unfold_placeholder ~node ~first =
   match Hashtbl.find_opt mounted_editors node with
@@ -413,7 +304,9 @@ let match_extension (opts : Code_mirror_options.editor_options) =
   else empty_extension
 
 let tabs_extension (opts : Code_mirror_options.editor_options) =
-  State.Facet.of_ State.Editor_state.tab_size_facet opts.tab_size
+  State.Extension.group
+    [ State.Facet.of_ State.Editor_state.tab_size_facet opts.tab_size
+    ; State.Facet.of_ Indent.indent_unit (State.Utf16.of_utf8 (String.make opts.indent_unit ' ')) ]
 
 let readonly_extension (opts : Code_mirror_options.editor_options) =
   State.Facet.of_ State.Editor_state.read_only_facet opts.read_only
@@ -468,6 +361,7 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
       ; State.Compartment.of_ comp_gutter (gutter_extension options)
       ; State.Compartment.of_ comp_active (active_line_extension options)
       ; Commands.History.history ()
+      ; State.Facet.of_ State.Editor_state.transaction_filter reveal_fold_before_delete
       ; State.Facet.of_ State.Editor_state.transaction_extender (fun tr ->
           (* Keep subsequent typing separate from paste, as in the web editor. *)
           if State.Transaction.is_user_event tr "input.paste" then
@@ -478,7 +372,9 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
       ; State.Compartment.of_ language (Native_code_highlight.extension mount.lang)
       ; State.Facet.of_ View.update_listener update
       ; State.Facet.of_ View.keymap
-          (Commands.Command_view.history_keymap @ Editor_fold.fold_keymap) ]
+          (Commands.Command_view.indent_with_tab ::
+           Commands.Command_view.default_keymap @ Commands.Command_view.history_keymap
+           @ Editor_fold.fold_keymap) ]
   in
   let editor = Textarea.create ~clock ~doc ~selection ~extensions
       ~keyboard_platform:(keyboard_platform os)
@@ -565,16 +461,18 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
           [State.Transaction.spec ~selection ()])
     end
   in
-  let fold_key_down (mods : Input.mods) ~unfold =
+  let bracket_key_down ~repeat (mods : Input.mods) ~unfold =
     let base, shifted = if unfold then "]", "}" else "[", "{" in
+    let previous = (Textarea.snapshot editor).text in
     let outcome =
-      character_key_down ~repeat:false mods base (if mods.shift then shifted else base)
+      character_key_down ~repeat mods base (if mods.shift then shifted else base)
     in
+    publish_change previous;
     if outcome.prevent_default then keep_caret_visible ();
     outcome.prevent_default
   in
   let fold_at_selection ~unfold =
-    fold_key_down { Input.mods_none with ctrl = true; shift = true } ~unfold
+    bracket_key_down ~repeat:false { Input.mods_none with ctrl = true; shift = true } ~unfold
   in
   let unfold_at_delete_boundary key =
     let state = state () in
@@ -614,6 +512,12 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
     if mount.os = MacOS then mods.meta && not mods.ctrl
     else mods.meta || mods.ctrl
   in
+  let editing_key ~repeat mods name =
+    let previous = (Textarea.snapshot editor).text in
+    let outcome = key_down ~repeat mods (Native.Input.Named name) in
+    publish_change previous;
+    outcome.prevent_default
+  in
   let controller : Ui.textarea_controller =
     { snapshot = (fun () ->
         let snapshot = Textarea.snapshot editor in
@@ -641,28 +545,18 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
           publish_change previous;
           outcome.prevent_default
         | Input.Other (47 | 48 as scancode) when mods.ctrl || mods.meta ->
-          not repeat && fold_key_down mods ~unfold:(scancode = 48)
+            let folding = mods.alt || mods.shift in
+            (if folding then not repeat else not !effective_read_only)
+            && bracket_key_down ~repeat mods ~unfold:(scancode = 48)
         | (Input.Arrow_left | Input.Arrow_right) when mods.ctrl || mods.meta || mods.alt ->
             move_across_display key mods
         | Input.Tab when not (!effective_read_only || mods.ctrl || mods.meta || mods.alt) ->
-            let previous = (Textarea.snapshot editor).text in
-            ignore (Commands.Command_view.of_state
-              (tab_command ~smart:mods.shift ~simulated_indent:None) view);
-            publish_change previous;
-            true
-        | Input.Return when not (!effective_read_only || mods.shift || mods.ctrl || mods.meta || mods.alt) ->
-            let previous = (Textarea.snapshot editor).text in
-            let handled = expand_empty_brackets view || indent_newline view in
-            if handled then publish_change previous;
-            handled
+            editing_key ~repeat mods "Tab"
+        | Input.Return when not (!effective_read_only || mods.shift || mods.alt) ->
+            editing_key ~repeat mods "Enter"
         | (Input.Backspace | Input.Delete) when not !effective_read_only ->
-            if unfold_at_delete_boundary key then true
-            else if key = Input.Backspace then begin
-              let previous = (Textarea.snapshot editor).text in
-              let outcome = key_down ~repeat mods (Native.Input.Named "Backspace") in
-              publish_change previous;
-              outcome.prevent_default
-            end else false
+            unfold_at_delete_boundary key
+            || editing_key ~repeat mods (if key = Input.Backspace then "Backspace" else "Delete")
         | Input.Escape when not (mods.ctrl || mods.meta || mods.alt || mods.shift) ->
             (* Code blocks handle Escape through the conduit. File editors
                rely on native focus clearing to submit their draft on blur. *)
@@ -840,6 +734,12 @@ let instance_keys_for instance_key =
       if (!(current.binding)).instance_key = instance_key then current :: acc else acc)
     mounted_editors []
 
+let instance_source instance_key =
+  match instance_keys_for instance_key with
+  | current :: _ ->
+      Some (storage_text !(current.binding) current.editor (Textarea.snapshot current.editor).text)
+  | [] -> None
+
 let set_line_wrap_override ~instance_key value =
   (match instance_keys_for instance_key with
    | current :: _ ->
@@ -875,6 +775,6 @@ let install () =
   Native_code_backend.register
     { languages = Grammar_catalog.languages; normalize_source
     ; projected_text; folding; highlighting
-    ; wraps; has_instance; has_focus; bracket_marks; sync_window_focus; dispose_mounted; layout
+    ; wraps; has_instance; instance_source; has_focus; bracket_marks; sync_window_focus; dispose_mounted; layout
     ; unfold_placeholder; line_count; accessibility_snapshot; accessibility_edit
     ; accessibility_fold; connect_mounted; set_line_wrap_override; refresh_options }

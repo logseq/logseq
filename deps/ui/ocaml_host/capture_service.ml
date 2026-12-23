@@ -75,7 +75,10 @@ let install () =
     if files <> !preferences then begin
       preferences := files;
       Native_embed.with_entry_lock (fun () ->
+        let backups = Settings_state.automatic_backups () in
         Platform_native.with_state_lock Platform_native.reload_state_unlocked;
+        if backups <> Settings_state.automatic_backups () then
+          Host.enqueue Settings_state.poke;
         Keymap_data.reload_shortcuts ();
         reload ())
     end

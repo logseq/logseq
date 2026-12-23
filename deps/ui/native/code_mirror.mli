@@ -5,7 +5,7 @@ val on_native_event :
 val calc_results_in_tree : unit -> bool
 val update_calc : 'a -> unit
 val install : unit -> unit
-val copy_button : String.t -> unit
+val copy_button : instance_key:string -> unit
 val open_lang_picker : string -> unit
 val configured_line_wrapping_in_model : Model.t -> lang:string -> bool
 val set_line_wrap_override : string -> bool -> unit

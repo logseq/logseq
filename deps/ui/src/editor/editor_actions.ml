@@ -910,6 +910,16 @@ let discard_library_entry uuid =
   Option.iter Ops.release_save (Ops.take_pending_save_for uuid);
   Ops.apply_and_refresh [ Ops.delete_blocks ~discard_empty_library_page:true [uuid] ]
 
+let escape_edit_exit_depth = ref 0
+
+let with_escape_edit_exit f =
+  incr escape_edit_exit_depth;
+  Fun.protect
+    ~finally:(fun () -> decr escape_edit_exit_depth)
+    f
+
+let escape_edit_exit_in_progress () = !escape_edit_exit_depth > 0
+
 let rec exit_edit_impl ~remember_editing ~select =
   if not (Option.exists initial_click_pending (S.editing_uuid ())) then drain_exit_input ();
   let before = S.editing () in
@@ -4302,21 +4312,23 @@ let route_of uuid : Edit_input.route =
   ; merge_prev = (fun () -> if Option.is_none (draft ()) then merge_prev uuid)
   ; indent = (fun () -> if Option.is_none (draft ()) then indent_or_outdent ~indent:true)
   ; outdent = (fun () -> if Option.is_none (draft ()) then indent_or_outdent ~indent:false)
-  ; cancel = (fun () -> match draft () with
-      | Some e -> dismiss_draft e
-      | None ->
-          (* Master: the first Esc in a live code surface persists and
-             re-enters the plain block editor in raw mode; a second Esc
-             (raw mode, no cm instance) selects. On web the cm keymap
-             consumes Esc before this path; on native the shared keydown
-             is the only dispatch. *)
-          if !(S.code_instance_live) uuid && not (S.is_raw_code uuid) then begin
-            S.pending_raw_reenter := Some uuid;
-            exit_edit ~select:false
-          end
-          else begin
-            exit_edit ~select:(not (submit_on_enter ()))
-          end)
+  ; cancel = (fun () ->
+      with_escape_edit_exit (fun () ->
+        match draft () with
+        | Some e -> dismiss_draft e
+        | None ->
+            (* Master: the first Esc in a live code surface persists and
+               re-enters the plain block editor in raw mode; a second Esc
+               (raw mode, no cm instance) selects. On web the cm keymap
+               consumes Esc before this path; on native the shared keydown
+               is the only dispatch. *)
+            if !(S.code_instance_live) uuid && not (S.is_raw_code uuid) then begin
+              S.pending_raw_reenter := Some uuid;
+              exit_edit ~select:false
+            end
+            else begin
+              exit_edit ~select:(not (submit_on_enter ()))
+            end))
   ; focused =
       (fun b ->
         S.focused_block := (if b then Some uuid else None))
