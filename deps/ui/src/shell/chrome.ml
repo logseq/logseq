@@ -263,50 +263,6 @@ let right_toggle_button ms =
       Sidebar_state.ensure_contents (Sidebar_state.ensure ms))
     ())
 
-let recent_controls_visible (model : Model.t) =
-  Rtc_flows.logged_in () && Rtc_flows.rtc_group ()
-  && (match List.find_opt (fun (graph : Graphs_ops.remote_graph) ->
-       model.repo = Some (Graph.full_graph_name graph.name)) (Graphs_ops.remote_graphs ()) with
-    | None -> false
-    | Some {uuid = remote_uuid; _} ->
-        !Rtc_flows.db_rtc_uuid <> None
-        || (match model.rtc with
-            | Some rtc -> rtc.rtc_graph_uuid = Some remote_uuid
-                && remote_uuid <> ""
-            | None -> false))
-
-let recent_slider (ms : Model.t Signal.signal) : t = Lui_elements.custom (fun ctx parent ->
-  Settings_state.ensure ctx;
-  let preferences = Signal.value (Settings_state.state ()) in
-  let refresh () = Settings_state.refresh_recent (Lazy_children.all_mounted_uuids ctx) in
-  Lui_elements.mount ctx ?parent (if_ ~test:(reactive (fun state model ->
-      Rtc_flows.refresh_db_rtc_uuid model.Model.repo;
-      state.Settings_state.highlight_recent && recent_controls_visible model) preferences ms)
-    (Lui_elements.scoped (fun context ->
-     Signal.on_dispose context.Lui_ui.ui_scope Settings_state.clear_recent;
-     (keyed ~source:(reactive (fun model -> [model.Model.route]) ms)
-      ~key:Fun.id ~cmp:Stdlib.compare ~mount:(fun _ ->
-    row ~key:"recent-slider" ~gap:4 ~cross:`center ~width:280
-      ~on_appear:(fun _ ->
-        let route = (Runtime.model ()).Model.route in
-        ignore (Ui_effect.timeout ~scope:context.ui_scope 0 (fun () ->
-          if (Runtime.model ()).Model.route = route then refresh ())))
-      [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
-          ~value:(reactive (fun state ->
-              if state.Settings_state.recent_days = 0 then I18n.t "header/highlight-recent-blocks"
-              else I18n.tf "header/highlight-recent-blocks-days-ago" [string_of_int state.recent_days]) preferences)
-        (slider ~key:"recent-days" ~grow:1. ~label:(I18n.t "header/highlight-recent-blocks")
-          ~data_attrs:(reactive (fun state -> ["data-tooltip",
-            if state.Settings_state.recent_days = 0 then I18n.t "header/highlight-recent-blocks"
-            else I18n.tf "header/highlight-recent-blocks-days-ago" [string_of_int state.recent_days]]) preferences)
-          ~value:(reactive (fun state -> float_of_int state.Settings_state.recent_days /. 100.) preferences)
-          ~on_change:(fun value ->
-            Settings_state.set_recent_days (int_of_float (Float.round (value *. 100.)));
-            refresh ()) [])
-      ; Ui_components.icon_button ~key:"recent-close" ~variant:`ghost ~size:`icon
-          ~icon:(`app "x") ~label:(I18n.t "header/quit-highlight-recent-blocks")
-          ~on_press:(fun _ -> Settings_state.toggle_recent ()) [] ]))))))
-
 let document_mode_button : t = Lui_elements.scoped (fun ctx ->
   Settings_state.ensure ctx;
   let preferences = Signal.value (Settings_state.state ()) in
@@ -368,7 +324,7 @@ let header (ms : Model.t Signal.signal) =
                     (Page.breadcrumb_row ~padding_vertical:0 (header_breadcrumb_items m)))
                 ms ])
         ; row ~key:"head-acts" ~cross:`center
-            [ recent_slider ms; document_mode_button
+            [ Rtc_indicator.recent_slider ms; document_mode_button
             ; (* cljs header.cljs: inside the same rtc-indicator-visible?
                  gate — collaborators then the cloud indicator *)
               Collaborators.widget ms

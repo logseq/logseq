@@ -2553,14 +2553,18 @@ let run_views ~registry ~profile ~finish =
     Ui_services.storage_remove "id-token";
     Ui_services.storage_set "sync-server-url" "https://sync.invalid";
     Rtc_flows.db_rtc_uuid := Some "remote-uuid";
+    Rtc_flows.db_rtc_repo := model.repo;
+    let recent_controls_visible model =
+      Rtc_indicator.recent_controls_visible ~graphs:(Graphs_ops.remote_graphs ())
+        ~resolved:(Option.bind !Rtc_flows.db_rtc_uuid (fun _ -> !Rtc_flows.db_rtc_repo)) model in
     check "Signed-out recent highlights do not mount their controls"
-      (not (Chrome.recent_controls_visible model));
+      (not (recent_controls_visible model));
     Settings_state.st := None;
     let recent = mount (fun _ -> Lui_elements.scoped (fun context ->
       Settings_state.ensure context;
       Settings_state.toggle_recent ();
       let source = Signal.state context.Lui_ui.ui_scheduler model in
-      (Chrome.recent_slider (Signal.value source)))) in
+      (Rtc_indicator.recent_slider (Signal.value source)))) in
     check "Plain local-page shortcut mode has no Quit highlight button or slider"
       (not (List.exists (fun node -> node.M.kind = "slider"
         || button_label node = Some (I18n.t "header/quit-highlight-recent-blocks")) (nodes recent))
@@ -2571,14 +2575,16 @@ let run_views ~registry ~profile ~finish =
       [{name = "Recent"; uuid = "remote-uuid"; e2ee = false; role = "manager";
         ready = true; schema_version = None; created_at = None}];
     check "Eligible remote graphs can show recent controls"
-      (Chrome.recent_controls_visible model);
-    Rtc_flows.db_rtc_repo := model.repo;
+      (recent_controls_visible model);
+    check "A DB UUID from another graph cannot enable the slider"
+      (not (Rtc_indicator.recent_controls_visible ~graphs:(Graphs_ops.remote_graphs ())
+        ~resolved:(Some (Graph.full_graph_name "Other")) model));
     Settings_state.st := None;
     let remote = mount (fun _ -> Lui_elements.scoped (fun context ->
       Settings_state.ensure context;
       Settings_state.toggle_recent ();
       let source = Signal.state context.Lui_ui.ui_scheduler model in
-      (Chrome.recent_slider (Signal.value source)))) in
+      (Rtc_indicator.recent_slider (Signal.value source)))) in
     check "Eligible remote highlight mode mounts its slider"
       (List.exists (fun node -> node.M.kind = "slider") (nodes remote));
     let quit = List.find (fun node -> button_label node =
@@ -2590,20 +2596,20 @@ let run_views ~registry ~profile ~finish =
        && Settings_state.Recent_blocks.is_empty (Settings_state.value ()).recent_blocks);
     ignore (Lui_app.dispose remote.S.app);
     check "No open graph has no recent controls"
-      (not (Chrome.recent_controls_visible Model.initial));
+      (not (recent_controls_visible Model.initial));
     Rtc_flows.db_rtc_uuid := None;
     let rtc = Decode.rtc_of_wire (Wire.Map []) in
     check "An RTC state without a graph UUID cannot show recent controls"
-      (not (Chrome.recent_controls_visible {model with rtc = Some rtc}));
+      (not (recent_controls_visible {model with rtc = Some rtc}));
     check "Another remote graph's RTC state cannot show recent controls"
-      (not (Chrome.recent_controls_visible
+      (not (recent_controls_visible
         {model with rtc = Some {rtc with rtc_graph_uuid = Some "another-uuid"}}));
     check "Matching RTC state enables controls before the DB UUID resolves"
-      (Chrome.recent_controls_visible
+      (recent_controls_visible
         {model with rtc = Some {rtc with rtc_graph_uuid = Some "remote-uuid"}});
     Graphs_ops.set_remote_graphs [];
     check "Signed-in local graphs still do not show recent controls"
-      (not (Chrome.recent_controls_visible model)));
+      (not (recent_controls_visible model)));
   let market_state = ref None in
   let marketplace = mount (fun _ -> Lui_elements.scoped (fun ctx ->
     let filter = Signal.state ctx.Lui_ui.ui_scheduler Plugins_view.All

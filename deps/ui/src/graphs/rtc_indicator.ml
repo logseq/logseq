@@ -2,6 +2,42 @@
 open Lui_elements
 open Promise_ext
 
+let recent_controls_visible ~graphs ~resolved (model : Model.t) =
+  Rtc_flows.logged_in () && Rtc_flows.rtc_group ()
+  && List.exists (fun (graph : Graphs_ops.remote_graph) ->
+       model.repo = Some (Graph.full_graph_name graph.name)
+       && (resolved = model.repo || (graph.uuid <> "" &&
+           Option.bind model.rtc (fun rtc -> rtc.rtc_graph_uuid) = Some graph.uuid))) graphs
+
+let recent_slider (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun ctx ->
+  Settings_state.ensure ctx;
+  let preferences = Settings_state.signal () in
+  let refresh () = Settings_state.refresh_recent (Lazy_children.all_mounted_uuids ctx) in
+  let label state =
+    if state.Settings_state.recent_days = 0 then I18n.t "header/highlight-recent-blocks"
+    else I18n.tf "header/highlight-recent-blocks-days-ago" [string_of_int state.recent_days]
+  in
+  if_ ~test:(reactive (fun state model graphs resolved _ ->
+      state.Settings_state.highlight_recent && recent_controls_visible ~graphs ~resolved model)
+      preferences ms (Graphs_ops.remote_graphs_signal ctx)
+      (Rtc_flows.resolved_rtc_repo_signal ctx) (Rtc_flows.auth_signal ctx))
+    (keyed ~source:(reactive (fun model -> [model.Model.repo, model.route]) ms)
+      ~key:Fun.id ~cmp:Stdlib.compare ~mount:(fun _ -> Lui_elements.scoped (fun context ->
+        Signal.on_dispose context.Lui_ui.ui_scope Settings_state.clear_recent;
+        ignore (Ui_effect.timeout ~scope:context.ui_scope 0 refresh);
+        row ~key:"recent-slider" ~gap:4 ~cross:`center ~width:280
+          [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+              ~value:(reactive label preferences)
+              (slider ~key:"recent-days" ~grow:1. ~label:(I18n.t "header/highlight-recent-blocks")
+                ~data_attrs:(reactive (fun state -> ["data-tooltip", label state]) preferences)
+                ~value:(reactive (fun state -> float_of_int state.Settings_state.recent_days /. 100.) preferences)
+                ~on_change:(fun value ->
+                  Settings_state.set_recent_days (int_of_float (Float.round (value *. 100.)));
+                  refresh ()) [])
+          ; Ui_components.icon_button ~key:"recent-close" ~variant:`ghost ~size:`icon
+              ~icon:(`app "x") ~label:(I18n.t "header/quit-highlight-recent-blocks")
+              ~on_press:(fun _ -> Settings_state.toggle_recent ()) [] ]))))
+
 let count field = function Some rtc -> field rtc | None -> 0
 let sync_open = function Some rtc -> rtc.Model.rtc_lock | None -> false
 
