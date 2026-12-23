@@ -11,6 +11,7 @@ val gallery_cover :
   ?captioned:bool -> width:int -> height:int -> W.t -> Lui_elements.t
 val install : unit -> unit
 val pick_files : unit -> unit
+val pick_property_files : multiple:bool -> Editor_actions.asset_upload -> unit
 val preview_images : Js.Json.t array -> unit
 val is_image : string -> bool
 val video_extension : string -> bool

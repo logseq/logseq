@@ -792,7 +792,7 @@ let value_edit_view d prop : t =
       read_selected ()) in
   let write_new value = if owned () then
     after_write (D.batch_set_property ~block_uuids:(owners d) ~ident:(ident_of prop) ~value) in
-  if not (List.mem ty ["checkbox"; "date"; "datetime"])
+  if not (List.mem ty ["checkbox"; "date"; "datetime"; "asset"])
      && ident_of prop <> "logseq.property/icon" then ignore (read_selected ());
   if ty = "date" || ty = "datetime" then Lui_elements.mount context ?parent (date_value_view d prop)
   else if ty = "checkbox" then
@@ -882,7 +882,12 @@ let value_edit_view d prop : t =
                eligible_for values rest in
          let* eligible = eligible_for closed (owners d) in
          Js.Promise.resolve (value_items ~closed_values:eligible ~on_pick prop [])))
-    else if List.mem ty [ "node"; "page"; "class"; "property"; "asset" ] then
+    else if ty = "asset" then
+      Lui_elements.mount context ?parent
+        (V.asset_picker ~block_uuids:(owners d) ~ident:(ident_of prop)
+           ~title:(title_of prop) ~many:(is_many prop)
+           ~close:(fun () -> close_current d) ~refresh:S.refresh_all)
+    else if List.mem ty [ "node"; "page"; "class"; "property" ] then
       let _, initial, on_search, on_load_more =
         V.node_items_source ~block_uuid:d.d_target.uuid ~prop
           ~on_pick

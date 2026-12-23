@@ -248,6 +248,8 @@ let asset_of_file ~upload ~idx f =
     let* checksum = A.sha256_hex u8 in
     Editor_actions.check_asset_upload upload;
     find_by_checksum ~repo:upload.Editor_actions.upload_repo checksum (function
+      | Some (uuid, _) when Option.is_some upload.upload_property ->
+          Js.Promise.resolve (Some (W.Uuid uuid))
       | Some (uuid, t) ->
           if Editor_actions.asset_upload_current upload then
             Toast.warning (I18n.asset_already_exists t uuid);
@@ -313,6 +315,10 @@ let upload_files ?upload ?drop_target (files : Js.Json.t array) =
    picker is imperative — a transient input via the open-file-picker
    op, no persistent node in the tree. Both the slash command and
    editor_actions.trigger_asset_upload go through this. *)
+let pick_property_files ~multiple upload =
+  Web_dom.open_file_picker ~multiple (fun files ->
+    if Editor_actions.asset_upload_current upload then upload_files ~upload files)
+
 let pick_files () =
   clear_slash_text ();
   Option.iter (fun upload -> Web_dom.open_file_picker (fun files -> upload_files ~upload files))

@@ -268,6 +268,7 @@ type asset_upload = {
   upload_sibling : bool;
   upload_empty : bool;
   upload_confirmed : bool;
+  upload_property : (string list -> unit Js.Promise.t) option;
 }
 val capture_asset_upload :
   ?drop_target:String.t -> unit -> asset_upload option

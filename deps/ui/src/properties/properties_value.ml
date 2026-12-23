@@ -2100,6 +2100,113 @@ let closed_value_view ?(register_control = true) ?(icon_size = 18.) ~positioned 
 
 let table_picker_style = Slot_style.make ~hover_background:"transparent" ()
 
+let asset_picker ~block_uuids ~ident ~title ~many ~close ~refresh =
+  Lui_elements.scoped (fun context ->
+    let sched = context.Lui_ui.ui_scheduler in
+    let repo = Runtime.repo () and route = Runtime.route () in
+    let current () = repo = Runtime.repo () && route = Runtime.route () in
+    let alive () = current () && Ui_effect.alive context.ui_scope in
+    let items = Signal.state sched [] and selected = Signal.state sched [] in
+    let mixed = Signal.state sched [] and loading = Signal.state sched true in
+    let failed = Signal.state sched false in
+    let key id = "entity-" ^ string_of_int id in
+    let read_selection () =
+      let* values = Js.Promise.all (Array.of_list (List.map (fun uuid ->
+        let* block = D.entity_by_uuid uuid in
+        reference_keys (Option.value (D.getf (D.untag block) ident) ~default:W.Nil))
+        block_uuids)) in
+      let lists = Array.to_list values in
+      let union = List.sort_uniq compare (List.concat lists) in
+      let checked, partial = List.partition
+          (fun k -> List.for_all (List.mem k) lists) union in
+      if alive () then (
+        Runtime.signal_set selected checked;
+        Runtime.signal_set mixed partial);
+      Js.Promise.resolve ()
+    in
+    let finish () =
+      if alive () && not many then close ();
+      if current () then refresh ()
+    in
+    let pick id =
+      ignore ((let* () = read_selection () in
+        if not (alive ()) then Js.Promise.resolve () else
+        let* _ =
+          if List.mem (key id) (Runtime.signal_get selected) then
+            if many then D.batch_delete_property_value ~block_uuids ~ident ~value:(W.Int id)
+            else D.batch_remove_property ~block_uuids ~ident
+          else D.select_property_value ~block_uuids ~ident ~id in
+        finish ();
+        if many && alive () then read_selection () else Js.Promise.resolve ())
+        |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("Could not set asset property", error);
+          if current () then Toast.error (I18n.t "asset/picker-set-failed");
+          Js.Promise.resolve ()))
+    in
+    let load () =
+      Runtime.signal_set loading true;
+      Runtime.signal_set failed false;
+      ignore ((let* assets = Runtime.invoke2 "thread-api/q" (W.String repo)
+          (W.Array [W.String
+            "[:find [(pull ?b [:db/id :block/title :logseq.property.asset/type]) ...] \
+             :where [?b :block/tags ?t] [?t :db/ident :logseq.class/Asset] \
+             (not [?b :logseq.property/deleted-at])]"]) in
+        let* () = read_selection () in
+        if alive () then (
+          let choices = List.filter_map (fun asset ->
+            Option.map (fun id ->
+              Sel.item ~key:(key id) ~icon:"file"
+                ?detail:(D.gets asset "logseq.property.asset/type")
+                (D.ref_title asset) (fun () -> pick id)) (D.entity_id_of asset))
+              (W.elems assets) in
+          Runtime.signal_set items choices;
+          Runtime.signal_set loading false);
+        Js.Promise.resolve ())
+        |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("Could not load assets", error);
+          if alive () then (
+            Runtime.signal_set loading false;
+            Runtime.signal_set failed true);
+          Js.Promise.resolve ()))
+    in
+    let select_uploaded uuids =
+      let* ops = Js.Promise.all (Array.of_list (List.map (fun uuid ->
+        let* asset = D.entity_by_uuid uuid in
+        let id = Option.get (D.entity_id_of asset) in
+        Js.Promise.resolve (Outliner_ops.batch_set_property block_uuids ident
+          (W.Int id) ~entity_id:true)) uuids)) in
+      if not (current ()) || Array.length ops = 0 then Js.Promise.resolve () else
+      let* () = Outliner_ops.apply (Array.to_list ops) in
+      finish ();
+      if many && alive () then load ();
+      Js.Promise.resolve ()
+    in
+    let upload _ =
+      ignore ((let* page = Runtime.invoke3 "thread-api/pull" (W.String repo)
+          (W.String "[:block/uuid]") (W.Keyword "logseq.class/Asset") in
+        if alive () then
+          Asset_dom.pick_property_files ~multiple:many
+            { Editor_actions.upload_repo = repo; upload_route = route;
+              upload_target = Option.get (D.entity_uuid_of page);
+              upload_edit = None; upload_sibling = false; upload_empty = false;
+              upload_confirmed = false; upload_property = Some select_uploaded };
+        Js.Promise.resolve ())
+        |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("Could not open asset upload", error);
+          if alive () then Toast.error (I18n.t "asset/picker-set-failed");
+          Js.Promise.resolve ()))
+    in
+    load ();
+    column ~min_width:260 ~padding:8 ~gap:6
+      [Ui_components.button ~variant:`outline ~size:`sm ~gap:4
+         ~icon:(`app "upload") ~text:(I18n.t "asset/add-assets") ~on_press:upload [];
+       Sel.view ~placeholder:(I18n.t1 "property/set-placeholder" title)
+         ~multiple_choices:many ~clear_input_on_choice:true
+         ~selected_keys:(Signal.value selected) ~mixed_keys:(Signal.value mixed)
+         ~items_st:(Signal.value items) ~loading:(Signal.value loading)
+         ~failed:(Signal.value failed) ~on_retry:load
+         ~empty_result_text:(I18n.t "asset/picker-empty") []])
+
 (* node/page/class/asset: ref chips + picker button *)
 let node_view ~positioned ?(register_control = true) ?(surface = `Default) ?(bottom_pill = false)
     ?(bottom_expanded = false) ctx row : t =
@@ -2118,6 +2225,11 @@ let node_view ~positioned ?(register_control = true) ?(surface = `Default) ?(bot
     else row in
   let anchor_id = "property-node-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
   let activate () =
+    if D.row_type row = "asset" then
+      open_value_picker anchor_id (fun ~alive:_ ~close ->
+        asset_picker ~block_uuids:[ctx.block_uuid] ~ident ~title:(D.row_title row)
+          ~many ~close ~refresh:ctx.refresh)
+    else
     Option.iter (fun anchor ->
       Properties_popup.toggle_value anchor_id (fun ~key ~generation ->
         let origin = Runtime.repo (), Runtime.route () in

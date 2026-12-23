@@ -225,6 +225,8 @@ let prepare_asset_source ~upload ~seen ~retain (name, prepare) =
           if Hashtbl.mem seen checksum then
             Js.Promise.resolve (Some (`Duplicate checksum))
           else find_by_checksum ~repo checksum (function
+            | Some (uuid, _) when Option.is_some upload.upload_property ->
+                Js.Promise.resolve (Some (`Existing uuid))
             | Some (uuid, previous_title) ->
                 if Editor_actions.asset_upload_current upload then
                   Toast.warning (I18n.asset_already_exists previous_title uuid);
@@ -242,7 +244,7 @@ let prepare_asset_source ~upload ~seen ~retain (name, prepare) =
                   retain asset;
                   Js.Promise.resolve candidate)
                 else (asset.release (); Js.Promise.resolve None)
-            | Some (`Duplicate _) | None ->
+            | Some (`Duplicate _ | `Existing _) | None ->
                 asset.release ();
                 Js.Promise.resolve candidate)
           (fun error -> asset.release (); Js.Promise.reject error)
@@ -269,6 +271,7 @@ let upload_sources ?upload sources =
       let written = Hashtbl.create (Hashtbl.length seen) in
       let rec loop acc = function
         | [] -> Js.Promise.resolve (List.rev acc)
+        | `Existing uuid :: rest -> loop (W.Uuid uuid :: acc) rest
         | `Duplicate checksum :: rest ->
             let uuid, title = Hashtbl.find written checksum in
             Toast.warning (I18n.asset_already_exists title uuid);
@@ -408,6 +411,10 @@ let upload_files ?upload files =
   if List.length paths <> Array.length files then
     Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:path-required")
   else upload_paths ?upload paths
+
+let pick_property_files ~multiple upload =
+  Browser_ui.open_file_picker ~multiple (fun files ->
+    if Editor_actions.asset_upload_current upload then upload_files ~upload files)
 
 let pick_files () =
   Option.iter (fun upload -> Browser_ui.open_file_picker (fun files ->
