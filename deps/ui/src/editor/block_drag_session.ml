@@ -73,6 +73,37 @@ let consume_click () =
   retire next;
   suppress
 
+let display_owner ~scope (block : Model.block) =
+  let scope, uuid =
+    match block.Model.block_link with
+    | Some _ ->
+        let rendered = S.rendered_block ~scope block in
+        Outliner_projection.embedded_scope ~scope block, rendered.Model.block_uuid
+    | None -> scope, block.Model.block_uuid
+  in
+  Option.map (fun uuid -> S.drag_owner ~scope uuid) uuid
+
+(* An embedded root is projected as the first row of its embedded scope.
+   Its top edge still represents the position before the embed host in the
+   host outline, so retarget it to the host's preceding sibling instead of
+   treating the embedded projection itself as a page-top target. *)
+let retarget_embed_top ~source ~scope ~target owner zone =
+  if zone <> Block_drag.Top then Some (owner, zone)
+  else
+    match S.find_in (S.blocks_in_scope scope) target with
+    | Some { Model.block_original = Some (host, host_scope); _ } -> (
+        match S.find_siblings_in_scope ~scope:host_scope host with
+        | Some (siblings, index) when index > 0 -> (
+            match List.nth_opt siblings (index - 1) with
+            | Some previous -> (
+                match display_owner ~scope:host_scope previous with
+                | Some previous_owner when A.can_drop_dragged_block source previous_owner.S.uuid ->
+                    Some (previous_owner, Block_drag.Sibling)
+                | _ -> None)
+            | None -> None)
+        | _ -> Some (owner, zone))
+    | _ -> Some (owner, zone)
+
 let target_at ~source:(source : S.drag_owner) ~hit ~row ~x ~y =
   match row.Ui_services.attr "data-blockid" with
   | Some target when A.can_drop_dragged_block source.uuid target ->
@@ -103,5 +134,5 @@ let target_at ~source:(source : S.drag_owner) ~hit ~row ~x ~y =
             | Some (_, index) -> index = 0
             | None -> false in
           let zone = Block_drag.zone ~first ~left ~top ~x ~y in
-          Some (owner, zone), false
+          retarget_embed_top ~source:source.uuid ~scope ~target owner zone, false
   | _ -> None, false

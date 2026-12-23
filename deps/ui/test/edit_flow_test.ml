@@ -4604,6 +4604,43 @@ let test_native_drag_scoped_drop (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_native_drag_embed_top_drops_before_host (h : host) =
+  let* () = settle h 40 in
+  let embedded_target = Test_check.block "embed-target" "embedded target" in
+  let host = {(Test_check.block "embed-host" "") with
+    Model.block_link = Some 1; block_embed_children = [embedded_target]} in
+  let displayed = S.rendered_block ~scope:"main" host in
+  let embedded_scope = Outliner_projection.embedded_scope ~scope:"main" host in
+  stage_page h [ Test_check.block "embed-first" "first"; embedded_target;
+                 Test_check.block "embed-source" "source";
+                 Test_check.block "embed-previous" "previous"; host ];
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let unregister = S.register_block_source ~scope:embedded_scope ~kind:S.Outliner
+      (fun () -> [displayed]) in
+  install_worker ~repo:h.repo h;
+  ops := [];
+  A.select_single_in ~scope:"main" "embed-source";
+  Editor_keys.arm_drag (native_drag_event ~scope:"main" ~uuid:"embed-source"
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
+  let move = native_drag_event ~scope:embedded_scope ~uuid:"embed-target"
+      ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:20. ~y:6. in
+  Editor_keys.on_native_pointermove move;
+  check "top edge of an embedded root targets the preceding host sibling"
+    (match S.drag () with
+     | Some { S.target = Some (owner, Block_drag.Sibling); _ } ->
+         owner.S.scope = "main" && owner.S.uuid = "embed-previous"
+     | _ -> false);
+  Editor_keys.on_native_pointerup { move with Ui_services.buttons = 0 };
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "embedded top-edge release inserts before the embed host"
+    (!ops = [ Ops.move_blocks [ "embed-source" ] "embed-previous" ~sibling:true ]);
+  unregister ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_drag_selection_state (h : host) =
   let saved = h.snapshot () in
   reset_editor ();
@@ -5458,6 +5495,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_native_drag_release_uses_last_preview h in
   let* () = test_native_drag_zone_uses_content_left h in
   let* () = test_native_drag_scoped_drop h in
+  let* () = test_native_drag_embed_top_drops_before_host h in
   let* () = test_drag_selection_state h in
   let* () = test_drop_top_owner h in
   let* () = test_zoom_out_origin h in
