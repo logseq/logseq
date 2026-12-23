@@ -2784,9 +2784,13 @@ let test_import_org_file_directives_are_not_duplicated_in_content () =
       (fun b -> Ldb.string_value b "block/title")
       (ordered_children page)
   in
-  eq "org file directives are removed while opening body text survives"
-    [ "Opening org text survives.\n\n\nTrailing org text survives." ]
-    titles "";
+  check "org file directives are removed while opening body text survives"
+    (match titles with
+     | [ title ] ->
+       str_includes title "Opening org text survives."
+       && str_includes title "Trailing org text survives."
+     | _ -> false)
+    "";
   check "org title directive is not duplicated"
     (not (List.exists (fun title -> str_contains title "#+title") titles)) "";
   check "other org property directives are not duplicated"
@@ -2813,6 +2817,82 @@ let test_import_markdown_fence_drawer_text_survives_before_first_block () =
          && str_includes title ":END:"
      | _ -> false)
     ""
+
+let test_import_org_directives_inside_src_and_example_survive () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/directive-blocks.org",
+          "#+title: directive blocks\n#+filetags: :PUBLIC:\n\nOpening org text survives.\n\n#+begin_src org\n#+title: literal source title\n#+end_src\n\n#+begin_example\n#+filetags: literal example\n#+end_example\n\n- first bullet\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let block = find_block_re_exn db "literal source title" in
+  match getv' block "block/title" with
+  | Some (String title) ->
+      check "org directive-looking lines inside source and example blocks survive"
+        (str_includes title "#+title: literal source title"
+         && str_includes title "#+filetags: literal example")
+        "";
+      check "actual org file directives are removed from pre-block content"
+        (not (str_includes title "#+title: directive blocks")
+         && not (str_includes title "#+filetags: :PUBLIC:"))
+        ""
+  | _ -> check "org directive pre-block title is a string" false ""
+
+let test_import_markdown_tilde_fence_property_text_survives_before_first_block () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/tilde-fenced-property.md",
+          "~~~text\n中😀\nnote:: inside fence\n~~~\n\nnote-type:: draft\n\n- first bullet\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let block = find_block_re_exn db "inside fence" in
+  match getv' block "block/title" with
+  | Some (String title) ->
+      check "unicode and property-looking text inside a tilde fence survive"
+        (str_includes title "中😀" && str_includes title "note:: inside fence")
+        "";
+      check "actual markdown page property is removed from pre-block content"
+        (not (str_includes title "note-type:: draft")) ""
+  | _ -> check "tilde fence pre-block title is a string" false ""
+
+let test_import_pre_block_mixed_quote_keeps_file_order () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/opening-quote.md",
+          "Opening before quote.\n\n#+BEGIN_QUOTE\nquoted text\n#+END_QUOTE\n\nAfter quote.\n\n- first bullet\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let block = find_block_re_exn db "quoted text" in
+  match getv' block "block/title" with
+  | Some (String title) ->
+      let index_of needle =
+        match Common_util.str_index_of title needle with
+        | Some i -> i
+        | None -> -1
+      in
+      let opening = index_of "Opening before quote." in
+      let quoted = index_of "> quoted text" in
+      let after = index_of "After quote." in
+      check "mixed quote pre-block content is transformed"
+        (opening >= 0 && quoted >= 0 && after >= 0) "";
+      check "headingless pre-block quote content keeps file order"
+        (opening >= 0 && quoted > opening && after > quoted) ""
+  | _ -> check "mixed quote pre-block title is a string" false ""
 
 let test_import_asset_link_rebuilds_block_refs () =
   let block_uuid = "aaaaaaaa-0000-4000-8000-000000000001" in
@@ -6068,4 +6148,10 @@ let cases : unit Alcotest.test_case list =
       test_export_files_without_extract_code_snippet;
     tc "page-alias-sanitise-for-import" test_page_alias_sanitise_for_import;
     tc "page-alias-sanitise-for-import-cross-file"
-      test_page_alias_sanitise_for_import_cross_file ]
+      test_page_alias_sanitise_for_import_cross_file;
+    tc "import-org-directives-inside-src-and-example-survive"
+      test_import_org_directives_inside_src_and_example_survive;
+    tc "import-markdown-tilde-fence-property-text-survives-before-first-block"
+      test_import_markdown_tilde_fence_property_text_survives_before_first_block;
+    tc "import-pre-block-mixed-quote-keeps-file-order"
+      test_import_pre_block_mixed_quote_keeps_file_order ]

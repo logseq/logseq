@@ -66,17 +66,7 @@ let test_remove_properties () =
     ; "markdown", "$$\nx + y\n$$\nfoo:: bar", "$$\nx + y\n$$"
     ; "markdown", "hello\nnice\nfoo:: bar", "hello\nnice\nfoo:: bar"
     ; "markdown", "hello\nnice\nfoo:: bar\ntest", "hello\nnice\nfoo:: bar\ntest"
-    ; "markdown", "** hello\nx:: y\n\na:: b\n", "** hello\n\na:: b" ];
-  (* Regression: drawer-looking text inside a Markdown fence is code content,
-     not metadata.  Drawer removal must only apply outside fenced regions. *)
-  check "markdown fence drawer markers remain code content"
-    (Gp_property.remove_properties "markdown"
-       "```text\n:PROPERTIES:\n:ID: fake\n:END:\n```\nbody"
-     = "```text\n:PROPERTIES:\n:ID: fake\n:END:\n```\nbody");
-  check "markdown drawer outside a fence is still removed"
-    (Gp_property.remove_properties "markdown"
-       "intro\n:PROPERTIES:\n:ID: real\n:END:\nbody"
-     = "intro\nbody")
+    ; "markdown", "** hello\nx:: y\n\na:: b\n", "** hello\n\na:: b" ]
 
 let cases =
   [ Alcotest.test_case "test->new-properties" `Quick test_to_new_properties

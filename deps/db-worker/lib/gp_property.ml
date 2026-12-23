@@ -151,163 +151,66 @@ let drop_while f xs =
   go xs
 
 (* property/remove-properties *)
-
-let starts_with_upper s prefix =
-  Common_util.str_starts_with (Unicode.uppercase s) prefix
-
-(* Markdown fence regions are lexical code/math content. Drawer-shaped lines
-   inside them must not be treated as property metadata. Track common
-   backtick/tilde fences and the parser's $$ math fence before looking for
-   drawer boundaries. *)
-type fence_state =
-  { fence_char : char
-  ; fence_len : int }
-
-let leading_run c s =
-  let n = String.length s in
-  let rec go i = if i < n && s.[i] = c then go (i + 1) else i in
-  go 0
-
-let fence_at_line line : fence_state option =
-  let line = Unicode.trim line in
-  if Common_util.str_starts_with line "$$" then
-    Some { fence_char = '$'; fence_len = 2 }
-  else
-    let backticks = leading_run '`' line in
-    let tildes = leading_run '~' line in
-    if backticks >= 3 then Some { fence_char = '`'; fence_len = backticks }
-    else if tildes >= 3 then Some { fence_char = '~'; fence_len = tildes }
-    else None
-
-let fence_closes state line =
-  let line = Unicode.trim line in
-  leading_run state.fence_char line >= state.fence_len
-
-let markdown_fenced_lines (lines : string list) : bool array =
-  let arr = Array.make (List.length lines) false in
-  let rec go i state = function
-    | [] -> ()
-    | line :: rest ->
-      (match state with
-       | Some st ->
-         Array.set arr i true;
-         if fence_closes st line then go (i + 1) None rest
-         else go (i + 1) state rest
-       | None ->
-         (match fence_at_line line with
-          | Some st -> go (i + 1) (Some st) rest
-          | None -> go (i + 1) None rest))
-  in
-  go 0 None lines;
-  arr
-
-let org_src_fenced_lines (lines : string list) : bool array =
-  let arr = Array.make (List.length lines) false in
-  let rec go i in_src = function
-    | [] -> ()
-    | line :: rest ->
-      let upper = Unicode.uppercase (Unicode.trim line) in
-      if in_src then (
-        Array.set arr i true;
-        go (i + 1) (not (Common_util.str_starts_with upper "#+END_SRC")) rest)
-      else
-        go (i + 1) (Common_util.str_starts_with upper "#+BEGIN_SRC") rest
-  in
-  go 0 false lines;
-  arr
-
-let remove_property_drawer_outside_fences ~(format : string) (lines : string list) : string list option =
-  let line_count = List.length lines in
-  let fenced =
-    if format = "org" then org_src_fenced_lines lines
-    else markdown_fenced_lines lines
-  in
-  let lines_array = Array.of_list lines in
-  let line_at i = Array.get lines_array i in
-  let drawer_start i =
-    not (Array.get fenced i)
-    && starts_with_upper (Common_util.str_triml (line_at i)) properties_start
-  in
-  let drawer_end i =
-    not (Array.get fenced i)
-    && starts_with_upper (Unicode.trim (line_at i)) properties_end
-  in
-  let rec find_start i =
-    if i >= line_count then None
-    else if drawer_start i then Some i
-    else find_start (i + 1)
-  in
-  match find_start 0 with
-  | None -> None
-  | Some start_idx ->
-    let rec find_end i =
-      if i >= line_count then None
-      else if drawer_end i then Some i
-      else find_end (i + 1)
-    in
-    (match find_end (start_idx + 1) with
-     | None -> None
-     | Some end_idx ->
-       let before = List.filteri (fun i _ -> i < start_idx) lines in
-       let after = List.filteri (fun i _ -> i > end_idx) lines in
-       let end_line = line_at end_idx in
-       let remainder =
-         Common_util.regex_replace
-           (Regexp.compile ~caseless:true ":END:\\s?")
-           ~replacement:"" end_line
-       in
-       let after =
-         if Unicode.trim remainder = "" then after else remainder :: after
-       in
-       Some (before @ after))
-
-let remove_markdown_simplified_properties ?marker lines =
-  let first = match lines with first :: _ -> Unicode.trim first | [] -> "" in
-  let first =
-    match marker with
-    | Some marker when Common_util.str_starts_with first marker
-        && String.length first > String.length marker
-        && List.mem first.[String.length marker] [ ' '; '\t' ] ->
-      Unicode.trim
-        (String.sub first (String.length marker)
-           (String.length first - String.length marker))
-    | _ -> first
-  in
-  let fence =
-    if Common_util.str_starts_with first "```" then Some "```"
-    else if Common_util.str_starts_with first "$$" then Some "$$"
-    else None
-  in
-  let rec after_fence rev = function
-    | [] -> None
-    | line :: rest ->
-      let rev = line :: rev in
-      if Some (Unicode.trim line) = fence then
-        Some (List.rev_append rev (drop_while simplified_property rest))
-      else after_fence rev rest
-  in
-  let lines =
-    match lines, fence with
-    | first :: rest, Some _ ->
-      (match after_fence [ first ] rest with
-       | Some lines -> lines
-       | None -> lines)
-    | first :: _, None when simplified_property first ->
-      drop_while simplified_property lines
-    | first :: rest, None -> first :: drop_while simplified_property rest
-    | [], _ -> []
-  in
-  String.concat "\n" lines
-
 let remove_properties ?marker (format : string) (content : string) : string =
   if contains_properties content then
     let lines = split_lines content in
-    match remove_property_drawer_outside_fences ~format lines with
-    | Some lines -> String.concat "\n" lines
-    | None when format <> "org" -> remove_markdown_simplified_properties ?marker lines
-    | None -> content
+    let rec split_with acc = function
+      | line :: rest
+        when not (starts_with_upper (Common_util.str_triml line) properties_start) ->
+        split_with (line :: acc) rest
+      | rest -> (List.rev acc, rest)
+    and starts_with_upper s prefix =
+      Common_util.str_starts_with (Unicode.uppercase s) prefix
+    in
+    let title_lines, properties_body = split_with [] lines in
+    let rec drop_body = function
+      | line :: rest
+        when (not (starts_with_upper (Unicode.trim line) properties_end))
+             || Unicode.trim line = "" ->
+        drop_body rest
+      | rest -> rest
+    in
+    let body = drop_body properties_body in
+    let body =
+      match body with
+      | first :: rest
+        when starts_with_upper (Common_util.str_triml first) properties_end ->
+        let line =
+          Common_util.regex_replace
+            (* cljs #"(?i):END:\\s?" *)
+            (Regexp.compile ~caseless:true ":END:\\s?")
+            ~replacement:"" first
+        in
+        if Unicode.trim line = "" then rest else line :: rest
+      | _ -> body
+    in
+    String.concat "\n" (title_lines @ body)
   else if format <> "org" then
-    remove_markdown_simplified_properties ?marker (split_lines content)
+    let lines = split_lines content in
+    let first = match lines with first :: _ -> Unicode.trim first | [] -> "" in
+    let first = match marker with
+      | Some marker when Common_util.str_starts_with first marker
+          && String.length first > String.length marker
+          && List.mem first.[String.length marker] [' '; '\t'] ->
+          Unicode.trim (String.sub first (String.length marker) (String.length first - String.length marker))
+      | _ -> first in
+    let fence = if Common_util.str_starts_with first "```" then Some "```"
+      else if Common_util.str_starts_with first "$$" then Some "$$" else None in
+    let rec after_fence rev = function
+      | [] -> None
+      | line :: rest ->
+          let rev = line :: rev in
+          if Some (Unicode.trim line) = fence then
+            Some (List.rev_append rev (drop_while simplified_property rest))
+          else after_fence rev rest in
+    let lines = match lines, fence with
+      | first :: rest, Some _ ->
+          (match after_fence [first] rest with Some lines -> lines | None -> lines)
+      | first :: _, None when simplified_property first -> drop_while simplified_property lines
+      | first :: rest, None -> first :: drop_while simplified_property rest
+      | [], _ -> []
+    in
+    String.concat "\n" lines
   else content
 
 (* clock entries inside logbook drawers — parsed before removal so the

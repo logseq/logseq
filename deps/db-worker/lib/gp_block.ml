@@ -1050,44 +1050,95 @@ type extract_options =
       string -> value list -> string -> extract_options -> string option list option
   ; skip_journal : bool }
 
-let normalize_org_directive_key (key : string) : string =
-  String.map
-    (fun c -> if c = '_' || c = ' ' || c = '/' then '-' else c)
-    (Unicode.lowercase key)
+let int_value (v : value) : int option =
+  match v with
+  | Int64 n -> Datascript.Util.int64_to_int n
+  | Float f -> Some (int_of_float f)
+  | _ -> None
 
-let org_directive_key (line : string) : string option =
-  let n = String.length line in
-  if n < 4 || not (line.[0] = '#' && line.[1] = '+') then None
+let range_value (v : value) : (int * int) option =
+  match Clj_value.coll_items v with
+  | [ start_pos; end_pos ] ->
+    (match int_value start_pos, int_value end_pos with
+     | Some start_pos, Some end_pos when end_pos > start_pos ->
+       Some (start_pos, end_pos)
+     | _ -> None)
+  | _ -> None
+
+(* Property nodes are parser-owned metadata. Prefer the per-directive ranges
+   preserved by collect-page-properties; ordinary property drawer nodes carry
+   their own exact source span. *)
+let property_source_ranges (pos_meta : value) : (int * int) list =
+  match Clj_value.map_get_opt pos_meta "source-ranges" with
+  | Some ranges ->
+    let ranges = List.filter_map range_value (Clj_value.coll_items ranges) in
+    if ranges <> [] then ranges
+    else
+      (match
+         Clj_value.map_get_int pos_meta "start_pos",
+         Clj_value.map_get_int pos_meta "end_pos"
+       with
+       | Some start_pos, Some end_pos when end_pos > start_pos ->
+         [ start_pos, end_pos ]
+       | _ -> [])
+  | None ->
+    (match
+       Clj_value.map_get_int pos_meta "start_pos",
+       Clj_value.map_get_int pos_meta "end_pos"
+     with
+     | Some start_pos, Some end_pos when end_pos > start_pos ->
+       [ start_pos, end_pos ]
+     | _ -> [])
+
+let slice_without_ranges (source : Gp_utf8.source) (end_pos : int option)
+    (ranges : (int * int) list) : string =
+  let limit = Option.value end_pos ~default:max_int in
+  let clamped =
+    List.filter_map
+      (fun (start_pos, end_pos) ->
+        let start_pos = max 0 (min start_pos limit) in
+        let end_pos = max 0 (min end_pos limit) in
+        if end_pos > start_pos then Some (start_pos, end_pos) else None)
+      ranges
+  in
+  if clamped = [] then Gp_utf8.slice source 0 ?end_:end_pos ()
   else
-    let rec find_colon i =
-      if i >= n then None
-      else if line.[i] = ':' then Some i
-      else if line.[i] = ' ' || line.[i] = '\t' then None
-      else find_colon (i + 1)
+    let sorted = List.sort compare clamped in
+    let merged =
+      match sorted with
+      | [] -> []
+      | first :: rest ->
+        let rec go acc start_pos end_pos = function
+          | [] -> List.rev ((start_pos, end_pos) :: acc)
+          | (s, e) :: rest when s <= end_pos ->
+            go acc start_pos (max end_pos e) rest
+          | (s, e) :: rest ->
+            go ((start_pos, end_pos) :: acc) s e rest
+        in
+        (match first with
+         | start_pos, end_pos -> go [] start_pos end_pos rest)
     in
-    match find_colon 2 with
-    | Some colon when colon > 2 ->
-      Some (normalize_org_directive_key (String.sub line 2 (colon - 2)))
-    | _ -> None
-
-(* File-level Org directives collected by the parser become page properties.
-   Remove exactly those directive lines from the raw pre-block body; other Org
-   text, including non-property directives, remains visible content. *)
-let remove_org_page_property_directives (content : string) (property_keys : string list) : string =
-  if property_keys = [] then content
-  else
-    content
-    |> Gp_property.split_lines
-    |> List.filter (fun line ->
-         match org_directive_key line with
-         | Some key -> not (List.mem key property_keys)
-         | None -> true)
-    |> String.concat "\n"
+    let rec build cursor parts = function
+      | [] ->
+        List.rev
+          (Gp_utf8.slice source cursor ~end_:limit () :: parts)
+      | (start_pos, end_pos) :: rest ->
+        if start_pos < cursor then build cursor parts rest
+        else
+          let part =
+            if start_pos > cursor then
+              Gp_utf8.slice source cursor ~end_:start_pos ()
+            else ""
+          in
+          build end_pos (part :: parts) rest
+    in
+    String.concat "" (build 0 [] merged)
 
 (* gp-block/with-pre-block-if-exists *)
 let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
     (pre_block_properties : extract_properties_result)
-    (encoded_content : Gp_utf8.source) (format : string) (opts : extract_options) : Block_map.t list =
+    (property_ranges : (int * int) list)
+    (encoded_content : Gp_utf8.source) (opts : extract_options) : Block_map.t list =
   let first_block = List.nth_opt blocks 0 in
   let first_block_start_pos =
     match first_block with
@@ -1123,13 +1174,9 @@ let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
       in
       let title =
         if opts.export_to_db_graph_flag then
-          let content =
-            if format = "org" then
-              remove_org_page_property_directives content
-                (List.map fst pre_block_properties.properties)
-            else content
-          in
-          Unicode.trim (Gp_property.remove_properties format content)
+          Unicode.trim
+            (slice_without_ranges encoded_content first_block_start_pos
+               property_ranges)
         else content
       in
       let ast_blocks_field =
@@ -1513,15 +1560,15 @@ let extract_blocks (ast : value list) (content : string) (format : string)
   let encoded_content = Gp_utf8.encode content in
   let all_blocks = List.rev ast in
   let ast_blocks = all_blocks in
-  let headings, body, pre_block_properties =
+  let headings, body, pre_block_properties, pre_block_property_ranges =
     (* `consumed` accumulates the ast blocks seen since the last heading, in
        reverse order — the cljs `(take prev-block-num (drop ... all-blocks))`
        slice without an O(n) list scan per heading. *)
-    let rec loop headings ast_blocks block_idx timestamps properties body
-        consumed prev_block_num =
+    let rec loop headings ast_blocks block_idx timestamps properties
+        property_ranges body consumed prev_block_num =
       match ast_blocks with
       | [] ->
-        (sanity_blocks_data headings, List.rev body, properties)
+        (sanity_blocks_data headings, List.rev body, properties, property_ranges)
       | pair :: rest ->
         let ast_block, pos_meta =
           match pair with
@@ -1536,7 +1583,7 @@ let extract_blocks (ast : value list) (content : string) (format : string)
         if paragraph_timestamp_block ast_block then
           let ts = extract_timestamps ast_block in
           loop headings rest (block_idx + 1) (List.rev_append ts timestamps)
-            properties body consumed' (prev_block_num + 1)
+            properties property_ranges body consumed' (prev_block_num + 1)
         else if Gp_property.properties_ast ast_block then
           let props_list =
             match ast_block with
@@ -1551,8 +1598,11 @@ let extract_blocks (ast : value list) (content : string) (format : string)
             | Some r -> r
             | None -> empty_properties_result
           in
-          loop headings rest (block_idx + 1) timestamps properties body
-            consumed' (prev_block_num + 1)
+          let property_ranges =
+            List.rev_append (property_source_ranges pos_meta) property_ranges
+          in
+          loop headings rest (block_idx + 1) timestamps properties
+            property_ranges body consumed' (prev_block_num + 1)
         else if heading_block ast_block then
           let cut_multiline =
             opts.export_to_db_graph_flag && prev_block_num = 0
@@ -1616,16 +1666,16 @@ let extract_blocks (ast : value list) (content : string) (format : string)
             else ("macros", extract_macros_from_ast (ast_block :: List.rev body)) :: block'
           in
           loop (block'' :: headings) rest (block_idx + 1) [] empty_properties_result
-            [] [] 0
+            [] [] [] 0
         else
           loop headings rest (block_idx + 1) timestamps properties
-            (ast_block :: body) consumed' (prev_block_num + 1)
+            property_ranges (ast_block :: body) consumed' (prev_block_num + 1)
     in
-    loop [] ast_blocks 0 [] empty_properties_result [] [] 0
+    loop [] ast_blocks 0 [] empty_properties_result [] [] [] 0
   in
   let result =
     with_pre_block_if_exists headings body pre_block_properties
-      encoded_content format opts
+      pre_block_property_ranges encoded_content opts
   in
   List.map
     (fun b -> List.filter (fun (k, _) -> k <> "block/meta") b)

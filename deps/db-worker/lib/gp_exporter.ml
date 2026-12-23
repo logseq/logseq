@@ -4184,8 +4184,9 @@ let handle_quotes (block : BM.t) (options : options) : BM.t =
   else if has_quote_body && org_quote then begin
     let ordered_blocks =
       match ast_blocks with
-      | first :: rest -> first :: List.rev rest
-      | [] -> []
+      | first :: rest when el_type first = Some "Heading" ->
+        first :: List.rev rest
+      | _ -> List.rev ast_blocks
     in
     let tagged_parts =
       List.filter_map
@@ -5731,10 +5732,12 @@ let get_block_pattern (format : string) : string =
 
 (* cljs #"(?im)```|\{\{|#\+BEGIN_|:LOGBOOK:|^\s*(?:(?:[-*+]|\d+\.)\s+)?>|\]\(|^\s*-\s+\S+::"
    — ~caseless carries the i flag; the platform Regexp has no multiline
-   flag, so ^ becomes (?:^|\n). *)
+   flag, so ^ becomes (?:^|\n). The port also selects the full parser for
+   tilde fences because the outline-only scanner only recognizes backtick
+   fences and would misread their property-looking contents. *)
 let import_outline_only_re =
   Regexp.compile ~caseless:true
-    "```|\\$\\$|\\{\\{|#\\+BEGIN_|:LOGBOOK:|(?:^|\\n)\\s*(?:(?:[-*+]|\\d+\\.)\\s+)?>|\\]\\(|(?:^|\\n)\\s*-\\s+\\S+::|(?:^|\\n)\\s*(?:[-*+]\\s+)?(?:-{3,}|\\*{3,}|_{3,})\\s*(?:$|\\n)"
+    "```|~~~|\\$\\$|\\{\\{|#\\+BEGIN_|:LOGBOOK:|(?:^|\\n)\\s*(?:(?:[-*+]|\\d+\\.)\\s+)?>|\\]\\(|(?:^|\\n)\\s*-\\s+\\S+::|(?:^|\\n)\\s*(?:[-*+]\\s+)?(?:-{3,}|\\*{3,}|_{3,})\\s*(?:$|\\n)"
 
 let import_parse_outline_only (format : string) (content : string) : bool =
   (format = "markdown" || format = "md")
