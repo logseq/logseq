@@ -626,7 +626,10 @@ let () =
      Ldb.first_page_by_name (db conn) "ΟΣ" = Some 1
      && Ldb.first_page_by_name (db conn) "ας" = None
      && Option.is_some (Ldb.get_page (db conn) (String "ΟΣ/Notes"))
-     && Option.is_some (Outliner_page.get_page_by_parent_name (db conn) "ΟΣ" "Notes" false));
+     && (match Ldb.get_page (db conn) (String "ΟΣ") with
+         | Some parent ->
+             Option.is_some (Outliner_page.get_page_by_parent (db conn) parent "Notes" false)
+         | None -> false));
   check "filename stops before an incomplete UTF-8 scalar"
     (let prefix = String.make 254 'a' in
      Sanitize_filename.of_string (prefix ^ "中") = prefix);
