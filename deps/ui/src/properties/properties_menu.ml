@@ -173,7 +173,7 @@ let submenu_row_enter coordinator row_submenu =
    submenu dwell; pointer dismissal arms a short close delay when the
    pointer leaves either surface, while entering the trigger, submenu,
    or a nested popup cancels it. *)
-let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordinator ~icon_name ~title
+let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu = false) ~coordinator ~icon_name ~title
     ?desc ?subtitle items_of_hover : t =
  Lui_elements.scoped (fun context ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler false in
@@ -302,7 +302,7 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
      ; if_ ~test:(Signal.value open_)
          (popover ~key:("property-submenu-" ^ string_of_int key_id)
             ~target:(Anchor { side = `right; source = Target trigger_id;
-                       align = `start; offset = (-4.); align_offset = 0. }) ~role:`menu ~min_width:128 ?width ~padding
+                       align = `start; offset = (-4.); align_offset = 0. }) ~role ~min_width:128 ?width ~padding
             ~data_attrs:(if native_menu then ["data-app-menu", "true"] else [])
             ~accessibility_identifier:panel_id
             ~on_appear:(fun _ ->
@@ -1353,7 +1353,7 @@ let main_items coordinator context m ~update ~close =
   let special = List.mem (prop_ident m)
     ["block/title"; "block/tags"; "block/created-at"; "block/updated-at"] in
   (if special then [] else
-     [config_sub ~coordinator ~icon_name:"pencil" ~title:(I18n.t "property/name")
+     [config_sub ~coordinator ~role:`dialog ~icon_name:"pencil" ~title:(I18n.t "property/name")
         ~subtitle:name_description ~min_height:44 ~width:260
         (fun hover -> [name_pane_view m hover ~update])])
     @ [type_submenu coordinator m ~update]
@@ -1385,7 +1385,7 @@ let main_items coordinator context m ~update ~close =
          let desc = match D.getf (prop_entity m) "logseq.property/default-value" with
            | Some value -> D.value_display value
            | None -> I18n.t "property/set-value" in
-         [config_sub ~coordinator ~icon_name:"settings-2" ~title ~desc ~width:240
+         [config_sub ~coordinator ~role:`dialog ~icon_name:"settings-2" ~title ~desc ~width:240
             (fun hover -> [default_value_pane_view m hover ~update])]
        else [])
     @ (if D.row_supports_choices m.row then
