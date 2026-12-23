@@ -5570,6 +5570,33 @@ let test_structured_markup_export_contract () =
        ~content:"- hello\n\t- child" ~format:"markdown"
        ~options:no_indent_options
      = html "- hello\n\t- child");
+  let page_ref_tree =
+    [ { Export_file.export_content = "root [[TargetPage]]"; export_children = [] } ]
+  in
+  let page_ref_options : value =
+    Map [ (Keyword "graph-name", String "ExportGraph") ]
+  in
+  let page_ref_html =
+    Export_markup_impl.html_tree
+      ~nodes:page_ref_tree ~format:"markdown" ~options:page_ref_options
+  in
+  check "structured page link uses page title as label"
+    (contains page_ref_html
+       "<a href=\"logseq://graph/ExportGraph?page=TargetPage\">TargetPage</a>");
+  check "structured page link omits source brackets"
+    (not (contains page_ref_html "[[TargetPage]]"));
+  let page_ref_text_options : value =
+    Map
+      [ (Keyword "graph-name", String "ExportGraph")
+      ; (Keyword "remove-options", List [ Keyword "page-ref" ]) ]
+  in
+  let page_ref_as_text =
+    Export_markup_impl.html_tree
+      ~nodes:page_ref_tree ~format:"markdown" ~options:page_ref_text_options
+  in
+  check "structured convert page links to text keeps clean text"
+    (contains page_ref_as_text "root TargetPage"
+     && not (contains page_ref_as_text "<a "));
   check "structured file link keeps destination"
     (contains (html "- [local](file.pdf)") "href=\"file.pdf\"");
   check "structured file-protocol link keeps destination"

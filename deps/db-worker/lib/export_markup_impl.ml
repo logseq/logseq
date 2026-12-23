@@ -675,7 +675,8 @@ let rec html_inline page_prefix (inline : value) : html_node list =
            let label = List.concat_map (html_inline page_prefix) (mcoll c "label") in
            let label =
              match url, label with
-             | String "Page_ref" :: _, ([] | [ HText "" ]) -> [ HText full_text ]
+             | String "Page_ref" :: String page :: _, ([] | [ HText "" ]) ->
+                [ HText page ]
              | _ -> label
            in
            [ helem "a" ~attrs:[ "href", href ] label ]
