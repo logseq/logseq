@@ -55,6 +55,7 @@ val on_native_pointermove : Ui_services.ev -> unit
 val on_native_node_rect : unit -> unit
 val on_native_pointerup : Ui_services.ev -> unit
 val on_keydown : Ui_services.ev -> unit
+val selection_clipboard_target : Ui_services.el option -> bool
 val on_paste : Ui_services.ev -> unit
 val on_click : Ui_services.ev -> unit
 val on_editor_insert : Ui_services.ev -> unit

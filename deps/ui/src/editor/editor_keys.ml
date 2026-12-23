@@ -2822,6 +2822,12 @@ let editing_block_target target =
   | Some el -> Option.is_some (closest ".block-editor" (Some el))
   | None -> false
 
+(* Clipboard events in block-selection mode target the selected rows or
+   the document body rather than an editing conduit. Text inputs keep their
+   native paste behavior. *)
+let selection_clipboard_target target =
+  S.editing () = None && S.selection_active () && not (is_editable_target target)
+
 (* Match copy/cut: a non-collapsed model selection materializes a DOM
    Range on the rendered .ed-r runs, so the paste event targets
    .block-editor rather than the conduit .ed-input. Without this,
@@ -2837,11 +2843,12 @@ let on_paste ev =
           || editing_block_target (ev.Ui_services.target)
       | None -> false
     in
+    let selection_target = selection_clipboard_target ev.Ui_services.target in
     if editor_target && ev.Ui_services.has_files then begin
       ev.Ui_services.prevent_default ();
       ev.Ui_services.stop_immediate ();
       !(A.upload_file_snapshots) ev.Ui_services.files
-    end else if editor_target then
+    end else if editor_target || selection_target then
       let cached = !(S.clipboard) in
       let text = ev.Ui_services.clipboard_get "text/plain"
       and html = ev.Ui_services.clipboard_get "text/html"

@@ -1079,30 +1079,21 @@ let test_editor_paste_url_over_visual_selection () =
      && Editor_actions.live_buffer "b1" = "[label text](https://example.com)");
   clear_editing ()
 
-(* cljs ctrl+p/ctrl+n inside editing move to the previous/next block *)
-let test_selected_clipboard_paste () =
-  let clipboard = !Editor_state.clipboard in
+(* Clipboard routing mirrors copy/cut: selected outliner rows and the
+   document body belong to block paste; editable controls keep native paste. *)
+let test_selected_clipboard_target () =
   let previous = Editor_state.read () in
-  List.iter (fun (internal, text) ->
-    stage_main_session [ block "b1" "Plain second block" ];
-    clear_editing ();
-    Editor_actions.select_single "b1";
-    Editor_state.clipboard := (if internal then Some
-      {Ui_services.text = "Plain second block"; html = "<ul><li>Plain second block</li></ul>";
-       logseq = Editor_actions.encode_block_clipboard ~repo:(Runtime.repo ()) ~cut:false
-         [Wire.Map [Wire.kw "block/uuid", Wire.Uuid "b1";
-                    Wire.kw "block/title", Wire.String text]]}
-      else None);
-    let prevented = ref false in
-    Editor_keys.on_paste { (key_event "") with
-      Ui_services.clipboard_get = (function "text/plain" -> text | _ -> "");
-      prevent_default = (fun () -> prevented := true) };
-    check "Document paste outside an editor preserves the selected block without taking ownership"
-      (not !prevented && Editor_state.editing () = None
-       && Editor_state.String_set.elements (Editor_state.selected ()) = ["b1"]
-       && List.length (Editor_state.page_blocks ()) = 1))
-    [true,"Plain second block";false,"external text";false,""];
-  Editor_state.clipboard := clipboard;
+  stage_main_session
+    [ block "b1" "Plain second block" ];
+  clear_editing ();
+  Editor_actions.select_single "b1";
+  check "Selection mode routes document paste to the outliner"
+    (Editor_keys.selection_clipboard_target None);
+  let editable =
+    { (Ui_services.dom_body ()) with Ui_services.editable = (fun () -> true) }
+  in
+  check "Selection mode does not steal paste inside editable controls"
+    (not (Editor_keys.selection_clipboard_target (Some editable)));
   Editor_state.set (fun _ -> previous)
 
 (* Cocoa control keys that are not plain editor operations must not fall
@@ -2749,7 +2740,7 @@ let run ~finish =
   test_editor_paste_newline_normalization ();
   test_editor_paste_source_block ();
   test_editor_paste_url_over_visual_selection ();
-  test_selected_clipboard_paste ();
+  test_selected_clipboard_target ();
   test_editor_ctrl_np ();
   test_editor_enter_split ();
   (* D. page menu *)
