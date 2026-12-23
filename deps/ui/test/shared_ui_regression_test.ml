@@ -8593,7 +8593,9 @@ let run_views ~registry ~profile ~finish =
   let owned_before = List.map (fun id -> id, Keymap_data.effective_shortcut id)
     ["ui/toggle-left-sidebar"; "ui/toggle-right-sidebar"; "ui/toggle-help";
      "auto-complete/complete"] in
-  let snapshot = Keymap_data.reassign_binding "ui/toggle-left-sidebar" "shift+ctrl+f10" in
+  let snapshot = ref None in
+  Keymap_data.reassign_binding ~on_saved:(fun saved -> snapshot := Some saved)
+    "ui/toggle-left-sidebar" "shift+ctrl+f10";
   List.iter (fun (id, expected) ->
     check ("reassign preserves legal bindings for " ^ id)
       (Keymap_data.effective_shortcut id = Keymap_data.Binds expected))
@@ -8604,7 +8606,7 @@ let run_views ~registry ~profile ~finish =
   Keymap_data.reload_shortcuts ();
   check "reassigned ownership survives storage reload"
     ((Keymap_data.binding_conflicts "ui/toggle-left-sidebar" "ctrl+shift+f10").exact = []);
-  Keymap_data.undo_shortcuts snapshot;
+  Keymap_data.undo_shortcuts (Option.get !snapshot);
   Keymap_data.reload_shortcuts ();
   check "undo restores all affected shortcut owners without touching legal overlaps"
     (List.for_all (fun (id, binding) -> Keymap_data.effective_shortcut id = binding)

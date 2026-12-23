@@ -99,14 +99,15 @@ val match_event :
   ?editing:bool ->
   chord -> ids:Command_map.key list -> Ui_services.ev -> key_match
 type bindings = (Command_map.key * shortcut option) list
-type stored_bindings = (Command_map.key * Wire.t option) list
-type sources = { repo : string; global : stored_bindings; graph : stored_bindings }
-type snapshot = { previous : bindings; sources : sources option }
-
+type patch = (Command_map.key * Wire.t option * Wire.t option) list
+type sources = { repo : string; global : patch; graph : patch }
+type snapshot = Local of bindings | Scoped of sources
+type compute = shortcut Command_map.t -> Wire.t * bindings
+val parse_user_shortcuts : Wire.t -> shortcut Command_map.t * bool
 val update_storage :
-  (restore:sources option -> (unit -> string * bindings) -> snapshot) ref
-val save_shortcuts : ?expected:int -> ?restore:sources -> bindings -> unit
-val undo_shortcuts : ?expected:int -> snapshot -> unit
+  (restore:sources option -> on_saved:(snapshot -> unit) -> compute -> unit) ref
+val save_shortcuts : bindings -> unit
+val undo_shortcuts : ?expected:int -> ?on_saved:(snapshot -> unit) -> snapshot -> unit
 val items : item list
 val current_items : unit -> item list
 val dispatch_items : unit -> item list
@@ -176,11 +177,11 @@ val bindings : Command_map.key -> string list
 val already_bound : Command_map.key -> string -> bool
 val custom_binding_exists : string -> bool
 val remove_binding :
-  Command_map.key -> string -> snapshot
+  ?on_saved:(snapshot -> unit) -> Command_map.key -> string -> unit
 val reassign_binding :
-  Command_map.key -> string -> snapshot
+  ?on_saved:(snapshot -> unit) -> Command_map.key -> string -> unit
 val reset_binding :
-  Command_map.key -> snapshot
+  ?on_saved:(snapshot -> unit) -> Command_map.key -> unit
 val query_items : query:string -> label:(row -> string) -> item list
 val count : ?query:string -> ?label:(row -> string) -> filter -> int
 val visible_items :

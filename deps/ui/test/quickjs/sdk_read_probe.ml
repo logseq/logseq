@@ -49,6 +49,85 @@ let cleanup () =
     | _ -> ()
     with Unix.Unix_error (Unix.ECHILD, _, _) -> ()) (Daemon_client.read_server_list ())
 
+let check_shortcuts invoke =
+  check "owned profile home" (Daemon_client.home () = Sys.getenv "LOGSEQ_ROOT_DIR");
+  let write path text = Out_channel.with_open_bin path (fun out -> output_string out text) in
+  Runtime.app_send := (fun _ -> true);
+  model := { Model.initial with repo = Some repo };
+  Native_shortcuts.install ();
+  ignore (Global_files.config ());
+  let global = Global_files.path "config.edn" in
+  let graph_text () =
+    match invoke "thread-api/get-file-content" [Wire.String repo; Wire.String Sdk_config.config_path] with
+    | Wire.String text -> text
+    | _ -> failwith "missing graph config" in
+  let reload () =
+    ignore (promise (Sdk_config.read_config repo));
+    Keymap_data.reload_shortcuts () in
+  let left = "ui/toggle-left-sidebar" and right = "ui/toggle-right-sidebar" in
+  let shortcut = "ctrl+shift+f10" and local = "ctrl+shift+f11" in
+  let global_before = {|{:shortcuts {:ui/toggle-left-sidebar "ctrl+shift+f10"}}|} in
+  let graph_before = {|{:shortcuts {:ui/toggle-left-sidebar "ctrl+shift+f11"}}|} in
+  write global global_before;
+  promise (Sdk_config.write_config repo (Edn.parse_exact graph_before));
+  reload ();
+  check "graph overrides the global shortcut" (Keymap_data.bindings left = [local]);
+  let save submit =
+    let saved = ref None in
+    submit (fun value -> saved := Some value);
+    spin (fun () -> Option.is_some !saved);
+    Option.get !saved in
+  let snapshot = save (fun on_saved -> Keymap_data.reassign_binding ~on_saved right shortcut) in
+  reload ();
+  check "graph keeps its own binding" (Keymap_data.bindings left = [local]);
+  check "graph saves the reassignment" (Keymap_data.already_bound right shortcut);
+  model := { Model.initial with repo = Some "logseq_db_Second" };
+  Keymap_data.reload_shortcuts ();
+  check "global reassignment clears a conflict hidden by the first graph"
+    (Keymap_data.already_bound right shortcut && not (Keymap_data.already_bound left shortcut));
+  model := { Model.initial with repo = Some repo };
+  reload ();
+  ignore (save (fun on_saved -> Keymap_data.undo_shortcuts ~on_saved snapshot));
+  check "undo restores both scopes"
+    (Edn.parse_exact (source global) = Edn.parse_exact global_before &&
+     Edn.parse_exact (graph_text ()) = Edn.parse_exact graph_before);
+  let completed = ref 0 in
+  let last = ref None in
+  let on_saved snapshot = last := Some snapshot; incr completed in
+  Keymap_data.reassign_binding ~on_saved left "ctrl+shift+f8";
+  Keymap_data.reassign_binding ~on_saved left "ctrl+shift+f9";
+  spin (fun () -> !completed = 2);
+  reload ();
+  check "successive graph edits retain the local binding"
+    (Keymap_data.bindings left = [local; "ctrl+shift+f8"; "ctrl+shift+f9"]);
+  model := Model.initial;
+  Keymap_data.reload_shortcuts ();
+  check "the graph-only binding stays out of global config"
+    (Keymap_data.bindings left = [shortcut; "ctrl+shift+f8"; "ctrl+shift+f9"]);
+  model := { Model.initial with repo = Some repo };
+  reload ();
+  let expected = Keymap_data.revision () in
+  let graph_saved = graph_text () in
+  write global global_before;
+  Keymap_data.reload_shortcuts ();
+  check "the graph masks a concurrent global change" (Keymap_data.revision () = expected);
+  Keymap_data.undo_shortcuts ~on_saved ~expected (Option.get !last);
+  check "stale undo preserves the other window's change and the current graph"
+    (graph_text () = graph_saved && !completed = 2 && source global = global_before);
+  let before_failure = source global in
+  let now = Wire.Date_ms (Int64.of_float (Js.Date.now ())) in
+  ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [
+    Wire.Map [Wire.kw "block/uuid", Wire.Uuid (Ui_services.env_random_uuid ());
+              Wire.kw "file/path", Wire.String Sdk_config.config_path;
+              Wire.kw "file/content", Wire.String "{";
+              Wire.kw "file/created-at", now; Wire.kw "file/last-modified-at", now]];
+    Wire.Map []; Wire.Nil]);
+  reload ();
+  Keymap_data.reassign_binding ~on_saved right "ctrl+shift+f12";
+  check "a rejected graph edit never reports success or changes either file"
+    (graph_text () = "{" && !completed = 2 && source global = before_failure);
+  model := Model.initial
+
 let check_registry () =
   check "owned profile home" (Daemon_client.home () = Sys.getenv "LOGSEQ_ROOT_DIR");
   Runtime.app_send := (fun _ -> true);
@@ -323,6 +402,7 @@ let run path =
   check "initialization diagnostics survive failure"
     (failed = Error Runtime_failure
      && contains diagnostic "[plugin:sdk-probe-failure] initialization failed");
+  check_shortcuts invoke;
   check_registry ();
   print_endline "SDK/QuickJS/application/worker graph contract passed"
 

@@ -144,10 +144,10 @@ let show ~activate ~prepare_pipe tab =
   | _ -> close (); launch ()
 
 let install ~accessory_enabled ~prepare_pipe ~raise_window ~quit ~control =
-  Keymap_data.update_storage := (fun ~restore compute ->
-    let result = Native_shortcuts.update ~restore compute in
-    if not is_child then update_window "@shortcuts";
-    result);
+  Keymap_data.update_storage := (fun ~restore ~on_saved compute ->
+    Native_shortcuts.update ~restore compute ~on_saved:(fun snapshot ->
+      if not is_child then update_window "@shortcuts";
+      on_saved snapshot));
   if is_child then begin
     let request key value = notify (key ^ ":" ^ string_of_bool value) in
     Ui_services.register_desktop_server
