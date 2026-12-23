@@ -2482,11 +2482,13 @@ let racing_edit_uuid () =
    that never seeded its buffer (title_for_edit still pending) shows
    base=buffer="" while the model holds a title — replaying into it
    would commit the bare key over the block's real text, so drop the
-   key instead. The queued action re-queues itself only while the same
-   click is still racing so an unrelated drain can't drop it; a newer
-   pointer press supersedes the race, and a click that never enters edit
-   lets the window expire and the key is dropped like a normal-mode
-   shortcut miss. *)
+   key instead. The queued action only runs while the same pointer press
+   is still the latest one: the replay arms must not fire for an editor a
+   NEWER press opened — the wildcard accepts any block other than the
+   stale one, so without the press check a superseded key could land in
+   the newer press's block if no drain retires it first. A click that
+   never enters edit lets the window expire and the key is dropped like
+   a normal-mode shortcut miss. *)
 let queue_racing_key ev uuid =
   ev.Ui_services.stop_propagation ();
   let mousedown = !last_block_mousedown in
@@ -2499,12 +2501,13 @@ let queue_racing_key ev uuid =
     else on_pending_focus_key ev e
   in
   let rec action () =
-    match S.editing () with
-    | Some e when e.S.uuid = uuid -> replay e
-    | Some e when uuid = "*" && e.S.uuid <> stale -> replay e
-    | _ ->
-        if !last_block_mousedown = mousedown && Option.is_some (racing_edit_uuid ()) then
-          S.pending_focus_actions := action :: !S.pending_focus_actions
+    if !last_block_mousedown = mousedown then
+      match S.editing () with
+      | Some e when e.S.uuid = uuid -> replay e
+      | Some e when uuid = "*" && e.S.uuid <> stale -> replay e
+      | _ ->
+          if Option.is_some (racing_edit_uuid ()) then
+            S.pending_focus_actions := action :: !S.pending_focus_actions
   in
   S.pending_focus_actions := action :: !S.pending_focus_actions
 

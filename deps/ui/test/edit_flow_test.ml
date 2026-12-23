@@ -1255,6 +1255,46 @@ let test_superseded_racing_key (h : host) =
   A.drain_pending_focus_actions ();
   check "a newer click retires keys queued for the superseded click"
     (!S.pending_focus_actions = []);
+  reset_editor ();
+  S.pending_focus_actions := [];
+  (* same-press fast path: a key typed during the click-to-edit race
+     replays once that very click's editor lands *)
+  stage_page h [ Test_check.block "nb1" "" ];
+  Editor_keys.last_block_mousedown := ("*", now +. 2., "");
+  Editor_keys.on_keydown (popup_key "x");
+  check "wildcard press queues its racing key"
+    (List.length !S.pending_focus_actions = 1);
+  set_editing ~uuid:"nb1" ~buffer:"" ~caret:0 ~base:"";
+  A.drain_pending_focus_actions ();
+  check "same-press key replays into the landed editor"
+    ((editing_now ()).S.buffer = "x");
+  reset_editor ();
+  S.pending_focus_actions := [];
+  (* a superseded wildcard key must not replay into an editor a NEWER
+     press opened, even when no drain retires it before that editor
+     lands *)
+  stage_page h [ Test_check.block "nb2" "" ];
+  Editor_keys.last_block_mousedown := ("*", now +. 3., "");
+  Editor_keys.on_keydown (popup_key "x");
+  check "first wildcard press queues its racing key"
+    (List.length !S.pending_focus_actions = 1);
+  Editor_keys.last_block_mousedown := ("*", now +. 4., "");
+  set_editing ~uuid:"nb2" ~buffer:"" ~caret:0 ~base:"";
+  A.drain_pending_focus_actions ();
+  check "newer-press editor does not receive the superseded key"
+    ((editing_now ()).S.buffer = "");
+  check "superseded wildcard key is dropped"
+    (!S.pending_focus_actions = []);
+  reset_editor ();
+  S.pending_focus_actions := [];
+  (* same-press replay for a specific block uuid *)
+  stage_page h [ Test_check.block "jp1" "" ];
+  Editor_keys.last_block_mousedown := ("jp1", now +. 5., "");
+  Editor_keys.on_keydown (popup_key "y");
+  set_editing ~uuid:"jp1" ~buffer:"" ~caret:0 ~base:"";
+  A.drain_pending_focus_actions ();
+  check "same-press block key replays into its own editor"
+    ((editing_now ()).S.buffer = "y");
   Editor_keys.last_block_mousedown := previous_down;
   S.pending_focus_actions := [];
   reset_editor ();
