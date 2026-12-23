@@ -247,19 +247,6 @@ let journal_summaries w =
       List.filter_map Decode.page_of_route_info xs
   | _ -> invalid_arg "Invalid latest journals response"
 
-(* cljs util/scroll-to-top on the app scroller *)
-let scroll_to_top () =
-  match Ui_services.dom_by_id "main-content-container" with
-  | Some el -> el.Ui_services.set_scroll_top 0.
-  | None -> ()
-
-(* Navigate_to flushes before the host has laid out the new tree, and a
-   later focus/lazy pass can leave the scroller parked on the page we
-   just left. Reset once now and once after the next turn. *)
-let scroll_main_top ?(current = fun () -> true) () =
-  scroll_to_top ();
-  ignore (Ui_services.timers_timeout (fun () -> if current () then scroll_to_top ()) 0)
-
 (* a journals list shorter than the scroller fires no scroll event —
    after each commit, pull the next chunk until the content overflows
    or the db runs out of days. Goes through the journals_load_more hook
@@ -839,7 +826,6 @@ let navigate ?boot_config ?sidebar_page requested =
         (match route, result with
          | (Model.Home | Model.Journals), Some (Action.Journals_loaded pages) ->
              Editor_state.note_ui_input ();
-             scroll_main_top ~current:owns_route ();
              Properties_state.prime_tree_in_background ~current:owns_route
                (List.concat_map (fun page -> page.Model.page_blocks) pages);
              maybe_fill_journals ~current:owns_route ()
@@ -850,7 +836,10 @@ let navigate ?boot_config ?sidebar_page requested =
                Properties_state.prime_tree_in_background ~current:owns_route page.Model.page_blocks;
              Outliner_ops.fetch_unlinked_exists ~stale:(fun () -> not (owns_route ())) page;
              finish_zoom_edit ~scope:"main" page
-         | _ -> ())
+         | _ -> ());
+        Option.iter
+          (fun st -> Layout_state.route_committed st route)
+          !Layout_state.st_ref
       end;
       Js.Promise.resolve () in
     if Editor_state.structure_pending () || !Editor_state.pending_focus_actions <> [] then

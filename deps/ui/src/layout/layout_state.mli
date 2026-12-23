@@ -12,6 +12,7 @@ val layout_uuids : L.t -> string list
 val entity_key_hit : string list -> Wire.t -> bool
 val shows : t -> Model.route -> bool
 val sync_pane_from_route : t -> Model.route -> unit
+val route_committed : t -> Model.route -> unit
 val current_hash : ?initial:bool -> t -> string option
 val canonicalize_page : t -> string -> unit
 val discard_current : t -> string option

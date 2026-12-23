@@ -83,8 +83,7 @@ let scroller_dom_id layout leaf_id =
   if leaf_id = main_leaf_id layout then "main-content-container"
   else Printf.sprintf "pscroll-%d" leaf_id
 
-let capture_scrolls st =
-  let layout = Runtime.signal_get st.layout in
+let capture_scrolls_layout layout =
   let read l leaf_id =
     match Ui_services.dom_by_id (scroller_dom_id l leaf_id) with
     | Some el when el.Ui_services.connected () ->
@@ -95,8 +94,21 @@ let capture_scrolls st =
   let w = L.active layout in
   let l1 = List.fold_left read layout (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) (L.all_leaves layout)) in
   let l2 = List.fold_left read l1 (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) layout.strip) in
-  let l3 = List.fold_left read l2 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating) in
-  if l3 != layout then Runtime.signal_set st.layout l3
+  List.fold_left read l2 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating)
+
+let capture_scrolls st =
+  let layout = Runtime.signal_get st.layout in
+  let captured = capture_scrolls_layout layout in
+  if captured != layout then Runtime.signal_set st.layout captured
+
+(* Reload/unload is the one place where there is no later structural
+   mutation to capture the wheel position. Read the live scrollers and
+   write localStorage synchronously without scheduling a render. *)
+let capture_and_flush_scrolls st =
+  let layout = Runtime.signal_get st.layout in
+  let captured = capture_scrolls_layout layout in
+  if captured != layout then Signal.set st.layout captured;
+  flush_persist st
 
 let apply ?(save = persist) st (f : L.t -> L.t) =
   capture_scrolls st;
@@ -212,26 +224,43 @@ let leaf_of_focus st = (L.active (Runtime.signal_get st.layout)).L.focus
    content has had a chance to render — at navigate time the scroller is
    still empty, so retry on deferred beats until the offset sticks *)
 let anchor_scroll st leaf_id px =
-  if px > 0.5 then
-    let rec attempt n =
-      if n > 0 then
-        ignore
-          (Ui_services.timers_timeout
-             (fun () ->
-               let layout = Runtime.signal_get st.layout in
-               match Ui_services.dom_by_id (scroller_dom_id layout leaf_id) with
-               | Some el when el.Ui_services.connected () ->
-                   el.Ui_services.set_scroll_top px;
-                   if Float.abs (el.Ui_services.scroll_top () -. px) > 4. then attempt (n - 1)
-               | _ -> attempt (n - 1))
-             60)
-    in
-    attempt 12
+  let rec attempt n =
+    if n > 0 then
+      ignore
+        (Ui_services.timers_timeout
+           (fun () ->
+             let layout = Runtime.signal_get st.layout in
+             match Ui_services.dom_by_id (scroller_dom_id layout leaf_id) with
+             | Some el when el.Ui_services.connected () ->
+                 el.Ui_services.set_scroll_top px;
+                 if Float.abs (el.Ui_services.scroll_top () -. px) > 4. then attempt (n - 1)
+             | _ -> attempt (n - 1))
+           60)
+  in
+  (* Route data and virtualized rows can still be arriving when the route
+     commits. Keep retrying long enough for the initial reload render. *)
+  attempt 40
 
 let anchor_leaf st leaf_id =
   match L.find_leaf_in (Runtime.signal_get st.layout) leaf_id with
   | Some leaf -> anchor_scroll st leaf_id leaf.L.scroll
   | None -> ()
+
+let anchor_workspace st =
+  let layout = Runtime.signal_get st.layout in
+  let w = L.active layout in
+  List.iter (fun (leaf : L.leaf) -> anchor_leaf st leaf.L.leaf_id) (L.leaves w.L.root);
+  List.iter (fun (f : L.floating) -> anchor_leaf st f.flo_leaf.L.leaf_id) w.L.floating
+
+(* The router commits after the route data has been published. That is the
+   earliest point at which a reloaded route owns enough content for its
+   saved scroll offset to stick; retrying in anchor_scroll covers the rest
+   of the virtualized render. *)
+let route_committed st route =
+  match payload_of_route route with
+  | Some payload when current_payload st = Some payload ->
+      anchor_leaf st (main_leaf_id (Runtime.signal_get st.layout))
+  | _ -> ()
 
 (* Workspace history is persisted before the router sees the new hash.
    Check the outgoing draft before changing the active tab or leaf. *)
@@ -380,13 +409,11 @@ let new_workspace st = before_navigation st (fun () -> apply ~save:flush_persist
 
 let switch_workspace st ws_id = before_navigation st (fun () ->
   apply ~save:flush_persist st (fun l -> L.switch_workspace l ws_id);
-  (* capture_scrolls ran on the outgoing workspace inside apply; the
-     incoming one's saved offsets restore now that its panes remount *)
-  let layout = Runtime.signal_get st.layout in
-  let w = L.active layout in
-  List.iter
-    (fun (leaf : L.leaf) -> if leaf.L.scroll > 0.5 then anchor_leaf st leaf.L.leaf_id)
-    (L.leaves w.L.root);
+  (* capture_scrolls ran on the outgoing workspace inside apply; restore
+     every incoming offset, including zero. The main scroller is one reused
+     DOM element, so skipping a zero restore leaks the outgoing tab's
+     offset into the incoming tab. *)
+  anchor_workspace st;
   (* the main leaf embeds the route-driven view: switching tabs re-points
      the route at the incoming workspace's document *)
   follow_main_leaf st)
@@ -499,6 +526,11 @@ let init (ms : Model.t Signal.signal) : t =
       Cmdk_state.workspace_close_hook := (fun () -> close_active_workspace st);
       Cmdk_state.workspace_cycle_hook := (fun dir -> cycle_workspace st dir);
       Cmdk_state.workspace_index_hook := (fun i -> select_workspace_index st i);
+      (* wheel scrolling itself is not a layout mutation, so reload would
+         otherwise persist the stale offset from the most recent structural
+         mutation. Capture the live scrollers synchronously while unloading. *)
+      Ui_services.dom_on_window_event "pagehide" (fun _ -> capture_and_flush_scrolls st);
+      Ui_services.dom_on_window_event "beforeunload" (fun _ -> capture_and_flush_scrolls st);
       (* follow graph switches: restore the per-graph layout document *)
       ignore
         (Signal.subscribe ~emit_initial:true ms (fun (m : Model.t) ->
@@ -507,6 +539,7 @@ let init (ms : Model.t Signal.signal) : t =
                  (* Graph readiness precedes the first route commit. The
                     model can still show the outgoing graph's last page. *)
                  restore st repo;
+                 anchor_workspace st;
                  st.last_synced_route <- Some m.Model.route
              | Some _ when st.last_synced_route <> Some m.route ->
                  sync_pane_from_route st m.route
