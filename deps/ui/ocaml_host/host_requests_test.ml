@@ -1190,9 +1190,68 @@ let () =
   ignore (input (Lui_window.Input.Move (100., 200.)));
   let blocked = input (Lui_window.Input.Wheel (-100., 0.)) && Pdf.current_page state attrs = 1 in
   let moved = input (Lui_window.Input.Wheel (100., 0.)) && Pdf.current_page state attrs = 2 in
+  check "One PDF wheel unit moves the same 44 points as the main scroller"
+    (input (Lui_window.Input.Wheel (0., -1.)) && state.scroll_y = 44.);
+  check "Fractional PDF wheel input preserves direction and distance"
+    (input (Lui_window.Input.Wheel (0., 0.5)) && state.scroll_y = 22.);
   Pdf.last_pointer := pointer;
   Hashtbl.remove Pdf.states id;
   check "Blocked PDF pans preserve the selected page; moving pans can update it" (blocked && moved)
+
+let () =
+  let module Pdf = Host_pdf_viewer in
+  let module Input = Lui_window.Input in
+  let store = Lui_store.create () and id = 1 in
+  Lui_store.apply_op store (CreateExtension (id, "logseq-pdf", ""));
+  Lui_store.apply_op store (SetExtensionProp (id, "attrs",
+    StringValue {|{"path":"scrollbar-fixture.pdf","page":"1","scale":"page-actual"}|}));
+  let attrs = Option.get (Pdf.attrs_of store id) in
+  let state = { (Pdf.state_for id attrs) with page_count = 3 } in
+  Hashtbl.replace Pdf.states id state;
+  let pointer = !Pdf.last_pointer in
+  Fun.protect ~finally:(fun () -> Pdf.last_pointer := pointer; Hashtbl.remove Pdf.states id) (fun () ->
+    let node = Option.get (Lui_store.find_opt store id) in
+    let frame = Lui_scene.rect 0. 0. 640. 640. in
+    let ctx = Pdf.pdf_context 1. frame in
+    let viewport = (Pdf.geometry ctx attrs frame).content in
+    let thumb () =
+      Pdf.paint ~repaint:ignore ctx store node frame
+      |> List.find_map (function
+        | Lui_scene.Fill f when f.frect.x >= viewport.x +. viewport.w -. 12. && f.frect.y >= viewport.y
+                                && f.frect.h > f.frect.w -> Some f.frect
+        | _ -> None)
+    in
+    List.iteri (fun i h -> Hashtbl.replace state.page_sizes (i + 1) (300., h)) [100.; 120.; 150.];
+    check "A PDF that fits has no scrollbar" (thumb () = None);
+    Hashtbl.replace state.page_sizes 1 (300., 800.);
+    Hashtbl.replace state.page_sizes 2 (300., 700.);
+    let top = thumb () in
+    check "An overflowing PDF paints a vertical scrollbar" (Option.is_some top);
+    let top = Option.get top in
+    let input = Pdf.handle_input store ~scale:1. ~rect_of:(fun _ -> frame)
+        ~hit_path:(fun ~x:_ ~y:_ -> [id]) in
+    let x = top.x +. top.w /. 2. and bottom = viewport.y +. viewport.h in
+    Hashtbl.replace state.page_sizes 1 (1000., 800.);
+    let y = bottom -. 20. in
+    check "Zoomed page content below the thumb accepts selection drags"
+      (input (Input.Button_down (x, y, Input.Left, 1, Input.mods_none))
+       && state.scrollbar_grab = None && Option.is_some state.drag);
+    ignore (input (Input.Button_up (x, y, Input.Left, Input.mods_none)));
+    Hashtbl.replace state.page_sizes 1 (300., 800.);
+    check "Dragging the PDF thumb reaches the last short page"
+      (input (Input.Button_down (x, top.y +. 2., Input.Left, 1, Input.mods_none))
+       && input (Input.Move (x, top.y +. 42.))
+       && abs_float ((Option.get (thumb ())).y -. top.y -. 40.) < 0.001
+       && input (Input.Move (x, bottom))
+       && input (Input.Button_up (x, bottom, Input.Left, Input.mods_none))
+       && state.anchor_page = 2 && state.scroll_y > 0. && state.menu = None);
+    let last = Option.get (thumb ()) in
+    check "The PDF thumb tracks the bottom of a mixed-height document"
+      (last.y > top.y && abs_float (last.y +. last.h -. bottom) < 0.001);
+    check "Clicking the PDF track returns to the top"
+      (input (Input.Button_down (x, viewport.y, Input.Left, 1, Input.mods_none))
+       && input (Input.Button_up (x, viewport.y, Input.Left, Input.mods_none))
+       && state.anchor_page = 1 && state.scroll_y = 0.))
 
 (* Keep the fit calculation independent of the PDF backend installed on CI. *)
 let () =
