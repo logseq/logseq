@@ -2052,7 +2052,7 @@
  :storage.recycle/readonly "回收站是只读的。"
  :storage.recycle/restore "恢复"
  :storage.recycle/restored-feedback "已恢复 {1}"
- :storage.recycle/retention-desc "已删除的页面和块会保留在此处，直到被恢复或在 30 天后被自动垃圾回收。"
+ :storage.recycle/retention-desc "已删除的页面会保留在此处，直到被恢复或在 30 天后被自动垃圾回收。普通删除块的操作是永久性的，不会进入回收站。"
  :storage.recycle/title "回收站"
 
  :sync/assets-downloading "正在下载资源"

@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "صفحه «{1}» حذف شد"
  :storage.recycle/readonly "سطل بازیافت (فقط خواندنی)"
  :storage.recycle/restore "بازیابی"
- :storage.recycle/retention-desc "صفحه‌ها و بلوک‌های حذف‌شده تا زمانی که بازیابی شوند یا پس از ۳۰ روز به‌طور خودکار پاک‌سازی شوند، اینجا می‌مانند。"
+ :storage.recycle/retention-desc "صفحه‌های حذف‌شده تا زمانی که بازیابی شوند یا پس از ۳۰ روز به‌طور خودکار پاک‌سازی شوند اینجا می‌مانند. حذف عادی بلوک‌ها دائمی است."
  :storage.recycle/title "سطل بازیافت"
 
  :sync/assets-downloading-count "دانلود دارایی‌ها ({1})"

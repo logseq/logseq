@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "Side slettet {1}"
  :storage.recycle/readonly "Papirkurv (skrivebeskyttet)"
  :storage.recycle/restore "Gjenopprett"
- :storage.recycle/retention-desc "Slettede sider og blokker blir her til de gjenopprettes eller automatisk ryddes opp etter 30 dager."
+ :storage.recycle/retention-desc "Slettede sider blir her til de gjenopprettes eller automatisk ryddes opp etter 30 dager. Vanlig sletting av blokker er permanent."
  :storage.recycle/title "Papirkurv"
 
  :sync/assets-downloading-count "Nedlasting av ressurser ({1})"

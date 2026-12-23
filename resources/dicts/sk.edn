@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "Stránka bola odstránená {1}"
  :storage.recycle/readonly "Koš (iba pro čtení)"
  :storage.recycle/restore "Obnoviť"
- :storage.recycle/retention-desc "Odstránené stránky a bloky tu zostanú, kým sa neobnovia alebo nebudú po 30 dňoch automaticky vyčistené."
+ :storage.recycle/retention-desc "Odstránené stránky tu zostanú, kým sa neobnovia alebo nebudú po 30 dňoch automaticky vyčistené. Bežné odstránenie bloku je trvalé."
  :storage.recycle/title "Kôš"
 
  :sync/assets-downloading-count "Sťahovanie majetku ({1})"
