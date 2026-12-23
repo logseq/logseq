@@ -4040,33 +4040,30 @@ let toggle_children_collapse () =
 (* cljs editor/toggle-open-blocks: any collapsed block -> expand all,
    else collapse all collapsible blocks *)
 let toggle_open_blocks () =
-  let expandable =
-    List.filter
-      (fun (b : Model.block) ->
-        S.children_of b <> [] || S.effective_collapsed b)
-      (S.flat_all ())
+  let scope = match Runtime.route () with
+    | Model.Block_zoom uuid -> "zoom-" ^ uuid
+    | _ -> "main"
   in
-  let collapsed = not (List.exists S.effective_collapsed expandable) in
+  let folded = S.effective_collapsed ~scope in
+  let expandable = List.filter S.can_fold_block (S.flat_all ()) in
+  let collapse = not (List.exists folded expandable) in
   let pairs =
-    List.filter_map
-      (fun (b : Model.block) ->
-        match b.Model.block_uuid with
-        | Some u when S.effective_collapsed b <> collapsed ->
-            Some (u, collapsed)
+    List.filter_map (fun (block : Model.block) ->
+        match block.block_uuid with
+        | Some uuid when folded block <> collapse -> Some (uuid, collapse)
         | _ -> None)
       expandable
   in
-  S.set (fun st ->
-      { st with
-        S.collapsed =
-          (if collapsed then
-             List.fold_left
-               (fun acc (u, _) -> S.String_set.add u acc)
-               st.S.collapsed pairs
-           else S.String_set.empty)
-      ; S.expanded = S.String_set.empty
-      });
-  if pairs <> [] then ignore (Ops.apply [ Ops.collapse_expand pairs ])
+  if pairs <> [] then begin
+    S.set (fun st ->
+        List.fold_left (fun st (uuid, value) ->
+            let st = S.collapsed_ui_transform ~scope uuid value st in
+            if value then { st with S.expanded = S.String_set.remove uuid st.S.expanded }
+            else st)
+          st pairs);
+    if not (Ui_services.env_publishing ()) then
+      ignore (Ops.apply [ Ops.collapse_expand pairs ])
+  end
 
 module History_ui = struct
   let map fields = Wire.Map (List.map (fun (key, value) -> Wire.kw key, value) fields)
