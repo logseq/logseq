@@ -562,10 +562,22 @@ let handle_invoke (proxy : proxy) (bound_repo : string)
               E.pure ())))
     (fun error -> log_invoke_error res error None; E.pure ())
 
+let runtime_closed () =
+  !stopping ||
+  match !admission with
+  | Some rt ->
+      (try Graph_lifecycle.check_admission rt; false
+       with e ->
+         Worker_log.warn "db-worker-node-admission-check-failed"
+           [ ("error", Printexc.to_string e) ];
+         true)
+  | None -> true
+
 let handle_shutdown ~bound_repo (stop_fn : unit -> unit) (res : Http_server.res) : unit =
   (* Electron retires workers with a different revision at startup. Only
-     an attached native graph should veto this, not an idle daemon. *)
-  if List.exists (fun sink -> sink.native_graph) !sse_clients then begin
+     protect a usable graph: deletion closes admission before shutdown. *)
+  if List.exists (fun sink -> sink.native_graph) !sse_clients
+     && not (runtime_closed ()) then begin
     send_json res 409
       (smap [ "ok", Wire.Bool false; "error", Wire.String "Graph open in Logseq Native" ]);
     handle_event "daemon-shutdown-blocked"
@@ -663,20 +675,7 @@ let handle_request (proxy : proxy) ~(bound_repo : string)
       (health_payload ~bound_repo ~host ~port ~owner_source ~root_dir);
     E.pure ()
   end
-  else if request_path <> "/v1/shutdown"
-          && ( !stopping
-               ||
-               match !admission with
-               | Some rt ->
-                   (try Graph_lifecycle.check_admission rt; false
-                    with e ->
-                      (* cljs: (catch :default _ true) — a raised admission
-                         check means the runtime is closed; keep the 410
-                         gate but log why it tripped *)
-                      Worker_log.warn "db-worker-node-admission-check-failed"
-                        [ ("error", Printexc.to_string e) ];
-                      true)
-               | None -> true )
+  else if request_path <> "/v1/shutdown" && runtime_closed ()
   then begin
     send_json res 410
       (smap
