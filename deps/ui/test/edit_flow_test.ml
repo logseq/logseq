@@ -2071,6 +2071,35 @@ let test_draft_selection_restoration (h : host) =
   check "a removed row cannot receive the restored selection"
     (selected_is ["last"] && S.anchor () = Some "last");
 
+  let nested = Test_check.block "last-child" "last child" in
+  stage_page h [Test_check.block ~children:[nested] "last-parent" "parent"];
+  select ["last-child"];
+  A.extend_selection false;
+  check "the final child extends to the page footer"
+    ((S.selection_state ()).selected_footer = Some "p");
+  let* () = activate "comment-hidden-footer-range" in
+  A.exit_edit ~select:false;
+  A.toggle_collapse ~scope:"main" "last-parent";
+  let* () = h.wait_ms 25 in
+  check "hiding the last selected child does not leave a standalone page footer"
+    (not (S.selection_active ()));
+  S.set_collapsed ~scope:"main" "last-parent" false;
+
+  let saved = h.snapshot () in
+  let journal = {(Test_check.page []) with Model.page_uuid = Some "empty-day";
+    page_journal_day = Some 20261005} in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded [journal]);
+  A.select_footer ~scope:"main" "empty-day";
+  check "the empty journal accepts a standalone footer"
+    ((S.selection_state ()).selected_footer = Some "empty-day");
+  let* () = activate "comment-empty-journal" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a standalone empty journal footer remains selectable after dismissal"
+    ((S.selection_state ()).selected_footer = Some "empty-day" && selected_is []);
+  h.restore saved;
+
   let embed, displayed, embed_scope = embed_projection "link" "target" "embedded" in
   stage_page h [embed; Test_check.block "host-row" "host"];
   let unregister_embed = S.register_block_source ~scope:embed_scope ~kind:S.Outliner

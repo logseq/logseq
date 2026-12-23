@@ -459,6 +459,11 @@ let projected_rows ~scope =
         Outliner_projection.rows projection in
   Some rows
 
+let empty_journal ~scope owner =
+  Option.exists (List.exists (fun page ->
+    page.Model.page_uuid = Some owner && page.page_blocks = []
+    && not page.page_outline_pending)) (S.journals_in_scope scope)
+
 let visible_selection_snapshot (snapshot : S.selection_snapshot) =
   let scope = snapshot.snapshot_scope in
   let module Set = S.String_set in
@@ -495,8 +500,10 @@ let visible_selection_snapshot (snapshot : S.selection_snapshot) =
           {empty with snapshot_footer = snapshot.snapshot_footer} (S.flat_visible ~scope ())
     | None -> empty
   in
-  if Set.is_empty current.snapshot_selected && current.snapshot_footer = None then None
-  else Some current
+  if not (Set.is_empty current.snapshot_selected)
+     || Option.exists (empty_journal ~scope) current.snapshot_footer
+  then Some current
+  else None
 
 (* Explicit drafts are inline editing sessions rather than dialog layers,
    but they use the same logical selection snapshot. Restoration waits one
@@ -2580,11 +2587,6 @@ let visible_neighbor ~scope ~selection ~vertical uuid up =
   | None ->
       Option.map (fun block -> `Block (block, scope))
         ((if up then S.prev_visible ~scope else S.next_visible ~scope) uuid)
-
-let empty_journal ~scope owner =
-  Option.exists (List.exists (fun page ->
-    page.Model.page_uuid = Some owner && page.page_blocks = []
-    && not page.page_outline_pending)) (S.journals_in_scope scope)
 
 let select_footer ~scope owner =
   if empty_journal ~scope owner then begin
