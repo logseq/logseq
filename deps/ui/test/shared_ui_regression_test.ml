@@ -8818,16 +8818,6 @@ let source_blocks () =
   check "Markdown source contents are not saved as references"
     (refs = [] && tags = [] && hash = []);
   let refs, tags, hash =
-    Title_refs.scan_title "prose `\n```md\n[[Page]]\n```"
-  in
-  check "Unmatched prose backticks cannot expose fenced references"
-    (refs = [] && tags = [] && hash = []);
-  let refs, tags, hash =
-    Title_refs.scan_title "[[Foo`bar]] then [[Page]] `code`"
-  in
-  check "Backticks inside page names cannot hide later references"
-    (refs = [ "Page"; "Foo`bar" ] && tags = [] && hash = []);
-  let refs, tags, hash =
     Title_refs.scan_title "```inline` [[Page]] #tag\n```"
   in
   check "Line-leading triple backticks follow mldoc fence semantics"

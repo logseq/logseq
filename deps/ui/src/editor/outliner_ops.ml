@@ -2189,43 +2189,11 @@ let resume_pending_save () =
 let tag_ends_at source stop =
   stop = String.length source || Title_refs.is_name_end source.[stop]
 
-let before_line_end title start stop =
-  let past_end index =
-    match index with
-    | Some line_end -> line_end >= stop
-    | None -> true
-  in
-  past_end (String.index_from_opt title start '\n')
-  && past_end (String.index_from_opt title start '\r')
-
-(* Edit/display conversion treats inline code as literal without changing
-   block metadata parsing. The span scan is line-bound and skips balanced
-   page refs, so an unmatched backtick cannot cross into a fence and a
-   backtick inside a page name cannot hide later text. *)
-let title_edit_literal_ranges title =
-  let literal = Title_refs.source_ranges title in
-  let n = String.length title in
-  let rec scan i ranges =
-    if i >= n then List.rev ranges
-    else if Title_refs.in_source literal i then scan (i + 1) ranges
-    else if i + 1 < n && title.[i] = '[' && title.[i + 1] = '[' then
-      match Title_refs.find_close title (i + 2) with
-      | Some close -> scan (close + 2) ranges
-      | None -> scan (i + 1) ranges
-    else if title.[i] = '`' then
-      match String.index_from_opt title (i + 1) '`' with
-      | Some close when close > i + 1 && before_line_end title (i + 1) close ->
-          scan (close + 1) ((i, close + 1) :: ranges)
-      | _ -> scan (i + 1) ranges
-    else scan (i + 1) ranges
-  in
-  scan 0 [] @ literal
-
 (* Rewrite page UUIDs to editable names; block references retain identity.
    Reuse metadata loaded by the renderer and resolve only cache misses. *)
 let title_for_edit (title : string) : string Js.Promise.t =
   let n = String.length title in
-  let literal = title_edit_literal_ranges title in
+  let literal = Title_refs.source_ranges title in
   (* collect (start, end_excl, has_hash, uuid) tokens *)
   let toks = ref [] in
   let rec scan i =

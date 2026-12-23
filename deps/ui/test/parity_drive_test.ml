@@ -579,7 +579,6 @@ let test_ac_template_display_title st (s : ('m, 'a) S.t) ~finish =
     "fixture template root #[[" ^ tag_uuid ^ "]] [[" ^ page_uuid ^ "]]"
     ^ " [[" ^ missing_uuid ^ "]]"
     ^ "\n```md\nliteral [[" ^ page_uuid ^ "]]\n```"
-    ^ "\n`inline [[" ^ page_uuid ^ "]]`"
   in
   let previous_worker = !Runtime.worker in
   Runtime.worker := Some { (Option.get previous_worker) with Worker_client.invoke_fn =
@@ -610,8 +609,7 @@ let test_ac_template_display_title st (s : ('m, 'a) S.t) ~finish =
              eqs "template picker resolves reference UUIDs to readable text"
                ("fixture template root #AlphaTag [[AlphaPage]] [["
                 ^ missing_uuid ^ "]]"
-                ^ "\n```md\nliteral [[" ^ page_uuid ^ "]]\n```"
-                ^ "\n`inline [[" ^ page_uuid ^ "]]`")
+                ^ "\n```md\nliteral [[" ^ page_uuid ^ "]]\n```")
                item.P.ai_label;
              check "template picker rows retain template UUID identity"
                (item.P.ai_key = "tpl:" ^ template_uuid
