@@ -2482,13 +2482,15 @@ let racing_edit_uuid () =
    that never seeded its buffer (title_for_edit still pending) shows
    base=buffer="" while the model holds a title — replaying into it
    would commit the bare key over the block's real text, so drop the
-   key instead. The queued action re-queues itself while the click is
-   still racing so an unrelated drain can't drop it; a click that
-   never enters edit lets the window expire and the key is dropped
-   like a normal-mode shortcut miss. *)
+   key instead. The queued action re-queues itself only while the same
+   click is still racing so an unrelated drain can't drop it; a newer
+   pointer press supersedes the race, and a click that never enters edit
+   lets the window expire and the key is dropped like a normal-mode
+   shortcut miss. *)
 let queue_racing_key ev uuid =
   ev.Ui_services.stop_propagation ();
-  let (_, _, stale) = !last_block_mousedown in
+  let mousedown = !last_block_mousedown in
+  let (_, _, stale) = mousedown in
   let replay e =
     if
       e.S.base = "" && e.S.buffer = ""
@@ -2501,7 +2503,7 @@ let queue_racing_key ev uuid =
     | Some e when e.S.uuid = uuid -> replay e
     | Some e when uuid = "*" && e.S.uuid <> stale -> replay e
     | _ ->
-        if Option.is_some (racing_edit_uuid ()) then
+        if !last_block_mousedown = mousedown && Option.is_some (racing_edit_uuid ()) then
           S.pending_focus_actions := action :: !S.pending_focus_actions
   in
   S.pending_focus_actions := action :: !S.pending_focus_actions

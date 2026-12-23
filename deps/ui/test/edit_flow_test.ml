@@ -1236,6 +1236,30 @@ let test_queued_input (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_superseded_racing_key (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "empty-journal-block" "" ];
+  install_worker ~repo:h.repo h;
+  reset_editor ();
+  S.pending_focus_actions := [];
+  let previous_down = !Editor_keys.last_block_mousedown in
+  let now = Ui_services.time_now () in
+  Editor_keys.last_block_mousedown := ("journal-title", now, "");
+  Editor_keys.on_keydown (popup_key "x");
+  check "a key typed during a click-to-edit race is queued"
+    (List.length !S.pending_focus_actions = 1);
+  A.flush_edit ();
+  check "a route flush without an editing session leaves the click race queued"
+    (List.length !S.pending_focus_actions = 1);
+  Editor_keys.last_block_mousedown := ("empty-journal-block", now +. 1., "");
+  A.drain_pending_focus_actions ();
+  check "a newer click retires keys queued for the superseded click"
+    (!S.pending_focus_actions = []);
+  Editor_keys.last_block_mousedown := previous_down;
+  S.pending_focus_actions := [];
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_failed_apply_keeps_base (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "hello" ];
@@ -5152,6 +5176,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_page_selection_preserves_immediate_typing h in
   let* () = test_autocomplete_save_gate_is_block_scoped h in
   let* () = test_queued_input h in
+  let* () = test_superseded_racing_key h in
   let* () = test_failed_apply_keeps_base h in
   let* () = test_resync_clean_dirty h in
   let* () = test_quick_add_resync_preserves_saved_draft h in

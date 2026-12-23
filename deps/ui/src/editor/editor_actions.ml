@@ -921,7 +921,8 @@ let with_escape_edit_exit f =
 let escape_edit_exit_in_progress () = !escape_edit_exit_depth > 0
 
 let rec exit_edit_impl ~remember_editing ~select =
-  if not (Option.exists initial_click_pending (S.editing_uuid ())) then drain_exit_input ();
+  if Option.is_some (S.editing ()) && not (Option.exists initial_click_pending (S.editing_uuid ())) then
+    drain_exit_input ();
   let before = S.editing () in
   if S.structure_pending () then
     enqueue_after_structure (fun () ->
@@ -1017,7 +1018,7 @@ let blur_commit () = exit_edit_impl ~remember_editing:true ~select:false
 (* route change: persist the live buffer without refreshing — the
    navigation itself reloads whatever route is current *)
 let flush_edit () =
-  drain_exit_input ();
+  if Option.is_some (S.editing ()) then drain_exit_input ();
   clear_pending_blur ();
   if S.ready () then
     match S.editing () with
