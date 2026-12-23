@@ -18,7 +18,10 @@ let publish () =
     if next <> S.drag () then S.set_drag next
   end
 
+let last_row_key = ref None
+
 let retire next =
+  last_row_key := None;
   if preview () <> None then Drag_drop.Preview.hide ();
   if source () <> None then A.end_block_drag ();
   state := next;
@@ -59,6 +62,7 @@ let move ~x ~y ~target =
   publish ()
 
 let drop ~alt target =
+  last_row_key := None;
   let next, intent = Block_drag.release ~context:(context ()) ~target !state in
   if preview () <> None then Drag_drop.Preview.hide ();
   state := next;
@@ -73,66 +77,113 @@ let consume_click () =
   retire next;
   suppress
 
-let display_owner ~scope (block : Model.block) =
-  let scope, uuid =
-    match block.Model.block_link with
-    | Some _ ->
-        let rendered = S.rendered_block ~scope block in
-        Outliner_projection.embedded_scope ~scope block, rendered.Model.block_uuid
-    | None -> scope, block.Model.block_uuid
-  in
-  Option.map (fun uuid -> S.drag_owner ~scope uuid) uuid
+let structural_owner ~scope (block : Model.block) =
+  Option.map (fun uuid -> S.drag_owner ~scope uuid) block.Model.block_uuid
+
+(* Journal roots are concatenated for display, but a day boundary is still
+   a structural boundary. Look up root siblings inside their owning day so
+   the last block of the previous day is never treated as the preceding
+   sibling of the first block of the next day. *)
+let structural_siblings_in_scope ~scope uuid =
+  let rec root_index index = function
+    | [] -> None
+    | block :: _ when Model.block_has_uuid uuid block -> Some index
+    | _ :: rest -> root_index (index + 1) rest in
+  let in_page page =
+    let roots = page.Model.page_blocks in
+    let found =
+      match root_index 0 roots with
+      | Some index -> Some (None, index)
+      | None -> S.find_parent_in roots uuid in
+    match found with
+    | Some (parent, index) ->
+        let siblings = match parent with
+          | Some block -> S.children_of block
+          | None -> roots in
+        Some (siblings, index)
+    | None -> None in
+  match S.journals_in_scope scope with
+  | Some journals -> List.find_map in_page journals
+  | None -> S.find_siblings_in_scope ~scope uuid
 
 (* An embedded root is projected as the first row of its embedded scope.
-   Its top edge still represents the position before the embed host in the
-   host outline, so retarget it to the host's preceding sibling instead of
-   treating the embedded projection itself as a page-top target. *)
+   Its top edge represents the position before the embed host in the host
+   outline. Retarget it only to structural host-outline blocks: after the
+   preceding sibling when one exists in the same parent/page, or at the top
+   of the host's parent/page when the host is its first child/root. *)
 let retarget_embed_top ~source ~scope ~target owner zone =
   if zone <> Block_drag.Top then Some (owner, zone)
   else
     match S.find_in (S.blocks_in_scope scope) target with
     | Some { Model.block_original = Some (host, host_scope); _ } -> (
-        match S.find_siblings_in_scope ~scope:host_scope host with
+        match structural_siblings_in_scope ~scope:host_scope host with
         | Some (siblings, index) when index > 0 -> (
             match List.nth_opt siblings (index - 1) with
             | Some previous -> (
-                match display_owner ~scope:host_scope previous with
+                match structural_owner ~scope:host_scope previous with
                 | Some previous_owner when A.can_drop_dragged_block source previous_owner.S.uuid ->
                     Some (previous_owner, Block_drag.Sibling)
                 | _ -> None)
             | None -> None)
-        | _ -> Some (owner, zone))
+        | Some _ ->
+            let host_owner = S.drag_owner ~scope:host_scope host in
+            if A.can_drop_dragged_block source host_owner.S.uuid then
+              Some (host_owner, Block_drag.Top)
+            else None
+        | None -> None)
     | _ -> Some (owner, zone)
+
+let visible_embed_retarget ~source ~scope ~target owner current =
+  match retarget_embed_top ~source ~scope ~target owner Block_drag.Top with
+  | Some expected when expected = current -> Some current
+  | _ -> None
 
 let target_at ~source:(source : S.drag_owner) ~hit ~row ~x ~y =
   match row.Ui_services.attr "data-blockid" with
-  | Some target when A.can_drop_dragged_block source.uuid target ->
+  | Some target ->
       let scope = A.scope_of_el hit in
-      let owner = S.drag_owner ~scope target in
-      let content = row.Ui_services.query_all ".block-content"
-        |> List.find_opt (fun content -> content.Ui_services.attr "data-blockid" = Some target) in
-      (* Reading a native rectangle consumes its measurement. Start both
-         measurements before consuming either so they can settle together. *)
-      let row_pending = row.Ui_services.rect_pending () in
-      let content_pending =
-        Option.fold ~none:false ~some:(fun el -> el.Ui_services.rect_pending ()) content in
-      if row_pending || content_pending then
-        (* A fresh measurement does not invalidate the visible drop zone
-           while the pointer remains on the same row in the same view. *)
-        let visible = match preview () with
-          | Some (_, Some ((previous, _) as zone)) when previous = owner -> Some zone
-          | _ -> None in
-        visible, true
+      let row_key = scope, target in
+      let same_row = !last_row_key = Some row_key in
+      let finish result pending =
+        last_row_key := Some row_key;
+        result, pending in
+      if not (A.can_drop_dragged_block source.uuid target) then finish None false
       else
-        let left, top, width, height = row.Ui_services.rect () in
-        let left = Option.fold ~none:left ~some:(fun el ->
-          let content_left, _, _, _ = el.Ui_services.rect () in content_left) content in
-        if width <= 0. || height <= 0. then None, false
+        let owner = S.drag_owner ~scope target in
+        let content = row.Ui_services.query_all ".block-content"
+          |> List.find_opt (fun content -> content.Ui_services.attr "data-blockid" = Some target) in
+        (* Reading a native rectangle consumes its measurement. Start both
+           measurements before consuming either so they can settle together. *)
+        let row_pending = row.Ui_services.rect_pending () in
+        let content_pending =
+          Option.fold ~none:false ~some:(fun el -> el.Ui_services.rect_pending ()) content in
+        if row_pending || content_pending then
+          (* A fresh measurement does not invalidate the visible drop zone
+             while the pointer remains on the same row in the same view.
+             Embedded rows project a different direct owner from their
+             structural retarget, so recognize that deterministic retarget
+             as the same visible preview too. *)
+          let visible =
+            if not same_row then None
+            else
+              match preview () with
+              | Some (_, Some ((previous, _) as current)) when previous = owner -> Some current
+              | Some (_, Some current) ->
+                  visible_embed_retarget ~source:source.uuid ~scope ~target owner current
+              | _ -> None in
+          finish visible true
         else
-          let first =
-            match S.find_parent_in_scope ~scope target with
-            | Some (_, index) -> index = 0
-            | None -> false in
-          let zone = Block_drag.zone ~first ~left ~top ~x ~y in
-          retarget_embed_top ~source:source.uuid ~scope ~target owner zone, false
-  | _ -> None, false
+          let left, top, width, height = row.Ui_services.rect () in
+          let left = Option.fold ~none:left ~some:(fun el ->
+            let content_left, _, _, _ = el.Ui_services.rect () in content_left) content in
+          if width <= 0. || height <= 0. then finish None false
+          else
+            let first =
+              match S.find_parent_in_scope ~scope target with
+              | Some (_, index) -> index = 0
+              | None -> false in
+            let zone = Block_drag.zone ~first ~left ~top ~x ~y in
+            finish (retarget_embed_top ~source:source.uuid ~scope ~target owner zone) false
+  | _ ->
+      last_row_key := None;
+      None, false

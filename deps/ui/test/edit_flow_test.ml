@@ -4641,6 +4641,136 @@ let test_native_drag_embed_top_drops_before_host (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let embed_projection host_uuid target_uuid target_title =
+  let embedded_target = Test_check.block target_uuid target_title in
+  let embed = {(Test_check.block host_uuid "") with
+    Model.block_link = Some 1; block_embed_children = [embedded_target]} in
+  let displayed = S.rendered_block ~scope:"main" embed in
+  let embedded_scope = Outliner_projection.embedded_scope ~scope:"main" embed in
+  embed, displayed, embedded_scope
+
+let test_native_drag_embed_top_pending_release_uses_preview (h : host) =
+  let* () = settle h 40 in
+  let embed, displayed, embedded_scope =
+    embed_projection "pending-embed-host" "pending-embed-target" "embedded target" in
+  stage_page h [ Test_check.block "pending-embed-previous" "previous"; embed;
+                 Test_check.block "pending-embed-source" "source" ];
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let unregister = S.register_block_source ~scope:embedded_scope ~kind:S.Outliner
+      (fun () -> [displayed]) in
+  install_worker ~repo:h.repo h;
+  ops := [];
+  A.select_single_in ~scope:"main" "pending-embed-source";
+  Editor_keys.arm_drag (native_drag_event ~scope:"main" ~uuid:"pending-embed-source"
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
+  let measured = ref false in
+  let move = native_drag_event ~scope:embedded_scope ~uuid:"pending-embed-target"
+      ~content_left:0. ~pending:measured ~buttons:1 ~x:20. ~y:6. in
+  Editor_keys.on_native_pointermove move;
+  check "embedded top-edge preview is visible before a pending release"
+    (match S.drag () with
+     | Some { S.target = Some (owner, Block_drag.Sibling); _ } ->
+         owner.S.scope = "main" && owner.S.uuid = "pending-embed-previous"
+     | _ -> false);
+  measured := true;
+  Editor_keys.on_native_pointerup { move with Ui_services.buttons = 0 };
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "pending release reuses the embedded row's structural retarget"
+    (!ops = [ Ops.move_blocks [ "pending-embed-source" ] "pending-embed-previous" ~sibling:true ]);
+  unregister ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_native_drag_embed_top_journal_day_boundary (h : host) =
+  let* () = settle h 40 in
+  let saved = h.snapshot () and previous_worker = !Runtime.worker in
+  let day uuid date blocks =
+    {(Test_check.page blocks) with Model.page_uuid = Some uuid; page_journal_day = Some date} in
+  let embed, displayed, embedded_scope =
+    embed_projection "journal-embed-host" "journal-embed-target" "embedded target" in
+  let first = day "journal-day-one" 20261005
+      [ Test_check.block "journal-previous-day-tail" "previous day" ] in
+  let second = day "journal-day-two" 20261004
+      [ embed; Test_check.block "journal-embed-source" "source" ] in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded [first; second]);
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let unregister = S.register_block_source ~scope:embedded_scope ~kind:S.Outliner
+      (fun () -> [displayed]) in
+  install_worker ~repo:h.repo h;
+  ops := [];
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some { worker with Worker_client.invoke_fn =
+    (fun name args ->
+      if name = "thread-api/get-block-parent" then
+        Js.Promise.resolve (W.Map [W.Keyword "block/uuid", W.Uuid "journal-day-two"])
+      else worker.Worker_client.invoke_fn name args) };
+  A.select_single_in ~scope:"main" "journal-embed-source";
+  Editor_keys.arm_drag (native_drag_event ~scope:"main" ~uuid:"journal-embed-source"
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
+  let move = native_drag_event ~scope:embedded_scope ~uuid:"journal-embed-target"
+      ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:20. ~y:6. in
+  Editor_keys.on_native_pointermove move;
+  check "first embedded root of a journal day targets the host top, not the prior day"
+    (match S.drag () with
+     | Some { S.target = Some (owner, Block_drag.Top); _ } ->
+         owner.S.scope = "main" && owner.S.uuid = "journal-embed-host"
+     | _ -> false);
+  Editor_keys.on_native_pointerup { move with Ui_services.buttons = 0 };
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "journal boundary release inserts at the top of the embed host's day"
+    (!ops = [ Ops.move_blocks_top [ "journal-embed-source" ] "journal-day-two" ]);
+  unregister ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  Runtime.worker := previous_worker;
+  h.restore saved;
+  Js.Promise.resolve ()
+
+let test_native_drag_embed_top_alt_targets_structural_host (h : host) =
+  let* () = settle h 40 in
+  let first_embed, _, _ =
+    embed_projection "alt-first-embed-host" "alt-first-embedded" "first embedded" in
+  let second_embed, second_displayed, second_scope =
+    embed_projection "alt-second-embed-host" "alt-second-embedded" "second embedded" in
+  stage_page h [ first_embed; second_embed;
+                 Test_check.block "alt-embed-source" "source" ];
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let unregister = S.register_block_source ~scope:second_scope ~kind:S.Outliner
+      (fun () -> [second_displayed]) in
+  install_worker ~repo:h.repo h;
+  A.select_single_in ~scope:"main" "alt-embed-source";
+  Editor_keys.arm_drag (native_drag_event ~scope:"main" ~uuid:"alt-embed-source"
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
+  let move = native_drag_event ~scope:second_scope ~uuid:"alt-second-embedded"
+      ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:20. ~y:6. in
+  Editor_keys.on_native_pointermove move;
+  check "Alt-drop before an adjacent embed targets the structural previous embed host"
+    (match S.drag () with
+     | Some { S.target = Some (owner, Block_drag.Sibling); _ } ->
+         owner.S.scope = "main" && owner.S.uuid = "alt-first-embed-host"
+     | _ -> false);
+  Editor_keys.on_native_pointerup { move with Ui_services.buttons = 0; alt = true };
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "Alt-drop inserts the reference after the structural previous embed host"
+    (match !ops with
+     | [ W.Array [ W.Keyword "insert-blocks";
+                   W.Array [ _; W.Uuid target; opts ] ] ] ->
+         target = "alt-first-embed-host"
+         && W.map_get opts "sibling?" = Some (W.Bool true)
+     | _ -> false);
+  unregister ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_drag_selection_state (h : host) =
   let saved = h.snapshot () in
   reset_editor ();
@@ -5496,6 +5626,9 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_native_drag_zone_uses_content_left h in
   let* () = test_native_drag_scoped_drop h in
   let* () = test_native_drag_embed_top_drops_before_host h in
+  let* () = test_native_drag_embed_top_pending_release_uses_preview h in
+  let* () = test_native_drag_embed_top_journal_day_boundary h in
+  let* () = test_native_drag_embed_top_alt_targets_structural_host h in
   let* () = test_drag_selection_state h in
   let* () = test_drop_top_owner h in
   let* () = test_zoom_out_origin h in
