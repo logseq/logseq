@@ -1922,7 +1922,103 @@ let test_page_menu () =
           check "tag page offers convert-tag-to-page"
             (List.mem
                (I18n.t "page.convert/tag-to-page-action")
-               (texts ()))))
+               (texts ())));
+      (* a recycled page keeps recovery actions but drops live-page operations *)
+      let recycled_page =
+        { (page [ block "b1" "hidden" ]) with
+          Model.page_uuid = Some "pu"
+        ; page_recycled = true
+        ; page_can_restore = true }
+      in
+      let recycled =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:Model.initial ~reducer:(fun m _ -> m)
+          ~view:(fun _ _ _ ->
+            Page_menu.view (100., 10., 100., false) (Some recycled_page))
+            ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose recycled.S.app))
+        (fun () ->
+          S.flush recycled;
+          let texts () =
+            List.filter_map texts (M.all_nodes recycled.S.tree)
+          in
+          check "recycled page menu offers restore"
+            (List.mem (I18n.t "storage.recycle/restore") (texts ()));
+          check "recycled page menu offers open-recycle"
+            (List.mem (I18n.t "storage.recycle/open") (texts ()));
+          List.iter
+            (fun label ->
+              check ("recycled page menu hides " ^ label)
+                (not (List.mem label (texts ()))))
+            [ I18n.t "page/rename"; I18n.t "page/delete"
+            ; I18n.t "export/page"; I18n.t "publish/dialog-title"
+            ; I18n.t "page/copy-url" ]);
+      let recycled_route =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:{ Model.initial with Model.route_page = Some recycled_page }
+          ~reducer:Update.apply
+          ~view:(fun _ ms _ -> Page.page_view_ms ms)
+          ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose recycled_route.S.app))
+        (fun () ->
+          S.flush recycled_route;
+          check "recycled route keeps the moved-to-recycle notice"
+            (find_text recycled_route (I18n.t "page/moved-to-recycle"));
+          check "recycled route offers direct restore"
+            (find_text recycled_route (I18n.t "storage.recycle/restore"));
+          check "recycled route offers open-recycle"
+            (find_text recycled_route (I18n.t "storage.recycle/open"));
+          ignore
+            (Lui_app.send recycled_route.S.app
+               (Action.Page_loaded
+                  { recycled_page with Model.page_can_restore = false }));
+          S.flush recycled_route;
+          check "same recycled route drops restore when eligibility expires"
+            (not (find_text recycled_route (I18n.t "storage.recycle/restore"))));
+      (* expired pages stay addressable for journal replay, but manual restore
+         is outside the retention window and would shadow replacement pages *)
+      let expired_page =
+        { recycled_page with Model.page_can_restore = false }
+      in
+      let expired_menu =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:Model.initial ~reducer:(fun m _ -> m)
+          ~view:(fun _ _ _ ->
+            Page_menu.view (100., 10., 100., false) (Some expired_page))
+            ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose expired_menu.S.app))
+        (fun () ->
+          S.flush expired_menu;
+          let texts () =
+            List.filter_map texts (M.all_nodes expired_menu.S.tree)
+          in
+          check "expired recycled page menu hides restore"
+            (not (List.mem (I18n.t "storage.recycle/restore") (texts ())));
+          check "expired recycled page menu keeps open-recycle"
+            (List.mem (I18n.t "storage.recycle/open") (texts ())));
+      let expired_route =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:{ Model.initial with Model.route_page = Some expired_page }
+          ~reducer:(fun m _ -> m)
+          ~view:(fun _ ms _ -> Page.page_view_ms ms)
+          ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose expired_route.S.app))
+        (fun () ->
+          S.flush expired_route;
+          check "expired recycled route keeps the moved-to-recycle notice"
+            (find_text expired_route (I18n.t "page/moved-to-recycle"));
+          check "expired recycled route hides direct restore"
+            (not (find_text expired_route (I18n.t "storage.recycle/restore")));
+          check "expired recycled route keeps open-recycle"
+            (find_text expired_route (I18n.t "storage.recycle/open"))))
 
 (* ================================================================
    E. Settings dialog — cljs components/settings.cljs: nav items

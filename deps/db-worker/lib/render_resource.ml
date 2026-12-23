@@ -397,16 +397,14 @@ let render_recycle_roots db _key _runtime =
   in
   ( Watch_keys [ wkey [ Wire.keyword "recycle-roots" ] ]
   , Wire.Array
-      (List.map
-         (fun u ->
-           match
-             List.find_opt
-               (fun (k, _) -> k = Wire.Uuid u)
-               blocks
-           with
-           | Some (_, b) -> b
-           | None -> Wire.Nil)
-         root_uuids) )
+      (List.map2
+         (fun root u ->
+           match List.assoc_opt (Wire.Uuid u) blocks with
+           | Some (Wire.Map fields) ->
+               let can_restore = not (Ldb.is_page root) || Outliner_recycle.can_restore_page root in
+               Wire.Map ((Wire.keyword "can-restore?", Wire.Bool can_restore) :: fields)
+           | _ -> Wire.Nil)
+         roots root_uuids) )
 
 let render_property_choices db key _runtime =
   let property_uuid = require_uuid "property-uuid" (List.nth key 1) in
