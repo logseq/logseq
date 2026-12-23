@@ -72,6 +72,9 @@ let check_shortcuts invoke =
   promise (Sdk_config.write_config repo (Edn.parse_exact graph_before));
   reload ();
   check "graph overrides the global shortcut" (Keymap_data.bindings left = [local]);
+  check "the recorder asks for confirmation before replacing a hidden global binding"
+    (List.exists (fun (row : Keymap_data.row) -> Keymap_data.command_id row.title = left)
+       (Keymap_data.binding_conflicts right shortcut).exact);
   let save submit =
     let saved = ref None in
     submit (fun value -> saved := Some value);
@@ -91,6 +94,17 @@ let check_shortcuts invoke =
   check "undo restores both scopes"
     (Edn.parse_exact (source global) = Edn.parse_exact global_before &&
      Edn.parse_exact (graph_text ()) = Edn.parse_exact graph_before);
+  let with_default = {|{:shortcuts {:ui/toggle-left-sidebar ["t l" "ctrl+shift+f11"]}}|} in
+  promise (Sdk_config.write_config repo (Edn.parse_exact with_default));
+  reload ();
+  let removed = save (fun on_saved -> Keymap_data.remove_binding ~on_saved left local) in
+  reload ();
+  check "removing the extra graph shortcut keeps the default despite a custom global binding"
+    (Keymap_data.bindings left = ["t l"] && source global = global_before);
+  ignore (save (fun on_saved -> Keymap_data.undo_shortcuts ~on_saved removed));
+  check "undo restores the extra graph shortcut" (Keymap_data.bindings left = ["t l"; local]);
+  promise (Sdk_config.write_config repo (Edn.parse_exact graph_before));
+  reload ();
   let completed = ref 0 in
   let last = ref None in
   let on_saved snapshot = last := Some snapshot; incr completed in
@@ -114,6 +128,29 @@ let check_shortcuts invoke =
   Keymap_data.undo_shortcuts ~on_saved ~expected (Option.get !last);
   check "stale undo preserves the other window's change and the current graph"
     (graph_text () = graph_saved && !completed = 2 && source global = global_before);
+  let worker = Option.get !Runtime.worker in
+  let reject_write concurrent_edit =
+    let rejected = ref false in
+    let invoke_fn name args =
+      if name <> "thread-api/transact" then worker.invoke_fn name args
+      else begin
+        concurrent_edit ();
+        rejected := true;
+        Js.Promise.reject (Failure "rejected graph write")
+      end in
+    Fun.protect ~finally:(fun () -> Runtime.worker := Some worker) (fun () ->
+      Runtime.worker := Some {worker with invoke_fn};
+      Keymap_data.reassign_binding ~on_saved right "ctrl+shift+f12";
+      spin (fun () -> !rejected)) in
+  let empty = ";; retain layout\n{}\n" in
+  write global empty;
+  reject_write (fun () -> ());
+  check "a rejected graph transaction restores the original global file"
+    (source global = empty && !completed = 2 && graph_text () = graph_saved);
+  let concurrent = {|{:shortcuts {:ui/toggle-right-sidebar "ctrl+shift+f5"}}|} in
+  reject_write (fun () -> write global concurrent);
+  check "rollback preserves a newer global shortcut from another window"
+    (source global = concurrent && !completed = 2 && graph_text () = graph_saved);
   let before_failure = source global in
   let now = Wire.Date_ms (Int64.of_float (Js.Date.now ())) in
   ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [

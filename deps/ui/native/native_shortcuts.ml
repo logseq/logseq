@@ -27,10 +27,14 @@ let read () =
     let text = if String.trim text = "" then "{}" else text in
     let global = global_bindings (Edn.parse_exact text) in
     let graph = graph_bindings (Runtime.repo ()) in
-    Some (Edn.to_string (Wire.Map (merge global graph)))
+    let configured, invalid = Keymap_data.parse_user_shortcuts (Wire.Map (merge global graph)) in
+    let profile = if graph = [] then None
+      else Some (fst (Keymap_data.parse_user_shortcuts (Wire.Map global))) in
+    configured, invalid, profile
   with (Sys_error _ | Edn.Parse_error _ | Invalid_argument _) as error ->
     Sdk_config.report_config_error ~path:"config/config.edn" error;
-    Some (Edn.to_string (Wire.Map (graph_bindings (Runtime.repo ()))))
+    let configured, invalid = Keymap_data.parse_user_shortcuts (Wire.Map (graph_bindings (Runtime.repo ()))) in
+    configured, invalid, None
 
 let set_bindings config bindings =
   Wire.Map (Settings_state.map_assoc "shortcuts" (Wire.Map bindings) (entries config))
@@ -48,24 +52,42 @@ let reverse bindings changes =
       invalid_arg "Cannot undo a stale shortcut change";
     id, after, before) changes
 
-let edit_global change =
-  Global_files.update "config.edn" (fun () -> Global_files.default_config) (fun text ->
-    let text = if String.trim text = "" then "{}" else text in
-    let original = Edn.parse_exact text in
-    ignore (Sdk_config.validate_config_content text);
-    let global = global_bindings original in
-    let changes, result = change global in
-    if changes = [] then text, (original, result)
+let config_of_text text =
+  let text = if String.trim text = "" then "{}" else text in
+  let config = Edn.parse_exact text in
+  ignore (Sdk_config.validate_config_content text);
+  text, config
+
+let edit_global change raw =
+  let text, original = config_of_text raw in
+  let global = global_bindings original in
+  let changes, result = change global in
+  let config, content = if changes = [] then original, raw
+    else Sdk_config.edit_config text (fun config ->
+      set_bindings config (apply changes global)) in
+  content, (config, result)
+
+let update_global change =
+  Global_files.update "config.edn" (fun () -> Global_files.default_config) change
+
+let rollback before written changes =
+  let config = update_global (fun current ->
+    if current = written then before, snd (config_of_text before)
     else
-      let config, content = Sdk_config.edit_config text (fun config ->
-        set_bindings config (apply changes global)) in
-      content, (config, result))
+      (* Preserve edits by other windows, including edits to the same command. *)
+      let content, (config, ()) = edit_global (fun bindings ->
+        let undo = List.filter_map (fun (id, old, value) ->
+          if Wire.get (Wire.Map bindings) id = value then Some (id, value, old)
+          else None) changes in
+        undo, ()) current in
+      content, config) in
+  Sdk_config.set_global_config config
 
 let update ~(restore : Keymap_data.sources option) ~on_saved (compute : Keymap_data.compute) =
   let repo = Runtime.repo () in
   let prepare graph global =
-    let changes raw effective =
-      let data, previous = compute (fst (Keymap_data.parse_user_shortcuts (Wire.Map effective))) in
+    let changes ~inherited raw effective =
+      let data, previous = compute ~inherited:(Wire.Map inherited) (fst (Keymap_data.parse_user_shortcuts (Wire.Map effective))) in
       List.map (fun (id, _) ->
         id, Wire.get (Wire.Map raw) id, Wire.get data id) previous
     in
@@ -74,7 +96,10 @@ let update ~(restore : Keymap_data.sources option) ~on_saved (compute : Keymap_d
           if sources.repo <> repo then invalid_arg "Shortcut undo belongs to another graph";
           reverse global sources.global, reverse graph sources.graph
       | None ->
-          changes global global, (if repo = "" then [] else changes graph (merge global graph))
+          let edits = changes ~inherited:[] global global in
+          let local = if repo = "" then [] else
+            changes ~inherited:(apply edits global) graph (merge global graph) in
+          edits, local
     in
     global, Keymap_data.{repo; global; graph}
   in
@@ -83,7 +108,7 @@ let update ~(restore : Keymap_data.sources option) ~on_saved (compute : Keymap_d
     on_saved (Keymap_data.Scoped sources)
   in
   if repo = "" then begin
-    let config, sources = edit_global (prepare []) in
+    let config, sources = update_global (edit_global (prepare [])) in
     Sdk_config.set_global_config config;
     saved sources
   end else begin
@@ -94,20 +119,16 @@ let update ~(restore : Keymap_data.sources option) ~on_saved (compute : Keymap_d
       let bindings = match Wire.get graph "shortcuts" with
         | Some value -> entries value
         | None -> [] in
-      let config, sources = edit_global (prepare bindings) in
-      submitted := Some sources;
+      let config, sources, undo = update_global (fun before ->
+        let written, (config, sources) = edit_global (prepare bindings) before in
+        written, (config, sources, fun () -> rollback before written sources.global)) in
+      submitted := Some (sources, undo);
       Sdk_config.set_global_config config;
       set_bindings graph (apply sources.graph bindings)) in
     let failed error =
       Ui_services.log_error ("Graph shortcut save failed", error);
-      Option.iter (fun (sources : Keymap_data.sources) ->
-        try
-          let config, () = edit_global (fun current ->
-            let undo = List.filter_map (fun (id, before, after) ->
-              if Wire.get (Wire.Map current) id = after then Some (id, after, before)
-              else None) sources.global in
-            undo, ()) in
-          Sdk_config.set_global_config config
+      Option.iter (fun (_, undo) ->
+        try undo ()
         with rollback_error -> Ui_services.log_error ("Shortcut rollback failed", rollback_error))
         !submitted;
       Keymap_data.reload_shortcuts ();
@@ -115,7 +136,7 @@ let update ~(restore : Keymap_data.sources option) ~on_saved (compute : Keymap_d
       Js.Promise.resolve ()
     in
     ignore (Js.Promise.chain write
-      (fun () -> saved (Option.get !submitted); Js.Promise.resolve ()) failed)
+      (fun () -> saved (fst (Option.get !submitted)); Js.Promise.resolve ()) failed)
   end
 
 let install () =

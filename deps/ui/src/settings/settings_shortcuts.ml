@@ -529,7 +529,9 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
   let draft = Signal.state ctx.Lui_ui.ui_scheduler ([], false) in
   let saved = Signal.state ctx.ui_scheduler (Keymap_data.revision (), None, "") in
   let timer = ref None in
+  let generation = ref 0 in
   let cancel () =
+    incr generation;
     Option.iter Ui_services.timers_clear_timeout !timer;
     timer := None
   in
@@ -544,18 +546,21 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
     Keymap_data.row_with_shortcut ~mac:(Ui_services.env_is_mac ()) r
       (Keymap_data.effective_shortcut id)
   in
-  let persist ?(undo=fun _ -> true) ?(auto_close=false) message save =
+  let persist ?(undo=true) ?(auto_close=false) message save =
     cancel ();
+    let request = !generation in
     let on_saved snapshot =
       if Ui_effect.alive ctx.ui_scope then begin
         let revision = Keymap_data.revision () in
         Runtime.signal_set st { (Runtime.signal_get st) with km_revision = revision };
-        Runtime.signal_set draft ([], false);
-        Runtime.signal_set saved (revision, (if undo snapshot then Some snapshot else None), message);
-        if auto_close then
-          timer := Some (Ui_services.timers_timeout (fun () ->
-            timer := None;
-            if Ui_effect.alive ctx.ui_scope then close ()) 300)
+        if request = !generation then begin
+          Runtime.signal_set draft ([], false);
+          Runtime.signal_set saved (revision, (if undo then Some snapshot else None), message);
+          if auto_close then
+            timer := Some (Ui_services.timers_timeout (fun () ->
+              timer := None;
+              if Ui_effect.alive ctx.ui_scope then close ()) 300)
+        end
       end
     in
     try save on_saved with _ -> Toast.error (T.t "ui/save-changes-error")
@@ -569,14 +574,8 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
           T.t (if global_capture then "keymap/global-shortcut-saved" else "keymap/shortcut-added")
         else T.t1 "keymap/reassigned-from"
           (String.concat ", " (List.map keymap_label conflicts.exact)) in
-      let undo snapshot =
-        global_capture || conflicts.exact <> [] || conflicts.prefix <> [] ||
-        match snapshot with
-        | Keymap_data.Scoped sources ->
-            (* A graph override can hide a reassigned global shortcut. *)
-            List.exists (fun (peer, _, _) -> peer <> id) sources.global
-        | Local _ -> false in
-      persist ~undo message (fun on_saved -> Keymap_data.reassign_binding ~on_saved id value)
+      persist ~undo:(global_capture || conflicts.exact <> [] || conflicts.prefix <> [])
+        message (fun on_saved -> Keymap_data.reassign_binding ~on_saved id value)
   in
   let record ev =
     let strokes, evaluated = Runtime.signal_get draft in
@@ -661,7 +660,7 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
                | Some snapshot ->
                    [Ui_components.button ~variant:`ghost ~size:`sm
                      ~text:(T.t "keymap/undo") ~on_press:(fun _ ->
-                       persist ~undo:(fun _ -> false) "" (fun on_saved ->
+                       persist ~undo:false "" (fun on_saved ->
                          Keymap_data.undo_shortcuts ~on_saved ~expected snapshot)) []]))
             (Signal.value saved)
         ; divider ~height:1 ~background:"hsl(var(--border))" []

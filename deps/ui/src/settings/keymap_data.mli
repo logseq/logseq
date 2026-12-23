@@ -67,7 +67,7 @@ val default_shortcut : Command_map.key -> shortcut
 val has_custom_shortcuts : unit -> bool
 val revision : unit -> int
 val on_shortcuts_changed : ?scope:Signal.scope -> (int -> unit) -> unit
-val read_storage : (unit -> string option) ref
+val read_storage : (unit -> shortcut Command_map.t * bool * shortcut Command_map.t option) ref
 val reload_shortcuts : unit -> unit
 val effective_shortcut : Command_map.key -> shortcut
 val tooltip_keys : Command_map.key -> string
@@ -102,7 +102,7 @@ type bindings = (Command_map.key * shortcut option) list
 type patch = (Command_map.key * Wire.t option * Wire.t option) list
 type sources = { repo : string; global : patch; graph : patch }
 type snapshot = Local of bindings | Scoped of sources
-type compute = shortcut Command_map.t -> Wire.t * bindings
+type compute = inherited:Wire.t -> shortcut Command_map.t -> Wire.t * bindings
 val parse_user_shortcuts : Wire.t -> shortcut Command_map.t * bool
 val update_storage :
   (restore:sources option -> on_saved:(snapshot -> unit) -> compute -> unit) ref
