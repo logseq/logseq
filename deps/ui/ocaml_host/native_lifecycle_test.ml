@@ -972,6 +972,17 @@ let () = Native_embed.with_entry_lock (fun () ->
       ignore (Lui_app.dispatch_event app (PointerDown (handle,pointer 180.)));
       ignore (Lui_app.dispatch_event app (PointerUp (handle,pointer x)));
       ignore (Lui_app.flush app) in
+    let parent id = Option.get (Lui_store.parent store id) in
+    let header_width () = Lui_store.int_prop store (parent (parent handle)) "width" in
+    ignore (Lui_app.dispatch_event app (PointerDown (handle, pointer 180.)));
+    ignore (Lui_app.dispatch_event app (PointerMove (handle, pointer 220.)));
+    ignore (Lui_app.flush app);
+    check "The header and cells resize together before release"
+      (header_width () = Some 220 && width () = Some 220);
+    ignore (Lui_app.dispatch_event app (PointerCancel (handle, pointer 220.)));
+    ignore (Lui_app.flush app);
+    check "Cancelling restores the previous header and cell widths"
+      (header_width () = Some 180 && width () = Some 180);
     click 180.;
     check "A single separator click leaves the query column alone" (width () = Some 180);
     click 181.;

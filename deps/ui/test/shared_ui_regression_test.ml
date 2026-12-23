@@ -724,7 +724,8 @@ let table_resize_transaction () =
   let module V = Views_state in
   let initial = { (V.empty_vstate ()) with
     V.view_uuid = "table-a"; sized = V.Smap.singleton "title" 180 } in
-  let start = V.start_table_resize initial ~owner:7 ~column:"title" ~x:50. ~width:180 in
+  let start = V.start_table_resize initial ~owner:7 ~column:"title" ~x:50. ~width:180
+    ~prefix:(V.Smap.singleton "name" 240) in
   let move = V.move_table_resize start ~owner:7 ~x:82.6 in
   check "Resize preview leaves the persisted-width map unchanged"
     (move.V.sized = initial.V.sized &&
@@ -735,6 +736,8 @@ let table_resize_transaction () =
   let release = V.finish_table_resize move ~owner:7 ~commit:true in
   check "Release commits the rounded preview once"
     (release.V.table_resize = None && V.Smap.find "title" release.V.sized = 213 &&
+      not (V.Smap.mem "name" release.V.sized) &&
+      V.Smap.find "name" release.V.table_flex_widths = 240 &&
       V.finish_table_resize release ~owner:7 ~commit:true = release);
   let low = V.move_table_resize start ~owner:7 ~x:(-1000.) in
   let high = V.move_table_resize start ~owner:7 ~x:1000. in
