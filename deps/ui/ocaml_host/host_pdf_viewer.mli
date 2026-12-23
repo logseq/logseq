@@ -89,6 +89,7 @@ type viewer_state = {
   mutable anchor_page : int;
   mutable scroll_x : float;
   mutable scroll_y : float;
+  mutable scrollbar_grab : float option;
   mutable keyboard_scroll_focus : int option;
   mutable drag : drag option;
   mutable menu : menu option;
