@@ -815,6 +815,57 @@ let () = Native_embed.with_entry_lock (fun () ->
       (labels = ["ZIP"; "PDF"])))
 
 let () = Native_embed.with_entry_lock (fun () ->
+  let module V = Views_state in
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let measure = !Platform.text_width_hook in
+  let cell_id = ref "" in
+  let column = Views_table.builtin_column "fixture/value" "Value" "string" () in
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+      let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler ~kind:(V.KQuery {block_uuid="query"})
+          ~feature:"query" ~owner:Wire.Nil in
+      let state = V.get inst in
+      List.iter (fun (id, value) -> Hashtbl.add state.blocks id
+        (Wire.Map [Wire.kw "fixture/value", Wire.String value]))
+        ["a", "narrow"; "b", "wide"; "unrelated", "ignored"];
+      cell_id := Views_table.cell_id inst ~group_key:None "a" column.c_id;
+      Signal.set inst.st {state with view_uuid="fit"; columns=[column];
+        data=Views_wire.VFlat {rows=["a";"b"];count=2;previews=Hashtbl.create 0;qprops=[]}};
+      Views_table.table_el inst (V.get inst)) in
+  Fun.protect ~finally:(fun () ->
+    Platform.text_width_hook := measure;
+    ignore (Lui_app.dispose app)) (fun () ->
+    let wide = ref 204.5 in
+    Platform.text_width_hook := (fun ~font_family:_ ~font_size:_ labels ->
+      Some (List.fold_left (fun w label -> max w (match label with
+        | "wide" -> !wide | "ignored" -> 700. | _ -> 32.)) 0. labels));
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let handle = List.find (fun id -> Lui_store.string_prop store id "style-class" =
+      Some "ls-table-resize-handle") (Lui_store.preorder store) in
+    let cell = List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier" =
+      Some !cell_id) (Lui_store.preorder store) in
+    let width () = Lui_store.int_prop store cell "width" in
+    let pointer x = Lui_protocol.{x;y=10.;button=0;modifiers=0;target_class=""} in
+    let click x =
+      ignore (Lui_app.dispatch_event app (PointerDown (handle,pointer 180.)));
+      ignore (Lui_app.dispatch_event app (PointerUp (handle,pointer x)));
+      ignore (Lui_app.flush app) in
+    click 180.;
+    check "A single separator click leaves the query column alone" (width () = Some 180);
+    click 180.;
+    check "Double-click fits the widest query cell plus padding and divider" (width () = Some 222);
+    click 160.;
+    check "Dragging after fitting still resizes the query column" (width () = Some 202);
+    wide := 10.;
+    click 180.; click 180.;
+    check "A shorter column shrinks only as far as its header" (width () = Some 68);
+    wide := 700.;
+    click 180.; click 180.;
+    check "Double-click respects the manual width limit" (width () = Some 500)))
+
+let () = Native_embed.with_entry_lock (fun () ->
   let module S = Editor_state in
   let module V = Views_state in
   let store = Lui_store.create () in
