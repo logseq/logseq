@@ -3092,7 +3092,12 @@ let gallery_card ?rows inst ~width:card_width ~height ~config:(s, (cover, displa
                  (cell_content inst ~row_uuid ~blk c)] ])
     | _ -> None) display in
   let open_button ~height children =
-    Ui_components.button ~variant:`ghost ~text:""
+    let data_attrs =
+      match W.map_get_string blk "logseq.property.asset/type" with
+      | Some "pdf" -> ["data-lp-ref", row_uuid]
+      | _ -> []
+    in
+    Ui_components.button ~data_attrs ~variant:`ghost ~text:""
       ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~main:`start
       ~width ~height ~min_height:0 ~padding:0 ~on_press:open_node children in
   let fields_height = 24 * List.length properties in
