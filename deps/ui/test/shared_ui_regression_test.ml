@@ -7164,6 +7164,8 @@ let run_views ~registry ~profile ~finish =
                  (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "group-choice-fixture"])
              ; Views_table.table_group_heading grouped state
                  (Wire.Map [Wire.kw "kind", Wire.Keyword "scalar"; Wire.kw "value", Wire.Float 123.45678])
+             ; Views_table.table_group_heading grouped state
+                 (Wire.Map [Wire.kw "kind", Wire.Keyword "scalar"; Wire.kw "value", Wire.Float 1e20])
              ; Views_table.table_group_heading grouped state Wire.Nil
              ; Views_table.table_group_heading grouped state
                  (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "unavailable-group-fixture"]) ])));
@@ -7252,6 +7254,8 @@ let run_views ~registry ~profile ~finish =
   let journal = heading "group-journal-fixture" in
   check "Table group headings show numeric choices without a block title"
     (M.string_prop (heading "group-choice-fixture") "text" = Some "125");
+  check "Group headings preserve whole numbers outside the integer range"
+    (List.exists (fun n -> M.string_prop n "text" = Some (string_of_float 1e20)) (nodes sorting));
   check "Table group headings preserve decimal values"
     (List.exists (fun n -> M.string_prop n "text" = Some "123.45678") (nodes sorting));
   let row_tab_stops uuid enabled =

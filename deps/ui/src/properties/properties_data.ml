@@ -229,6 +229,11 @@ let number_of_text text =
   | Some n when Float.is_finite n -> Some n
   | _ -> None
 
+let display_float f =
+  if Float.is_integer f && f >= float_of_int min_int && f < -. (float_of_int min_int)
+  then string_of_int (int_of_float f)
+  else string_of_float f
+
 let rec ref_title w =
   let w = untag w in
   let fallback =
@@ -247,9 +252,7 @@ and value_display w =
   | W.Bool b -> if b then "true" else "false"
   | W.Int n -> string_of_int n
   | W.Int64 n -> Int64.to_string n
-  | W.Float f ->
-      if Float.is_integer f then string_of_int (int_of_float f)
-      else string_of_float f
+  | W.Float f -> display_float f
   | W.String s -> s
   | W.Keyword s -> s
   | W.Map _ ->
@@ -261,9 +264,7 @@ and value_display w =
           | W.Bool b -> if b then "true" else "false"
           | W.Int n -> string_of_int n
           | W.Int64 n -> Int64.to_string n
-          | W.Float f ->
-              if Float.is_integer f then string_of_int (int_of_float f)
-              else string_of_float f
+          | W.Float f -> display_float f
           | W.String s -> s
           | W.Keyword s -> ":" ^ s
           | W.Map entries ->
