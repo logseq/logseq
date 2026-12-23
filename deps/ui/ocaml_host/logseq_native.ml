@@ -4890,8 +4890,9 @@ let () =
            overlay, so it keeps the outliner binding; other overlays keep
            their own focus order, and the custom block context menu owns
            Tab itself in every case. *)
-        Ui.overlay_top ui = 0 || selection_bar_owns_tab key mods
-        || block_context_menu_key_target ()
+        block_context_menu_key_target ()
+        || (not (Text_engine.is_code_editor store (Ui.focused ui))
+            && (Ui.overlay_top ui = 0 || selection_bar_owns_tab key mods))
       | Input.Arrow_left | Input.Arrow_right ->
         (* Horizontal submenu navigation belongs to the shared menu state;
            keep vertical movement on the native focus machine so closed-menu
