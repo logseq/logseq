@@ -4950,13 +4950,34 @@ let () = with_test_entry (fun () ->
         && (bounds "left-menu").x = menu_rect.x);
      let sidebar_state = Option.get !Sidebar_state.st_ref in
      Signal.set sidebar_state.Sidebar_state.right_fraction 0.3;
-     ignore (Lui_app.send app {initial with right_sidebar_open=true});
+     ignore (Lui_app.send app {initial with right_sidebar_open=false});
      set_width 990.;
-     let narrow_right = bounds "right-sidebar" in
+     let previous_read = !Runtime.read_model and previous_send = !Runtime.app_send in
+     Fun.protect
+       ~finally:(fun () ->
+         Runtime.read_model := previous_read;
+         Runtime.app_send := previous_send)
+       (fun () ->
+         Runtime.read_model := (fun () -> {initial with repo=Some "logseq_db_Demo"; right_sidebar_open=false});
+         Runtime.app_send := (fun action ->
+           match action with
+           | Action.Toggle_right_sidebar ->
+               Lui_app.send app {initial with repo=Some "logseq_db_Demo"; right_sidebar_open=true}
+           | _ -> false);
+         Sidebar_state.open_shortcuts ());
+     set_width 990.;
+     let narrow_pdf = bounds "app-single-container" in
+     let narrow_right = bounds "right-sidebar-container" in
+     let shortcut_panel = bounds "sbi-shortcut-settings" in
      let narrow_content = bounds "main-content-container" in
-     check "A PDF narrow enough to crowd the workspace collapses the right dock"
-       (narrow_right.w < 1.);
-     check "The collapsed right dock leaves readable journal width beside a narrow PDF"
+     check "A command-opened sidebar overlays a narrow PDF workspace"
+       (narrow_right.w >= 640.
+        && narrow_right.x >= narrow_pdf.x +. narrow_pdf.w -. 1.
+        && narrow_right.x +. narrow_right.w <= 1980.5
+        && shortcut_panel.w > 0.
+        && shortcut_panel.x >= narrow_right.x
+        && shortcut_panel.x +. shortcut_panel.w <= narrow_right.x +. narrow_right.w +. 1.);
+     check "The overlaid right dock leaves readable journal width beside a narrow PDF"
        (narrow_content.w >= 600.);
      ignore (Lui_app.send app initial);
      set_width previous_width);
@@ -17124,8 +17145,9 @@ let () = with_test_entry (fun () ->
                     && x>=f.frect.x && x<f.frect.x+.f.frect.w
                     && y>=f.frect.y && y<f.frect.y+.f.frect.h -> Some f.fcolor
                   | _ -> result) None ops in
+                (* An open small-right overlay intentionally dims every surface below it. *)
                 expect ("Detail paints over the overlay sidebar: "^tag)
-                  (final=Theme_vars.color_of "var(--left-sidebar-bg-color)")
+                  (right_open || final=Theme_vars.color_of "var(--left-sidebar-bg-color)")
               end
             end) [true,false;false,false;true,true;false,true])
           [1280.;360.;600.;639.;640.;800.;360.;1280.];

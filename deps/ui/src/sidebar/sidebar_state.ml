@@ -350,8 +350,12 @@ let effective_right_fraction ~left_open ~left_width ~viewport fraction =
   Float.min fraction
     (Float.max 0. ((viewport -. left -. 180.) /. viewport))
 
+(* Small-viewport side panels overlay their content instead of docking.
+   Keep a visible strip of the primary surface beside the panel. *)
+let small_overlay_width viewport = viewport *. 0.74
+
 let left_inner_width width viewport =
-  max 0 (int_of_float (Float.round (if viewport<640. then viewport*.0.74 else width))-1)
+  max 0 (int_of_float (Float.round (if viewport<640. then small_overlay_width viewport else width))-1)
 
 (* ---------- edge-swipe + small-viewport behavior (cljs
    left_sidebar.cljs) ----------
