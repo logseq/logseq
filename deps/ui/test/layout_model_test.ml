@@ -193,6 +193,54 @@ let () =
   check "dragging a tab preserves its opener"
     ((L.close_workspace moved b.active_ws).active_ws = source.active_ws)
 
+let () =
+  let base = L.of_page (pg "p1") in
+  let leaf_id = focus_of base in
+  let newer = L.open_workspace base (pg "new-tab") in
+  let update =
+    { L.su_home = Some base.active_ws
+    ; su_leaf = leaf_id
+    ; su_payload = pg "p1"
+    ; su_back = []
+    ; su_fwd = []
+    ; su_offset = 400.
+    }
+  in
+  let merged = L.merge_scroll_values [ update ] newer in
+  check "unload scroll merge preserves newer workspace structure"
+    (L.serialize (L.without_scrolls merged) = L.serialize (L.without_scrolls newer));
+  check "unload scroll merge reaches a matching inactive-workspace leaf"
+    (match L.find_leaf_in (L.switch_workspace merged base.active_ws) leaf_id with
+     | Some leaf -> leaf.scroll = 400.
+     | None -> false);
+  let wrong_workspace = L.merge_scroll_values [ { update with L.su_home = Some 999 } ] newer in
+  check "unload scroll merge requires the workspace to match"
+    (match L.find_leaf_in (L.switch_workspace wrong_workspace base.active_ws) leaf_id with
+     | Some leaf -> leaf.scroll = 0.
+     | None -> false);
+  let navigated = L.open_workspace (L.navigate base leaf_id (pg "other-page")) (pg "new-tab") in
+  let rejected = L.merge_scroll_values [ update ] navigated in
+  check "unload scroll merge does not cross a changed payload"
+    (match L.find_leaf_in (L.switch_workspace rejected base.active_ws) leaf_id with
+     | Some leaf -> leaf.scroll = 0.
+     | None -> false);
+  let revisited =
+    L.open_workspace
+      (L.navigate (L.navigate base leaf_id (pg "other-page")) leaf_id (pg "p1"))
+      (pg "new-tab")
+  in
+  let rejected_revisit = L.merge_scroll_values [ update ] revisited in
+  check "unload scroll merge does not cross a revisited payload"
+    (match L.find_leaf_in (L.switch_workspace rejected_revisit base.active_ws) leaf_id with
+     | Some leaf -> leaf.scroll = 0.
+     | None -> false);
+  check "a new anchored visit lets block reveal own scrolling"
+    (not (Layout_state.restores_route_scroll (L.Anchored_page ("p1", "ls-block-b")) 0.));
+  check "a nonzero anchored visit keeps its saved scroll"
+    (Layout_state.restores_route_scroll (L.Anchored_page ("p1", "ls-block-b")) 320.);
+  check "an unanchored zero visit still resets the shared scroller"
+    (Layout_state.restores_route_scroll (pg "p1") 0.)
+
 let force = ()
 
 (* workspace tab rename tracking: the strip recomputes titles only when a

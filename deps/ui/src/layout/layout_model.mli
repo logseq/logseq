@@ -25,6 +25,14 @@ type leaf = {
   back : hist list;
   fwd : hist list;
 }
+type scroll_update = {
+  su_home : id option;
+  su_leaf : id;
+  su_payload : payload;
+  su_back : payload list;
+  su_fwd : payload list;
+  su_offset : float;
+}
 type direction = H | V
 type node = Leaf of leaf | Split of split
 and split = {
@@ -70,6 +78,8 @@ val columns : t -> leaf list list
 val column_id : leaf list -> id
 val column_of_leaf : t -> id -> leaf list option
 val set_scroll : t -> id -> float -> t
+val without_scrolls : t -> t
+val merge_scroll_values : scroll_update list -> t -> t
 val navigate : t -> id -> payload -> t
 val replace_payload : t -> id -> payload -> t
 val discard_current : t -> id -> t

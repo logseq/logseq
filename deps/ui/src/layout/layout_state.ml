@@ -21,6 +21,10 @@ type t = {
   mutable repo : string option;
   mutable last_synced_route : Model.route option;
   mutable restore_pending : bool;
+  (* Structural fingerprint of the layout this tab last read or wrote.
+     Scroll offsets are deliberately excluded: they are viewport state,
+     unlike workspace membership and navigation history. *)
+  mutable persisted_structure : string option;
 }
 
 let st_ref : t option ref = ref None
@@ -28,11 +32,15 @@ let model_signal : Model.t Signal.signal option ref = ref None
 
 (* ---------- persistence ---------- *)
 
+let structural_fingerprint layout =
+  L.serialize (L.without_scrolls layout)
+
 let persist_now st =
   match st.repo with
   | Some repo when st.restore_pending = false ->
-      Ui_services.storage_set (storage_key repo)
-        (L.serialize (Runtime.signal_get st.layout))
+      let layout = Runtime.signal_get st.layout in
+      Ui_services.storage_set (storage_key repo) (L.serialize layout);
+      st.persisted_structure <- Some (structural_fingerprint layout)
   | _ -> ()
 
 (* mutations can arrive per-pointer-move (floating drags, divider
@@ -83,18 +91,30 @@ let scroller_dom_id layout leaf_id =
   if leaf_id = main_leaf_id layout then "main-content-container"
   else Printf.sprintf "pscroll-%d" leaf_id
 
-let capture_scrolls_layout layout =
-  let read l leaf_id =
-    match Ui_services.dom_by_id (scroller_dom_id l leaf_id) with
-    | Some el when el.Ui_services.connected () ->
+let capture_scroll_values layout =
+  let read home acc leaf_id =
+    match L.find_leaf_in layout leaf_id, Ui_services.dom_by_id (scroller_dom_id layout leaf_id) with
+    | Some leaf, Some el when el.Ui_services.connected () ->
         let px = el.Ui_services.scroll_top () in
-        L.set_scroll l leaf_id px
-    | _ -> l
+        { L.su_home = home
+        ; su_leaf = leaf_id
+        ; su_payload = leaf.L.payload
+        ; su_back = List.map (fun h -> h.L.h_payload) leaf.L.back
+        ; su_fwd = List.map (fun h -> h.L.h_payload) leaf.L.fwd
+        ; su_offset = px
+        } :: acc
+    | _ -> acc
   in
   let w = L.active layout in
-  let l1 = List.fold_left read layout (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) (L.all_leaves layout)) in
-  let l2 = List.fold_left read l1 (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) layout.strip) in
-  List.fold_left read l2 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating)
+  let workspace = Some w.L.ws_id in
+  let l1 = List.fold_left (read workspace) [] (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) (L.all_leaves layout)) in
+  let l2 = List.fold_left (read None) l1 (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) layout.strip) in
+  List.fold_left (read workspace) l2 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating)
+
+let capture_scrolls_layout layout =
+  List.fold_left
+    (fun l u -> L.set_scroll l u.L.su_leaf u.L.su_offset)
+    layout (capture_scroll_values layout)
 
 let capture_scrolls st =
   let layout = Runtime.signal_get st.layout in
@@ -102,13 +122,47 @@ let capture_scrolls st =
   if captured != layout then Runtime.signal_set st.layout captured
 
 (* Reload/unload is the one place where there is no later structural
-   mutation to capture the wheel position. Read the live scrollers and
-   write localStorage synchronously without scheduling a render. *)
+   mutation to capture the wheel position. Read the live scrollers and write
+   localStorage synchronously without scheduling a render. *)
 let capture_and_flush_scrolls st =
   let layout = Runtime.signal_get st.layout in
-  let captured = capture_scrolls_layout layout in
+  let values = capture_scroll_values layout in
+  let captured =
+    List.fold_left
+      (fun l u -> L.set_scroll l u.L.su_leaf u.L.su_offset)
+      layout values
+  in
   if captured != layout then Signal.set st.layout captured;
-  flush_persist st
+  match st.repo with
+  | Some repo when st.restore_pending = false ->
+      let key = storage_key repo in
+      let write_current () = flush_persist st in
+      (match Ui_services.storage_get key with
+       | Some text -> (
+           match L.deserialize text with
+           | Some latest ->
+               let external_structural_edit =
+                 Some (structural_fingerprint latest) <> st.persisted_structure
+               in
+               let current_structural_edit =
+                 Some (structural_fingerprint captured) <> st.persisted_structure
+               in
+               if external_structural_edit || not current_structural_edit then begin
+                 (* Another browser tab owns the newest structure, or this tab
+                    only scrolled. In either case an unload write must not
+                    replace workspace membership or navigation history with
+                    this tab's older tree. Copy only scroll offsets whose
+                    workspace, leaf and visit still match. *)
+                 let merged = L.merge_scroll_values values latest in
+                 let merged_text = L.serialize merged in
+                 if merged_text <> text then Ui_services.storage_set key merged_text
+               end else
+                 (* This tab alone diverged structurally, so its complete
+                    tree is still the only representation of that edit. *)
+                 write_current ()
+           | None -> write_current ())
+       | None -> write_current ())
+  | _ -> flush_persist st
 
 let apply ?(save = persist) st (f : L.t -> L.t) =
   capture_scrolls st;
@@ -143,6 +197,7 @@ let restore st repo =
   in
   Runtime.signal_set st.layout layout;
   st.restore_pending <- false;
+  st.persisted_structure <- Some (structural_fingerprint layout);
   persist st
 
 let payload_of_route (r : Model.route) =
@@ -241,10 +296,16 @@ let anchor_scroll st leaf_id px =
      commits. Keep retrying long enough for the initial reload render. *)
   attempt 40
 
+let restores_route_scroll payload px =
+  match payload with
+  | L.Anchored_page _ -> px > 0.5
+  | _ -> true
+
 let anchor_leaf st leaf_id =
   match L.find_leaf_in (Runtime.signal_get st.layout) leaf_id with
-  | Some leaf -> anchor_scroll st leaf_id leaf.L.scroll
-  | None -> ()
+  | Some leaf when restores_route_scroll leaf.L.payload leaf.L.scroll ->
+      anchor_scroll st leaf_id leaf.L.scroll
+  | _ -> ()
 
 let anchor_workspace st =
   let layout = Runtime.signal_get st.layout in
@@ -259,7 +320,19 @@ let anchor_workspace st =
 let route_committed st route =
   match payload_of_route route with
   | Some payload when current_payload st = Some payload ->
-      anchor_leaf st (main_leaf_id (Runtime.signal_get st.layout))
+      let layout = Runtime.signal_get st.layout in
+      let leaf_id = main_leaf_id layout in
+      let restore =
+        match L.find_leaf_in layout leaf_id with
+        | Some leaf -> restores_route_scroll payload leaf.L.scroll
+        | None -> false
+      in
+      (* An anchored visit names an explicit block target. Navigation_reveal
+         starts before the route commit and can scroll the virtualized outline
+         during the restoration retry window; restoring a new visit's zero
+         offset must not pull that target back offscreen. A nonzero offset is
+         user-owned scroll state and still restores normally. *)
+      if restore then anchor_leaf st leaf_id
   | _ -> ()
 
 (* Workspace history is persisted before the router sees the new hash.
@@ -516,6 +589,7 @@ let init (ms : Model.t Signal.signal) : t =
           repo = None;
           last_synced_route = None;
           restore_pending = false;
+          persisted_structure = None;
         }
       in
       st_ref := Some st;
