@@ -16432,7 +16432,14 @@ let () = with_test_entry (fun () ->
   and previous_model = !Runtime.read_model and previous_parent = !Platform.dom_parent_of
   and previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
   and previous_worker = !Runtime.worker in
-  Runtime.worker:=Some {Worker_client.invoke_fn=(fun _ _ -> Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()));
+  let created = ref None in
+  Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
+    (match name,args with
+     | "thread-api/apply-outliner-ops",[_;Wire.Array [Wire.Array [Wire.Keyword "create-property-text-block";
+         Wire.Array [Wire.Uuid "header-click-owner";Wire.Keyword "test/notes";Wire.String "";opts]]];_] ->
+         created := Option.bind (Wire.get opts "new-block-id") Wire.as_uuid
+     | _ -> ());
+    Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()));
     on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
   let failures=ref [] in
   let expect label condition=if not condition then failures:=label::!failures in
@@ -16443,16 +16450,22 @@ let () = with_test_entry (fun () ->
        Wire.kw "id",Wire.String "smile"]])) in
   let model={Model.initial with repo=Some "header-click-fixture";phase=Model.Ready;
     route=Model.Page "header-click-owner";route_page=Some page} in
-  let text_property uuid title =
-    Wire.Map [Wire.kw "property-id",Wire.kw ("test/" ^ uuid);
-      Wire.kw "property",Wire.Map [Wire.kw "block/title",Wire.String uuid;
+  let block uuid title = Wire.Map [Wire.kw "block/uuid",Wire.Uuid uuid;
+    Wire.kw "block/title",Wire.String title] in
+  let text_property key cardinality value =
+    Wire.Map [Wire.kw "property-id",Wire.kw ("test/" ^ key);
+      Wire.kw "property",Wire.Map [Wire.kw "block/title",Wire.String key;
+        Wire.kw "db/cardinality",Wire.kw cardinality;
         Wire.kw "logseq.property/type",Wire.kw "default"];
-      Wire.kw "value",Wire.Map [Wire.kw "block/uuid",Wire.Uuid uuid;
-        Wire.kw "block/title",Wire.String title]] in
+      Wire.kw "value",value] in
   let values = ["blank", ""; "filled", "Existing"] in
+  let area_key = Properties_state.page_area_key "header-click-owner" in
+  let data notes =
+    let rows = text_property "notes" "db.cardinality/many" (Wire.Set notes) ::
+      List.map (fun (uuid,title) -> text_property uuid "db.cardinality/one" (block uuid title)) values in
+    {Properties_state.empty_area_data with rows} in
   Runtime.read_model := (fun () -> model);
-  Properties_state.prime_area (Properties_state.page_area_key "header-click-owner")
-    {Properties_state.empty_area_data with rows=List.map (fun (uuid,title) -> text_property uuid title) values};
+  Properties_state.prime_area area_key (data [Wire.kw "logseq.property/empty-placeholder"]);
   let store=Lui_store.create () and edits=ref 0 in
   let registry=Lui_extension.registry () in
   Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;Logseq_editor.register registry;
@@ -16487,18 +16500,27 @@ let () = with_test_entry (fun () ->
       (click title true=0);
     let hit = List.find (fun id ->
       Lui_store.string_prop store id "style-class" = Some "block-title-wrap") nodes in
+    let settle () = for _ = 1 to 8 do Host.drain (); ignore (Lui_app.flush app) done in
+    let editing uuid title =
+      List.exists (fun id -> Lui_store.string_prop store id "accessibility-identifier"
+        = Some ("edit-block-" ^ uuid)) (Lui_store.preorder store)
+      && Option.exists (fun e -> e.Editor_state.model.source = title) (Editor_state.editing ()) in
     List.iter (fun (uuid, title) ->
       let content = List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier"
         = Some ("block-content-" ^ uuid)) nodes in
       let target = Native_embed.ext_snapshot (Lui_app.runtime app) content in
       Editor_keys.on_click (Ui_dom_native.ev_of (Js.Json.JObject ["target",target]));
-      for _ = 1 to 8 do Host.drain (); ignore (Lui_app.flush app) done;
-      expect ("Page Text property must edit inline: " ^ uuid)
-        (List.exists (fun id -> Lui_store.string_prop store id "accessibility-identifier"
-          = Some ("edit-block-" ^ uuid)) (Lui_store.preorder store)
-         && match Editor_state.editing () with
-            | Some e -> e.model.source = title
-            | None -> false)) values;
+      settle ();
+      expect ("Page Text property must edit inline: " ^ uuid) (editing uuid title)) values;
+    Editor_actions.exit_edit ~select:false;
+    let blank = List.find (fun id -> Lui_store.string_prop store id "style-class"
+      = Some "pv-scalar pdf-export-exclude") nodes in
+    ignore (Lui_app.dispatch_event app (Press blank));
+    settle ();
+    let uuid = Option.get !created in
+    Runtime.signal_set (Hashtbl.find Properties_state.areas area_key).a_state (data [block uuid ""]);
+    settle ();
+    expect "An empty many-valued Text property edits its first value inline" (editing uuid "");
     Editor_actions.exit_edit ~select:false;
     let snapshot = Native_embed.ext_snapshot (Lui_app.runtime app) hit in
     let event shift = Ui_dom_native.ev_of (Js.Json.JObject
