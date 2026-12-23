@@ -4183,7 +4183,8 @@ let test_get_page_route_info () =
   let conn =
     create_conn_with_blocks
       ~classes:[ "Person", { default_class with c_uuid = Some uuid;
-        c_extra = ["logseq.property/icon", Map ["type", Kw "emoji"; "id", Str "wave"]] } ]
+        c_extra = [ "logseq.property/icon", Map ["type", Kw "emoji"; "id", Str "wave"]
+                  ; "logseq.property.class/hide-from-node", Bool true ] } ]
       ~pages_and_blocks:
         [ { page = { default_page with pg_title = Some "Route Page"; pg_tags = ["Person"] }
           ; blocks = [] } ]
@@ -4194,10 +4195,11 @@ let test_get_page_route_info () =
     api "get-page-route-info" [ Wire.String test_repo; Wire.String "Route Page" ]
   in
   let tags = Wire.as_seq (Wire.get_exn "tags" result) in
-  check "route info includes tag identity and icon for the first frame"
+  check "route info includes tag identity, visibility and icon for the first frame"
     (List.exists (fun tag ->
        Wire.get "block/uuid" tag = Some (Wire.Uuid uuid)
        && Wire.get "title" tag = Some (Wire.String "Person")
+       && Wire.get "logseq.property.class/hide-from-node" tag = Some (Wire.Bool true)
        && Option.is_some (Option.bind (Wire.get "db/id" tag) Wire.as_int)
        && Wire.get "id" (Wire.get_exn "icon" tag) = Some (Wire.String "wave")) tags)
 
