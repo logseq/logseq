@@ -11,11 +11,12 @@ type ref_label = Ref_label_plain of string | Ref_label_rich of Lui_elements.t
 val page_link :
   tag:bool ->
   ?label:ref_label ->
-  ?uuid_sig:string Signal.signal -> ?preview:bool -> string -> Lui_elements.t
+  ?uuid_sig:string Signal.signal -> ?node_icon:Node_icon.t -> ?preview:bool -> string -> Lui_elements.t
 type ref_meta = {
   title : string;
   is_page : bool;
   is_math : bool;
+  node_icon : Node_icon.t option;
   asset : Model.block option;
   hl_page : int option;
 }
