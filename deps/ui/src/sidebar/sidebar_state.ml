@@ -1591,16 +1591,20 @@ let on_doc_auxclick (ev : Ui_services.ev) =
     let target =
       match page_ref_target ev with
       | Some el -> page_ref_destination el
-      | None -> Option.bind (click_target "[data-lp-ref]" ev) (fun el -> el.Ui_services.attr "data-lp-ref")
+      | None ->
+          match click_target ".bullet-container" ev with
+          | Some el -> el.Ui_services.attr "data-blockid"
+          | None -> Option.bind (click_target "[data-lp-ref]" ev) (fun el -> el.Ui_services.attr "data-lp-ref")
     in
     Option.iter (fun ref_ -> prevent_default ev; open_ref_in_tab ref_) target
 
 (* workspace tab gesture vocabulary — aligned with browsers/Obsidian:
    plain click navigates in place, mod+click opens a new tab, shift+click
    opens the right sidebar (long-standing Logseq vocabulary) *)
+let tab_modifier ~ctrl ~meta = if Ui_services.env_is_mac () then meta else ctrl
+
 let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt:_ ref_ =
-  let mod_ = if Ui_services.env_is_mac () then meta else ctrl in
-  if mod_ then open_ref_in_tab ref_
+  if tab_modifier ~ctrl ~meta then open_ref_in_tab ref_
   else if shift then begin
     Page_ops.cancel_title_navigation ();
     open_ref st ref_

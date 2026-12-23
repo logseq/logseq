@@ -676,8 +676,11 @@ let nav_group ms st =
 
 
 let page_item_el st (p : Model.page) ~li_class ~recent ~key =
-  let go_page shift =
-    if shift then
+  let lp_ref = Option.value p.Model.page_uuid ~default:p.Model.page_title in
+  let go_page modifiers =
+    if Sidebar_state.tab_modifier ~ctrl:(modifiers land 1 <> 0) ~meta:(modifiers land 4 <> 0) then
+      Sidebar_state.open_ref_in_tab lp_ref
+    else if modifiers land 2 <> 0 then
       match p.Model.page_uuid with
       | Some u -> Sidebar_state.open_uuid st u
       | None -> ()
@@ -686,9 +689,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
          hash is #/page/<uuid>, matching master's recent/favorite clicks. *)
       Sidebar_state.navigate_to_page
         ?open_known:(if Ui_services.env_native_block_controls () then Some Router.open_sidebar_page else None)
-        (match p.Model.page_uuid with
-         | Some u -> u
-         | None -> p.Model.page_title)
+        lp_ref
   in
   let pointer = Drag_drop.Pointer.create () in
   let drag_down (detail : pointer_detail) =
@@ -716,11 +717,6 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
               Sidebar_state.finish_favorite_drag st ~repo destination))
           ~on_cancel:(fun () -> publish None)
     | _ -> ()
-  in
-  let lp_ref =
-    match p.Model.page_uuid with
-    | Some u -> u
-    | None -> p.Model.page_title
   in
   (* The row remains passive; the dots menu owns its own trigger and popup. *)
   let page_menu_items =
@@ -799,7 +795,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
            available for clicks that did not become a drag. *)
         arm_press ~on_press_detail:(in_pointer_order (fun d ->
              if recent || not (Drag_drop.Pointer.dragged pointer) then
-               go_page (d.Lui_protocol.modifiers land 2 <> 0)))
+               go_page d.Lui_protocol.modifiers))
           (box ~style_class:"sidebar-page-navigation"
             ~data_attrs:
               [ ("data-lp-ref", lp_ref)

@@ -110,6 +110,8 @@ val collapse_all : t -> bool -> unit
 val remove_rest : t -> string -> unit
 val clear_items : t -> unit
 val open_ref : t -> string -> unit
+val tab_modifier : ctrl:bool -> meta:bool -> bool
+val open_ref_in_tab : string -> unit
 val open_uuid : ?edit:bool -> t -> String.t -> unit
 val open_block_references : t -> string -> unit
 val open_today_journal : t -> unit
