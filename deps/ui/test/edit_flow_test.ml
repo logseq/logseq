@@ -3829,8 +3829,10 @@ let test_quick_add_pending_indent (h : host) =
     (match (Quick_add_state.value ()).blocks with
      | [_; child] -> child.Model.block_title = "Noteabc"
      | _ -> false);
-  reset_editor ();
   Dialogs_state.close_named "quick-add";
+  let* () = settle h 40 in
+  check "closing Quick Add retires its overlay-owned editor" (S.editing () = None);
+  reset_editor ();
   Quick_add_state.set (fun _ -> previous);
   Runtime.worker := Some worker;
   Js.Promise.resolve ()
@@ -5334,11 +5336,13 @@ let test_tag_attachment_failure (h : host) =
     (!attempts = 3 && !refreshes > 0 && Editor_actions.live_buffer "b1" = "Notes"
      && Option.is_none (Ops.pending_save_for "b1"));
   ignore (Ops.take_pending_save ());
+  (* The close is incidental cleanup here; clear the synthetic overlay editor
+     first so its now-real retirement cannot outlive this fixture's worker. *)
+  reset_editor ();
   Dialogs_state.close_named "quick-add";
   Quick_add_state.set (fun _ -> previous_quick_add);
   Popups_state.active := previous_popup;
   Runtime.worker := Some worker;
-  reset_editor ();
   Js.Promise.resolve ()
 
 let test_journal_refresh_identity () =

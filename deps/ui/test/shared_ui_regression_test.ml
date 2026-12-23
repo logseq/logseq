@@ -355,11 +355,17 @@ let task_history_refetch_on_enable ~registry ~profile ~finish =
       (Action.Graph_config_loaded
          (repo, Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool true])));
     S.flush session;
-    ignore (Js.Global.setTimeout ~f:(fun () ->
+    let rec wait_refetch attempts =
       S.flush session;
-      check "enabling task history refetches mounted block areas with task spent time"
-        (!requested_history = [false; true] && has_task_time ());
-      restore ()) 20)) 20)
+      let completed = !requested_history = [false; true] && has_task_time () in
+      if completed || attempts = 0 then (
+        check "enabling task history refetches mounted block areas with task spent time"
+          completed;
+        restore ())
+      else
+        ignore (Js.Global.setTimeout ~f:(fun () -> wait_refetch (attempts - 1)) 5)
+    in
+    wait_refetch 20) 20)
 
 let cross_window_routing_config_refresh ~finish =
   let previous_read_model = !Runtime.read_model
@@ -8908,23 +8914,118 @@ let dialogs () =
   Dialogs_state.open_ "layer-capture";
   check "opening a dialog captures the logical editing session for restoration"
     (match List.assoc_opt (Dialogs_state.Named "layer-capture") !Dialogs_state.focus_returns with
-     | Some (_, Some captured) -> captured.Editor_state.uuid = "dialog-editing"
+     | Some { Dialogs_state.return_editing = Some captured; _ } ->
+         captured.Editor_state.uuid = "dialog-editing"
      | _ -> false);
   let previous_exited = Editor_state.exited_editing () in
   Editor_state.set (fun st ->
       { st with Editor_state.editing = None; Editor_state.selected = Editor_state.String_set.empty });
+  let previous_editor = Editor_state.read () in
   Editor_state.note_exited_editing dialog_editing;
   Dialogs_state.open_ "layer-capture-exited";
   check "opening a dialog captures an editor blur-committed by its trigger"
     (match List.assoc_opt (Dialogs_state.Named "layer-capture-exited") !Dialogs_state.focus_returns with
-     | Some (_, Some captured) -> captured.Editor_state.uuid = "dialog-editing"
+     | Some { Dialogs_state.return_editing = Some captured; _ } ->
+         captured.Editor_state.uuid = "dialog-editing"
      | _ -> false);
+  let selected_blocks = Editor_state.String_set.of_list [ "selection-gamma"; "selection-beta" ] in
+  Editor_state.set (fun st ->
+      { st with
+        Editor_state.editing = None
+      ; selected = selected_blocks
+      ; selection_scope = "main"
+      ; selected_footer = None
+      ; anchor = Some "selection-gamma"
+      ; action_bar = true
+      });
+  Dialogs_state.open_ "layer-selection-restore";
+  check "opening a dialog captures the logical block selection for restoration"
+    (match List.assoc_opt (Dialogs_state.Named "layer-selection-restore") !Dialogs_state.focus_returns with
+     | Some { Dialogs_state.return_selection = Some captured; _ } ->
+         Editor_state.String_set.equal captured.Editor_state.snapshot_selected selected_blocks
+         && captured.Editor_state.snapshot_scope = "main"
+         && captured.Editor_state.snapshot_anchor = Some "selection-gamma"
+         && captured.Editor_state.snapshot_action_bar
+     | _ -> false);
+  (* Quick add replaces that selection with its own editing scope while it is
+     open. Clicking its close control blur-commits that editor before the
+     dialog layer itself closes. *)
+  Editor_state.set (fun st ->
+      { st with
+        Editor_state.editing = None
+      ; selected = Editor_state.String_set.empty
+      ; selection_scope = "quick-add"
+      ; selected_footer = None
+      ; anchor = None
+      ; action_bar = false
+      });
+  let window : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
+  let previous_timeout : Js.Json.t = Stub_dom.get_field window "setTimeout" in
+  let timers = Queue.create () in
+  Stub_dom.set_field window "setTimeout" (fun callback _ms ->
+      Queue.add callback timers; Queue.length timers);
+  Fun.protect
+    ~finally:(fun () -> Stub_dom.set_field window "setTimeout" previous_timeout)
+    (fun () ->
+      Dialogs_state.close_named "layer-selection-restore";
+      while not (Queue.is_empty timers) do Queue.take timers () done);
+  let restored = Editor_state.selection_state () in
+  check "closing a dialog restores the prior logical block selection"
+    (Editor_state.String_set.equal restored.Editor_state.selected selected_blocks
+     && restored.Editor_state.selection_scope = "main"
+     && restored.Editor_state.selected_footer = None
+     && restored.Editor_state.anchor = Some "selection-gamma"
+     && restored.Editor_state.action_bar);
+  (* Browser Back can close the layer and navigate away in one gesture:
+     the logical selection captured on the origin page must not be
+     restored onto the new route, where normal-mode selection shortcuts
+     would mutate off-screen blocks. *)
+  Editor_state.set (fun st ->
+      { st with
+        Editor_state.editing = None
+      ; selected = selected_blocks
+      ; selection_scope = "main"
+      ; selected_footer = None
+      ; anchor = Some "selection-gamma"
+      ; action_bar = true
+      });
+  let previous_read_model = !Runtime.read_model in
+  Fun.protect
+    ~finally:(fun () -> Runtime.read_model := previous_read_model)
+    (fun () ->
+      Dialogs_state.open_ "layer-selection-navigated";
+      (* Quick add displaces that selection, then navigating away clears
+         it before the close gesture reaches the layer. *)
+      Editor_state.set (fun st ->
+          { st with
+            Editor_state.editing = None
+          ; selected = Editor_state.String_set.empty
+          ; selection_scope = "quick-add"
+          ; selected_footer = None
+          ; anchor = None
+          ; action_bar = false
+          });
+      Runtime.read_model :=
+        (fun () -> { Model.initial with Model.route = Model.All_graphs });
+      Stub_dom.set_field window "setTimeout" (fun callback _ms ->
+          Queue.add callback timers; Queue.length timers);
+      Fun.protect
+        ~finally:(fun () -> Stub_dom.set_field window "setTimeout" previous_timeout)
+        (fun () ->
+          Dialogs_state.close_named "layer-selection-navigated";
+          while not (Queue.is_empty timers) do Queue.take timers () done);
+      let after_navigation = Editor_state.selection_state () in
+      check "closing a dialog after navigating away does not restore the prior selection"
+        (Editor_state.String_set.is_empty after_navigation.Editor_state.selected
+         && after_navigation.Editor_state.selection_scope = "quick-add"
+         && after_navigation.Editor_state.anchor = None));
+  Editor_state.set (fun _ -> previous_editor);
   (match previous_exited with
    | Some exited -> Editor_state.note_exited_editing exited
    | None -> Editor_state.clear_exited_editing ());
   Dialogs_state.focus_returns := previous_returns;
-  Editor_state.set (fun st -> { st with Editor_state.editing = previous_editing });
   Dialogs_state.set (fun _ -> previous);
+  Editor_state.set (fun st -> { st with Editor_state.editing = previous_editing });
   List.iter (fun name -> check ("dialog event recognizes " ^ name) (Dialogs_state.known name))
     [ "sync-server"; "publish-server"; "rtc-collaborators"; "quick-add" ];
   Dialogs_state.set (fun _ -> previous)
