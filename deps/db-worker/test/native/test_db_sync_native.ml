@@ -9063,6 +9063,126 @@ let test_reopen_after_lost_fragment_ack ?(paged = false) outcome () =
                      (Db_sync_checksum.recompute_checksum (Conn.db server))
                      (Db_sync_checksum.recompute_checksum (Conn.db display))))))
 
+let test_large_title_placeholder_defers_refs_reconciliation () =
+  with_remote_upload (fun _display confirmed server client sent _p owner _middle target ->
+      let owner_uuid = ent_block_uuid owner
+      and target_uuid = ent_block_uuid target in
+      let owner_ref = block_uuid_lookup (Wire.Uuid owner_uuid)
+      and target_ref = block_uuid_lookup (Wire.Uuid target_uuid) in
+      let large_object =
+        Wire.Map
+          [ Wire.Keyword "asset-uuid", Wire.String (fresh_uuid ())
+          ; Wire.Keyword "asset-type", Wire.String "txt" ]
+      in
+      let base_items =
+        [ db_add owner_ref "block/title" (Wire.String "")
+        ; db_add owner_ref "logseq.property.sync/large-title-object" large_object
+        ; db_add owner_ref "block/link" target_ref
+        ; db_add owner_ref "block/refs" target_ref ]
+      in
+      raw_transact_string confirmed base_items;
+      raw_transact_string server base_items;
+      let has_target_ref conn =
+        match ent_by_block_uuid (Conn.db conn) owner_uuid,
+              ent_by_block_uuid (Conn.db conn) target_uuid with
+        | Some owner_ent, Some target_ent ->
+            Ldb.ref_ents owner_ent "block/refs"
+            |> List.exists (fun (r : entity) -> r.id = target_ent.id)
+        | _ -> false
+      in
+      check "the large-title fixture starts with the synced backlink"
+        (has_target_ref confirmed && has_target_ref server);
+      let tx_id = fresh_uuid () in
+      seed_client_op_txs test_repo
+        [ seed_tx ~created_at:1 ~outliner_op:"set-block-property"
+            ~tx_data_v:(Wire.Array
+              [ db_retract owner_ref "block/link" target_ref
+              ; db_retract owner_ref "block/refs" target_ref ]) tx_id ];
+      await_unit (Sync_apply.flush_pending test_repo client);
+      check "the unresolved large title blocks the affected upload"
+        (!sent = []);
+      check "the blocked edit stays pending"
+        (List.map (fun (row : Sync_client_op.pending_tx_row) -> row.tx_id)
+           (Sync_apply.pending_tx_rows test_repo ())
+         = [ tx_id ]);
+      check "the blocked upload explains what it is waiting for"
+        (Option.bind !(client.last_sync_error) (Wire.get "code")
+         = Some (Wire.Keyword "db-sync/upload-waits-large-title"));
+      let hydrated_title = "large title keeps [[" ^ target_uuid ^ "]]" in
+      Worker_state.set_db_sync_config
+        (wire_map [ "http-base", Wire.String "https://sync.test" ]);
+      Native_test_hooks.install_http
+        ~send:(fun _request ->
+          Db_worker_effect.pure
+            { Native_test_hooks.status = 200; headers = []; body = hydrated_title })
+        ~send_binary:(fun _request -> Db_worker_effect.pure "");
+      Fun.protect ~finally:Native_test_hooks.restore_http (fun () ->
+          await_unit
+            (Sync_replay.finish_apply_remote_txs
+               ~is_current:(fun () -> true) test_repo client
+               [ db_add owner_ref "logseq.property.sync/large-title-object" large_object ]
+               None);
+          await_unit !(client.send_queue));
+      check "rehydration releases the blocked upload"
+        (List.length !sent = 1);
+      let first = payload_tx_entry (List.hd !sent) in
+      let first_items = uploaded_tx_of first in
+      let refs_op op =
+        List.exists
+          (fun item ->
+             match Wire.as_seq item with
+             | item_op :: e :: a :: v :: _ ->
+                 item_op = kw op && e = owner_ref
+                 && a = kw "block/refs" && v = target_ref
+             | _ -> false)
+          first_items
+      in
+      check "the original stale retraction is preserved for receipts"
+        (refs_op "db/retract");
+      check "rehydrated reconciliation repairs the stale retraction"
+        (refs_op "db/add");
+      ack_journal client 0 1 [ journal_uploaded_entry server 1 first ];
+      check "the property link itself is removed on the server"
+        (match ent_by_block_uuid (Conn.db server) owner_uuid with
+         | Some owner_ent -> Ldb.ref_ent owner_ent "block/link" = None
+         | None -> false);
+      check "the blocked edit settles after its journal echo"
+        (Sync_apply.pending_tx_rows test_repo () = []);
+      check "settling clears the large-title waiting diagnostic"
+        (!(client.last_sync_error) = None);
+      check "the rehydrated title alone keeps the backlink after property removal"
+        (has_target_ref server);
+      let replacement_object =
+        Wire.Map
+          [ Wire.Keyword "asset-uuid", Wire.String (fresh_uuid ())
+          ; Wire.Keyword "asset-type", Wire.String "txt" ]
+      in
+      let replacement_placeholder =
+        [ db_add owner_ref "block/title" (Wire.String "")
+        ; db_add owner_ref "logseq.property.sync/large-title-object" replacement_object ]
+      in
+      raw_transact_string confirmed replacement_placeholder;
+      raw_transact_string server replacement_placeholder;
+      let clear_tx_id = fresh_uuid () in
+      seed_client_op_txs test_repo
+        [ seed_tx ~created_at:2 ~outliner_op:"save-block"
+            ~tx_data_v:(Wire.Array
+              [ db_add owner_ref "block/title" (Wire.String "") ]) clear_tx_id ];
+      await_unit (Sync_apply.flush_pending test_repo client);
+      check "an explicit empty title is not mistaken for a download placeholder"
+        (List.length !sent = 2);
+      let second = payload_tx_entry (List.nth !sent 1) in
+      ack_journal client 1 2 [ journal_uploaded_entry server 2 second ];
+      check "the inline title clear removes the replaced offload object"
+        (match ent_by_block_uuid (Conn.db server) owner_uuid with
+         | Some owner_ent ->
+             Db_sync_checksum.first_datom_v (Conn.db server) owner_ent.id
+               Sync_large_title.large_title_object_attr
+             = None
+         | None -> false);
+      check "the inline title clear settles"
+        (Sync_apply.pending_tx_rows test_repo () = []))
+
 let test_partial_entry_waits_for_fresh_request () =
   with_remote_upload (fun _display _confirmed server client sent _p owner target _ ->
       let title uuid value =
@@ -20500,6 +20620,8 @@ let () =
             (test_reopen_after_lost_fragment_ack ~paged:true Committed_then_edited)
         ; Alcotest.test_case "own-fragment-does-not-conflict-with-newer-edit" `Quick
             test_own_fragment_does_not_conflict_with_newer_edit
+        ; Alcotest.test_case "large-title-placeholder-defers-refs-reconciliation" `Quick
+            test_large_title_placeholder_defers_refs_reconciliation
         ; Alcotest.test_case "partial-entry-waits-for-fresh-request" `Quick
             test_partial_entry_waits_for_fresh_request
         ; Alcotest.test_case "fragmented-refs-reconciliation-keeps-correction" `Quick
