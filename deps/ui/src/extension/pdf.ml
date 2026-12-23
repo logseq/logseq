@@ -292,8 +292,10 @@ let mount_viewer (m : mount) (loader : D.el) (pdf_doc : Js.Json.t)
   Web_dom.el_set_inner_html loader "";
   let cnt = Web_dom.create_element "div" in
   Web_dom.el_set_class cnt "extensions__pdf-viewer-cnt visible-scrollbar";
+  let vwrap = Web_dom.create_element "div" in
+  Web_dom.el_set_class vwrap "extensions__pdf-viewer-wrap";
   let vel = Web_dom.create_element "div" in
-  Web_dom.el_set_class vel "extensions__pdf-viewer overflow-x-auto absolute";
+  Web_dom.el_set_class vel "extensions__pdf-viewer";
   if S.area_dashed () then Web_dom.el_class_add vel "is-area-dashed";
   let pv = Web_dom.create_element "div" in
   Web_dom.el_set_class pv "pdfViewer";
@@ -301,7 +303,8 @@ let mount_viewer (m : mount) (loader : D.el) (pdf_doc : Js.Json.t)
   let holder = Web_dom.create_element "div" in
   Web_dom.el_set_class holder "pp-holder";
   Web_dom.el_append_child vel holder;
-  Web_dom.el_append_child cnt vel;
+  Web_dom.el_append_child vwrap vel;
+  Web_dom.el_append_child cnt vwrap;
   Web_dom.el_append_child loader cnt;
   let viewer, bus = boot_viewer m vel pdf_doc in
   S.hls := initial_hls;
