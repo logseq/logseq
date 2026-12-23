@@ -1090,14 +1090,14 @@ let pv_cancel_hide () =
 
 let preview_editing () =
   match Editor_state.editing () with
-  | Some e -> e.Editor_state.scope = "preview"
+  | Some e -> S.preview_editor_scope e.Editor_state.scope
   | None -> false
 
 let close_pv st =
   pv_cancel_show ();
   pv_cancel_hide ();
   (match Editor_state.editing () with
-   | Some e when e.Editor_state.scope = "preview" ->
+   | Some e when S.preview_editor_scope e.Editor_state.scope ->
        Editor_actions.exit_edit ~select:false
    | _ -> ());
   ignore (S.consume_preview_edit_exit ());
@@ -1216,6 +1216,13 @@ let pv_popover (st : S.t) (p : S.pv) : t =
   (* same hover-reveal contract as the page title: actions only show
      while the pointer is over the title's content wrapper *)
   let hover = Signal.state context.Lui_ui.ui_scheduler false in
+  let title_actions, properties =
+    match content.S.pc_page with
+    | Some page when not block_preview && Option.is_some content.S.pc_root_uuid ->
+        [ Properties_area.title_actions ~hover page ],
+        Properties_area.page_area ~scope:"preview" page
+    | _ -> [], Logseq_el.nothing
+  in
   let x, y, width, height = p.S.pv_rect in
   let target = Anchor { side = `below; source = Rect { x; y; width; height };
                         align = `center; offset = 0.; align_offset = 0. } in
@@ -1227,7 +1234,7 @@ let pv_popover (st : S.t) (p : S.pv) : t =
         ~style_class:"ui__popover-content ls-preview-popup"
         ~on_dismiss:(fun _ ->
           match Editor_state.editing () with
-          | Some e when e.Editor_state.scope = "preview" ->
+          | Some e when S.preview_editor_scope e.Editor_state.scope ->
               S.suppress_preview_edit_exit e.Editor_state.uuid;
               Editor_actions.exit_edit ~select:false
           | _ ->
@@ -1241,7 +1248,7 @@ let pv_popover (st : S.t) (p : S.pv) : t =
         [ column ~key:"pvp" ~style_class:"page"
             ~gap:32
             ~margin_bottom:64
-            [ box ~key:"pvt"
+            [ column ~key:"pvt" ~gap:0
                 ~padding_vertical:(if block_preview then 0 else 2)
                 ~margin_top:(if block_preview then 8 else 0)
                 ~margin_bottom:(if block_preview then 8 else 0)
@@ -1263,12 +1270,9 @@ let pv_popover (st : S.t) (p : S.pv) : t =
                              ~self:(Option.value (Option.bind content.S.pc_page
                                (fun page -> page.Model.page_uuid)) ~default:"")
                              content.S.pc_title ]
-                         @ (match content.S.pc_page with
-                            | Some page when Option.is_some content.S.pc_root_uuid
-                                && content.S.pc_root_uuid = page.Model.page_uuid ->
-                                [ Properties_area.title_actions ~hover page ]
-                            | _ -> [])))
+                         @ title_actions))
                     ]
+                ; properties
                 ]
             ; box ~key:"pvb" ~style_class:"ls-page-blocks"
                 ~margin_top:16 ~margin_left:(-20) ~min_height:60
@@ -1510,7 +1514,7 @@ let handle_keydown (st : S.t) (ev : Ui_services.ev) =
         ev.Ui_services.stop_immediate ()
     | Some "Escape" when (S.get st).S.pv <> None ->
         (match Editor_state.editing () with
-         | Some e when e.Editor_state.scope = "preview" ->
+         | Some e when S.preview_editor_scope e.Editor_state.scope ->
              S.suppress_preview_edit_exit e.Editor_state.uuid
          | _ ->
              if S.consume_preview_edit_exit () then (

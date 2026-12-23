@@ -230,7 +230,7 @@ let accept_popup p =
     false
   end
 
-let () = S.on_edit_exit (fun uuid ->
+let () = S.on_edit_exit (fun ~scope:_ uuid ->
     match !active with
     | Some p when p.uuid = uuid -> close_popup p
     | _ -> ())

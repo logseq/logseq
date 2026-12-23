@@ -441,7 +441,7 @@ let dismiss_draft ?(notify = true) (editing : S.editing) =
       Editor_sink.invalidate editing.S.uuid;
       S.history_input_before := None;
       S.set (fun st -> {st with S.editing = None});
-      S.notify_edit_exit editing.S.uuid;
+      S.notify_edit_exit ~scope:editing.scope editing.S.uuid;
       if notify then owner#dismiss
   | _ -> ()
 
@@ -1018,7 +1018,7 @@ let rec exit_edit_impl ~remember_editing ~select =
                   ; action_bar =
                       (if select then false else st.action_bar)
                   });
-              S.notify_edit_exit e.uuid;
+              S.notify_edit_exit ~scope:e.scope e.uuid;
               (* Publish the cleared target before re-entering raw mode; the
                  same uuid/scope pair would otherwise coalesce and the row
                  would never observe the raw-mode transition. *)
