@@ -1594,7 +1594,8 @@ let image_menu uuid (b : Model.block) ~source ~file ~clicked =
     | Some url when http_media_url url -> [item "asset/open-in-browser" (fun () -> Platform.open_url url)]
     | Some _ -> [] in
   let confirm_delete () =
-    Dialogs_state.ask ~title:(I18n.t "asset/confirm-delete-image") ~desc:""
+    Dialogs_state.ask ~title:(I18n.t "asset/confirm-delete-image")
+      ~desc:(I18n.t "asset/confirm-delete-image-desc")
       ~destructive:true ~confirm_label:(I18n.t "asset/delete")
       ~on_confirm:(fun () -> if Runtime.repo () = repo then delete_asset uuid) () in
   Lui_elements.box ~width:24 ~height:24 ~corner_radius:4

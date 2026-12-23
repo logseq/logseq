@@ -2122,10 +2122,7 @@ let () =
     Lui_host.note_paint host id;
     host_req_repaint:=true) () in
   images_cell := Some images;
-  Asset_dom.image_png := (fun id ->
-    Option.map (fun (image : Lui_scene.image) () ->
-      Host_png.encode_compressed ~w:image.iw ~h:image.ih (Host_png.unpremultiply image.ipix))
-      (Host_images.image_of images id));
+  Asset_dom.image_png := Host_images.clipboard_png images;
   let rects = Rects.create () in
   let ui = Ui.create () in
   Ui.set_scale ui scale;

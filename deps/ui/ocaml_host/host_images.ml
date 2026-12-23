@@ -16,7 +16,7 @@ type playback =
   }
 
 type decoded =
-  | Still of Lui_scene.image * (int * int)
+  | Still of Lui_scene.image * (int * int) * (unit -> bytes) option
   | Animated of playback
   | Deferred_preview of Lui_scene.image * string
 type owner={url:string;max_edge:int;scope:Signal.scope;entry:decoded Resource.entry}
@@ -134,7 +134,7 @@ let decode_first_frame task (decoder, (info : Host_image.animation_info)) =
       let image = Lui_scene.new_image ~w:info.width ~h:info.height frame.pixels in
       if info.frames = 1 then begin
         Host_image.close_animation decoder;
-        Ok (Still (image, (info.width, info.height)))
+        Ok (Still (image, (info.width, info.height), None))
       end else
         Ok (Animated
           { decoder; image; frames = info.frames; plays = info.plays; index = 0
@@ -143,7 +143,7 @@ let decode_first_frame task (decoder, (info : Host_image.animation_info)) =
       Host_image.close_animation decoder;
       match cancelled_or_failed with Ok _ -> Error "cancelled" | Error message -> Error message
 
-let decode ~max_edge ~defer_webp task encoded =
+let decode ~max_edge ~defer_webp ~source task encoded =
   let still () =
     (* A scroll can reveal several full-resolution images in one frame.
        Limit in-flight pixel buffers and skip queued images once their
@@ -151,7 +151,16 @@ let decode ~max_edge ~defer_webp task encoded =
     Semaphore.Counting.acquire still_image_slots;
     Fun.protect ~finally:(fun () -> Semaphore.Counting.release still_image_slots) (fun () ->
       if Resource.task_cancelled task then Error "cancelled"
-      else Result.map (fun (image, size) -> Still (image, size))
+      else Result.map (fun ((image : Lui_scene.image), size) ->
+        (* Only reduced previews need a second decode for Copy image. Reopen
+           local files on demand and avoid fetching remote images twice. *)
+        let original =
+          if size = (image.iw, image.ih) then None
+          else match source with
+            | Loaders.Path path -> Some (fun () ->
+                In_channel.with_open_bin path In_channel.input_all |> Bytes.unsafe_of_string)
+            | Bytes _ | Fetch _ -> Some (fun () -> encoded) in
+        Still (image, size, original))
         (Host_image.decode_sized ~max_edge encoded)) in
   if Resource.task_cancelled task then Error "cancelled"
   else if Host_image.animated_webp encoded then
@@ -208,7 +217,7 @@ let sync_node t retired store id =
             let load task =
               match Loaders.bytes_of_source task source with
               | Error _ as error -> error
-              | Ok encoded -> decode ~max_edge ~defer_webp:t.defer_webp task encoded
+              | Ok encoded -> decode ~max_edge ~defer_webp:t.defer_webp ~source task encoded
             in
             let entry =
               Resource.request t.cache ~scope ~load
@@ -291,7 +300,7 @@ let refresh_math t store =
 
 let image_of t id = match Hashtbl.find_opt t.owners id with
   | Some owner -> (match Resource.state owner.entry with
-      | Ready (Still (image, _) | Deferred_preview (image, _)) -> Some image
+      | Ready (Still (image, _, _) | Deferred_preview (image, _)) -> Some image
       | Ready (Animated p) -> Some p.image
       | _ -> None)
   | None -> None
@@ -300,9 +309,23 @@ let natural_size t id =
   match Hashtbl.find_opt t.owners id with
   | Some owner ->
       (match Resource.state owner.entry with
-       | Ready (Still (_, size)) -> Some size
+       | Ready (Still (_, size, _)) -> Some size
        | _ -> Option.map (fun image -> image.Lui_scene.iw, image.ih) (image_of t id))
   | None -> None
+
+let clipboard_png t id =
+  let encode (image : Lui_scene.image) =
+    Host_png.encode_compressed ~w:image.iw ~h:image.ih (Host_png.unpremultiply image.ipix) in
+  match Hashtbl.find_opt t.owners id with
+  | None -> None
+  | Some owner ->
+      match Resource.state owner.entry with
+      | Ready (Still (_, _, Some original)) -> Some (fun () ->
+          match Host_image.decode (original ()) with
+          | Ok image -> encode image
+          | Error message -> failwith message)
+      | Ready (Still (image, _, None) | Animated {image; _}) -> Some (fun () -> encode image)
+      | Ready (Deferred_preview _) | Loading | Failed _ -> None
 
 let resolve_export_image t image =
   match Hashtbl.find_opt t.previews image.Lui_scene.iid with
