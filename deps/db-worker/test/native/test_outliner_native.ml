@@ -3615,6 +3615,94 @@ let test_save_block_nested_leaf_does_not_capture_namespace_root () =
           |> List.filter_map (function Ref id -> Ldb.ent_of_id db id | _ -> None)
           |> List.for_all (fun child -> ent_title child <> Some "Beta")))
 
+(* Top-level tags extend the Root Tag class. That extension is the class
+   analogue of a page whose parent is the Library, so it must not make the
+   tag ineligible as the root of a namespace path. *)
+let test_namespaced_class_ref_reuses_root_tag () =
+  let conn = conn_with_target () in
+  let _, root_uuid = create_page conn "Topic" ~class_:true () in
+  let root_uuid = Option.get root_uuid in
+  let root = entity_by_uuid_exn conn root_uuid in
+  check "top-level tag extends Root Tag"
+    (List.filter_map Ldb.ident_of
+       (Ldb.ref_ents root "logseq.property.class/extends")
+     = [ "logseq.class/Root" ]);
+  let leaf_uuid = gen_uuid () in
+  let class_ref =
+    Datascript.Map
+      [ Datascript.Keyword "block/uuid", Uuid leaf_uuid
+      ; Datascript.Keyword "block/title", String "Topic/Child"
+      ; Datascript.Keyword "block/name", String "topic/child"
+      ; Datascript.Keyword "block/type", String "page" ]
+  in
+  let _block, page_txs =
+    Outliner_core.resolve_page_refs (db_of conn)
+      [ "block/title", String ("#[[" ^ leaf_uuid ^ "]]")
+      ; "block/refs", Datascript.List [ class_ref ]
+      ; "block/tags", Datascript.List [ class_ref ] ]
+  in
+  ignore (Datascript.transact_conn conn page_txs);
+  let db = db_of conn in
+  check "namespaced ref does not duplicate the root tag"
+    (page_count db "topic" = 1);
+  let child =
+    match eids_named db "child" with
+    | [ id ] -> Option.get (Ldb.ent_of_id db id)
+    | _ -> failwith "expected exactly one Child tag"
+  in
+  check "namespaced child keeps its requested uuid"
+    (Ldb.uuid_value child "block/uuid" = Some leaf_uuid);
+  check "namespaced child extends the original root tag"
+    (List.map (fun (parent : entity) -> parent.id)
+       (Ldb.ref_ents child "logseq.property.class/extends")
+     = [ root.id ])
+
+(* A custom journal title can collide with an ordinary page title. General
+   page lookup resolves the collision in favor of the ordinary page; root
+   namespace resolution must use the same identity instead of whichever
+   matching entity has the lower eid. *)
+let test_save_block_namespaced_root_prefers_ordinary_page_over_custom_journal () =
+  let conn = conn_with_target () in
+  let journal_uuid = gen_uuid () in
+  let ordinary_uuid = gen_uuid () in
+  transact_maps conn
+    [ Db_test_util.
+        [ "block/uuid", Uuid journal_uuid
+        ; "block/name", Str "shared"
+        ; "block/title", Str "Shared"
+        ; "block/journal-day", Int64 20240102
+        ; "block/tags", Set_ [ Kw "logseq.class/Journal" ]
+        ; "block/created-at", Int64 1
+        ; "block/updated-at", Int64 1 ] ];
+  transact_maps conn
+    [ Db_test_util.
+        [ "block/uuid", Uuid ordinary_uuid
+        ; "block/name", Str "shared"
+        ; "block/title", Str "Shared"
+        ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+        ; "block/created-at", Int64 2
+        ; "block/updated-at", Int64 2 ] ];
+  let ordinary = entity_by_uuid_exn conn ordinary_uuid in
+  check "ordinary page wins the colliding name lookup"
+    (Ldb.first_page_by_name (db_of conn) "Shared" = Some ordinary.id);
+  let block_uuid =
+    uuid_of (Option.get (find_block_by_content (db_of conn) "anchor"))
+  in
+  let leaf_uuid = gen_uuid () in
+  save_canonical_inline_refs conn block_uuid
+    [ canonical_inline_ref "Shared/Leaf" leaf_uuid, leaf_uuid ];
+  let leaf =
+    Option.get (Ldb.get_page (db_of conn) (String "Shared/Leaf"))
+  in
+  check "journal collision does not duplicate the ordinary root"
+    (page_count (db_of conn) "shared" = 2);
+  check "namespaced leaf keeps its requested uuid"
+    (Ldb.uuid_value leaf "block/uuid" = Some leaf_uuid);
+  check "namespaced leaf uses the ordinary root page"
+    (match Ldb.ref_ent leaf "block/parent" with
+     | Some parent -> parent.id = ordinary.id
+     | None -> false)
+
 let test_insert_cross_block_repeated_page_refs_creates_one_page () =
   let conn = conn_with_target () in
   paste_blocks conn
@@ -4412,6 +4500,8 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "save-block-namespaced-ref-matches-parent-identity" `Quick test_save_block_namespaced_ref_matches_parent_identity;
     Alcotest.test_case "save-block-sibling-namespaced-refs-share-parent" `Quick test_save_block_sibling_namespaced_refs_share_parent;
     Alcotest.test_case "save-block-nested-leaf-does-not-capture-namespace-root" `Quick test_save_block_nested_leaf_does_not_capture_namespace_root;
+    Alcotest.test_case "namespaced-class-ref-reuses-root-tag" `Quick test_namespaced_class_ref_reuses_root_tag;
+    Alcotest.test_case "save-block-namespaced-root-prefers-ordinary-page-over-custom-journal" `Quick test_save_block_namespaced_root_prefers_ordinary_page_over_custom_journal;
     Alcotest.test_case "insert-cross-block-repeated-page-refs-creates-one-page" `Quick test_insert_cross_block_repeated_page_refs_creates_one_page;
     Alcotest.test_case "insert-case-distinct-class-refs-creates-both" `Quick test_insert_case_distinct_class_refs_creates_both;
     Alcotest.test_case "all-pages-classifies-paste-created-pages-as-pages" `Quick test_all_pages_classifies_paste_created_pages_as_pages;

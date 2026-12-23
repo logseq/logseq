@@ -444,25 +444,43 @@ let get_page_by_parent db (parent : entity) (child_title : string)
    page whose parent is absent or the Library itself is eligible — a
    nested page that merely shares the segment title must not capture the
    root position. Class hierarchies use logseq.property.class/extends
-   instead of block/parent, so a nested class is not a root either. *)
+   instead of block/parent; extending only Root Tag is the class analogue
+   of that root position, while extending another class is nested. *)
 let get_root_page db (name : string) (class_ : bool) : entity option =
-  Ldb.pages_by_name db name
-  |> List.map (fun (d : datom) -> d.e)
-  |> List.sort compare
-  |> List.find_map (fun id ->
-       match Ldb.ent_of_id db id with
-       | Some page when not (Ldb.expired_recycled_page page) ->
-           let parent_ok =
-             match Ldb.ref_ent page "block/parent" with
-             | None -> true
-             | Some parent -> Ldb.is_library parent
-           in
-           let class_ok =
-             (not class_)
-             || Ldb.ref_ents page "logseq.property.class/extends" = []
-           in
-           if parent_ok && class_ok then Some page else None
-       | _ -> None)
+  let ids =
+    Ldb.pages_by_name db name
+    |> List.map (fun (d : datom) -> d.e)
+    |> List.sort compare
+  in
+  (* Apply the established page-name identity precedence to the eligible
+     root candidates, so an ordinary root page wins a title collision with
+     an older custom journal. *)
+  let candidates =
+    List.filter_map
+      (fun id ->
+         match Ldb.ent_of_id db id with
+         | Some page when not (Ldb.expired_recycled_page page) ->
+             let parent_ok =
+               match Ldb.ref_ent page "block/parent" with
+               | None -> true
+               | Some parent -> Ldb.is_library parent
+             in
+             let class_ok =
+               (not class_)
+               || List.for_all
+                    (fun parent ->
+                      Ldb.ident_of parent = Some "logseq.class/Root")
+                    (Ldb.ref_ents page "logseq.property.class/extends")
+             in
+             if parent_ok && class_ok then Some (id, page) else None
+         | _ -> None)
+      ids
+  in
+  match
+    Ldb.select_page_name_candidate db name (List.map fst candidates)
+  with
+  | Some selected -> List.assoc_opt selected candidates
+  | None -> None
 
 (* outliner-page/page-with-parent-and-order *)
 let page_with_parent_and_order db (page : Wire.t) ~(parent : Wire.t) : Wire.t =

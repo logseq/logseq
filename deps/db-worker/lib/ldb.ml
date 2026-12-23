@@ -282,18 +282,12 @@ let journal_title_of_day (day : int) (fmt : string) : string =
   Date_time_util.formatter_of_date fmt
     (day / 10000, day / 100 mod 100, day mod 100)
 
-(* A custom journal title can collide with an ordinary page name. Keep the
+(* Select among same-name page ids with the shared page-name precedence.
+   A custom journal title can collide with an ordinary page name; keep the
    ordinary name addressable, while journals still resolve by day or UUID. *)
-let first_page_by_name db page_name : entity_id option =
-  let ids =
-    pages_by_name db page_name
-    |> List.filter_map (fun d ->
-           match ent_of_id db d.e with
-           | Some page when not (expired_recycled_page page) -> Some d.e
-           | _ -> None)
-    |> List.sort compare
-  in
-  match ids with
+let select_page_name_candidate db page_name (ids : entity_id list) :
+    entity_id option =
+  match List.sort compare ids with
   | [] -> None
   | [ id ] -> Some id
   | id :: others ->
@@ -318,6 +312,16 @@ let first_page_by_name db page_name : entity_id option =
         in
         Some (Option.value ordinary_id ~default:id)
       else Some id
+
+let first_page_by_name db page_name : entity_id option =
+  let ids =
+    pages_by_name db page_name
+    |> List.filter_map (fun d ->
+           match ent_of_id db d.e with
+           | Some page when not (expired_recycled_page page) -> Some d.e
+           | _ -> None)
+  in
+  select_page_name_candidate db page_name ids
 
 let journal_title_format db : string =
   match counted_entity db (Ident "logseq.class/Journal") with
