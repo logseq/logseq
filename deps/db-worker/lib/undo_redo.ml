@@ -28,6 +28,12 @@ let editor_result repo ~undo op delta =
      @ Option.to_list (Option.map (fun d -> Wire.keyword "delta", d) delta)
      @ Option.to_list (Option.map (fun c -> Wire.keyword "block-content", Wire.String c) content))
 
+let with_attached_ui_state result op =
+  match op.ui_state, result with
+  | Some state, Wire.Map fields ->
+      Wire.Map (fields @ [ Wire.keyword "ui-state-str", state ])
+  | _ -> result
+
 let undo_redo_aux repo ~undo =
   let stack, opposite = if undo then undo_ops, redo_ops else redo_ops, undo_ops in
   match entries stack repo with
@@ -48,7 +54,7 @@ let undo_redo_aux repo ~undo =
           | Error reason -> refused ~undo reason
           | Ok { history_tx_id; delta; _ } ->
               push opposite repo { op with action = Db_transact { tx with tx_id = history_tx_id } };
-              editor_result repo ~undo op delta
+              with_attached_ui_state (editor_result repo ~undo op delta) op
 
 let undo repo = undo_redo_aux repo ~undo:true
 let redo repo = undo_redo_aux repo ~undo:false
@@ -63,7 +69,8 @@ let wire_of_op op =
         item "db-transact"
           (Wire.Map [ Wire.keyword "db-sync/tx-id", Wire.Uuid tx_id
                     ; Wire.keyword "tx-meta", Ds_wire.transit_of_tx_meta policy ]) in
-  Wire.List (List.map cursor (Option.to_list op.before) @ (action :: List.map cursor op.after))
+  let attached = Option.to_list (Option.map (fun state -> item "ui-state" state) op.ui_state) in
+  Wire.List (List.map cursor (Option.to_list op.before) @ (action :: attached @ List.map cursor op.after))
 
 let get_debug_state repo =
   let stack tbl = Wire.List (List.rev_map wire_of_op (entries tbl repo)) in

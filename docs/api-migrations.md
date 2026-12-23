@@ -1,5 +1,17 @@
 # Plugin API Migrations
 
+## Grouped route navigation in undo results
+
+Worker undo/redo results for user data transactions can now include the
+existing `ui-state-str` field when pure route navigation followed that
+transaction. The route snapshot is applied together with the data inverse in
+one undo/redo step instead of consuming a separate keypress. `ui-state-str`
+payload encoding is unchanged, and standalone UI-state history entries still
+use the same result shape. Downstream host integrations that implement their
+own history UI must treat `editor-cursors` as the marker for a data-history
+result; a result containing both `editor-cursors` and `ui-state-str` requires
+both data restoration and route restoration.
+
 ## Portable surface layout and pen cursor primitives
 
 Declarative plugin `row` and `column` nodes accept optional directional
