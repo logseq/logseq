@@ -1023,6 +1023,8 @@ test('dragging the home tab continues when activation hides the Home button', ()
     middleClick(`${tab}[data-tooltip="Property"]`);
   } finally {
     setHome(previous);
+    evaluate("location.hash = '#/journals'");
+    browser('wait', '--fn', "document.querySelector('.journals-nav .item.active') !== null");
   }
 });
 
