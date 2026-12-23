@@ -2507,6 +2507,7 @@ let racing_edit_uuid () =
     Option.is_some !S.pending_focus
     || Option.is_some !S.structure_owner
     || not (Queue.is_empty S.pending_edit_actions)
+    || (u = "*" && !S.add_block_entry_in_flight)
     || List.exists
          (fun action -> action.S.focus_action_kind = S.Focus_action_entry)
          !S.pending_focus_actions

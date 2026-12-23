@@ -4569,6 +4569,7 @@ let append_block ?for_page ?(scope = "main") ?(library = false) () =
   | Some (puuid, library) ->
       let new_uuid = Ui_services.env_random_uuid () in
       let stage st =
+        S.add_block_entry_in_flight := false;
         { st with
           S.editing =
             Some (S.mk_editing ~uuid:new_uuid ~buffer:"" ~scope ~base:"" ())
@@ -4581,9 +4582,14 @@ let append_block ?for_page ?(scope = "main") ?(library = false) () =
       in
       (* Empty pages initialize editor state when their first row mounts. *)
       let restore = S.editing () in
-      flush_edit ();
-      if S.ready () then S.set stage
-      else S.defer_init stage;
+      S.add_block_entry_in_flight := true;
+      (try
+         flush_edit ();
+         if S.ready () then S.set stage
+         else S.defer_init stage
+       with error ->
+         S.add_block_entry_in_flight := false;
+         raise error);
       with_focus_after ~restore new_uuid 0
         (Ops.apply_and_refresh
            [ Ops.insert_blocks ~bottom:true

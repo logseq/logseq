@@ -149,6 +149,12 @@ type focus_request =
 
 let pending_focus : focus_request option ref = ref None
 
+(* Add-block creation stages its editing record imperatively rather than
+   through enter_edit's structure operation. Publish that narrow entry window
+   explicitly so keystrokes typed during the mouse press can remain queued
+   while the pre-stage flush drains the old editor. *)
+let add_block_entry_in_flight = ref false
+
 type read_hit =
   | Math_hit of Edit_runs.math_hit
   | Text_hit of { offset : int; source : string }

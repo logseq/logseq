@@ -112,6 +112,7 @@ type focus_request = {
   mutable focus_owner : (string * int ref) option;
 }
 val pending_focus : focus_request option ref
+val add_block_entry_in_flight : bool ref
 type read_hit =
     Math_hit of Edit_runs.math_hit
   | Text_hit of { offset : int; source : string; }
