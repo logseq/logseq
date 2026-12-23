@@ -176,23 +176,17 @@ module Pointer = struct
   type session =
     { mutable cancel : unit -> unit
     ; mutable dragged : bool
+    ; mutable serial : int
     ; mutable release_click : (unit -> unit) option
     }
 
-  let create () = { cancel = (fun () -> ()); dragged = false; release_click = None }
+  let create () =
+    { cancel = (fun () -> ()); dragged = false; serial = 0; release_click = None }
   let cancel session = session.cancel ()
   let dragged session = session.dragged
 
-  (* Typed presses can be queued behind the window pointerup that completed
-     the drag. Keep the completion latched until the activation that belongs
-     to that release consumes it; the next pointer gesture still starts by
-     resetting the session. *)
-  let consume_click session =
-    let dragged = session.dragged in
-    session.dragged <- false;
-    dragged
-
   let reset session =
+    session.serial <- session.serial + 1;
     Option.iter (fun remove -> remove ()) session.release_click;
     session.release_click <- None;
     session.dragged <- false
@@ -202,6 +196,7 @@ module Pointer = struct
   let start ?(ghost = true) session ~distance ~x ~y ~label ~move ~drop ~on_cancel =
     cancel session;
     reset session;
+    let serial = session.serial in
     let subscribe = (Ui_services.get ()).dom.subscribe_window_event in
     let last_event = ref None in
     let listeners = ref [] in
@@ -210,6 +205,13 @@ module Pointer = struct
     let cancel_release_listener () =
       Option.iter (fun remove -> remove ()) !release_listener;
       release_listener := None
+    in
+    let clear_after_click () =
+      ignore
+        (Ui_services.timers_timeout
+           (fun () ->
+             if session.serial = serial then session.dragged <- false)
+           0)
     in
     let stop () =
       Option.iter Ui_services.timers_clear_timeout !frame;
@@ -230,10 +232,14 @@ module Pointer = struct
        (for example a later keyboard activation); leave that click intact. *)
     let suppress_release_click (release : Ui_services.ev) =
       let remove_listener = ref None in
+      let active = ref true in
       let cleanup () =
-        Option.iter (fun remove -> remove ()) !remove_listener;
-        remove_listener := None;
-        session.release_click <- None
+        if !active then begin
+          active := false;
+          Option.iter (fun remove -> remove ()) !remove_listener;
+          remove_listener := None;
+          session.release_click <- None
+        end
       in
       let on_click (click : Ui_services.ev) =
         let release_click =
@@ -241,7 +247,6 @@ module Pointer = struct
           && abs_float (click.y -. release.y) <= 1.
         in
         cleanup ();
-        session.dragged <- false;
         if release_click then begin
           click.prevent_default ();
           click.stop_immediate ()
@@ -252,9 +257,9 @@ module Pointer = struct
       session.release_click <- Some cleanup;
       (* Native hosts can omit the release click when the pointer is over a
          different node. The document listener only needs to live through the
-         release click's synchronous/one-turn dispatch window. Do not clear
-         [dragged] here: a typed press queued behind that release still has to
-         consume it, while a later fresh gesture resets the session first. *)
+         release click's synchronous/one-turn dispatch window. [dragged] has
+         its own release-turn lifetime so a typed press queued behind the
+         release remains suppressed without becoming a stale click token. *)
       Ui_services.timers_later ~ms:0 cleanup
     in
     let abort ?(wait_for_release = false) () =
@@ -264,12 +269,14 @@ module Pointer = struct
         let on_release (event : Ui_services.ev) =
           if event.Ui_services.button = 0 then begin
             cancel_release_listener ();
-            suppress_release_click event
+            suppress_release_click event;
+            clear_after_click ()
           end
         in
         release_listener := Some (subscribe "pointerup" on_release);
         session.cancel <- cancel_release_listener
-      end;
+      end
+      else clear_after_click ();
       on_cancel ()
     in
     let preview (event : Ui_services.ev) =
@@ -302,7 +309,8 @@ module Pointer = struct
         stop ();
         if was_dragged then begin
           suppress_release_click event;
-          drop event
+          drop event;
+          clear_after_click ()
         end
       end
     in

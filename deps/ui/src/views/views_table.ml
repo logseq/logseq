@@ -1317,7 +1317,7 @@ let header_cell ~start_resize ?(preview = false) ?rows ?start_drag ?drag_pointer
       in
       let dragged () =
         match drag_pointer with
-        | Some pointer -> Drag_drop.Pointer.consume_click pointer
+        | Some pointer -> Drag_drop.Pointer.dragged pointer
         | None -> false
       in
       let cell =

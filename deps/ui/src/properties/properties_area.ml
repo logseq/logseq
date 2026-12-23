@@ -204,7 +204,7 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
          ~accessibility_identifier:anchor_id
          ~on_pointer_down:drag_down
          ~on_context_menu:(fun _ -> open_key ())
-         ~on_press:(fun _ -> if not (Drag_drop.Pointer.consume_click pointer) then open_key ())
+         ~on_press:(fun _ -> if not (Drag_drop.Pointer.dragged pointer) then open_key ())
          [])
      ]))
 

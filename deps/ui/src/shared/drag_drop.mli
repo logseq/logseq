@@ -50,12 +50,12 @@ module Pointer :
     type session = {
       mutable cancel : unit -> unit;
       mutable dragged : bool;
+      mutable serial : int;
       mutable release_click : (unit -> unit) option;
     }
     val create : unit -> session
     val cancel : session -> unit
     val dragged : session -> bool
-    val consume_click : session -> bool
     val reset : session -> unit
     val start :
       ?ghost:bool ->

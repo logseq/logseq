@@ -794,7 +794,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
     ([ (* Window listeners finish reorders, leaving the row's press target
            available for clicks that did not become a drag. *)
         arm_press ~on_press_detail:(in_pointer_order (fun d ->
-             if recent || not (Drag_drop.Pointer.consume_click pointer) then
+             if recent || not (Drag_drop.Pointer.dragged pointer) then
                go_page d.Lui_protocol.modifiers))
           (box ~style_class:"sidebar-page-navigation"
             ~data_attrs:
