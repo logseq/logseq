@@ -154,7 +154,9 @@ let install ~accessory_enabled ~prepare_pipe ~raise_window ~quit ~control =
       { (server ()) with
         server_set_feature_enabled = request "http";
         server_set_mcp_enabled = (fun enabled -> request "mcp" enabled; Ok ()) };
-    Settings_state.open_file := (function `Config -> notify "config-file" | `Css -> notify "css-file");
+    Settings_state.open_file := (fun file ->
+      notify (match file with `Config -> "config-file" | `Css -> "css-file");
+      quit ());
     Platform_native.preferences_changed := (fun () -> notify "preferences");
     Plugin_packages.theme_changed := (fun () -> notify "theme");
     Native_embed.config_changed := (fun () -> notify "config");
