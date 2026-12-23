@@ -1901,7 +1901,9 @@ let test_comments_area_arrow_navigation (h : host) =
 
 let test_draft_selection_restoration (h : host) =
   let* () = settle h 40 in
-  stage_page h [ Test_check.block "b1" "first"; Test_check.block "b2" "second" ];
+  stage_page h
+    [ Test_check.block "b1" "first"; Test_check.block "b2" "second"
+    ; Test_check.block ~children:[ Test_check.block "child" "child" ] "parent" "parent" ];
   install_worker ~repo:h.repo h;
   let make_owner () = object
     method asset_target = "comments-area"
@@ -1994,6 +1996,26 @@ let test_draft_selection_restoration (h : host) =
   check "a pending replacement structure supersedes comment draft restoration"
     (not (S.selection_active ()));
   release_structure_input ();
+
+  clear_selection ();
+  select [ "child" ];
+  let* _owner = activate "comment-restore-collapsed-child" in
+  A.exit_edit ~select:false;
+  A.toggle_collapse ~scope:"main" "parent";
+  let* () = settle h 40 in
+  check "a child hidden by collapsing its parent is not reselected"
+    (not (S.selection_active ()));
+  S.set_collapsed ~scope:"main" "parent" false;
+
+  clear_selection ();
+  select [ "child"; "parent" ];
+  let* _owner = activate "comment-restore-partially-hidden-selection" in
+  A.exit_edit ~select:false;
+  A.toggle_collapse ~scope:"main" "parent";
+  let* () = settle h 40 in
+  check "restoring a collapsed selection keeps only visible blocks and repairs the anchor"
+    (selected_is [ "parent" ] && (S.selection_state ()).S.anchor = Some "parent");
+  S.set_collapsed ~scope:"main" "parent" false;
 
   clear_selection ();
   select [ "b1" ];

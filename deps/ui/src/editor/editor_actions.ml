@@ -442,6 +442,37 @@ let restore_selection_snapshot (snapshot : S.selection_snapshot) =
       ; action_bar = snapshot.S.snapshot_action_bar
       })
 
+(* A draft can remain open while its origin outline changes. Unlike the
+   presence check used after Quick add moves blocks, draft restoration needs
+   the current visible projection: a child hidden by a collapsed ancestor must
+   not become selected again. *)
+let visible_selection_snapshot (snapshot : S.selection_snapshot) =
+  let visible =
+    List.fold_left
+      (fun visible (block : Model.block) ->
+        match block.Model.block_uuid with
+        | Some uuid -> S.String_set.add uuid visible
+        | None -> visible)
+      S.String_set.empty
+      (S.flat_visible ~scope:snapshot.S.snapshot_scope ())
+  in
+  let selected =
+    S.String_set.filter
+      (fun uuid -> S.String_set.mem uuid visible)
+      snapshot.S.snapshot_selected
+  in
+  if (not (S.String_set.is_empty snapshot.S.snapshot_selected))
+     && S.String_set.is_empty selected
+  then None
+  else
+    let snapshot_anchor =
+      match snapshot.S.snapshot_anchor with
+      | Some uuid when not (S.String_set.mem uuid selected) ->
+          S.String_set.choose_opt selected
+      | anchor -> anchor
+    in
+    Some { snapshot with S.snapshot_selected = selected; snapshot_anchor }
+
 (* Explicit drafts are inline editing sessions rather than dialog layers,
    but they use the same logical selection snapshot. Restoration waits one
    turn so a dismissal can first finish closing its composer or installing
@@ -472,7 +503,8 @@ let schedule_draft_selection_restore (editing : S.editing) =
             || not (Queue.is_empty S.pending_edit_actions)
           in
           if context_current && not superseded then
-            restore_selection_snapshot return.S.draft_snapshot)
+            Option.iter restore_selection_snapshot
+              (visible_selection_snapshot return.S.draft_snapshot))
   | _ -> ()
 
 let dismiss_draft ?(notify = true) (editing : S.editing) =
