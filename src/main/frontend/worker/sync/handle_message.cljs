@@ -226,6 +226,9 @@
   [repo client local-tx remote-tx remote-checksum]
   (require-non-negative remote-tx {:repo repo :type "hello"})
   (verify-sync-checksum! repo client local-tx remote-tx remote-checksum {:type "hello"})
+  ;; A socket can open and close before the server accepts the graph.
+  (when-let [reconnect (:reconnect client)]
+    (swap! reconnect assoc :attempt 0))
   (broadcast-rtc-state! client)
   (when (> remote-tx local-tx)
     (request-pull! client local-tx))
@@ -235,6 +238,7 @@
     :current-client-f current-client
     :broadcast-rtc-state!-f broadcast-rtc-state!
     :fail-fast-f fail-fast})
+  (sync-apply/resume-journal-downloads! repo client)
   (log/info :db-sync/handle-hello
             {:empty-inflight? (empty? @(:inflight client))
              :online? (worker-state/online?)

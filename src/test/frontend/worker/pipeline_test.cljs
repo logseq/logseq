@@ -1277,17 +1277,19 @@
           "ordinary-page import matches the non-journal page, not the older journal")
       (is (not= (:block/uuid journal) (:block/uuid (:block/page imported)))))))
 
-(deftest apply-template-today-dynamic-variable-persists-journal-ref-test
-  (testing "apply-template stores <% today %> as a DB graph id ref to the journal page"
+(deftest apply-template-weekly-journal-refs-test
+  (testing "apply-template links each weekly heading to its journal, creating missing days"
     (let [today (date-time-util/ms->journal-day (js/Date.))
+          headings (into [{:block/title "## <%today%>"}]
+                         (map (fn [n] {:block/title (str "## <%in " n " days%>")}))
+                         (range 1 7))
           conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
                  [{:page {:build/journal today}
                    :blocks [{:block/title "target block"}]}
                   {:page {:block/title "Templates"}
                    :blocks [{:block/title "template root"
-                             :build/children [{:block/title "date <% today %>"}]}]}]})
-          today-page (db-test/find-journal-by-journal-day @conn today)
+                             :build/children headings}]}]})
           template-root (db-test/find-block-by-content @conn "template root")
           target-block (db-test/find-block-by-content @conn "target block")
           template-blocks (->> (ldb/get-block-and-children @conn (:block/uuid template-root)
@@ -1306,17 +1308,16 @@
                                                    (:block/uuid target-block)
                                                    {:template-blocks blocks-to-insert}]]]
                                 {})
-        (let [inserted-block (db-test/find-block-by-content
-                              @conn
-                              (str "date " (page-ref/->page-ref (:block/uuid today-page))))
-              raw-title (raw-block-title @conn inserted-block)]
-          (is (some? inserted-block))
-          (is (= (str "date " (page-ref/->page-ref (:block/uuid today-page)))
-                 raw-title))
-          (is (= (str "date " (page-ref/->page-ref (:block/title today-page)))
-                 (:block/title inserted-block)))
-          (is (= [(:block/uuid today-page)]
-                 (mapv :block/uuid (:block/refs inserted-block)))))
+        (doseq [n (range 7)]
+          (let [day (date-time-util/journal-day-plus today n)
+                journal (db-test/find-journal-by-journal-day @conn day)
+                title (str "## " (page-ref/->page-ref (:block/uuid journal)))
+                inserted (db-test/find-block-by-content @conn title)]
+            (is (some? journal) (str "Journal for " day))
+            (is (= title (raw-block-title @conn inserted)))
+            (is (= (str "## " (page-ref/->page-ref (:block/title journal)))
+                   (:block/title inserted)))
+            (is (= [(:block/uuid journal)] (mapv :block/uuid (:block/refs inserted))))))
         (finally
           (ldb/register-transact-pipeline-fn! identity))))))
 

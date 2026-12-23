@@ -2903,6 +2903,42 @@
                     (platform/set-platform! platform-prev))
                   (done)))))))
 
+(deftest journal-asset-download-resumes-without-replaying-the-pull
+  (async done
+         (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)
+               page-uuid (:block/uuid (:block/page parent))
+               asset-uuid (random-uuid)
+               client (assoc (test-sync-client) :asset-queue (atom (p/resolved nil)))
+               paused? (atom true)
+               downloaded (atom [])
+               resume! (fn []
+                         (sync-apply/resume-journal-downloads! test-repo client)
+                         @(:asset-queue client))]
+           (-> (with-datascript-conns
+                 conn client-ops-conn
+                 (fn []
+                   (p/with-redefs [worker-state/*db-sync-client (atom client)
+                                   platform/current (constantly (minimal-platform :cli))
+                                   sync-auth/asset-paused? (fn [_] @paused?)
+                                   platform/asset-stat (constantly (p/resolved nil))
+                                   sync-assets/download-remote-asset!
+                                   (fn [_ _ id _]
+                                     (swap! downloaded conj id)
+                                     (p/resolved nil))]
+                     (p/let [_ (sync-apply/apply-remote-txs!
+                                test-repo client
+                                [{:tx-data (remote-asset-tx-data asset-uuid page-uuid "deferred.png")}])
+                             _ (client-op/update-local-tx test-repo 42)
+                             _ (resume!)
+                             _ (is (empty? @downloaded))
+                             _ (reset! paused? false)
+                             _ (resume!)
+                             _ (resume!)]
+                       (is (= [asset-uuid] @downloaded))
+                       (is (= 42 (client-op/get-local-tx test-repo)))))))
+               (p/catch (fn [e] (is false (str e))))
+               (p/finally done)))))
+
 (deftest apply-remote-txs-keeps-browser-assets-lazy-test
   (async done
     (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)
@@ -6642,6 +6678,30 @@
             (is (every? some? orders))
             (is (= (count orders) (count (distinct orders))))))))))
 
+(deftest offline-journal-template-preserves-remote-edit-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Templates"}
+                :blocks [{:block/title "Daily"
+                          :build/children [{:block/title "Notes"
+                                            :build/children [{:block/title ""}]}]}]}])
+        template (db-test/find-block-by-content @conn "Daily")]
+    (d/transact! conn [[:db/add (:db/id template) :logseq.property/template-applied-to :logseq.class/Journal]])
+    (reset! ldb/*transact-pipeline-fn worker-pipeline/transact-pipeline)
+    (with-datascript-conns conn (new-client-ops-db)
+      (fn []
+        (let [{:keys [tx-data page-uuid]} (outliner-page/create @conn "Dec 16th, 2024" {:today-journal? true})]
+          (ldb/transact! conn tx-data {:outliner-op :save-block})
+          (let [page (d/entity @conn [:block/uuid page-uuid])
+                child (-> page :block/_parent first :block/_parent first)
+                child-ref [:block/uuid (:block/uuid child)]
+                creation (first (sync-apply/pending-txs test-repo))]
+            (is (= "" (:block/title child)))
+            (sync-apply/apply-remote-txs!
+             test-repo nil
+             [{:tx-data (:tx creation)}
+              {:tx-data [[:db/add child-ref :block/title "Desktop note"]]}])
+            (is (= "Desktop note" (:block/title (d/entity @conn child-ref))))))))))
+
 (deftest create-today-journal-does-not-rewrite-existing-journal-timestamps-test
   (testing "create today journal skips timestamp rewrite when the journal page already exists"
     (let [conn (db-test/create-conn)
@@ -8480,7 +8540,6 @@
                              :title title
                              :aes-key aes-key
                              :http-base "https://example.com"
-                             :auth-headers nil
                              :fail-fast-f db-sync/fail-fast
                              :encrypt-text-value-f sync-crypt/<encrypt-text-value})
                          body @captured-body]
@@ -8515,7 +8574,6 @@
                                     :obj {:asset-uuid "title-1" :asset-type "txt"}
                                     :aes-key aes-key
                                     :http-base "https://example.com"
-                                    :auth-headers nil
                                     :fail-fast-f db-sync/fail-fast
                                     :decrypt-text-value-f sync-crypt/<decrypt-text-value})]
                      (is (= title result))))
@@ -8526,6 +8584,61 @@
                      (set! js/fetch fetch-prev)
                      (reset! worker-state/*db-sync-config config-prev)
                      (done))))))))
+
+(deftest hello-restores-denied-titles-after-the-pull-cursor-advances
+  (async done
+         (let [names (mapv #(str "block-" %) (range 12))
+               conn (db-test/create-conn-with-blocks
+                     {:pages-and-blocks [{:page {:block/title "titles"}
+                                          :blocks (mapv #(hash-map :block/title %) names)}]})
+               ids (mapv #(:db/id (db-test/find-block-by-content @conn %)) names)
+               tx (mapcat (fn [eid]
+                            [[:db/add eid :block/title ""]
+                             [:db/add eid sync-large-title/large-title-object-attr
+                              (sync-large-title/large-title-object (str eid) "txt")]])
+                          ids)
+               client {:repo test-repo :graph-id (str (random-uuid))
+                       :asset-queue (atom (p/resolved nil)) :inflight (atom [])
+                       :online-users (atom []) :ws-state (atom :open)}
+               token (atom "expired")
+               calls (atom [])
+               receive! #(sync-handle-message/handle-message! test-repo client (js/JSON.stringify (clj->js %)))
+               hello! (fn [] (receive! {:type "hello" :t 2}) @(:asset-queue client))
+               old-fetch js/fetch
+               latest @db-sync/*repo->latest-remote-tx]
+           (set! js/fetch (fn [_ _]
+                            (swap! calls conj @token)
+                            (p/resolved
+                             (if (= "expired" @token)
+                               #js {:ok false :status 403}
+                               #js {:ok true :status 200 :arrayBuffer (fn [] (.encode (js/TextEncoder.) "restored"))}))))
+           (-> (with-datascript-conns
+                 conn (new-client-ops-db)
+                 (fn []
+                   (p/with-redefs [worker-state/*db-sync-client (atom client)
+                                   worker-state/*db-sync-config (atom {:http-base "https://sync.example.test"})
+                                   worker-state/get-id-token (fn [] @token)
+                                   sync-apply/enqueue-flush-pending! (fn [& _] nil)]
+                     (p/let [_ (receive! {:type "pull/ok" :t 2
+                                         :txs [{:t 2 :tx (sqlite-util/write-transit-str (vec tx))}]})
+                             _ (is (= 2 (client-op/get-local-tx test-repo)))
+                             _ (is (<= 1 (count @calls) 10))
+                             sent (count @calls)
+                             _ (hello!)
+                             _ (is (= sent (count @calls)))
+                             _ (d/transact! conn [[:db/add (first ids) :block/title "edited locally"]])
+                             _ (reset! token "renewed")
+                             _ (hello!)
+                             _ (hello!)]
+                       (is (= 11 (count (filter #{"renewed"} @calls))))
+                       (is (= (cons "edited locally" (repeat 11 "restored"))
+                              (map #(:block/title (d/entity @conn %)) ids)))
+                       (is (= 2 (client-op/get-local-tx test-repo)))))))
+               (p/catch (fn [e] (is false (str e))))
+               (p/finally (fn []
+                            (set! js/fetch old-fetch)
+                            (reset! db-sync/*repo->latest-remote-tx latest)
+                            (done)))))))
 
 (deftest rehydrate-large-title-test
   (testing "rehydrate fills empty title from object storage"

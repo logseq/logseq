@@ -132,9 +132,6 @@
   {:normalized-tx-data (normalize-tx-data db-after db-before tx-data)
    :reversed-datoms (reverse-tx-data db-before db-after tx-data)})
 
-(defn- auth-headers []
-  (sync-auth/auth-headers (worker-state/get-id-token)))
-
 (defn- send! [ws message]
   (sync-transport/send! sync-transport/coerce-ws-client-message ws message))
 
@@ -229,7 +226,6 @@
     :title title
     :aes-key aes-key
     :http-base (sync-auth/http-base-url @worker-state/*db-sync-config)
-    :auth-headers (auth-headers)
     :fail-fast-f fail-fast
     :encrypt-text-value-f sync-crypt/<encrypt-text-value}))
 
@@ -248,7 +244,6 @@
                                :obj obj
                                :aes-key aes-key
                                :http-base (sync-auth/http-base-url @worker-state/*db-sync-config)
-                               :auth-headers (auth-headers)
                                :fail-fast-f fail-fast
                                :decrypt-text-value-f sync-crypt/<decrypt-text-value})))
           :get-conn-f worker-state/get-datascript-conn
@@ -1698,6 +1693,23 @@
     (when (seq creators)
       (ldb/transact! conn creators))))
 
+(defn- skip-existing-journal-template-defaults
+  [db tx-data]
+  ;; Both devices seed the same deterministic UUIDs. Only a creation asserts
+  ;; the UUID; subsequent edits address the block through a lookup ref.
+  (let [existing (into #{}
+                       (keep (fn [[temp-id block-uuid]]
+                               (when (and (string/starts-with? (str block-uuid) "00000005-")
+                                          (d/entid db [:block/uuid block-uuid]))
+                                 temp-id)))
+                       (tx-temp-id->uuid tx-data))]
+    (if (seq existing)
+      ;; Keep identity assertions so other new blocks can still refer to them.
+      (remove (fn [[op e a]]
+                (and (= :db/add op) (contains? existing e) (not= :block/uuid a)))
+              tx-data)
+      tx-data)))
+
 (defn- rebase-local-op!
   [_repo conn local-tx rebase-db-before]
   ;; Built-in schema repairs are queued for upload without changing the DB.
@@ -1722,7 +1734,9 @@
                     (assoc :db-sync/replayed-tx-data? true))
           forward-ops' (when-not order-repair?
                          (or forward-ops
-                             (let [tx-data (normalize-tx-data-for-rebase (:tx local-tx))]
+                             (let [tx-data (->> (:tx local-tx)
+                                                (skip-existing-journal-template-defaults @conn)
+                                                normalize-tx-data-for-rebase)]
                                [[:transact [tx-data (assoc tx-meta :db-sync/suppress-stale-rebase-transact-failed-log? true)]]])))]
       (try
         (let [rebase-tx-report
@@ -1899,7 +1913,36 @@
                              deref
                              (sync-assets/remote-asset-download-candidates-in-tx remote-tx-data))]
       (when (seq candidates)
-        (sync-assets/download-remote-assets-if-missing! repo (:graph-id client) candidates)))))
+        (p/let [graph-id (:graph-id client)
+                {:keys [failed]} (sync-assets/download-remote-assets-if-missing! repo graph-id candidates)]
+          (when (and (pos? failed) (sync-auth/asset-paused? graph-id))
+            (client-op/mark-journal-download-pending! repo graph-id "assets")))))))
+
+(defn- <retry-journal-download! [repo graph-id kind]
+  (case kind
+    "titles" (p/let [_ (rehydrate-large-titles! repo {:graph-id graph-id})]
+               true)
+    "assets" (p/let [result (sync-assets/download-missing-remote-assets! repo graph-id)]
+               (zero? (:failed result)))))
+
+(defn resume-journal-downloads! [repo {:keys [graph-id] :as client}]
+  (let [conn (worker-state/get-datascript-conn repo)
+        current? #(and (identical? conn (worker-state/get-datascript-conn repo))
+                       (identical? client (current-client repo)))]
+    (when (and conn graph-id (not (sync-auth/asset-paused? graph-id)))
+      (doseq [kind (cond-> ["titles"] (eager-remote-asset-download-owner?) (conj "assets"))
+              :let [marker (client-op/pending-journal-download repo graph-id kind)]
+              :when marker]
+        (sync-assets/enqueue-asset-task!
+         client
+         (fn []
+           (when (and (current?) (not (sync-auth/asset-paused? graph-id)))
+             (-> (p/let [complete? (<retry-journal-download! repo graph-id kind)]
+                   (when (and complete? (current?))
+                     (client-op/clear-journal-download! repo graph-id kind marker)))
+                 (p/catch (fn [error]
+                            (when-not (sync-auth/asset-paused? graph-id)
+                              (log/warn :db-sync/journal-download-failed {:repo repo :error error}))))))))))))
 
 (defn- finish-apply-remote-txs!
   [repo client remote-tx-data remote-asset-tx-data]
@@ -1910,8 +1953,10 @@
                                                              :graph-id (:graph-id client)})]
               (p/catch result
                        (fn [error]
-                         (log/error :db-sync/large-title-rehydrate-failed
-                                    {:repo repo :error error}))))
+                         (if (#{401 403} (:status (ex-data error)))
+                           (client-op/mark-journal-download-pending! repo (:graph-id client) "titles")
+                           (log/error :db-sync/large-title-rehydrate-failed
+                                      {:repo repo :error error})))))
           _ (download-missing-remote-assets-for-owner! repo client remote-asset-tx-data)]
     nil))
 
