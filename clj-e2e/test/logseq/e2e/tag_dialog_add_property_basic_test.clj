@@ -32,20 +32,22 @@
   frames of to show its steps go unchecked; never inferred from timing."
   (= "1" (System/getenv "LOGSEQ_E2E_UNDER_LOAD")))
 
-(def ^:private *ease-step-skips
-  "The eases whose steps went unchecked under load, for the summary."
-  (atom 0))
+(def ^:private *ease-skips
+  "How many eases, too few frames of which were painted under load, went
+  without their check of steps, and of their floor: for the summary."
+  (atom {:steps 0 :floor 0}))
 
-(defn- report-ease-step-skips
+(defn- report-ease-skips
   [f]
-  (reset! *ease-step-skips 0)
+  (reset! *ease-skips {:steps 0 :floor 0})
   (try
     (f)
     (finally
-      (println (str "Eases whose steps went unchecked, too few frames painted under load"
-                    " (LOGSEQ_E2E_UNDER_LOAD=" (if under-load? "1" "unset") "): " @*ease-step-skips)))))
+      (let [{:keys [steps floor]} @*ease-skips]
+        (println (str "Eases unchecked, too few frames painted under load (LOGSEQ_E2E_UNDER_LOAD="
+                      (if under-load? "1" "unset") "), skips: steps=" steps " floor=" floor))))))
 
-(use-fixtures :once report-ease-step-skips fixtures/open-page)
+(use-fixtures :once report-ease-skips fixtures/open-page)
 (use-fixtures :each fixtures/new-logseq-page fixtures/validate-graph)
 
 (def ^:private dialog "div[role='dialog'].ls-dialog-cmdk")
@@ -431,10 +433,22 @@
   `scroll-making-room!` eases on, so neither the frames' rate nor Playwright's
   round trips skew it. Read in a ResizeObserver callback, which runs after
   the frame's animation frame callbacks (the ease's step among them) and its
-  layout, before paint. Starting it again starts over; `stop-eases-js` stops
-  it."
+  layout, before paint: its scrollTop, and whether the ease is still under
+  way (`making-room?`: its step that frame fell short of its end, which a
+  scrollTop on whole pixels can reach a frame or more before). And, on the
+  same clock, when each ease is triggered
+  (`window.__apEaseStarts`): `scroll-making-room!` is wrapped, test-only, to
+  stamp the time it is called at, before it takes its own start time.
+  Starting it again starts over; `stop-eases-js` stops it and unwraps it."
   (str "() => {
           if (window.__apEaseStop) window.__apEaseStop();
+          const shuiPopup = logseq.shui.popup.core;
+          const scrollMakingRoom = shuiPopup.scroll_making_room_BANG_;
+          const starts = window.__apEaseStarts = [];
+          shuiPopup.scroll_making_room_BANG_ = function (...args) {
+            starts.push(performance.now());
+            return scrollMakingRoom.apply(this, args);
+          };
           const probe = document.createElement('div');
           probe.style.cssText = 'position:fixed;left:-40px;top:0;width:1px;height:1px;pointer-events:none';
           document.body.appendChild(probe);
@@ -444,7 +458,7 @@
             const body = document.querySelector(\"" dialog " [data-popup-boundary]\");
             if (body && frameTs != null && samples.length < 5000
                 && (!samples.length || samples[samples.length - 1].ts !== frameTs)) {
-              samples.push({ts: frameTs, scroll: body.scrollTop});
+              samples.push({ts: frameTs, scroll: body.scrollTop, easing: shuiPopup.making_room_QMARK_(body)});
             }
           });
           observer.observe(probe);
@@ -454,7 +468,13 @@
             probe.style.width = (++n % 2 + 1) + 'px';
             requestAnimationFrame(tick);
           };
-          window.__apEaseStop = () => { stopped = true; observer.disconnect(); probe.remove(); window.__apEaseStop = null; };
+          window.__apEaseStop = () => {
+            stopped = true;
+            observer.disconnect();
+            probe.remove();
+            shuiPopup.scroll_making_room_BANG_ = scrollMakingRoom;
+            window.__apEaseStop = null;
+          };
           requestAnimationFrame(tick);
         }"))
 
@@ -466,15 +486,24 @@
   []
   (vec (w/eval-js "() => window.__apEase || []")))
 
+(defn- ease-starts
+  "When the eases `record-eases-js` saw were triggered, on the frames' clock."
+  []
+  (vec (w/eval-js "() => window.__apEaseStarts || []")))
+
 (defn- assert-eased-scroll
   "A scroll that made room in the painted frames `fs` (`eases`) eased there
   over several frames in about 150-200ms, or, with reduced motion, was there
-  in a single frame. Timed in the page, by the frames' own times: it began
-  after the last frame it rested in and by the first it moved in, and ended
-  in the frame it settled in. So it took no more than from that first frame
-  it moved in to the frame it settled in, and no less than from the frame it
-  last rested in: the cap is held to the one and the floor to the other, and
-  neither leans on how many frames a busy machine paints."
+  in a single frame. Timed in the page, on the frames' own clock. The cap
+  holds it to no more than from the first frame it moved in to the frame it
+  settled in. The floor holds it to no less than from its trigger (stamped in
+  the page, `record-eases-js`) to the last painted frame it was still under
+  way in: it was still easing then, so it took longer than that, whatever
+  frames a busy machine paints. Its steps and its floor show only in frames
+  painted as it eases: fewer than 3 fail, or, under load
+  (LOGSEQ_E2E_UNDER_LOAD=1), are logged and counted as skips; but for its
+  floor only where those frames leave it open, and an ease over within
+  100ms of its trigger (the first frame it was over by) fails all the same."
   [what instant? fs]
   (let [fs (vec fs)
         scrolls (mapv #(get % "scroll") fs)
@@ -488,8 +517,17 @@
         (let [ts #(get (fs %) "ts")
               settled (ts (last moved))
               at-most (- settled (ts (first moved)))
-              at-least (- settled (ts (dec (first moved))))
               painted (inc (- (last moved) (first moved)))
+              ;; Its trigger: the last before the first frame it moved in.
+              started (last (filter #(< % (ts (first moved))) (ease-starts)))
+              ;; The last painted frame, from the first it moved in, it was
+              ;; still under way in.
+              still-moving (last (take-while #(get (fs %) "easing") (range (first moved) (count fs))))
+              at-least (when (and started still-moving) (- (ts still-moving) started))
+              ;; The first painted frame, from the first it moved in, it was
+              ;; over by: it took no longer than to then.
+              over (first (remove #(get (fs %) "easing") (range (first moved) (count fs))))
+              at-most-eased (when (and started over) (- (ts over) started))
               timing (str "it moved over the frames at ms "
                           (pr-str (map #(Math/round (double (- (ts %) (ts (dec (first moved))))))
                                        (range (first moved) (inc (last moved)))))
@@ -497,7 +535,7 @@
           ;; Its steps show only in the frames the browser paints while it
           ;; eases: 2 of them take 3 frames. A busy machine can paint fewer.
           (if (and under-load? (< painted 3))
-            (do (swap! *ease-step-skips inc)
+            (do (swap! *ease-skips update :steps inc)
                 (println (str "EASE STEPS UNCHECKED, under load: " what ", a " (- end start) "px scroll, "
                               painted " frames painted as it eased, " timing)))
             (do
@@ -507,8 +545,24 @@
               (is (>= steps 2) (str what ": the body eases there over frames, " (pr-str (distinct scrolls)) ", " timing))))
           (is (<= at-most 330) (str what ": in about 150-200ms, not more, took "
                                     (Math/round (double at-most)) "ms from the frame it first moved in, " timing))
-          (is (>= at-least 100) (str what ": in about 150-200ms, not less, took "
-                                     (Math/round (double at-least)) "ms from the frame it last rested in, " timing)))))))
+          ;; Under load, too few frames may leave 100ms between the last it
+          ;; was under way in and the first it was over by: unchecked then.
+          ;; Over within 100ms, it was too short however few frames show it.
+          (if (and under-load? (< painted 3)
+                   (not (and at-least (>= at-least 100)))
+                   (not (and at-most-eased (< at-most-eased 100))))
+            (do (swap! *ease-skips update :floor inc)
+                (println (str "EASE FLOOR UNCHECKED, under load: " what ", a " (- end start) "px scroll, "
+                              painted " frames painted as it eased, still under way "
+                              (some-> at-least double Math/round) "ms and over by "
+                              (some-> at-most-eased double Math/round) "ms after it was triggered, " timing)))
+            (is (and at-least (>= at-least 100))
+                (str what ": in about 150-200ms, not less, still easing "
+                     (some-> at-least double Math/round) "ms after it was triggered"
+                     ", over by " (some-> at-most-eased double Math/round) "ms"
+                     (when-not started " (no trigger seen)") (when-not still-moving " (no frame painted while under way)")
+                     ", triggered " (some-> started (- (ts (dec (first moved)))) double Math/round)
+                     "ms after the frame it last rested in, " timing))))))))
 
 (defn- open-list!
   "Does `act!`, which opens a list from the new property's toolbar, waits
