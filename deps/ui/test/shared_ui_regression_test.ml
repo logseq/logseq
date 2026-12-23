@@ -6165,7 +6165,13 @@ let run_views ~registry ~profile ~finish =
       let submenu () = List.find (fun node ->
         node.M.kind = "popover" && node.M.id <> surface.M.id) (nodes property_menu) in
       check "UI position keeps menu navigation" (M.string_prop (submenu ()) "role" = Some "menu");
+      let hide_row = List.find (fun node ->
+        M.string_prop node "accessibility-label" = Some (I18n.t "property/hide-by-default")) property_items in
       S.dispatch property_menu (P.PointerLeave position_row.M.id);
+      S.dispatch property_menu (P.PointerEnter hide_row.M.id);
+      check "Crossing Hide by default en route to a lower position keeps the submenu open"
+        (popover_count () = 2);
+      S.dispatch property_menu (P.PointerLeave hide_row.M.id);
       S.dispatch property_menu (P.PointerEnter (submenu ()).M.id);
       fire_timers ();
       check "Entering the UI-position submenu cancels its close grace" (popover_count () = 2);
