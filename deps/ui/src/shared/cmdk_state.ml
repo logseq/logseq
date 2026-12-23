@@ -808,8 +808,8 @@ let node_exists ?(source_rows = []) q rows =
 
 (* Insert only after visibility has been computed. The containing group
    keeps its identity/count/limit; the inserted item still belongs to Create.
-   Creation follows the whole first matching group rather than its first row,
-   so sibling page/block matches cannot be split apart by the create row. *)
+   Mirror cljs `insert-create-after-first-match`: creation follows the first
+   page/block row, even when that splits sibling matches in the same group. *)
 let append_create_to_matches groups =
   match List.find_opt (fun (g : group) -> g.gid = G_create) groups with
   | None -> groups
@@ -818,8 +818,13 @@ let append_create_to_matches groups =
       let first_match matches =
         List.find_map
           (fun g ->
-            Option.map (fun _ -> g.gid)
-              (List.find_opt (fun it -> matches it.act) g.gitems))
+            let rec find index = function
+              | [] -> None
+              | it :: rest ->
+                  if matches it.act then Some (g.gid, index)
+                  else find (index + 1) rest
+            in
+            find 0 g.gitems)
           groups
       in
       let matched =
@@ -829,12 +834,21 @@ let append_create_to_matches groups =
       in
       (match matched with
        | None -> groups
-       | Some gid ->
+       | Some (gid, item_index) ->
            List.filter_map
              (fun g ->
                if g.gid = G_create then None
                else if g.gid <> gid then Some g
-               else Some { g with gitems = g.gitems @ creation.gitems })
+               else
+                 let rec insert index before = function
+                   | [] -> List.rev before
+                   | it :: rest ->
+                       let before = it :: before in
+                       if index = item_index then
+                         List.rev_append before (creation.gitems @ rest)
+                       else insert (index + 1) before rest
+                 in
+                 Some { g with gitems = insert 0 [] g.gitems })
              groups)
 
 let visible_groups v groups =
@@ -987,7 +1001,8 @@ let search_groups ?(source_rows = []) v q rows total =
         | G_themes -> [ themes_g () ]
         | G_create | G_recently_updated | G_filters -> []
       in
-      (* cljs filtered order puts the Create row after the group *)
+      (* cljs filtered order starts with the group followed by Create;
+         insertion below can move Create after the first matching row. *)
       only @ Option.to_list (create_g ())
   | None ->
       (* Create follows commands/files unless a visible page/block matches;
