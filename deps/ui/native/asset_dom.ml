@@ -460,13 +460,15 @@ let is_image ext =
     [ "gif"; "svg"; "jpeg"; "jpe"; "jfif"; "ico"; "png"; "jpg"; "bmp"; "webp"; "avif";
       "cr2"; "jxl"; "heic"; "heif" ]
 
+let image_height (b : Model.block) width =
+  max 1 (match b.block_asset_width, b.block_asset_height with
+    | Some w, Some h when w > 0 && h > 0 -> width * h / w
+    | _ -> width * 3 / 4)
+
 let image_block_dimensions (b : Model.block) =
   let natural_width = Option.value b.block_asset_width ~default:250 in
   let width = max 1 (Option.value b.block_asset_resize ~default:(min 250 natural_width)) in
-  let height = match b.block_asset_width, b.block_asset_height with
-    | Some w, Some h when w > 0 && h > 0 -> width * h / w
-    | _ -> width * 3 / 4 in
-  width, max 1 height
+  width, image_height b width
 
 type asset_measurement =
   { measure_node : int
@@ -1617,6 +1619,86 @@ let image_menu uuid (b : Model.block) ~source ~file ~clicked =
            @ open_source @ [Menu_item.separator ~key:"separator" ();
              item ~variant:`destructive "asset/delete" confirm_delete])) ]
 
+let resizable_image context uuid b ~width_state ~drag ~trigger ~action_menu =
+  let open Lui_elements in
+  let hovered = Signal.state context.Lui_ui.ui_scheduler false in
+  let width_s = Signal.value width_state in
+  let width = Runtime.signal_get width_state in
+  let grip_width = if width < 48 then 10 else 16 in
+  let main = match b.Model.block_asset_align with
+    | Some "center" -> `center | Some "right" -> `end_ | _ -> `start in
+  (* When the user drags the aligned edge, hold the opposite edge still
+     until release. Centered images instead expand equally on both sides. *)
+  let offset active w =
+    match active, main with
+    | Some (_, `Left, _, start_width), `start -> float_of_int (start_width - w)
+    | Some (_, `Right, _, start_width), `end_ -> float_of_int (w - start_width)
+    | _ -> 0. in
+  let frame_width active w =
+    match active with
+    | Some (_, _, _, start_width) -> w + max 0 (32 - start_width)
+    | None -> max 32 w in
+  let grip_height w = max 30 (image_height b w * 15 / 100) in
+  let grip_y w = float_of_int ((max 32 (image_height b w) - grip_height w) / 2) in
+  let cancel _ =
+    Option.iter (fun (_, _, _, width) -> Runtime.signal_set width_state width)
+      (Runtime.signal_get drag);
+    Runtime.signal_set drag None in
+  let save width =
+    ignore (Outliner_ops.apply_and_refresh
+      ~opts:(Outliner_ops.op_opts "set-block-property")
+      [ Outliner_ops.set_block_property uuid "logseq.property.asset/resize-metadata"
+          (W.Map [W.Keyword "width", W.Int width]) ]) in
+  let update finish (detail : Lui_protocol.pointer_detail) =
+    match Runtime.signal_get drag with
+    | None -> ()
+    | Some (origin, side, start_x, start_width) ->
+        if not (Runtime.reload_origin_current origin) || Ui_services.env_publishing () then cancel detail
+        else begin
+          let dx = int_of_float ((detail.x -. start_x) *. (if main = `center then 2. else 1.)) in
+          let minimum = min 60 start_width in
+          let width = max minimum (start_width + (if side = `Left then -dx else dx)) in
+          Runtime.signal_set width_state width;
+          if finish then begin
+            Runtime.signal_set drag None;
+            if width <> start_width then save width
+          end
+        end in
+  let handle side =
+    let name = if side = `Left then "left" else "right" in
+    let grip_x active w =
+      if side = `Left then 0. else float_of_int (frame_width active w - grip_width) in
+    let grip = box ~accessibility_identifier:("asset-resize-" ^ name ^ "-" ^ uuid)
+      ~style_class:"image-resize" ~width:grip_width ~padding_horizontal:((grip_width - 6) / 2)
+      ~opacity:(reactive (fun hover active -> if hover || Option.is_some active then 1. else 0.)
+        (Signal.value hovered) (Signal.value drag))
+      ~pointer_capture:true ~data_attrs:["data-no-dnd", "true"]
+      ~on_pointer_down:(fun detail ->
+        if detail.Lui_protocol.button = 0 then
+          Option.iter (fun origin -> Runtime.signal_set drag
+            (Some (origin, side, detail.x, Runtime.signal_get width_state))) (Runtime.capture_reload_origin ()))
+      ~on_pointer_move:(update false) ~on_pointer_up:(update true)
+      ~on_pointer_cancel:cancel
+      [ Ui_parts.int_prop Lui_protocol.HeightValue
+          ~value:(reactive grip_height width_s)
+          (box ~width:6 ~inert:true ~background:"rgba(0,0,0,0.3)"
+             ~border_color:"#e5e7eb" ~border_width:1 ~corner_radius:3 []) ] in
+    overlay_child ~x:(reactive grip_x (Signal.value drag) width_s) ~y:(reactive grip_y width_s) grip in
+  let preview = Ui_parts.int_prop Lui_protocol.WidthValue ~value:(reactive frame_width (Signal.value drag) width_s)
+    (overlay ~on_pointer_enter:(fun _ -> Runtime.signal_set hovered true)
+       ~on_pointer_leave:(fun _ -> Runtime.signal_set hovered false)
+       [trigger; handle `Left; handle `Right]) in
+  let children =
+    if width < 64 || image_height b width < 48 then [preview; action_menu]
+    else [Ui_components.with_props [Ui_components.Prop.position `relative] @@
+      box [preview; Ui_components.with_props
+        [Ui_components.Prop.position `absolute; Ui_components.Prop.inset_top 4.;
+         Ui_components.Prop.inset_right 4.] action_menu]] in
+  Ui_parts.float_prop Lui_protocol.InsetLeft
+    ~value:(reactive offset (Signal.value drag) width_s)
+    (Ui_components.with_props [Ui_components.Prop.position `relative] @@
+     row ~main ~cross:`center ~gap:4 children)
+
 let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   let ext = Option.value b.Model.block_asset_type ~default:"" in
@@ -1683,6 +1765,8 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
                ~selector:".asset-container img"
                ~clicked:!clicked ~source ~alt:file in
            let width, height = image_block_dimensions b in
+           let width_state = Signal.state context.ui_scheduler width in
+           let drag = Signal.state context.ui_scheduler None in
            let image_node =
              Lui_elements.custom (fun context parent ->
                let node =
@@ -1691,10 +1775,15 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
                       [ Ui_components.Prop.image_fit `fit
                       ; Ui_components.Prop.accessibility_label
                           (if b.block_title = "" then file else b.block_title) ] @@
-                    Lui_elements.image ~url:source
+                    Ui_parts.int_prop Lui_protocol.WidthValue ~value_signal:(Signal.value width_state)
+                    (Ui_parts.int_prop Lui_protocol.HeightValue
+                      ~value:(reactive (image_height b) (Signal.value width_state))
+                    (Lui_elements.image ~url:source
+                      ~data_attrs:(reactive (function
+                        | None -> [] | Some _ -> ["data-asset-resizing", "true"]) (Signal.value drag))
                       ~accessibility_identifier:("asset-img-" ^ uuid)
                       ~corner_radius:4 ~background:Render_inline.image_backdrop
-                      ~alt:"" ~width ~height ~loading:`lazy_ [])
+                      ~alt:"" ~loading:`lazy_ [])))
                in
                (match b.Model.block_asset_width, b.Model.block_asset_height with
                 | None, _ | _, None ->
@@ -1735,15 +1824,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
            let preview = Ui_parts.pressable ~on_press:(fun _ -> open_ ()) container in
            if image_mode <> `Editable then preview else
            let menu = image_menu uuid b ~source ~file ~clicked in
-           let main = match b.block_asset_align with
-             | Some "center" -> `center | Some "right" -> `end_ | _ -> `start in
-           Lui_elements.row ~main ~cross:`center ~gap:4
-             (if width < 64 || height < 48 then [preview; menu]
-              else [Ui_components.with_props [Ui_components.Prop.position `relative] @@
-                Lui_elements.box ~width ~height
-                  [preview; Ui_components.with_props
-                    [Ui_components.Prop.position `absolute; Ui_components.Prop.inset_top 4.;
-                     Ui_components.Prop.inset_right 4.] menu]])
+           resizable_image context uuid b ~width_state ~drag ~trigger:preview ~action_menu:menu
          end
          else if audio_extension ext || video_extension ext then
            let source = media_playback_source source in

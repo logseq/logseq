@@ -248,7 +248,7 @@
 (test
  (name native_lifecycle_test)
  (modules native_lifecycle_test)
- (libraries logseq_native_entry))
+ (libraries logseq_native_entry lui.layout))
 
 (test
  (name native_dictionary_test)
