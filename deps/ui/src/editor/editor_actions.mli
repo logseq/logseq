@@ -78,8 +78,13 @@ val clear_pending_blur : unit -> unit
 val scope_of_el : Ui_services.el -> string
 val drain_navigation_input : (unit -> unit) ref
 val enter_edit :
-  ?scope:string -> ?submit_on_enter:bool -> String.t -> int -> unit
-val focus_or_enter_edit : scope:string -> String.t -> int -> unit
+  ?scope:string ->
+  ?submit_on_enter:bool ->
+  ?reopen:(int -> unit) -> String.t -> int -> unit
+val focus_or_enter_edit :
+  ?submit_on_enter:bool ->
+  ?reopen:(int -> unit) -> scope:string -> String.t -> int -> unit
+val restore_editing_session : S.editing -> unit
 val last_edit_uuid : string option ref
 val library_context : scope:string -> unit -> bool
 val with_escape_edit_exit : (unit -> 'a) -> 'a

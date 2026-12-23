@@ -793,14 +793,29 @@ let sidebar ~commit_query instance : t =
 
 (* -- delegated event handlers -------------------------------------------- *)
 
-let focus_after_close st ~split =
+let cancel_target st =
+  match st.S.split_picker, (S.get st).S.restore_edit_at_open with
+  | Some _, _ -> `Workspace_tab
+  | None, Some target -> `Editor target
+  | None, None -> `Body
+
+let restore_focus_after_close st target =
+  (* The host dialog restore pass focuses the search trigger after close.
+     Wait out that pass before restoring the originating control. *)
   ignore (Ui_services.timers_timeout (fun () ->
     ignore (Ui_services.timers_timeout (fun () ->
       if not (S.get st).S.open_ then
-        if split then
-          Option.iter (fun (el : Ui_services.el) -> el.focus ())
-            (Ui_services.dom_query "[data-workspace-id][aria-current=page]")
-        else Ui_services.dom_focus_body ()) 0)) 0)
+        match target with
+        | `Workspace_tab ->
+            Option.iter (fun (el : Ui_services.el) -> el.focus ())
+              (Ui_services.dom_query "[data-workspace-id][aria-current=page]")
+        | `Editor target -> st.S.svs.Svs.restore_editing target
+        | `Body -> Ui_services.dom_focus_body ()) 0)) 0)
+
+let close_as_cancel st =
+  let target = cancel_target st in
+  S.close st;
+  restore_focus_after_close st target
 
 let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
   let v = S.get st in
@@ -812,7 +827,7 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
   then no
   else if not v.S.sidebar
           && (matches "go/search" ev || matches "command-palette/toggle" ev) then begin
-    if v.S.open_ then (if matches "command-palette/toggle" ev then S.close st)
+    if v.S.open_ then (if matches "command-palette/toggle" ev then close_as_cancel st)
     else if matches "command-palette/toggle" ev then S.open_commands st
     else S.open_palette st;
     { Svs.prevent = true; stop = true }
@@ -828,9 +843,9 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
     in
     match key with
     | "Escape" ->
-        let split = Option.is_some st.S.split_picker in
+        let target = cancel_target st in
         if S.clear_or_close st then (
-          if not (S.get st).S.open_ then focus_after_close st ~split;
+          if not (S.get st).S.open_ then restore_focus_after_close st target;
           { Svs.prevent = true; stop = true })
         else no
     | "Tab" when not v.S.sidebar
@@ -970,10 +985,7 @@ let modal_shell svs st =
   (* prod .ui__dialog-content measures 898 border-box at 1280 *)
   let width viewport = Float.min 898. ((viewport *. 0.9) +. 2.) in
   Ui_components.dialog ~key:"cmdk-shell" ~width ~padding:0 ~style_class:"ls-dialog-cmdk"
-    ~on_dismiss:(fun _ ->
-      let split = Option.is_some st.S.split_picker in
-      S.close st;
-      focus_after_close st ~split)
+    ~on_dismiss:(fun _ -> close_as_cancel st)
     [ Ui_components.cmdk_modal ~key:"modal" [ palette svs st ] ]
 
 let render ~(services : Svs.t) (_ms : 'a Signal.signal) : t =

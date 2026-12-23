@@ -110,8 +110,15 @@ let sync_layers (d : t) =
 let push_layer layer order = List.filter (( <> ) layer) order @ [ layer ]
 
 (* Host focus handles are captured before mounting a layer. Each nested
-   close returns to its own trigger; a newer layer invalidates the return. *)
-let focus_returns : (layer * Ui_services.el option) list ref = ref []
+   close returns to its own trigger; a newer layer invalidates the return.
+   Mounting a dialog commits an active editor, so keep its logical session
+   as the fallback when the physical textarea is retired with that commit. *)
+let focus_returns : (layer * (Ui_services.el option * Editor_state.editing option)) list ref = ref []
+
+(* Editor_actions installs the concrete session restoration once the editor
+   command layer is initialized. Dialog state stays below that layer. *)
+let editing_restore_hook : (Editor_state.editing -> unit) ref = ref (fun _ -> ())
+let set_editing_restore_hook hook = editing_restore_hook := hook
 
 let has_layer (d : t) =
   d.dialogs <> [] || Option.is_some d.confirm
@@ -123,7 +130,18 @@ let set ?(dismiss = true) f =
   let next = sync_layers (f before) in
   let opened = List.filter (fun layer -> not (List.mem layer before.order)) next.order in
   List.iter (fun layer ->
-      focus_returns := (layer, Ui_services.dom_active_element ())
+      let editing =
+        match Editor_state.editing () with
+        | Some _ as current -> current
+        | None ->
+            (* Clicking an overlay trigger commonly blur-commits the editor
+               before the layer exists. Use that logical exit context only
+               when Escape did not already leave a block selection. *)
+            if Editor_state.String_set.is_empty (Editor_state.selected ())
+            then Editor_state.exited_editing ()
+            else None
+      in
+      focus_returns := (layer, (Ui_services.dom_active_element (), editing))
         :: List.remove_assoc layer !focus_returns) opened;
   let closed = List.filter (fun layer -> not (List.mem layer next.order)) before.order in
   let return_to = match List.rev before.order with
@@ -140,10 +158,21 @@ let set ?(dismiss = true) f =
   Runtime.flush ();
   if List.mem (Named "quick-add") closed then Option.iter (fun f -> f ()) !Quick_add_state.on_close;
   (match return_to with
-   | Some (Some el) when el.Ui_services.connected () ->
+   | Some (Some el, _) when el.Ui_services.connected () ->
        Ui_services.timers_later ~ms:0 (fun () ->
            if (value ()).order = next.order && el.Ui_services.connected ()
            then el.Ui_services.focus ())
+   | Some (_, Some editing) ->
+       Ui_services.timers_later ~ms:0 (fun () ->
+           let superseded =
+             match Editor_state.editing () with
+             | Some current ->
+                 current.Editor_state.uuid <> editing.Editor_state.uuid
+                 || current.Editor_state.scope <> editing.Editor_state.scope
+             | None -> false
+           in
+           if (value ()).order = next.order && not superseded
+           then !editing_restore_hook editing)
    | _ -> ());
   if dismiss && before.prompt != next.prompt then
     Option.iter (fun p -> p.on_dismiss ()) before.prompt

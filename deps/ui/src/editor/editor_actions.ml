@@ -710,7 +710,7 @@ let scope_of_uuid uuid =
    the editor that accepted it still owns the buffer. *)
 let drain_navigation_input = ref (fun () -> ())
 
-let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = false) uuid position =
+let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = false) ?reopen uuid position =
   (* A measured arrow owns the queued keystrokes until its destination
      is ready. Draining here would replay them against the source block. *)
   if not vertical_navigation && S.editing_uuid () <> Some uuid then
@@ -795,7 +795,7 @@ let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = fals
             in
             (if Lazy.force perf_keys then
                Printf.eprintf "PERF editing-set src=enter_edit uuid=%s\n%!" uuid);
-            let editing = S.mk_editing ~caret ~submit_on_enter ~uuid ~buffer ~scope ~base:buffer () in
+            let editing = S.mk_editing ~caret ~submit_on_enter ?reopen ~uuid ~buffer ~scope ~base:buffer () in
             S.history_input_before := None;
             S.clear_editor_start_pos ();
             arm_focus ~schedule:false
@@ -827,17 +827,33 @@ let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = fals
   | None -> ())
   in enter ()
 
-let enter_edit ?scope ?submit_on_enter uuid caret =
-  enter_edit_at ?scope ?submit_on_enter uuid (fun buffer ->
+let enter_edit ?scope ?submit_on_enter ?reopen uuid caret =
+  enter_edit_at ?scope ?submit_on_enter ?reopen uuid (fun buffer ->
     if caret = -1 then String.length buffer else caret)
 
 (* Re-entering a still-live session must not reset its caret, but an
    explicit caller can still request focus for it. *)
-let focus_or_enter_edit ~scope uuid caret =
+let focus_or_enter_edit ?submit_on_enter ?reopen ~scope uuid caret =
   match S.editing () with
   | Some e when e.S.uuid = uuid && e.S.scope = scope ->
       request_focus uuid e.S.model.Edit_model.caret
-  | _ -> enter_edit ~scope uuid caret
+  | _ -> enter_edit ?submit_on_enter ?reopen ~scope uuid caret
+
+(* Dialogs capture the editing record before their host commits and unmounts
+   the textarea. Re-enter through the same session semantics used by search
+   cancellation: transient owners recreate themselves and regular editors keep
+   Enter behavior plus the post-trim logical caret. *)
+let restore_editing_session (e : S.editing) =
+  let caret =
+    Ops.caret_after_title_trim e.S.uuid e.S.buffer e.S.model.Edit_model.caret
+  in
+  match e.S.reopen with
+  | Some reopen -> reopen caret
+  | None ->
+      focus_or_enter_edit ~submit_on_enter:e.S.submit_on_enter ~scope:e.S.scope
+        e.S.uuid caret
+
+let () = Dialogs_state.set_editing_restore_hook restore_editing_session
 
 (* block that was under edit most recently — cljs keeps state/editing
    until another edit starts; our mousedown-blur commits earlier, so
@@ -904,19 +920,19 @@ let with_escape_edit_exit f =
 
 let escape_edit_exit_in_progress () = !escape_edit_exit_depth > 0
 
-let rec exit_edit ~select =
+let rec exit_edit_impl ~remember_editing ~select =
   if not (Option.exists initial_click_pending (S.editing_uuid ())) then drain_exit_input ();
   let before = S.editing () in
   if S.structure_pending () then
     enqueue_after_structure (fun () ->
-      if S.replay_current before (S.editing ()) then exit_edit ~select)
+      if S.replay_current before (S.editing ()) then exit_edit_impl ~remember_editing ~select)
   else if S.ready () then
     match S.editing () with
     | None -> ()
     | Some e when S.is_draft e -> dismiss_draft e
     | Some e when initial_click_pending e.S.uuid ->
         S.pending_focus_actions := (fun () ->
-          if S.replay_current before (S.editing ()) then exit_edit ~select)
+          if S.replay_current before (S.editing ()) then exit_edit_impl ~remember_editing ~select)
           :: !S.pending_focus_actions
     | Some e ->
         last_edit_uuid := Some e.uuid;
@@ -926,6 +942,7 @@ let rec exit_edit ~select =
           Option.exists (fun b -> blank_library_entry e b buf) (S.find e.uuid)
         in
         let select = select && not discard in
+        if select || not remember_editing then S.clear_exited_editing () else S.note_exited_editing e;
         let finish_exit () =
           match S.editing () with
           (* same session + same buffer text: safe to exit. Physical
@@ -993,7 +1010,9 @@ let rec exit_edit ~select =
         run_structure ~restore:(Some e) p (fun () -> ())
 
 (* click outside the editor commits without selecting *)
-let blur_commit () = exit_edit ~select:false
+let exit_edit ~select = exit_edit_impl ~remember_editing:false ~select
+
+let blur_commit () = exit_edit_impl ~remember_editing:true ~select:false
 
 (* route change: persist the live buffer without refreshing — the
    navigation itself reloads whatever route is current *)

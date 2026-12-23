@@ -2516,6 +2516,8 @@ let finish_apply_remote_txs ~is_current repo (client : Sync_state.client)
          [ "repo", repo; "error", Printexc.to_string error ];
        Db_worker_effect.pure ())
   >>= fun () ->
+  if title_items <> [] && Sync_state.with_graph_access is_current then
+    enqueue_flush_pending repo client;
   match asset_downloads with
   | Some (graph_id, candidates) when Sync_state.with_graph_access is_current ->
       Db_worker_effect.map (fun _ -> ())
@@ -2540,8 +2542,20 @@ let resume_journal_titles repo (client : Sync_state.client) =
          confirmed object remains enough to resume the download on hello. *)
       enqueue_journal_enrichment repo client (fun () ->
           Sync_state.with_graph_access (fun () ->
-              if is_current () then
-                rehydrate_large_titles ~is_current repo ~tx_data:None ~graph_id:client.graph_id
+              if is_current () then begin
+                let flush_if_current () =
+                  if Sync_state.with_graph_access is_current then
+                    enqueue_flush_pending repo client
+                in
+                Db_worker_effect.catch
+                  (rehydrate_large_titles ~is_current repo ~tx_data:None ~graph_id:client.graph_id
+                   >>= fun () ->
+                   flush_if_current ();
+                   Db_worker_effect.pure ())
+                  (fun error ->
+                     flush_if_current ();
+                     Db_worker_effect.error error)
+              end
               else Db_worker_effect.pure ()))
   | _ -> ()
 

@@ -123,4 +123,5 @@ val open_tag : uuid:string -> db_id:int -> title:string -> unit
 val close_tag : unit -> unit
 val known : string -> bool
 val init : unit -> unit
-val focus_returns : (layer * Ui_services.el option) list ref
+val focus_returns : (layer * (Ui_services.el option * Editor_state.editing option)) list ref
+val set_editing_restore_hook : (Editor_state.editing -> unit) -> unit

@@ -18,4 +18,5 @@ type env = {
   sidebar_scroller_selector : string;
 }
 val route_page : unit -> string option
+val editing_target_of : Editor_state.editing -> Svs.editor_target
 val services_with_env : env -> ?root:string -> unit -> Svs.t

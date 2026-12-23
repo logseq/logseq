@@ -2239,8 +2239,46 @@ let button_style_overrides ~registry ~profile =
         (M.string_prop (button label) "border-color" = Some "hsl(var(--border))"))
       ["Outline"; "Border"])
 
+let cmdk_editor_restore_target () =
+  eqi "a caret after trimmed leading text keeps its logical character position"
+    1 (Outliner_ops.caret_after_title_trim "missing-block" "  abcde" 3);
+  eqi "a caret inside trimmed leading whitespace clamps to the start"
+    0 (Outliner_ops.caret_after_title_trim "missing-block" "  abcde" 2);
+  eqi "a caret after trailing whitespace clamps to the trimmed end"
+    5 (Outliner_ops.caret_after_title_trim "missing-block" "abcde  " 7);
+  eqi "an all-whitespace title restores its caret at the empty start"
+    0 (Outliner_ops.caret_after_title_trim "missing-block" "   " 2);
+  let editing =
+    Editor_state.mk_editing ~caret:3 ~submit_on_enter:true
+      ~uuid:"missing-block" ~buffer:"  abcde" ~scope:"main"
+      ~base:"  abcde" ()
+  in
+  let target = Cmdk_host_core.editing_target_of editing in
+  check "editor capture preserves Enter-submit semantics for property cells"
+    target.Cmdk_services.target_submit_on_enter;
+  eqi "editor capture stores the post-trim caret" 1
+    target.Cmdk_services.target_caret;
+  let reopened = ref None in
+  let services = Cmdk_host.services () in
+  services.Cmdk_services.restore_editing
+    { Cmdk_services.target_uuid = "transient-table-block"
+    ; target_scope = "table-title"
+    ; target_caret = 4
+    ; target_submit_on_enter = true
+    ; target_reopen = Some (fun caret -> reopened := Some caret)
+    };
+  check "a transient editor session uses its captured reopen continuation"
+    (!reopened = Some 4);
+  let overlay_reopened = ref None in
+  Editor_actions.restore_editing_session
+    { editing with
+      Editor_state.reopen = Some (fun caret -> overlay_reopened := Some caret) };
+  check "overlay editor restoration reuses the post-trim caret and reopen continuation"
+    (!overlay_reopened = Some 1)
+
 let run_views ~registry ~profile ~finish =
   export_request_contract ();
+  cmdk_editor_restore_target ();
   button_style_overrides ~registry ~profile;
   hidden_property_scope ();
   let finish () = bottom_pills_commit ~profile ~finish in
@@ -7743,6 +7781,7 @@ let run_views ~registry ~profile ~finish =
   let shortcut_dialogs = ref [] in
   let highlight_toggles = ref 0 in
   let routed_commands = ref [] and legacy_selection = ref 0 in
+  let restored_edits = ref [] in
   let services =
     { (Cmdk_host.services ()) with
       repo = (fun () -> None)
@@ -7759,6 +7798,7 @@ let run_views ~registry ~profile ~finish =
     ; move_blocks_vert = (fun _ -> incr legacy_selection)
     ; toggle_collapse = (fun _ -> incr legacy_selection)
     ; set_collapsed = (fun _ _ -> incr legacy_selection)
+    ; restore_editing = (fun target -> restored_edits := target :: !restored_edits)
     }
   in
   let search = mount (fun ms -> Cmdk_view.render ~services ms) in
@@ -8007,6 +8047,35 @@ let run_views ~registry ~profile ~finish =
       check "Palette Escape focuses BODY after deferred host trigger restoration"
         (not (Cmdk_state.get search_st).open_
          && Stub_dom.get_field document "activeElement" == body)) [pages;[]];
+    let target = {Cmdk_services.target_uuid="block-under-edit";
+      target_scope="main"; target_caret=7; target_submit_on_enter=false;
+      target_reopen=None} in
+    restored_edits := [];
+    open_search pages;
+    Cmdk_state.set search_st {(Cmdk_state.get search_st) with
+      restore_edit_at_open=Some target};
+    escape (); drain ();
+    check "Palette Escape restores the edit session captured when it opened"
+      (!restored_edits = [target]
+       && not (Cmdk_state.get search_st).open_);
+    let tab = Stub_dom.make_element "button" in
+    ignore (Stub_dom.append_child body tab);
+    Fun.protect ~finally:(fun () ->
+      Stub_dom.set_field document "querySelector" previous_query;
+      Stub_dom.detach tab) (fun () ->
+      Stub_dom.set_field document "querySelector" (fun selector ->
+        if selector = "[data-workspace-id][aria-current=page]" then tab
+        else previous_query selector);
+      open_search pages;
+      search_st.split_picker <- Some (fun () -> failwith "Canceled split opened");
+      Cmdk_state.set search_st {(Cmdk_state.get search_st) with
+        input="Task"; restore_edit_at_open=Some target};
+      restored_edits := [];
+      escape (); drain ();
+      check "Canceling a split picker focuses the tab even with an editor at open"
+        (not (Cmdk_state.get search_st).open_ && !restored_edits = []
+         && Stub_dom.get_field document "activeElement" == tab));
+    Cmdk_state.set search_st Cmdk_state.initial_view;
     open_search pages; escape ();
     run_timer (); run_timer ();
     Cmdk_state.set search_st {Cmdk_state.initial_view with open_=true};
@@ -8532,6 +8601,9 @@ let dates () =
 
 let dialogs () =
   let previous = Dialogs_state.value () in
+  (* This stack-shape fixture is not an overlay-focus restoration test:
+     retire any captures left by earlier view scenarios before close-all. *)
+  Dialogs_state.focus_returns := [];
   Dialogs_state.close_all ();
   check "close-all clears named dialogs without a pending request"
     ((Dialogs_state.value ()).dialogs = []);
@@ -8557,6 +8629,33 @@ let dialogs () =
   Dialogs_state.close_all ();
   eqi "close-all rejects the blocking request once" 1 !rejected;
   check "close-all clears the blocking request" ((Dialogs_state.value ()).ui_request = None);
+  let previous_editing = Editor_state.editing () in
+  let previous_returns = !Dialogs_state.focus_returns in
+  let dialog_editing =
+    Editor_state.mk_editing ~caret:2 ~uuid:"dialog-editing" ~buffer:"dialog text"
+      ~scope:"main" ~base:"dialog text" ()
+  in
+  Editor_state.set (fun st -> { st with Editor_state.editing = Some dialog_editing });
+  Dialogs_state.open_ "layer-capture";
+  check "opening a dialog captures the logical editing session for restoration"
+    (match List.assoc_opt (Dialogs_state.Named "layer-capture") !Dialogs_state.focus_returns with
+     | Some (_, Some captured) -> captured.Editor_state.uuid = "dialog-editing"
+     | _ -> false);
+  let previous_exited = Editor_state.exited_editing () in
+  Editor_state.set (fun st ->
+      { st with Editor_state.editing = None; Editor_state.selected = Editor_state.String_set.empty });
+  Editor_state.note_exited_editing dialog_editing;
+  Dialogs_state.open_ "layer-capture-exited";
+  check "opening a dialog captures an editor blur-committed by its trigger"
+    (match List.assoc_opt (Dialogs_state.Named "layer-capture-exited") !Dialogs_state.focus_returns with
+     | Some (_, Some captured) -> captured.Editor_state.uuid = "dialog-editing"
+     | _ -> false);
+  (match previous_exited with
+   | Some exited -> Editor_state.note_exited_editing exited
+   | None -> Editor_state.clear_exited_editing ());
+  Dialogs_state.focus_returns := previous_returns;
+  Editor_state.set (fun st -> { st with Editor_state.editing = previous_editing });
+  Dialogs_state.set (fun _ -> previous);
   List.iter (fun name -> check ("dialog event recognizes " ^ name) (Dialogs_state.known name))
     [ "sync-server"; "publish-server"; "rtc-collaborators"; "quick-add" ];
   Dialogs_state.set (fun _ -> previous)

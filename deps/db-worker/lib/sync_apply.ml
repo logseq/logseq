@@ -977,6 +977,15 @@ let upload_lookup_uuid_ref (uuid : string) : Wire.t =
     [ Wire.keyword "block/uuid"
     ; Wire.Uuid (Datascript.Util.uuid_canonicalize uuid) ]
 
+let upload_owner_has_unresolved_large_title (db : db) (owner : entity) : bool =
+  match
+    Db_sync_checksum.first_datom_v db owner.id
+      Sync_large_title.large_title_object_attr
+  with
+  | Some obj when Sync_large_title.large_title_object_value obj ->
+      Sync_large_title.has_title_placeholder db owner.id
+  | _ -> false
+
 let upload_entity_ref_wire (db : db) (created : (string, Wire.t) Hashtbl.t)
     (eid : int) : Wire.t option =
   match entity_block_uuid db eid with
@@ -1064,26 +1073,34 @@ let with_upload_scratch_conn (db : db) (f : conn -> 'a) : 'a =
 let upload_refs_reconcile_failure : (string * string * string) option ref =
   ref None
 
+let upload_refs_wait_large_title : (string * string) option ref = ref None
+
+let upload_entry_tx_id (entry : Wire.t) : string =
+  match Wire.get "tx-id" entry with
+  | Some (Wire.String s) -> s
+  | _ -> ""
+
 let reconcile_block_refs_error (entry : Wire.t) (stage : string) (exn : exn)
     : unit =
-  let tx_id =
-    match Wire.get "tx-id" entry with
-    | Some (Wire.String s) -> s
-    | _ -> ""
-  in
+  let tx_id = upload_entry_tx_id entry in
   let error = Printexc.to_string exn in
   if Option.is_none !upload_refs_reconcile_failure then
     upload_refs_reconcile_failure := Some (tx_id, stage, error);
   Worker_log.error "db-sync/reconcile-block-refs-failed"
     [ "tx-id", tx_id; "stage", stage; "error", error ]
 
+type upload_refs_reconcile_result =
+  | Upload_refs_reconciled of Wire.t * db
+  | Upload_refs_wait_large_title of string * string
+  | Upload_refs_reconcile_failed
+
 let reconcile_upload_entry_block_refs (pre_db : db) (entry : Wire.t)
-    : Wire.t * db * bool =
+    : upload_refs_reconcile_result =
   let tx_data =
     Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array [])
     |> tx_items_of
   in
-  if tx_data = [] then (entry, pre_db, true)
+  if tx_data = [] then Upload_refs_reconciled (entry, pre_db)
   else
     let outliner_op =
       match Wire.get "outliner-op" entry with
@@ -1101,87 +1118,105 @@ let reconcile_upload_entry_block_refs (pre_db : db) (entry : Wire.t)
         None
     in
     match preview_post_db with
-    | None -> (entry, pre_db, false)
+    | None -> Upload_refs_reconcile_failed
     | Some post_db -> (
         try
           let owner_uuids = upload_refs_owner_uuids pre_db tx_data in
-          let created = upload_created_entity_refs tx_data in
-          let corrections =
-            List.concat_map
+          let owner_entity uuid =
+            Datascript.entity post_db
+              (Lookup_ref
+                 ("block/uuid", Uuid (Datascript.Util.uuid_canonicalize uuid)))
+          in
+          (* An offloaded title is not empty while its object is still
+             downloading. Refs cannot be rebuilt faithfully until the local
+             confirmed conn has been rehydrated, so keep this entry pending
+             rather than uploading either a fabricated correction or a stale
+             raw refs retraction. *)
+          let waiting_owner =
+            List.find_map
               (fun uuid ->
-                 match
-                   Datascript.entity post_db
-                     (Lookup_ref
-                        ("block/uuid",
-                          Uuid (Datascript.Util.uuid_canonicalize uuid)))
-                 with
-                 | None -> []
-                 | Some owner ->
-                     let expected =
-                       Outliner_pipeline.db_rebuild_block_refs post_db owner ()
-                       |> List.sort_uniq compare
-                     in
-                     let actual =
-                       Ldb.ref_ents owner "block/refs"
-                       |> List.map (fun (r : entity) -> r.id)
-                       |> List.sort_uniq compare
-                     in
-                     let owner_ref =
-                       match Hashtbl.find_opt created uuid with
-                       | Some e -> e
-                       | None -> upload_lookup_uuid_ref uuid
-                     in
-                     let correction added eid =
-                       match upload_entity_ref_wire post_db created eid with
-                       | None -> None
-                       | Some value ->
-                           Some
-                             (Wire.Array
-                                [ Wire.keyword
-                                    (if added then "db/add" else "db/retract")
-                                ; owner_ref
-                                ; Wire.keyword "block/refs"
-                                ; value ])
-                     in
-                     let expected_ids =
-                       List.fold_left
-                         (fun ids id -> Db_reference.IdSet.add id ids)
-                         Db_reference.IdSet.empty expected
-                     in
-                     let actual_ids =
-                       List.fold_left
-                         (fun ids id -> Db_reference.IdSet.add id ids)
-                         Db_reference.IdSet.empty actual
-                     in
-                     List.filter_map (correction false)
-                       (Db_reference.IdSet.elements
-                          (Db_reference.IdSet.diff actual_ids expected_ids))
-                     @ List.filter_map (correction true)
-                         (Db_reference.IdSet.elements
-                            (Db_reference.IdSet.diff expected_ids actual_ids)))
+                 match owner_entity uuid with
+                 | Some owner when upload_owner_has_unresolved_large_title post_db owner ->
+                     Some uuid
+                 | _ -> None)
               owner_uuids
           in
-          if corrections = [] then (entry, post_db, true)
-          else begin
-            let tx_data' = tx_data @ corrections in
-            let final_db =
-              with_upload_scratch_conn pre_db (fun final_conn ->
-                  apply_upload_tx_for_simulation final_conn outliner_op tx_data';
-                  Conn.db final_conn)
+          match waiting_owner with
+          | Some owner_uuid ->
+              Upload_refs_wait_large_title (upload_entry_tx_id entry, owner_uuid)
+          | None ->
+            let created = upload_created_entity_refs tx_data in
+            let corrections =
+              List.concat_map
+                (fun uuid ->
+                   match owner_entity uuid with
+                   | None -> []
+                   | Some owner ->
+                       let expected =
+                         Outliner_pipeline.db_rebuild_block_refs post_db owner ()
+                         |> List.sort_uniq compare
+                       in
+                       let actual =
+                         Ldb.ref_ents owner "block/refs"
+                         |> List.map (fun (r : entity) -> r.id)
+                         |> List.sort_uniq compare
+                       in
+                       let owner_ref =
+                         match Hashtbl.find_opt created uuid with
+                         | Some e -> e
+                         | None -> upload_lookup_uuid_ref uuid
+                       in
+                       let correction added eid =
+                         match upload_entity_ref_wire post_db created eid with
+                         | None -> None
+                         | Some value ->
+                             Some
+                               (Wire.Array
+                                  [ Wire.keyword
+                                      (if added then "db/add" else "db/retract")
+                                  ; owner_ref
+                                  ; Wire.keyword "block/refs"
+                                  ; value ])
+                       in
+                       let expected_ids =
+                         List.fold_left
+                           (fun ids id -> Db_reference.IdSet.add id ids)
+                           Db_reference.IdSet.empty expected
+                       in
+                       let actual_ids =
+                         List.fold_left
+                           (fun ids id -> Db_reference.IdSet.add id ids)
+                           Db_reference.IdSet.empty actual
+                       in
+                       List.filter_map (correction false)
+                         (Db_reference.IdSet.elements
+                            (Db_reference.IdSet.diff actual_ids expected_ids))
+                       @ List.filter_map (correction true)
+                           (Db_reference.IdSet.elements
+                              (Db_reference.IdSet.diff expected_ids actual_ids)))
+                owner_uuids
             in
-            let entry' =
-              Wire.Map
-                (List.map
-                   (fun (k, v) ->
-                      if k = Wire.keyword "tx-data" then (k, Wire.Array tx_data')
-                      else (k, v))
-                   (Wire.as_map entry))
-            in
-            (entry', final_db, true)
-          end
+            if corrections = [] then Upload_refs_reconciled (entry, post_db)
+            else begin
+              let tx_data' = tx_data @ corrections in
+              let final_db =
+                with_upload_scratch_conn pre_db (fun final_conn ->
+                    apply_upload_tx_for_simulation final_conn outliner_op tx_data';
+                    Conn.db final_conn)
+              in
+              let entry' =
+                Wire.Map
+                  (List.map
+                     (fun (k, v) ->
+                        if k = Wire.keyword "tx-data" then (k, Wire.Array tx_data')
+                        else (k, v))
+                     (Wire.as_map entry))
+              in
+              Upload_refs_reconciled (entry', final_db)
+            end
         with exn ->
           reconcile_block_refs_error entry "correction" exn;
-          (entry, post_db, false))
+          Upload_refs_reconcile_failed)
 
 let upload_entry_needs_refs_reconcile (entry : Wire.t) : bool =
   let tx_data =
@@ -1197,6 +1232,7 @@ let upload_entry_needs_refs_reconcile (entry : Wire.t) : bool =
 
 type upload_entry_within_budget =
   | Upload_entry_prepared of Wire.t * db * int * bool
+  | Upload_entry_wait_large_title of string * string
   | Upload_entry_reconcile_failed
 
 (* A large logical transaction is committed by the server as independent
@@ -1226,14 +1262,16 @@ let prepare_upload_entry_within_budget ~(group_db : db) ~(server_db : db)
     |> List.filteri (fun i _ -> i < n)
     |> List.concat
   in
-  let rec attempt group_count =
+  let rec attempt allow_wait_fragment group_count =
     let source = source_prefix group_count in
     let source_entry = upload_entry_with_tx_data entry source in
-    let entry', post_db, simulated =
-      reconcile_upload_entry_block_refs server_db source_entry
-    in
-    if not simulated then Upload_entry_reconcile_failed
-    else
+    match reconcile_upload_entry_block_refs server_db source_entry with
+    | Upload_refs_reconcile_failed -> Upload_entry_reconcile_failed
+    | Upload_refs_wait_large_title (tx_id, owner_uuid) ->
+        if group_count = 1 || not allow_wait_fragment then
+          Upload_entry_wait_large_title (tx_id, owner_uuid)
+        else attempt allow_wait_fragment (max 1 (group_count / 2))
+    | Upload_refs_reconciled (entry', post_db) ->
       let final_tx_data =
         Option.value (Wire.get "tx-data" entry') ~default:(Wire.Array [])
         |> tx_items_of
@@ -1246,9 +1284,9 @@ let prepare_upload_entry_within_budget ~(group_db : db) ~(server_db : db)
           if fragment then mark_large_upload_fragment entry' else entry'
         in
         Upload_entry_prepared (entry', post_db, count, fragment)
-      else attempt (max 1 (group_count / 2))
+      else attempt true (max 1 (group_count / 2))
   in
-  attempt initial_groups
+  attempt (initial_groups < total_groups) initial_groups
 
 let cap_reconciled_upload_entries ~(group_db : db) ~(server_db : db)
     (tx_entries : Wire.t list) : Wire.t list =
@@ -1264,6 +1302,9 @@ let cap_reconciled_upload_entries ~(group_db : db) ~(server_db : db)
                ~budget entry
            with
            | Upload_entry_reconcile_failed -> List.rev entries_rev
+           | Upload_entry_wait_large_title (tx_id, owner_uuid) ->
+               upload_refs_wait_large_title := Some (tx_id, owner_uuid);
+               List.rev entries_rev
            | Upload_entry_prepared (entry', db', count, fragment) ->
                if fragment && entries_rev <> [] then List.rev entries_rev
                else if count <= budget then begin
@@ -2028,6 +2069,7 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
     (pending : Sync_client_op.pending_tx_row list) :
     Wire.t list * string list * Wire.t list =
   upload_refs_reconcile_failure := None;
+  upload_refs_wait_large_title := None;
   let missing_entity_tx_ids = ref [] in
   let srv_db =
     match server_db with
@@ -2534,6 +2576,19 @@ let upload_pending_batch ~repair repo (client : Sync_state.client) (conn : conn)
                 ; Wire.keyword "tx-id", Wire.String tx_id
                 ; Wire.keyword "stage", Wire.String stage
                 ; Wire.keyword "error", Wire.String error ])
+       | None -> ());
+      (match !upload_refs_wait_large_title with
+       | Some (tx_id, owner_uuid) ->
+           Sync_util.set_last_sync_error client
+             (Sync_util.ex_info
+                (Printf.sprintf
+                   "Waiting for a large block title to download before uploading edit %s on block %s; reconnecting retries the download"
+                   tx_id owner_uuid)
+                [ Wire.keyword "code", Wire.Keyword "db-sync/upload-waits-large-title"
+                ; Wire.keyword "repo", Wire.String repo
+                ; Wire.keyword "tx-id", Wire.String tx_id
+                ; Wire.keyword "block-uuid", Wire.String owner_uuid ]);
+           broadcast_rtc_state (Some client)
        | None -> ());
       Worker_log.info "db-sync/upload-batch-prepared"
         [ "repo", repo
