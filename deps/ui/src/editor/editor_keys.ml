@@ -1921,9 +1921,10 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   | Edit_input.Key ({ Edit_model.key = "Escape"; _ }, _), Some editing
     when not (S.is_draft editing)
          && A.initial_click_pending uuid && !S.pending_focus_actions = [] ->
-      A.flush_edit ();
-      if not editing.S.submit_on_enter then A.select_single_in ~scope:editing.S.scope uuid;
-      S.notify_edit_exit uuid
+      A.with_escape_edit_exit (fun () ->
+        A.flush_edit ();
+        if not editing.S.submit_on_enter then A.select_single_in ~scope:editing.S.scope uuid;
+        S.notify_edit_exit uuid)
   | _ ->
   let real_input = match ev with
     | Edit_input.Insert _ | Edit_input.Composition _ | Edit_input.Delete _

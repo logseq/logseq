@@ -81,6 +81,8 @@ val enter_edit :
 val focus_or_enter_edit : scope:string -> String.t -> int -> unit
 val last_edit_uuid : string option ref
 val library_context : scope:string -> unit -> bool
+val with_escape_edit_exit : (unit -> 'a) -> 'a
+val escape_edit_exit_in_progress : unit -> bool
 val exit_edit : select:bool -> unit
 val blur_commit : unit -> unit
 val flush_edit : unit -> unit
