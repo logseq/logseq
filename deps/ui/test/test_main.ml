@@ -1167,9 +1167,10 @@ let test_annotation_writes ~finish =
   let hl = { highlight with Model.hl_id = Some uuid } in
   let saved = !model_stub and worker = !Runtime.worker and send = !Runtime.app_send
   and hash = Ui_services.nav_hash () and gen = !Runtime.load_gen in
-  let writes = ref [] and switch_on = ref "" in
+  let writes = ref [] and switch_on = ref "" and deleted = ref false in
   let start endpoint =
     writes := [];
+    deleted := false;
     switch_on := endpoint;
     model_stub := origin;
     Ui_services.nav_set_hash ("#/page/" ^ uuid ^ "?graph-id=A")
@@ -1186,8 +1187,11 @@ let test_annotation_writes ~finish =
         Wire.Array [wmap ["block/title", Wire.String "blue"; "db/id", Wire.Int 42]]
     | "thread-api/entity", _ -> wmap ["logseq.property.pdf/hl-value", pdf_payload "yellow"]
     | "thread-api/apply-outliner-ops", [repo; ops; _] ->
+        if ops = Wire.Array [Outliner_ops.delete_blocks [uuid]] then deleted := true;
         writes := (repo, ops) :: !writes;
         wmap []
+    | "thread-api/get-blocks", _ when not !deleted ->
+        Wire.Array [wmap ["block", wmap ["block/uuid", Wire.Uuid uuid]]]
     | _ -> Wire.Array []));
   let settle () = Js.Promise.make (fun ~resolve ~reject:_ ->
       ignore (Js.Global.setTimeout ~f:(fun () -> let value = () in resolve value [@u]) 0)) in
@@ -1214,7 +1218,18 @@ let test_annotation_writes ~finish =
     model_stub := Update.update origin (Action.Page_loaded page);
     let* () = settle () in
     check "A delete cancelled while saving keeps the annotation visible"
-      (List.length !writes = 1 && (!model_stub).route_page = Some page);
+      (not !deleted && (!model_stub).route_page = Some page);
+    start "";
+    Pdf_assets.del_ref_block hl;
+    model_stub := Update.update origin (Action.Page_loaded page);
+    let* () = settle () in
+    check "A refresh after submission cannot keep a deleted annotation visible"
+      (!deleted && (!model_stub).page_missing);
+    start "thread-api/get-blocks";
+    Pdf_assets.del_ref_block hl;
+    let* () = settle () in
+    check "A graph switch during the page refresh preserves the new graph"
+      ((!model_stub).repo = Some "B" && (!model_stub).route_page = Some page);
     start "";
     Pdf_assets.del_ref_block hl;
     let* () = settle () in
@@ -1227,7 +1242,6 @@ let test_annotation_writes ~finish =
     Ui_services.nav_set_hash hash;
     finish ();
     Js.Promise.resolve ())
-
 
 let test_decode3 () =
   (* prop_label accepts scalar and entity-map values *)
@@ -1249,6 +1263,15 @@ let test_decode3 () =
        "k" = Some "s");
   check "prop_label miss"
     (Decode.prop_label (wmap []) "k" = None);
+  let stored color =
+    wmap ["id", Wire.String "original"; "properties",
+          wmap ["color", Wire.String color; "custom", Wire.Bool true]]
+  in
+  check "A recolor preserves string colors and unrelated annotation fields"
+    (Outliner_ops.pdf_highlight_color_ops ~uuid:"original" ~color:"blue" ~color_id:42
+       (wmap ["logseq.property.pdf/hl-value", stored "yellow"])
+     = Some [Outliner_ops.set_block_property "original" "logseq.property.pdf/hl-color" (Wire.Int 42);
+             Outliner_ops.set_block_property "original" "logseq.property.pdf/hl-value" (stored "blue")]);
   let annotation color_prop =
     wmap
       [ ("logseq.property.pdf/hl-value", pdf_payload "yellow")

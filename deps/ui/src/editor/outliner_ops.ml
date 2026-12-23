@@ -469,6 +469,23 @@ let create_class title =
 let set_block_property uuid prop v =
   op "set-block-property" [ Wire.Uuid uuid; Wire.Keyword prop; v ]
 
+let pdf_highlight_color_ops ~uuid ~color ~color_id annotation =
+  match Wire.get annotation "logseq.property.pdf/hl-value" with
+  | Some (Wire.Map fields as value) ->
+      let properties = Wire.get value "properties" in
+      let color_value =
+        match Option.bind properties (fun p -> Wire.get p "color") with
+        | Some (Wire.String _) -> Wire.String color
+        | _ -> Wire.Keyword color
+      in
+      let props = match properties with Some (Wire.Map xs) -> xs | _ -> [] in
+      let updated = Wire.Map (Decode.map_assoc "color" color_value props) in
+      let payload = Wire.Map (Decode.map_assoc "properties" updated fields) in
+      Some
+        [ set_block_property uuid "logseq.property.pdf/hl-color" (Wire.Int color_id)
+        ; set_block_property uuid "logseq.property.pdf/hl-value" payload ]
+  | _ -> None
+
 (* cljs batch-set-property! — {:entity-id? true} means v is already a
    resolved db/id and skips ref-value conversion *)
 let batch_set_property uuids prop v ~entity_id =

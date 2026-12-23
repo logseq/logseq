@@ -365,80 +365,45 @@ let ensure_ref_block (asset : Model.pdf_asset) (hl : Model.hl)
               | None -> Js.Promise.resolve ())
          | _ -> Js.Promise.resolve ())
 
-(* cljs update-hl-block! — persist the graph color and the viewer payload
-   in one transaction. hl-color is authoritative; the denormalized payload
-   color keeps older readers and the in-flight viewer model consistent. *)
 let update_hl_block (hl : Model.hl) =
   match hl.hl_id, hl.hl_color with
   | Some uuid, Some color ->
+      let source_repo = repo () in
       ignore
-        (let* id = highlight_color_id color in
+        (let* id, annotation =
+           Js.Promise.all2
+             (highlight_color_id color, entity_of (Properties_data.uuid_ref uuid))
+         in
          match id with
-         | Some cid -> (
-             let* entity = entity_of (Properties_data.uuid_ref uuid) in
-             match W.get entity "logseq.property.pdf/hl-value" with
-             | Some (W.Map fields as value) ->
-                 let stored_properties = W.get value "properties" in
-                 let color_value =
-                   match
-                     Option.bind stored_properties (fun p -> W.get p "color")
-                   with
-                   | Some (W.String _) -> W.String color
-                   | _ -> W.Keyword color
-                 in
-                 let property_fields =
-                   match stored_properties with
-                   | Some (W.Map props) -> props
-                   | _ -> []
-                 in
-                 let properties =
-                   W.Map (Decode.map_assoc "color" color_value property_fields)
-                 in
-                 let payload =
-                   W.Map (Decode.map_assoc "properties" properties fields)
-                 in
-                 Outliner_ops.apply_and_refresh
-                   [ Outliner_ops.set_block_property uuid
-                       "logseq.property.pdf/hl-color" (W.Int cid)
-                   ; Outliner_ops.set_block_property uuid
-                       "logseq.property.pdf/hl-value" payload
-                   ]
-             | _ -> Js.Promise.resolve ())
-         | None -> Js.Promise.resolve ())
+         | Some color_id when repo () = source_repo ->
+             (match Outliner_ops.pdf_highlight_color_ops ~uuid ~color ~color_id annotation with
+              | Some ops -> Outliner_ops.apply_and_refresh ops
+              | None -> Js.Promise.resolve ())
+         | _ -> Js.Promise.resolve ())
   | _ -> ()
 
-(* cljs del-ref-block! *)
 let del_ref_block (hl : Model.hl) =
   match hl.hl_id with
   | Some uuid ->
-      let hash_is_deleted_page () =
-        let hash = Ui_services.nav_hash () in
-        let hash =
-          if String.length hash > 0 && String.get hash 0 = '#' then
-            String.sub hash 1 (String.length hash - 1)
-          else hash
-        in
-        let path =
-          match String.index_opt hash '?' with
-          | Some i -> String.sub hash 0 i
-          | None -> hash
-        in
-        path = "/page/" ^ uuid
+      let source_repo = repo () in
+      let viewing_annotation () =
+        repo () = source_repo
+        && Option.exists (fun page -> page.Model.page_uuid = Some uuid)
+             (Runtime.model ()).Model.route_page
       in
-      let delete_current_page = hash_is_deleted_page () in
+      let was_visible = viewing_annotation () in
       ignore
         ((let* () =
-            Outliner_ops.apply_and_refresh
-              [ Outliner_ops.delete_blocks [ uuid ] ]
+            Outliner_ops.apply_and_refresh [ Outliner_ops.delete_blocks [ uuid ] ]
           in
-          (* A PDF annotation is page-like: deleting it while its route is
-             current removes the entity out from under the already loaded
-             page. Settle on the same explicit missing state a reload would
-             produce instead of leaving the stale page and its linked-reference
-             resource to fail behind a blank view error. *)
-          if delete_current_page && hash_is_deleted_page () then
-            Runtime.send Action.Page_load_failed;
-          Js.Promise.resolve ())
+          if not (was_visible && viewing_annotation ()) then Js.Promise.resolve ()
+          else
+            (* A refresh can supersede the operation both before and after
+               submission. Only the stored block distinguishes those cases. *)
+            let* block = Outliner_ops.fetch_block_by_uuid source_repo uuid in
+            if Option.is_none block && viewing_annotation () then
+              Runtime.send Action.Page_load_failed;
+            Js.Promise.resolve ())
          |> Js.Promise.catch (fun e ->
                 Ui_services.log_error ("pdf annotation delete failed", e);
                 Js.Promise.resolve ()))

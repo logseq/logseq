@@ -290,14 +290,16 @@ let hl_of_wire (v : Wire.t option) : Model.hl option =
 (* The graph hl-color property is authoritative. hl-value also carries a
    denormalized color for the PDF viewer payload, so annotations recolored
    before the two values were written together can disagree. *)
-let annotation_hl_of_wire (w : Wire.t) : Model.hl option =
-  let color = prop_label w "logseq.property.pdf/hl-color" in
-  match hl_of_wire (Wire.get w "logseq.property.pdf/hl-value") with
-  | Some hl -> (
+let annotation_hl w color =
+  Option.map
+    (fun (hl : Model.hl) ->
       match color with
-      | Some _ -> Some { hl with Model.hl_color = color }
-      | None -> Some hl)
-  | None -> None
+      | Some _ -> { hl with hl_color = color }
+      | None -> hl)
+    (hl_of_wire (Wire.get w "logseq.property.pdf/hl-value"))
+
+let annotation_hl_of_wire w =
+  annotation_hl w (prop_label w "logseq.property.pdf/hl-color")
 
 let tag_hidden tag =
   match Wire.get tag "logseq.property.class/hide-from-node" with
@@ -382,7 +384,7 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
         | _ -> None)
     | _ -> None
   in
-  let hl = annotation_hl_of_wire w in
+  let hl_color = prop_label w "logseq.property.pdf/hl-color" in
   { block_uuid = uuid
   ; block_db_id = db_id
   ; block_title = title
@@ -483,9 +485,9 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
   ; block_ls_type = prop_label w "logseq.property/ls-type"
   ; block_hl_type = prop_label w "logseq.property.pdf/hl-type"
   ; block_hl_page = num_prop "logseq.property.pdf/hl-page"
-  ; block_hl_color = prop_label w "logseq.property.pdf/hl-color"
+  ; block_hl_color = hl_color
   ; block_bg_color = prop_label w "logseq.property/background-color"
-  ; block_hl = hl
+  ; block_hl = annotation_hl w hl_color
   ; block_asset_ref =
       (match Wire.get w "logseq.property/asset" with
        | Some m -> Wire.map_get_int m "db/id"
