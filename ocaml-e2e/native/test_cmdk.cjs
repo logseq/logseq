@@ -418,3 +418,27 @@ test('native-split-repeat-right', () => withHost(async fixture => {
   prepare(dir);
   return { LOGSEQ_WIDTH: '900' };
 } }));
+
+test('native-journal-first-input', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const add = await waitFor('journal placeholder', 15000, async () =>
+    (await send('state')).journalsStatus === 'loaded' &&
+    (await send('tree', { visible: true })).nodes.find(n => n.parentBlockUuid));
+  await send('click', { target: { id: add.id } });
+  await send('type', { text: 'Keep this' });
+  await send('key', { key: 'Left' });
+  await send('wait');
+  const before = (await send('state')).editing;
+  assert.equal(before?.text, 'Keep this');
+  assert.equal(before.caret, 8);
+  await send('key', { key: 'k', modifiers: ['Meta'] });
+  await send('wait', { cmdkQuery: '' });
+  await send('key', { key: 'Escape' });
+  await waitFor('journal editor restored', 5000, async () => {
+    const editor = (await send('state')).editing;
+    return editor?.uuid === before.uuid && editor.caret === before.caret;
+  });
+  await send('type', { text: 'X' });
+  await send('wait');
+  assert.equal((await send('state')).editing?.text, 'Keep thiXs');
+}));

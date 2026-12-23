@@ -4532,9 +4532,10 @@ let append_outline scope owner =
       Some (source.source_blocks (), fun transform ->
         if Option.exists ((==) source) (S.block_source scope) then
           Option.iter publish (transform (source.source_blocks ())))
-  | Some {source_kind = Journal_list; _} ->
-      let find () = List.find_opt (fun page -> page.Model.page_uuid = Some owner)
-          (Runtime.model ()).Model.journals in
+  | Some {source_kind = Journal_list; _} | None ->
+      (* The main journal is built in. Only split journals register a source. *)
+      let find () = Option.bind (S.journals_in_scope scope)
+          (List.find_opt (fun page -> page.Model.page_uuid = Some owner)) in
       let update transform =
         Option.iter (fun current ->
           Option.iter (fun blocks ->
