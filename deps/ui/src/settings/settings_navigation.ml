@@ -47,7 +47,8 @@ let search_entries ~updates items =
   @ rows "editor"
       [ "dfmt", "settings.editor/custom-date-format"; "brackets", "settings.editor/show-brackets"
       ; "wide", "settings.editor/wide-mode"; "outdent", "settings.editor/preferred-outdenting"
-      ; "fullb", "settings.editor/show-full-blocks"; "pasting", "settings.editor/preferred-pasting-file"
+      ; "fullb", "settings.editor/show-full-blocks"; "task-history", "settings.editor/show-task-history"
+      ; "pasting", "settings.editor/preferred-pasting-file"
       ; "autoexp", "settings.editor/auto-expand-block-refs"
       ; "sttip", "settings.editor/enable-shortcut-tooltip"; "tooltips", "settings.editor/enable-tooltip"
       ; "puball", "settings.editor/enable-all-pages-public" ]
