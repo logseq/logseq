@@ -1599,23 +1599,37 @@ let is_other_block_editor uuid target =
       | None -> false)
   | _ -> false
 
+(* Recognize typed prefixes before autopairing. The first dollar already
+   inserted its closer, so the second keystroke consumes the empty pair. *)
+let block_prefix uuid (model : Edit_model.t) inserted =
+  let lo, hi = A.sel_span_of model in
+  let number = "1. " in
+  let size = String.length number in
+  let display kind stop =
+    match S.find uuid with
+    | Some { Model.block_display_type = None; _ } ->
+        Some (stop, "", kind)
+    | _ -> None in
+  if Edit_model.composing model then None
+  else match inserted with
+    | "> " when lo = 0 && hi = 0 -> display `Quote 0
+    | " " when lo = 1 && hi = 1 && model.source.[0] = '>' -> display `Quote 1
+    | "$$" when lo = 0 && hi = 0 -> display `Math 0
+    | "$" when lo = 1 && hi = 1 && String.starts_with ~prefix:"$$" model.source ->
+        display `Math 2
+    | _ when lo < size && String.length inserted >= size - lo
+             && not (String.starts_with ~prefix:number model.source)
+             && String.sub model.source 0 lo ^ String.sub inserted 0 (size - lo) = number ->
+        (match S.find uuid with
+         | Some block when not (A.ordered_block block || Outliner_ops.is_source_block block) ->
+             let consumed = size - lo in
+             Some (hi, String.sub inserted consumed (String.length inserted - consumed), `Number)
+         | _ -> None)
+    | _ -> None
+
 (* Keep editing the mounted buffer during an optimistic splice. Only
    structural operations that join the same commit queue can bypass its
    ordered replay path. *)
-let number_prefix = "1. "
-
-let starts_numbered_list uuid (model : Edit_model.t) inserted =
-  let lo, _ = A.sel_span_of model in
-  let size = String.length number_prefix in
-  lo < size && String.length inserted >= size - lo
-  && not (String.starts_with ~prefix:number_prefix model.source)
-  && String.sub model.source 0 lo ^ String.sub inserted 0 (size - lo) = number_prefix
-  && match S.editing (), S.find uuid with
-     | Some editing, Some block ->
-         not (S.is_draft editing || Edit_model.composing model
-              || A.ordered_block block || Outliner_ops.is_source_block block)
-     | _ -> false
-
 let local_input_during_split uuid ev =
   match S.editing () with
   | Some e when e.S.uuid = uuid ->
@@ -1623,8 +1637,7 @@ let local_input_during_split uuid ev =
       let lo, hi = A.sel_span_of m in
       let len = String.length m.Edit_model.source in
       (match ev with
-       | Edit_input.Insert text -> not (starts_numbered_list uuid m text)
-       | Edit_input.Delete _ | Edit_input.Composition _
+       | Edit_input.Insert _ | Edit_input.Delete _ | Edit_input.Composition _
        | Edit_input.Pointer _ | Edit_input.Dblclick _ -> true
        | Edit_input.Key (k, _) ->
            (match k.Edit_model.key with
@@ -1980,11 +1993,15 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   Option.iter
     (fun frame -> Edit_view.notify_caret_input uuid (Signal.value frame) ev)
     caret_frame;
-  let local = S.structure_pending () && A.optimistic_split_input_ready ()
+  let before = S.editing () in
+  let prefix = match ev, before with
+    | Edit_input.Insert text, Some e when e.S.uuid = uuid && not (S.is_draft e) ->
+        block_prefix uuid e.S.model text
+    | _ -> None in
+  let local = S.structure_pending () && Option.is_none prefix && A.optimistic_split_input_ready ()
               && !S.pending_edit_real = 0
               && local_input_during_split uuid ev in
   let context = Runtime.repo (), Runtime.route () in
-  let before = S.editing () in
   let enqueue ~real f =
     let queued_at = Ui_services.time_now () in
     let kind = match ev with
@@ -2031,8 +2048,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     if local then false else
     match ev with
     | Edit_input.Focus | Edit_input.Blur -> false
-    | Edit_input.Insert text when Option.fold ~none:false
-        ~some:(fun e -> starts_numbered_list uuid e.S.model text) before -> true
+    | Edit_input.Insert _ when Option.is_some prefix -> true
     | (Edit_input.Insert _ | Edit_input.Composition _
       | Edit_input.Pointer _ | Edit_input.Dblclick _) as ev' -> (
         match S.editing () with
@@ -2154,7 +2170,10 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
               Edit_input.handle ~route ~conduit m0 ev
             else insert_autopair (Edit_model.composition_cancel m0)
               (if text = {js|【|js} then "[" else "(")
-        | Edit_input.Insert text -> insert_autopair m0 text
+        | Edit_input.Insert text ->
+            (match prefix with
+             | Some (stop, replacement, _) -> Edit_model.splice m0 0 stop replacement
+             | None -> insert_autopair m0 text)
         | Edit_input.Blur when S.is_draft e && Edit_model.composing m0 -> m0
         | Edit_input.Delete Edit_input.Del_backward ->
             let paired = delete_pair m0 in
@@ -2170,16 +2189,6 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
             let insert_end = fst (A.sel_span_of m0) + String.length text in
             Edit_model.normalize_fullwidth_ref ~insert_end m'
         | _ -> m' in
-      let numbered = match ev with
-        | Edit_input.Insert text -> starts_numbered_list uuid m0 text
-        | _ -> false in
-      let m' =
-        if not numbered then m'
-        else
-          let width = String.length number_prefix in
-          let source = String.sub m'.source width (String.length m'.source - width) in
-          let caret = max 0 (m'.caret - width) in
-          Edit_model.select ~anchor:caret ~focus:caret (Edit_model.set_source m' source) in
       (match !vertical_outcome, vertical_retry, !pending_vertical with
        | Vertical_noop, true, Some p when p.vr_active ->
            p.vr_phase <- Vnoop
@@ -2216,13 +2225,11 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
          model — republishing m' here would push the stale buffer back
          over the committed merge *)
       A.update_model uuid (fun m_cur -> if m_cur == e.S.model then m' else m_cur);
-      if numbered then begin
-        Option.iter Outliner_ops.release_save (Outliner_ops.take_pending_save_for uuid);
-        A.with_focus_after ~restore:(Some e) uuid m'.caret
-          (Outliner_ops.apply_parsed_and_refresh
-             ~rest:[Outliner_ops.set_block_property uuid "logseq.property/order-list-type" (Wire.String "number")]
-             [uuid, m'.source])
-      end;
+      Option.iter (fun (_, _, kind) ->
+        (* Queue focus first so subsequent input uses the new block type. *)
+        enqueue ~real:true (fun live -> A.request_focus live.S.uuid live.S.model.caret);
+        A.run_structure ~restore:(Some e)
+          (Outliner_ops.apply_block_prefix uuid kind m'.source) (fun () -> ())) prefix;
       (match ev, S.editing () with
        | Edit_input.Key
            ({ Edit_model.key = "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
@@ -2253,7 +2260,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
            start_vertical uuid e.S.scope e.S.epoch ev m0.Edit_model.caret
        | _ -> ());
       if m'.Edit_model.source <> m0.source then begin
-        if not (numbered || S.is_draft e) then Outliner_ops.schedule_save uuid m'.Edit_model.source;
+        if Option.is_none prefix && not (S.is_draft e) then Outliner_ops.schedule_save uuid m'.Edit_model.source;
         Popups_state.on_model_input ~before:m0 ~deleted:
           (match ev with
            | Edit_input.Delete _

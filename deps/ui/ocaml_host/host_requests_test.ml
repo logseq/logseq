@@ -6494,7 +6494,7 @@ let () = with_test_entry (fun () ->
   Render_inline.prime_ref_metas [page, "33333333-3333-4333-8333-333333333333"];
   let tagged uuid title =
     let block = Model.empty_block ~uuid ~title ~is_page:false in
-    {block with block_tags=["Bug"]; block_tag_uuids=["bug"]; block_tag_idents=[""];
+    {block with block_tags=["Bug"]; block_tag_uuids=["bug"]; block_chip_idents=[""];
       block_tag_db_ids=[77]} in
   let long = String.concat " " (List.init 10 (fun _ -> "Navigating left in a pasted link")) in
   let app = Lui_app.create_with_extensions backend registry model (fun model _ -> model)

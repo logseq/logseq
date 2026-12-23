@@ -689,9 +689,10 @@ let fetch_block_zoom ~current ~source_repo uuid =
         ; page_built_in = false
         ; page_add_object = false
         ; page_tags = b.block_tags
-        ; page_tag_idents = b.block_tag_idents
+        ; page_tag_idents = b.block_chip_idents
         ; page_tag_uuids = b.block_tag_uuids
         ; page_tag_db_ids = b.block_tag_db_ids
+        ; page_hidden_tag_ids = []
         ; page_tag_icons = b.block_tag_icons
         ; page_blocks
         ; page_outline_pending = false

@@ -656,18 +656,6 @@ let rec collect_tag_ids acc (b : Model.block) =
   List.fold_left collect_tag_ids (List.rev_append b.Model.block_tag_ids acc)
     b.block_children
 
-(* cljs block.cljs also hides a tag on a node when its entity carries
-   :logseq.property.class/hide-from-node (Quote-block, Code-block,
-   Math-block, ...). The worker's own hidden? flag is the primary signal —
-   the property is the fallback. *)
-let tag_hidden blk =
-  Option.bind (Wire.get blk "block/hidden?") Wire.as_bool = Some true
-  || Option.bind (Wire.get blk "hidden?") Wire.as_bool = Some true
-  ||
-  match Wire.get blk "logseq.property.class/hide-from-node" with
-  | Some (Wire.Bool hidden) -> hidden
-  | _ -> false
-
 (* (db-id, (title, ident, hidden, uuid, icon)) per tag entity *)
 let tag_metadata blk =
   match Wire.map_get_int blk "db/id", Wire.map_get_string blk "block/title" with
@@ -675,7 +663,7 @@ let tag_metadata blk =
       let ident = match Wire.get blk "db/ident" with
         | Some (Wire.Keyword ident | Wire.String ident) -> ident
         | _ -> "" in
-      Some (id, (title, ident, tag_hidden blk,
+      Some (id, (title, ident, Decode.tag_hidden blk,
         Option.value (Wire.map_get_uuid blk "block/uuid") ~default:"", Node_icon.own blk))
   | _ -> None
 
@@ -757,6 +745,8 @@ let resolve_block_tags_for ?(load_titles = tag_titles) repo (blocks : Model.bloc
                  node icon and structural checks even though
                  they never render as chips *)
               block_tag_idents = idents
+            ; block_chip_idents =
+                List.map (fun (_, (_, ident, _, _, _)) -> ident) visible
             ; block_tag_db_ids =
                 List.map (fun (i, _) -> i) visible
             ; block_tag_icons =
@@ -856,6 +846,9 @@ let resolve_page_tags repo (page : Model.page) : Model.page Js.Promise.t =
         List.map (fun (_, (_, _, _, u, _)) -> u) kept
     ; page_tag_db_ids =
         List.map (fun (i, _) -> i) kept
+    ; page_hidden_tag_ids =
+        List.filter_map (fun (id, (_, _, hidden, _, _)) ->
+          if hidden then Some id else None) kept
     ; page_tag_icons =
         titles |> List.sort (fun (a, _) (b, _) -> Int.compare a b)
         |> List.filter_map (fun (_, (_, _, _, _, icon)) -> icon)
@@ -2283,6 +2276,23 @@ let apply_parsed_and_refresh ?opts ?(retract_attributes = true) ~rest pairs =
   in
   let* resp = apply_result_for ~current context ?opts (Array.to_list a @ rest) in
   if current () then refresh_via_delta ?owner resp else Js.Promise.resolve ()
+
+let apply_block_prefix uuid kind title =
+  Option.iter release_save (take_pending_save_for uuid);
+  let property key value =
+    apply_parsed_and_refresh
+      ~rest:[set_block_property uuid key value] [uuid, title] in
+  match kind with
+  | `Number -> property "logseq.property/order-list-type" (Wire.String "number")
+  | `Quote -> property "logseq.property.node/display-type" (Wire.Keyword "quote")
+  | `Math ->
+      invalidate_autosave uuid;
+      let block = Wire.Map
+          [ str "block/uuid" (Wire.Uuid uuid)
+          ; str "block/title" (Wire.String title)
+          ; str "block/refs" (Wire.List [])
+          ; str "logseq.property.node/display-type" (Wire.Keyword "math") ] in
+      apply_and_refresh [op "save-block" [block; Wire.Map []]]
 
 let apply_and_refresh_result ?opts ops =
   let context = Runtime.model () in

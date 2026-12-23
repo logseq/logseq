@@ -1379,6 +1379,7 @@ let publish_navigation_page st (page : Model.page) =
         || old.page_is_tag<>page.page_is_tag || old.page_is_property<>page.page_is_property
         || old.page_tags<>page.page_tags || old.page_tag_idents<>page.page_tag_idents
         || old.page_tag_uuids<>page.page_tag_uuids || old.page_tag_db_ids<>page.page_tag_db_ids
+        || old.page_hidden_tag_ids<>page.page_hidden_tag_ids
         || old.page_tag_icons<>page.page_tag_icons) in
   let publish state =
     let pages=Runtime.signal_get state in
@@ -1390,6 +1391,7 @@ let publish_navigation_page st (page : Model.page) =
             page_is_tag=page.page_is_tag;page_is_property=page.page_is_property;
             page_tags=page.page_tags;page_tag_idents=page.page_tag_idents;
             page_tag_uuids=page.page_tag_uuids;page_tag_db_ids=page.page_tag_db_ids;
+            page_hidden_tag_ids=page.page_hidden_tag_ids;
             page_tag_icons=page.page_tag_icons}) pages) in
   publish st.favorites;
   publish st.recents

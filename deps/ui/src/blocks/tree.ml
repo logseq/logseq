@@ -455,15 +455,6 @@ let private_tag_ident (ident : string) : bool =
       "logseq.class/Asset"; "logseq.class/Journal";
       "logseq.class/Whiteboard"; "logseq.class/Pdf-annotation" ]
 
-(* cljs tags-cp hides internal classes plus built-ins marked
-   :logseq.property.class/hide-from-node. *)
-let hidden_tag_ident (ident : string) : bool =
-  Outliner_ops.internal_tag_ident ident
-  || List.mem ident
-       [ "logseq.class/Comments"; "logseq.class/Comment"
-       ; "logseq.class/Code-block"; "logseq.class/Quote-block"
-       ; "logseq.class/Math-block"; "logseq.class/Pdf-annotation" ]
-
 (* cljs block-control-icon-size: heading chrome sizes differ, collapsed
    bullets shrink *)
 let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
@@ -1174,7 +1165,7 @@ let tags_el uuid (b : Model.block) : t =
     try List.map2
           (fun (tag, (tuuid, ident)) dbid -> (tag, tuuid, ident, dbid))
           (List.combine b.block_tags
-             (List.combine b.block_tag_uuids b.block_tag_idents))
+             (List.combine b.block_tag_uuids b.block_chip_idents))
           b.block_tag_db_ids
     with Invalid_argument _ ->
         List.map (fun t -> (t, "", "", 0)) b.block_tags
@@ -1193,7 +1184,7 @@ let tags_el uuid (b : Model.block) : t =
           || (I18n.contains b.block_title ("#" ^ tag)
               && not (I18n.contains b.block_title ("[#" ^ tag ^ "]")))
         in
-        if inline || hidden_tag_ident ident then None
+        if inline || Outliner_ops.internal_tag_ident ident then None
         else Some (tag, tuuid, ident, dbid))
       quads
   in
