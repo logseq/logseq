@@ -986,7 +986,7 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
               Js.Promise.resolve ())
             |> Js.Promise.catch (fun _ ->
               if current () then
-                Ui_services.nav_replace_hash
+                Ui_services.nav_cancel_navigation
                   (Runtime.nav_hash ("#/file/" ^ Ui_services.uri_encode_component path));
               Js.Promise.resolve ()))
       | _ -> proceed ()

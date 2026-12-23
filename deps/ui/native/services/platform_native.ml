@@ -910,6 +910,11 @@ let install_ui_services ~paints_caret ~assert_owner ~request_flush ~dom ~timers 
         { hash = location_hash
         ; set_hash = set_location_hash
         ; replace_hash = replace_url_fragment
+        ; cancel_navigation = (fun hash ->
+            match !fwd_stack, !back_stack with
+            | next :: _, _ when next = hash -> history_forward ()
+            | _, prev :: _ when prev = hash -> history_back ()
+            | _ -> set_location_hash hash)
         ; pop_hash
         ; back = history_back
         ; forward = history_forward
