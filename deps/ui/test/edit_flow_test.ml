@@ -1904,7 +1904,9 @@ let test_draft_selection_restoration (h : host) =
   stage_page h
     [ Test_check.block "b1" "first"; Test_check.block "b2" "second"
     ; Test_check.block ~children:[ Test_check.block "child" "child" ] "parent" "parent"
-    ; Test_check.block ~children:[ Test_check.block "child2" "child2" ] "parent2" "parent2" ];
+    ; Test_check.block ~children:[ Test_check.block "child2" "child2" ] "parent2" "parent2"
+    ; Test_check.block "z" "first"; Test_check.block "a" "second"
+    ; Test_check.block "m" "third"; Test_check.block "last" "last" ];
   install_worker ~repo:h.repo h;
   let make_owner () = object
     method asset_target = "comments-area"
@@ -1913,24 +1915,15 @@ let test_draft_selection_restoration (h : host) =
     method dismiss = ()
     method submit _ = ()
   end in
-  let select uuids =
+  let select ?(scope = "main") uuids =
     S.set (fun st ->
       { st with
         S.editing = None
       ; selected = S.String_set.of_list uuids
-      ; selection_scope = "main"
+      ; selection_scope = scope
       ; selected_footer = None
       ; anchor = List.nth_opt uuids 0
       ; action_bar = true
-      })
-  in
-  let clear_selection () =
-    S.set (fun st ->
-      { st with
-        S.selected = S.String_set.empty
-      ; selected_footer = None
-      ; anchor = None
-      ; action_bar = false
       })
   in
   let rec wait_for_draft uuid n : unit Js.Promise.t =
@@ -1943,11 +1936,10 @@ let test_draft_selection_restoration (h : host) =
         let* () = h.wait_ms 1 in
         wait_for_draft uuid (n - 1)
   in
-  let activate uuid =
+  let activate ?(scope = "main") uuid =
     let owner = make_owner () in
-    A.enter_draft ~uuid ~scope:"main" ~buffer:"draft" ~owner;
-    let* () = wait_for_draft uuid 50 in
-    Js.Promise.resolve owner
+    A.enter_draft ~uuid ~scope ~buffer:"draft" ~owner;
+    wait_for_draft uuid 50
   in
   let dismiss_active () =
     match S.editing () with
@@ -1959,7 +1951,7 @@ let test_draft_selection_restoration (h : host) =
   in
 
   select [ "b1"; "b2" ];
-  let* _owner = activate "comment-restore-basic" in
+  let* () = activate "comment-restore-basic" in
   check "comment draft activation temporarily replaces block selection"
     (not (S.selection_active ()));
   dismiss_active ();
@@ -1969,9 +1961,8 @@ let test_draft_selection_restoration (h : host) =
      && (S.selection_state ()).S.anchor = Some "b1"
      && (S.selection_state ()).S.action_bar);
 
-  clear_selection ();
   select [ "b1" ];
-  let* _owner = activate "comment-restore-superseded-selection" in
+  let* () = activate "comment-restore-superseded-selection" in
   S.set (fun st ->
     { st with
       S.selected = S.String_set.singleton "b2"
@@ -1983,9 +1974,8 @@ let test_draft_selection_restoration (h : host) =
   check "a replacement block selection supersedes comment draft restoration"
     (selected_is [ "b2" ] && (S.selection_state ()).S.anchor = Some "b2");
 
-  clear_selection ();
   select [ "b1" ];
-  let* _owner = activate "comment-restore-superseded-editing" in
+  let* () = activate "comment-restore-superseded-editing" in
   dismiss_active ();
   S.set (fun st ->
     { st with
@@ -1998,9 +1988,8 @@ let test_draft_selection_restoration (h : host) =
      && not (S.selection_active ()));
 
   reset_editor ();
-  clear_selection ();
   select [ "b1" ];
-  let* _owner = activate "comment-restore-superseded-structure" in
+  let* () = activate "comment-restore-superseded-structure" in
   dismiss_active ();
   hold_structure_input ();
   let* () = h.wait_ms 25 in
@@ -2008,9 +1997,8 @@ let test_draft_selection_restoration (h : host) =
     (not (S.selection_active ()));
   release_structure_input ();
 
-  clear_selection ();
   select [ "child" ];
-  let* _owner = activate "comment-restore-collapsed-child" in
+  let* () = activate "comment-restore-collapsed-child" in
   A.exit_edit ~select:false;
   check "collapse control input dismissed the comment draft" (S.editing () = None);
   A.toggle_collapse ~scope:"main" "parent";
@@ -2020,21 +2008,76 @@ let test_draft_selection_restoration (h : host) =
     (not (S.selection_active ()));
   S.set_collapsed ~scope:"main" "parent" false;
 
-  clear_selection ();
-  select [ "child2"; "b1" ];
-  let* _owner = activate "comment-restore-partially-hidden-selection" in
+  select [ "child2"; "z"; "a"; "m" ];
+  let* () = activate "comment-restore-partially-hidden-selection" in
   A.exit_edit ~select:false;
   check "partial collapse control input dismissed the comment draft" (S.editing () = None);
   A.toggle_collapse ~scope:"main" "parent2";
   let* () = h.wait_ms 25 in
   let* () = settle h 40 in
   check "restoring a collapsed selection keeps only visible blocks and repairs the anchor"
-    (selected_is [ "b1" ] && (S.selection_state ()).S.anchor = Some "b1");
+    (A.selected_uuids () = ["z"; "a"; "m"] && S.anchor () = Some "z");
+  A.extend_selection false;
+  check "extending the restored range keeps its visible blocks in document order"
+    (A.selected_uuids () = ["z"; "a"; "m"; "last"]);
   S.set_collapsed ~scope:"main" "parent2" false;
 
-  clear_selection ();
+  select ["a"];
+  S.set (fun st -> {st with S.anchor = Some "z"});
+  let* () = activate "comment-toggled-anchor" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a toggled-off visible row remains the range anchor"
+    (selected_is ["a"] && S.anchor () = Some "z");
+
+  select ["last"];
+  A.extend_selection false;
+  check "the last block extends to the footer" ((S.selection_state ()).selected_footer = Some "p");
+  let* () = activate "comment-footer" in
+  check "draft activation suspends the footer too" (not (S.selection_active ()));
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "dismissal restores the whole block and footer range"
+    (selected_is ["last"] && (S.selection_state ()).selected_footer = Some "p"
+     && S.anchor () = Some "last");
+
+  select ["p"; "b1"];
+  let* () = activate "comment-page-title" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a page title can anchor the restored selection"
+    (selected_is ["p"; "b1"] && S.anchor () = Some "p");
+
+  select ["z"; "last"];
+  let* () = activate "comment-removed-row" in
+  stage_page h [Test_check.block "last" "last"];
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a removed row cannot receive the restored selection"
+    (selected_is ["last"] && S.anchor () = Some "last");
+
+  let scope = "sidebar-restore" in
+  let child = Test_check.block "child" "sidebar" in
+  let unregister = S.register_block_source ~scope ~kind:S.Outliner (fun () -> [child]) in
+  let open_sidebar_draft () =
+    select ~scope ["child"];
+    activate ~scope "sidebar-comment"
+  in
+  let* () = open_sidebar_draft () in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a live sidebar can receive its own selection"
+    (S.selection_scope () = scope && selected_is ["child"]);
+  let* () = open_sidebar_draft () in
+  dismiss_active ();
+  unregister ();
+  A.clear_selection ~scope:"main" ();
+  let* () = h.wait_ms 25 in
+  check "closing the sidebar retires the draft selection"
+    (S.selection_scope () = "main" && not (S.selection_active ()));
+
   select [ "b1" ];
-  let* _owner = activate "comment-restore-navigated" in
+  let* () = activate "comment-restore-navigated" in
   Runtime.send (Action.Navigate_to Model.All_graphs);
   dismiss_active ();
   let* () = h.wait_ms 25 in
@@ -2042,7 +2085,7 @@ let test_draft_selection_restoration (h : host) =
     (not (S.selection_active ()));
   stage_page h [ Test_check.block "b1" "first"; Test_check.block "b2" "second" ];
   reset_editor ();
-  clear_selection ();
+  A.clear_selection ();
   Js.Promise.resolve ()
 
 let test_backspace_crosses_journal_boundary (h : host) =
