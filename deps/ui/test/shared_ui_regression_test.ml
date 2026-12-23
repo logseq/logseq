@@ -8954,6 +8954,49 @@ let dialogs () =
      && restored.Editor_state.selected_footer = None
      && restored.Editor_state.anchor = Some "selection-gamma"
      && restored.Editor_state.action_bar);
+  (* Browser Back can close the layer and navigate away in one gesture:
+     the logical selection captured on the origin page must not be
+     restored onto the new route, where normal-mode selection shortcuts
+     would mutate off-screen blocks. *)
+  Editor_state.set (fun st ->
+      { st with
+        Editor_state.editing = None
+      ; selected = selected_blocks
+      ; selection_scope = "main"
+      ; selected_footer = None
+      ; anchor = Some "selection-gamma"
+      ; action_bar = true
+      });
+  let previous_read_model = !Runtime.read_model in
+  Fun.protect
+    ~finally:(fun () -> Runtime.read_model := previous_read_model)
+    (fun () ->
+      Dialogs_state.open_ "layer-selection-navigated";
+      (* Quick add displaces that selection, then navigating away clears
+         it before the close gesture reaches the layer. *)
+      Editor_state.set (fun st ->
+          { st with
+            Editor_state.editing = None
+          ; selected = Editor_state.String_set.empty
+          ; selection_scope = "quick-add"
+          ; selected_footer = None
+          ; anchor = None
+          ; action_bar = false
+          });
+      Runtime.read_model :=
+        (fun () -> { Model.initial with Model.route = Model.All_graphs });
+      Stub_dom.set_field window "setTimeout" (fun callback _ms ->
+          Queue.add callback timers; Queue.length timers);
+      Fun.protect
+        ~finally:(fun () -> Stub_dom.set_field window "setTimeout" previous_timeout)
+        (fun () ->
+          Dialogs_state.close_named "layer-selection-navigated";
+          while not (Queue.is_empty timers) do Queue.take timers () done);
+      let after_navigation = Editor_state.selection_state () in
+      check "closing a dialog after navigating away does not restore the prior selection"
+        (Editor_state.String_set.is_empty after_navigation.Editor_state.selected
+         && after_navigation.Editor_state.selection_scope = "quick-add"
+         && after_navigation.Editor_state.anchor = None));
   Editor_state.set (fun _ -> previous_editor);
   (match previous_exited with
    | Some exited -> Editor_state.note_exited_editing exited

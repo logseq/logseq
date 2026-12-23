@@ -113,7 +113,15 @@ type focus_return =
   { return_element : Ui_services.el option
   ; return_editing : Editor_state.editing option
   ; return_selection : Editor_state.selection_snapshot option
+  ; return_context : string * Model.route
   }
+
+(* Logical restoration is only valid on the surface that owned it. Browser
+   Back can close a layer and navigate away in one gesture; restoring the
+   captured editing session or block selection after that navigation would
+   mutate off-screen blocks through normal-mode selection shortcuts. *)
+let return_context_current (repo, route) =
+  Runtime.repo () = repo && Runtime.route () = route
 
 (* Host focus handles are captured before mounting a layer. Each nested
    close returns to its own trigger; a newer layer invalidates the return.
@@ -165,6 +173,7 @@ let set ?(dismiss = true) f =
          { return_element = Ui_services.dom_active_element ()
          ; return_editing = editing
          ; return_selection = selection
+         ; return_context = (Runtime.repo (), Runtime.route ())
          })
         :: List.remove_assoc layer !focus_returns) opened;
   let closed = List.filter (fun layer -> not (List.mem layer next.order)) before.order in
@@ -203,11 +212,12 @@ let set ?(dismiss = true) f =
   in
   let editing_to_restore =
     match return_to with
-    | Some { return_editing = Some editing; _ } when not element_takes_return ->
-        Some editing
+    | Some { return_editing = Some editing; return_context; _ }
+      when not element_takes_return ->
+        Some (editing, return_context)
     | _ -> None
   in
-  let schedule_editing_restore editing =
+  let schedule_editing_restore (editing, return_context) =
     Ui_services.timers_later ~ms:0 (fun () ->
         let superseded =
           match Editor_state.editing () with
@@ -216,6 +226,7 @@ let set ?(dismiss = true) f =
           | None -> false
         in
         if (value ()).order = next.order && not superseded
+           && return_context_current return_context
         then !editing_restore_hook editing)
   in
   let after_overlay_exit () =
@@ -232,7 +243,7 @@ let set ?(dismiss = true) f =
            then el.Ui_services.focus ())
    | _ -> ());
   (match return_to with
-   | Some { return_editing = None; return_selection = Some selection; _ } ->
+   | Some { return_editing = None; return_selection = Some selection; return_context; _ } ->
        Ui_services.timers_later ~ms:0 (fun () ->
            (* A still-visible selection in the snapshot's owner was never
               displaced by the layer (or has already been superseded). An
@@ -243,6 +254,7 @@ let set ?(dismiss = true) f =
              && Editor_state.selection_scope () = selection.Editor_state.snapshot_scope
            in
            if (value ()).order = next.order && not superseded
+              && return_context_current return_context
            then !selection_restore_hook selection)
    | _ -> ());
   if dismiss && before.prompt != next.prompt then

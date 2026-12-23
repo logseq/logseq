@@ -74,6 +74,7 @@ type focus_return = {
   return_element : Ui_services.el option;
   return_editing : Editor_state.editing option;
   return_selection : Editor_state.selection_snapshot option;
+  return_context : string * Model.route;
 }
 val initial : t
 val st : t Signal.state option ref
