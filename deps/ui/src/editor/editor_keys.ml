@@ -1947,7 +1947,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     let context = Runtime.repo (), Runtime.route () in
     let before = S.editing () in
     S.pending_focus_actions :=
-      (fun () ->
+      S.make_focus_action S.Focus_action_input (fun () ->
         (match S.editing () with
          | Some current when context = (Runtime.repo (), Runtime.route ())
                              && S.replay_current before (Some current) ->
@@ -1967,7 +1967,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
    | Edit_input.Blur when A.initial_click_pending uuid && !S.pending_focus_actions <> [] ->
        let before = S.editing () in
        S.pending_focus_actions :=
-         (fun () ->
+         S.make_focus_action S.Focus_action_control (fun () ->
            (match S.editing () with
             | Some current when S.replay_current before (Some current) ->
                 A.update_model current.S.uuid Edit_model.composition_cancel
@@ -2507,11 +2507,16 @@ let racing_edit_uuid () =
     Option.is_some !S.pending_focus
     || Option.is_some !S.structure_owner
     || not (Queue.is_empty S.pending_edit_actions)
+    || List.exists
+         (fun action -> action.S.focus_action_kind = S.Focus_action_entry)
+         !S.pending_focus_actions
   in
-  let entry_in_flight = not !last_block_click_seen || entry_markers in
+  let press_pending = not !last_block_click_seen in
+  let entry_in_flight = press_pending || entry_markers in
   if !last_block_click_seen && not entry_markers then
     last_block_race_closed := true;
-  if u <> "" && not !last_block_race_closed && gap_open && entry_in_flight
+  if u <> "" && not !last_block_race_closed
+     && (press_pending || gap_open) && entry_in_flight
      && Ui_services.time_now () -. t < 5000.0
   then Some u
   else None
@@ -2553,11 +2558,14 @@ let queue_racing_key ev uuid =
                 A later mousedown supersedes the race; without that identity
                 check every refresh of the five-second window kept dead
                 actions alive indefinitely. *)
-             S.pending_focus_actions := action :: !S.pending_focus_actions;
+             S.enqueue_focus_action_first
+               (S.make_focus_action S.Focus_action_racing_key action);
              S.Focus_replay_waiting
          | _ -> S.Focus_replay_consumed)
   in
-  S.pending_focus_actions := action :: !S.pending_focus_actions
+  S.pending_focus_actions :=
+    S.make_focus_action S.Focus_action_racing_key action
+    :: !S.pending_focus_actions
 
 let pending_drag_move : Ui_services.ev option ref = ref None
 

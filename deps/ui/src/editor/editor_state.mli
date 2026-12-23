@@ -127,7 +127,21 @@ type focus_replay_result =
   | Focus_replay_consumed
   | Focus_replay_waiting
 
-val pending_focus_actions : (unit -> focus_replay_result) list ref
+type focus_action_kind =
+  | Focus_action_entry
+  | Focus_action_input
+  | Focus_action_control
+  | Focus_action_racing_key
+
+type focus_action = {
+  focus_action_run : unit -> focus_replay_result;
+  focus_action_kind : focus_action_kind;
+}
+val make_focus_action :
+  focus_action_kind -> (unit -> focus_replay_result) -> focus_action
+val pending_focus_actions : focus_action list ref
+val enqueue_focus_action_first : focus_action -> unit
+val enqueue_focus_entry_before_racing : focus_action -> unit
 type structure_phase = Structure_committing | Structure_finishing
 type structure_operation = {
   structure_token : unit ref;
