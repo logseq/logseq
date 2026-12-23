@@ -2396,6 +2396,168 @@ let page_id_of_block_content db content =
      | None -> None)
   | None -> None
 
+(* Regression coverage for the legacy importer's pages/contents.* special
+   case: a dotted ordinary page must not be reinterpreted as the built-in
+   Contents page when a Markdown archive is imported. *)
+let test_markdown_export_import_contents_prefix_collision () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let contents_uuid = "eeeeeeee-0000-4000-8000-000000000101" in
+  let planning_uuid = "eeeeeeee-0000-4000-8000-000000000102" in
+  let contents_block_uuid = "eeeeeeee-0000-4000-8000-000000000103" in
+  let planning_block_uuid = "eeeeeeee-0000-4000-8000-000000000104" in
+  let page uuid title name extra =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/name", Str name
+    ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+    @ extra
+  in
+  let block uuid page_uuid content =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str content
+    ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/order", Str "a0"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  transact_maps source_conn
+    [ page contents_uuid "Contents" "contents"
+        [ "logseq.property/built-in?", Bool true ]
+    ; page planning_uuid "contents.planning" "contents.planning" []
+    ; block contents_block_uuid contents_uuid "contents home block"
+    ; block planning_block_uuid planning_uuid "planning ordinary block" ];
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  check "contents-prefix export keeps Contents readable"
+    (List.exists
+       (fun (path, _) -> path = "pages/Contents.md")
+       exported_files);
+  check "contents-prefix export escapes the ordinary page dot"
+    (List.exists
+       (fun (path, _) -> path = "pages/contents%2Eplanning.md")
+       exported_files);
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "contents-prefix roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let contents_page = Ldb.get_page target_db (String "contents") in
+  let planning_page = Ldb.get_page target_db (String "contents.planning") in
+  check "contents-prefix roundtrip keeps Contents" (contents_page <> None);
+  check "contents-prefix roundtrip keeps contents.planning"
+    (planning_page <> None);
+  check "contents home block belongs to Contents"
+    (match contents_page, page_id_of_block_content target_db "contents home block" with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false);
+  check "planning block belongs to contents.planning"
+    (match planning_page, page_id_of_block_content target_db "planning ordinary block" with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false)
+
+(* Structural filename characters are escaped in ordinary-page archive stems
+   so they survive the legacy importer's dot/percent decoding as title text. *)
+let test_markdown_export_import_encoded_page_filenames () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let page uuid title name =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/name", Str name
+    ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let block uuid page_uuid content =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str content
+    ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/order", Str "a0"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let dotted_uuid = "eeeeeeee-0000-4000-8000-000000000201" in
+  let percent_uuid = "eeeeeeee-0000-4000-8000-000000000202" in
+  let backslash_uuid = "eeeeeeee-0000-4000-8000-000000000203" in
+  let slash_uuid = "eeeeeeee-0000-4000-8000-000000000204" in
+  transact_maps source_conn
+    [ page dotted_uuid "alpha.beta" "alpha.beta"
+    ; page percent_uuid "100% sure" "100% sure"
+    ; page backslash_uuid "back\\slash" "back\\slash"
+    ; page slash_uuid "slash/name" "slash/name"
+    ; block "eeeeeeee-0000-4000-8000-000000000211" dotted_uuid
+        "dotted ordinary block"
+    ; block "eeeeeeee-0000-4000-8000-000000000212" percent_uuid
+        "percent ordinary block"
+    ; block "eeeeeeee-0000-4000-8000-000000000213" backslash_uuid
+        "backslash ordinary block"
+    ; block "eeeeeeee-0000-4000-8000-000000000214" slash_uuid
+        "slash ordinary block" ];
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  List.iter
+    (fun expected ->
+      check ("encoded export path " ^ expected)
+        (List.exists (fun (path, _) -> path = expected) exported_files))
+    [ "pages/alpha%2Ebeta.md"
+    ; "pages/100%25 sure.md"
+    ; "pages/back%5Cslash.md"
+    ; "pages/slash%2Fname.md" ];
+  check "encoded slash export does not create a nested archive path"
+    (not
+       (List.exists
+          (fun (path, _) -> path = "pages/slash/name.md")
+          exported_files));
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "encoded-filename roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let page_named name = Ldb.get_page target_db (String name) in
+  let block_in_page page_content page_name =
+    match page_named page_name, page_id_of_block_content target_db page_content with
+    | Some page, Some page_id -> page.id = page_id
+    | _ -> false
+  in
+  check "dotted ordinary page does not become a namespace"
+    (page_named "alpha.beta" <> None && page_named "alpha" = None);
+  check "dotted block belongs to the dotted ordinary page"
+    (block_in_page "dotted ordinary block" "alpha.beta");
+  check "percent block belongs to the literal percent page"
+    (block_in_page "percent ordinary block" "100% sure");
+  check "backslash block belongs to the literal backslash page"
+    (block_in_page "backslash ordinary block" "back\\slash");
+  let slash_parent = page_named "slash" in
+  let slash_leaf = page_named "name" in
+  check "encoded slash roundtrips as namespace structure"
+    (match slash_parent, slash_leaf with
+     | Some parent, Some leaf ->
+       (match Ldb.ref_ent leaf "block/parent" with
+        | Some parent_ref -> parent_ref.id = parent.id
+        | None -> false)
+     | _ -> false);
+  check "slash block belongs to the slash/name namespace page"
+    (block_in_page "slash ordinary block" "slash/name")
+
 (* An ordinary page may intentionally have the same visible title as a
    journal in a DB graph. The Markdown archive keeps those two files in
    separate file-graph locations, and importing the ordinary file must own
@@ -5677,6 +5839,10 @@ let cases =
       test_import_file_graph_imports_documents
   ; Alcotest.test_case "markdown-export-import-journal-roundtrip" `Quick
       test_markdown_export_import_journal_roundtrip
+  ; Alcotest.test_case "markdown-export-import-contents-prefix-collision" `Quick
+      test_markdown_export_import_contents_prefix_collision
+  ; Alcotest.test_case "markdown-export-import-encoded-page-filenames" `Quick
+      test_markdown_export_import_encoded_page_filenames
   ; Alcotest.test_case "markdown-export-import-journal-page-collision" `Quick
       test_markdown_export_import_journal_page_collision
   ; Alcotest.test_case "markdown-export-import-custom-journal-title-roundtrip" `Quick

@@ -81,6 +81,24 @@ let path_utils_tests () =
     ; "file://data/app/asldk lakls.as", "asldk lakls"
     ; "file://中文data/app/中文asldk lakls.as", "中文asldk lakls" ]
 
+let encoded_archive_stem_title_tests () =
+  List.iter
+    (fun (path, title) ->
+      check ("encoded archive stem " ^ path)
+        (Gp_extract.get_page_name ~file_path:path ~ast:[] ~uri_encoded:false
+           ~filename_format:"legacy"
+        = title))
+    [ "pages/contents%2Eplanning.md", "contents.planning"
+    ; "pages/alpha%2Ebeta.md", "alpha.beta"
+    ; "pages/100%25 sure.md", "100% sure"
+    ; "pages/100%2525 sure.md", "100%25 sure"
+    ; "pages/back%5Cslash.md", "back\\slash"
+    ; "pages/slash%2Fname.md", "slash/name" ];
+  check "unencoded contents-looking stem keeps legacy Contents special case"
+    (Gp_extract.get_page_name ~file_path:"pages/contents.planning.md" ~ast:[]
+       ~uri_encoded:false ~filename_format:"legacy"
+    = "Contents")
+
 (* extract-test/file-schema *)
 let file_schema () =
   Datascript.schema_of_edn_string
@@ -226,6 +244,8 @@ let cases =
   ; Alcotest.test_case "page-name-sanitization-backward-tests" `Quick
       page_name_sanitization_backward_tests
   ; Alcotest.test_case "path-utils-tests" `Quick path_utils_tests
+  ; Alcotest.test_case "encoded-archive-stem-title-tests" `Quick
+      encoded_archive_stem_title_tests
   ; Alcotest.test_case "extract-blocks-for-headings" `Quick
       extract_blocks_for_headings
   ; Alcotest.test_case "parse-page-title" `Quick parse_page_title
