@@ -448,6 +448,17 @@ let editing () =
 let editing_uuid () =
   match editing () with Some e -> Some e.uuid | None -> None
 
+(* A non-selecting edit exit is often the first half of opening an overlay:
+   the pointer focus moves to its trigger before the dialog layer mounts.
+   Keep that logical session until the next exit boundary chooses either a
+   selection or another non-selecting edit exit. This is the full-session
+   counterpart of Editor_actions.last_edit_uuid. *)
+let last_exited_editing : editing option ref = ref None
+
+let note_exited_editing e = last_exited_editing := Some e
+let clear_exited_editing () = last_exited_editing := None
+let exited_editing () = !last_exited_editing
+
 let selection_state () = if ready () then value () else initial
 let selected () = (selection_state ()).selected
 let selection_scope () = (selection_state ()).selection_scope

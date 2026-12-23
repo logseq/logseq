@@ -839,6 +839,22 @@ let focus_or_enter_edit ?submit_on_enter ?reopen ~scope uuid caret =
       request_focus uuid e.S.model.Edit_model.caret
   | _ -> enter_edit ?submit_on_enter ?reopen ~scope uuid caret
 
+(* Dialogs capture the editing record before their host commits and unmounts
+   the textarea. Re-enter through the same session semantics used by search
+   cancellation: transient owners recreate themselves and regular editors keep
+   Enter behavior plus the post-trim logical caret. *)
+let restore_editing_session (e : S.editing) =
+  let caret =
+    Ops.caret_after_title_trim e.S.uuid e.S.buffer e.S.model.Edit_model.caret
+  in
+  match e.S.reopen with
+  | Some reopen -> reopen caret
+  | None ->
+      focus_or_enter_edit ~submit_on_enter:e.S.submit_on_enter ~scope:e.S.scope
+        e.S.uuid caret
+
+let () = Dialogs_state.set_editing_restore_hook restore_editing_session
+
 (* block that was under edit most recently — cljs keeps state/editing
    until another edit starts; our mousedown-blur commits earlier, so
    context commands (e.g. Add comment via cmdk) still need the block *)
@@ -894,19 +910,19 @@ let discard_library_entry uuid =
   Option.iter Ops.release_save (Ops.take_pending_save_for uuid);
   Ops.apply_and_refresh [ Ops.delete_blocks ~discard_empty_library_page:true [uuid] ]
 
-let rec exit_edit ~select =
+let rec exit_edit_impl ~remember_editing ~select =
   if not (Option.exists initial_click_pending (S.editing_uuid ())) then drain_exit_input ();
   let before = S.editing () in
   if S.structure_pending () then
     enqueue_after_structure (fun () ->
-      if S.replay_current before (S.editing ()) then exit_edit ~select)
+      if S.replay_current before (S.editing ()) then exit_edit_impl ~remember_editing ~select)
   else if S.ready () then
     match S.editing () with
     | None -> ()
     | Some e when S.is_draft e -> dismiss_draft e
     | Some e when initial_click_pending e.S.uuid ->
         S.pending_focus_actions := (fun () ->
-          if S.replay_current before (S.editing ()) then exit_edit ~select)
+          if S.replay_current before (S.editing ()) then exit_edit_impl ~remember_editing ~select)
           :: !S.pending_focus_actions
     | Some e ->
         last_edit_uuid := Some e.uuid;
@@ -916,6 +932,7 @@ let rec exit_edit ~select =
           Option.exists (fun b -> blank_library_entry e b buf) (S.find e.uuid)
         in
         let select = select && not discard in
+        if select || not remember_editing then S.clear_exited_editing () else S.note_exited_editing e;
         let finish_exit () =
           match S.editing () with
           (* same session + same buffer text: safe to exit. Physical
@@ -983,7 +1000,9 @@ let rec exit_edit ~select =
         run_structure ~restore:(Some e) p (fun () -> ())
 
 (* click outside the editor commits without selecting *)
-let blur_commit () = exit_edit ~select:false
+let exit_edit ~select = exit_edit_impl ~remember_editing:false ~select
+
+let blur_commit () = exit_edit_impl ~remember_editing:true ~select:false
 
 (* route change: persist the live buffer without refreshing — the
    navigation itself reloads whatever route is current *)

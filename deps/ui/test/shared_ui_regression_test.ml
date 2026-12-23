@@ -2196,7 +2196,13 @@ let cmdk_editor_restore_target () =
     ; target_reopen = Some (fun caret -> reopened := Some caret)
     };
   check "a transient editor session uses its captured reopen continuation"
-    (!reopened = Some 4)
+    (!reopened = Some 4);
+  let overlay_reopened = ref None in
+  Editor_actions.restore_editing_session
+    { editing with
+      Editor_state.reopen = Some (fun caret -> overlay_reopened := Some caret) };
+  check "overlay editor restoration reuses the post-trim caret and reopen continuation"
+    (!overlay_reopened = Some 1)
 
 let run_views ~registry ~profile ~finish =
   export_request_contract ();
@@ -8505,6 +8511,9 @@ let dates () =
 
 let dialogs () =
   let previous = Dialogs_state.value () in
+  (* This stack-shape fixture is not an overlay-focus restoration test:
+     retire any captures left by earlier view scenarios before close-all. *)
+  Dialogs_state.focus_returns := [];
   Dialogs_state.close_all ();
   check "close-all clears named dialogs without a pending request"
     ((Dialogs_state.value ()).dialogs = []);
@@ -8530,6 +8539,33 @@ let dialogs () =
   Dialogs_state.close_all ();
   eqi "close-all rejects the blocking request once" 1 !rejected;
   check "close-all clears the blocking request" ((Dialogs_state.value ()).ui_request = None);
+  let previous_editing = Editor_state.editing () in
+  let previous_returns = !Dialogs_state.focus_returns in
+  let dialog_editing =
+    Editor_state.mk_editing ~caret:2 ~uuid:"dialog-editing" ~buffer:"dialog text"
+      ~scope:"main" ~base:"dialog text" ()
+  in
+  Editor_state.set (fun st -> { st with Editor_state.editing = Some dialog_editing });
+  Dialogs_state.open_ "layer-capture";
+  check "opening a dialog captures the logical editing session for restoration"
+    (match List.assoc_opt (Dialogs_state.Named "layer-capture") !Dialogs_state.focus_returns with
+     | Some (_, Some captured) -> captured.Editor_state.uuid = "dialog-editing"
+     | _ -> false);
+  let previous_exited = Editor_state.exited_editing () in
+  Editor_state.set (fun st ->
+      { st with Editor_state.editing = None; Editor_state.selected = Editor_state.String_set.empty });
+  Editor_state.note_exited_editing dialog_editing;
+  Dialogs_state.open_ "layer-capture-exited";
+  check "opening a dialog captures an editor blur-committed by its trigger"
+    (match List.assoc_opt (Dialogs_state.Named "layer-capture-exited") !Dialogs_state.focus_returns with
+     | Some (_, Some captured) -> captured.Editor_state.uuid = "dialog-editing"
+     | _ -> false);
+  (match previous_exited with
+   | Some exited -> Editor_state.note_exited_editing exited
+   | None -> Editor_state.clear_exited_editing ());
+  Dialogs_state.focus_returns := previous_returns;
+  Editor_state.set (fun st -> { st with Editor_state.editing = previous_editing });
+  Dialogs_state.set (fun _ -> previous);
   List.iter (fun name -> check ("dialog event recognizes " ^ name) (Dialogs_state.known name))
     [ "sync-server"; "publish-server"; "rtc-collaborators"; "quick-add" ];
   Dialogs_state.set (fun _ -> previous)

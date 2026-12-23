@@ -401,9 +401,11 @@ let set_cm t cm = update t (fun v -> { v with cm })
 let set_pv t pv = update t (fun v -> { v with pv })
 
 let cm_focus_return = ref None
+let cm_editing_return = ref None
 
 let prepare_context_menu () =
   Properties_state.close_transient_view_overlays ();
+  cm_editing_return := Editor_state.editing ();
   cm_focus_return :=
     (if Ui_services.env_native_block_controls ()
      then Ui_services.dom_active_element ()
@@ -411,10 +413,38 @@ let prepare_context_menu () =
 
 let restore_cm_focus () =
   let target = !cm_focus_return in
+  let editing = !cm_editing_return in
+  let selection =
+    match !active with
+    | Some t -> (
+        match (get t).cm with
+        | Some cm when cm.block_id <> "" -> Some (cm.scope, cm.block_id)
+        | _ -> None)
+    | None -> None
+  in
   cm_focus_return := None;
-  match target with
-  | Some el when el.Ui_services.connected () -> el.Ui_services.focus ()
-  | _ -> ()
+  cm_editing_return := None;
+  (* The caller restores before removing the menu. Wait for that removal so
+     a recreated editor is not immediately dismissed as an outside press. *)
+  Ui_services.timers_later ~ms:0 (fun () ->
+      let superseded =
+        match editing, Editor_state.editing () with
+        | Some snapshot, Some current ->
+            current.Editor_state.uuid <> snapshot.Editor_state.uuid
+            || current.Editor_state.scope <> snapshot.Editor_state.scope
+        | _ -> false
+      in
+      match editing with
+      | Some _ when superseded -> ()
+      | Some editing ->
+          Editor_actions.restore_editing_session editing
+      | None -> (
+          match target with
+          | Some el when el.Ui_services.connected () -> el.Ui_services.focus ()
+          | _ ->
+              Option.iter
+                (fun (scope, uuid) -> Editor_actions.select_single_in ~scope uuid)
+                selection))
 
 let invalidate_query t =
   t.pending_embed := None;
@@ -441,6 +471,7 @@ let close_ac_attached uuid =
 
 let close_cm t =
   cm_focus_return := None;
+  cm_editing_return := None;
   t.cm_space_epoch := None;
   set_cm t None
 let next_cm_epoch t =

@@ -195,6 +195,9 @@ val drag : unit -> drag_preview option
 val set_drag : drag_preview option -> unit
 val editing : unit -> editing option
 val editing_uuid : unit -> string option
+val note_exited_editing : editing -> unit
+val clear_exited_editing : unit -> unit
+val exited_editing : unit -> editing option
 val selection_state : unit -> t
 val selected : unit -> String_set.t
 val selection_scope : unit -> string

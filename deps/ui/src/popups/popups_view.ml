@@ -1502,7 +1502,9 @@ let handle_keydown (st : S.t) (ev : Ui_services.ev) =
          | Some { S.entries = S.Ci_item (_, _, "edit-block") :: _; _ } ->
              S.restore_cm_focus ();
              close_cm st
-         | _ -> close_cm st);
+         | _ ->
+             S.restore_cm_focus ();
+             close_cm st);
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ()
     | Some "Escape" when (S.get st).S.pv <> None ->
