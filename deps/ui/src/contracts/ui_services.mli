@@ -75,6 +75,7 @@ type nav = {
   hash : unit -> string;
   set_hash : string -> unit;
   replace_hash : string -> unit;
+  cancel_navigation : string -> unit;
   pop_hash : unit -> string option;
   back : unit -> unit;
   forward : unit -> unit;
@@ -416,6 +417,7 @@ val theme_apply_snapshot : theme_snapshot -> unit
 val nav_hash : unit -> string
 val nav_set_hash : string -> unit
 val nav_replace_hash : string -> unit
+val nav_cancel_navigation : string -> unit
 
 (* Take the preceding in-app location without publishing a navigation event. *)
 val nav_pop_hash : unit -> string option
