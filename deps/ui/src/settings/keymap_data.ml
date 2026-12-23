@@ -171,12 +171,17 @@ let parse_stored_shortcuts text =
   try parse_user_shortcuts (Edn.parse text)
   with Edn.Parse_error _ -> Command_map.empty, true
 
-let reload_shortcuts () =
-  let configured, invalid =
-    match Ui_services.storage_get "ls-shortcuts" with
+let profile_shortcuts = ref None
+
+let read_storage = ref (fun () ->
+  let configured, invalid = match Ui_services.storage_get "ls-shortcuts" with
     | None -> Command_map.empty, false
-    | Some value -> parse_stored_shortcuts value
-  in
+    | Some value -> parse_stored_shortcuts value in
+  configured, invalid, None)
+
+let reload_shortcuts () =
+  let configured, invalid, profile = !read_storage () in
+  profile_shortcuts := profile;
   if invalid then report_invalid_preference "ls-shortcuts";
   if not (Command_map.equal (=) configured !user_shortcuts) then begin
     user_shortcuts := configured;
@@ -201,14 +206,16 @@ let canonical_binding binding =
 
 let same_binding a b = canonical_binding a = canonical_binding b
 
-let effective_shortcut id =
-  match Command_map.find_opt id !user_shortcuts with
+let shortcut_in configured id =
+  match Command_map.find_opt id configured with
   | Some binding -> binding
   | None when id = "tabs/close" ->
-      (match default_shortcut id, Command_map.find_opt "window/close" !user_shortcuts with
+      (match default_shortcut id, Command_map.find_opt "window/close" configured with
        | Binds [key], Some (Binds keys) when List.exists (same_binding key) keys -> Disabled
        | default, _ -> default)
   | None -> default_shortcut id
+
+let effective_shortcut id = shortcut_in !user_shortcuts id
 
 let tooltip_keys id =
   match effective_shortcut id with
@@ -330,7 +337,7 @@ let match_event ?(editing = false) chord ~ids ev =
     match_key chord ~ids ~key:(Option.value ev.key ~default:"")
       ~meta:ev.meta ~ctrl:ev.ctrl ~shift:ev.shift ~alt:ev.alt
 
-let encode_changes changes =
+let encode_changes ~inherited configured changes =
   let binding_set bindings =
     List.map canonical_binding bindings |> List.sort_uniq compare
   in
@@ -349,10 +356,10 @@ let encode_changes changes =
     in
     match binding with
     | None -> Command_map.remove id configured
-    | Some binding when matches_default binding ->
+    | Some binding when matches_default binding && Wire.get inherited id = None ->
         Command_map.remove id configured
     | Some binding -> Command_map.add id binding configured)
-      !user_shortcuts changes
+      configured changes
   in
   let entries = Command_map.bindings configured |> List.map (fun (id, binding) ->
       Wire.Keyword id,
@@ -360,29 +367,39 @@ let encode_changes changes =
       | Unbound -> Wire.Nil
       | Disabled -> Wire.Bool false
       | Binds bindings -> Wire.Array (List.map (fun value -> Wire.String value) bindings)) in
-  Edn.to_string (Wire.Map entries)
+  Wire.Map entries
 
 (* Native windows share one profile. The host holds the file lock across
    the reload, conflict calculation and write, including the undo snapshot. *)
-let update_storage = ref (fun compute ->
-  let data, snapshot = compute () in
-  Ui_services.storage_set "ls-shortcuts" data;
-  snapshot)
+type bindings = (Command_map.key * shortcut option) list
+type patch = (Command_map.key * Wire.t option * Wire.t option) list
+type sources = { repo : string; global : patch; graph : patch }
+type snapshot = Local of bindings | Scoped of sources
+type compute = inherited:Wire.t -> shortcut Command_map.t -> Wire.t * bindings
 
-let edit_shortcuts make_changes =
-  let snapshot = !update_storage (fun () ->
-    reload_shortcuts ();
-    let changes = make_changes () in
-    let previous = List.map (fun (id, _) -> id, Command_map.find_opt id !user_shortcuts) changes in
-    encode_changes changes, previous) in
+let update_storage = ref (fun ~restore:_ ~on_saved (compute : compute) ->
+  let data, previous = compute ~inherited:(Wire.Map []) !user_shortcuts in
+  Ui_services.storage_set "ls-shortcuts" (Edn.to_string data);
+  on_saved (Local previous))
+
+let edit_shortcuts ?expected ?restore ~on_saved make_changes =
   reload_shortcuts ();
-  snapshot
+  Option.iter (fun rev -> if rev <> revision () then
+    invalid_arg "Cannot undo a stale shortcut change") expected;
+  !update_storage ~restore ~on_saved:(fun snapshot ->
+    reload_shortcuts ();
+    on_saved snapshot) (fun ~inherited configured ->
+      let changes = make_changes configured in
+      let previous = List.map (fun (id, _) -> id, Command_map.find_opt id configured) changes in
+      encode_changes ~inherited configured changes, previous)
 
-let save_shortcuts ?expected changes =
-  ignore (edit_shortcuts (fun () ->
-    Option.iter (fun rev -> if rev <> revision () then
-      invalid_arg "Cannot undo a stale shortcut change") expected;
-    changes))
+let save_shortcuts changes =
+  edit_shortcuts ~on_saved:ignore (fun _ -> changes)
+
+let undo_shortcuts ?expected ?(on_saved=ignore) snapshot =
+  match snapshot with
+  | Local previous -> edit_shortcuts ?expected ~on_saved (fun _ -> previous)
+  | Scoped sources -> edit_shortcuts ?expected ~restore:sources ~on_saved (fun _ -> [])
 
 let decode_item j =
   let a = jarr j in
@@ -412,11 +429,11 @@ let hidden_handler_rows : row list =
     ; unset = false; bindings = [] }
   ]
 
-let resolve_items ~mac base =
+let resolve_items ?(configured = !user_shortcuts) ~mac base =
   List.map (function
     | Category _ as item -> item
     | Shortcut row -> Shortcut (row_with_shortcut ~mac
-        row (effective_shortcut (command_id row.title)))) base
+        row (shortcut_in configured (command_id row.title)))) base
 
 let cached_items = ref None
 
@@ -513,8 +530,12 @@ let coactive a b =
 
 type conflicts = { exact : row list; prefix : row list; cross_context : row list }
 
-let binding_conflicts id binding =
-  let rows = dispatch_items () |> unique_rows in
+let bindings_in configured id = match shortcut_in configured id with Binds bindings -> bindings | _ -> []
+
+let binding_conflicts_in ?profile configured id binding =
+  let items = dispatch_items () in
+  let rows = unique_rows (if configured == !user_shortcuts then items
+    else resolve_items ~mac:(Ui_services.env_is_mac ()) ~configured items) in
   let group = handler (List.find (fun row -> command_id row.title = id) rows) in
   let same_context other =
     group = "system-global" || other = "system-global"
@@ -526,20 +547,28 @@ let binding_conflicts id binding =
     if candidate = [] || command_id row.title = id then result
     else
       let other = handler row in
-      let exact = List.exists (fun bound -> same_binding binding bound.data) row.bindings in
+      (* Preview both scopes before accepting a reassignment. Each write
+         still computes changes against its own bindings only. *)
+      let bound predicate =
+        List.exists (fun shortcut -> predicate binding shortcut.data) row.bindings ||
+        Option.exists (fun global ->
+          List.exists (predicate binding) (bindings_in global (command_id row.title))) profile in
+      let exact = bound same_binding in
       if exact && same_context other then { result with exact = row :: result.exact }
       else if exact && not (global_handler group && global_handler other)
       then { result with cross_context = row :: result.cross_context }
       else if (group = other || group = "system-global" || other = "system-global")
-        && List.exists (fun bound -> bindings_overlap binding bound.data) row.bindings
+        && bound bindings_overlap
       then { result with prefix = row :: result.prefix }
       else result) rows { exact = []; prefix = []; cross_context = [] }
+
+let binding_conflicts id binding = binding_conflicts_in ?profile:!profile_shortcuts !user_shortcuts id binding
 
 let conflicting_rows id binding =
   let conflicts = binding_conflicts id binding in
   conflicts.exact @ conflicts.prefix
 
-let bindings id = match effective_shortcut id with Binds bindings -> bindings | _ -> []
+let bindings id = bindings_in !user_shortcuts id
 
 let already_bound id binding =
   let candidate = canonical_binding binding in
@@ -555,32 +584,35 @@ let custom_binding_exists binding =
 let binding_value values : shortcut option =
   Some (match values with [] -> Disabled | bindings -> Binds bindings)
 
-let remove_binding id value =
-  edit_shortcuts (fun () ->
-    [id, binding_value (List.filter (fun other -> not (same_binding value other)) (bindings id))])
+let remove_binding ?(on_saved=ignore) id value =
+  edit_shortcuts ~on_saved (fun configured ->
+    let before = bindings_in configured id in
+    let after = List.filter (fun other -> not (same_binding value other)) before in
+    if before = after then [] else [id, binding_value after])
 
-let reassign_binding id value =
-  edit_shortcuts (fun () ->
-    if canonical_binding value = [] || already_bound id value then
-      invalid_arg "Keymap_data: shortcut already bound or empty";
-    let conflicts = (binding_conflicts id value).exact in
+let reassign_binding ?(on_saved=ignore) id value =
+  if canonical_binding value = [] then invalid_arg "Keymap_data: empty shortcut";
+  edit_shortcuts ~on_saved (fun configured ->
+    let conflicts = (binding_conflicts_in configured id value).exact in
     let changes = List.map (fun row ->
         let peer = command_id row.title in
-        peer, binding_value (List.filter (fun binding -> not (same_binding value binding)) (bindings peer))) conflicts in
-    let previous = if id = quick_capture_id then [] else bindings id in
-    (id, Some (Binds (previous @ [value]))) :: changes)
+        peer, binding_value (List.filter (fun binding -> not (same_binding value binding))
+          (bindings_in configured peer))) conflicts in
+    let previous = if id = quick_capture_id then [] else bindings_in configured id in
+    if List.exists (same_binding value) previous then changes
+    else (id, Some (Binds (previous @ [value]))) :: changes)
 
-let reset_binding id =
-  edit_shortcuts (fun () ->
+let reset_binding ?(on_saved=ignore) id =
+  edit_shortcuts ~on_saved (fun configured ->
     let defaults = match default_shortcut id with Binds values -> values | _ -> [] in
-    let peers = List.concat_map (fun value -> (binding_conflicts id value).exact) defaults
+    let peers = List.concat_map (fun value -> (binding_conflicts_in configured id value).exact) defaults
       |> List.sort_uniq (fun a b -> String.compare a.title b.title) in
     let changes = List.filter_map (fun row ->
         let peer = command_id row.title in
         let peer_defaults = match default_shortcut peer with Binds values -> values | _ -> [] in
         let strip value = List.exists (same_binding value) defaults
           && not (List.exists (same_binding value) peer_defaults) in
-        let before = bindings peer in
+        let before = bindings_in configured peer in
         let after = List.filter (fun value -> not (strip value)) before in
         if before = after then None else Some (peer, binding_value after)) peers in
     (id, None) :: changes)

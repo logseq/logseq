@@ -531,7 +531,7 @@ test('macOS logseq links capture text and open graph destinations', { skip: proc
     const expected = today.title + ' [Movie](' + video + ')';
     await waitFor('plain video link in journal', 5000, async () => (await blocks(today)).at(-1)?.title === expected);
     assert.equal((await state()).page.uuid, page.uuid);
-    const plugin = join(dirname(fixture.socketPath), 'root', 'plugins', 'org.link-test');
+    const plugin = join(dirname(fixture.socketPath), '.logseq', 'plugins', 'org.link-test');
     mkdirSync(plugin, { recursive: true });
     writeFileSync(join(plugin, 'manifest.json'), JSON.stringify({
       id: 'org.link-test', name: 'Link test', version: '1', main: 'main.mjs',

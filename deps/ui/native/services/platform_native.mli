@@ -41,7 +41,6 @@ val set_document_title : string -> unit
 val local_storage_get : string -> string option
 val unmigrated_legacy_tokens : unit -> bool
 val preferences_changed : (unit -> unit) ref
-val update_shortcuts : (unit -> string * 'a) -> 'a
 val local_storage_set : string -> string -> unit
 val local_storage_remove : string -> unit
 val session_storage_get : string -> string option
