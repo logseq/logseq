@@ -355,11 +355,17 @@ let task_history_refetch_on_enable ~registry ~profile ~finish =
       (Action.Graph_config_loaded
          (repo, Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool true])));
     S.flush session;
-    ignore (Js.Global.setTimeout ~f:(fun () ->
+    let rec wait_refetch attempts =
       S.flush session;
-      check "enabling task history refetches mounted block areas with task spent time"
-        (!requested_history = [false; true] && has_task_time ());
-      restore ()) 20)) 20)
+      let completed = !requested_history = [false; true] && has_task_time () in
+      if completed || attempts = 0 then (
+        check "enabling task history refetches mounted block areas with task spent time"
+          completed;
+        restore ())
+      else
+        ignore (Js.Global.setTimeout ~f:(fun () -> wait_refetch (attempts - 1)) 5)
+    in
+    wait_refetch 20) 20)
 
 let cross_window_routing_config_refresh ~finish =
   let previous_read_model = !Runtime.read_model
@@ -718,7 +724,8 @@ let table_resize_transaction () =
   let module V = Views_state in
   let initial = { (V.empty_vstate ()) with
     V.view_uuid = "table-a"; sized = V.Smap.singleton "title" 180 } in
-  let start = V.start_table_resize initial ~owner:7 ~column:"title" ~x:50. ~width:180 in
+  let start = V.start_table_resize initial ~owner:7 ~column:"title" ~x:50. ~width:180
+    ~prefix:(V.Smap.singleton "name" 240) in
   let move = V.move_table_resize start ~owner:7 ~x:82.6 in
   check "Resize preview leaves the persisted-width map unchanged"
     (move.V.sized = initial.V.sized &&
@@ -729,6 +736,8 @@ let table_resize_transaction () =
   let release = V.finish_table_resize move ~owner:7 ~commit:true in
   check "Release commits the rounded preview once"
     (release.V.table_resize = None && V.Smap.find "title" release.V.sized = 213 &&
+      not (V.Smap.mem "name" release.V.sized) &&
+      V.Smap.find "name" release.V.table_flex_widths = 240 &&
       V.finish_table_resize release ~owner:7 ~commit:true = release);
   let low = V.move_table_resize start ~owner:7 ~x:(-1000.) in
   let high = V.move_table_resize start ~owner:7 ~x:1000. in
@@ -2728,14 +2737,18 @@ let run_views ~registry ~profile ~finish =
     Ui_services.storage_remove "id-token";
     Ui_services.storage_set "sync-server-url" "https://sync.invalid";
     Rtc_flows.db_rtc_uuid := Some "remote-uuid";
+    Rtc_flows.db_rtc_repo := model.repo;
+    let recent_controls_visible model =
+      Rtc_indicator.recent_controls_visible ~graphs:(Graphs_ops.remote_graphs ())
+        ~resolved:(Option.bind !Rtc_flows.db_rtc_uuid (fun _ -> !Rtc_flows.db_rtc_repo)) model in
     check "Signed-out recent highlights do not mount their controls"
-      (not (Chrome.recent_controls_visible model));
+      (not (recent_controls_visible model));
     Settings_state.st := None;
     let recent = mount (fun _ -> Lui_elements.scoped (fun context ->
       Settings_state.ensure context;
       Settings_state.toggle_recent ();
       let source = Signal.state context.Lui_ui.ui_scheduler model in
-      (Chrome.recent_slider (Signal.value source)))) in
+      (Rtc_indicator.recent_slider (Signal.value source)))) in
     check "Plain local-page shortcut mode has no Quit highlight button or slider"
       (not (List.exists (fun node -> node.M.kind = "slider"
         || button_label node = Some (I18n.t "header/quit-highlight-recent-blocks")) (nodes recent))
@@ -2746,14 +2759,16 @@ let run_views ~registry ~profile ~finish =
       [{name = "Recent"; uuid = "remote-uuid"; e2ee = false; role = "manager";
         ready = true; schema_version = None; created_at = None}];
     check "Eligible remote graphs can show recent controls"
-      (Chrome.recent_controls_visible model);
-    Rtc_flows.db_rtc_repo := model.repo;
+      (recent_controls_visible model);
+    check "A DB UUID from another graph cannot enable the slider"
+      (not (Rtc_indicator.recent_controls_visible ~graphs:(Graphs_ops.remote_graphs ())
+        ~resolved:(Some (Graph.full_graph_name "Other")) model));
     Settings_state.st := None;
     let remote = mount (fun _ -> Lui_elements.scoped (fun context ->
       Settings_state.ensure context;
       Settings_state.toggle_recent ();
       let source = Signal.state context.Lui_ui.ui_scheduler model in
-      (Chrome.recent_slider (Signal.value source)))) in
+      (Rtc_indicator.recent_slider (Signal.value source)))) in
     check "Eligible remote highlight mode mounts its slider"
       (List.exists (fun node -> node.M.kind = "slider") (nodes remote));
     let quit = List.find (fun node -> button_label node =
@@ -2765,20 +2780,20 @@ let run_views ~registry ~profile ~finish =
        && Settings_state.Recent_blocks.is_empty (Settings_state.value ()).recent_blocks);
     ignore (Lui_app.dispose remote.S.app);
     check "No open graph has no recent controls"
-      (not (Chrome.recent_controls_visible Model.initial));
+      (not (recent_controls_visible Model.initial));
     Rtc_flows.db_rtc_uuid := None;
     let rtc = Decode.rtc_of_wire (Wire.Map []) in
     check "An RTC state without a graph UUID cannot show recent controls"
-      (not (Chrome.recent_controls_visible {model with rtc = Some rtc}));
+      (not (recent_controls_visible {model with rtc = Some rtc}));
     check "Another remote graph's RTC state cannot show recent controls"
-      (not (Chrome.recent_controls_visible
+      (not (recent_controls_visible
         {model with rtc = Some {rtc with rtc_graph_uuid = Some "another-uuid"}}));
     check "Matching RTC state enables controls before the DB UUID resolves"
-      (Chrome.recent_controls_visible
+      (recent_controls_visible
         {model with rtc = Some {rtc with rtc_graph_uuid = Some "remote-uuid"}});
     Graphs_ops.set_remote_graphs [];
     check "Signed-in local graphs still do not show recent controls"
-      (not (Chrome.recent_controls_visible model)));
+      (not (recent_controls_visible model)));
   let market_state = ref None in
   let marketplace = mount (fun _ -> Lui_elements.scoped (fun ctx ->
     let filter = Signal.state ctx.Lui_ui.ui_scheduler Plugins_view.All
@@ -8892,23 +8907,118 @@ let dialogs () =
   Dialogs_state.open_ "layer-capture";
   check "opening a dialog captures the logical editing session for restoration"
     (match List.assoc_opt (Dialogs_state.Named "layer-capture") !Dialogs_state.focus_returns with
-     | Some (_, Some captured) -> captured.Editor_state.uuid = "dialog-editing"
+     | Some { Dialogs_state.return_editing = Some captured; _ } ->
+         captured.Editor_state.uuid = "dialog-editing"
      | _ -> false);
   let previous_exited = Editor_state.exited_editing () in
   Editor_state.set (fun st ->
       { st with Editor_state.editing = None; Editor_state.selected = Editor_state.String_set.empty });
+  let previous_editor = Editor_state.read () in
   Editor_state.note_exited_editing dialog_editing;
   Dialogs_state.open_ "layer-capture-exited";
   check "opening a dialog captures an editor blur-committed by its trigger"
     (match List.assoc_opt (Dialogs_state.Named "layer-capture-exited") !Dialogs_state.focus_returns with
-     | Some (_, Some captured) -> captured.Editor_state.uuid = "dialog-editing"
+     | Some { Dialogs_state.return_editing = Some captured; _ } ->
+         captured.Editor_state.uuid = "dialog-editing"
      | _ -> false);
+  let selected_blocks = Editor_state.String_set.of_list [ "selection-gamma"; "selection-beta" ] in
+  Editor_state.set (fun st ->
+      { st with
+        Editor_state.editing = None
+      ; selected = selected_blocks
+      ; selection_scope = "main"
+      ; selected_footer = None
+      ; anchor = Some "selection-gamma"
+      ; action_bar = true
+      });
+  Dialogs_state.open_ "layer-selection-restore";
+  check "opening a dialog captures the logical block selection for restoration"
+    (match List.assoc_opt (Dialogs_state.Named "layer-selection-restore") !Dialogs_state.focus_returns with
+     | Some { Dialogs_state.return_selection = Some captured; _ } ->
+         Editor_state.String_set.equal captured.Editor_state.snapshot_selected selected_blocks
+         && captured.Editor_state.snapshot_scope = "main"
+         && captured.Editor_state.snapshot_anchor = Some "selection-gamma"
+         && captured.Editor_state.snapshot_action_bar
+     | _ -> false);
+  (* Quick add replaces that selection with its own editing scope while it is
+     open. Clicking its close control blur-commits that editor before the
+     dialog layer itself closes. *)
+  Editor_state.set (fun st ->
+      { st with
+        Editor_state.editing = None
+      ; selected = Editor_state.String_set.empty
+      ; selection_scope = "quick-add"
+      ; selected_footer = None
+      ; anchor = None
+      ; action_bar = false
+      });
+  let window : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
+  let previous_timeout : Js.Json.t = Stub_dom.get_field window "setTimeout" in
+  let timers = Queue.create () in
+  Stub_dom.set_field window "setTimeout" (fun callback _ms ->
+      Queue.add callback timers; Queue.length timers);
+  Fun.protect
+    ~finally:(fun () -> Stub_dom.set_field window "setTimeout" previous_timeout)
+    (fun () ->
+      Dialogs_state.close_named "layer-selection-restore";
+      while not (Queue.is_empty timers) do Queue.take timers () done);
+  let restored = Editor_state.selection_state () in
+  check "closing a dialog restores the prior logical block selection"
+    (Editor_state.String_set.equal restored.Editor_state.selected selected_blocks
+     && restored.Editor_state.selection_scope = "main"
+     && restored.Editor_state.selected_footer = None
+     && restored.Editor_state.anchor = Some "selection-gamma"
+     && restored.Editor_state.action_bar);
+  (* Browser Back can close the layer and navigate away in one gesture:
+     the logical selection captured on the origin page must not be
+     restored onto the new route, where normal-mode selection shortcuts
+     would mutate off-screen blocks. *)
+  Editor_state.set (fun st ->
+      { st with
+        Editor_state.editing = None
+      ; selected = selected_blocks
+      ; selection_scope = "main"
+      ; selected_footer = None
+      ; anchor = Some "selection-gamma"
+      ; action_bar = true
+      });
+  let previous_read_model = !Runtime.read_model in
+  Fun.protect
+    ~finally:(fun () -> Runtime.read_model := previous_read_model)
+    (fun () ->
+      Dialogs_state.open_ "layer-selection-navigated";
+      (* Quick add displaces that selection, then navigating away clears
+         it before the close gesture reaches the layer. *)
+      Editor_state.set (fun st ->
+          { st with
+            Editor_state.editing = None
+          ; selected = Editor_state.String_set.empty
+          ; selection_scope = "quick-add"
+          ; selected_footer = None
+          ; anchor = None
+          ; action_bar = false
+          });
+      Runtime.read_model :=
+        (fun () -> { Model.initial with Model.route = Model.All_graphs });
+      Stub_dom.set_field window "setTimeout" (fun callback _ms ->
+          Queue.add callback timers; Queue.length timers);
+      Fun.protect
+        ~finally:(fun () -> Stub_dom.set_field window "setTimeout" previous_timeout)
+        (fun () ->
+          Dialogs_state.close_named "layer-selection-navigated";
+          while not (Queue.is_empty timers) do Queue.take timers () done);
+      let after_navigation = Editor_state.selection_state () in
+      check "closing a dialog after navigating away does not restore the prior selection"
+        (Editor_state.String_set.is_empty after_navigation.Editor_state.selected
+         && after_navigation.Editor_state.selection_scope = "quick-add"
+         && after_navigation.Editor_state.anchor = None));
+  Editor_state.set (fun _ -> previous_editor);
   (match previous_exited with
    | Some exited -> Editor_state.note_exited_editing exited
    | None -> Editor_state.clear_exited_editing ());
   Dialogs_state.focus_returns := previous_returns;
-  Editor_state.set (fun st -> { st with Editor_state.editing = previous_editing });
   Dialogs_state.set (fun _ -> previous);
+  Editor_state.set (fun st -> { st with Editor_state.editing = previous_editing });
   List.iter (fun name -> check ("dialog event recognizes " ^ name) (Dialogs_state.known name))
     [ "sync-server"; "publish-server"; "rtc-collaborators"; "quick-add" ];
   Dialogs_state.set (fun _ -> previous)

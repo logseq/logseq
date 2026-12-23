@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "페이지가 삭제되었습니다. {1}"
  :storage.recycle/readonly "휴지통 (읽기 전용)"
  :storage.recycle/restore "복원"
- :storage.recycle/retention-desc "삭제된 페이지와 블록은 복원되거나 30일 후 자동으로 정리될 때까지 여기에 남아 있습니다。"
+ :storage.recycle/retention-desc "삭제된 페이지는 복원되거나 30일 후 자동으로 정리될 때까지 여기에 남아 있습니다. 일반적인 블록 삭제는 영구적입니다."
  :storage.recycle/title "휴지통"
 
  :sync/assets-downloading-count "자산 다운로드 중 ({1})"

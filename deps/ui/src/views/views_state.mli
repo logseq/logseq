@@ -108,6 +108,7 @@ type table_resize = {
   resize_column : string;
   resize_x : float;
   resize_width : int;
+  resize_prefix : int Smap.t;
   resize_preview : int;
 }
 type column = {
@@ -149,6 +150,7 @@ type vstate = {
   edited_row : (string * int) option;
   table_cell_focus : (string option * string * string) option;
   table_resize : table_resize option;
+  table_flex_widths : int Smap.t;
   hidden : Sset.t;
   hidden_explicit : bool;
   ordered : string list;
@@ -249,7 +251,7 @@ val table_select_row :
   vstate ->
   rows:Sset.elt list -> uuid:Sset.elt -> checked:bool -> shift:bool -> vstate
 val start_table_resize :
-  vstate -> owner:int -> column:string -> x:float -> width:int -> vstate
+  vstate -> owner:int -> column:string -> x:float -> width:int -> prefix:int Smap.t -> vstate
 val move_table_resize : vstate -> owner:int -> x:float -> vstate
 val finish_table_resize : vstate -> owner:int -> commit:bool -> vstate
 val sorting_to_wire : sort_item list -> W.t

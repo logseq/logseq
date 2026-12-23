@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "Page supprimée {1}"
  :storage.recycle/readonly "Corbeille (lecture seule)"
  :storage.recycle/restore "Restaurer"
- :storage.recycle/retention-desc "Les pages et blocs supprimés restent ici jusqu'à leur restauration ou leur suppression automatique après 30 jours."
+ :storage.recycle/retention-desc "Les pages supprimées restent ici jusqu'à leur restauration ou leur suppression automatique après 30 jours. La suppression ordinaire d'un bloc est définitive."
  :storage.recycle/title "Corbeille"
 
  :sync/assets-downloading-count "Téléchargement des fichiers ({1})"

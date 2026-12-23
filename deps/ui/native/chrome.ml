@@ -279,7 +279,8 @@ let topbar ~inset (ms : Model.t Signal.signal) : t =
       ; Ui_components.with_props [Ui_components.Prop.overflow `hidden;Ui_components.Prop.padding_right 6]
           (row ~key:"head-acts" ~cross:`center ~shrink:1. ~min_width:0 ~main:`end_
             ~style_class:"cp__header-r"
-            [ Collaborators.widget ms
+            [ Rtc_indicator.recent_slider ms
+            ; Collaborators.widget ms
             ; graph_transfer ~download:true ms
             ; graph_transfer ~download:false ms
             ; rtc_item ms

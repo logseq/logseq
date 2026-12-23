@@ -326,8 +326,9 @@ let titlebar_node store id =
   prop_has_attribute store id "data-window-titlebar" "data-attrs"
 
 let window_control store id =
-  Lui_store.kind store id = "button" || Lui_store.bool_prop store id "press-enabled"
-  || Lui_store.bool_prop store id "pointer-capture"
+  match Lui_store.kind store id with
+  | "button" | "slider" -> true
+  | _ -> Lui_store.bool_prop store id "press-enabled" || Lui_store.bool_prop store id "pointer-capture"
 
 module Node_ids = Set.Make (Int)
 module Node_map = Map.Make (Int)
@@ -711,7 +712,10 @@ let pointer_cursor ?(shift=false) ui store rects node =
     if id <= 0 || depth > 64 then "default"
     else
       let kind = Lui_store.kind store id in
-      if shift && shift_target id kind then "e-resize"
+      if (match Lui_store.string_prop store id "style-class" with
+          | Some ("image-resize" | "ls-table-resize-handle") -> true
+          | _ -> false) then "col-resize"
+      else if shift && shift_target id kind then "e-resize"
       else
       match Lui_query.data_attr store id "data-plugin-cursor" with
       | Some c when c <> "" -> c
