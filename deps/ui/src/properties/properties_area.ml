@@ -908,13 +908,16 @@ let task_time_button (data : S.area_data) =
   | None -> []
   | Some (seconds, history) ->
       let label = I18n.t "block/status-history" in
-      [scoped (fun ctx ->
+      let visible model =
+        W.get model.Model.graph_config "ui/show-task-history?" <> Some (W.Bool false)
+      in
+      [if_ ~test:(reactive visible (Runtime.model_signal ())) (scoped (fun ctx ->
          let opened = Signal.state ctx.ui_scheduler false in
          box
            [ Ui_components.button ~variant:`ghost ~size:`sm ~height:24
                ~padding_horizontal:4 ~padding_vertical:0 ~foreground:"hsl(var(--muted-foreground))"
                ~label ~text:(elapsed_label seconds) ~on_press:(fun _ -> Signal.update opened not) []
-           ; if_ ~test:(Signal.value opened) (history_popover ~label ~opened history) ])]
+           ; if_ ~test:(Signal.value opened) (history_popover ~label ~opened history) ]))]
 
 (* right chips: .positioned-properties.block-right inside
    .ls-block-right (cljs block-positioned-properties :block-right —

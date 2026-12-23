@@ -188,6 +188,7 @@ let config_schema_rules =
   ; ("ui/show-command-doc?", is_bool, "a boolean")
   ; ("ui/show-empty-bullets?", is_bool, "a boolean")
   ; ("ui/show-full-blocks?", is_bool, "a boolean")
+  ; ("ui/show-task-history?", is_bool, "a boolean")
   ; ("ui/hide-empty-properties?", is_bool, "a boolean")
   ; ("ui/auto-expand-block-refs?", is_bool, "a boolean")
   ; ("query/views", map_of is_keyword sequential_or_symbol,
