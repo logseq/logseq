@@ -3806,7 +3806,11 @@ let run_views ~registry ~profile ~finish =
     and updated=Wire.Map [Wire.kw "start-of-week",Wire.Int 5] in
     let mutation_preservation_check finish =
       let repo="config-mutation-fixture" in
-      let stored="{:start-of-week 2.0 :ui/enable-tooltip? false :commands [[\"good\" \"echo\"] [1 \"bad\"]] :macros {cm-symbol \"x\"}}" in
+      let stored={|{:start-of-week 2.0
+ ;; Keep this note
+ :ui/enable-tooltip? false
+ :commands [["good" "echo"] [1 "bad"]]
+ :macros {cm-symbol "x"}}|} in
       let written=ref "" in
       let state=ref {Model.initial with repo=Some repo} in
       Runtime.read_model:=(fun () -> !state);
@@ -3827,7 +3831,9 @@ let run_views ~registry ~profile ~finish =
         on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
       let write=Sdk_config.mutate_config repo (fun cfg ->
         match cfg with
-        | Wire.Map kvs -> Wire.Map ((Wire.kw "ui/hide-empty-properties?",Wire.Bool true)::kvs)
+        | Wire.Map kvs -> Wire.Map ((Wire.kw "ui/hide-empty-properties?",Wire.Bool true)
+            :: (Wire.kw "ui/enable-tooltip?",Wire.Bool true)
+            :: List.remove_assoc (Wire.kw "ui/enable-tooltip?") kvs)
         | _ -> invalid_arg "Graph configuration must be an EDN map") in
       let finish_restore passed =
         check "Config mutations preserve unexecutable user entries" passed;
@@ -3842,6 +3848,11 @@ let run_views ~registry ~profile ~finish =
              Js.Promise.resolve ()
            end else begin
              let config=Edn.parse !written in
+             let lines = String.split_on_char '\n' !written |> List.map String.trim in
+             check "Settings preserve comments and put new keys on separate lines"
+               (List.mem ";; Keep this note" lines
+                && List.mem ":ui/enable-tooltip? true" lines
+                && List.exists (String.starts_with ~prefix:":ui/hide-empty-properties? true") lines);
              finish_restore
                (Wire.get config "start-of-week"=Some (Wire.Float 2.)
                 && Wire.get config "commands"
