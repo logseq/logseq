@@ -731,22 +731,34 @@ test('middle-click opens one workspace and closes it from the tab strip', () => 
   checkOpenAndClose(result, 'See Wheel fixture');
 });
 
-test('sidebar navigation keeps the workspace tab and new tab button in place', () => {
+test('tabs and the new tab button follow the title on the first frame of sidebar navigation', () => {
   openWithSidebar();
-  const geometry = title => {
-    browser('wait', '--fn', `document.querySelector('.ls-tab-strip [data-workspace-id]')?.dataset.tooltip === '${title}' &&
-      !document.querySelector('.ls-tab-strip').getAnimations({subtree:true}).length`);
-    return evaluate(`({
-      tabWidth: document.querySelector('.ls-tab-strip [data-workspace-id]').getBoundingClientRect().width,
-      newTabX: document.querySelector('#ws-new').getBoundingClientRect().x
-    })`);
-  };
+  const tab = '.ls-tab-strip [data-workspace-id]';
+  evaluate("location.hash = '#/page/Task'");
+  browser('wait', '--fn', `document.querySelector('${tab}')?.dataset.tooltip === 'Task'`);
+  const first = evaluate(`document.querySelector('${tab}').id`);
+  browser('click', '#ws-new');
   try {
-    evaluate("location.hash = '#/page/Task'");
-    const before = geometry('Task');
-    browser('click', '.all-pages-nav .item');
-    assert.deepEqual(geometry('Pages'), before);
+    browser('wait', '--fn', `document.querySelectorAll('${tab}').length === 2 &&
+      !document.querySelector('.ls-tab-strip').getAnimations({subtree:true}).length`);
+    browser('click', `#${first}`);
+    const [before, after] = evaluate(`new Promise(resolve => {
+      const geometry = () => {
+        const [a, b, plus] = [...document.querySelectorAll('${tab}, #ws-new')].map(el => el.getBoundingClientRect());
+        return {width: a.width, gaps: [b.left - a.right, plus.left - b.right]};
+      };
+      const initial = geometry();
+      document.querySelector('#all-pages-nav').click();
+      requestAnimationFrame(function check() {
+        if (document.querySelector('${tab}')?.dataset.tooltip === 'Pages') resolve([initial, geometry()]);
+        else requestAnimationFrame(check);
+      });
+    })`);
+    assert.ok(after.width > before.width);
+    assert.deepEqual(after.gaps, before.gaps);
   } finally {
+    const other = `${tab}:not(#${first})`;
+    if (evaluate(`document.querySelector('${other}') !== null`)) middleClick(other);
     evaluate("location.hash = '#/journals'");
     browser('wait', '--fn', "document.querySelector('.journals-nav .item.active') !== null");
   }
@@ -796,8 +808,7 @@ test('workspace tabs follow the grab point through a reversal and drop into the 
     browser('mouse', 'up');
   }
   waitAt(first.id, first.x);
-  const gap = second.x - first.x - first.width;
-  waitAt(third.id, first.x + positions()[0].width + gap);
+  waitAt(third.id, second.x);
   middleClick(`#${third.id}`);
   browser('wait', '--fn', `document.querySelectorAll('${tab}').length === 0`);
   browser('wait', '--fn', `Object.entries(localStorage).some(([key, value]) =>
@@ -826,12 +837,12 @@ test('dragging the home tab continues when activation hides the Home button', ()
     evaluate("location.hash = '#/page/Property'");
     browser('wait', '--fn', `document.querySelectorAll('${tab}')[1]?.dataset.tooltip === 'Property'`);
     const width = evaluate("document.querySelector('.ls-tab-strip').offsetWidth");
-    const {x, y, width: tabWidth} = evaluate(`document.querySelector('${tab}').getBoundingClientRect().toJSON()`);
+    const {x, y} = evaluate(`document.querySelector('${tab}').getBoundingClientRect().toJSON()`);
     browser('mouse', 'move', String(Math.round(x + 16)), String(Math.round(y + 13)));
     browser('mouse', 'down');
     try {
       browser('wait', '--fn', `document.querySelector('.ls-tab-strip').offsetWidth > ${width}`);
-      browser('mouse', 'move', String(Math.round(x + 16 + tabWidth * 0.75)), String(Math.round(y + 13)));
+      browser('mouse', 'move', String(Math.round(x + 100)), String(Math.round(y + 13)));
     } finally {
       browser('mouse', 'up');
     }
