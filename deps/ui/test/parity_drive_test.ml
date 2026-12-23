@@ -1927,7 +1927,8 @@ let test_page_menu () =
       let recycled_page =
         { (page [ block "b1" "hidden" ]) with
           Model.page_uuid = Some "pu"
-        ; page_recycled = true }
+        ; page_recycled = true
+        ; page_can_restore = true }
       in
       let recycled =
         S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
@@ -1957,7 +1958,7 @@ let test_page_menu () =
       let recycled_route =
         S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
           ~initial:{ Model.initial with Model.route_page = Some recycled_page }
-          ~reducer:(fun m _ -> m)
+          ~reducer:Update.apply
           ~view:(fun _ ms _ -> Page.page_view_ms ms)
           ()
       in
@@ -1970,11 +1971,18 @@ let test_page_menu () =
           check "recycled route offers direct restore"
             (find_text recycled_route (I18n.t "storage.recycle/restore"));
           check "recycled route offers open-recycle"
-            (find_text recycled_route (I18n.t "storage.recycle/open")));
+            (find_text recycled_route (I18n.t "storage.recycle/open"));
+          ignore
+            (Lui_app.send recycled_route.S.app
+               (Action.Page_loaded
+                  { recycled_page with Model.page_can_restore = false }));
+          S.flush recycled_route;
+          check "same recycled route drops restore when eligibility expires"
+            (not (find_text recycled_route (I18n.t "storage.recycle/restore"))));
       (* expired pages stay addressable for journal replay, but manual restore
          is outside the retention window and would shadow replacement pages *)
       let expired_page =
-        { recycled_page with Model.page_recycle_expired = true }
+        { recycled_page with Model.page_can_restore = false }
       in
       let expired_menu =
         S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile

@@ -113,13 +113,13 @@ let rename uuid new_title =
     end
 
 let restore_recycled uuid title =
-  let graph = repo () in
-  let* _ =
-    Outliner_ops.apply
-      [ Outliner_ops.op "restore-recycled" [ Wire.Uuid uuid ] ]
-  in
-  if repo () = graph then
-    Toast.success (I18n.t1 "storage.recycle/restored-feedback" title);
+  let* response = Outliner_ops.apply_result
+      [ Outliner_ops.op "restore-recycled" [ Wire.Uuid uuid ] ] in
+  (match Option.bind response (fun r -> Wire.get r "result") with
+   | Some (Wire.Bool true) ->
+       Toast.success (I18n.t1 "storage.recycle/restored-feedback" title)
+   | Some (Wire.Bool false) -> reload ()
+   | _ -> ());
   Js.Promise.resolve ()
 
 let delete uuid =

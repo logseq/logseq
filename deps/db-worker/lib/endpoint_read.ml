@@ -639,8 +639,8 @@ let get_page_route_info args =
                     ; (* cljs page.cljs ldb/recycled? — soft-delete shell *)
                       ( Wire.keyword "recycled?",
                         Wire.Bool (Ldb.recycled page) )
-                    ; ( Wire.keyword "expired?",
-                        Wire.Bool (Ldb.expired_recycled_page page) )
+                    ; ( Wire.keyword "can-restore?",
+                        Wire.Bool (Outliner_recycle.can_restore_page page) )
                     ]
                   in
                   let base =

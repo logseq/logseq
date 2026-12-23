@@ -778,13 +778,19 @@ let test_recycle_roots_resource_returns_newest_first_canonical_blocks () =
   let newer_uuid = next_uuid () in
   tx conn
     (Printf.sprintf
-       "[{:block/uuid %s :block/tx-id 1 :block/title \"Older recycled page\" :block/name \"older recycled page\" :logseq.property/deleted-at 1000}
+       "[{:block/uuid %s :block/tx-id 1 :block/title \"Older recycled page\" :block/name \"older recycled page\" :block/tags :logseq.class/Page :logseq.property/deleted-at 1000}
          {:block/uuid %s :block/tx-id 1 :block/title \"Newer recycled block\" :logseq.property/deleted-at 2000}]"
        (quid older_uuid) (quid newer_uuid));
   let db = db_of conn in
   let r = call_resource db (wkey [ kw "recycle-roots" ]) in
   check "recycle-roots watch"
     (wire_list_eq r.watch_keys [ wkey [ kw "recycle-roots" ] ]);
+  check "expired page keeps its delete action but cannot be restored"
+    (match r.value with
+     | Wire.Array [ block; page ] ->
+         slot_get (kw "can-restore?") block = Some (Wire.Bool true)
+         && slot_get (kw "can-restore?") page = Some (Wire.Bool false)
+     | _ -> false);
   check "recycle-roots order"
     (match r.value with
      | Wire.Array [ Wire.Map _ as a; Wire.Map _ as b ] ->

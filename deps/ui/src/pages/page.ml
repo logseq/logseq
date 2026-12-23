@@ -1577,12 +1577,11 @@ let page_tabs_el (m : Model.t) : t =
   | _ -> Logseq_el.nothing
 
 (* cljs page.cljs recycled? branch — soft-delete keeps the route and
-   replaces the outliner with :page/moved-to-recycle. The native route also
-   keeps recovery explicit instead of leaving the notice as a dead end. *)
+   replaces the outliner with :page/moved-to-recycle *)
 let recycled_page_view (page : Model.page) =
   let restore_button =
     match page.Model.page_uuid with
-    | Some uuid when not page.Model.page_recycle_expired ->
+    | Some uuid when page.Model.page_can_restore ->
         Ui_components.button ~key:"recycled-restore"
           ~accessibility_identifier:"recycled-restore"
           ~variant:`primary ~size:`sm
@@ -1671,8 +1670,8 @@ let page_view_ms (ms : Model.t Signal.signal) : t =
   reactive
     ~equal:(fun (a : Model.t) (b : Model.t) ->
       let recycled = function
-        | Some (p : Model.page) -> p.page_recycled
-        | None -> false
+        | Some (p : Model.page) when p.page_recycled -> Some p.page_can_restore
+        | _ -> None
       in
       recycled a.route_page = recycled b.route_page
       && page_key a.route_page = page_key b.route_page)

@@ -571,6 +571,14 @@ let tag_idents tags =
   |> List.filter (fun tag -> Option.is_some (page_tag_title tag))
   |> List.map (fun tag -> Option.value (page_tag_ident tag) ~default:"")
 
+let page_recycle_state w =
+  let recycled =
+    match Option.bind (Wire.get w "recycled?") Wire.as_bool with
+    | Some b -> b
+    | None -> Option.is_some (Wire.get w "logseq.property/deleted-at")
+  in
+  recycled, Wire.get w "can-restore?" = Some (Wire.Bool true)
+
 (* accepts entity maps (block/title) and get-page-route-info maps
    (page-title/page-uuid/page-id) *)
 let decode_page ~route (w : Wire.t) : Model.page option =
@@ -607,6 +615,7 @@ let decode_page ~route (w : Wire.t) : Model.page option =
       if title = "" && page_uuid = None && page_db_id = None then None
       else
         (* The implicit Page tag contributes an inherited icon, but has no chip. *)
+        let page_recycled, page_can_restore = page_recycle_state w in
         let all_tags = page_tag_entries w in
         let tags = if route then List.filter (fun tag ->
             page_tag_ident tag <> Some "logseq.class/Page" &&
@@ -668,14 +677,8 @@ let decode_page ~route (w : Wire.t) : Model.page option =
         ; page_linked_refs = []
         ; page_parents = []
         ; page_db_collapsable = db_collapsable_of_wire w
-        ; page_recycled =
-            (match Option.bind (Wire.get w "recycled?") Wire.as_bool with
-             | Some b -> b
-             | None ->
-                 Option.is_some (Wire.get w "logseq.property/deleted-at"))
-        ; page_recycle_expired =
-            Option.value ~default:false
-              (Option.bind (Wire.get w "expired?") Wire.as_bool)
+        ; page_recycled
+        ; page_can_restore
         }
   | _ -> None
 

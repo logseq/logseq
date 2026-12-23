@@ -17,8 +17,6 @@ let icon_item ?(data_attrs = []) ?disabled key label icon_name on_click =
 
 let separator key = Menu_item.separator ~key ~mv:4 ~mh:(-4) ()
 
-let open_recycle = Page_ops.open_recycle
-
 let public_item uuid : t = Lui_elements.scoped (fun ctx ->
   let value = Signal.state ctx.Lui_ui.ui_scheduler None in
   let graph = Runtime.repo () in
@@ -189,7 +187,7 @@ let page_items (p : Model.page) =
   if p.page_recycled then
     let restore =
       match p.page_uuid with
-      | Some uuid when not p.page_recycle_expired ->
+      | Some uuid when p.page_can_restore ->
           [ icon_item "restore" (I18n.t "storage.recycle/restore") "rotate-clockwise" (fun () ->
                 Runtime.send (Action.Page_menu_set None);
                 ignore (Page_ops.restore_recycled uuid p.page_title)) ]
@@ -198,7 +196,7 @@ let page_items (p : Model.page) =
     restore
     @ [ icon_item "open-recycle" (I18n.t "storage.recycle/open") "trash" (fun () ->
             Runtime.send (Action.Page_menu_set None);
-            open_recycle ()) ]
+            Page_ops.open_recycle ()) ]
   else if zoomed_block then fav @ publish_page
   else
     fav @ rename @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
@@ -316,7 +314,7 @@ let global_items () =
         Runtime.send (Action.Appearance_set true))
   ; icon_item "recycle" (I18n.t "storage.recycle/title") "trash" (fun () ->
         close ();
-        open_recycle ())
+        Page_ops.open_recycle ())
   ; icon_item "export" (I18n.t "export/graph") "database-export" (fun () ->
         close ();
         Sidebar_state.open_dialog "export-graph")

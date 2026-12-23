@@ -20,6 +20,7 @@ val is_tag_page : Wire.t -> bool
 val is_property_page : Wire.t -> bool
 val page_tag_titles : Wire.t -> string list
 val page_of_summary : Wire.t -> Model.page option
+val page_recycle_state : Wire.t -> bool * bool
 val page_of_route_info : Wire.t -> Model.page option
 val repos_of_list_db : Wire.t -> string list
 val toast_of_wire :
