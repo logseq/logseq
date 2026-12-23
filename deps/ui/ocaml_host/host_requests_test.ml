@@ -682,11 +682,13 @@ let check_pasted_block_url () =
       check "A bare block URL stays navigable inside a table title"
         (List.exists (fun id -> Lui_query.data_attr store id "data-ref" = Some uuid)
            (Lui_store.preorder store)));
-    with_read_title ("[" ^ url ^ "](https://example.org)") (fun store _ _ _ ->
-      check "A block URL used as a Markdown label keeps the outer destination"
-        (List.filter_map (fun id ->
-          if Lui_store.kind store id = "link" then Lui_store.string_prop store id "url"
-          else None) (Lui_store.preorder store) = ["https://example.org"]));
+    List.iter (fun label ->
+      with_read_title ("[" ^ label ^ "](https://example.org)") (fun store _ _ _ ->
+        check "A block URL used as a Markdown label keeps the outer destination"
+          (List.filter_map (fun id ->
+            if Lui_store.kind store id = "link" then Lui_store.string_prop store id "url"
+            else None) (Lui_store.preorder store) = ["https://example.org"])))
+      [url; "{{cloze " ^ url ^ "}}"];
     let graph_id = "11111111-1111-4111-8111-111111111111" in
     let saved_graph = !Runtime.current_graph_uuid in
     Fun.protect ~finally:(fun () -> Runtime.current_graph_uuid := saved_graph) (fun () ->
