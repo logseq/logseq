@@ -2854,11 +2854,11 @@ let () =
      the store revision, scroll epoch and rect snapshot it was built
      under, so a matching index means the inputs are unchanged. *)
   let last_hit = ref None in
-  let hit_path ?spatial store rects ~x ~y =
+  let pointer_hit ?spatial store rects ~x ~y =
     let walk () =
       let path = Lui_query.hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
       match path with
-      | [] -> []
+      | [] -> [], None
       | target :: ancestors ->
           let filter = List.find_map (fun root ->
             if Text_engine.is_flow_root store root then
@@ -2866,9 +2866,9 @@ let () =
             else None) ancestors in
           match filter with
           | Some outside when outside target ->
-              Lui_query.hit_path ?spatial ~hidden:(fun id -> fit_child_hidden id || outside id)
-                store rects ~x ~y
-          | _ -> path
+              let hidden id = fit_child_hidden id || outside id in
+              Lui_query.hit_path ?spatial ~hidden store rects ~x ~y, Some hidden
+          | _ -> path, None
     in
     match spatial with
     | Some idx ->
@@ -2880,10 +2880,14 @@ let () =
          last_hit := Some (idx, x, y, path);
          path)
     | None -> walk () in
-  Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
-    ~fit_child_hidden
-    ~reveal_below_sticky:(Lui_host.reveal_below_sticky host)
-    (Lui_host.presented_rect host);
+  let hit_path ?spatial store rects ~x ~y =
+    fst (pointer_hit ?spatial store rects ~x ~y) in
+  let set_visibility fit_child_hidden =
+    Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
+      ~fit_child_hidden
+      ~reveal_below_sticky:(Lui_host.reveal_below_sticky host)
+      (Lui_host.presented_rect host) in
+  set_visibility fit_child_hidden;
   (Lui_host.scene host).Lui_scene.text <- Text_engine.scene_text_params;
   let store = Lui_host.store host in
   let current_ime () =
@@ -3485,6 +3489,17 @@ let () =
         Ui.scroll_to ~axis ui store scroll ((pos -. grab) /. travel *. cap)
     | None -> []
   in
+  (* Component presses and hover must exclude the same gaps between
+     wrapped link fragments as the document click dispatcher. *)
+  let handle_pointer x y input =
+    let spatial = spatial_index () in
+    let dispatch () = Ui.handle ~spatial ~on_component_input ui store rects input in
+    match snd (pointer_hit ~spatial store rects ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)) with
+    | None -> dispatch ()
+    | Some hidden ->
+        set_visibility hidden;
+        Fun.protect ~finally:(fun () -> set_visibility fit_child_hidden) dispatch
+  in
   let handle_scrollbar_input input =
     match input with
     | Input.Move (x, y) when !scrollbar_drag <> None ->
@@ -3502,8 +3517,7 @@ let () =
           | _ -> []
         in
         let pointer_actions =
-          Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects
-            (Input.Move (x, y))
+          handle_pointer x y (Input.Move (x, y))
         in
         Some (scroll_actions @ pointer_actions)
     | Input.Button_down (_, _, (Input.Middle | Input.Right), _, _) when !scrollbar_drag <> None ->
@@ -3633,13 +3647,13 @@ let () =
           (if clicks = 1 && not (mods.shift || mods.ctrl || mods.alt || mods.meta)
            then Option.map (fun target -> x, y, target) (fold_at ~x ~y)
            else None);
-        Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
+        handle_pointer x y input
       | Input.Button_up (x, y, Input.Left, _) ->
         let press = !fold_press in
         fold_press := None;
         let dragging = Ui.drag_active ui in
         let actions =
-          Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
+          handle_pointer x y input
         in
         (match press with
          | Some (_, _, ((node, (first, _)) as target))
@@ -3650,7 +3664,7 @@ let () =
         actions
       | Input.Move (x, y) ->
         let actions =
-          Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
+          handle_pointer x y input
         in
         (match !fold_press with
          | Some (start_x, start_y, _)
@@ -3659,7 +3673,8 @@ let () =
              fold_press := None
          | _ -> ());
         actions
-      | Input.Button_down _ | Input.Button_up _
+      | Input.Button_down (x, y, _, _, _) | Input.Button_up (x, y, _, _) ->
+        handle_pointer x y input
       | Input.Wheel _ | Input.Wheel_mods _ ->
         Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
       | Input.Key_down (key, _, true) when Hashtbl.mem overlay_key_releases key ->
