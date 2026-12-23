@@ -1046,6 +1046,7 @@ let configured_query ~(page : Model.page) query : t =
     Option.iter Ui_services.timers_clear_timeout !idle_timer;
     idle_timer := None in
   let rec run_when_idle () =
+    Option.iter Ui_services.timers_clear_timeout !idle_timer;
     idle_timer := None;
     if Ui_effect.alive ctx.Lui_ui.ui_scope then
       match Editor_state.journal_query_delay_ms () with
@@ -1196,8 +1197,11 @@ let configured_query ~(page : Model.page) query : t =
       Views_query.run ~page_title:page.page_title ~built_in:true ~resume inst
         (load_query_results ~built_in:true ~resume ~after:refresh_breadcrumbs inst)
     end in
+  let refresh_now () =
+    cancel_pending ();
+    refresh ~resume:(fun task -> if Ui_effect.alive ctx.Lui_ui.ui_scope then task ()) () in
   let refresh_when_idle () = schedule (refresh ~resume) in
-  refresh_ref := refresh_when_idle;
+  refresh_ref := refresh_now;
   (* The same block can be edited in the journal or in several queries.
      Only the originating view bypasses idle on editor exit, including
      the continuations that fetch and publish its result rows. *)
@@ -2156,7 +2160,7 @@ let prime_query ?page_title ?visible_rows ~sched block_uuid : unit Js.Promise.t 
           resolve unit_value [@u]
         end
       in
-      ignore (Ui_services.timers_timeout settle 800);
+      ignore (Ui_services.timers_timeout settle 15);
       let revision = !view_data_revision in
       refresh ?visible_rows ~after:(fun () ->
         let s = V.get inst in

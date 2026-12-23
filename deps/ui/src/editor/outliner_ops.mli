@@ -104,15 +104,21 @@ val fetch_page_tree_for :
   prefetch_refs:bool ->
   ?publish_collapsed:(current:(unit -> bool) -> S.String_set.t -> unit) ->
   string -> Model.page -> Model.block list Js.Promise.t
+val prime_query_rows :
+  current:(unit -> bool) ->
+  ?visible_query_rows:int -> Model.block list -> unit Js.Promise.t
 val prime_rows :
   current:(unit -> bool) ->
-  ?task:String.t -> ?visible_query_rows:int -> Model.block list -> unit Js.Promise.t
+  ?task:String.t ->
+  ?visible_query_rows:int ->
+  ?prime_queries:bool -> Model.block list -> unit Js.Promise.t
 (** [visible_query_rows] limits how many rows of a flat query table priming
     waits for. The remaining rows load in the background. *)
 val fetch_page_blocks_for :
   current:(unit -> bool) ->
   ?plain:bool ->
   ?initial_viewport:bool ->
+  ?prime_queries:bool ->
   ?publish_collapsed:(current:(unit -> bool) -> S.String_set.t -> unit) ->
   string -> Model.page -> Model.block list Js.Promise.t
 val fetch_page_blocks :

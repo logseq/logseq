@@ -179,6 +179,8 @@ let date_format_row ctx =
          ])
     ()
 
+let toggle_detail ~key label = Ui_components.form_desc ~key ~value:(T.t label)
+
 let editor_pane ctx =
   panel ~key:"pane-editor"
     [ date_format_row ctx
@@ -192,9 +194,14 @@ let editor_pane ctx =
     ; cfg_row ~key:"fullb"
         ~label:(T.t "settings.editor/show-full-blocks")
         ~cfg:"ui/show-full-blocks?" ~default:false ()
-    ; cfg_row ~key:"task-history"
+    ; C.toggle_row ~key:"task-history"
         ~label:(T.t "settings.editor/show-task-history")
-        ~cfg:"ui/show-task-history?" ~default:true ()
+        ~detail:[toggle_detail ~key:"task-history-desc" "settings.editor/show-task-history-desc"]
+        ~on:(S.config_bool "ui/show-task-history?" ~default:false)
+        ~on_checked:(fun checked ->
+          S.config_set_bool "ui/show-task-history?" checked;
+          if checked then ignore (Runtime.hooks.refresh_property_areas ()))
+        ()
     ; cfg_row ~key:"pasting"
         ~label:(T.t "settings.editor/preferred-pasting-file")
         ~label_extra:[ C.info_icon ~key:"pasting-i" ~title:(T.t "settings.editor/preferred-pasting-file-hint") ]
@@ -235,8 +242,6 @@ let storage_url key default =
       let v = storage_unquote v in
       if String.trim v = "" then default else v
   | None -> default
-
-let toggle_detail ~key label = Ui_components.form_desc ~key ~value:(T.t label)
 
 let advanced_pane () =
   panel ~key:"pane-advanced"

@@ -973,26 +973,31 @@ let get_bidirectional_properties db (target_id : entity_id)
   in
   if created_from_property then []
   else begin
-    let attrs =
-      Ds_timed.q_string ~caller:__FUNCTION__ db
-        "[:find [?a ...] :where
-          [?property :db/ident ?a]
-          [?property :db/valueType :db.type/ref]
-          [?property :logseq.property/classes ?class]]"
-      |> List.filter_map (function
-           | [ Result_attr a ] -> Some a
-           | [ Result_value (Keyword a) ] -> Some a
-           | _ -> None)
-      |> List.filter (fun a ->
-             match Schema.split_namespaced_attr a with
-             | Some ns, _ when user_property_namespace ns || plugin_property a ->
-                 (match counted_entity db (Ident a) with
-                  | Some p ->
-                      value p "db/valueType" = Some (Keyword "db.type/ref")
-                      && ref_ids p "logseq.property/classes" <> []
-                  | None -> false)
-             | _ -> false)
-    in
+    let seen_prop = Hashtbl.create 16 in
+    let attrs = ref [] in
+    Seq.iter
+      (fun (d : datom) ->
+        if not (Hashtbl.mem seen_prop d.e) then begin
+          Hashtbl.add seen_prop d.e ();
+          let ident = ref None in
+          let is_ref = ref false in
+          Seq.iter
+            (fun (pd : datom) ->
+              match pd.a, pd.v with
+              | "db/ident", Keyword a -> ident := Some a
+              | "db/valueType", Keyword "db.type/ref" -> is_ref := true
+              | _ -> ())
+            (datoms db Eavt ~e:d.e ());
+          match !ident, !is_ref with
+          | Some a, true -> (
+              match Schema.split_namespaced_attr a with
+              | Some ns, _ when user_property_namespace ns || plugin_property a ->
+                  attrs := a :: !attrs
+              | _ -> ())
+          | _ -> ()
+        end)
+      (datoms db Aevt ~a:"logseq.property/classes" ());
+    let attrs = !attrs in
     let referrers =
       List.concat_map
         (fun a ->
@@ -1000,29 +1005,32 @@ let get_bidirectional_properties db (target_id : entity_id)
           |> List.filter_map (fun (d : datom) -> ent_of_id db d.e))
         attrs
     in
-    let class_entities =
-      List.concat_map
-        (fun (e : entity) ->
-          if
-            e.id = target_id || recycled e || is_class e || is_property e
-          then []
-          else
-            List.filter_map
-              (fun (t : entity) ->
-                if is_class t && not (built_in t) && not (recycled t)
-                then Some (t.id, e)
-                else None)
-              (ref_ents e "block/tags"))
-        referrers
+    let groups_tbl : (entity_id, (entity_id, unit) Hashtbl.t * entity list ref) Hashtbl.t =
+      Hashtbl.create 8
     in
+    List.iter
+      (fun (e : entity) ->
+        if not (e.id = target_id || recycled e || is_class e || is_property e) then
+          List.iter
+            (fun (t : entity) ->
+              if is_class t && not (built_in t) && not (recycled t) then
+                let seen_ents, ents_ref =
+                  match Hashtbl.find_opt groups_tbl t.id with
+                  | Some g -> g
+                  | None ->
+                      let g = Hashtbl.create 8, ref [] in
+                      Hashtbl.add groups_tbl t.id g;
+                      g
+                in
+                if not (Hashtbl.mem seen_ents e.id) then begin
+                  Hashtbl.add seen_ents e.id ();
+                  ents_ref := e :: !ents_ref
+                end)
+            (ref_ents e "block/tags"))
+      referrers;
     let groups =
-      List.fold_left
-        (fun acc (cid, e) ->
-          match List.assoc_opt cid acc with
-          | Some es when List.exists (fun (x : entity) -> x.id = e.id) es -> acc
-          | Some es -> (cid, e :: es) :: List.remove_assoc cid acc
-          | None -> (cid, [ e ]) :: acc)
-        [] class_entities
+      Hashtbl.fold (fun cid (_, ents_ref) acc -> (cid, !ents_ref) :: acc)
+        groups_tbl []
     in
     let created_at (e : entity) =
       (* epoch-ms reads back numeric (Int/Float); Instant only for

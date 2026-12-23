@@ -321,7 +321,7 @@ let guarded (refresh : unit -> unit Js.Promise.t) =
 (* Keep the fetched snapshot independent of the mounted row. Virtualized
    rows can leave the viewport and remount without losing their properties. *)
 type snapshot =
-  { hidden : bool; data : area_data; mutable last_used : int
+  { hidden : bool; task_history : bool; data : area_data; mutable last_used : int
   ; mutable stale : bool (* paints until its replacement arrives *) }
 let primed : (string, snapshot) Hashtbl.t = Hashtbl.create 16
 let access = ref 0
@@ -358,7 +358,9 @@ let primed_key_uuid key =
 let primed_area key =
   ensure_primed_repo ();
   match Hashtbl.find_opt primed key with
-  | Some snapshot when snapshot.hidden = show_empty_enabled (primed_key_uuid key) ->
+  | Some snapshot
+    when snapshot.hidden = show_empty_enabled (primed_key_uuid key)
+      && (not (D.show_task_history ()) || snapshot.task_history) ->
       snapshot.last_used <- touch ();
       Some snapshot.data
   | _ -> None
@@ -366,7 +368,7 @@ let primed_area key =
 let area_fresh key =
   Option.is_some (primed_area key) && not (Hashtbl.find primed key).stale
 
-let prime_area key data =
+let prime_area ?(task_history = D.show_task_history ()) key data =
   ensure_primed_repo ();
   (* Rows need their values when they mount, including after a scroll
      reversal. Drop the least recently used half instead of flushing. *)
@@ -386,7 +388,7 @@ let prime_area key data =
     | None -> 0 in
   if height (Hashtbl.find_opt primed key) <> block_properties_height data then
     incr primed_height_revision;
-  Hashtbl.replace primed key { hidden; data; last_used = touch (); stale = false }
+  Hashtbl.replace primed key { hidden; task_history; data; last_used = touch (); stale = false }
 
 (* cljs properties' drops icon/query/class-properties from the visible
    panel rows *)
@@ -490,7 +492,7 @@ let area_data_of_block_wire block_w : area_data =
   | _ -> empty_area_data
 
 let prime_empty_block_areas uuids =
-  List.iter (fun uuid -> prime_area ("block:" ^ uuid) empty_area_data) uuids
+  List.iter (fun uuid -> prime_area ~task_history:true ("block:" ^ uuid) empty_area_data) uuids
 
 let block_needs_area (block : Model.block) =
   block.block_db_collapsable || block.block_tag_ids <> [] || block.block_has_reactions
@@ -509,6 +511,7 @@ let prime_block_areas ~current uuids : unit Js.Promise.t =
   match missing with
   | [] -> Js.Promise.resolve ()
   | _ ->
+      let task_history = D.show_task_history () in
       let* pairs =
         D.render_data_batch ~show_hidden_for:show_empty_enabled missing
       in
@@ -516,7 +519,7 @@ let prime_block_areas ~current uuids : unit Js.Promise.t =
         (fun (uuid, block_w) ->
           match block_w with
           | W.Map _ ->
-              prime_area (key uuid) (area_data_of_block_wire block_w)
+              prime_area ~task_history (key uuid) (area_data_of_block_wire block_w)
           | _ -> ())
         pairs;
       Js.Promise.resolve ()
@@ -532,7 +535,7 @@ let prime_block_tree_areas ~current blocks =
   let plain, rich = List.fold_left collect ([], []) blocks in
   if current () then begin
     List.iter (fun uuid ->
-      if not (block_area_fresh uuid) then prime_area ("block:" ^ uuid) empty_area_data) plain;
+      if not (block_area_fresh uuid) then prime_area ~task_history:true ("block:" ^ uuid) empty_area_data) plain;
     prime_block_areas ~current rich
   end else Js.Promise.resolve ()
 
@@ -555,8 +558,34 @@ let prime_tree_areas ~current:active blocks =
     else Js.Promise.resolve () in
   guarded load
 
-let prime_tree_in_background blocks =
-  ignore (prime_tree_areas ~current:(fun () -> true) blocks)
+let prime_tree_in_background ?(current = fun () -> true) blocks =
+  let repo = Runtime.repo () in
+  let revision = !primed_revision in
+  let active () =
+    current () && Runtime.repo () = repo && !primed_revision = revision
+  in
+  let rec collect rich (block : Model.block) =
+    let rich = match block.block_uuid with
+      | Some uuid when block_needs_area block && not (block_area_fresh uuid) -> uuid :: rich
+      | _ -> rich in
+    if block.block_default_collapsed then rich
+    else List.fold_left collect rich (Editor_state.children_of block) in
+  let uuids = List.rev (List.fold_left collect [] blocks) in
+  if uuids <> [] then
+    let rec step remaining =
+      if active () then
+        match remaining with
+        | [] -> ()
+        | _ ->
+            let batch = List.take 48 remaining in
+            let rest = List.drop 48 remaining in
+            ignore (guarded (fun () ->
+              let* () = prime_block_areas ~current:active batch in
+              if rest <> [] && active () then
+                ignore (Ui_services.timers_timeout (fun () -> step rest) 16);
+              Js.Promise.resolve ()))
+    in
+    ignore (Ui_services.timers_timeout (fun () -> step uuids) 80)
 
 (* shared per-key data state — created with the mounting context's
    scheduler on first use; the fetch fires once and every refresh()
@@ -581,10 +610,12 @@ let area (context : Lui_ui.ui_context) ~key
       let generation = !fetch_generation in
       let repo = Runtime.repo () in
       let show_hidden = show_empty_enabled (primed_key_uuid key) in
+      let task_history = D.show_task_history () in
       fetch (fun d ->
         if generation = !fetch_generation && Runtime.repo () = repo
-           && show_empty_enabled (primed_key_uuid key) = show_hidden then begin
-          prime_area key d;
+           && show_empty_enabled (primed_key_uuid key) = show_hidden
+           && D.show_task_history () = task_history then begin
+          prime_area ~task_history key d;
           if Runtime.signal_get st <> d then Runtime.signal_set st d
         end)
     in

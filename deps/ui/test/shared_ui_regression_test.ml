@@ -275,11 +275,11 @@ let task_history_visibility ~registry ~profile =
          let config = Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool enabled] in
          ignore (Lui_app.send session.S.app (Action.Graph_config_loaded (repo, config)));
          S.flush session in
-       check "task history is visible by default" (visible ());
-       show false;
-       check "hiding task history removes the elapsed time from a mounted task" (not (visible ()));
+       check "task history is hidden by default" (not (visible ()));
        show true;
-       check "showing task history restores the existing elapsed time" (visible ()))
+       check "showing task history reveals the elapsed time on a mounted task" (visible ());
+       show false;
+       check "hiding task history removes the elapsed time from a mounted task" (not (visible ())))
 
 let settings_config ~registry ~profile ~finish =
   let previous_settings = !Settings_state.st and previous_model = !Runtime.read_model
@@ -345,9 +345,9 @@ let settings_config ~registry ~profile ~finish =
           =Some (I18n.t label)) (nodes session)) in
       let switch () = switch_for "settings.editor/show-brackets" in
       if owner <> "appearance" then
-        check (owner ^ " shows the task history switch enabled by default")
+        check (owner ^ " shows the task history switch disabled by default")
           (Hashtbl.find_opt (switch_for "settings.editor/show-task-history").M.props "checked"
-           = Some (P.BoolValue true));
+           = Some (P.BoolValue false));
       check (owner ^ " reads persisted config before Settings has loaded")
         (Hashtbl.find_opt (switch ()).M.props "checked"=Some (P.BoolValue false));
       let publish repo cfg =
@@ -356,10 +356,10 @@ let settings_config ~registry ~profile ~finish =
         S.flush session in
       if owner <> "appearance" then begin
         publish "settings-config-fixture"
-          (Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool false]);
-        check (owner ^ " reflects the graph setting when task history is hidden")
+          (Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool true]);
+        check (owner ^ " reflects the graph setting when task history is enabled")
           (Hashtbl.find_opt (switch_for "settings.editor/show-task-history").M.props "checked"
-           = Some (P.BoolValue false))
+           = Some (P.BoolValue true))
       end;
       publish "settings-config-fixture" (config true);
       check (owner ^ " follows a live graph configuration edit")
