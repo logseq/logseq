@@ -9313,6 +9313,22 @@ let () =
               dispatch (Press clear_keys);
               expect "Native key-filter clear must restore grouped commands"
                 (count_class "th" > 0);
+              ignore (A.store_changed surface);
+              ignore (A.repaint surface);
+              scroll (-10000.);
+              let last = List.hd (List.rev (row_ids ())) in
+              dispatch (Press last);
+              ignore (A.store_changed surface);
+              ignore (A.repaint surface);
+              let editor = List.find (fun id -> Lui_store.kind store id = "popover")
+                  (Lui_store.preorder ~root:last store) in
+              let trigger = Option.get (Lui_store.find_identifier store
+                  (Option.get (Lui_store.string_prop store editor "anchor-target"))) in
+              let gap = (rect trigger).y -. (rect editor).y -. (rect editor).h in
+              expect (Printf.sprintf "Shortcut editor must touch the last visible binding (gap %.1f)" gap)
+                (abs_float gap <= 1. && (rect editor).y >= 24.);
+              key "Escape" false;
+              scroll 10000.;
               let saved_shortcuts = Ui_services.storage_get "ls-shortcuts" in
               let refresh () =
                 let target = List.find (fun id ->
