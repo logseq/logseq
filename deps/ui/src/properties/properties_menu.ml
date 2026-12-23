@@ -180,6 +180,9 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
   let key_id = id in
   let trigger_id = Printf.sprintf "property-submenu-trigger-%d" key_id in
   let panel_id = Printf.sprintf "property-submenu-panel-%d" key_id in
+  (* The panel overlaps its trigger, so entering either can precede leaving the other. *)
+  let over_trigger = ref false in
+  let over_panel = ref false in
   let close_timer = ref None in
   let open_timer = ref None in
   let child = ref None in
@@ -205,12 +208,14 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
             if Option.is_some !child then false else (cancel_close (); set_open false; true))
       else begin
         focus_on_open := false;
+        over_panel := false;
         child := None;
         deactivate ()
       end)
   in
   let schedule_close () =
-    if Runtime.signal_get open_ && Option.is_none !child && Option.is_none !close_timer then
+    if not (!over_trigger || !over_panel) && Runtime.signal_get open_
+       && Option.is_none !child && Option.is_none !close_timer then
       close_timer :=
         Some
           (Ui_services.timers_timeout
@@ -291,10 +296,12 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
          focus_on_open := role = `dialog;
          set_open true))
      ~on_pointer_enter:(fun _ ->
+       over_trigger := true;
        if prepare_submenu_open coordinator id then (
          cancel_close ();
          schedule_open ()))
      ~on_pointer_leave:(fun _ ->
+       over_trigger := false;
        cancel_open ();
        schedule_close ())
      [ config_content ~icon_name ?desc ?subtitle ~chevron:true title
@@ -311,8 +318,8 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
             ~background:"hsl(var(--popover))"
             ~border_color:"hsl(var(--border))" ~border_width:1
             ~corner_radius:6 ~transition:Ui_components.popover_transition
-            ~on_pointer_enter:(fun _ -> cancel_close ())
-            ~on_pointer_leave:(fun _ -> schedule_close ())
+            ~on_pointer_enter:(fun _ -> over_panel := true; cancel_close ())
+            ~on_pointer_leave:(fun _ -> over_panel := false; schedule_close ())
             ~on_dismiss:(fun _ -> if Option.is_none !child then dismiss ())
             [ column ~gap:0 (items_of_hover hover) ])
      ]))

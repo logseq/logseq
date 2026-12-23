@@ -2308,6 +2308,15 @@ let property_panel_navigation ~registry ~profile =
     (List.length values = 3 && List.for_all (fun node ->
        List.mem_assoc "data-edit-scope" (attrs node)
        && not (List.mem_assoc "data-tooltip" (attrs node))) values);
+  let outline = List.hd (matching "property-block-container") in
+  let fold = List.hd (matching "block-control") in
+  let int node key = match Hashtbl.find node.M.props key with P.IntValue n -> n | _ -> assert false in
+  check "Text folds fit between columns and leave the bullet aligned with other panel values"
+    (let width = int fold "min-width" in
+     int outline "margin-left" + width = 0 && int (List.hd (matching "property-panel-row")) "gap" >= width);
+  let number = List.find (fun n -> button_label n = Some "0") (matching "pv-scalar") in
+  check "Panel numbers use full-size value typography"
+    (M.string_prop number "font-size" = Some "1rem" && M.string_prop number "line-height" = Some "1.5rem");
   check "Property children have the normal outline guide and draggable bullets"
     (List.length (matching "block-children-indent-guide") = 1
      && List.for_all (fun id ->
@@ -6413,6 +6422,21 @@ let run_views ~registry ~profile ~finish =
       S.dispatch property_menu (P.PointerEnter (submenu ()).M.id);
       fire_timers ();
       check "Entering the UI-position submenu cancels its close grace" (popover_count () = 2);
+      let panel = (submenu ()).M.id in
+      S.dispatch property_menu (P.PointerEnter position_row.M.id);
+      S.dispatch property_menu (P.PointerLeave panel);
+      fire_timers ();
+      check "Returning through the overlap keeps the submenu open over its trigger"
+        (popover_count () = 2);
+      S.dispatch property_menu (P.PointerEnter panel);
+      S.dispatch property_menu (P.PointerLeave position_row.M.id);
+      fire_timers ();
+      check "Crossing the overlap keeps the submenu open over its panel" (popover_count () = 2);
+      S.dispatch property_menu (P.PointerLeave panel);
+      fire_timers ();
+      check "Leaving both surfaces closes the submenu" (popover_count () = 1);
+      S.dispatch property_menu (P.PointerEnter position_row.M.id);
+      fire_timers ();
       S.press property_menu position_row.M.id;
       check "Pressing an open UI-position row closes only its submenu" (popover_count () = 1);
       let default_row = List.find (fun node ->

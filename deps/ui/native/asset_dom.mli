@@ -15,6 +15,7 @@ val install_upload_file_opener : (string -> Unix.file_descr option) -> unit
 val upload_files :
   ?upload:Editor_actions.asset_upload -> Js.Json.t array -> unit
 val pick_files : unit -> unit
+val pick_property_files : multiple:bool -> Editor_actions.asset_upload -> unit
 type pending_asset = { file : string; listeners : (unit -> unit) list; }
 val on_asset_write_finish : repo':string -> asset_id:string -> unit
 val retry_pending : unit -> unit
@@ -68,7 +69,7 @@ val open_image_lightbox :
   selector:string ->
   clicked:int option -> source:string -> alt:string -> unit
 val gallery_cover :
-  ?captioned:bool -> width:int -> height:int -> W.t -> Lui_elements.t
+  ?captioned:bool -> ?preview_image:bool -> width:int -> height:int -> W.t -> Lui_elements.t
 val block_view : string -> Model.block -> Lui_elements.t
 val content_view : string -> Model.block -> Lui_elements.t
 val install : unit -> unit
