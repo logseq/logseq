@@ -2794,21 +2794,93 @@ let test_query_view_data_skips_stale_query_row_uuids () =
 let test_view_data_skips_rows_without_uuid () =
   let conn, u = render_resource_fixture () in
   let owner_id = entity_id (db_of conn) (u "view-owner") in
+  let row_a = next_uuid () in
+  let row_c = next_uuid () in
+  let row_d = next_uuid () in
   tx conn
     (Printf.sprintf
-       "[{:db/id -901 :block/title \"Corrupt row without uuid\" :block/tags %d}]"
-       owner_id);
+       "[[:db/retractEntity [:block/uuid %s]]
+         {:db/id -901 :block/uuid %s :block/tx-id 20 :block/title \"A valid\" :block/tags %d}
+         {:db/id -902 :block/title \"B missing uuid\" :block/tags %d}
+         {:db/id -903 :block/uuid %s :block/tx-id 20 :block/title \"C valid\" :block/tags %d}
+         {:db/id -904 :block/uuid %s :block/tx-id 20 :block/title \"D valid\" :block/tags %d}]"
+       (quid (u "view-row")) (quid row_a) owner_id owner_id (quid row_c) owner_id
+       (quid row_d) owner_id);
   let db = db_of conn in
-  let resource_key =
+  let class_key extra =
     wkey [ kw "view-data"; wu (u "view-a")
          ; Wire.Map
-             [ kw "feature-type", kw "class-objects"
-             ; kw "sorting", sorting_title_asc ] ]
+             ([ kw "feature-type", kw "class-objects"
+              ; kw "sorting", sorting_title_asc ] @ extra) ]
   in
-  let r = call_resource_raw db resource_key in
-  check "row without uuid is skipped"
-    (match get_in r.value [ kw "rows" ] with
-     | Some (Wire.Array [ Wire.Uuid x ]) -> x = u "view-row"
+  let first = call_resource_raw db (class_key [ kw "initial-row-count", Wire.Int 2 ]) in
+  check "class first window count excludes uuid-less row"
+    (get_in first.value [ kw "count" ] = Some (Wire.Int 3));
+  check "class first window fills 2 valid rows"
+    (match get_in first.value [ kw "rows" ] with
+     | Some (Wire.Array [ Wire.Uuid a; Wire.Uuid c ]) -> a = row_a && c = row_c
+     | _ -> false);
+  let next =
+    call_resource_raw db
+      (class_key [ kw "initial-row-count", Wire.Int 2; kw "row-offset", Wire.Int 2 ])
+  in
+  check "class next page count matches"
+    (get_in next.value [ kw "count" ] = Some (Wire.Int 3));
+  check "class next page reaches remaining row without duplicate"
+    (match get_in next.value [ kw "rows" ] with
+     | Some (Wire.Array [ Wire.Uuid d ]) -> d = row_d
+     | _ -> false);
+  let full = call_resource_raw db (class_key []) in
+  check "class unwindowed count matches valid rows"
+    (get_in full.value [ kw "count" ] = Some (Wire.Int 3));
+  check "class unwindowed rows match valid rows"
+    (match get_in full.value [ kw "rows" ] with
+     | Some (Wire.Array [ Wire.Uuid a; Wire.Uuid c; Wire.Uuid d ]) ->
+         a = row_a && c = row_c && d = row_d
+     | _ -> false);
+  let all_pages_view = add_view conn "all-pages" in
+  let page_a = next_uuid () in
+  let page_c = next_uuid () in
+  let page_d = next_uuid () in
+  tx conn
+    (Printf.sprintf
+       "[{:db/id -911 :block/uuid %s :block/tx-id 20 :block/title \"00 A page\" :block/name \"00 a page\"}
+         {:db/id -912 :block/title \"00 B missing uuid\" :block/name \"00 b missing uuid\"}
+         {:db/id -913 :block/uuid %s :block/tx-id 20 :block/title \"00 C page\" :block/name \"00 c page\"}
+         {:db/id -914 :block/uuid %s :block/tx-id 20 :block/title \"00 D page\" :block/name \"00 d page\"}]"
+       (quid page_a) (quid page_c) (quid page_d));
+  let db = db_of conn in
+  let all_pages_key extra =
+    wkey [ kw "view-data"; wu all_pages_view
+         ; Wire.Map
+             ([ kw "feature-type", kw "all-pages"
+              ; kw "sorting", sorting_title_asc ] @ extra) ]
+  in
+  let ap_full = call_resource_raw db (all_pages_key []) in
+  let ap_full_rows =
+    match get_in ap_full.value [ kw "rows" ] with
+    | Some w -> Wire.as_seq w
+    | None -> []
+  in
+  let ap_total = List.length ap_full_rows in
+  check "all-pages unwindowed count equals returned valid rows"
+    (get_in ap_full.value [ kw "count" ] = Some (Wire.Int ap_total));
+  let ap_first = call_resource_raw db (all_pages_key [ kw "initial-row-count", Wire.Int 2 ]) in
+  check "all-pages first window count matches unwindowed total"
+    (get_in ap_first.value [ kw "count" ] = Some (Wire.Int ap_total));
+  check "all-pages first window skips uuid-less page before last valid row"
+    (match get_in ap_first.value [ kw "rows" ] with
+     | Some (Wire.Array [ Wire.Uuid a; Wire.Uuid c ]) -> a = page_a && c = page_c
+     | _ -> false);
+  let ap_next =
+    call_resource_raw db
+      (all_pages_key [ kw "initial-row-count", Wire.Int 2; kw "row-offset", Wire.Int 2 ])
+  in
+  check "all-pages next page count matches unwindowed total"
+    (get_in ap_next.value [ kw "count" ] = Some (Wire.Int ap_total));
+  check "all-pages next page starts at 00 D page without duplicate"
+    (match get_in ap_next.value [ kw "rows" ] with
+     | Some (Wire.Array (Wire.Uuid d :: _)) -> d = page_d
      | _ -> false)
 
 (* bug 39: switching a created-at filter to :before while it holds a
