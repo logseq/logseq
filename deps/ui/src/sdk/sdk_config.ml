@@ -408,23 +408,82 @@ let validate_config_file_structure config =
   | Some key -> raise (Config_duplicate_key key)
   | None -> (
       match config with
-      | Wire.Map _ -> config
+      | Wire.Map entries -> entries
       | _ -> invalid_arg "Graph configuration must be an EDN map")
 
-let parse_config_file content = validate_config_file_structure (Edn.parse content)
-
-let read_repo_config_with parse repo =
+let read_repo_config_text repo =
   let* content = Runtime.invoke2 "thread-api/get-file-content" (Wire.String repo)
     (Wire.String config_path) in
   let config = match content with
-    | Wire.Nil -> Wire.Map []
-    | Wire.String text when String.trim text="" -> Wire.Map []
-    | Wire.String text -> parse text
+    | Wire.Nil -> "{}"
+    | Wire.String text when String.trim text="" -> "{}"
+    | Wire.String text -> text
     | _ -> invalid_arg "Graph configuration file must be text" in
   Js.Promise.resolve config
 
-let read_repo_config repo = read_repo_config_with parse_config_or_default repo
-let read_repo_config_for_mutation repo = read_repo_config_with parse_config_file repo
+let read_repo_config repo =
+  let* text = read_repo_config_text repo in
+  Js.Promise.resolve (parse_config_or_default text)
+
+(* Keep the source around each top-level value: reprinting the parsed map
+   would discard comments, blank lines and the layout of nested queries. *)
+let edit_config text transform =
+  let rec next i =
+    let i = Edn.skip_ws text i in
+    if i + 1 < String.length text && text.[i] = '#' && text.[i+1] = '_' then
+      next (snd (Edn.parse_value text (i+2)))
+    else i
+  in
+  let rec entries acc i =
+    let start = next i in
+    if start >= String.length text then raise (Edn.Parse_error "Unterminated config map");
+    if text.[start] = '}' then List.rev acc, start
+    else
+      let key, stop = Edn.parse_value text start in
+      let value_start = next stop in
+      let value, stop = Edn.parse_value text value_start in
+      entries ((key, value, start, value_start, stop) :: acc) stop
+  in
+  let first = next 0 in
+  if first >= String.length text || text.[first] <> '{' then
+    invalid_arg "Graph configuration must be an EDN map";
+  let spans, close = entries [] (first + 1) in
+  let original = Wire.Map (List.map (fun (k,v,_,_,_) -> k,v) spans) in
+  ignore (validate_config_file_structure original);
+  let cfg = transform original in
+  let pairs = validate_config_file_structure cfg in
+  let pending = Hashtbl.of_seq (List.to_seq pairs) in
+  let out = Buffer.create (String.length text) in
+  let copy a b = Buffer.add_substring out text a (b - a) in
+  let newline = if String.contains text '\r' then "\r\n" else "\n" in
+  let separator a b =
+    let gap = String.sub text a (b - a) in
+    if a = 0 || String.contains gap '\n' then gap
+    else (if String.trim gap = "" then "" else gap) ^ newline ^ " "
+  in
+  let last = List.fold_left (fun last (key, old, start, value_start, stop) ->
+    Buffer.add_string out (separator last start);
+    (match Hashtbl.find_opt pending key with
+     | None -> ()
+     | Some value ->
+         Hashtbl.remove pending key;
+         if value = old then copy start stop
+         else (copy start value_start; Buffer.add_string out (Edn.to_string value)));
+    stop) 0 spans in
+  let added = List.filter_map (fun (key, value) ->
+    if Hashtbl.mem pending key then Some (Edn.to_string key ^ " " ^ Edn.to_string value)
+    else None) pairs in
+  if added = [] then copy last close
+  else begin
+    let gap = separator last close in
+    Buffer.add_string out gap;
+    if String.ends_with ~suffix:"\n" gap then Buffer.add_char out ' ';
+    Buffer.add_string out (String.concat (newline ^ " ") added);
+    if String.contains (String.sub text last (close - last)) '\n' then
+      Buffer.add_string out newline
+  end;
+  copy close (String.length text);
+  cfg, Buffer.contents out
 
 let read_config repo =
   match !published_config with
@@ -484,8 +543,7 @@ let serialize_config_mutation repo operation =
        |> Js.Promise.catch (fun _ -> finished ();Js.Promise.resolve ()));
     result
 
-let persist_config repo (cfg : Wire.t) =
-  let cfg=validate_config_file_structure cfg in
+let persist_config repo (cfg, content) =
   let runtime_cfg=validate_runtime_config cfg in
   let now_ms = Int64.of_float (Js.Date.now ()) in
   let* result =
@@ -496,7 +554,7 @@ let persist_config repo (cfg : Wire.t) =
               (* file-block schema requires :block/uuid *)
               [ (Wire.kw "block/uuid", Wire.Uuid (Ui_services.env_random_uuid ()))
               ; (Wire.kw "file/path", Wire.String config_path)
-              ; (Wire.kw "file/content", Wire.String (Edn.to_string cfg))
+              ; (Wire.kw "file/content", Wire.String content)
               ; (Wire.kw "file/created-at", Wire.Date_ms now_ms)
               ; (Wire.kw "file/last-modified-at", Wire.Date_ms now_ms)
               ]
@@ -512,12 +570,12 @@ let persist_config repo (cfg : Wire.t) =
 
 let write_config repo cfg =
   let cfg = validate_config cfg in
-  serialize_config_mutation repo (fun () -> persist_config repo cfg)
+  serialize_config_mutation repo (fun () -> persist_config repo (edit_config "{}" (fun _ -> cfg)))
 
 let mutate_config repo transform =
   serialize_config_mutation repo (fun () ->
-    let* cfg = read_repo_config_for_mutation repo in
-    persist_config repo (transform cfg))
+    let* text = read_repo_config_text repo in
+    persist_config repo (edit_config text transform))
 
 (* :app.getCurrentGraphConfigs [...keys] -> value at key path.
    Variadic: each positional arg is one key, so collect all of them. *)
