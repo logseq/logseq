@@ -49,6 +49,27 @@ let cleanup () =
     | _ -> ()
     with Unix.Unix_error (Unix.ECHILD, _, _) -> ()) (Daemon_client.read_server_list ())
 
+let check_registry () =
+  check "owned profile home" (Daemon_client.home () = Sys.getenv "LOGSEQ_ROOT_DIR");
+  Runtime.app_send := (fun _ -> true);
+  Graph_registry.install ();
+  ignore (Global_files.config ());
+  Out_channel.with_open_bin (Graph_registry.path ()) (fun _ -> ());
+  Graph_registry.remember repo uuid uuid;
+  check "register into empty Electron registry" (Graphs_meta.repo_of_uuid uuid = Some repo);
+  let other = "logseq_db_Other" in
+  Graph_registry.remember other first_uuid first_uuid;
+  Graph_registry.register ~uuid repo;
+  Graphs_meta.drop repo;
+  ignore (promise (Runtime.invoke1 "thread-api/get-graph-uuid" (Wire.String repo)));
+  check "a pending registration cannot undo a drop" (Graphs_meta.repo_of_uuid uuid = None);
+  Graph_registry.remember repo uuid uuid;
+  Graphs_meta.remember_uuid repo uuid;
+  promise (Graphs_ops.delete_graph repo);
+  check "deletion clears both lookup directions but preserves other graphs"
+    (Graphs_meta.uuid_of repo = None && Graphs_meta.repo_of_uuid uuid = None &&
+     Graphs_meta.repo_of_uuid first_uuid = Some other)
+
 let run path =
   let root = Sys.getenv "LOGSEQ_ROOT_DIR" in
   check "probe requires an owned root"
@@ -302,6 +323,7 @@ let run path =
   check "initialization diagnostics survive failure"
     (failed = Error Runtime_failure
      && contains diagnostic "[plugin:sdk-probe-failure] initialization failed");
+  check_registry ();
   print_endline "SDK/QuickJS/application/worker graph contract passed"
 
 let () =

@@ -394,6 +394,12 @@ let navigate_journal ?(drain = true) repo =
 
 let on_cloud_graph = ref (fun ~repo:(_ : string) ~uuid:(_ : string) -> ())
 
+let remember_graph_uuid repo uuid =
+  Ui_services.session_set "ls-tab-graph-id" uuid;
+  Runtime.current_graph_uuid := Some uuid;
+  Graphs_meta.remember_uuid repo uuid;
+  Runtime.sync_hash_graph_id ()
+
 (* -- create -- *)
 
 (* cljs create-db (with creating-remote-graph?) then
@@ -676,10 +682,6 @@ let () =
          boot prefers the last opened graph over the alphabetical first. *)
       if not !Quick_add_state.standalone then Ui_services.storage_set "ls-last-repo" repo;
       (match Wire.as_uuid w with
-       | Some uuid ->
-           Ui_services.session_set "ls-tab-graph-id" uuid;
-           Runtime.current_graph_uuid := Some uuid;
-           Graphs_meta.remember_uuid repo uuid;
-           Runtime.sync_hash_graph_id ()
+       | Some uuid -> remember_graph_uuid repo uuid
        | None -> ());
       Js.Promise.resolve ())

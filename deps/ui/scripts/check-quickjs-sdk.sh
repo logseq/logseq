@@ -27,7 +27,7 @@ dune_in "$ui" build --build-dir="$ui/_build/quickjs-sdk" \
 dune_in "$ui" runtest --build-dir="$ui/_build/quickjs-sdk" test/quickjs
 pnpm --dir "$root/libs" run build:quickjs \
   --env "plugin=$ui/test/quickjs/read_plugin.ts" --env "output=$run/plugin.mjs"
-env -i HOME="$run" PATH="$prefix/bin:$PATH" \
+env -i HOME="$run/state" PATH="$prefix/bin:$PATH" \
   LOGSEQ_ROOT_DIR="$run/state" LOGSEQ_GRAPHS_DIR="$run/graphs" \
   LOGSEQ_UI_STATE_DIR="$run/ui" LOGSEQ_NO_LOGIN_DAEMON=1 \
   LOGSEQ_DB_WORKER_BIN="$worker/_build/quickjs-sdk/default/bin/main.exe" \

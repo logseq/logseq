@@ -85,8 +85,13 @@ let touch repo =
   in
   upsert repo fields
 
+let registry_drop = ref (fun (_ : string) -> ())
+
 let drop repo =
-  write (List.filter (fun (k, _) -> not (key_is_repo k repo)) (read ()))
+  write (List.filter (fun (k, _) -> not (key_is_repo k repo)) (read ()));
+  try !registry_drop repo
+  with error ->
+    Ui_services.log_error ("Failed to remove graph registry entry", error)
 
 (* worker-reported uuid, remembered so boot can resolve ?graph-id= *)
 let remember_uuid repo uuid =
