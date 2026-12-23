@@ -3136,6 +3136,44 @@ let with_test_entry run =
       Editor_state.st := previous; Editor_state.field_sigs_opt := fields;
       Settings_state.st := preferences) run)
 
+let test_moved_subtree () =
+  let map fields = Wire.Map (List.map (fun (k,v) -> Wire.Keyword k,v) fields) in
+  let row uuid = map ["block/uuid",Wire.Uuid uuid; "block/title",Wire.String uuid] in
+  let page uuid = Option.get (Decode.page_of_summary (row uuid)) in
+  let pair = Wire.Array [Wire.Uuid "parent"; Wire.String "a0"] in
+  let patch remove upsert = map ["base-rev",Wire.Int 0; "remove",Wire.Array remove;
+                                 "upsert",Wire.Array upsert] in
+  let move = map ["rev",Wire.Int 1; "deleted",Wire.Map [];
+    "blocks",Wire.Map [Wire.Uuid "parent",row "parent"];
+    "children",Wire.Map [Wire.Uuid "source",patch [pair] [];
+                          Wire.Uuid "destination",patch [] [pair]]] in
+  let helpers : Page_delta.helpers = {resolve=Ui_task.resolve; fill_embeds=Ui_task.resolve;
+    merge_collapsed=(fun _ _ -> ()); refresh_page_fields=Ui_task.resolve} in
+  let result task =
+    let promise = Subs_state.promise_of_task task in
+    Host.drain ();
+    match promise.Js.Promise.state with
+    | Js.Promise.Resolved value -> value
+    | Js.Promise.Rejected error -> raise error
+    | Js.Promise.Pending -> failwith "Move delta did not settle" in
+  Page_delta.reset ();
+  let destination = page "destination" in
+  check "An unloaded sidebar source must trigger a refetch, not publish the moved parent as a leaf"
+    (result (Page_delta.apply_to_page ~strict:false helpers destination move) = Page_delta.Failed);
+  check "The journal broadcast must refetch when the source day is not loaded"
+    (result (Page_delta.apply_to_journals (fun _ -> helpers) [destination] move) = Page_delta.Failed);
+  let child = Model.empty_block ~uuid:"child" ~title:"Child" ~is_page:false in
+  let parent = {(Decode.block_of_wire (row "parent")) with Model.block_children=[child]} in
+  let source = {(page "source") with Model.page_blocks=[parent]} in
+  check "A loaded source must transfer the expandable subtree without a refetch"
+    (match result (Page_delta.apply_to_journals (fun _ -> helpers) [source;destination] move) with
+     | Page_delta.Applied [{page_blocks=[];_};{page_blocks=[moved];_}] ->
+         Editor_state.can_fold_block moved && List.map (fun b -> b.Model.block_uuid)
+           (Editor_state.children_of moved) = [Some "child"]
+     | _ -> false);
+  Page_delta.reset ();
+  print_endline "native moved subtree disclosure: OK"
+
 let () = with_test_entry (fun () ->
   let graphs_dir = Filename.temp_dir "logseq-auto-backup-" "" in
   let rec cleanup path =
@@ -4005,6 +4043,7 @@ let () = with_test_entry (fun () ->
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  test_moved_subtree ();
   let wrapped =
     Edit_model.set_lines (Edit_model.create "abcdefghijkl") [0, 4; 4, 8; 8, 12]
   in
