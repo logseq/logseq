@@ -112,6 +112,7 @@
  :asset/picker-empty-hint "Add assets to select them here."
  :asset/picker-fallback-type "file"
  :asset/picker-open "Choose asset"
+ :asset/picker-search "Search assets"
  :asset/picker-set-failed "Failed to set asset property"
  :asset/playback-speed "Playback speed"
  :asset/ref-block "Asset ref block"

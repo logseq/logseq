@@ -2100,6 +2100,173 @@ let closed_value_view ?(register_control = true) ?(icon_size = 18.) ~positioned 
 
 let table_picker_style = Slot_style.make ~hover_background:"transparent" ()
 
+let asset_thumbnail ~size asset =
+  let ext = Option.value (D.gets asset "logseq.property.asset/type")
+      ~default:(I18n.t "asset/picker-fallback-type") in
+  if Asset_dom.is_image ext then
+    Asset_dom.gallery_cover ~preview_image:false ~width:size ~height:size asset
+  else
+    let name =
+      if Asset_dom.video_extension ext then "movie"
+      else if Asset_dom.is_media ext then "music"
+      else if ext = "pdf" then "file-type-pdf"
+      else "file" in
+    column ~width:size ~height:size ~cross:`center ~main:`center ~gap:4
+      ~foreground:"hsl(var(--muted-foreground))"
+      [icon ~name:(`app name) ~point_size:40 [];
+       text ~font_size:"0.75rem" ~value:(String.uppercase_ascii ext) []]
+
+let asset_title asset =
+  match String.trim (D.ref_title asset) with
+  | "" -> I18n.t "ui/untitled"
+  | title -> title
+
+let asset_tile ~size ~checked ~partial ~pick (id, asset) =
+  let title = asset_title asset in
+  let accent = "hsl(var(--primary))" in
+  let marker = if partial then "square-minus" else if checked then "square-check" else "square" in
+  Ui_components.button ~key:(string_of_int id) ~text:"" ~label:title ~tooltip:title
+    ~variant:`ghost ~selected:checked ~width:size ~height:size ~padding:0
+    ~border_color:(if checked then accent else "hsl(var(--border))")
+    ~border_width:(if checked then 2 else 1) ~corner_radius:6
+    ~on_press:(fun _ -> pick id)
+    [Ui_components.with_props [Ui_components.Prop.pointer_enabled false; Ui_components.Prop.overflow `hidden]
+       (column ~width:(size - 8) ~cross:`center ~gap:4
+          [row ~width:(size - 8) ~gap:4 ~cross:`center
+             [Ui_components.with_props [Ui_components.Prop.text_overflow `ellipsis; Ui_components.Prop.overflow `hidden]
+                (text ~value:title ~grow:1. ~min_width:0 ~white_space:`nowrap ~font_size:"0.75rem" []);
+              icon ~name:(`app marker) ~point_size:16
+                ~foreground:(if checked then accent else "hsl(var(--muted-foreground))") []];
+           asset_thumbnail ~size:(size - 34) asset])]
+
+let asset_picker ~block_uuids ~ident ~many ~close ~refresh =
+  Lui_elements.scoped (fun context ->
+    let sched = context.Lui_ui.ui_scheduler in
+    let repo = Runtime.repo () and route = Runtime.route () in
+    let current () = repo = Runtime.repo () && route = Runtime.route () in
+    let alive () = current () && Ui_effect.alive context.ui_scope in
+    let items = Signal.state sched `Loading and selected = Signal.state sched [] in
+    let query = Signal.state sched "" in
+    let saving = Signal.state sched false in
+    let set_saving busy = if alive () then Runtime.signal_set saving busy in
+    let mixed = Signal.state sched [] in
+    let key id = "entity-" ^ string_of_int id in
+    let read_selection () =
+      let* values = Js.Promise.all (Array.of_list (List.map (fun uuid ->
+        let* block = D.entity_by_uuid uuid in
+        reference_keys (Option.value (D.getf (D.untag block) ident) ~default:W.Nil))
+        block_uuids)) in
+      let lists = Array.to_list values in
+      let union = List.sort_uniq compare (List.concat lists) in
+      let checked, partial = List.partition
+          (fun k -> List.for_all (List.mem k) lists) union in
+      if alive () then (
+        Runtime.signal_set selected checked;
+        Runtime.signal_set mixed partial);
+      Js.Promise.resolve ()
+    in
+    let finish () =
+      if alive () && not many then close ();
+      if current () then refresh ()
+    in
+    let pick id =
+      ignore ((let* () = read_selection () in
+        if not (alive ()) then Js.Promise.resolve () else
+        let* _ =
+          if List.mem (key id) (Runtime.signal_get selected) then
+            if many then D.batch_delete_property_value ~block_uuids ~ident ~value:(W.Int id)
+            else D.batch_remove_property ~block_uuids ~ident
+          else D.select_property_value ~block_uuids ~ident ~id in
+        finish ();
+        if many && alive () then read_selection () else Js.Promise.resolve ())
+        |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("Could not set asset property", error);
+          if current () then Toast.error (I18n.t "asset/picker-set-failed");
+          Js.Promise.resolve ()))
+    in
+    let load () =
+      Runtime.signal_set items `Loading;
+      ignore ((let* assets = Runtime.invoke2 "thread-api/q" (W.String repo)
+          (W.Array [W.String
+            ("[:find [(pull ?b [:db/id :block/uuid :block/title :logseq.property.asset/type :logseq.property.asset/external-url]) ...] \
+              :where " ^ Editor_actions.active_asset_clauses ^ "]")]) in
+        let* () = read_selection () in
+        if alive () then (
+          Runtime.signal_set items (`Ready (List.filter_map (fun asset ->
+            Option.map (fun id -> id, asset) (D.entity_id_of asset)) (W.elems assets))));
+        Js.Promise.resolve ())
+        |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("Could not load assets", error);
+          if alive () then Runtime.signal_set items `Failed;
+          Js.Promise.resolve ()))
+    in
+    let select_uploaded uuids =
+      let uuids = if many then uuids else List.take 1 uuids in
+      let* ops = Js.Promise.all (Array.of_list (List.map (fun uuid ->
+        let* asset = D.entity_by_uuid uuid in
+        let id = Option.get (D.entity_id_of asset) in
+        Js.Promise.resolve (Outliner_ops.batch_set_property block_uuids ident
+          (W.Int id) ~entity_id:true)) uuids)) in
+      if not (current ()) || Array.length ops = 0 then Js.Promise.resolve () else
+      let* () = Outliner_ops.apply (Array.to_list ops) in
+      finish ();
+      if many && alive () then (
+        Runtime.signal_set query "";
+        load ());
+      Js.Promise.resolve ()
+    in
+    let upload _ =
+      ignore ((let* page = Runtime.invoke3 "thread-api/pull" (W.String repo)
+          (W.String "[:block/uuid]") (W.Keyword "logseq.class/Asset") in
+        if alive () then
+          Asset_dom.pick_property_files ~multiple:many
+            { Editor_actions.upload_repo = repo; upload_route = route;
+              upload_target = Option.get (D.entity_uuid_of page);
+              upload_edit = None; upload_sibling = false; upload_empty = false;
+              upload_confirmed = false; upload_property = Some (select_uploaded, set_saving) };
+        Js.Promise.resolve ())
+        |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("Could not open asset upload", error);
+          if alive () then Toast.error (I18n.t "asset/picker-set-failed");
+          Js.Promise.resolve ()))
+    in
+    load ();
+    let width = min 640 (int_of_float (Ui_services.dom_viewport_width ()) - 32) in
+    let height = min 480 (int_of_float (Ui_services.dom_viewport_height ()) - 96) in
+    let columns = max 1 ((width - 16) / 148) in
+    let size = (width - 16) / columns - 8 in
+    column ~width ~max_height:height ~padding:12 ~gap:8
+        [row ~cross:`center ~gap:8
+          [Ui_components.text_field ~grow:1. ~placeholder:(I18n.t "asset/picker-search")
+             ~text:(reactive Fun.id (Signal.value query))
+             ~on_input:(Runtime.signal_set query) [];
+           Ui_components.button ~variant:`outline ~size:`sm ~gap:4
+           ~disabled:(reactive Fun.id (Signal.value saving)) ~autofocus:true ~icon:(`app "upload") ~text:(I18n.t "asset/add-assets") ~on_press:upload []];
+         reactive (fun items selected mixed query ->
+           match items with
+           | `Failed -> Ui_components.button ~variant:`outline ~text:(I18n.t "ui/retry") ~on_press:(fun _ -> load ()) []
+           | `Loading -> text ~value:(I18n.t "ui/loading") []
+           | `Ready [] ->
+             column ~padding:16 ~gap:4
+               [text ~value:(I18n.t "asset/picker-empty") [];
+                text ~font_size:"0.875rem" ~foreground:"hsl(var(--muted-foreground))"
+                  ~value:(I18n.t "asset/picker-empty-hint") []]
+           | `Ready items ->
+             let term = String.lowercase_ascii (String.trim query) in
+             let items = if term = "" then items else
+               List.filter (fun (_, asset) ->
+                 contains_substring (String.lowercase_ascii (asset_title asset)) term) items in
+             if items = [] then text ~value:(I18n.t "search/no-result") [] else
+             let checked (id, _) = List.mem (key id) selected in
+             let first, rest = List.partition checked items in
+             Ui_components.with_props [Ui_components.Prop.overflow `auto]
+               (row ~max_height:(max 1 (height - 68)) ~flex_wrap:`wrap ~gap:8
+               (List.map (fun ((id, _) as item) ->
+                 asset_tile ~size ~checked:(checked item) ~partial:(List.mem (key id) mixed)
+                   ~pick item) (first @ rest))))
+           (Signal.value items)
+           (Signal.value selected) (Signal.value mixed) (Signal.value query)])
+
 (* node/page/class/asset: ref chips + picker button *)
 let node_view ~positioned ?(register_control = true) ?(surface = `Default) ?(bottom_pill = false)
     ?(bottom_expanded = false) ctx row : t =
@@ -2118,6 +2285,11 @@ let node_view ~positioned ?(register_control = true) ?(surface = `Default) ?(bot
     else row in
   let anchor_id = "property-node-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
   let activate () =
+    if D.row_type row = "asset" then
+      open_value_picker anchor_id (fun ~alive:_ ~close ->
+        asset_picker ~block_uuids:[ctx.block_uuid] ~ident
+          ~many ~close ~refresh:ctx.refresh)
+    else
     Option.iter (fun anchor ->
       Properties_popup.toggle_value anchor_id (fun ~key ~generation ->
         let origin = Runtime.repo (), Runtime.route () in

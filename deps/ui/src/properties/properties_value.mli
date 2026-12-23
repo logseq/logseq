@@ -98,3 +98,7 @@ val closed_value_icon_id : D.W.t -> string option
 val date_view : ?panel_active:bool Signal.signal -> ?register_control:bool -> ?table_view:bool -> ?bottom_pill:bool -> ?bottom_expanded:bool -> ?raw_value:D.W.t -> hover:bool Signal.state option -> ctx -> D.W.t -> Lui_elements.t
 val fetch_repeat : ctx -> ident:string -> is_datetime:bool -> (rep -> unit) -> unit
 val repeat_column : ctx -> ident:string -> is_datetime:bool -> rep:rep option Signal.state -> Lui_elements.t
+
+val asset_picker :
+  block_uuids:string list -> ident:string -> many:bool ->
+  close:(unit -> unit) -> refresh:(unit -> unit) -> Lui_elements.t
