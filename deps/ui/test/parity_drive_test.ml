@@ -2133,6 +2133,40 @@ let async_checks () =
          && Editor_state.editing_uuid () <> None))
 
 
+let test_comments_area () =
+  let editor = !Editor_state.st and fields = !Editor_state.field_sigs_opt in
+  Editor_state.st := None;
+  Editor_state.field_sigs_opt := None;
+  let area = { (block "thread" "") with Model.block_is_comments_area = true } in
+  let comment = { (block "reply" "First reply") with
+    Model.block_created_at = Some 1704110400000.; block_reactions_loaded = true } in
+  let session =
+    S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+      ~initial:area ~reducer:(fun m children -> { m with Model.block_children = children })
+      ~view:(fun ctx blocks _ -> Editor_state.ensure ctx; Comments_view.area_el blocks) ()
+  in
+  let matches cls = find_where session (fun n -> has_tok n cls) in
+  Fun.protect ~finally:(fun () ->
+      ignore (Lui_app.dispose session.S.app);
+      Editor_state.st := editor;
+      Editor_state.field_sigs_opt := fields)
+    (fun () ->
+      S.flush session;
+      check "empty thread shows reply without a scroll region"
+        (matches "ls-comment-reply-placeholder" <> [] && matches "ls-comments-list" = []);
+      ignore (Lui_app.send session.S.app [comment]);
+      S.flush session;
+      check "first reply mounts the list and exposes the full local timestamp"
+        (matches "ls-comments-list" <> [] &&
+         match matches "ls-comment-time" with
+         | [time] -> Option.fold ~none:false ~some:(fun date -> String.length date = 16)
+                       (data_attr time "data-tooltip")
+         | _ -> false);
+      ignore (Lui_app.send session.S.app []);
+      S.flush session;
+      check "removing the last reply leaves the composer mounted"
+        (matches "ls-comments-list" = [] && matches "ls-comment-reply-placeholder" <> []))
+
 (* G4 add-comment-ctrl-space: ctrl+space while editing ensures a comments
    area for the edited block (cljs add-comment-to-current-context!). *)
 let test_add_comment_ctrl_space () =
@@ -2516,6 +2550,7 @@ let run ~finish =
   test_editor_link ();
   test_follow_link_sidebar ();
   test_add_comment_ctrl_space ();
+  test_comments_area ();
   test_go_back_fwd_brackets ();
   test_modified_escape_preserves_selection ();
   test_select_theme_color ();
