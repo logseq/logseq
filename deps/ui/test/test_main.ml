@@ -2080,19 +2080,19 @@ let test_cmdk_view () =
     Cmdk_state.upsert_create
       { Cmdk_state.initial_view with input = "x"; groups = [ g1 ] }
   in
-  check "upsert create follows the matching group unfiltered"
+  check "upsert create follows the first matching item unfiltered"
     (List.length v2.groups = 1
     && List.map (fun (it : Cmdk_state.item) -> it.gid) (List.hd v2.groups).gitems
-       = [ Cmdk_state.G_nodes; Cmdk_state.G_nodes; Cmdk_state.G_create ]);
+       = [ Cmdk_state.G_nodes; Cmdk_state.G_create; Cmdk_state.G_nodes ]);
   let v3 =
     Cmdk_state.upsert_create
       { Cmdk_state.initial_view with input = "x"; groups = [ g1 ]
                                    ; filter = Some Cmdk_state.G_nodes }
   in
-  check "upsert create follows the matching group when filtered"
+  check "upsert create follows the first matching item when filtered"
     (List.length v3.groups = 1
     && List.map (fun (it : Cmdk_state.item) -> it.gid) (List.hd v3.groups).gitems
-       = [ Cmdk_state.G_nodes; Cmdk_state.G_nodes; Cmdk_state.G_create ]);
+       = [ Cmdk_state.G_nodes; Cmdk_state.G_create; Cmdk_state.G_nodes ]);
   let source_row title = wmap
     ["block/uuid", Wire.Uuid title; "page?", Wire.Bool true;
      "block.temp/original-title", Wire.String title] in
@@ -2106,7 +2106,7 @@ let test_cmdk_view () =
       (List.concat_map (fun (group : Cmdk_state.group) ->
         List.map (fun (item : Cmdk_state.item) -> item.gid) group.gitems) result.groups = expected))
     ["Source", ["Source archive"; "Source notes"],
-        [Cmdk_state.G_nodes; Cmdk_state.G_nodes; Cmdk_state.G_create];
+        [Cmdk_state.G_nodes; Cmdk_state.G_create; Cmdk_state.G_nodes];
      "Source", ["Source"; "Source archive"], [Cmdk_state.G_nodes; Cmdk_state.G_nodes];
      "Source", [], [Cmdk_state.G_create];
      "", [], []]
@@ -2277,6 +2277,8 @@ let test_cmdk_enter_pending ~finish =
       (List.mapi (fun i w -> C.item_of_row w i) rows) (List.length rows)
   in
   refresh ["a"; "b"];
+  (* Create sits between the first two page rows. *)
+  C.move_hl locked 1;
   C.move_hl locked 1;
   refresh ["b"; "a"];
   check "Arrow selection follows its UUID"
