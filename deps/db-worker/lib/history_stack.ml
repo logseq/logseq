@@ -79,9 +79,16 @@ let route_only_state state =
       | _ -> false)
   | None -> false
 
+let compatible_workspace previous_states next_states =
+  match Wire.get "workspace-id" previous_states, Wire.get "workspace-id" next_states with
+  | Some previous, Some next -> previous = next
+  | None, None -> true
+  | _ -> false
+
 let merge_route_states previous next =
   match decode_ui_state previous, decode_ui_state next with
-  | Some previous_states, Some next_states -> (
+  | Some previous_states, Some next_states
+    when compatible_workspace previous_states next_states -> (
       match
         (Wire.get "old-state" previous_states, Wire.get "new-state" next_states)
       with

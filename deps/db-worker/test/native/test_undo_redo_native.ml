@@ -602,7 +602,7 @@ let test_worker_ui_state_roundtrip () =
           check "redo undo?" (wire_get "undo?" kvs = Some (Wire.Bool false))
       | _ -> Alcotest.fail "redo result not a map")
 
-let navigation_ui_state source target =
+let navigation_ui_state ?(workspace = 0) source target =
   let route_state name =
     Wire.Map
       [ Wire.Keyword "route-data"
@@ -620,7 +620,7 @@ let navigation_ui_state source target =
        (Wire.Map
           [ Wire.Keyword "old-state", route_state source
           ; Wire.Keyword "new-state", route_state target
-          ; Wire.Keyword "workspace-id", Wire.Int 0 ]))
+          ; Wire.Keyword "workspace-id", Wire.Int workspace ]))
 
 let test_navigation_after_data_action_undoes_together () =
   with_worker_conns (fun () ->
@@ -647,6 +647,27 @@ let test_navigation_after_data_action_undoes_together () =
           check "the same redo carries the target route"
             (wire_get "ui-state-str" kvs = Some navigation)
       | _ -> Alcotest.fail "redo result not a map")
+
+let test_cross_workspace_navigation_stays_separate () =
+  Undo_redo.clear_history test_repo;
+  Fun.protect
+    ~finally:(fun () -> Undo_redo.clear_history test_repo)
+    (fun () ->
+      Undo_redo.record_transaction test_repo (Uuid_gen.uuid ()) (local_tx_meta ());
+      let inbox_to_projects = navigation_ui_state ~workspace:1 "Inbox" "Projects" in
+      let notes_to_archive = navigation_ui_state ~workspace:2 "Notes" "Archive" in
+      Undo_redo.record_ui_state test_repo inbox_to_projects;
+      Undo_redo.record_ui_state test_repo notes_to_archive;
+      match Undo_redo.entries Undo_redo.undo_ops test_repo with
+      | [ { Undo_redo.action = Undo_redo.Ui_state separate; _ }
+        ; { Undo_redo.action = Undo_redo.Db_transact _
+          ; Undo_redo.ui_state = Some attached
+          ; _ } ] ->
+          check "a later visit from another workspace remains a separate entry"
+            (separate = notes_to_archive);
+          check "the data action keeps only its own workspace's route"
+            (attached = inbox_to_projects)
+      | _ -> Alcotest.fail "cross-workspace navigation was merged into one history entry")
 
 let test_undo_redo_selection_editor_info_roundtrip () =
   with_worker_conns (fun () ->
@@ -3262,6 +3283,8 @@ let cases =
       test_worker_ui_state_roundtrip
   ; Alcotest.test_case "navigation-after-data-action-undoes-together-test" `Quick
       test_navigation_after_data_action_undoes_together
+  ; Alcotest.test_case "cross-workspace-navigation-stays-separate-test" `Quick
+      test_cross_workspace_navigation_stays_separate
   ; Alcotest.test_case "undo-redo-selection-editor-info-roundtrip-test" `Quick
       test_undo_redo_selection_editor_info_roundtrip
   ; Alcotest.test_case "editor-cursor-pair-roundtrip" `Quick test_editor_cursor_pair_roundtrip
