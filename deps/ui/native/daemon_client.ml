@@ -215,9 +215,15 @@ let run_lifecycle_create_graph (repo : string) : unit =
 let attachment_key repo =
   (realpath (root_dir ()), graphs_dir (), realpath (lifecycle_dir ()), repo)
 
-(* (canonical storage, repo) -> pid, port and base-url of the attached
-   daemon. Outside Windows, daemons outlive the app for warm launches. *)
-let attached : (string * string * string * string, int * int * string) Hashtbl.t =
+(* Only workers spawned by this window have a lifetime pipe. *)
+type attachment =
+  { pid : int
+  ; port : int
+  ; base : string
+  ; lifetime : Unix.file_descr option
+  }
+
+let attached : (string * string * string * string, attachment) Hashtbl.t =
   Hashtbl.create 4
 
 (* boot timing: stderr marks carry seconds since module init so launch
@@ -263,13 +269,8 @@ let embedding_daemon_args () =
      | Some model -> [ "--embedding-model-id"; model ]
      | None -> [])
 
-(* Only this host holds the writer. Windows closes it on process exit,
-   including during prewarm, without relying on the attachment cache. *)
-let host_pipe = lazy (Unix.pipe ~cloexec:true ())
-
-(* spawn main.exe for [repo] (canonical "logseq_db_<name>"), wait for it
-   to publish its port. Returns base-url. Blocking — caller runs this on
-   a systhread. *)
+(* Closing the graph or exiting the host releases the writer, including
+   when the host exits during prewarm. Other windows pin the graph via SSE. *)
 let spawn_daemon (repo : string) =
   boot_mark ("spawn_daemon " ^ repo);
   mkdir_p (root_dir ());
@@ -283,23 +284,18 @@ let spawn_daemon (repo : string) =
     Unix.openfile log_path [ Unix.O_CREAT; Unix.O_WRONLY; Unix.O_APPEND ]
       0o644
   in
-  let input, lifetime_args =
-    if Sys.win32 then fst (Lazy.force host_pipe), [ "--parent-pipe" ]
-    else Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0, []
-  in
   let args =
-    [ "--root-dir"; root_dir (); "--graphs-dir"; graphs_dir (); "--repo"; repo
+    [ "--parent-pipe"; "--root-dir"; root_dir (); "--graphs-dir"; graphs_dir (); "--repo"; repo
     ; "--owner-source"; "electron"; "--shutdown-on-graph-delete" ]
     @ embedding_daemon_args ()
   in
-  let process =
-    Fun.protect
-      ~finally:(fun () ->
-        Unix.close log_fd;
-        if not Sys.win32 then Unix.close input)
-      (fun () ->
-        Unix.create_process bin (Array.of_list (bin :: lifetime_args @ args))
-          input log_fd log_fd)
+  let process, lifetime =
+    Fun.protect ~finally:(fun () -> Unix.close log_fd) (fun () ->
+        let input, writer = Unix.pipe ~cloexec:true () in
+        Fun.protect ~finally:(fun () -> Unix.close input) (fun () ->
+            match Unix.create_process bin (Array.of_list (bin :: args)) input log_fd log_fd with
+            | process -> process, writer
+            | exception error -> Unix.close writer; raise error))
   in
   let pid = Platform_native.process_id process in
   boot_mark ("daemon spawned pid=" ^ string_of_int pid);
@@ -337,7 +333,7 @@ let spawn_daemon (repo : string) =
         boot_mark
           ("daemon up pid=" ^ string_of_int pid ^ " port="
            ^ string_of_int port);
-        (pid, port, "http://127.0.0.1:" ^ string_of_int port)
+        { pid; port; base = "http://127.0.0.1:" ^ string_of_int port; lifetime = Some lifetime }
     | None when Atomic.get exited -> fail_startup "exited before publishing a port"
     | None when Mtime_clock.elapsed_ns () >= deadline ->
         fail_startup ("did not publish a port within " ^ string_of_int timeout_s ^ "s")
@@ -345,7 +341,9 @@ let spawn_daemon (repo : string) =
         Unix.sleepf 0.002;
         poll ()
   in
-  poll (), exited
+  match poll () with
+  | daemon -> daemon, exited
+  | exception error -> Unix.close lifetime; raise error
 
 (* ---------- daemon reuse ---------- *)
 
@@ -595,8 +593,9 @@ let release_endpoint host port =
 let detach key =
   match Hashtbl.find_opt attached key with
   | None -> ()
-  | Some (_, port, _) ->
+  | Some { port; lifetime; _ } ->
       Hashtbl.remove attached key;
+      Option.iter Unix.close lifetime;
       release_endpoint "127.0.0.1" port
 
 let last_repo_path () = Filename.concat (root_dir ()) "last-repo"
@@ -616,21 +615,21 @@ let ensure_attached (repo : string) =
   Fun.protect ~finally:(fun () -> Mutex.unlock attach_mu) (fun () ->
       let key = attachment_key repo in
       match Hashtbl.find_opt attached key with
-      | Some (pid, port, base)
+      | Some { pid; port; base; _ }
         when probe_daemon ~pid ~port ~key = Probe_reusable -> base, None
       | _ ->
           detach key;
-          let (pid, port, base), spawned =
+          let daemon, spawned =
             match find_live_daemon key with
             | Some (pid, port, base) ->
                 boot_mark ("reuse daemon " ^ base);
-                (pid, port, base), None
+                { pid; port; base; lifetime = None }, None
             | None ->
                 let daemon, exited = spawn_daemon repo in
                 daemon, Some exited
           in
-          Hashtbl.replace attached key (pid, port, base);
-          base, spawned)
+          Hashtbl.replace attached key daemon;
+          daemon.base, spawned)
 
 (* Cold-start overlap: spawn the graph's daemon on a background thread
    while the app is still booting, so the runtime ipc later attaches to
@@ -656,17 +655,6 @@ let pick_prewarm_repo () : string option =
       | [ Wire.String r ] -> Some r
       | _ -> None)
 
-(* ---------- login-resident daemon ---------- *)
-
-(* Install a per-(root,repo) LaunchAgent so the db-worker daemon is
-   already running at login — after that every app attach is the warm
-   path (one healthz round-trip) instead of a ~120ms cold spawn. The
-   plist is rewritten each launch so the paths/repo stay current.
-   Opt out with LOGSEQ_NO_LOGIN_DAEMON=1. *)
-let login_agent_label (repo : string) : string =
-  "com.logseq.dbworker."
-  ^ String.sub (sha256_hex (root_dir () ^ "|" ^ repo)) 0 8
-
 let xml_escape s =
   let b = Buffer.create (String.length s) in
   String.iter
@@ -679,76 +667,12 @@ let xml_escape s =
     s;
   Buffer.contents b
 
-let ensure_login_daemon (repo : string) : unit =
-  if Platform_native.is_mac () then
-  match Sys.getenv_opt "LOGSEQ_NO_LOGIN_DAEMON" with
-  | Some _ -> ()
-  | None -> (
-      try
-        let label = login_agent_label repo in
-        let agents_dir =
-          Filename.concat
-            (Filename.concat (home ()) "Library") "LaunchAgents"
-        in
-        mkdir_p agents_dir;
-        let plist_path =
-          Filename.concat agents_dir (label ^ ".plist")
-        in
-        let args =
-          String.concat ""
-            (List.map
-               (fun a ->
-                 "    <string>" ^ xml_escape a ^ "</string>\n")
-               ([ daemon_bin ()
-                ; "--root-dir"
-                ; root_dir ()
-                ; "--graphs-dir"
-                ; graphs_dir ()
-                ; "--repo"
-                ; repo
-                ; "--owner-source"
-                ; "electron" ]
-                @ embedding_daemon_args ()))
-        in
-        let plist =
-          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-          ^ "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
-             \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-          ^ "<plist version=\"1.0\">\n<dict>\n"
-          ^ "  <key>Label</key>\n  <string>" ^ label ^ "</string>\n"
-          ^ "  <key>ProgramArguments</key>\n  <array>\n" ^ args
-          ^ "  </array>\n"
-          (* Ownership locks are HOME-relative; launchd must use the same
-             directory as the worker spawned by this host. *)
-          ^ "  <key>EnvironmentVariables</key>\n  <dict>\n"
-          ^ "    <key>HOME</key>\n    <string>" ^ xml_escape (home ())
-          ^ "</string>\n  </dict>\n"
-          ^ "  <key>RunAtLoad</key>\n  <true/>\n"
-          ^ "  <key>KeepAlive</key>\n  <false/>\n"
-          ^ "</dict>\n</plist>\n"
-        in
-        let oc = open_out_bin plist_path in
-        output_string oc plist;
-        close_out oc;
-        let uid = string_of_int (Unix.getuid ()) in
-        let service = "gui/" ^ uid ^ "/" ^ label in
-        if
-          Sys.command ("launchctl print " ^ service ^ " >/dev/null 2>&1")
-          <> 0
-        then
-          ignore
-            (Sys.command
-               ("launchctl bootstrap gui/" ^ uid ^ " "
-                ^ Filename.quote plist_path ^ " >/dev/null 2>&1"))
-      with _ -> ())
-
 let prewarm target : unit =
   match (match target with Some _ -> target | None -> pick_prewarm_repo ()) with
   | None -> boot_mark "prewarm skipped (no repo)"
   | Some repo ->
       boot_mark ("prewarm " ^ repo);
-      ignore (ensure_attached repo);
-      ensure_login_daemon repo
+      ignore (ensure_attached repo)
 
 (* prewarm on a real domain, not a systhread: the OCaml thread
    scheduler cannot preempt long foreign calls (SDL window creation
@@ -783,13 +707,8 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
           let base, _ = ensure_attached repo in
           if not background then record_last_repo repo;
           Host.enqueue (fun () ->
-              resolve (Wire.Map [ Wire.kw "base-url", Wire.String base ]));
-          (* launchctl calls take ~300ms — keep them off the ipc
-             resolution path *)
-          if not background then ensure_login_daemon repo
+              resolve (Wire.Map [ Wire.kw "base-url", Wire.String base ]))
       | [ Wire.String "releaseDbWorkerRuntime"; Wire.String repo ] ->
-          (* detach only — the daemon keeps the repo open so a later
-             attach (or the next app launch) is instant *)
           let key = attachment_key repo in
           Mutex.protect attach_mu (fun () -> detach key);
           Host.enqueue (fun () -> resolve Wire.Nil)
@@ -1613,9 +1532,7 @@ let open_runtime t repo =
          if t.repo <> "" && t.repo <> repo then release_runtime_after_writes t t.repo;
          attach t repo base);
     let state = Option.get t.sse in
-    if not Sys.win32 then Js.Promise.resolve base
-    else
-      Js.Promise.chain state.subscribed
+    Js.Promise.chain state.subscribed
         (fun () -> Js.Promise.resolve base)
         (fun error ->
            if retry && current state && not (Atomic.exchange state.stopped true) then
@@ -1765,18 +1682,35 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
         Js.Promise.resolve Wire.Nil)
       else post_ordered_invoke t t.base_url name args
 
+(* Each native renderer owns one transport, including on macOS where
+   the shortcut listener can remain running without a graph window. *)
+let window_transport : transport option ref = ref None
+
+let dispose () =
+  Option.iter (fun t ->
+      let events = t.sse in
+      t.sse <- None;
+      Option.iter stop_events events) !window_transport;
+  window_transport := None;
+  Mutex.protect attach_mu (fun () ->
+      List.iter detach (List.of_seq (Hashtbl.to_seq_keys attached)))
+
 let create_transport () : transport =
-  { base_url = ""
-  ; repo = ""
-  ; sse = None
-  ; sink = (fun _ _ -> ())
-  ; write_tail = Js.Promise.resolve ()
-  ; pending = Queue.create ()
-  ; opening = Hashtbl.create 4
-  ; importing = Hashtbl.create 4
-  ; download_requests = None
-  ; account_requests = Hashtbl.create 4
-  ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())
-  }
+  let t =
+    { base_url = ""
+    ; repo = ""
+    ; sse = None
+    ; sink = (fun _ _ -> ())
+    ; write_tail = Js.Promise.resolve ()
+    ; pending = Queue.create ()
+    ; opening = Hashtbl.create 4
+    ; importing = Hashtbl.create 4
+    ; download_requests = None
+    ; account_requests = Hashtbl.create 4
+    ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())
+    }
+  in
+  window_transport := Some t;
+  t
 
 let is_electron () = true

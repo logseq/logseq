@@ -58,6 +58,13 @@ val create_transport : unit -> transport
 val is_electron : unit -> bool
 val read_server_list : unit -> (int * int) list
 val post_request : ?timeout:float -> string -> string -> Wire.t list -> Wire.t Js.Promise.t
-val attached : (string * string * string * string, int * int * string) Hashtbl.t
+type attachment = {
+  pid : int;
+  port : int;
+  base : string;
+  lifetime : Unix.file_descr option;
+}
+val attached : (string * string * string * string, attachment) Hashtbl.t
+val dispose : unit -> unit
 val attachment_key : string -> string * string * string * string
 val invoke_worker_count : int

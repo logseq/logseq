@@ -229,7 +229,7 @@ let run_account_auth ?(scan=false) keys_root =
   serve ()
 
 let watch_parent stop =
-  if Sys.win32 && Array.length Sys.argv > 1 && Sys.argv.(1) = "--parent-pipe" then
+  if Array.length Sys.argv > 1 && Sys.argv.(1) = "--parent-pipe" then
     ignore (Thread.create (fun () ->
         while In_channel.input_char stdin <> None do () done;
         (* Other native windows can still be using this graph. *)
