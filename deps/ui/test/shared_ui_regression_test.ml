@@ -3780,6 +3780,9 @@ let run_views ~registry ~profile ~finish =
   let linked_embed_hydration_check done_ =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model in
     let previous_collapsed=(Editor_state.read()).Editor_state.collapsed in
+    Editor_state.set (fun st ->
+      {st with Editor_state.collapsed=
+        Editor_state.String_set.add "cycle-target" previous_collapsed});
     Runtime.read_model:=(fun () -> {Model.initial with repo=Some "linked-embed-fixture"});
     let tree_requests=ref [] in
     let nested_target=Wire.Map
@@ -3902,6 +3905,11 @@ let run_views ~registry ~profile ~finish =
           (normal_model.Model.block_title="Normal reference");
         check "embedded target collapse state is collected"
           (Editor_state.is_collapsed_in ~scope:"linked-references-test" "embed-target");
+        check "uncollapsed embedded targets clear stale collapse state"
+          (not (Editor_state.is_collapsed_in ~scope:"linked-references-test" "cycle-target"));
+        check "hydrated embed targets and descendants are watched"
+          (List.for_all (Hashtbl.mem inst.Views_state.watch_entities)
+            ["embed-target";"nested-host";"nested-target";"cycle-target";"cycle-inner"]);
         ignore (Lui_app.dispose mounted.S.app);restore ();done_ ())
   in
   let filter_edit_check done_ =

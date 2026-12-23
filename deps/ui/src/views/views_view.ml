@@ -500,6 +500,19 @@ let rec wire_references acc = function
       List.fold_left (fun acc (_, value) -> wire_references acc value) acc kvs
   | _ -> acc
 
+let rec watch_model_tree inst (b : Model.block) =
+  Option.iter (V.watch_entity inst) b.Model.block_uuid;
+  List.iter (watch_model_tree inst) b.Model.block_children;
+  List.iter (watch_model_tree inst) b.Model.block_embed_children
+
+let watch_loaded_blocks inst blocks list_models =
+  Hashtbl.iter
+    (fun uuid block ->
+      V.watch_entity inst uuid;
+      List.iter (V.watch_entity inst) (wire_references [] block))
+    blocks;
+  Hashtbl.iter (fun _ row -> watch_model_tree inst row) list_models
+
 let rec embed_tree_uuids acc (b : Model.block) =
   let acc =
     match b.Model.block_uuid with
@@ -618,11 +631,7 @@ let load_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
       collapse ~current:fresh;
       V.update inst (fun s ->
         { s with V.blocks; list_models; fetch_limit = Option.value fetch_limit ~default:s.V.fetch_limit });
-      Hashtbl.iter
-        (fun uuid block ->
-          V.watch_entity inst uuid;
-          List.iter (V.watch_entity inst) (wire_references [] block))
-        blocks;
+      watch_loaded_blocks inst blocks list_models;
       f ())
 
 let fetch_column_properties inst ~fresh ~on_error all_props f =
@@ -872,11 +881,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
           else fun () -> ()
         in
         let blocks_loaded blocks list_models collapse =
-          Hashtbl.iter
-            (fun uuid block ->
-              V.watch_entity inst uuid;
-              List.iter (V.watch_entity inst) (wire_references [] block))
-            blocks;
+          watch_loaded_blocks inst blocks list_models;
           blocks_ready := Some (blocks, list_models, collapse);
           commit () in
         (match data, table_rows with
