@@ -312,3 +312,55 @@ let () =
       Fest.expect;
     Fest.deep_equal (children tree.(0)) [ "journal footer copy child" ] Fest.expect;
     Fixtures.validate_graph env)
+
+let journal_paste_navigation kind source_date target_date =
+  Fest.Promise.test ("selection-mode-paste-journal-" ^ kind) (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let journal date =
+      Api.ls_api_call env "editor.createJournalPage" [| Api.str (date ^ "T12:00:00") |]
+    in
+    let* source = journal source_date in
+    let* target = journal target_date in
+    let uuid page = Option.get (Api.get_string page "uuid") in
+    let previous = "before journal " ^ kind in
+    let* _ =
+      Api.ls_api_call env "editor.insertBatchBlock"
+        [| Api.str (uuid source)
+         ; Js.Json.array [| block_json ("link source " ^ kind); block_json previous |] |]
+    in
+    let* _ = Pw.eval_js env "location.hash = '#/journals'" in
+    let click title = Pw.click_l (Util.get_by_text env title true) in
+    let press key = Keyboard.press env ~delay:100. key in
+    let* () =
+      if kind = "embed" then (
+        let* () = click "link source embed" in
+        press "ControlOrMeta+Shift+e")
+      else Util.clipboard_write env "Meeting notes"
+    in
+    let* () = click previous in
+    let* () = Block.select_blocks env 1 in
+    let* () = press "ArrowDown" in
+    let* () = Pw.wait_for env
+        (Printf.sprintf ".block-add-button.selected[data-parentblockid='%s']" (uuid target)) in
+    let* () = press "ControlOrMeta+v" in
+    let* () = Pw.wait_for env
+        (if kind = "embed" then ".ls-block.embed-block.selected"
+         else ".ls-block.selected:has-text('Meeting notes')") in
+    let* () = press "ArrowUp" in
+    let* _ = E2e_assert.selected_block_text env previous in
+    let* () = press "ArrowDown" in
+    let* () = Util.clipboard_write env "Next note" in
+    let* () = press "ControlOrMeta+v" in
+    let* () = Pw.wait_for env ".ls-block:has-text('Next note')" in
+    let* tree =
+      Api.ls_api_call env "editor.getPageBlocksTree"
+        [| Api.str (Option.get (Api.get_string target "title")) |]
+    in
+    Fest.equal (Array.length tree) 2 Fest.expect;
+    Fest.equal (Api.get_string tree.(1) "content") (Some "Next note") Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
+  journal_paste_navigation "text" "2026-04-02" "2026-04-01";
+  journal_paste_navigation "embed" "2026-05-02" "2026-05-01"

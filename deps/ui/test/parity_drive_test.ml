@@ -1087,13 +1087,20 @@ let test_selected_clipboard_target () =
     [ block "b1" "Plain second block" ];
   clear_editing ();
   Editor_actions.select_single "b1";
-  check "Selection mode routes document paste to the outliner"
-    (Editor_keys.selection_clipboard_target None);
+  let paste target =
+    let prevented = ref false in
+    Editor_keys.on_paste
+      { (key_event "") with Ui_services.target
+      ; clipboard_get = (function "text/plain" -> "external text" | _ -> "")
+      ; prevent_default = (fun () -> prevented := true) };
+    !prevented
+  in
+  check "Selection mode routes document paste to the outliner" (paste None);
   let editable =
     { (Ui_services.dom_body ()) with Ui_services.editable = (fun () -> true) }
   in
   check "Selection mode does not steal paste inside editable controls"
-    (not (Editor_keys.selection_clipboard_target (Some editable)));
+    (not (paste (Some editable)));
   Editor_state.set (fun _ -> previous)
 
 let empty_journal_owner = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -1115,6 +1122,10 @@ let test_empty_journal_footer_paste () =
       ; selected_footer = Some empty_journal_owner
       ; selection_scope = "main"
       ; anchor = None });
+  let current = Editor_actions.paste_session_current () in
+  Editor_state.set (fun st -> { st with selected_footer = Some "other-journal" });
+  check "Changing the selected journal cancels a pending paste" (not (current ()));
+  Editor_state.set (fun st -> { st with selected_footer = Some empty_journal_owner });
   let copied_uuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" in
   let copied =
     [ W.Map
@@ -1124,7 +1135,7 @@ let test_empty_journal_footer_paste () =
   let data =
     Editor_actions.encode_block_clipboard ~repo:"logseq_db_test" ~cut:false copied
   in
-  Editor_actions.paste_from_clipboard ~cached:None
+  Editor_keys.on_paste
     { (key_event "") with
       Ui_services.clipboard_get =
         (function
