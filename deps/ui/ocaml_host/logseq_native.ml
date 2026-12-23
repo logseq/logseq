@@ -4913,7 +4913,11 @@ let () =
             || handbook_escape key || move_block_key key mods then true
     (* Give the configured tab shortcuts a chance to prevent native focus traversal. *)
     else if key = Input.Tab && mods.Input.ctrl && not (mods.Input.alt || mods.Input.meta)
-    then Ui.overlay_top ui = 0
+    then not (Settings_window.is_child || capture_window) && Ui.overlay_top ui = 0
+         && Native_embed.with_entry_lock (fun () ->
+           List.exists (fun id -> Keymap_data.matches_key id ~key:"Tab"
+             ~ctrl:true ~shift:mods.Input.shift ~alt:false ~meta:false)
+             ["tabs/next"; "tabs/prev"])
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false
