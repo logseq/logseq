@@ -7527,6 +7527,7 @@ let () =
       apply_actions;
       set_ime_rect;
       focused_text_input;
+      open_graph_link = Host_deep_link.open_from_ui;
       toggle_native_performance;
       (* host requests mark dirty instead of repainting inline: the
          loop already coalesces all pending work into one paint per

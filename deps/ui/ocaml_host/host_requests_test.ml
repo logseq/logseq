@@ -635,7 +635,7 @@ let () =
          && Lui_query.data_attr store id Render_inline.read_source_start_attr
             = Some (string_of_int (String.length prefix))) (Lui_store.preorder store)))
 
-let with_read_title ?query_function source f =
+let with_read_title ?(table = false) ?query_function source f =
   let store = Lui_store.create () in
   let backend =
     { backend_profile = profile MacOS GenericHost
@@ -651,7 +651,8 @@ let with_read_title ?query_function source f =
     (fun model () -> model)
     (fun _ models _ ->
       Runtime.model_source := Some models;
-      Render.wrap ~source_offsets:true ?query_function source) in
+      let parsed = if table then Some (Render_inline.parse ~table:true source) else None in
+      Render.wrap ~source_offsets:true ?parsed ?query_function source) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);
     Runtime.model_source := previous_model_source) (fun () ->
@@ -662,6 +663,50 @@ let with_read_title ?query_function source f =
     let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
       ~scene:(fun () -> failwith "Text hit testing should not paint") in
     f store engine title (Lui_store.child_ids store column))
+
+let check_pasted_block_url () =
+  let uuid = "22222222-2222-4222-8222-222222222222" in
+  let url = "logseq://graph/My%20Notes?block-id=" ^ uuid in
+  let previous = !Runtime.read_model in
+  Runtime.read_model := (fun () -> { Model.initial with repo = Some "logseq_db_My Notes" });
+  Fun.protect ~finally:(fun () -> Runtime.read_model := previous) (fun () ->
+    with_read_title url (fun store _ _ _ ->
+      check "Pasted block URL links its original text to the local block"
+        (List.exists (fun id ->
+           Lui_store.kind store id = "link"
+           && Lui_store.string_prop store id "style-class" = Some "page-ref"
+           && Lui_store.string_prop store id "text" = Some url
+           && Lui_query.data_attr store id "data-ref" = Some uuid)
+           (Lui_store.preorder store)));
+    with_read_title ~table:true url (fun store _ _ _ ->
+      check "A bare block URL stays navigable inside a table title"
+        (List.exists (fun id -> Lui_query.data_attr store id "data-ref" = Some uuid)
+           (Lui_store.preorder store)));
+    List.iter (fun label ->
+      with_read_title ("[" ^ label ^ "](https://example.org)") (fun store _ _ _ ->
+        check "A block URL used as a Markdown label keeps the outer destination"
+          (List.filter_map (fun id ->
+            if Lui_store.kind store id = "link" then Lui_store.string_prop store id "url"
+            else None) (Lui_store.preorder store) = ["https://example.org"])))
+      [url; "{{cloze " ^ url ^ "}}"];
+    let graph_id = "11111111-1111-4111-8111-111111111111" in
+    let saved_graph = !Runtime.current_graph_uuid in
+    Fun.protect ~finally:(fun () -> Runtime.current_graph_uuid := saved_graph) (fun () ->
+      Runtime.current_graph_uuid := Some graph_id;
+      with_read_title ("logseq://graph/" ^ graph_id ^ "?block-id=" ^ uuid) (fun store _ _ _ ->
+        check "The current graph UUID also resolves locally"
+          (List.exists (fun id -> Lui_query.data_attr store id "data-ref" = Some uuid)
+             (Lui_store.preorder store))));
+    let other = "logseq://graph/Other?block-id=" ^ uuid in
+    with_read_title ("See " ^ other ^ ".") (fun store _ _ _ ->
+      check "An inline URL to another graph keeps its destination without trailing punctuation"
+        (List.exists (fun id -> Lui_store.kind store id = "link"
+          && Lui_store.string_prop store id "url" = Some other) (Lui_store.preorder store)));
+    check "Malformed block IDs and command URLs remain plain text"
+      (List.for_all (fun s -> Render_inline.plain_text s = Some s)
+        [url ^ "0"; "logseq://graph/My%20Notes?block-id=invalid";
+         "logseq://x-callback-url/invokeCommand?action=test"]));
+  print_endline "native pasted block URLs: OK"
 
 let check_explicit_title_rows () =
   let prefix = "é猫 FIRST [^note]" in
@@ -2840,6 +2885,7 @@ let () =
       text_flow=(fun _ -> None);text_layout=(fun id s -> Text_engine.text_layout engine id rect s);
       apply_batch=(fun _ -> ()); apply_actions=(fun _ -> ());
       set_ime_rect=(fun _ -> ()); focused_text_input=(fun _ -> ());
+      open_graph_link = (fun _ -> failwith "Unexpected graph link");
       toggle_native_performance = (fun () -> failwith "Unexpected native performance toggle");
       repaint=(fun () -> ()) } in
   let ctx : Host_requests.ed_ctx =
@@ -3051,6 +3097,7 @@ let () =
   Hashtbl.replace rects 1 (Lui_scene.rect 0. 0. 800. 600.);
   Lui_window.Ui.set_content_rect ui (Lui_window.Rects.get rects);
   Lui_window.Ui.set_scroll_cap ui 1 400.;
+  let opened = ref None in
   let metric_toggles = ref 0 in
   let env : Host_requests.env =
     {
@@ -3066,6 +3113,7 @@ let () =
       apply_actions = (fun _ -> ());
       set_ime_rect = (fun _ -> ());
       focused_text_input = (fun _ -> ());
+      open_graph_link = (fun url -> opened := Some url);
       toggle_native_performance = (fun () -> incr metric_toggles);
       repaint = (fun () -> ());
     }
@@ -3085,6 +3133,9 @@ let () =
       Host_requests.env := Some env;
       Host_requests.handle "native-performance-toggle\n{}";
       check "Native metrics request must reach its installed toggle callback" (!metric_toggles=1);
+      let link = "logseq://graph/Other?block-id=22222222-2222-4222-8222-222222222222" in
+      Host_requests.handle ("open-url\n" ^ link);
+      check "Cross-graph requests reach the in-app resolver" (!opened = Some link);
       Host_requests.editor_focus_bid := None;
       Host_requests.pending_focus := [];
       check "The mounted editor did not accept focus"
@@ -4122,6 +4173,7 @@ let () = with_test_entry (fun () ->
       [ "ArrowUp", 10, 3; "ArrowDown", 6, 15
       ; "ArrowUp", 3, 0; "ArrowDown", 15, 18 ]
   end;
+  check_pasted_block_url ();
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
   check_explicit_title_text_box_hit ();
@@ -4333,6 +4385,7 @@ let () = with_test_entry (fun () ->
     measure=(fun _ _ -> 0.,0.);
     image_size_of=(fun _ -> None);text_flow=(fun _ -> None);text_layout=(fun _ _ -> failwith "Unexpected text layout");
     apply_batch=(fun _ -> ());apply_actions=(fun _ -> ());set_ime_rect=(fun _ -> ());
+    open_graph_link = (fun _ -> failwith "Unexpected graph link");
     focused_text_input=(fun _ -> ());toggle_native_performance=(fun () -> ());
     repaint=(fun () -> ())} in
   let previous_op = !Host.host_op and requests=Queue.create () in
@@ -5478,6 +5531,7 @@ let () = with_test_entry (fun () ->
        text_flow=(fun _ -> None);text_layout=(fun id text -> Text_engine.text_layout engine id (rect_of id) text);
        apply_batch=(fun _ -> ()); apply_actions=(fun _ -> ()); set_ime_rect=(fun _ -> ());
        focused_text_input=(fun _ -> ()); repaint=(fun () -> ());
+       open_graph_link = (fun _ -> failwith "Unexpected graph link");
        toggle_native_performance=(fun () -> failwith "Unexpected native performance toggle")} in
     List.iter (fun (scale,width) ->
       current_scale := scale;
@@ -9134,6 +9188,7 @@ let () =
                   apply_actions = (fun _ -> failwith "Unexpected keymap action request");
                   set_ime_rect = (fun _ -> failwith "Unexpected keymap IME request");
                   focused_text_input = (fun id -> focused_input := id);
+                  open_graph_link = (fun _ -> failwith "Unexpected graph link");
                   toggle_native_performance = (fun () -> failwith "Unexpected native performance toggle");
                   repaint = (fun () -> failwith "Unexpected keymap repaint request");
                 }
@@ -11057,6 +11112,7 @@ let () =
                     image_size_of = (fun _ -> None);
                     text_flow=(fun _ -> None);text_layout=(fun _ _ -> failwith "Unexpected date picker text layout");
                     apply_batch=(fun _ -> ());apply_actions=(fun _ -> ());set_ime_rect=(fun _ -> ());
+                    open_graph_link = (fun _ -> failwith "Unexpected graph link");
                     focused_text_input=(fun _ -> ());toggle_native_performance=(fun () -> ());
                     repaint=(fun () -> ())} in
                   Host.host_op := (fun kind payload ->
@@ -11669,6 +11725,7 @@ let () =
     apply_actions = (fun _ -> failwith "Unexpected theme input");
     set_ime_rect = (fun _ -> failwith "Unexpected theme IME update");
     focused_text_input = (fun _ -> failwith "Unexpected theme focus");
+    open_graph_link = (fun _ -> failwith "Unexpected graph link");
     toggle_native_performance = (fun () -> failwith "Unexpected native performance toggle");
     repaint = (fun () -> incr repaint_count);
   } in
@@ -15683,6 +15740,7 @@ let () = with_test_entry (fun () ->
         text_flow=(fun id -> Text_engine.flow_surface (Lazy.force engine) id (rect id));
         apply_batch=(fun _ -> ());apply_actions=(fun _ -> ());set_ime_rect=(fun _ -> ());
         focused_text_input=(fun _ -> ());repaint=(fun () -> ());
+        open_graph_link = (fun _ -> failwith "Unexpected graph link");
         toggle_native_performance=(fun () -> failwith "Unexpected performance toggle")} in
       let context=Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
       let caret_env = {env with ui=Lui_window.Ui.create ()} in
@@ -16287,6 +16345,7 @@ let () =
     apply_actions = (fun _ -> ());
     set_ime_rect = (fun _ -> ());
     focused_text_input = (fun _ -> ());
+    open_graph_link = (fun _ -> failwith "Unexpected graph link");
     toggle_native_performance = (fun () -> ());
     repaint = (fun () -> ());
   } in
