@@ -857,15 +857,17 @@ type ref_dedup_key =
   | Page_ref of value option
 
 (* resolve-refs-dedup — resolve new-page refs, deduping pages created
-   during the pass: db doesn't see them yet, so a repeated [[same name]]
-   ref would otherwise create a duplicate page. Class titles are
+   during the pass. Page creation txes are also applied to a speculative
+   db snapshot so overlapping namespace paths resolve against the parent
+   queued by an earlier ref rather than minting it again. Class titles are
    case-sensitive (#Movie and #movie are distinct classes), so class refs
    dedupe by :block/title instead. *)
 let resolve_refs_dedup (db : db) ?(base_db : db option) ?pasted_pages (refs : value list)
     (tag_names : string list) : (value * tx_op list) list =
-  let resolved, _seen =
+  let base_db = Some (Option.value base_db ~default:db) in
+  let resolved, _seen, _db =
     List.fold_left
-      (fun (resolved, seen) (r : value) ->
+      (fun (resolved, seen, resolution_db) (r : value) ->
         let new_page = new_page_ref r in
         let dedup_key =
           let name = map_key_of r "block/name" in
@@ -884,7 +886,7 @@ let resolve_refs_dedup (db : db) ?(base_db : db option) ?pasted_pages (refs : va
                        (select_map_keys r [ "block.temp/original-page-name" ]))
               | _ -> seen_ref
             in
-            ((merged, []) :: resolved, seen))
+            ((merged, []) :: resolved, seen, resolution_db))
         | None ->
             let pasted_uuid =
               match pasted_pages, dedup_key with
@@ -895,12 +897,17 @@ let resolve_refs_dedup (db : db) ?(base_db : db option) ?pasted_pages (refs : va
             let r', tx_data =
               match pasted_uuid with
               | Some uuid -> Vector [Keyword "block/uuid"; Uuid uuid], []
-              | None -> resolve_page_ref db ?base_db r tag_names
+              | None -> resolve_page_ref resolution_db ?base_db r tag_names
             in
-            ( (r', tx_data) :: resolved
-            , if new_page && tx_data <> [] then (dedup_key, r') :: seen
-              else seen ))
-      ([], []) refs
+            let resolution_db =
+              if tx_data = [] then resolution_db
+              else Datascript.db_with tx_data resolution_db
+            in
+            ( ((r', tx_data) :: resolved)
+            , (if new_page && tx_data <> [] then (dedup_key, r') :: seen
+               else seen)
+            , resolution_db ))
+      ([], [], db) refs
   in
   List.rev resolved
 

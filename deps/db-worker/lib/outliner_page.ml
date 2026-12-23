@@ -421,17 +421,19 @@ let resolved_tag_ident db (tag : Wire.t) : string option =
 let resolve_create_page_tags db (tags : Wire.t list) : Wire.t list =
   List.map (resolve_create_page_tag db) tags
 
-(* outliner-page/get-page-by-parent-name *)
-let get_page_by_parent_name db (parent_title : string) (child_title : string)
+(* Namespace identity is the selected parent entity, not merely its
+   title. Different namespaces may reuse the same segment titles. *)
+let get_page_by_parent db (parent : entity) (child_title : string)
     (class_ : bool) : entity option =
   let attr =
     if class_ then "logseq.property.class/extends" else "block/parent"
   in
-  let matches_parent = Ldb.page_name_matches db parent_title in
   Ldb.pages_by_name db child_title
   |> List.find_map (fun d ->
        match Ldb.ent_of_id db d.e with
-       | Some page when List.exists matches_parent (Ldb.ref_ents page attr)
+       | Some page
+         when List.exists (fun candidate -> candidate.id = parent.id)
+                (Ldb.ref_ents page attr)
            && (class_ || (not (Ldb.expired_recycled_page page)
                && Option.is_none (Ldb.some_parent page (fun parent ->
                     if Ldb.expired_recycled_page parent then Some () else None)))) ->
@@ -494,23 +496,31 @@ let split_namespace_pages db (page : Wire.t) (date_formatter : string option)
     in
     let n = List.length parts in
     let pages =
-      List.mapi
-        (fun idx part ->
-           let last_part = idx = n - 1 in
-           let existing =
-             if idx = 0 then Ldb.get_page db (String part)
-             else
-               get_page_by_parent_name db (List.nth parts (idx - 1)) part
-                 create_class
-           in
-           match existing with
-           | Some e -> Existing e
-           | None ->
-               Built
-                 (page_name_to_map part db true date_formatter
-                    ?page_uuid:(if last_part then block_uuid else None)
-                    ~class_:create_class ~skip_existing_page_check:true ()))
-        parts
+      let rec build idx parent_item acc =
+        if idx >= n then List.rev acc
+        else
+          let part = List.nth parts idx in
+          let last_part = idx = n - 1 in
+          let existing =
+            if idx = 0 then Ldb.get_page db (String part)
+            else
+              match parent_item with
+              | Some (Existing parent) ->
+                  get_page_by_parent db parent part create_class
+              | Some (Built _) | None -> None
+          in
+          let item =
+            match existing with
+            | Some e -> Existing e
+            | None ->
+                Built
+                  (page_name_to_map part db true date_formatter
+                     ?page_uuid:(if last_part then block_uuid else None)
+                     ~class_:create_class ~skip_existing_page_check:true ())
+          in
+          build (idx + 1) (Some item) (item :: acc)
+      in
+      build 0 None []
     in
     let all_internal_pages =
       List.for_all

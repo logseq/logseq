@@ -3474,6 +3474,88 @@ let test_save_block_resolves_namespaced_page_refs () =
   throws_with "direct slash page titles remain invalid" "can't include \"/\""
     (fun () -> create_page conn "Direct/Invalid" ())
 
+let canonical_inline_ref title uuid =
+  Datascript.Map
+    [ Datascript.String "block/uuid", Uuid uuid
+    ; Datascript.String "block/title", String title
+    ; Datascript.String "block/name", String (Unicode.lowercase title)
+    ; Datascript.String "block/tags"
+    , Datascript.Vector [ Datascript.Keyword "logseq.class/Page" ] ]
+
+let save_canonical_inline_refs conn block_uuid refs =
+  let title =
+    refs
+    |> List.map (fun (_, uuid) -> "[[" ^ uuid ^ "]]")
+    |> String.concat " "
+  in
+  save_block_bang conn
+    [ "block/uuid", Uuid block_uuid
+    ; "block/title", String title
+    ; "block/refs", Datascript.List (List.map fst refs) ]
+    ()
+
+let test_save_block_namespaced_ref_matches_parent_identity () =
+  let conn = conn_with_target () in
+  let block_uuid = uuid_of (Option.get (find_block_by_content (db_of conn) "anchor")) in
+  let _ = create_page conn "Home/Work/Notes" ~split_namespace:true () in
+  let home_leaf = Option.get (Ldb.get_page (db_of conn) (String "Home/Work/Notes")) in
+  let leaf_uuid = gen_uuid () in
+  save_canonical_inline_refs conn block_uuid
+    [ canonical_inline_ref "School/Work/Notes" leaf_uuid, leaf_uuid ];
+  check "school namespace leaf exists"
+    (Ldb.get_page (db_of conn) (String "School/Work/Notes") <> None);
+  let school_leaf =
+    Option.get (Ldb.get_page (db_of conn) (String "School/Work/Notes"))
+  in
+  check "same-name leaf under another namespace is not captured"
+    (school_leaf.id <> home_leaf.id);
+  check "distinct namespaced ref keeps requested leaf uuid"
+    (Ldb.uuid_value school_leaf "block/uuid" = Some leaf_uuid);
+  check "distinct namespaced ref has its own parent chain"
+    ((match Ldb.ref_ent school_leaf "block/parent" with
+      | Some work -> (
+          match Ldb.ref_ent work "block/parent" with
+          | Some school -> [ ent_title school; ent_title work ]
+          | None -> [])
+      | None -> [])
+     = [ Some "School"; Some "Work" ]);
+  check "same-name namespace segments stay distinct"
+    (page_count (db_of conn) "work" = 2
+     && page_count (db_of conn) "notes" = 2)
+
+let test_save_block_sibling_namespaced_refs_share_parent () =
+  let conn = conn_with_target () in
+  let block_uuid = uuid_of (Option.get (find_block_by_content (db_of conn) "anchor")) in
+  let alpha_uuid = gen_uuid () in
+  let beta_uuid = gen_uuid () in
+  save_canonical_inline_refs conn block_uuid
+    [ canonical_inline_ref "Projects/Alpha" alpha_uuid, alpha_uuid
+    ; canonical_inline_ref "Projects/Beta" beta_uuid, beta_uuid ];
+  let alpha = Option.get (Ldb.get_page (db_of conn) (String "Projects/Alpha")) in
+  let beta = Option.get (Ldb.get_page (db_of conn) (String "Projects/Beta")) in
+  check "one shared namespace parent"
+    (page_count (db_of conn) "projects" = 1);
+  check "sibling leaves use the same parent"
+    (match Ldb.ref_ent alpha "block/parent", Ldb.ref_ent beta "block/parent" with
+     | Some a, Some b -> a.id = b.id && ent_title a = Some "Projects"
+     | _ -> false);
+  check "sibling leaves keep their requested uuids"
+    (Ldb.uuid_value alpha "block/uuid" = Some alpha_uuid
+     && Ldb.uuid_value beta "block/uuid" = Some beta_uuid);
+
+  (* Once the parent exists in the committed db, a later overlapping save
+     must reuse it as well. *)
+  let gamma_uuid = gen_uuid () in
+  save_canonical_inline_refs conn block_uuid
+    [ canonical_inline_ref "Projects/Gamma" gamma_uuid, gamma_uuid ];
+  let gamma = Option.get (Ldb.get_page (db_of conn) (String "Projects/Gamma")) in
+  check "sequential overlapping save does not duplicate the parent"
+    (page_count (db_of conn) "projects" = 1);
+  check "sequential overlapping save uses the existing parent"
+    (match Ldb.ref_ent alpha "block/parent", Ldb.ref_ent gamma "block/parent" with
+     | Some a, Some g -> a.id = g.id
+     | _ -> false)
+
 let test_insert_cross_block_repeated_page_refs_creates_one_page () =
   let conn = conn_with_target () in
   paste_blocks conn
@@ -4268,6 +4350,8 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "insert-blocks-resolves-journal-class-tagged-refs" `Quick test_insert_blocks_resolves_journal_class_tagged_refs;
     Alcotest.test_case "insert-same-block-repeated-page-refs-creates-one-page" `Quick test_insert_same_block_repeated_page_refs_creates_one_page;
     Alcotest.test_case "save-block-resolves-namespaced-page-refs" `Quick test_save_block_resolves_namespaced_page_refs;
+    Alcotest.test_case "save-block-namespaced-ref-matches-parent-identity" `Quick test_save_block_namespaced_ref_matches_parent_identity;
+    Alcotest.test_case "save-block-sibling-namespaced-refs-share-parent" `Quick test_save_block_sibling_namespaced_refs_share_parent;
     Alcotest.test_case "insert-cross-block-repeated-page-refs-creates-one-page" `Quick test_insert_cross_block_repeated_page_refs_creates_one_page;
     Alcotest.test_case "insert-case-distinct-class-refs-creates-both" `Quick test_insert_case_distinct_class_refs_creates_both;
     Alcotest.test_case "all-pages-classifies-paste-created-pages-as-pages" `Quick test_all_pages_classifies_paste_created_pages_as_pages;
