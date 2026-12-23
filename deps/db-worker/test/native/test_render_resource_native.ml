@@ -3014,7 +3014,22 @@ let test_property_objects_view_data_returns_first_window_ids () =
     | None -> []
   in
   check "search by linked page name finds UUID-referenced row"
-    (List.length search_rows = 1 && List.exists (wire_eq (wu second_uuid)) search_rows)
+    (List.length search_rows = 1 && List.exists (wire_eq (wu second_uuid)) search_rows);
+  let uuid_search_key =
+    wkey [ kw "view-data"; wu property_view
+         ; Wire.Map
+             [ kw "feature-type", kw "property-objects"
+             ; kw "sorting", sorting_title_asc
+             ; kw "input", Wire.String "00000000a71a" ] ]
+  in
+  let r_uuid_search = call_resource db uuid_search_key in
+  let uuid_search_rows =
+    match slot_get (kw "rows") r_uuid_search.value with
+    | Some w -> Wire.as_seq w
+    | None -> []
+  in
+  check "search by raw referenced UUID does not match resolved title"
+    (uuid_search_rows = [])
 
 (* all-pages-view-data-row-offset-returns-the-scrolled-window-without-remaining-ids-test *)
 let test_all_pages_view_data_row_offset () =

@@ -2723,20 +2723,24 @@ let eid_clause_match db (eid : entity_id) (c : compiled_clause) (empty_id : enti
 (* view/title-matches-input? *)
 let title_matches_input db (eid : entity_id) (input : string) : bool =
   Unicode.trim input = ""
-  || (match indexed_attr_value db eid "block/title" with
-      | Some (String t) ->
-          let needle = lowercase input in
-          contains_substring (lowercase t) needle
-          || ((String.contains t '[' || String.contains t '('
-               || Option.is_some (indexed_attr_value db eid "block/journal-day"))
-              && match Ldb.ent_of_id db eid with
-                 | Some e -> (
-                     match Db_content.block_title e with
-                     | Some rendered -> contains_substring (lowercase rendered) needle
-                     | None -> false)
-                 | None -> false)
-      | Some v -> contains_substring (lowercase (js_str v)) (lowercase input)
-      | None -> false)
+  ||
+  let needle = lowercase input in
+  let match_rendered () =
+    match Ldb.ent_of_id db eid with
+    | Some e -> (
+        match Db_content.block_title e with
+        | Some rendered -> contains_substring (lowercase rendered) needle
+        | None -> false)
+    | None -> false
+  in
+  if Option.is_some (indexed_attr_value db eid "block/journal-day") then
+    match_rendered ()
+  else
+    match indexed_attr_value db eid "block/title" with
+    | Some (String t) when String.contains t '[' -> match_rendered ()
+    | Some (String t) -> contains_substring (lowercase t) needle
+    | Some v -> contains_substring (lowercase (js_str v)) needle
+    | None -> false
 
 (* A required time range can prune candidates before ancestor checks
    and property hydration. For broad ranges, stop at the candidate count

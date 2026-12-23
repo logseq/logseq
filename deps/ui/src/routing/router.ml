@@ -480,18 +480,25 @@ let load_more_journals () : unit Js.Promise.t =
            Js.Promise.resolve ())
     end
 
-let config_dirty_repo : string option ref = ref None
+let config_clean_state : (string * int) option ref = ref None
+
+let refresh_routing_config source_repo =
+  let dirty_gen = !Subs_state.graph_config_dirty_gen in
+  let* cfg = Sdk_config.read_config source_repo in
+  if !Subs_state.graph_config_dirty_gen = dirty_gen then
+    config_clean_state := Some (source_repo, dirty_gen);
+  if Runtime.repo () = source_repo && (Runtime.model ()).Model.graph_config <> cfg then
+    Runtime.send (Action.Graph_config_loaded (source_repo, cfg));
+  Js.Promise.resolve cfg
 
 let read_routing_config source_repo =
+  let dirty_gen = !Subs_state.graph_config_dirty_gen in
   let cached = (Runtime.model ()).Model.graph_config in
-  if cached <> Wire.Nil && !config_dirty_repo <> Some source_repo then
+  if cached <> Wire.Nil
+     && (dirty_gen = 0 || !config_clean_state = Some (source_repo, dirty_gen)) then
     Js.Promise.resolve cached
   else
-    let* cfg = Sdk_config.read_config source_repo in
-    if !config_dirty_repo = Some source_repo then config_dirty_repo := None;
-    if Runtime.repo () = source_repo && (Runtime.model ()).Model.graph_config <> cfg then
-      Runtime.send (Action.Graph_config_loaded (source_repo, cfg));
-    Js.Promise.resolve cfg
+    refresh_routing_config source_repo
 
 let () =
   ignore
@@ -504,18 +511,11 @@ let () =
          }
        (fun _ ->
          let source_repo = repo () in
-         if source_repo <> "" then begin
-           config_dirty_repo := Some source_repo;
+         if source_repo <> "" then
            ignore
-             ((let* cfg = Sdk_config.read_config source_repo in
-               if !config_dirty_repo = Some source_repo then
-                 config_dirty_repo := None;
-               if Runtime.repo () = source_repo
-                  && (Runtime.model ()).Model.graph_config <> cfg then
-                 Runtime.send (Action.Graph_config_loaded (source_repo, cfg));
+             ((let* _ = refresh_routing_config source_repo in
                Js.Promise.resolve ())
-              |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
-         end))
+              |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))))
 
 (* cljs go-to-journals!: a configured :default-home page takes over the
    home route, so the Journals nav lands on #/all-journals there and on
