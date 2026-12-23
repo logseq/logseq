@@ -1903,7 +1903,8 @@ let test_draft_selection_restoration (h : host) =
   let* () = settle h 40 in
   stage_page h
     [ Test_check.block "b1" "first"; Test_check.block "b2" "second"
-    ; Test_check.block ~children:[ Test_check.block "child" "child" ] "parent" "parent" ];
+    ; Test_check.block ~children:[ Test_check.block "child" "child" ] "parent" "parent"
+    ; Test_check.block ~children:[ Test_check.block "child2" "child2" ] "parent2" "parent2" ];
   install_worker ~repo:h.repo h;
   let make_owner () = object
     method asset_target = "comments-area"
@@ -1932,10 +1933,20 @@ let test_draft_selection_restoration (h : host) =
       ; action_bar = false
       })
   in
+  let rec wait_for_draft uuid n : unit Js.Promise.t =
+    match S.editing () with
+    | Some editing when editing.S.uuid = uuid -> Js.Promise.resolve ()
+    | _ when n <= 0 ->
+        check (Printf.sprintf "comment draft %s activated" uuid) false;
+        Js.Promise.resolve ()
+    | _ ->
+        let* () = h.wait_ms 1 in
+        wait_for_draft uuid (n - 1)
+  in
   let activate uuid =
     let owner = make_owner () in
     A.enter_draft ~uuid ~scope:"main" ~buffer:"draft" ~owner;
-    let* () = h.wait_ms 25 in
+    let* () = wait_for_draft uuid 50 in
     Js.Promise.resolve owner
   in
   let dismiss_active () =
@@ -2001,21 +2012,25 @@ let test_draft_selection_restoration (h : host) =
   select [ "child" ];
   let* _owner = activate "comment-restore-collapsed-child" in
   A.exit_edit ~select:false;
+  check "collapse control input dismissed the comment draft" (S.editing () = None);
   A.toggle_collapse ~scope:"main" "parent";
+  let* () = h.wait_ms 25 in
   let* () = settle h 40 in
   check "a child hidden by collapsing its parent is not reselected"
     (not (S.selection_active ()));
   S.set_collapsed ~scope:"main" "parent" false;
 
   clear_selection ();
-  select [ "child"; "parent" ];
+  select [ "child2"; "b1" ];
   let* _owner = activate "comment-restore-partially-hidden-selection" in
   A.exit_edit ~select:false;
-  A.toggle_collapse ~scope:"main" "parent";
+  check "partial collapse control input dismissed the comment draft" (S.editing () = None);
+  A.toggle_collapse ~scope:"main" "parent2";
+  let* () = h.wait_ms 25 in
   let* () = settle h 40 in
   check "restoring a collapsed selection keeps only visible blocks and repairs the anchor"
-    (selected_is [ "parent" ] && (S.selection_state ()).S.anchor = Some "parent");
-  S.set_collapsed ~scope:"main" "parent" false;
+    (selected_is [ "b1" ] && (S.selection_state ()).S.anchor = Some "b1");
+  S.set_collapsed ~scope:"main" "parent2" false;
 
   clear_selection ();
   select [ "b1" ];
