@@ -1482,25 +1482,22 @@ let load_templates t =
         | None -> failwith "Missing Template class" in
       let* objects = Runtime.invoke2 "thread-api/get-class-objects"
           (Wire.String graph) (Wire.Int id) in
+      if not (current ()) then Js.Promise.resolve () else
       let rows = match objects with
         | Wire.Array rows -> rows
         | _ -> failwith "Invalid Template class objects" in
-      let parsed = List.filter_map (fun row ->
+      let template row =
         match Wire.map_get_uuid row "block/uuid", Wire.map_get_string row "block/title" with
-        | Some uuid, Some title -> Some (uuid, title)
-        | _ -> None) rows in
-      (* Picker rows are plain labels, not inline-rich titles. Reuse the
-         edit-buffer conversion so stored UUID refs become readable names;
-         unresolved refs keep their stored text. *)
-      let* templates =
-        Js.Promise.all
-          (Array.of_list
-             (List.map
-                (fun (uuid, title) ->
-                  let* label = Outliner_ops.title_for_edit title in
-                  Js.Promise.resolve (uuid, label))
-                parsed))
+        | Some uuid, Some title ->
+            (* The worker expands references even inside literal source ranges. *)
+            Some (match Wire.map_get_string row "block/raw-title" with
+              | Some raw when raw <> title && Title_refs.source_ranges raw <> [] ->
+                  let* label = Outliner_ops.title_for_edit raw in
+                  Js.Promise.resolve (uuid, label)
+              | _ -> Js.Promise.resolve (uuid, title))
+        | _ -> None
       in
+      let* templates = List.filter_map template rows |> Array.of_list |> Js.Promise.all in
       (match (get t).ac with
        | Some ({ kind = Template_search; _ } as ac) when current () ->
            t.templates := Array.to_list templates;

@@ -566,32 +566,37 @@ let test_ac_template st (s : ('m, 'a) S.t) =
   check "Enter on empty template search closes" (ac_of st = None);
   clear_editing ()
 
-(* Stored DB titles encode references as UUIDs. The picker label must use
-   readable reference text while retaining the template UUID as the row identity. *)
 let test_ac_template_display_title st (s : ('m, 'a) S.t) ~finish =
   stage_main_session [ block "b1" "" ];
   set_editing "b1" "";
   let template_uuid = "00000000-0000-0000-0000-0000000000a1"
   and tag_uuid = "00000000-0000-0000-0000-0000000000a2"
   and page_uuid = "00000000-0000-0000-0000-0000000000a3"
-  and missing_uuid = "00000000-0000-0000-0000-0000000000a4" in
-  let raw_title =
-    "fixture template root #[[" ^ tag_uuid ^ "]] [[" ^ page_uuid ^ "]]"
-    ^ " [[" ^ missing_uuid ^ "]]"
-    ^ "\n```md\nliteral [[" ^ page_uuid ^ "]]\n```"
+  and missing_uuid = "00000000-0000-0000-0000-0000000000a4"
+  and other_uuid = "00000000-0000-0000-0000-0000000000a5"
+  and plain_uuid = "00000000-0000-0000-0000-0000000000a6" in
+  let prefix = {js|中😀 |js} in
+  let title refs literal =
+    prefix ^ refs ^ " [[" ^ missing_uuid ^ "]]\n```md\nliteral [[" ^ literal ^ "]]\n```"
   in
-  let previous_worker = !Runtime.worker in
-  Runtime.worker := Some { (Option.get previous_worker) with Worker_client.invoke_fn =
+  let raw = title ("#[[" ^ tag_uuid ^ "]] [[" ^ page_uuid ^ "]]") page_uuid in
+  let resolved = title "#AlphaTag [[AlphaPage]]" in
+  let row uuid raw display =
+    W.Map [ W.kw "block/uuid", W.Uuid uuid
+          ; W.kw "block/raw-title", W.String raw
+          ; W.kw "block/title", W.String display ]
+  in
+  let mixed uuid = row uuid raw (resolved "AlphaPage") in
+  let plain = row plain_uuid ("[[" ^ page_uuid ^ "]]") "[[AlphaPage]]"
+  in
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some { worker with Worker_client.invoke_fn =
     (fun name args ->
       match name, args with
       | "thread-api/pull", [_; _; W.Keyword "logseq.class/Template"] ->
-          Js.Promise.resolve (W.Map [W.Keyword "db/id", W.Int 42])
+          Js.Promise.resolve (W.Map [W.kw "db/id", W.Int 42])
       | "thread-api/get-class-objects", [_; W.Int 42] ->
-          Js.Promise.resolve
-            (W.Array
-               [ W.Map
-                   [ W.Keyword "block/uuid", W.Uuid template_uuid
-                   ; W.Keyword "block/title", W.String raw_title ] ])
+          Js.Promise.resolve (W.Array [mixed template_uuid; mixed other_uuid; plain])
       | "thread-api/pull",
         [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid uuid]]
         when uuid = tag_uuid || uuid = page_uuid ->
@@ -601,37 +606,30 @@ let test_ac_template_display_title st (s : ('m, 'a) S.t) ~finish =
                [ W.kw "block/title", W.String title
                ; W.kw "block/name", W.String (String.lowercase_ascii title)
                ; W.kw "block/uuid", W.Uuid uuid ])
-      | _ -> (Option.get previous_worker).Worker_client.invoke_fn name args) };
+      | _ -> worker.invoke_fn name args) };
   P.open_ac ~query:"Alpha" st P.Template_search;
   S.flush s;
   after 30 (fun () ->
     (match ac_of st with
-     | Some ac -> (
-         match ac.P.items with
-         | [ item ] ->
-             eqs "template picker resolves reference UUIDs to readable text"
-               ("fixture template root #AlphaTag [[AlphaPage]] [["
-                ^ missing_uuid ^ "]]"
-                ^ "\n```md\nliteral [[" ^ page_uuid ^ "]]\n```")
-               item.P.ai_label;
-             check "template picker rows retain template UUID identity"
-               (item.P.ai_key = "tpl:" ^ template_uuid
-                && item.P.ai_act = P.Template_apply template_uuid);
-             P.ac_update st ac page_uuid;
-             (match ac_of st with
-              | Some ac' ->
-                  check "literal UUID text remains searchable in templates"
-                    (List.exists
-                       (fun row -> row.P.ai_key = "tpl:" ^ template_uuid)
-                       ac'.P.items)
-              | None -> check "template picker remains open for UUID search" false)
-         | items ->
-             check
-               ("template picker produced one row (got "
-                ^ string_of_int (List.length items) ^ ")")
-               false)
+     | Some ac ->
+         let identities items =
+           List.map (fun item -> item.P.ai_key, item.P.ai_act) items |> List.sort compare
+         in
+         let expected =
+           List.map (fun id -> "tpl:" ^ id, P.Template_apply id) [template_uuid; other_uuid]
+         in
+         check "matching duplicate template labels retain both UUIDs"
+           (identities ac.P.items = expected @ ["tpl:" ^ plain_uuid, P.Template_apply plain_uuid]);
+         List.iter (fun item ->
+           let label = if item.P.ai_act = P.Template_apply plain_uuid then "[[AlphaPage]]"
+             else resolved page_uuid in
+           eqs "template picker resolves only references outside code fences"
+             label item.P.ai_label) ac.P.items;
+         P.ac_update st ac page_uuid;
+         check "literal UUID text remains searchable in templates"
+           (Option.map (fun ac -> identities ac.P.items) (ac_of st) = Some expected)
      | None -> check "template picker remains open while templates load" false);
-    Runtime.worker := previous_worker;
+    Runtime.worker := Some worker;
     P.close_ac st;
     clear_editing ();
     finish ())
