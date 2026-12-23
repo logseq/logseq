@@ -611,7 +611,10 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                            ~on_pointer_enter:(fun _ -> select index) ~on_press:(fun _ -> choose it.on_choose)
                            item_children)
                        in
-                       item_view)
+                       (* The web list is a capped flex column: scroll its
+                          content instead of shrinking rows to their minima. *)
+                       if node_picker then column ~key:(item_key index) ~shrink:0. [item_view]
+                       else item_view)
                      vis))]
             @ (if compact && vis <> [] then [box ~height:4 []] else []))
   in
