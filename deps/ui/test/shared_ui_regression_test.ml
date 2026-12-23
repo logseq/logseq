@@ -2917,6 +2917,35 @@ let run_views ~registry ~profile ~finish =
   check "Calendar activation commits the navigated date"
     (Option.map Dates.journal_day_of !picked_date=Some (next.year*10000+next.month*100+next.day));
   ignore (Lui_app.dispose calendar.S.app);
+  let datetime_picks = ref [] in
+  let flush_time = ref (fun () -> ()) in
+  let datetime_calendar = mount (fun _ -> Ui_components.calendar ~week_starts_on:0
+      ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label
+      ~initial:(Dates.make ~year:2024 ~month:2 ~day:29 ~hours:12 ~minutes:45 ())
+      ~datetime:true
+      ~register_flush:(fun flush -> flush_time := flush) ~translate:I18n.t
+      ~on_pick:(fun date -> datetime_picks := date :: !datetime_picks) ()) in
+  let time_input = List.find (fun n -> M.string_prop n "accessibility-identifier"
+      =Some "calendar-time-input") (nodes datetime_calendar) in
+  S.dispatch datetime_calendar (P.TextChanged (time_input.M.id,"14:30"));
+  check "Datetime time edits do not commit before the picker is dismissed"
+    (!datetime_picks=[]);
+  !flush_time ();
+  check "Dismissing a datetime picker commits a valid edited time"
+    (!datetime_picks=[Dates.make ~year:2024 ~month:2 ~day:29 ~hours:14 ~minutes:30 ()]);
+  ignore (Lui_app.dispose datetime_calendar.S.app);
+  let untouched_picks = ref [] in
+  let flush_untouched = ref (fun () -> ()) in
+  let untouched_calendar = mount (fun _ -> Ui_components.calendar ~week_starts_on:0
+      ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label
+      ~initial:(Dates.make ~year:2024 ~month:2 ~day:29 ~hours:12 ~minutes:45 ())
+      ~datetime:true
+      ~register_flush:(fun flush -> flush_untouched := flush) ~translate:I18n.t
+      ~on_pick:(fun date -> untouched_picks := date :: !untouched_picks) ()) in
+  !flush_untouched ();
+  check "Dismissing an untouched datetime picker does not write its initial value"
+    (!untouched_picks=[]);
+  ignore (Lui_app.dispose untouched_calendar.S.app);
   let labelled_calendar = mount (fun _ -> Ui_components.calendar ~week_starts_on:0 ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label
       ~initial:(Dates.make ~year:2024 ~month:2 ~day:29 ()) ~translate:I18n.t
       ~on_pick:(fun _ -> ()) ()) in
@@ -4777,7 +4806,8 @@ let run_views ~registry ~profile ~finish =
                 let d : Properties_dialog.dlg_state =
                   {d_target={uuid="node-owner";uuids=[];db_id=Some 79;is_tag=false;title=""};
                    d_remove=false;d_placement=Properties_dialog.Centered;
-                   d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+                   d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None;
+                   d_flush_time=(fun () -> ())} in
                 chosen:=[];created:=[];
                 Properties_dialog.current:=Some d;
                 let dialog=mount (fun _ -> Properties_dialog.value_edit_view d prop) in
@@ -5089,7 +5119,7 @@ let run_views ~registry ~profile ~finish =
           let d : Properties_dialog.dlg_state =
             {d_target={uuid="property-owner";uuids=[];db_id=Some 79;is_tag=false;title=""};
              d_remove=false;d_placement=Properties_dialog.Centered;
-             d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+             d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None;d_flush_time=(fun () -> ())} in
           Properties_dialog.current := (if in_panel then None else Some d);
           if in_panel then (Properties_state.view_overlays_state := None;Properties_dialog.current_sig := None);
           let picker = mount (fun _ -> Lui_elements.custom (fun context parent ->
@@ -5231,7 +5261,7 @@ let run_views ~registry ~profile ~finish =
         let d : Properties_dialog.dlg_state =
           {d_target={uuid=ctx.block_uuid;uuids=[];db_id=ctx.block_id;is_tag=false;title=""};
            d_remove=false;d_placement=Properties_dialog.Centered;
-           d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+           d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None;d_flush_time=(fun () -> ())} in
         Properties_dialog.add_empty_text_block d prop;
         ignore (Js.Global.setTimeout ~f:(fun () ->
           let uuid = Option.get (List.find_map (function
@@ -5332,7 +5362,7 @@ let run_views ~registry ~profile ~finish =
           let d : Properties_dialog.dlg_state =
             {d_target={uuid="owner-a";uuids=["owner-a";"owner-b"];db_id=None;is_tag=false;title=""};
              d_remove=false;d_placement=Properties_dialog.Centered;
-             d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+             d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None;d_flush_time=(fun () -> ())} in
           Properties_dialog.add_empty_text_block d prop;
           ignore (Js.Global.setTimeout ~f:(fun () ->
             check ("Creating " ^ (if many then "many " else "single ") ^ ty ^ " seeds only fresh owned value blocks")
@@ -5482,7 +5512,7 @@ let run_views ~registry ~profile ~finish =
       let d : Properties_dialog.dlg_state =
         {d_target={uuid="date-owner";uuids=[];db_id=Some 79;is_tag=false;title=""};
          d_remove=false;d_placement=Properties_dialog.Centered;
-         d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+         d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None;d_flush_time=(fun () -> ())} in
       let picker = mount (fun _ -> Properties_dialog.date_value_view d prop) in
       ignore (Js.Global.setTimeout ~f:(fun () ->
         let find id = List.find_opt (fun n ->
@@ -5529,6 +5559,7 @@ let run_views ~registry ~profile ~finish =
               ~ident:"fixture/date" ~is_datetime:false
               ~value:(Wire.Map [Wire.kw "block/journal-day",Wire.Int 20261101])
               ~on_value:(fun value -> Properties_value.set_picker_value ctx ~ident:"fixture/date" ~value)
+              ~register_flush:(fun _ -> ())
               ~on_clear:(fun () -> ()) ~on_dismiss:(fun () -> ())))
             else None in
           (match selector with
@@ -5547,7 +5578,7 @@ let run_views ~registry ~profile ~finish =
             let d : Properties_dialog.dlg_state =
               {d_target={uuid="date-owner";uuids=[];db_id=Some 79;is_tag=false;title=""};
                d_remove=false;d_placement=Properties_dialog.Centered;
-               d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+               d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None;d_flush_time=(fun () -> ())} in
             let reopened=mount (fun _ -> Properties_dialog.date_value_view d prop) in
             ignore (Js.Global.setTimeout ~f:(fun () ->
               check "Reopening a saved Date selects its journal day rather than an epoch date"
@@ -5678,7 +5709,7 @@ let run_views ~registry ~profile ~finish =
           let d : Properties_dialog.dlg_state =
             {d_target={uuid="type-target";uuids=[];db_id=None;is_tag=false;title=""};
              d_remove=false;d_placement=Properties_dialog.Centered;
-             d_phase=Properties_dialog.Type_select name;d_phase_sig=None} in
+             d_phase=Properties_dialog.Type_select name;d_phase_sig=None;d_flush_time=(fun () -> ())} in
           let picker = mount (fun _ -> Properties_dialog.type_select_view d name) in
           let control = List.find_opt (fun n -> n.M.kind="select") (nodes picker) in
           check ("new property has a type selection control: "^ty) (Option.is_some control);

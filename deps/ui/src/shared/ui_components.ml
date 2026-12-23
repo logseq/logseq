@@ -1478,7 +1478,7 @@ let calendar_nav_button ~id ~label ~icon ~autofocus ~on_press =
        ~corner_radius:6 ~accessibility_identifier:id ~label ~icon ~autofocus ~on_press [])
 
 let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
-    ~week_starts_on ~month_label ~day_label ~translate ~on_pick () : t =
+    ?register_flush ~week_starts_on ~month_label ~day_label ~translate ~on_pick () : t =
  Lui_elements.scoped (fun context ->
   let initial = Dates.fields (Option.value initial ~default:(Dates.date_now ())) in
   let date =
@@ -1487,10 +1487,12 @@ let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
   in
   let month_open = Signal.state context.Lui_ui.ui_scheduler false in
   let day_focused = Signal.state context.Lui_ui.ui_scheduler initial_focus_day in
-  let time = Signal.state context.Lui_ui.ui_scheduler
-      (Printf.sprintf "%02d:%02d" initial.hours initial.minutes) in
+  let initial_time = Printf.sprintf "%02d:%02d" initial.hours initial.minutes in
+  let time = Signal.state context.Lui_ui.ui_scheduler initial_time in
   let buffer = Signal.state context.Lui_ui.ui_scheduler "" in
   let committed = ref None in
+  let clean_time = ref initial_time in
+  let time_dirty = ref false in
   let set_month y m =
     let _, _, d = Signal.get_state date in
     Signal.set day_focused false;
@@ -1513,7 +1515,12 @@ let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
   let commit value =
     let fields=Dates.fields value in
     Signal.set date (fields.year,fields.month,fields.day);
-    if datetime then Signal.set time (Printf.sprintf "%02d:%02d" fields.hours fields.minutes);
+    if datetime then begin
+      let value_time = Printf.sprintf "%02d:%02d" fields.hours fields.minutes in
+      Signal.set time value_time;
+      clean_time := value_time;
+      time_dirty := false
+    end;
     Signal.set day_focused true;
     if !committed<>Some value then (committed:=Some value;on_pick value)
   in
@@ -1525,6 +1532,10 @@ let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
     Option.iter (fun (hours,minutes) -> publish y m d hours minutes) selected
   in
   let commit_time () = let y,m,d=Signal.get_state date in pick y m d in
+  (* Popovers can dismiss synchronously before the time input's blur submit
+     is admitted. Owners flush the edit immediately before dismissal. *)
+  Option.iter (fun register -> register (fun () ->
+    if datetime && !time_dirty then commit_time ())) register_flush;
   let submit () =
     let value = String.trim (Signal.get_state buffer) in
     let parsed =
@@ -1627,7 +1638,9 @@ let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
                    ~label:(translate "ui.calendar/time-label") ~height:32
                    ~padding_horizontal:12 ~padding_vertical:0 ~submit_on_blur:true
                    ~text:(reactive Fun.id (Signal.value time))
-                   ~on_input:(fun value -> Signal.set time value)
+                   ~on_input:(fun value ->
+                     Signal.set time value;
+                     time_dirty := value <> !clean_time)
                    ~on_submit:(fun _ -> commit_time ()) []);
                  button ~variant:`ghost ~size:`sm ~height:28
                    ~padding_horizontal:12 ~padding_vertical:4

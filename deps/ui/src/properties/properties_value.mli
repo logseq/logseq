@@ -75,7 +75,9 @@ val date_picker_content :
   is_datetime:bool ->
   value:D.W.t ->
   on_value:(D.W.t -> unit) ->
-  on_clear:(unit -> unit) -> on_dismiss:(unit -> unit) -> Lui_elements.t
+  on_clear:(unit -> unit) ->
+  register_flush:((unit -> unit) -> unit) ->
+  on_dismiss:(unit -> unit) -> Lui_elements.t
 val set_pending_edit :
   ?owner_key:string ->
   block_uuid:string ->

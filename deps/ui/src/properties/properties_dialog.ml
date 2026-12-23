@@ -50,6 +50,7 @@ type dlg_state =
   ; d_placement : placement
   ; mutable d_phase : phase
   ; mutable d_phase_sig : phase Signal.state option
+  ; mutable d_flush_time : unit -> unit
   }
 
 let current : dlg_state option ref = ref None
@@ -88,6 +89,7 @@ let set_phase d p =
 let close () =
   retire_open ();
   let previous = !current in
+  Option.iter (fun d -> d.d_flush_time ()) previous;
   let on_close = !current_on_close in
   current_on_close := (fun () -> ());
   current := None;
@@ -729,6 +731,7 @@ let date_value_view d prop : t =
     | None -> column ~width:556 []
     | Some value -> V.date_picker_content ctx ~ident ~is_datetime ~value
         ~on_value:write ~on_dismiss:dismiss
+        ~register_flush:(fun flush -> d.d_flush_time <- flush)
         ~on_clear:(fun () ->
           write (W.Keyword "logseq.property/empty-placeholder");
           dismiss ())) (Signal.value loaded)))
@@ -1064,7 +1067,7 @@ let open_at ?(on_close = fun () -> ()) ~remove ~phase placement target =
   S.close_all_view_overlays ();
   close ();
   let d = { d_target = target; d_remove = remove; d_placement = placement
-          ; d_phase = phase; d_phase_sig = None } in
+          ; d_phase = phase; d_phase_sig = None; d_flush_time = (fun () -> ()) } in
   current := Some d;
   current_on_close := on_close;
   publish (Some d)
