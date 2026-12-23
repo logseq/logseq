@@ -2272,7 +2272,7 @@ let test_cmdk_enter_pending ~finish =
   let locked = C.make ~register:false scheduler services in
   C.set locked { C.initial_view with open_ = true; input = "needle" };
   let refresh ids =
-    let rows = List.map (fun uuid -> row uuid "Needle") ids in
+    let rows = List.map (fun uuid -> row uuid "Needle result") ids in
     C.apply_results ~keep_highlight:true ~source_rows:rows locked "needle" false []
       (List.mapi (fun i w -> C.item_of_row w i) rows) (List.length rows)
   in
