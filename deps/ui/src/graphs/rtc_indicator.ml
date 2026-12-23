@@ -28,10 +28,11 @@ let recent_slider (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun ct
         row ~key:"recent-slider" ~gap:4 ~cross:`center ~width:280
           [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
               ~value:(reactive label preferences)
-              (slider ~key:"recent-days" ~grow:1. ~label:(I18n.t "header/highlight-recent-blocks")
+              (slider ~key:"recent-days" ~grow:1. ~height:20 ~label:(I18n.t "header/highlight-recent-blocks")
                 ~data_attrs:(reactive (fun state -> ["data-tooltip", label state]) preferences)
                 ~value:(reactive (fun state -> float_of_int state.Settings_state.recent_days /. 100.) preferences)
                 ~on_change:(fun value ->
+                  Tooltip.hide ();
                   Settings_state.set_recent_days (int_of_float (Float.round (value *. 100.)));
                   refresh ()) [])
           ; Ui_components.icon_button ~key:"recent-close" ~variant:`ghost ~size:`icon

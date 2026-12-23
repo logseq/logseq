@@ -1278,6 +1278,12 @@ let test_toolbar_graph_actions ~signed_in_at_mount =
         check "The default window includes yesterday's mounted block without moving the slider"
           (highlighted ());
         let days = Option.get (slider ()) in
+        let layout = Lui_layout.create () in
+        Lui_layout.sync ~width:900. ~height:600. layout store;
+        check "Recent days slider has a visible track and pointer target"
+          (match Lui_layout.rect layout days with
+           | Some rect -> rect.Lui_scene.w >= 100. && rect.h >= 16.
+           | None -> false);
         ignore (Lui_app.dispatch_event app (ValueChanged (days, 0.)));
         settle ();
         check "Zero days excludes yesterday's block" (not (highlighted ()));

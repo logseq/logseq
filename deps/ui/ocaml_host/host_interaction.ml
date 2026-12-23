@@ -318,8 +318,9 @@ let titlebar_node store id =
   prop_has_attribute store id "data-window-titlebar" "data-attrs"
 
 let window_control store id =
-  Lui_store.kind store id = "button" || Lui_store.bool_prop store id "press-enabled"
-  || Lui_store.bool_prop store id "pointer-capture"
+  match Lui_store.kind store id with
+  | "button" | "slider" -> true
+  | _ -> Lui_store.bool_prop store id "press-enabled" || Lui_store.bool_prop store id "pointer-capture"
 
 module Node_ids = Set.Make (Int)
 module Node_map = Map.Make (Int)
