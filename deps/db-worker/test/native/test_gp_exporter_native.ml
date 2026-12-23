@@ -2818,6 +2818,60 @@ let test_import_markdown_fence_drawer_text_survives_before_first_block () =
      | _ -> false)
     ""
 
+let test_import_markdown_unclosed_drawer_preserves_following_content () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/unclosed-drawer.md",
+          ":PROPERTIES:\n:tags: Work\n\nMeeting notes\n\n- Follow up\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "unclosed-drawer" in
+  let titles =
+    List.filter_map
+      (fun b -> Ldb.string_value b "block/title")
+      (ordered_children page)
+  in
+  check "paragraph after an unclosed drawer survives"
+    (List.exists (fun title -> str_contains title "Meeting notes") titles) "";
+  check "bullet after an unclosed drawer survives"
+    (List.exists (fun title -> str_contains title "Follow up") titles) ""
+
+let test_import_markdown_later_property_group_remains_content () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/separated-properties.md",
+          "alpha:: one\n\nbeta:: two\n\nOpening paragraph.\n\n- first bullet\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "separated-properties" in
+  check_v "only the earliest separated property group is page metadata"
+    (Map
+       [ Keyword "user.property/alpha", String "one"
+       ; Keyword "block/tags", Vector [ Keyword "logseq.class/Page" ] ])
+    (props_select [ "user.property/alpha"; "user.property/beta"; "block/tags" ] page)
+    "";
+  let titles =
+    List.filter_map
+      (fun b -> Ldb.string_value b "block/title")
+      (ordered_children page)
+  in
+  check "earliest separated property group is not duplicated in content"
+    (not (List.exists (fun title -> str_contains title "alpha:: one") titles)) "";
+  check "later separated property group remains imported content"
+    (List.exists (fun title -> str_contains title "beta:: two") titles) "";
+  check "opening text after separated property groups survives"
+    (List.exists (fun title -> str_contains title "Opening paragraph.") titles) ""
+
 let test_import_org_directives_inside_src_and_example_survive () =
   let graph_dir =
     write_temp_file_graph
@@ -6151,6 +6205,10 @@ let cases : unit Alcotest.test_case list =
       test_page_alias_sanitise_for_import_cross_file;
     tc "import-org-directives-inside-src-and-example-survive"
       test_import_org_directives_inside_src_and_example_survive;
+    tc "import-markdown-unclosed-drawer-preserves-following-content"
+      test_import_markdown_unclosed_drawer_preserves_following_content;
+    tc "import-markdown-later-property-group-remains-content"
+      test_import_markdown_later_property_group_remains_content;
     tc "import-markdown-tilde-fence-property-text-survives-before-first-block"
       test_import_markdown_tilde_fence_property_text_survives_before_first_block;
     tc "import-pre-block-mixed-quote-keeps-file-order"

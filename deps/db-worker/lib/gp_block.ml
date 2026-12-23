@@ -1090,6 +1090,38 @@ let property_source_ranges (pos_meta : value) : (int * int) list =
        [ start_pos, end_pos ]
      | _ -> [])
 
+let drawer_boundary_line line marker =
+  String.uppercase_ascii (String.trim line) = marker
+
+(* The outline-only Markdown scanner can span an unclosed legacy drawer to
+   EOF. Only a range whose final non-empty line is the drawer terminator is
+   parser-owned metadata; malformed drawer text must remain user content.
+   Markdown `key::` property runs have no terminator and are unaffected. *)
+let unclosed_legacy_drawer_range (source : Gp_utf8.source) (start_pos, end_pos) =
+  let text = Gp_utf8.slice source start_pos ~end_:end_pos () in
+  let lines = String.split_on_char '\n' text in
+  match lines with
+  | first :: _ when drawer_boundary_line first ":PROPERTIES:" ->
+    let rec closing_line = function
+      | [] -> false
+      | line :: rest ->
+        if String.trim line = "" then closing_line rest
+        else drawer_boundary_line line ":END:"
+    in
+    not (closing_line (List.rev lines))
+  | _ -> false
+
+let removable_property_source_ranges (ast_block : value) (pos_meta : value)
+    (encoded_content : Gp_utf8.source) : (int * int) list =
+  let ranges = property_source_ranges pos_meta in
+  match ast_block with
+  | Vector (String "Property_Drawer" :: _)
+  | List (String "Property_Drawer" :: _) ->
+    (match ranges with
+     | [ range ] when unclosed_legacy_drawer_range encoded_content range -> []
+     | _ -> ranges)
+  | _ -> ranges
+
 let slice_without_ranges (source : Gp_utf8.source) (end_pos : int option)
     (ranges : (int * int) list) : string =
   let limit = Option.value end_pos ~default:max_int in
@@ -1599,7 +1631,7 @@ let extract_blocks (ast : value list) (content : string) (format : string)
             | None -> empty_properties_result
           in
           let property_ranges =
-            List.rev_append (property_source_ranges pos_meta) property_ranges
+            removable_property_source_ranges ast_block pos_meta encoded_content
           in
           loop headings rest (block_idx + 1) timestamps properties
             property_ranges body consumed' (prev_block_num + 1)
