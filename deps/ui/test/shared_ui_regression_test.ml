@@ -8604,7 +8604,7 @@ let run_views ~registry ~profile ~finish =
   Keymap_data.reload_shortcuts ();
   check "reassigned ownership survives storage reload"
     ((Keymap_data.binding_conflicts "ui/toggle-left-sidebar" "ctrl+shift+f10").exact = []);
-  Keymap_data.save_shortcuts snapshot;
+  Keymap_data.undo_shortcuts snapshot;
   Keymap_data.reload_shortcuts ();
   check "undo restores all affected shortcut owners without touching legal overlaps"
     (List.for_all (fun (id, binding) -> Keymap_data.effective_shortcut id = binding)

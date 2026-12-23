@@ -366,13 +366,18 @@ let encode_changes changes =
 
 (* Native windows share one profile. The host holds the file lock across
    the reload, conflict calculation and write, including the undo snapshot. *)
-let update_storage = ref (fun compute ->
-  let data, snapshot = compute () in
-  Ui_services.storage_set "ls-shortcuts" data;
-  snapshot)
+type bindings = (Command_map.key * shortcut option) list
+type stored_bindings = (Command_map.key * Wire.t option) list
+type sources = { repo : string; global : stored_bindings; graph : stored_bindings }
+type snapshot = { previous : bindings; sources : sources option }
 
-let edit_shortcuts make_changes =
-  let snapshot = !update_storage (fun () ->
+let update_storage = ref (fun ~restore:_ compute ->
+  let data, previous = compute () in
+  Ui_services.storage_set "ls-shortcuts" data;
+  { previous; sources = None })
+
+let edit_shortcuts ?restore make_changes =
+  let snapshot = !update_storage ~restore (fun () ->
     reload_shortcuts ();
     let changes = make_changes () in
     let previous = List.map (fun (id, _) -> id, Command_map.find_opt id !user_shortcuts) changes in
@@ -380,11 +385,14 @@ let edit_shortcuts make_changes =
   reload_shortcuts ();
   snapshot
 
-let save_shortcuts ?expected changes =
-  ignore (edit_shortcuts (fun () ->
+let save_shortcuts ?expected ?restore changes =
+  ignore (edit_shortcuts ?restore (fun () ->
     Option.iter (fun rev -> if rev <> revision () then
       invalid_arg "Cannot undo a stale shortcut change") expected;
     changes))
+
+let undo_shortcuts ?expected snapshot =
+  save_shortcuts ?expected ?restore:snapshot.sources snapshot.previous
 
 let decode_item j =
   let a = jarr j in

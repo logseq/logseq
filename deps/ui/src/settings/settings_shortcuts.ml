@@ -651,7 +651,7 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
                    [Ui_components.button ~variant:`ghost ~size:`sm
                      ~text:(T.t "keymap/undo") ~on_press:(fun _ ->
                        cancel ();
-                       match Keymap_data.save_shortcuts ~expected snapshot with
+                       match Keymap_data.undo_shortcuts ~expected snapshot with
                        | () ->
                            let revision = Keymap_data.revision () in
                            Runtime.signal_set st { (Runtime.signal_get st) with km_revision = revision };

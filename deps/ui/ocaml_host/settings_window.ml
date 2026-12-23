@@ -144,8 +144,8 @@ let show ~activate ~prepare_pipe tab =
   | _ -> close (); launch ()
 
 let install ~accessory_enabled ~prepare_pipe ~raise_window ~quit ~control =
-  Keymap_data.update_storage := (fun compute ->
-    let result = Native_shortcuts.update compute in
+  Keymap_data.update_storage := (fun ~restore compute ->
+    let result = Native_shortcuts.update ~restore compute in
     if not is_child then update_window "@shortcuts";
     result);
   if is_child then begin

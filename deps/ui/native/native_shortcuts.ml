@@ -46,19 +46,31 @@ let read () =
 let set_bindings config bindings =
   Wire.Map (Settings_state.map_assoc "shortcuts" (Wire.Map bindings) (entries config))
 
-let update compute =
+let update ~(restore : Keymap_data.sources option) compute =
   let repo = Runtime.repo () in
   let config, changes, snapshot =
     Global_files.update "config.edn" (fun () -> Global_files.default_config) (fun text ->
       let text = if String.trim text = "" then "{}" else text in
-      ignore (Edn.parse_exact text);
+      let original = Edn.parse_exact text in
       ignore (Sdk_config.validate_config_content text);
-      let data, snapshot = compute () in
-      let next = Edn.parse_exact data in
-      let changes = List.map (fun (id, _) -> id, Wire.get next id) snapshot in
+      let data, previous = compute () in
+      let select bindings = List.map (fun (id, _) -> id, Wire.get bindings id) previous in
+      let global_changes, graph_changes = match restore with
+        | Some sources ->
+            if sources.repo <> repo then invalid_arg "Shortcut undo belongs to another graph";
+            sources.global, sources.graph
+        | None ->
+            let edits = select (Edn.parse_exact data) in
+            edits, edits
+      in
+      let global = global_bindings original in
+      let sources = Keymap_data.{
+        repo; global = select (Wire.Map global);
+        graph = select (Wire.Map (graph_bindings repo))
+      } in
       let config, content = Sdk_config.edit_config text (fun config ->
-        set_bindings config (apply changes (global_bindings config))) in
-      content, (config, changes, snapshot))
+        set_bindings config (apply global_changes global)) in
+      content, (config, graph_changes, Keymap_data.{ previous; sources = Some sources }))
   in
   Sdk_config.set_global_config config;
   if repo <> "" then begin
