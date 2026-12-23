@@ -2733,6 +2733,84 @@ let test_view_data_returns_empty_rows_after_view_deleted () =
      | Some v -> wire_eq v empty_value
      | None -> false)
 
+(* query-view-data-skips-stale-query-row-uuids-test *)
+let test_query_view_data_skips_stale_query_row_uuids () =
+  let conn, u = render_resource_fixture () in
+  let query_view = add_view conn "query-result" in
+  let resource_key =
+    wkey [ kw "view-data"; wu query_view
+         ; Wire.Map
+             [ kw "feature-type", kw "query-result"
+             ; kw "sorting", sorting_title_asc
+             ; kw "query-row-uuids"
+             , Wire.Array [ wu (u "view-row"); wu (u "resource-block") ] ] ]
+  in
+  let linked_key =
+    wkey [ kw "view-data"; wu (u "other-view")
+         ; Wire.Map
+             [ kw "feature-type", kw "linked-references"
+             ; kw "sorting", sorting_title_asc ] ]
+  in
+  let live = call_resource (db_of conn) resource_key in
+  let live_rows =
+    match get_in live.value [ kw "rows" ] with
+    | Some w -> Wire.as_seq w
+    | None -> []
+  in
+  check "live query view returns both rows"
+    (List.length live_rows = 2
+     && List.exists (wire_eq (wu (u "view-row"))) live_rows
+     && List.exists (wire_eq (wu (u "resource-block"))) live_rows);
+  tx conn
+    (Printf.sprintf "[[:db/retractEntity [:block/uuid %s]]]"
+       (quid (u "view-row")));
+  let db = db_of conn in
+  let stale = call_resource_raw db resource_key in
+  check "stale query row dropped"
+    (match get_in stale.value [ kw "rows" ] with
+     | Some (Wire.Array [ Wire.Uuid x ]) -> x = u "resource-block"
+     | _ -> false);
+  check "stale query row count"
+    (get_in stale.value [ kw "count" ] = Some (Wire.Int 1));
+  check "stale query row partition"
+    (get_in stale.value [ kw "partition" ] = Some (kw "flat"));
+  let batch =
+    Render_resource.render_snapshots db
+      (Wire.Map
+         [ kw "blocks", Wire.Array []
+         ; kw "children", Wire.Array []
+         ; kw "resources", Wire.Array [ resource_key; linked_key ] ])
+      default_runtime
+  in
+  check "sibling view-data ok in batch"
+    (match get_in batch [ kw "slots"; wkey [ kw "resource"; linked_key ]; kw "value" ] with
+     | Some (Wire.Map _) -> true
+     | _ -> false);
+  check "stale query-result ok in batch"
+    (match get_in batch [ kw "slots"; wkey [ kw "resource"; resource_key ]; kw "value"; kw "rows" ] with
+     | Some (Wire.Array [ Wire.Uuid x ]) -> x = u "resource-block"
+     | _ -> false)
+
+let test_view_data_skips_rows_without_uuid () =
+  let conn, u = render_resource_fixture () in
+  let owner_id = entity_id (db_of conn) (u "view-owner") in
+  tx conn
+    (Printf.sprintf
+       "[{:db/id -901 :block/title \"Corrupt row without uuid\" :block/tags %d}]"
+       owner_id);
+  let db = db_of conn in
+  let resource_key =
+    wkey [ kw "view-data"; wu (u "view-a")
+         ; Wire.Map
+             [ kw "feature-type", kw "class-objects"
+             ; kw "sorting", sorting_title_asc ] ]
+  in
+  let r = call_resource_raw db resource_key in
+  check "row without uuid is skipped"
+    (match get_in r.value [ kw "rows" ] with
+     | Some (Wire.Array [ Wire.Uuid x ]) -> x = u "view-row"
+     | _ -> false)
+
 (* bug 39: switching a created-at filter to :before while it holds a
    date drops the match, so the frontend persists and re-sends
    [:block/created-at :before]. The clause is a no-op — the view
@@ -4100,6 +4178,10 @@ let cases : unit Alcotest.test_case list =
       test_query_view_data_keeps_projected_columns
   ; Alcotest.test_case "view-data-resource-returns-empty-rows-after-the-view-is-deleted-test" `Quick
       test_view_data_returns_empty_rows_after_view_deleted
+  ; Alcotest.test_case "query-view-data-skips-stale-query-row-uuids-test" `Quick
+      test_query_view_data_skips_stale_query_row_uuids
+  ; Alcotest.test_case "view-data-resource-skips-rows-without-uuid-test" `Quick
+      test_view_data_skips_rows_without_uuid
   ; Alcotest.test_case "view-data-resource-tolerates-a-matchless-filter-clause-test" `Quick
       test_view_data_tolerates_matchless_filter_clause
   ; Alcotest.test_case "all-pages-view-data-returns-the-first-window-ids-without-row-snapshots-test" `Quick
