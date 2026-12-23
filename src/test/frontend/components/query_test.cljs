@@ -5,6 +5,7 @@
             [cljs.test :refer [deftest is]]
             [frontend.components.query :as query]
             [frontend.components.query.result :as query-result]
+            [frontend.components.query.view :as query-view]
             [frontend.context.i18n :refer [t]]
             [frontend.rfx :as rfx]
             [frontend.state :as state]
@@ -78,6 +79,30 @@
   (let [html (render-query-inner {:status :ready :result []})]
     (is (string/includes? html (t :search/no-result)))
     (is (not (string/includes? html "icon-loading")))))
+
+(deftest custom-query-inner-renders-ready-and-query-card-rows-test
+  (let [card-uuid (random-uuid)
+        rendered (atom nil)]
+    (with-redefs [query-view/query-result
+                  (fn [config _block rows]
+                    (reset! rendered {:query (:query config)
+                                      :cards? (:cards? config)
+                                      :rows rows})
+                    [:div.query-result-stub])]
+      (let [html (render-static
+                  (query/custom-query-inner
+                   {:built-in-query? false
+                    :cards? true}
+                   {:query "(and)"}
+                   {:current-block {:block/uuid (random-uuid)}
+                    :status :ready
+                    :result [card-uuid]
+                    :group-by-page? false}))]
+        (is (string/includes? html "query-result-stub")
+            "Cards queries whose DSL is (and) still render matching card rows.")
+        (is (not (string/includes? html (t :search/no-result))))
+        (is (= {:query "(and)" :cards? true :rows [card-uuid]}
+               @rendered))))))
 
 (defn- render-custom-query*
   [config q result]

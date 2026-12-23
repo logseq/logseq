@@ -45,10 +45,6 @@
         only-blocks? (and (seq result) (every? uuid? result))]
     [:div.custom-query-results
      (cond
-       (or (string/blank? query)
-           (= query "(and)"))
-       nil
-
        (query-result-pending? status)
        [:div.text-sm.mt-2.opacity-90 (ui/loading)]
 
@@ -62,10 +58,11 @@
          (util/hiccup-keywordize result))
 
        (and (not (:built-in-query? config)) only-blocks?)
-       (query-view/query-result (assoc config
-                                       :id (str (:block/uuid current-block))
-                                       :query query)
-                                current-block result)
+       (when-not (string/blank? query)
+         (query-view/query-result (assoc config
+                                         :id (str (:block/uuid current-block))
+                                         :query query)
+                                  current-block result))
 
          ;; Normally displays built-in-query results
        only-blocks?
@@ -92,8 +89,12 @@
                      (remove nil?))]
          (when (seq result)
            [:ul
-            (for [item result]
-              [:li {:key (str item)} (str item)])]))
+            (for [[idx item] (map-indexed vector result)]
+              [:li {:key idx} (str item)])]))
+
+       (or (string/blank? query)
+           (= query "(and)"))
+       nil
 
        :else
        [:div.text-sm.mt-2.opacity-90 (t :search/no-result)])]))
