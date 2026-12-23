@@ -12,6 +12,7 @@ type vertical_outcome =
   | Vertical_noop
   | Vertical_navigate of string
   | Vertical_title of string
+val modified_tab_chord : shift:bool -> bool
 val cancel_pending_chord : unit -> unit
 val stroke_of : Ui_services.ev -> string option
 val page_menu_navigated : unit -> bool

@@ -2135,9 +2135,17 @@ let async_checks () =
 
 let test_comments_area () =
   let editor = !Editor_state.st and fields = !Editor_state.field_sigs_opt in
+  let previous_language = Platform.local_storage_get "preferred-language" in
+  let previous_dictionary = Hashtbl.find_opt I18n.locale_tbls "zh-CN" in
   Editor_state.st := None;
   Editor_state.field_sigs_opt := None;
-  let area = { (block "thread" "") with Model.block_is_comments_area = true } in
+  let dictionary = Hashtbl.create 4 in
+  Hashtbl.replace dictionary "block.comments/label" "评论";
+  Hashtbl.replace I18n.locale_tbls "zh-CN" (Some dictionary);
+  Platform.local_storage_set "preferred-language" "\"zh-CN\"";
+  let area =
+    { (block "thread" "Stored English title") with Model.block_is_comments_area = true }
+  in
   let comment = { (block "reply" "First reply") with
     Model.block_created_at = Some 1704110400000.; block_reactions_loaded = true } in
   let session =
@@ -2149,9 +2157,22 @@ let test_comments_area () =
   Fun.protect ~finally:(fun () ->
       ignore (Lui_app.dispose session.S.app);
       Editor_state.st := editor;
-      Editor_state.field_sigs_opt := fields)
+      Editor_state.field_sigs_opt := fields;
+      (match previous_language with
+       | Some language -> Platform.local_storage_set "preferred-language" language
+       | None -> Platform.local_storage_remove "preferred-language");
+      (match previous_dictionary with
+       | Some existing -> Hashtbl.replace I18n.locale_tbls "zh-CN" existing
+       | None -> Hashtbl.remove I18n.locale_tbls "zh-CN"))
     (fun () ->
       S.flush session;
+      check "comments header is localized static text independent of the stored title"
+        (match matches "ls-comments-label" with
+         | [label] ->
+             label.M.kind = "text" && M.string_prop label "text" = Some "评论"
+         | _ -> false);
+      check "comments header never mounts a title editor"
+        (matches "ls-comments-title-editor" = []);
       check "empty thread shows reply without a scroll region"
         (matches "ls-comment-reply-placeholder" <> [] && matches "ls-comments-list" = []);
       ignore (Lui_app.send session.S.app [comment]);
@@ -2317,7 +2338,7 @@ type snapshot =
   ; editor_fields : Editor_state.field_sigs option
   ; editor_pending_focus : Editor_state.focus_request option
   ; editor_focused : string option
-  ; editor_pending_actions : (unit -> unit) list
+  ; editor_pending_actions : Editor_state.focus_action list
   ; editor_display_overrides : (string, Editor_state.title_override) Hashtbl.t
   ; sidebar : Sidebar_state.t option
   ; cards : Cards_state.t option

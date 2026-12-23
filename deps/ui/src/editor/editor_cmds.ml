@@ -130,17 +130,17 @@ let get_blocks repo_name uuids =
   Js.Promise.resolve (List.filter_map W.block_of_pair (W.elems result))
 
 let toggle_numbered_list uuids =
-  let prop = "logseq.property/order-list-type" and graph = repo () in
-  ignore (let* blocks = get_blocks graph uuids in
-    if graph = repo () && List.length blocks = List.length uuids then begin
-      let numbered, plain = List.partition_map (fun (uuid, block) ->
-        if Decode.order_list_type_of_wire block = Some "number" then Either.Left uuid
-        else Either.Right uuid) (List.combine uuids blocks) in
-      apply_soft
-        ((if numbered = [] then [] else [batch_remove numbered prop]) @
-         (if plain = [] then [] else [batch_set plain prop (W.String "number")]))
-    end;
-    Js.Promise.resolve ())
+  let prop = "logseq.property/order-list-type" in
+  match (Runtime.model ()).Model.repo, uuids with
+  | None, _ | _, [] -> ()
+  | Some graph, _ ->
+      ignore (let* blocks = get_blocks graph uuids in
+        if graph = repo () && List.length blocks = List.length uuids then begin
+          let numbered block = Decode.order_list_type_of_wire block = Some "number" in
+          apply_soft [if List.for_all numbered blocks then batch_remove uuids prop
+                      else batch_set uuids prop (W.String "number")]
+        end;
+        Js.Promise.resolve ())
 
 (* Cycle each block from its own current status. Group identical writes so
    the whole selection produces a single transaction and undo entry. *)

@@ -243,9 +243,13 @@ let get_blocks uuids ?(metadata = false) ?(children_for = fun _ -> No_children)
           children_options policy
         in
         Hashtbl.replace requested_children u children_requested;
+        let show_task_history =
+          W.get (Runtime.model ()).Model.graph_config "ui/show-task-history?" = Some (W.Bool true)
+        in
         let opts =
           [ (W.kw "block-metadata?", W.Bool metadata)
           ; (W.kw "children?", W.Bool children_requested)
+          ; (W.kw "include-task-spent-time?", W.Bool show_task_history)
           ]
           @ (if all then [ (W.kw "all?", W.Bool true) ] else [])
           @ (if include_collapsed_children then

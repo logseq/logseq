@@ -123,10 +123,20 @@ let initial_click_pending uuid =
   | None -> false
 
 let cancel_pending_focus () =
-  if !S.pending_focus_actions <> [] then
+  (* Racing input and deferred enter actions belong to a newer click rather
+     than to the focus/edit session being cancelled. Retain them so the old
+     session's exit cannot erase the user's next editing intent. *)
+  let cancelled, retained =
+    List.partition
+      (fun action ->
+        action.S.focus_action_kind <> S.Focus_action_racing_key
+        && action.S.focus_action_kind <> S.Focus_action_entry)
+      !S.pending_focus_actions
+  in
+  if cancelled <> [] then
     Ui_services.log_error "queued editor actions cancelled because their editing context ended";
   S.pending_focus := None;
-  S.pending_focus_actions := []
+  S.pending_focus_actions := retained
 
 let focus_owned (request : S.focus_request) (editing : S.editing) =
   request.S.focus_uuid = editing.S.uuid
@@ -376,7 +386,7 @@ and drain_pending_focus_actions () =
     | f :: rest ->
         drain_gate := true;
         S.pending_focus_actions := List.rev rest;
-        (try f () with e -> Ui_services.log_error ("queued key replay failed", e));
+        (try ignore (f.S.focus_action_run ()) with e -> Ui_services.log_error ("queued key replay failed", e));
         drain_gate := false;
         if !S.pending_focus_actions <> [] then schedule_focus_retry (retry_delay_ms 0)
 
@@ -431,7 +441,7 @@ let dismiss_draft ?(notify = true) (editing : S.editing) =
       Editor_sink.invalidate editing.S.uuid;
       S.history_input_before := None;
       S.set (fun st -> {st with S.editing = None});
-      S.notify_edit_exit editing.S.uuid;
+      S.notify_edit_exit ~scope:editing.scope editing.S.uuid;
       if notify then owner#dismiss
   | _ -> ()
 
@@ -741,9 +751,20 @@ let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = fals
   if (match S.editing () with Some e -> e.S.uuid = uuid && e.S.scope = scope | None -> false)
   then ()
   else if (match S.editing () with Some e -> initial_click_pending e.S.uuid | None -> false) then
-    S.pending_focus_actions :=
-      (fun () -> if context = (Runtime.repo (), Runtime.route ()) then enter ())
-      :: !S.pending_focus_actions
+    let rec deferred_enter () =
+      if context <> (Runtime.repo (), Runtime.route ()) then
+        S.Focus_replay_consumed
+      else if (match S.editing () with Some e -> initial_click_pending e.S.uuid | None -> false) then begin
+        S.enqueue_focus_action_first
+          (S.make_focus_action S.Focus_action_entry deferred_enter);
+        S.Focus_replay_waiting
+      end else begin
+        enter ();
+        S.Focus_replay_consumed
+      end
+    in
+    S.enqueue_focus_entry_before_racing
+      (S.make_focus_action S.Focus_action_entry deferred_enter)
   else if S.structure_pending () then
     enqueue_after_structure (fun () ->
       if context = (Runtime.repo (), Runtime.route ()) then
@@ -873,11 +894,15 @@ let replay_focus_action action rest =
   let before = !S.pending_focus_actions in
   S.pending_focus_actions := List.rev rest;
   drain_gate := true;
-  match action () with
-  | () ->
+  match action.S.focus_action_run () with
+  | result ->
       drain_gate := false;
-      if not (S.structure_pending ()) && List.length !S.pending_focus_actions >= List.length before then
-        failwith "Editor input has not reached its editing session"
+      (match result with
+       | S.Focus_replay_consumed ->
+           if not (S.structure_pending ()) && List.length !S.pending_focus_actions >= List.length before then
+             failwith "Editor input has not reached its editing session"
+       | S.Focus_replay_waiting -> ());
+      result
   | exception error ->
       drain_gate := false;
       S.pending_focus_actions := before;
@@ -889,8 +914,9 @@ let rec drain_exit_input () =
     match List.rev !S.pending_focus_actions with
     | [] -> ()
     | action :: rest ->
-        replay_focus_action action rest;
-        drain_exit_input ()
+        (match replay_focus_action action rest with
+         | S.Focus_replay_consumed -> drain_exit_input ()
+         | S.Focus_replay_waiting -> ())
 
 (* cljs insert-as-sibling?: every insert whose owning page is Library lands
    as a sibling *page* — library children are always page-typed. The owning
@@ -931,8 +957,10 @@ let rec exit_edit_impl ~remember_editing ~select =
     | None -> ()
     | Some e when S.is_draft e -> dismiss_draft e
     | Some e when initial_click_pending e.S.uuid ->
-        S.pending_focus_actions := (fun () ->
-          if S.replay_current before (S.editing ()) then exit_edit_impl ~remember_editing ~select)
+        S.pending_focus_actions :=
+          S.make_focus_action S.Focus_action_control (fun () ->
+            if S.replay_current before (S.editing ()) then exit_edit_impl ~remember_editing ~select;
+            S.Focus_replay_consumed)
           :: !S.pending_focus_actions
     | Some e ->
         last_edit_uuid := Some e.uuid;
@@ -990,7 +1018,7 @@ let rec exit_edit_impl ~remember_editing ~select =
                   ; action_bar =
                       (if select then false else st.action_bar)
                   });
-              S.notify_edit_exit e.uuid;
+              S.notify_edit_exit ~scope:e.scope e.uuid;
               (* Publish the cleared target before re-entering raw mode; the
                  same uuid/scope pair would otherwise coalesce and the row
                  would never observe the raw-mode transition. *)
@@ -1075,7 +1103,11 @@ let after_pending_input ?(dismiss_drafts = true) commit =
     else match List.rev !S.pending_focus_actions with
     | action :: rest ->
         (match replay_focus_action action rest with
-         | () -> drain ()
+         | S.Focus_replay_consumed -> drain ()
+         | S.Focus_replay_waiting ->
+             let* _ = Js.Promise.make (fun ~resolve ~reject:_ ->
+               ignore (Ui_services.timers_timeout (fun () -> resolve Wire.Nil [@u]) (retry_delay_ms 0))) in
+             drain ()
          | exception error -> Js.Promise.reject error)
     | [] ->
         let* () = Ops.flush_pending_save () in
@@ -1168,7 +1200,10 @@ let schedule_blur_commit ?(keep = fun () -> false) () =
                   end
                 in
                 if initial_click_pending u then
-                  S.pending_focus_actions := finish :: !S.pending_focus_actions
+                  S.pending_focus_actions :=
+                    S.make_focus_action S.Focus_action_control (fun () ->
+                      finish (); S.Focus_replay_consumed)
+                    :: !S.pending_focus_actions
                 else finish ()
             | None -> ())
           0)
@@ -4040,33 +4075,30 @@ let toggle_children_collapse () =
 (* cljs editor/toggle-open-blocks: any collapsed block -> expand all,
    else collapse all collapsible blocks *)
 let toggle_open_blocks () =
-  let expandable =
-    List.filter
-      (fun (b : Model.block) ->
-        S.children_of b <> [] || S.effective_collapsed b)
-      (S.flat_all ())
+  let scope = match Runtime.route () with
+    | Model.Block_zoom uuid -> "zoom-" ^ uuid
+    | _ -> "main"
   in
-  let collapsed = not (List.exists S.effective_collapsed expandable) in
+  let folded = S.effective_collapsed ~scope in
+  let expandable = List.filter S.can_fold_block (S.flat_all ()) in
+  let collapse = not (List.exists folded expandable) in
   let pairs =
-    List.filter_map
-      (fun (b : Model.block) ->
-        match b.Model.block_uuid with
-        | Some u when S.effective_collapsed b <> collapsed ->
-            Some (u, collapsed)
+    List.filter_map (fun (block : Model.block) ->
+        match block.block_uuid with
+        | Some uuid when folded block <> collapse -> Some (uuid, collapse)
         | _ -> None)
       expandable
   in
-  S.set (fun st ->
-      { st with
-        S.collapsed =
-          (if collapsed then
-             List.fold_left
-               (fun acc (u, _) -> S.String_set.add u acc)
-               st.S.collapsed pairs
-           else S.String_set.empty)
-      ; S.expanded = S.String_set.empty
-      });
-  if pairs <> [] then ignore (Ops.apply [ Ops.collapse_expand pairs ])
+  if pairs <> [] then begin
+    S.set (fun st ->
+        List.fold_left (fun st (uuid, value) ->
+            let st = S.collapsed_ui_transform ~scope uuid value st in
+            if value then { st with S.expanded = S.String_set.remove uuid st.S.expanded }
+            else st)
+          st pairs);
+    if not (Ui_services.env_publishing ()) then
+      ignore (Ops.apply [ Ops.collapse_expand pairs ])
+  end
 
 module History_ui = struct
   let map fields = Wire.Map (List.map (fun (key, value) -> Wire.kw key, value) fields)
@@ -4111,6 +4143,8 @@ module History_ui = struct
         | _ -> None
 
   let restoring : string option ref = ref None
+  let navigation_started = ref false
+  let navigation_target = ref None
 
   let active_workspace () =
     Option.map (fun (st : Layout_state.t) ->
@@ -4154,12 +4188,16 @@ module History_ui = struct
         let states = Transit.of_string payload in
         let key = if Wire.get result "undo?" = Some (Wire.Bool true) then "old-state" else "new-state" in
         let state = Option.get (Wire.get states key) in
+        navigation_started := false;
+        navigation_target := None;
         (* Undo is graph-wide. A visit from another tab cannot replace
            this tab's route, even when the two tabs show the same page. *)
         (match href state with
          | Some target when Wire.map_get_int states "workspace-id" = active_workspace ()
                             && href (snapshot (Runtime.route ())) <> Some target ->
              restoring := Some target;
+             navigation_started := true;
+             navigation_target := Some target;
              Ui_services.nav_set_hash (Runtime.nav_hash target)
          | _ -> ());
         paused := true;
@@ -4196,8 +4234,23 @@ let history_scope scope uuid =
     if Option.is_some (S.find_in (S.page_blocks ()) uuid) then page_scope
     else scope
 
-let restore_history result =
-  if History_ui.restore result then !(History_ui.restore_task) else
+let history_scope_contains scope uuid =
+  Option.is_some (S.find_in (S.blocks_in_scope scope) uuid)
+
+let wait_restored_navigation () =
+  if not !(History_ui.navigation_started) then Js.Promise.resolve ()
+  else
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        let unregister = ref (fun () -> ()) in
+        let remove =
+          Runtime.add_nav_load_done_listener (fun () ->
+              !unregister ();
+              let done_ = () in
+              resolve done_ [@u])
+        in
+        unregister := remove)
+
+let restore_editor_history result =
   let context = action_context () in
   let editing = S.editing () in
   let current () = context = action_context ()
@@ -4224,7 +4277,9 @@ let restore_history result =
            in
            let* title = Ops.title_for_edit restored in
            if not (current ()) then Js.Promise.resolve () else
-           if not (history_scope_mounted scope) then Js.Promise.resolve () else
+           if not (history_scope_mounted scope && history_scope_contains scope uuid)
+           then Js.Promise.resolve ()
+           else
            (* Master restore-cursor!: undo prefers start-pos, redo end-pos. *)
            let rec position = function
              | [] -> invalid_arg "history cursor has no position"
@@ -4266,6 +4321,31 @@ let restore_history result =
                 Editor_sink.focus_input uuid
             | _ -> ());
            Js.Promise.resolve ())
+
+let restore_history result =
+  let has_editor_cursor = Option.is_some (Ops.history_cursor result) in
+  let ui_restored = History_ui.restore result in
+  if ui_restored && not has_editor_cursor then !(History_ui.restore_task) else
+  if ui_restored && !(History_ui.navigation_started) then begin
+    (* Route loading must not be tied to this structure operation: navigation
+       itself waits for pending editor input to finish. Complete undo now,
+       then restore the editor cursor once the restored route is mounted. *)
+    let restore_after_navigation =
+      let* () = wait_restored_navigation () in
+      let* () = !(History_ui.restore_task) in
+      let expected = !(History_ui.navigation_target) in
+      History_ui.navigation_target := None;
+      let current = History_ui.href (History_ui.snapshot (Runtime.route ())) in
+      if expected <> None && current = expected then restore_editor_history result
+      else Js.Promise.resolve () in
+    ignore (restore_after_navigation
+      |> Js.Promise.catch (fun error ->
+        Ui_services.log_error ("history cursor restoration failed", error);
+        Js.Promise.resolve ()));
+    !(History_ui.restore_task)
+  end else
+  let* () = if ui_restored then !(History_ui.restore_task) else Js.Promise.resolve () in
+  restore_editor_history result
 
 let () = S.restore_history := restore_history
 
@@ -4455,8 +4535,33 @@ let move_to_neighbor ?(vertical_navigation = false) ~horizontal ~up ~position or
           if not (edit && Property_navigation.activate_property id) then el.focus ())
           (Ui_services.dom_by_id id);
         None in
-  let neighbor ~scope uuid =
+  let comment_panel_row ~scope (block : Model.block) =
+    if Comments_ops.is_comments_area block || Comments_ops.is_comment block then true
+    else
+      let parent =
+        match block.Model.block_uuid with
+        | Some uuid -> (
+            match S.find_parent_in_scope ~scope uuid with
+            | Some (parent, _) -> parent
+            | None -> None)
+        | None -> None
+      in
+      Comments_ops.is_comment ?parent block
+  in
+  let rec editing_neighbor ~scope uuid =
     match visible_neighbor ~scope ~selection:false ~vertical:(not horizontal) uuid up with
+    | Some (`Block (block, target_scope)) when comment_panel_row ~scope:target_scope block ->
+        (* Comments chrome and replies do not own generic persisted editors;
+           their composers use explicit draft owners. Continue to the next
+           outliner row instead of closing the current editor for a row whose
+           persisted editor cannot mount. *)
+        (match block.Model.block_uuid with
+         | Some target when target <> uuid -> editing_neighbor ~scope:target_scope target
+         | _ -> None)
+    | row -> row
+  in
+  let neighbor ~scope uuid =
+    match editing_neighbor ~scope uuid with
     | Some (`Footer (owner, scope)) ->
         exit_edit ~select:false;
         select_footer ~scope owner;
@@ -4537,6 +4642,7 @@ let append_block ?for_page ?(scope = "main") ?(library = false) () =
   | Some (puuid, library) ->
       let new_uuid = Ui_services.env_random_uuid () in
       let stage st =
+        S.add_block_entry_in_flight := false;
         { st with
           S.editing =
             Some (S.mk_editing ~uuid:new_uuid ~buffer:"" ~scope ~base:"" ())
@@ -4549,9 +4655,14 @@ let append_block ?for_page ?(scope = "main") ?(library = false) () =
       in
       (* Empty pages initialize editor state when their first row mounts. *)
       let restore = S.editing () in
-      flush_edit ();
-      if S.ready () then S.set stage
-      else S.defer_init stage;
+      S.add_block_entry_in_flight := true;
+      (try
+         flush_edit ();
+         if S.ready () then S.set stage
+         else S.defer_init stage
+       with error ->
+         S.add_block_entry_in_flight := false;
+         raise error);
       with_focus_after ~restore new_uuid 0
         (Ops.apply_and_refresh
            [ Ops.insert_blocks ~bottom:true
@@ -4808,7 +4919,27 @@ type asset_upload =
   ; upload_sibling : bool
   ; upload_empty : bool
   ; upload_confirmed : bool
+  ; upload_property : ((string list -> unit Js.Promise.t) * (bool -> unit)) option
   }
+
+let active_asset_clauses =
+  "[?b :block/tags ?t] [?t :db/ident :logseq.class/Asset] \
+   (not [?b :logseq.property/deleted-at]) \
+   (not-join [?b] [?b :block/page ?page] [?page :logseq.property/deleted-at])"
+
+let track_asset_upload upload promise =
+  match upload.upload_property with
+  | None -> promise
+  | Some (_, saving) ->
+      saving true;
+      Js.Promise.then_ (fun () ->
+        saving false;
+        Js.Promise.resolve ()) promise
+
+let asset_checksum_query upload =
+  let filter = if Option.is_some upload.upload_property then active_asset_clauses else "" in
+  Wire.String ("[:find (pull ?b [:block/uuid :block/title]) . :in $ ?c \
+                :where [?b :logseq.property.asset/checksum ?c] " ^ filter ^ "]")
 
 let block_title_empty uuid =
   match S.find uuid with
@@ -4846,17 +4977,17 @@ let capture_asset_upload ?drop_target () =
   Option.bind model.Model.repo (fun repo -> Option.map (fun target ->
     {upload_repo = repo; upload_route = Runtime.route (); upload_target = target;
      upload_edit = edit; upload_sibling = sibling; upload_empty = empty;
-     upload_confirmed = false}) target)
+     upload_confirmed = false; upload_property = None}) target)
 
 let asset_upload_current upload =
   upload.upload_repo = Runtime.repo () && upload.upload_route = Runtime.route ()
   && not (Ui_services.env_publishing ())
-  && match upload.upload_edit, S.editing () with
+  && (Option.is_some upload.upload_property || match upload.upload_edit, S.editing () with
      | None, None -> true
      | Some before, Some live when before.S.epoch == live.S.epoch ->
          (match live.S.owner with S.Persisted -> true | S.Explicit_draft owner -> owner#current)
      | Some _, None -> upload.upload_confirmed
-     | _ -> false
+     | _ -> false)
 
 let check_asset_upload upload =
   if not (asset_upload_current upload) then failwith "Asset upload activation ended"
@@ -4882,11 +5013,30 @@ let rec with_asset_upload_save upload commit =
   else if S.editing () != edit then with_asset_upload_save upload commit
   else commit save_ops
 
+(* A property upload saves new blocks under Asset and reuses existing UUIDs.
+   It never consumes the active editor or replaces an empty outline block. *)
 let commit_uploaded_assets upload blocks =
-  if blocks = [] then Js.Promise.resolve () else
-  with_asset_upload_save upload (fun save_ops -> insert_uploaded_assets upload save_ops blocks)
+  match upload.upload_property with
+  | Some (select, _) ->
+      check_asset_upload upload;
+      let fresh = List.filter (function Wire.Uuid _ -> false | _ -> true) blocks in
+      let* () = match fresh with
+        | [] -> Js.Promise.resolve ()
+        | _ -> Ops.apply ~opts:(Ops.op_opts "insert-blocks")
+            [Ops.insert_blocks ~bottom:true fresh upload.upload_target ~sibling:false] in
+      check_asset_upload upload;
+      select (List.map (function
+        | Wire.Uuid uuid -> uuid
+        | block -> Option.get (Wire.map_get_uuid block "block/uuid")) blocks)
+  | None ->
+      if blocks = [] then Js.Promise.resolve () else
+      with_asset_upload_save upload (fun save_ops -> insert_uploaded_assets upload save_ops blocks)
 
 let commit_prepared_asset_upload upload write =
+  if Option.is_some upload.upload_property then
+    let* blocks = write upload in
+    commit_uploaded_assets upload blocks
+  else
   with_asset_upload_save upload (fun save_ops ->
     (* The file is written before the worker can reject replacement. Only
        reuse the UUID of a known empty leaf in the current editor snapshot. *)

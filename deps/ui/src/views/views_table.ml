@@ -766,7 +766,9 @@ let property_cell inst ~row_uuid ~blk (c : V.column) p value =
     W.Map
       [ (W.Keyword "property", p)
       ; (W.Keyword "property-id", W.Keyword c.V.c_id)
-      ; (W.Keyword "value", value) ]
+      ; (W.Keyword "value", value)
+      ; ( W.Keyword "block.temp/owner-repeated?"
+        , W.Bool (Properties_data.getb blk "logseq.property.repeat/repeated?") ) ]
   in
   let pctx : Properties_value.ctx =
     { owner_key = "view-" ^ string_of_int inst.V.id
@@ -780,7 +782,7 @@ let property_cell inst ~row_uuid ~blk (c : V.column) p value =
   in
   pctx, row
 
-let cell_content ?bind_edit inst ~row_uuid ~blk (c : V.column) : t =
+let cell_content ?bind_edit ?bind_toggle inst ~row_uuid ~blk (c : V.column) : t =
   match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
        | "block/title" -> title_cell inst ~row_uuid ~blk c
@@ -794,7 +796,7 @@ let cell_content ?bind_edit inst ~row_uuid ~blk (c : V.column) : t =
                   property-panel cell on a row synthesized from the
                   column's property entity + this row's value *)
                let pctx, row = property_cell inst ~row_uuid ~blk c p (cell_value blk c) in
-               let value = Properties_value.view ?bind_edit ~table_view:true ~compact:true ~hover:None pctx row in
+               let value = Properties_value.view ?bind_edit ?bind_toggle ~table_view:true ~compact:true ~hover:None pctx row in
                (* Read-only inline fragments need a parent even in a recycled cell. *)
                if Properties_value.read_only_in_table p then inner_cell [value] else value
            | None -> (
@@ -846,13 +848,14 @@ let cell_attributes =
 
 let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item (c : V.column) : t =
  Lui_elements.scoped (fun ctx ->
-  let editor = ref None in
-  let bind_edit scope start =
-    editor := Some start;
+  let editor = ref None and toggle = ref None in
+  let bind action scope start =
+    action := Some start;
     Signal.on_dispose scope (fun () ->
-      match !editor with Some active when active == start -> editor := None | _ -> ())
+      match !action with Some active when active == start -> action := None | _ -> ())
   in
-  let content_of (row_uuid, blk) = cell_content ~bind_edit inst ~row_uuid ~blk c in
+  let content_of (row_uuid, blk) =
+    cell_content ~bind_edit:(bind editor) ~bind_toggle:(bind toggle) inst ~row_uuid ~blk c in
   let content =
     if not reuse then content_of (Signal.get item)
     else match c.V.c_id with
@@ -884,14 +887,6 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
       let tab = if inst.V.kind = V.KAllPages && not Platform.desktop then "-1" else "0" in
       Some ["tabindex", tab; "data-table-keyboard-nav", "true"]
     else None in
-  let activate =
-    match c.V.c_prop with
-    | Some p when c.c_type = "checkbox" && not (Properties_value.read_only_in_table p) ->
-        Some (fun () ->
-          let row_uuid, blk = Signal.get item in
-          let pctx, row = property_cell inst ~row_uuid ~blk c p (cell_value blk c) in
-          Properties_value.toggle_checkbox (Properties_value.with_refresh ~table_view:true pctx) row)
-    | _ -> None in
   (* A save can move a row between groups. Keep the logical cell while
      the old and new groups exchange their mounted rows. *)
   let on_focus_within focused =
@@ -913,7 +908,7 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
         cell_id inst ~group_key uuid c.V.c_id) item)
       ?data_attrs
       ~on_navigation_key:(fun event ->
-        table_cell_navigation ?activate ?edit:!editor inst ~group_key ~row_uuid:(fst (Signal.get item))
+        table_cell_navigation ?activate:!toggle ?edit:!editor inst ~group_key ~row_uuid:(fst (Signal.get item))
           ~rows ~column:c event)
       [ content ] in
   let cell = if Option.is_some data_attrs then cell else Ui_parts.string_prop L.DataAttrs ~value_signal:attrs cell in
@@ -1170,6 +1165,32 @@ let header_cell_id ?group_key inst (c : V.column) =
   let group = match group_key with Some key -> key ^ "-" | None -> "" in
   "vhc-" ^ string_of_int inst.V.id ^ "-" ^ group ^ c.V.c_id
 
+let fitted_label c blk =
+  let value = fmt_cell_value c (cell_value blk c) in
+  if c.V.c_id <> "block/title" || not (String.contains value '[') then value
+  else
+    Edit_runs.runs value
+    |> List.map (fun (run : Edit_runs.run) ->
+         match run.kind with
+         | Plain -> run.text
+         | Atomic -> run.display
+         | Delim -> "")
+    |> String.concat ""
+
+let fitted_column_width ~apple (s : V.vstate) (c : V.column) =
+  let labels = all_row_uuids s |> List.filter_map (fun uuid ->
+    Option.map (fitted_label c) (Hashtbl.find_opt s.blocks uuid)) in
+  let font_family = Settings_state.application_font_family ~apple () in
+  let measure = Platform.text_width ~font_family in
+  match measure ~font_size:"0.875rem" [c.c_name], measure ~font_size:"1rem" labels with
+  | Some header, Some body ->
+      let sort = if List.exists (fun item -> item.V.s_id = c.c_id) s.sorting then 28 else 0 in
+      let header_width = int_of_float (Float.ceil header) + 14 + 5 + sort in
+      let content = max header_width (int_of_float (Float.ceil body)) in
+      (* Both cells have eight points of padding per side and a divider. *)
+      Some (max 40 (min 500 (content + 17)))
+  | _ -> None
+
 let resize_handle ?group_key inst (c : V.column) : t =
  (* Read geometry once at pointer-down. An unsized column has a grow
     weight, so its configured width is not the visible drag origin. *)
@@ -1181,12 +1202,41 @@ let resize_handle ?group_key inst (c : V.column) : t =
    else Some (column_width s c) in
  Lui_elements.custom (fun context parent ->
   let mounted_node = ref None in
+  (* Box pointer events do not include the platform click count. *)
+  let last_click = ref None in
+  let dragged = ref false in
+  let move owner x =
+    V.update inst (fun s ->
+      (match s.V.table_resize with
+       | Some resize when resize.resize_owner = owner && abs_float (x -. resize.resize_x) > 1. ->
+           dragged := true
+       | _ -> ());
+      match inst.V.kind with
+      | V.KQuery _ when not !dragged -> s
+      | _ -> V.move_table_resize s ~owner ~x)
+  in
   let finish owner commit =
-    match (V.get inst).V.table_resize with
+    let s = V.get inst in
+    match s.V.table_resize with
     | Some resize when resize.V.resize_owner = owner ->
-        let commit = commit && resize.V.resize_view = (V.get inst).V.view_uuid in
-        V.update inst (fun s -> V.finish_table_resize s ~owner ~commit);
-        if commit then V.persist_sized inst
+        let previous = !last_click in
+        last_click := None;
+        let result = match inst.V.kind with
+          | _ when not commit || resize.resize_view <> s.view_uuid -> None
+          | V.KQuery _ when not !dragged ->
+              let now = Js.Date.now () in
+              (match previous with
+               | Some (view, time) when view = s.view_uuid && now -. time <= 500. ->
+                   let apple = Lui_ui.host context = L.SwiftUIHost in
+                   Option.map (fun width -> {resize with resize_preview = width})
+                     (fitted_column_width ~apple s c)
+               | _ -> last_click := Some (s.view_uuid, now); None)
+          | _ -> Some resize in
+        (match result with
+         | None -> V.set inst (V.finish_table_resize s ~owner ~commit:false)
+         | Some resized ->
+             V.set inst (V.finish_table_resize {s with table_resize = Some resized} ~owner ~commit:true);
+             V.persist_sized inst)
     | _ -> ()
   in
   let inset_right =
@@ -1218,14 +1268,15 @@ let resize_handle ?group_key inst (c : V.column) : t =
           if detail.L.button = 0 then
               let owner = Option.get !mounted_node in
               Option.iter (fun width ->
+                dragged := false;
                 V.update inst (fun s -> V.start_table_resize s ~owner
                   ~column:c.V.c_id ~x:detail.L.x ~width)) (start_width (V.get inst)))
         ~on_pointer_move:(fun detail ->
               let owner = Option.get !mounted_node in
-              V.update inst (fun s -> V.move_table_resize s ~owner ~x:detail.L.x))
+              move owner detail.L.x)
         ~on_pointer_up:(fun detail ->
               let owner = Option.get !mounted_node in
-              V.update inst (fun s -> V.move_table_resize s ~owner ~x:detail.L.x);
+              move owner detail.L.x;
               finish owner true)
         ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) [])))
   in
@@ -1955,13 +2006,12 @@ let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
     | Wr.VFlat { count; _ } -> List.length items < count
     | _ -> false
   in
-  (* Large embedded tables share the journal scroller. Window their
+  (* Large embedded query tables share their parent scroller. Window their
      fixed-height rows rather than mounting hundreds of cell editors. *)
-  let journal_table = match inst.V.kind, Runtime.route () with
-    | V.KQuery _, (Model.Home | Model.Journals) ->
-        not inst.V.virtualize && List.length items >= 64
+  let embedded_query_table = match inst.V.kind with
+    | V.KQuery _ -> not inst.V.virtualize && List.length items >= 64
     | _ -> false in
-  if journal_table || virtualize_rows inst ~more:more_rows (List.length items)
+  if embedded_query_table || virtualize_rows inst ~more:more_rows (List.length items)
   then
     (* Share one visibility signal per column across the recycled rows.
        Cell shells keep their full width, borders and keyboard targets. *)
@@ -2813,13 +2863,65 @@ let block_line inst (s : V.vstate) u : t =
       else wrap (render ())
   | None -> box ~key:("miss-" ^ u) []
 
+let pending_breadcrumbs : (string * (W.t * (W.t option -> unit))) list ref = ref []
+let breadcrumb_flush_scheduled = ref false
+
+let flush_pending_breadcrumbs () =
+  breadcrumb_flush_scheduled := false;
+  let queued = List.rev !pending_breadcrumbs in
+  pending_breadcrumbs := [];
+  let by_repo = Hashtbl.create 2 in
+  List.iter
+    (fun (repo, item) ->
+      let prev = Option.value (Hashtbl.find_opt by_repo repo) ~default:[] in
+      Hashtbl.replace by_repo repo (item :: prev))
+    queued;
+  Hashtbl.iter
+    (fun repo items ->
+      let grouped = Hashtbl.create 16 in
+      let order = ref [] in
+      List.iter
+        (fun (key, deliver) ->
+          match Hashtbl.find_opt grouped key with
+          | Some delivers -> Hashtbl.replace grouped key (deliver :: delivers)
+          | None ->
+              Hashtbl.add grouped key [ deliver ];
+              order := key :: !order)
+        items;
+      let unique_keys = List.rev !order in
+      let rec send_batches = function
+        | [] -> ()
+        | rest ->
+            let keys = List.take 25 rest in
+            let tail = List.drop 25 rest in
+            Views_db.snapshots ~repo keys ~f:(fun snap ->
+              List.iter (fun key ->
+                let value = Views_db.snapshot_value snap key in
+                match Hashtbl.find_opt grouped key with
+                | Some delivers -> List.iter (fun deliver -> deliver value) (List.rev delivers)
+                | None -> ()) keys);
+            send_batches tail
+      in
+      send_batches unique_keys)
+    by_repo
+
+let queue_breadcrumb_snapshot key deliver =
+  let repo = Runtime.repo () in
+  pending_breadcrumbs := (repo, (key, deliver)) :: !pending_breadcrumbs;
+  if not !breadcrumb_flush_scheduled then begin
+    breadcrumb_flush_scheduled := true;
+    ignore (Ui_task.bind (Ui_task.resolve ()) (fun () ->
+      flush_pending_breadcrumbs ();
+      Ui_task.resolve ()))
+  end
+
 let group_breadcrumb inst uuid : t =
  Lui_elements.scoped (fun ctx ->
   let parents = Signal.state ctx.Lui_ui.ui_scheduler [] in
   let current = V.current_view inst in
   let alive () = current () && not (Signal.scope_is_disposed ctx.Lui_ui.ui_scope) in
   let key = W.Array [W.kw "block-breadcrumb"; W.Uuid uuid; W.Int 1000] in
-  Views_db.snapshots [key] ~f:(fun snap ->
+  queue_breadcrumb_snapshot key (fun value ->
     if alive () then
       Option.iter (fun breadcrumb ->
         let blocks = Option.fold ~none:[] ~some:W.elems (W.get breadcrumb "ancestors")
@@ -2829,7 +2931,7 @@ let group_breadcrumb inst uuid : t =
           (match blocks with
            | root :: rest when root.Model.block_is_page -> rest
            | _ -> blocks);
-        Ui_services.request_flush ()) (Views_db.snapshot_value snap key));
+        Ui_services.request_flush ()) value);
   reactive (fun blocks -> result_breadcrumb_row blocks) (Signal.value parents))
 
 let reference_group_breadcrumb (s : V.vstate) uuid =

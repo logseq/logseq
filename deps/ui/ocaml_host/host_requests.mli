@@ -22,6 +22,7 @@ type env = {
   set_ime_rect : Lui_scene.rect -> unit;
   focused_text_input : int -> unit;
   repaint : unit -> unit;
+  open_graph_link : string -> unit;
   toggle_native_performance : unit -> unit;
 }
 val install : ?test_dir:string -> env -> unit

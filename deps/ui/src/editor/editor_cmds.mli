@@ -18,6 +18,7 @@ type outcome =
 val installed : host option ref
 val install_host : host -> unit
 val get_blocks : string -> string list -> W.t list Js.Promise.t
+val toggle_numbered_list : string list -> unit
 val cycle_todos : string list -> unit
 val run :
   scope:string ->

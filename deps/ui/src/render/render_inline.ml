@@ -2443,7 +2443,11 @@ let rec parse ?(refs = []) ?(self = "") ?(table = false) ?query_function
     |> render_native_flow ~source_offsets ~display_math_row ~hard_breaks
          ~source_end:(String.length s)
 
-and parse_phrasing ~refs ~self ~table ~query_function ?highlight s =
+and inline_content ~in_label ~refs ~self ~table ~query_function source =
+  parse_phrasing ~in_label ~refs ~self ~table ~query_function source
+  |> List.map (render_phrasing ~display_math_row:false)
+
+and parse_phrasing ?(in_label = false) ~refs ~self ~table ~query_function ?highlight s =
   let find = substring_finder s in
   let els = ref [] in
   let buf = Buffer.create 64 in
@@ -2463,7 +2467,7 @@ and parse_phrasing ~refs ~self ~table ~query_function ?highlight s =
       flush i;
       ())
     else
-      match try_match ~find ~refs ~self ~table ~query_function s i with
+      match try_match ~in_label ~find ~refs ~self ~table ~query_function s i with
       | Some (e, len, spec) ->
           flush i;
           (match spec with
@@ -2480,7 +2484,7 @@ and parse_phrasing ~refs ~self ~table ~query_function ?highlight s =
   go 0;
   List.rev !els
 
-and try_match ~find ~refs ~self ~table ~query_function s i :
+and try_match ~in_label ~find ~refs ~self ~table ~query_function s i :
     (phrasing * int * run_spec) option =
   match Str_util.source_fence_at s i with
   | Some fence ->
@@ -2489,14 +2493,15 @@ and try_match ~find ~refs ~self ~table ~query_function s i :
             fence.stop - i, Rs_plain)
   | None ->
       match s.[i] with
-      | '*' -> try_emphasis ~refs ~self ~table ~query_function "*" s i
-      | '_' -> try_emphasis ~refs ~self ~table ~query_function "_" s i
+      | 'l' when in_label -> None
+      | '*' -> try_emphasis ~in_label ~refs ~self ~table ~query_function "*" s i
+      | '_' -> try_emphasis ~in_label ~refs ~self ~table ~query_function "_" s i
       | '$' -> try_math s i
-      | '~' -> try_paired_style ~refs ~self ~table ~query_function "~~" "del" "ed-strike" s i
-      | '^' -> try_paired_style ~refs ~self ~table ~query_function "^^" "mark" "ed-hl" s i
-      | '=' -> try_paired_style ~refs ~self ~table ~query_function "==" "mark" "ed-hl" s i
-      | '<' -> try_lt ~refs ~self ~table ~query_function s i
-      | '{' -> try_macro ~refs ~self ~table ~query_function s i
+      | '~' -> try_paired_style ~in_label ~refs ~self ~table ~query_function "~~" "del" "ed-strike" s i
+      | '^' -> try_paired_style ~in_label ~refs ~self ~table ~query_function "^^" "mark" "ed-hl" s i
+      | '=' -> try_paired_style ~in_label ~refs ~self ~table ~query_function "==" "mark" "ed-hl" s i
+      | '<' -> try_lt ~in_label ~refs ~self ~table ~query_function s i
+      | '{' -> try_macro ~in_label ~refs ~self ~table ~query_function s i
       | '[' when Str_util.starts_at s i "[:" -> try_hiccup s i
       | ':' -> try_emoji s i
       | '`' -> try_code s i
@@ -2511,6 +2516,7 @@ and try_inline ~find ~refs ~self ~table ~query_function s i =
   | '#' -> try_hash ~refs ~self ~table s i
   | '!' -> try_image s i
   | 'h' -> try_url s i
+  | 'l' when Str_util.starts_at s i "logseq://graph/" -> try_block_url s i
   | _ -> None
 
 (* [[page]] / [label]([[page]]) / [label](url) *)
@@ -2561,7 +2567,7 @@ and try_bracket ~find ~refs ~self ~table ~query_function s i =
                    | None -> None
                    | Some raw ->
                        let pieces =
-                         parse_phrasing ~refs ~self ~table:true ~query_function raw
+                         parse_phrasing ~in_label:true ~refs ~self ~table:true ~query_function raw
                        in
                        if List.for_all (function Plain _ -> true | _ -> false) pieces then
                          Some (Ref_label_plain raw)
@@ -2580,7 +2586,8 @@ and try_bracket ~find ~refs ~self ~table ~query_function s i =
              | None ->
                  (* Keep the outer link as the only navigation target. The
                     text-only tag renderer also handles stored #[[uuid]] labels. *)
-                 let label_content = parse ~refs ~self ~table:true ?query_function label in
+                 let label_content =
+                   inline_content ~in_label:true ~refs ~self ~table:true ~query_function label in
                  Some
                    ( (* The link accepts standard children. A transparent row
                         keeps rich label nodes inside the clickable link. *)
@@ -2687,9 +2694,10 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
                   ~style_class:"preview-ref-link page-ref"
                   ~foreground:
                     "var(--lx-accent-11, var(--ls-link-text-color))"
-                  ~data_attrs:[ ("data-uuid", uuid); ("tabindex", "0")
-                              ; ("draggable", "true")
-                              ; ("data-ref", data_ref) ]
+                  ~data_attrs:([ ("data-uuid", uuid); ("tabindex", "0")
+                               ; ("draggable", "true")
+                               ; ("data-ref", data_ref) ]
+                               @ if Option.is_some hl_page then ["data-pdf-annotation", "true"] else [])
                   (List.map reference_icon (Option.to_list node_icon) @ hl_prefix
                    @
                    match alias_label with
@@ -2699,7 +2707,8 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
                    | None ->
                        [ row ~display:`contents
                            (if is_math then [ katex_el ~block:false ~display:false (first_line title) ]
-                            else parse ~refs:child_refs ~self:uuid ~table (first_line title)) ]))
+                            else inline_content ~in_label:true ~refs:child_refs ~self:uuid ~table
+                              ~query_function:None (first_line title)) ]))
         in
         let left, right = reference_brackets context ~table in
         let children =
@@ -2889,13 +2898,16 @@ and zotero_linked_file_el arguments : t =
        | _ -> D.txt "")
      config_sig))
 
-and macro_el ~refs ~self ?(table = false) ?query_function ?(video_occurrence = 0) ?(macro_offset = 0) ?source body =
+and macro_el ~refs ~self ?table ?query_function ?video_occurrence ?macro_offset ?source body =
+  render_macro ~in_label:false ~refs ~self ?table ?query_function ?video_occurrence ?macro_offset ?source body
+
+and render_macro ~in_label ~refs ~self ?(table = false) ?query_function ?(video_occurrence = 0) ?(macro_offset = 0) ?source body =
   let name, arg_str = macro_args body in
   let arguments = macro_arguments arg_str in
   match name with
   | "cloze" ->
       let answer, cue = cloze_answer_cue arg_str in
-      cloze_el (parse ~refs ~self ~table ?query_function answer) cue
+      cloze_el (inline_content ~in_label ~refs ~self ~table ~query_function answer) cue
   | "query" -> macro_warning_el (U.t "block.macro/query-deprecated")
   | "namespace" ->
       macro_warning_el
@@ -2937,13 +2949,13 @@ and macro_el ~refs ~self ?(table = false) ?query_function ?(video_occurrence = 0
       if not table then
         (match portable_macro_slot ~self ~offset:macro_offset name arguments with
          | Some slot -> slot
-         | None -> macro_else_el ~refs ~self ~table ~query_function ?source name arguments)
-      else macro_else_el ~refs ~self ~table ~query_function ?source name arguments
+         | None -> macro_else_el ~in_label ~refs ~self ~table ~query_function ?source name arguments)
+      else macro_else_el ~in_label ~refs ~self ~table ~query_function ?source name arguments
 
 (* cljs macro-else-cp + render-macro — user macros from config.edn
    :macros render their expanded content through the inline renderer;
    unknown names keep the literal {{name args}} inside a warning *)
-and macro_else_el ~refs ~self ~table ~query_function ?source name arguments : t =
+and macro_else_el ~in_label ~refs ~self ~table ~query_function ?source name arguments : t =
  Lui_elements.scoped (fun context ->
   let ms_sig = macros_sig context in
   let fallback = macro_to_text name arguments in
@@ -2955,7 +2967,7 @@ and macro_else_el ~refs ~self ~table ~query_function ?source name arguments : t 
            D.el ~tag:"span" ~style_class:"macro"
              ~attrs:
                [ ("data-macro-name", name); ("style", "display:inline") ]
-             (parse ~refs ~self ~table ?query_function (macro_subs content arguments))
+             (inline_content ~in_label ~refs ~self ~table ~query_function (macro_subs content arguments))
        | None ->
            D.el ~tag:"div" ~style_class:"macro"
              ~attrs:[ ("data-macro-name", name) ]
@@ -3059,7 +3071,7 @@ and try_code s i =
   | _ -> None
 
 (* Markdown bold and italic use the same delimiter scan for * and _. *)
-and try_emphasis ~refs ~self ~table ~query_function marker s i =
+and try_emphasis ~in_label ~refs ~self ~table ~query_function marker s i =
   let word = function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> true | _ -> false in
   let doubled = marker ^ marker in
   let delim, tag, cls =
@@ -3071,16 +3083,16 @@ and try_emphasis ~refs ~self ~table ~query_function marker s i =
   else match find_sub s (i + len) delim with
   | j when j > i + len
            && (marker <> "_" || j + len = String.length s || not (word s.[j + len])) ->
-      let children = parse_phrasing ~refs ~self ~table ~query_function (sub s (i + len) (j - i - len)) in
+      let children = parse_phrasing ~in_label ~refs ~self ~table ~query_function (sub s (i + len) (j - i - len)) in
       Some (Styled (tag, i + len, children), j + len - i, Rs_wrapped (len, len, true, cls, false))
   | _ -> None
 
 (* ~~strike~~, ^^highlight^^ and ==highlight== *)
-and try_paired_style ~refs ~self ~table ~query_function delim tag cls s i =
+and try_paired_style ~in_label ~refs ~self ~table ~query_function delim tag cls s i =
   if Str_util.starts_at s i delim then
     match find_sub s (i + 2) delim with
     | j when j > i + 2 ->
-        let children = parse_phrasing ~refs ~self ~table ~query_function (sub s (i + 2) (j - i - 2)) in
+        let children = parse_phrasing ~in_label ~refs ~self ~table ~query_function (sub s (i + 2) (j - i - 2)) in
         Some (Styled (tag, i + 2, children), j + 2 - i, Rs_wrapped (2, 2, true, cls, false))
     | _ -> None
   else None
@@ -3103,7 +3115,7 @@ and try_math s i =
     | _ -> None
 
 (* {{macro ...}} *)
-and try_macro ~refs ~self ~table ~query_function s i =
+and try_macro ~in_label ~refs ~self ~table ~query_function s i =
   if Str_util.starts_at s i "{{" then
     match find_sub s (i + 2) "}}" with
     | j when j > i + 2 ->
@@ -3115,7 +3127,7 @@ and try_macro ~refs ~self ~table ~query_function s i =
         let piece =
           Macro (i, fun start ->
             let source = Option.map (fun start -> start, sub s i len) start in
-            macro_el ~refs ~self ~table ?query_function ~macro_offset:i ?source body) in
+            render_macro ~in_label ~refs ~self ~table ?query_function ~macro_offset:i ?source body) in
         let label = "{{" ^ name ^ "}}" in
         let display =
           match name with
@@ -3130,11 +3142,11 @@ and try_macro ~refs ~self ~table ~query_function s i =
   else None
 
 (* <tag>x</tag> / <day> / <br> *)
-and try_lt ~refs ~self ~table ~query_function s i =
+and try_lt ~in_label ~refs ~self ~table ~query_function s i =
   match try_date s i with
   | Some _ as hit -> hit
   | None -> (
-      match try_html_tag ~refs ~self ~table ~query_function s i with
+      match try_html_tag ~in_label ~refs ~self ~table ~query_function s i with
       | Some hit -> Some hit
       | None ->
           if Str_util.starts_at s i "<br>" then
@@ -3159,7 +3171,7 @@ and try_date s i =
   else None
 
 (* <u>x</u> <ins>x</ins> etc — small whitelist *)
-and try_html_tag ~refs ~self ~table ~query_function s i =
+and try_html_tag ~in_label ~refs ~self ~table ~query_function s i =
   let open_tags =
     [ "u"; "ins"; "del"; "s"; "mark"; "b"; "i"; "em"; "strong"; "code"
     ; "sup"; "sub"; "small"; "kbd" ]
@@ -3173,7 +3185,7 @@ and try_html_tag ~refs ~self ~table ~query_function s i =
           let inner = sub s (i + open_len) (j - i - open_len) in
           let dom_tag = match t with "ins" -> "u" | "s" -> "del" | x -> x in
           let start = i + open_len in
-          let children = parse_phrasing ~refs ~self ~table ~query_function inner in
+          let children = parse_phrasing ~in_label ~refs ~self ~table ~query_function inner in
           let piece =
             match dom_tag with
             | "b" | "strong" | "i" | "em" | "u" | "del" | "mark" ->
@@ -3216,11 +3228,40 @@ and plain_text ?(refs = []) ?(self = "") ?(allow_newlines = false) s =
     if i >= n then Some s
     else if allow_newlines && s.[i] = '\n' then go (i + 1)
     else
-      match try_match ~find ~refs ~self ~table:false ~query_function:None s i with
+      match try_match ~in_label:false ~find ~refs ~self ~table:false ~query_function:None s i with
       | Some _ -> None
       | None -> go (i + 1)
   in
   go 0
+
+and try_block_url s i =
+  let start = i + String.length "logseq://graph/" in
+  let rec graph_end j =
+    if j = String.length s then None
+    else match s.[j] with
+      | '?' when j > start && Str_util.starts_at s j "?block-id=" -> Some j
+      | ' ' | '\t' | '\n' | '\r' | '?' | '#' -> None
+      | _ -> graph_end (j + 1)
+  in
+  Option.bind (graph_end start) (fun j ->
+    let id_start = j + String.length "?block-id=" in
+    let stop = id_start + 36 in
+    let at_end = stop = String.length s ||
+      (stop < String.length s && match s.[stop] with
+       | ' ' | '\t' | '\r' | '\n' | ')' | ']' | '"' | '.' | ',' | ';' | ':' | '!' -> true
+       | _ -> false) in
+    if not at_end then None else
+    let uuid = sub s id_start 36 in
+    if not (Wire.is_canonical_uuid_string uuid) then None else
+    let url = sub s i (stop - i) in
+    let graph = sub s start (j - start) in
+    let element = Lui_elements.scoped (fun _ ->
+      if graph = Ui_services.uri_encode_component (Runtime.short_graph_name (Runtime.repo ()))
+         || (Wire.is_canonical_uuid_string graph && !Runtime.current_graph_uuid = Some graph) then
+        page_link ~tag:false ~label:(Ref_label_plain url) uuid
+      else external_link ~label:url url [ D.txt url ])
+    in
+    Some (element, stop - i, Rs_atomic (url, "ed-url")))
 
 (* bare http(s):// url *)
 and try_url s i =
@@ -3265,7 +3306,7 @@ let match_tokens s : span_tok list =
   let rec go i acc =
     if i >= n then List.rev acc
     else
-      match try_match ~find ~refs:[] ~self:"" ~table:false ~query_function:None s i with
+      match try_match ~in_label:false ~find ~refs:[] ~self:"" ~table:false ~query_function:None s i with
       | Some (_, len, tok_spec) ->
           go (i + len) ({ tok_start = i; tok_stop = i + len; tok_spec } :: acc)
       | None -> go (i + 1) acc

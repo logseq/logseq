@@ -214,6 +214,57 @@ let reaction_badges uuid reactions =
                ~label:(I.t "command.editor/add-reaction") ~icon:(`app "plus")
                ~on_press:(fun _ -> open_reaction_picker uuid ("rx-add-" ^ uuid)) [] ])
 
+let pending_reactions : (string * (Wire.t * (Wire.t -> unit))) list ref = ref []
+let reactions_flush_scheduled = ref false
+
+let flush_pending_reactions () =
+  reactions_flush_scheduled := false;
+  let queued = List.rev !pending_reactions in
+  pending_reactions := [];
+  let by_repo = Hashtbl.create 2 in
+  List.iter
+    (fun (repo, item) ->
+      let prev = Option.value (Hashtbl.find_opt by_repo repo) ~default:[] in
+      Hashtbl.replace by_repo repo (item :: prev))
+    queued;
+  Hashtbl.iter
+    (fun repo items ->
+      let grouped = Hashtbl.create 16 in
+      let order = ref [] in
+      List.iter
+        (fun (key, deliver) ->
+          match Hashtbl.find_opt grouped key with
+          | Some delivers -> Hashtbl.replace grouped key (deliver :: delivers)
+          | None ->
+              Hashtbl.add grouped key [ deliver ];
+              order := key :: !order)
+        (List.rev items);
+      let rec send_batches = function
+        | [] -> ()
+        | keys ->
+            let batch = List.take 25 keys in
+            let rest = List.drop 25 keys in
+            Views_db.snapshots ~repo batch ~f:(fun snapshot ->
+                List.iter
+                  (fun key ->
+                    List.iter
+                      (fun deliver -> deliver snapshot)
+                      (List.rev (Option.value (Hashtbl.find_opt grouped key) ~default:[])))
+                  batch);
+            send_batches rest
+      in
+      send_batches (List.rev !order))
+    by_repo
+
+let queue_reaction_snapshot ~repo key deliver =
+  pending_reactions := (repo, (key, deliver)) :: !pending_reactions;
+  if not !reactions_flush_scheduled then begin
+    reactions_flush_scheduled := true;
+    ignore (Ui_task.bind (Ui_task.resolve ()) (fun () ->
+      flush_pending_reactions ();
+      Ui_task.resolve ()))
+  end
+
 let reactions_el ?(initial_reactions = []) ?(load_initially = false) uuid : t =
  Lui_elements.custom (fun ctx parent ->
   if uuid = "" || (Runtime.model ()).Model.repo = None then
@@ -236,7 +287,7 @@ let reactions_el ?(initial_reactions = []) ?(load_initially = false) uuid : t =
       let token = !generation in
       let user = match Rtc_flows.user_uuid () with Some id -> Wire.Uuid id | None -> Wire.Nil in
       let key = Wire.Array [Wire.kw "block-reactions"; Wire.Uuid uuid; user] in
-      Views_db.snapshots [key] ~f:(fun snapshot ->
+      queue_reaction_snapshot ~repo key (fun snapshot ->
         if !alive && token = !generation && Runtime.repo () = repo then
           Option.iter (fun value ->
             let keys, all = Views_wire.snapshot_slot_watch snapshot key in
@@ -597,26 +648,13 @@ let add_box ~scope area_uuid : t =
               open_reply ()) []))
         (Signal.value opened) ]))
 
-let header ~scope st (block : Model.block) count : t =
+let header st count : t =
  Lui_elements.scoped (fun _ ->
-  let uuid = Option.value block.block_uuid ~default:"" in
   (row ~style_class:"ls-comments-header" ~gap:8 ~cross:`center ~min_height:30
     ~padding_horizontal:10 ~padding_vertical:5
-    [ reactive (fun editing ->
-        if Option.fold ~none:false
-            ~some:(fun e -> e.Editor_state.uuid = uuid && e.scope = scope) editing then
-          column ~style_class:"ls-comments-title-editor" ~grow:1. ~min_width:0
-            [Editor_surface.mount uuid scope]
-        else
-          typography "0.75rem" 600
-            (Ui_components.button ~variant:`ghost ~style_class:"ls-comments-label"
-              ~height:20 ~min_width:0 ~padding:0 ~label:(I.t "editor/click-to-edit")
-              ~disabled:(Ui_services.env_publishing ())
-              ~data_attrs:[ ("data-area-uuid", uuid) ]
-              ~text:(let title = String.trim block.block_title in
-                if title = "" then I.t "block.comments/label" else title)
-              ~on_press:(fun _ -> Editor_actions.enter_edit ~scope uuid (-1)) []))
-        (Editor_state.editing_sig ())
+    [ text ~style_class:"ls-comments-label" ~value:(I.t "block.comments/label")
+        ~font_size:"0.75rem" ~font_weight:600 ~line_height:"20px" ~height:20
+        ~min_width:0 []
     ; typography "0.75rem" 400
         (text ~style_class:"ls-comments-count" ~foreground:secondary ~value:(string_of_int count) [])
     ; spacer ~grow:1. []
@@ -668,7 +706,7 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
                 ~text_alignment:`start
                 ~text:(collapsed_label block)
                 ~on_press:(fun _ -> Editor_state.set_collapsed ~scope uuid false) [])
-          else header ~scope st block (List.length (comments_of block))) blocks (Editor_state.collapse_sig ())
+          else header st (List.length (comments_of block))) blocks (Editor_state.collapse_sig ())
       ; if_ ~test:(reactive (fun (block : Model.block) (collapse : Editor_state.collapse_view) ->
             not (Editor_state.effective_collapsed_in_view ~scope uuid block.block_default_collapsed collapse))
             blocks (Editor_state.collapse_sig ()))

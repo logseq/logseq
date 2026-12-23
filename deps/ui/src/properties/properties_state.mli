@@ -88,6 +88,8 @@ val show_empty : show_empty_state ref
 val show_empty_enabled : String_set.elt -> bool
 val toggle_hidden :
   ?selected:String_set.elt list -> ?editing:String_set.elt -> unit -> unit
+val choice_display_version : Lui_ui.ui_context -> int -> int Signal.signal
+val refresh_choice_display : int -> unit
 val hidden_rows_signal : Lui_ui.ui_context -> int Signal.signal
 val hidden_row_visible : string -> bool
 val toggle_hidden_row : string -> unit
@@ -122,6 +124,7 @@ type area = {
 val areas : (string, area) Hashtbl.t
 type snapshot = {
   hidden : bool;
+  task_history : bool;
   data : area_data;
   mutable last_used : int;
   mutable stale : bool;
@@ -130,7 +133,7 @@ val primed : (string, snapshot) Hashtbl.t
 val primed_height_revision : int ref
 (** Increases when a cached value that changes its row height arrives or is dropped. *)
 val primed_area : String_set.elt -> area_data option
-val prime_area : String_set.elt -> area_data -> unit
+val prime_area : ?task_history:bool -> String_set.elt -> area_data -> unit
 val is_panel_row : D.W.t -> bool
 val page_area_key : string -> string
 val class_schema_row : D.W.t -> W.t option
@@ -149,7 +152,7 @@ val prime_block_areas :
 val prime_block_tree_areas :
   current:(unit -> bool) -> Model.block list -> unit Js.Promise.t
 val prime_tree_areas : current:(unit -> bool) -> Model.block list -> unit Js.Promise.t
-val prime_tree_in_background : Model.block list -> unit
+val prime_tree_in_background : ?current:(unit -> bool) -> Model.block list -> unit
 (** Loads the missing property values of these trees without blocking the caller.
     Loads again if a property value changes first; stops if the graph changes. *)
 val area :

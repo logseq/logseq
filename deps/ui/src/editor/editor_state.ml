@@ -149,6 +149,12 @@ type focus_request =
 
 let pending_focus : focus_request option ref = ref None
 
+(* Add-block creation stages its editing record imperatively rather than
+   through enter_edit's structure operation. Publish that narrow entry window
+   explicitly so keystrokes typed during the mouse press can remain queued
+   while the pre-stage flush drains the old editor. *)
+let add_block_entry_in_flight = ref false
+
 type read_hit =
   | Math_hit of Edit_runs.math_hit
   | Text_hit of { offset : int; source : string }
@@ -182,8 +188,51 @@ let get_standalone_uuid () = Option.map fst !standalone_editor
 
 (* editing keys that arrive while a structure op's editor is still
    remounting (keydown landed on <body>): queued here and replayed by
-   focus_pending once the refreshed model and DOM exist *)
-let pending_focus_actions : (unit -> unit) list ref = ref []
+   focus_pending once the refreshed model and DOM exist. Waiting actions
+   are still tied to an edit entry that has not landed yet; forced drains
+   must defer them instead of treating their requeue as a stuck replay. *)
+type focus_replay_result =
+  | Focus_replay_consumed
+  | Focus_replay_waiting
+
+type focus_action_kind =
+  | Focus_action_entry
+  | Focus_action_input
+  | Focus_action_control
+  | Focus_action_racing_key
+
+type focus_action =
+  { focus_action_run : unit -> focus_replay_result
+  ; focus_action_kind : focus_action_kind
+  }
+
+let make_focus_action kind focus_action_run =
+  { focus_action_run; focus_action_kind = kind }
+
+let pending_focus_actions : focus_action list ref = ref []
+
+(* The pending list is stored newest-first. Appending to the end of that
+   representation puts an action at the front of logical replay order.
+   Waiting input uses this to stay ahead of newer input; a deferred click
+   entry also uses it because queued text cannot be interpreted before that
+   entry has had a chance to open its editor. *)
+let enqueue_focus_action_first action =
+  pending_focus_actions := !pending_focus_actions @ [ action ]
+
+(* A click entry is a prerequisite for racing keys that physically preceded
+   it, but it must not jump ahead of ordinary input already accepted by the
+   previous editor. Insert it at the first queued racing key in logical
+   replay order. *)
+let enqueue_focus_entry_before_racing action =
+  let rec split prefix_rev logical =
+    match logical with
+    | x :: rest when x.focus_action_kind = Focus_action_racing_key ->
+        List.rev prefix_rev, x :: rest
+    | x :: rest -> split (x :: prefix_rev) rest
+    | [] -> List.rev prefix_rev, []
+  in
+  let before, after = split [] (List.rev !pending_focus_actions) in
+  pending_focus_actions := List.rev (before @ action :: after)
 
 (* Structural edits depend on the preceding worker transaction. Input
    received while it commits is replayed in order against the resulting
@@ -286,9 +335,9 @@ let on_window_close ~scope commit =
       commit_route_draft := (fun () -> Js.Promise.resolve ()))
 
 (* Owners release block-attached popups after the live buffer is saved. *)
-let edit_exit_handlers : (string -> unit) list ref = ref []
+let edit_exit_handlers : (scope:string -> string -> unit) list ref = ref []
 let on_edit_exit f = edit_exit_handlers := f :: !edit_exit_handlers
-let notify_edit_exit uuid = List.iter (fun f -> f uuid) !edit_exit_handlers
+let notify_edit_exit ~scope uuid = List.iter (fun f -> f ~scope uuid) !edit_exit_handlers
 let caret_changed : (string -> unit) ref = ref (fun _ -> ())
 
 (* A caret-only input measures unchanged text before publication. The web

@@ -1787,7 +1787,13 @@ let filter_block_query_result db (cells : query_result list)
      || not (List.for_all (fun c -> Option.is_some (query_result_cell_id c)) cells)
   then cells
   else
-    let ids = List.filter_map query_result_cell_id cells in
+    let id_set = Hashtbl.create (List.length cells + 4) in
+    List.iter
+      (fun c ->
+        match query_result_cell_id c with
+        | Some id -> Hashtbl.replace id_set id ()
+        | None -> ())
+      cells;
     List.filter
       (fun cell ->
         match query_result_cell_id cell with
@@ -1806,7 +1812,7 @@ let filter_block_query_result db (cells : query_result list)
                     Wire.as_int
             in
             not (Option.fold ~none:false
-                   ~some:(fun id -> List.mem id ids) parent_id))
+                   ~some:(fun id -> Hashtbl.mem id_set id) parent_id))
         | None -> true)
       cells
 
@@ -2183,19 +2189,24 @@ let render_views db key _runtime =
     | v -> fail "Invalid view feature type" [ (Wire.keyword "feature-type", v) ]
   in
   let views_eids =
-    Ds_timed.q_string ~caller:__FUNCTION__ db
-      ~inputs:
-        [ Arg_scalar (Result_value (Int64 (Int64.of_int owner.id)))
-        ; Arg_scalar (Result_value (Keyword feature_type)) ]
-      "[:find [?view ...] \
-        :in $ ?owner ?feature-type \
-        :where \
-        [?view :logseq.property/view-for ?owner] \
-        [?view :logseq.property.view/feature-type ?feature-type]]"
-    |> List.filter_map (function
-           | [ Result_entity id ] -> Ldb.ent_of_id db id
-           | _ -> None)
-    |> Ldb.sort_by_order
+    let seen = Hashtbl.create 4 in
+    let matched = ref [] in
+    Seq.iter
+      (fun (d : datom) ->
+        if not (Hashtbl.mem seen d.e) then begin
+          Hashtbl.add seen d.e ();
+          let has_feature =
+            Seq.exists
+              (fun (fd : datom) -> fd.v = Keyword feature_type)
+              (datoms db Eavt ~e:d.e ~a:"logseq.property.view/feature-type" ())
+          in
+          if has_feature then
+            Option.iter
+              (fun e -> matched := e :: !matched)
+              (Ldb.ent_of_id db d.e)
+        end)
+      (datoms db Avet ~a:"logseq.property/view-for" ~v:(Ref owner.id) ());
+    Ldb.sort_by_order (List.rev !matched)
   in
   ( Watch_keys [ wkey [ Wire.keyword "views"; Wire.Uuid owner_uuid; Wire.keyword feature_type ] ]
   , Wire.Array (List.map (fun (v : entity) -> Wire.Uuid (entity_uuid db v.id)) views_eids) )
@@ -2271,7 +2282,7 @@ let require_view_context (context : Wire.t) : (Wire.t * Wire.t) list =
                   | Some (Wire.Keyword f) -> f
                   | _ -> ""
                 in
-                List.mem ft [ "all-pages"; "class-objects"; "linked-references" ]
+                List.mem ft [ "all-pages"; "class-objects"; "property-objects"; "linked-references" ]
                 && n > 0 && n <= 1000
             | None -> true
             | _ -> false)
