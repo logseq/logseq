@@ -643,7 +643,7 @@ let table_el ~self lines : t =
 let block_els ~self ~wrap_attrs ~prefix s : t list =
   let kind_of l =
     let l = String.trim l in
-    if String.length l > 0 && l.[0] = '>' then `Quote
+    if String.starts_with ~prefix:"> " l then `Quote
     else if String.length l > 0 && l.[0] = '|' then `Table
     else `Para
   in
@@ -748,7 +748,7 @@ let html_body s =
 (* "> body" blockquote — cljs markup renders
    blockquote.ls-blockquote > .is-paragraph > content + <br> *)
 let quote_body s =
-  if String.length s > 1 && s.[0] = '>' then
+  if String.starts_with ~prefix:"> " s then
     let strip_marker l =
       let l =
         if String.length l > 0 && l.[0] = '>' then

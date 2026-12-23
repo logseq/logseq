@@ -47,7 +47,8 @@ type block =
        worker deltas sort on it (cljs patch-items sort-by (str order)) *)
   ; block_code_lang : string option (* logseq.property.code/lang *)
   ; block_tag_uuids : string list (* aligned with block_tags *)
-  ; block_tag_idents : string list (* resolved tag idents, same filtering *)
+  ; block_tag_idents : string list (* all classes, including hidden ones *)
+  ; block_chip_idents : string list (* visible classes, aligned with block_tags *)
   ; block_tag_db_ids : int list (* aligned with block_tags — chip ctx menu *)
   ; block_page_name : string option (* containing page, for ref rows *)
   ; block_page_uuid : string option (* containing page uuid — ref-group
@@ -166,6 +167,7 @@ type page =
   ; page_tag_idents : string list (* aligned with page_tags *)
   ; page_tag_uuids : string list (* aligned — chip ctx menu *)
   ; page_tag_db_ids : int list (* aligned with page_tags *)
+  ; page_hidden_tag_ids : int list
   ; page_tag_icons : icon list (* ordered by tag entity ID *)
   ; page_blocks : block list
   ; page_outline_pending : bool (* A journal summary has no editable rows yet. *)
@@ -385,6 +387,7 @@ let empty_block ~uuid ~title ~is_page : block =
   ; block_code_lang = None
   ; block_tag_uuids = []
   ; block_tag_idents = []
+  ; block_chip_idents = []
   ; block_tag_db_ids = []
   ; block_page_name = None
   ; block_page_uuid = None
