@@ -1891,6 +1891,10 @@ let () =
     Option.is_some gctx && env <> "gl" && env <> "opengl" && software_gl_renderer ()
   in
   let create_cpu_renderer () =
+    (* SDL otherwise uploads the software window surface through GL again.
+       X11 has a native framebuffer; Wayland still needs the texture path. *)
+    if x11 && Sys.getenv_opt "SDL_FRAMEBUFFER_ACCELERATION" = None then
+      sdl_ok (Sdl3.Sdl.Hint.set "SDL_FRAMEBUFFER_ACCELERATION" "0");
     let window_id = Sdl.get_window_id !win in
     match Native_window.cpu_presenter_create window_id dw dh with
     | Some m ->
