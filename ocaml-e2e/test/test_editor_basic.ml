@@ -3060,7 +3060,7 @@ let () =
         let* () = Util.exit_edit env in
         let* _ =
           Assert.is_visible_l
-            (Loc.filter env ".ls-page-blocks" ~has_text:"child")
+            (Loc.filter env "#main-content-container .ls-block" ~has_text:"child")
         in
         let* () = B.new_block env "" in
         let* _ =
@@ -3076,7 +3076,7 @@ let () =
         in
         let* _ =
           Assert.is_visible_l
-            (Loc.filter env ".ls-page-blocks" ~has_text:"Rich title")
+            (Loc.filter env "#main-content-container .ls-block" ~has_text:"Rich title")
         in
         let* () = K.esc env in
         let* () = Util.exit_edit env in

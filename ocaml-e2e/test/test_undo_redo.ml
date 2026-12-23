@@ -180,6 +180,18 @@ let () =
     let* _ = E2e_assert.is_visible_l (Util.get_by_text env "parent b" true) in
     Fixtures.validate_graph env)
 
+let copy_selection env expected =
+  let* () = Block.copy env in
+  let rec wait remaining =
+    let* clip = Util.clipboard_text env in
+    if Util.contains_sub clip expected then Js.Promise.resolve ()
+    else if remaining = 0 then failwith "Selection copy did not update the clipboard"
+    else
+      let* () = Util.wait_timeout env 100. in
+      wait (remaining - 1)
+  in
+  wait 30
+
 let () =
   Fest.Promise.test "selection-mode-paste-preserves-copied-block-trees" (fun () ->
     let* env = env in
@@ -203,15 +215,7 @@ let () =
     in
     let* () = Pw.click_l (Util.get_by_text env "copy sibling" true) in
     let* () = Block.select_blocks env 3 in
-    let* () = Block.copy env in
-    let rec wait_clipboard remaining =
-      let* (clip : string) = Util.clipboard_text env in
-      if Util.contains_sub clip "copy parent" || remaining <= 0 then Js.Promise.resolve ()
-      else
-        let* () = Util.wait_timeout env 100. in
-        wait_clipboard (remaining - 1)
-    in
-    let* () = wait_clipboard 30 in
+    let* () = copy_selection env "copy parent" in
     (* Unlike Block.paste, this chord is delivered at document level while
        block-selection mode is still active. *)
     let* () = Keyboard.press env ~delay:100. "ControlOrMeta+v" in
@@ -274,15 +278,7 @@ let () =
     let* () = Pw.wait_for env "#journals" in
     let* () = Pw.click_l (Util.get_by_text env "journal footer copy sibling" true) in
     let* () = Block.select_blocks env 3 in
-    let* () = Block.copy env in
-    let rec wait_clipboard remaining =
-      let* (clip : string) = Util.clipboard_text env in
-      if Util.contains_sub clip parent_title || remaining <= 0 then Js.Promise.resolve ()
-      else
-        let* () = Util.wait_timeout env 100. in
-        wait_clipboard (remaining - 1)
-    in
-    let* () = wait_clipboard 30 in
+    let* () = copy_selection env parent_title in
     let* () = Keyboard.press env ~delay:100. "ArrowDown" in
     let footer_selected =
       Printf.sprintf ".block-add-button.selected[data-parentblockid='%s']" target_uuid
@@ -314,7 +310,9 @@ let () =
     Fixtures.validate_graph env)
 
 let journal_paste_navigation kind source_date target_date =
-  Fest.Promise.test ("selection-mode-paste-journal-" ^ kind) (fun () ->
+  let name = match kind with
+    | `Text -> "text" | `Embed -> "embed" | `Markdown -> "markdown" | `Copy -> "copy" in
+  Fest.Promise.test ("selection-mode-paste-journal-" ^ name) (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let journal date =
@@ -323,20 +321,25 @@ let journal_paste_navigation kind source_date target_date =
     let* source = journal source_date in
     let* target = journal target_date in
     let uuid page = Option.get (Api.get_string page "uuid") in
-    let previous = "before journal " ^ kind in
+    let tree page =
+      Api.ls_api_call env "editor.getPageBlocksTree"
+        [| Api.str (Option.get (Api.get_string page "title")) |]
+    in
+    let previous = "before journal " ^ name in
+    let linked = "link source " ^ name in
     let* _ =
       Api.ls_api_call env "editor.insertBatchBlock"
         [| Api.str (uuid source)
-         ; Js.Json.array [| block_json ("link source " ^ kind); block_json previous |] |]
+         ; Js.Json.array [| block_json linked; block_json previous |] |]
     in
     let* _ = Pw.eval_js env "location.hash = '#/journals'" in
     let click title = Pw.click_l (Util.get_by_text env title true) in
     let press key = Keyboard.press env ~delay:100. key in
     let* () =
-      if kind = "embed" then (
-        let* () = click "link source embed" in
+      if kind = `Text then Util.clipboard_write env "Meeting notes"
+      else (
+        let* () = click linked in
         press "ControlOrMeta+Shift+e")
-      else Util.clipboard_write env "Meeting notes"
     in
     let* () = click previous in
     let* () = Block.select_blocks env 1 in
@@ -345,23 +348,45 @@ let journal_paste_navigation kind source_date target_date =
         (Printf.sprintf ".block-add-button.selected[data-parentblockid='%s']" (uuid target)) in
     let* () = press "ControlOrMeta+v" in
     let* () = Pw.wait_for env
-        (if kind = "embed" then ".ls-block.embed-block.selected"
-         else ".ls-block.selected:has-text('Meeting notes')") in
+        (if kind = `Text then ".ls-block.selected:has-text('Meeting notes')"
+         else ".ls-block.embed-block.selected") in
     let* () = press "ArrowUp" in
     let* _ = E2e_assert.selected_block_text env previous in
-    let* () = press "ArrowDown" in
-    let next = "next note after " ^ kind in
-    let* () = Util.clipboard_write env next in
-    let* () = press "ControlOrMeta+v" in
-    let* _ = E2e_assert.is_visible_l (Util.get_by_text env next true) in
-    let* tree =
-      Api.ls_api_call env "editor.getPageBlocksTree"
-        [| Api.str (Option.get (Api.get_string target "title")) |]
+    let next = "next note after " ^ name in
+    let* () = match kind with
+      | `Copy -> copy_selection env previous
+      | `Text -> Util.clipboard_write env next
+      | `Embed -> Util.clipboard_write env ("Budget\n" ^ next)
+      | `Markdown -> Util.clipboard_write env ("- Budget\n- " ^ next)
     in
-    Fest.equal (Array.length tree) 2 Fest.expect;
-    Fest.equal (Api.get_string tree.(1) "content") (Some next) Fest.expect;
+    let* () = press "ArrowDown" in
+    let* () = press "ControlOrMeta+v" in
+    let expected = match kind with
+      | `Copy -> [""; previous]
+      | `Text -> ["Meeting notes"; next]
+      | `Embed | `Markdown -> [""; "Budget"; next]
+    in
+    let rec wait_tree remaining =
+      let* blocks = tree target in
+      if Array.length blocks = List.length expected || remaining = 0 then Js.Promise.resolve blocks
+      else
+        let* () = Util.wait_timeout env 100. in
+        wait_tree (remaining - 1)
+    in
+    let* pasted = wait_tree 30 in
+    let* original = tree source in
+    Fest.deep_equal (titles_of original) [linked; previous] Fest.expect;
+    Fest.deep_equal (Option.value ~default:[||] (Api.get_list original.(0) "children")) [||] Fest.expect;
+    Fest.deep_equal (titles_of pasted) expected Fest.expect;
+    let* _ = match kind with
+      | `Copy -> Util.wait_edit_content env previous
+      | `Markdown -> Util.wait_edit_content env next
+      | `Text | `Embed -> Js.Promise.resolve true
+    in
     Fixtures.validate_graph env)
 
 let () =
-  journal_paste_navigation "text" "2026-04-02" "2026-04-01";
-  journal_paste_navigation "embed" "2026-05-02" "2026-05-01"
+  journal_paste_navigation `Text "2026-04-02" "2026-04-01";
+  journal_paste_navigation `Embed "2026-05-02" "2026-05-01";
+  journal_paste_navigation `Markdown "2026-06-02" "2026-06-01";
+  journal_paste_navigation `Copy "2026-07-02" "2026-07-01"
