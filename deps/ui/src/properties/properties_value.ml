@@ -2219,7 +2219,7 @@ let asset_picker ~block_uuids ~ident ~many ~close ~refresh =
       ignore ((let* page = Runtime.invoke3 "thread-api/pull" (W.String repo)
           (W.String "[:block/uuid]") (W.Keyword "logseq.class/Asset") in
         if alive () then
-          Asset_dom.pick_property_files ~multiple:true
+          Asset_dom.pick_property_files ~multiple:many
             { Editor_actions.upload_repo = repo; upload_route = route;
               upload_target = Option.get (D.entity_uuid_of page);
               upload_edit = None; upload_sibling = false; upload_empty = false;
