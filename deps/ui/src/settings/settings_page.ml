@@ -198,9 +198,7 @@ let editor_pane ctx =
         ~label:(T.t "settings.editor/show-task-history")
         ~detail:[toggle_detail ~key:"task-history-desc" "settings.editor/show-task-history-desc"]
         ~on:(S.config_bool "ui/show-task-history?" ~default:false)
-        ~on_checked:(fun checked ->
-          S.config_set_bool "ui/show-task-history?" checked;
-          if checked then ignore (Runtime.hooks.refresh_property_areas ()))
+        ~on_checked:(S.config_set_bool "ui/show-task-history?")
         ()
     ; cfg_row ~key:"pasting"
         ~label:(T.t "settings.editor/preferred-pasting-file")

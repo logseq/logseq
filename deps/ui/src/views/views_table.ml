@@ -766,7 +766,9 @@ let property_cell inst ~row_uuid ~blk (c : V.column) p value =
     W.Map
       [ (W.Keyword "property", p)
       ; (W.Keyword "property-id", W.Keyword c.V.c_id)
-      ; (W.Keyword "value", value) ]
+      ; (W.Keyword "value", value)
+      ; ( W.Keyword "block.temp/owner-repeated?"
+        , W.Bool (Properties_data.getb blk "logseq.property.repeat/repeated?") ) ]
   in
   let pctx : Properties_value.ctx =
     { owner_key = "view-" ^ string_of_int inst.V.id
@@ -1955,13 +1957,12 @@ let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
     | Wr.VFlat { count; _ } -> List.length items < count
     | _ -> false
   in
-  (* Large embedded tables share the journal scroller. Window their
+  (* Large embedded query tables share their parent scroller. Window their
      fixed-height rows rather than mounting hundreds of cell editors. *)
-  let journal_table = match inst.V.kind, Runtime.route () with
-    | V.KQuery _, (Model.Home | Model.Journals) ->
-        not inst.V.virtualize && List.length items >= 64
+  let embedded_query_table = match inst.V.kind with
+    | V.KQuery _ -> not inst.V.virtualize && List.length items >= 64
     | _ -> false in
-  if journal_table || virtualize_rows inst ~more:more_rows (List.length items)
+  if embedded_query_table || virtualize_rows inst ~more:more_rows (List.length items)
   then
     (* Share one visibility signal per column across the recycled rows.
        Cell shells keep their full width, borders and keyboard targets. *)
@@ -2860,9 +2861,9 @@ let queue_breadcrumb_snapshot key deliver =
   pending_breadcrumbs := (repo, (key, deliver)) :: !pending_breadcrumbs;
   if not !breadcrumb_flush_scheduled then begin
     breadcrumb_flush_scheduled := true;
-    ignore (Js.Promise.(resolve () |> then_ (fun () ->
+    ignore (Ui_task.bind (Ui_task.resolve ()) (fun () ->
       flush_pending_breadcrumbs ();
-      resolve ())))
+      Ui_task.resolve ()))
   end
 
 let group_breadcrumb inst uuid : t =

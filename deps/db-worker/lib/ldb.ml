@@ -973,89 +973,129 @@ let get_bidirectional_properties db (target_id : entity_id)
   in
   if created_from_property then []
   else begin
-    let seen_prop = Hashtbl.create 16 in
-    let attrs = ref [] in
+    let enabled_classes : (entity_id, entity) Hashtbl.t = Hashtbl.create 4 in
     Seq.iter
       (fun (d : datom) ->
-        if not (Hashtbl.mem seen_prop d.e) then begin
-          Hashtbl.add seen_prop d.e ();
-          let ident = ref None in
-          let is_ref = ref false in
-          Seq.iter
-            (fun (pd : datom) ->
-              match pd.a, pd.v with
-              | "db/ident", Keyword a -> ident := Some a
-              | "db/valueType", Keyword "db.type/ref" -> is_ref := true
-              | _ -> ())
-            (datoms db Eavt ~e:d.e ());
-          match !ident, !is_ref with
-          | Some a, true -> (
-              match Schema.split_namespaced_attr a with
-              | Some ns, _ when user_property_namespace ns || plugin_property a ->
-                  attrs := a :: !attrs
-              | _ -> ())
-          | _ -> ()
-        end)
-      (datoms db Aevt ~a:"logseq.property/classes" ());
-    let attrs = !attrs in
-    let referrers =
-      List.concat_map
+        if not (Hashtbl.mem enabled_classes d.e) then
+          match ent_of_id db d.e with
+          | Some cls
+            when is_class cls && not (built_in cls) && not (recycled cls) ->
+              Hashtbl.add enabled_classes d.e cls
+          | _ -> ())
+      (datoms db Avet ~a:"logseq.property.class/enable-bidirectional?"
+         ~v:(Bool true) ());
+    if Hashtbl.length enabled_classes = 0 then []
+    else begin
+      let seen_prop = Hashtbl.create 16 in
+      let attrs = ref [] in
+      Seq.iter
+        (fun (d : datom) ->
+          if not (Hashtbl.mem seen_prop d.e) then begin
+            Hashtbl.add seen_prop d.e ();
+            let ident = ref None in
+            let is_ref = ref false in
+            Seq.iter
+              (fun (pd : datom) ->
+                match pd.a, pd.v with
+                | "db/ident", Keyword a -> ident := Some a
+                | "db/valueType", Keyword "db.type/ref" -> is_ref := true
+                | _ -> ())
+              (datoms db Eavt ~e:d.e ());
+            match !ident, !is_ref with
+            | Some a, true -> (
+                match Schema.split_namespaced_attr a with
+                | Some ns, _ when user_property_namespace ns || plugin_property a ->
+                    attrs := a :: !attrs
+                | _ -> ())
+            | _ -> ()
+          end)
+        (datoms db Aevt ~a:"logseq.property/classes" ());
+      let recycled_cache : (entity_id, bool) Hashtbl.t = Hashtbl.create 32 in
+      let rec is_recycled_eid eid =
+        match Hashtbl.find_opt recycled_cache eid with
+        | Some b -> b
+        | None ->
+            let direct =
+              match find_datom db Eavt ~e:eid ~a:"logseq.property/deleted-at" () with
+              | Some d -> truthy (Some d.v)
+              | None -> false
+            in
+            let res =
+              if direct then true
+              else
+                match find_datom db Eavt ~e:eid ~a:"block/parent" () with
+                | Some { v = Ref pid; _ } when pid <> eid -> is_recycled_eid pid
+                | _ -> false
+            in
+            Hashtbl.add recycled_cache eid res;
+            res
+      in
+      let groups_tbl : (entity_id, (entity_id, unit) Hashtbl.t * entity list ref) Hashtbl.t =
+        Hashtbl.create (Hashtbl.length enabled_classes)
+      in
+      let seen_referrer = Hashtbl.create 32 in
+      List.iter
         (fun a ->
-          List.of_seq (datoms db Avet ~a ~v:(Ref target_id) ())
-          |> List.filter_map (fun (d : datom) -> ent_of_id db d.e))
-        attrs
-    in
-    let groups_tbl : (entity_id, (entity_id, unit) Hashtbl.t * entity list ref) Hashtbl.t =
-      Hashtbl.create 8
-    in
-    List.iter
-      (fun (e : entity) ->
-        if not (e.id = target_id || recycled e || is_class e || is_property e) then
-          List.iter
-            (fun (t : entity) ->
-              if is_class t && not (built_in t) && not (recycled t) then
-                let seen_ents, ents_ref =
-                  match Hashtbl.find_opt groups_tbl t.id with
-                  | Some g -> g
-                  | None ->
-                      let g = Hashtbl.create 8, ref [] in
-                      Hashtbl.add groups_tbl t.id g;
-                      g
-                in
-                if not (Hashtbl.mem seen_ents e.id) then begin
-                  Hashtbl.add seen_ents e.id ();
-                  ents_ref := e :: !ents_ref
-                end)
-            (ref_ents e "block/tags"))
-      referrers;
-    let groups =
-      Hashtbl.fold (fun cid (_, ents_ref) acc -> (cid, !ents_ref) :: acc)
-        groups_tbl []
-    in
-    let created_at (e : entity) =
-      (* epoch-ms reads back numeric (Int/Float); Instant only for
-         legacy ~t-decoded data *)
-      match value e "block/created-at" with
-      | Some (Int64 n) -> Some n
-      | Some (Float f) -> Some (Int64.of_float f)
-      | Some (Instant ms) -> Some ms
-      | _ -> None
-    in
-    let cmp_created_at a b =
-      match created_at a, created_at b with
-      | None, None -> 0
-      | None, Some _ -> -1
-      | Some _, None -> 1
-      | Some x, Some y -> Int64.compare x y
-    in
-    List.filter_map
-      (fun (cid, ents) ->
-        match ent_of_id db cid with
-        | None -> None
-        | Some class_ ->
-            if value class_ "logseq.property.class/enable-bidirectional?"
-               = Some (Bool true)
-            then begin
+          Seq.iter
+            (fun (d : datom) ->
+              let eid = d.e in
+              if eid <> target_id && not (Hashtbl.mem seen_referrer eid) then begin
+                Hashtbl.add seen_referrer eid ();
+                let matching_cids = ref [] in
+                Seq.iter
+                  (fun (td : datom) ->
+                    match td.v with
+                    | Ref cid when Hashtbl.mem enabled_classes cid ->
+                        matching_cids := cid :: !matching_cids
+                    | _ -> ())
+                  (datoms db Eavt ~e:eid ~a:"block/tags" ());
+                if !matching_cids <> [] && not (is_recycled_eid eid) then
+                  match ent_of_id db eid with
+                  | Some e when not (is_class e || is_property e) ->
+                      List.iter
+                        (fun cid ->
+                          let seen_ents, ents_ref =
+                            match Hashtbl.find_opt groups_tbl cid with
+                            | Some g -> g
+                            | None ->
+                                let g = Hashtbl.create 8, ref [] in
+                                Hashtbl.add groups_tbl cid g;
+                                g
+                          in
+                          if not (Hashtbl.mem seen_ents eid) then begin
+                            Hashtbl.add seen_ents eid ();
+                            ents_ref := e :: !ents_ref
+                          end)
+                        !matching_cids
+                  | _ -> ()
+              end)
+            (datoms db Avet ~a ~v:(Ref target_id) ()))
+        !attrs;
+      let groups =
+        Hashtbl.fold (fun cid (_, ents_ref) acc -> (cid, !ents_ref) :: acc)
+          groups_tbl []
+      in
+      let created_at (e : entity) =
+        (* epoch-ms reads back numeric (Int/Float); Instant only for
+           legacy ~t-decoded data *)
+        match value e "block/created-at" with
+        | Some (Int64 n) -> Some n
+        | Some (Float f) -> Some (Int64.of_float f)
+        | Some (Instant ms) -> Some ms
+        | _ -> None
+      in
+      let cmp_created_at a b =
+        match created_at a, created_at b with
+        | None, None -> 0
+        | None, Some _ -> -1
+        | Some _, None -> 1
+        | Some x, Some y -> Int64.compare x y
+      in
+      List.filter_map
+        (fun (cid, ents) ->
+          match Hashtbl.find_opt enabled_classes cid with
+          | None -> None
+          | Some class_ ->
               let custom_title =
                 match value class_
                         "logseq.property.class/bidirectional-property-title" with
@@ -1079,11 +1119,10 @@ let get_bidirectional_properties db (target_id : entity_id)
                 { title
                 ; class_
                 ; entities = List.sort cmp_created_at ents
-                }
-            end
-            else None)
-      groups
-    |> List.sort (fun g1 g2 -> cmp_created_at g1.class_ g2.class_)
+                })
+        groups
+      |> List.sort (fun g1 g2 -> cmp_created_at g1.class_ g2.class_)
+    end
   end
 
 (* ldb/get-block-parents — walk :block/parent up to [depth] (default

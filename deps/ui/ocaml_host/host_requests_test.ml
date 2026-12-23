@@ -11171,6 +11171,7 @@ let () = with_test_entry (fun () ->
       "db/id",Wire.Int (if uuid="row-a" then 123 else 124)] @ stored) in
   let metadata_request uuid = map ["id",Wire.Uuid uuid;"opts",map
     ["block-metadata?",Wire.Bool true;"children?",Wire.Bool false;
+     "include-task-spent-time?",Wire.Bool false;
      "include-property-block?",Wire.Bool false]] in
   let owner_request uuid = Wire.Map [Wire.String "id",Wire.Uuid uuid;
     Wire.String "opts",map ["children?",Wire.Bool false]] in

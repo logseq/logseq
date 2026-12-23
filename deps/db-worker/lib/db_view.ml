@@ -2724,7 +2724,17 @@ let eid_clause_match db (eid : entity_id) (c : compiled_clause) (empty_id : enti
 let title_matches_input db (eid : entity_id) (input : string) : bool =
   Unicode.trim input = ""
   || (match indexed_attr_value db eid "block/title" with
-      | Some (String t) -> contains_substring (lowercase t) (lowercase input)
+      | Some (String t) ->
+          let needle = lowercase input in
+          contains_substring (lowercase t) needle
+          || ((String.contains t '[' || String.contains t '('
+               || Option.is_some (indexed_attr_value db eid "block/journal-day"))
+              && match Ldb.ent_of_id db eid with
+                 | Some e -> (
+                     match Db_content.block_title e with
+                     | Some rendered -> contains_substring (lowercase rendered) needle
+                     | None -> false)
+                 | None -> false)
       | Some v -> contains_substring (lowercase (js_str v)) (lowercase input)
       | None -> false)
 

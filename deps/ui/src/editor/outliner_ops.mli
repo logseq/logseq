@@ -106,9 +106,11 @@ val fetch_page_tree_for :
   string -> Model.page -> Model.block list Js.Promise.t
 val prime_query_rows :
   current:(unit -> bool) ->
+  ?collapsed:S.String_set.t ->
   ?visible_query_rows:int -> Model.block list -> unit Js.Promise.t
 val prime_rows :
   current:(unit -> bool) ->
+  ?collapsed:S.String_set.t ->
   ?task:String.t ->
   ?visible_query_rows:int ->
   ?prime_queries:bool -> Model.block list -> unit Js.Promise.t

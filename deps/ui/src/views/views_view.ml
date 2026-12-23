@@ -555,9 +555,9 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
           Js.Promise.resolve ())
         |> Db.catch_quiet ~on_error:fail))
 
-let load_blocks ?(merge = false) ?(fresh = fun () -> true)
+let load_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
     ?on_error ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) ?breadcrumb_uuids inst uuids f =
-  fetch_blocks ~merge ~fresh ?on_error ~finally ?breadcrumb_uuids (V.get inst) ~list_row_uuids uuids
+  fetch_blocks ~merge ~metadata ~fresh ?on_error ~finally ?breadcrumb_uuids (V.get inst) ~list_row_uuids uuids
     (fun blocks collapse ->
       collapse ~current:fresh;
       V.update inst (fun s ->
@@ -657,21 +657,24 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
       keys
   in
   let remaining_rows = ref [] in
+  let hydrate_batch = ref visible_rows in
+  let hydrate_metadata = ref true in
   (* Start before the first paint so the rest of the table is ready when it
      scrolls into view. The rows nearest the viewport arrive first; batches
      double, so long tables still take few requests. The first mount does not
      refetch, so a failure here must reload the query. *)
   let hydrate_remaining () =
     let data = (V.get inst).V.data in
+    let metadata = !hydrate_metadata in
     let rec load size = function
       | [] -> ()
       | rows ->
-          load_blocks ~merge:true ~fresh:(fun () -> (V.get inst).V.data == data)
+          load_blocks ~merge:true ~metadata ~fresh:(fun () -> (V.get inst).V.data == data)
             ~on_error:(fun () -> (V.ops ()).V.o_refresh inst)
             inst (List.take size rows)
             (fun () -> load (2 * size) (List.drop size rows))
     in
-    Option.iter (fun size -> load size !remaining_rows) visible_rows in
+    Option.iter (fun size -> load size !remaining_rows) !hydrate_batch in
   let commit_watch () = V.set_resource_watch inst !watch_keys !watch_all in
   let fresh () = V.fetch_fresh inst gen in
   let publish update collapse =
@@ -843,11 +846,22 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
              in
              let metadata = match inst.V.kind with
                | V.KTagPage _ | V.KPropertyPage _ -> state.V.display_type <> "table"
-               | V.KQuery _ when on_journals (Runtime.route ()) && not state.V.is_advanced
+               | V.KQuery _ when not state.V.is_advanced
                                   && state.V.query_view = None && state.V.display_type = "table" ->
                    List.mem "block.temp/refs-count" query_idents
                | _ -> true in
-             let uuids = match visible_rows, data with
+             hydrate_metadata := metadata;
+             let effective_visible_rows =
+               match visible_rows, inst.V.kind, data with
+               | Some limit, _, _ -> Some limit
+               | None, V.KQuery _, Wr.VFlat _
+                 when state.V.display_type = "table" && state.V.query_view = None
+                      && List.length uuids > 48 ->
+                   Some 32
+               | _ -> None
+             in
+             hydrate_batch := effective_visible_rows;
+             let uuids = match effective_visible_rows, data with
                | Some limit, Wr.VFlat _
                  when state.V.display_type = "table" && state.V.query_view = None ->
                    remaining_rows := List.drop limit uuids;

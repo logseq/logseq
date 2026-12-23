@@ -480,6 +480,43 @@ let load_more_journals () : unit Js.Promise.t =
            Js.Promise.resolve ())
     end
 
+let config_dirty_repo : string option ref = ref None
+
+let read_routing_config source_repo =
+  let cached = (Runtime.model ()).Model.graph_config in
+  if cached <> Wire.Nil && !config_dirty_repo <> Some source_repo then
+    Js.Promise.resolve cached
+  else
+    let* cfg = Sdk_config.read_config source_repo in
+    if !config_dirty_repo = Some source_repo then config_dirty_repo := None;
+    if Runtime.repo () = source_repo && (Runtime.model ()).Model.graph_config <> cfg then
+      Runtime.send (Action.Graph_config_loaded (source_repo, cfg));
+    Js.Promise.resolve cfg
+
+let () =
+  ignore
+    (Runtime.on_sync
+       ~watch:
+         { Subs_state.w_all = false
+         ; w_tags = []
+         ; w_keys =
+             [ Wire.Array [ Wire.Keyword "attr"; Wire.Keyword "file/content" ] ]
+         }
+       (fun _ ->
+         let source_repo = repo () in
+         if source_repo <> "" then begin
+           config_dirty_repo := Some source_repo;
+           ignore
+             ((let* cfg = Sdk_config.read_config source_repo in
+               if !config_dirty_repo = Some source_repo then
+                 config_dirty_repo := None;
+               if Runtime.repo () = source_repo
+                  && (Runtime.model ()).Model.graph_config <> cfg then
+                 Runtime.send (Action.Graph_config_loaded (source_repo, cfg));
+               Js.Promise.resolve ())
+              |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+         end))
+
 (* cljs go-to-journals!: a configured :default-home page takes over the
    home route, so the Journals nav lands on #/all-journals there and on
    #/ otherwise *)
@@ -493,11 +530,8 @@ let go_to_journals_target () =
     | Some _ -> "#/all-journals"
     | None -> "#/"
   in
-  let cached = (Runtime.model ()).Model.graph_config in
-  if cached <> Wire.Nil then Js.Promise.resolve (target_of cached)
-  else
-    let* cfg = Sdk_config.read_config (repo ()) in
-    Js.Promise.resolve (target_of cfg)
+  let* cfg = read_routing_config (repo ()) in
+  Js.Promise.resolve (target_of cfg)
 
 (* fetches for the same route can resolve out of order — only the
    latest-initiated load may commit, otherwise an older response lands
@@ -841,7 +875,7 @@ let navigate ?boot_config ?sidebar_page requested =
     let counts, footer_visible, query_rows =
       if initial_viewport then
         let rows, footer_visible = Outliner_projection.initial_page_window
-            ~height page in
+            ~collapsed:!collapsed ~height page in
         Views_db.Journal_refs.prime_page source_repo rows, footer_visible, rows
       else Js.Promise.resolve (), false, [] in
     let views = match views with
@@ -856,7 +890,7 @@ let navigate ?boot_config ?sidebar_page requested =
     let* () =
       if initial_viewport && query_rows <> [] && current () then
         let visible_query_rows = int_of_float (ceil (2. *. height /. 33.)) in
-        Outliner_ops.prime_query_rows ~current ~visible_query_rows query_rows
+        Outliner_ops.prime_query_rows ~current ~collapsed:!collapsed ~visible_query_rows query_rows
       else Js.Promise.resolve () in
     if not (current ()) then Js.Promise.resolve () else
     commit route (Some (Action.Page_loaded page)) (fun () ->
@@ -942,10 +976,7 @@ let navigate ?boot_config ?sidebar_page requested =
    | Model.Home ->
        let* config = match boot_config with
          | Some config -> Js.Promise.resolve config
-         | None ->
-             let cached = (Runtime.model ()).Model.graph_config in
-             if cached <> Wire.Nil then Js.Promise.resolve cached
-             else Sdk_config.read_config source_repo in
+         | None -> read_routing_config source_repo in
        if not (current ()) then Js.Promise.resolve () else
        (match Option.bind (Wire.get config "default-home") (fun home -> Wire.map_get_string home "page") with
         | None -> journals requested

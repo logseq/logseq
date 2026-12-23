@@ -587,12 +587,55 @@ let prime_tree_in_background ?(current = fun () -> true) blocks =
     in
     ignore (Ui_services.timers_timeout (fun () -> step uuids) 80)
 
+let task_history_of_model (m : Model.t) =
+  m.Model.repo, W.get m.Model.graph_config "ui/show-task-history?" = Some (W.Bool true)
+
+let task_history_watch : (Model.t Signal.signal * Signal.subscription) option ref = ref None
+
+let refresh_block_areas_for_task_history () =
+  incr primed_revision;
+  ensure_primed_repo ();
+  retain_primed (fun _ snapshot -> snapshot.task_history);
+  let targets = Hashtbl.fold (fun _ a acc -> a :: acc) areas [] in
+  if targets <> [] then
+    ignore
+      (let* _ =
+         List.map (fun a -> guarded a.a_fetch) targets
+         |> Array.of_list
+         |> Js.Promise.all
+       in
+       Runtime.flush_now ();
+       Js.Promise.resolve ())
+
+let ensure_task_history_watch () =
+  match !Runtime.model_source with
+  | None -> ()
+  | Some source -> (
+      match !task_history_watch with
+      | Some (current, _) when current == source -> ()
+      | previous ->
+          Option.iter (fun (_, sub) -> Signal.dispose_subscription sub) previous;
+          let state = ref (task_history_of_model (Signal.get source)) in
+          let sub =
+            Signal.subscribe ~emit_initial:false source (fun m ->
+              let prev_repo, prev_on = !state in
+              let next_repo, next_on = task_history_of_model m in
+              state := next_repo, next_on;
+              if Option.is_some next_repo && prev_repo = next_repo
+                 && not prev_on && next_on then
+                ignore (Ui_task.bind (Ui_task.resolve ()) (fun () ->
+                  refresh_block_areas_for_task_history ();
+                  Ui_task.resolve ())))
+          in
+          task_history_watch := Some (source, sub))
+
 (* shared per-key data state — created with the mounting context's
    scheduler on first use; the fetch fires once and every refresh()
    republishes into the same signal *)
 let area (context : Lui_ui.ui_context) ~key
     ~(fetch : (area_data -> unit) -> unit Js.Promise.t) :
     area =
+  ensure_task_history_watch ();
   (* entries are keyed by block/page but the signal belongs to the
      mounting scheduler — multi-boot harnesses (and any future
      multi-scheduler host) must never combine a stale entry's state
