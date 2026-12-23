@@ -259,7 +259,7 @@ let value_cell ~shared_columns ctx row : t =
     D.value_empty_p (D.row_value row)
     || D.row_ident row = Some "logseq.property.class/extends"
     || (match D.row_type row with
-        | "node" | "checkbox" -> true
+        | "node" | "number" | "checkbox" -> true
         | _ -> false)
   in
   Lui_elements.row ~gap:4 ~cross:(if centered then `center else `start)
