@@ -1161,6 +1161,44 @@ let test_decode3 () =
        "k" = Some "s");
   check "prop_label miss"
     (Decode.prop_label (wmap []) "k" = None);
+  (* PDF annotations use hl-color as the authoritative color even when the
+     denormalized hl-value payload still carries the creation color. *)
+  let rect =
+    wmap
+      [ ("x1", Wire.Float 1.); ("y1", Wire.Float 2.)
+      ; ("x2", Wire.Float 3.); ("y2", Wire.Float 4.)
+      ; ("width", Wire.Float 100.); ("height", Wire.Float 200.) ]
+  in
+  let payload color =
+    wmap
+      [ ("page", Wire.Int 1)
+      ; ( "position"
+        , wmap
+            [ ("bounding", rect); ("rects", Wire.Array [ rect ])
+            ; ("page", Wire.Int 1) ] )
+      ; ("content", wmap [ ("text", Wire.String "pdf text") ])
+      ; ("properties", wmap [ ("color", Wire.kw color) ]) ]
+  in
+  let annotation color_prop =
+    wmap
+      [ ("logseq.property.pdf/hl-value", payload "yellow")
+      ; ( "logseq.property.pdf/hl-color"
+        , wmap [ ("block/title", Wire.String color_prop) ] ) ]
+  in
+  (match Decode.annotation_hl_of_wire (annotation "blue") with
+   | Some hl ->
+       check "PDF annotation graph color overrides stale payload color"
+         (hl.Model.hl_color = Some "blue" && hl.hl_text = "pdf text")
+   | None -> check "PDF annotation decoded" false);
+  check "Decoded annotation blocks carry the authoritative PDF color"
+    ((Decode.block_of_wire (annotation "blue")).block_hl
+     |> Option.map (fun hl -> hl.Model.hl_color) = Some (Some "blue"));
+  (match Decode.annotation_hl_of_wire
+           (wmap [ ("logseq.property.pdf/hl-value", payload "yellow") ]) with
+   | Some hl ->
+       check "PDF annotation payload color remains the fallback"
+         (hl.Model.hl_color = Some "yellow")
+   | None -> check "PDF annotation fallback decoded" false);
   check "order_list lowercases"
     (Decode.order_list_type_of_wire
        (wmap [ ("logseq.property/order-list-type", Wire.kw "Number") ])

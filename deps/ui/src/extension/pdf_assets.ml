@@ -257,7 +257,9 @@ let load_hls_data (asset : Model.pdf_asset)
   | Some ref_id ->
       let hls_p =
         (let* rows =
-           q "[:find (pull ?e [*]) :in $ ?ref-id \
+           q "[:find (pull ?e [:logseq.property.pdf/hl-value \
+                     {:logseq.property.pdf/hl-color [:block/title]}]) \
+              :in $ ?ref-id \
               :where [?e :logseq.property/asset ?ref-id]]"
              [ W.Int ref_id ]
          in
@@ -266,11 +268,7 @@ let load_hls_data (asset : Model.pdf_asset)
               vectors — W.elems covers Set/Array/List *)
            List.filter_map
              (fun row ->
-               List.find_map
-                 (fun e ->
-                   Decode.hl_of_wire
-                     (W.get e "logseq.property.pdf/hl-value"))
-                 (W.elems row))
+               List.find_map Decode.annotation_hl_of_wire (W.elems row))
              (W.elems rows)
          in
          Js.Promise.resolve hls)
@@ -367,27 +365,83 @@ let ensure_ref_block (asset : Model.pdf_asset) (hl : Model.hl)
               | None -> Js.Promise.resolve ())
          | _ -> Js.Promise.resolve ())
 
-(* cljs update-hl-block! — mirror color onto the ref block property *)
+(* cljs update-hl-block! — persist the graph color and the viewer payload
+   in one transaction. hl-color is authoritative; the denormalized payload
+   color keeps older readers and the in-flight viewer model consistent. *)
 let update_hl_block (hl : Model.hl) =
   match hl.hl_id, hl.hl_color with
   | Some uuid, Some color ->
       ignore
         (let* id = highlight_color_id color in
          match id with
-         | Some cid ->
-             Properties_data.set_block_property ~block_uuid:uuid
-               ~ident:"logseq.property.pdf/hl-color"
-               ~value:(W.Int cid)
-         | None -> Js.Promise.resolve (W.Map []))
+         | Some cid -> (
+             let* entity = entity_of (Properties_data.uuid_ref uuid) in
+             match W.get entity "logseq.property.pdf/hl-value" with
+             | Some (W.Map fields as value) ->
+                 let stored_properties = W.get value "properties" in
+                 let color_value =
+                   match
+                     Option.bind stored_properties (fun p -> W.get p "color")
+                   with
+                   | Some (W.String _) -> W.String color
+                   | _ -> W.Keyword color
+                 in
+                 let property_fields =
+                   match stored_properties with
+                   | Some (W.Map props) -> props
+                   | _ -> []
+                 in
+                 let properties =
+                   W.Map (Decode.map_assoc "color" color_value property_fields)
+                 in
+                 let payload =
+                   W.Map (Decode.map_assoc "properties" properties fields)
+                 in
+                 Outliner_ops.apply_and_refresh
+                   [ Outliner_ops.set_block_property uuid
+                       "logseq.property.pdf/hl-color" (W.Int cid)
+                   ; Outliner_ops.set_block_property uuid
+                       "logseq.property.pdf/hl-value" payload
+                   ]
+             | _ -> Js.Promise.resolve ())
+         | None -> Js.Promise.resolve ())
   | _ -> ()
 
 (* cljs del-ref-block! *)
 let del_ref_block (hl : Model.hl) =
   match hl.hl_id with
   | Some uuid ->
+      let hash_is_deleted_page () =
+        let hash = Ui_services.nav_hash () in
+        let hash =
+          if String.length hash > 0 && String.get hash 0 = '#' then
+            String.sub hash 1 (String.length hash - 1)
+          else hash
+        in
+        let path =
+          match String.index_opt hash '?' with
+          | Some i -> String.sub hash 0 i
+          | None -> hash
+        in
+        path = "/page/" ^ uuid
+      in
+      let delete_current_page = hash_is_deleted_page () in
       ignore
-        (Outliner_ops.apply_and_refresh
-           [ Outliner_ops.delete_blocks [ uuid ] ])
+        ((let* () =
+            Outliner_ops.apply_and_refresh
+              [ Outliner_ops.delete_blocks [ uuid ] ]
+          in
+          (* A PDF annotation is page-like: deleting it while its route is
+             current removes the entity out from under the already loaded
+             page. Settle on the same explicit missing state a reload would
+             produce instead of leaving the stale page and its linked-reference
+             resource to fail behind a blank view error. *)
+          if delete_current_page && hash_is_deleted_page () then
+            Runtime.send Action.Page_load_failed;
+          Js.Promise.resolve ())
+         |> Js.Promise.catch (fun e ->
+                Ui_services.log_error ("pdf annotation delete failed", e);
+                Js.Promise.resolve ()))
   | None -> ()
 
 (* cljs copy-hl-ref! — ensure the ref block exists, then copy [[uuid]].

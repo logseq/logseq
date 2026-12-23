@@ -287,6 +287,18 @@ let hl_of_wire (v : Wire.t option) : Model.hl option =
        | None -> None)
   | _ -> None
 
+(* The graph hl-color property is authoritative. hl-value also carries a
+   denormalized color for the PDF viewer payload, so annotations recolored
+   before the two values were written together can disagree. *)
+let annotation_hl_of_wire (w : Wire.t) : Model.hl option =
+  let color = prop_label w "logseq.property.pdf/hl-color" in
+  match hl_of_wire (Wire.get w "logseq.property.pdf/hl-value") with
+  | Some hl -> (
+      match color with
+      | Some _ -> Some { hl with Model.hl_color = color }
+      | None -> Some hl)
+  | None -> None
+
 let tag_hidden tag =
   match Wire.get tag "logseq.property.class/hide-from-node" with
   | Some (Wire.Bool hidden) -> hidden
@@ -370,7 +382,7 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
         | _ -> None)
     | _ -> None
   in
-  let hl = hl_of_wire (Wire.get w "logseq.property.pdf/hl-value") in
+  let hl = annotation_hl_of_wire w in
   { block_uuid = uuid
   ; block_db_id = db_id
   ; block_title = title
