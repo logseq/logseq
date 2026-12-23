@@ -2853,7 +2853,8 @@ let render_view_data db key _runtime =
                           | "row-offset" | "all-pages-table?") -> false
             | _ -> true)
           ctx
-        @ [ (Wire.keyword "view-feature-type", Wire.keyword feature_type) ]
+        @ [ (Wire.keyword "view-feature-type", Wire.keyword feature_type)
+          ; (Wire.keyword "require-uuid?", Wire.Bool true) ]
         @ (match owner with Some o -> [ (Wire.keyword "view-for-id", Wire.Int o.id) ] | None -> [])
         @ (if feature_type = "query-result" then
              [ ( Wire.keyword "query-entity-ids"
