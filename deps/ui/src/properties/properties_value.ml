@@ -225,7 +225,7 @@ let ymd_of_datetime_value (v : W.t) : (int * int * int) option =
 
 let date_display value =
   match ymd_of_datetime_value value with
-  | Some (y, m, d) -> Render_inline.date_label y m d
+  | Some (y, m, d) -> Render_inline.date_label ?title:(D.entity_title_of value) y m d
   | _ -> D.value_display value
 
 (* ---------- select pickers (choices / node refs) ---------- *)
@@ -1543,23 +1543,21 @@ let date_view ?panel_active ?(register_control = true) ?(bottom_pill = false) ?(
             ~foreground:(reactive foreground (Signal.value now) (Signal.value repeated))
             [(match ymd_of_datetime_value value with
            | Some (y, m, d) ->
+               let target = match D.ref_uuid value with
+                 | Some uuid -> uuid
+                 | None -> Ui_services.uri_encode_component (Dates.journal_title_ymd ~y ~m ~d)
+               in
+               let url = "#/page/" ^ target in
                Ui_parts.string_prop Lui_protocol.HoverForeground
                  ~value:(reactive link_foreground (Signal.value now) (Signal.value repeated))
                (link ~style_class:"page-ref"
                  ~data_attrs:(reactive overdue_attrs (Signal.value now) (Signal.value repeated))
                  ~foreground:(reactive link_foreground (Signal.value now) (Signal.value repeated))
-                 ~url:
-                   ("#/page/"
-                   ^ Ui_services.uri_encode_component
-                       (Dates.journal_title_ymd ~y ~m ~d))
+                 ~url
                  ~target:`self_
                  ~on_press:(fun _ ->
                    Runtime.mark_nav ();
-                   Ui_services.nav_set_hash
-                     (Runtime.nav_hash
-                        ("#/page/"
-                         ^ Ui_services.uri_encode_component
-                             (Dates.journal_title_ymd ~y ~m ~d))))
+                   Ui_services.nav_set_hash (Runtime.nav_hash url))
                  ~text:(date_display value) [])
            | None ->
                value_button

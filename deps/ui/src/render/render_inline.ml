@@ -792,12 +792,12 @@ let day_diff ~y ~m ~d =
   let t1 = utc_of (float y) (float m) (float d) in
   int_of_float ((t1 -. t0) /. 86400000. +. 0.5)
 
-let date_label y m d =
+let date_label ?title y m d =
   match day_diff ~y ~m ~d with
   | 0 -> I18n.t "date.nlp/today"
   | -1 -> I18n.t "date.nlp/yesterday"
   | 1 -> I18n.t "date.nlp/tomorrow"
-  | _ -> Dates.journal_title_ymd ~y ~m ~d
+  | _ -> (match title with Some s -> s | None -> Dates.journal_title_ymd ~y ~m ~d)
 
 (* cljs components/block.cljs timestamp: span.timestamp keeps the
    literal <YYYY-MM-DD ...> text inline (active attr marks <..> vs [..]) *)
