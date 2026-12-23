@@ -2930,11 +2930,12 @@ let test_task_cycle (h : host) =
          | _ -> ());
       worker.Worker_client.invoke_fn name args
     end) };
+  let mac = Ui_services.env_is_mac () in
+  let primary_enter = EM.key_ev ~meta:mac ~ctrl:(not mac) "Enter" in
   let rec cycle = function
     | [] -> Js.Promise.resolve ()
-    | (meta, expected) :: rest ->
-        Editor_keys.apply_input "b1"
-          (EI.Key (EM.key_ev ~meta ~ctrl:(not meta) "Enter", false));
+    | expected :: rest ->
+        Editor_keys.apply_input "b1" (EI.Key (primary_enter, false));
         let* () = h.wait_ms 25 in
         let* () = settle h 40 in
         check "Modified Enter cycles the latest task status without splitting or exiting"
@@ -2942,7 +2943,7 @@ let test_task_cycle (h : host) =
            && current_titles () = ["task fixture"]
            && (editing_now ()).S.model.EM.caret = 4);
         cycle rest in
-  let* () = cycle [true,Some 31; false,Some 32; true,Some 33; false,None] in
+  let* () = cycle [Some 31; Some 32; Some 33; None] in
   check "Task cycling reads authoritative properties for every step"
     (!reads = 4 && !writes = [Some 31;Some 32;Some 33;None]);
   available := false;

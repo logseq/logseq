@@ -731,10 +731,13 @@
  :file/saving "正在保存…"
  :file/title "文件 {1}"
 
+ :file.config/changed "设置已更改，草稿尚未保存。"
  :file.config/deprecation-title "文件 {1} 有以下弃用项："
+ :file.config/discard-draft "放弃草稿"
  :file.config/error-title "文件 {1} 有以下错误："
  :file.config/invalid-desc "请确保配置被 {} 包裹。"
  :file.config/invalid-title "文件 {1} 无效。"
+ :file.config/overwrite "覆盖设置"
  :file.config/read-failed-desc "请确保你的配置被 {} 包裹。同时请确保字符 '( { [' 都有对应的闭合字符 ') } ]'。"
  :file.config/read-failed-title "读取文件 {1} 失败"
 

@@ -881,21 +881,27 @@ let () =
       | Some (I.Button_down (_,_,_,_,m) | I.Button_up (_,_,_,m)
               | I.Wheel_mods (_,_,m)) -> m
       | _ -> failwith "Expected a pointer input" in
-    let state = Native_window.input_state ~keymod:0 in
-    if Host_platform.is_macos then begin
-      let azerty keymod scancode letter =
-        let payload = S.Event.{scancode; keycode=Char.code letter;
-                               modified_keycode=0; keymod; repeat=false} in
-        match Native_window.input_of_event state (event (S.Event.Key_down payload)) with
-        | Some (I.Key_down (I.Other sc,_,_)) -> sc
-        | _ -> failwith "Expected a letter"
-      in
-      let w = S.Scancode.a + 22 in
-      expect "AZERTY Command+W became Undo" (azerty S.Kmod.gui S.Scancode.z 'w' = w);
-      expect "AZERTY Command+Shift+Z became Close Window"
-        (azerty (S.Kmod.gui lor S.Kmod.shift) w 'z' = S.Scancode.z);
-      expect "Typing lost its physical key" (azerty 0 w 'z' = w)
-    end;
+    let state = Native_window.input_state ~keymod:0 ~mac:Host_platform.is_macos in
+    let mac_state = Native_window.input_state ~keymod:0 ~mac:true in
+    let layout_key keymod scancode letter modified =
+      let payload = S.Event.{scancode; keycode=Char.code letter;
+                             modified_keycode=Char.code modified; keymod; repeat=false} in
+      match Native_window.input_of_event mac_state (event (S.Event.Key_down payload)) with
+      | Some (I.Key_down (I.Other sc,_,_)) -> sc
+      | _ -> failwith "Expected a letter"
+    in
+    let w = S.Scancode.a + 22 in
+    expect "AZERTY Command+W became Undo" (layout_key S.Kmod.gui S.Scancode.z 'w' 'w' = w);
+    expect "AZERTY Command+Shift+Z became Close Window"
+      (layout_key (S.Kmod.gui lor S.Kmod.shift) w 'z' 'Z' = S.Scancode.z);
+    expect "AZERTY Control+W became Undo"
+      (layout_key S.Kmod.ctrl S.Scancode.z 'w' 'w' = w);
+    expect "Dvorak-QWERTY Command+W uses the Command layout"
+      (layout_key S.Kmod.gui S.Scancode.z 'z' 'w' = w);
+    expect "Dvorak Control+Option+B keeps the Dvorak letter"
+      (layout_key (S.Kmod.ctrl lor S.Kmod.alt) (S.Scancode.a + 13) 'b' '#'
+       = S.Scancode.a + 1);
+    expect "Typing lost its physical key" (layout_key 0 w 'z' 'z' = w);
     expect "SDL3 pointer coordinates lost their fractional precision"
       (match mouse state ~down:true with
        | Some (I.Button_down (x,y,_,_,_)) -> x = 216.25 && y = 342.5
@@ -935,7 +941,7 @@ let () =
     expect "AltGr text must remain admissible" (text state = Some (I.Text_input "x"));
     ignore (key state ~down:true S.Kmod.lgui);
     expect "A queued Meta shortcut also inserts its committed text" (text state = None);
-    let initial = Native_window.input_state ~keymod:S.Kmod.lshift in
+    let initial = Native_window.input_state ~keymod:S.Kmod.lshift ~mac:Host_platform.is_macos in
     expect "The initial held modifier is not preserved"
       (mods (mouse initial ~down:true)).I.shift;
     let loss = event (S.Event.Window (Focus_lost, 0, 0)) in

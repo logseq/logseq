@@ -233,17 +233,36 @@ let anchor_leaf st leaf_id =
   | Some leaf -> anchor_scroll st leaf_id leaf.L.scroll
   | None -> ()
 
-let go_back st leaf_id =
+(* Workspace history is persisted before the router sees the new hash.
+   Check the outgoing draft before changing the active tab or leaf. *)
+let before_navigation st change =
+  match Runtime.route () with
+  | Model.File path when path = Sdk_config.config_path ->
+      let repo = Runtime.repo () and active = (Runtime.signal_get st.layout).active_ws in
+      ignore (!(Editor_state.commit_route_draft) ()
+        |> Js.Promise.then_ (fun () ->
+          if Runtime.repo () = repo && Runtime.route () = Model.File path
+             && (Runtime.signal_get st.layout).active_ws = active then change ();
+          Js.Promise.resolve ())
+        |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+  | _ -> change ()
+
+let before_leaf_navigation st leaf_id change =
+  if leaf_id = main_leaf_id (Runtime.signal_get st.layout) then
+    before_navigation st change
+  else change ()
+
+let go_back st leaf_id = before_leaf_navigation st leaf_id (fun () ->
   apply ~save:flush_persist st (fun l -> L.go_back l leaf_id);
   anchor_leaf st leaf_id;
   let layout = Runtime.signal_get st.layout in
-  if leaf_id = main_leaf_id layout then follow_main_leaf st
+  if leaf_id = main_leaf_id layout then follow_main_leaf st)
 
-let go_fwd st leaf_id =
+let go_fwd st leaf_id = before_leaf_navigation st leaf_id (fun () ->
   apply ~save:flush_persist st (fun l -> L.go_fwd l leaf_id);
   anchor_leaf st leaf_id;
   let layout = Runtime.signal_get st.layout in
-  if leaf_id = main_leaf_id layout then follow_main_leaf st
+  if leaf_id = main_leaf_id layout then follow_main_leaf st)
 
 (* split-open spring: insert an H split at the near-full ratio so the
    new leaf mounts at ~zero width, then settle to a half share in a
@@ -267,7 +286,7 @@ let open_split st leaf_id dir payload =
    happens just before the spring fully settles *)
 let close_anim_ms = 300
 
-let close_leaf st leaf_id =
+let close_leaf st leaf_id = before_leaf_navigation st leaf_id (fun () ->
   let pre = Runtime.signal_get st.layout in
   let close () =
     let main = main_leaf_id (Runtime.signal_get st.layout) in
@@ -297,7 +316,7 @@ let close_leaf st leaf_id =
                   apply st (fun l -> L.set_ratio_anim l split_id target))
                 (L.h_path_targets w.L.focus w.L.root))
             close_anim_ms)
-   | None -> close ())
+   | None -> close ()))
 
 (* ⇧click target: the right strip — a dock-owned column of content-sized
    panes outside the split tree *)
@@ -353,13 +372,13 @@ let nav_fwd st =
 
 (* ---------- workspaces ---------- *)
 
-let open_in_new_workspace st payload =
+let open_in_new_workspace st payload = before_navigation st (fun () ->
   apply ~save:flush_persist st (fun l -> L.open_workspace l payload);
-  follow_main_leaf st
+  follow_main_leaf st)
 
-let new_workspace st = apply ~save:flush_persist st L.new_workspace
+let new_workspace st = before_navigation st (fun () -> apply ~save:flush_persist st L.new_workspace)
 
-let switch_workspace st ws_id =
+let switch_workspace st ws_id = before_navigation st (fun () ->
   apply ~save:flush_persist st (fun l -> L.switch_workspace l ws_id);
   (* capture_scrolls ran on the outgoing workspace inside apply; the
      incoming one's saved offsets restore now that its panes remount *)
@@ -370,12 +389,15 @@ let switch_workspace st ws_id =
     (L.leaves w.L.root);
   (* the main leaf embeds the route-driven view: switching tabs re-points
      the route at the incoming workspace's document *)
-  follow_main_leaf st
+  follow_main_leaf st)
 
 let close_workspace st ws_id =
   let active = (Runtime.signal_get st.layout).active_ws in
-  apply ~save:flush_persist st (fun l -> L.close_workspace l ws_id);
-  if active <> (Runtime.signal_get st.layout).active_ws then follow_main_leaf st
+  let close () =
+    apply ~save:flush_persist st (fun l -> L.close_workspace l ws_id);
+    if active <> (Runtime.signal_get st.layout).active_ws then follow_main_leaf st
+  in
+  if active = ws_id then before_navigation st close else close ()
 
 let reorder_workspace st ws_id before_id = apply st (fun l -> L.reorder_workspace l ws_id before_id)
 

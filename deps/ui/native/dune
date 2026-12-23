@@ -383,6 +383,8 @@
 (rule
  (copy ../src/icon/icon_picker.ml icon_picker.ml))
 (rule
+ (copy ../src/icon/node_icon_view.ml node_icon_view.ml))
+(rule
  (copy ../src/icon/icon_picker.mli icon_picker.mli))
 (rule
  (copy ../src/popups/tooltip.ml tooltip.ml))

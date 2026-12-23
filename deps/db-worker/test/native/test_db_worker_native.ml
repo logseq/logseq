@@ -950,11 +950,6 @@ let test_redownload_preserves_existing_graph failure () =
           incr decrypted_batches;
           if !decrypted_batches = 1 then Db_worker_effect.pure datoms
           else Db_worker_effect.error (Failure "snapshot decryption failed"));
-      let _, graph_path = Common_sqlite.get_db_full_path (Sync_state.db_dir ()) repo in
-      let with_graph_db write =
-        let db = Sqlite.open_db ~path:graph_path in
-        Fun.protect (fun () -> write db) ~finally:(fun () -> Sqlite.close db)
-      in
       (if failure = `Install then begin
          let db = Option.get (Worker_state.sqlite_conn repo) in
          Sqlite.exec db ~bind:[||]
@@ -1014,8 +1009,11 @@ let test_redownload_preserves_existing_graph failure () =
               && match message with
               | Some (Wire.String s) -> Graph_dir.contains_substring s "CONSTRAINT"
               | _ -> false);
-           with_graph_db (fun db ->
-               Sqlite.exec db ~sql:"drop trigger reject_snapshot_replace" ~bind:[||])
+           check "the original graph is available without a manual reopen"
+             (Option.exists (fun live -> Db_sync_checksum.recompute_checksum (Conn.db live) = checksum)
+                (Worker_state.datascript_conn repo));
+           Sqlite.exec (Option.get (Worker_state.sqlite_conn repo))
+             ~sql:"drop trigger reject_snapshot_replace" ~bind:[||]
        | `Client_ops ->
            check "failed recovery never exposes the new graph with the old cursor"
              (Worker_state.datascript_conn repo = None);

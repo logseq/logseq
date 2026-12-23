@@ -733,10 +733,13 @@
  :file/saving "Saving…"
  :file/title "File {1}"
 
+ :file.config/changed "Settings changed. Your draft hasn’t been saved."
  :file.config/deprecation-title "The file {1} has the following deprecations:"
+ :file.config/discard-draft "Discard draft"
  :file.config/error-title "The file {1} has the following errors:"
  :file.config/invalid-desc "Make sure the config is wrapped in {}."
  :file.config/invalid-title "The file {1} is not valid."
+ :file.config/overwrite "Overwrite settings"
  :file.config/read-failed-desc "Make sure your config is wrapped in {}. Also make sure that the characters '( { [' have their corresponding closing character ') } ]'."
  :file.config/read-failed-title "Failed to read file {1}"
 

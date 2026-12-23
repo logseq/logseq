@@ -2110,6 +2110,7 @@ let () =
   let rects = Rects.create () in
   let ui = Ui.create () in
   Ui.set_scale ui scale;
+  Ui.set_cocoa_text_keys ui Host_platform.is_macos;
   let window_to_layout v = v *. (!backing_scale /. !scale_cell) in
   let window_coverage () =
     Host_platform.display_coverage ~software_window (Sdl.get_window_id !win)
@@ -2750,6 +2751,7 @@ let () =
   let layout_capture_path = Sys.getenv_opt "LOGSEQ_NATIVE_LAYOUT_CAPTURE" in
   let layout_trace = Option.map open_out_bin (Sys.getenv_opt "LOGSEQ_NATIVE_LAYOUT_TRACE") in
   let layout_moves = ref None and layout_rebuilt = ref false in
+  let rect_edits = Hashtbl.create 32 in
   let layout_engine = ref None in
   let module Timed_layout = struct
     include Lui_layout
@@ -2761,6 +2763,9 @@ let () =
 
     let take_rect_changes t =
       let moved = Lui_layout.take_rect_changes t in
+      (* A second paint can materialize virtual rows before populate_rects.
+         Keep earlier moves for hit testing without replaying them in paint. *)
+      Option.iter (Hashtbl.iter (Hashtbl.replace rect_edits)) !layout_moves;
       layout_moves := Some moved;
       moved
 
@@ -3076,7 +3081,6 @@ let () =
   in
   Lui_host.set_vport host vport_of;
   let lazy_fired : (int, unit) Hashtbl.t = Hashtbl.create 64 in
-  let rect_edits = Hashtbl.create 32 in
   let apply_batch ?event b =
     Host_interaction.note_rect_edits rect_edits store b;
     let applied = match event with
@@ -4233,7 +4237,7 @@ let () =
   (* DOM `buttons` bitmask: 1 primary, 2 secondary, 4 auxiliary. SDL
      button numbers are 1 left, 2 middle, 3 right while DOM is 0 left,
      1 middle, 2 right — map through Input.mouse_button. *)
-  let input_state = Native_window.input_state ~keymod:(Sdl.get_mod_state ()) in
+  let input_state = Native_window.input_state ~keymod:(Sdl.get_mod_state ()) ~mac:Host_platform.is_macos in
   let dom_buttons = ref 0 in
   let dom_button_bit (b : Input.mouse_button) =
     match b with
@@ -4949,7 +4953,8 @@ let () =
      | Some direction when not recording ->
          if down && not repeat then apply_content_zoom direction
      | _ ->
-    let key_name = dom_key (Native_window.shortcut_scancode ~scancode ~keycode ~keymod) in
+    let key_name = dom_key (Native_window.shortcut_scancode ~mac:Host_platform.is_macos ~scancode
+      ~keycode ~modified_keycode ~keymod) in
     let query_selection =
       if key_name = "c" && target = Ui.focused ui
          && Lui_store.string_prop store target "style-class" = Some "cp__cmdk-search-input"
@@ -5835,40 +5840,14 @@ let () =
   in
   (* Both SDL and scripted keys give the focused widget first refusal.
      Only provide a document default when it did not already scroll. *)
-  let dispatch_input ?key_name ?keycode input =
+  let dispatch_input ?key_name input =
     let apply () = apply_actions (handle_input ?key_name input) in
     match input with
-    | Input.Key_down (key, mods, repeat) when not (Keyboard_capture.active ())
+    | Input.Key_down (key, mods, _) when not (Keyboard_capture.active ())
         && Ui.open_menu ui = 0
         && (current_ime ()).Lui_ime.marked_text = "" ->
         let epoch = Ui.scroll_epoch ui and fid = Ui.focused ui and overlay = Ui.overlay_top ui in
-        (match key with
-         | Input.Other sc
-           when Host_platform.is_macos && mods.ctrl && not (mods.meta || mods.alt || mods.shift)
-                && Lui_store.string_prop store fid "style-class" = Some "cp__cmdk-search-input" ->
-             (* LUI treats Ctrl like Cmd. Translate AppKit editing commands
-                before select-all and keep them out of document shortcuts. *)
-             let edit key =
-               on_component_input ();
-               apply_actions (handle_input (Input.Key_down (key, Input.mods_none, repeat)))
-             in
-             let layout_sc = match keycode with
-               | Some keycode -> Native_window.layout_scancode ~scancode:sc ~keycode
-               | None -> sc in
-             (match dom_key layout_sc with
-              | "a" -> edit Input.Home
-              | "e" -> edit Input.End
-              | "h" -> edit Input.Backspace
-              | "d" -> edit Input.Delete
-              | "k" ->
-                  if Ui.sel_anchor ui = Ui.caret ui then
-                    Ui.set_text_selection ui store ~anchor:(Ui.caret ui)
-                      ~caret:(String.length (Ui.shadow ui));
-                  edit Input.Delete
-              (* Don't let a physical A select all on e.g. AZERTY. *)
-              | _ when sc = Sdl.Scancode.a -> ()
-              | _ -> apply ())
-         | _ -> apply ());
+        apply ();
         (match Host_interaction.navigation_step key mods with
          | Some step when epoch = Ui.scroll_epoch ui && fid = Ui.focused ui
                           && Ui.open_menu ui = 0 && Ui.overlay_top ui = overlay ->
@@ -6453,11 +6432,7 @@ let () =
             | Some sink, Input.Text_input text when composing_before ->
                 Host_interaction.Editor_ime.feed editor_ime ~sink (`Commit text)
             | Some _, Input.Key_down _ when composing_before -> ()
-            | _ ->
-                let keycode = match event.kind with
-                  | Sdl.Event.Key_down key -> Some key.keycode
-                  | _ -> None in
-                dispatch_input ?key_name ?keycode input);
+            | _ -> dispatch_input ?key_name input);
            observe_edge_scroll input;
            (match input with
             | Input.Key_down _ when composing_before ->

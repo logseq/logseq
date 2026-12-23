@@ -610,6 +610,10 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
             ~previous_text:snapshot.text ~anchor ~head ());
         true
   in
+  let primary_shortcut (mods : Input.mods) =
+    if mount.os = MacOS then mods.meta && not mods.ctrl
+    else mods.meta || mods.ctrl
+  in
   let controller : Ui.textarea_controller =
     { snapshot = (fun () ->
         let snapshot = Textarea.snapshot editor in
@@ -629,7 +633,7 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
         with_entry (fun () -> (!binding).notify_focus focused))
     ; key_down = (fun key (mods : Input.mods) ~repeat ->
         match key with
-        | Input.Other (28 | 29 as scancode) when mods.ctrl || mods.meta ->
+        | Input.Other (28 | 29 as scancode) when primary_shortcut mods ->
           let character = if scancode = 28 then "y" else "z" in
           let shifted = if mods.shift then String.uppercase_ascii character else character in
           let previous = (Textarea.snapshot editor).text in
