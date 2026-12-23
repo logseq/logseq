@@ -24,12 +24,7 @@ let enqueue (fn : unit -> unit) : unit =
   Mutex.unlock lock;
   !wakeup_cb ()
 
-(* Deliver all work pending before the input, then coalesce short chains of
-   promise continuations. A callback can requeue itself forever; each enqueue
-   already wakes the next turn. *)
-let drain () : unit =
-  let pending = Mutex.protect lock (fun () -> Queue.length queue) in
-  let followup_budget = 64 in
+let drain_up_to limit =
   let rec loop remaining =
     if remaining > 0 then
       match Mutex.protect lock (fun () -> Queue.take_opt queue) with
@@ -39,7 +34,18 @@ let drain () : unit =
           loop (remaining - 1)
       | None -> ()
   in
-  loop (pending + followup_budget)
+  loop limit
+
+let drain () = drain_up_to max_int
+
+(* Input and frame turns must yield even if a callback requeues itself.
+   Include all previously pending tasks and short continuation chains.
+   Each enqueue has already requested another wakeup. *)
+let drain_turn () =
+  let pending = Mutex.protect lock (fun () -> Queue.length queue) in
+  let followup_budget = 64 in
+  drain_up_to (pending + followup_budget)
+
 
 (* ---------- timers (setTimeout equivalent) ---------- *)
 

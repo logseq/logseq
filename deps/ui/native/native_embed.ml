@@ -37,7 +37,7 @@ let with_entry_lock f =
    entry so an earlier click cannot be overtaken by a later key. *)
 let with_ordered_input_entry f =
   with_entry_lock (fun () ->
-      Host.drain ();
+      Host.drain_turn ();
       f ())
 
 let take_patches () =
@@ -960,7 +960,7 @@ let update_editor_model ?sink ?(typing = true) block_id update =
 let pump () =
   with_entry_lock (fun () ->
       let t0 = perf_ms () in
-      Host.drain ();
+      Host.drain_turn ();
       perf_mark "pump.drain" t0;
       let t1 = perf_ms () in
       (match !current_app with
