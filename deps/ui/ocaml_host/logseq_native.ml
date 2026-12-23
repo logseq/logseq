@@ -4257,7 +4257,9 @@ let () =
     | [] -> None);
   Platform.scroll_top_of := (fun identifier ->
     match Lui_store.find_identifier store identifier with
-    | Some id -> Some (Ui.scroll_offset ui id /. !scale_cell)
+    | Some id ->
+        Some (Host_interaction.logical_scroll_offset ~current_scale:!scale_cell
+          ~pending_rescale:!previous_scroll_scale (Ui.scroll_offset ui id))
     | None -> None);
   (* Give backdrop presses to the active modal, even with a child popup
      above it. The modal also owns the release so it cannot click through. *)

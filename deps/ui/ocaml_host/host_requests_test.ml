@@ -5676,6 +5676,15 @@ let () = with_test_entry (fun () ->
   print_endline "native sidebar reference widths, independent resize and persistence: OK")
 
 let () = with_test_entry (fun () ->
+  let logical = Host_interaction.logical_scroll_offset in
+  let close expected actual = abs_float (actual -. expected) < 0.0001 in
+  check "A pending DPI restore reads scroll offsets with the old scale"
+    (close 240. (logical ~current_scale:1.1 ~pending_rescale:(Some 1.0) 240.));
+  check "Settled scroll offsets use the current scale"
+    (close (240. /. 1.1) (logical ~current_scale:1.1 ~pending_rescale:None 240.));
+  print_endline "native scroll scale transition conversion: OK")
+
+let () = with_test_entry (fun () ->
   let scheduler = Signal.scheduler () in
   let state value = Signal.state scheduler value in
   let st : Sidebar_state.t =

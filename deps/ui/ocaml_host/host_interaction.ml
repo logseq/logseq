@@ -56,6 +56,13 @@ let navigation_offset ~offset ~cap ~height ~scale step =
     | `Line direction -> offset +. direction *. 40. *. scale in
   Float.max 0. (Float.min cap target)
 
+(* During a preserve-scroll zoom transition the host scale is published
+   before layout rescales the mounted scroll offsets. Read those still
+   old-scale device pixels with the scale that produced them. *)
+let logical_scroll_offset ~current_scale ~pending_rescale offset =
+  let scale = Option.value pending_rescale ~default:current_scale in
+  offset /. scale
+
 (* A popup owns its own keys. A modal may page its contents, but
    must never fall through to the document behind it. *)
 let navigation_pane store ~overlay ~modal ~focused_pane ~main ~scrollable =
