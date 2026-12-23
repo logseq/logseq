@@ -247,13 +247,18 @@ let before_navigation st change =
         |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
   | _ -> change ()
 
-let go_back st leaf_id = before_navigation st (fun () ->
+let before_leaf_navigation st leaf_id change =
+  if leaf_id = main_leaf_id (Runtime.signal_get st.layout) then
+    before_navigation st change
+  else change ()
+
+let go_back st leaf_id = before_leaf_navigation st leaf_id (fun () ->
   apply ~save:flush_persist st (fun l -> L.go_back l leaf_id);
   anchor_leaf st leaf_id;
   let layout = Runtime.signal_get st.layout in
   if leaf_id = main_leaf_id layout then follow_main_leaf st)
 
-let go_fwd st leaf_id = before_navigation st (fun () ->
+let go_fwd st leaf_id = before_leaf_navigation st leaf_id (fun () ->
   apply ~save:flush_persist st (fun l -> L.go_fwd l leaf_id);
   anchor_leaf st leaf_id;
   let layout = Runtime.signal_get st.layout in
@@ -281,7 +286,7 @@ let open_split st leaf_id dir payload =
    happens just before the spring fully settles *)
 let close_anim_ms = 300
 
-let close_leaf st leaf_id = before_navigation st (fun () ->
+let close_leaf st leaf_id = before_leaf_navigation st leaf_id (fun () ->
   let pre = Runtime.signal_get st.layout in
   let close () =
     let main = main_leaf_id (Runtime.signal_get st.layout) in
@@ -386,10 +391,13 @@ let switch_workspace st ws_id = before_navigation st (fun () ->
      the route at the incoming workspace's document *)
   follow_main_leaf st)
 
-let close_workspace st ws_id = before_navigation st (fun () ->
+let close_workspace st ws_id =
   let active = (Runtime.signal_get st.layout).active_ws in
-  apply ~save:flush_persist st (fun l -> L.close_workspace l ws_id);
-  if active <> (Runtime.signal_get st.layout).active_ws then follow_main_leaf st)
+  let close () =
+    apply ~save:flush_persist st (fun l -> L.close_workspace l ws_id);
+    if active <> (Runtime.signal_get st.layout).active_ws then follow_main_leaf st
+  in
+  if active = ws_id then before_navigation st close else close ()
 
 let reorder_workspace st ws_id before_id = apply st (fun l -> L.reorder_workspace l ws_id before_id)
 
