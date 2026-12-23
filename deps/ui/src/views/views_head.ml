@@ -151,7 +151,7 @@ let tab_gestures context inst =
      synchronously; take the same queue so a press cannot overtake the
      motion that turned it into a drag. *)
   let press action =
-    let decide () = if not (Drag_drop.Pointer.dragged pointer) then action () in
+    let decide () = if not (Drag_drop.Pointer.consume_click pointer) then action () in
     if Ui_services.env_native_block_controls () then
       Ui_services.timers_later ~ms:0 (fun () ->
         if not (Signal.scope_is_disposed scope) then decide ())

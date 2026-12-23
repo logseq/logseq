@@ -884,6 +884,16 @@ let () =
       let* () = move left in
       let* () = Playwright.mouse_up mouse in
       let* _ = expect_positions left shifted in
+      (* The press that belongs to the completed drag is queued behind the
+         window pointerup. Give that queued activation a chance to arrive,
+         then verify it neither opens the header menu nor poisons the next
+         intentional click. *)
+      let* () = Pw.wait_timeout env 100. in
+      let* () = Pw.wait_for_hidden env "[role='menu']" in
+      let* () = Pw.click_l (header "Backlinks") in
+      let* _ = E2e_assert.is_visible env "[role='menu']" in
+      let* () = Keyboard.esc env in
+      let* () = Pw.wait_for_hidden env "[role='menu']" in
       let* () = Pw.refresh env in
       let* _ = expect_positions left shifted in
       Fixtures.validate_graph env))

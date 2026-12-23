@@ -176,15 +176,25 @@ module Pointer = struct
   type session =
     { mutable cancel : unit -> unit
     ; mutable dragged : bool
-    ; mutable serial : int
+    ; mutable release_click : (unit -> unit) option
     }
 
-  let create () = { cancel = (fun () -> ()); dragged = false; serial = 0 }
+  let create () = { cancel = (fun () -> ()); dragged = false; release_click = None }
   let cancel session = session.cancel ()
   let dragged session = session.dragged
 
+  (* Typed presses can be queued behind the window pointerup that completed
+     the drag. Keep the completion latched until the activation that belongs
+     to that release consumes it; the next pointer gesture still starts by
+     resetting the session. *)
+  let consume_click session =
+    let dragged = session.dragged in
+    session.dragged <- false;
+    dragged
+
   let reset session =
-    session.serial <- session.serial + 1;
+    Option.iter (fun remove -> remove ()) session.release_click;
+    session.release_click <- None;
     session.dragged <- false
 
   (* [~ghost:false] skips the floating label, for surfaces that move the
@@ -192,7 +202,6 @@ module Pointer = struct
   let start ?(ghost = true) session ~distance ~x ~y ~label ~move ~drop ~on_cancel =
     cancel session;
     reset session;
-    let serial = session.serial in
     let subscribe = (Ui_services.get ()).dom.subscribe_window_event in
     let last_event = ref None in
     let listeners = ref [] in
@@ -201,13 +210,6 @@ module Pointer = struct
     let cancel_release_listener () =
       Option.iter (fun remove -> remove ()) !release_listener;
       release_listener := None
-    in
-    let clear_after_click () =
-      ignore
-        (Ui_services.timers_timeout
-           (fun () ->
-             if session.serial = serial then session.dragged <- false)
-           0)
     in
     let stop () =
       Option.iter Ui_services.timers_clear_timeout !frame;
@@ -219,6 +221,36 @@ module Pointer = struct
       cancel_release_listener ();
       if session.dragged then Preview.hide ()
     in
+    (* A completed drag still produces the browser click belonging to its
+       release. LUI turns that click into a typed press asynchronously, by
+       which time the drop may already have remounted the pressed header, so
+       a press-time state check alone is too late. Suppress only the one
+       click at the release position, in capture phase before it can become
+       a press. A mismatched first click means the release produced no click
+       (for example a later keyboard activation); leave that click intact. *)
+    let suppress_release_click (release : Ui_services.ev) =
+      let remove_listener = ref None in
+      let cleanup () =
+        Option.iter (fun remove -> remove ()) !remove_listener;
+        remove_listener := None;
+        session.release_click <- None
+      in
+      let on_click (click : Ui_services.ev) =
+        let release_click =
+          abs_float (click.x -. release.x) <= 1.
+          && abs_float (click.y -. release.y) <= 1.
+        in
+        cleanup ();
+        session.dragged <- false;
+        if release_click then begin
+          click.prevent_default ();
+          click.stop_immediate ()
+        end
+      in
+      remove_listener :=
+        Some ((Ui_services.get ()).dom.subscribe_document_event ~capture:true "click" on_click);
+      session.release_click <- Some cleanup
+    in
     let abort ?(wait_for_release = false) () =
       stop ();
       session.dragged <- true;
@@ -226,13 +258,12 @@ module Pointer = struct
         let on_release (event : Ui_services.ev) =
           if event.Ui_services.button = 0 then begin
             cancel_release_listener ();
-            clear_after_click ()
+            suppress_release_click event
           end
         in
         release_listener := Some (subscribe "pointerup" on_release);
         session.cancel <- cancel_release_listener
-      end
-      else clear_after_click ();
+      end;
       on_cancel ()
     in
     let preview (event : Ui_services.ev) =
@@ -264,8 +295,8 @@ module Pointer = struct
         let was_dragged = session.dragged in
         stop ();
         if was_dragged then begin
-          drop event;
-          clear_after_click ()
+          suppress_release_click event;
+          drop event
         end
       end
     in
