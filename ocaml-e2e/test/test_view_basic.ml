@@ -952,6 +952,52 @@ let () =
       let* _ = E2e_assert.is_visible env "[role='menu']" in
       Fixtures.validate_graph env))
 
+let start_header_drag env =
+  let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+  let header = ".ls-all-pages button[aria-label='Backlinks']" in
+  let* _ = Pw.wait_for env header in
+  (* Synthetic pointer events let us omit the release click. *)
+  let* _ = Pw.eval_js_arg env
+    {|async selector => {
+      const button = document.querySelector(selector);
+      const {left, top} = button.getBoundingClientRect();
+      const down = {bubbles: true, button: 0, buttons: 1, clientX: left + 30, clientY: top + 16};
+      button.dispatchEvent(new PointerEvent('pointerdown', down));
+      await new Promise(requestAnimationFrame);
+      window.dispatchEvent(new PointerEvent('pointermove', {...down, clientX: left + 44}));
+    }|} header in
+  Js.Promise.resolve (Pw.q env header)
+
+let () =
+  List.iter (fun event ->
+    Fest.Promise.test ("table-header-drag-enter-after-" ^ event) (fun () ->
+      Fixtures.with_page_open (fun env ->
+        let* header = start_header_drag env in
+        let* x, y = Pw.bounding_xy_l header in
+        let* _ = Pw.eval_js_arg env
+          {|({event, x, y}) => window.dispatchEvent(event === 'blur' ? new Event(event) :
+              new PointerEvent(event, {button: 0, clientX: x + 30, clientY: y + 16}))|}
+          [%mel.obj {event; x; y}] in
+        let* () = Playwright.focus header in
+        let* () = Keyboard.enter env in
+        E2e_assert.is_visible_l (Pw.q env "[role='menu']"))))
+    ["pointercancel"; "blur"; "pointerup"]
+
+let () =
+  List.iter (fun (name, interrupt) ->
+    Fest.Promise.test ("table-header-drag-click-after-" ^ name) (fun () ->
+      Fixtures.with_page_open (fun env ->
+        let* _ = start_header_drag env in
+        let* () = interrupt env in
+        let* () = Pw.click env "#search-button" in
+        E2e_assert.is_visible_l (Pw.q env ".cp__cmdk input"))))
+    [ "escape", Keyboard.esc
+    ; "escape-cancel", (fun env ->
+        let* () = Keyboard.esc env in
+        Pw.eval_js env {|window.dispatchEvent(new PointerEvent('pointercancel'))|})
+    ; "lost-release", (fun env ->
+        Pw.eval_js env {|window.dispatchEvent(new PointerEvent('pointermove', {buttons: 0}))|}) ]
+
 let () =
   Fest.Promise.test "table-header-drag-scrolls-only-after-horizontal-motion" (fun () ->
     Fixtures.with_page_open (fun env ->
