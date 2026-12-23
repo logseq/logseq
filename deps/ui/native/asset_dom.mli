@@ -69,6 +69,7 @@ val open_image_lightbox :
   clicked:int option -> source:string -> alt:string -> unit
 val gallery_cover :
   ?captioned:bool -> width:int -> height:int -> W.t -> Lui_elements.t
+val image_png : (int -> (unit -> string) option) ref
 val block_view : string -> Model.block -> Lui_elements.t
 val content_view : string -> Model.block -> Lui_elements.t
 val install : unit -> unit

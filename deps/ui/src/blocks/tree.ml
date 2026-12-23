@@ -1032,11 +1032,23 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
               Render_inline.remember_asset b;
               Asset_dom.preview_dimensions b
             end else None in
+          let native_image = Ui_services.env_native_block_controls () && Asset_dom.is_image ext in
           Ui_components.with_props [Ui_components.Prop.position `relative] @@
           column ~key:("ae-" ^ uuid) ~grow:1.
-            [ Asset_dom.block_view uuid b
+            [ (if native_image && not editable then Asset_dom.content_view uuid b
+               else Asset_dom.block_view uuid b)
             ; asset_transfer ~image_size uuid
-            ; if editing && editable then editor_el uuid scope else Logseq_el.nothing ]
+            ; if editing && editable then editor_el uuid scope
+              else if native_image then
+                Ui_components.with_props [Ui_components.Prop.cursor `text] @@
+                column ~style_class:"block-content" ~min_height:24 ~margin_top:4
+                  ~accessibility_identifier:("block-content-" ^ uuid)
+                  ~data_attrs:(["data-blockid", uuid; "data-containerid", uuid]
+                    @ if editable then ["data-edit-scope", scope] else [])
+                  [text ~style_class:"block-title-wrap" ~font_size:"0.75rem"
+                     ~foreground:"var(--ls-secondary-text-color)"
+                     ~value:(reactive (Option.value ~default:b.block_title) mirror) []]
+              else Logseq_el.nothing ]
       | _ -> (
           match b.Model.block_display_type with
           | Some "code" ->

@@ -1540,9 +1540,74 @@ let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : Lui_elemen
       else Lui_elements.column ~width ~height ~main:`end_ ~cross:`center [ content ]
   | _ -> Lui_elements.spacer []
 
-(* minimal asset render — the asset extension tag carries the block
-   uuid + stored file path so the Swift renderer can resolve it *)
-let block_view_content uuid (b : Model.block) : Lui_elements.t =
+let delete_asset uuid =
+  (* Leave file lifetime to graph cleanup so undo can restore the image. *)
+  ignore (Outliner_ops.apply_and_refresh [Outliner_ops.delete_blocks [uuid]])
+
+let image_png : (int -> (unit -> string) option) ref = ref (fun _ -> None)
+
+let copy_image node source =
+  let missing () = Toast.warning (I18n.t1 "asset/missing-file" source) in
+  match Option.bind node !image_png with
+  | None -> missing ()
+  | Some encode ->
+      let copy =
+        let* payload = asset_io encode in
+        let* () = Subs_state.promise_of_task
+          (Platform.clipboard_write_image_png (Bytes.unsafe_of_string payload)) in
+        Toast.success (I18n.t "notification/copied");
+        Js.Promise.resolve () in
+      ignore (Js.Promise.catch (fun error ->
+        Ui_services.log_error ("Image copy failed", error);
+        missing ();
+        Js.Promise.resolve ()) copy)
+
+let show_image_file path =
+  if not (Sys.file_exists path) then Toast.warning (I18n.t1 "asset/missing-file" path)
+  else if not (Platform.is_mac ()) then
+    Platform.open_url (Platform.resource_url (Filename.dirname path))
+  else
+    let reveal = asset_io (fun () ->
+      let pid = Unix.create_process "/usr/bin/open" [|"open"; "-R"; path|]
+          Unix.stdin Unix.stdout Unix.stderr in
+      if snd (Unix.waitpid [] pid) <> Unix.WEXITED 0 then failwith "Finder reveal failed") in
+    ignore (Js.Promise.catch (fun error ->
+      Ui_services.log_error ("Image reveal failed", error);
+      Toast.warning (I18n.t1 "asset/missing-file" path);
+      Js.Promise.resolve ()) reveal)
+
+let image_menu uuid (b : Model.block) ~source ~file ~clicked =
+  let repo = Runtime.repo () in
+  let item ?variant key action =
+    Ui_components.dropdown_menu_item ~key ~text:(I18n.t key) ?variant
+      ~on_press:(fun _ -> action ()) [] in
+  let align value =
+    Ui_components.dropdown_menu_item ~key:value ~text:(I18n.t ("asset/align-" ^ value))
+      ~checked:(Option.value b.block_asset_align ~default:"left" = value)
+      ~selection_placement:`leading ~on_press:(fun _ ->
+        ignore (Outliner_ops.apply_and_refresh
+          ~opts:(Outliner_ops.op_opts "set-block-property")
+          [Outliner_ops.set_block_property uuid "logseq.property.asset/align" (W.Keyword value)])) [] in
+  let open_source = match b.block_asset_url with
+    | None | Some "" ->
+        [item "asset/show-file-in-folder" (fun () -> show_image_file (Asset_store.asset_path repo file))]
+    | Some url when http_media_url url -> [item "asset/open-in-browser" (fun () -> Platform.open_url url)]
+    | Some _ -> [] in
+  let confirm_delete () =
+    Dialogs_state.ask ~title:(I18n.t "asset/confirm-delete-image") ~desc:""
+      ~destructive:true ~confirm_label:(I18n.t "asset/delete")
+      ~on_confirm:(fun () -> if Runtime.repo () = repo then delete_asset uuid) () in
+  Lui_elements.box ~width:24 ~height:24 ~corner_radius:4
+    ~background:"var(--ls-primary-background-color)"
+    [ Lui_elements.menu_trigger ~accessibility_identifier:("asset-menu-btn-" ^ uuid)
+        ~label:(I18n.t "ui/show-more") ~icon:(`app "dots-vertical")
+        (Ui_components.dropdown_menu ~min_width:192
+          ([Ui_components.submenu ~text:(I18n.t "asset/align") (List.map align ["left"; "center"; "right"]);
+            item "asset/copy" (fun () -> copy_image !clicked source)]
+           @ open_source @ [Menu_item.separator ~key:"separator" ();
+             item ~variant:`destructive "asset/delete" confirm_delete])) ]
+
+let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let is_pdf = ext = "pdf" in
@@ -1640,23 +1705,35 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
                Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
                  ~min_height:32 ~cross:`center ~gap:8
                  ~on_navigation_key:open_key
-                 [ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
+                 ([ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
                      ~min_width:32 ~min_height:32 ~main:`center ~cross:`center
                      ~background:"var(--lx-gray-02, var(--rx-gray-02))"
                      ~border_width:1
                      ~border_color:"var(--lx-gray-06, var(--rx-gray-06))"
                      ~corner_radius:6
-                     [ image_node ]
-                 ; Lui_elements.text ~key:("asset-lb-name-" ^ uuid)
-                     ~value:(if b.Model.block_title = "" then file else b.Model.block_title)
-                     ~font_size:"0.8125rem"
-                     ~foreground:"var(--lx-gray-11, var(--rx-gray-11))" [] ]
+                     [ image_node ] ]
+                  @ if image_mode <> `Inline then [] else
+                    [Lui_elements.text ~key:("asset-lb-name-" ^ uuid)
+                      ~value:(if b.block_title = "" then file else b.block_title)
+                      ~font_size:"0.8125rem"
+                      ~foreground:"var(--lx-gray-11, var(--rx-gray-11))" []])
              else
                Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
                  ~on_navigation_key:open_key
                  [ image_node ]
            in
-           Ui_parts.pressable ~on_press:(fun _ -> open_ ()) container
+           let preview = Ui_parts.pressable ~on_press:(fun _ -> open_ ()) container in
+           if image_mode <> `Editable then preview else
+           let menu = image_menu uuid b ~source ~file ~clicked in
+           let main = match b.block_asset_align with
+             | Some "center" -> `center | Some "right" -> `end_ | _ -> `start in
+           Lui_elements.row ~main ~cross:`center ~gap:4
+             (if width < 64 || height < 48 then [preview; menu]
+              else [Ui_components.with_props [Ui_components.Prop.position `relative] @@
+                Lui_elements.box ~width ~height
+                  [preview; Ui_components.with_props
+                    [Ui_components.Prop.position `absolute; Ui_components.Prop.inset_top 4.;
+                     Ui_components.Prop.inset_right 4.] menu]])
          end
          else if audio_extension ext || video_extension ext then
            let source = media_playback_source source in
@@ -1672,7 +1749,7 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
            let label = Views_wire.asset_file_label ~title:b.block_title ~uuid ~ext in
            file_link ~source ~label b) ]))
 
-let block_view uuid (b : Model.block) : Lui_elements.t =
+let asset_view ~image_mode uuid (b : Model.block) : Lui_elements.t =
   let pending ext file =
     let missing = I18n.t1 "asset/missing-file" ("assets/" ^ file) in
     match preview_dimensions b with
@@ -1687,7 +1764,7 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
         Lui_elements.column ~width ~min_height:height [Lui_elements.text ~value:missing []]
     | None -> Lui_elements.text ~value:missing []
   in
-  let content = block_view_content uuid b in
+  let content = block_view_content ~image_mode uuid b in
   (* Keep the edit-excluded asset container as narrow as the filename. *)
   let content = match b.block_asset_type with
     | Some ext when not (is_media ext) -> Lui_elements.column ~cross:`start [content]
@@ -1695,14 +1772,15 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
   in
   with_asset_file uuid b ~pending content
 
-let content_view = block_view
+let block_view = asset_view ~image_mode:`Editable
+let content_view = asset_view ~image_mode:`Read_only
 
 let installed = ref false
 
 let install () =
   if not !installed then begin
     installed := true;
-    Render_inline.inline_asset_renderer := Some block_view;
+    Render_inline.inline_asset_renderer := Some (asset_view ~image_mode:`Inline);
     Editor_actions.upload_file_snapshots := upload_file_snapshots;
     (* "upload" is dispatched by the shared editor command dispatcher —
        Editor_cmds calls pick_files through the installed host *)
@@ -1729,15 +1807,3 @@ let install () =
             | _ -> ())
         | _ -> ())
   end
-
-let delete_asset uuid =
-  let ext =
-    match Editor_state.find uuid with
-    | Some b -> Option.value b.Model.block_asset_type ~default:""
-    | None -> ""
-  in
-  if ext <> "" then
-    ignore (Asset_store.delete_asset ~repo:(Runtime.repo ()) ~name:(uuid ^ "." ^ ext));
-  ignore
-    (Outliner_ops.apply_and_refresh
-       [ Outliner_ops.delete_blocks [ uuid ] ])
