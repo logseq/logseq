@@ -635,7 +635,7 @@ let () =
          && Lui_query.data_attr store id Render_inline.read_source_start_attr
             = Some (string_of_int (String.length prefix))) (Lui_store.preorder store)))
 
-let with_read_title ?query_function source f =
+let with_read_title ?(table = false) ?query_function source f =
   let store = Lui_store.create () in
   let backend =
     { backend_profile = profile MacOS GenericHost
@@ -651,7 +651,8 @@ let with_read_title ?query_function source f =
     (fun model () -> model)
     (fun _ models _ ->
       Runtime.model_source := Some models;
-      Render.wrap ~source_offsets:true ?query_function source) in
+      let parsed = if table then Some (Render_inline.parse ~table:true source) else None in
+      Render.wrap ~source_offsets:true ?parsed ?query_function source) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);
     Runtime.model_source := previous_model_source) (fun () ->
@@ -676,6 +677,10 @@ let check_pasted_block_url () =
            && Lui_store.string_prop store id "style-class" = Some "page-ref"
            && Lui_store.string_prop store id "text" = Some url
            && Lui_query.data_attr store id "data-ref" = Some uuid)
+           (Lui_store.preorder store)));
+    with_read_title ~table:true url (fun store _ _ _ ->
+      check "A bare block URL stays navigable inside a table title"
+        (List.exists (fun id -> Lui_query.data_attr store id "data-ref" = Some uuid)
            (Lui_store.preorder store)));
     with_read_title ("[" ^ url ^ "](https://example.org)") (fun store _ _ _ ->
       check "A block URL used as a Markdown label keeps the outer destination"
