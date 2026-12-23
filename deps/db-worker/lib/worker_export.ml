@@ -382,23 +382,46 @@ let archive_title_digest (title : string) : string =
        (Db_sync_checksum.fnv_offset, Db_sync_checksum.djb_offset)
        title)
 
-(* UTF-8 sequence length from a leading byte; continuation/invalid bytes
-   count as one so malformed input cannot overrun the string. *)
-let utf8_seq_len (byte : int) : int =
-  if byte < 0x80 then 1
-  else if byte land 0xE0 = 0xC0 then 2
-  else if byte land 0xF0 = 0xE0 then 3
-  else if byte land 0xF8 = 0xF0 then 4
-  else 1
+let high_surrogate u = u >= 0xD800 && u <= 0xDBFF
+let low_surrogate u = u >= 0xDC00 && u <= 0xDFFF
 
-let escaped_byte_len (c : char) : int =
-  match c with
-  | '.' | '/' | '\\' | '%' -> 3
-  | _ -> 1
+let paired_surrogate units idx =
+  high_surrogate units.(idx)
+  && idx + 1 < Array.length units
+  && low_surrogate units.(idx + 1)
+
+(* UTF-8 bytes emitted for the scalar starting at a UTF-16 unit index.
+   Platform strings are UTF-8 bytes natively and UTF-16 text under Melange;
+   Unicode.utf16_units gives both representations the same scalar boundary
+   view. Well-formed worker titles do not contain lone surrogates. *)
+let scalar_utf8_len units idx =
+  if paired_surrogate units idx then 4
+  else
+    let u = units.(idx) in
+    if u < 0x80 then 1 else if u < 0x800 then 2 else 3
+
+let scalar_unit_width units idx = if paired_surrogate units idx then 2 else 1
+
+let utf8_byte_len (text : string) : int =
+  let units = Unicode.utf16_units text in
+  let n = Array.length units in
+  let rec loop idx len =
+    if idx >= n then len
+    else
+      loop
+        (idx + scalar_unit_width units idx)
+        (len + scalar_utf8_len units idx)
+  in
+  loop 0 0
+
+let escaped_utf8_len units idx =
+  match units.(idx) with
+  | 0x2E (* . *) | 0x2F (* / *) | 0x5C (* \\ *) | 0x25 (* % *) -> 3
+  | _ -> scalar_utf8_len units idx
 
 (* Bounded stem for titles whose fully escaped filename would exceed the
-   component budget: the longest raw title prefix (truncated at a UTF-8
-   character boundary) whose escaped form leaves room for the "-" digest
+   component budget: the longest raw title prefix (truncated at a Unicode
+   scalar boundary) whose escaped form leaves room for the "-" digest
    separator, the 16 hex digest characters and the .md extension, escaped
    with the same structural encoding as ordinary stems, plus the digest of
    the complete untruncated title. *)
@@ -408,22 +431,20 @@ let bounded_archive_page_filename_stem (title : string) : string =
     1 + String.length digest + String.length archive_markdown_extension
   in
   let prefix_budget = archive_component_byte_budget - reserved in
-  let n = String.length title in
+  let units = Unicode.utf16_units title in
+  let n = Array.length units in
   let rec loop idx escaped_len =
     if idx >= n then n
     else
-      let seq_len =
-        min (utf8_seq_len (Char.code title.[idx])) (n - idx)
-      in
-      let seq_escaped = ref 0 in
-      for i = idx to idx + seq_len - 1 do
-        seq_escaped := !seq_escaped + escaped_byte_len title.[i]
-      done;
-      if escaped_len + !seq_escaped > prefix_budget then idx
-      else loop (idx + seq_len) (escaped_len + !seq_escaped)
+      let seq_escaped = escaped_utf8_len units idx in
+      if escaped_len + seq_escaped > prefix_budget then idx
+      else
+        loop
+          (idx + scalar_unit_width units idx)
+          (escaped_len + seq_escaped)
   in
   let prefix_len = loop 0 0 in
-  archive_page_filename_stem (String.sub title 0 prefix_len) ^ "-" ^ digest
+  archive_page_filename_stem (Unicode.js_sub title 0 prefix_len) ^ "-" ^ digest
 
 (* Filename stem plus the Markdown content carrier for one ordinary page.
    Stems within the byte budget keep the plain reversible encoding. For
@@ -434,7 +455,7 @@ let bounded_archive_page_filename_stem (title : string) : string =
    already absorbs title instead of surfacing it as a visible property. *)
 let archive_page_file ~(title : string) ~(content : string) : string * string =
   let stem = archive_page_filename_stem title in
-  if String.length stem + String.length archive_markdown_extension
+  if utf8_byte_len stem + String.length archive_markdown_extension
      <= archive_component_byte_budget
   then ("pages/" ^ stem ^ archive_markdown_extension, content)
   else
