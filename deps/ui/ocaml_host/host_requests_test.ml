@@ -16443,6 +16443,16 @@ let () = with_test_entry (fun () ->
        Wire.kw "id",Wire.String "smile"]])) in
   let model={Model.initial with repo=Some "header-click-fixture";phase=Model.Ready;
     route=Model.Page "header-click-owner";route_page=Some page} in
+  let text_property uuid title =
+    Wire.Map [Wire.kw "property-id",Wire.kw ("test/" ^ uuid);
+      Wire.kw "property",Wire.Map [Wire.kw "block/title",Wire.String uuid;
+        Wire.kw "logseq.property/type",Wire.kw "default"];
+      Wire.kw "value",Wire.Map [Wire.kw "block/uuid",Wire.Uuid uuid;
+        Wire.kw "block/title",Wire.String title]] in
+  let values = ["blank", ""; "filled", "Existing"] in
+  Runtime.read_model := (fun () -> model);
+  Properties_state.prime_area (Properties_state.page_area_key "header-click-owner")
+    {Properties_state.empty_area_data with rows=List.map (fun (uuid,title) -> text_property uuid title) values};
   let store=Lui_store.create () and edits=ref 0 in
   let registry=Lui_extension.registry () in
   Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;Logseq_editor.register registry;
@@ -16456,7 +16466,6 @@ let () = with_test_entry (fun () ->
     Runtime.read_model:=previous_model;Platform.dom_parent_of:=previous_parent;
     Editor_state.st:=previous_editor;Editor_state.field_sigs_opt:=previous_fields;Runtime.worker:=previous_worker) (fun () ->
     ignore (Lui_app.start app);ignore (Lui_app.flush app);
-    Runtime.read_model:=(fun () -> model);
     Runtime.app_send:=(fun action -> (match action with Action.Title_edit_start | Action.Title_edit_start_at _ -> incr edits | _ -> ());true);
     Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));
     Platform.dom_parent_of:=Lui_store.parent store;
@@ -16478,6 +16487,19 @@ let () = with_test_entry (fun () ->
       (click title true=0);
     let hit = List.find (fun id ->
       Lui_store.string_prop store id "style-class" = Some "block-title-wrap") nodes in
+    List.iter (fun (uuid, title) ->
+      let content = List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier"
+        = Some ("block-content-" ^ uuid)) nodes in
+      let target = Native_embed.ext_snapshot (Lui_app.runtime app) content in
+      Editor_keys.on_click (Ui_dom_native.ev_of (Js.Json.JObject ["target",target]));
+      for _ = 1 to 8 do Host.drain (); ignore (Lui_app.flush app) done;
+      expect ("Page Text property must edit inline: " ^ uuid)
+        (List.exists (fun id -> Lui_store.string_prop store id "accessibility-identifier"
+          = Some ("edit-block-" ^ uuid)) (Lui_store.preorder store)
+         && match Editor_state.editing () with
+            | Some e -> e.model.source = title
+            | None -> false)) values;
+    Editor_actions.exit_edit ~select:false;
     let snapshot = Native_embed.ext_snapshot (Lui_app.runtime app) hit in
     let event shift = Ui_dom_native.ev_of (Js.Json.JObject
       ["shiftKey",Js.Json.JBoolean shift; "buttons",Js.Json.JNumber 1.;
