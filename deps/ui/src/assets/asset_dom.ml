@@ -35,6 +35,92 @@ external pswp_module : Js.Json.t Js.Undefined.t = "PhotoSwipe"
 let set_photo_lightbox : lightbox -> unit =
   [%mel.raw "function (lb) { window.photoLightbox = lb }"]
 
+(* PhotoSwipe intentionally ignores close while its opening transition is
+   running, but its close control is already visible then. Wrap public close
+   so direct and programmatic requests queue centrally. Keyboard and pointer
+   close gestures are not even bound while opening, so forward only those
+   explicit close inputs into the same close path. *)
+let install_opening_close_queue : lightbox -> unit = [%mel.raw {|
+  function (lb) {
+    const patchClose = () => {
+      const pswp = lb.pswp;
+      if (!pswp || pswp.__logseqCloseQueue) return;
+      const close = pswp.close.bind(pswp);
+      let queued = false;
+      const flush = () => {
+        pswp.off('openingAnimationEnd', flush);
+        if (!queued) return;
+        queued = false;
+        setTimeout(() => pswp.close(), 0);
+      };
+      pswp.on('openingAnimationEnd', flush);
+      pswp.close = () => {
+        if (pswp.opener?.isOpening && !pswp.isDestroying) queued = true;
+        else close();
+      };
+      pswp.__logseqCloseQueue = true;
+    };
+
+    let boundElement = null;
+    const isOpening = () => !!lb.pswp?.opener?.isOpening;
+    const closeFromInput = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+      lb.pswp?.close();
+    };
+
+    const onClick = event => {
+      if (!isOpening()) return;
+      const target = event.target;
+      const pswp = lb.pswp;
+      const options = pswp?.options;
+      if (!target?.classList || !options) return;
+      const classes = target.classList;
+      const backdrop = (classes.contains('pswp__item') || classes.contains('pswp__zoom-wrap'))
+        && options.bgClickAction === 'close';
+      let imageClose = false;
+      if (classes.contains('pswp__img')) {
+        const slide = pswp.currSlide;
+        const zoomLevels = slide?.zoomLevels;
+        const canZoom = slide?.isZoomable?.()
+          && zoomLevels && zoomLevels.secondary !== zoomLevels.initial;
+        imageClose = options.imageClickAction === 'close'
+          || (options.imageClickAction === 'zoom-or-close'
+              && options.clickToCloseNonZoomable && !canZoom);
+      }
+      if (backdrop || imageClose) closeFromInput(event);
+    };
+
+    const onKeydown = event => {
+      const options = lb.pswp?.options;
+      if (!isOpening() || !options?.escKey || event.key !== 'Escape'
+          || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      closeFromInput(event);
+    };
+
+    const unbind = () => {
+      if (!boundElement) return;
+      boundElement.removeEventListener('click', onClick, true);
+      document.removeEventListener('keydown', onKeydown, true);
+      boundElement = null;
+    };
+    const bind = () => {
+      patchClose();
+      const pswp = lb.pswp;
+      if (!pswp?.element || boundElement) return;
+      boundElement = pswp.element;
+      boundElement.addEventListener('click', onClick, true);
+      document.addEventListener('keydown', onKeydown, true);
+    };
+
+    lb.on('beforeOpen', patchClose);
+    lb.on('afterInit', bind);
+    lb.on('openingAnimationEnd', unbind);
+    lb.on('destroy', unbind);
+  }
+|}]
+
 let qs_all = Web_dom.query_selector_all_arr
 
 (* ---------- upload pipeline ---------- *)
@@ -237,6 +323,7 @@ let preview_images items =
       in
       let lb = new_lightbox opts in
       set_photo_lightbox lb;
+      install_opening_close_queue lb;
       lb_init lb;
       lb_open lb 0
 
