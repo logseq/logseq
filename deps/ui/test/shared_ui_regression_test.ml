@@ -2921,19 +2921,51 @@ let run_views ~registry ~profile ~finish =
   let flush_time = ref (fun () -> ()) in
   let datetime_calendar = mount (fun _ -> Ui_components.calendar ~week_starts_on:0
       ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label
-      ~initial:(Dates.make ~year:2024 ~month:2 ~day:29 ~hours:12 ~minutes:45 ())
+      ~initial:(Dates.make ~year:2024 ~month:1 ~day:31 ~hours:12 ~minutes:45 ())
       ~datetime:true
       ~register_flush:(fun flush -> flush_time := flush) ~translate:I18n.t
       ~on_pick:(fun date -> datetime_picks := date :: !datetime_picks) ()) in
-  let time_input = List.find (fun n -> M.string_prop n "accessibility-identifier"
-      =Some "calendar-time-input") (nodes datetime_calendar) in
+  let find_identifier session id = List.find (fun n -> M.string_prop n "accessibility-identifier"
+      =Some id) (nodes session) in
+  S.press datetime_calendar (find_identifier datetime_calendar "calendar-next").M.id;
+  let time_input = find_identifier datetime_calendar "calendar-time-input" in
   S.dispatch datetime_calendar (P.TextChanged (time_input.M.id,"14:30"));
   check "Datetime time edits do not commit before the picker is dismissed"
     (!datetime_picks=[]);
   !flush_time ();
-  check "Dismissing a datetime picker commits a valid edited time"
-    (!datetime_picks=[Dates.make ~year:2024 ~month:2 ~day:29 ~hours:14 ~minutes:30 ()]);
+  check "Dismissing a datetime picker commits the edited time on the selected date"
+    (!datetime_picks=[Dates.make ~year:2024 ~month:1 ~day:31 ~hours:14 ~minutes:30 ()]);
   ignore (Lui_app.dispose datetime_calendar.S.app);
+  let invalid_picks = ref [] in
+  let flush_invalid = ref (fun () -> ()) in
+  let invalid_calendar = mount (fun _ -> Ui_components.calendar ~week_starts_on:0
+      ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label
+      ~initial:(Dates.make ~year:2024 ~month:1 ~day:31 ~hours:12 ~minutes:45 ())
+      ~datetime:true
+      ~register_flush:(fun flush -> flush_invalid := flush) ~translate:I18n.t
+      ~on_pick:(fun date -> invalid_picks := date :: !invalid_picks) ()) in
+  let invalid_input = find_identifier invalid_calendar "calendar-time-input" in
+  S.dispatch invalid_calendar (P.TextChanged (invalid_input.M.id,"14:3"));
+  !flush_invalid ();
+  check "Dismissing a datetime picker does not write an incomplete time"
+    (!invalid_picks=[]);
+  ignore (Lui_app.dispose invalid_calendar.S.app);
+  let clear_picks = ref [] and clears = ref 0 in
+  let flush_cleared = ref (fun () -> ()) in
+  let clear_calendar = mount (fun _ -> Ui_components.calendar ~week_starts_on:0
+      ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label
+      ~initial:(Dates.make ~year:2024 ~month:1 ~day:31 ~hours:12 ~minutes:45 ())
+      ~datetime:true
+      ~on_clear:(fun () -> incr clears)
+      ~register_flush:(fun flush -> flush_cleared := flush) ~translate:I18n.t
+      ~on_pick:(fun date -> clear_picks := date :: !clear_picks) ()) in
+  let clear_time_input = find_identifier clear_calendar "calendar-time-input" in
+  S.dispatch clear_calendar (P.TextChanged (clear_time_input.M.id,"14:30"));
+  S.press clear_calendar (find_identifier clear_calendar "calendar-clear").M.id;
+  !flush_cleared ();
+  check "Clearing a datetime picker discards its pending time edit"
+    (!clear_picks=[] && !clears=1);
+  ignore (Lui_app.dispose clear_calendar.S.app);
   let untouched_picks = ref [] in
   let flush_untouched = ref (fun () -> ()) in
   let untouched_calendar = mount (fun _ -> Ui_components.calendar ~week_starts_on:0
