@@ -5,7 +5,7 @@ module Language = Codemirror_ml_language.Language
 module Indent = Codemirror_ml_language.Indent
 module View = Codemirror_ml_view.Editor_view
 
-let tab_command ~smart ~simulated_indent ~state ~dispatch =
+let indent_command mode ~simulated_indent ~state ~dispatch =
   let module Editor_state = State.Editor_state in
   let module Editor_selection = State.Editor_selection in
   let module Selection_range = State.Selection_range in
@@ -14,7 +14,7 @@ let tab_command ~smart ~simulated_indent ~state ~dispatch =
   let module Change_set = State.Change_set in
   let selection = Editor_selection.main (Editor_state.selection state) in
   let empty = Selection_range.is_empty selection in
-  if empty && not smart then Commands.Command_state.insert_tab ~state ~dispatch
+  if empty && mode = `Tab then Commands.Command_state.insert_tab ~state ~dispatch
   else
     let doc = Editor_state.doc state in
     let first = Text.line_bounds_at doc (Selection_range.from selection) in
@@ -48,8 +48,10 @@ let tab_command ~smart ~simulated_indent ~state ~dispatch =
         let columns =
           (* CM5 keeps selected blank lines empty, but indents the caret line. *)
           if not empty && indent_end = line.to_ then Some 0
-          else if not smart then Some (Indent.Indent_context.line_indent context line.from
-                                       + Commands.Command_state.indentation_width state)
+          else if mode <> `Smart then
+            let current = Indent.Indent_context.line_indent context line.from in
+            let unit = Commands.Command_state.indentation_width state in
+            Some (if mode = `Less then max 0 (current - unit) else current + unit)
           else if not has_language then Some (previous_indent line)
           else
             let indent = match simulated_indent with
@@ -128,7 +130,7 @@ let indent_newline =
     Commands.Command_state.insert_newline ~state ~dispatch:(fun newline ->
       let changes = ref (Transaction.changes newline) in
       let next_selection = ref (Transaction.new_selection newline) in
-      ignore (tab_command ~smart:true ~simulated_indent ~state:(Transaction.state newline)
+      ignore (indent_command `Smart ~simulated_indent ~state:(Transaction.state newline)
         ~dispatch:(fun indent ->
           changes := State.Change_set.compose !changes (Transaction.changes indent);
           next_selection := Transaction.new_selection indent));
@@ -143,14 +145,17 @@ let single_range state =
   | [_] -> true
   | _ -> false
 
-let tab ~smart view =
+let indent mode view =
   let state = View.state view in
   if State.Editor_state.read_only state then false
   else
     let command =
-      if single_range state then tab_command ~smart ~simulated_indent:None
-      else if smart then Commands.Command_state.indent_selection
-      else Commands.Command_state.insert_tab
+      if single_range state then indent_command mode ~simulated_indent:None
+      else match mode with
+        | `Smart -> Commands.Command_state.indent_selection
+        | `Tab -> Commands.Command_state.insert_tab
+        | `More -> Commands.Command_state.indent_more
+        | `Less -> Commands.Command_state.indent_less
     in
     Commands.Command_view.of_state command view
 

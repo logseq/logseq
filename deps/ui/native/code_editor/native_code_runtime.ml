@@ -517,15 +517,13 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
           outcome.prevent_default
         | Input.Other (47 | 48 as scancode)
           when primary_shortcut mods && not (mods.alt || mods.shift || read_only) ->
-            let command = if scancode = 47 then Commands.Command_state.indent_less
-              else Commands.Command_state.indent_more in
-            edit (Commands.Command_view.of_state command)
+            edit (Code_mirror_indent.indent (if scancode = 47 then `Less else `More))
         | Input.Other (47 | 48 as scancode) when mods.ctrl || mods.meta ->
           not repeat && fold_key_down mods ~unfold:(scancode = 48)
         | (Input.Arrow_left | Input.Arrow_right) when mods.ctrl || mods.meta || mods.alt ->
             move_across_display key mods
         | Input.Tab when not (read_only || mods.ctrl || mods.meta || mods.alt) ->
-            edit (Code_mirror_indent.tab ~smart:mods.shift)
+            edit (Code_mirror_indent.indent (if mods.shift then `Smart else `Tab))
         | Input.Return when not (read_only || mods.shift || mods.ctrl || mods.meta || mods.alt) ->
             edit (Code_mirror_indent.newline ~auto_close_brackets)
         | (Input.Backspace | Input.Delete) when not read_only ->

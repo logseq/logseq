@@ -663,8 +663,10 @@ let create_editor textarea spec =
         Editor.event_handlers [ dom_handler "focus"; dom_handler "blur" ];
         State.Facet.of_ Editor.keymap
           ([ Editor.key_binding ~key:(shortcut "Tab")
-               ~run:(Code_mirror_indent.tab ~smart:false)
-               ~shift:(Code_mirror_indent.tab ~smart:true) ();
+               ~run:(Code_mirror_indent.indent `Tab)
+               ~shift:(Code_mirror_indent.indent `Smart) ();
+             Editor.key_binding ~key:(shortcut "Mod-]") ~run:(Code_mirror_indent.indent `More) ();
+             Editor.key_binding ~key:(shortcut "Mod-[") ~run:(Code_mirror_indent.indent `Less) ();
              Editor.key_binding ~key:(shortcut "Enter")
                ~run:(fun view ->
                  Code_mirror_indent.newline ~auto_close_brackets:initial.options.auto_close_brackets view) ();

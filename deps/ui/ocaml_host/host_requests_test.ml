@@ -17482,10 +17482,6 @@ let () = with_test_entry (fun () ->
     key W.Input.Tab shift;
     expect node "A no-op Shift-Tab stays in the code block" reindented;
     check "A no-op Shift-Tab does not publish a new edit" (!published == events);
-    key (W.Input.Other 48) ctrl;
-    expect node "Ctrl-] indents the selection" "  function f() {\n    return 1;\n  }";
-    key (W.Input.Other 47) ctrl;
-    expect node "Ctrl-[ removes one indent unit" reindented;
     let replace_source text =
       key (W.Input.Other 4) ctrl;
       ignore (W.Ui.handle ui store rects (W.Input.Paste text))
@@ -17506,6 +17502,13 @@ let () = with_test_entry (fun () ->
     ignore (W.Ui.set_selection ui store node ~anchor:16 ~caret:16);
     key W.Input.Tab shift;
     expect node "Shift-Tab indents the blank line under the caret" "function f() {\n  \n}";
+    replace_source "function f() {\n\treturn 1;\n}";
+    key (W.Input.Other 4) ctrl;
+    key (W.Input.Other 48) ctrl;
+    expect node "Ctrl-] adds columns to a line with a leading tab"
+      "  function f() {\n      return 1;\n  }";
+    key (W.Input.Other 47) ctrl;
+    expect node "Ctrl-[ removes one indent unit" "function f() {\n    return 1;\n}";
     replace_source "function f() {\n\treturn 1;\n}";
     key (W.Input.Other 4) ctrl;
     key W.Input.Tab plain;
