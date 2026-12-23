@@ -247,22 +247,14 @@ let navigate_value ?on_escape owner id activate (event : Lui_elements.navigation
             ~up:(key = "ArrowUp" || key = "ArrowLeft") ~caret:0 (`Control (owner, id)))
       | _ -> ()
 
-let value_cell ~shared_columns ctx row : t =
+let value_cell ~shared_columns ~panel_bullet ~align (ctx : V.ctx) row : t =
  Lui_elements.scoped (fun context ->
-  let ctx, row = value_binding ctx row in
   let hover = Signal.state context.ui_scheduler false in
   let focus = Signal.state context.ui_scheduler false in
   let active = Logseq_el.own context (Signal.map2 ( || ) (Signal.value hover) (Signal.value focus)) in
   let id = V.navigation_id ctx row in
   let navigate = navigate_value ctx.navigation_owner id (fun () -> ignore (Property_navigation.activate_property id)) in
-  let centered =
-    D.value_empty_p (D.row_value row)
-    || D.row_ident row = Some "logseq.property.class/extends"
-    || (match D.row_type row with
-        | "node" | "checkbox" -> true
-        | _ -> false)
-  in
-  Lui_elements.row ~gap:4 ~cross:(if centered then `center else `start)
+  Lui_elements.row ~gap:4 ~cross:align
     ~grow:(if shared_columns then 55. else 1.)
     ?width:(if shared_columns then Some 0 else None)
     ~main:`start ~min_width:0 ~min_height:28
@@ -271,7 +263,7 @@ let value_cell ~shared_columns ctx row : t =
     ~accessibility_identifier:id ~data_attrs:["tabindex","-1"; "data-property-nav",id]
     ~transition:Ui_components.block_transition
     ~padding_vertical:0
-    ((if show_panel_bullet row then
+    ((if panel_bullet then
         [ Lui_elements.row ~key:"vpb" ~cross:`center ~shrink:0.
             ~style_class:"property-panel-bullet"
             ~min_height:24 ~opacity:0.6
@@ -287,7 +279,7 @@ let value_cell ~shared_columns ctx row : t =
            custom CSS *)
         Properties_popup.with_value_hover ~property_type:(D.row_type row)
           (Lui_elements.row ~grow:1.0 ~min_width:0 ~min_height:20
-             ~cross:(if centered then `center else `start) ~corner_radius:4
+             ~cross:align ~corner_radius:4
              ~on_pointer_enter:(fun _ -> Runtime.signal_set hover true)
              ~on_pointer_leave:(fun _ -> Runtime.signal_set hover false)
              ~background:(reactive (fun focused ->
@@ -302,6 +294,11 @@ let value_cell ~shared_columns ctx row : t =
 let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ?(reorder_rows = []) ?drag_state
     ?(drag_list = "main") row : t =
   let shared_columns = Option.is_some key_width in
+  (* Editable text blocks provide a 28-point first line. Keep the key on
+     that line when wrapping or expanding children increases row height. *)
+  let value_ctx, value_row = value_binding ctx row in
+  let panel_bullet = show_panel_bullet value_row in
+  let align = if panel_bullet then `center else `start in
   let indicators =
     match drag_state, D.row_ident row with
     | Some state, Some ident ->
@@ -311,7 +308,7 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ?(reorder_rows
     | _ -> [] in
   (Ui_components.with_props
     [Ui_components.Prop.padding_right 12; Ui_components.Prop.position `relative]
-   (Lui_elements.row ~gap:V.panel_column_gap ~cross:`start ~grow:1.0 ~min_width:0 ~min_height:S.panel_row_height ~shrink:0.
+   (Lui_elements.row ~gap:V.panel_column_gap ~cross:align ~grow:1.0 ~min_width:0 ~min_height:S.panel_row_height ~shrink:0.
     ?key:(D.row_ident row)
     ~style_class:
       ("property-pair property-panel-row"
@@ -332,13 +329,13 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ?(reorder_rows
       column ~shrink:0. ~cross:`stretch ~gap:0 ~min_width:0
         ?grow:(if shared_columns then Some 45. else None)
         ?width:(if shared_columns then Some 0 else None)
-        ?max_width:(if shared_columns then None else Some 360)
+        ?max_width:(if shared_columns then None else Some 260)
         ?max_width_signal:key_width
         ~main:`center ~min_height:28
         ~foreground:"var(--ls-primary-text-color)"
         ~style_class:"property-key-panel"
         [ key_cell ctx ~owner_is_tag ~owner_title ~reorder_rows ?drag_state ~drag_list row ]
-    ; value_cell ~shared_columns ctx row
+    ; value_cell ~shared_columns ~panel_bullet ~align value_ctx value_row
     ] @ indicators)))
 
 (* Hidden and class-schema rows are independent sortable lists in master. They
@@ -362,7 +359,7 @@ let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ~d
 (* Hidden-row disclosure belongs to one mounted panel occurrence: a page
    in the main outliner and the same page in a sidebar toggle separately.
    It is independent from the global `p a` worker visibility command. *)
-let toggle_row (ctx : V.ctx) : t =
+let toggle_row ~key_width (ctx : V.ctx) : t =
   let visible = S.hidden_row_visible ctx.owner_key in
   let label =
     I18n.t
@@ -370,9 +367,9 @@ let toggle_row (ctx : V.ctx) : t =
        else "property/show-hidden-properties")
   in
   Ui_components.with_props [Ui_components.Prop.padding_right 12]
-  (row ~gap:0 ~padding_horizontal:0 ~min_width:0
+  (row ~gap:V.panel_column_gap ~padding_horizontal:0 ~min_width:0
     ~style_class:"property-pair property-panel-row hidden-properties-toggle-row"
-    [ column ~min_width:80 ~max_width:200 ~style_class:"property-key-panel"
+    [ column ~min_width:0 ~width:0 ~grow:45. ~max_width_signal:key_width ~style_class:"property-key-panel"
         ~main:`center ~min_height:28
         [ Ui_components.button ~variant:`ghost ~size:`sm ~text_alignment:`start
             ~icon:(`app (if visible then "chevron-up"
@@ -384,7 +381,7 @@ let toggle_row (ctx : V.ctx) : t =
             ~on_press:(fun _ -> S.toggle_hidden_row ctx.owner_key)
             []
         ]
-    ])
+    ; spacer ~width:0 ~grow:55. [] ])
 
 (* split rows into block-left chips, block-below pills and panel rows *)
 
@@ -438,7 +435,7 @@ let panel_aux_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle ~key
   let has_hidden = d.hidden <> [] in
   let _, revealed = visible_panel_rows
       ~show_hidden:(show_hidden && not owner_is_tag) active d in
-  (if not owner_is_tag && can_toggle && has_hidden then [ toggle_row ctx ] else [])
+  (if not owner_is_tag && can_toggle && has_hidden then [ toggle_row ~key_width ctx ] else [])
   @ [ reorderable_rows_view ctx ~owner_is_tag ~owner_title ~key_width ~drag_list:"hidden" revealed ]
 
 let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =

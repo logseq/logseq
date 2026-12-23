@@ -2308,6 +2308,15 @@ let property_panel_navigation ~registry ~profile =
     (List.length values = 3 && List.for_all (fun node ->
        List.mem_assoc "data-edit-scope" (attrs node)
        && not (List.mem_assoc "data-tooltip" (attrs node))) values);
+  let outline = List.hd (matching "property-block-container") in
+  let fold = List.hd (matching "block-control") in
+  let int node key = match Hashtbl.find node.M.props key with P.IntValue n -> n | _ -> assert false in
+  check "Text folds fit between columns and leave the bullet aligned with other panel values"
+    (let width = int fold "min-width" in
+     int outline "margin-left" + width = 0 && int (List.hd (matching "property-panel-row")) "gap" >= width);
+  let number = List.find (fun n -> button_label n = Some "0") (matching "pv-scalar") in
+  check "Panel numbers use full-size value typography"
+    (M.string_prop number "font-size" = Some "1rem" && M.string_prop number "line-height" = Some "1.5rem");
   check "Property children have the normal outline guide and draggable bullets"
     (List.length (matching "block-children-indent-guide") = 1
      && List.for_all (fun id ->

@@ -684,7 +684,7 @@ let closed_value_popup ~on_dismiss content =
 let value_attrs attrs = ("data-tooltip", "") :: attrs
 let edit_attrs attrs = ("data-table-edit", "true") :: value_attrs attrs
 
-let value_button ?data_attrs ?(placeholder = false) ?(table_view = false) ~text ~on_press () : t =
+let value_button ?data_attrs ?(placeholder = false) ?(table_view = false) ?(panel = false) ~text ~on_press () : t =
   (* an empty value yields text:"" — a button with neither text nor
      accessibility label is rejected by the store and kills the mount
      batch, so keep a label plus the cljs "Empty" placeholder *)
@@ -700,7 +700,8 @@ let value_button ?data_attrs ?(placeholder = false) ?(table_view = false) ~text 
     else Lui_elements.text ~value:text ~white_space:`pre_wrap []
   in
   Ui_components.with_props
-    [Ui_components.Prop.height_auto; Ui_components.Prop.font_weight 400]
+    ([Ui_components.Prop.height_auto; Ui_components.Prop.font_weight 400]
+     @ if panel then [Ui_components.Prop.font_size "1rem"; Ui_components.Prop.line_height "1.5rem"] else [])
     (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start ~label:text
        ~style_class:(if empty then "pv-scalar pdf-export-exclude" else "pv-scalar")
        ~main:`start ~min_height:0 ?min_width:(if table_view then Some 0 else None) ~padding:0
@@ -736,7 +737,7 @@ let empty_value_button ?data_attrs row ~on_press () : t =
        ~data_attrs:(edit_attrs (Option.value data_attrs ~default:[])) ~on_press [icon_el])
 
 (* text/number cell: ghost button <-> autofocused text_field *)
-let scalar_edit_cell ?bind_edit ?(register_control = true) ?(bottom_pill = false) ?(table_view = false) ctx row : t =
+let scalar_edit_cell ?bind_edit ?(panel = false) ?(register_control = true) ?(bottom_pill = false) ?(table_view = false) ctx row : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let ident = D.row_ident row |> Option.value ~default:"" in
@@ -790,7 +791,7 @@ let scalar_edit_cell ?bind_edit ?(register_control = true) ?(bottom_pill = false
   let display =
     let on_press _ = open_editor ~steal:true () in
     if initial = "" then empty_value_button row ~on_press ()
-    else value_button ~table_view ~text:initial ~on_press ()
+    else value_button ~panel ~table_view ~text:initial ~on_press ()
   in
   let display = if bottom_pill then
       Ui_components.with_props [Ui_components.Prop.height 20;
@@ -1960,7 +1961,7 @@ let positioned_icon_target row icons =
         ; P.foreground rest; P.hover_foreground hover ]
         @ if empty then [ P.opacity 0.5; P.hover_opacity 1. ] else []
 
-let closed_value_view ?(register_control = true) ?(icon_size = 18.) ~positioned ~table_view
+let closed_value_view ~panel ?(register_control = true) ?(icon_size = 18.) ~positioned ~table_view
     ~bottom_pill ctx row : t =
  Lui_elements.scoped (fun _ ->
   let value = D.row_value row in
@@ -2086,7 +2087,9 @@ let closed_value_view ?(register_control = true) ?(icon_size = 18.) ~positioned 
   (value_control ctx row ~enabled:register_control ~activate
   (column ~gap:0 ~grow:1.0
      [ Ui_components.with_props
-         ([ Ui_components.Prop.font_weight 400; Ui_components.Prop.line_height "20px" ]
+         ([ Ui_components.Prop.font_weight 400 ]
+          @ (if panel then [ Ui_components.Prop.font_size "1rem"; Ui_components.Prop.line_height "1.5rem" ]
+             else [ Ui_components.Prop.line_height "20px" ])
           @ interaction)
          (Ui_components.button ~text:"" ~variant:`ghost ~label
             ~accessibility_identifier:anchor_id
@@ -2512,7 +2515,7 @@ let node_view ~positioned ?(register_control = true) ?(surface = `Default) ?(bot
 
 (* ---------- dispatch ---------- *)
 
-let many_number_values_view ~register_control ctx row : t =
+let many_number_values_view ~panel ~register_control ctx row : t =
   let ident = Option.get (D.row_ident row) in
   let anchor_id = "property-number-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
   let activate () =
@@ -2569,7 +2572,7 @@ let many_number_values_view ~register_control ctx row : t =
   value_control ctx row ~enabled:register_control ~activate
     (Lui_elements.row ~grow:1. ~min_width:0 ~accessibility_identifier:anchor_id
       [if values = [] then empty_value_button row ~on_press:(fun _ -> activate ()) ()
-       else value_button ~text:(String.concat ", " values) ~on_press:(fun _ -> activate ()) ()])
+       else value_button ~panel ~text:(String.concat ", " values) ~on_press:(fun _ -> activate ()) ()])
 
 let read_only_in_table property =
   Ui_services.env_publishing () || W.get property "logseq.property/public?" = Some (W.Bool false)
@@ -2612,7 +2615,7 @@ let rec view ?bind_edit ?panel_active ?(register_control = true) ?(positioned = 
     let cell =
     if ident = "logseq.property/icon" then icon_view ~register_control ctx row'
   else if D.row_many row' && List.mem ty ["date"; "datetime"] then many_dates_view ~register_control ~hover ctx row'
-  else if D.row_closed_values row' <> [] then closed_value_view ~register_control
+  else if D.row_closed_values row' <> [] then closed_value_view ~panel:panel_indent ~register_control
     ~icon_size:positioned_icon_size ~positioned ~table_view ~bottom_pill ctx row'
   else if D.row_many row' && List.mem ty ["default";"url"] then
     if table_view then table_many_text_values_view ~compact ctx row
@@ -2628,8 +2631,8 @@ let rec view ?bind_edit ?panel_active ?(register_control = true) ?(positioned = 
     match ty with
     | "checkbox" -> checkbox_view ~table_view ~register_control ctx row'
     | "number" ->
-        if D.row_many row then many_number_values_view ~register_control ctx row'
-        else scalar_edit_cell ?bind_edit ~register_control ~bottom_pill ~table_view ctx row'
+        if D.row_many row then many_number_values_view ~panel:panel_indent ~register_control ctx row'
+        else scalar_edit_cell ?bind_edit ~panel:panel_indent ~register_control ~bottom_pill ~table_view ctx row'
     | "date" | "datetime" ->
         date_view ?panel_active ~register_control ~table_view ~bottom_pill ~bottom_expanded
           ~raw_value:(D.row_value row) ~hover ctx row'

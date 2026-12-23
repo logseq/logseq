@@ -86,7 +86,7 @@ val close_editor : (unit -> unit) ref
 type active_edit
 val active_editor : active_edit option ref
 val pending_edit : (string option * string * string * string) option ref
-val scalar_edit_cell : ?bind_edit:(Signal.scope -> (unit -> unit) -> unit) -> ?register_control:bool -> ?bottom_pill:bool -> ?table_view:bool -> ctx -> D.W.t -> Lui_elements.t
+val scalar_edit_cell : ?bind_edit:(Signal.scope -> (unit -> unit) -> unit) -> ?panel:bool -> ?register_control:bool -> ?bottom_pill:bool -> ?table_view:bool -> ctx -> D.W.t -> Lui_elements.t
 val set_picker_value : ctx -> ident:string -> value:W.t -> unit
 val parse_ms : string -> Dates.t option
 val commit_or_cancel : ctx -> D.W.t -> string -> bool
