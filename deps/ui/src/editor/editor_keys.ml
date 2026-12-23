@@ -2483,7 +2483,7 @@ let last_block_click_seen = ref false
 let last_block_race_closed = ref false
 
 let () =
-  S.on_edit_exit (fun uuid ->
+  S.on_edit_exit (fun ~scope:_ uuid ->
       let (u, _, stale) = !last_block_mousedown in
       if u = uuid || (u = "*" && uuid <> stale) then
         last_block_race_closed := true)
