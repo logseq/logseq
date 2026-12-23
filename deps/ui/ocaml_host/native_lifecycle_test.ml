@@ -304,6 +304,23 @@ let () =
   print_endline "native mailbox blocking wake: OK"
 
 let () =
+  let timers = Ui_dom_native.timers in
+  let ticks = ref 0 and interval = ref 0 in
+  interval := timers.interval (fun () ->
+    incr ticks;
+    (* Stop a runaway drain so the regression fails instead of hanging CI. *)
+    if !ticks = 100 then timers.clear_interval !interval) 0;
+  ignore (Native_embed.keyboard_event 0 {|{"key":"Escape"}|} "{}");
+  check "Recurring timer starved keyboard input" (!ticks > 0 && !ticks < 100);
+  let before = !ticks in
+  ignore (Native_embed.pump ());
+  check "Recurring timer starved the frame pump or lost its next tick"
+    (!ticks > before && !ticks < 100);
+  timers.clear_interval !interval;
+  ignore (Native_embed.pump ());
+  print_endline "native keyboard and pump during recurring timer: OK"
+
+let () =
   let failures = ref [] in
   let expect message condition = if not condition then failures := message :: !failures in
   Host.set_wakeup Native_embed.wakeup;
