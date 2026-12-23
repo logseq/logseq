@@ -99,6 +99,8 @@ type view = {
   tip : int;
   sidebar : bool;
 }
+type split_picker = { trigger : string; finish : unit -> bool }
+
 type t = {
   vs : view Signal.state;
   req : Ui_effect.request;
@@ -112,7 +114,7 @@ type t = {
   searching : (string * int) option ref;
   next_search : (unit -> unit) option ref;
   pending_enter : pending_enter option ref;
-  mutable split_picker : (unit -> bool) option;
+  mutable split_picker : split_picker option;
 }
 val initial_view : view
 val latest_vs : view Signal.signal option ref
@@ -196,5 +198,5 @@ val open_commands : t -> unit
 val dispatch_id : string -> unit
 val hl_group : t -> group_id option
 val open_latest : ?move:bool -> unit -> unit
-val pick_split : (unit -> bool) -> unit
+val pick_split : trigger:string -> (unit -> bool) -> unit
 val open_in_page : unit -> unit

@@ -2444,7 +2444,7 @@ let test_cmdk_block_reveal ~finish =
         let splits = ref 0 in
         let reveal () = C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block") in
         if origin_shape = `None then begin
-          let pick () = st.split_picker <- Some (fun () -> incr splits; true) in
+          let pick () = st.split_picker <- Some {trigger="#ws-1"; finish=(fun () -> incr splits; true)} in
           pick ();
           reveal ();
           ignore (C.clear_or_close st);

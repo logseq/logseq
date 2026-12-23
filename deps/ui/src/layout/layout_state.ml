@@ -295,25 +295,32 @@ let change_panes ?focus st change = before_navigation st (fun () ->
   restore_scrolls st;
   Option.iter focus_control focus)
 
-let can_split (w : L.workspace) =
-  match w.root with
-  | L.Leaf { payload = Page _ | Anchored_page _ | Home | Block _; _ } -> true
+let splittable (leaf : L.leaf) =
+  match leaf.payload with
+  | Page _ | Anchored_page _ | Home | Block _ -> true
   | _ -> false
+
+let can_split (w : L.workspace) =
+  Option.exists splittable (L.find_leaf w.focus w.root)
 
 let open_split st leaf_id dir payload =
   change_panes st (fun l -> L.split_leaf l leaf_id dir payload)
 
-let split_right st =
+let split_right ?leaf_id st =
   let w = L.active (Runtime.signal_get st.layout) in
-  match w.root with
-  | L.Leaf leaf when can_split w ->
+  let id = Option.value leaf_id ~default:w.focus in
+  match L.find_leaf id w.root with
+  | Some leaf when splittable leaf && can_split w ->
       let repo = st.repo in
-      Cmdk_state.pick_split (fun () ->
+      let trigger = match leaf_id with
+        | None -> "[data-workspace-id][aria-current=page]"
+        | Some id -> Printf.sprintf "#pane-%d-split" id in
+      Cmdk_state.pick_split ~trigger (fun () ->
         let current = L.active (Runtime.signal_get st.layout) in
-        match current.root with
-        | L.Leaf target when repo = st.repo && current.ws_id = w.ws_id &&
-            target.leaf_id = leaf.leaf_id && target.payload = leaf.payload ->
-            open_split st leaf.leaf_id L.H leaf.payload;
+        match L.find_leaf id current.root with
+        | Some target when repo = st.repo && current.ws_id = w.ws_id &&
+            current.focus = w.focus && can_split current && target.payload = leaf.payload ->
+            open_split st id L.H leaf.payload;
             true
         | _ -> false)
   | _ -> ()
@@ -362,9 +369,16 @@ let strip_has_panes st =
   let layout = Runtime.signal_get st.layout in
   layout.L.strip <> []
 
+let reveal_pane id =
+  Option.iter (fun (el : Ui_services.el) -> el.scroll_into_view_nearest ())
+    (Ui_services.dom_by_id (Printf.sprintf "leaf-%d" id))
+
 let focus st leaf_id =
-  if main_leaf_id (Runtime.signal_get st.layout) <> leaf_id then
-    change_panes st (fun l -> L.focus_leaf l leaf_id)
+  let layout = Runtime.signal_get st.layout in
+  if main_leaf_id layout <> leaf_id then begin
+    change_panes st (fun l -> L.focus_leaf l leaf_id);
+    if L.leaf_count layout > 2 then reveal_pane leaf_id
+  end
 
 let set_ratio st split_id ratio =
   Runtime.signal_set st.layout (L.set_ratio (Runtime.signal_get st.layout) split_id ratio);

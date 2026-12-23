@@ -62,6 +62,7 @@ val fresh : t -> id * t
 val empty : unit -> t
 val of_page : payload -> t
 val active : t -> workspace
+val find_leaf : id -> node -> leaf option
 val find_leaf_in : t -> id -> leaf option
 val leaves : node -> leaf list
 val all_leaves : t -> leaf list

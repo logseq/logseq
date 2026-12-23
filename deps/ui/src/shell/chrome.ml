@@ -526,14 +526,11 @@ let main_content (ms : Model.t Signal.signal) : t =
               ~accessibility_identifier:"main-content-container"
               ~orientation:`vertical ~grow:1.
               ~style_class:"scrollbar-spacing"
-              ~data_attrs:
-                [ ("style", "position:relative")
-                ; ("tabindex", "-1")
-                ; (* cljs margin-less was the :graph route only, which
-                     this app does not have *)
-                  ("data-is-margin-less-pages", "false") ]
-              ~data_attrs_signal:(Signal.map (fun all_pages ->
-                [ "data-all-pages", string_of_bool all_pages ]) all_pages)
+              ~data_attrs:(reactive (fun all_pages ->
+                [ "style", "position:relative"
+                ; "tabindex", "-1"
+                ; "data-is-margin-less-pages", "false"
+                ; "data-all-pages", string_of_bool all_pages ]) all_pages)
               [ (* cljs container.cljs: #main-content-container centers
                    the max-width column via flex justify-center — for
                    the grid-backed scroll kind the column's

@@ -198,6 +198,8 @@ type view =
                       show-more link *)
   }
 
+type split_picker = { trigger : string; finish : unit -> bool }
+
 type t =
   { vs : view Signal.state
   ; req : Ui_effect.request (* debounced result search *)
@@ -211,7 +213,7 @@ type t =
   ; searching : (string * int) option ref
   ; next_search : (unit -> unit) option ref
   ; pending_enter : pending_enter option ref
-  ; mutable split_picker : (unit -> bool) option
+  ; mutable split_picker : split_picker option
   }
 
 let initial_view =
@@ -1841,7 +1843,7 @@ let rec run_item ?(destination = `Current) st it =
   let repo = st.svs.Svs.repo () in
   (* Closing the picker clears its intent. Commit it only once the selected
      destination is known and the request is still current. *)
-  let split = if destination = `Current then st.split_picker else None in
+  let split = if destination = `Current then Option.map (fun p -> p.finish) st.split_picker else None in
   let navigate ?anchor repo uuid =
     if enter_destination split then goto_page ?anchor st repo uuid in
   (match v.move_mode, destination, it.act with
@@ -2246,10 +2248,10 @@ let open_latest ?(move = false) () =
       if (get st).open_ && not move then () else open_palette ~move st
   | None -> ()
 
-let pick_split finish =
+let pick_split ~trigger finish =
   match !latest_t with
   | Some st when not (get st).open_ ->
-      st.split_picker <- Some finish;
+      st.split_picker <- Some { trigger; finish };
       open_palette st
   | _ -> ()
 

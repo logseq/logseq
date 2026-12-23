@@ -795,7 +795,7 @@ let sidebar ~commit_query instance : t =
 
 let cancel_target st =
   match st.S.split_picker, (S.get st).S.restore_edit_at_open with
-  | Some _, _ -> `Workspace_tab
+  | Some picker, _ -> `Trigger picker.trigger
   | None, Some target -> `Editor target
   | None, None -> `Body
 
@@ -806,9 +806,9 @@ let restore_focus_after_close st target =
     ignore (Ui_services.timers_timeout (fun () ->
       if not (S.get st).S.open_ then
         match target with
-        | `Workspace_tab ->
+        | `Trigger selector ->
             Option.iter (fun (el : Ui_services.el) -> el.focus ())
-              (Ui_services.dom_query "[data-workspace-id][aria-current=page]")
+              (Ui_services.dom_query selector)
         | `Editor target -> st.S.svs.Svs.restore_editing target
         | `Body -> Ui_services.dom_focus_body ()) 0)) 0)
 

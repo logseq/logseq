@@ -281,26 +281,36 @@ let can_fwd st leaf_id =
 
 (* Split a leaf: the existing leaf keeps position, the new leaf carries
    [payload]. [dir] decides column forking (H = new column, V = stacked). *)
-let split_leaf ?initial_ratio st leaf_id dir payload =
-  let leaf_id2 = st.next_id in
-  let split_id = st.next_id + 1 in
-  let st = { st with next_id = st.next_id + 2 } in
-  let leaf2 = mk_leaf leaf_id2 payload in
-  let ratio = match initial_ratio with Some r -> r | None -> 0.5 in
-  let rec go node =
-    match node with
-    | Leaf l when l.leaf_id = leaf_id ->
-        Split { split_id; dir; ratio; a = Leaf l; b = Leaf leaf2 }
-    | Leaf _ as n -> n
-    | Split s -> Split { s with a = go s.a; b = go s.b }
-  in
-  map_active st (fun w -> { w with root = go w.root; focus = leaf_id2 })
-
 (* column count of a subtree inside a horizontal split chain *)
 let rec h_cols node =
   match node with
   | Split s when s.dir = H -> h_cols s.a + h_cols s.b
   | _ -> 1
+
+let balanced_split s a b =
+  let ca = h_cols a and cb = h_cols b in
+  Split { s with a; b; ratio = float ca /. float (ca + cb) }
+
+let insert_leaf st leaf_id dir ratio right =
+  let split_id, st = fresh st in
+  let rec insert = function
+    | Leaf l as a when l.leaf_id = leaf_id ->
+        Split { split_id; dir; ratio; a; b = Leaf right }
+    | Leaf _ as node -> node
+    | Split s as node ->
+        let a = insert s.a and b = insert s.b in
+        if a == s.a && b == s.b then node
+        else if s.dir = H && dir = H then balanced_split s a b
+        else Split { s with a; b }
+  in
+  map_active st (fun w -> { w with root = insert w.root; focus = right.leaf_id; zoomed = 0 })
+
+let split_leaf ?(initial_ratio = 0.5) st leaf_id dir payload =
+  match find_leaf leaf_id (active st).root with
+  | None -> st
+  | Some _ ->
+      let id, st = fresh st in
+      insert_leaf st leaf_id dir initial_ratio (mk_leaf id payload)
 
 (* Balanced ratio targets for every horizontal split on the path from
    the root to [leaf_id], outermost first: each split's ratio becomes
@@ -333,7 +343,11 @@ let rec remove_leaf leaf_id node =
       | `dead, `dead -> `dead
       | `dead, `node nb -> `node nb
       | `node na, `dead -> `node na
-      | `node na, `node nb -> `node (Split { s with a = na; b = nb }))
+      | `node a, `node b ->
+          if a == s.a && b == s.b then `node node
+          else if s.dir = H && h_cols a + h_cols b <> h_cols node then
+            `node (balanced_split s a b)
+          else `node (Split { s with a; b }))
 
 let close_leaf st leaf_id =
   map_active st (fun w ->
@@ -346,7 +360,12 @@ let close_leaf st leaf_id =
       | `node root ->
           let focus =
             if w.focus = leaf_id then
-              match leaves root with l :: _ -> l.leaf_id | [] -> w.focus
+              let rec neighbor previous = function
+                | [] -> w.focus
+                | l :: rest when l.leaf_id = leaf_id ->
+                    (match rest with next :: _ -> next.leaf_id | [] -> previous)
+                | l :: rest -> neighbor l.leaf_id rest in
+              neighbor w.focus (leaves w.root)
             else w.focus
           in
           let zoomed =
@@ -608,11 +627,9 @@ let join_workspace st ws_id =
     | None -> st
     | Some source -> (
         let target = active st in
-        match (target.root, source.root) with
-        | Leaf _, Leaf right when source.floating = [] ->
-            let split_id, st = fresh st in
-            let root = Split { split_id; dir = H; ratio = 0.5; a = target.root; b = source.root } in
-            let joined = map_active st (fun w -> { w with root; focus = right.leaf_id; zoomed = 0 }) in
+        match source.root, find_leaf target.focus target.root with
+        | Leaf right, Some _ when source.floating = [] ->
+            let joined = insert_leaf st target.focus H 0.5 right in
             close_workspace joined ws_id
         | _ -> st)
 

@@ -8067,7 +8067,8 @@ let run_views ~registry ~profile ~finish =
         if selector = "[data-workspace-id][aria-current=page]" then tab
         else previous_query selector);
       open_search pages;
-      search_st.split_picker <- Some (fun () -> failwith "Canceled split opened");
+      search_st.split_picker <- Some { trigger = "[data-workspace-id][aria-current=page]";
+                                       finish = (fun () -> failwith "Canceled split opened") };
       Cmdk_state.set search_st {(Cmdk_state.get search_st) with
         input="Task"; restore_edit_at_open=Some target};
       restored_edits := [];

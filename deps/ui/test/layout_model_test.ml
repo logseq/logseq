@@ -220,8 +220,24 @@ let () =
   check "joining cannot discard a floating pane"
     (join floating = L.switch_workspace floating active_ws);
   let split = L.split_leaf opened right_id L.H (pg "extra") in
-  check "join rejects splits on either side"
-    (join split = L.switch_workspace split active_ws && L.join_workspace split active_ws = split);
+  check "join rejects a split source"
+    (join split = L.switch_workspace split active_ws);
+  let triple = L.join_workspace split active_ws in
+  check "join inserts an existing tab to the right of the focused pane"
+    (L.all_leaves triple = L.all_leaves split @ [left] && focus_of triple = left_id);
+  let four = L.split_leaf triple right_id L.H (pg "middle") in
+  check "split inserts next to the chosen pane while keeping other histories"
+    (match L.all_leaves four with
+     | [a; b; c; d] -> a = right && b.payload = pg "middle" && focus_of four = b.leaf_id
+                        && c.payload = pg "extra" && d = left
+     | _ -> false);
+  let closed = L.close_leaf_real four (focus_of four) in
+  check "closing a middle pane focuses its right neighbor"
+    (L.all_leaves closed = L.all_leaves triple && focus_of closed = focus_of split);
+  check "closing the last pane focuses its left neighbor"
+    (focus_of (L.close_leaf_real triple left_id) = focus_of split);
+  check "a stale split target cannot steal focus"
+    (L.split_leaf four 999999 L.H (pg "missing") = four);
   let joined = join st in
   let pair = L.active joined in
   check "joining moves the complete right leaf into an even horizontal split"

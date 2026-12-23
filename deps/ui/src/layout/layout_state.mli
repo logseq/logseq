@@ -25,7 +25,8 @@ val go_back : t -> L.id -> unit
 val go_fwd : t -> L.id -> unit
 val main_leaf_id : L.t -> L.id
 val can_split : L.workspace -> bool
-val split_right : t -> unit
+val splittable : L.leaf -> bool
+val split_right : ?leaf_id:L.id -> t -> unit
 val join_workspace : t -> L.id -> unit
 val separate_workspace : t -> L.id -> unit
 val minimize_leaf : t -> L.id -> unit
@@ -36,6 +37,7 @@ val close_leaf : t -> L.id -> unit
 val open_in_strip : t -> L.payload -> unit
 val close_strip_leaf : t -> L.id -> unit
 val strip_has_panes : t -> bool
+val reveal_pane : L.id -> unit
 val focus : t -> L.id -> unit
 val set_ratio : t -> L.id -> Float.t -> unit
 val set_scroll : t -> L.id -> float -> unit

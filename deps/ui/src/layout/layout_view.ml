@@ -387,11 +387,11 @@ let strip_card st (leaf : L.leaf) ~viewport_h =
 
 (* ---------- split workspace ---------- *)
 
-let pane_header st ~active ~paired ~minimized ~compact (leaf : L.leaf) =
+let pane_header st ~active ~can_split ~paired ~minimized ~compact (leaf : L.leaf) =
   let id = leaf.leaf_id in
   let title = payload_title (Pane_items.find_item id) leaf.payload in
-  let control ?(disabled = false) key label name action =
-    Ui_components.icon_button ~key ~variant:`ghost ~size:`icon
+  let control ?(disabled = false) ?style_class key label name action =
+    Ui_components.icon_button ~key ?style_class ~variant:`ghost ~size:`icon
       ~accessibility_identifier:(Printf.sprintf "pane-%d-%s" id key)
       ~width:24 ~height:24 ~min_width:24 ~min_height:24 ~padding:4 ~corner_radius:6
       ~label ~tooltip:label ~icon:(`app name) ~disabled
@@ -426,6 +426,9 @@ let pane_header st ~active ~paired ~minimized ~compact (leaf : L.leaf) =
        else
          control "minimize" (t "ui/minimize-pane") "minus"
            (fun () -> Layout_state.minimize_leaf st id))
+    ; (if can_split && Layout_state.splittable leaf then
+         control ~style_class:"ls-split-picker-trigger" "split" (t "ui/split-right") "columns-2" (fun () -> Layout_state.split_right ~leaf_id:id st)
+       else Logseq_el.nothing)
     ; control "close" (t "ui/close-pane") "x" (fun () -> Layout_state.close_leaf st id)
     ]
 
@@ -438,15 +441,16 @@ let pane_view st ~main_content ~paired ~minimized ~compact (leaf : L.leaf) =
   let key = Printf.sprintf "leaf-%d" id in
   let layout = Signal.value st.Layout_state.layout in
   let active l = id = Layout_state.main_leaf_id l in
+  let can_split l = Layout_state.can_split (L.active l) in
   let header =
     let equal (a, gen) (b, gen') =
-      gen = gen' && active a = active b &&
+      gen = gen' && active a = active b && can_split a = can_split b &&
       match L.find_leaf_in a id, L.find_leaf_in b id with
       | Some a, Some b -> a.payload = b.payload && a.back == b.back && a.fwd == b.fwd
       | _ -> false in
     reactive ~equal (fun l _gen ->
       match L.find_leaf_in l id with
-      | Some leaf -> pane_header st ~active:(active l) ~paired ~minimized ~compact leaf
+      | Some leaf -> pane_header st ~active:(active l) ~can_split:(can_split l) ~paired ~minimized ~compact leaf
       | None -> Logseq_el.nothing)
       layout (Signal.value st.gen) in
   (* A focus change must keep the control under the pointer mounted until click.
@@ -476,37 +480,39 @@ let pane_view st ~main_content ~paired ~minimized ~compact (leaf : L.leaf) =
            ~on_focus_within:(fun focused -> if focused then Layout_state.focus st id)
            [content] ])
 
-let split_span width = float_of_int (max (2 * min_pane) (width - split_gap))
+let rec minimum_width = function
+  | L.Leaf _ -> min_pane
+  | L.Split { dir = L.H; a; b; _ } -> minimum_width a + split_gap + minimum_width b
+  | L.Split { dir = L.V; a; b; _ } -> max (minimum_width a) (minimum_width b)
 
-let constrain_ratio width ratio =
-  let limit = float_of_int min_pane /. split_span width in
-  Float.max limit (Float.min (1. -. limit) ratio)
+let split_span width = float_of_int (max (2 * min_pane) (width - split_gap))
 
 (* Native split handles are hit regions without keyboard focus. Keep a
    real control between the panes, sharing the web sizing constraints. *)
-let native_split st ~key ~split_id ~primary ~width ~sizing left right =
+let native_split st ~key ~split_id ~primary ~width ~sizing ~resize ~measure left right =
   let layout = Signal.value st.Layout_state.layout in
   let pane share child =
     Ui_parts.float_prop Lui_protocol.GrowValue
       ~value:(reactive (fun l w -> share (sizing l w)) layout width)
       (column ~width:0 ~min_height:0 [child]) in
   let current () = sizing (Signal.get layout) (Signal.get width) in
-  let resize ratio =
-    Layout_state.set_ratio st split_id (constrain_ratio (Signal.get width) ratio) in
   let navigate (event : navigation_key) =
     match event.key with
     | "ArrowLeft" -> resize (current () -. 0.05)
     | "ArrowRight" -> resize (current () +. 0.05)
     | "Home" -> resize 0.
     | "End" -> resize 1.
-    | "Enter" -> Layout_state.minimize_leaf st primary
+    | "Enter" -> Option.iter (Layout_state.minimize_leaf st) primary
     | _ -> () in
   let grab = ref None in
   let move (d : pointer_detail) =
     Option.iter (fun (x, ratio) ->
       resize (ratio +. (d.x -. x) /. split_span (Signal.get width))) !grab in
+  let identifier = match primary with
+    | Some _ -> "workspace-divider"
+    | None -> Printf.sprintf "workspace-divider-%d" split_id in
   let handle =
-    row ~key:"divider" ~accessibility_identifier:"workspace-divider"
+    row ~key:"divider" ~accessibility_identifier:identifier
       ~width:(2 * split_gap) ~shrink:0. ~margin_left:(-split_gap / 2) ~margin_right:(-split_gap / 2)
       ~data_attrs:["role", "separator"; "aria-orientation", "vertical"]
       ~pointer_capture:true ~on_navigation_key:navigate
@@ -519,37 +525,46 @@ let native_split st ~key ~split_id ~primary ~width ~sizing left right =
     |> Ui_components.with_props
       [ Ui_components.Prop.z_index 1
       ; Ui_components.Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))" ] in
-  row ~key ~grow:1. ~min_height:0 ~style_class:"ls-workspace-split"
+  row ~key ~grow:1. ~min_height:0 ~style_class:"ls-workspace-split" ~on_frame:measure
     [ pane Fun.id left; handle; pane (fun ratio -> 1. -. ratio) right ]
 
-let rec render_node st ~width ~paired ~pane node : t =
+let rec render_node st ~paired ~pane node : t =
   match node with
   | L.Leaf leaf -> pane leaf
   | L.Split s ->
-      let render = render_node st ~width ~paired:false ~pane in
+      let render = render_node st ~paired:false ~pane in
       match s.dir with
-      | L.H ->
+      | L.H -> Lui_elements.scoped (fun ctx ->
+          (* Each divider owns only its subtree's width. A resize of an
+             ancestor must leave room for all the columns on either side. *)
+          let left = minimum_width s.a and right = minimum_width s.b in
+          let measured = Signal.state ctx.Lui_ui.ui_scheduler 0 in
+          let width = Signal.value measured in
+          let measure (frame : frame) = Signal.set measured (int_of_float frame.width) in
+          let constrain w ratio =
+            if w = 0 then ratio else
+            let span = float (max (left + right) (w - split_gap)) in
+            Float.max (float left /. span) (Float.min (1. -. float right /. span) ratio) in
           let rec ratio = function
             | L.Leaf _ -> None
             | L.Split sp when sp.split_id = s.split_id -> Some sp.ratio
             | L.Split sp -> (match ratio sp.a with None -> ratio sp.b | r -> r) in
-          let sizing layout width =
-            let preferred = Option.value (ratio (L.active layout).root) ~default:s.ratio in
-            if width = 0 then preferred else constrain_ratio width preferred in
+          let sizing layout w =
+            constrain w (Option.value (ratio (L.active layout).root) ~default:s.ratio) in
+          let resize ratio = Layout_state.set_ratio st s.split_id (constrain (Signal.get width) ratio) in
           let key = Printf.sprintf "sp-%d" s.split_id in
-          (match s.a, s.b with
-           | L.Leaf a, L.Leaf _ when paired && Platform.desktop ->
-               native_split st ~key ~split_id:s.split_id ~primary:a.leaf_id ~width ~sizing
-                 (render s.a) (render s.b)
-           | _ ->
-               let fraction l w = Fraction (sizing l w) in
-               split ~key ~grow:1. ~min_height:0
-                 ~gap:split_gap ~resize_handle_width:12 ~resize_handle_offset:0.5
-                 ~label:(t "ui/resize-panes") ~style_class:"ls-workspace-split"
-                 ~sizing:(reactive fraction (Signal.value st.Layout_state.layout) width)
-                 ~on_appear:(fun () -> Layout_state.identify_divider st)
-                 ~on_resize:(fun ratio -> Layout_state.set_ratio st s.split_id ratio)
-                 (render s.a) (render s.b))
+          if Platform.desktop then
+            let primary = match s.a with L.Leaf a when paired -> Some a.leaf_id | _ -> None in
+            native_split st ~key ~split_id:s.split_id ~primary ~width ~sizing ~resize ~measure
+              (render s.a) (render s.b)
+          else
+            let fraction l w = Fraction (sizing l w) in
+            split ~key ~grow:1. ~min_width:(left + split_gap + right) ~min_height:0 ~on_frame:measure
+              ~gap:split_gap ~resize_handle_width:12 ~resize_handle_offset:0.5
+              ~label:(t "ui/resize-panes") ~style_class:"ls-workspace-split"
+              ~sizing:(reactive fraction (Signal.value st.Layout_state.layout) width)
+              ~on_appear:(fun () -> if paired then Layout_state.identify_divider st)
+              ~on_resize:resize (render s.a) (render s.b))
       | L.V ->
           column ~key:(Printf.sprintf "vsp-%d" s.split_id) ~grow:1. ~min_height:0
             [ column ~key:"va" ~grow:s.ratio ~min_height:0 [ render s.a ]
@@ -682,15 +697,22 @@ let open_workspace_menu st ws_id =
   let active = ws_id = layout.L.active_ws in
   let item key action = Views_popup.MItem (t key, action) in
   let actions = match List.find_opt (fun (w : L.workspace) -> w.ws_id = ws_id) layout.workspaces with
-    | Some w when is_split w ->
-        let separate = item "ui/separate-tabs" (fun () -> Layout_state.separate_workspace st ws_id) in
-        if active && L.leaf_count layout = 2 then
-          [item "ui/swap-panes" (fun () -> Layout_state.swap_panes st); separate]
-        else [separate]
-    | Some w when Layout_state.can_split w && Layout_state.can_split (L.active layout) ->
-        if active then [item "ui/split-right" (fun () -> Layout_state.split_right st)]
-        else [item "ui/open-as-split" (fun () -> Layout_state.join_workspace st ws_id)]
-    | _ -> [] in
+    | Some w ->
+        let split =
+          if active && Layout_state.can_split w then
+            [item "ui/split-right" (fun () -> Layout_state.split_right st)]
+          else if not active && not (is_split w) && w.floating = [] &&
+                  Layout_state.can_split w && Layout_state.can_split (L.active layout) then
+            [item "ui/open-as-split" (fun () -> Layout_state.join_workspace st ws_id)]
+          else [] in
+        let swap = if active && L.leaf_count layout = 2 then
+            [item "ui/swap-panes" (fun () -> Layout_state.swap_panes st)]
+          else [] in
+        let separate = if is_split w then
+            [item "ui/separate-tabs" (fun () -> Layout_state.separate_workspace st ws_id)]
+          else [] in
+        split @ swap @ separate
+    | None -> [] in
   match Ui_services.dom_by_id (Printf.sprintf "ws-%d" ws_id), actions with
   | Some anchor, _ :: _ -> Views_popup.show_menu ~anchor actions
   | _ -> ()
@@ -887,7 +909,7 @@ let main_tab_strip ms : t =
           let closable = List.length layout.L.workspaces > 1 in
           let active = L.active layout in
           let solitary_journals =
-            on_journals && not closable && Layout_state.can_split active in
+            on_journals && not closable && not (is_split active) && Layout_state.can_split active in
           let items =
             if solitary_journals then []
             else
@@ -958,7 +980,22 @@ let render ms ~main_content : t =
                         L.Leaf (Option.get (L.find_leaf_in layout (Layout_state.main_leaf_id layout)))
                       else ws.root in
                     let pane = pane_view st ~main_content ~paired ~minimized ~compact in
-                    render_node st ~width:(Signal.value width) ~paired ~pane root)
+                    let tree = render_node st ~paired ~pane root in
+                    if paired || minimized then tree else
+                      (* The viewport can shrink while the canvas stays at its minimum,
+                         and inserting a pane can grow only the canvas. Ignore scrolling. *)
+                      let reveal_on_resize () =
+                        let previous = ref 0. in
+                        fun (frame : frame) ->
+                          if frame.width <> !previous then begin
+                            previous := frame.width;
+                            Layout_state.reveal_pane (Layout_state.main_leaf_id (Runtime.signal_get st.layout))
+                          end in
+                      scroll ~key:"pane-scroll" ~orientation:`horizontal ~grow:1.
+                        ~on_frame:(reveal_on_resize ()) ~min_height:0 ~min_width:0
+                        ~accessibility_identifier:"workspace-panes"
+                        [column ~grow:1. ~min_height:0 ~min_width:(minimum_width root)
+                           ~on_frame:(reveal_on_resize ()) [tree]])
                   layout (Signal.value width) ]))
     layout
 

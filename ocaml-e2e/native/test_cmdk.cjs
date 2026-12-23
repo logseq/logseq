@@ -380,3 +380,41 @@ test('native-split-nested-widths', () => withHost(async fixture => {
   prepare(dir, true);
   return { LOGSEQ_WIDTH: '1600' };
 } }));
+
+test('native-split-repeat-right', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const visible = async () => (await send('tree', { visible: true })).nodes;
+  const click = identifier => send('click', { target: { identifier } });
+  const select = async (id, title) => {
+    await click(`pane-${id}-split`);
+    await send('wait', { cmdkQuery: '' });
+    await send('type', { text: title });
+    await send('wait', { cmdkQuery: title });
+    await send('key', { key: 'Return' });
+  };
+  const revealed = async (id, title) => {
+    const nodes = await visible();
+    const port = nodes.find(n => n.identifier === 'workspace-panes')?.rect;
+    const pane = nodes.find(n => n.identifier === `leaf-${id}`)?.rect;
+    return port && pane && paneTitle(nodes, id) === title &&
+      pane.width >= port.width / 3 && Math.abs(pane.x + pane.width - port.x - port.width) < 3;
+  };
+  await waitFor('restored journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await click('pane-3-split');
+  await send('wait', { cmdkQuery: '' });
+  await send('key', { key: 'Escape' });
+  await waitFor('cancel returns to the split button', 5000, async () =>
+    (await visible()).some(n => n.identifier === 'pane-3-split' && n.focused));
+  await select(3, 'Task');
+  await waitFor('third pane beside journal', 5000, () => revealed(5, 'Task'));
+  await select(5, 'Property');
+  await waitFor('fourth pane fully visible', 5000, () => revealed(7, 'Property'));
+  await fixture.restart();
+  await waitFor('restored rightmost pane', 15000, () => revealed(7, 'Property'));
+  await click('pane-7-close');
+  await waitFor('neighbor focused after close', 5000, async () =>
+    (await send('state')).page?.title === 'Task' && await revealed(5, 'Task'));
+}, { prepare: dir => {
+  prepare(dir);
+  return { LOGSEQ_WIDTH: '900' };
+} }));
