@@ -580,7 +580,11 @@ let test_indent_undo_survives_pending_replay () =
 let test_worker_ui_state_roundtrip () =
   with_worker_conns (fun () ->
       let ui_state_str =
-        "{:old-state {}, :new-state {:route-data {:to :page}}}"
+        Transit_codec.to_string
+          (Wire.Map
+             [ Wire.Keyword "old-state", Wire.Map []
+             ; Wire.Keyword "new-state"
+             , Wire.Map [ Wire.Keyword "route-data", Wire.Map [ Wire.Keyword "to", Wire.Keyword "page" ] ] ])
       in
       Undo_redo.record_ui_state test_repo (Wire.String ui_state_str);
       let undo_result = Undo_redo.undo test_repo in
@@ -596,6 +600,52 @@ let test_worker_ui_state_roundtrip () =
           check "ui-state-str"
             (wire_get "ui-state-str" kvs = Some (Wire.String ui_state_str));
           check "redo undo?" (wire_get "undo?" kvs = Some (Wire.Bool false))
+      | _ -> Alcotest.fail "redo result not a map")
+
+let navigation_ui_state source target =
+  let route_state name =
+    Wire.Map
+      [ Wire.Keyword "route-data"
+      , Wire.Map
+          [ Wire.Keyword "to", Wire.Keyword "page"
+          ; Wire.Keyword "path-params"
+          , Wire.Map [ Wire.Keyword "name", Wire.String name ]
+          ; Wire.Keyword "query-params", Wire.Nil ]
+      ; Wire.Keyword "ui/sidebar-open?", Wire.Bool false
+      ; Wire.Keyword "sidebar/blocks", Wire.Array []
+      ; Wire.Keyword "ui/sidebar-collapsed-blocks", Wire.Map [] ]
+  in
+  Wire.String
+    (Transit_codec.to_string
+       (Wire.Map
+          [ Wire.Keyword "old-state", route_state source
+          ; Wire.Keyword "new-state", route_state target
+          ; Wire.Keyword "workspace-id", Wire.Int 0 ]))
+
+let test_navigation_after_data_action_undoes_together () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, _, child_uuid = seed_page_parent_child () in
+      save_block_title conn child_uuid "moved value";
+      let navigation = navigation_ui_state "source-journal" "MoveTarget" in
+      Undo_redo.record_ui_state test_repo navigation;
+      check "route navigation attaches to the preceding data action"
+        (List.length (Undo_redo.entries Undo_redo.undo_ops test_repo) = 1);
+      let undo_result = Undo_redo.undo test_repo in
+      (match undo_result with
+       | Wire.Map kvs ->
+           check "one undo applies the data inverse"
+             (ent_title_of (Option.get (ent_at_uuid (db_of conn) child_uuid)) = Some "child");
+           check "the same undo carries the source route"
+             (wire_get "ui-state-str" kvs = Some navigation)
+       | _ -> Alcotest.fail "undo result not a map");
+      let redo_result = Undo_redo.redo test_repo in
+      match redo_result with
+      | Wire.Map kvs ->
+          check "one redo reapplies the data action"
+            (ent_title_of (Option.get (ent_at_uuid (db_of conn) child_uuid)) = Some "moved value");
+          check "the same redo carries the target route"
+            (wire_get "ui-state-str" kvs = Some navigation)
       | _ -> Alcotest.fail "redo result not a map")
 
 let test_undo_redo_selection_editor_info_roundtrip () =
@@ -3210,6 +3260,8 @@ let cases =
       test_indent_undo_survives_pending_replay
   ; Alcotest.test_case "worker-ui-state-roundtrip-test" `Quick
       test_worker_ui_state_roundtrip
+  ; Alcotest.test_case "navigation-after-data-action-undoes-together-test" `Quick
+      test_navigation_after_data_action_undoes_together
   ; Alcotest.test_case "undo-redo-selection-editor-info-roundtrip-test" `Quick
       test_undo_redo_selection_editor_info_roundtrip
   ; Alcotest.test_case "editor-cursor-pair-roundtrip" `Quick test_editor_cursor_pair_roundtrip

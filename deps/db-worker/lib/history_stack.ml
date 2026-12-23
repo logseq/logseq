@@ -9,6 +9,7 @@ type undo_op =
   { action : action
   ; before : Wire.t option
   ; after : Wire.t list
+  ; ui_state : Wire.t option
   }
 
 let max_stack_length = ref 250
@@ -46,8 +47,81 @@ let record_editor_info repo info =
   | op :: rest ->
       Hashtbl.replace undo_ops repo ({ op with after = op.after @ [info] } :: rest)
 
+let without_route state =
+  match state with
+  | Wire.Map fields ->
+      Wire.Map
+        (List.filter
+           (fun (key, _) -> not (Wire.key_matches "route-data" key))
+           fields)
+  | _ -> state
+
+let decode_ui_state state =
+  match state with
+  | Wire.String payload -> (
+      match (try Some (Transit_codec.of_string payload) with _ -> None) with
+      | Some (Wire.Map _ as decoded) -> Some decoded
+      | _ -> None)
+  | _ -> None
+
+(* Pure route changes are navigation context for the nearest user data
+   action, not independent data-history operations. Attach them to that
+   action so one undo keypress restores both the data and the route where
+   the user can observe the restoration. Sidebar-changing UI states stay
+   separate because they are user-visible UI operations in their own right. *)
+let route_only_state state =
+  match decode_ui_state state with
+  | Some states -> (
+      match Wire.get "old-state" states, Wire.get "new-state" states with
+      | Some old_state, Some new_state ->
+          without_route old_state = without_route new_state
+          && Wire.get "route-data" old_state <> Wire.get "route-data" new_state
+      | _ -> false)
+  | None -> false
+
+let merge_route_states previous next =
+  match decode_ui_state previous, decode_ui_state next with
+  | Some previous_states, Some next_states -> (
+      match
+        (Wire.get "old-state" previous_states, Wire.get "new-state" next_states)
+      with
+      | Some old_state, Some new_state ->
+          let workspace =
+            match Wire.get "workspace-id" next_states with
+            | Some _ as value -> value
+            | None -> Wire.get "workspace-id" previous_states
+          in
+          let fields =
+            [ Some (Wire.Keyword "old-state", old_state)
+            ; Some (Wire.Keyword "new-state", new_state)
+            ; Option.map (fun value -> Wire.Keyword "workspace-id", value) workspace
+            ]
+          in
+          Some
+            (Wire.String
+               (Transit_codec.to_string
+                  (Wire.Map (List.filter_map Fun.id fields))))
+      | _ -> None)
+  | _ -> None
+
 let record_ui_state repo state =
-  push undo_ops repo { action = Ui_state state; before = None; after = [] }
+  let attached = ref false in
+  if route_only_state state then (
+    match entries undo_ops repo with
+    | ({ action = Db_transact _; _ } as op) :: rest ->
+        let merged =
+          match op.ui_state with
+          | None -> Some state
+          | Some previous -> merge_route_states previous state
+        in
+        (match merged with
+         | Some ui_state ->
+             Hashtbl.replace undo_ops repo ({ op with ui_state = Some ui_state } :: rest);
+             attached := true
+         | None -> ())
+    | _ -> ());
+  if not !attached then
+    push undo_ops repo { action = Ui_state state; before = None; after = []; ui_state = None }
 
 (* Locality alone includes SDK calls, migrations and automatic jobs. *)
 let user_action (meta : tx_meta) =
@@ -75,7 +149,7 @@ let record_transaction repo tx_id (meta : tx_meta) =
       Option.map (fun v -> key, v) (List.assoc_opt key meta))
       ["db-sync/history-op"; "db-sync/unsupported-history?"] in
   Hashtbl.remove redo_ops repo;
-  push undo_ops repo { action = Db_transact { tx_id; policy }; before; after }
+  push undo_ops repo { action = Db_transact { tx_id; policy }; before; after; ui_state = None }
 
 let referenced_history_tx_ids repo =
   entries undo_ops repo @ entries redo_ops repo

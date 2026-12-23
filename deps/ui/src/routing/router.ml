@@ -1049,7 +1049,9 @@ let reload () =
       30
 
 let init () =
-  Runtime.hooks.nav_load_done <- (fun () -> loading_route := None);
+  Runtime.hooks.nav_load_done <- (fun () ->
+      loading_route := None;
+      Runtime.notify_nav_load_done ());
   (* the cheap side-fetches a delta-spliced refresh still needs — the
      linked-refs count plus the unlinked section's exists check *)
   Runtime.refresh_page_side :=

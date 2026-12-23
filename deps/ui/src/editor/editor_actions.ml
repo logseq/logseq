@@ -4111,6 +4111,8 @@ module History_ui = struct
         | _ -> None
 
   let restoring : string option ref = ref None
+  let navigation_started = ref false
+  let navigation_target = ref None
 
   let active_workspace () =
     Option.map (fun (st : Layout_state.t) ->
@@ -4154,12 +4156,16 @@ module History_ui = struct
         let states = Transit.of_string payload in
         let key = if Wire.get result "undo?" = Some (Wire.Bool true) then "old-state" else "new-state" in
         let state = Option.get (Wire.get states key) in
+        navigation_started := false;
+        navigation_target := None;
         (* Undo is graph-wide. A visit from another tab cannot replace
            this tab's route, even when the two tabs show the same page. *)
         (match href state with
          | Some target when Wire.map_get_int states "workspace-id" = active_workspace ()
                             && href (snapshot (Runtime.route ())) <> Some target ->
              restoring := Some target;
+             navigation_started := true;
+             navigation_target := Some target;
              Ui_services.nav_set_hash (Runtime.nav_hash target)
          | _ -> ());
         paused := true;
@@ -4196,8 +4202,20 @@ let history_scope scope uuid =
     if Option.is_some (S.find_in (S.page_blocks ()) uuid) then page_scope
     else scope
 
-let restore_history result =
-  if History_ui.restore result then !(History_ui.restore_task) else
+let wait_restored_navigation () =
+  if not !(History_ui.navigation_started) then Js.Promise.resolve ()
+  else
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        let unregister = ref (fun () -> ()) in
+        let remove =
+          Runtime.add_nav_load_done_listener (fun () ->
+              !unregister ();
+              let done_ = () in
+              resolve done_ [@u])
+        in
+        unregister := remove)
+
+let restore_editor_history result =
   let context = action_context () in
   let editing = S.editing () in
   let current () = context = action_context ()
@@ -4266,6 +4284,31 @@ let restore_history result =
                 Editor_sink.focus_input uuid
             | _ -> ());
            Js.Promise.resolve ())
+
+let restore_history result =
+  let has_editor_cursor = Option.is_some (Ops.history_cursor result) in
+  let ui_restored = History_ui.restore result in
+  if ui_restored && not has_editor_cursor then !(History_ui.restore_task) else
+  if ui_restored && !(History_ui.navigation_started) then begin
+    (* Route loading must not be tied to this structure operation: navigation
+       itself waits for pending editor input to finish. Complete undo now,
+       then restore the editor cursor once the restored route is mounted. *)
+    let restore_after_navigation =
+      let* () = wait_restored_navigation () in
+      let* () = !(History_ui.restore_task) in
+      let expected = !(History_ui.navigation_target) in
+      History_ui.navigation_target := None;
+      let current = History_ui.href (History_ui.snapshot (Runtime.route ())) in
+      if expected <> None && current = expected then restore_editor_history result
+      else Js.Promise.resolve () in
+    ignore (restore_after_navigation
+      |> Js.Promise.catch (fun error ->
+        Ui_services.log_error ("history cursor restoration failed", error);
+        Js.Promise.resolve ()));
+    !(History_ui.restore_task)
+  end else
+  let* () = if ui_restored then !(History_ui.restore_task) else Js.Promise.resolve () in
+  restore_editor_history result
 
 let () = S.restore_history := restore_history
 
