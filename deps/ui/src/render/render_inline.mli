@@ -110,7 +110,7 @@ val katex_el :
   ?source_formula:bool ->
   block:bool -> display:bool -> string -> Lui_elements.t
 val parse_timestamp : string -> int option
-val date_label : int -> int -> int -> string
+val date_label : ?title:string -> int -> int -> int -> string
 val cloze_reveal_all : bool ref
 type video_provider =
     Vp_youtube
