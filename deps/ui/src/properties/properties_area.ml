@@ -909,7 +909,7 @@ let task_time_button (data : S.area_data) =
   | Some (seconds, history) ->
       let label = I18n.t "block/status-history" in
       let visible model =
-        W.get model.Model.graph_config "ui/show-task-history?" <> Some (W.Bool false)
+        W.get model.Model.graph_config "ui/show-task-history?" = Some (W.Bool true)
       in
       [if_ ~test:(reactive visible (Runtime.model_signal ())) (scoped (fun ctx ->
          let opened = Signal.state ctx.ui_scheduler false in

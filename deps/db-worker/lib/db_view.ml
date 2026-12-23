@@ -2447,6 +2447,20 @@ let first_window_feature_row_data ?pin db (feat_type : string) (class_id : entit
              ( List.length tag_eids,
                take_sorted_eids db tag_eids sorting row_limit row_offset )
        | None -> None)
+  | "property-objects" ->
+      (match class_id with
+       | Some pid -> (
+           match Option.bind (Ldb.ent_of_id db pid) Ldb.ident_of with
+           | Some prop_ident ->
+               let prop_eids =
+                 Db_class.property_object_eids db prop_ident
+                 |> Db_class.filter_visible_property_object_ids db
+               in
+               Some
+                 ( List.length prop_eids,
+                   take_sorted_eids db prop_eids sorting row_limit row_offset )
+           | None -> None)
+       | None -> None)
   | _ -> None
 
 (* view/empty-attr-values? *)
@@ -2709,10 +2723,24 @@ let eid_clause_match db (eid : entity_id) (c : compiled_clause) (empty_id : enti
 (* view/title-matches-input? *)
 let title_matches_input db (eid : entity_id) (input : string) : bool =
   Unicode.trim input = ""
-  || (match indexed_attr_value db eid "block/title" with
-      | Some (String t) -> contains_substring (lowercase t) (lowercase input)
-      | Some v -> contains_substring (lowercase (js_str v)) (lowercase input)
-      | None -> false)
+  ||
+  let needle = lowercase input in
+  let match_rendered () =
+    match Ldb.ent_of_id db eid with
+    | Some e -> (
+        match Db_content.block_title e with
+        | Some rendered -> contains_substring (lowercase rendered) needle
+        | None -> false)
+    | None -> false
+  in
+  if Option.is_some (indexed_attr_value db eid "block/journal-day") then
+    match_rendered ()
+  else
+    match indexed_attr_value db eid "block/title" with
+    | Some (String t) when String.contains t '[' -> match_rendered ()
+    | Some (String t) -> contains_substring (lowercase t) needle
+    | Some v -> contains_substring (lowercase (js_str v)) needle
+    | None -> false
 
 (* A required time range can prune candidates before ancestor checks
    and property hydration. For broad ranges, stop at the candidate count
@@ -2786,6 +2814,14 @@ let get_feature_row_data ?pin db (feat_type : string) (class_id : entity_id opti
         | "all-pages" -> Some (narrow (get_all_page_ids db))
         | "class-objects" ->
             Option.map (Db_class.get_class_object_ids ~narrow db) class_id
+        | "property-objects" ->
+            Option.bind class_id (fun pid ->
+              Option.map
+                (fun prop_ident ->
+                  Db_class.property_object_eids db prop_ident
+                  |> narrow
+                  |> Db_class.filter_visible_property_object_ids db)
+                (Option.bind (Ldb.ent_of_id db pid) Ldb.ident_of))
         | _ -> None
       in
       (match eids_opt with
@@ -3365,7 +3401,7 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
     | None ->
     let fast_row_data =
       match feat_type with
-      | Some ("all-pages" | "class-objects") as ft
+      | Some ("all-pages" | "class-objects" | "property-objects") as ft
         when (not is_query) && group_by_ident = None ->
           let pin = match ft, row_limit, opt_v "pinned-row" with
             | Some "all-pages", Some _, Some (Wire.Array [Wire.Uuid uuid; Wire.Int index]) when index >= 0 ->

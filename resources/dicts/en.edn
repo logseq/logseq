@@ -1933,6 +1933,7 @@
  :settings.editor/show-brackets "Show brackets"
  :settings.editor/show-full-blocks "Show all lines of a block reference"
  :settings.editor/show-task-history "Show task history"
+ :settings.editor/show-task-history-desc "Enabling this may slow down page loading."
  :settings.editor/spell-checker "Spell checker"
  :settings.editor/wide-mode "Wide mode"
 

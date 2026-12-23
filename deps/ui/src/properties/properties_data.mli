@@ -74,6 +74,7 @@ val all_classes : unit -> Wire.t Js.Promise.t
 val uuid_ref : string -> W.t
 val entity : W.t -> Wire.t Js.Promise.t
 val entity_by_uuid : string -> Wire.t Js.Promise.t
+val show_task_history : unit -> bool
 val unpack_property_areas : W.t -> (string * W.t) list
 val render_data_batch :
   show_hidden_for:(String.t -> bool) ->

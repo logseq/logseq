@@ -991,6 +991,7 @@ let get_all_properties db (opts : Wire.t) : Wire.t =
         List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref property_tag) ())
         |> List.filter_map (fun (d : datom) -> Ldb.ent_of_id db d.e)
   in
+  let cache = Render_snapshot.new_batch_cache () in
   List.filter (fun (p : entity) -> not (Ldb.recycled p)) properties
   (* sort key computed once per property — the comparator would otherwise
      re-read idents/attrs per comparison (O(n log n) seeks) *)
@@ -1021,7 +1022,7 @@ let get_all_properties db (opts : Wire.t) : Wire.t =
          (not remove_ui_non_suitable)
          || not (ui_non_suitable_property block p ~class_schema))
   |> List.map (fun (p : entity) ->
-         let m = display_property_map db p in
+         let m = Render_snapshot.display_property_map_of ~cache db p in
          let raw_title =
            match Ldb.raw_title db p with
            | Some v -> Some (Ds_wire.transit_of_value v)
