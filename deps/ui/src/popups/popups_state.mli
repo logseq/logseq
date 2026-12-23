@@ -160,6 +160,7 @@ val close_ac_attached : string -> unit
 val close_cm : t -> unit
 val highlight_cm : t -> cm_highlight option -> unit
 val close_pv : t -> unit
+val suppress_preview_edit_exit : string -> unit
 val consume_preview_edit_exit : unit -> bool
 val fetch_preview : string -> string -> preview_content Js.Promise.t
 val ac_class_of_kind : ac_kind -> string
