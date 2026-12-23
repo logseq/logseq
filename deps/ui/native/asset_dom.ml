@@ -1473,15 +1473,18 @@ let with_asset_file uuid (b : Model.block) ~pending content =
             (Signal.value ready))
   | _ -> content
 
-let file_link ?white_space ~source ~label (block : Model.block) =
+let file_link ?(gallery = false) ~source ~label (block : Model.block) =
+  let white_space = if gallery then Some `nowrap else None in
   match block.block_asset_url with
   | Some url when url <> "" && not (http_media_url url) ->
       Lui_elements.text ~value:label ?white_space []
   | _ ->
+      let foreground = "var(--lx-accent-11, var(--ls-link-text-color))" in
+      let on_press () = Platform.open_url source in
       Ui_components.with_props Render_inline.reference_hover @@
-      Lui_elements.text ~value:label ?white_space
-        ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
-        ~on_press:(fun () -> Platform.open_url source) []
+      if gallery then Lui_elements.text ~value:label ?white_space ~foreground ~on_press []
+      else Lui_elements.link ~url:source ~style_class:"asset-container"
+          ~text:label ~foreground ~on_press []
 
 let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : Lui_elements.t =
   let block = Decode.block_of_wire value in
@@ -1531,7 +1534,7 @@ let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : Lui_elemen
                 [])
           else with_asset_file uuid block
             ~pending:(fun _ _ -> truncate (Lui_elements.text ~value:label ~white_space:`nowrap []))
-            (truncate (file_link ~white_space:`nowrap ~source ~label block))
+            (truncate (file_link ~gallery:true ~source ~label block))
       in
       if is_image ext then content
       else Lui_elements.column ~width ~height ~main:`end_ ~cross:`center [ content ]
@@ -1543,15 +1546,16 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let is_pdf = ext = "pdf" in
+  let file_title = not (is_pdf || is_media ext) in
   let filename_attr = "data-pdf-asset-filename" in
   let open_pdf mod_click = open_pdf_asset ~uuid ~ext ~b mod_click in
   (* TODO(component): the logseq-div extension element + its
      click event carry the native asset-resolution contract — the
      attrs could ride ~data_attrs but the extension tag itself has no
      kind equivalent *)
-  Lui_elements.mount context ?parent (Logseq_el.el ~tag:"div"
-    ~style_class:
-      "asset-container"
+  (* Title flow hit-tests wrapped links one line at a time. *)
+  Lui_elements.mount context ?parent (Logseq_el.el ~tag:(if file_title then "span" else "div")
+    ~style_class:(if file_title then "block-title-wrap" else "asset-container")
     ~attrs:
       ([ ("data-asset-uuid", uuid); ("data-asset-type", ext) ]
        @ if is_pdf then [ ("data-keep-selection", "true") ] else [])
