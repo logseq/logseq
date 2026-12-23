@@ -966,12 +966,30 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
           if source_repo = repo () && route = parse_hash () then resolve ?boot_config ?sidebar_page ~record_history ();
           Js.Promise.resolve ()))
     else begin
-      Editor_actions.flush_edit ();
-      if record_history && not (Option.exists (fun st -> Layout_state.shows st route)
-                                    !Layout_state.st_ref) then
-        Editor_actions.History_ui.record_navigation ~before:displayed ~after:route;
-      if Dialogs_state.ready () then Dialogs_state.close_all ();
-      ignore (navigate ?boot_config ?sidebar_page route)
+      let proceed () =
+        Editor_actions.flush_edit ();
+        if record_history && not (Option.exists (fun st -> Layout_state.shows st route)
+                                      !Layout_state.st_ref) then
+          Editor_actions.History_ui.record_navigation ~before:displayed ~after:route;
+        if Dialogs_state.ready () then Dialogs_state.close_all ();
+        ignore (navigate ?boot_config ?sidebar_page route)
+      in
+      match displayed, boot_config with
+      | Model.File path, None when path = Sdk_config.config_path ->
+          (* Leaving the route disposes the draft just like closing the window. *)
+          let current () =
+            source_repo = repo () && displayed = Runtime.route () && route = parse_hash ()
+          in
+          ignore (!(Editor_state.commit_route_draft) ()
+            |> Js.Promise.then_ (fun () ->
+              if current () && !pending_navigation = None then proceed ();
+              Js.Promise.resolve ())
+            |> Js.Promise.catch (fun _ ->
+              if current () then
+                Ui_services.nav_replace_hash
+                  (Runtime.nav_hash ("#/file/" ^ Ui_services.uri_encode_component path));
+              Js.Promise.resolve ()))
+      | _ -> proceed ()
     end
   end
 

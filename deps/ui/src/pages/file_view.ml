@@ -159,7 +159,7 @@ let controller ~repo ~path (ms : Model.t Signal.signal) : t =
   let commit_current () =
     commit_content (Runtime.signal_get draft_st)
   in
-  if Lui_ui.host ctx = Lui_protocol.GenericHost then
+  if is_config || Lui_ui.host ctx = Lui_protocol.GenericHost then
     Editor_state.on_window_close ~scope (fun () ->
       commit_current ();
       let serial = !save_serial in
