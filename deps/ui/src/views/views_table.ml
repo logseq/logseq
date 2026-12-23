@@ -110,9 +110,17 @@ let column_size (c : V.column) =
   | "add-property" -> 160
   | _ -> 180
 
+let sized_width (s : V.vstate) (c : V.column) =
+  match s.table_resize with
+  | Some r when r.resize_view = s.view_uuid && r.resize_preview <> r.resize_width ->
+      if r.resize_column = c.c_id then Some r.resize_preview
+      else if V.Smap.mem c.c_id r.resize_prefix then V.Smap.find_opt c.c_id r.resize_prefix
+      else V.Smap.find_opt c.c_id s.sized
+  | _ -> V.Smap.find_opt c.c_id s.sized
+
 let column_width (s : V.vstate) (c : V.column) =
   if c.V.c_id = "id" then 48
-  else Option.value (V.Smap.find_opt c.V.c_id s.V.sized) ~default:(column_size c)
+  else Option.value (sized_width s c) ~default:(column_size c)
 
 let bind_width ~width_signal elem =
   Ui_parts.int_prop L.WidthValue ~value_signal:width_signal
@@ -136,7 +144,7 @@ let flex_column inst c =
    columns keep their pixel width and grow weight zero. *)
 let column_layout_width (inst : V.inst) (s : V.vstate) (c : V.column) =
   if flex_column inst c then
-    match V.Smap.find_opt c.V.c_id s.V.sized with
+    match sized_width s c with
     | Some width -> width
     | None -> 0
   else column_width s c
@@ -157,7 +165,7 @@ let node_column_min_width (c : V.column) =
 
 let column_layout_min_width (inst : V.inst) (s : V.vstate) (c : V.column) =
   if flex_column inst c then
-    match V.Smap.find_opt c.V.c_id s.V.sized with
+    match sized_width s c with
     | Some width -> width
     | None -> node_column_min_width c
   else column_layout_width inst s c
@@ -171,7 +179,7 @@ let bind_column_layout inst c ~width_signal elem =
   if flex_column inst c then
     Ui_parts.float_prop L.GrowValue
       ~value:(reactive (fun width ->
-        if inst.V.kind = V.KAllPages && width <> 0 then 0.
+        if width <> 0 then 0.
         else float_of_int (node_column_weight inst c)) width_signal)
       elem
   else elem
@@ -1191,15 +1199,7 @@ let fitted_column_width ~apple (s : V.vstate) (c : V.column) =
       Some (max 40 (min 500 (content + 17)))
   | _ -> None
 
-let resize_handle ?group_key inst (c : V.column) : t =
- (* Read geometry once at pointer-down. An unsized column has a grow
-    weight, so its configured width is not the visible drag origin. *)
- let start_width s =
-   if inst.V.kind = V.KAllPages && flex_column inst c && not (V.Smap.mem c.V.c_id s.V.sized) then
-     Option.bind (Ui_services.dom_by_id (header_cell_id ?group_key inst c)) (fun header ->
-       let _, _, width, _ = header.Ui_services.rect () in
-       if width > 0. then Some (int_of_float (Float.round width)) else None)
-   else Some (column_width s c) in
+let resize_handle ~start_resize inst (c : V.column) : t =
  Lui_elements.custom (fun context parent ->
   let mounted_node = ref None in
   (* Box pointer events do not include the platform click count. *)
@@ -1231,6 +1231,7 @@ let resize_handle ?group_key inst (c : V.column) : t =
                    Option.map (fun width -> {resize with resize_preview = width})
                      (fitted_column_width ~apple s c)
                | _ -> last_click := Some (s.view_uuid, now); None)
+          | _ when resize.resize_preview = resize.resize_width -> None
           | _ -> Some resize in
         (match result with
          | None -> V.set inst (V.finish_table_resize s ~owner ~commit:false)
@@ -1239,24 +1240,12 @@ let resize_handle ?group_key inst (c : V.column) : t =
              V.persist_sized inst)
     | _ -> ()
   in
-  let inset_right =
-    D.own context
-      (Signal.map
-         (fun s ->
-            match s.V.table_resize with
-            | Some resize when resize.V.resize_view = s.V.view_uuid
-                && resize.V.resize_column = c.V.c_id ->
-                -1. -. float_of_int (resize.V.resize_preview - resize.V.resize_width)
-            | _ -> -1.)
-         (sig_of inst))
-  in
   let node =
-    Lui_elements.mount context ?parent (Ui_components.with_signal_props
-      [Ui_components.Prop.s_inset_right inset_right]
+    Lui_elements.mount context ?parent
       (Ui_components.with_props
       [Ui_components.Prop.position `absolute
       ;Ui_components.Prop.inset_top 0.
-      ;Ui_components.Prop.cursor `pointer
+      ;Ui_components.Prop.inset_right (-1.)
       ;Ui_components.Prop.hover_opacity 0.7
       ;Ui_components.Prop.pressed_opacity 1.]
       (box ~style_class:"ls-table-resize-handle" ~width:4 ~height:32
@@ -1267,10 +1256,8 @@ let resize_handle ?group_key inst (c : V.column) : t =
         ~on_pointer_down:(fun detail ->
           if detail.L.button = 0 then
               let owner = Option.get !mounted_node in
-              Option.iter (fun width ->
-                dragged := false;
-                V.update inst (fun s -> V.start_table_resize s ~owner
-                  ~column:c.V.c_id ~x:detail.L.x ~width)) (start_width (V.get inst)))
+              dragged := false;
+              V.update inst (start_resize c ~owner ~x:detail.L.x))
         ~on_pointer_move:(fun detail ->
               let owner = Option.get !mounted_node in
               move owner detail.L.x)
@@ -1278,7 +1265,7 @@ let resize_handle ?group_key inst (c : V.column) : t =
               let owner = Option.get !mounted_node in
               move owner detail.L.x;
               finish owner true)
-        ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) [])))
+        ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) []))
   in
   mounted_node := Some node;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
@@ -1290,7 +1277,7 @@ let resize_handle ?group_key inst (c : V.column) : t =
     | _ -> ());
   node)
 
-let header_cell ?(preview = false) ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) : t =
+let header_cell ~start_resize ?(preview = false) ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) : t =
   (if Ui_services.env_publishing () then
     box [ text ~value:c.V.c_name [] ]
    else
@@ -1343,7 +1330,7 @@ let header_cell ?(preview = false) ?rows ?start_drag ?drag_pointer ?group_key in
                 ~foreground:fg
                 ?on_pointer_down:start_drag
                 [ header_controls inst c ~dragged ~menu
-                ; resize_handle ?group_key inst c ])
+                ; resize_handle ~start_resize inst c ])
       in
       cell)
 
@@ -2198,18 +2185,43 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
       end
     end
   in
+  let measured = Hashtbl.create (List.length cols) in
+  let start_resize c ~owner ~x (s : V.vstate) =
+    let group = if is_pinned s c then pinned else free in
+    let flexible col = flex_column inst col && not (V.Smap.mem col.V.c_id s.sized) in
+    let width col =
+      if flexible col then Hashtbl.find_opt measured col.V.c_id
+      else Some (column_width s col) in
+    (* Flexible columns before the handle would otherwise absorb part of the drag. *)
+    let rec collect prefix = function
+      | [] -> s
+      | col :: rest ->
+          match width col with
+          | None -> s
+          | Some width when col.c_id = c.V.c_id ->
+              V.start_table_resize s ~owner ~column:c.c_id ~x ~width ~prefix
+          | Some width ->
+              collect (if flexible col then V.Smap.add col.c_id width prefix else prefix) rest
+    in
+    collect V.Smap.empty group
+  in
   let group_cells group =
     let motion = Signal.state ctx.ui_scheduler None in
     let placement = Signal.value motion in
     List.mapi (fun index c ->
-      let cell = header_cell ~preview ?rows ?group_key inst c
+      let cell = header_cell ~start_resize ~preview ?rows ?group_key inst c
         ~start_drag:(start_column_drag motion group index c) ~drag_pointer in
       let lifted = function
         | Some p -> p.Tab_reorder.from_index = index
         | None -> false in
+      let on_frame =
+        if not (flex_column inst c) then None else
+        Some (fun (frame : Lui_event_payloads.frame) ->
+          if frame.width > 0. then
+            Hashtbl.replace measured c.V.c_id (int_of_float (Float.round frame.width))) in
       let wrapper =
         Ui_components.with_props [ Ui_components.Prop.position `relative ]
-          (box ~background:(reactive (fun p ->
+          (box ?on_frame ~background:(reactive (fun p ->
              if lifted p then "var(--lx-gray-03)" else "transparent") placement) [cell])
       in
       let wrapper = Ui_parts.string_prop L.Shadow ~value:(reactive (fun p ->
@@ -2220,7 +2232,7 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
   in
   let selection_cell c =
     with_header_column_width inst c
-      (box ~accessibility_identifier:"Select" [header_cell ~preview ?rows ?group_key inst c]) in
+      (box ~accessibility_identifier:"Select" [header_cell ~start_resize ~preview ?rows ?group_key inst c]) in
   let sticky_group ~left ~layer cells =
     Ui_components.with_props
       [ Ui_components.Prop.position `sticky

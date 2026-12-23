@@ -27,6 +27,7 @@ type table_resize =
   ; resize_column : string
   ; resize_x : float
   ; resize_width : int
+  ; resize_prefix : int Smap.t
   ; resize_preview : int
   }
 
@@ -413,12 +414,12 @@ let table_select_row (s : vstate) ~rows ~uuid ~checked ~shift =
         else if s.table_anchor = Some uuid then None else s.table_anchor
     }
 
-let start_table_resize (s : vstate) ~owner ~column ~x ~width =
+let start_table_resize (s : vstate) ~owner ~column ~x ~width ~prefix =
   if s.view_uuid = "" || not (Float.is_finite x) then s
   else
     { s with table_resize = Some
         { resize_owner = owner; resize_view = s.view_uuid; resize_column = column
-        ; resize_x = x; resize_width = width; resize_preview = width } }
+        ; resize_x = x; resize_width = width; resize_prefix = prefix; resize_preview = width } }
 
 let move_table_resize (s : vstate) ~owner ~x =
   match s.table_resize with
@@ -430,7 +431,8 @@ let move_table_resize (s : vstate) ~owner ~x =
         (* A flexible column can already be wider than the manual sizing limit. *)
         let upper = float_of_int (max 500 resize.resize_width) in
         let preview = int_of_float (Float.round (Float.max 40. (Float.min upper width))) in
-        { s with table_resize = Some { resize with resize_preview = preview } }
+        if preview = resize.resize_preview then s
+        else { s with table_resize = Some { resize with resize_preview = preview } }
   | _ -> s
 
 let finish_table_resize (s : vstate) ~owner ~commit =
@@ -439,7 +441,8 @@ let finish_table_resize (s : vstate) ~owner ~commit =
       { s with table_resize = None
       ; sized =
           if commit && resize.resize_view = s.view_uuid then
-            Smap.add resize.resize_column resize.resize_preview s.sized
+            let sizes = Smap.fold Smap.add resize.resize_prefix s.sized in
+            Smap.add resize.resize_column resize.resize_preview sizes
           else s.sized
       }
   | _ -> s

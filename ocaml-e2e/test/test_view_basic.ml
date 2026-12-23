@@ -88,6 +88,30 @@ let () =
     Fixtures.validate_graph env)
 
 let () =
+  Fest.Promise.test "table-resize-keeps-the-left-edge-of-a-flexible-property" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = seed_table_view env "table-resize-property" in
+    let header = has_text env "Status" ".ls-table-header-cell" in
+    let bounds loc =
+      let* rect = Playwright.bounding_box loc in
+      let box = Option.get (Js.Nullable.toOption rect) in
+      Js.Promise.resolve (Playwright.box_x box, Playwright.box_width box) in
+    let* left, width = bounds header in
+    let* x, y = Pw.bounding_xy_l (Pw.sub header ".ls-table-resize-handle") in
+    let mouse = Playwright.page_mouse (Pw.page env) in
+    let* () = Playwright.mouse_move mouse (x +. 1.) (y +. 14.) in
+    let* () = Playwright.mouse_down mouse in
+    let* () = Playwright.mouse_move mouse (x +. 41.) (y +. 14.) in
+    let* current, preview = bounds header in
+    Fest.equal preview (Float.round width +. 40.) Fest.expect;
+    Fest.equal (abs_float (current -. left) <= 1.) true Fest.expect;
+    let* () = Playwright.mouse_up mouse in
+    let* _, saved = bounds header in
+    Fest.equal saved preview Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
   Fest.Promise.test "table-header-drag-reaches-clipped-pinned-columns" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
@@ -903,18 +927,39 @@ let () =
           let* _ = E2e_assert.is_visible_l column in
           let* rect = Playwright.bounding_box column in
           Js.Promise.resolve (Playwright.box_width (Option.get (Js.Nullable.toOption rect))) in
-        let drag delta =
+        let drag ?(cancel = false) delta =
           let* before = measure () in
+          let* left, _ = Pw.bounding_xy_l column in
           let* x, y = Pw.bounding_xy_l (Pw.sub column ".ls-table-resize-handle") in
           let mouse = Playwright.page_mouse page in
           let* () = Playwright.mouse_move mouse (x +. 1.5) (y +. 16.) in
           let* () = Playwright.mouse_down mouse in
           let* () = Playwright.mouse_move_opts mouse (x +. 1.5 +. delta) (y +. 16.)
             [%mel.obj { steps = 6 }] in
+          let* preview = measure () in
+          Fest.equal preview (Float.round before +. delta) Fest.expect;
+          let* current, _ = Pw.bounding_xy_l column in
+          Fest.equal (abs_float (current -. left) <= 1.) true Fest.expect;
+          let* (aligned : bool) = Pw.eval_js env
+            {|(() => {
+              const table = document.querySelector('.ls-all-pages .ls-table-rows');
+              const headers = [...table.querySelectorAll('.ls-table-header-cell')];
+              const i = headers.findIndex(h => h.innerText === 'Backlinks');
+              const header = headers[i].getBoundingClientRect();
+              const body = table.querySelector('.ls-table-row').querySelectorAll('.ls-table-cell')[i].getBoundingClientRect();
+              return body.left === header.left && body.width === header.width;
+            })()|} in
+          Fest.equal aligned true Fest.expect;
+          let* () =
+            if cancel then Pw.eval_js env
+              {|document.querySelector('.ls-all-pages .ls-table-resize-handle:active')
+                  .dispatchEvent(new PointerEvent('pointercancel', {bubbles:true, pointerId:1}))|}
+            else Js.Promise.resolve () in
           let* () = Playwright.mouse_up mouse in
           let* after = measure () in
-          Fest.equal after (Float.round before +. delta) Fest.expect;
+          Fest.equal after (if cancel then before else preview) Fest.expect;
           Js.Promise.resolve after in
+        let* _ = drag ~cancel:true 70. in
         let* saved = drag 10. in
         let* () = Pw.refresh env in
         let* restored = measure () in
