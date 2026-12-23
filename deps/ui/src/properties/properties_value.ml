@@ -1387,7 +1387,7 @@ let repeat_column ctx ~ident ~is_datetime ~rep : t =
     (Signal.value rep)
 
 (* Property entry points share the same calendar, time input and commit rules. *)
-let date_picker_content ctx ~ident ~is_datetime ~value ~on_value ~on_clear ~on_dismiss : t =
+let date_picker_content ctx ~ident ~is_datetime ~value ~on_value ~on_clear ~register_flush ~on_dismiss : t =
  Lui_elements.scoped (fun context ->
   let alive = ref true in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive:=false);
@@ -1413,7 +1413,7 @@ let date_picker_content ctx ~ident ~is_datetime ~value ~on_value ~on_clear ~on_d
   (row ~key:"property-date-content" ~width:564 ~gap:8 ~cross:`start
      ~style_class:"ls-property-date-picker"
      [ Ui_components.calendar ~week_starts_on:(Sdk_config.calendar_week_starts_on ()) ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label ~initial ~datetime:is_datetime ~initial_focus_day:true
-         ~translate:I18n.t ~on_pick:pick
+         ~register_flush ~translate:I18n.t ~on_pick:pick
          ?on_clear:(if D.value_empty_p value then None else Some on_clear) ();
        repeat_column ctx ~ident ~is_datetime ~rep ]))
 
@@ -1426,6 +1426,7 @@ let date_picker_pop ~anchor_target ctx ~ident ~is_datetime ~value ~on_dismiss : 
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive := false);
   let dismiss = on_dismiss in
   let on_dismiss () = if !alive then (alive := false; dismiss ()) in
+  let flush_time = ref (fun () -> ()) in
   (Ui_components.with_props [Ui_components.Prop.overflow `auto;Ui_components.card_shadow]
   (popover ~target:(Anchor {side = `below; source; align = `start; offset = 0.; align_offset = 0.})
     ~max_height:(max 0 (int_of_float (Ui_services.dom_viewport_height ())-16))
@@ -1433,9 +1434,12 @@ let date_picker_pop ~anchor_target ctx ~ident ~is_datetime ~value ~on_dismiss : 
     ~foreground:"hsl(var(--popover-foreground))" ~border_width:1
     ~border_color:"hsl(var(--border))" ~corner_radius:6
     ~transition:Ui_components.popover_transition
-    ~on_dismiss:(fun _ -> on_dismiss ())
+    ~on_dismiss:(fun _ ->
+      !flush_time ();
+      on_dismiss ())
     [date_picker_content ctx ~ident ~is_datetime ~value
        ~on_value:(fun value -> set_picker_value ctx ~ident ~value)
+       ~register_flush:(fun flush -> flush_time := flush)
        ~on_clear:(fun () ->
          ignore (let* _ = D.batch_set_property ~block_uuids:[ctx.block_uuid] ~ident
            ~value:(W.Keyword "logseq.property/empty-placeholder") in

@@ -1171,6 +1171,7 @@ val calendar :
   ?datetime:bool ->
   ?initial_focus_day:bool ->
   ?on_clear:(unit -> unit) ->
+  ?register_flush:((unit -> unit) -> unit) ->
   week_starts_on:int ->
   month_label:(year:int -> month:int -> string) ->
   day_label:(today:bool -> year:int -> month:int -> day:int -> string) ->
