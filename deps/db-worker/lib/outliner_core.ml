@@ -2768,6 +2768,20 @@ let insert_blocks ?(temp_id = fun idx _ -> Int64 (Int64.of_int (-(idx + 1))))
   end;
   let list_attr = "logseq.property/order-list-type" in
   let clipboard_snapshot = opts.outliner_op = Some "paste" && not opts.inherit_list_type in
+  (* Strip assignments after merging the source entity. Otherwise a nested
+     template copy becomes another source for every subsequent tag addition. *)
+  let dissoc_keys =
+    let keys =
+      match opts.outliner_op with
+      | Some "insert-template-blocks" -> [ "logseq.property/template-applied-to"; "block/tx-id" ]
+      | _ -> [ "block/tx-id" ]
+    in
+    match opts.outliner_op with
+    | Some ("insert-template-blocks" | "paste")
+      when opts.outliner_real_op <> Some "paste-text" && not insert_block_tree ->
+        "block/refs" :: keys
+    | _ -> keys
+  in
   let blocks =
     List.filter_map
       (fun b ->
@@ -2804,16 +2818,6 @@ let insert_blocks ?(temp_id = fun idx _ -> Int64 (Int64.of_int (-(idx + 1))))
                 let base = if clipboard_snapshot then Block_map.dissoc base [list_attr] else base in
                 Block_map.merge base b
             | None -> b
-          in
-          let dissoc_keys =
-            "block/tx-id"
-            :: (if
-                  (opts.outliner_op = Some "insert-template-blocks"
-                   || opts.outliner_op = Some "paste")
-                  && opts.outliner_real_op <> Some "paste-text"
-                  && not insert_block_tree
-                then [ "block/refs" ]
-                else [])
           in
           Some (Block_map.dissoc b' dissoc_keys)
         else Some b)

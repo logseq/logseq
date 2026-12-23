@@ -1641,7 +1641,8 @@ let test_built_in_tag_must_not_convert_page_child_block_to_class_test () =
      raise e);
   Db_tx.transact_pipeline_fn := Some (fun r -> r)
 
-let test_automatic_templates ~templates ~targets ~hidden =
+let test_automatic_templates ~templates ~batches ~hidden =
+  let targets = List.concat batches in
   let block title children =
     Db_test_util.{ default_block with b_title = Some title; b_children = children }
   in
@@ -1676,7 +1677,12 @@ let test_automatic_templates ~templates ~targets ~hidden =
   in
   ignore (transact conn setup);
   with_transact_pipeline (fun () ->
-    ignore (transact conn (List.map (fun title -> add (find title).id "block/tags" tag) targets)));
+    List.iter (fun batch ->
+      ignore (transact conn (List.map (fun title -> add (find title).id "block/tags" tag) batch)))
+      batches);
+  check "only the original templates remain assigned to the tag"
+    (List.length (Ldb.ref_ids (page "Entry") "logseq.property/_template-applied-to")
+     = List.length templates);
   List.iter (fun title ->
     let copies = Ldb.get_children (find title) in
     if Option.is_some hidden then check "excluded template has no copies" (copies = [])
@@ -3180,16 +3186,16 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "apply-template-tomorrow-dynamic-variable-creates-missing-journal-ref-test" `Quick test_apply_template_tomorrow_dynamic_variable_creates_missing_journal_ref_test;
     Alcotest.test_case "built-in-tag-must-not-convert-page-child-block-to-class-test" `Quick test_built_in_tag_must_not_convert_page_child_block_to_class_test;
     Alcotest.test_case "automatic templates on one target" `Quick (fun () ->
-      test_automatic_templates ~templates:["First"; "Second"] ~targets:["A"] ~hidden:None);
-    Alcotest.test_case "an outer and nested template both contribute independent copies" `Quick (fun () ->
-      test_automatic_templates ~templates:["First"; "Notes"] ~targets:["A"] ~hidden:None);
+      test_automatic_templates ~templates:["First"; "Second"] ~batches:[["A"]] ~hidden:None);
+    Alcotest.test_case "nested templates stay independent across successive tag additions" `Quick (fun () ->
+      test_automatic_templates ~templates:["First"; "Notes"] ~batches:[["A"]; ["B"]] ~hidden:None);
     Alcotest.test_case "automatic templates on multiple targets" `Quick (fun () ->
-      test_automatic_templates ~templates:["First"] ~targets:["A"; "B"] ~hidden:None);
+      test_automatic_templates ~templates:["First"] ~batches:[["A"; "B"]] ~hidden:None);
     Alcotest.test_case "automatic templates under hidden ancestor" `Quick (fun () ->
-      test_automatic_templates ~templates:["First"] ~targets:["A"]
+      test_automatic_templates ~templates:["First"] ~batches:[["A"]]
         ~hidden:(Some ("logseq.property/hide?", Bool true)));
     Alcotest.test_case "automatic templates under deleted ancestor" `Quick (fun () ->
-      test_automatic_templates ~templates:["First"] ~targets:["A"]
+      test_automatic_templates ~templates:["First"] ~batches:[["A"]]
         ~hidden:(Some ("logseq.property/deleted-at", Int64 1L)));
     Alcotest.test_case "tag-template-insertion-resolves-dynamic-variable-test" `Quick test_tag_template_insertion_resolves_dynamic_variable_test;
     Alcotest.test_case "tag-template-insertion-creates-missing-journal-ref-test" `Quick test_tag_template_insertion_creates_missing_journal_ref_test;
