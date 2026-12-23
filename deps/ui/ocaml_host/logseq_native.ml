@@ -2163,14 +2163,14 @@ let () =
   let webview_overlay_epoch = ref 0 in
   let webview_overlay_cache = ref (-1, [], []) in
   let webview_stacking_cache = ref (-1, Hashtbl.create 16, []) in
+  let has_class store id cls =
+    Option.exists (fun classes -> List.mem cls (String.split_on_char ' ' classes))
+      (Lui_store.string_prop store id "style-class")
+  in
   let sidebar_sticky store id =
-    let has_class id cls =
-      match Lui_store.string_prop store id "style-class" with
-      | Some classes -> List.mem cls (String.split_on_char ' ' classes)
-      | None -> false in
-    has_class id "hd"
+    has_class store id "hd"
     && (match Lui_store.parent store id with
-        | Some group -> has_class group "sidebar-content-group-inner"
+        | Some group -> has_class store group "sidebar-content-group-inner"
         | None -> false) in
   let sticky_above_embed store embed_id frame =
     let epoch, ranks, sticky = !webview_stacking_cache in
@@ -2435,6 +2435,8 @@ let () =
     let horizontal = Lui_paint.horizontal_scrollbar store id in
     let cap = (if horizontal then Ui.scroll_cap_x else Ui.scroll_cap) ui id in
     if cap <= 0.001 then None
+    (* A tab strip scrolls too, but its buttons occupy the entire height. *)
+    else if horizontal && not (has_class store id "force-visible-scrollbar") then None
     else if horizontal then
       let width = (engine_rect id).Lui_scene.w in
       Some (Ui.X, cap, Lui_paint.{ sm_offset = Ui.scroll_offset_x ui id /. cap;
@@ -4254,10 +4256,7 @@ let () =
       (pointer_fields ~x ~y ~button:(Input.button_to_int Input.Right)
          ~buttons:!dom_buttons ~mods ~extra:[ ("detail", "0") ])
   in
-  let has_class id cls =
-    Option.exists (fun classes -> List.mem cls (String.split_on_char ' ' classes))
-      (Lui_store.string_prop store id "style-class")
-  in
+  let has_class = has_class store in
   Platform.center_x := (fun id ->
     let r = shifted_rect id in (r.x +. r.w /. 2.) /. !scale_cell);
   let selected_text ?at ?copy () =
