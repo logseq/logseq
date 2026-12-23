@@ -790,10 +790,20 @@ let sidebar ~commit_query instance : t =
 
 (* -- delegated event handlers -------------------------------------------- *)
 
-let focus_body_after_close st =
+let restore_focus_after_close st target =
+  (* The host dialog restore pass focuses the search trigger after close.
+     Wait out that pass before reclaiming focus for the logical editor. *)
   ignore (Ui_services.timers_timeout (fun () ->
     ignore (Ui_services.timers_timeout (fun () ->
-      if not (S.get st).S.open_ then Ui_services.dom_focus_body ()) 0)) 0)
+      if not (S.get st).S.open_ then
+        match target with
+        | Some target -> st.S.svs.Svs.restore_editing target
+        | None -> Ui_services.dom_focus_body ()) 0)) 0)
+
+let close_as_cancel st =
+  let target = (S.get st).S.restore_edit_at_open in
+  S.close st;
+  restore_focus_after_close st target
 
 let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
   let v = S.get st in
@@ -805,7 +815,7 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
   then no
   else if not v.S.sidebar
           && (matches "go/search" ev || matches "command-palette/toggle" ev) then begin
-    if v.S.open_ then (if matches "command-palette/toggle" ev then S.close st)
+    if v.S.open_ then (if matches "command-palette/toggle" ev then close_as_cancel st)
     else if matches "command-palette/toggle" ev then S.open_commands st
     else S.open_palette st;
     { Svs.prevent = true; stop = true }
@@ -821,8 +831,9 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
     in
     match key with
     | "Escape" ->
+        let target = v.S.restore_edit_at_open in
         if S.clear_or_close st then (
-          if not (S.get st).S.open_ then focus_body_after_close st;
+          if not (S.get st).S.open_ then restore_focus_after_close st target;
           { Svs.prevent = true; stop = true })
         else no
     | "Tab" when not v.S.sidebar
@@ -962,9 +973,7 @@ let modal_shell svs st =
   (* prod .ui__dialog-content measures 898 border-box at 1280 *)
   let width viewport = Float.min 898. ((viewport *. 0.9) +. 2.) in
   Ui_components.dialog ~key:"cmdk-shell" ~width ~padding:0 ~style_class:"ls-dialog-cmdk"
-    ~on_dismiss:(fun _ ->
-      S.close st;
-      focus_body_after_close st)
+    ~on_dismiss:(fun _ -> close_as_cancel st)
     [ Ui_components.cmdk_modal ~key:"modal" [ palette svs st ] ]
 
 let render ~(services : Svs.t) (_ms : 'a Signal.signal) : t =

@@ -48,6 +48,10 @@ type editing =
   { uuid : string; buffer : string; scope : string; base : string
   ; model : Edit_model.t
   ; submit_on_enter : bool
+  ; reopen : (int -> unit) option
+      (* transient editor owners (such as a detached table-title popup)
+         supply the activation needed to recreate their editor source at a
+         requested caret after the session has been committed *)
   ; owner : editing_owner
   ; epoch : int ref
       (* identity for one edit session: shared through {e with} rebuilds,
@@ -55,14 +59,14 @@ type editing =
          applied to this session" from "a different record was restored" *)
   }
 
-let mk_editing ?(caret = 0) ?(submit_on_enter = false) ?(owner = Persisted)
+let mk_editing ?(caret = 0) ?(submit_on_enter = false) ?reopen ?(owner = Persisted)
     ~uuid ~buffer ~scope ~base () =
   Editor_sink.invalidate uuid;
   let model =
     Edit_model.select (Edit_model.create ~units:edit_units buffer)
       ~anchor:caret ~focus:caret
   in
-  { uuid; buffer; scope; base; model; submit_on_enter; owner; epoch = ref 0 }
+  { uuid; buffer; scope; base; model; submit_on_enter; reopen; owner; epoch = ref 0 }
 
 let is_draft e = match e.owner with Explicit_draft _ -> true | Persisted -> false
 
@@ -443,6 +447,17 @@ let editing () =
 
 let editing_uuid () =
   match editing () with Some e -> Some e.uuid | None -> None
+
+(* A non-selecting edit exit is often the first half of opening an overlay:
+   the pointer focus moves to its trigger before the dialog layer mounts.
+   Keep that logical session until the next exit boundary chooses either a
+   selection or another non-selecting edit exit. This is the full-session
+   counterpart of Editor_actions.last_edit_uuid. *)
+let last_exited_editing : editing option ref = ref None
+
+let note_exited_editing e = last_exited_editing := Some e
+let clear_exited_editing () = last_exited_editing := None
+let exited_editing () = !last_exited_editing
 
 let selection_state () = if ready () then value () else initial
 let selected () = (selection_state ()).selected

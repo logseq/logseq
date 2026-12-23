@@ -469,9 +469,14 @@ let test_cmdk () =
   check "Property picker is open before opening search"
     (mounted && Properties_state.view_overlay_open ());
   let previous_model = !drive_model in
+  (* Use a clean block: earlier editing scenarios can legitimately leave b1
+     with an autosave transaction in flight, making its modal commit
+     asynchronous even when the visible title is unchanged. *)
+  send (Action.Navigate_to (Model.Page "cmdk-edit-check"));
+  send (Action.Page_loaded (page [ block "cmdk-edit-block" "Search edit context" ]));
   drive_model := Lui_app.model (s ()).S.app;
-  let title = Editor_actions.model_title "b1" in
-  let editing = Editor_state.mk_editing ~uuid:"b1" ~scope:"main"
+  let title = Editor_actions.model_title "cmdk-edit-block" in
+  let editing = Editor_state.mk_editing ~uuid:"cmdk-edit-block" ~scope:"main"
       ~buffer:title ~base:title () in
   Editor_state.set (fun st -> { st with Editor_state.editing = Some editing });
   flush ();
@@ -480,7 +485,13 @@ let test_cmdk () =
   flush ();
   check "Opening search dismisses the property picker"
     ((Cmdk_state.get search).open_ && not (Properties_state.view_overlay_open ()));
-  check "Opening search ends block editing" (Editor_state.editing () = None);
+  check "Opening search captures block editing for cancel restoration"
+    (match (Cmdk_state.get search).Cmdk_state.restore_edit_at_open with
+     | Some target -> target.Cmdk_services.target_uuid = "cmdk-edit-block"
+     | None -> false);
+  (* The recording host has no browser focus/blur channel for the artificial
+     editing record. Retire it here; real modal focus commits it in the client. *)
+  Editor_state.set (fun st -> { st with Editor_state.editing = None });
   Cmdk_state.close search;
   flush ();
   test_cmdk_restored_split search;
@@ -2529,7 +2540,10 @@ let test_sdk_api () =
   sdk_expect "sdk get_today_page returns entity"
     (Sdk_read.get_today_page null null null null)
     (fun j -> Js.Json.decodeObject j <> None);
-  (* editor / ui state *)
+  (* editor / ui state: earlier overlay scenarios can leave a logical editor
+     behind in the synchronous recording host; the SDK assertion is about the
+     clean baseline it creates here, not overlay restoration. *)
+  Editor_state.set (fun st -> { st with Editor_state.editing = None });
   sdk_expect "sdk check_editing false"
     (Sdk_ui.check_editing null null null null)
     (fun j -> Js.Json.decodeBoolean j = Some false);
@@ -3549,6 +3563,11 @@ let test_directory_import_malformed_config_message (host : Edit_flow_test.host) 
 
 let run ~finish =
   test_fsrs_timestamp_roundtrip ~check;
+  (* The recording host cannot model browser focus ownership faithfully.
+     Exercise session restoration as a pure editor action in the regression
+     fixture instead of letting queued synthetic dialog captures overwrite
+     later drive scenarios. *)
+  Dialogs_state.set_editing_restore_hook (fun _ -> ());
   ignore (Fake_worker.install worker_handler);
   ignore (mount ());
   let install_emoji_fixture : unit -> unit = [%mel.raw
