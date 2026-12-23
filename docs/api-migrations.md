@@ -1404,3 +1404,13 @@ color validation as container backgrounds. It represents host-rendered inline
 highlighting (for example a matched search term) rather than a general HTML
 style channel. Older hosts reject runs containing `background`; omit the field
 when targeting them.
+
+## Native modified Tab chords
+
+On native desktop, Tab with Control, Meta or Alt is routed as an application
+shortcut chord before native focus traversal. Plain Tab and Shift+Tab retain
+the native focus order. This makes the default Ctrl+Tab and Ctrl+Shift+Tab
+workspace-tab bindings effective on the experimental native host. Unbound
+modified Tab chords no longer fall back to focus traversal, so downstream
+clients must not rely on those chords moving native focus. Web input behavior
+is unchanged.
