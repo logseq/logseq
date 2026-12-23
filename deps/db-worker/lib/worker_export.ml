@@ -365,6 +365,83 @@ let archive_page_filename_stem (title : string) : string =
     title;
   Buffer.contents buf
 
+(* Common filesystems cap a single path component at 255 bytes. ZIP entries
+   may be longer, but extracting the archive must not fail with
+   ENAMETOOLONG, so the complete filename including .md is budgeted in
+   UTF-8 bytes. *)
+let archive_component_byte_budget = 255
+
+let archive_markdown_extension = ".md"
+
+(* Stable 64-bit hex digest of the full title, reusing the sync checksum
+   primitives (FNV+DJB over UTF-16 code units) so distinct titles cannot
+   collide in practice when truncation makes their escaped prefixes equal. *)
+let archive_title_digest (title : string) : string =
+  Db_sync_checksum.checksum_of_state
+    (Db_sync_checksum.digest_string
+       (Db_sync_checksum.fnv_offset, Db_sync_checksum.djb_offset)
+       title)
+
+(* UTF-8 sequence length from a leading byte; continuation/invalid bytes
+   count as one so malformed input cannot overrun the string. *)
+let utf8_seq_len (byte : int) : int =
+  if byte < 0x80 then 1
+  else if byte land 0xE0 = 0xC0 then 2
+  else if byte land 0xF0 = 0xE0 then 3
+  else if byte land 0xF8 = 0xF0 then 4
+  else 1
+
+let escaped_byte_len (c : char) : int =
+  match c with
+  | '.' | '/' | '\\' | '%' -> 3
+  | _ -> 1
+
+(* Bounded stem for titles whose fully escaped filename would exceed the
+   component budget: the longest raw title prefix (truncated at a UTF-8
+   character boundary) whose escaped form leaves room for the "-" digest
+   separator, the 16 hex digest characters and the .md extension, escaped
+   with the same structural encoding as ordinary stems, plus the digest of
+   the complete untruncated title. *)
+let bounded_archive_page_filename_stem (title : string) : string =
+  let digest = archive_title_digest title in
+  let reserved =
+    1 + String.length digest + String.length archive_markdown_extension
+  in
+  let prefix_budget = archive_component_byte_budget - reserved in
+  let n = String.length title in
+  let rec loop idx escaped_len =
+    if idx >= n then n
+    else
+      let seq_len =
+        min (utf8_seq_len (Char.code title.[idx])) (n - idx)
+      in
+      let seq_escaped = ref 0 in
+      for i = idx to idx + seq_len - 1 do
+        seq_escaped := !seq_escaped + escaped_byte_len title.[i]
+      done;
+      if escaped_len + !seq_escaped > prefix_budget then idx
+      else loop (idx + seq_len) (escaped_len + !seq_escaped)
+  in
+  let prefix_len = loop 0 0 in
+  archive_page_filename_stem (String.sub title 0 prefix_len) ^ "-" ^ digest
+
+(* Filename stem plus the Markdown content carrier for one ordinary page.
+   Stems within the byte budget keep the plain reversible encoding. For
+   over-budget titles the stem is a bounded truncated prefix plus a digest
+   of the full title, and the full original title is prepended as the
+   file-head title property: the legacy importer's get-page-name prefers
+   that property over the filename, and the db-graph property import
+   already absorbs title instead of surfacing it as a visible property. *)
+let archive_page_file ~(title : string) ~(content : string) : string * string =
+  let stem = archive_page_filename_stem title in
+  if String.length stem + String.length archive_markdown_extension
+     <= archive_component_byte_budget
+  then ("pages/" ^ stem ^ archive_markdown_extension, content)
+  else
+    ( "pages/" ^ bounded_archive_page_filename_stem title
+      ^ archive_markdown_extension
+    , "title:: " ^ title ^ "\n\n" ^ content )
+
 let archive_config_files (db : db) : (string * string) list =
   let journal_format = Ldb.journal_title_format db in
   if journal_format = Date_time_util.default_journal_title_formatter then []
@@ -383,7 +460,10 @@ let archive_config_files (db : db) : (string * string) list =
    journal files even when their visible titles are date-shaped. Structural
    characters in ordinary-page stems are percent-encoded by
    archive_page_filename_stem so legacy filename parsing cannot reinterpret
-   them as archive structure. A custom journal title format is carried in
+   them as archive structure. Titles whose escaped filename would exceed
+   the 255-byte filesystem component budget use a bounded digest stem and
+   carry the full title in the file-head title property instead; see
+   archive_page_file. A custom journal title format is carried in
    config.edn because the canonical journal stem intentionally does not
    encode that format. *)
 let export_all_markdown_files (db : db) (options_v : value) :
@@ -391,14 +471,11 @@ let export_all_markdown_files (db : db) (options_v : value) :
   archive_config_files db
   @ (Export_file.get_all_page_content db ~ctx:(context_of_value options_v)
      |> List.map (fun (title, content, journal_day) ->
-         let path =
-           match journal_day with
-           | Some day -> journal_markdown_path day
-           | None ->
-             "pages/"
-             ^ archive_page_filename_stem (Option.value ~default:"" title)
-             ^ ".md"
+         let content =
+           Export_text_impl.export_helper ~content
+             ~format:"markdown" ~options:Nil
          in
-         ( path
-         , Export_text_impl.export_helper ~content
-             ~format:"markdown" ~options:Nil )))
+         match journal_day with
+         | Some day -> (journal_markdown_path day, content)
+         | None ->
+           archive_page_file ~title:(Option.value ~default:"" title) ~content))
