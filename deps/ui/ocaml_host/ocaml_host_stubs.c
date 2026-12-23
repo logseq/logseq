@@ -1052,7 +1052,12 @@ static SDL_HitTestResult logseq_hit_test(SDL_Window *window,
       !(flags & SDL_WINDOW_FULLSCREEN)) {
     int width = 0, height = 0;
     SDL_GetWindowSize(window, &width, &height);
+#if defined(_WIN32)
+    /* Decorated windows already have a non-client resize frame. */
+    const int border = (flags & SDL_WINDOW_BORDERLESS) ? 8 : 0;
+#else
     const int border = 8;
+#endif
     const bool left = point->x < border;
     const bool right = point->x >= width - border;
     const bool top = point->y < border;
@@ -1074,6 +1079,13 @@ static SDL_HitTestResult logseq_hit_test(SDL_Window *window,
       return r[0] == 1.0 ? SDL_HITTEST_DRAGGABLE : SDL_HITTEST_NORMAL;
   }
   return SDL_HITTEST_NORMAL;
+}
+
+CAMLprim value logseq_native_test_client_hit(value id, value x, value y) {
+  SDL_Window *window = SDL_GetWindowFromID(Int_val(id));
+  SDL_Point point = {Int_val(x), Int_val(y)};
+  return Val_bool(logseq_hit_test(window, &point, logseq_window_state(window)) ==
+                  SDL_HITTEST_NORMAL);
 }
 
 #if defined(__APPLE__)
