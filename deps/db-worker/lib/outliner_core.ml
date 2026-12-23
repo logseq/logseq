@@ -767,7 +767,7 @@ let resolve_page_ref (db : db) ?(base_db : db option) (v : value)
         in
         let res =
           Outliner_page.create db title ?uuid:uuid_ ~class_
-            ~journal:journal_ ()
+            ~journal:journal_ ~split_namespace:true ()
         in
         (match res.page_uuid with
          | Some page_uuid ->

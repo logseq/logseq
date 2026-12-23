@@ -3404,6 +3404,76 @@ let test_insert_same_block_repeated_page_refs_creates_one_page () =
   in
   check "one ref uuid" (List.length (ref_uuid_set block) = 1)
 
+(* Canonical save-block input from the LUI editor is already parsed: the
+   title contains [[uuid]] links and each missing page ref carries the
+   original title plus a fresh uuid. Namespace refs must create their
+   parent chain rather than validating the slash-bearing full path as one
+   flat page title. *)
+let test_save_block_resolves_namespaced_page_refs () =
+  let inline_ref title uuid =
+    Datascript.Map
+      [ Datascript.String "block/uuid", Uuid uuid
+      ; Datascript.String "block/title", String title
+      ; Datascript.String "block/name", String (Unicode.lowercase title)
+      ; Datascript.String "block/tags"
+      , Datascript.Vector [ Datascript.Keyword "logseq.class/Page" ] ]
+  in
+  let conn_with_anchor () =
+    let conn = conn_with_target () in
+    let anchor = Option.get (find_block_by_content (db_of conn) "anchor") in
+    (conn, uuid_of anchor)
+  in
+  let save_inline conn block_uuid uuid page_title =
+    save_block_bang conn
+      [ "block/uuid", Uuid block_uuid
+      ; "block/title", String ("[[" ^ uuid ^ "]]")
+      ; "block/refs", Datascript.List [ inline_ref page_title uuid ] ]
+      ()
+  in
+  let conn, block_uuid = conn_with_anchor () in
+  let parent_uuid = gen_uuid () in
+  save_inline conn block_uuid parent_uuid "R21/Parent";
+  let parent = Option.get (Ldb.get_page (db_of conn) (String "R21/Parent")) in
+  check "save-block namespaced ref keeps requested leaf uuid"
+    (Ldb.uuid_value parent "block/uuid" = Some parent_uuid);
+  check "save-block namespaced ref creates its namespace parent"
+    (match Ldb.ref_ent parent "block/parent" with
+     | Some p -> ent_title p = Some "R21"
+     | None -> false);
+  let saved = entity_by_uuid_exn conn block_uuid in
+  check "save-block links the namespaced leaf ref"
+    (List.map uuid_of (Ldb.ref_ents saved "block/refs") = [ parent_uuid ]);
+
+  (* A later edit generates another fresh uuid for the same typed name;
+     resolution must reuse the existing namespace leaf and rewrite the
+     title instead of creating a duplicate. *)
+  let duplicate_uuid = gen_uuid () in
+  save_inline conn block_uuid duplicate_uuid "R21/Parent";
+  let saved = entity_by_uuid_exn conn block_uuid in
+  check "save-block reuses existing namespaced page"
+    (Ldb.string_value saved "block/title" = Some ("[[" ^ parent_uuid ^ "]]")
+     && List.map uuid_of (Ldb.ref_ents saved "block/refs") = [ parent_uuid ]);
+  check "save-block does not duplicate an existing namespaced page"
+    (page_count (db_of conn) "parent" = 1);
+
+  let conn2, block_uuid2 = conn_with_anchor () in
+  let leaf_uuid = gen_uuid () in
+  save_inline conn2 block_uuid2 leaf_uuid "R21/Parent/Leaf";
+  let leaf = Option.get (Ldb.get_page (db_of conn2) (String "R21/Parent/Leaf")) in
+  check "save-block multi-level namespaced ref keeps requested leaf uuid"
+    (Ldb.uuid_value leaf "block/uuid" = Some leaf_uuid);
+  check "save-block multi-level namespaced ref creates parent chain"
+    ((match Ldb.ref_ent leaf "block/parent" with
+      | Some p -> (
+          match Ldb.ref_ent p "block/parent" with
+          | Some gp -> [ ent_title gp; ent_title p ]
+          | None -> [])
+      | None -> [])
+     = [ Some "R21"; Some "Parent" ]);
+
+  throws_with "direct slash page titles remain invalid" "can't include \"/\""
+    (fun () -> create_page conn "Direct/Invalid" ())
+
 let test_insert_cross_block_repeated_page_refs_creates_one_page () =
   let conn = conn_with_target () in
   paste_blocks conn
@@ -4197,6 +4267,7 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "insert-blocks-reuses-page-when-ref-tags-are-a-scalar-keyword" `Quick test_insert_blocks_reuses_page_when_ref_tags_are_a_scalar_keyword;
     Alcotest.test_case "insert-blocks-resolves-journal-class-tagged-refs" `Quick test_insert_blocks_resolves_journal_class_tagged_refs;
     Alcotest.test_case "insert-same-block-repeated-page-refs-creates-one-page" `Quick test_insert_same_block_repeated_page_refs_creates_one_page;
+    Alcotest.test_case "save-block-resolves-namespaced-page-refs" `Quick test_save_block_resolves_namespaced_page_refs;
     Alcotest.test_case "insert-cross-block-repeated-page-refs-creates-one-page" `Quick test_insert_cross_block_repeated_page_refs_creates_one_page;
     Alcotest.test_case "insert-case-distinct-class-refs-creates-both" `Quick test_insert_case_distinct_class_refs_creates_both;
     Alcotest.test_case "all-pages-classifies-paste-created-pages-as-pages" `Quick test_all_pages_classifies_paste_created_pages_as_pages;
