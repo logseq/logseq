@@ -4202,6 +4202,9 @@ let history_scope scope uuid =
     if Option.is_some (S.find_in (S.page_blocks ()) uuid) then page_scope
     else scope
 
+let history_scope_contains scope uuid =
+  Option.is_some (S.find_in (S.blocks_in_scope scope) uuid)
+
 let wait_restored_navigation () =
   if not !(History_ui.navigation_started) then Js.Promise.resolve ()
   else
@@ -4242,7 +4245,9 @@ let restore_editor_history result =
            in
            let* title = Ops.title_for_edit restored in
            if not (current ()) then Js.Promise.resolve () else
-           if not (history_scope_mounted scope) then Js.Promise.resolve () else
+           if not (history_scope_mounted scope && history_scope_contains scope uuid)
+           then Js.Promise.resolve ()
+           else
            (* Master restore-cursor!: undo prefers start-pos, redo end-pos. *)
            let rec position = function
              | [] -> invalid_arg "history cursor has no position"

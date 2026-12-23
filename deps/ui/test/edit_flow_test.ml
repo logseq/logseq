@@ -2805,6 +2805,55 @@ let test_combined_navigation_data_history (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_grouped_redo_skips_unmounted_editor_cursor (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "inbox block" ];
+  let saved = h.snapshot () in
+  let original_hash = Ui_services.nav_hash () in
+  set_editing ~uuid:"b1" ~buffer:"inbox block" ~caret:5 ~base:"inbox block";
+  let cursor = S.history_cursor () in
+  reset_editor ();
+  let projects =
+    { (Test_check.page [ Test_check.block "p1" "project block" ]) with
+      Model.page_title = "Projects"; page_uuid = Some "projects" }
+  in
+  let fields =
+    [ "old-state", A.History_ui.snapshot (Model.Page "p")
+    ; "new-state", A.History_ui.snapshot (Model.Page "Projects") ]
+  in
+  let workspace =
+    Option.map
+      (fun (st : Layout_state.t) -> (Runtime.signal_get st.layout).Layout_model.active_ws)
+      !Layout_state.st_ref
+  in
+  let fields =
+    match workspace with
+    | Some id -> ("workspace-id", W.Int id) :: fields
+    | None -> fields
+  in
+  let payload = Transit.to_string (A.History_ui.map fields) in
+  let result =
+    W.Map
+      [ W.kw "undo?", W.Bool false
+      ; W.kw "editor-cursors", W.List [ cursor ]
+      ; W.kw "block-content", W.String "inbox block"
+      ; W.kw "ui-state-str", W.String payload ]
+  in
+  let restoration = A.restore_history result in
+  check "grouped redo navigates to the target route"
+    (Ui_services.nav_hash () = Runtime.nav_hash "#/page/Projects");
+  h.restore { saved with Model.route = Model.Page "Projects"; route_page = Some projects };
+  Runtime.notify_nav_load_done ();
+  let* () = restoration in
+  let* () = h.wait_ms 30 in
+  check "grouped redo does not edit a block missing from the restored route"
+    (S.editing () = None);
+  Ui_services.nav_replace_hash original_hash;
+  h.restore saved;
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_history_after_navigation (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "first"; Test_check.block "b2" "second" ];
@@ -5245,6 +5294,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_enter_edit_origin h in
   let* () = test_exit_after_navigation h in
   let* () = test_navigation_retires_dirty_editor h in
+  let* () = test_grouped_redo_skips_unmounted_editor_cursor h in
   let* () = test_history_after_navigation h in
   let* () = test_navigation_history h in
   let* () = test_property_history h in
