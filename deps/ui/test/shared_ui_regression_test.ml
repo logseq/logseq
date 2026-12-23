@@ -6162,20 +6162,28 @@ let run_views ~registry ~profile ~finish =
       check "Hovering UI position waits for its submenu dwell" (popover_count () = 1);
       fire_timers ();
       check "Hovering UI position opens its submenu after the dwell" (popover_count () = 2);
-      let submenu = List.find (fun node ->
+      let submenu () = List.find (fun node ->
         node.M.kind = "popover" && node.M.id <> surface.M.id) (nodes property_menu) in
+      check "UI position keeps menu navigation" (M.string_prop (submenu ()) "role" = Some "menu");
       S.dispatch property_menu (P.PointerLeave position_row.M.id);
-      S.dispatch property_menu (P.PointerEnter submenu.M.id);
+      S.dispatch property_menu (P.PointerEnter (submenu ()).M.id);
       fire_timers ();
       check "Entering the UI-position submenu cancels its close grace" (popover_count () = 2);
       S.press property_menu position_row.M.id;
       check "Pressing an open UI-position row closes only its submenu" (popover_count () = 1);
+      let default_row = List.find (fun node ->
+        M.string_prop node "accessibility-label" = Some (I18n.t "property/default-value")) property_items in
+      S.dispatch property_menu (P.PointerEnter default_row.M.id);
+      fire_timers ();
+      check "Hovering Default value opens a form without menu autofocus"
+        (M.string_prop (submenu ()) "role" = Some "dialog");
       S.dispatch property_menu (P.PointerEnter name_row.M.id);
       check "Hovering another trigger closes its sibling submenu during the dwell"
         (popover_count () = 1);
       fire_timers ();
       check "Hovering Property name opens the rename form beside the root menu"
         (popover_count () = 2
+         && M.string_prop (submenu ()) "role" = Some "dialog"
          && List.exists (fun node -> node.M.kind = "text-field"
            && M.string_prop node "text" = Some "T98MenuNumber") (nodes property_menu)));
   S.press property_menu name_row.M.id;
