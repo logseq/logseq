@@ -192,9 +192,9 @@ val paste_session_current : unit -> unit -> bool
 val insert_embed : target_id:int -> unit
 val paste_clipboard_text : String.t -> unit Ui_task.t
 val paste_clipboard_structured : string -> unit Ui_task.t
-val paste_focus : unit -> Wire.t option -> unit
+val paste_focus : ?scope:string -> unit -> Wire.t option -> unit
 val paste_copied_blocks :
-  bool * Wire.t list ->
+  ?scope:string -> bool * Wire.t list ->
   string -> sibling:bool -> replace_empty:bool -> Wire.t option Js.Promise.t
 val splice_clipboard_text : String.t -> string -> unit
 val paste_into_editor :

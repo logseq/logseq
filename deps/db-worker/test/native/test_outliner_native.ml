@@ -4411,6 +4411,29 @@ let test_paste_copied_blocks_consumes_empty_target () =
      | Some e -> ent_title e = Some "b1"
      | None -> false)
 
+let test_paste_beside_embed () =
+  let conn = nested_copy_conn () in
+  let db = db_of conn in
+  let source = Option.get (source_parent db) in
+  let host = Option.get (find_block_by_content db "") in
+  let copied = copied_blocks_for db (Option.get (find_block_by_content db "parent-2")) true in
+  ldb_transact conn ~outliner_op:"save-block"
+    [ Add (Entity_id host.id, "block/link", Ref source.id) ];
+  let current block = entity_by_uuid_exn conn (uuid_of block) in
+  let paste ~sibling =
+    insert_blocks_bang conn copied (target_bm (current host))
+      ~opts:{ Outliner_core.default_insert_opts with
+              outliner_op = Some "paste"; sibling; replace_empty_target_specified = true } ()
+  in
+  paste ~sibling:true;
+  check "sibling paste keeps the linked source unchanged"
+    (outline_child_titles (current source) = ["child-1a"; "child-1b"]);
+  check "sibling paste inserts after the link"
+    (outline_sibling_titles (current host) = [""; "parent-2"; "dest-anchor"]);
+  paste ~sibling:false;
+  check "child paste still follows the link"
+    (outline_child_titles (current source) = ["child-1a"; "child-1b"; "parent-2"])
+
 (* (deftest copy-paste-keeps-original-children-when-uuids-still-exist) *)
 let test_copy_paste_keeps_original_children_when_uuids_still_exist () =
   let conn = nested_copy_conn () in
@@ -4894,6 +4917,7 @@ let copy_paste_cases : unit Alcotest.test_case list =
     Alcotest.test_case "non-paste-keep-uuid-reuses-live-child-identities" `Quick test_non_paste_keep_uuid_reuses_live_child_identities;
     Alcotest.test_case "undo-restore-keeps-live-child-uuid" `Quick test_undo_restore_keeps_live_child_uuid;
     Alcotest.test_case "paste-page-entity-links-to-existing-page" `Quick test_paste_page_entity_links_to_existing_page;
+    Alcotest.test_case "paste-beside-embed" `Quick test_paste_beside_embed;
     Alcotest.test_case "paste-copied-blocks-consumes-empty-target" `Quick test_paste_copied_blocks_consumes_empty_target;
     Alcotest.test_case "copied-asset-list-style-is-independent-of-source" `Quick
       test_copied_asset_list_style_is_independent_of_source;

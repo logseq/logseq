@@ -1852,11 +1852,24 @@ let test_outliner_ops5 () =
     (Outliner_ops.internal_tag_ident "logseq.class/Page"
     && not (Outliner_ops.internal_tag_ident "user.class/x"));
   check "tag_hidden"
-    (Outliner_ops.tag_hidden
+    (Decode.tag_hidden
        (wmap [ ("block/hidden?", Wire.Bool true) ])
-    && Outliner_ops.tag_hidden
+    && Decode.tag_hidden
          (wmap [ ("logseq.property.class/hide-from-node", Wire.Bool true) ])
-    && not (Outliner_ops.tag_hidden (wmap [])));
+    && not (Decode.tag_hidden (wmap [ "block/hidden?", Wire.Bool true
+                                    ; "logseq.property.class/hide-from-node", Wire.Bool false ]))
+    && not (Decode.tag_hidden (wmap [])));
+  let mixed = Decode.block_of_wire (wmap [
+    "block/tags", Wire.Array [
+      wmap ["db/id", Wire.Int 1; "db/ident", Wire.kw "logseq.class/Math-block";
+            "block/title", Wire.String "Math"; "logseq.property.class/hide-from-node", Wire.Bool true];
+      wmap ["db/id", Wire.Int 2; "db/ident", Wire.kw "user.class/Topic";
+            "block/title", Wire.String "Topic"; "block/uuid", Wire.Uuid "topic";
+            "logseq.property.class/hide-from-node", Wire.Bool false]]]) in
+  check "Hidden tags keep their class without displacing visible chip identities"
+    (mixed.block_tag_idents = ["logseq.class/Math-block"; "user.class/Topic"]
+     && mixed.block_tags = ["Topic"] && mixed.block_chip_idents = ["user.class/Topic"]
+     && mixed.block_tag_uuids = ["topic"] && mixed.block_tag_db_ids = [2]);
   let tagged =
     { (block ~children:[ { (block "k" "c") with Model.block_tag_ids = [ 3 ] } ]
          "r" "p")

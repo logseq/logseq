@@ -358,7 +358,7 @@ type t =
   ; caret : int               (* focus end; unit offset, codepoint-aligned *)
   ; caret_upstream : bool     (* use the preceding row at a shared wrap offset *)
   ; anchor : int option       (* selection anchor; None = collapsed *)
-  ; pending_ref_closers : int  (* overtype remaining brackets after a UUID snaps the caret forward *)
+  ; pending_closer : [ `None | `Ref of int | `Leading_dollar ]
   ; pointer_anchor_upstream : bool option  (* row affinity at the start of a drag *)
   ; composition : (int * int) option
       (* IME marked range. Contract: composing text is NOT in [source];
@@ -422,7 +422,7 @@ let next_word_start m =
 let rebuild m source ~caret ~anchor ~dirty =
   let next =
     { m with source; version = m.version + 1; runs = E.runs source
-    ; caret; caret_upstream = false; anchor; pending_ref_closers = 0
+    ; caret; caret_upstream = false; anchor; pending_closer = `None
     ; pointer_anchor_upstream = None; composition = None; composition_text = ""
     ; lines = lines_of_source source; vertical_goal_x = None; dirty }
   in
@@ -441,7 +441,7 @@ let create ?(units = Bytes) source =
   ; caret = 0
   ; caret_upstream = false
   ; anchor = None
-  ; pending_ref_closers = 0; pointer_anchor_upstream = None
+  ; pending_closer = `None; pointer_anchor_upstream = None
   ; composition = None
   ; composition_text = ""
   ; lines = lines_of_source source
@@ -738,7 +738,7 @@ let move ?(keep_end_row = false) m d ~extend =
   in
   let caret_upstream = keep_end_row && d = End && caret = target
                        && shared_line_end caret m.lines in
-  { m with caret; caret_upstream; anchor; pending_ref_closers = 0; pointer_anchor_upstream = None; vertical_goal_x = None }
+  { m with caret; caret_upstream; anchor; pending_closer = `None; pointer_anchor_upstream = None; vertical_goal_x = None }
 
 let select ?(upstream = false) ?(pointer_selection = false) m ~anchor ~focus =
   let caret = snap_ref m (clamp_caret m.units m.source focus) ~forward:(focus > anchor) in
@@ -746,7 +746,7 @@ let select ?(upstream = false) ?(pointer_selection = false) m ~anchor ~focus =
   { m with
     anchor = Some (snap_ref m (clamp_caret m.units m.source anchor) ~forward:(anchor > focus))
   ; caret
-  ; pending_ref_closers = 0
+  ; pending_closer = `None
   ; pointer_anchor_upstream =
       if pointer_selection then Some (Option.value m.pointer_anchor_upstream ~default:m.caret_upstream)
       else None
@@ -755,7 +755,7 @@ let select ?(upstream = false) ?(pointer_selection = false) m ~anchor ~focus =
   }
 
 let select_all m =
-  { m with anchor = Some 0; pending_ref_closers = 0; pointer_anchor_upstream = None; caret = String.length m.source
+  { m with anchor = Some 0; pending_closer = `None; pointer_anchor_upstream = None; caret = String.length m.source
   ; caret_upstream = false; vertical_goal_x = None }
 
 (* IMEs may insert both sides of a pair and leave the caret inside it.
@@ -898,7 +898,7 @@ let apply m a =
   | Caret_move d -> move m d ~extend:false
   | Select_move d -> move m d ~extend:true
   | Select_all -> select_all m
-  | Clear_selection -> { m with anchor = None; pending_ref_closers = 0; pointer_anchor_upstream = None }
+  | Clear_selection -> { m with anchor = None; pending_closer = `None; pointer_anchor_upstream = None }
   | Delete D_backward -> delete_backward m
   | Delete D_forward -> delete_forward m
   | Delete D_word_backward -> delete_word_backward m

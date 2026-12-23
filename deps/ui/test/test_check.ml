@@ -42,6 +42,7 @@ let block ?(children = []) uuid title : Model.block =
   ; block_tags = []
   ; block_tag_uuids = []
   ; block_tag_idents = []
+  ; block_chip_idents = []
   ; block_tag_db_ids = []
   ; block_children = children
   ; block_page_name = None
@@ -108,6 +109,7 @@ let page blocks : Model.page =
   ; page_tag_idents = []
   ; page_tag_uuids = []
   ; page_tag_db_ids = []
+  ; page_hidden_tag_ids = []
   ; page_tag_icons = []
   ; page_blocks = blocks
   ; page_outline_pending = false

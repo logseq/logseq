@@ -427,8 +427,7 @@ let title_editor (page : Model.page) : t =
 (* cljs title-tag chip: .block-tag > .flex.items-center > a.hash-symbol +
    a.tag[draggable][data-ref] > span. The .ls-block-right/.hover wrappers
    render even when the page has no tags (empty container). *)
-(* cljs tags-cp drops internal/private/hide-from-node class idents —
-   journal pages never show a #Journal chip *)
+(* Page titles can show Tag and Property, but still honor Hide from node. *)
 let title_tag_chips ~hover ~focused (page : Model.page) : t =
   let opt_at l i =
     match List.nth_opt l i with
@@ -439,8 +438,11 @@ let title_tag_chips ~hover ~focused (page : Model.page) : t =
     List.filter_map
       (fun (i, tag) ->
         let ident = opt_at page.Model.page_tag_idents i in
-        if Tree.hidden_tag_ident ident
-           && ident <> "logseq.class/Tag" && ident <> "logseq.class/Property" then
+        let hidden = Option.fold ~none:false
+            ~some:(fun id -> List.mem id page.page_hidden_tag_ids)
+            (List.nth_opt page.page_tag_db_ids i) in
+        if hidden || (Outliner_ops.internal_tag_ident ident
+           && ident <> "logseq.class/Tag" && ident <> "logseq.class/Property") then
           None
         else Some (i, tag))
       (List.mapi (fun i tag -> (i, tag)) page.Model.page_tags)
@@ -586,7 +588,7 @@ let page_plugin_slots ctx (page : Model.page) : t list =
        (Plugin_host.ui_items_of_type "pagebar")
 
 let title_tags (p : Model.page) =
-  p.page_tags, p.page_tag_idents, p.page_tag_uuids, p.page_tag_db_ids
+  p.page_tags, p.page_tag_idents, p.page_tag_uuids, p.page_tag_db_ids, p.page_hidden_tag_ids
 
 let page_title_el (m : Model.t) (page : Model.page) : t =
  Lui_elements.custom (fun ctx parent ->
@@ -1153,8 +1155,7 @@ let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
     ea = eb
     && a.page_title = b.page_title && a.page_icon = b.page_icon
     && Model.page_node_icon a = Model.page_node_icon b
-    && a.page_tags = b.page_tags && a.page_tag_idents = b.page_tag_idents
-    && a.page_tag_uuids = b.page_tag_uuids && a.page_tag_db_ids = b.page_tag_db_ids
+    && title_tags a = title_tags b
     && a.page_is_tag = b.page_is_tag && a.page_is_property = b.page_is_property
     && a.page_db_collapsable = b.page_db_collapsable && a.page_uuid = b.page_uuid
   in

@@ -27,7 +27,6 @@ val preview_marker :
   library:bool ->
   scope:string ->
   String.t -> Model.block -> [< `general | `tree_item ] Lui_elements.el
-val hidden_tag_ident : string -> bool
 val query_owner : Model.block -> string option
 val tag_chip :
   key:string ->
