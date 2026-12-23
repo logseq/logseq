@@ -22,6 +22,7 @@ type env = {
   set_ime_rect : Lui_scene.rect -> unit;
   focused_text_input : int -> unit;
   repaint : unit -> unit;
+  open_graph_link : string -> unit;
   toggle_native_performance : unit -> unit;
 }
 val install : ?test_dir:string -> env -> unit
@@ -79,7 +80,7 @@ type credential_operation = Get | Set of string | Delete | Add of string
 val start_accessory :
   (unit -> Lui_protocol.patch_batch list) ->
   unit -> Lui_protocol.patch_batch list
-val drain : ?open_graph_link:(string -> unit) -> unit -> unit
+val drain : unit -> unit
 val drain_dom_focus : ?keyboard_focus:bool -> unit -> unit
 val debug_log_path : unit -> string option
 val env : env option ref
@@ -97,7 +98,7 @@ val ensure_ed_focus_ : env -> unit
 val ed_ctx : env -> string -> ed_ctx option
 val pending_focus : (string * bool) list ref
 val try_set_input_focus : env -> string -> bool -> bool
-val handle : ?open_graph_link:(string -> unit) -> ?keyboard_focus:bool -> string -> unit
+val handle : ?keyboard_focus:bool -> string -> unit
 val dom_op : ?keyboard_focus:bool -> env -> string -> string -> unit
 val laid_out_editor_caret : ?ime:Lui_ime.state -> env -> Lui_scene.rect option
 val model_caret_rect : env -> ed_ctx -> int -> float * float * float

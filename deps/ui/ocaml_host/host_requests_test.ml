@@ -2885,6 +2885,7 @@ let () =
       text_flow=(fun _ -> None);text_layout=(fun id s -> Text_engine.text_layout engine id rect s);
       apply_batch=(fun _ -> ()); apply_actions=(fun _ -> ());
       set_ime_rect=(fun _ -> ()); focused_text_input=(fun _ -> ());
+      open_graph_link = (fun _ -> failwith "Unexpected graph link");
       toggle_native_performance = (fun () -> failwith "Unexpected native performance toggle");
       repaint=(fun () -> ()) } in
   let ctx : Host_requests.ed_ctx =
@@ -3096,6 +3097,7 @@ let () =
   Hashtbl.replace rects 1 (Lui_scene.rect 0. 0. 800. 600.);
   Lui_window.Ui.set_content_rect ui (Lui_window.Rects.get rects);
   Lui_window.Ui.set_scroll_cap ui 1 400.;
+  let opened = ref None in
   let metric_toggles = ref 0 in
   let env : Host_requests.env =
     {
@@ -3111,6 +3113,7 @@ let () =
       apply_actions = (fun _ -> ());
       set_ime_rect = (fun _ -> ());
       focused_text_input = (fun _ -> ());
+      open_graph_link = (fun url -> opened := Some url);
       toggle_native_performance = (fun () -> incr metric_toggles);
       repaint = (fun () -> ());
     }
@@ -3131,8 +3134,7 @@ let () =
       Host_requests.handle "native-performance-toggle\n{}";
       check "Native metrics request must reach its installed toggle callback" (!metric_toggles=1);
       let link = "logseq://graph/Other?block-id=22222222-2222-4222-8222-222222222222" in
-      let opened = ref None in
-      Host_requests.handle ~open_graph_link:(fun url -> opened := Some url) ("open-url\n" ^ link);
+      Host_requests.handle ("open-url\n" ^ link);
       check "Cross-graph requests reach the in-app resolver" (!opened = Some link);
       Host_requests.editor_focus_bid := None;
       Host_requests.pending_focus := [];
@@ -4383,6 +4385,7 @@ let () = with_test_entry (fun () ->
     measure=(fun _ _ -> 0.,0.);
     image_size_of=(fun _ -> None);text_flow=(fun _ -> None);text_layout=(fun _ _ -> failwith "Unexpected text layout");
     apply_batch=(fun _ -> ());apply_actions=(fun _ -> ());set_ime_rect=(fun _ -> ());
+    open_graph_link = (fun _ -> failwith "Unexpected graph link");
     focused_text_input=(fun _ -> ());toggle_native_performance=(fun () -> ());
     repaint=(fun () -> ())} in
   let previous_op = !Host.host_op and requests=Queue.create () in
@@ -5528,6 +5531,7 @@ let () = with_test_entry (fun () ->
        text_flow=(fun _ -> None);text_layout=(fun id text -> Text_engine.text_layout engine id (rect_of id) text);
        apply_batch=(fun _ -> ()); apply_actions=(fun _ -> ()); set_ime_rect=(fun _ -> ());
        focused_text_input=(fun _ -> ()); repaint=(fun () -> ());
+       open_graph_link = (fun _ -> failwith "Unexpected graph link");
        toggle_native_performance=(fun () -> failwith "Unexpected native performance toggle")} in
     List.iter (fun (scale,width) ->
       current_scale := scale;
@@ -9102,6 +9106,7 @@ let () =
                   apply_actions = (fun _ -> failwith "Unexpected keymap action request");
                   set_ime_rect = (fun _ -> failwith "Unexpected keymap IME request");
                   focused_text_input = (fun id -> focused_input := id);
+                  open_graph_link = (fun _ -> failwith "Unexpected graph link");
                   toggle_native_performance = (fun () -> failwith "Unexpected native performance toggle");
                   repaint = (fun () -> failwith "Unexpected keymap repaint request");
                 }
@@ -11009,6 +11014,7 @@ let () =
                     image_size_of = (fun _ -> None);
                     text_flow=(fun _ -> None);text_layout=(fun _ _ -> failwith "Unexpected date picker text layout");
                     apply_batch=(fun _ -> ());apply_actions=(fun _ -> ());set_ime_rect=(fun _ -> ());
+                    open_graph_link = (fun _ -> failwith "Unexpected graph link");
                     focused_text_input=(fun _ -> ());toggle_native_performance=(fun () -> ());
                     repaint=(fun () -> ())} in
                   Host.host_op := (fun kind payload ->
@@ -11609,6 +11615,7 @@ let () =
     apply_actions = (fun _ -> failwith "Unexpected theme input");
     set_ime_rect = (fun _ -> failwith "Unexpected theme IME update");
     focused_text_input = (fun _ -> failwith "Unexpected theme focus");
+    open_graph_link = (fun _ -> failwith "Unexpected graph link");
     toggle_native_performance = (fun () -> failwith "Unexpected native performance toggle");
     repaint = (fun () -> incr repaint_count);
   } in
@@ -15623,6 +15630,7 @@ let () = with_test_entry (fun () ->
         text_flow=(fun id -> Text_engine.flow_surface (Lazy.force engine) id (rect id));
         apply_batch=(fun _ -> ());apply_actions=(fun _ -> ());set_ime_rect=(fun _ -> ());
         focused_text_input=(fun _ -> ());repaint=(fun () -> ());
+        open_graph_link = (fun _ -> failwith "Unexpected graph link");
         toggle_native_performance=(fun () -> failwith "Unexpected performance toggle")} in
       let context=Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
       let caret_env = {env with ui=Lui_window.Ui.create ()} in
@@ -16154,6 +16162,7 @@ let () =
     apply_actions = (fun _ -> ());
     set_ime_rect = (fun _ -> ());
     focused_text_input = (fun _ -> ());
+    open_graph_link = (fun _ -> failwith "Unexpected graph link");
     toggle_native_performance = (fun () -> ());
     repaint = (fun () -> ());
   } in

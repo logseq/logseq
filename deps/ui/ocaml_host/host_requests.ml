@@ -96,6 +96,7 @@ type env = {
   set_ime_rect : Lui_scene.rect -> unit;
   focused_text_input : int -> unit;
   repaint : unit -> unit;
+  open_graph_link : string -> unit;
   toggle_native_performance : unit -> unit;
 }
 
@@ -2212,7 +2213,7 @@ let keychain payload =
   reply "keychain-result" (`Assoc (["request-id",`String id; "status",`String status]
     @ match value with Some value -> ["value",`String value] | None -> []))
 
-let handle ?open_graph_link ?(keyboard_focus = false) (envelope : string) =
+let handle ?(keyboard_focus = false) (envelope : string) =
   match String.index_opt envelope '\n' with
   | None when envelope = "clipboard-write" ->
       invalid_arg "Invalid native clipboard write request"
@@ -2262,10 +2263,9 @@ let handle ?open_graph_link ?(keyboard_focus = false) (envelope : string) =
                  browser. *)
               open_native_window Sys.executable_name ["--initial-hash"; url]
             end
-            else (match open_graph_link with
-              | Some open_link when String.starts_with ~prefix:"logseq://graph/" url ->
-                  open_link url
-              | _ -> ignore (Lui_shell.open_url url))
+            else if String.starts_with ~prefix:"logseq://graph/" url then
+              e.open_graph_link url
+            else ignore (Lui_shell.open_url url)
           | "ui-state" ->
             let state = J.from_string payload in
             let data = J.Util.member "data" state in
@@ -2381,11 +2381,11 @@ let start_accessory initialize =
     | Ok patches -> patches
     | Error (exn, bt) -> Printexc.raise_with_backtrace exn bt
 
-let drain ?open_graph_link () =
+let drain () =
   List.iter
     (fun req ->
        let t0 = Unix.gettimeofday () in
-       handle ?open_graph_link req;
+       handle req;
        let dt = Unix.gettimeofday () -. t0 in
        if dt > 0.005 then
          Daemon_client.boot_mark
