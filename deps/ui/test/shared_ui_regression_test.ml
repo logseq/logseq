@@ -1342,13 +1342,17 @@ let sidebar_history ~registry ~profile ~finish =
     |> Js.Promise.catch (fun _ -> check "Sidebar history workflow completes" false;
       cleanup ();Js.Promise.resolve ()))
 
-let preview_block_spacing ~registry ~profile =
+let preview_sections ~registry ~profile ~rows =
+  let uuid = "preview-containing-page" in
+  let key = Properties_area.page_key uuid in
   let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
   and previous_settings = !Settings_state.st and previous_popup = !Popups_state.active in
   Fun.protect ~finally:(fun () ->
     Editor_state.st:=previous_editor; Editor_state.field_sigs_opt:=previous_fields;
-    Settings_state.st:=previous_settings; Popups_state.active:=previous_popup) (fun () ->
-    let page = {(Test_check.page []) with Model.page_title="Containing page"} in
+    Settings_state.st:=previous_settings; Popups_state.active:=previous_popup;
+    Hashtbl.remove Properties_state.primed key) (fun () ->
+    Properties_state.prime_area key {Properties_state.empty_area_data with rows};
+    let page = {(Test_check.page []) with Model.page_title="Containing page"; page_uuid=Some uuid} in
     List.iter (fun (root_uuid,block_preview) ->
       Editor_state.st:=None; Editor_state.field_sigs_opt:=None; Settings_state.st:=None;
       let session = S.mount ~registry ~profile ~initial:Model.initial
@@ -1363,6 +1367,8 @@ let preview_block_spacing ~registry ~profile =
         let title=List.find (fun n -> M.string_prop n "accessibility-identifier"
           =Some "page title") (nodes session) in
         let prop n key value = Hashtbl.find_opt n.M.props key=Some (P.IntValue value) in
+        check "Only page previews show the containing page's properties"
+          (List.exists (fun n -> class_has n "ls-page-properties") (nodes session) = not block_preview);
         check "Page and block previews retain Master's section gap and page-inner bottom margin"
           (prop sections "gap" 32 && prop sections "margin-bottom" 64);
         check "Block preview breadcrumbs retain both my-2 margins without changing page titles"
@@ -2296,7 +2302,7 @@ let run_views ~registry ~profile ~finish =
   in
   with_outline many_text_property_rendering;
   with_outline property_panel_navigation;
-  preview_block_spacing ~registry ~profile;
+  preview_sections ~registry ~profile ~rows:(bottom_pills_rows ());
   zoom_breadcrumb_links ~registry ~profile;
   page_disclosure ~registry ~profile;
   tag_hover ~registry ~profile;
