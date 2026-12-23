@@ -895,9 +895,400 @@ let next_large_upload_request_chunk (db : db) (tx_data : Wire.t list) : Wire.t l
   in
   loop 0 0 []
 
-(* tx-entry wire maps: {tx-id tx-data outliner-op large-upload-original-tx-id} *)
-let cap_upload_request_tx_entries repo (db : db)
+let upload_tx_groups (db : db) (tx_data : Wire.t list) : Wire.t list list =
+  let range_by_start = upload_group_range_by_start db tx_data in
+  let arr = Array.of_list tx_data in
+  let total = Array.length arr in
+  let rec loop idx groups_rev =
+    if idx >= total then List.rev groups_rev
+    else
+      let next_idx, group_len =
+        match Hashtbl.find_opt range_by_start idx with
+        | Some e -> (e + 1, e + 1 - idx)
+        | None -> (idx + 1, 1)
+      in
+      let group =
+        Array.to_list (Array.init group_len (fun i -> arr.(idx + i)))
+      in
+      loop next_idx (group :: groups_rev)
+  in
+  loop 0 []
+
+let upload_entry_with_tx_data (entry : Wire.t) (tx_data : Wire.t list) :
+    Wire.t =
+  Wire.Map
+    (List.map
+       (fun (k, v) ->
+          if k = Wire.keyword "tx-data" then (k, Wire.Array tx_data)
+          else (k, v))
+       (Wire.as_map entry))
+
+let mark_large_upload_fragment (entry : Wire.t) : Wire.t =
+  Wire.Map
+    (List.concat_map
+       (fun (k, v) ->
+          if k = Wire.keyword "tx-id" then
+            [ Wire.keyword "large-upload-original-tx-id", v ]
+          else [ k, v ])
+       (Wire.as_map entry))
+
+
+(* Derived block/refs facts are uploaded with the facts they were computed
+   from. A peer write can make those facts stale before the upload reaches
+   the server, so append a corrected refs delta after replaying each entry
+   on the confirmed server state. Keeping the original facts in place is
+   deliberate: large-upload receipts acknowledge original items, while the
+   trailing delta fixes the final state atomically inside the same entry. *)
+let upload_refs_semantic_attr (a : attr) : bool =
+  a = "block/title" || a = "block/raw-title" || a = "block/link"
+  || a = "block/tags" || a = "block/alias"
+  || a = "logseq.property.node/display-type"
+  || (Outliner_pipeline.user_visible_property a
+      && not (Outliner_pipeline.is_non_ref_property a))
+
+let upload_refs_related_attr (a : attr) : bool =
+  a = "block/refs" || upload_refs_semantic_attr a
+
+let upload_refs_owner_uuids (db : db) (tx_data : Wire.t list) : string list =
+  let temp_id_uuid = tx_temp_id_uuid tx_data in
+  List.filter_map
+    (fun item ->
+       match tx_item_attr item with
+       | Wire.Keyword a | Wire.String a when upload_refs_related_attr a ->
+           tx_item_entity_block_uuid ~temp_id_uuid db item
+       | _ -> None)
+    tx_data
+  |> List.sort_uniq String.compare
+
+let upload_created_entity_refs (tx_data : Wire.t list) :
+    (string, Wire.t) Hashtbl.t =
+  let created = Hashtbl.create 17 in
+  List.iter
+    (fun item ->
+       match tx_item_created_block_uuid_entry item with
+       | Some (_, uuid) -> (
+           Hashtbl.replace created uuid (item_nth item 1))
+       | None -> ())
+    tx_data;
+  created
+
+let upload_lookup_uuid_ref (uuid : string) : Wire.t =
+  Wire.Array
+    [ Wire.keyword "block/uuid"
+    ; Wire.Uuid (Datascript.Util.uuid_canonicalize uuid) ]
+
+let upload_entity_ref_wire (db : db) (created : (string, Wire.t) Hashtbl.t)
+    (eid : int) : Wire.t option =
+  match entity_block_uuid db eid with
+  | Some uuid -> (
+      match Hashtbl.find_opt created uuid with
+      | Some e -> Some e
+      | None -> Some (upload_lookup_uuid_ref uuid))
+  | None -> (
+      match Datascript.entity db (Entity_id eid) with
+      | Some e -> (
+          match Ldb.ident_of e with
+          | Some ident -> Some (Wire.keyword ident)
+          | None -> None)
+      | None -> None)
+
+let upload_message_strip_refs_tx (item : Wire.t) : Wire.t =
+  match item with
+  | Wire.Array xs | Wire.List xs
+    when List.length xs = 5
+         && (match xs with
+             | op :: _ :: Wire.Keyword "block/refs" :: _ ->
+                 op = Wire.keyword "db/add" || op = Wire.keyword "db/retract"
+             | _ -> false) -> (
+      let stripped = List.filteri (fun i _ -> i < 4) xs in
+      match item with
+      | Wire.Array _ -> Wire.Array stripped
+      | _ -> Wire.List stripped)
+  | _ -> item
+
+let sanitize_upload_tx_for_simulation (db : db) (outliner_op : string)
+    (tx_data : Wire.t list) : Wire.t list =
+  let delete_op = outliner_op = "delete-blocks" || outliner_op = "delete-page" in
+  tx_data
+  |> List.map upload_message_strip_refs_tx
+  |> List.map Ds_wire.value_of_transit
+  |> Db_sync_tx_sanitize.sanitize_tx db
+       ~drop_missing_retract_ops:(delete_op || outliner_op = "fix")
+       ~drop_ops_targeting_retracted_entities:delete_op
+       ~retract_touched_descendants:delete_op
+  |> List.map Ds_wire.transit_of_value
+
+let apply_upload_tx_for_simulation (conn : conn) (outliner_op : string)
+    (tx_data : Wire.t list) : unit =
+  match sanitize_upload_tx_for_simulation (Conn.db conn) outliner_op tx_data with
+  | [] -> ()
+  | tx_data' ->
+      (* The sync server never registers the worker's transact pipeline. Run
+         with the same tx metadata but without that pipeline: delete expansion
+         and validation still see the original outliner op, while block/refs
+         remain the synced facts this reconciliation is responsible for. *)
+      let saved_pipeline = !(Db_tx.transact_pipeline_fn) in
+      let saved_invalid_callback = !(Db_tx.transact_invalid_callback) in
+      Db_tx.transact_pipeline_fn := None;
+      Db_tx.transact_invalid_callback := None;
+      Fun.protect
+        (fun () ->
+           let tx_meta =
+             if outliner_op = "" then [ "op", Keyword "apply-client-tx" ]
+             else
+               [ "op", Keyword "apply-client-tx"
+               ; "outliner-op", Keyword outliner_op ]
+           in
+           let tx_meta =
+             if outliner_op = "db-migrate" then
+               ("db-migrate?", Bool true)
+               :: ("skip-validate-db?", Bool true)
+               :: tx_meta
+             else tx_meta
+           in
+           ignore (Db_transact.transact conn tx_data' tx_meta))
+        ~finally:(fun () ->
+           Db_tx.transact_pipeline_fn := saved_pipeline;
+           Db_tx.transact_invalid_callback := saved_invalid_callback)
+
+let with_upload_scratch_conn (db : db) (f : conn -> 'a) : 'a =
+  let conn = conn_from_db { db with storage_ref = None } in
+  match f conn with
+  | result ->
+      Db_tx.release_flags conn;
+      result
+  | exception exn ->
+      Db_tx.release_flags conn;
+      raise exn
+
+let upload_refs_reconcile_failure : (string * string * string) option ref =
+  ref None
+
+let reconcile_block_refs_error (entry : Wire.t) (stage : string) (exn : exn)
+    : unit =
+  let tx_id =
+    match Wire.get "tx-id" entry with
+    | Some (Wire.String s) -> s
+    | _ -> ""
+  in
+  let error = Printexc.to_string exn in
+  if Option.is_none !upload_refs_reconcile_failure then
+    upload_refs_reconcile_failure := Some (tx_id, stage, error);
+  Worker_log.error "db-sync/reconcile-block-refs-failed"
+    [ "tx-id", tx_id; "stage", stage; "error", error ]
+
+let reconcile_upload_entry_block_refs (pre_db : db) (entry : Wire.t)
+    : Wire.t * db * bool =
+  let tx_data =
+    Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array [])
+    |> tx_items_of
+  in
+  if tx_data = [] then (entry, pre_db, true)
+  else
+    let outliner_op =
+      match Wire.get "outliner-op" entry with
+      | Some (Wire.Keyword s | Wire.String s) -> s
+      | _ -> ""
+    in
+    let preview_post_db =
+      try
+        Some
+          (with_upload_scratch_conn pre_db (fun preview ->
+               apply_upload_tx_for_simulation preview outliner_op tx_data;
+               Conn.db preview))
+      with exn ->
+        reconcile_block_refs_error entry "preview" exn;
+        None
+    in
+    match preview_post_db with
+    | None -> (entry, pre_db, false)
+    | Some post_db -> (
+        try
+          let owner_uuids = upload_refs_owner_uuids pre_db tx_data in
+          let created = upload_created_entity_refs tx_data in
+          let corrections =
+            List.concat_map
+              (fun uuid ->
+                 match
+                   Datascript.entity post_db
+                     (Lookup_ref
+                        ("block/uuid",
+                          Uuid (Datascript.Util.uuid_canonicalize uuid)))
+                 with
+                 | None -> []
+                 | Some owner ->
+                     let expected =
+                       Outliner_pipeline.db_rebuild_block_refs post_db owner ()
+                       |> List.sort_uniq compare
+                     in
+                     let actual =
+                       Ldb.ref_ents owner "block/refs"
+                       |> List.map (fun (r : entity) -> r.id)
+                       |> List.sort_uniq compare
+                     in
+                     let owner_ref =
+                       match Hashtbl.find_opt created uuid with
+                       | Some e -> e
+                       | None -> upload_lookup_uuid_ref uuid
+                     in
+                     let correction added eid =
+                       match upload_entity_ref_wire post_db created eid with
+                       | None -> None
+                       | Some value ->
+                           Some
+                             (Wire.Array
+                                [ Wire.keyword
+                                    (if added then "db/add" else "db/retract")
+                                ; owner_ref
+                                ; Wire.keyword "block/refs"
+                                ; value ])
+                     in
+                     let expected_ids =
+                       List.fold_left
+                         (fun ids id -> Db_reference.IdSet.add id ids)
+                         Db_reference.IdSet.empty expected
+                     in
+                     let actual_ids =
+                       List.fold_left
+                         (fun ids id -> Db_reference.IdSet.add id ids)
+                         Db_reference.IdSet.empty actual
+                     in
+                     List.filter_map (correction false)
+                       (Db_reference.IdSet.elements
+                          (Db_reference.IdSet.diff actual_ids expected_ids))
+                     @ List.filter_map (correction true)
+                         (Db_reference.IdSet.elements
+                            (Db_reference.IdSet.diff expected_ids actual_ids)))
+              owner_uuids
+          in
+          if corrections = [] then (entry, post_db, true)
+          else begin
+            let tx_data' = tx_data @ corrections in
+            let final_db =
+              with_upload_scratch_conn pre_db (fun final_conn ->
+                  apply_upload_tx_for_simulation final_conn outliner_op tx_data';
+                  Conn.db final_conn)
+            in
+            let entry' =
+              Wire.Map
+                (List.map
+                   (fun (k, v) ->
+                      if k = Wire.keyword "tx-data" then (k, Wire.Array tx_data')
+                      else (k, v))
+                   (Wire.as_map entry))
+            in
+            (entry', final_db, true)
+          end
+        with exn ->
+          reconcile_block_refs_error entry "correction" exn;
+          (entry, post_db, false))
+
+let upload_entry_needs_refs_reconcile (entry : Wire.t) : bool =
+  let tx_data =
+    Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array [])
+    |> tx_items_of
+  in
+  List.exists
+    (fun item ->
+       match tx_item_attr item with
+       | Wire.Keyword a | Wire.String a -> upload_refs_related_attr a
+       | _ -> false)
+    tx_data
+
+type upload_entry_within_budget =
+  | Upload_entry_prepared of Wire.t * db * int * bool
+  | Upload_entry_reconcile_failed
+
+(* A large logical transaction is committed by the server as independent
+   fragments. Reconcile the exact source prefix that this request can commit,
+   never the unsent remainder; corrections are derivable again on the next
+   fragment, but a committed prefix cannot be corrected retroactively. *)
+let prepare_upload_entry_within_budget ~(group_db : db) ~(server_db : db)
+    ~(budget : int) (entry : Wire.t) : upload_entry_within_budget =
+  let tx_data =
+    Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array [])
+    |> tx_items_of
+  in
+  let groups = upload_tx_groups group_db tx_data in
+  let total_groups = List.length groups in
+  let initial_groups =
+    let rec loop used count = function
+      | [] -> count
+      | group :: rest ->
+          let next = used + List.length group in
+          if count > 0 && next > budget then count
+          else loop next (count + 1) rest
+    in
+    max 1 (loop 0 0 groups)
+  in
+  let source_prefix n =
+    groups
+    |> List.filteri (fun i _ -> i < n)
+    |> List.concat
+  in
+  let rec attempt group_count =
+    let source = source_prefix group_count in
+    let source_entry = upload_entry_with_tx_data entry source in
+    let entry', post_db, simulated =
+      reconcile_upload_entry_block_refs server_db source_entry
+    in
+    if not simulated then Upload_entry_reconcile_failed
+    else
+      let final_tx_data =
+        Option.value (Wire.get "tx-data" entry') ~default:(Wire.Array [])
+        |> tx_items_of
+      in
+      let count = List.length final_tx_data in
+      let complete_source = group_count = total_groups in
+      if count <= budget || group_count = 1 then
+        let fragment = not complete_source in
+        let entry' =
+          if fragment then mark_large_upload_fragment entry' else entry'
+        in
+        Upload_entry_prepared (entry', post_db, count, fragment)
+      else attempt (max 1 (group_count / 2))
+  in
+  attempt initial_groups
+
+let cap_reconciled_upload_entries ~(group_db : db) ~(server_db : db)
     (tx_entries : Wire.t list) : Wire.t list =
+  let rec loop remaining used db entries_rev =
+    match remaining with
+    | [] -> List.rev entries_rev
+    | entry :: rest ->
+        let budget = !max_upload_request_datoms - used in
+        if budget <= 0 then List.rev entries_rev
+        else
+          (match
+             prepare_upload_entry_within_budget ~group_db ~server_db:db
+               ~budget entry
+           with
+           | Upload_entry_reconcile_failed -> List.rev entries_rev
+           | Upload_entry_prepared (entry', db', count, fragment) ->
+               if fragment && entries_rev <> [] then List.rev entries_rev
+               else if count <= budget then begin
+                 let entries_rev = entry' :: entries_rev in
+                 if fragment then List.rev entries_rev
+                 else loop rest (used + count) db' entries_rev
+               end
+               else if entries_rev = [] then [ entry' ]
+               else List.rev entries_rev)
+  in
+  loop tx_entries 0 server_db []
+
+(* tx-entry wire maps: {tx-id tx-data outliner-op large-upload-original-tx-id} *)
+let cap_upload_request_tx_entries repo ?server_db (db : db)
+    (tx_entries : Wire.t list) : Wire.t list =
+  let needs_refs_reconcile =
+    match server_db with
+    | Some _ ->
+        List.exists upload_entry_needs_refs_reconcile tx_entries
+    | None -> false
+  in
+  if needs_refs_reconcile then
+    cap_reconciled_upload_entries ~group_db:db
+      ~server_db:(Option.get server_db) tx_entries
+  else
   let rec loop remaining result datom_count =
     match remaining with
     | entry :: rest -> (
@@ -927,14 +1318,7 @@ let cap_upload_request_tx_entries repo (db : db)
       ; "remaining", string_of_int (List.length tx_data - count) ];
     if count = List.length tx_data then entry
     else
-      Wire.Map
-        (List.map
-           (fun (k, v) ->
-              if k = Wire.keyword "tx-id" then
-                (Wire.keyword "large-upload-original-tx-id", v)
-              else if k = Wire.keyword "tx-data" then (k, Wire.Array chunk)
-              else (k, v))
-           (Wire.as_map entry))
+      mark_large_upload_fragment (upload_entry_with_tx_data entry chunk)
   in
   loop tx_entries [] 0
 
@@ -1643,6 +2027,7 @@ let unacknowledged_items receipts tx_id =
 let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
     (pending : Sync_client_op.pending_tx_row list) :
     Wire.t list * string list * Wire.t list =
+  upload_refs_reconcile_failure := None;
   let missing_entity_tx_ids = ref [] in
   let srv_db =
     match server_db with
@@ -1933,7 +2318,9 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
   in
   let tx_entries =
     match (repo, conn) with
-    | Some r, Some c -> cap_upload_request_tx_entries r (Conn.db c) tx_entries
+    | Some r, Some c ->
+        cap_upload_request_tx_entries r ?server_db:srv_db (Conn.db c)
+          tx_entries
     | _ -> tx_entries
   in
   ( tx_entries
@@ -2064,10 +2451,12 @@ let encrypt_tx_entry repo graph_id aes_key
 
 (* cljs tx-entry->upload-message *)
 let tx_entry_to_upload_message ~id (entry : Wire.t) : Wire.t =
-  let tx_str =
-    Transit_codec.to_string
-      (Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array []))
+  let tx_data =
+    Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array [])
+    |> tx_items_of
+    |> List.map upload_message_strip_refs_tx
   in
+  let tx_str = Transit_codec.to_string (Wire.Array tx_data) in
   let fields = [ Wire.keyword "tx", Wire.String tx_str; Wire.keyword "tx-id", Wire.String id ] in
   Wire.Map
     (match Wire.get "outliner-op" entry with
@@ -2137,6 +2526,15 @@ let upload_pending_batch ~repair repo (client : Sync_state.client) (conn : conn)
           ?server_db:(Option.map Conn.db (Sync_state.server_conn repo))
           (Some conn) batch
       in
+      (match !upload_refs_reconcile_failure with
+       | Some (tx_id, stage, error) ->
+           Sync_util.set_last_sync_error client
+             (Sync_util.ex_info "db-sync/upload-refs-reconcile-failed"
+                [ Wire.keyword "repo", Wire.String repo
+                ; Wire.keyword "tx-id", Wire.String tx_id
+                ; Wire.keyword "stage", Wire.String stage
+                ; Wire.keyword "error", Wire.String error ])
+       | None -> ());
       Worker_log.info "db-sync/upload-batch-prepared"
         [ "repo", repo
         ; "ms", string_of_int
