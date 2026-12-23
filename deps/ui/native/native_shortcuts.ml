@@ -55,22 +55,26 @@ let update ~(restore : Keymap_data.sources option) compute =
       ignore (Sdk_config.validate_config_content text);
       let data, previous = compute () in
       let select bindings = List.map (fun (id, _) -> id, Wire.get bindings id) previous in
+      let global = global_bindings original in
+      let current = Keymap_data.{
+        repo; global = select (Wire.Map global);
+        graph = select (Wire.Map (graph_bindings repo))
+      } in
       let global_changes, graph_changes = match restore with
         | Some sources ->
             if sources.repo <> repo then invalid_arg "Shortcut undo belongs to another graph";
+            (* Each edit writes identical values to both scopes. A graph override
+               can hide a later global edit from the effective revision check. *)
+            if repo <> "" && current.global <> current.graph then
+              invalid_arg "Cannot undo a stale shortcut change";
             sources.global, sources.graph
         | None ->
             let edits = select (Edn.parse_exact data) in
             edits, edits
       in
-      let global = global_bindings original in
-      let sources = Keymap_data.{
-        repo; global = select (Wire.Map global);
-        graph = select (Wire.Map (graph_bindings repo))
-      } in
       let config, content = Sdk_config.edit_config text (fun config ->
         set_bindings config (apply global_changes global)) in
-      content, (config, graph_changes, Keymap_data.{ previous; sources = Some sources }))
+      content, (config, graph_changes, Keymap_data.{ previous; sources = Some current }))
   in
   Sdk_config.set_global_config config;
   if repo <> "" then begin
