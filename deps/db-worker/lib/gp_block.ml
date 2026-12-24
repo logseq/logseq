@@ -1507,7 +1507,7 @@ let extract_blocks (ast : value list) (content : string) (format : string)
        reverse order — the cljs `(take prev-block-num (drop ... all-blocks))`
        slice without an O(n) list scan per heading. *)
     let rec loop headings ast_blocks block_idx timestamps properties
-        property_ranges body consumed prev_block_num =
+        property_ranges property_run body consumed prev_block_num =
       match ast_blocks with
       | [] ->
         (sanity_blocks_data headings, List.rev body, properties, property_ranges)
@@ -1525,14 +1525,14 @@ let extract_blocks (ast : value list) (content : string) (format : string)
         if paragraph_timestamp_block ast_block then
           let ts = extract_timestamps ast_block in
           loop headings rest (block_idx + 1) (List.rev_append ts timestamps)
-            properties property_ranges body consumed' (prev_block_num + 1)
+            properties property_ranges false body consumed' (prev_block_num + 1)
         else if Gp_property.properties_ast ast_block then
           let props_list =
             match ast_block with
             | Vector [ _; props ] | List [ _; props ] -> Clj_value.coll_items props
             | _ -> []
           in
-          let properties =
+          let extracted =
             match
               extract_properties ~db_graph_mode:opts.db_graph_mode props_list
                 (("format", String format) :: opts.user_config)
@@ -1540,12 +1540,19 @@ let extract_blocks (ast : value list) (content : string) (format : string)
             | Some r -> r
             | None -> empty_properties_result
           in
-          let property_ranges =
-            let ranges = property_source_ranges pos_meta in
-            if format = "org" then List.rev_append ranges property_ranges else ranges
+          let extracted_ranges =
+            property_source_ranges pos_meta
           in
-          loop headings rest (block_idx + 1) timestamps properties
-            property_ranges body consumed' (prev_block_num + 1)
+          (* Org directives and a following drawer are pieces of one metadata
+             group. Once other content separates them, keep the replacement
+             semantics used for independent Markdown property groups. *)
+          let property_ranges =
+            if property_run && format = "org" then
+              extracted_ranges @ property_ranges
+            else extracted_ranges
+          in
+          loop headings rest (block_idx + 1) timestamps extracted
+            property_ranges true body consumed' (prev_block_num + 1)
         else if heading_block ast_block then
           let cut_multiline =
             opts.export_to_db_graph_flag && prev_block_num = 0
@@ -1609,12 +1616,12 @@ let extract_blocks (ast : value list) (content : string) (format : string)
             else ("macros", extract_macros_from_ast (ast_block :: List.rev body)) :: block'
           in
           loop (block'' :: headings) rest (block_idx + 1) [] empty_properties_result
-            [] [] [] 0
+            [] false [] [] 0
         else
           loop headings rest (block_idx + 1) timestamps properties
-            property_ranges (ast_block :: body) consumed' (prev_block_num + 1)
+            property_ranges false (ast_block :: body) consumed' (prev_block_num + 1)
     in
-    loop [] ast_blocks 0 [] empty_properties_result [] [] [] 0
+    loop [] ast_blocks 0 [] empty_properties_result [] false [] [] 0
   in
   let result =
     with_pre_block_if_exists headings body pre_block_properties

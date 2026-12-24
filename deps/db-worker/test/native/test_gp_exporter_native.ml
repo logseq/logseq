@@ -2976,6 +2976,14 @@ let test_org_metadata_only () =
     "#+title: Demo\n\n:PROPERTIES:\n:ID: c537c812-1ec9-4f13-adaf-1a39fd7da967\n:END:\n" in
   Alcotest.(check (list string)) "title and drawer are metadata" [] (child_titles page)
 
+let test_org_drawer_after_opening_text_remains_content () =
+  let page = import_opening "split-metadata.org"
+    "#+title: split-metadata\n\nOpening text.\n\n:PROPERTIES:\n:foo: bar\n:END:\n" in
+  let titles = child_titles page in
+  check "opening text survives" (List.exists (fun t -> str_contains t "Opening text.") titles) "";
+  check "an independent later drawer remains content"
+    (List.exists (fun t -> str_contains t ":PROPERTIES:" && str_contains t ":foo: bar") titles) ""
+
 let check_opening_query content =
   let page = import_opening "single.md" content in
   check "a standalone query is converted"
@@ -6316,6 +6324,8 @@ let cases : unit Alcotest.test_case list =
     tc "opening-advanced-query" test_opening_advanced_query;
     tc "opening-literal-asset" test_opening_literal_asset;
     tc "org-metadata-only" test_org_metadata_only;
+    tc "org-drawer-after-opening-text-remains-content"
+      test_org_drawer_after_opening_text_remains_content;
     tc "opening-attachment-rule" test_opening_attachment_rule;
     tc "opening-attachment-embed" test_opening_attachment_embed;
     tc "query-hard-break" test_query_hard_break;
