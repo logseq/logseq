@@ -646,53 +646,6 @@ let between_picker inst ~tree ~loc ~anchor =
                        end;
                        close_calendar ()) ()]) (Signal.value picking)]))))
 
-(* Only the displayed spans backed by UUIDs should round-trip as references.
-   A full-text filter can also contain literal text with the same spelling. *)
-let full_text_display inst raw =
-  let out = Buffer.create (String.length raw) in
-  let rec loop start refs =
-    let next = Option.bind (Str_util.index_from raw start "[[") (fun i ->
-        Option.map (fun (_, key, stop) -> i, key, stop) (Block_parse.scan_tok raw i)) in
-    match next with
-    | None ->
-        Buffer.add_substring out raw start (String.length raw - start);
-        Buffer.contents out, refs
-    | Some (i, key, stop) ->
-        Buffer.add_substring out raw start (i - start);
-        match inst.ref_title key with
-        | None ->
-            Buffer.add_substring out raw i (stop - i);
-            loop stop refs
-        | Some title ->
-            let pos = Buffer.length out in
-            Buffer.add_string out ("[[" ^ title ^ "]]");
-            loop stop ((pos, Buffer.length out, key) :: refs)
-  in
-  loop 0 []
-
-let edit_input initial text (previous, refs) =
-  if text = fst initial then initial
-  else if refs = [] then text, [] else
-  let old_len = String.length previous and new_len = String.length text in
-  let shift = new_len - old_len in
-  let rec prefix i =
-    if i < min old_len new_len && previous.[i] = text.[i] then prefix (i + 1) else i in
-  let left = prefix 0 in
-  let rec suffix i =
-    if i > left && i + shift > left && previous.[i - 1] = text.[i + shift - 1]
-    then suffix (i - 1) else i in
-  let right = suffix old_len in
-  let keep (start, stop, key) =
-    if stop <= left then Some (start, stop, key)
-    else if start >= right then Some (start + shift, stop + shift, key)
-    else None in
-  text, List.filter_map keep refs
-
-let stored_input (text, refs) =
-  List.fold_left (fun s (start, stop, key) ->
-      String.sub s 0 start ^ "[[" ^ key ^ "]]" ^ String.sub s stop (String.length s - stop))
-    text refs
-
 let input_picker inst ~tree ~loc ~anchor ~id ~placeholder ~initial ~presets ~parse =
   ignore (P.show_custom ~anchor ~cls:"query-builder-picker"
     (Lui_elements.scoped (fun context ->
@@ -702,11 +655,11 @@ let input_picker inst ~tree ~loc ~anchor ~id ~placeholder ~initial ~presets ~par
             P.close_all ();
             choose inst ~tree ~loc clause
         | _ -> () in
-      let submit () = save (stored_input (Runtime.signal_get value)) in
+      let submit () = save (Runtime.signal_get value) in
       let preset n =
         Ui_components.button ~variant:`secondary ~size:`sm ~text:n
           ~on_press:(fun () -> save n) [] in
-      let invalid (input, _) = Option.is_none (parse (String.trim input)) in
+      let invalid input = Option.is_none (parse (String.trim input)) in
       column ~width:284 ~cross:`stretch ~padding:10 ~gap:8
         ((if presets = [] then [] else
             [row ~gap:4 ~main:`space_between (List.map preset presets)])
@@ -717,18 +670,18 @@ let input_picker inst ~tree ~loc ~anchor ~id ~placeholder ~initial ~presets ~par
                   (Ui_components.input ~style_class:"form-input" ~grow:1. ~min_width:0
                     ~height:32 ~padding_horizontal:8 ~accessibility_identifier:id
                     ~placeholder ~label:placeholder ~autofocus:true
-                    ~text:(reactive fst (Signal.value value))
-                    ~on_input:(fun text -> Signal.update value (edit_input initial text)) ~on_submit:submit [])
+                    ~text:(reactive Fun.id (Signal.value value))
+                    ~on_input:(Signal.set value) ~on_submit:submit [])
               ; Ui_components.button ~variant:`primary ~size:`sm ~height:32 ~text:(I.t "ui/apply")
                   ~disabled:(reactive invalid (Signal.value value))
                   ~on_press:submit [] ] ]
          @ (if presets = [] then [] else
-              [if_ ~test:(reactive (fun v -> fst v <> "" && invalid v) (Signal.value value))
+              [if_ ~test:(reactive (fun v -> v <> "" && invalid v) (Signal.value value))
                  (text ~foreground:"var(--rx-red-11)" ~font_size:"0.8125rem" ~value:placeholder [])])))))
 
 let full_text_picker inst ~tree ~loc ~anchor =
-  let raw = match get_at !tree loc with Some (CText s) -> s | _ -> "" in
-  input_picker inst ~tree ~loc ~anchor ~id:"query-builder-search" ~initial:(full_text_display inst raw)
+  let initial = match get_at !tree loc with Some (CText s) -> s | _ -> "" in
+  input_picker inst ~tree ~loc ~anchor ~id:"query-builder-search" ~initial
     ~placeholder:(I.t "query.builder/find-text") ~presets:[]
     ~parse:(function "" -> None | s -> Some (CText s))
 
@@ -736,7 +689,7 @@ let sample_picker inst ~tree ~loc ~anchor =
   let initial = match get_at !tree loc with
     | Some (CItem ("sample", [n])) -> n.a_disp
     | _ -> "" in
-  input_picker inst ~tree ~loc ~anchor ~id:"query-builder-sample" ~initial:(initial, [])
+  input_picker inst ~tree ~loc ~anchor ~id:"query-builder-sample" ~initial
     ~placeholder:(I.t "query.builder/sample-count") ~presets:["5"; "10"; "20"; "50"; "100"]
     ~parse:(fun s ->
       if String.for_all (function '0'..'9' -> true | _ -> false) s then
@@ -899,12 +852,18 @@ let quick_filter inst ~tree ~loc f =
         ?foreground:(icon_color (`app (filter_icon f))) []
     ; text ~value:label [] ]
 
+let display_clause inst = function
+  | CText raw when String.contains raw '[' ->
+      let refs, _, _ = Title_refs.scan_title raw in
+      let titles = List.filter_map (fun uuid ->
+          Option.map (fun title -> uuid, title) (inst.ref_title uuid)) refs in
+      CText (Title_refs.rewrite_page_refs raw titles)
+  | clause -> clause
+
 let filter_el inst ~tree ~loc c =
   let id = control_id inst loc "qbc" in
   let more = id ^ "-more" in
-  let display = match c with
-    | CText raw -> CText (fst (full_text_display inst raw))
-    | _ -> c in
+  let display = display_clause inst c in
   let label = clause_label inst display in
   let icon, value = match display with
     | CText s when s <> "" -> "search", s

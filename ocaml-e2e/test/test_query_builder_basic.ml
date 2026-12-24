@@ -281,37 +281,42 @@ let () =
     Fixtures.with_page_open (fun env ->
       let* page = Api.ls_api_call env "editor.createPage" [| Api.str "Alex Chen" |] in
       let ref_text = "@[[" ^ Option.get (Api.get_string page "uuid") ^ "]]" in
-      let stored = ref_text ^ " [[Alex Chen]]" in
-      let display = "@[[Alex Chen]] [[Alex Chen]]" in
+      let display = "@[[Alex Chen]]" in
+      let stored = ref_text ^ " " ^ display in
       let* () = Fixtures.new_logseq_page env in
       let* () = Block.new_block env "" in
       let* host = Util.wait_editing_uuid env in
       let* () = Util.input_command env "query" in
       let* () = Pw.click env ".cp__query-builder button[aria-label='Full text search']" in
       let input = "#query-builder-search:focus" in
-      let* () = Pw.fill env input (stored ^ " " ^ ref_text) in
+      let* () = Pw.fill env input stored in
       let* () = Keyboard.enter env in
       let clause = ".cp__query-builder .query-clause" in
       let* () = Pw.wait_for env clause in
       let* _ = Util.refresh_until_graph_loaded env in
       let* () = Pw.click env ".ls-query-setting" in
       let* text = Util.get_text env clause in
-      let repeated = display ^ " @[[Alex Chen]]" in
+      let repeated = display ^ " " ^ display in
       Fest.equal text repeated Fest.expect;
       let* label = Pw.attr env clause "aria-label" in
       Fest.equal label (Some ("Search: " ^ repeated)) Fest.expect;
       let* () = Pw.click env clause in
       let* value = Pw.input_value env input in
-      Fest.equal value repeated Fest.expect;
-      let* () = Pw.fill env input "@[[Alex Che]] [[Alex Chen]] @[[Alex Chen]]" in
-      let* () = Pw.fill env input repeated in
-      let* () = Pw.fill env input display in
-      let* () = Pw.fill env input ("from " ^ display) in
+      Fest.equal value stored Fest.expect;
+      let* () = Pw.fill env input ("from " ^ stored) in
       let* () = Keyboard.enter env in
-      let* _ = E2e_assert.is_visible_l (Ls_locator.filter env ~has_text:("from " ^ display) clause) in
-      let* block = Api.ls_api_call env "editor.getBlock" [| Api.str (Option.get host) |] in
-      let query = Api.get_raw (Api.get_raw block "properties") ":logseq.property/query" in
-      Fest.equal (Api.get_string query "rawTitle") (Some ("\"from " ^ stored ^ "\"")) Fest.expect;
+      let check_saved text raw =
+        let* _ = E2e_assert.is_visible_l (Ls_locator.filter env ~has_text:text clause) in
+        let* block = Api.ls_api_call env "editor.getBlock" [| Api.str (Option.get host) |] in
+        let query = Api.get_raw (Api.get_raw block "properties") ":logseq.property/query" in
+        Fest.equal (Api.get_string query "rawTitle") (Some (Printf.sprintf "%S" raw)) Fest.expect;
+        Js.Promise.resolve ()
+      in
+      let* () = check_saved ("from " ^ repeated) ("from " ^ stored) in
+      let* () = Pw.click env clause in
+      let* () = Pw.fill env input display in
+      let* () = Keyboard.enter env in
+      let* () = check_saved display display in
       Fixtures.validate_graph env))
 
 let () =
