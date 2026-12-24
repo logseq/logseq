@@ -1482,10 +1482,10 @@ let test_external_paste_text_transforms () =
     ("[great song](" ^ youtube ^ ") - Obaluaê!") result;
   let uuid = "647f90f4-d733-4ee2-bbf5-907e820a23d3" in
   let _, block_ref_result =
-    paste_result "[[]]" 2 2 ~text:("[[" ^ uuid ^ "]]")
+    paste_result "(())" 2 2 ~text:("((" ^ uuid ^ "))")
   in
-  xfail "block ref paste inside an existing ref pair reuses its delimiters"
-    (block_ref_result = "[[" ^ uuid ^ "]]")
+  check "block ref paste inside an existing ref pair reuses its delimiters"
+    (block_ref_result = "((" ^ uuid ^ "))")
 
 (* frontend.handler.paste-test clipboard-lifetime cases, driven through
    the real asynchronous paste_clipboard_text path. *)

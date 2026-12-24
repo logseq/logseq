@@ -3197,9 +3197,15 @@ let encode_block_clipboard ~repo ~cut blocks =
     ; Wire.kw "embed-block?", Wire.Nil
     ; Wire.kw "op", Wire.Keyword (if cut then "cut" else "copy")
     ; Wire.kw "blocks", Wire.Array (List.map (fun block ->
+          let raw_title = Wire.get block "block/raw-title" in
           Wire.Map (List.filter_map (fun (k, v) ->
               if k = Wire.kw "logseq.property/order-list-type" then
                 Option.map (fun list_type -> k, Wire.String list_type) (Decode.order_list_type_of_wire block)
+              else if k = Wire.kw "block/title" then
+                (match raw_title with
+                 | Some raw when raw <> Wire.Nil -> Some (k, clipboard_value raw)
+                 | _ when v <> Wire.Nil -> Some (k, clipboard_value v)
+                 | _ -> None)
               else if clipboard_attr k && v <> Wire.Nil then Some (k, clipboard_value v)
               else None) (clipboard_attrs block))) blocks) ])
 
@@ -3606,11 +3612,28 @@ let selection_within_link source lo hi =
   in
   scan 0 None false
 
+let enclosed_at source pos left right =
+  let left_len = String.length left and right_len = String.length right in
+  pos >= left_len
+  && pos + right_len <= String.length source
+  && String.sub source (pos - left_len) left_len = left
+  && String.sub source pos right_len = right
+
+let block_ref_id text =
+  let n = String.length text in
+  if n = 40 && String.sub text 0 2 = "((" && String.sub text (n - 2) 2 = "))"
+     && Wire.is_canonical_uuid_string (String.sub text 2 36)
+  then Some (String.sub text 2 36)
+  else None
+
 let paste_editor_text (model : Edit_model.t) ~text ~html =
   let lo, hi = sel_span_of model in
   let selected = String.sub model.source lo (hi - lo) in
   let text = normalize_clipboard_newlines text in
   let text_url = is_url text and selected_url = is_url selected in
+  match block_ref_id text with
+  | Some uuid when lo = hi && enclosed_at model.source lo "((" "))" -> uuid
+  | _ ->
   if String.trim selected <> "" && (text_url || selected_url) then
     if (text_url && selected_url) || selection_within_link model.source lo hi then text
     else if selected_url then "[" ^ text ^ "](" ^ selected ^ ")"
