@@ -547,10 +547,10 @@ let search_normalize ?(lower_case = true) remove_accents_flag (s : string) : str
   let normalized = Unicode.nfkc s' in
   if remove_accents_flag then remove_accents normalized else normalized
 
+let normalize_for_score s = search_normalize true (clean_str s)
+
 (* cljs search-fuzzy/score — loops over UTF-16 units like cljs seq. *)
-let score (oquery : string) (ostr : string) : float =
-  let query = search_normalize true (clean_str oquery) in
-  let original_s = search_normalize true (clean_str ostr) in
+let score_normalized (query : string) (original_s : string) : float =
   let qu = utf16_units query and su = utf16_units original_s in
   let qlen = Array.length qu and slen = Array.length su in
   (* .indexOf original_s query at unit level *)
@@ -585,6 +585,9 @@ let score (oquery : string) (ostr : string) : float =
     else loop qi (si + 1) 1.0 (idx -. 1.0) (score' -. 0.1)
   in
   loop 0 0 1.0 max_string_length 0.0
+
+let score (oquery : string) (ostr : string) : float =
+  score_normalized (normalize_for_score oquery) (normalize_for_score ostr)
 
 (* cljs search-fuzzy/fuzzy-search *)
 let fuzzy_search ?(limit = 20) ?(extract_fn = fun x -> x) data query =
