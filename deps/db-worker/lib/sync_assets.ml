@@ -1104,7 +1104,12 @@ let rec process_asset_ops repo (client : Sync_state.client)
            Sync_state.with_graph_access (fun () ->
                let state = upload_retry_batch_state_unlocked repo graph_id in
                match state.timer, next_upload_retry_delay_unlocked repo graph_id with
-               | None, Some delay ->
+               | None, Some retry_delay ->
+                   let delay =
+                     match Sync_auth.asset_denial_remaining_ms graph_id with
+                     | Some auth_delay -> max retry_delay auth_delay
+                     | None -> retry_delay
+                   in
                    (* Keep the graph lock across registration: native timer
                       callbacks start on their own thread and immediately take
                       the same lock, so they cannot clear the slot before it is
