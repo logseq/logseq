@@ -1795,6 +1795,9 @@ let () =
   in
   let backing, scale = window_scales () in
   if scale <= 0. then failwith ("Initial window display scale: " ^ Sdl.get_error ());
+  let display_scale_cell = ref scale in
+  let content_zoom = ref (Platform_native.content_zoom ()) in
+  let scale = !display_scale_cell *. !content_zoom in
   let initial_layout_width, initial_layout_height =
     layout_size ~backing ~scale !window_size in
   let dw, dh = !window_pixels in
@@ -1811,8 +1814,6 @@ let () =
   in
   let scale_cell = ref scale in
   let backing_scale = ref backing in
-  let display_scale_cell = ref scale in
-  let content_zoom = ref 1. in
   let metrics = Renderer_metrics.create ~now:(perf_s ()) in
   (* CPU presentation stays in C so SDL can read the raster rows directly;
      the portable ctypes texture API requires a byte-wise bigarray copy. *)
@@ -3206,6 +3207,9 @@ let () =
   let set_content_zoom zoom =
     let zoom = Float.max 0.5 (Float.min 3. zoom) in
     if zoom <> !content_zoom then begin
+      (try Platform_native.save_content_zoom zoom with
+       | (Sys_error _ | Unix.Unix_error _) as exn ->
+           warn "Cannot save desktop zoom: %s" (Printexc.to_string exn));
       content_zoom := zoom;
       sync_display_scale ~preserve_scroll:true ();
       resize_metrics_split ();
