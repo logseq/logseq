@@ -5401,7 +5401,8 @@ let test_favorite_atomic_mutations ~finish =
     }
   in
   let previous_worker = !Runtime.worker
-  and previous_model_signal = !Sidebar_state.model_signal in
+  and previous_model_signal = !Sidebar_state.model_signal
+  and previous_model = !model_stub in
   let calls = ref [] in
   let favorite = ref false in
   ignore
@@ -5435,9 +5436,37 @@ let test_favorite_atomic_mutations ~finish =
         (operations
          = [ `Read (repo, uuid); `Write (repo, uuid, true)
            ; `Write (repo, uuid, false) ]);
-      Sidebar_state.model_signal := previous_model_signal;
-      Runtime.worker := previous_worker;
-      finish ()))
+      let other_uuid = "22222222-2222-2222-2222-222222222222" in
+      let favorite_page page_uuid =
+        { (Test_check.page []) with Model.page_uuid = Some page_uuid }
+      in
+      Runtime.signal_set st.favorites
+        [ favorite_page uuid; favorite_page other_uuid ];
+      calls := [];
+      model_stub := { !model_stub with Model.repo = Some repo };
+      Sidebar_state.finish_favorite_drag st ~repo
+        (Some
+           { Sidebar_state.drop_source = other_uuid
+           ; drop_target = uuid
+           ; drop_placement = Drag_drop.Before
+           ; drop_at_end = false });
+      check "Favorite reorder optimistically applies the dropped order"
+        (List.filter_map
+           (fun (page : Model.page) -> page.Model.page_uuid)
+           (Runtime.signal_get st.favorites)
+         = [ other_uuid; uuid ]);
+      cmds_after 12 (fun () ->
+        check "Favorite reorder uses the atomic worker command before refreshing"
+          (!calls
+           = [ ( "thread-api/reorder-favorites"
+               , [ Wire.String repo
+                 ; Wire.Array [ Wire.Uuid other_uuid; Wire.Uuid uuid ] ] )
+             ; ( "thread-api/get-favorite-pages"
+               , [ Wire.String repo ] ) ]);
+        Sidebar_state.model_signal := previous_model_signal;
+        Runtime.worker := previous_worker;
+        model_stub := previous_model;
+        finish ())))
 
 let test_graphs_ops () =
   check "invalid_chars"
