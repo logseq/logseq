@@ -5688,6 +5688,32 @@ let run_views ~registry ~profile ~finish =
       "number",false,true,false;"number",true,true,false;
       "number",false,true,true;"number",true,true,true]
   in
+  let () =
+    let ctx : Properties_value.ctx =
+      {owner_key="property-url-warning";block_uuid="44444444-4444-4444-8444-444444444444";
+       navigation_owner=Property_navigation.owner ~scope:"main" ~container:"44444444-4444-4444-8444-444444444444";
+       block_id=Some 84;refresh=(fun () -> ());is_page=false;class_schema=false} in
+    let property = Wire.Map [
+      Wire.kw "db/ident",Wire.kw "fixture/url-warning";
+      Wire.kw "block/title",Wire.String "URL warning";
+      Wire.kw "logseq.property/type",Wire.kw "url";
+      Wire.kw "db/cardinality",Wire.kw "db.cardinality/one"] in
+    let row title = Wire.Map [
+      Wire.kw "property-id",Wire.kw "fixture/url-warning";
+      Wire.kw "property",property;
+      Wire.kw "value",Wire.Map [
+        Wire.kw "block/uuid",Wire.Uuid "55555555-5555-4555-8555-555555555555";
+        Wire.kw "block/title",Wire.String title]] in
+    let warning_icons session = List.filter (fun n ->
+      n.M.kind="icon" && M.string_prop n "name"=Some "app:alert-triangle"
+      && M.string_prop n "tooltip"=Some (I18n.t "block/invalid-url")) (nodes session) in
+    List.iter (fun (title, warn) ->
+      let session = mount (fun _ -> Properties_value.view ~hover:None ctx (row title)) in
+      check ("URL property warning for " ^ title) ((warning_icons session <> []) = warn);
+      ignore (Lui_app.dispose session.S.app))
+      ["not a url", true; "file://server:443/path", true; "file:///tmp/a.pdf", false; "https://example.org:abc", true; "https://example.org:123abc", true;
+       "https://example.org:999999999999999999999999", true; "https://example.org:443/path", false; "{{youtube example}}", false]
+  in
   let property_text_many_check done_ =
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model in
     let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt in
@@ -6757,9 +6783,11 @@ let run_views ~registry ~profile ~finish =
         ; Wire.Keyword "block/title", Wire.String "T98MenuNumber"
         ; Wire.Keyword "logseq.property/type", Wire.Keyword "number" ]
     ; Wire.Keyword "value", Wire.Int 42 ] in
+  let property_menu_close_count = ref 0 in
   let property_menu = mount (fun _ -> Properties_menu.menu_view
     ~owner_uuid:"menu-number-owner" ~owner_id:None ~owner_is_tag:false
-    ~owner_title:"Menu fixture" ~refresh:(fun () -> ()) ~close:(fun () -> ()) property_row) in
+    ~owner_title:"Menu fixture" ~refresh:(fun () -> ())
+    ~close:(fun () -> incr property_menu_close_count) property_row) in
   let surface = List.find (fun n -> n.M.kind = "popover") (nodes property_menu) in
   check "property-name menu applies its 260px width and 6px padding to the surface"
     (Hashtbl.find_opt surface.M.props "width" = Some (P.IntValue 260)
@@ -6843,6 +6871,9 @@ let run_views ~registry ~profile ~finish =
       check "Hovering another trigger closes its sibling submenu during the dwell"
         (popover_count () = 1);
       fire_timers ();
+      check "The mounted rename popup belongs to the property configuration menu"
+        (List.assoc_opt "data-property-menu-part"
+           (P.data_attrs_decode (Option.get (M.string_prop (submenu ()) "data-attrs"))) = Some "nested");
       check "Hovering Property name opens the rename form beside the root menu"
         (popover_count () = 2
          && M.string_prop (submenu ()) "role" = Some "dialog"
@@ -6855,6 +6886,18 @@ let run_views ~registry ~profile ~finish =
   check "Activating the property-name menu's first row opens the rename form"
     (List.exists (fun node -> node.M.kind = "text-field"
       && M.string_prop node "text" = Some "T98MenuNumber") (nodes property_menu));
+  let dispatch_stub_event target name =
+    let dispatch : Js.Json.t -> bool = Stub_dom.get_field target "dispatchEvent" in
+    ignore (dispatch (Stub_dom.make_event ~target name)) in
+  let menu_part = Stub_dom.make_element "div" in
+  (Stub_dom.get_field menu_part "setAttribute" : string -> string -> unit)
+    "data-property-menu-part" "true";
+  dispatch_stub_event menu_part "mousedown";
+  check "Pressing inside a nested property popup does not close the configuration menu"
+    (!property_menu_close_count = 0);
+  dispatch_stub_event (Stub_dom.make_element "div") "mousedown";
+  check "One outside press closes a property configuration menu even while a nested popup is open"
+    (!property_menu_close_count = 1);
   ignore (Lui_app.dispose property_menu.S.app);
   List.iter (fun empty ->
     let shared_menu = mount (fun _ -> Lui_elements.dropdown_menu_view
