@@ -17,10 +17,14 @@ let () =
   [%mel.raw {|(() => {
     let text = "";
     Object.defineProperty(globalThis.navigator, "clipboard", {writable: true, configurable: true, value: {
-      writeText(value) { text = value; return Promise.resolve(); },
+      writeText(value) { text = value; globalThis.__luiTestClipboardText = value; return Promise.resolve(); },
       readText() { return Promise.resolve(text); }
     }});
+    globalThis.__luiTestClipboardText = "";
   })()|}]
+
+let test_clipboard_text () : string =
+  [%mel.raw "globalThis.__luiTestClipboardText || ''"]
 
 let () = Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files
 
@@ -666,9 +670,10 @@ let test_router () =
     (Router.parse_path "page/my%20page" = Page "my page");
   check "route page nested name"
     (Router.parse_path "page/ns%2Fchild" = Page "ns/child");
-  (* master parity: only /page/* routes exist; a block uuid inside the
-     page segment resolves to the zoom view at load time, while /block/*
-     itself is an unknown route *)
+  (* A block uuid inside the page segment resolves to the zoom view at load
+     time, while /block/* itself is an unknown route. Master additionally
+     recognizes /page/:name/block/:block-route-name; LUI has no route model
+     for that deep link yet. *)
   check "route block is Not_found"
     (match Router.parse_path "block/abc-123" with
      | Not_found _ -> true
@@ -5444,6 +5449,43 @@ let test_runtime_nav () =
     (not (Page_ops.cloud_graph ~sync_server:None "00000000-1234-4567-8901-000000000001"));
   check "Self-hosted graphs use desktop links"
     (not (Page_ops.cloud_graph ~sync_server:(Some "https://example.org") "graph-id"));
+  (* frontend.handler.page-test/copy-page-url cases: cloud graph ids produce
+     web links, while missing, local and self-hosted ids produce desktop links. *)
+  let previous_model = !Runtime.read_model
+  and previous_uuid = !Runtime.current_graph_uuid
+  and previous_sync_server = Ui_services.storage_get "sync-server-url" in
+  Fun.protect
+    ~finally:(fun () ->
+      Runtime.read_model := previous_model;
+      Runtime.current_graph_uuid := previous_uuid;
+      (match previous_sync_server with
+       | Some value -> Ui_services.storage_set "sync-server-url" value
+       | None -> Ui_services.storage_remove "sync-server-url"))
+    (fun () ->
+      let uuid = "33333333-3333-3333-3333-333333333333" in
+      Runtime.read_model := (fun () -> { Model.initial with repo = Some "logseq_db_work" });
+      Ui_services.storage_remove "sync-server-url";
+      Runtime.current_graph_uuid := Some "remote-graph-uuid";
+      Page_ops.copy_url (Some uuid);
+      eqs "copy page URL uses the cloud web URL"
+        ("https://app.logseq.com/#/page/" ^ uuid ^ "?graph-id=remote-graph-uuid")
+        (test_clipboard_text ());
+      Runtime.current_graph_uuid := None;
+      Page_ops.copy_url (Some uuid);
+      eqs "copy page URL falls back to a desktop URL without a graph id"
+        ("logseq://graph/work?block-id=" ^ uuid)
+        (test_clipboard_text ());
+      Runtime.current_graph_uuid := Some "00000000-b7a0-4824-9d31-60fdbf37d922";
+      Page_ops.copy_url (Some uuid);
+      eqs "copy page URL uses a desktop URL for a local graph id"
+        ("logseq://graph/work?block-id=" ^ uuid)
+        (test_clipboard_text ());
+      Runtime.current_graph_uuid := Some "remote-graph-uuid";
+      Ui_services.storage_set "sync-server-url" "https://sync.example.com";
+      Page_ops.copy_url (Some uuid);
+      eqs "copy page URL uses a desktop URL for self-hosted sync"
+        ("logseq://graph/work?block-id=" ^ uuid)
+        (test_clipboard_text ()));
   let saved_uuid = !Runtime.current_graph_uuid in
   Runtime.current_graph_uuid := None;
   eqs "nav_hash no uuid" "#/page/u" (Runtime.nav_hash "#/page/u");

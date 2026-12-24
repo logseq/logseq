@@ -6075,6 +6075,51 @@ let test_ui_request_resolution (h : host) =
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
+(* frontend.handler.route-test: loading a page route updates both the
+   body page label and the document title from worker route data. *)
+let test_route_document_title (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "Route body" ];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let route_info =
+    W.Map
+      [ W.kw "page-title", W.String "p"
+      ; W.kw "page-uuid", W.Uuid "p"
+      ; W.kw "page-id", W.Int 42
+      ; W.kw "recycled?", W.Bool false ]
+  in
+  Runtime.worker := Some { worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-page-route-info", [ _; W.String "p" ] ->
+        Js.Promise.resolve route_info
+    | _ -> worker.Worker_client.invoke_fn name args) };
+  let document = Stub_dom.document () in
+  Stub_dom.set_field document "title" "";
+  let* () = Router.load_page_ref (Model.Page "p") (W.String "p") in
+  check "page route updates the body page label"
+    ((Ui_services.dom_body ()).Ui_services.attr "data-page" = Some "p");
+  check "page route updates the document title"
+    (Stub_dom.get_field document "title" = "p");
+  (* frontend.handler.route-test/route-title: block routes use a plain,
+     truncated block title for the document title. *)
+  let long_title = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz" in
+  let zoom_page = { (Test_check.page []) with Model.page_title = long_title } in
+  Runtime.send (Action.Navigate_to (Model.Block_zoom "z"));
+  Runtime.send (Action.Page_loaded zoom_page);
+  let long_document_title : string = Stub_dom.get_field document "title" in
+  Runtime.send (Action.Page_loaded
+    { zoom_page with Model.page_title = "## Short" });
+  let short_document_title : string = Stub_dom.get_field document "title" in
+  xfail "block route formats the document title"
+    (long_document_title = String.sub long_title 0 48 ^ "..."
+     && short_document_title = "Short");
+  install_worker ~repo:h.repo h;
+  stage_page h [ Test_check.block "b1" "Route body" ];
+  reset_editor ();
+  Js.Promise.resolve ()
+
 (* frontend.handler.page-test favorite-page-actions: the toggle reads the
    target's persisted favorite state immediately before writing, so a stale
    menu or another view cannot flip it in the wrong direction. *)
@@ -6914,6 +6959,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_append_owner h in
   let* () = test_recent_pages_storage_order h in
   let* () = test_ui_request_resolution h in
+  let* () = test_route_document_title h in
   let* () = test_favorite_toggle_uses_persisted_state h in
   let* () = test_asset_insert_placement h in
   let* () = test_breadcrumb_parent_loading h in

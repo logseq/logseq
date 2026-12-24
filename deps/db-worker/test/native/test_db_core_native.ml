@@ -4977,6 +4977,52 @@ let test_get_page_route_info_recent_eligibility () =
   xfail_eligibility "hidden page is excluded from recents" hidden false;
   xfail_eligibility "blank-title page is excluded from recents" blank false
 
+(* frontend.handler.route-test block routes: route info exposes the
+   normalized heading route fields, and the lookup endpoint resolves a
+   display-route-name containing UUID page references back to the heading
+   block. *)
+let test_block_route_resolution () =
+  let journal_uuid = "00000000-0000-4000-8000-000000000201" in
+  let heading2_uuid = "00000000-0000-4000-8000-000000000202" in
+  let heading3_uuid = "00000000-0000-4000-8000-000000000203" in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_journal = Some 20221219;
+              pg_uuid = Some journal_uuid }
+          ; blocks = [] }
+        ; { page = { default_page with pg_title = Some "foo" }
+          ; blocks =
+              [ { default_block with b_title = Some "## Header 2"
+                ; b_uuid = Some heading2_uuid
+                ; b_extra = [ "logseq.property/heading", Int64 2 ] }
+              ; { default_block with
+                    b_title = Some ("Header 3 [[" ^ journal_uuid ^ "]]")
+                  ; b_uuid = Some heading3_uuid
+                  ; b_extra = [ "logseq.property/heading", Int64 2 ] } ] } ]
+      ()
+  in
+  register_conn conn;
+  let route_info =
+    api "get-page-route-info" [ Wire.String test_repo; Wire.Uuid heading2_uuid ]
+  in
+  check "heading route info exposes page and normalized route names"
+    (Wire.get "block-page-name" route_info = Some (Wire.String "foo")
+     && Wire.get "block-route-name" route_info = Some (Wire.String "header 2"));
+  let resolve page_ref route_name =
+    api "get-block-by-page-name-and-block-route-name"
+      [ Wire.String test_repo; page_ref; Wire.String route_name ]
+  in
+  check "heading lookup resolves a simple route name"
+    (Wire.get "block/uuid" (resolve (Wire.String "foo") "header 2")
+     = Some (Wire.Uuid heading2_uuid));
+  check "heading lookup resolves UUID page refs through their display titles"
+    (Wire.get "block/uuid" (resolve (Wire.String "foo") "header 3 [[dec 19th, 2022]]")
+     = Some (Wire.Uuid heading3_uuid));
+  check "heading lookup misses unresolved route names"
+    (resolve (Wire.String "foo") ("header 3 [[" ^ journal_uuid ^ "]]") = Wire.Nil
+     && resolve (Wire.String "missing") "header 2" = Wire.Nil)
+
 let test_expired_page_restore () =
   let conn =
     create_conn_with_blocks
@@ -6456,6 +6502,7 @@ let cases =
   ; Alcotest.test_case "get-page-route-info" `Quick test_get_page_route_info
   ; Alcotest.test_case "get-page-route-info-recent-eligibility" `Quick
       test_get_page_route_info_recent_eligibility
+  ; Alcotest.test_case "block-route-resolution" `Quick test_block_route_resolution
   ; Alcotest.test_case "expired-page-restore" `Quick test_expired_page_restore
   ; Alcotest.test_case "reset-db-replaces-conn-db" `Quick test_reset_db
   ; Alcotest.test_case "get-class-objects-returns-entities-for-class-test" `Quick
