@@ -562,6 +562,24 @@ let list_remote_graphs () : Wire.t list Db_worker_effect.t =
         (Wire.Map [ (Wire.Keyword "op", Wire.Keyword "list-remote-graphs") ]);
       Sync_util.fetch_json (base ^ "/graphs") ~response_schema:"graphs/list" ()
       >>= fun resp ->
+      (match Wire.get "user-rsa-keys-exists?" resp with
+        | Some (Wire.Bool false) -> (
+            match !Sync_deps.ensure_user_rsa_keys with
+            | Some ensure ->
+                Db_worker_effect.catch
+                  (ensure
+                     (Wire.kw_map
+                        [ "ensure-server?", Wire.Bool true
+                        ; "server-rsa-keys-exists?", Wire.Bool false ])
+                   >>= fun _ -> Db_worker_effect.pure ())
+                  (fun error ->
+                    Worker_log.error "db-sync/ensure-user-rsa-keys-failed"
+                      [ "error", Printexc.to_string error
+                      ; "reason", "server-rsa-keys-missing" ];
+                    Db_worker_effect.pure ())
+            | None -> Db_worker_effect.pure ())
+        | _ -> Db_worker_effect.pure ())
+      >>= fun () ->
       (match Wire.get "graphs" resp with
        | Some (Wire.Array gs) | Some (Wire.List gs) ->
            Db_worker_effect.pure gs

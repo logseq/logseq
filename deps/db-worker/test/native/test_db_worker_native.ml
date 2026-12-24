@@ -1794,16 +1794,12 @@ let test_db_sync_delegate_core_ops () =
              [ Wire.Map [ kw "graph-id", Wire.String "g1" ] ]);
       (* frontend.handler.db-based.sync-test expects the remote-graph listing
          flow to repair missing server RSA keys. The OCaml worker owns that
-         HTTP flow now, so the same contract belongs inside this endpoint.
-         It currently drops user-rsa-keys-exists? without ensuring keys. *)
+         HTTP flow now, so the same contract belongs inside this endpoint. *)
       (match !list_rsa_calls with
-       | [] -> ()
        | [ opts ] ->
            check "list-remote-graphs ensures missing server RSA keys"
              (Wire.get "ensure-server?" opts = Some (Wire.Bool true)
-              && Wire.get "server-rsa-keys-exists?" opts = Some (Wire.Bool false));
-           Alcotest.failf
-             "Unexpected pass: list-remote-graphs ensures missing server RSA keys"
+              && Wire.get "server-rsa-keys-exists?" opts = Some (Wire.Bool false))
        | _ -> check "list-remote-graphs ensures missing server RSA keys once" false);
       Worker_state.merge_state
         (Wire.Map [ kw "auth/id-token", Wire.Nil ]);
