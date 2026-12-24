@@ -3035,6 +3035,41 @@ let test_upsert_property_refuses_namespaced_page () =
   (* "Namespace root" *)
   check_refusal "upsert-property-refuses root" foo "Foo"
 
+(* A URL property value is stored as a child value block. Editing that
+   block must not bypass the same validation used when assigning the
+   property. *)
+let test_save_block_rejects_invalid_url_property_value () =
+  let conn =
+    create_conn_with_blocks
+      ~properties:[ "link", { default_property with p_type = "url" } ]
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "page1" }
+          ; blocks =
+              [ { default_block with b_title = Some "owner"
+                ; b_properties = [ "link", Str "https://logseq.com" ] } ] } ]
+      ()
+  in
+  let db = db_of conn in
+  let owner = Option.get (find_block_by_content db "owner") in
+  let value_block =
+    match Ldb.value owner "user.property/link" with
+    | Some (Ref id) -> Option.get (Ldb.ent_of_id db id)
+    | _ -> failwith "url property value block missing"
+  in
+  check "fixture uses a url property value block"
+    (Ldb.string_value value_block "block/title" = Some "https://logseq.com"
+     && Ldb.ref_ent value_block "logseq.property/created-from-property" <> None);
+  let edit =
+    Block_map.put (Block_map.of_entity value_block) "block/title"
+      (String "not a url")
+  in
+  expect_notification "save-block rejects invalid url property value"
+    ~i18n_key:"property.validation/invalid-value"
+    (fun () ->
+      ignore
+        (Outliner_core.save_block_conn conn edit
+           Outliner_core.default_save_opts []))
+
 (* property_test.cljs remainder (the first 20 deftests are in
    test_db_native.ml's endpoint group) *)
 let property_cases : unit Alcotest.test_case list =
@@ -3048,7 +3083,8 @@ let property_cases : unit Alcotest.test_case list =
     Alcotest.test_case "extends-redundant-direct-parent-cleanup-for-root-reset" `Quick test_extends_redundant_direct_parent_cleanup_for_root_reset;
     Alcotest.test_case "delete-property-value!" `Quick test_delete_property_value;
     Alcotest.test_case "upsert-property-converts-plain-page" `Quick test_upsert_property_converts_plain_page;
-    Alcotest.test_case "upsert-property-refuses-namespaced-page" `Quick test_upsert_property_refuses_namespaced_page ]
+    Alcotest.test_case "upsert-property-refuses-namespaced-page" `Quick test_upsert_property_refuses_namespaced_page;
+    Alcotest.test_case "save-block-rejects-invalid-url-property-value" `Quick test_save_block_rejects_invalid_url_property_value ]
 
 (* core_test uses value ctors heavily; re-open so they win over
    Db_test_util.edn's same-named ctors. *)

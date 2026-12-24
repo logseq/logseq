@@ -1463,6 +1463,10 @@ let save_in_txs ?(orphan_cleanup = Immediate)
    | Some _, Some t when page_ ->
        Outliner_validate.validate_page_title_characters t
    | _ -> ());
+  (match block_entity, block_title with
+   | Some e, Some t when Ldb.string_value e "block/title" <> Some t ->
+       Outliner_validate.validate_url_property_value_title e t
+   | _ -> ());
   let m =
     if page_title_changed then begin
       (match block_title with Some t -> Outliner_validate.validate_page_title t | None -> ());

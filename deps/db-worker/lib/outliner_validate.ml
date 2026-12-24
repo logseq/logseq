@@ -269,6 +269,48 @@ let validate_disallow_page_with_journal_name (new_title : string)
       (notif ~kind:"warning" ~i18n_key:"journal/page-cant-convert-warning"
          "This page can't be changed to a journal page")
 
+let invalid_property_value_notification (property : entity) ~(value : Wire.t)
+    ~(message : string) : Wire.t =
+  let title = Option.value (Ldb.string_value property "block/title") ~default:"" in
+  Wire.Map
+    [ (Wire.keyword "type", Wire.keyword "notification")
+    ; (Wire.keyword "payload",
+       Wire.Map
+         [ (Wire.keyword "message",
+            Wire.String
+              ("Property validation failed: \"" ^ title ^ "\" " ^ message))
+         ; (Wire.keyword "i18n-key",
+            Wire.keyword "property.validation/invalid-value")
+         ; (Wire.keyword "i18n-args",
+            Wire.Array [ Wire.String title; Wire.String message ])
+         ; (Wire.keyword "type", Wire.keyword "warning") ])
+    ; (Wire.keyword "property",
+       (match Ldb.ident_of property with
+        | Some i -> Wire.Keyword i
+        | None -> Wire.Nil))
+    ; (Wire.keyword "value", value)
+    ; (Wire.keyword "errors", Wire.Array [ Wire.String message ]) ]
+
+(* URL property values are stored as ordinary child value blocks. A direct
+   title edit must preserve the same invariant enforced when assigning the
+   property; otherwise validation is left with permanently invalid data. *)
+let validate_url_property_value_title (block : entity) (new_title : string)
+    : unit =
+  match Ldb.ref_ent block "logseq.property/created-from-property" with
+  | Some property
+    when Ldb.value property "logseq.property/type" = Some (Keyword "url") ->
+      let valid =
+        Unicode.trim new_title = ""
+        || Ns_util.url_parses new_title
+        || Macro_util.macro (Unicode.trim new_title)
+      in
+      if not valid then
+        raise
+          (Notification
+             (invalid_property_value_notification property
+                ~value:(Wire.String new_title) ~message:"should be a URL"))
+  | _ -> ()
+
 (* outliner-validate/validate-block-title *)
 let validate_block_title db (new_title : string) (existing_block : entity option)
     : unit =

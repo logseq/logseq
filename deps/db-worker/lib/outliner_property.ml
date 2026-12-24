@@ -1012,29 +1012,10 @@ let validate_bang (db : db) (property : entity) (value : value)
     with
     | None -> ()
     | Some msg ->
-        let title =
-          Option.value (Ldb.string_value property "block/title") ~default:""
-        in
-        let error_msg =
-          "Property validation failed: \"" ^ title ^ "\" " ^ msg
-        in
         raise
           (Outliner_validate.Notification
-             (Wire.Map
-                [ (Wire.keyword "type", Wire.keyword "notification")
-                ; (Wire.keyword "payload",
-                   Wire.Map
-                     [ (Wire.keyword "message", Wire.String error_msg)
-                     ; (Wire.keyword "i18n-key", Wire.keyword "property.validation/invalid-value")
-                     ; (Wire.keyword "i18n-args",
-                        Wire.Array [ Wire.String title; Wire.String msg ])
-                     ; (Wire.keyword "type", Wire.keyword "warning") ])
-                ; (Wire.keyword "property",
-                   (match Ldb.ident_of property with
-                    | Some i -> Wire.Keyword i
-                    | None -> Wire.Nil))
-                ; (Wire.keyword "value", Ds_wire.transit_of_value value)
-                ; (Wire.keyword "errors", Wire.Array [ Wire.String msg ]) ]))
+             (Outliner_validate.invalid_property_value_notification property
+                ~value:(Ds_wire.transit_of_value value) ~message:msg))
 
 (* throw-error-if-invalid-property-value *)
 let throw_error_if_invalid_property_value db (property : entity) (value : value)
