@@ -4967,18 +4967,12 @@ let test_get_page_route_info_recent_eligibility () =
      && Wire.get "page-title" hidden = Some (Wire.String "Hidden recent")
      && Wire.get "page-title" blank = Some (Wire.String " ")
      && Wire.get "hidden?" hidden = Some (Wire.Bool true));
-  (* The worker currently omits the CLJS route eligibility flag. Only that
-     omission is expected. Promote the assertions when the flag lands. *)
-  let xfail_eligibility name page expected =
-    match Wire.get "route/eligible-for-recent?" page with
-    | None -> ()
-    | Some value ->
-        check name (value = Wire.Bool expected);
-        Alcotest.failf "Unexpected pass: %s" name
+  let check_eligibility name page expected =
+    check name (Wire.get "route/eligible-for-recent?" page = Some (Wire.Bool expected))
   in
-  xfail_eligibility "visible nonblank page is recent-eligible" visible true;
-  xfail_eligibility "hidden page is excluded from recents" hidden false;
-  xfail_eligibility "blank-title page is excluded from recents" blank false
+  check_eligibility "visible nonblank page is recent-eligible" visible true;
+  check_eligibility "hidden page is excluded from recents" hidden false;
+  check_eligibility "blank-title page is excluded from recents" blank false
 
 (* frontend.handler.db-based.recent-test: worker-side recents dedupe the
    navigation history and omit pages that are hidden, recycled, blank-titled,
