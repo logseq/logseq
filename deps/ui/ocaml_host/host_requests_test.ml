@@ -10629,7 +10629,10 @@ let () = with_test_entry (fun () ->
       reset_view_state ();
       let writes=ref [] and complete=ref (fun () -> ()) in
       Runtime.worker:=Some {Worker_client.invoke_fn=(fun method_ args ->
-        if method_="thread-api/apply-outliner-ops" then begin
+        if method_="thread-api/pull" then
+          Js.Promise.resolve (Wire.Map [Wire.kw "block/uuid",Wire.Uuid "title-edit-owner";
+                                        Wire.kw "block/title",Wire.String "Task"])
+        else if method_="thread-api/apply-outliner-ops" then begin
           writes:=args::!writes;
           let response=Js.Promise.make (fun ~resolve ~reject:_ ->
             complete:=(fun () -> resolve Wire.Nil [@u])) in

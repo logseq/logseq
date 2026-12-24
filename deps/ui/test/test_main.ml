@@ -5377,6 +5377,106 @@ let test_user_token_lifecycle ~finish =
           restore ();
           Js.Promise.resolve ()))
 
+(* frontend.handler.common.page-test/delete-page and after-page-renamed:
+   deleting or renaming the configured default-home page must update
+   :default-home without dropping its sidebar configuration. *)
+let test_page_home_config_updates ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker
+  and previous_model = !model_stub in
+  let repo = "logseq_db_page_home_config" in
+  let uuid = "11111111-1111-1111-1111-111111111111" in
+  let initial_config = "{:default-home {:page \"Old Page\" :sidebar [\"Contents\"]}}" in
+  let file_content = ref (Wire.String initial_config) in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    model_stub := previous_model;
+    Sdk_config.set_global_config (Wire.Map []);
+    finish ()
+  in
+  let transacted_contents () =
+    List.filter_map
+      (fun (name, args) ->
+        match name, args with
+        | ( "thread-api/transact"
+          , [ Wire.String _; Wire.Array [ file ]; _; _ ] ) -> (
+            match Wire.map_get_string file "file/content" with
+            | Some content -> Some content
+            | None -> None)
+        | _ -> None)
+      !calls
+  in
+  let contains needle text = Str_util.contains text needle in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve
+              (match name with
+               | "thread-api/get-file-content" -> !file_content
+               | "thread-api/pull" ->
+                   Wire.Map
+                     [ Wire.kw "block/uuid", Wire.Uuid uuid
+                     ; Wire.kw "block/title", Wire.String "Old Page" ]
+               | "thread-api/apply-outliner-ops" ->
+                   Wire.Map [ Wire.kw "result", Wire.Nil ]
+               | _ -> Wire.Nil))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  model_stub := { Model.initial with Model.repo = Some repo
+    ; graph_config = Wire.Map [ Wire.kw "default-home", Wire.Map [ Wire.kw "page", Wire.String "Old Page"; Wire.kw "sidebar", Wire.Array [ Wire.String "Contents" ] ] ] };
+  ignore
+    ((let* () = Page_ops.rename uuid "New Page" in
+      check "Page rename uses the atomic worker rename op"
+        (List.exists
+           (fun (name, args) ->
+             match name, args with
+             | ( "thread-api/apply-outliner-ops"
+               , [ Wire.String r
+                 ; Wire.Array
+                     [ Wire.Array
+                         [ Wire.Keyword "rename-page"
+                         ; Wire.Array [ Wire.Uuid u; Wire.String "New Page" ] ] ]
+                 ; _ ] ) -> r = repo && u = uuid
+             | _ -> false)
+           !calls);
+      check "Renaming the default home page updates default-home config"
+        (List.exists
+           (fun content ->
+             contains ":page \"New Page\"" content
+             && not (contains ":page \"Old Page\"" content)
+             && contains ":sidebar" content)
+           (transacted_contents ()));
+      calls := [];
+      file_content := Wire.String initial_config;
+      let* () = Page_ops.delete uuid in
+      check "Page delete uses the atomic worker delete op"
+        (List.exists
+           (fun (name, args) ->
+             match name, args with
+             | ( "thread-api/apply-outliner-ops"
+               , [ Wire.String r
+                 ; Wire.Array
+                     [ Wire.Array
+                         [ Wire.Keyword "delete-page"
+                         ; Wire.Array [ Wire.Uuid u; Wire.Map [] ] ] ]
+                 ; _ ] ) -> r = repo && u = uuid
+             | _ -> false)
+           !calls);
+      check "Deleting the default home page clears only its default-home page entry"
+        (List.exists
+           (fun content ->
+             not (contains ":page \"Old Page\"" content)
+             && contains ":sidebar" content)
+           (transacted_contents ()));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("page home config test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
 (* frontend.handler.db-based.sync-test/rtc-start-syncs-auth-state-before-db-sync-start:
    the worker must receive the auth app state before db-sync-start tries to
    open the remote-graph websocket. LUI also awaits the sync config because
@@ -8497,6 +8597,7 @@ let () =
   test_embedded_enter ~finish:(fun () ->
   test_annotation_writes ~finish:(fun () ->
   test_user_token_lifecycle ~finish:(fun () ->
+  test_page_home_config_updates ~finish:(fun () ->
   test_rtc_start_ordering ~finish:(fun () ->
   test_rtc_start_readiness_gate ~finish:(fun () ->
   test_remote_graph_account_isolation ~finish:(fun () ->
@@ -8521,4 +8622,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))))))))))))))))))
+          test_editor_cmds ()))))))))))))))))))))))))))))))))
