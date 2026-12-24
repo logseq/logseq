@@ -20,8 +20,6 @@ type 'a capability =
 type host =
   { (* write text to the system clipboard *)
     clipboard_write : string -> unit
-  ; (* dispatch ls:open-right-sidebar with {uuid} *)
-    open_right_sidebar : string -> unit
   ; (* open the host file picker for asset upload *)
     pick_files : unit -> unit
   ; (* run "plugin-ctx:<plugin-id>/<command-key>" — absent where no
@@ -205,9 +203,6 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
       | Some uuid -> (
           let targets = target_uuids ~scope uuid in
           match command with
-          | "open-in-sidebar" ->
-              h.open_right_sidebar uuid;
-              Handled
           | "copy-ref" ->
               h.clipboard_write
                 (String.concat "\n"

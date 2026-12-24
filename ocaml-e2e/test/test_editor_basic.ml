@@ -2072,23 +2072,18 @@ let () =
           true Fest.expect;
         Js.Promise.resolve ());
 
-    t "shift-open-page-in-sidebar" (fun env ->
-        let* () = Page.new_page env "Ordinary sidebar page" in
-        let* () = B.new_blocks env [ "ordinary page block" ] in
-        let* () = Page.new_page env "Sidebar search source" in
-        let* () = E2e_driver_web.search_open_in_right_sidebar env "Ordinary sidebar page" in
-        Assert.is_visible env
-          ".cp__right-sidebar .sidebar-item :text('Ordinary sidebar page')");
-
-    t "shift-click-page-title-opens-in-sidebar" (fun env ->
-        let* () = Page.new_page env "Shift click sidebar page" in
+    t "alt-click-page-reference-opens-beside" (fun env ->
+        let* page = Api.ls_api_call env "editor.createPage"
+          [| Api.str "Ordinary page"; Api.obj []; Api.obj [ "redirect", Api.bool false ] |] in
+        let* _ = Api.ls_api_call env "editor.appendBlockInPage"
+          [| Api.get_raw page "uuid"; Api.str "ordinary page block" |] in
+        let* () = B.new_blocks env [ "[[Ordinary page]]" ] in
         let* () = Util.exit_edit env in
-        let* () =
-          Pw.click_l ~modifiers:[| "Shift" |]
-            (Pw.q env "div[data-testid='page title'] .block-title-wrap")
-        in
-        Assert.is_visible env
-          ".cp__right-sidebar .sidebar-item :text('Shift click sidebar page')");
+        let* () = Pw.click_l ~modifiers:[| "Alt" |]
+          (Pw.q env ".page-blocks-inner a.page-ref") in
+        let* _ = Assert.is_visible env
+          (Panes.selected ^ " :text('ordinary page block')") in
+        Assert.have_count env ".ls-pane" 2);
 
     t "cmdk-block-results-render-breadcrumbs-test" (fun env ->
         let* page_name = Page.get_page_name env in
@@ -2899,37 +2894,15 @@ let () =
             (Loc.filter env "#main-content-container .block-title-wrap"
                ~has_text:"collapse child")
         in
-        let* _ =
-          Api.ls_api_call env "editor.openInRightSidebar"
-            [| Api.str uuid |]
-        in
-        let* _ =
-          Assert.is_visible env
-            (Printf.sprintf ".cp__right-sidebar #ls-block-%s" uuid)
-        in
-        let* _ =
-          Assert.is_visible_l
-            (Loc.filter env ".cp__right-sidebar"
-               ~has_text:"collapse child")
-        in
-        let* () =
-          Pw.click env
-            (Printf.sprintf ".cp__right-sidebar #control-%s" uuid)
-        in
-        let* _ =
-          Assert.is_hidden_l
-            (Loc.filter env ".cp__right-sidebar"
-               ~has_text:"collapse child")
-        in
-        let* () =
-          Pw.click env
-            (Printf.sprintf ".cp__right-sidebar #control-%s" uuid)
-        in
-        let* _ =
-          Assert.is_visible_l
-            (Loc.filter env ".cp__right-sidebar"
-               ~has_text:"collapse child")
-        in
+        let* { Panes.side; main = _ } = Panes.open_beside env uuid in
+        let control = Printf.sprintf "%s#control-%s" side uuid in
+        let child = Loc.filter env (side ^ ".block-title-wrap") ~has_text:"collapse child" in
+        let* _ = Assert.is_visible_l child in
+        let* () = Pw.click env control in
+        let* _ = Assert.is_hidden_l child in
+        let* () = Pw.click env control in
+        let* _ = Assert.is_visible_l child in
+        let* () = Panes.close_all env in
         let* () = Pw.refresh env in
         let* _ = Assert.is_hidden env ".ui__loading, .loading-graph" in
         Assert.is_visible env
@@ -3005,10 +2978,7 @@ let () =
           [ "select b"; "select c"; "select d" ]
           Fest.expect;
         let* () = K.press env "ControlOrMeta+a" in
-        let* _ =
-          Assert.have_count env ".page-blocks-inner .ls-block.selected" 4
-        in
-        Assert.have_count env ".cp__right-sidebar .ls-block.selected" 0);
+        Assert.have_count env ".page-blocks-inner .ls-block.selected" 4);
 
     t "structured-and-plain-text-copy-test" (fun env ->
         let target_page = "copy target" in

@@ -701,13 +701,6 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
     ?can_preview ?on_projection_measure ?on_projection_width same_item on_end =
   match list_with_scroll list_id scroll_parent_id with
   | Some (list_el, scroll_el) ->
-      (* The sidebar's inner list owns vertical scrolling. Measure rows,
-         position the header and reveal keyboard focus in the same pane. *)
-      let scroll_el =
-        if scroll_parent_id = "main-content-container"
-           && Option.is_some (D.el_closest list_el ".ls-table-rows") then
-          Option.value (D.el_closest list_el ".sidebar-item-list") ~default:scroll_el
-        else scroll_el in
       attach_table_header ctx list_el scroll_el;
       let scrollbar_label = get_attr list_el "data-scrollbar-label" in
       let fixed_rows = Option.is_some scrollbar_label in

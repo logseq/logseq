@@ -86,8 +86,6 @@ let payload_title item payload =
   (* fixed payloads label themselves; only entity payloads defer to the
      mounted item's resolved title *)
   match payload with
-  | L.Contents -> t "page/contents"
-  | L.Help -> t "nav/help"
   | L.Home -> Dates.today ()
   | L.File path -> path
   | L.Screen screen ->
@@ -102,7 +100,6 @@ let payload_title item payload =
          | Bug_report_clipboard -> "bug-report.inspector/title")
   | L.Terminal _ -> "terminal"
   | L.Browser url -> url
-  | L.Search q -> if q = "" then t "nav/search" else display_title lookup_title q
   | L.Page name | L.Anchored_page (name, _) | L.Block name ->
       (* A UUID route already carries its page title at commit. Avoid
          a second pull and a placeholder on the first frame. *)
@@ -110,7 +107,7 @@ let payload_title item payload =
         | Some page when page.page_uuid = Some name && page.page_title <> "" -> Some page
         | _ -> None in
       let is_block = match item, route_page with
-        | Some it, _ when it.Sidebar_state.title <> "" -> it.kind = "block"
+        | Some it, _ when it.Pane_document.title <> "" -> it.kind = Block
         | _, Some { page_blocks = root :: _; _ } -> root.block_uuid = Some name
         | _ -> false in
       let raw =
@@ -126,22 +123,12 @@ let payload_title item payload =
         | Some cached when cached <> "" -> cached
         | _ ->
             (match item, route_page with
-             | Some it, _ when it.Sidebar_state.title <> "" -> it.title
+             | Some it, _ when it.Pane_document.title <> "" -> it.title
              | _, Some page -> page.page_title
              | _ -> name) in
       let raw = if is_block then block_label raw else raw in
       display_title lookup_title raw
-  | L.Plugin (id, _) | L.Sidebar_item id ->
-      (match item with
-       | Some it when it.Sidebar_state.title <> "" -> it.title
-       | _ -> id)
-
-let close_btn ~key ~on_press =
-  Ui_components.icon_button ~key ~variant:`ghost ~size:`icon
-    ~width:20 ~height:20 ~padding:2 ~corner_radius:4
-    ~label:(t "ui/close") ~icon:(`app "x")
-    ~foreground:"hsl(var(--muted-foreground))"
-    ~on_press:(fun _ -> on_press ()) []
+  | L.Plugin (id, _) -> id
 
 (* tab titles clip to a fixed budget: weighted length with CJK
    counting double — fixed-width clipping rather than measurement *)
@@ -159,83 +146,14 @@ let truncate_title title =
 
 (* ---------- pane body ---------- *)
 
-let pane_scope = Pane_items.pane_scope
-
-let blocks_body ~key scope (it : Sidebar_state.item) =
-  let indented =
-    match it.Sidebar_state.uuid, it.Sidebar_state.blocks with
-    | Some u, [ b ] -> b.Model.block_uuid = Some u
-    | _ -> false
-  in
-  let has_children =
-    if indented then
-      match it.Sidebar_state.blocks with
-      | [ b ] -> b.Model.block_children <> []
-      | _ -> false
-    else it.Sidebar_state.blocks <> []
-  in
-  Ui_components.with_props
-    [ Ui_components.Prop.position `relative ]
-    (column ~key ~grow:1. ~min_width:0
-       ~margin_horizontal:12 ~margin_bottom:20
-       ~style_class:"page cp__page-inner-wrap"
-       [ Ui_components.with_props
-           [ Ui_components.Prop.position `relative
-           ; Ui_components.Prop.padding_bottom 32 ]
-           (column ~key:("inner-" ^ key) ~gap:16 ~style_class:"page-inner"
-              ((match it.Sidebar_state.kind with
-                | "page" when it.Sidebar_state.title <> "" ->
-                    [ text ~key:("ptitle-" ^ key) ~value:it.Sidebar_state.title
-                        ~font_size:"24px" ~font_weight:600 ~padding_horizontal:8 [] ]
-                | _ -> [])
-               @ (match it.Sidebar_state.breadcrumb, it.Sidebar_state.kind with
-                | [], _ -> []
-                | crumbs, "block" ->
-                    [ row ~key:("crumbs-" ^ key) ~gap:4 ~padding_horizontal:8
-                        (List.map (fun c -> text ~key:("c-" ^ c) ~value:c ~font_size:"12px"
-                             ~foreground:"hsl(var(--muted-foreground))" []) crumbs) ]
-                | _ -> [])
-               @ [ box ~key:("pbi-" ^ key)
-                     ~style_class:"ls-page-blocks"
-                     ~data_attrs:[ ("style", "overflow:hidden") ]
-                     [ Ui_components.with_props
-                         [ Ui_components.Prop.position `relative ]
-                         (box ~key:("pbin-" ^ key)
-                            ~style_class:"page-blocks-inner"
-                            ~data_attrs:[ ("data-cid", scope) ]
-                            (List.map (Tree.block_row ~scope) it.Sidebar_state.blocks
-                             @ [ Lui_elements.scoped (fun mount_ctx ->
-                                     Editor_state.ensure mount_ctx;
-                                     Add_button.el ?puuid:it.Sidebar_state.uuid ~scope
-                                       ~previous_blank:
-                                         (reactive
-                                            (Add_button.previous_blank ~scope it.Sidebar_state.blocks)
-                                            (Editor_state.collapse_sig ()))
-                                       ~library:
-                                         (match it.Sidebar_state.page with
-                                          | Some page -> page.Model.page_is_library
-                                          | None -> false)
-                                       ~flags:(fun ctx ->
-                                         Signal.constant ctx.Lui_ui.ui_scheduler
-                                           (has_children, indented))
-                                       ()) ])) ]
-                 ]
-               @ (match it.Sidebar_state.kind, it.Sidebar_state.uuid with
-                  | "page", Some uuid when it.Sidebar_state.linked_refs <> [] ->
-                      [ Page.references_view ~page_uuid:uuid ~has_refs:true () ]
-                  | _, Some uuid when it.Sidebar_state.linked_refs <> [] ->
-                      [ Page.references_view ~page_uuid:uuid
-                          ~has_refs:(it.Sidebar_state.linked_refs <> []) () ]
-                  | _ -> []))) ])
-
 let plugin_pane_renderer :
     (string -> string -> string option -> t) ref =
   ref (fun key id _scene ->
     box ~key ~grow:1. ~padding:16
       [ text ~value:("Plugin pane: " ^ id) [] ])
 
-let pane_heading st id (it : Sidebar_state.item) page =
-  let pane_scope = Sidebar_state.item_scope it in
+let pane_heading st id page =
+  let pane_scope = Layout_state.editing_scope id in
   let editing (m : Model.t) layout =
     m.editing_title && Layout_state.main_leaf_id layout = id in
   column ~margin_top:24 ~margin_bottom:16
@@ -251,7 +169,7 @@ let wide_page (page : Model.page option) =
 (* How wide the text of a pane can get. *)
 let reading_column id =
   let page = match Pane_items.find_item id with
-    | Some item -> item.Sidebar_state.page
+    | Some item -> item.Pane_document.page
     | None -> match Layout_state.(!st_ref) with
       | Some st when L.leaf_count (Runtime.signal_get st.layout) = 1 ->
           (Runtime.model ()).Model.route_page
@@ -269,8 +187,61 @@ let page_column ?(node_page = false) children =
           (Signal.value (Sidebar_state.ensure (Runtime.model_signal ())).Sidebar_state.viewport_w))
         children ]
 
+(* Pages render their title, tabs, outline and references. Blocks render
+   themselves as the root of the outline. *)
+let document_body st id ~blocks (it : Pane_document.t) =
+  let scope = Layout_state.editing_scope id in
+  let key = string_of_int id in
+  let flags (rows : Model.block list) =
+    match it.uuid, rows with
+    | Some u, [b] when b.block_uuid = Some u -> b.block_children <> [], true
+    | _ -> rows <> [], false in
+  let object_tabs = match it.page with
+    | Some page when page.page_is_tag || page.page_is_property ->
+        [ Page.object_tabs_el ~key_prefix:("tabs-pane-" ^ key) page ]
+    | _ -> [] in
+  let references = match it.kind, it.uuid with
+    | Page, Some uuid ->
+        [ Page.references_view ~page_uuid:uuid ~has_refs:true () ]
+    | _ -> [] in
+  Ui_components.with_props [ Ui_components.Prop.padding_top 8 ]
+  (box ~key:("body-" ^ key) ~style_class:"ls-pane-content" ~padding_horizontal:8
+    [ Ui_components.with_props [ Ui_components.Prop.position `relative ]
+      (column ~key:"wrap" ~grow:1.
+        (* The ordinary block preview has an extra top margin on its page wrapper. *)
+        ~margin_top:(if it.kind = Block then 8 else 0)
+        ~margin_horizontal:(if it.page <> None then 32 else 12) ~margin_bottom:20
+        ~style_class:"page cp__page-inner-wrap"
+        [ Ui_components.with_props
+            [ Ui_components.Prop.position `relative
+            ; Ui_components.Prop.padding_bottom 64 ]
+            (column ~key:"inner" ~gap:16 ~style_class:"page-inner"
+              (List.map (pane_heading st id) (Option.to_list it.page)
+               @ object_tabs
+               @ [ box ~key:"blocks" ~style_class:"ls-page-blocks"
+                     ~margin_left:(-20) ~min_height:60
+                     ~data_attrs:[ "style", "overflow:hidden" ]
+                     [ Ui_components.with_props [ Ui_components.Prop.position `relative ]
+                         (box ~key:"rows" ~style_class:"page-blocks-inner"
+                           ~data_attrs:[ "data-cid", scope ]
+                           [ Lui_elements.scoped (fun ctx ->
+                               keyed ~key:Tree.block_key ~cmp:String.compare
+                                 ~source:(Logseq_el.own ctx (Signal.map
+                                   (List.map (Editor_state.rendered_block_tree ~scope)) blocks))
+                                 ~mount:(Tree.block_row_sig ~scope
+                                   ~setup:(Flat_outliner.reference_rows ctx)))
+                           ; Lui_elements.scoped (fun ctx ->
+                               Editor_state.ensure ctx;
+                               Add_button.el ?puuid:it.uuid ~scope
+                                 ~previous_blank:(reactive (Add_button.previous_blank ~scope)
+                                   blocks (Editor_state.collapse_sig ()))
+                                 ~library:(Option.exists
+                                   (fun page -> page.Model.page_is_library) it.page)
+                                 ~flags:(fun ctx -> Logseq_el.own ctx (Signal.map flags blocks)) ())
+                           ]) ] ]
+               @ references)) ]) ])
+
 let pane_body st (leaf : L.leaf) =
-  let scope = pane_scope leaf.leaf_id in
   let key = Printf.sprintf "pb-%d" leaf.leaf_id in
   let scroller ?virtual_owner ?(all_pages = false) children =
     scroll ?virtual_owner ~key ~orientation:`vertical ~grow:1. ~min_height:0 ~min_width:0
@@ -292,7 +263,8 @@ let pane_body st (leaf : L.leaf) =
               |> Js.Promise.catch (fun error ->
                 if current () then Ui_services.log_error ("Journal pane load failed", error);
                 Js.Promise.resolve ())));
-        let outline = Outline_viewport_state.journal_pane ctx ms ("sidebar-" ^ scope) in
+        let outline = Outline_viewport_state.journal_pane ctx ms
+          (Layout_state.editing_scope leaf.leaf_id) in
         scroller ?virtual_owner:(Outline_viewport_state.owner outline)
           [column ~padding_vertical:32 ~margin_left:32 ~margin_right:16 ~min_width:0
              [page_column [Page.journals_view_ms ~outline ms]]])
@@ -311,120 +283,24 @@ let pane_body st (leaf : L.leaf) =
   | L.Terminal s ->
       box ~key ~grow:1. ~padding:16
         [ text ~value:("Terminal pane (native desktop only): " ^ s) [] ]
-  | L.Sidebar_item item_key -> (
-      (* passthrough kinds: the legacy items list is the live content
-         model — read it reactively instead of the async pane cache, so
-         collapse/edits in the entry stay in sync *)
-      match !Sidebar_state.st_ref with
-      | Some sst -> (
-          match
-            List.find_opt
-              (fun (it : Sidebar_state.item) -> it.Sidebar_state.key = item_key)
-              (Runtime.signal_get sst.Sidebar_state.items)
-          with
-          | Some it ->
-              scroll ~key ~orientation:`vertical ~grow:1. ~min_height:0 ~min_width:0
-                ~style_class:"scrollbar-spacing"
-                ~accessibility_identifier:(Printf.sprintf "pscroll-%d" leaf.leaf_id)
-                ~data_attrs:[ ("style", "overscroll-behavior:contain") ]
-                [ Lui_elements.scoped (fun ctx ->
-                    let blocks =
-                      Logseq_el.own ctx
-                        (Signal.map
-                           (fun (items : Sidebar_state.item list) ->
-                             match
-                               List.find_opt
-                                 (fun (it : Sidebar_state.item) -> it.Sidebar_state.key = item_key)
-                                 items
-                             with
-                             | Some it -> it.Sidebar_state.blocks
-                             | None -> [])
-                           (Signal.value sst.Sidebar_state.items))
-                    in
-                    Right_sidebar_view.item_body ~blocks sst 0 it) ]
-          | None -> box ~key ~grow:1. [])
-      | None -> box ~key ~grow:1. [])
   | _ -> (
       match Pane_items.find_item leaf.leaf_id with
       | Some it ->
           let node_page = Option.exists (fun page ->
             page.Model.page_is_tag || page.page_is_property) it.page in
           scroller
-            [ page_column ~node_page [ column ~key:(key ^ "-doc") ~grow:1.
-                [ (if it.Sidebar_state.title = "" || Option.is_some it.page then box ~key:(key ^ "-nt") ~height:0 ~display:`none []
-                   else
-                     text ~key:(key ^ "-doct") ~value:it.Sidebar_state.title
-                       ~font_size:"24px" ~font_weight:600
-                       ~padding_horizontal:20 ~padding_vertical:8 [])
-                ; (match !Sidebar_state.st_ref with
-                   | Some sst ->
-                       (* panes render the same full item body the legacy
-                          sidebar did — properties, object tabs, add button,
-                          linked refs, help tables, embedded search cmdk *)
-                       Lui_elements.scoped (fun ctx ->
-                         let search =
-                           if it.Sidebar_state.kind = "search" then
-                             Some
-                               (Cmdk_view.make_sidebar
-                                  ~services:(fun root -> Cmdk_host.services ~root ())
-                                  ~is_collapsed:(fun () -> false)
-                                  ~query:(Logseq_el.own ctx (Signal.constant ctx.Lui_ui.ui_scheduler it.Sidebar_state.title)) ctx)
-                           else None
-                         in
-                         let blocks =
-                           (* natively-mapped pane items never join the
-                              legacy items list: their blocks publish into
-                              the per-leaf source pane_items registered
-                              when the item loaded *)
-                           match Pane_items.blocks_signal leaf.leaf_id with
-                           | Some sig_ -> Logseq_el.own ctx sig_
-                           | None ->
-                               Logseq_el.own ctx
-                                 (Signal.constant ctx.Lui_ui.ui_scheduler [])
-                         in
-                         let heading = Option.map (pane_heading st leaf.leaf_id it) it.page in
-                         Right_sidebar_view.item_body ?search ?heading ~blocks sst (-leaf.leaf_id) it)
-                   | None -> blocks_body ~key:(key ^ "-bd") scope it) ] ] ]
+            [ page_column ~node_page
+                [ column ~key:(key ^ "-doc") ~grow:1.
+                    [ Lui_elements.scoped (fun ctx ->
+                        let blocks = Logseq_el.own ctx
+                          (Option.get (Pane_items.blocks_signal leaf.leaf_id)) in
+                        document_body st leaf.leaf_id ~blocks it) ] ] ]
       | None ->
           column ~key ~grow:1. ~cross:`center ~main:`center
             [ (if Pane_items.is_loading leaf.leaf_id then spinner []
                else Ui_components.button ~variant:`ghost
                    ~text:(payload_title None leaf.payload)
                    ~on_press:(fun _ -> Layout_state.focus st leaf.leaf_id) []) ])
-
-(* strip-mode pane card: compact header + content-sized body, capped at
-   80% of the viewport height *)
-let viewport_height () =
-  match Ui_services.dom_viewport_height () with
-  | h when h > 0. -> h
-  | _ -> 800.
-
-let strip_card st (leaf : L.leaf) ~viewport_h =
-  let key = Printf.sprintf "sc-%d" leaf.leaf_id in
-  let cap = int_of_float (viewport_h *. 0.8) in
-  Ui_components.with_props
-    [ Ui_components.Prop.position `relative
-    ; Ui_components.Prop.overflow `hidden
-    ; Ui_components.Prop.shadow "0 1px 3px rgb(0 0 0 / 0.06)" ]
-    (column ~key ~corner_radius:10 ~margin_bottom:6
-       ~max_height:cap
-       ~border_width:1
-       ~border_color:"var(--ls-border-color, hsl(var(--border)))"
-       ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
-       ~style_class:"sidebar-item content color-level ls-strip-card"
-       ~accessibility_identifier:(Printf.sprintf "strip-pane-%d" leaf.leaf_id)
-       [ row ~key:(key ^ "-hd") ~height:32 ~min_height:32 ~cross:`center
-           ~main:`space_between ~padding_horizontal:8
-           ~background:"var(--ls-quaternary-background-color, var(--ls-tertiary-background-color, hsl(var(--secondary))))"
-           ~style_class:"sidebar-item-header"
-           [ text ~key:(key ^ "-ttl")
-               ~value:(payload_title (Pane_items.find_item leaf.leaf_id) leaf.L.payload)
-               ~font_size:"13px" ~font_weight:500 []
-           ; row ~key:(key ^ "-hd-btns") ~gap:2 ~cross:`center
-               [ close_btn ~key:(key ^ "-x")
-                   ~on_press:(fun () -> Layout_state.close_strip_leaf st leaf.leaf_id) ] ]
-       ; column ~key:(key ^ "-bd") ~grow:1. ~min_height:0
-           [ pane_body st leaf ] ])
 
 (* ---------- split workspace ----------
 
@@ -1226,22 +1102,3 @@ let render ms ~main_content : t =
   reactive ~equal:(fun a b -> split a = split b)
     (fun l -> if split l then split_canvas st ~main_content else single_canvas st ~main_content)
     (Signal.value st.Layout_state.layout)
-
-(* the strip dock content — chrome mounts this inside the right dock.
-   Leaves render newest-first, matching the legacy right sidebar's
-   cons ordering *)
-let render_strip st : t =
-  reactive
-    (fun (layout : L.t) _gen ->
-      let vh = viewport_height () in
-      let cards =
-        List.map (fun (leaf : L.leaf) -> strip_card st leaf ~viewport_h:vh) layout.L.strip
-      in
-      column ~key:"strip-wrap" ~grow:1. ~min_height:0
-        [ scroll ~key:"strip-scroll" ~orientation:`vertical ~grow:1. ~min_height:0
-            ~style_class:"cp__right-sidebar-scrollable scrollbar-spacing"
-            ~data_attrs:[ ("style", "overscroll-behavior:contain") ]
-            [ Ui_components.with_props [ Ui_components.Prop.padding_bottom 96 ]
-                (column ~key:"strip-items" ~padding_horizontal:0 ~padding_vertical:0 ~gap:0 cards) ] ])
-    (Signal.value st.Layout_state.layout)
-    (Signal.value st.Layout_state.gen)

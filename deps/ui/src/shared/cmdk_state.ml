@@ -196,9 +196,6 @@ type view =
                      filters group once :default refresh-results fires on
                      an input change, so a fresh-open blank palette shows
                      no filters *)
-  ; tip : int (* 0 = filter-results, 1 = open-sidebar (cljs rand-tip) *)
-  ; sidebar : bool (* cljs :sidebar? — drops the hints row and the group
-                      show-more link *)
   }
 
 (* [finish] opens the chosen document. False means the panes moved on. *)
@@ -227,7 +224,7 @@ let initial_view =
   ; restore_selection_at_open = None
   ; filter_results = None
   ; expanded = []; locked = false; hl = -1; mouse = false; filter = None
-  ; recents = []; files = []; edited = false; tip = 0; sidebar = false }
+  ; recents = []; files = []; edited = false }
 
 let latest_vs : view Signal.signal option ref = ref None
 let latest_t : t option ref = ref None
@@ -265,7 +262,7 @@ let make ?(register = true) scheduler svs : t =
     ; pending_enter = ref None; split_picker = None }
   in
   (* the modal palette is the singleton shortcuts dispatch through;
-     sidebar cmdk blocks are independent and must not steal the refs *)
+     other instances must not steal the refs *)
   if register then begin
     latest_vs := Some (Signal.value vs);
     latest_t := Some st;
@@ -863,7 +860,7 @@ let append_create_to_matches groups =
 let visible_groups v groups =
   List.map
     (fun g ->
-      if v.sidebar || v.filter = Some g.gid || g.gexpanded then g
+      if v.filter = Some g.gid || g.gexpanded then g
       else { g with gitems = List.filteri (fun i _ -> i < g.glimit) g.gitems })
     groups
 
@@ -1268,8 +1265,7 @@ let refresh ?(clear = true) ?(coalesce = false) st =
             verified := true;
             dispatch ();
             Ui_task.resolve ())
-      else dispatch ();
-      if v.sidebar && v.filter = None then load_recents st repo
+      else dispatch ()
 
 (* the create row must not depend on the worker search resolving *)
 let upsert_create ?(source_rows = []) v =
@@ -1351,7 +1347,6 @@ let open_palette ?(move = false) st =
      mid-stabilize and emits create+drop ops for the same extension nodes
      in one batch, which the store/dom replay cannot survive *)
   let svs = st.svs in
-  let tip = if svs.Svs.random () < 0.5 then 0 else 1 in
   (* Mounting the dialog commits and exits the editor. Keep the logical
      edit target so canceling the transient palette can re-enter it; the
      UUID alone remains the move-blocks fallback. *)
@@ -1376,8 +1371,7 @@ let open_palette ?(move = false) st =
           ; filter_results = None
           (* cljs move-selected-blocks opens via go-to-search! :nodes,
              which pins the nodes filter — keeps recents/filters out *)
-          ; filter = (if move then Some G_nodes else None)
-          ; tip });
+          ; filter = (if move then Some G_nodes else None) });
   set_in st (fun v -> { v with open_ = true });
   let q = (get st).input in
   (* prime synchronously so commands show before the search lands *)
@@ -1393,30 +1387,16 @@ let close st =
   st.split_picker <- None;
   cancel_requests st;
   set_in st (fun v ->
-      { v with open_ = v.sidebar
+      { v with open_ = false
       ; editing_at_open = None
       ; restore_edit_at_open = None
       ; restore_selection_at_open = None
-      ; input = (if v.sidebar then v.input else "")
-      ; filter = (if v.sidebar then v.filter else None) })
+      ; input = ""
+      ; filter = None })
 
 let clear_filter st =
   set_in st (fun v -> { v with filter = None });
   refresh st
-
-(* A sidebar search owns its query and loads recent pages independently. *)
-let make_sidebar scheduler svs q : t =
-  let st = make ~register:false scheduler svs in
-  set_in st (fun v -> { v with input = q; edited = true; sidebar = true;
-    open_ = true });
-  refresh st;
-  st
-
-(* Pin the whole query independently of the highlighted result. *)
-let open_search_sidebar st =
-  let v = get st in
-  close st;
-  st.svs.Svs.sidebar_add_search v.input
 
 let clear_or_close st =
   ignore (Ui_effect.issue st.reveal_req);
@@ -1761,7 +1741,7 @@ let run_add_property_icon st =
                (st.svs.Svs.apply_ops (List.map op_for uuids)));
          Ui_task.resolve ())
 
-(* palette dispatch for commands that map onto existing editor/sidebar/
+(* palette dispatch for commands that map onto existing editor/
    settings actions; None when the id has no local equivalent *)
 let editor_action st cid : (unit -> unit) option =
   let first_target f () =
@@ -1780,8 +1760,6 @@ let editor_action st cid : (unit -> unit) option =
              | None -> ()))
   | "editor/open-edit" ->
       Some st.svs.Svs.open_selected_block
-  | "editor/open-selected-blocks-in-sidebar" ->
-      Some (fun () -> st.svs.Svs.sidebar_open_uuids (target_uuids st))
   | "editor/toggle-open-blocks" -> Some (fun () -> st.svs.Svs.toggle_open_blocks ())
   | "editor/cycle-todo" ->
       Some
@@ -1802,7 +1780,7 @@ let editor_action st cid : (unit -> unit) option =
   | "editor/copy-page-url" | "window/close"
   | "editor/insert-link" | "editor/new-block" | "editor/new-line"
   | "editor/backspace" | "editor/delete" | "editor/escape-editing"
-  | "editor/follow-link" | "editor/open-link-in-sidebar" | "editor/zoom-in"
+  | "editor/follow-link" | "editor/zoom-in"
   | "editor/zoom-out" | "editor/backward-kill-word" | "editor/backward-word"
   | "editor/beginning-of-block" | "editor/clear-block" | "editor/copy-embed"
   | "editor/end-of-block" | "editor/forward-kill-word" | "editor/forward-word"
@@ -1838,9 +1816,6 @@ let shortcut_action cid : (unit -> unit) option =
   | "tabs/select-7" -> Some (fun () -> !workspace_index_hook 6)
   | "tabs/select-8" -> Some (fun () -> !workspace_index_hook 7)
   | "tabs/select-last" -> Some (fun () -> !workspace_index_hook 8)
-  | "sidebar/clear" -> Some st.svs.Svs.sidebar_clear
-  | "sidebar/close-top" -> Some st.svs.Svs.sidebar_close_top
-  | "ui/toggle-contents" -> Some st.svs.Svs.sidebar_ensure_contents
   | "ui/select-theme-color" ->
       Some
         (fun () ->
@@ -1870,9 +1845,6 @@ let rec run_item ?(destination = `Current) st it =
    | false, `Tab, (Open_page uuid | Open_block uuid) ->
        close st;
        st.svs.Svs.layout_open_tab_uuid uuid
-   | false, `Sidebar, (Open_page uuid | Open_block uuid) ->
-       close st;
-       st.svs.Svs.sidebar_open_uuid uuid
    | _ -> (
    match it.act with
    | Create_page title ->
@@ -1898,7 +1870,7 @@ let rec run_item ?(destination = `Current) st it =
                     reveal.page_uuid;
                   (* An embedded search stays open and its filter refresh
                      can finish independently of the committed navigation. *)
-                  if not v.sidebar then close st) reveal;
+                  close st) reveal;
               Ui_task.resolve ()))
          repo
    | Set_filter gid ->
@@ -2031,9 +2003,6 @@ and run_command st repo (cid : string) =
       close st;
       st.svs.Svs.settings_open_at "keymap";
       st.svs.Svs.dialogs_open "settings"
-  | "sidebar/open-today-page" ->
-      close st;
-      st.svs.Svs.sidebar_open_today ()
   | "go/tomorrow" -> rel_journal 1
   | "go/next-journal" -> (
       close st;
@@ -2106,9 +2075,6 @@ and run_command st repo (cid : string) =
   | "ui/toggle-left-sidebar" ->
       close st;
       st.svs.Svs.toggle_left_sidebar ()
-  | "ui/toggle-right-sidebar" ->
-      close st;
-      st.svs.Svs.toggle_right_sidebar ()
   | "ui/toggle-help" ->
       close st;
       st.svs.Svs.toggle_help ()

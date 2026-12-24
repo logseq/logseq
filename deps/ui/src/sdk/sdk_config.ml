@@ -100,12 +100,6 @@ let string_or_false_or_string_vector value =
   | Wire.Array values -> List.for_all is_string values
   | _ -> false
 
-let string_or_string_vector value =
-  match value with
-  | Wire.String _ -> true
-  | Wire.Array values -> List.for_all is_string values
-  | _ -> false
-
 let string_keyword_or_symbol = function
   | Wire.String _ | Wire.Keyword _ | Wire.Symbol _ -> true
   | _ -> false
@@ -181,8 +175,7 @@ let config_schema_rules =
   ; ("publishing/all-pages-public?", is_bool, "a boolean")
   ; ("default-home",
      optional_map
-       [ ("page", is_string)
-       ; ("sidebar", string_or_string_vector) ],
+       [ ("page", is_string) ],
      "a valid default-home map")
   ; ("shortcuts", map_of is_keyword string_or_false_or_string_vector,
      "a keyword map of shortcut strings, false, or string vectors")
@@ -240,11 +233,6 @@ let filter_map_entries key_pred value_pred entries =
   | [] -> None
   | entries -> Some (Wire.Map entries)
 
-let sanitize_string_or_string_vector = function
-  | Wire.String _ as value -> Some value
-  | Wire.Array values -> non_empty_array (List.filter is_string values)
-  | _ -> None
-
 let sanitize_optional_entry entries_spec (key, value) =
   match key with
   | Wire.Keyword name -> (
@@ -253,9 +241,6 @@ let sanitize_optional_entry entries_spec (key, value) =
       | Some pred when pred value -> Some (key, value)
       | Some _ ->
           (match name, value with
-           | "sidebar", _ ->
-               Option.map (fun value -> key, value)
-                 (sanitize_string_or_string_vector value)
            | "journals", Wire.Array rows ->
                Option.map (fun value -> key, value)
                  (non_empty_array (List.filter is_map rows))
@@ -284,7 +269,7 @@ let sanitize_schema_value name value =
       filter_map_entries string_keyword_or_symbol is_string entries
   | "default-home", Wire.Map entries ->
       sanitize_optional_map
-        [ ("page", is_string); ("sidebar", string_or_string_vector) ]
+        [ ("page", is_string) ]
         entries
   | "default-queries", Wire.Map entries ->
       sanitize_optional_map [ ("journals", vector_all is_map) ] entries

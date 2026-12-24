@@ -1,8 +1,7 @@
-(* Pane content loading — resolves layout payloads to sidebar-style
-   items through the loaders in Sidebar_state and caches them per pane.
+(* Pane content loading — resolves layout payloads to documents and caches
+   them per pane.
 
-   This module sits ABOVE both layout_state (pure tree owner) and
-   sidebar_state (loaders); neither may depend back. Subscribes to the
+   This module sits ABOVE layout_state (pure tree owner). Subscribes to the
    layout signal to load documents mounted in independent pane scopes,
    and bumps the generation signal when async loads land. *)
 
@@ -11,20 +10,13 @@ module L = Layout_model
 
 type pane_cache_key = int (* leaf_id *)
 
-let items : (pane_cache_key, Sidebar_state.item) Hashtbl.t = Hashtbl.create 8
+let items : (pane_cache_key, Pane_document.t) Hashtbl.t = Hashtbl.create 8
 
 let find_item leaf_id = Hashtbl.find_opt items leaf_id
 
-let pane_scope = Layout_state.pane_scope
-
 (* ---------- per-leaf reactive block sources ----------
-   natively-mapped pane/strip items never enter the legacy sidebar items
-   list, so the reactive blocks derivation that list provides cannot
-   see them. Each leaf instead owns the same machinery sidebar_state
-   gives legacy items: a registered outliner block source whose publish
-   path writes back into a per-leaf signal the pane view reads. Without
-   this the strip card renders its properties/linked references but an
-   empty document tree, and edits neither write nor propagate. *)
+   Each leaf owns a registered outliner block source whose publish path
+   writes back into a per-leaf signal the pane view reads. *)
 type leaf_source =
   { repo : string
   ; blocks : Model.block list ref
@@ -46,21 +38,20 @@ let publish_leaf_blocks leaf_id src next =
    | Some it ->
        Hashtbl.replace items leaf_id
          { it with
-           Sidebar_state.blocks = next
+           Pane_document.blocks = next
          ; page =
              Option.map
                (fun page -> { page with Model.page_blocks = next })
-               it.Sidebar_state.page
+               it.Pane_document.page
          }
    | None -> ());
   Runtime.signal_set src.state next
 
-let ensure_leaf_source leaf_id ~repo (it : Sidebar_state.item) =
+let ensure_leaf_source leaf_id ~repo (it : Pane_document.t) =
   match Hashtbl.find_opt leaf_sources leaf_id with
   | Some src when src.repo = repo ->
-      (* a refresh landed new blocks: keep optimistic local edits the
-         same way sidebar_state's refresh merge does *)
-      publish_leaf_blocks leaf_id src (Model.merge_blocks !(src.blocks) it.Sidebar_state.blocks)
+      (* a refresh landed new blocks: keep optimistic local edits *)
+      publish_leaf_blocks leaf_id src (Model.merge_blocks !(src.blocks) it.Pane_document.blocks)
   | _ ->
       (match Hashtbl.find_opt leaf_sources leaf_id with
        | Some old -> old.unregister ()
@@ -68,24 +59,23 @@ let ensure_leaf_source leaf_id ~repo (it : Sidebar_state.item) =
       match !scheduler_ref with
       | None -> ()
       | Some scheduler ->
-          let blocks = ref it.Sidebar_state.blocks in
-          let state = Signal.state scheduler it.Sidebar_state.blocks in
+          let blocks = ref it.Pane_document.blocks in
+          let state = Signal.state scheduler it.Pane_document.blocks in
           let focused_root =
-            match it.Sidebar_state.kind with
-            | "block" | "block-ref" -> it.Sidebar_state.uuid
-            | _ -> None
+            match it.Pane_document.kind with
+            | Block -> it.uuid
+            | Page -> None
           in
-          (* the view derives its editing scope from the rekeyed item
-             through Sidebar_state.item_scope ("sidebar-pane-N") — the
-             source must register under the same scope or edits, collapse
-             keys and selection lookup in the pane find nothing *)
-          let scope = Sidebar_state.item_scope it in
+          let scope = Layout_state.editing_scope leaf_id in
+          let page_is_library =
+            Option.exists (fun page -> page.Model.page_is_library) it.page in
           let unregister =
-            Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+            Editor_state.register_block_source ~page_is_library ~scope ~kind:Editor_state.Outliner
               ?focused_root ~sync_committed_titles:true
               ~publish_blocks:(fun next ->
                 match Hashtbl.find_opt leaf_sources leaf_id with
-                | Some current -> publish_leaf_blocks leaf_id current next
+                | Some current -> publish_leaf_blocks leaf_id current
+                    (if page_is_library then Decode.pages_only next else next)
                 | None -> ())
               (fun () ->
                 if Runtime.repo () = repo then !blocks else [])
@@ -100,57 +90,15 @@ let drop_leaf_source leaf_id =
       Hashtbl.remove leaf_sources leaf_id
   | None -> ()
 
-let rekey_item leaf_id (it : Sidebar_state.item) =
-  { it with Sidebar_state.key = pane_scope leaf_id }
-
-let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
+let item_of_payload repo payload : Pane_document.t option Js.Promise.t =
   match payload with
-  | L.Page name | L.Anchored_page (name, _) ->
-      if not (Wire.is_canonical_uuid_string name) then Sidebar_state.page_item_of_ref repo name
-      else
-        let* ent = Sidebar_state.pull_entity repo name in
-        (match ent with
-         | Wire.Map _ when not (Sidebar_state.is_page_entity ent) ->
-             Sidebar_state.block_item_of_uuid repo name
-         | _ -> Sidebar_state.page_item_of_ref repo name)
-  | L.Block uuid -> Sidebar_state.block_item_of_uuid repo uuid
-  | L.Contents -> Sidebar_state.contents_item repo
-  | L.Help -> (
-      match Sidebar_state.static_item "help" "help" (I18n.t "nav/help") with
-      | Some it -> Js.Promise.resolve (Some it)
-      | None -> Js.Promise.resolve None)
-  | L.Search q ->
-      Js.Promise.resolve
-        (Some
-           {
-             Sidebar_state.key = "search-" ^ q;
-             kind = "search";
-             uuid = None;
-             title = q;
-             icon = Some (Node_icon.tabler ~color:"gray" "search");
-             breadcrumb = []; breadcrumb_watch = ([], false);
-             blocks = [];
-             linked_refs = [];
-             page = None;
-             props_collapsed = true;
-             collapsed = false;
-             page_ref = None;
-           })
-  | L.Sidebar_item key ->
-      (* passthrough kinds keep their content in the legacy item list —
-         the strip pane is a view onto that entry *)
-      Js.Promise.resolve
-        (match !Sidebar_state.st_ref with
-         | Some sst ->
-             List.find_opt
-               (fun (it : Sidebar_state.item) -> it.Sidebar_state.key = key)
-               (Runtime.signal_get sst.Sidebar_state.items)
-         | None -> None)
+  | L.Page name | L.Anchored_page (name, _) -> Pane_document.load repo name
+  | L.Block uuid -> Pane_document.load_block repo uuid
   | L.Home ->
       let* page = Runtime.invoke2 "thread-api/get-journal-page-by-day" (Wire.String repo)
           (Wire.Int (Dates.today_journal_day ())) in
       (match Wire.map_get_uuid page "block/uuid" with
-       | Some uuid -> Sidebar_state.page_item_of_ref repo uuid
+       | Some uuid -> Pane_document.load_page repo uuid
        | None -> Js.Promise.resolve None)
   | L.Screen _ | L.File _ | L.Plugin _ | L.Browser _ | L.Terminal _ ->
       Js.Promise.resolve None
@@ -171,14 +119,26 @@ let remove id =
   Hashtbl.remove items id
 
 (* Documents resolved ahead of the layout change that shows them. *)
-let prepared : (string * L.payload, Sidebar_state.item) Hashtbl.t = Hashtbl.create 2
+let prepared : (string * L.payload, Pane_document.t) Hashtbl.t = Hashtbl.create 2
 
-let install id doc it =
-  let item = rekey_item id it in
-  Hashtbl.replace items id item;
-  match doc.payload with
-  | L.Sidebar_item _ -> ()
-  | _ -> ensure_leaf_source id ~repo:doc.repo item
+let edit_new_row st id uuid =
+  Layout_state.edit_when_shown := None;
+  ignore (Ui_services.timers_timeout (fun () ->
+    if Hashtbl.mem documents id
+       && Layout_state.main_leaf_id (Runtime.signal_get st.Layout_state.layout) = id then
+      Editor_actions.enter_edit ~scope:(Layout_state.editing_scope id) uuid 0) 0)
+
+let install st id (doc : document) (it : Pane_document.t) =
+  (* Like a zoomed block, the root of a new pane shows its children. *)
+  (match it.kind, it.uuid with
+   | Block, Some uuid when not (Hashtbl.mem items id) ->
+       Editor_state.expand_root ~scope:(Layout_state.editing_scope id) uuid
+   | _ -> ());
+  Hashtbl.replace items id it;
+  ensure_leaf_source id ~repo:doc.repo it;
+  match doc.payload, !Layout_state.edit_when_shown with
+  | L.Page uuid, Some target when uuid = target -> edit_new_row st id uuid
+  | _ -> ()
 
 let rec load st id doc =
   let current () =
@@ -196,11 +156,11 @@ let rec load st id doc =
         match previous with
         | None -> item_of_payload doc.repo doc.payload
         | Some it ->
-            let* fresh = Sidebar_state.refresh_item doc.repo it in
+            let* fresh = Pane_document.refresh doc.repo it in
             Js.Promise.resolve (Some fresh)
       in
       if current () then begin
-        Option.iter (install id doc) result;
+        Option.iter (install st id doc) result;
         finish ();
         if previous = None then Layout_state.anchor_leaf st id
       end;
@@ -225,7 +185,7 @@ let ensure_loads st layout =
     else List.filter (fun (leaf : L.leaf) ->
       leaf.payload <> L.Screen All_pages && leaf.payload <> L.Home &&
       (leaf.leaf_id <> main || independent leaf.payload)) (L.workspace_leaves workspace) in
-  let leaves = visible @ layout.strip @ List.map (fun (f : L.floating) -> f.flo_leaf) workspace.floating in
+  let leaves = visible @ List.map (fun (f : L.floating) -> f.flo_leaf) workspace.floating in
   Hashtbl.iter (fun id doc ->
     if st.Layout_state.repo <> Some doc.repo ||
        not (List.exists (fun (leaf : L.leaf) ->
@@ -238,7 +198,7 @@ let ensure_loads st layout =
         let doc = { repo; payload = leaf.payload; state = Idle } in
         Hashtbl.add documents id doc;
         match Hashtbl.find_opt prepared (repo, leaf.payload) with
-        | Some it -> install id doc it
+        | Some it -> install st id doc it
         | None -> load st id doc
       end) leaves) st.repo
 
@@ -285,7 +245,7 @@ let init st =
       let changes = Signal.subscribe ~emit_initial:true layout (ensure_loads st) in
       let sync = Runtime.on_sync (fun affected ->
         if Hashtbl.length documents > 0 then
-        let hits = Sidebar_state.item_hits affected in
+        let hits = Pane_document.affected_by affected in
         Hashtbl.iter (fun id doc ->
           (* Before the first response we do not know the watched subtree.
              Coalesce broadcasts during a request into one subsequent read. *)
@@ -299,7 +259,7 @@ let init st =
         Runtime.off_sync sync;
         Hashtbl.iter (fun id _ -> remove id) (Hashtbl.copy documents))
 
-type mounted = Route | Loading | Pane of L.leaf * Sidebar_state.item option
+type mounted = Route | Loading | Pane of L.leaf * Pane_document.t option
 
 let document ctx st id =
   Signal.own_signal ctx.Lui_ui.ui_scope
@@ -315,5 +275,5 @@ let document ctx st id =
 let same_document =
   Option.equal (fun a b -> match a, b with
     | Route, Route | Loading, Loading -> true
-    | Pane (a, item), Pane (b, item') -> a.payload = b.payload && Option.equal Sidebar_state.same_panel_content item item'
+    | Pane (a, item), Pane (b, item') -> a.payload = b.payload && Option.equal Pane_document.same_frame item item'
     | _ -> false)

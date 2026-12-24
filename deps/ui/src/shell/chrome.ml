@@ -252,19 +252,6 @@ let home_button ms =
             ())
     ms (Signal.value sidebar.Sidebar_state.home_page)
 
-(* cljs open-right-sidebar! seeds a "contents" item when the sidebar
-   is empty (state/sidebar-add-content-when-open!) *)
-let right_toggle_button ms =
-  Ui_components.header_right_sidebar_toggle
-  (icon_btn ~key:"rs-toggle" ~id:"" ~shortcut_id:"ui/toggle-right-sidebar"
-    ~cls:(ghost_btn_cls ~tail:"toggle-right-sidebar" ())
-    ~icon:"layout-sidebar-right"
-    ~tip:(I18n.t "command.ui/toggle-right-sidebar") ~tip_side:"left"
-    ~on_click:(fun _ ->
-      Runtime.send Action.Toggle_right_sidebar;
-      Sidebar_state.ensure_contents (Sidebar_state.ensure ms))
-    ())
-
 let document_mode_button : t = Lui_elements.scoped (fun ctx ->
   Settings_state.ensure ctx;
   let preferences = Signal.value (Settings_state.state ()) in
@@ -336,41 +323,15 @@ let header (ms : Model.t Signal.signal) =
             ; transfer_detail_widget ~downloading:false ms
             ; local_graph_sync_button ms
             ; index_progress ms
-            ; Layout_view.split_controls ms
             ; home_button ms
             ; (* cljs header.cljs hook-ui-items :toolbar renders
                  .ui-items-container only when a plugin actually
                  contributes a toolbar item *)
               Left_sidebar_view.plugins_toolbar ms
-            ; dots_button; right_toggle_button ms ]
+            ; dots_button
+            ; Layout_view.split_controls ms ]
         ])
     ]
-
-(* cljs right_sidebar.cljs: #right-sidebar.cp__right-sidebar.h-screen
-   carries .open/.closed; only renders contents while open. The pane
-   stays mounted — the docked split's track owns its width (0 while
-   closed), which is what lets the close animation play. *)
-let right_sidebar (ms : Model.t Signal.signal) =
-  Ui_parts.class_signal ms
-    (fun (m : Model.t) ->
-      "cp__right-sidebar "
-      ^ if m.right_sidebar_open then "open" else "closed")
-    (Ui_components.with_props
-       [ Ui_components.Prop.z_index 9 (* --ls-z-index-level-1 *)
-       ; Ui_components.Prop.height_viewport 1.
-       ; Ui_components.Prop.position `relative
-       ; Ui_components.Prop.user_select `none
-       ; Ui_components.Prop.overflow `hidden ]
-       (Ui_parts.int_prop Lui_protocol.MinWidth
-          ~value:(reactive (fun (m : Model.t) -> if m.right_sidebar_open then 320 else 0) ms)
-        (Ui_parts.int_prop Lui_protocol.MaxWidth
-          ~value:(reactive (fun viewport -> int_of_float (viewport *. Sidebar_state.right_fraction_max))
-            (Signal.value (Sidebar_state.ensure ms).Sidebar_state.viewport_w))
-        (box ~key:"right-sidebar" ~accessibility_identifier:"right-sidebar"
-          ~inert:(reactive (fun (m : Model.t) -> not m.right_sidebar_open) ms)
-          ~style_class:"cp__right-sidebar closed"
-          ~data_attrs:[ ("style", "container-type:inline-size") ]
-          [ Right_sidebar_view.render ms ]))))
 
 (* left_sidebar.cljs:570 — div#left-sidebar.cp__sidebar-left-layout
    holds .left-sidebar-inner (contents) + .shade-mask. The element is
@@ -423,7 +384,7 @@ let left_sidebar (ms : Model.t Signal.signal) (st : Sidebar_state.t) =
            ~on_press:(fun _ -> Runtime.send Action.Toggle_left_sidebar)
            (box ~key:"shade" ~style_class:"shade-mask" []) ]))))
 
-(* The left dock retains pixels while the right dock or window resizes.
+(* The left dock retains pixels while the window resizes.
    Below 640px it becomes an overlay and releases its split track. *)
 let left_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
     (content : t) : t =
@@ -448,26 +409,6 @@ let left_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
        (if Ui_services.env_publishing () then Logseq_el.nothing
         else left_sidebar ms st)
        content)
-
-(* docked right split: the right dock is the SECOND pane, so the split
-   value is 1 - <persisted fraction>; a closed dock pins the value at
-   1.0 and the animation swings it open/closed. *)
-let right_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
-    (first : t) (second : t) : t =
-  Ui_parts.class_signal ms
-    (fun (m : Model.t) ->
-      "cp__right-split"
-      ^ if m.right_sidebar_open then "" else " is-collapsed")
-    (split ~key:"right-split" ~grow:1. ~min_height:0
-       ~gap:0 ~resize_handle_width:3 ~resize_handle_offset:2.5
-       ~sizing:
-         (reactive
-            (fun (m : Model.t) fraction ->
-              Fraction (if m.Model.right_sidebar_open then 1. -. fraction else 1.))
-            ms (Signal.value st.Sidebar_state.right_fraction))
-       ~motion:{duration_ms=150; easing=`standard; origin=None}
-       ~on_resize:(Sidebar_state.on_right_split_resize st)
-       first second)
 
 let main_content (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
@@ -613,7 +554,7 @@ let overlays ?(quick_capture = false) (ms : Model.t Signal.signal) =
 let help_menu_popup ~open_handbook : t =
  Lui_elements.scoped (fun _ ->
   let close () = Runtime.send Action.Help_toggle; Runtime.flush () in
-  (Right_sidebar_view.help_menu ~close
+  (Help_view.help_menu ~close
     ~open_handbook ~open_bug_report:(fun () -> Ui_services.nav_set_hash "#/bug-report") ()))
 
 let help_area (ms : Model.t Signal.signal) : t =
@@ -623,7 +564,7 @@ let help_area (ms : Model.t Signal.signal) : t =
         ; Ui_components.Prop.inset_bottom 16.
         ; Ui_components.Prop.inset_right 32.
         ; Ui_components.Prop.z_index 999 ]
-        (Right_sidebar_view.help_trigger ~on_press:(fun () ->
+        (Help_view.help_trigger ~on_press:(fun () ->
            close_handbook ();Runtime.send Action.Help_toggle;Runtime.flush ()) ())
     ; reactive
         ~equal:(fun (a : Model.t) (b : Model.t) -> a.help_open = b.help_open)
@@ -707,14 +648,8 @@ let shell (ms : Model.t Signal.signal) : t =
        ~style_class:"theme-container-inner"
        [ skip_to_main
     ; row ~key:"app" ~accessibility_identifier:"app-container" ~grow:1. ~min_height:0
-        [ right_split ms st
-            (left_split ms st
-               (Ui_parts.prop_signal Lui_protocol.Overflow ms
-                  (fun (m : Model.t) ->
-                    (* cljs container.cljs: overflow-hidden while RIGHT
-                       sidebar is open *)
-                    if m.right_sidebar_open then "hidden" else "visible")
-                  (Ui_components.with_props
+        [ left_split ms st
+               (Ui_components.with_props
                      [ Ui_components.Prop.height_viewport 1.
                      ; Ui_components.Prop.position `relative ]
                      (column ~key:"left-container"
@@ -722,8 +657,7 @@ let shell (ms : Model.t Signal.signal) : t =
                         ~grow:1.
                         [ header ms
                         ; (if Ui_services.env_publishing () then main_content ms
-                           else Layout_view.render ms ~main_content:(main_content ms)) ]))))
-            (right_sidebar ms)
+                           else Layout_view.render ms ~main_content:(main_content ms)) ]))
         ; box ~key:"asc" ~accessibility_identifier:"app-single-container"
             []
         ]
@@ -733,7 +667,7 @@ let shell (ms : Model.t Signal.signal) : t =
     ; (if Ui_services.env_publishing () then Logseq_el.nothing else Block_selection.marquee)
     ; (if Ui_services.env_publishing () then Logseq_el.nothing
        else Drag_drop.Preview.view ~flush:Runtime.flush)
-    ; Lui_elements.scoped (fun popup_ctx -> Right_sidebar_view.plugin_popup_overlay popup_ctx)
+    ; Lui_elements.scoped (fun popup_ctx -> Plugin_popup_view.overlay popup_ctx)
     ; (if Ui_services.env_publishing () then Logseq_el.nothing else help_area ms)
     ; reactive
             ~equal:(fun (a : Model.t) (b : Model.t) ->

@@ -10,13 +10,9 @@ type payload =
   | Plugin of string * string option
   | Browser of string
   | Terminal of string
-  | Contents
-  | Help
   | Home
   | Screen of screen
   | File of string
-  | Search of string
-  | Sidebar_item of string
 type hist = { h_payload : payload; h_scroll : float; }
 type leaf = {
   leaf_id : id;
@@ -26,7 +22,7 @@ type leaf = {
   fwd : hist list;
 }
 type scroll_update = {
-  su_home : id option;
+  su_home : id;
   su_leaf : leaf;
   su_offset : float;
 }
@@ -61,7 +57,6 @@ type workspace = {
 type t = {
   workspaces : workspace list;
   active_ws : id;
-  strip : leaf list;
   next_id : id;
   next_z : int;
 }
@@ -104,8 +99,6 @@ val focus_offset : t -> int -> t
 val set_ratio : t -> id -> Float.t -> t
 val set_ratio_anim : t -> id -> Float.t -> t
 val parent_split_of_leaf : t -> id -> (split * [> `A | `B ]) option
-val open_in_strip : t -> payload -> t
-val close_strip_leaf : t -> id -> t
 val open_floating :
   t -> payload -> x:float -> y:float -> w:float -> h:float -> t
 val close_floating : t -> id -> t

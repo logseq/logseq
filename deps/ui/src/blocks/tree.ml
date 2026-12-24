@@ -32,7 +32,7 @@ type row_extras =
 type row_setup =
   Lui_ui.ui_context -> Model.block Signal.signal -> Model.block Signal.signal * row_extras
 
-let reference_button ?accessibility_identifier ~uuid ~count ~expanded ~open_in_sidebar () =
+let reference_button ?accessibility_identifier ~uuid ~count ~expanded () =
   let label = I18n.t "block/open-block-references" in
   Ui_components.with_props
     [Ui_components.Prop.opacity 0.7; Ui_components.Prop.hover_opacity 1.]
@@ -40,9 +40,7 @@ let reference_button ?accessibility_identifier ~uuid ~count ~expanded ~open_in_s
        ?accessibility_identifier ~style_class:"block-refs-count" ~label ~tooltip:label
        ~main:`center ~cross:`center ~min_width:20 ~height:20
        ~padding_horizontal:4 ~padding_vertical:0
-       ~on_press_detail:(fun detail ->
-         if detail.Lui_protocol.modifiers land 2 <> 0 then open_in_sidebar uuid
-         else (Signal.update expanded not; Runtime.flush ()))
+       ~on_press:(fun _ -> Signal.update expanded not; Runtime.flush ())
        [text ~font_size:"14px" ~value:(string_of_int count) []])
 
 let reference_panel ~uuid ~expanded content =

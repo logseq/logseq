@@ -8,8 +8,6 @@
      back/forward navigation history (Obsidian-aligned: plain clicks
      navigate inside the pane and push history)
    - vertical splits stack within a column; horizontal splits fork columns
-   - the right strip is a dock-owned vertical scroll of content-sized
-     cards, outside the split tree and shared across workspaces
    - each workspace owns a full layout (tree + floating layer); the
      header tabs switch workspaces
    - a floating layer sits orthogonal to the tree, per workspace
@@ -30,13 +28,9 @@ type payload =
   | Plugin of string * string option (* plugin id, opaque plugin state *)
   | Browser of string (* url — native desktop only *)
   | Terminal of string (* session id — native desktop only *)
-  | Contents
-  | Help
   | Home
   | Screen of screen
   | File of string
-  | Search of string
-  | Sidebar_item of string (* legacy item key — passthrough kinds like shortcut-settings *)
 
 (* one navigation-history entry: the payload plus the scroll offset the
    user had reached — going back restores both *)
@@ -54,7 +48,7 @@ type leaf = {
 }
 
 type scroll_update = {
-  su_home : id option; (* [None] is the graph-wide strip *)
+  su_home : id;
   su_leaf : leaf;
   su_offset : float;
 }
@@ -100,9 +94,6 @@ type workspace = {
 type t = {
   workspaces : workspace list; (* never empty — the last one cannot close *)
   active_ws : id;
-  strip : leaf list; (* the right strip column — global, shared across
-                         workspaces: it is the right-sidebar content and
-                         users expect it stable when switching tabs *)
   next_id : id;
   next_z : int;
 }
@@ -118,13 +109,13 @@ let empty () =
   let ws =
     { ws_id = 1; opener = None; root = Leaf (mk_leaf 2 Home); focus = 2; minimized = []; floating = []; tiled = false }
   in
-  { workspaces = [ ws ]; active_ws = 1; strip = []; next_id = 3; next_z = 1 }
+  { workspaces = [ ws ]; active_ws = 1; next_id = 3; next_z = 1 }
 
 let of_page payload =
   let ws =
     { ws_id = 1; opener = None; root = Leaf (mk_leaf 2 payload); focus = 2; minimized = []; floating = []; tiled = false }
   in
-  { workspaces = [ ws ]; active_ws = 1; strip = []; next_id = 3; next_z = 1 }
+  { workspaces = [ ws ]; active_ws = 1; next_id = 3; next_z = 1 }
 
 (* ---------- workspace access ---------- *)
 
@@ -173,10 +164,7 @@ let find_leaf_in st leaf_id =
   | None -> (
       match List.find_opt (fun f -> f.flo_leaf.leaf_id = leaf_id) w.floating with
       | Some f -> Some f.flo_leaf
-      | None -> (
-          match List.find_opt (fun l -> l.leaf_id = leaf_id) st.strip with
-          | Some _ as r -> r
-          | None -> None))
+      | None -> None)
 
 let rec leaves node =
   match node with
@@ -227,8 +215,7 @@ let rec map_leaf leaf_id f node =
 
 let update_leaf st leaf_id f =
   map_active st (fun w ->
-      (* leaves can live in the tree, in the floating layer or in the
-         strip — hit all three homes *)
+      (* leaves can live in the tree, in the header or in the floating layer *)
       let root = map_leaf leaf_id f w.root in
       let floating =
         List.map
@@ -240,9 +227,6 @@ let update_leaf st leaf_id f =
       let minimized = List.map (fun m ->
         if m.pane.leaf_id = leaf_id then { m with pane = f m.pane } else m) w.minimized in
       { w with root; floating; minimized })
-  |> fun st ->
-  { st with
-    strip = List.map (fun l -> if l.leaf_id = leaf_id then f l else l) st.strip }
 
 let set_scroll st leaf_id px =
   update_leaf st leaf_id (fun l -> { l with scroll = px })
@@ -256,14 +240,13 @@ let map_leaf_locations f st =
     workspaces =
       List.map
         (fun w ->
-          let home = Some w.ws_id in
+          let home = w.ws_id in
           { w with
             root = map_node home w.root
           ; floating =
               List.map (fun flo -> { flo with flo_leaf = f home flo.flo_leaf }) w.floating
           })
         st.workspaces
-  ; strip = List.map (f None) st.strip
   }
 
 let map_every_leaf f st = map_leaf_locations (fun _ leaf -> f leaf) st
@@ -443,9 +426,9 @@ let close_leaf st leaf_id =
   map_active st (fun w ->
       match remove_leaf leaf_id w.root with
       | `dead ->
-          (* last pane closed: keep an empty-search leaf rather than
+          (* last pane closed: keep a journal rather than
              destroying the tree — closing everything is a valid state *)
-          let leaf = mk_leaf 0 (Search "") in
+          let leaf = mk_leaf 0 Home in
           { w with root = Leaf leaf; focus = 0 }
       | `node root ->
           let focus =
@@ -475,7 +458,7 @@ let close_leaf_real st leaf_id =
       map_active st (fun w ->
         { w with root = Leaf leaf; focus = leaf.leaf_id; minimized; tiled = true })
   | `dead, [] -> (
-      let leaf = mk_leaf st.next_id (Search "") in
+      let leaf = mk_leaf st.next_id Home in
       let st = { st with next_id = st.next_id + 1 } in
       map_active st (fun w -> { w with root = Leaf leaf; focus = leaf.leaf_id }))
   | `node _, _ -> close_leaf st leaf_id
@@ -625,23 +608,6 @@ let parent_split_of_leaf st leaf_id =
             | None -> go s.b))
   in
   go (active st).root
-
-(* ---------- strip (global) ---------- *)
-
-let open_in_strip st payload =
-  (* opening an already-open payload promotes its card to the front
-     instead of duplicating it — the legacy sidebar's re-pin semantics *)
-  match List.find_opt (fun (l : leaf) -> l.payload = payload) st.strip with
-  | Some existing ->
-      { st with
-        strip = existing :: List.filter (fun l -> l.leaf_id <> existing.leaf_id) st.strip
-      }
-  | None ->
-      let leaf = mk_leaf st.next_id payload in
-      { st with strip = leaf :: st.strip; next_id = st.next_id + 1 }
-
-let close_strip_leaf st leaf_id =
-  { st with strip = List.filter (fun l -> l.leaf_id <> leaf_id) st.strip }
 
 (* ---------- floating layer (per workspace) ---------- *)
 
@@ -868,13 +834,9 @@ let payload_to_json p =
       | None -> Printf.sprintf {|["plugin",%s]|} (js_str id))
   | Browser u -> Printf.sprintf {|["browser",%s]|} (js_str u)
   | Terminal s -> Printf.sprintf {|["terminal",%s]|} (js_str s)
-  | Contents -> {|["contents"]|}
-  | Help -> {|["help"]|}
   | Home -> {|["home"]|}
   | File path -> Printf.sprintf {|["file",%s]|} (js_str path)
   | Screen screen -> Printf.sprintf {|["screen",%s]|} (js_str (screen_path screen))
-  | Search q -> Printf.sprintf {|["search",%s]|} (js_str q)
-  | Sidebar_item k -> Printf.sprintf {|["sidebar-item",%s]|} (js_str k)
 
 let payload_of_json arr =
   let strs =
@@ -888,15 +850,11 @@ let payload_of_json arr =
   | [ "plugin"; id; st ] -> Some (Plugin (id, Some st))
   | [ "browser"; u ] -> Some (Browser u)
   | [ "terminal"; s ] -> Some (Terminal s)
-  | [ "contents" ] -> Some Contents
-  | [ "help" ] -> Some Help
   | [ "home" ] -> Some Home
   | [ "file"; path ] -> Some (File path)
   | [ "screen"; path ] ->
       List.find_map (fun (screen, p) -> if p = path then Some (Screen screen) else None)
         screen_paths
-  | [ "search"; q ] -> Some (Search q)
-  | [ "sidebar-item"; k ] -> Some (Sidebar_item k)
   | _ -> None
 
 let version = 2
@@ -961,12 +919,6 @@ let serialize st =
         w.floating;
       add "]}")
     st.workspaces;
-  add {|],"strip":[|};
-  List.iteri
-    (fun i (l : leaf) ->
-      if i > 0 then add ",";
-      leaf_to_json add l)
-    st.strip;
   add "]}";
   Buffer.contents buf
 
@@ -1135,11 +1087,6 @@ let deserialize text =
               match workspaces with
               | [] -> None
               | _ ->
-                  let strip =
-                    match as_list (Option.value (get "strip" v) ~default:`Null) with
-                    | Some ljs -> List.filter_map read_leaf ljs
-                    | None -> []
-                  in
                   let active_ws =
                     Option.value
                       (as_int (Option.value (get "active_ws" v) ~default:`Null))
@@ -1171,5 +1118,5 @@ let deserialize text =
                       (Option.value (as_int (Option.value (get "next_z" v) ~default:`Null)) ~default:1)
                       1
                   in
-                  Some { workspaces; active_ws; strip; next_id; next_z })
+                  Some { workspaces; active_ws; next_id; next_z })
           | None -> None))

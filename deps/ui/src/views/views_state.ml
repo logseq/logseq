@@ -294,12 +294,13 @@ let fetch_fresh inst gen =
   !(inst.data_gen) = gen
   && match inst.staging_current with
      | Some current -> current ()
-     (* A restored object table can outlive the main route's initial
-        context change. Its explicit owner and mount generation remain
-        valid in the same graph. Prepared route loads use [current] above. *)
+     (* A pane keeps its views while another pane takes the route. Their
+        explicit owner and mount generation remain valid in the same graph.
+        Prepared route loads use [current] above. *)
      | None ->
          match inst.kind with
-         | KTagPage _ | KPropertyPage _ -> Runtime.repo () = inst.mounted_repo
+         | KTagPage _ | KPropertyPage _ | KLinkedRefs | KUnlinkedRefs ->
+             Runtime.repo () = inst.mounted_repo
          | _ -> (Runtime.model ()).Model.context_revision = !(inst.data_context_revision)
 
 let current_context () =

@@ -14,7 +14,7 @@ test('root stylesheet does not compound the shared application font size', async
   assert.deepEqual(fontSizes, [], 'The shared root applies relative page text sizes exactly once')
 })
 
-test('left sidebar groups are independent of the right sidebar scope', async () => {
+test('left sidebar groups have one owner', async () => {
   const source = await readFile(new URL('../resources/css/lui-core.css', import.meta.url), 'utf8')
   const root = postcss.parse(source)
   for (const selector of ['.sidebar-navigations', '.sidebar-content-group']) {
@@ -23,9 +23,6 @@ test('left sidebar groups are independent of the right sidebar scope', async () 
     assert.equal(matches.length, 1, `${selector} must have one semantic owner`)
     assert.equal(matches[0].parent.type, 'root', `${selector} must style the left sidebar`)
   }
-  const rightOnly = []
-  root.walkRules('.sidebar-item-list', rule => rightOnly.push(rule.parent.selector))
-  assert.deepEqual(rightOnly, ['.cp__right-sidebar'], 'Right panel list spacing stays scoped')
 })
 
 test('dialog surface declarations do not apply to dropdown menu items or slots', async () => {
@@ -215,14 +212,4 @@ test('shortcut glyphs do not add a second cell around shared keycaps', async () 
     })
   })
   assert.deepEqual(dimensions, [], 'The typed outer cell owns dimensions; the glyph must stay intrinsic')
-})
-
-test('right sidebar toggle visibility has one shared typed owner', async () => {
-  const root = postcss.parse(await readFile(new URL('../resources/css/lui-core.css', import.meta.url), 'utf8'))
-  const display = []
-  root.walkRules(rule => {
-    if (!rule.selector.includes('.toggle-right-sidebar')) return
-    rule.walkDecls('display', declaration => display.push(declaration.value))
-  })
-  assert.deepEqual(display, [], 'A browser-only breakpoint cannot hide the matching native control')
 })

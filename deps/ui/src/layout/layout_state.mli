@@ -11,7 +11,7 @@ type t = {
   mutable persisted_layout : L.t;
 }
 val st_ref : t option ref
-val pane_scope : int -> string
+val editing_scope : int -> string
 val owns_editor : Model.route -> bool
 val owns_selection : Model.route -> bool
 val pane_of_scope : string -> int option
@@ -42,6 +42,8 @@ val is_split : L.workspace -> bool
 val splittable : L.leaf -> bool
 val split_trigger : string
 val pick_split : t -> unit
+val edit_when_shown : string option ref
+val open_beside : ?edit:bool -> string -> unit
 val open_split : t -> L.payload -> unit
 val joinable : L.t -> L.id -> bool
 val join_workspace : ?move:Pane_driver.move -> ?index:int -> t -> L.id -> unit
@@ -57,9 +59,6 @@ val set_widths : t -> float list -> unit
 val incoming : L.id
 val columns : L.t -> preview option -> (L.id * float) list
 val show_preview : t -> preview option -> unit
-val open_in_strip : t -> L.payload -> unit
-val close_strip_leaf : t -> L.id -> unit
-val strip_has_panes : t -> bool
 val reveal_pane : L.id -> unit
 val focus : t -> L.id -> unit
 val focus_pane_offset : t -> int -> unit

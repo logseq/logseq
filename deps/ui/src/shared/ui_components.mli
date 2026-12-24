@@ -419,7 +419,7 @@ val page_heading :
   ?margin_bottom:int -> key:string -> value:string -> unit -> Lui_elements.t
 val faded_link :
   ?key:string -> url:string -> text:string -> unit -> Lui_elements.t
-val sidebar_panel_background : string
+val panel_background : string
 val control_foreground : string
 val control_secondary : string
 val row_hover : string
@@ -692,7 +692,6 @@ val toolbar_icon_button :
 val chrome_button : Lui_elements.t -> Lui_elements.t
 val tag_link_foreground : string
 val tag_link_appearance : ?in_block:bool -> Lui_elements.t -> Lui_elements.t
-val header_right_sidebar_toggle : Lui_elements.t -> Lui_elements.t
 val leading_toolbar :
   ?safe_area_signal:int Signal.signal ->
   ?padding_horizontal:int ->
@@ -728,7 +727,7 @@ val dialog :
 val cmdk_modal : key:string -> Lui_elements.t list -> Lui_elements.t
 val cmdk_palette :
   key:string ->
-  owner:string -> sidebar:bool -> Lui_elements.t list -> Lui_elements.t
+  owner:string -> Lui_elements.t list -> Lui_elements.t
 val cmdk_input_row : key:string -> Lui_elements.t list -> Lui_elements.t
 val cmdk_search_input :
   key:string ->

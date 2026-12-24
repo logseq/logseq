@@ -446,7 +446,6 @@ Use this as a last-mile map after variables. Keep overrides narrow and prefer `:
 | Main content | `#main-container`, `#main-content`, `#main-content-container`, `.page-blocks-inner` | Avoid hard-coded viewport hacks; test desktop and mobile. |
 | Header | `.cp__header`, `.head`, `.button`, `.ui__button` | Mostly tokenized through shui/Tailwind variables. |
 | Left sidebar | `.left-sidebar-inner`, `.sidebar-header-container`, `.sidebar-contents-container`, `.sidebar-content-group`, `.sidebar-navigations` | Prefer `--left-sidebar-bg-color`, `--ls-left-sidebar-text-color`, and `--ls-left-sidebar-width`. |
-| Right sidebar | `#right-sidebar`, `.cp__right-sidebar-inner`, `.sidebar-item`, `.references-blocks-item` | Nested reference cards may need extra contrast. |
 
 ### Pages, blocks, and editor
 
@@ -491,7 +490,7 @@ Use this as a last-mile map after variables. Keep overrides narrow and prefer `:
 ### Keep overrides mode-specific
 
 ```text
-html[data-theme="dark"] :where(.cp__right-sidebar-inner .references-blocks-item) {
+html[data-theme="dark"] :where(.ls-pane-content .references-blocks-item) {
   background: color-mix(in srgb, var(--ls-secondary-background-color) 88%, white 12%);
 }
 ```
@@ -565,7 +564,7 @@ Before publishing a theme plugin, test at least these screens and states:
 - [ ] Default accent color and at least one non-default `data-color` accent.
 - [ ] Page title, journal title, normal blocks, nested blocks, block refs, page refs, tags, properties.
 - [ ] Editing state: textarea, slash command menu, autocomplete, date picker, block context menu.
-- [ ] Left sidebar, right sidebar, search, command palette, settings dialogs.
+- [ ] Left sidebar, search, command palette, settings dialogs.
 - [ ] Notifications, confirmation dialogs, dropdowns, popovers, tooltips.
 - [ ] Code blocks / CodeMirror, inline code, marks, blockquotes, tables.
 - [ ] PDF viewer highlights and toolbar if PDF is in scope.

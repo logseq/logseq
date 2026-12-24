@@ -3217,7 +3217,6 @@ let mod_cap () =
 let block_entries ~delete_label =
   let mod_ = mod_cap () in
   [ Ci_colors; Ci_headings; Ci_sep
-  ; Ci_item (U.t "sidebar.right/open", Some ("shift+click", [ {js|⇧|js}; "Click" ]), "open-in-sidebar")
   ; Ci_item (U.t "block.comments/add-comment", None, "add-comment")
   ; Ci_sub (U.t "command.editor/add-reaction", Sub_picker Picker_emoji)
   ; Ci_sub (U.t "context-menu/set-icon", Sub_picker Picker_icon)
@@ -3360,7 +3359,6 @@ let icon_of_cmd = function
   | "edit-select-all" | "read-select-all" -> "select-all"
   | "copy-ref" | "copy-block-url" -> "link"
   | "copy-export-as" -> "export"
-  | "open-in-sidebar" -> "layout-sidebar-right"
   | "add-comment" -> "message-circle-plus"
   | "make-flashcard" -> "cards"
   | "toggle-numbered-list" -> "list-numbers"
@@ -3461,16 +3459,12 @@ let open_cm_link_block t ~scope ~ax ~atop ~abot ~block_id =
     ~highlighted:(Some (Main_item 0))
 ;;
 
-(* Tag menu: Open #tag (click) / Open in
-   sidebar (shift+click) / Remove tag — the last hidden for private
+(* Tag menu: Open #tag (click) / Remove tag — the last hidden for private
    class idents *)
 let tag_entries ~title ~priv =
   [ Ci_item
       ( U.t1 "ui/open-named" ("#" ^ title), None, "go-to-tag" )
-  ; Ci_item
-      ( U.t "sidebar.right/open"
-      , Some ("shift+click", [ {js|⇧|js}; U.t "ui/click" ])
-      , "open-tag-sidebar" ) ]
+  ]
   @ if priv then []
     else [ Ci_item (U.t "block/remove-tag", None, "remove-tag") ]
 
@@ -3490,7 +3484,7 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
 ;;
 
 (* cljs property/value.cljs: page-like reference values expose Open
-   <title> and Open in sidebar instead of the owner block menu. *)
+   <title> instead of the owner block menu. *)
 let open_cm_property_ref t ~scope ~ax ~atop ~abot ~ref_uuid ~ref_title =
   prepare_context_menu ();
   close_ac t;
@@ -3501,8 +3495,7 @@ let open_cm_property_ref t ~scope ~ax ~atop ~abot ~ref_uuid ~ref_title =
     ; block_id = ""; occurrence_id = None; occurrence_type = None; scope
     ; multi = false
     ; entries =
-        [ Ci_item (U.tf "ui/open-named" [ ref_title ], None, "open-property-ref")
-        ; Ci_item (U.t "sidebar.right/open", None, "open-property-ref-sidebar") ]
+        [ Ci_item (U.tf "ui/open-named" [ ref_title ], None, "open-property-ref") ]
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
     ; tag = None; ref_target = Some (ref_uuid, ref_title); math_tex = None
     ; highlighted = None })
@@ -3567,9 +3560,6 @@ let run_cm_item t label =
                Runtime.mark_nav ();
                Ui_services.nav_set_hash
                  (Runtime.nav_hash ("#/page/" ^ ruuid))
-           | "open-property-ref-sidebar" ->
-               Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-                 (Json.Object [ "uuid", Json.String ruuid ])
            | _ -> ())
        | None ->
        (match cm.tag, cm.math_tex, label with
@@ -3579,9 +3569,6 @@ let run_cm_item t label =
            | "go-to-tag" ->
                Ui_services.nav_set_hash
                  (Runtime.nav_hash ("#/page/" ^ tuuid))
-           | "open-tag-sidebar" ->
-               Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-                 (Json.Object [ "uuid", Json.String tuuid ])
            | "remove-tag" ->
                ignore
                  (Outliner_ops.apply_and_refresh

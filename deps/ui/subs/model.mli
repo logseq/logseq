@@ -210,7 +210,6 @@ type t = {
   repos : string list;
   theme_dark : bool;
   left_sidebar_open : bool;
-  right_sidebar_open : bool;
   editing_title : bool;
   title_edit_click : (float * float) option;
   page_menu : (float * float * float * bool * string option) option;

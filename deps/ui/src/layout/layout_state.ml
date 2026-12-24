@@ -5,7 +5,7 @@
    localStorage. Effects never live in the model.
 
    Pane content reuse: a leaf payload resolves to a Sidebar_state.item
-   through the same loaders the right sidebar uses, and editing scopes
+   through the pane loaders, and editing scopes
    register per pane — every pane is independently editable through the
    existing block-source machinery. *)
 
@@ -84,7 +84,7 @@ let flush_persist st =
   persist_now st
 
 (* Only one pane owns the route, editor viewport and main scroller.
-   Strip and floating panes can have focus outside the document tree. *)
+   A floating pane can have focus outside the document tree. *)
 let main_leaf_id layout =
   let w = L.active layout in
   let id = w.focus in
@@ -105,10 +105,9 @@ let capture_scroll_values layout =
     | _ -> acc
   in
   let w = L.active layout in
-  let workspace = Some w.L.ws_id in
+  let workspace = w.L.ws_id in
   let l1 = List.fold_left (read workspace) [] (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) (L.all_leaves layout)) in
-  let l2 = List.fold_left (read None) l1 (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) layout.strip) in
-  List.fold_left (read workspace) l2 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating)
+  List.fold_left (read workspace) l1 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating)
 
 let capture_scrolls_layout layout =
   List.fold_left
@@ -167,23 +166,8 @@ let capture_and_flush_scrolls st =
 
 let apply ?(save = persist) st (f : L.t -> L.t) =
   capture_scrolls st;
-  let before = (L.active (Runtime.signal_get st.layout)).L.focus in
   Runtime.signal_set st.layout (f (Runtime.signal_get st.layout));
-  save st;
-  (* focus-follow: a newly focused strip card scrolls itself into view *)
-  let layout = Runtime.signal_get st.layout in
-  let now = (L.active layout).L.focus in
-  if now <> before then
-    match List.find_opt (fun (l : L.leaf) -> l.leaf_id = now) layout.strip with
-    | Some leaf ->
-        ignore
-          (Ui_services.timers_timeout
-             (fun () ->
-               match Ui_services.dom_by_id (Printf.sprintf "strip-pane-%d" leaf.leaf_id) with
-               | Some el when el.Ui_services.connected () -> el.Ui_services.scroll_into_view_nearest ()
-               | _ -> ())
-             80)
-    | None -> ()
+  save st
 
 let restore st repo =
   st.repo <- Some repo;
@@ -242,8 +226,7 @@ let shows st route =
       | Some payload -> current_payload st = Some payload
       | None -> false)
 
-let pane_scope id = Printf.sprintf "pane-%d" id
-let editing_scope id = "sidebar-" ^ pane_scope id
+let editing_scope id = Editor_state.pane_scope_prefix ^ string_of_int id
 
 let focused_split route =
   Option.bind !st_ref (fun st ->
@@ -484,6 +467,22 @@ let open_split st payload =
   let w = L.active (Runtime.signal_get st.layout) in
   if can_split w then arrange st (fun l -> L.split_leaf l w.focus L.H payload)
 
+(* A new row to edit once its pane shows it. *)
+let edit_when_shown : string option ref = ref None
+
+(* Tables open their rows beside themselves. A screen that cannot split
+   shows the row in its place. *)
+let open_beside ?(edit = false) uuid =
+  Option.iter (fun st ->
+    if can_split (L.active (Runtime.signal_get st.layout)) then begin
+      if edit then edit_when_shown := Some uuid;
+      open_split st (L.Page uuid)
+    end else begin
+      Runtime.mark_nav ();
+      Ui_services.nav_set_hash
+        (Runtime.nav_hash ("#/page/" ^ Ui_services.uri_encode_component uuid))
+    end) !st_ref
+
 let pick_split st =
   let w = L.active (Runtime.signal_get st.layout) in
   if can_split w then begin
@@ -537,23 +536,6 @@ let close_leaf st leaf_id =
   let layout = Runtime.signal_get st.layout in
   if List.length (L.workspace_leaves (L.active layout)) > 1 then
     arrange ~focus:main_focus st (fun l -> L.close_leaf_real l leaf_id)
-
-(* ⇧click target: the right strip — a dock-owned column of content-sized
-   panes outside the split tree *)
-let open_in_strip st payload =
-  apply st (fun l -> L.open_in_strip l payload)
-
-let close_strip_leaf st leaf_id =
-  apply st (fun l -> L.close_strip_leaf l leaf_id);
-  (* cljs rule: the right dock closes itself once its last item goes away —
-     the strip is the dock's content model in the tiling layout *)
-  let layout = Runtime.signal_get st.layout in
-  if layout.L.strip = [] && (Runtime.model ()).Model.right_sidebar_open then
-    Runtime.send Action.Toggle_right_sidebar
-
-let strip_has_panes st =
-  let layout = Runtime.signal_get st.layout in
-  layout.L.strip <> []
 
 let reveal_pane id =
   Option.iter (fun (el : Ui_services.el) -> el.scroll_into_view_nearest ())
@@ -722,7 +704,6 @@ let layout_uuids (layout : L.t) =
       List.iter collect (L.workspace_leaves w);
       List.iter (fun (f : L.floating) -> collect f.L.flo_leaf) w.L.floating)
     layout.L.workspaces;
-  List.iter collect layout.L.strip;
   !acc
 
 let entity_key_hit uuids key =

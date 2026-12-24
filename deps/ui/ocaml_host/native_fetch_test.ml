@@ -975,11 +975,8 @@ let test_all_graphs_refresh_button () =
             let sidebar : Sidebar_state.t =
               { favorites = state []; home_page = state None; favorite_drop = state None;
                 recents = state []; nav_checked = state []; nav_tag_uuids = state [];
-                items = state []; block_sources = Hashtbl.create 8;
                 open_menu = state "repos"; groups_collapsed = state [];
-                left_width = state 246.; right_fraction = state 0.3; viewport_w = state 1440.;
-                restored_repo = ref None; restoring = ref true; history_repo = ref None;
-                history_state = ref None } in
+                left_width = state 246.; viewport_w = state 1440.} in
             Lui_elements.column
               [ Graphs_view.view models
               ; Lui_elements.if_ ~test:switcher_open

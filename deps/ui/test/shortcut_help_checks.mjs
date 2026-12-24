@@ -29,7 +29,7 @@ export function measureShortcutHelp(root) {
 export function assertShortcutHelp(measurement) {
   assert.equal(measurement.present, true, 'Help must open the complete shortcut page');
   assert.equal(measurement.tables.length, 2);
-  assert.equal(measurement.tables[0].rows.length, 6, 'Five trigger rows plus the header');
+  assert.equal(measurement.tables[0].rows.length, 5, 'Four trigger rows plus the header');
   const triggers = measurement.tables[0].rows.map(row => row[1]);
   assert.ok(triggers.includes('[[]]'));
   assert.ok(!triggers.includes('(())'));
@@ -40,7 +40,7 @@ export function assertShortcutHelp(measurement) {
   assert.equal(measurement.previews[7].link, 'https://www.example.com');
   assert.equal(measurement.search, true);
   assert.equal(measurement.keymap, true);
-  assert.equal(measurement.scrolls, 0, 'The sidebar owns scrolling for the embedded keymap');
+  assert.equal(measurement.scrolls, 0, 'The dialog owns scrolling for the embedded keymap');
 }
 
 
@@ -66,22 +66,10 @@ export function assertHelpMenu(m, paint) {
 }
 
 
-export function measureCollapsedShortcutHelp(root) {
-  const panel = root.querySelector('.item-type-shortcut-settings');
-  return {height:panel.getBoundingClientRect().height,bodyHeight:panel.querySelector('.cp__shortcut-page')?.getBoundingClientRect().height ?? 0};
-}
-
-export function assertCollapsedShortcutHelp(m) {
-  assert.equal(m.height, 32, 'A collapsed sidebar panel occupies only its header');
-  assert.equal(m.bodyHeight, 0);
-}
-
-
-// Measured desktop reference: English, classic theme, 1280 by 720 viewport,
-// 246-point left dock and a 512-point right dock.
+// Measured desktop reference: English, classic theme, 1280 by 720 viewport.
 export const shortcutHelpDesktopReference = {
-  pageWidth: 492,
-  tableWidth: 472,
+  pageWidth: 590,
+  tableWidth: 570,
   headerSize: '13px',
   bodySize: '14px',
   rowHeight: 34,
@@ -114,7 +102,7 @@ export function measureShortcutTableLayout(root) {
 export function assertShortcutTableLayout(actual, reference) {
   assert.equal(actual.learnMore, 'Learn more →', 'UI literals must remain Unicode text in both renderers');
   assert.equal(actual.searchFocused, false, 'The embedded search must leave the reference in view');
-  assert.ok(Math.abs(actual.pageWidth - reference.pageWidth) < .1, 'Content must not widen the sidebar');
+  assert.ok(Math.abs(actual.pageWidth - reference.pageWidth) < .1, 'Content must not widen the dialog');
   for (const table of actual.tables) {
     assert.ok(Math.abs(table.width - reference.tableWidth) < .1, 'Each group must fit its content box');
     assert.equal(table.headerSize, reference.headerSize);

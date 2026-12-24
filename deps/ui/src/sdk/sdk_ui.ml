@@ -41,14 +41,6 @@ let exit_editing_mode _a _b _c _d =
       Ui_services.dom_dispatch_json "ls:exit-editing" (Json.Object []);
       resolved_nil
 
-let open_in_right_sidebar a _b _c _d =
-  (match arg_string a with
-   | Some uuid ->
-       Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-         (detail_json [ ("uuid", uuid) ])
-   | None -> ());
-  resolved_nil
-
 (* cljs -show_msg(content, status, opts) — opts {key, timeout}; returns
    the notification key (generated when opts.key is absent) so the plugin
    can later close_msg it *)
@@ -411,7 +403,7 @@ let save_focused_code_editor_content _a _b _c _d =
    | None -> ());
   resolved_nil
 
-(* cljs set-left/right-sidebar-visible: flag = bool | "toggle";
+(* cljs set-left-sidebar-visible: flag = bool | "toggle";
    (boolean flag) treats any other truthy value as true *)
 let sidebar_flag a =
   match arg_wire a with
@@ -429,28 +421,6 @@ let set_left_sidebar_visible a _b _c _d =
   apply_sidebar_flag (sidebar_flag a)
     (Runtime.model ()).Model.left_sidebar_open
     (fun () -> Runtime.send Action.Toggle_left_sidebar);
-  resolved_nil
-
-let set_right_sidebar_visible a _b _c _d =
-  apply_sidebar_flag (sidebar_flag a)
-    (Runtime.model ()).Model.right_sidebar_open
-    (fun () -> Runtime.send Action.Toggle_right_sidebar);
-  resolved_nil
-
-(* cljs clear-right-sidebar-blocks: clear always, close only with
-   {close:true} — Sidebar_state.clear_items also closes, so clear the
-   items directly *)
-let clear_right_sidebar_blocks a _b _c _d =
-  (match Sidebar_state.current () with
-   | Some st -> Sidebar_state.set_items st []
-   | None -> ());
-  let close =
-    match Wire.get (arg_map a) "close" with
-    | Some (Wire.Bool v) -> v
-    | _ -> false
-  in
-  if close && (Runtime.model ()).Model.right_sidebar_open then
-    Runtime.send Action.Toggle_right_sidebar;
   resolved_nil
 
 (* cljs open-external-link: http(s) only, via window.open *)

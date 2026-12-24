@@ -197,7 +197,6 @@
  :cmdk.action/create "Tạo"
  :cmdk.action/filter "Lọc"
  :cmdk.action/open "Mở"
- :cmdk.action/open-in-sidebar "Mở trong thanh bên"
  :cmdk.action/search "Tìm kiếm"
  :cmdk.action/trigger "Kích hoạt"
 
@@ -237,7 +236,6 @@
  :cmdk.tip/clear-filter "Nhấn {1} để xoá bộ lọc tìm kiếm"
  :cmdk.tip/filter-results "Nhấn {1} để lọc kết quả tìm kiếm"
  :cmdk.tip/label "Mẹo:"
- :cmdk.tip/open-sidebar "Nhấn {1} để mở tìm kiếm trong thanh bên"
 
  :collaboration/email-address "Địa chỉ email"
  :collaboration/invite "Mời"
@@ -313,8 +311,6 @@
  :command.editor/new-block "Tạo khối mới"
  :command.editor/new-line "Dòng mới trong khối hiện tại"
  :command.editor/open-edit "Chỉnh sửa khối được chọn"
- :command.editor/open-link-in-sidebar "Mở liên kết trong thanh bên"
- :command.editor/open-selected-blocks-in-sidebar "Mở (các) khối được chọn trong thanh bên"
  :command.editor/outdent "Giảm thụt lề khối"
  :command.editor/paste-text-in-one-block-at-point "Dán văn bản vào một khối tại vị trí con trỏ"
  :command.editor/quick-add "Thêm nhanh"
@@ -378,9 +374,6 @@
 
  :command.shell/run "Chạy lệnh git"
 
- :command.sidebar/clear "Xoá tất cả trong thanh bên phải"
- :command.sidebar/close-top "Đóng mục trên cùng trong thanh bên phải"
- :command.sidebar/open-today-page "Mở trang hôm nay trong thanh bên phải"
 
  :command.ui/clear-all-notifications "Xoá tất cả thông báo"
  :command.ui/customize-appearance "Tuỳ chỉnh giao diện"
@@ -390,11 +383,9 @@
  :command.ui/install-plugins-from-file "Cài đặt plugin từ plugins.edn"
  :command.ui/select-theme-color "Chọn màu chủ đề có sẵn"
  :command.ui/toggle-brackets "Chuyển đổi hiển thị dấu ngoặc"
- :command.ui/toggle-contents "Chuyển đổi mục lục trong thanh bên"
  :command.ui/toggle-document-mode "Chuyển đổi chế độ tài liệu"
  :command.ui/toggle-help "Chuyển đổi trợ giúp"
  :command.ui/toggle-left-sidebar "Chuyển đổi thanh bên trái"
- :command.ui/toggle-right-sidebar "Chuyển đổi thanh bên phải"
  :command.ui/toggle-settings "Chuyển đổi cài đặt"
  :command.ui/toggle-theme "Chuyển đổi giữa chủ đề tối/sáng"
  :command.ui/toggle-wide-mode "Chuyển đổi chế độ rộng"

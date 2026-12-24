@@ -261,7 +261,6 @@ export interface QuickjsHost {
   getSettings(): Promise<Data>
   updateSetting(key: string, value: Data): Promise<void>
   navigate(target: Data): Promise<void>
-  openInSidebar(target: Data): Promise<void>
   navigateBack(): Promise<void>
   navigateForward(): Promise<void>
   getHostInfo(): Promise<Data>
@@ -1752,10 +1751,7 @@ function ensureNetworkEvents(): Promise<void> {
   return networkEventsReady
 }
 
-/* One descriptor vocabulary for every surface entry point: registerPanel,
-   panel and popup accept the same fields, limits and lifecycle. */
 function surfaceDescriptor(
-  kind: 'panel' | 'popup',
   descriptor: UiSurfaceDescriptor
 ): UiSurfaceDescriptor {
   const copy = data(descriptor)
@@ -1778,7 +1774,7 @@ function surfaceDescriptor(
     failure('Invalid_request')
   if (bytes(copy.key) > 64 || bytes(copy.title) > 128)
     failure('Resource_limit')
-  const surface = { key: copy.key, title: copy.title, kind } as {
+  const surface = { key: copy.key, title: copy.title, kind: 'popup' } as {
     key: string
     title: string
     kind: string
@@ -1792,14 +1788,13 @@ function surfaceDescriptor(
   return surface as unknown as UiSurfaceDescriptor
 }
 
-async function registerSurfaceWithKind(
-  kind: 'panel' | 'popup',
+async function registerSurface(
   descriptor: UiSurfaceDescriptor,
   view?: () => unknown
 ): Promise<void> {
   if (view !== undefined && typeof view !== 'function')
     failure('Invalid_request')
-  const surface = surfaceDescriptor(kind, descriptor)
+  const surface = surfaceDescriptor(descriptor)
   const key = surface.key
   await call((host) => host.registerSurface(surface))
   if (view === undefined) return
@@ -2303,28 +2298,11 @@ export const logseq = surface({
       const copy = data(value) as Record<string, unknown>
       return typeof copy.key === 'string' ? copy.key : ''
     },
-    /* Legacy panel entry point, unified with panel/popup: the same
-       descriptor vocabulary and lifecycle. Passing a view binds it like
-       panel(); omitting it leaves the surface for explicit setTree pushes. */
-    registerPanel(
-      descriptor: UiSurfaceDescriptor,
-      view?: () => unknown
-    ): Promise<void> {
-      return registerSurfaceWithKind('panel', descriptor, view)
-    },
     async setTree(key: string, tree: UiTree): Promise<void> {
       const surface = surfaceKey(key)
       await publishTree(surface, () => tree)
     },
-    async panel(
-      descriptor: UiSurfaceDescriptor,
-      view: () => unknown
-    ): Promise<void> {
-      if (typeof view !== 'function') failure('Invalid_request')
-      return registerSurfaceWithKind('panel', descriptor, view)
-    },
-    /* a popup surface floats anchored below the toolbar instead of
-       living in the sidebar — visibility toggles when any toolbar item
+    /* a popup surface floats anchored below the toolbar — visibility toggles when any toolbar item
        of the owning plugin is pressed, mirroring the original
        journals-calendar interaction */
     async popup(
@@ -2332,7 +2310,7 @@ export const logseq = surface({
       view: () => unknown
     ): Promise<void> {
       if (typeof view !== 'function') failure('Invalid_request')
-      return registerSurfaceWithKind('popup', descriptor, view)
+      return registerSurface(descriptor, view)
     },
     /* plugin-controlled popup visibility: close after selection, open
        from a command, etc. Toolbar toggling stays host-driven. */
@@ -2399,9 +2377,6 @@ export const logseq = surface({
   App: surface({
     navigate(target: unknown): Promise<void> {
       return call((host) => host.navigate(navigationTarget(target) as Data))
-    },
-    openInSidebar(target: unknown): Promise<void> {
-      return call((host) => host.openInSidebar(navigationTarget(target) as Data))
     },
     /* Browser-style navigation history. These are the portable equivalent
        of Logseq's go/backward and go/forward command invocations. */

@@ -295,7 +295,6 @@ type t =
   ; repos : string list
   ; theme_dark : bool
   ; left_sidebar_open : bool
-  ; right_sidebar_open : bool
   ; editing_title : bool
   ; title_edit_click : (float * float) option
   ; page_menu
@@ -303,7 +302,7 @@ type t =
         (* anchor cx/top/bottom, with_app_items, page uuid *)
     (* click position + with_app_items (toolbar dots vs page context
        menu) + the menu page uuid; uuid None = resolve from the current
-       route like cljs right-sidebar/get-current-page *)
+       route *)
   ; appearance : bool
     (* cljs :ui/toggle-appearance popup anchored to .toolbar-dots-btn *)
   ; toasts : toast list
@@ -347,7 +346,6 @@ let initial =
       (match Platform.local_storage_get "ls-left-sidebar-open?" with
        | Some "true" -> true
        | _ -> false)
-  ; right_sidebar_open = false
   ; editing_title = false
   ; title_edit_click = None
   ; page_menu = None

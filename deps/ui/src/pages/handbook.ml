@@ -263,7 +263,7 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
           [category_card ~id:"handbook-shortcuts" ~title:(t "help.shortcuts/label")
             ~subtitle:(I18n.tf "help.handbook/shortcuts-count"
               [string_of_int (Keymap_data.Command_map.cardinal Keymap_data.default_shortcuts)])
-            ~color:"#2563EB" ~icon:"command" (fun () -> close ();Sidebar_state.open_shortcuts ())]) ] in
+            ~color:"#2563EB" ~icon:"command" (fun () -> close ();Help_view.open_shortcuts ())]) ] in
     let footer () =
       let card title description icon url extra = Ui_components.with_props
         [ Prop.white_space `normal

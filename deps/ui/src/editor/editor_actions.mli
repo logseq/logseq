@@ -216,11 +216,6 @@ val toggle_open_blocks : unit -> unit
 module History_ui :
   sig
     val map : (string * Wire.t) list -> Wire.t
-    val sidebar_snapshot : (unit -> (string * Wire.t) list) ref
-    val restore_sidebar : (Wire.t -> unit Js.Promise.t) ref
-    val paused : bool ref
-    val restore_task : unit Js.Promise.t ref
-    val restore_epoch : int ref
     val route_for_snapshot : (unit -> Model.route) ref
     val snapshot : Model.route -> Wire.t
     val current_snapshot : unit -> Wire.t
@@ -228,8 +223,6 @@ module History_ui :
     val restoring : string option ref
     val record_states : Wire.t -> Wire.t -> unit
     val record_navigation : before:Model.route -> after:Model.route -> unit
-    val record_sidebar :
-      before:(string * Wire.t) list -> after:(string * Wire.t) list -> unit
     val restore : Wire.t -> bool
   end
 val restore_history : Wire.t -> unit Js.Promise.t

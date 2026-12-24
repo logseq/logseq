@@ -859,51 +859,6 @@ let test_editor_link () =
   check "Insert link without an editing target is inert"
     (Editor_state.editing () = None && !Editor_commands.active = None)
 
-(* G3/G4 follow-link-sidebar: cljs open-link-in-sidebar! resolves
-   [[title]] via get-page-route-info into the right sidebar. *)
-let test_follow_link_sidebar () =
-  let previous_worker = !Runtime.worker in
-  let previous_sidebar = !Sidebar_state.st_ref in
-  let targets = ref [] in
-  let state v = Signal.state (Signal.scheduler ()) v in
-  let sidebar : Sidebar_state.t =
-    { favorites = state []; home_page = state None
-    ; favorite_drop = state None; recents = state []
-    ; nav_checked = state []; nav_tag_uuids = state []
-    ; block_sources = Hashtbl.create 4; items = state []
-    ; open_menu = state ""; groups_collapsed = state []
-    ; left_width = state 246.; right_fraction = state 0.3
-    ; viewport_w = state 1280.
-    ; restored_repo = ref None; restoring = ref true
-    ; history_repo = ref None; history_state = ref None }
-  in
-  Sidebar_state.st_ref := Some sidebar;
-  Runtime.worker := Some { (Option.get previous_worker) with Worker_client.invoke_fn =
-    (fun name args ->
-      (match name, args with
-       | "thread-api/get-page-route-info", [_; target] ->
-           targets := target :: !targets
-       | _ -> ());
-      match name with
-      | "thread-api/get-page-route-info" ->
-          Js.Promise.resolve
-            (W.Map
-               [ W.kw "block/title", W.String "Target"
-               ; W.kw "block/uuid",
-                 W.Uuid "00000000-0000-0000-0000-000000000099" ])
-      | "thread-api/get-page-blocks-tree"
-      | "thread-api/get-block-refs" | "thread-api/get-blocks" ->
-          Js.Promise.resolve (W.Array [])
-      | _ -> (Option.get previous_worker).Worker_client.invoke_fn name args) };
-  stage_main_session [ block "b1" "see [[Target]] here" ];
-  set_editing "b1" "see [[Target]] here" ~caret:8;
-  Editor_keys.on_keydown (key_event ~meta:true ~shift:true "o");
-  check "Mod+Shift+O looks up the page title for the right sidebar"
-    (List.mem (W.String "Target") !targets);
-  clear_editing ();
-  Sidebar_state.st_ref := previous_sidebar;
-  Runtime.worker := previous_worker
-
 let test_editor_ac_tab st s =
   stage_main_session [ block "b1" "[[Tar]]" ];
   set_editing "b1" "[[Tar]]" ~caret:5;
@@ -1360,7 +1315,7 @@ let test_cm_entries st =
        List.iter
          (fun c ->
            check ("single-block menu lists " ^ c) (List.mem c cmds))
-         [ "open-in-sidebar"; "add-comment"; "copy-ref"; "copy-export-as"
+         [ "add-comment"; "copy-ref"; "copy-export-as"
          ; "cut"; "delete"; "make-flashcard"; "toggle-numbered-list"
          ; "expand-children"; "collapse-children" ];
        check "single-block menu has picker submenus"
@@ -1369,7 +1324,7 @@ let test_cm_entries st =
             cm.P.entries)
    | None -> check "context menu opens" false);
   P.close_cm st;
-  (* cljs custom-context-menu-content: no open-in-sidebar, adds copy
+  (* cljs custom-context-menu-content: adds copy
      and cycle-todo for the multi selection *)
   stage_main_session [ block "b1" "first"; block "b2" "second" ];
   Editor_state.set (fun state ->
@@ -1383,8 +1338,6 @@ let test_cm_entries st =
            (function P.Ci_item (_, _, c) -> Some c | _ -> None)
            cm.P.entries
        in
-       check "multi menu drops open-in-sidebar"
-         (not (List.mem "open-in-sidebar" cmds));
        List.iter
          (fun c ->
            check ("multi menu lists " ^ c) (List.mem c cmds))
@@ -1413,14 +1366,14 @@ let test_cm_entries st =
    | Some cm ->
        check "tag menu carries the tag context"
          (cm.P.tag = Some ("tu", 9, false));
-       eqi "public tag menu rows" 3 (List.length cm.P.entries)
+       eqi "public tag menu rows" 2 (List.length cm.P.entries)
    | None -> check "tag menu opens" false);
   P.close_cm st;
   P.open_cm_tag ~scope:"main" st ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1"
     ~tag_uuid:"tu" ~tag_id:9 ~tag_title:"T" ~priv:true;
   check "private tag menu drops remove-tag"
     (match cm_of st with
-     | Some cm -> List.length cm.P.entries = 2
+     | Some cm -> List.length cm.P.entries = 1
      | None -> false);
   P.close_cm st
 
@@ -1814,7 +1767,7 @@ let test_cm_keynav st s =
         (fun () ->
           Popups_view.handle_keydown st (ev "Enter");
           check "Enter activates the highlighted item and closes"
-            (cm_of st = None && !fired = [ "open-in-sidebar" ])))
+            (cm_of st = None && !fired = [ "add-comment" ])))
 
 (* ================================================================
    D. Page menu — cljs components/header.cljs toolbar-dots-menu +
@@ -2295,14 +2248,10 @@ let test_sidebar_nav () =
           ; recents = state []
           ; nav_checked = state [ "flashcards"; "all-pages" ]
           ; nav_tag_uuids = state []
-          ; block_sources = Hashtbl.create 8; items = state []
           ; open_menu = state ""
           ; groups_collapsed = state []
           ; left_width = state 246.
-          ; right_fraction = state 0.3
-          ; viewport_w = state 1280.
-          ; restored_repo = ref None; restoring = ref true
-          ; history_repo = ref None; history_state = ref None }
+          ; viewport_w = state 1280. }
         in
         Left_sidebar_view.nav_group ms sidebar)
       ()
@@ -2501,52 +2450,6 @@ let test_select_theme_color () =
     (Dialogs_state.is_open "themes-select");
   Dialogs_state.close_named "themes-select";
   Dialogs_state.st := prev_dialogs
-
-(* G4 toggle-contents + sidebar-clear: second Alt+Shift+C removes Contents
-   and closes an empty right sidebar; clear hides after emptying. *)
-let test_toggle_contents_and_clear () =
-  let previous_sidebar = !Sidebar_state.st_ref in
-  let previous_model = Runtime.model () in
-  let svs = Cmdk_host.services () in
-  let state v = Signal.state (Signal.scheduler ()) v in
-  let sidebar : Sidebar_state.t =
-    { favorites = state []; home_page = state None
-    ; favorite_drop = state None; recents = state []
-    ; nav_checked = state []; nav_tag_uuids = state []
-    ; block_sources = Hashtbl.create 4; items = state []
-    ; open_menu = state ""; groups_collapsed = state []
-    ; left_width = state 246.; right_fraction = state 0.3
-    ; viewport_w = state 1280.
-    ; restored_repo = ref None; restoring = ref true
-    ; history_repo = ref None; history_state = ref None }
-  in
-  Sidebar_state.st_ref := Some sidebar;
-  if not previous_model.Model.right_sidebar_open then
-    Runtime.send Action.Toggle_right_sidebar;
-  let contents : Sidebar_state.item =
-    { key = "contents"; kind = "contents"; uuid = None; title = "Contents"
-    ; icon = None; breadcrumb = []; breadcrumb_watch = ([], false); blocks = []; linked_refs = []
-    ; page = None; props_collapsed = true; collapsed = false; page_ref = None }
-  in
-  Signal.set sidebar.items [ contents ];
-  svs.Cmdk_services.sidebar_ensure_contents ();
-  check "second Alt+Shift+C removes Contents"
-    (Runtime.signal_get sidebar.items = []);
-  check "removing the last Contents item closes the right sidebar"
-    (not (Runtime.model ()).Model.right_sidebar_open);
-  Runtime.send Action.Toggle_right_sidebar;
-  Signal.set sidebar.items
-    [ contents
-    ; { contents with key = "help"; kind = "help"; title = "Help" } ];
-  svs.Cmdk_services.sidebar_clear ();
-  check "sidebar/clear empties items"
-    (Runtime.signal_get sidebar.items = []);
-  check "sidebar/clear closes the right sidebar"
-    (not (Runtime.model ()).Model.right_sidebar_open);
-  Sidebar_state.st_ref := previous_sidebar;
-  if (Runtime.model ()).Model.right_sidebar_open
-     <> previous_model.Model.right_sidebar_open then
-    Runtime.send Action.Toggle_right_sidebar
 
 (* ---------- runner ---------- *)
 
@@ -2791,13 +2694,11 @@ let run ~finish =
   test_editor_cocoa_key_guards ();
   test_editor_word_nav ();
   test_editor_link ();
-  test_follow_link_sidebar ();
   test_add_comment_ctrl_space ();
   test_comments_area ();
   test_go_back_fwd_brackets ();
   test_modified_escape_preserves_selection ();
   test_select_theme_color ();
-  test_toggle_contents_and_clear ();
   test_editor_ac_tab st s;
   test_editor_quick_add_clipboard_override ();
   test_editor_unbound_enter ();

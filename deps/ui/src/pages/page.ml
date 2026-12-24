@@ -515,14 +515,7 @@ let title_content (page : Model.page) : t =
         ( [ "click" ]
         , Some
             (fun _name payload ->
-              let shift, interactive =
-                ( Json_payload.bool payload "shiftKey"
-                , click_interactive payload )
-              in
-              (* shift+click opens the page in the right sidebar (handled by
-                 the document-level listener); starting title edit would
-                 replace the clicked node mid-dispatch *)
-              if page.page_uuid <> None && not shift && not interactive then (
+              if page.page_uuid <> None && not (click_interactive payload) then (
                 (* cljs edit entry clears any block selection *)
                 if S.ready () then Editor_actions.clear_selection ();
                 Runtime.send (Action.Title_edit_start_at
@@ -1475,7 +1468,7 @@ let top_view (m : Model.t) : t =
              (title_row m page :: library_add_pages page)
        | _ ->
            if is_block_route page then
-             (* cljs (when (and block? (not sidebar?)) breadcrumb) — a
+             (* cljs (when block? breadcrumb) — a
                 block page skips db-page-title, bidirectional properties
                 and the tag chips entirely *)
              box ~key:"ptm" ~display:`contents

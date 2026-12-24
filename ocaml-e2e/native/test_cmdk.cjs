@@ -609,7 +609,7 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
     await key('Escape');
     await send('click', { target: { id: (await row('two')).id } });
     await delay(400);
-    assert.equal((await send('state')).editing?.scope, `sidebar-pane-${pane}`);
+    assert.equal((await send('state')).editing?.scope, `pane-${pane}`);
     await key('Escape');
     await key('Escape');
   }

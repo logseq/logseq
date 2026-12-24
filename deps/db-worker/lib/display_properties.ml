@@ -266,11 +266,11 @@ let property_policy ~(cache : Render_snapshot.batch_cache) db ident =
    :description-property :class-properties-property} *)
 let display_properties ?(cache = Render_snapshot.new_batch_cache ()) db
     (block : entity) ~(gallery_view : bool)
-    ~(page_title : bool) ~(sidebar_properties : bool) ~(tag_dialog : bool)
+    ~(page_title : bool) ~(tag_dialog : bool)
     ~(publishing : bool) ~(state_hide_empty_properties : bool)
     ~(show_empty_and_hidden_properties : bool) : Wire.t =
   let page_properties_area =
-    (page_title || sidebar_properties || tag_dialog)
+    (page_title || tag_dialog)
     && (entity_tagged_with block "logseq.class/Page"
         || entity_tagged_with block "logseq.class/Tag"
         || entity_tagged_with block "logseq.class/Property"

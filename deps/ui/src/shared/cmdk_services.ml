@@ -32,7 +32,6 @@ let url_pattern = {|[^\s\(\[]+://[^\s\)\]]+|}
    host adapter runs the closest()/attr lookups *)
 type click_ev =
   { search_button : bool (* target inside #search-button *)
-  ; shift : bool
   ; mod_key : bool
   ; inside_modal : bool (* target inside .cp__cmdk__modal *)
   ; item_key : string option (* closest [data-item-key] value *)
@@ -89,7 +88,6 @@ type t =
   ; is_mac : unit -> bool
   ; matches_shortcut : string -> key_ev -> bool
   ; dev_build : unit -> bool
-  ; random : unit -> float
   ; now_ms : unit -> float
   ; console_error : string -> exn -> unit
   ; i18n : string -> string
@@ -186,14 +184,7 @@ type t =
   ; config_bool : string -> bool -> bool
   ; config_toggle : string -> bool -> unit
     (* -- sidebar --------------------------------------------------------------- *)
-  ; sidebar_add_search : string -> unit
-  ; sidebar_open_uuid : string -> unit
   ; layout_open_tab_uuid : string -> unit
-  ; sidebar_open_today : unit -> unit
-  ; sidebar_open_uuids : string list -> unit (* right-open + open each *)
-  ; sidebar_clear : unit -> unit
-  ; sidebar_close_top : unit -> unit
-  ; sidebar_ensure_contents : unit -> unit
   ; sidebar_toggle_cards : unit -> unit
   ; sidebar_toggle_favorite : unit -> unit
   ; sidebar_recent_ids : string -> int list (* repo *)
@@ -225,7 +216,6 @@ type t =
   ; ensure_comments : repo:string -> uuids:string list -> unit
     (* -- misc app effects -------------------------------------------------------- *)
   ; toggle_left_sidebar : unit -> unit
-  ; toggle_right_sidebar : unit -> unit
   ; toggle_help : unit -> unit
   ; rtc_start : string -> unit
   ; rtc_stop : unit -> unit

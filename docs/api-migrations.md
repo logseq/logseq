@@ -1,5 +1,27 @@
 # Plugin API Migrations
 
+## Right sidebar removal
+
+The right sidebar no longer exists. Pages and blocks open beside each other
+in split panes instead. These APIs are removed without a replacement layer:
+
+- `logseq.App.setRightSidebarVisible`, `logseq.App.clearRightSidebarBlocks` and
+  `logseq.Editor.openInRightSidebar`.
+- `logseq.Experiments.registerSidebarRenderer`.
+- `logseq.App.openInSidebar`, `logseq.UI.panel` and `logseq.UI.registerPanel` in
+  QuickJS plugins. Host operation 42 is retired. Surface descriptors must have
+  `kind: "popup"`.
+- The external commands `logseq.sidebar/clear`, `logseq.sidebar/open-today-page`,
+  `logseq.ui/toggle-contents` and `logseq.ui/toggle-right-sidebar`.
+- The `:sidebar` field of `:default-home` in `config.edn`.
+
+`logseq.App.onSidebarVisibleChanged` now reports only the left sidebar. A plugin
+that rendered a panel can register a popup:
+
+```js
+await logseq.UI.popup({ key: 'main', title: 'Outline' }, view)
+```
+
 ## Selection placement identity in editor history cursors
 
 Selection-only entries in `editor-cursors` can now include an optional
@@ -1198,16 +1220,6 @@ controls. For example:
 `logseq.UI.popup({key: "main", title: "Map", width: 1, height: 1, chrome: "frameless"}, view)`.
 Older hosts reject descriptors containing `chrome` as unknown fields.
 
-## Unified QuickJS panel registration
-
-`logseq.UI.panel`, `logseq.UI.popup` and `logseq.UI.registerPanel` share one
-descriptor vocabulary (`key`, `title`, and optional `width`, `height`,
-`chrome`) and the same registration lifecycle. `registerPanel` accepts an
-optional view function: when present it joins the reactive panel bindings
-exactly like `panel`, and when omitted it keeps the explicit `UI.setTree`
-flow. Hosts still require an activation-time registering session for any
-surface registration.
-
 ## Plugin surface SVG export and asynchronous raster export
 
 QuickJS plugins can call `logseq.UI.exportSurfaceSvg(surfaceKey, filename)`
@@ -1344,12 +1356,6 @@ instance with an explicit portable key-event subscription; focused popup
 inputs continue to receive ordinary focused input without that subscription.
 Plugins that only render inputs need no migration. Plugins that implement
 global popup shortcuts must subscribe to the portable key event.
-
-Persisted right-sidebar snapshots restore only core document chrome kinds
-(`page`, `block`, `block-ref`, `contents`, and `search`). Plugin-owned or
-otherwise non-core overlay entries are runtime surfaces and are not restored
-or re-persisted; a crashed session therefore cannot resurrect an orphaned
-plugin surface before plugin activation. Core sidebar entries are unchanged.
 
 ## Coalesced plugin stream chunks
 

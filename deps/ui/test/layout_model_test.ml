@@ -1,5 +1,5 @@
 (* Pure-model tests for the workspace tiling layout: split-tree surgery,
-   per-pane navigation history, column projection, strip membership,
+   per-pane navigation history, column projection,
    workspace switching, serialization roundtrip. *)
 
 open Test_check
@@ -81,19 +81,6 @@ let () =
     (match List.nth (L.columns st) 1 with
      | [ _; _ ] -> true
      | _ -> false);
-
-  (* strip panes live outside the split tree, newest first *)
-  let st = L.open_in_strip st (pg "s1") in
-  let st = L.open_in_strip st (pg "s2") in
-  check "strip panes register newest first"
-    (match st.L.strip with
-     | [ a; b ] -> a.L.payload = pg "s2" && b.L.payload = pg "s1"
-     | _ -> false);
-  check "strip panes are not in the tree" (L.leaf_count st = 3);
-  let strip_leaf_id = (match st.strip with x :: _ -> x.leaf_id | [] -> 0) in
-  let st = L.close_strip_leaf st strip_leaf_id in
-  check "closing a strip leaf removes it"
-    (List.length st.L.strip = 1);
 
   (* leaf close collapses the split tree *)
   let before = L.leaf_count st in
@@ -400,7 +387,7 @@ let () =
   let leaf_id = focus_of base in
   let newer = L.open_workspace base (pg "new-tab") in
   let update =
-    { L.su_home = Some base.active_ws
+    { L.su_home = base.active_ws
     ; su_leaf = Option.get (L.find_leaf_in base leaf_id)
     ; su_offset = 400.
     }
@@ -412,7 +399,7 @@ let () =
     (match L.find_leaf_in (L.switch_workspace merged base.active_ws) leaf_id with
      | Some leaf -> leaf.scroll = 400.
      | None -> false);
-  let wrong_workspace = L.merge_scroll_values ~previous:base [ { update with L.su_home = Some 999 } ] newer in
+  let wrong_workspace = L.merge_scroll_values ~previous:base [ { update with L.su_home = 999 } ] newer in
   check "unload scroll merge requires the workspace to match"
     (match L.find_leaf_in (L.switch_workspace wrong_workspace base.active_ws) leaf_id with
      | Some leaf -> leaf.scroll = 0.
@@ -472,7 +459,7 @@ let force = ()
 
 (* workspace tab rename tracking: the strip recomputes titles only when a
    broadcast touches an entity a leaf points at, so the key matching must
-   cover tree, floating and strip leaves and ignore unrelated entities *)
+   cover every leaf and ignore unrelated entities *)
 let () =
   let uuid_a = "11111111-1111-4111-8111-111111111111" in
   let uuid_b = "22222222-2222-4222-8222-222222222222" in
@@ -485,21 +472,20 @@ let () =
     (Layout_state.payload_uuid (L.Anchored_page (uuid_a, "h")) = Some uuid_a
      && Layout_state.payload_uuid (L.Block uuid_b) = Some uuid_b);
   check "payload_uuid ignores fixed payloads"
-    (Layout_state.payload_uuid L.Contents = None
-     && Layout_state.payload_uuid L.Home = None);
+    (Layout_state.payload_uuid L.Home = None);
   let st = L.of_page (pg uuid_a) in
   let leaf_id = (L.active st).focus in
-  let st = L.open_in_strip st (pg uuid_b) in
+  let st = L.split_leaf st leaf_id L.H (pg uuid_b) in
   let st = L.navigate st leaf_id (pg uuid_a) in
   let uuids = Layout_state.layout_uuids st in
-  check "layout_uuids covers tree and strip leaves"
+  check "layout_uuids covers every pane"
     (List.mem uuid_a uuids && List.mem uuid_b uuids);
   check "layout_uuids skips non-uuid payloads"
     (not (List.mem "some-page" uuids));
   let hit key = Layout_state.entity_key_hit uuids key in
   check "entity key for a leaf uuid hits"
     (hit (Wire.Array [ Wire.Keyword "entity"; Wire.Uuid uuid_a ]));
-  check "entity key for a strip uuid hits"
+  check "entity key for the other pane hits"
     (hit (Wire.Array [ Wire.Keyword "entity"; Wire.Uuid uuid_b ]));
   check "entity key for an unrelated uuid misses"
     (not (hit (Wire.Array [ Wire.Keyword "entity"; Wire.Uuid uuid_c ])));

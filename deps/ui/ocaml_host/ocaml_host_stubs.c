@@ -1850,7 +1850,6 @@ enum {
   kMenuNewWindow,
   kMenuAlwaysOnTop,
   kMenuSettings,
-  kMenuToggleRightSidebar,
   kMenuToggleWideMode,
   kMenuKeyboardShortcuts,
   kMenuZoomIn,
@@ -2027,7 +2026,6 @@ CAMLprim value logseq_native_install_menus(value workspace) {
        windows. Adding another static item duplicates it and never changes to
        Exit Full Screen. */
     menu_add_item(view, "Toggle Left Sidebar", "", 0, kMenuToggleSidebar);
-    menu_add_item(view, "Toggle Right Sidebar", "", 0, kMenuToggleRightSidebar);
     menu_add_item(view, "Toggle Wide Mode", "", 0, kMenuToggleWideMode);
     menu_add_sep(view);
     menu_add_item(view, "Zoom In", "=", modCmd, kMenuZoomIn);

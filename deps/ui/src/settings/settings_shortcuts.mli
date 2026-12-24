@@ -26,7 +26,7 @@ type keymap_model = {
 val initial_keymap : unit -> keymap_model
 val keymap_escape : keymap_model Signal.state -> unit
 val keymap_controls :
-  ?sidebar:bool ->
+  ?reference:bool ->
   ?editing:'a option Signal.state ->
   identifier:string ->
   ?on_appear:(unit -> unit) ->
@@ -37,6 +37,6 @@ val keymap_row :
   key:string -> anchor:string -> Keymap_data.row -> Lui_elements.t
 val keymap_pane :
   ?state:keymap_model Signal.state ->
-  ?placement:[> `Settings | `Sidebar | `Standalone ] ->
+  ?placement:[> `Settings | `Reference | `Standalone ] ->
   unit -> Lui_elements.t
 val keymap_label : Keymap_data.row -> string

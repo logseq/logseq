@@ -576,7 +576,6 @@ let default_display_context : Wire.t =
   Wire.Map
     [ kw "gallery-view?", Wire.Bool false
     ; kw "page-title?", Wire.Bool false
-    ; kw "sidebar-properties?", Wire.Bool false
     ; kw "tag-dialog?", Wire.Bool false
     ; kw "publishing?", Wire.Bool false
     ; kw "state-hide-empty-properties?", Wire.Bool false

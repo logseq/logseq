@@ -152,7 +152,7 @@ let faded_link ?key ~url ~text () =
 let native_buttons = Sys.backend_type = Sys.Native
 let web_button_default value = if native_buttons then None else Some value
 
-let sidebar_panel_background = "var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
+let panel_background = "var(--ls-panel-background, var(--lx-gray-02, var(--color-level-1)))"
 let control_foreground = "hsl(var(--foreground) / 0.82)"
 let control_secondary = "hsl(var(--foreground) / 0.66)"
 
@@ -317,16 +317,6 @@ let tag_link_appearance ?(in_block = false) element =
     ; Prop.foreground tag_link_foreground
     ; Prop.hover_foreground tag_link_foreground ] element
 
-(* cljs keeps the right-sidebar toggle visible down to ~500px; LUI used
-   the sm/640 breakpoint which hid it too early on narrow layouts. *)
-let header_right_sidebar_toggle element : t =
- Lui_elements.scoped (fun ctx ->
-  let viewport=Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
-    ~scope:ctx.Lui_ui.ui_scope in
-  (Ui_parts.string_prop P.DisplayValue
-       ~value:(reactive (fun width -> if width>=500. then "contents" else "none") viewport)
-       (box ~key:"header-right-sidebar-toggle" [element])))
-
 (* Exactly one leading toolbar is interactive: the open sidebar owns it,
    otherwise the detail header does. Only the native host reserves traffic lights.
    Native titlebar insets already include the post-light gap, so callers pass
@@ -423,11 +413,11 @@ let cmdk_modal ~key children =
 (* Palette body — data-keep-selection is a closest() contract
    (container.cljs + selection_bar.ml); position:relative anchors
    overlay children like the tooltip arrow. *)
-let cmdk_palette ~key ~owner ~sidebar children =
+let cmdk_palette ~key ~owner children =
   with_props
     [ Prop.position `relative; Prop.user_select `none ]
     (column ~key ~style_class:"cp__cmdk" ~cross:`stretch ~grow:1.
-       ~corner_radius:(if sidebar then 0 else 8)
+       ~corner_radius:8
        ~foreground:"var(--lx-gray-12, var(--ls-primary-text-color, var(--rx-gray-12)))"
        ~data_attrs:[ "data-keep-selection", "true"; "data-cmdk-owner", owner ]
        children)

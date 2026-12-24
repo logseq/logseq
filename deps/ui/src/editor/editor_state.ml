@@ -639,7 +639,7 @@ let rec selection_owner_scope scope =
 
 (* The panes of a split. Each one is a separate place to work, even when
    two of them show the same blocks. *)
-let pane_scope_prefix = "sidebar-pane-"
+let pane_scope_prefix = "pane-"
 let is_pane_scope scope = String.starts_with ~prefix:pane_scope_prefix scope
 
 (* The scope of the pane with focus, installed by the layout. *)
@@ -651,7 +651,7 @@ let is_selected_in_view ~scope uuid (selection, selected) =
   && (scope = selection
       ||
       let view = selection_owner_scope scope and owner = selection_owner_scope selection in
-      let surface scope = scope = "main" || String.starts_with ~prefix:"sidebar-" scope
+      let surface scope = scope = "main" || is_pane_scope scope
         || String.starts_with ~prefix:"zoom-" scope in
       view = owner || not (surface view && surface owner)
       || not (is_pane_scope view || is_pane_scope owner))
@@ -931,8 +931,9 @@ let rendered_block ~scope (b : Model.block) =
    nested embeds recursively before handing a snapshot tree to them. *)
 let rec rendered_block_tree ~scope (b : Model.block) =
   let b = rendered_block ~scope b in
-  { b with Model.block_children =
-      List.map (rendered_block_tree ~scope) b.block_children }
+  let children = List.map (rendered_block_tree ~scope) b.Model.block_children in
+  if List.for_all2 ( == ) children b.block_children then b
+  else { b with block_children = children }
 
 let static_row_scope ~scope ~nested (b : Model.block) =
   match b.block_original with

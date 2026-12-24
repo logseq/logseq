@@ -4295,11 +4295,6 @@ let toggle_open_blocks () =
 module History_ui = struct
   let map fields = Wire.Map (List.map (fun (key, value) -> Wire.kw key, value) fields)
 
-  let sidebar_snapshot = ref (fun () -> [])
-  let restore_sidebar = ref (fun (_ : Wire.t) -> Js.Promise.resolve ())
-  let paused = ref false
-  let restore_task = ref (Js.Promise.resolve ())
-  let restore_epoch = ref 0
 
   (* The router installs the hash route that produced the currently
      displayed route. Heading deep links commit as block zooms, but history
@@ -4326,8 +4321,8 @@ module History_ui = struct
       | Model.File path -> "file", ["path", Wire.String path]
       | Model.Plugin_page id -> "plugin", ["id", Wire.String id]
       | Model.Not_found path -> "not-found", ["path", Wire.String path] in
-    map (("route-data", map ["to", Wire.Keyword destination;
-      "path-params", map parameters; "query-params", Wire.Nil]) :: !sidebar_snapshot ())
+    map ["route-data", map ["to", Wire.Keyword destination;
+      "path-params", map parameters; "query-params", Wire.Nil]]
 
   let current_snapshot () = snapshot (!route_for_snapshot ())
 
@@ -4361,7 +4356,7 @@ module History_ui = struct
       (Runtime.signal_get st.layout).Layout_model.active_ws) !Layout_state.st_ref
 
   let record_states old_state new_state =
-    if not (Ui_services.env_publishing ()) && not !paused && old_state <> new_state then
+    if not (Ui_services.env_publishing ()) && old_state <> new_state then
       match (Runtime.model ()).Model.repo with
       | None -> ()
       | Some repo ->
@@ -4389,11 +4384,6 @@ module History_ui = struct
     restoring := None;
     if not restoring_route then record_states old_state new_state
 
-  let record_sidebar ~before ~after =
-    let route = Option.get (Wire.get (current_snapshot ()) "route-data") in
-    let state sidebar = map (("route-data", route) :: sidebar) in
-    record_states (state before) (state after)
-
   let restore result =
     match Wire.get result "ui-state-str" with
     | None | Some Wire.Nil -> false
@@ -4413,15 +4403,6 @@ module History_ui = struct
              navigation_target := Some target;
              Ui_services.nav_set_hash (Runtime.nav_hash target)
          | _ -> ());
-        paused := true;
-        incr restore_epoch;
-        let epoch = !restore_epoch in
-        let finish () = if epoch = !restore_epoch then paused := false in
-        let task = Js.Promise.resolve ()
-          |> Js.Promise.then_ (fun () -> !restore_sidebar state)
-          |> Js.Promise.then_ (fun () -> finish (); Js.Promise.resolve ()) in
-        ignore (task |> Js.Promise.catch (fun _ -> finish (); Js.Promise.resolve ()));
-        restore_task := task;
         true
     | Some _ -> invalid_arg "Navigation history must contain a Transit string"
 end
@@ -4552,14 +4533,13 @@ let restore_editor_history result =
 let restore_history result =
   let has_editor_cursor = Option.is_some (Ops.history_cursor result) in
   let ui_restored = History_ui.restore result in
-  if ui_restored && not has_editor_cursor then !(History_ui.restore_task) else
+  if ui_restored && not has_editor_cursor then Js.Promise.resolve () else
   if ui_restored && !(History_ui.navigation_started) then begin
     (* Route loading must not be tied to this structure operation: navigation
        itself waits for pending editor input to finish. Complete undo now,
        then restore the editor cursor once the restored route is mounted. *)
     let restore_after_navigation =
       let* () = wait_restored_navigation () in
-      let* () = !(History_ui.restore_task) in
       let expected = !(History_ui.navigation_target) in
       History_ui.navigation_target := None;
       let current = History_ui.href (History_ui.current_snapshot ()) in
@@ -4569,9 +4549,8 @@ let restore_history result =
       |> Js.Promise.catch (fun error ->
         Ui_services.log_error ("history cursor restoration failed", error);
         Js.Promise.resolve ()));
-    !(History_ui.restore_task)
+    Js.Promise.resolve ()
   end else
-  let* () = if ui_restored then !(History_ui.restore_task) else Js.Promise.resolve () in
   restore_editor_history result
 
 let () = S.restore_history := restore_history

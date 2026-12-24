@@ -242,7 +242,6 @@ let test_shell () =
    | None -> check "search trigger node" false);
   has "prop:accessibility-identifier=\"left-menu\"";
   has "prop:accessibility-identifier=\"left-sidebar\"";
-  has "prop:accessibility-identifier=\"right-sidebar\"";
   has "prop:accessibility-identifier=\"main-container\"";
   has "prop:accessibility-identifier=\"main-content-container\"";
   (match first "prop:accessibility-identifier=\"left-sidebar\"" with
@@ -296,8 +295,7 @@ let test_leading_toolbar_ownership () =
             let split = List.find (fun n -> has_tok n cls) (M.all_nodes (tree ())) in
             check (cls ^ " keeps its resize handle outside layout flow")
               (Hashtbl.find_opt split.M.props "gap" = Some (Wv.IntValue expected)))
-            ["cp__left-split", 0;
-             "cp__right-split", 0];
+            ["cp__left-split", 0];
           List.iter (fun id ->
             let found = controls id in
             eqi (id ^ " has one mounted interactive occurrence") 1 (List.length found);
@@ -672,21 +670,6 @@ let sidebar_st () = Sidebar_state.ensure (Option.get !ms_ref)
 let sidebar_page ?(uuid = "uuid-x") title : Model.page =
   { (page []) with Model.page_title = title; page_uuid = Some uuid }
 
-let sidebar_item key kind title : Sidebar_state.item =
-  { Sidebar_state.key
-  ; kind
-  ; uuid = None
-  ; title
-  ; icon = None
-  ; breadcrumb = []; breadcrumb_watch = ([], false)
-  ; blocks = []
-  ; linked_refs = []
-  ; page_ref = Some title
-  ; page = None
-  ; props_collapsed = true
-  ; collapsed = false
-  }
-
 let test_left_sidebar () =
   let st = sidebar_st () in
   Runtime.signal_set st.Sidebar_state.favorites
@@ -771,43 +754,6 @@ let test_left_sidebar () =
   at_least "text:\"Issue [[Renamed]]\"" 2;
   Runtime.signal_set st.favorites favorites;
   Runtime.signal_set st.recents recents
-
-(* ---------------- right sidebar ---------------- *)
-
-let test_right_sidebar () =
-  let st = sidebar_st () in
-  Sidebar_state.push_item st
-    { (sidebar_item "pg-x" "page" "Right Page") with uuid = Some "uuid-x" };
-  send Action.Toggle_right_sidebar;
-  let items =
-    find_where (fun n ->
-        has_tok n "sidebar-item" && has_tok n "item-type-page")
-  in
-  check "right sidebar page item" (items <> []);
-  (match items with
-   | n :: _ ->
-       check "sidebar item header"
-         (subtree_contains n (fun c -> has_tok c "sidebar-item-header"));
-       check "sidebar item title text"
-         (subtree_contains n (fun c ->
-              match M.string_prop c "text" with
-              | Some t -> t = "Right Page"
-              | None -> false))
-   | [] -> check "right sidebar item" false);
-  let original = List.find (fun (item : Sidebar_state.item) -> item.key = "pg-x")
-      (Runtime.signal_get st.items) in
-  Sidebar_state.toggle_collapsed st original.key;
-  Sidebar_state.push_item st (sidebar_item "pg-after" "page" "Other Page");
-  Sidebar_state.push_item st { original with title = "Replacement" };
-  check "reopening a sidebar UUID promotes and expands its retained pane without duplicates"
-    (match Runtime.signal_get st.items with
-     | reopened :: next :: rest ->
-         reopened.key = original.key && not reopened.collapsed
-         && { reopened with collapsed = original.collapsed } = original
-         && next.key = "pg-after"
-         && not (List.exists (fun (item : Sidebar_state.item) -> item.key = original.key) rest)
-     | _ -> false);
-  Sidebar_state.remove_item st "pg-after"
 
 (* ---------------- context menu (popups layer) ---------------- *)
 
@@ -961,19 +907,13 @@ let test_toasts () =
 
 let test_help () =
   let ms=Option.get !ms_ref in
-  let st=Sidebar_state.ensure ms in
-  let saved=Runtime.signal_get st.Sidebar_state.items in
-  let was_open=(Signal.get ms).Model.right_sidebar_open in
   let previous_read= !Runtime.read_model in
   Runtime.read_model:=(fun () -> Signal.get ms);
   Fun.protect ~finally:(fun () ->
     Runtime.read_model:=previous_read;
-    Sidebar_state.set_items st saved;
+    Dialogs_state.close_named "shortcuts";
     if (Signal.get ms).Model.help_open then send Action.Help_toggle;
-    if (Signal.get ms).Model.right_sidebar_open<>was_open then send Action.Toggle_right_sidebar;
     Runtime.flush ()) (fun () ->
-    Sidebar_state.set_items st [];
-    if (Signal.get ms).Model.right_sidebar_open then send Action.Toggle_right_sidebar;
     let trigger=List.find (fun n -> M.string_prop n "accessibility-identifier"=Some "help-menu-trigger")
       (M.all_nodes (tree ())) in
     check "Floating Help is a labelled standard button"
@@ -992,11 +932,8 @@ let test_help () =
         (M.all_nodes (tree ())) in
       click_node target; Runtime.flush () in
     open_shortcuts ();
-    check "Help shortcut action opens the right dock" (Signal.get ms).Model.right_sidebar_open;
+    check "Help shortcut action opens the shortcuts dialog" (Dialogs_state.is_open "shortcuts");
     check "Help shortcut action closes its popup" (not (Signal.get ms).Model.help_open);
-    let items=Runtime.signal_get st.items in
-    check "Help shortcut action creates one real shortcut panel"
-      (List.exists (fun (it : Sidebar_state.item) -> it.kind="shortcut-settings") items);
     check "Shortcut help contains the trigger and Markdown tables"
       (List.length (find_where (fun n -> n.M.kind="table"))=2);
     has "text:\"Triggers\"";
@@ -1004,14 +941,7 @@ let test_help () =
     check "Shortcut help uses a portable Unicode arrow"
       (find_where (fun n -> M.string_prop n "text"=Some (I18n.t "help/learn-more" ^ {js| →|js}))<>[]);
     check "Shortcut help includes the existing keymap search"
-      (find_where (fun n -> M.string_prop n "placeholder"=Some (I18n.t "keymap/search-placeholder"))<>[]);
-    Sidebar_state.set_items st (List.map (fun (it : Sidebar_state.item) -> {it with collapsed=true}) items);
-    if (Signal.get ms).Model.right_sidebar_open then send Action.Toggle_right_sidebar;
-    open_shortcuts ();
-    check "Reopening shortcut help expands the retained item without duplicates"
-      (match Runtime.signal_get st.items with
-       | [{Sidebar_state.kind="shortcut-settings";collapsed=false;_}] -> true | _ -> false);
-    check "Reopening shortcut help opens a closed dock" (Signal.get ms).Model.right_sidebar_open)
+      (find_where (fun n -> M.string_prop n "placeholder"=Some (I18n.t "keymap/search-placeholder"))<>[]))
 
 let test_appearance () =
   let previous_accent = Ui_services.storage_get "radix-color" in
@@ -1787,9 +1717,6 @@ let async_checks () =
   check "worker fav item rendered"
     (find_where (fun n -> has_tok n "favorite-item") <> []);
   at_least "text:\"Fav Page\"" 1;
-  let st = sidebar_st () in
-  let items = Signal.get_state st.Sidebar_state.items in
-  check "right sidebar items non-empty" (items <> []);
   (* views table: snapshots -> view ents -> view-data -> rows/props
      -> render *)
   (match !views_session with
@@ -2678,27 +2605,6 @@ let test_sdk_api () =
   sdk_expect "sdk set_left_sidebar_visible resolves"
     (Sdk_ui.set_left_sidebar_visible (Js.Json.boolean false) null null null)
     (fun _ -> true);
-  sdk_expect "sdk set_right_sidebar_visible resolves"
-    (Sdk_ui.set_right_sidebar_visible (Js.Json.boolean false) null null null)
-    (fun _ -> true);
-  (* restore sidebar items so async_checks still finds them *)
-  let saved_items =
-    match Sidebar_state.current () with
-    | Some st -> Signal.get_state st.Sidebar_state.items
-    | None -> []
-  in
-  sdk_expect "sdk clear_right_sidebar_blocks clears items"
-    (Sdk_ui.clear_right_sidebar_blocks (jobj []) null null null)
-    (fun _ ->
-      let cleared =
-        match Sidebar_state.current () with
-        | Some st -> Signal.get_state st.Sidebar_state.items = []
-        | None -> true
-      in
-      (match Sidebar_state.current () with
-       | Some st -> Sidebar_state.set_items st saved_items
-       | None -> ());
-      cleared);
   sdk_expect "sdk get_current_page_blocks_tree null without page"
     (Sdk_read.get_current_page_blocks_tree null null null null)
     (fun j -> j == Js.Json.null);
@@ -3739,7 +3645,6 @@ let run ~finish =
   test_key_leaks ();
   test_selection_bar_arrows ();
   test_left_sidebar ();
-  test_right_sidebar ();
   test_context_menu ();
   test_dialogs ();
   test_property_dialog_target ();

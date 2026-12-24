@@ -188,13 +188,7 @@ let create_page ?name env =
   Js.Promise.resolve page_name
 
 let new_logseq_page env =
-  let* right_open = Pw.visible env ".cp__right-sidebar.open" in
-  let* () =
-    if right_open then
-      let* () = Pw.click env ".toggle-right-sidebar" in
-      Pw.wait_for_hidden env ".cp__right-sidebar.open"
-    else Js.Promise.resolve ()
-  in
+  let* () = Panes.close_all env in
   let* () =
     Pw.eval_js env
       "(() => { const url = new URL(location.href); \

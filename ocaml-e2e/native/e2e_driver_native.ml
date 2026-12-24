@@ -439,16 +439,6 @@ let of_fixture fixture =
     let* () = click_target ["kind", Json.string "button"; "text", Json.string "Import"] in
     wait_for_text "Import successful!"
   in
-  let search_open_in_right_sidebar title =
-    let* () = search title in
-    let* _ = find_search_result ~nodes_only:true title in
-    press_key "Alt+Enter"
-  in
-  let wait_for_right_sidebar_block ~block_text =
-    let* _ = find_scoped_node ("right sidebar block " ^ block_text)
-      (has_text block_text) (identifier_starts_with "sidebar-panel-content-") in
-    Js.Promise.resolve ()
-  in
   let new_page () =
     let* () =
       if !booted then Js.Promise.resolve ()
@@ -605,13 +595,6 @@ let of_fixture fixture =
   ; undo = (fun () -> press_key "ControlOrMeta+Z")
   ; redo = (fun () -> press_key "ControlOrMeta+Y")
   ; search_open
-  ; toggle_right_sidebar =
-      (fun () -> click "identifier" (Json.string "rs-toggle"))
-  ; search_open_in_right_sidebar
-  ; wait_for_right_sidebar_block
-  ; right_sidebar_open = (fun () ->
-      let* snapshot = state () in
-      Js.Promise.resolve (bool snapshot "rightSidebarOpen"))
   ; clipboard_write = Native_fixture.write_clipboard fixture
   ; clipboard_write_png = (fun ~base64 -> Native_fixture.write_clipboard_png fixture base64)
   ; wait_for_image_asset

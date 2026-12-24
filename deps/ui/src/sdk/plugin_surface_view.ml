@@ -378,7 +378,7 @@ let path_scope_segment = function
 
 (* host outliner embed: the plugin names a block, the host loads the
    subtree once, keeps it fresh through sync broadcasts, and renders it
-   with the same machinery the sidebar uses — editing included. The embed
+   with the same machinery panes use — editing included. The embed
    registers its scope as an editor block source so selection/collapse
    semantics match every other embedded surface. *)
 let block_embed path uuid editable =

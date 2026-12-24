@@ -591,17 +591,10 @@ let link_at_caret buf pos =
           then Some (`Url tok)
           else None))
 
-let follow_link (m : Edit_model.t) ~sidebar =
+let follow_link (m : Edit_model.t) =
   match link_at_caret m.Edit_model.source m.Edit_model.caret with
   | Some (`Page t) ->
-      (* cljs open-link-in-sidebar! resolves [[title]] / [[uuid]] via
-         thread-api/pull then sidebar-add-block!; open_ref covers both
-         page-name and uuid page refs. *)
-      if sidebar then (
-        match !Sidebar_state.st_ref with
-        | Some sst -> Sidebar_state.open_ref sst t
-        | None -> ())
-      else ignore (nav (Model.Page t))
+      ignore (nav (Model.Page t))
   | Some (`Url u) -> Ui_services.env_open_url u
   | None -> ()
 
@@ -931,8 +924,8 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         | "a" when meta ->
             A.select_parent ();
             m
-        | "o" when primary ->
-            follow_link m ~sidebar:shift;
+        | "o" when primary && not shift ->
+            follow_link m;
             m
         | "l" when meta && not shift ->
             insert_link_model m
@@ -953,7 +946,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
    the bound command id. Commands fall into cljs categories:
 
    - editor-global / global-prevent-default: fire in editing AND
-     non-editing contexts (search, undo, sidebar/clear, ...)
+     non-editing contexts (search, undo, ...)
    - global-non-editing-only: fire only when the target is not an
      editable element (the g/t/p/c letter chords live here)
 
@@ -1501,14 +1494,6 @@ let on_normal_key ev =
   | "Enter" when mods ev ->
       ev.Ui_services.prevent_default ();
       Editor_cmds.cycle_todos (A.selected_uuids ())
-  | "Enter" when shift && selected () ->
-      (* cljs shift+enter = open-selected-blocks-in-sidebar *)
-      ev.Ui_services.prevent_default ();
-      List.iter
-        (fun u ->
-          Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-            (Json.Object [ "uuid", Json.String u ]))
-        (A.selected_uuids ())
   | "Enter" when not shift -> (
       match closest ".block-add-button" (ev.Ui_services.target) with
       | Some _ -> ()
@@ -2403,8 +2388,8 @@ let dispatch_command cid =
       apply_input ?frame:!S.active_frame editing.S.uuid
         (Edit_input.Key (Edit_model.key_ev key, false))
   | Some _, "editor/insert-link" -> update insert_link_model
-  | Some editing, ("editor/follow-link" | "editor/open-link-in-sidebar") ->
-      follow_link editing.S.model ~sidebar:(cid = "editor/open-link-in-sidebar")
+  | Some editing, "editor/follow-link" ->
+      follow_link editing.S.model
   | Some editing, "editor/zoom-in" -> A.zoom_to editing.S.uuid
   | _, "editor/zoom-out" ->
       if not (Settings_state.consume_menu_open_shortcut ()) then A.zoom_out ()
@@ -2986,11 +2971,6 @@ let on_click ev =
                         ev.Ui_services.prevent_default ();
                         if Sidebar_state.tab_modifier ~ctrl:ev.ctrl ~meta:ev.meta then
                           Sidebar_state.open_ref_in_tab u
-                        else if ev.Ui_services.shift then
-                          (* cljs bullet-on-click shiftKey: opens the
-                             block in the right sidebar *)
-                          Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-                            (Json.Object [ "uuid", Json.String u ])
                         else A.zoom_to u
                     | None -> ())
                 | None -> (
@@ -3044,8 +3024,7 @@ let on_click ev =
                                             target
                                         with
                                         | Some el
-                                          when Block_selection.shift_page_title_uuid ev <> None
-                                               || el.Ui_services.attr "data-edit-scope" = None
+                                          when el.Ui_services.attr "data-edit-scope" = None
                                                && closest ".ls-page-title" target <> None ->
                                             (* The title owns its clicks, but nested property
                                                blocks have their own editing scope. *)

@@ -1178,13 +1178,10 @@ let configured_query ~(page : Model.page) query : t =
   let list_row_prefix =
     if show_breadcrumbs then
       Some (fun uuid ->
-        let shift_activate uuid =
-          Option.iter (fun state -> Sidebar_state.open_block_references state uuid)
-            (Sidebar_state.current ()) in
         let ancestors parents = V.Smap.find_opt uuid parents in
         reactive ~equal:(fun a b -> ancestors a = ancestors b)
           (fun parents ->
-            Views_table.result_breadcrumb_row ~shift_activate
+            Views_table.result_breadcrumb_row ~static:true
               (Option.value (ancestors parents) ~default:[]))
           (Signal.value breadcrumbs))
     else None in
@@ -1856,7 +1853,7 @@ let add_new_object ?title inst =
           match title with
           | None ->
               (* Open the editor even when refreshing the table fails. *)
-              Sidebar_state.open_uuid ~edit:true (Option.get (Sidebar_state.current ())) uuid;
+              Layout_state.open_beside ~edit:true uuid;
               (try refresh inst with _ -> ())
           | Some _ ->
               load_view_data inst ~after:(fun () ->
@@ -1868,7 +1865,7 @@ let add_new_object ?title inst =
                   Toast.success (if V.more_object_rows inst s.V.data
                     then I.t "view.table/row-added"
                     else I.t "view.table/row-outside-results");
-                  Sidebar_state.open_uuid (Option.get (Sidebar_state.current ())) uuid
+                  Layout_state.open_beside uuid
                 end))
   in
   match inst.V.kind with

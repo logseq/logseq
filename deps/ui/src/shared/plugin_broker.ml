@@ -120,9 +120,7 @@ let surface_export_svg_hook : (Plugin_protocol.plugin_id -> string -> Plugin_ui.
   ref (fun _ _ _ _ -> Error Plugin_protocol.Unsupported)
 
 (* host-installed navigation sink; the shared layer cannot depend on the
-   host router, so the host registers a handler here. The bool is true
-   when the target should open in the right sidebar instead of the main
-   view. *)
+   host router, so the host registers a handler here. *)
 (* None until the app shell installs its router integration; navigation
    requests then fail closed with Unsupported instead of silently
    resolving without effect. *)
@@ -336,10 +334,10 @@ let required_capabilities = function
   | Get_settings | Update_setting _ -> []
   (* Navigation that can materialize a page is a write: main-pane journal
      and title routes create the target on the fly, so a plugin with no
-     write authority must not reach them. Sidebar intents stay read-only
+     write authority must not reach them. Navigation stays read-only
      — their path is lookup-only and never persists anything. *)
   | Navigate (Navigate_journal _) | Navigate (Navigate_page (Page_name _)) -> [Graph_write]
-  | Navigate _ | Open_sidebar _ | Navigate_backward | Navigate_forward -> []
+  | Navigate _ | Navigate_backward | Navigate_forward -> []
   | Get_host_info -> []
   | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _ -> [Assets]
   | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _ -> [Network { network_domains = []; network_private = false }]
@@ -1172,13 +1170,7 @@ let service t invocation request =
   | Navigate target -> (
       match !navigation_hook with
       | Some hook ->
-          hook target ~in_sidebar:false;
-          Ui_task.resolve (Ok Navigation_accepted)
-      | None -> Ui_task.resolve (Error Unsupported))
-  | Open_sidebar target -> (
-      match !navigation_hook with
-      | Some hook ->
-          hook target ~in_sidebar:true;
+          hook target;
           Ui_task.resolve (Ok Navigation_accepted)
       | None -> Ui_task.resolve (Error Unsupported))
   | Navigate_backward ->
@@ -1287,7 +1279,7 @@ let service t invocation request =
           | Get_editing_context | Get_plugin_info | Register_editor_command _ | Mutate _
           | Allocate_callback _ | Register_surface _ | Set_ui_tree _
           | Register_settings_schema _ | Get_settings | Update_setting _
-          | Navigate _ | Open_sidebar _ | Navigate_backward | Navigate_forward
+          | Navigate _ | Navigate_backward | Navigate_forward
           | Get_host_info | Register_chrome _
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
           | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _

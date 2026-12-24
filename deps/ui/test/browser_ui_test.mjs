@@ -11,7 +11,7 @@ import {measurePropertyPicker, assertPropertyPicker} from './property_picker_che
 import {measureTransferDialog, assertDialogCloseGeometry, assertExportTypography} from './transfer_dialog_checks.mjs';
 import {measureImportView, assertImportView} from './import_view_checks.mjs';
 import {measureDockGeometry, assertDockGeometry} from './split_geometry_checks.mjs';
-import {measureHelpMenu, assertHelpMenu, measureShortcutHelp, assertShortcutHelp, measureCollapsedShortcutHelp, assertCollapsedShortcutHelp, measureShortcutTableLayout, assertShortcutTableLayout, shortcutHelpDesktopReference} from './shortcut_help_checks.mjs';
+import {measureHelpMenu, assertHelpMenu, measureShortcutHelp, assertShortcutHelp, measureShortcutTableLayout, assertShortcutTableLayout, shortcutHelpDesktopReference} from './shortcut_help_checks.mjs';
 import {measureHandbook, assertHandbook, assertHandbookImages, assertHandbookSearch, assertHandbookCleared, handbookDesktopReference, measureHandbookArticle, assertHandbookArticle, handbookIntroductionArticleReference, handbookJournalsArticleReference, measureHandbookSearchPaint, assertHandbookSearchPaint, handbookSearchPaintReference} from './handbook_checks.mjs';
 import {measureBugReport, assertBugReport, bugReportDesktopReference, measureClipboardInspector, assertClipboardInspector} from './bug_report_checks.mjs';
 import {measureHandbookCategoryContent, assertHandbookCategoryContent, handbookCategoryContentReference} from './handbook_checks.mjs';
@@ -194,7 +194,7 @@ test('Page titles retain block padding and their trailing content edge', () => {
   browser('wait', '--fn', "document.querySelector('.block-add-button') !== null");
 });
 
-test('Table title actions retain hover and isolate navigation from sidebar opening', () => {
+test('Table title actions retain hover and isolate navigation from splitting', () => {
   open();
   const taskUrl = `${origin.replace(/#.*$/, '')}#/page/Task`;
   browser('open', taskUrl);
@@ -203,10 +203,10 @@ test('Table title actions retain hover and isolate navigation from sidebar openi
     button('New node');
     browser('wait', '--fn', "document.querySelector('.table-block-title') !== null");
   }
-  const closeSidebar = () => {
-    if (evaluate(`document.querySelector('button[aria-label="Close"]') !== null`)) button('Toggle right sidebar');
-  };
-  closeSidebar();
+  if (evaluate("document.querySelectorAll('.ls-pane').length") === 2) {
+    browser('click', ".ls-pane[data-active='true'] button[aria-label='Close pane']");
+    browser('wait', '--fn', "document.querySelectorAll('.ls-pane').length === 0");
+  }
   const row = evaluate("document.querySelector('.table-block-title').closest('.ls-block').id");
   const uuid = row.replace(/^ls-block-/, '');
   const selector = `[id="${row}"] .table-block-title`;
@@ -229,15 +229,16 @@ test('Table title actions retain hover and isolate navigation from sidebar openi
   assert.equal(evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(selector + ' .ls-title-ghosts')})).opacity`), '1');
   browser('click', selector + ' button[aria-label="Open"]');
   browser('wait', '--fn', `location.hash.startsWith(${JSON.stringify('#/page/' + uuid)})`);
-  assert.equal(evaluate(`document.querySelector('button[aria-label="Close"]') !== null`), false,
-    'Open must not bubble into the title sidebar action');
+  assert.equal(evaluate("document.querySelectorAll('.ls-pane').length"), 0,
+    'Open must not bubble into the split action');
   browser('open', taskUrl);
   browser('wait', '--fn', `document.querySelector(${JSON.stringify(selector)}) !== null`);
-  const hash = evaluate('location.hash');
-  browser('click', selector + ' button[aria-label="Open in sidebar"]');
-  browser('wait', '--fn', `document.querySelector('button[aria-label="Close"]') !== null`);
-  assert.equal(evaluate('location.hash'), hash, 'Sidebar opening must preserve the main route');
-  closeSidebar();
+  browser('click', selector + ' button[aria-label="Open as split"]');
+  browser('wait', '--fn', "document.querySelectorAll('.ls-pane').length === 2");
+  assert.equal(evaluate(`document.querySelector(".ls-pane[data-active='false'] .page-tabs .ls-view-head") !== null`), true,
+    'The table must stay visible beside its row');
+  browser('click', ".ls-pane[data-active='true'] button[aria-label='Close pane']");
+  browser('wait', '--fn', "document.querySelectorAll('.ls-pane').length === 0");
   browser('hover', '#head');
   browser('wait', '--fn', `getComputedStyle(document.querySelector(${JSON.stringify(selector + ' .ls-title-ghosts')})).opacity === '0'`);
 });
@@ -250,7 +251,10 @@ test('Table titles retain rich editing, cell anchoring and focus after submissio
     button('New node');
     browser('wait', '--fn', "document.querySelector('.table-block-title') !== null");
   }
-  if (evaluate(`document.querySelector('button[aria-label="Close"]') !== null`)) button('Toggle right sidebar');
+  if (evaluate("document.querySelectorAll('.ls-pane').length") === 2) {
+    browser('click', ".ls-pane[data-active='true'] button[aria-label='Close pane']");
+    browser('wait', '--fn', "document.querySelectorAll('.ls-pane').length === 0");
+  }
   const row = evaluate("document.querySelector('.table-block-title').closest('.ls-block').id");
   const selector = `[id="${row}"] .table-block-title`;
   const hash = evaluate('location.hash');
@@ -279,7 +283,7 @@ test('Table titles retain rich editing, cell anchoring and focus after submissio
     browser('wait', '--fn', "document.querySelector('.ls-table-block') === null");
     assert.equal(evaluate('document.activeElement.id'), evaluate(`document.querySelector(${JSON.stringify(selector)}).id`));
     assert.equal(evaluate('location.hash'), hash);
-    assert.equal(evaluate(`document.querySelector('button[aria-label="Close"]') !== null`), false);
+    assert.equal(evaluate("document.querySelectorAll('.ls-pane').length"), 0);
   }
 });
 
@@ -291,7 +295,10 @@ test('Rapid table title replacement persists through immediate Enter and reload'
     button('New node');
     browser('wait', '--fn', "document.querySelector('.table-block-title') !== null");
   }
-  if (evaluate(`document.querySelector('button[aria-label="Close"]') !== null`)) button('Toggle right sidebar');
+  if (evaluate("document.querySelectorAll('.ls-pane').length") === 2) {
+    browser('click', ".ls-pane[data-active='true'] button[aria-label='Close pane']");
+    browser('wait', '--fn', "document.querySelectorAll('.ls-pane').length === 0");
+  }
   const row = evaluate("document.querySelector('.table-block-title').closest('.ls-block').id");
   const uuid = row.replace(/^ls-block-/, '');
   const selector = `[id="${row}"] .table-block-title`;
@@ -444,49 +451,31 @@ test('Pages value filters open and apply both empty-value actions', () => {
   }
 });
 
-test('dock resize handles overlay adjacent panes without reserving content width', () => {
+test('dock resize handle overlays its pane without reserving content width', () => {
   open();
   const measure = () => evaluate(`(${measureDockGeometry.toString()})(document)`);
-  for (const name of ['Toggle left sidebar', 'Toggle right sidebar']) {
-    const left = name.includes('left');
-    if (measure().find(split => split.left === left).closed) button(name);
-  }
+  if (measure()[0].closed) button('Toggle left sidebar');
   browser('wait', '350');
-  assertDockGeometry(measure());
-  for (const name of ['Toggle right sidebar', 'Toggle left sidebar']) {
-    button(name);
-    browser('wait', '350');
+  for (let toggle = 0; toggle < 2; toggle++) {
     assertDockGeometry(measure());
-    button(name);
+    button('Toggle left sidebar');
     browser('wait', '350');
   }
-  button('Toggle right sidebar');
+  assertDockGeometry(measure());
 });
 
-test('Help opens complete shortcut content and reopens collapsed panels', () => {
+test('Help opens complete shortcut content in a dialog', () => {
   browser('set', 'viewport', '1280', '720');
   open();
-  // Use the 512-point dock the table reference was measured in.
-  evaluate("localStorage.setItem('ls-right-sidebar-width', '0.4');true");
-  browser('reload');
-  browser('wait', '--fn', "!!document.querySelector('#head')");
-  evaluate("localStorage.removeItem('ls-right-sidebar-width');true");
   button('Toggle help menu');
   assertHelpMenu(evaluate(`(${measureHelpMenu.toString()})(document)`));
   browser('find', 'role', 'button', 'click', '--name', 'Keyboard shortcuts', '--exact');
   browser('wait', '--fn', "document.querySelector('.cp__shortcut-page') !== null");
   assertShortcutHelp(evaluate(`(${measureShortcutHelp.toString()})(document)`));
   browser('wait', '--fn', `document.fonts.status === "loaded" && !!document.querySelector('.cp__shortcut-page .katex') && !!document.querySelector('.cp__shortcut-page pre code[data-highlighted="yes"]')`);
-  browser('find', 'text', 'Markdown syntax', 'click', '--exact');
   assertShortcutTableLayout(evaluate(`(${measureShortcutTableLayout.toString()})(document)`), shortcutHelpDesktopReference);
-  clickInView('#sidebar-panel-drag-shortcut-settings');
-  browser('wait', '--fn', "!!document.querySelector('.item-type-shortcut-settings .rotating-arrow.collapsed')");
-  assertCollapsedShortcutHelp(evaluate(`(${measureCollapsedShortcutHelp.toString()})(document)`));
-  button('Toggle right sidebar');
-  button('Toggle help menu');
-  browser('find', 'role', 'button', 'click', '--name', 'Keyboard shortcuts', '--exact');
-  browser('wait', '--fn', "document.querySelectorAll('.item-type-shortcut-settings').length === 1 && !document.querySelector('.cp__right-split.is-collapsed')");
-  assertShortcutHelp(evaluate(`(${measureShortcutHelp.toString()})(document)`));
+  browser('press', 'Escape');
+  browser('wait', '--fn', "document.querySelector('.cp__shortcut-page') === null");
 });
 
 test('Handbook preserves dashboard geometry, search focus and published article content', () => {
@@ -549,8 +538,7 @@ test('Help opens the diagnostic page and its resettable clipboard tool', () => {
   browser('set', 'viewport', '1280', '720');
   open();
   const splits=evaluate(`(${measureDockGeometry.toString()})(document)`);
-  if (splits.find(split=>split.left).closed) button('Toggle left sidebar');
-  if (!splits.find(split=>!split.left).closed) button('Toggle right sidebar');
+  if (splits[0].closed) button('Toggle left sidebar');
   button('More');
   browser('find', 'role', 'menuitem', 'click', '--name', 'Appearance', '--exact');
   clickInView('#scheme-light');
@@ -1474,13 +1462,6 @@ test('More menu recovers its content height while the retained viewport resizes'
     browser('press', 'Escape');
     browser('set', 'viewport', '1280', '720');
   }
-});
-
-test('right-sidebar panel headings use neutral disclosure chrome', () => {
-  open();
-  button('Toggle right sidebar');
-  button('Contents');
-  assert.equal(evaluate("(()=>{const heading=document.querySelector('[id^=sidebar-panel-header-]');return getComputedStyle(heading).backgroundColor})()"), 'rgba(0, 0, 0, 0)');
 });
 
 const assertPositionedIconHover = (uuid, name) => {

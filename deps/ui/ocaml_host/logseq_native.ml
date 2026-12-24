@@ -5499,15 +5499,14 @@ let () =
       always_on_top := not !always_on_top;
       always_on_top_dirty := true
     | 21 -> Native_embed.platform_event "menu-open-settings\n{}"
-    | 22 -> Native_embed.platform_event "menu-toggle-right-sidebar\n{}"
-    | 23 -> Native_embed.platform_event "menu-toggle-wide-mode\n{}"
-    | 24 ->
+    | 22 -> Native_embed.platform_event "menu-toggle-wide-mode\n{}"
+    | 23 ->
       Native_embed.platform_event "menu-open-settings\n{\"tab\":\"keymap\"}"
-    | 25 -> apply_content_zoom `In
-    | 26 -> apply_content_zoom `Out
-    | 27 -> apply_content_zoom `Reset
-    | 28 -> Native_embed.platform_event "menu-close-tab\n{}"
-    | 29 -> native_app_op 6 (* Close Window *)
+    | 24 -> apply_content_zoom `In
+    | 25 -> apply_content_zoom `Out
+    | 26 -> apply_content_zoom `Reset
+    | 27 -> Native_embed.platform_event "menu-close-tab\n{}"
+    | 28 -> native_app_op 6 (* Close Window *)
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;

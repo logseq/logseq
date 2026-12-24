@@ -181,7 +181,7 @@ type node =
   | Block of { uuid : string; editable : bool }
     (* host-rendered outliner block embed: the plugin names a block by
        uuid, the host renders and edits it with the same machinery the
-       sidebar uses — plugins never reimplement block rendering *)
+       panes use — plugins never reimplement block rendering *)
   | Rich_text of { runs : inline_run array }
   | Drop_target of drag_target
   | Drag_source of drag_source

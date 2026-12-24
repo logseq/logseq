@@ -19,7 +19,6 @@ type t =
   | Worker_event of string * Wire.t
   | Refresh_page
   | Toggle_left_sidebar
-  | Toggle_right_sidebar
   | Toggle_search
   | Block_content_changed of string * string
   | Title_edit_start
@@ -32,7 +31,7 @@ type t =
          target element; the toolbar-dots path passes its right-edge
          anchor as cx and the trigger rect as top/bottom *)
     (* coords, with_app_items, menu page uuid; uuid None = resolve
-       from the current route like cljs right-sidebar/get-current-page *)
+       from the current route *)
   | Appearance_set of bool
   | Dismiss_all (* Escape / outside click *)
   | Toast_push of Model.toast
@@ -75,7 +74,6 @@ let tag (a : t) : string =
   | Worker_event (n, _) -> "worker-event:" ^ n
   | Refresh_page -> "refresh-page"
   | Toggle_left_sidebar -> "toggle-left-sidebar"
-  | Toggle_right_sidebar -> "toggle-right-sidebar"
   | Toggle_search -> "toggle-search"
   | Block_content_changed _ -> "block-content-changed"
   | Title_edit_start -> "title-edit-start"

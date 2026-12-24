@@ -2405,7 +2405,7 @@ let test_display_properties_hides_hide_by_default () =
   in
   let result =
     Display_properties.display_properties db page ~gallery_view:false
-      ~page_title:true ~sidebar_properties:false ~tag_dialog:false
+      ~page_title:true ~tag_dialog:false
       ~publishing:false ~state_hide_empty_properties:false
       ~show_empty_and_hidden_properties:false
   in
@@ -2457,7 +2457,7 @@ let test_display_properties_hide_empty_value_blank_title_block () =
   in
   let result =
     Display_properties.display_properties db page ~gallery_view:false
-      ~page_title:true ~sidebar_properties:false ~tag_dialog:false
+      ~page_title:true ~tag_dialog:false
       ~publishing:false ~state_hide_empty_properties:false
       ~show_empty_and_hidden_properties:false
   in

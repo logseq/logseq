@@ -1103,11 +1103,11 @@ let close_pv st =
   ignore (S.consume_preview_edit_exit ());
   S.close_pv st
 
-let preview_row_extras ~open_in_sidebar ~render_references context counts : Tree.row_extras =
+let preview_row_extras ~render_references context counts : Tree.row_extras =
   let rows = List.fold_left (fun rows (uuid,count) ->
     if count <= 0 then rows else
     let expanded = Signal.state context.Lui_ui.ui_scheduler false in
-    let right = Tree.reference_button ~uuid ~count ~expanded ~open_in_sidebar
+    let right = Tree.reference_button ~uuid ~count ~expanded
       ~accessibility_identifier:("preview-reference-count-" ^ uuid) () in
     let below = Tree.reference_panel ~uuid ~expanded (render_references uuid) in
     Preview_rows.add uuid (right,below) rows) Preview_rows.empty counts in
@@ -1208,9 +1208,6 @@ let pv_popover (st : S.t) (p : S.pv) : t =
   Signal.on_dispose context.Lui_ui.ui_scope unregister;
   let extras = preview_row_extras context
     (Option.value content.S.pc_ref_counts ~default:[])
-    ~open_in_sidebar:(fun uuid ->
-      Sidebar_state.open_block_references
-        (Sidebar_state.ensure (Option.get !Runtime.model_source)) uuid)
     ~render_references:(fun uuid ->
       Views_view.view ~kind:Views_state.KLinkedRefs ~owner:(Wire.Uuid uuid)) in
   (* same hover-reveal contract as the page title: actions only show

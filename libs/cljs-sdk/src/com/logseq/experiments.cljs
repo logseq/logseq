@@ -36,12 +36,6 @@
         args [key opts]]
     (core/call-method api-proxy method args)))
 
-(defn register-sidebar-renderer
-  [key opts]
-  (let [method (aget api-proxy "registerSidebarRenderer")
-        args [key opts]]
-    (core/call-method api-proxy method args)))
-
 (defn register-route-renderer
   [key opts]
   (let [method (aget api-proxy "registerRouteRenderer")

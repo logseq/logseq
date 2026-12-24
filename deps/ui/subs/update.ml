@@ -248,11 +248,6 @@ let update (model : t) (action : Action.t) : t =
       Subs_state.app_hooks.plugin_event "sidebar-visible-changed"
         (Json.Object [ ("visible", Json.Bool open_) ]);
       { model with left_sidebar_open = open_ }
-  | Toggle_right_sidebar ->
-      let open_ = not model.right_sidebar_open in
-      Subs_state.app_hooks.plugin_event "sidebar-visible-changed"
-        (Json.Object [ ("visible", Json.Bool open_) ]);
-      { model with right_sidebar_open = open_ }
   | Toast_push t ->
       { model with
         toasts = { t with toast_id = model.toast_next } :: model.toasts

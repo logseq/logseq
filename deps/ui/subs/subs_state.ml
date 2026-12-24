@@ -178,7 +178,7 @@ let on_sync ?(watch = watch_all) run : sync_sub =
 let off_sync sub =
   sync_subs := List.filter (fun candidate -> candidate != sub) !sync_subs
 
-(* watches that follow live data (e.g. sidebar items) re-declare after
+(* watches that follow live data (e.g. pane documents) re-declare after
    each refresh *)
 let set_watch s w = s.watch <- w
 

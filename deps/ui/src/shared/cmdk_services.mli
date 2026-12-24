@@ -11,7 +11,6 @@ type key_answer = { prevent : bool; stop : bool; }
 val url_pattern : string
 type click_ev = {
   search_button : bool;
-  shift : bool;
   mod_key : bool;
   inside_modal : bool;
   item_key : string option;
@@ -49,7 +48,6 @@ type t = {
   is_mac : unit -> bool;
   matches_shortcut : string -> key_ev -> bool;
   dev_build : unit -> bool;
-  random : unit -> float;
   now_ms : unit -> float;
   console_error : string -> exn -> unit;
   i18n : string -> string;
@@ -133,14 +131,7 @@ type t = {
   settings_toggle_theme : unit -> unit;
   config_bool : string -> bool -> bool;
   config_toggle : string -> bool -> unit;
-  sidebar_add_search : string -> unit;
-  sidebar_open_uuid : string -> unit;
   layout_open_tab_uuid : string -> unit;
-  sidebar_open_today : unit -> unit;
-  sidebar_open_uuids : string list -> unit;
-  sidebar_clear : unit -> unit;
-  sidebar_close_top : unit -> unit;
-  sidebar_ensure_contents : unit -> unit;
   sidebar_toggle_cards : unit -> unit;
   sidebar_toggle_favorite : unit -> unit;
   sidebar_recent_ids : string -> int list;
@@ -170,7 +161,6 @@ type t = {
   add_comment : unit -> unit;
   ensure_comments : repo:string -> uuids:string list -> unit;
   toggle_left_sidebar : unit -> unit;
-  toggle_right_sidebar : unit -> unit;
   toggle_help : unit -> unit;
   rtc_start : string -> unit;
   rtc_stop : unit -> unit;

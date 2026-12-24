@@ -408,7 +408,6 @@ let state (model : Model.t) ~route ~frame ~selected_text =
     "journals", `List (List.map page model.journals);
     "journalsStatus", `String journals_status;
     "leftSidebarOpen", `Bool model.left_sidebar_open;
-    "rightSidebarOpen", `Bool model.right_sidebar_open;
     "selectedText", json_option json_string selected_text;
     "selected", `List (List.map json_string (Editor_state.String_set.elements (Editor_state.selected ())));
     "editing", editing]

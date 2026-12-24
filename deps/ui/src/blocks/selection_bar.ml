@@ -54,7 +54,7 @@ let resolve_parent (model : Model.t) ~scope ~selected =
     if S.journals_in_scope scope <> None then journal_parent first
     else
       match Pane_items.find_item id with
-      | Some { Sidebar_state.page = Some page; _ } when contains_selection first page ->
+      | Some { Pane_document.page = Some page; _ } when contains_selection first page ->
           ready_parent page
       | Some { uuid = Some uuid; _ } -> Ready uuid
       | Some _ -> Invalid "selection-outside-pane"

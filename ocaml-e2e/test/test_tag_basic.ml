@@ -336,14 +336,14 @@ let () =
     E2e_assert.have_count env product 0)
 
 let () =
-  journal_test "restored tag sidebar loads its object table" (fun env ->
+  journal_test "restored tag pane loads its object table" (fun env ->
     let* () = Pw.click env ".block-add-button" in
     let* () = Util.press_seq env "Proposal" in
     let* () = complete env "Product" in
     let* _ = E2e_assert.is_visible env (chip "Product") in
     let* () = Util.exit_edit env in
-    let* () = Pw.click_l ~modifiers:[|"Shift"|] (Pw.q env (chip "Product" ^ " a")) in
-    let table = ".cp__right-sidebar .ls-view-body:has-text('Proposal')" in
+    let* () = Pw.click_l ~modifiers:[|"Alt"|] (Pw.q env (chip "Product" ^ " a")) in
+    let table = Panes.selected ^ " .ls-view-body:has-text('Proposal')" in
     let* _ = E2e_assert.is_visible env table in
     let* _ = Util.refresh_until_graph_loaded env in
     let* _ = E2e_assert.is_visible env table in

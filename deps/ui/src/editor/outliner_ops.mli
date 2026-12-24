@@ -97,12 +97,10 @@ val resolve_page_tags : string -> Model.page -> Model.page Js.Promise.t
 val fetch_zoom_blocks : string -> string -> Wire.t Js.Promise.t
 val prefetch_anchor_refs : string -> Model.block list -> unit Js.Promise.t
 val blocks_of_tree_wire :
-  ?plain:bool ->
   string -> Model.page -> Wire.t -> Model.block list Js.Promise.t
 val prime_queries_hook : (?visible_rows:int -> string list -> unit Js.Promise.t) ref
 val fetch_page_tree_for :
   current:(unit -> bool) ->
-  plain:bool ->
   prefetch_refs:bool ->
   ?publish_collapsed:(current:(unit -> bool) -> S.String_set.t -> unit) ->
   string -> Model.page -> Model.block list Js.Promise.t
@@ -120,13 +118,12 @@ val prime_rows :
     waits for. The remaining rows load in the background. *)
 val fetch_page_blocks_for :
   current:(unit -> bool) ->
-  ?plain:bool ->
   ?initial_viewport:bool ->
   ?prime_queries:bool ->
   ?publish_collapsed:(current:(unit -> bool) -> S.String_set.t -> unit) ->
   string -> Model.page -> Model.block list Js.Promise.t
 val fetch_page_blocks :
-  ?plain:bool -> string -> Model.page -> Model.block list Js.Promise.t
+  string -> Model.page -> Model.block list Js.Promise.t
 val fetch_page_parents : string -> string -> Model.block list Js.Promise.t
 val fetch_unlinked_exists : stale:(unit -> bool) -> Model.page -> unit
 val refresh_page_then :

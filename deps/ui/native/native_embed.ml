@@ -444,76 +444,20 @@ let maybe_autoload_plugins () =
     else finish_plugins ()
   end
 
-(* Plugin navigation intents resolve to the same routing the app's own
-   chrome uses: main-pane navigation goes through
-   Sidebar_state.navigate_to_page (route-info gating, alias redirects),
-   sidebar intents through Sidebar_state.open_uuid. Title targets need a
-   lookup-ref pull before a sidebar open; entity-id targets cannot route
-   at all (numeric ids are session-local) and are dropped. *)
-let journal_day_of_date s =
-  int_of_string
-    (String.sub s 0 4 ^ String.sub s 5 2 ^ String.sub s 8 2)
-
-let sidebar_open_uuid uuid =
-  match !Sidebar_state.st_ref with
-  | Some st -> Sidebar_state.open_uuid st uuid
-  | None -> ()
-
-let plugin_navigate_uuid uuid ~in_sidebar =
-  if in_sidebar then sidebar_open_uuid uuid
-  else if Runtime.repo () <> "" then Sidebar_state.navigate_to_page uuid
-
-(* Main-pane journal navigation goes by title route rather than the
-   page uuid: the route materializes missing journal pages on the fly,
-   so clicking a date with no journal yet still navigates (the uuid
-   lookup path silently no-ops for those). The sidebar path has no
-   materializing equivalent and keeps the lookup. *)
-let plugin_navigate_journal date ~in_sidebar =
-  let y = int_of_string (String.sub date 0 4) in
-  let m = int_of_string (String.sub date 5 2) in
-  let d = int_of_string (String.sub date 8 2) in
-  if in_sidebar then begin
-    let repo = Runtime.repo () in
-    if repo <> "" then
-      ignore
-        (Js.Promise.then_
-           (fun page ->
-             (match Wire.map_get_uuid page "block/uuid" with
-              | Some uuid -> sidebar_open_uuid uuid
-              | None -> ());
-             Js.Promise.resolve ())
-           (Runtime.invoke2 "thread-api/get-journal-page-by-day" (Wire.String repo)
-              (Wire.Int (journal_day_of_date date))))
-  end
-  else if Runtime.repo () <> "" then
-    Sidebar_state.navigate_to_page (Dates.journal_title_ymd ~y ~m ~d)
-
-let plugin_navigate_title title ~in_sidebar =
-  if in_sidebar then begin
-    let repo = Runtime.repo () in
-    if repo <> "" then
-      ignore
-        (Js.Promise.then_
-           (fun pulled ->
-             (match Wire.map_get_uuid pulled "block/uuid" with
-              | Some uuid -> sidebar_open_uuid uuid
-              | None -> ());
-             Js.Promise.resolve ())
-           (Runtime.invoke3 "thread-api/pull" (Wire.String repo)
-              (Wire.String "[:block/uuid]")
-              (Wire.Array [ Wire.Keyword "block/title"; Wire.String title ])))
-  end
-  else if Runtime.repo () <> "" then Sidebar_state.navigate_to_page title
-
-let plugin_navigation_hook (target : Plugin_protocol.navigation_target) ~in_sidebar =
+(* Plugin navigation follows the app's own route gating and alias redirects.
+   Entity ids cannot route: they are local to a session. *)
+let plugin_navigation_hook (target : Plugin_protocol.navigation_target) =
+  let navigate target =
+    if Runtime.repo () <> "" then Sidebar_state.navigate_to_page target in
   match target with
-  | Navigate_journal date -> plugin_navigate_journal date ~in_sidebar
-  | Navigate_page (Uuid uuid) | Navigate_block (Uuid uuid) ->
-      plugin_navigate_uuid uuid ~in_sidebar
-  | Navigate_page (Page_name title) -> plugin_navigate_title title ~in_sidebar
+  | Navigate_journal date ->
+      (* The title route creates a journal that does not exist yet. *)
+      let part start length = int_of_string (String.sub date start length) in
+      navigate (Dates.journal_title_ymd ~y:(part 0 4) ~m:(part 5 2) ~d:(part 8 2))
+  | Navigate_page (Uuid target | Page_name target) | Navigate_block (Uuid target) ->
+      navigate target
   | Navigate_block (Page_name _) | Navigate_page (Entity_id _)
-  | Navigate_block (Entity_id _) ->
-      ()
+  | Navigate_block (Entity_id _) -> ()
 
 let plugin_host_info () =
   let model = Runtime.model () in

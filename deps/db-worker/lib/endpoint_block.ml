@@ -169,7 +169,7 @@ let render_property_parts ~state_hide_empty_properties ~cache db (block : entity
   else
     block_positioned_properties_map ~cache db block,
     Display_properties.display_properties ~cache db block ~gallery_view:false
-      ~page_title:false ~sidebar_properties:false ~tag_dialog:false
+      ~page_title:false ~tag_dialog:false
       ~publishing:false ~state_hide_empty_properties ~show_empty_and_hidden_properties
 
 let assoc_render_property_data ~cache db (block : entity)
@@ -210,7 +210,7 @@ let assoc_root_render_data ~cache db (block : entity)
      |> Plain_value.assoc "block.temp/page-display-properties"
           (Display_properties.display_properties ~cache db block
              ~gallery_view:false ~page_title:true
-             ~sidebar_properties:false ~tag_dialog:false ~publishing:false
+             ~tag_dialog:false ~publishing:false
              ~state_hide_empty_properties:false
              ~show_empty_and_hidden_properties)
      |> Plain_value.assoc "block.temp/bidirectional-properties"

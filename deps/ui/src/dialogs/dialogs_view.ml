@@ -40,6 +40,7 @@ let body_of name (ms : Model.t Signal.signal) : t =
   | "graph-open" -> Graphs_view.selector ~remove:false ms
   | "graph-remove" -> Graphs_view.selector ~remove:true ms
   | "themes-select" -> Themes_select_view.body ms
+  | "shortcuts" -> Help_view.shortcut_help ()
   | _ -> box ~key:("empty-" ^ name) []
 
 (* Named dialogs specialize the shared card recipe with typed constraints. *)
@@ -61,6 +62,8 @@ let dialog_spec name =
       [Ui_components.Prop.accessibility_label (I18n.t "server.token/title")]
   | "server-config" -> 24, (fun _ -> 560.),
       [Ui_components.Prop.accessibility_label (I18n.t "server.config/title")]
+  | "shortcuts" -> 24, (fun viewport -> Float.min 640. (viewport *. 0.9)),
+      [Ui_components.Prop.max_height_viewport 0.86]
   | "plugin-readme" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.86]
   | "export" | "export-graph" | "export-page" ->
       20, (fun _ -> if name = "export-page" then 640. else 560.),
@@ -78,6 +81,7 @@ let title_of = function
   | "add-existing-graph" -> I18n.t "graph.add-existing/action"
   | "server-tokens" -> I18n.t "server.token/title"
   | "server-config" -> I18n.t "server.config/title"
+  | "shortcuts" -> I18n.t "help.shortcuts/label"
   | _ -> ""
 
 (* dialog kind: scrim + centered card + focus trap + outside/Escape

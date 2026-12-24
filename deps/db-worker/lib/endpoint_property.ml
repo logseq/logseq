@@ -1337,7 +1337,6 @@ let get_display_properties_endpoint args =
              Display_properties.display_properties ~cache db block
                ~gallery_view:(opt_bool opts "gallery-view?" ~default:false)
                ~page_title:(opt_bool opts "page-title?" ~default:false)
-               ~sidebar_properties:(opt_bool opts "sidebar-properties?" ~default:false)
                ~tag_dialog:(opt_bool opts "tag-dialog?" ~default:false)
                ~publishing:(opt_bool opts "publishing?" ~default:false)
                ~state_hide_empty_properties:

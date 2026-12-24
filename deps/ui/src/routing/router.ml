@@ -208,7 +208,7 @@ let journal_call request invoke =
 
 (* Initial days and days reached by scrolling share the same tree loader. *)
 let journal_tree ~source_repo ~current ~publish_collapsed page =
-  let* blocks = Outliner_ops.fetch_page_tree_for ~current ~plain:false ~prefetch_refs:false
+  let* blocks = Outliner_ops.fetch_page_tree_for ~current ~prefetch_refs:false
       ~publish_collapsed source_repo page in
   Js.Promise.resolve {page with Model.page_outline_pending=false;
                                 page_blocks=Model.merge_blocks page.page_blocks blocks}

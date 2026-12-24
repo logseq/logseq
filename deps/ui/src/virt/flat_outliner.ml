@@ -365,14 +365,11 @@ let reference_row ~zoom_root rows : Tree.row_setup = fun ctx block_source ->
     | Some (Block_count n) -> Signal.set count n
     | _ -> load ()
   end;
-  let open_in_sidebar uuid =
-    Sidebar_state.open_block_references
-      (Sidebar_state.ensure (Option.get !Runtime.model_source)) uuid in
   let extras : Tree.row_extras =
     { right_of_block = (fun block ->
         if block.Model.block_ref_count <= 0 then None else
         Some (Tree.reference_button ~uuid:(Option.get block.block_uuid)
-          ~count:block.block_ref_count ~expanded ~open_in_sidebar ()))
+          ~count:block.block_ref_count ~expanded ()))
     ; below_block = (fun block ->
         if block.Model.block_ref_count <= 0 then None else
         let uuid = Option.get block.block_uuid in

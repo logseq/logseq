@@ -521,12 +521,6 @@
   ([page-name block-id opts]
    (scroll-to-block-in-page-impl page-name block-id opts)))
 
-(defn open-in-right-sidebar
-  [id]
-  (let [method (aget api-proxy "openInRightSidebar")
-        args [id]]
-    (core/call-method api-proxy method args)))
-
 (defn open-pdf-viewer
   [asset-block-id-or-file-url]
   (let [method (aget api-proxy "openPDFViewer")
