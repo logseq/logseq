@@ -5434,6 +5434,85 @@ let test_rtc_start_ordering ~finish =
           restore ();
           Js.Promise.resolve ()))
 
+(* frontend.handler.db-based.sync-test/rtc-start-skips-while-graph-upload-is-active
+   and rtc-start-skips-when-remote-graph-is-not-ready-for-use: start must
+   refuse an upload-in-progress or not-ready remote graph and stop sync instead
+   of opening db-sync-start. *)
+let test_rtc_start_readiness_gate ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_worker = !Runtime.worker
+  and previous_transfer = !Graphs_ops.active_transfer
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    Runtime.worker := previous_worker;
+    Graphs_ops.set_transfer previous_transfer;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let repo = "logseq_db_StartGate" in
+  let remote ?(ready=true) () =
+    { Graphs_ops.name = "StartGate"
+    ; uuid = "start-gate-graph"
+    ; e2ee = false
+    ; role = "manager"
+    ; ready
+    ; schema_version = None
+    ; created_at = None }
+  in
+  let calls = ref [] in
+  let stop_requested () = List.exists (fun (name, _) -> name = "thread-api/db-sync-stop") !calls in
+  let start_requested () = List.exists (fun (name, _) -> name = "thread-api/db-sync-start") !calls in
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            10))
+  in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Rtc_flows.graph_session_state := None;
+  (match Rtc_flows.graph_session () with
+   | Some session -> Graphs_ops.remote_cache := Some (session, [ remote () ])
+   | None -> check "RTC readiness test has a graph session" false);
+  ignore
+    ((Graphs_ops.set_transfer (Some (Graphs_ops.Uploading repo));
+      Rtc_ops.start repo;
+      let* () = settle () in
+      xfail "RTC start skips db-sync-start while graph upload is active"
+        ((not (start_requested ())) && stop_requested ());
+      Graphs_ops.set_transfer None;
+      calls := [];
+      (match Rtc_flows.graph_session () with
+       | Some session -> Graphs_ops.remote_cache := Some (session, [ remote ~ready:false () ])
+       | None -> check "RTC readiness test keeps its graph session" false);
+      Rtc_ops.start repo;
+      let* () = settle () in
+      xfail "RTC start skips db-sync-start when the remote graph is not ready"
+        ((not (start_requested ())) && stop_requested ());
+      Graphs_ops.set_transfer None;
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC readiness gate test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
 (* frontend.handler.db-based.sync-test/remote-graph-list-is-isolated-across-account-switch:
    a slow account-A response must not populate the remote-graph cache after
    the user has switched to account B. *)
@@ -8265,6 +8344,7 @@ let () =
   test_annotation_writes ~finish:(fun () ->
   test_user_token_lifecycle ~finish:(fun () ->
   test_rtc_start_ordering ~finish:(fun () ->
+  test_rtc_start_readiness_gate ~finish:(fun () ->
   test_remote_graph_account_isolation ~finish:(fun () ->
   test_collaborator_member_requests ~finish:(fun () ->
   test_transfer_operation_mutex ~finish:(fun () ->
@@ -8286,4 +8366,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))))))))))))))))
+          test_editor_cmds ()))))))))))))))))))))))))))))))
