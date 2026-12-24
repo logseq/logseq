@@ -1275,12 +1275,14 @@ let register_search_endpoints () =
          match get_search_db repo with
          | Some search_db when Search_index.search_index_version search_db = search_db_version -> (
              match Search_index.substring_block_uuids search_db q ~limit with
+             | Some [] -> Render_deps.No_substring_candidates
              | Some uuids ->
-                 List.filter_map
-                   (fun uuid -> Datascript.entity db (Lookup_ref ("block/uuid", Uuid uuid)))
-                   uuids
-             | None -> Render_deps.search_blocks ~repo ~db q limit)
-         | _ -> Render_deps.search_blocks ~repo ~db q limit)
+                 Render_deps.Substring_candidates
+                   (List.filter_map
+                      (fun uuid -> Datascript.entity db (Lookup_ref ("block/uuid", Uuid uuid)))
+                      uuids)
+             | None -> Render_deps.Substring_unavailable)
+         | _ -> Render_deps.Substring_unavailable)
 
 let init () =
   register_search_endpoints ()

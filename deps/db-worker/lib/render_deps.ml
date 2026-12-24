@@ -14,11 +14,16 @@ let search_blocks_fn :
     (repo:string -> db:Datascript.db -> string -> int -> Datascript.entity list) option ref =
   ref None
 
+type substring_blocks_result =
+  | Substring_candidates of Datascript.entity list
+  | No_substring_candidates
+  | Substring_unavailable
+
 (* Exact substring lookup used by unlinked-reference existence checks. The
    generic search hook ranks and pulls complete search results; this narrower
    hook avoids that work when the caller only needs candidate entities. *)
 let search_substring_blocks_fn :
-    (repo:string -> db:Datascript.db -> string -> int -> Datascript.entity list) option ref =
+    (repo:string -> db:Datascript.db -> string -> int -> substring_blocks_result) option ref =
   ref None
 
 (* sci/eval-string result transform — :result-transform-edn EDN source ->
@@ -38,10 +43,10 @@ let search_blocks ~repo ~db query limit : Datascript.entity list =
         (Dispatcher.Exn_info
            ("Search is not available in this worker", []))
 
-let search_substring_blocks ~repo ~db query limit : Datascript.entity list =
+let search_substring_blocks ~repo ~db query limit : substring_blocks_result =
   match !search_substring_blocks_fn with
   | Some f -> f ~repo ~db query limit
-  | None -> search_blocks ~repo ~db query limit
+  | None -> Substring_unavailable
 
 let apply_result_transform ~(entity_attr : int -> string -> Datascript.value)
     (edn : string) (rows : Wire.t list) : Wire.t =

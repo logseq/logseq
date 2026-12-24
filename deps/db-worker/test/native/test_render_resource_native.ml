@@ -2024,6 +2024,38 @@ let test_block_unlinked_ref_exists_gates_empty_reference_views () =
   Fun.protect ~finally:(fun () -> Render_deps.search_blocks_fn := saved)
     (fun () ->
       let r = call_resource ~runtime db resource_key in
+      assert_resource_envelope db resource_key [] (Wire.Bool false) r);
+  let page_ent =
+    match Datascript.entity db (Lookup_ref ("block/uuid", Uuid (u "page"))) with
+    | Some e -> e
+    | None -> Alcotest.fail "missing page"
+  in
+  let saved_substring = !Render_deps.search_substring_blocks_fn in
+  Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db:_ _query _limit -> [ row_ent ]);
+  Render_deps.search_substring_blocks_fn :=
+    Some (fun ~repo:_ ~db:_ _query _limit -> Render_deps.Substring_candidates [ page_ent ]);
+  Fun.protect ~finally:(fun () ->
+      Render_deps.search_blocks_fn := saved;
+      Render_deps.search_substring_blocks_fn := saved_substring)
+    (fun () ->
+      let r = call_resource ~runtime db resource_key in
+      assert_resource_envelope db resource_key [] (Wire.Bool true) r);
+  tx conn
+    (Printf.sprintf "[[:db/add %d :logseq.property/built-in? true]]" row_id);
+  let db = db_of conn in
+  let builtin_ent =
+    match Datascript.entity db (Lookup_ref ("block/uuid", Uuid (u "view-row"))) with
+    | Some e -> e
+    | None -> Alcotest.fail "missing built-in row"
+  in
+  Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db:_ _query _limit -> [ builtin_ent ]);
+  Render_deps.search_substring_blocks_fn :=
+    Some (fun ~repo:_ ~db:_ _query _limit -> Render_deps.Substring_candidates [ builtin_ent ]);
+  Fun.protect ~finally:(fun () ->
+      Render_deps.search_blocks_fn := saved;
+      Render_deps.search_substring_blocks_fn := saved_substring)
+    (fun () ->
+      let r = call_resource ~runtime db resource_key in
       assert_resource_envelope db resource_key [] (Wire.Bool false) r)
 
 (* replication: unlinked-exists through the REAL trigram FTS search path —
@@ -2044,11 +2076,13 @@ let test_block_unlinked_ref_exists_real_search_path () =
   Render_deps.search_substring_blocks_fn :=
     Some (fun ~repo:_ ~db:qdb query limit ->
       (match Search_index.substring_block_uuids sdb query ~limit with
+       | Some [] -> Render_deps.No_substring_candidates
        | Some uuids ->
-           List.filter_map
-             (fun uuid -> Datascript.entity qdb (Lookup_ref ("block/uuid", Uuid uuid)))
-             uuids
-       | None -> []));
+           Render_deps.Substring_candidates
+             (List.filter_map
+                (fun uuid -> Datascript.entity qdb (Lookup_ref ("block/uuid", Uuid uuid)))
+                uuids)
+       | None -> Render_deps.Substring_unavailable));
   Fun.protect ~finally:(fun () ->
       Render_deps.search_substring_blocks_fn := saved;
       Sqlite.close sdb)
