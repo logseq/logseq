@@ -3562,6 +3562,49 @@ let save_canonical_inline_refs conn block_uuid refs =
     ; "block/refs", Datascript.List (List.map fst refs) ]
     ()
 
+let test_paste_overlapping_namespace_refs () =
+  let parent = "Projects/Launch" and child = "Projects/Launch/Notes" in
+  let paste class_ paths =
+    let conn = conn_with_target () in
+    let block_uuid = gen_uuid () in
+    let refs = List.map (fun path ->
+      if class_ then class_ref_map path else canonical_inline_ref path (gen_uuid ())) paths in
+    let link uuid = (if class_ then "#" else "") ^ Page_ref.to_page_ref uuid in
+    let title = String.concat " " (List.map (fun r ->
+      link (Option.get (Outliner_core.uuid_of_value r))) refs) in
+    let block = [ "block/uuid", Uuid block_uuid; "block/title", String title
+        ; "block/refs", Datascript.List refs ]
+        @ (if class_ then [ "block/tags", Datascript.List refs ] else []) in
+    let target = Option.get (find_block_by_content (db_of conn) "anchor") in
+    let tx, _ = Outliner_core.insert_blocks (db_of conn) [ block ]
+        (Block_map.of_entity target) paste_opts in
+    (* Allocate another entity first so the final IDs differ from the snapshot. *)
+    let extra =
+      Entity { db_id = None; attrs = [ "block/uuid", One_value (Uuid (gen_uuid ())) ] }
+    in
+    ignore (Datascript.transact_conn conn (extra :: tx.tx_data));
+    let db = db_of conn in
+    let page name =
+      check ("one " ^ name) (page_count db name = 1);
+      Option.get (Ldb.ent_of_id db (List.hd (eids_named db name)))
+    in
+    let launch = page "launch" and notes = page "notes" in
+    let expected = List.map (fun path ->
+      link (uuid_of (if path = parent then launch else notes))) paths in
+    let saved = entity_by_uuid_exn conn block_uuid in
+    check "pasted block title uses committed UUIDs"
+      (ent_title saved = Some (String.concat " " expected));
+    let attr = if class_ then "logseq.property.class/extends" else "block/parent" in
+    check "pasted namespace links share one parent" (Ldb.ref_ids notes attr = [ launch.id ]);
+    let targets = List.sort String.compare [ uuid_of launch; uuid_of notes ] in
+    check "pasted block links both pages" (ref_uuid_set saved = targets);
+    if class_ then
+      check "pasted block has both tags"
+        (List.sort String.compare (List.map uuid_of (Ldb.ref_ents saved "block/tags")) = targets)
+  in
+  List.iter (fun paths -> paste false paths; paste true paths)
+    [ [ child; parent ]; [ parent; child ] ]
+
 let test_save_block_namespace_uuid_leaf () =
   let conn = conn_with_target () in
   let block = Option.get (find_block_by_content (db_of conn) "anchor") in
@@ -4672,6 +4715,7 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "insert-blocks-resolves-journal-class-tagged-refs" `Quick test_insert_blocks_resolves_journal_class_tagged_refs;
     Alcotest.test_case "insert-same-block-repeated-page-refs-creates-one-page" `Quick test_insert_same_block_repeated_page_refs_creates_one_page;
     Alcotest.test_case "save-block-resolves-namespaced-page-refs" `Quick test_save_block_resolves_namespaced_page_refs;
+    Alcotest.test_case "paste-overlapping-namespace-refs" `Quick test_paste_overlapping_namespace_refs;
     Alcotest.test_case "save-block-namespace-uuid-leaf" `Quick test_save_block_namespace_uuid_leaf;
     Alcotest.test_case "save-block-independent-paths" `Quick test_save_block_independent_paths;
     Alcotest.test_case "save-block-reuses-class-leaf" `Quick test_save_block_reuses_class_leaf;

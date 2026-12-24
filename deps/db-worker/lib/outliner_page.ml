@@ -602,19 +602,7 @@ let split_namespace_pages db (page : Wire.t) (date_formatter : string option)
            else Wire.Nil
          in
          match item with
-         | Existing e ->
-             if create_class then
-               if Ldb.is_class e then
-                 if parent_eid = Wire.Nil then Existing e
-                 else
-                   Built
-                     (Cljs_map.assoc
-                        (Ds_wire.entity_map_wire e)
-                        "logseq.property.class/extends" parent_eid)
-               else
-                 (* page exists but isn't a class — cljs returns nil *)
-                 Built Wire.Nil
-             else Existing e
+         | Existing _ -> item
          | Built m ->
              if m = Wire.Nil then Built Wire.Nil
              else if create_class then
@@ -1145,8 +1133,13 @@ let create db (title_star : string)
         in
         let page_map = Cljs_map.assoc page_map "block/uuid" (Wire.Uuid page_uuid) in
         let page_txs =
-          build_page_tx db properties page_map ~class_ ~tags:resolved_tags
-            ~class_ident_namespace
+          (* A matched path already has the requested parents. Replaying its
+             entity map could pin an ID allocated only in a pending transaction. *)
+          match page with
+          | Existing _ when properties = [] && resolved_tags = [] -> []
+          | _ ->
+              build_page_tx db properties page_map ~class_ ~tags:resolved_tags
+                ~class_ident_namespace
         in
         let parent_txs =
           List.filter_map
