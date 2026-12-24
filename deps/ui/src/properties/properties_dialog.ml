@@ -1313,8 +1313,14 @@ let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
               | _ -> "ls-block-" ^ uuid
             in
             measure_anchor anchor_id
-              ~ok:(fun rect ->
-                if valid () then open_now (Anchor_rect rect))
+              ~ok:(fun (rx, ry, rw, rh) ->
+                (* Keyboard-opened pickers belong to the invocation edge,
+                   not to the whole block container. A block taller than the
+                   viewport leaves no collision-free space on either side, so
+                   anchor only its final text line. *)
+                let edge_height = Float.min rh 24. in
+                let edge_y = ry +. rh -. edge_height in
+                if valid () then open_now (Anchor_rect (rx, edge_y, rw, edge_height)))
               ~fallback:(fun () -> if valid () then open_now Centered)
         | None -> open_now Centered)
     | other -> open_now other
