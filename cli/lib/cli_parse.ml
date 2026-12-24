@@ -612,6 +612,14 @@ let parsed_remove_command options = function
               }))
   | _ -> None
 
+let content_from_stdin options args =
+  if bool_option_value "content-stdin" options <> Some true then Ok false
+  else if not (Vec.is_empty args)
+          || List.exists (fun key -> option_present key options)
+               [ "content"; "blocks"; "blocks-file" ]
+  then Error (Error.invalid_options "--content-stdin requires a single content source")
+  else Ok true
+
 let content_option_or_args options args =
   match option_value "content" options with
   | Some _ as content -> content
@@ -852,15 +860,12 @@ let parse ?stdin argv =
       | Some command -> make [| "upsert"; "block" |] command
       | None -> Error (Error.unknown_command "unknown command: upsert block")
     in
-    if option_value "content-stdin" options <> Some "true" then parse_block options
-    else if not (Vec.is_empty args)
-            || List.exists (fun key -> option_present key options)
-                 [ "content"; "blocks"; "blocks-file" ]
-    then Error (Error.invalid_options "--content-stdin requires a single content source")
-    else
-      match stdin with
-      | Some _ -> parse_block (Vec.push_back options ("content", stdin))
-      | None -> Error (Error.invalid_options "--content-stdin requires stdin")
+    Error.bind (content_from_stdin options args) (function
+      | false -> parse_block options
+      | true ->
+          match stdin with
+          | Some _ -> parse_block (Vec.push_back options ("content", stdin))
+          | None -> Error (Error.invalid_options "--content-stdin requires stdin"))
   else if Array.length positional_array >= 1 && positional_array.(0) = "example"
   then
     let selector = positional_tail 1 in

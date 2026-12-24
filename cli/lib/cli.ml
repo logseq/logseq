@@ -124,7 +124,7 @@ let parse_tokens argv =
 let stdin_required options positional =
   match Vec.to_array positional with
   | [| "upsert"; "block" |] ->
-      option_value "content-stdin" options = Some "true"
+      Cli_parse.content_from_stdin options Vec.empty = Ok true
       && not (option_present "help" options)
   | [| "show" |] ->
       option_present "id" options && Option.is_none (option_value "id" options)
