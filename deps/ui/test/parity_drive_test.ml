@@ -2633,6 +2633,23 @@ let restore snap =
   Editor_commands.popup_vs := snap.editor_popup_vs
 
 let test_preview_lifetime st ~finish =
+  let previews ancestors =
+    let element classes =
+      let el = Stub_dom.make_element "span" in
+      let set : string -> string -> unit = Stub_dom.get_field el "setAttribute" in
+      set "class" classes;
+      el in
+    let link = element "preview-ref-link page-ref" in
+    ignore (List.fold_left (fun child classes ->
+      let parent = element classes in
+      Stub_dom.append_child parent child;
+      parent) link ancestors);
+    Option.is_some (Popups_view.preview_link (Ui_dom_web.el_of link)) in
+  check "References in text properties allow hover previews"
+    (previews ["property-value-title"; "property-block-container"; "property-value-container"]);
+  check "A property chip keeps its own hover behavior"
+    (not (previews ["property-value-title"; "property-value-container"]));
+  check "Table references still allow hover previews" (previews ["ls-table-cell"]);
   let previous_worker = !Runtime.worker in
   let child = "00000000-0000-0000-0000-000000000321" in
   let rejected = ref false and reads = ref 0 in

@@ -1153,13 +1153,22 @@ let pv_open st (wrap : Ui_services.el) =
             S.set_pv st None;
           Js.Promise.resolve ()))
 
+let preview_link (el : Ui_services.el) =
+  Option.bind (el.closest ".preview-ref-link") (fun link ->
+    let inside selector = Option.is_some (link.Ui_services.closest selector) in
+    if inside ".property-block-container" then Some link
+    else if List.exists inside
+      [ ".property-value-container"; ".property-value-inner"; ".property-value-title"
+      ; ".property-value" ] then None
+    else Some link)
+
 let pv_track st (el : Ui_services.el) =
   if el.Ui_services.closest ".ls-preview-popup" <> None
      || preview_editing () then (
     pv_cancel_show ();
     pv_cancel_hide ())
   else
-    match el.Ui_services.closest ".preview-ref-link" with
+    match preview_link el with
     | Some wrap -> (
         pv_cancel_hide ();
         match !pv_pending with
