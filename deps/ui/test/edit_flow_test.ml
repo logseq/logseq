@@ -6102,21 +6102,109 @@ let test_route_document_title (h : host) =
     ((Ui_services.dom_body ()).Ui_services.attr "data-page" = Some "p");
   check "page route updates the document title"
     (Stub_dom.get_field document "title" = "p");
-  (* frontend.handler.route-test/route-title: block routes use a plain,
-     truncated block title for the document title. *)
+  (* frontend.handler.route-test/route-title: block routes strip the
+     markdown bullet marker and truncate long block titles, while heading
+     markers remain part of the block content. *)
   let long_title = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz" in
   let zoom_page = { (Test_check.page []) with Model.page_title = long_title } in
   Runtime.send (Action.Navigate_to (Model.Block_zoom "z"));
   Runtime.send (Action.Page_loaded zoom_page);
   let long_document_title : string = Stub_dom.get_field document "title" in
   Runtime.send (Action.Page_loaded
-    { zoom_page with Model.page_title = "## Short" });
+    { zoom_page with Model.page_title = "- Short" });
   let short_document_title : string = Stub_dom.get_field document "title" in
-  xfail "block route formats the document title"
+  Runtime.send (Action.Page_loaded
+    { zoom_page with Model.page_title = "## Heading" });
+  let heading_document_title : string = Stub_dom.get_field document "title" in
+  check "block route formats the document title"
     (long_document_title = String.sub long_title 0 48 ^ "..."
-     && short_document_title = "Short");
+     && short_document_title = "Short"
+     && heading_document_title = "## Heading");
   install_worker ~repo:h.repo h;
   stage_page h [ Test_check.block "b1" "Route body" ];
+  reset_editor ();
+  Js.Promise.resolve ()
+
+(* frontend.routes /page/:name/block/:block-route-name: resolve the
+   display-route-name through the worker, keep the deep link in the hash,
+   and load the matching block zoom. *)
+let test_page_block_deep_link (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "Route body" ];
+  install_worker ~repo:h.repo h;
+  let saved = h.snapshot () and hash = Ui_services.nav_hash () in
+  let uuid = "00000000-0000-4000-8000-000000000301" in
+  let lookups = ref [] and history_payloads = ref [] in
+  let target =
+    W.Map
+      [ W.kw "block/uuid", W.Uuid uuid
+      ; W.kw "block/title", W.String "Header 2"
+      ; W.kw "block/order", W.String "a0" ]
+  in
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some { worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-block-by-page-name-and-block-route-name",
+      [ _; W.String page; W.String route_name ] ->
+        lookups := (page, route_name) :: !lookups;
+        Js.Promise.resolve (W.Map [ W.kw "block/uuid", W.Uuid uuid ])
+    | "thread-api/get-blocks", [ _; W.Array [ W.Map query ] ]
+      when W.get (W.Map query) "id" = Some (W.Uuid uuid) ->
+        Js.Promise.resolve
+          (W.List [ W.Map [ W.kw "block", target; W.kw "children", W.Array [] ] ])
+    | "thread-api/undo-redo-record-ui-state", [ _; W.String payload ] ->
+        history_payloads := !history_payloads @ [ payload ];
+        Js.Promise.resolve W.Nil
+    | _ -> worker.Worker_client.invoke_fn name args) };
+  Ui_services.nav_replace_hash "#/page/foo/block/header%202";
+  let* () = Router.navigate (Model.Page_block ("foo", "header 2")) in
+  check "page-block deep link resolves through the worker"
+    (!lookups = [ "foo", "header 2" ]);
+  check "page-block deep link loads the resolved block zoom"
+    ((Runtime.model ()).Model.route = Model.Block_zoom uuid
+     && (match (Runtime.model ()).Model.route_page with
+        | Some page -> page.Model.page_title = "Header 2"
+        | None -> false));
+  check "page-block deep link keeps its original hash"
+    (Router.parse_hash () = Model.Page_block ("foo", "header 2"));
+  let history_state =
+    Editor_actions.History_ui.snapshot (Model.Page_block ("foo", "header 2"))
+  in
+  check "page-block history state restores the deep link"
+    (Editor_actions.History_ui.href history_state
+     = Some "#/page/foo/block/header%202");
+  check "page-block current history keeps the deep link"
+    (Editor_actions.History_ui.href (Editor_actions.History_ui.current_snapshot ())
+     = Some "#/page/foo/block/header%202");
+  let module L = Layout_model in
+  let layout_state = Layout_state.get () in
+  let previous_layout = Runtime.signal_get layout_state.Layout_state.layout in
+  Runtime.signal_set layout_state.Layout_state.layout
+    (L.open_workspace previous_layout (L.Page "foo"));
+  check "page-block link from its parent is a new history visit"
+    (not (Layout_state.shows layout_state (Model.Page_block ("foo", "header 2"))));
+  Runtime.signal_set layout_state.Layout_state.layout previous_layout;
+  Ui_services.nav_replace_hash "#/page/next";
+  Router.resolve ();
+  let rec wait_navigation remaining =
+    if not (Router.navigation_pending ()) || remaining = 0 then Js.Promise.resolve ()
+    else
+      let* () = h.wait_ms 10 in
+      wait_navigation (remaining - 1)
+  in
+  let* () = wait_navigation 40 in
+  let* () = h.wait_ms 10 in
+  check "leaving a page-block zoom records the deep link"
+    (match !history_payloads with
+     | payload :: _ ->
+         let states = Transit.of_string payload in
+         Option.bind (W.get states "old-state") Editor_actions.History_ui.href
+         = Some "#/page/foo/block/header%202"
+     | [] -> false);
+  Ui_services.nav_replace_hash hash;
+  install_worker ~repo:h.repo h;
+  h.restore saved;
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -6960,6 +7048,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_recent_pages_storage_order h in
   let* () = test_ui_request_resolution h in
   let* () = test_route_document_title h in
+  let* () = test_page_block_deep_link h in
   let* () = test_favorite_toggle_uses_persisted_state h in
   let* () = test_asset_insert_placement h in
   let* () = test_breadcrumb_parent_loading h in

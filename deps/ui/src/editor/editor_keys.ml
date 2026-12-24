@@ -500,6 +500,9 @@ let nav r =
     | Model.Bug_report -> "#/bug-report"
     | Model.Bug_report_clipboard -> "#/bug-report-tool/clipboard-data-inspector"
     | Model.Page t -> "#/page/" ^ encode_uri_component t
+    | Model.Page_block (page, block_route_name) ->
+        "#/page/" ^ encode_uri_component page
+        ^ "/block/" ^ encode_uri_component block_route_name
     | Model.Block_zoom u -> "#/page/" ^ u
     | Model.File p -> "#/file/" ^ encode_uri_component p
     | Model.Plugin_page id -> "#/plugin/" ^ encode_uri_component id

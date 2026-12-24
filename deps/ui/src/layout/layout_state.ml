@@ -203,6 +203,7 @@ let payload_of_route (r : Model.route) =
       (match Ui_services.nav_hash_query_param "anchor" with
        | Some anchor -> Some (L.Anchored_page (name, anchor))
        | None -> Some (L.Page name))
+  | Model.Page_block (name, _) -> Some (L.Page name)
   | Model.Block_zoom name -> Some (L.Page name)
   | Model.Home | Model.Journals -> Some L.Home
   | Model.Plugin_page id -> Some (L.Plugin (id, None))
@@ -226,9 +227,14 @@ let current_payload st =
 (* When the tab already points at the requested destination the router
    is displaying an existing visit, e.g. after a tab switch or Back. *)
 let shows st route =
-  match payload_of_route route with
-  | Some payload -> current_payload st = Some payload
-  | None -> false
+  match route with
+  (* The parent's page payload does not represent a heading deep link:
+     the link resolves into a distinct block zoom. *)
+  | Model.Page_block _ -> false
+  | _ -> (
+      match payload_of_route route with
+      | Some payload -> current_payload st = Some payload
+      | None -> false)
 
 let sync_pane_from_route st route =
   st.last_synced_route <- Some route;

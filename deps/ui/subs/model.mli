@@ -1,6 +1,7 @@
 type route =
     Home
   | Page of string
+  | Page_block of string * string
   | Block_zoom of string
   | Journals
   | Library

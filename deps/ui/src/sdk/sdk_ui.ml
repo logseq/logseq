@@ -196,6 +196,15 @@ let get_current_route _a _b _c _d =
            ; ( "pathParams"
              , detail_obj [ ("name", Js.Json.string name) ] )
            ])
+  | Some (Model.Page_block (name, block_route_name)) ->
+      resolved
+        (detail_obj
+           [ ("to", Js.Json.string "page-block")
+           ; ( "pathParams"
+             , detail_obj
+                 [ ("name", Js.Json.string name)
+                 ; ("block-route-name", Js.Json.string block_route_name) ] )
+           ])
   | Some Model.Home ->
       resolved (detail_obj [ ("to", Js.Json.string "home") ])
   | Some Model.Journals ->

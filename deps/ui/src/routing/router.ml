@@ -35,7 +35,11 @@ let parse_path (p : string) : Model.route =
           let seg = String.sub p 0 i in
           let rest = String.sub p (i + 1) (String.length p - i - 1) in
           match seg with
-          | "page" -> Model.Page (decode rest)
+          | "page" -> (
+              match String.split_on_char '/' rest with
+              | [ name; "block"; block_route_name ] ->
+                  Model.Page_block (decode name, decode block_route_name)
+              | _ -> Model.Page (decode rest))
           | "file" -> Model.File (decode rest)
           | "plugin" -> Model.Plugin_page (decode rest)
           | "all-journals" | "journals" -> Model.Journals
@@ -365,7 +369,7 @@ let reload_current_view_owned origin =
         else Js.Promise.resolve Runtime.Reload_superseded
     | Model.All_pages | Model.All_graphs | Model.Import
     | Model.Bug_report | Model.Bug_report_clipboard
-    | Model.File _ | Model.Not_found _ | Model.Settings | Model.Plugins | Model.Login
+    | Model.File _ | Model.Not_found _ | Model.Page_block _ | Model.Settings | Model.Plugins | Model.Login
     | Model.Plugin_page _ ->
         Js.Promise.resolve (Runtime.Reload_unchanged origin)
 
@@ -750,7 +754,19 @@ let load_route route =
 (* A page hash can resolve to a zoomed block, and Home can resolve to a
    configured page. *)
 let resolved_hash = ref None
+
+(* Unlike resolved_hash, this survives while the next hash is being
+   resolved so leaving a remapped route can record the URL the user saw. *)
+let route_origin = ref None
 let initial_route_ready = ref (fun () -> ())
+
+let () =
+  Editor_actions.History_ui.route_for_snapshot := (fun () ->
+    let displayed = Runtime.route () in
+    match !route_origin with
+    | Some (source_repo, requested, resolved)
+      when source_repo = repo () && resolved = displayed -> requested
+    | _ -> displayed)
 
 let notify_initial_route_ready () =
   let ready = !initial_route_ready in
@@ -790,8 +806,11 @@ let navigate ?boot_config ?sidebar_page requested =
     let publish () =
       if current () then begin
         pending_navigation := None;
-        resolved_hash :=
-          (if route = requested then None else Some (source_repo, requested, route));
+        let origin =
+          if route = requested then None else Some (source_repo, requested, route)
+        in
+        resolved_hash := origin;
+        route_origin := origin;
         loading_route := None;
         loaded_route := None;
         arm_route route;
@@ -961,6 +980,18 @@ let navigate ?boot_config ?sidebar_page requested =
             | Some page_uuid when page_uuid <> uuid -> zoom uuid
             | _ -> load_page requested ref_v)
        | ref_v -> load_page requested ref_v)
+   | Model.Page_block (page_lookup, route_name) ->
+       let* resolved =
+         Runtime.invoke3 "thread-api/get-block-by-page-name-and-block-route-name"
+           (Wire.String source_repo)
+           (Wire.String page_lookup)
+           (Wire.String route_name)
+       in
+       if not (current ()) then Js.Promise.resolve ()
+       else (
+         match Wire.map_get_uuid resolved "block/uuid" with
+         | Some uuid -> zoom uuid
+         | None -> missing requested)
    | Model.Library -> load_page requested (Wire.String "Library")
    | Model.Block_zoom uuid -> zoom uuid
    | Model.Journals -> journals requested
