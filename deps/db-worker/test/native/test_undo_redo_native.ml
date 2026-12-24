@@ -3484,6 +3484,221 @@ let test_redo_created_class_restores_property_created_in_same_batch () =
         | None -> Alcotest.fail "created class missing after redo"
       done)
 
+(* master: journal-format-changes-are-not-undoable-test *)
+let test_journal_format_changes_are_not_undoable () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let create_options =
+        { Db_test_util.default_options with
+          pages_and_blocks =
+            [ Db_test_util.
+                { page = { Db_test_util.default_page with pg_journal = Some 20240102 }
+                ; blocks = [] } ] }
+      in
+      let init_tx, block_props_tx = Db_test_util.build_blocks_tx create_options in
+      Db_test_util.transact_maps conn init_tx;
+      if block_props_tx <> [] then Db_test_util.transact_maps conn block_props_tx;
+      let _, _, child_uuid = seed_page_parent_child () in
+      Undo_redo.clear_history test_repo;
+      save_block_title conn child_uuid "before format change";
+      let journal_class_uuid =
+        match entity_of_ident (db_of conn) "logseq.class/Journal" with
+        | Some e -> ent_uuid_of e
+        | None -> Alcotest.fail "missing Journal class"
+      in
+      List.iter
+        (fun formatter ->
+          rr_apply conn
+            (Printf.sprintf
+               "[[:set-block-property [%s :logseq.property.journal/title-format \"%s\"]]]"
+               (uuid_lit journal_class_uuid) formatter))
+        [ "yyyy-MM-dd"; "yyyy/MM/dd" ];
+      let undo_count =
+        match Undo_redo.get_debug_state test_repo with
+        | Wire.Map fields -> (
+            match wire_get "undo-ops" fields with
+            | Some (Wire.List xs) -> List.length xs
+            | _ -> -1)
+        | _ -> -1
+      in
+      check "only the content edit is undoable" (undo_count = 1);
+      rr_check_map "undo content edit" (Undo_redo.undo test_repo);
+      check "content edit reverted"
+        (rr_title conn child_uuid = Some "child");
+      check "there is no journal-format undo entry"
+        (Undo_redo.undo test_repo = Undo_redo.empty_stack_result ~undo:true);
+      let journal_class =
+        Option.get (entity_of_ident (db_of conn) "logseq.class/Journal")
+      in
+      check "journal format remains changed"
+        (Ldb.string_value journal_class "logseq.property.journal/title-format"
+         = Some "yyyy/MM/dd");
+      match Ldb.get_journal_page_by_day (db_of conn) 20240102 with
+      | Some journal ->
+          check "journal title follows the live format"
+            (Ldb.string_value journal "block/title" = Some "2024/01/02");
+          check "journal name follows the live format"
+            (Ldb.string_value journal "block/name" = Some "2024/01/02")
+      | None -> Alcotest.fail "journal missing")
+
+(* master: redo-create-namespaced-page-restores-uuid-test *)
+let test_redo_create_namespaced_page_restores_uuid () =
+  List.iter
+    (fun classp ->
+      with_worker_conns (fun () ->
+          let conn = conn () in
+          let prefix = if classp then "class-root" else "page-root" in
+          let branch_title = "branch-" ^ prefix in
+          let leaf_title = "leaf-" ^ prefix in
+          let title = prefix ^ "/" ^ branch_title ^ "/" ^ leaf_title in
+          rr_apply conn
+            (Printf.sprintf
+               "[[:create-page [%s {:redirect? false :split-namespace? true :class? %s :tags ()}]]]"
+               (qstr title) (if classp then "true" else "false"));
+          let page title =
+            match Db_test_util.find_page_by_title (db_of conn) title with
+            | Some e -> e
+            | None -> Alcotest.failf "missing page %s" title
+          in
+          let parent = page prefix and branch = page branch_title and leaf = page leaf_title in
+          let uuids = List.map ent_uuid_of [ parent; branch; leaf ] in
+          let idents = List.map ent_ident [ parent; branch; leaf ] in
+          for _ = 1 to 2 do
+            rr_check_map "undo namespaced create" (Undo_redo.undo test_repo);
+            rr_check_map "redo namespaced create" (Undo_redo.redo test_repo);
+            let restored =
+              List.map
+                (fun uuid ->
+                  match ent_at_uuid (db_of conn) uuid with
+                  | Some e -> e
+                  | None -> Alcotest.fail "namespaced page missing after redo")
+                uuids
+            in
+            check "namespace uuids stable"
+              (List.map ent_uuid_of restored = uuids);
+            check "namespace idents stable"
+              (List.map ent_ident restored = idents);
+            check "namespace pages live"
+              (List.for_all (fun e -> not (Ldb.recycled e)) restored);
+            let parent', branch', leaf' =
+              match restored with
+              | [ p; b; l ] -> p, b, l
+              | _ -> assert false
+            in
+            let child_parent_ids child =
+              if classp then Ldb.ref_ids child "logseq.property.class/extends"
+              else Ldb.ref_ids child "block/parent"
+            in
+            check "branch keeps parent relation"
+              (List.mem parent'.id (child_parent_ids branch'));
+            check "leaf keeps branch relation"
+              (List.mem branch'.id (child_parent_ids leaf'))
+          done))
+    [ false; true ]
+
+(* master: undo-create-page-with-new-tag-removes-tag-test *)
+let test_undo_create_page_with_new_tag_removes_tag () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let tag_uuid = Uuid_gen.uuid () in
+      rr_apply conn
+        (Printf.sprintf
+           "[[:create-page [\"alpha\" {:redirect? false :split-namespace? true :tags [{:block/title \"Movie\" :block/name \"movie\" :block/uuid %s}]}]]]"
+           (uuid_lit tag_uuid));
+      let page =
+        match Db_test_util.find_page_by_title (db_of conn) "alpha" with
+        | Some e -> e
+        | None -> Alcotest.fail "alpha page missing"
+      in
+      let tag =
+        match ent_at_uuid (db_of conn) tag_uuid with
+        | Some e -> e
+        | None -> Alcotest.fail "new tag missing"
+      in
+      let tag_ident = ent_ident tag in
+      rr_check_map "undo page create with new tag" (Undo_redo.undo test_repo);
+      check "page recycled after undo" (rr_recycled_page conn "alpha");
+      check "new tag removed after undo"
+        (ent_at_uuid (db_of conn) tag_uuid = None);
+      rr_check_map "redo page create with new tag" (Undo_redo.redo test_repo);
+      let restored =
+        match ent_at_uuid (db_of conn) (ent_uuid_of page) with
+        | Some e -> e
+        | None -> Alcotest.fail "alpha missing after redo"
+      in
+      let restored_tag =
+        match ent_at_uuid (db_of conn) tag_uuid with
+        | Some e -> e
+        | None -> Alcotest.fail "tag missing after redo"
+      in
+      check "page restored" (not (Ldb.recycled restored));
+      check "tag ident restored" (ent_ident restored_tag = tag_ident);
+      check "page tag link restored"
+        (List.mem tag_uuid
+           (List.filter_map
+              (fun e -> match Ldb.value e "block/uuid" with Some (Uuid u) -> Some u | _ -> None)
+              (Ldb.ref_ents restored "block/tags"))))
+
+(* master: redo-create-slash-title-page-restores-uuid-test *)
+let test_redo_create_slash_title_page_restores_uuid () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      rr_apply conn
+        "[[:create-page [\"2026/09/26\" {:redirect? false :split-namespace? false :tags ()}]]]";
+      let created =
+        match Db_test_util.find_page_by_title (db_of conn) "2026/09/26" with
+        | Some e -> e
+        | None -> Alcotest.fail "slash-title page missing"
+      in
+      let page_uuid = ent_uuid_of created in
+      rr_check_map "undo slash-title page create" (Undo_redo.undo test_repo);
+      check "slash-title page recycled" (rr_recycled_page conn "2026/09/26");
+      rr_check_map "redo slash-title page create" (Undo_redo.redo test_repo);
+      match Db_test_util.find_page_by_title (db_of conn) "2026/09/26" with
+      | Some restored ->
+          check "slash-title uuid restored" (ent_uuid_of restored = page_uuid);
+          check "slash-title page restored" (not (Ldb.recycled restored))
+      | None -> Alcotest.fail "slash-title page missing after redo")
+
+(* master: undo-create-pages-sharing-namespace-restores-parent-test *)
+let test_undo_create_pages_sharing_namespace_restores_parent () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      rr_apply conn
+        "[[:create-page [\"a/b\" {:redirect? false :split-namespace? true :tags ()}]] \
+          [:create-page [\"a/c\" {:redirect? false :split-namespace? true :tags ()}]]]";
+      let page title =
+        match Db_test_util.find_page_by_title (db_of conn) title with
+        | Some e -> e
+        | None -> Alcotest.failf "missing page %s" title
+      in
+      let a = page "a" in
+      let a_parent_id =
+        match Ldb.ref_ent a "block/parent" with
+        | Some p -> p.id
+        | None -> Alcotest.fail "namespace root parent missing"
+      in
+      rr_check_map "undo shared namespace creates" (Undo_redo.undo test_repo);
+      check "namespace root recycled" (rr_recycled_page conn "a");
+      check "first leaf recycled" (rr_recycled_page conn "b");
+      check "second leaf recycled" (rr_recycled_page conn "c");
+      rr_check_map "redo shared namespace creates" (Undo_redo.redo test_repo);
+      let a = page "a" and b = page "b" and c = page "c" in
+      check "shared namespace pages restored"
+        (List.for_all (fun e -> not (Ldb.recycled e)) [ a; b; c ]);
+      check "namespace root parent identity restored"
+        (match Ldb.ref_ent a "block/parent" with
+         | Some p -> p.id = a_parent_id
+         | None -> false);
+      check "first leaf keeps shared parent"
+        (match Ldb.ref_ent b "block/parent" with
+         | Some p -> p.id = a.id
+         | None -> false);
+      check "second leaf keeps shared parent"
+        (match Ldb.ref_ent c "block/parent" with
+         | Some p -> p.id = a.id
+         | None -> false))
+
 (* Master uses fixed October 2026 dates. Those dates are now in the past,
    and the plus repeater intentionally catches overdue occurrences up, so
    the OCaml adaptation keeps the same one-day spacing relative to today. *)
@@ -3970,6 +4185,16 @@ let cases =
       test_undo_create_property_with_existing_name_removes_new_property
   ; Alcotest.test_case "redo-created-class-restores-property-created-in-same-batch-test" `Quick
       test_redo_created_class_restores_property_created_in_same_batch
+  ; Alcotest.test_case "journal-format-changes-are-not-undoable-test" `Quick
+      test_journal_format_changes_are_not_undoable
+  ; Alcotest.test_case "redo-create-namespaced-page-restores-uuid-test" `Quick
+      test_redo_create_namespaced_page_restores_uuid
+  ; Alcotest.test_case "undo-create-page-with-new-tag-removes-tag-test" `Quick
+      test_undo_create_page_with_new_tag_removes_tag
+  ; Alcotest.test_case "redo-create-slash-title-page-restores-uuid-test" `Quick
+      test_redo_create_slash_title_page_restores_uuid
+  ; Alcotest.test_case "undo-create-pages-sharing-namespace-restores-parent-test" `Quick
+      test_undo_create_pages_sharing_namespace_restores_parent
   ; Alcotest.test_case "redo-repeating-deadline-does-not-advance-extra-interval-test" `Quick
       test_redo_repeating_deadline_does_not_advance_extra_interval
   ; Alcotest.test_case "redo-ops-replay-reruns-repeating-task-commands-test" `Quick

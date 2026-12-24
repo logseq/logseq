@@ -3,12 +3,9 @@
    Source: src/test/frontend/worker/pipeline_test.cljs
    cljs deftest names are kept as OCaml test names.
 
-   Skipped cljs cases: built-journals-use-current-title-format-test and
-   custom-title-format-date-reference-preserves-journal-test are not yet
-   ported; the latter is partially covered by
-   save-date-alias-preserves-existing-journal (same ref-resolution
-   behavior, but without a custom journal title format). Every other
-   pipeline_test.cljs deftest is ported below, including
+   Every pipeline_test.cljs deftest is ported below, including
+   built-journals-use-current-title-format-test,
+   custom-title-format-date-reference-preserves-journal-test,
    apply-template-weekly-journal-refs-test,
    repeating-task-completion-rebuilds-journal-refs-test,
    repeating-task-keeps-content-journal-refs-test,
@@ -49,15 +46,6 @@
      save-block-resolves-page-refs-in-worker-test applies
      Db_content.id_ref_to_title_ref explicitly for the [[foo]] assert.
 
-   Currently failing on lib-side gaps (tests kept running, upstream-parity
-   asserts unchanged):
-   - batch-import-edn-datom-format-with-shifted-builtin-eids-test: the
-     imported graph fails OCaml Db_validate validation ("5 validation
-     error(s)") where cljs reports none — same initial_tx_data self-
-     validation gap documented in db_test_util.ml.
-   - move-page-under-page-registers-namespace-in-library-test: relies on
-     43a540f350 (register topmost parentless root page under Library on
-     move) which is not yet ported to lib/.
 
    *)
 
@@ -1364,6 +1352,99 @@ let test_save_date_alias_preserves_existing_journal () =
   check "date alias preserves journal name"
     (Ldb.string_value journal_after "block/name"
      = Ldb.string_value journal "block/name")
+
+(* ---------- custom-title-format-date-reference-preserves-journal-test ------
+   The format datom is transacted before the pipeline is registered, so the
+   existing journal intentionally keeps its default-format stored title/name.
+   Both reference shapes must resolve by journal day without rewriting those
+   protected stored attributes. *)
+let test_custom_title_format_date_reference_preserves_journal_test () =
+  let journal_day = 20240212 in
+  let title_format = "E, dd.MM.yyyy" in
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_journal = Some journal_day }
+            ; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "page1" }
+            ; blocks = [ { default_block with b_title = Some "target" } ] } ]
+      ()
+  in
+  let journal =
+    Option.get (Db_test_util.find_journal_by_journal_day (db_of conn) journal_day)
+  in
+  let target =
+    Option.get (Db_test_util.find_block_by_content (db_of conn) "target")
+  in
+  let stored_name = Ldb.string_value journal "block/name" in
+  let stored_title = Ldb.string_value journal "block/title" in
+  let custom_title = Ldb.journal_title_of_day journal_day title_format in
+  ignore
+    (Datascript.transact_conn conn
+       [ Add (Ident "logseq.class/Journal",
+              "logseq.property.journal/title-format", String title_format) ]);
+  let page_name_reference =
+    match
+      Gp_block.page_name_to_map custom_title (db_of conn) true
+        (Some title_format) ()
+    with
+    | Some bm -> bm_as_value bm
+    | None -> failwith "custom journal page-name->map returned nil"
+  in
+  let loose_uuid = Common_uuid.new_block_id () in
+  let loose_reference =
+    bm_as_value
+      [ "block/uuid", Uuid loose_uuid
+      ; "block/title", String custom_title
+      ; "block/name", String (Ldb.page_name_sanity_lc custom_title)
+      ; "block/tags", List [ Keyword "logseq.class/Page" ] ]
+  in
+  with_transact_pipeline (fun () ->
+      List.iteri
+        (fun i reference ->
+          let reference_uuid =
+            match Outliner_core.uuid_of_value reference with
+            | Some uuid -> uuid
+            | None -> failwith "journal reference has no uuid"
+          in
+          (* cljs outliner-op/apply-ops! [[:save-block [... nil]]] — the
+             canonical save op, including its shared parse preparation. *)
+          ignore
+            (Outliner_op.apply_ops_batch conn
+               [ Wire.Array
+                   [ Wire.Keyword "save-block"
+                   ; Wire.Array
+                       [ Wire.kw_map
+                           [ "db/id", Wire.Int target.id
+                           ; "block/uuid", Wire.Uuid (uuid_of target)
+                           ; "block/title",
+                             Wire.String (Page_ref.to_page_ref reference_uuid)
+                           ; "block/refs",
+                             Wire.Array [ Ds_wire.transit_of_value reference ] ]
+                       ; Wire.Map [] ] ] ]
+               (Wire.Map []));
+          let label = Printf.sprintf "custom-date-ref-%d" (i + 1) in
+          let journal_after =
+            Option.get
+              (Db_test_util.find_journal_by_journal_day (db_of conn) journal_day)
+          in
+          let saved =
+            Option.get (entity (db_of conn) (Entity_id target.id))
+          in
+          check (label ^ " preserves journal stored name")
+            (Ldb.string_value journal_after "block/name" = stored_name);
+          check (label ^ " preserves journal stored title")
+            (Ldb.string_value journal_after "block/title" = stored_title);
+          Alcotest.(check (option string)) (label ^ " canonical raw title")
+            (Some (Page_ref.to_page_ref (uuid_of journal)))
+            (raw_block_title (db_of conn) (Some saved));
+          check (label ^ " resolves to existing journal")
+            (match Ldb.ref_ents saved "block/refs" with
+             | first :: _ -> first.id = journal.id
+             | [] -> false))
+        [ page_name_reference; loose_reference ])
 
 let test_create_journal_page_name_uses_current_formatter () =
   let conn = Db_test_util.create_pipeline_conn () in
@@ -3178,6 +3259,105 @@ let journal_day_of (e : entity) =
   | Some (Int64 d) -> Some (Int64.to_int d)
   | _ -> None
 
+(* ---------- built-journals-use-current-title-format-test --------------
+   cljs sqlite-build/create-blocks is sequenced explicitly here so the
+   journal title-format datom lands first, as in master. build/journal
+   expansion itself uses the default formatter. Master appends the import
+   repair in sqlite-build/build-blocks-tx's db-aware arity; LUI centralizes
+   created-journal rewrites in worker_pipeline instead, so this test asserts
+   the same observable stored titles/names rather than the repair's location.
+   The rewrite must apply even when the formatted title/name is already
+   occupied. *)
+let test_built_journals_use_current_title_format_test () =
+  let conn = Db_test_util.create_pipeline_conn () in
+  ignore (transact conn [ journal_class_format_tx "yyyy/MM/dd" ]);
+  let create_options =
+    { Db_test_util.default_options with
+      pages_and_blocks =
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "2024/01/03" }
+            ; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_journal = Some 20240201 }
+            ; blocks = [] } ] }
+  in
+  let init_tx, block_props_tx = Db_test_util.build_blocks_tx create_options in
+  Db_test_util.transact_maps conn init_tx;
+  if block_props_tx <> [] then Db_test_util.transact_maps conn block_props_tx;
+  let existing_20240201 =
+    Option.get (Ldb.get_journal_page_by_day (db_of conn) 20240201)
+  in
+  let collision_page =
+    Option.get (Ldb.get_page (db_of conn) (String "2024/01/03"))
+  in
+  (* Master rewrites this pre-existing journal before registering the
+     pipeline, so it occupies the formatted title of journal day
+     20240104 without itself being eligible for the import-time rewrite. *)
+  ignore
+    (Datascript.transact_conn conn
+       [ Add (Entity_id existing_20240201.id, "block/title", String "2024/01/04")
+       ; Add (Entity_id existing_20240201.id, "block/name", String "2024/01/04") ]);
+  let export_map =
+    let built_journal day =
+      Datascript.Map
+        [ ( Datascript.Keyword "page"
+          , Datascript.Map
+              [ Datascript.Keyword "build/journal"
+              , Int64 (Int64.of_int day) ] ) ]
+    in
+    Datascript.Map
+      [ ( Datascript.Keyword "pages-and-blocks"
+        , Vector
+            [ built_journal 20240102
+            ; built_journal 20240103
+            ; built_journal 20240104 ] ) ]
+  in
+  with_transact_pipeline (fun () ->
+      match Sqlite_export.build_import export_map (db_of conn) None with
+      | Error e -> check ("built-journal import builds: " ^ e) false
+      | Ok txs ->
+          ignore
+            (transact
+               ~tx_meta:[ "logseq.db.sqlite.export/imported-data?", Bool true ]
+               conn
+               (Sqlite_build.tx_ops_of_values (db_of conn)
+                  (Sqlite_export.import_tx_data txs)));
+          let journal day =
+            Option.get (Ldb.get_journal_page_by_day (db_of conn) day)
+          in
+          let journal_20240102 = journal 20240102 in
+          let collision = journal 20240103 in
+          let journal_20240104 = journal 20240104 in
+          let existing_now =
+            Option.get
+              (entity (db_of conn) (Entity_id existing_20240201.id))
+          in
+          check "built-journal Jan 2 title uses current format"
+            (stored_title (db_of conn) journal_20240102 = Some "2024/01/02");
+          check "built-journal Jan 2 name uses current format"
+            (stored_name journal_20240102 = Some "2024/01/02");
+          check "built-journal Jan 2 keeps deterministic build uuid"
+            (uuid_of journal_20240102
+             = "00000001-2024-0102-0000-000000000000");
+          check "built-journal collision title still uses current format"
+            (stored_title (db_of conn) collision = Some "2024/01/03");
+          check "built-journal collision name still uses current format"
+            (stored_name collision = Some "2024/01/03");
+          check "built-journal Jan 4 title uses current format"
+            (stored_title (db_of conn) journal_20240104 = Some "2024/01/04");
+          check "built-journal Jan 4 name uses current format"
+            (stored_name journal_20240104 = Some "2024/01/04");
+          check "pre-existing journal title is not rewritten by import"
+            (stored_title (db_of conn) existing_now = Some "2024/01/04");
+          check "formatted-name lookup is not the colliding journal"
+            (match Ldb.get_page (db_of conn) (String "2024/01/03") with
+             | Some page -> page.id <> collision.id
+             | None -> false);
+          check "formatted-name lookup keeps the ordinary page authoritative"
+            (match Ldb.get_page (db_of conn) (String "2024/01/03") with
+             | Some page -> page.id = collision_page.id
+             | None -> false))
+
 (* ---------- insert-remaps-entity-refs-within-copied-blocks-test --------
    cljs passes entities as the copied block maps; Block_map.of_entity is
    the same data. The copy tx is applied non-committing (d/db-with) like
@@ -4113,6 +4293,126 @@ let test_cli_canonical_links_survive_ref_rebuilding () =
         (List.sort compare [ topic; entid_of_ident "block/tags" ])
         (refs_sorted (db_of conn) block_id))
 
+(* ---------- cli-input-matches-desktop-db-editor -----------------------
+   Master compares each input result with db-editor-handler/wrap-parse-block.
+   LUI's input path itself uses the same shared parser as parse-block, so the
+   oracle is redundant here; assert the observable canonical raw title,
+   heading/display-type/code-lang and ref behavior directly. *)
+let test_cli_input_matches_desktop_db_editor () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Home" }; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "Alpha" }; blocks = [] } ]
+      ()
+  in
+  let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
+  let alpha = Option.get (Ldb.get_page (db_of conn) (String "Alpha")) in
+  let alpha_link = Page_ref.to_page_ref (uuid_of alpha) in
+  with_transact_pipeline (fun () ->
+      List.iter
+        (fun (title, expected_raw, heading, display_type, code_lang, alpha_ref) ->
+          let id = Common_uuid.new_block_id () in
+          cli_apply conn
+            [ cli_insert_input_op [ cli_block_wire id title [] ] (uuid_of home) ];
+          let block =
+            Option.get
+              (entity (db_of conn) (Lookup_ref ("block/uuid", Uuid id)))
+          in
+          Alcotest.(check (option string)) (title ^ " canonical raw title")
+            (Some expected_raw) (raw_block_title (db_of conn) (Some block));
+          check (title ^ " heading")
+            (Ldb.value block "logseq.property/heading" = heading);
+          check (title ^ " display-type")
+            (Ldb.value block "logseq.property.node/display-type" = display_type);
+          check (title ^ " code-lang")
+            (Ldb.value block "logseq.property.code/lang" = code_lang);
+          check (title ^ " alpha ref")
+            (List.mem alpha.id (refs_sorted (db_of conn) id) = alpha_ref))
+        [ ( "Created [[Alpha]]"
+          , "Created " ^ alpha_link
+          , None, None, None, true )
+        ; ( "## Heading [[Alpha]]"
+          , "Heading " ^ alpha_link
+          , Some (Int64 2L), None, None, true )
+        ; ( "```clojure\n[[Alpha]]\n```"
+          , "[[Alpha]]"
+          , None, Some (Keyword "code"), Some (String "clojure"), false )
+        ; ( "$$E=mc^2$$"
+          , "E=mc^2"
+          , None, Some (Keyword "math"), None, false ) ];
+      (* Inline hashtags resolve to a class and canonicalize to #[[uuid]]. *)
+      let tag_block_id = Common_uuid.new_block_id () in
+      cli_apply conn
+        [ cli_insert_input_op
+            [ cli_block_wire tag_block_id "note #InlineTag" [] ]
+            (uuid_of home) ];
+      let tagged =
+        Option.get
+          (entity (db_of conn) (Lookup_ref ("block/uuid", Uuid tag_block_id)))
+      in
+      (match Ldb.ref_ents tagged "block/tags" with
+       | tag :: _ ->
+           check "inline tag title"
+             (Ldb.string_value tag "block/title" = Some "InlineTag");
+           Alcotest.(check (option string)) "inline tag canonical raw title"
+             (Some ("note #" ^ Page_ref.to_page_ref (uuid_of tag)))
+             (raw_block_title (db_of conn) (Some tagged));
+           check "inline tag is a content ref"
+             (List.mem tag.id (refs_sorted (db_of conn) tag_block_id))
+       | [] -> check "inline tag created" false);
+      (* Saves use the same parser and namespace refs resolve to their leaf
+         page without materializing a uuid-titled page. *)
+      let edit_id = Common_uuid.new_block_id () in
+      cli_apply conn
+        [ cli_insert_input_op [ cli_block_wire edit_id "old" [] ] (uuid_of home) ];
+      cli_apply conn [ cli_save_input_op edit_id "## Updated [[Alpha]]" [] ];
+      Alcotest.(check (option string)) "save canonical heading raw title"
+        (Some ("Updated " ^ alpha_link))
+        (raw_title_of_uuid (db_of conn) edit_id);
+      let edited =
+        Option.get
+          (entity (db_of conn) (Lookup_ref ("block/uuid", Uuid edit_id)))
+      in
+      check "save heading level"
+        (Ldb.value edited "logseq.property/heading" = Some (Int64 2L));
+      check "save alpha ref"
+        (List.mem alpha.id (refs_sorted (db_of conn) edit_id));
+      cli_apply conn [ cli_save_input_op edit_id "[[Namespace/Child]]" [] ];
+      let child =
+        match Ldb.get_page (db_of conn) (String "Namespace/Child") with
+        | Some child -> child
+        | None -> failwith "Namespace/Child was not created"
+      in
+      Alcotest.(check (option string)) "namespace save canonical raw title"
+        (Some (Page_ref.to_page_ref (uuid_of child)))
+        (raw_title_of_uuid (db_of conn) edit_id);
+      check "namespace save refs the leaf page"
+        (List.mem child.id (refs_sorted (db_of conn) edit_id));
+      (* An existing code display type is inherited by partial input saves,
+         so the shell-looking title remains literal and refs stay disabled. *)
+      let code_id = Common_uuid.new_block_id () in
+      cli_apply conn
+        [ cli_insert_input_op [ cli_block_wire code_id "```\nplain\n```" [] ]
+            (uuid_of home) ];
+      cli_apply conn [ cli_save_input_op code_id "# shell [[Alpha]]" [] ];
+      let code_block =
+        Option.get
+          (entity (db_of conn) (Lookup_ref ("block/uuid", Uuid code_id)))
+      in
+      Alcotest.(check (option string)) "code display save remains literal"
+        (Some "# shell [[Alpha]]")
+        (raw_block_title (db_of conn) (Some code_block));
+      check "code display type survives input save"
+        (Ldb.value code_block "logseq.property.node/display-type"
+         = Some (Keyword "code"));
+      check "code display save parses no heading"
+        (Ldb.value code_block "logseq.property/heading" = None);
+      check "code display save has no alpha content ref"
+        (not (List.mem alpha.id (refs_sorted (db_of conn) code_id))))
+
 (* ---------- cli-dry-run-uses-live-parser-without-committing ----------
    cljs input.cljs apply-ops! maps {:preview? true} onto a
    [:logseq.outliner/preview-ops [ops]] request; the OCaml caller
@@ -4975,6 +5275,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "journal-name-title-updates-throw-in-transact-pipeline-test" `Quick test_journal_name_title_updates_throw_in_transact_pipeline_test;
     Alcotest.test_case "legacy-journal-reference-does-not-update-protected-attributes-test" `Quick test_legacy_journal_reference_does_not_update_protected_attributes_test;
     Alcotest.test_case "save-date-alias-preserves-existing-journal" `Quick test_save_date_alias_preserves_existing_journal;
+    Alcotest.test_case "custom-title-format-date-reference-preserves-journal-test" `Quick test_custom_title_format_date_reference_preserves_journal_test;
     Alcotest.test_case "create-journal-page-name-uses-current-formatter" `Quick test_create_journal_page_name_uses_current_formatter;
     Alcotest.test_case "apply-template-today-dynamic-variable-persists-journal-ref-test" `Quick test_apply_template_today_dynamic_variable_persists_journal_ref_test;
     Alcotest.test_case "apply-template-tomorrow-dynamic-variable-creates-missing-journal-ref-test" `Quick test_apply_template_tomorrow_dynamic_variable_creates_missing_journal_ref_test;
@@ -5002,6 +5303,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "clearing-past-deadline-removes-journal-linked-ref-test" `Quick test_clearing_past_deadline_removes_journal_linked_ref;
     Alcotest.test_case "clearing-past-deadline-drops-journal-ref-from-rebuild" `Quick test_clearing_past_deadline_drops_journal_ref_from_rebuild;
     Alcotest.test_case "insert-remaps-entity-refs-within-copied-blocks-test" `Quick test_insert_remaps_entity_refs_within_copied_blocks_test;
+    Alcotest.test_case "built-journals-use-current-title-format-test" `Quick test_built_journals_use_current_title_format_test;
     Alcotest.test_case "journal-title-format-name-swap-test" `Quick test_journal_title_format_name_swap_test;
     Alcotest.test_case "journal-title-format-change-updates-stored-titles-and-names-test" `Quick test_journal_title_format_change_updates_stored_titles_and_names_test;
     Alcotest.test_case "get-page-resolves-current-journal-format-test" `Quick test_get_page_resolves_current_journal_format_test;
@@ -5017,6 +5319,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "cli-batch-creates-task-and-tag-refs" `Quick test_cli_batch_creates_task_and_tag_refs;
     Alcotest.test_case "cli-batch-rebuilds-multiple-node-properties-and-retracts-old-refs" `Quick test_cli_batch_rebuilds_multiple_node_properties_and_retracts_old_refs;
     Alcotest.test_case "cli-canonical-links-survive-ref-rebuilding" `Quick test_cli_canonical_links_survive_ref_rebuilding;
+    Alcotest.test_case "cli-input-matches-desktop-db-editor" `Quick test_cli_input_matches_desktop_db_editor;
     Alcotest.test_case "cli-dry-run-uses-live-parser-without-committing" `Quick test_cli_dry_run_uses_live_parser_without_committing;
     Alcotest.test_case "cli-preview-rejects-recycled-named-property-values" `Quick test_cli_preview_rejects_recycled_named_property_values;
     Alcotest.test_case "apply-template-weekly-journal-refs-test" `Quick test_apply_template_weekly_journal_refs_test;
