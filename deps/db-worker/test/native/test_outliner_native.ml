@@ -3293,11 +3293,35 @@ let test_save_block_collapses_stale_cached_ref_maps () =
       ; Datascript.String "block/title", String "Cached Ref"
       ; Datascript.String "block/name", String "cached ref" ]
   in
-  save_block_bang conn
+  let input =
     [ "block/uuid", Uuid (uuid_of anchor)
     ; "block/title", String ("[[" ^ target_uuid ^ "]]")
     ; "block/refs", Datascript.List [ cached_ref ] ]
-    ();
+  in
+  let planned = Option.get (Outliner_core.save_block (db_of conn) input Outliner_core.default_save_opts) in
+  let ref_entities =
+    List.concat_map
+      (function
+        | Entity tx_entity ->
+            List.concat_map
+              (fun (a, v) ->
+                 match a, v with
+                 | "block/refs", Many_entities refs -> refs
+                 | "block/refs", One_entity ref_ -> [ ref_ ]
+                 | _ -> [])
+              tx_entity.attrs
+        | _ -> [])
+      planned.tx_data
+  in
+  check "save-block re-resolves a rebound cached reference by uuid"
+    (List.exists
+       (fun r -> r.db_id = Some (Lookup_ref ("block/uuid", Uuid target_uuid)))
+       ref_entities
+     && not
+          (List.exists
+             (fun r -> r.db_id = Some (Entity_id old_target.id))
+             ref_entities));
+  save_block_bang conn input ();
   let saved = entity_by_uuid_exn conn (uuid_of anchor) in
   check "save-block keeps the rebound reference without an upsert conflict"
     (List.map uuid_of (Ldb.ref_ents saved "block/refs") = [ target_uuid ])

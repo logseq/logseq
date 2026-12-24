@@ -1230,15 +1230,23 @@ let remove_disallowed_inline_classes (db : db) (block : Block_map.t) : Block_map
 
 (* DataScript transacts nested maps. A resolved ref can carry a display
    title or stale attributes that must never be written back to its
-   target. Positive ids are enough to reference those entities; lookup
-   refs and not-yet-allocated refs stay unchanged. *)
+   target. Cached positive ids are enough for entities without a uuid;
+   when a cached map carries both, the stable uuid wins because sync can
+   rebind that uuid to a new entity id. Lookup refs and not-yet-allocated
+   refs stay unchanged. *)
 let block_with_ref_ids (block : Block_map.t) : Block_map.t =
   let collapse_ref (v : value) : value =
     match v with
     | Map _ -> (
-        match Block_map.entity_ref_of_value v with
-        | Some (Entity_id id) when id > 0 -> Ref id
-        | _ -> v)
+        match map_key_of v "db/id" with
+        | Some _ -> (
+            match uuid_of_value v with
+            | Some u -> Ref_to (Lookup_ref ("block/uuid", Uuid u))
+            | None -> (
+                match Block_map.entity_ref_of_value v with
+                | Some (Entity_id id) when id > 0 -> Ref id
+                | _ -> v))
+        | None -> v)
     | Ref_to (Entity_id id) when id > 0 -> Ref id
     | Int64 id -> (
         match Datascript.Util.int64_to_int id with
