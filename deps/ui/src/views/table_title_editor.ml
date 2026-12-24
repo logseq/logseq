@@ -53,7 +53,7 @@ let rec close session =
           A.exit_edit ~select:false
       | _ -> retire session
 
-let () = S.on_edit_exit (fun uuid ->
+let () = S.on_edit_exit (fun ~scope:_ uuid ->
   match !active with
   | Some session when session.uuid = uuid && (S.read ()).S.selection_scope = scope -> retire session
   | _ -> ())

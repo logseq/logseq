@@ -131,6 +131,12 @@ per change:
    open cmdk with `Control+k` (Meta+k is intercepted by real Chrome),
    wait for `.cp__cmdk input`.
 
+After editing db-worker OCaml code, `npm run ui:build` alone is not enough
+for real-browser validation: it can leave the browser executing a stale
+`/js/chunks/w-*.js` worker bundle. Run `pnpm --dir deps/db-worker build`
+again, reload the app, and verify the loaded worker chunk URL/hash changed
+before treating a failure as a product defect.
+
 DOM-shape traps seen in cmdk: `keyed`/`reactive` children inside a
 `text` element mount as `.lui-stack` divs — block-level inside a `<span>`,
 so title/info runs must live directly inside a `row` (flex items), never

@@ -977,11 +977,7 @@ let content_without_tags_ignore_case (content : string) (tags : string list) :
     string =
   let sorted = List.sort (fun a b -> compare b a) tags in
   List.fold_left
-    (fun content tag ->
-      let c = Common_util.replace_ignore_case content ("#" ^ tag) "" in
-      Common_util.replace_ignore_case c
-        ("#" ^ Page_ref.left_brackets ^ tag ^ Page_ref.right_brackets)
-        "")
+    (fun content tag -> Db_content.replace_inline_tag content tag "")
     content sorted
   |> Unicode.trim
 
@@ -1002,15 +998,26 @@ let replace_namespaced_tags_with_id_refs (content : string) (tags : value list)
       | Some name when Ns_util.namespace_page (Some name) ->
         let uuid = Option.value ~default:"" (get_uuid tm "block/uuid") in
         let id_ref = Page_ref.to_page_ref uuid in
-        let c =
-          Common_util.replace_ignore_case content ("#" ^ name) ("#" ^ id_ref)
-        in
-        Common_util.replace_ignore_case c
-          ("#" ^ Page_ref.to_page_ref name)
-          ("#" ^ id_ref)
+        Db_content.replace_inline_tag content name ("#" ^ id_ref)
       | _ -> content)
     content sorted
   |> Unicode.trim
+
+let imported_original_tags tags =
+  List.filter
+    (fun t ->
+      let tm = bm_of_value (Some t) in
+      not (getv tm "block.temp/new-class" <> None || logseq_class_ident t))
+    tags
+
+let convertible_inline_tag_names original_tags user_options =
+  List.filter_map
+    (fun t ->
+      match ref_bm_name t with
+      | Some n when convert_tag n user_options ->
+        get_string (bm_of_value (Some t)) "block/title"
+      | _ -> None)
+    original_tags
 
 (* update-block-tags *)
 let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
@@ -1019,13 +1026,7 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
   match collv (getv block "block/tags") with
   | [] -> block
   | tags ->
-    let original_tags =
-      List.filter
-        (fun t ->
-          let tm = bm_of_value (Some t) in
-          not (getv tm "block.temp/new-class" <> None || logseq_class_ident t))
-        tags
-    in
+    let original_tags = imported_original_tags tags in
     let is_convertible t =
       match ref_bm_name t with
       | Some n -> convert_tag n user_options
@@ -1033,14 +1034,7 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
     in
     let block =
       if user_options.remove_inline_tags then
-        let tag_names =
-          List.filter_map
-            (fun t ->
-              if is_convertible t then
-                get_string (bm_of_value (Some t)) "block/title"
-              else None)
-            original_tags
-        in
+        let tag_names = convertible_inline_tag_names original_tags user_options in
         (match get_string block "block/title" with
          | Some title ->
            BM.put block "block/title"
@@ -1814,10 +1808,9 @@ let all_built_in_property_file_ids : string list =
 
 let all_built_in_names : string list =
   all_built_in_property_file_ids
-  @ List.map
-      (fun (c : Db_class.built_in_class) ->
-        Unicode.lowercase c.Db_class.title)
-      Db_class.built_in_classes
+  @ List.filter_map
+      (fun c -> Option.map Unicode.lowercase c.Builtin_data.c_title)
+      Builtin_data.built_in_classes
   @ [ Unicode.lowercase Common_config.library_page_name ]
 
 let file_built_in_property_names : string list =
@@ -2897,7 +2890,9 @@ type walked_ast =
   ; wa_embeds : value list ref
   ; wa_asset_links : value list ref
   ; wa_zotero_imported_files : (string, value) Hashtbl.t
-  ; wa_zotero_linked_files : string list ref }
+  ; wa_zotero_linked_files : string list ref
+  ; wa_has_children : bool ref
+  ; wa_first_child_order : string option ref }
 
 let new_walked_ast () : walked_ast =
   { wa_simple_queries = ref []
@@ -2905,7 +2900,9 @@ let new_walked_ast () : walked_ast =
   ; wa_embeds = ref []
   ; wa_asset_links = ref []
   ; wa_zotero_imported_files = Hashtbl.create 7
-  ; wa_zotero_linked_files = ref [] }
+  ; wa_zotero_linked_files = ref []
+  ; wa_has_children = ref false
+  ; wa_first_child_order = ref None }
 
 (* cljs walk/prewalk: visits each node top-down including map keys/vals *)
 let rec value_prewalk_iter (f : value -> unit) (v : value) : unit =
@@ -3172,6 +3169,25 @@ let handle_queries (block : BM.t) (db : db)
 
 (* ---------- handle-block-properties (cljs ~1452) ---------- *)
 
+(* A single query can own the block. Mixed opening prose must keep its source. *)
+let standalone_query block =
+  let content node =
+    match coll_items node with
+    | [ String "Paragraph"; items ] -> coll_items items
+    | _ -> [ node ]
+  in
+  let meaningful item =
+    match coll_items item with
+    | [ String ("Break_Line" | "Hard_Break_Line") ] -> false
+    | [ String "Plain"; String s ] -> Unicode.trim s <> ""
+    | _ -> true
+  in
+  let items = collv (getv block "block.temp/ast-blocks") |> List.concat_map content in
+  match List.filter meaningful items with
+  | [ Vector (String "Custom" :: String "query" :: _) ]
+  | [ Vector (String "Macro" :: _) ] -> true
+  | _ -> false
+
 let handle_block_properties (block : BM.t) (db : db)
     (page_names_to_uuids : page_uuid_index) (refs : value list)
     (walked : walked_ast) (options : options) : BM.t * BM.t list =
@@ -3179,7 +3195,9 @@ let handle_block_properties (block : BM.t) (db : db)
     handle_page_and_block_properties block db page_names_to_uuids refs options
   in
   let block'', pvalues_tx =
-    handle_queries block' db page_names_to_uuids walked options
+    if truthy_opt (getv block "block/pre-block?") && not (standalone_query block)
+    then (block', [])
+    else handle_queries block' db page_names_to_uuids walked options
   in
   let block''' =
     match options.user_options.property_classes, collv (getv block "block/refs")
@@ -3197,6 +3215,41 @@ let handle_block_properties (block : BM.t) (db : db)
     | _ -> block''
   in
   (block''', properties_tx @ pvalues_tx)
+
+(* Apply a title rewrite outside inline code and literal blocks. *)
+let map_outside_code format title transform =
+  let fields = Gp_mldoc.default_config_map format in
+  let config =
+    Json.stringify (Gp_mldoc.wire_obj (("inline_type_with_pos", Wire.Bool true) :: fields))
+  in
+  let source = Gp_utf8.encode title in
+  let output = Buffer.create (String.length title) in
+  let cursor = ref 0 in
+  let preserve start stop =
+    Buffer.add_string output (transform (Gp_utf8.slice source !cursor ~end_:start ()));
+    Buffer.add_string output (Gp_utf8.slice source start ~end_:stop ());
+    cursor := stop
+  in
+  let iter_nodes raw f =
+    Common_util.json_clj_of_wire (Json.parse raw) |> coll_items
+    |> List.iter (fun pair ->
+      match coll_items pair with
+      | [ ((Vector _ | List _) as node); (Map _ as pos) ] ->
+        f (coll_items node) (Option.get (Clj_value.map_get_int pos "start_pos"))
+          (Option.get (Clj_value.map_get_int pos "end_pos"))
+      | _ -> ())
+  in
+  iter_nodes (Gp_mldoc.parse_json ~content:title ~config) (fun node start stop ->
+    match node with
+    | String ("Src" | "Example") :: _ -> preserve start stop
+    | _ ->
+      let text = Gp_utf8.slice source start ~end_:stop () in
+      iter_nodes (Gp_mldoc.inline_parse_json ~text ~config) (fun inline lo hi ->
+        match inline with
+        | String ("Code" | "Verbatim") :: _ -> preserve (start + lo) (start + hi)
+        | _ -> ()));
+  Buffer.add_string output (transform (Gp_utf8.slice source !cursor ()));
+  Buffer.contents output
 
 (* ---------- block refs (cljs ~1465-1516) ---------- *)
 
@@ -3257,11 +3310,18 @@ let update_block_refs (block : BM.t)
              | _ -> Some r)
            refs
        in
-       BM.put block "block/title"
-         (String
-            (convert_block_refs_to_page_refs
-               (Db_content.title_ref_to_id_ref ~replace_tag:false title
-                  title_refs)))
+       let rewrite text =
+         convert_block_refs_to_page_refs
+           (Db_content.title_ref_to_id_ref ~replace_tag:false text title_refs)
+       in
+       let title =
+         if String.contains title '`' || Common_util.str_includes title "~~~" then
+           map_outside_code
+             (Option.value ~default:"markdown" (get_string block "block/format"))
+             title rewrite
+         else rewrite title
+       in
+       BM.put block "block/title" (String title)
      | _ -> block)
 
 (* fix-pre-block-references *)
@@ -3924,7 +3984,7 @@ let build_asset_tx (asset_data : BM.t) (asset_name : string option)
 (* <handle-assets-in-block *)
 let handle_assets_in_block (block : BM.t) (walked : walked_ast)
     (import_state : import_state) (options : options) :
-    (BM.t * BM.t list) Eff.t =
+    ((string * string) list * BM.t list) Eff.t =
   let linked_files = ref !(walked.wa_zotero_linked_files) in
   let linked_base_dir =
     if !linked_files <> [] then
@@ -3938,7 +3998,7 @@ let handle_assets_in_block (block : BM.t) (walked : walked_ast)
     else None
   in
   match !(walked.wa_asset_links) with
-  | [] -> Eff.pure (block, [])
+  | [] -> Eff.pure ([], [])
   | asset_links ->
     List.map
       (fun asset_link ->
@@ -4004,14 +4064,19 @@ let handle_assets_in_block (block : BM.t) (walked : walked_ast)
                  else Some (link_text, uuid))
                asset_maps
            in
-           let block' =
-             BM.put block "block/title"
-               (strv
-                  (update_asset_links_in_block_title
-                     (Option.value ~default:"" (get_string block "block/title"))
-                     link_text_uuids))
-           in
-           (block', asset_blocks))
+           (link_text_uuids, asset_blocks))
+
+let rewrite_asset_links block = function
+  | [] -> block
+  | links ->
+    let title = Option.get (get_string block "block/title") in
+    let rewrite text = update_asset_links_in_block_title text links in
+    let title =
+      if String.contains title '`' || Common_util.str_includes title "~~~" then
+        map_outside_code (Option.get (get_string block "block/format")) title rewrite
+      else rewrite title
+    in
+    BM.put block "block/title" (strv title)
 
 (* ---------- hls linked pdfs (cljs ~1900-1930) ---------- *)
 
@@ -4176,17 +4241,18 @@ let handle_quotes (block : BM.t) (options : options) : BM.t =
            (fun t -> String.trim t <> "")
            (List.map
               (fun el -> quote_node_to_markdown el options 0)
-              body_elements))
+              (if heading = None then List.rev body_elements else body_elements)))
     in
     BM.merge block
       [ "block/title", String combined_title
       ; "logseq.property.node/display-type", kw "quote"
-      ; "block/tags", List [ kw "logseq.class/Quote-block" ] ]
+      ; "block/tags", List (collv (getv block "block/tags") @ [ kw "logseq.class/Quote-block" ]) ]
   else if has_quote_body && org_quote then begin
     let ordered_blocks =
       match ast_blocks with
-      | first :: rest -> first :: List.rev rest
-      | [] -> []
+      | first :: rest when el_type first = Some "Heading" ->
+        first :: List.rev rest
+      | _ -> List.rev ast_blocks
     in
     let tagged_parts =
       List.filter_map
@@ -4208,16 +4274,17 @@ let handle_quotes (block : BM.t) (options : options) : BM.t =
           else Some (el_type el = Some "Quote", text))
         ordered_blocks
     in
-    let combined, _ =
-      List.fold_left
-        (fun (result, prev_quote) (is_quote, text) ->
-          ( (if String.trim result = "" then text
-             else
-               result ^ (if prev_quote then "\n\n" else "\n") ^ text)
-          , is_quote ))
-        ("", false) tagged_parts
+    let combined = Buffer.create 128 in
+    let rec append prev_quote = function
+      | [] -> ()
+      | (is_quote, text) :: rest ->
+        if Buffer.length combined > 0 then
+          Buffer.add_string combined (if prev_quote then "\n\n" else "\n");
+        Buffer.add_string combined text;
+        append is_quote rest
     in
-    BM.put block "block/title" (String combined)
+    append false tagged_parts;
+    BM.put block "block/title" (String (Buffer.contents combined))
   end
   else block
 
@@ -4368,18 +4435,27 @@ let handle_embeds (block : BM.t)
         | Some marker when Common_util.str_starts_with body marker ->
             Unicode.trim (String.sub body (String.length marker) (String.length body - String.length marker))
         | _ -> body in
-      if body = "" && List.length spans = 1 then
+      let body_without_removable_tags =
+        if options.user_options.remove_inline_tags then
+          content_without_tags_ignore_case body
+            (convertible_inline_tag_names
+               (imported_original_tags (collv (getv block "block/tags")))
+               options.user_options)
+        else body
+      in
+      if body_without_removable_tags = "" && List.length spans = 1
+         && not !(walked.wa_has_children) then
         BM.merge block ["block/title", strv ""; "block/link", snd (List.hd spans)]
       else BM.merge block ["block/title", strv (if body = "" then "" else text);
                             "block.temp/embed-links", Vector (List.map snd spans)]
 
-let build_embed_child_block parent link =
+let build_embed_child_block parent link order =
   with_timestamps
     ["block/uuid", uuidv (squuid ()); "block/title", strv "";
      "block/link", link;
      "block/parent", vec [kw "block/uuid"; uuidv (Option.get (get_uuid parent "block/uuid"))];
      "block/page", Option.get (getv parent "block/page");
-     "block/order", strv (Db_order.gen_key_from_max ())]
+     "block/order", strv order]
 
 
 let dissoc_nil_block_refs (block : BM.t) : BM.t =
@@ -4455,10 +4531,10 @@ let build_block_tx_core (db : db) (block : BM.t)
   (block_after, properties_tx @ deadline_tx)
 
 let complete_block_tx_data (db : db) (block_src : BM.t)
-    (block_after_assets : BM.t) (pre_blocks : (string, unit) Hashtbl.t)
+    (block_after : BM.t) (pre_blocks : (string, unit) Hashtbl.t)
     (per_file_state : per_file_state) (walked : walked_ast)
     (options : options) (properties_tx : BM.t list)
-    (asset_blocks_tx : BM.t list) : BM.t list =
+    ((asset_links, asset_blocks_tx) : (string * string) list * BM.t list) : BM.t list =
   let journal_page_created_at =
     match getv block_src "block/page" with
     | Some v ->
@@ -4472,22 +4548,23 @@ let complete_block_tx_data (db : db) (block_src : BM.t)
   let prepared =
     match journal_page_created_at with
     | Some ms ->
-      BM.put block_after_assets "block/created-at"
+      BM.put block_after "block/created-at"
         (Common_util.value_of_ms (Time.epoch_ms_to_int64 ms))
-    | None -> block_after_assets
+    | None -> block_after
   in
   let block' =
     prepared
     |> (fun b -> fix_pre_block_references b pre_blocks per_file_state.pfs_page_names_to_uuids)
     |> (fun b -> fix_block_name_lookup_ref b per_file_state.pfs_page_names_to_uuids)
+    |> (fun b ->
+          handle_embeds b per_file_state.pfs_page_names_to_uuids walked options)
+    |> (fun b -> handle_quotes b options)
+    |> (fun b -> rewrite_asset_links b asset_links)
     |> (fun b -> update_block_refs b per_file_state.pfs_page_names_to_uuids)
     |> dissoc_nil_block_refs
     |> (fun b ->
           update_block_tags b db options.user_options per_file_state
             options.import_state.all_idents)
-    |> (fun b ->
-          handle_embeds b per_file_state.pfs_page_names_to_uuids walked options)
-    |> (fun b -> handle_quotes b options)
     |> (fun b -> update_block_marker b db options)
     |> handle_math
     |> (fun b -> update_block_priority b options)
@@ -4495,11 +4572,24 @@ let complete_block_tx_data (db : db) (block_src : BM.t)
     |> (fun b -> add_missing_timestamps_opts options b)
     |> fun b ->
        BM.dissoc b
-         [ "block/format"; "block.temp/ast-blocks"; "block.temp/clock-entries" ]
+         [ "block/format"; "block/pre-block?"; "block.temp/ast-blocks"; "block.temp/clock-entries" ]
   in
   let embed_links = collv (getv block' "block.temp/embed-links") in
   let final_block, code_children = handle_code_blocks (BM.dissoc block' ["block.temp/embed-links"]) options in
-  let embed_children = List.map (build_embed_child_block final_block) embed_links in
+  let embed_children =
+    match !(walked.wa_first_child_order) with
+    | Some first_child_order when embed_links <> [] && code_children = [] ->
+      let orders =
+        Db_order.gen_n_keys (List.length embed_links) None
+          (Some first_child_order)
+      in
+      List.map2 (build_embed_child_block final_block) embed_links orders
+    | _ ->
+      List.map
+        (fun link ->
+          build_embed_child_block final_block link (Db_order.gen_key_from_max ()))
+        embed_links
+  in
   List.iter (fun child -> Hashtbl.replace options.import_state.embed_child_uuids (Option.get (get_uuid child "block/uuid")) ()) embed_children;
   properties_tx @ asset_blocks_tx @ [ final_block ] @ embed_children @ code_children
 
@@ -4510,7 +4600,7 @@ let build_block_tx_sync (db : db) (block : BM.t)
     build_block_tx_core db block per_file_state walked options
   in
   complete_block_tx_data db block block_after pre_blocks per_file_state walked
-    options properties_tx []
+    options properties_tx ([], [])
 
 let build_block_tx (db : db) (block : BM.t)
     (pre_blocks : (string, unit) Hashtbl.t) (per_file_state : per_file_state)
@@ -4518,27 +4608,39 @@ let build_block_tx (db : db) (block : BM.t)
   let block_after, properties_tx =
     build_block_tx_core db block per_file_state walked options
   in
-  if !(walked.wa_asset_links) <> [] then
-    handle_assets_in_block block_after walked options.import_state options
-    |> Eff.map
-         (fun (block_after_assets, asset_blocks_tx) ->
-           complete_block_tx_data db block block_after_assets pre_blocks
-             per_file_state walked options properties_tx asset_blocks_tx)
-  else
-    Eff.pure
-      (complete_block_tx_data db block block_after pre_blocks per_file_state
-         walked options properties_tx [])
+  handle_assets_in_block block_after walked options.import_state options
+  |> Eff.map (fun assets ->
+    complete_block_tx_data db block block_after pre_blocks
+      per_file_state walked options properties_tx assets)
 
 (* index-walked-ast-blocks *)
 let index_walked_ast_blocks (user_config : (attr * value) list)
     (blocks : BM.t list) : (string, walked_ast) Hashtbl.t =
   let tbl = Hashtbl.create (List.length blocks) in
+  let first_child_orders = Hashtbl.create (List.length blocks) in
+  List.iter
+    (fun b ->
+      match get_parent_uuid (getv b "block/parent") with
+      | Some parent_uuid ->
+        (match Hashtbl.find_opt first_child_orders parent_uuid with
+         | Some (Some _) -> ()
+         | None | Some None ->
+           Hashtbl.replace first_child_orders parent_uuid (get_string b "block/order"))
+      | None -> ())
+    blocks;
   List.iter
     (fun b ->
       match get_uuid b "block/uuid" with
       | Some u ->
-        Hashtbl.replace tbl u
-          (walk_ast_blocks user_config (collv (getv b "block.temp/ast-blocks")))
+        let walked =
+          walk_ast_blocks user_config (collv (getv b "block.temp/ast-blocks"))
+        in
+        Option.iter
+          (fun order ->
+            walked.wa_has_children := true;
+            walked.wa_first_child_order := order)
+          (Hashtbl.find_opt first_child_orders u);
+        Hashtbl.replace tbl u walked
       | None -> ())
     blocks;
   tbl
@@ -4563,18 +4665,26 @@ let walked_of (walked_by_uuid : (string, walked_ast) Hashtbl.t)
      | None -> empty_walked ())
   | None -> empty_walked ()
 
+let prepare_blocks_for_db_tx (blocks : BM.t list) : BM.t list =
+  List.filter_map
+    (fun block ->
+      if not (truthy_opt (getv block "block/pre-block?")) then Some block
+      else
+        match get_string block "block/title" with
+        | Some title when Unicode.trim title <> "" ->
+          Some (BM.dissoc block
+                  [ "block/properties"; "block/properties-order"
+                  ; "block/properties-text-values"; "block/invalid-properties"
+                  ; "block/macros" ])
+        | _ -> None)
+    blocks
+
 (* <build-blocks-tx *)
 let build_blocks_tx (conn : conn) (blocks : BM.t list)
     (pre_blocks : (string, unit) Hashtbl.t) (per_file_state : per_file_state)
     (tx_options : options) (walked_by_uuid : (string, walked_ast) Hashtbl.t) :
     BM.t list Eff.t =
-  let blocks' =
-    List.filter_map
-      (fun b ->
-        if truthy_opt (getv b "block/pre-block?") then None
-        else Some (BM.dissoc b [ "block/pre-block?" ]))
-      blocks
-  in
+  let blocks' = prepare_blocks_for_db_tx blocks in
   let rec loop acc = function
     | [] -> Eff.pure (List.rev acc)
     | block :: rest ->
@@ -4782,6 +4892,24 @@ let lookup_imported_page_uuid (db : db)
            | Some (Uuid u) -> Some u
            | _ -> None)
         | _ -> None))
+
+(* File-backed non-journal pages remain ordinary even when their title is
+   date-shaped. Lookup them without falling back to a same-named journal:
+   DB graphs permit that collision because :block/name is not unique. *)
+let lookup_existing_ordinary_page_uuid (db : db) (page_name : string) :
+    string option =
+  Ldb.pages_by_name db page_name
+  |> List.sort (fun (a : datom) b -> compare a.e b.e)
+  |> List.find_map (fun (d : datom) ->
+      match Ldb.ent_of_id db d.e with
+      | Some e
+        when not (Ldb.expired_recycled_page e)
+             && not (Ldb.is_journal e) && not (Ldb.built_in e)
+             && not (Ldb.is_property e) ->
+        (match Ldb.value e "block/uuid" with
+         | Some (Uuid u) -> Some u
+         | _ -> None)
+      | _ -> None)
 
 (* ---------- journal helpers ---------- *)
 
@@ -5185,7 +5313,25 @@ let build_pages_tx (conn : conn) (pages : BM.t list) (blocks : BM.t list)
   in
   let all_existing_page_uuids = get_page_names_to_uuids import_state in
   let all_pages =
-    List.map (fun p -> modify_page_tx p all_existing_page_uuids) all_pages_star
+    List.map
+      (fun p ->
+        let p = modify_page_tx p all_existing_page_uuids in
+        if
+          truthy_opt (getv p (export_attr "file-page?"))
+          && getv p "block/journal-day" = None
+        then
+          match get_uuid p "block/uuid" with
+          | Some u ->
+            (match Datascript.entity db (Lookup_ref ("block/uuid", Uuid u)) with
+             | Some e when Ldb.is_journal e ->
+               (* Extraction resolves same-named pages before the importer can
+                  distinguish a file-backed ordinary page from a journal.
+                  Never reuse the journal entity as that ordinary page. *)
+               BM.put p "block/uuid" (Uuid (Common_uuid.new_block_id ()))
+             | _ -> p)
+          | None -> p
+        else p)
+      all_pages_star
   in
   let page_lookup_name (m : BM.t) : string option =
     match get_string m (export_attr "original-name") with
@@ -5193,7 +5339,13 @@ let build_pages_tx (conn : conn) (pages : BM.t list) (blocks : BM.t list)
     | None -> get_string m "block/name"
   in
   let existing_page_uuid (m : BM.t) : string option =
-    lookup_imported_page_uuid db all_existing_page_uuids (page_lookup_name m)
+    match page_lookup_name m with
+    | Some name
+      when truthy_opt (getv m (export_attr "file-page?"))
+           && getv m "block/journal-day" = None ->
+      lookup_existing_ordinary_page_uuid db name
+    | _ ->
+      lookup_imported_page_uuid db all_existing_page_uuids (page_lookup_name m)
   in
   let db_existing_page_uuids = Hashtbl.create 127 in
   let all_new_page_uuids = Hashtbl.create 127 in
@@ -5221,6 +5373,26 @@ let build_pages_tx (conn : conn) (pages : BM.t list) (blocks : BM.t list)
   Hashtbl.iter
     (fun n u -> Hashtbl.replace page_names_to_uuids.pui_pre_journal n u)
     all_new_page_uuids;
+  (* Within one file, an explicit non-journal file page is the authoritative
+     owner for that file's blocks. This overlay is deliberately narrower than
+     changing journal reference priority globally: date-shaped links in other
+     files still resolve as journals, while pages/Foo.md can coexist with
+     journals/yyyy_MM_dd.md when both produce the same visible title. *)
+  List.iter
+    (fun page ->
+      if
+        truthy_opt (getv page (export_attr "file-page?"))
+        && getv page "block/journal-day" = None
+      then
+        let uuid =
+          match existing_page_uuid page with
+          | Some _ as existing -> existing
+          | None -> get_uuid page "block/uuid"
+        in
+        match page_lookup_name page, uuid with
+        | Some name, Some u -> page_uuid_replace page_names_to_uuids name u
+        | _ -> ())
+    all_pages;
   let per_file_state =
     { pfs_page_names_to_uuids = page_names_to_uuids
     ; pfs_classes_tx = options.classes_tx
@@ -5699,10 +5871,12 @@ let get_block_pattern (format : string) : string =
 
 (* cljs #"(?im)```|\{\{|#\+BEGIN_|:LOGBOOK:|^\s*(?:(?:[-*+]|\d+\.)\s+)?>|\]\(|^\s*-\s+\S+::"
    — ~caseless carries the i flag; the platform Regexp has no multiline
-   flag, so ^ becomes (?:^|\n). *)
+   flag, so ^ becomes (?:^|\n). The port also selects the full parser for
+   tilde fences because the outline-only scanner only recognizes backtick
+   fences and would misread their property-looking contents. *)
 let import_outline_only_re =
   Regexp.compile ~caseless:true
-    "```|\\$\\$|\\{\\{|#\\+BEGIN_|:LOGBOOK:|(?:^|\\n)\\s*(?:(?:[-*+]|\\d+\\.)\\s+)?>|\\]\\(|(?:^|\\n)\\s*-\\s+\\S+::|(?:^|\\n)\\s*(?:[-*+]\\s+)?(?:-{3,}|\\*{3,}|_{3,})\\s*(?:$|\\n)"
+    "```|~~~|\\$\\$|\\{\\{|#\\+BEGIN_|:LOGBOOK:|:PROPERTIES:|(?:^|\\n)\\s*(?:(?:[-*+]|\\d+\\.)\\s+)?>|\\]\\(|(?:^|\\n)\\s*-\\s+\\S+::|(?:^|\\n)\\s*(?:[-*+]\\s+)?(?:-{3,}|\\*{3,}|_{3,})\\s*(?:$|\\n)"
 
 let import_parse_outline_only (format : string) (content : string) : bool =
   (format = "markdown" || format = "md")
@@ -6218,17 +6392,13 @@ let add_file_to_db_graph (conn : conn) (file : string) (content : string)
   in
   let pt = build_pages_tx conn pages blocks tx_options in
   log_phase_ms options "pages-tx" pages_start [ ("file", String file) ];
-  let pre_blocks =
-    let tbl = Hashtbl.create 63 in
-    List.iter
-      (fun b ->
-        if truthy_opt (getv b "block/pre-block?") then
-          match get_uuid b "block/uuid" with
-          | Some u -> Hashtbl.replace tbl u ()
-          | None -> ())
-      blocks;
-    tbl
-  in
+  (* The outline starts at the page root even when its first heading is level 2. *)
+  let pre_blocks = Hashtbl.create 1 in
+  List.iter
+    (fun b ->
+      if truthy_opt (getv b "block/pre-block?") then
+        Option.iter (fun u -> Hashtbl.replace pre_blocks u ()) (get_uuid b "block/uuid"))
+    blocks;
   import_progress options
     [ ("phase", kw "blocks-tx"); ("file", String file) ];
   let blocks_start =

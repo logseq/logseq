@@ -193,7 +193,7 @@ val macro_el :
 val plain_text :
   ?refs:string list ->
   ?self:string -> ?allow_newlines:bool -> Js.String.t -> Js.String.t option
-val native_heading_lines :
+val heading_lines :
   self:string ->
   ?query_function:(Lui_ui.ui_context -> string -> Wire.t Signal.signal) ->
   ?highlight:string ->
@@ -206,3 +206,5 @@ val video_embed_shell : macro_name:string -> macro_id:string -> uuid:string -> a
 val invalidated_gens : int Uuid_gens.t ref
 val minted_meta : (string, ref_meta) Hashtbl.t
 val zotero_setting : Wire.t option -> string -> string option
+
+val first_line : string -> string

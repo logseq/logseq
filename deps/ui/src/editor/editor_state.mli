@@ -1,3 +1,4 @@
+module Hosts : Map.S with type key = string
 module String_set :
   sig
     type elt = String.t
@@ -58,6 +59,19 @@ type drag_preview = {
   target : (drag_owner * Block_drag.zone) option;
 }
 val drag_owner : scope:string -> string -> drag_owner
+type selection_snapshot = {
+  snapshot_selected : String_set.t;
+  snapshot_hosts : (string * string) Hosts.t;
+  snapshot_scope : string;
+  snapshot_footer : string option;
+  snapshot_anchor : string option;
+  snapshot_anchor_owner : (string * string) option;
+  snapshot_action_bar : bool;
+}
+type draft_selection_return = {
+  draft_snapshot : selection_snapshot;
+  draft_context : string * Model.route;
+}
 type editing = {
   uuid : string;
   buffer : string;
@@ -67,6 +81,7 @@ type editing = {
   submit_on_enter : bool;
   reopen : (int -> unit) option;
   owner : editing_owner;
+  selection_return : draft_selection_return option;
   epoch : int ref;
 }
 val mk_editing :
@@ -74,6 +89,7 @@ val mk_editing :
   ?submit_on_enter:bool ->
   ?reopen:(int -> unit) ->
   ?owner:editing_owner ->
+  ?selection_return:draft_selection_return option ->
   uuid:string ->
   buffer:string -> scope:string -> base:string -> unit -> editing
 val is_draft : editing -> bool
@@ -82,9 +98,11 @@ val with_model : editing -> Edit_model.t -> editing
 type t = {
   editing : editing option;
   selected : String_set.t;
+  selected_hosts : (string * string) Hosts.t;
   selection_scope : string;
   selected_footer : string option;
   anchor : string option;
+  anchor_owner : (string * string) option;
   action_bar : bool;
   collapsed : String_set.t;
   expanded : String_set.t;
@@ -102,6 +120,8 @@ val state : unit -> t Signal.state
 val value : unit -> t
 val signal : unit -> t Signal.signal
 val set : (t -> t) -> unit
+val set_with_anchor_owner : (string * string) option -> (t -> t) -> unit
+val range_anchor_owner : scope:string -> string -> string * string
 type focus_request = {
   focus_uuid : string;
   mutable focus_caret : int;
@@ -112,6 +132,7 @@ type focus_request = {
   mutable focus_owner : (string * int ref) option;
 }
 val pending_focus : focus_request option ref
+val add_block_entry_in_flight : bool ref
 type read_hit =
     Math_hit of Edit_runs.math_hit
   | Text_hit of { offset : int; source : string; }
@@ -123,7 +144,25 @@ val surface_input :
 val focused_block : string option ref
 val get_standalone_buffer : unit -> string option
 val get_standalone_uuid : unit -> string option
-val pending_focus_actions : (unit -> unit) list ref
+type focus_replay_result =
+  | Focus_replay_consumed
+  | Focus_replay_waiting
+
+type focus_action_kind =
+  | Focus_action_entry
+  | Focus_action_input
+  | Focus_action_control
+  | Focus_action_racing_key
+
+type focus_action = {
+  focus_action_run : unit -> focus_replay_result;
+  focus_action_kind : focus_action_kind;
+}
+val make_focus_action :
+  focus_action_kind -> (unit -> focus_replay_result) -> focus_action
+val pending_focus_actions : focus_action list ref
+val enqueue_focus_action_first : focus_action -> unit
+val enqueue_focus_entry_before_racing : focus_action -> unit
 type structure_phase = Structure_committing | Structure_finishing
 type structure_operation = {
   structure_token : unit ref;
@@ -153,8 +192,8 @@ val close_property_editor : (unit -> unit) ref
 val commit_route_draft : (unit -> unit Js.Promise.t) ref
 val on_window_close :
   scope:Signal.scope -> (unit -> unit Js.Promise.t) -> unit
-val on_edit_exit : (string -> unit) -> unit
-val notify_edit_exit : string -> unit
+val on_edit_exit : (scope:string -> string -> unit) -> unit
+val notify_edit_exit : scope:string -> string -> unit
 val caret_changed : (string -> unit) ref
 val premeasured_model : Edit_model.t option ref
 val scroll_key_into_view : (string -> unit) ref
@@ -175,6 +214,7 @@ type field_sigs = {
   anchor_sig : string option Signal.signal;
   action_bar_sig : bool Signal.signal;
   collapse_sig : collapse_view Signal.signal;
+  title_settings_sig : (int * bool) Signal.signal;
   invalidation_sig : int Signal.signal;
   drag_sig : drag_preview option Signal.signal;
 }
@@ -186,6 +226,7 @@ val selection_sig : unit -> (string * String_set.t) Signal.signal
 val anchor_sig : unit -> string option Signal.signal
 val action_bar_sig : unit -> bool Signal.signal
 val collapse_sig : unit -> collapse_view Signal.signal
+val title_settings_sig : unit -> (int * bool) Signal.signal
 val invalidation_sig : unit -> int Signal.signal
 val drag_sig : unit -> drag_preview option Signal.signal
 val bump_invalidation : unit -> unit
@@ -199,10 +240,14 @@ val note_exited_editing : editing -> unit
 val clear_exited_editing : unit -> unit
 val exited_editing : unit -> editing option
 val selection_state : unit -> t
+val selection_snapshot : unit -> selection_snapshot option
 val selected : unit -> String_set.t
 val selection_scope : unit -> string
 val interaction_scope : unit -> string
 val is_selected : String_set.elt -> bool
+val add_selection_row :
+  String_set.t * (string * string) Hosts.t -> string * (string * string) ->
+  String_set.t * (string * string) Hosts.t
 val is_selected_in_view :
   scope:'a -> String_set.elt -> 'b * String_set.t -> bool
 val is_collapsed : String_set.elt -> bool
@@ -260,8 +305,10 @@ val restore_history : (Wire.t -> unit Js.Promise.t) ref
 val page_blocks : unit -> Model.block list
 val children_of : Model.block -> Model.block list
 val has_query_body : Model.block -> bool
+val can_fold_title : Model.block -> bool
 val can_fold_block : Model.block -> bool
 val rendered_block : scope:string -> Model.block -> Model.block
+val rendered_block_tree : scope:string -> Model.block -> Model.block
 val find_in : Model.block list -> String.t -> Model.block option
 val remove_block_source : scope:string -> unit
 val register_block_source :
@@ -281,6 +328,9 @@ val iter_writable_outlines :
   (string option -> Model.block list -> (Model.block list -> unit) -> unit) ->
   unit
 val original_owner_in_scope : scope:string -> String.t -> String.t * string
+val selected_owner_in_scope : scope:string -> string -> string * string
+val embedded_occurrence_scope :
+  owner:string -> host:string -> string -> string option
 val original_uuid_in_scope : scope:string -> String.t -> String.t
 val find : String.t -> Model.block option
 type occurrence_registry = {
@@ -308,6 +358,7 @@ val retire_title_override : string -> string -> unit
 val settle_title_override :
   String.t -> revision:int -> displayed:string -> stored:string -> unit
 val unsaved_title_override : string -> string -> bool
+val title_too_long : string -> Model.block -> bool
 val title_for : string -> string -> string
 val title_signal :
   Lui_ui.ui_context -> string option -> string -> string Signal.signal
@@ -325,6 +376,8 @@ val find_parent_in_scope :
   scope:string -> String.t -> (Model.block option * int) option
 val has_siblings_on_both_sides : scope:string -> String.t -> bool
 val find_parent : String.t -> (Model.block option * int) option
+val static_row_scope : scope:string -> nested:bool -> Model.block -> string
+val map_visible : scope:string -> (scope:string -> depth:int -> Model.block -> 'a) -> 'a list
 val flat_visible : ?scope:string -> unit -> Model.block list
 val flat_all : unit -> Model.block list
 val prev_visible : ?scope:string -> String.t -> Model.block option

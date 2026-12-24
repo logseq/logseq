@@ -193,4 +193,115 @@ let () =
   check "dragging a tab preserves its opener"
     ((L.close_workspace moved b.active_ws).active_ws = source.active_ws)
 
+let () =
+  let base = L.of_page (pg "p1") in
+  let leaf_id = focus_of base in
+  let newer = L.open_workspace base (pg "new-tab") in
+  let update =
+    { L.su_home = Some base.active_ws
+    ; su_leaf = Option.get (L.find_leaf_in base leaf_id)
+    ; su_offset = 400.
+    }
+  in
+  let merged = L.merge_scroll_values ~previous:base [ update ] newer in
+  check "unload scroll merge preserves newer workspace structure"
+    (L.serialize (L.without_scrolls merged) = L.serialize (L.without_scrolls newer));
+  check "unload scroll merge reaches a matching inactive-workspace leaf"
+    (match L.find_leaf_in (L.switch_workspace merged base.active_ws) leaf_id with
+     | Some leaf -> leaf.scroll = 400.
+     | None -> false);
+  let wrong_workspace = L.merge_scroll_values ~previous:base [ { update with L.su_home = Some 999 } ] newer in
+  check "unload scroll merge requires the workspace to match"
+    (match L.find_leaf_in (L.switch_workspace wrong_workspace base.active_ws) leaf_id with
+     | Some leaf -> leaf.scroll = 0.
+     | None -> false);
+  let navigated = L.open_workspace (L.navigate base leaf_id (pg "other-page")) (pg "new-tab") in
+  let rejected = L.merge_scroll_values ~previous:base [ update ] navigated in
+  check "unload scroll merge does not cross a changed payload"
+    (match L.find_leaf_in (L.switch_workspace rejected base.active_ws) leaf_id with
+     | Some leaf -> leaf.scroll = 0.
+     | None -> false);
+  let revisited =
+    L.open_workspace
+      (L.navigate (L.navigate base leaf_id (pg "other-page")) leaf_id (pg "p1"))
+      (pg "new-tab")
+  in
+  let rejected_revisit = L.merge_scroll_values ~previous:base [ update ] revisited in
+  check "unload scroll merge does not cross a revisited payload"
+    (match L.find_leaf_in (L.switch_workspace rejected_revisit base.active_ws) leaf_id with
+     | Some leaf -> leaf.scroll = 0.
+     | None -> false);
+  let latest_scroll = L.set_scroll base leaf_id 95. in
+  let captured =
+    { update with L.su_leaf = Option.get (L.find_leaf_in latest_scroll leaf_id)
+                ; su_offset = 95. }
+  in
+  let pending = L.merge_scroll_values ~previous:base [ captured ] base in
+  check "unload keeps a scroll captured before the scheduled save"
+    (match L.find_leaf_in pending leaf_id with
+     | Some leaf -> leaf.scroll = 95.
+     | None -> false);
+  let untouched = { update with L.su_offset = 0. } in
+  let untouched_merge = L.merge_scroll_values ~previous:base [ untouched ] latest_scroll in
+  check "untouched unload scroll does not overwrite a newer saved position"
+    (match L.find_leaf_in untouched_merge leaf_id with
+     | Some leaf -> leaf.scroll = 95.
+     | None -> false);
+  let explicit_top = { untouched with L.su_leaf = Option.get (L.find_leaf_in latest_scroll leaf_id) } in
+  let explicit_top_merge = L.merge_scroll_values ~previous:latest_scroll [ explicit_top ] latest_scroll in
+  check "an explicit unload top scroll still writes zero"
+    (match L.find_leaf_in explicit_top_merge leaf_id with
+     | Some leaf -> leaf.scroll = 0.
+     | None -> false);
+  check "a new anchored visit lets block reveal own scrolling"
+    (not
+       (Layout_state.restores_scroll Layout_state.Fresh_route_commit
+          (L.Anchored_page ("p1", "ls-block-b")) 0.));
+  check "a nonzero anchored visit keeps its saved scroll"
+    (Layout_state.restores_scroll Layout_state.Fresh_route_commit
+       (L.Anchored_page ("p1", "ls-block-b")) 320.);
+  check "a stored anchored visit restores its zero scroll"
+    (Layout_state.restores_scroll Layout_state.Stored_position
+       (L.Anchored_page ("p1", "ls-block-b")) 0.);
+  check "an unanchored zero visit still resets the shared scroller"
+    (Layout_state.restores_scroll Layout_state.Fresh_route_commit (pg "p1") 0.)
+
 let force = ()
+
+(* workspace tab rename tracking: the strip recomputes titles only when a
+   broadcast touches an entity a leaf points at, so the key matching must
+   cover tree, floating and strip leaves and ignore unrelated entities *)
+let () =
+  let uuid_a = "11111111-1111-4111-8111-111111111111" in
+  let uuid_b = "22222222-2222-4222-8222-222222222222" in
+  let uuid_c = "33333333-3333-4333-8333-333333333333" in
+  check "payload_uuid accepts canonical uuid page payloads"
+    (Layout_state.payload_uuid (pg uuid_a) = Some uuid_a);
+  check "payload_uuid rejects plain-name payloads"
+    (Layout_state.payload_uuid (pg "some-page") = None);
+  check "payload_uuid accepts anchored and block payloads"
+    (Layout_state.payload_uuid (L.Anchored_page (uuid_a, "h")) = Some uuid_a
+     && Layout_state.payload_uuid (L.Block uuid_b) = Some uuid_b);
+  check "payload_uuid ignores fixed payloads"
+    (Layout_state.payload_uuid L.Contents = None
+     && Layout_state.payload_uuid L.Home = None);
+  let st = L.of_page (pg uuid_a) in
+  let leaf_id = (L.active st).focus in
+  let st = L.open_in_strip st (pg uuid_b) in
+  let st = L.navigate st leaf_id (pg uuid_a) in
+  let uuids = Layout_state.layout_uuids st in
+  check "layout_uuids covers tree and strip leaves"
+    (List.mem uuid_a uuids && List.mem uuid_b uuids);
+  check "layout_uuids skips non-uuid payloads"
+    (not (List.mem "some-page" uuids));
+  let hit key = Layout_state.entity_key_hit uuids key in
+  check "entity key for a leaf uuid hits"
+    (hit (Wire.Array [ Wire.Keyword "entity"; Wire.Uuid uuid_a ]));
+  check "entity key for a strip uuid hits"
+    (hit (Wire.Array [ Wire.Keyword "entity"; Wire.Uuid uuid_b ]));
+  check "entity key for an unrelated uuid misses"
+    (not (hit (Wire.Array [ Wire.Keyword "entity"; Wire.Uuid uuid_c ])));
+  check "non-entity keys miss"
+    (not (hit (Wire.Array [ Wire.Keyword "route-page"; Wire.Uuid uuid_a ]))
+     && not (hit (Wire.Array [ Wire.Keyword "entity" ]))
+     && not (hit (Wire.Keyword "entity")))

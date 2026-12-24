@@ -88,6 +88,7 @@ let tree_opts_of_value (v : value) : Export_file.tree_opts =
 let get_all_page_content (db : db) (options_v : value) :
     (string option * string) list =
   Export_file.get_all_page_content db ~ctx:(context_of_value options_v)
+  |> List.map (fun (title, content, _journal_day) -> (title, content))
 
 (* cljs string/trim-newline *)
 let trim_newline (s : string) : string =
@@ -340,15 +341,110 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
         ~format:(format_string format_v) ~options:options_v
 
 
+let journal_markdown_path (day : int) : string =
+  let year = day / 10000
+  and month = (day / 100) mod 100
+  and date = day mod 100 in
+  Printf.sprintf "journals/%04d_%02d_%02d.md" year month date
+
+(* Keep ordinary-page archive stems inside one path component and outside
+   the legacy file-graph namespace syntax. The importer percent-decodes the
+   stem only after stripping the raw .md extension and replacing literal dots,
+   so these escapes decode back to title characters rather than archive
+   structure. *)
+let archive_page_filename_stem (title : string) : string =
+  let buf = Buffer.create (String.length title) in
+  String.iter
+    (fun c ->
+      match c with
+      | '.' -> Buffer.add_string buf "%2E"
+      | '/' -> Buffer.add_string buf "%2F"
+      | '\\' -> Buffer.add_string buf "%5C"
+      | '%' -> Buffer.add_string buf "%25"
+      | _ -> Buffer.add_char buf c)
+    title;
+  Buffer.contents buf
+
+(* Common filesystems cap a single path component at 255 bytes. ZIP entries
+   may be longer, but extracting the archive must not fail with
+   ENAMETOOLONG, so the complete filename including .md is budgeted in
+   UTF-8 bytes. *)
+let archive_component_byte_budget = 255
+
+let archive_markdown_extension = ".md"
+
+(* Stable 64-bit hex digest of the full title, reusing the sync checksum
+   primitives (FNV+DJB over UTF-16 code units) so distinct titles cannot
+   collide in practice when truncation makes their escaped prefixes equal. *)
+let archive_title_digest (title : string) : string =
+  Db_sync_checksum.checksum_of_state
+    (Db_sync_checksum.digest_string
+       (Db_sync_checksum.fnv_offset, Db_sync_checksum.djb_offset)
+       title)
+
+(* Truncation can leave the start of a percent escape. Only the final
+   two ASCII characters can belong to an incomplete escape. *)
+let archive_stem_prefix ~max_bytes stem =
+  let prefix = Worker_text.truncate_utf8 ~max_bytes stem in
+  let len = String.length prefix in
+  if len >= 1 && prefix.[len - 1] = '%' then String.sub prefix 0 (len - 1)
+  else if len >= 2 && prefix.[len - 2] = '%' then String.sub prefix 0 (len - 2)
+  else prefix
+
+(* Filename stem plus the Markdown content carrier for one ordinary page.
+   Stems within the byte budget keep the plain reversible encoding. For
+   over-budget titles the stem is a bounded truncated prefix plus a digest
+   of the full title, and the full original title is prepended as the
+   file-head title property: the legacy importer's get-page-name prefers
+   that property over the filename, and the db-graph property import
+   already absorbs title instead of surfacing it as a visible property. *)
+let archive_page_file ~(title : string) ~(content : string) : string * string =
+  let stem = archive_page_filename_stem title in
+  let budget = archive_component_byte_budget - String.length archive_markdown_extension in
+  if Worker_text.truncate_utf8 ~max_bytes:budget stem = stem then
+    ("pages/" ^ stem ^ archive_markdown_extension, content)
+  else
+    (* Ordinary stems keep literal hyphens and escape every percent sign.
+       Reserve %2D so a short title cannot impersonate a shortened one. *)
+    let suffix = "%2D" ^ archive_title_digest title in
+    let prefix = archive_stem_prefix ~max_bytes:(budget - String.length suffix) stem in
+    ( "pages/" ^ prefix ^ suffix ^ archive_markdown_extension
+    , "title:: " ^ title ^ "\n\n" ^ content )
+
+let archive_config_files (db : db) : (string * string) list =
+  let journal_format = Ldb.journal_title_format db in
+  if journal_format = Date_time_util.default_journal_title_formatter then []
+  else
+    [ ( "logseq/config.edn"
+      , Printf.sprintf "{:journal/page-title-format %s}\n"
+          (Edn_util.pr_str (String journal_format)) ) ]
+
 (* cljs export-files-as-markdown over every page returned by
    get-all-page->content. The first pass renders each page tree; the
    second pass runs the same markdown export-helper pipeline as master,
-   including its final newline/canonical formatting. *)
+   including its final newline/canonical formatting. Journals use the
+   file-graph journals/yyyy_MM_dd.md convention so the exported archive
+   carries the journal identity that Markdown content itself cannot
+   represent. Ordinary pages live under pages/, keeping them distinct from
+   journal files even when their visible titles are date-shaped. Structural
+   characters in ordinary-page stems are percent-encoded by
+   archive_page_filename_stem so legacy filename parsing cannot reinterpret
+   them as archive structure. Titles whose escaped filename would exceed
+   the 255-byte filesystem component budget use a bounded digest stem and
+   carry the full title in the file-head title property instead; see
+   archive_page_file. A custom journal title format is carried in
+   config.edn because the canonical journal stem intentionally does not
+   encode that format. *)
 let export_all_markdown_files (db : db) (options_v : value) :
     (string * string) list =
-  get_all_page_content db options_v
-  |> List.map (fun (title, content) ->
-      let title = Option.value ~default:"" title in
-      ( title ^ ".md"
-      , Export_text_impl.export_helper ~content
-          ~format:"markdown" ~options:Nil ))
+  archive_config_files db
+  @ (Export_file.get_all_page_content db ~ctx:(context_of_value options_v)
+     |> List.map (fun (title, content, journal_day) ->
+         let content =
+           Export_text_impl.export_helper ~content
+             ~format:"markdown" ~options:Nil
+         in
+         match journal_day with
+         | Some day -> (journal_markdown_path day, content)
+         | None ->
+           archive_page_file ~title:(Option.value ~default:"" title) ~content))

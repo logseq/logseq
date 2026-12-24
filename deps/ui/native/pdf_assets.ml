@@ -151,15 +151,25 @@ let open_inline_pdf ~src =
       Option.iter show_pdf path
   | `Unsupported -> ()
 
-let open_pdf_file_in_new_window_hook = ref None
+let request_popout ~uuid ?dbid ?page ?highlight ?external_url ?path () =
+  let module J = Js.Json in
+  let hash = Platform.location_hash () in
+  let hash = if String.starts_with ~prefix:"#/" hash then hash else "#/" in
+  let hash = if Option.is_some (Str_util.index_of hash "graph-id=") then hash else Runtime.nav_hash hash in
+  let optional name = function
+    | Some value when value <> "" -> [name, J.string value]
+    | _ -> [] in
+  let number name = function
+    | Some n when n > 0 -> [name, J.string (string_of_int n)]
+    | _ -> [] in
+  let fields =
+    ["uuid", J.string uuid; "hash", J.string hash]
+    @ number "dbid" dbid @ number "page" page @ optional "highlight" highlight
+    @ optional "external_url" external_url @ optional "path" path in
+  Platform.request_host "pdf-popout" (J.stringify (J.object_list fields))
 
-let set_open_pdf_file_in_new_window_hook hook =
-  open_pdf_file_in_new_window_hook := Some hook
-
-let open_pdf_file_in_new_window ~uuid ~ext ~(b : Model.block) : unit =
-  match !open_pdf_file_in_new_window_hook with
-  | Some hook -> hook ~uuid ~ext ~b
-  | None -> open_pdf_file ~uuid ~ext ~b
+let open_pdf_file_in_new_window ~uuid ~ext:_ ~(b : Model.block) =
+  request_popout ~uuid ?dbid:b.block_db_id ?external_url:b.block_asset_url ()
 
 (* ---------- hl <-> wire ---------- *)
 
@@ -368,15 +378,6 @@ let last_visit_page (asset : Model.pdf_asset) : int option Js.Promise.t =
          (W.map_get_int w "logseq.property.asset/last-visit-page"))
       |> Js.Promise.catch (fun _ -> Js.Promise.resolve None)
 
-let highlight_of_annotation annotation =
-  let color = Decode.prop_label annotation "logseq.property.pdf/hl-color" in
-  Option.map
-    (fun (hl : Model.hl) ->
-      match color with
-      | Some _ -> { hl with hl_color = color }
-      | None -> hl)
-    (Decode.hl_of_wire (W.get annotation "logseq.property.pdf/hl-value"))
-
 (* cljs db-based-load-hls-data$ — annotation blocks point at the pdf
    asset via :logseq.property/asset. Prefer the graph color for highlights
    recolored before the two stored values were updated together.
@@ -400,7 +401,7 @@ let load_hls_data (asset : Model.pdf_asset)
             W.Set — elems covers Array/List/Set *)
          let hls =
            List.filter_map
-             (fun row -> List.find_map highlight_of_annotation (W.elems row))
+             (fun row -> List.find_map Decode.annotation_hl_of_wire (W.elems row))
              (W.elems rows)
          in
          Js.Promise.resolve hls)
@@ -504,35 +505,12 @@ let update_hl_block_for context (hl : Model.hl) =
   | Some uuid, Some color ->
       let* id = highlight_color_id context color in
       (match id with
-       | Some cid ->
+       | Some color_id ->
            let* entity = entity_for context (Properties_data.uuid_ref uuid) in
            let annotation = Properties_data.untag entity in
-           (match W.get annotation "logseq.property.pdf/hl-value" with
-            | Some (W.Map fields as value) ->
-                let stored_properties = W.get value "properties" in
-                let color_value =
-                  match Option.bind stored_properties (fun p -> W.get p "color") with
-                  | Some (W.String _) -> W.String color
-                  | _ -> W.Keyword color
-                in
-                let property_fields =
-                  match stored_properties with
-                  | Some (W.Map props) -> props
-                  | _ -> []
-                in
-                let properties =
-                  W.Map (Decode.map_assoc "color" color_value property_fields)
-                in
-                let payload =
-                  W.Map (Decode.map_assoc "properties" properties fields)
-                in
-                apply_for context
-                  [ Outliner_ops.set_block_property uuid
-                      "logseq.property.pdf/hl-color" (W.Int cid)
-                  ; Outliner_ops.set_block_property uuid
-                      "logseq.property.pdf/hl-value" payload
-                  ]
-            | _ -> Js.Promise.resolve ())
+           (match Outliner_ops.pdf_highlight_color_ops ~uuid ~color ~color_id annotation with
+            | Some ops -> apply_for context ops
+            | None -> Js.Promise.resolve ())
        | None -> Js.Promise.resolve ())
   | _ -> Js.Promise.resolve ()
 
@@ -604,7 +582,7 @@ let goto_annotations_page ?id (asset : Model.pdf_asset) =
 
 (* cljs db-based-open-block-ref! — annotation-block click opens its pdf
    and arms :pdf/ref-highlight for the next viewer boot *)
-let open_block_ref (b : Model.block) =
+let open_annotation ~new_window (b : Model.block) =
   match b.Model.block_asset_ref, b.block_hl with
   | Some asset_dbid, Some hl ->
       let repo = repo () in
@@ -614,13 +592,21 @@ let open_block_ref (b : Model.block) =
          | Some uuid when Runtime.repo () = repo ->
              let external_url = W.map_get_string aw "logseq.property.asset/external-url" in
              let path = asset_path ~repo ~uuid ~ext:"pdf" ~external_url in
-             if Sys.file_exists path then
-               Pdf_state.open_highlight
-                 (inflate ~uuid:(Some uuid) ~db_id:(Some asset_dbid)
-                    ~external_url ~path) hl;
+             if Sys.file_exists path then begin
+               if new_window then
+                 request_popout ~uuid ~dbid:asset_dbid ?external_url
+                   ~page:hl.hl_page ?highlight:hl.hl_id ()
+               else
+                 Pdf_state.open_highlight
+                   (inflate ~uuid:(Some uuid) ~db_id:(Some asset_dbid)
+                      ~external_url ~path) hl
+             end;
              Js.Promise.resolve ()
          | _ -> Js.Promise.resolve ())
   | _ -> ()
+
+let open_block_ref = open_annotation ~new_window:false
+let open_block_ref_in_new_window = Some (open_annotation ~new_window:true)
 
 (* cljs goto the hl-image asset block (asset-action-bar ref button) *)
 let goto_asset_block uuid =

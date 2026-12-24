@@ -235,6 +235,11 @@ let test_shell () =
   has "prop:background=\"var(--lx-gray-01, var(--ls-primary-background-color, hsl(var(--background))))\"";
   has "prop:accessibility-identifier=\"head\"";
   has "prop:accessibility-identifier=\"search-button\"";
+  (match first "prop:accessibility-identifier=\"search-button\"" with
+   | Some search_button ->
+       check "search trigger preserves logical block selection"
+         (attr_val search_button "data-keep-selection" = Some "true")
+   | None -> check "search trigger node" false);
   has "prop:accessibility-identifier=\"left-menu\"";
   has "prop:accessibility-identifier=\"left-sidebar\"";
   has "prop:accessibility-identifier=\"right-sidebar\"";
@@ -475,6 +480,19 @@ let test_cmdk () =
   send (Action.Navigate_to (Model.Page "cmdk-edit-check"));
   send (Action.Page_loaded (page [ block "cmdk-edit-block" "Search edit context" ]));
   drive_model := Lui_app.model (s ()).S.app;
+  Editor_actions.select_single_in ~scope:"main" "cmdk-edit-block";
+  Cmdk_state.open_palette search;
+  flush ();
+  let restore = Option.get (Cmdk_state.get search).Cmdk_state.restore_selection_at_open in
+  Cmdk_state.close search;
+  Editor_actions.clear_selection ();
+  restore ();
+  check "Cancelling search restores the selection and its anchor"
+    (Editor_actions.selected_uuids () = ["cmdk-edit-block"]
+     && Editor_state.selection_scope () = "main"
+     && Editor_state.anchor () = Some "cmdk-edit-block");
+  Editor_actions.clear_selection ();
+  flush ();
   let title = Editor_actions.model_title "cmdk-edit-block" in
   let editing = Editor_state.mk_editing ~uuid:"cmdk-edit-block" ~scope:"main"
       ~buffer:title ~base:title () in
@@ -582,6 +600,21 @@ let test_selection_bar_arrows () =
         find_where (fun n -> n.M.kind = "popover" && has_tok n "selection-action-bar")
       in
       check "selection action bar is mounted after the first arrow" (toolbars () <> []);
+      let pointer_fields =
+        ["shiftKey", Js.Json.boolean false;
+         "metaKey", Js.Json.boolean false;
+         "ctrlKey", Js.Json.boolean false]
+      in
+      let outside_input = Web_dom.create_element "input" in
+      Stub_dom.fire_on outside_input "pointerdown" ~fields:pointer_fields;
+      check "ordinary outside input presses hide the selection action bar"
+        (not (E.read ()).E.action_bar);
+      Editor_actions.show_action_bar ();
+      let keep_trigger = Web_dom.create_element "button" in
+      Web_dom.el_set_attr keep_trigger "data-keep-selection" "true";
+      Stub_dom.fire_on keep_trigger "pointerdown" ~fields:pointer_fields;
+      check "selection-preserving triggers keep the action bar armed"
+        (E.read ()).E.action_bar;
       let original_bar = List.map (fun n -> n.M.id) (toolbars ()) in
       let refresh_page () =
         Option.iter (fun page -> send (Action.Page_loaded page)) (Runtime.model ()).Model.route_page
@@ -775,7 +808,7 @@ let test_context_menu () =
   (match !Popups_state.active with
    | Some t ->
        Popups_state.open_cm ~scope:"main" t ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1" ~multi:false;
-       Editor_state.notify_edit_exit "b1";
+       Editor_state.notify_edit_exit ~scope:"main" "b1";
        flush ();
        let menu =
          find_where (fun n -> has_tok n "ls-context-menu-content")
@@ -1639,6 +1672,69 @@ let test_readonly_block_interaction () =
   run [false,"preview",true; false,"preview",false;
        true,"main",true; true,"main",false;
        true,"sidebar",true; true,"sidebar",false]
+
+let test_comments_area_click_interaction () =
+  let previous_reader = !Runtime.read_model
+  and previous_page = !Runtime.current_page
+  and previous_editor = Editor_state.read ()
+  and previous_click = !Editor_state.click_point
+  and previous_down = !Editor_keys.last_block_mousedown in
+  let area_uuid = "comments-click-area" in
+  let area = {(block area_uuid "Comments") with Model.block_is_comments_area = true} in
+  let model = { Model.initial with repo = Some "comments-click-fixture";
+    route = Model.Page "comments-click"; route_page = Some (page [area]) } in
+  Runtime.read_model := (fun () -> model);
+  Runtime.current_page := None;
+  let rec settle n =
+    if n = 0 then Js.Promise.resolve ()
+    else Js.Promise.then_ (fun () -> settle (n - 1)) (Js.Promise.resolve ())
+  in
+  let host () =
+    let host = Web_dom.create_element "div" in
+    Web_dom.el_set_class host "ls-block";
+    Web_dom.el_set_attr host "id" ("ls-block-" ^ area_uuid);
+    Web_dom.el_set_attr host "data-cid" "main";
+    Web_dom.el_set_attr host "data-blockid" area_uuid;
+    host
+  in
+  let click target =
+    Editor_state.set (fun st -> { st with Editor_state.editing = None });
+    let down = Ui_dom_web.ev_of (Stub_dom.make_event ~target "mousedown") in
+    Editor_keys.on_mousedown down;
+    Editor_keys.on_click (Ui_dom_web.ev_of (Stub_dom.make_event ~target "click"))
+  in
+  let row_host = host () in
+  let row_padding = Web_dom.create_element "div" in
+  Web_dom.el_set_class row_padding "block-main-container";
+  Web_dom.el_append_child row_host row_padding;
+  click row_padding;
+  Js.Promise.then_ (fun () ->
+    check "generic row fallback never edits a comments-area backing block"
+      (Editor_state.editing () = None);
+    let panel_host = host () in
+    let main = Web_dom.create_element "div" in
+    let panel = Web_dom.create_element "div"
+    and count = Web_dom.create_element "span" in
+    Web_dom.el_set_class main "block-main-container";
+    Web_dom.el_set_class panel "ls-comments-area";
+    Web_dom.el_set_class count "ls-comments-count";
+    Web_dom.el_append_child panel count;
+    Web_dom.el_append_child main panel;
+    Web_dom.el_append_child panel_host main;
+    click count;
+    Js.Promise.then_ (fun () ->
+      check "clicking comments panel chrome never edits the backing block"
+        (Editor_state.editing () = None);
+      Editor_actions.cancel_pending_focus ();
+      Editor_actions.clear_pending_blur ();
+      Runtime.read_model := previous_reader;
+      Runtime.current_page := previous_page;
+      Editor_state.set (fun _ -> previous_editor);
+      Editor_state.click_point := previous_click;
+      Editor_keys.last_block_mousedown := previous_down;
+      Js.Promise.resolve ())
+      (settle 20))
+    (settle 20)
 
 let test_delayed_field_press () =
   let previous_reader = !Runtime.read_model
@@ -3329,8 +3425,12 @@ let test_directory_import_preview (host : Edit_flow_test.host) =
         let dialogs = Dialogs_state.value () in
         check "Directory import scans a plain folder before creating a graph"
           (match !requests with
-           | [[Wire.Nil; Wire.Array [entry]; Wire.Map []]] ->
-             Wire.map_get_string entry "fs-path" = Some "/picked-root/notes.md"
+           | [[Wire.Nil; Wire.Array [entry]; options]] ->
+             let user = Option.get (Wire.get options "user-options") in
+             Wire.get user "convert-all-tags?" = Some (Wire.Bool false)
+             && Wire.get user "remove-inline-tags?" = Some (Wire.Bool true)
+             && Wire.get user "extract-code-snippets" = Some (Wire.Bool false)
+             && Wire.map_get_string entry "fs-path" = Some "/picked-root/notes.md"
              && dialogs.confirm = None
            | _ -> false);
         check "Import preview shows ignored paths"
@@ -3683,6 +3783,7 @@ let run ~finish =
                                   (Js.Promise.then_
                                      (fun () ->
                                        test_readonly_block_interaction ()
+                                       |> Js.Promise.then_ test_comments_area_click_interaction
                                        |> Js.Promise.then_ test_delayed_field_press)
                                      (test_virtualizer_first_window ()))))
                            settled)))))))

@@ -1438,6 +1438,305 @@ let test_stale_line_ranges () =
   check "unordered reply rejected"
     (not (A.measured_partitions "abc" [ (1, 3); (0, 1) ]))
 
+(* ---------- external paste text ---------- *)
+
+let paste_result source lo hi ~text =
+  let model = EM.select (EM.create source) ~anchor:lo ~focus:hi in
+  let inserted = A.paste_editor_text model ~text ~html:"" in
+  inserted, (EM.splice model lo hi inserted).EM.source
+
+(* frontend.handler.paste-test external-text cases that map onto LUI's
+   paste_editor_text/paste_source_text pipeline. *)
+let test_external_paste_text_transforms () =
+  let youtube = "https://www.youtube.com/watch?v=xu9p5ynlhZk" in
+  let twitter = "https://x.com/chiefnoah13/status/1792677792506843462" in
+  eqs "formatted paste wraps a video url"
+    ("{{video " ^ youtube ^ "}}")
+    (A.paste_source_text ~text:youtube ~html:"");
+  eqs "formatted paste wraps an x url"
+    ("{{twitter " ^ twitter ^ "}}")
+    (A.paste_source_text ~text:twitter ~html:"");
+  eqs "paste text preserves multiline plaintext" "a\n\na"
+    (A.paste_source_text ~text:"a\n\na" ~html:"");
+  let url = "https://logseq.com" in
+  let link = "[logseq](" ^ url ^ ") is awesome" in
+  let url_start = 9 and url_end = 9 + String.length url in
+  let inserted, result = paste_result link url_start url_end ~text:"logseq" in
+  eqs "plain text over the destination inside a markdown link stays plain"
+    "logseq" inserted;
+  eqs "plain text replacement inside a markdown link splices in place"
+    "[logseq](logseq) is awesome" result;
+  let plain_source = url ^ " is awesome" in
+  let inserted, result = paste_result plain_source 0 (String.length url) ~text:"logseq" in
+  eqs "plain text over a bare url becomes a markdown link"
+    ("[logseq](" ^ url ^ ")") inserted;
+  eqs "bare url link replacement preserves trailing text"
+    ("[logseq](" ^ url ^ ") is awesome") result;
+  let selected_source = "great song - Obaluaê!" in
+  let inserted, result =
+    paste_result selected_source 0 (String.length "great song") ~text:youtube
+  in
+  eqs "special url over selected text becomes a markdown link"
+    ("[great song](" ^ youtube ^ ")") inserted;
+  eqs "selected-text link replacement preserves trailing text"
+    ("[great song](" ^ youtube ^ ") - Obaluaê!") result;
+  let uuid = "647f90f4-d733-4ee2-bbf5-907e820a23d3" in
+  let _, block_ref_result =
+    paste_result "[[]]" 2 2 ~text:("[[" ^ uuid ^ "]]")
+  in
+  xfail "block ref paste inside an existing ref pair reuses its delimiters"
+    (block_ref_result = "[[" ^ uuid ^ "]]")
+
+(* frontend.handler.paste-test clipboard-lifetime cases, driven through
+   the real asynchronous paste_clipboard_text path. *)
+let test_clipboard_text_paste_editor_lifetime (h : host) =
+  let editing_is uuid buffer =
+    match S.editing () with
+    | Some e -> e.S.uuid = uuid && e.S.buffer = buffer
+    | None -> false
+  in
+  let run_case label change expected outcome =
+    let* () = settle h 40 in
+    stage_page h [ Test_check.block "b1" ""; Test_check.block "b2" "other" ];
+    install_worker ~repo:h.repo h;
+    set_editing ~uuid:"b1" ~buffer:"" ~caret:0 ~base:"";
+    let text = "pasted-" ^ label in
+    ignore (Ui_services.clipboard_write_text text);
+    ignore (A.paste_clipboard_text "b1");
+    change ();
+    let* () = h.wait_ms 30 in
+    check (label ^ ": " ^ expected) (outcome text);
+    reset_editor ();
+    Js.Promise.resolve ()
+  in
+  let* () = run_case "editor exits" reset_editor "late clipboard text is dropped"
+      (fun _ -> S.editing () = None && current_titles () = [ ""; "other" ]) in
+  let* () = run_case "another editor opens"
+      (fun () -> set_editing ~uuid:"b2" ~buffer:"other" ~caret:5 ~base:"other")
+      "late clipboard text is dropped"
+      (fun _ -> editing_is "b2" "other" && current_titles () = [ ""; "other" ]) in
+  let* () = run_case "same block editor reopens"
+      (fun () -> set_editing ~uuid:"b1" ~buffer:"" ~caret:0 ~base:"")
+      "late clipboard text is dropped"
+      (fun _ -> editing_is "b1" "") in
+  run_case "editor stays open" (fun () -> ()) "clipboard text inserts"
+    (fun text ->
+       match S.editing () with
+       | Some e ->
+           e.S.uuid = "b1" && e.S.buffer = text
+           && e.S.model.EM.caret = String.length text
+       | None -> false)
+
+(* frontend.handler.paste-test copied-block clipboard cases: when the
+   custom clipboard mime is absent, a matching in-memory payload still
+   drives the internal block paste; the payload's own cut bit decides
+   keep-uuid. *)
+let test_memory_clipboard_block_paste (h : host) =
+  let insert_keep_uuid_values () =
+    List.filter_map
+      (fun op ->
+        match op with
+        | W.Array [ W.Keyword "insert-blocks"; W.Array [ _; _; W.Map fields ] ] ->
+            List.assoc_opt (W.Keyword "keep-uuid?") fields
+        | _ -> None)
+      !ops
+  in
+  let run_case ~cut =
+    let* () = settle h 40 in
+    stage_page h [ Test_check.block "paste-target" "" ];
+    set_editing ~uuid:"paste-target" ~buffer:"" ~caret:0 ~base:"";
+    install_worker ~repo:h.repo h;
+    let copied =
+      W.Map
+        [ W.kw "block/uuid", W.Uuid "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        ; W.kw "block/title", W.String "Memory cache block" ]
+    in
+    let text = "Memory cache block" in
+    let cached =
+      Some
+        { Ui_services.text
+        ; html = ""
+        ; logseq = A.encode_block_clipboard ~repo:h.repo ~cut [ copied ] }
+    in
+    let ev = popup_key "" in
+    A.paste_from_clipboard ~cached
+      { ev with
+        Ui_services.clipboard_get =
+          (fun mime -> if mime = "text/plain" then text else "") };
+    let* () = h.wait_ms 30 in
+    let values = insert_keep_uuid_values () in
+    check
+      ((if cut then "cut" else "copy")
+       ^ " memory clipboard payload drives internal paste with its own keep-uuid")
+      (values = [ W.Bool cut ]);
+    reset_editor ();
+    Js.Promise.resolve ()
+  in
+  let* () = run_case ~cut:false in
+  run_case ~cut:true
+
+(* The UI half of master's paste-text-parseable coverage: markdown
+   clipboard text goes through paste-extract-blocks, and the extraction
+   result is inserted as paste-text only while the originating editor
+   session is still current. Display-type/page-ref conversion itself is
+   worker logic covered in deps/db-worker. *)
+let test_markdown_paste_extract_lifetime (h : host) =
+  let markdown = "- ## [[Existing Page]]" in
+  let extracted =
+    W.Map
+      [ W.kw "block/uuid", W.Uuid "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+      ; W.kw "block/title", W.String "## [[Existing Page]]" ]
+  in
+  let insert_ops () =
+    List.filter
+      (fun op ->
+        match op with
+        | W.Array [ W.Keyword "insert-blocks"; W.Array (_ :: _) ] -> true
+        | _ -> false)
+      !ops
+  in
+  let paste_text_op_correct () =
+    match insert_ops () with
+    | [ W.Array [ W.Keyword "insert-blocks"
+                ; W.Array [ _; _; W.Map fields ] ] ] ->
+        List.assoc_opt (W.Keyword "keep-uuid?") fields = Some (W.Bool true)
+        && List.assoc_opt (W.Keyword "outliner-real-op") fields
+           = Some (W.Keyword "paste-text")
+        && List.assoc_opt (W.Keyword "replace-empty-target?") fields
+           = Some (W.Bool true)
+    | _ -> false
+  in
+  let run_case label change expect_insert =
+    let* () = settle h 40 in
+    stage_page h [ Test_check.block "paste-target" ""; Test_check.block "other" "other" ];
+    set_editing ~uuid:"paste-target" ~buffer:"" ~caret:0 ~base:"";
+    install_worker ~repo:h.repo h;
+    let worker = Option.get !Runtime.worker in
+    let release = ref (fun () -> ()) in
+    let extraction_calls = ref [] in
+    Runtime.worker := Some
+      { worker with
+        Worker_client.invoke_fn = (fun name args ->
+          match name, args with
+          | "thread-api/paste-extract-blocks", [ W.String _; W.String text; W.String target ] ->
+              extraction_calls := !extraction_calls @ [ text, target ];
+              Js.Promise.make (fun ~resolve ~reject:_ ->
+                  release := (fun () -> resolve (W.Array [ extracted ]) [@u]))
+          | _ -> worker.Worker_client.invoke_fn name args)
+      };
+    let ev = popup_key "" in
+    A.paste_into_editor ~clipboard:None
+      { ev with
+        Ui_services.clipboard_get =
+          (fun mime -> if mime = "text/plain" then markdown else "") };
+    change ();
+    !release ();
+    let* () = h.wait_ms 30 in
+    check (label ^ ": markdown paste extraction target")
+      (!extraction_calls = [ markdown, "paste-target" ]);
+    check (label ^ ": markdown paste insertion lifetime")
+      ((insert_ops () <> []) = expect_insert);
+    if expect_insert then
+      check (label ^ ": markdown paste insert keeps paste-text semantics")
+        (paste_text_op_correct ());
+    reset_editor ();
+    Js.Promise.resolve ()
+  in
+  let* () = run_case "editor stays open" (fun () -> ()) true in
+  run_case "another editor opens"
+    (fun () -> set_editing ~uuid:"other" ~buffer:"other" ~caret:5 ~base:"other")
+    false
+
+(* frontend.handler.editor-async-test copy/cut collapsed-parent cases:
+   a structured clipboard export must ask the worker for hidden collapsed
+   descendants and preserve the complete preorder tree. *)
+let test_collapsed_parent_structured_clipboard (h : host) =
+  let root_uuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" in
+  let child_uuid = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" in
+  let grandchild_uuid = "cccccccc-cccc-cccc-cccc-cccccccccccc" in
+  let entity uuid title =
+    W.Map [ W.kw "block/uuid", W.Uuid uuid; W.kw "block/title", W.String title ]
+  in
+  let child_of parent uuid title =
+    W.Map
+      [ W.kw "block/uuid", W.Uuid uuid
+      ; W.kw "block/title", W.String title
+      ; W.kw "block/parent",
+        W.Map [ W.kw "db/id", W.Int 7; W.kw "block/uuid", W.Uuid parent ] ]
+  in
+  let root = entity root_uuid "Parent" in
+  let child = child_of root_uuid child_uuid "Child" in
+  let grandchild = child_of child_uuid grandchild_uuid "Grandchild" in
+  let lookup uuid = W.Array [ W.kw "block/uuid"; W.Uuid uuid ] in
+  let run_case ~cut =
+    let* () = settle h 40 in
+    stage_page h [ Test_check.block "clipboard-host" "host" ];
+    install_worker ~repo:h.repo h;
+    let worker = Option.get !Runtime.worker in
+    let requested_opts = ref None in
+    Runtime.worker := Some
+      { worker with
+        Worker_client.invoke_fn = (fun name args ->
+          match name, args with
+          | "thread-api/get-blocks", [ _; W.Array [ W.Map request ] ] ->
+              requested_opts := List.assoc_opt (W.Keyword "opts") request;
+              Js.Promise.resolve
+                (W.Array
+                   [ W.Map
+                       [ W.kw "block", root
+                       ; W.kw "children", W.Array [ child; grandchild ] ] ])
+          | "thread-api/export-blocks-as-format", [ _; _; W.Keyword format; _; _ ] ->
+              Js.Promise.resolve
+                (W.String
+                   (if format = "html" then "<ul><li>Parent</li></ul>"
+                    else "- Parent
+	- Child
+		- Grandchild"))
+          | _ -> worker.Worker_client.invoke_fn name args)
+      };
+    let* payload =
+      Subs_state.promise_of_task (A.block_clipboard ~repo:h.repo ~cut [ root_uuid ])
+      |> Js.Promise.then_ (fun payload -> Js.Promise.resolve (Some payload))
+      |> Js.Promise.catch (fun _ -> Js.Promise.resolve None)
+    in
+    let collapsed_requested =
+      match !requested_opts with
+      | Some opts -> Wire.get opts "include-collapsed-children?" = Some (W.Bool true)
+      | None -> false
+    in
+    check
+      ((if cut then "cut" else "copy")
+       ^ " collapsed parent clipboard requests hidden descendants")
+      collapsed_requested;
+    (match payload with
+     | Some payload -> (
+         check "structured clipboard carries plain and html exports"
+           (payload.Ui_services.text = "- Parent
+	- Child
+		- Grandchild"
+            && payload.Ui_services.html = "<ul><li>Parent</li></ul>");
+         match A.decode_block_clipboard ~repo:h.repo payload.Ui_services.logseq with
+         | Some (A.Clipboard_blocks (payload_cut, blocks)) ->
+             let titles =
+               List.filter_map (fun block -> Wire.map_get_string block "block/title") blocks
+             in
+             check
+               ((if cut then "cut" else "copy")
+                ^ " collapsed parent clipboard preserves complete preorder tree")
+               (payload_cut = cut && titles = [ "Parent"; "Child"; "Grandchild" ]);
+             check "structured clipboard normalizes parent references"
+               (match blocks with
+                | [ _; child; grandchild ] ->
+                    Wire.get child "block/parent" = Some (lookup root_uuid)
+                    && Wire.get grandchild "block/parent" = Some (lookup child_uuid)
+                | _ -> false)
+         | _ -> check "structured clipboard decodes copied blocks" false)
+     | None -> check "structured clipboard task resolves" false);
+    Js.Promise.resolve ()
+  in
+  let* () = run_case ~cut:false in
+  run_case ~cut:true
+
 (* ---------- structural input ---------- *)
 
 let test_enter_split (h : host) =
@@ -1606,6 +1905,47 @@ let test_library_empty_entry_discard_ops (h : host) =
     (List.length (discard_delete_ops "library-backspace") = 1);
   check "Backspace on an untouched Library entry removes only that row"
     (current_titles () = [ "Existing" ]);
+  reset_editor ();
+  Js.Promise.resolve ()
+
+(* frontend.handler.editor-async-test insert-above-awaits-async-insert:
+   Enter at the start of a non-empty block creates the empty block above it
+   and serializes the insertion/move as one asynchronous operation batch. *)
+let test_enter_at_block_start_inserts_above (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "first" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"first" ~caret:0 ~base:"first";
+  Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Enter", false));
+  let inserted = editing_now () in
+  check "Enter at block start edits the empty block above"
+    (inserted.S.uuid <> "b1" && inserted.S.buffer = ""
+     && inserted.S.model.EM.caret = 0);
+  check "Enter at block start preserves the original text below"
+    (current_titles () = [ ""; "first" ]);
+  let* () = settle h 40 in
+  check "insert-above submits one operation batch"
+    (List.filter (( = ) "thread-api/apply-outliner-ops") !calls
+     = [ "thread-api/apply-outliner-ops" ]);
+  check "insert-above persists save, insert and reorder in order"
+    (op_names () = [ "save-block"; "insert-blocks"; "move-blocks" ]);
+  (match !ops with
+   | [ _save
+     ; W.Array
+         [ W.Keyword "insert-blocks"
+         ; W.Array [ W.List [ block ]; W.Uuid "b1"; W.Map insert_opts ] ]
+     ; W.Array
+         [ W.Keyword "move-blocks"
+         ; W.Array [ W.List [ W.Uuid "b1" ]; W.Uuid move_target; W.Map move_opts ] ] ] ->
+       check "insert-above inserts the focused empty block after the source"
+         (Wire.map_get_uuid block "block/uuid" = Some inserted.S.uuid
+          && Wire.map_get_string block "block/title" = Some ""
+          && W.get (W.Map insert_opts) "sibling?" = Some (W.Bool true));
+       check "insert-above then moves the source below the new block"
+         (move_target = inserted.S.uuid
+          && W.get (W.Map move_opts) "sibling?" = Some (W.Bool true))
+   | _ -> check "insert-above op shapes" false);
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -1811,6 +2151,358 @@ let test_master_boundary_parity (h : host) =
             W.get opts "retract-attributes?" = Some (W.Bool false)
         | _ -> false);
   reset_editor ();
+  Js.Promise.resolve ()
+
+let test_comments_area_arrow_navigation (h : host) =
+  let stage blocks ~uuid ~buffer =
+    reset_editor ();
+    stage_page h blocks;
+    set_editing ~uuid ~buffer ~caret:(String.length buffer) ~base:buffer;
+    install_worker ~repo:h.repo h
+  in
+  let comment = Test_check.block "comment-child" "A comment" in
+  let second_comment = {(Test_check.block "second-comment" "Another comment") with
+    Model.block_is_comment = true} in
+  let area = {(Test_check.block ~children:[comment; second_comment] "comments-area" "Comments") with
+    Model.block_is_comments_area = true} in
+  let before = Test_check.block ~children:[area] "before-comments" "before" in
+  let blocks = [ before; Test_check.block "after-comments" "after" ] in
+  let key uuid name = Editor_keys.apply_input uuid (EI.Key (EM.key_ev name, false)) in
+  let* () = settle h 40 in
+  stage blocks ~uuid:"before-comments" ~buffer:"before";
+  key "before-comments" "ArrowDown";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowDown skips static comments chrome as an editing destination"
+    (S.editing_uuid () = Some "after-comments");
+  stage blocks ~uuid:"after-comments" ~buffer:"after";
+  key "after-comments" "ArrowUp";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowUp skips static comments chrome as an editing destination"
+    (S.editing_uuid () = Some "before-comments");
+  stage [before] ~uuid:"before-comments" ~buffer:"before";
+  key "before-comments" "ArrowDown";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowDown onto terminal comments chrome preserves the current editor"
+    (S.editing_uuid () = Some "before-comments"
+     && (editing_now ()).S.buffer = "before");
+  let sidebar_scope = "comments-sidebar" in
+  let unregister_sidebar =
+    S.register_block_source ~scope:sidebar_scope ~kind:S.Outliner (fun () -> blocks)
+  in
+  let stage_sidebar uuid buffer =
+    stage blocks ~uuid ~buffer;
+    S.set (fun st ->
+      { st with
+        S.editing = Some { (editing_now ()) with scope = sidebar_scope }
+      ; selection_scope = sidebar_scope
+      ; selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      })
+  in
+  stage_sidebar "before-comments" "before";
+  key "before-comments" "ArrowDown";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowDown skips sidebar comment replies as persisted editing destinations"
+    (S.editing_uuid () = Some "after-comments"
+     && (editing_now ()).S.scope = sidebar_scope);
+  stage_sidebar "after-comments" "after";
+  key "after-comments" "ArrowUp";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "ArrowUp skips sidebar comment replies as persisted editing destinations"
+    (S.editing_uuid () = Some "before-comments"
+     && (editing_now ()).S.scope = sidebar_scope);
+  reset_editor ();
+  let owner = object
+    method asset_target = "comments-area"
+    method changed _ = ()
+    method current = true
+    method dismiss = ()
+    method submit _ = ()
+  end in
+  A.enter_draft ~uuid:"comment-child" ~scope:sidebar_scope ~buffer:"A comment" ~owner;
+  let* () = settle h 40 in
+  check "explicit comment draft editing still activates on a sidebar reply"
+    (match S.editing () with
+     | Some editing ->
+         editing.S.uuid = "comment-child" && editing.S.scope = sidebar_scope
+         && (match editing.S.owner with
+             | S.Explicit_draft active -> active == owner
+             | S.Persisted -> false)
+     | None -> false);
+  unregister_sidebar ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let embed_projection host_uuid target_uuid target_title =
+  let embedded_target = Test_check.block target_uuid target_title in
+  let embed = {(Test_check.block host_uuid "") with
+    Model.block_link = Some 1; block_embed_children = [embedded_target]} in
+  let displayed = S.rendered_block ~scope:"main" embed in
+  let embedded_scope = Outliner_projection.embedded_scope ~scope:"main" embed in
+  embed, displayed, embedded_scope
+
+let test_draft_selection_restoration (h : host) =
+  let* () = settle h 40 in
+  stage_page h
+    [ Test_check.block "b1" "first"; Test_check.block "b2" "second"
+    ; Test_check.block ~children:[ Test_check.block "child" "child" ] "parent" "parent"
+    ; Test_check.block ~children:[ Test_check.block "child2" "child2" ] "parent2" "parent2"
+    ; Test_check.block "z" "first"; Test_check.block "a" "second"
+    ; Test_check.block "m" "third"; Test_check.block "last" "last" ];
+  install_worker ~repo:h.repo h;
+  let make_owner () = object
+    method asset_target = "comments-area"
+    method changed _ = ()
+    method current = true
+    method dismiss = ()
+    method submit _ = ()
+  end in
+  let select ?(scope = "main") uuids =
+    S.set (fun st ->
+      { st with
+        S.editing = None
+      ; selected = S.String_set.of_list uuids
+      ; selection_scope = scope
+      ; selected_footer = None
+      ; anchor = List.nth_opt uuids 0
+      ; action_bar = true
+      })
+  in
+  let rec wait_for_draft uuid n : unit Js.Promise.t =
+    match S.editing () with
+    | Some editing when editing.S.uuid = uuid -> Js.Promise.resolve ()
+    | _ when n <= 0 ->
+        check (Printf.sprintf "comment draft %s activated" uuid) false;
+        Js.Promise.resolve ()
+    | _ ->
+        let* () = h.wait_ms 1 in
+        wait_for_draft uuid (n - 1)
+  in
+  let activate ?(scope = "main") uuid =
+    let owner = make_owner () in
+    A.enter_draft ~uuid ~scope ~buffer:"draft" ~owner;
+    wait_for_draft uuid 50
+  in
+  let dismiss_active () =
+    match S.editing () with
+    | Some editing -> A.dismiss_draft editing
+    | None -> check "draft activation produced an editing session" false
+  in
+  let selected_is uuids =
+    S.String_set.equal (S.selected ()) (S.String_set.of_list uuids)
+  in
+
+  select [ "b1"; "b2" ];
+  let* () = activate "comment-restore-basic" in
+  check "comment draft activation temporarily replaces block selection"
+    (not (S.selection_active ()));
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "dismissing a comment draft restores the prior block selection"
+    (S.editing () = None && selected_is [ "b1"; "b2" ]
+     && (S.selection_state ()).S.anchor = Some "b1"
+     && (S.selection_state ()).S.action_bar);
+
+  select [ "b1" ];
+  let* () = activate "comment-restore-superseded-selection" in
+  S.set (fun st ->
+    { st with
+      S.selected = S.String_set.singleton "b2"
+    ; anchor = Some "b2"
+    ; action_bar = true
+    });
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a replacement block selection supersedes comment draft restoration"
+    (selected_is [ "b2" ] && (S.selection_state ()).S.anchor = Some "b2");
+
+  select [ "b1" ];
+  let* () = activate "comment-restore-superseded-editing" in
+  dismiss_active ();
+  S.set (fun st ->
+    { st with
+      S.editing =
+        Some (S.mk_editing ~uuid:"b2" ~buffer:"second" ~scope:"main" ~base:"second" ())
+    });
+  let* () = h.wait_ms 25 in
+  check "a replacement editing session supersedes comment draft restoration"
+    ((match S.editing () with Some editing -> editing.S.uuid = "b2" | None -> false)
+     && not (S.selection_active ()));
+
+  reset_editor ();
+  select [ "b1" ];
+  let* () = activate "comment-restore-superseded-structure" in
+  dismiss_active ();
+  hold_structure_input ();
+  let* () = h.wait_ms 25 in
+  check "a pending replacement structure supersedes comment draft restoration"
+    (not (S.selection_active ()));
+  release_structure_input ();
+
+  select [ "child" ];
+  let* () = activate "comment-restore-collapsed-child" in
+  A.exit_edit ~select:false;
+  check "collapse control input dismissed the comment draft" (S.editing () = None);
+  A.toggle_collapse ~scope:"main" "parent";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "a child hidden by collapsing its parent is not reselected"
+    (not (S.selection_active ()));
+  S.set_collapsed ~scope:"main" "parent" false;
+
+  select [ "child2"; "z"; "a"; "m" ];
+  let* () = activate "comment-restore-partially-hidden-selection" in
+  A.exit_edit ~select:false;
+  check "partial collapse control input dismissed the comment draft" (S.editing () = None);
+  A.toggle_collapse ~scope:"main" "parent2";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "restoring a collapsed selection keeps only visible blocks and repairs the anchor"
+    (A.selected_uuids () = ["z"; "a"; "m"] && S.anchor () = Some "z");
+  A.extend_selection false;
+  check "extending the restored range keeps its visible blocks in document order"
+    (A.selected_uuids () = ["z"; "a"; "m"; "last"]);
+  S.set_collapsed ~scope:"main" "parent2" false;
+
+  select ["a"];
+  S.set (fun st -> {st with S.anchor = Some "z"});
+  let* () = activate "comment-toggled-anchor" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a toggled-off visible row remains the range anchor"
+    (selected_is ["a"] && S.anchor () = Some "z");
+
+  select ["last"];
+  A.extend_selection false;
+  check "the last block extends to the footer" ((S.selection_state ()).selected_footer = Some "p");
+  let* () = activate "comment-footer" in
+  check "draft activation suspends the footer too" (not (S.selection_active ()));
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "dismissal restores the whole block and footer range"
+    (selected_is ["last"] && (S.selection_state ()).selected_footer = Some "p"
+     && S.anchor () = Some "last");
+
+  select ["p"];
+  let* () = activate "comment-title-only" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "dismissing a page comment restores the selected title"
+    (selected_is ["p"] && S.anchor () = Some "p");
+
+  select ["p"; "b1"];
+  let* () = activate "comment-page-title" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a page title can anchor the restored selection"
+    (selected_is ["p"; "b1"] && S.anchor () = Some "p");
+
+  select ["z"; "last"];
+  let* () = activate "comment-removed-row" in
+  stage_page h [Test_check.block "last" "last"];
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a removed row cannot receive the restored selection"
+    (selected_is ["last"] && S.anchor () = Some "last");
+
+  let nested = Test_check.block "last-child" "last child" in
+  stage_page h [Test_check.block ~children:[nested] "last-parent" "parent"];
+  select ["last-child"];
+  A.extend_selection false;
+  check "the final child extends to the page footer"
+    ((S.selection_state ()).selected_footer = Some "p");
+  let* () = activate "comment-hidden-footer-range" in
+  A.exit_edit ~select:false;
+  A.toggle_collapse ~scope:"main" "last-parent";
+  let* () = h.wait_ms 25 in
+  check "hiding the last selected child does not leave a standalone page footer"
+    (not (S.selection_active ()));
+  S.set_collapsed ~scope:"main" "last-parent" false;
+
+  let saved = h.snapshot () in
+  let journal = {(Test_check.page []) with Model.page_uuid = Some "empty-day";
+    page_journal_day = Some 20261005} in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded [journal]);
+  A.select_footer ~scope:"main" "empty-day";
+  check "the empty journal accepts a standalone footer"
+    ((S.selection_state ()).selected_footer = Some "empty-day");
+  let* () = activate "comment-empty-journal" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a standalone empty journal footer remains selectable after dismissal"
+    ((S.selection_state ()).selected_footer = Some "empty-day" && selected_is []);
+  h.restore saved;
+
+  let page_saved = h.snapshot () in
+  let removal_day blocks =
+    {(Test_check.page blocks) with Model.page_uuid = Some "removal-day";
+      page_journal_day = Some 20261006}
+  in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded
+    [removal_day [Test_check.block "removed-tail" "removed tail"]]);
+  select ["removed-tail"];
+  A.extend_selection false;
+  check "the final journal block extends to the page footer"
+    ((S.selection_state ()).selected_footer = Some "removal-day");
+  let* () = activate "comment-removed-footer-range" in
+  Runtime.send (Action.Journals_loaded [removal_day []]);
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "removing the last selected row does not restore a standalone journal footer"
+    (not (S.selection_active ()));
+  h.restore page_saved;
+
+  let embed, displayed, embed_scope = embed_projection "link" "target" "embedded" in
+  stage_page h [embed; Test_check.block "host-row" "host"];
+  let unregister_embed = S.register_block_source ~scope:embed_scope ~kind:S.Outliner
+      (fun () -> [displayed]) in
+  select ~scope:embed_scope ["target"; "host-row"];
+  let* () = activate ~scope:embed_scope "comment-embed-range" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a selection starting inside an embed retains the host row and original scope"
+    (selected_is ["target"; "host-row"] && S.anchor () = Some "target"
+     && S.selection_scope () = embed_scope);
+  unregister_embed ();
+
+  let scope = "sidebar-restore" in
+  let child = Test_check.block "child" "sidebar" in
+  let unregister = S.register_block_source ~scope ~kind:S.Outliner (fun () -> [child]) in
+  let open_sidebar_draft () =
+    select ~scope ["child"];
+    activate ~scope "sidebar-comment"
+  in
+  let* () = open_sidebar_draft () in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a live sidebar can receive its own selection"
+    (S.selection_scope () = scope && selected_is ["child"]);
+  let* () = open_sidebar_draft () in
+  dismiss_active ();
+  unregister ();
+  A.clear_selection ~scope:"main" ();
+  let* () = h.wait_ms 25 in
+  check "closing the sidebar retires the draft selection"
+    (S.selection_scope () = "main" && not (S.selection_active ()));
+
+  select [ "b1" ];
+  let* () = activate "comment-restore-navigated" in
+  Runtime.send (Action.Navigate_to Model.All_graphs);
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "navigating away supersedes comment draft selection restoration"
+    (not (S.selection_active ()));
+  stage_page h [ Test_check.block "b1" "first"; Test_check.block "b2" "second" ];
+  reset_editor ();
+  A.clear_selection ();
   Js.Promise.resolve ()
 
 let test_backspace_crosses_journal_boundary (h : host) =
@@ -2240,7 +2932,134 @@ let test_exit_waits_for_save (h : host) =
   !complete ();
   let* () = settle h 40 in
   check "successful save exits editing" (S.editing () = None);
+  check "successful escape selects the exited block"
+    (S.String_set.equal (S.selected ()) (S.String_set.singleton "b1")
+     && S.anchor () = Some "b1" && not (S.value ()).S.action_bar);
   check "saved text survives exit" (current_titles () = [ "saved before exit" ]);
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  reset_editor ();
+  Js.Promise.resolve ()
+
+(* frontend.handler.exit-editing-race-test: a click that opens another
+   editor while the exit save is in flight must survive the save's late
+   completion. *)
+let delay_exit_save (h : host) ~fail exit =
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let release = ref None in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        match name, args with
+        | "thread-api/apply-outliner-ops", [ _; W.Array operations; _ ]
+          when List.exists (fun op -> op_name op = "save-block") operations ->
+            Js.Promise.make (fun ~resolve ~reject ->
+                release := Some (fun () ->
+                    if fail then reject (Failure "Invalid title") [@u]
+                    else ignore
+                      (let* result = worker.Worker_client.invoke_fn name args in
+                       resolve result [@u];
+                       Js.Promise.resolve ())))
+        | _ -> worker.Worker_client.invoke_fn name args)
+    };
+  exit ();
+  let rec wait_for_save remaining =
+    if Option.is_some !release || remaining = 0 then Js.Promise.resolve ()
+    else
+      let* () = h.wait_ms 10 in
+      wait_for_save (remaining - 1)
+  in
+  let* () = wait_for_save 40 in
+  Runtime.worker := Some worker;
+  Js.Promise.resolve !release
+
+let run_exit_race_click (h : host) ~label ~exit =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "old"; Test_check.block "b2" "second" ];
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  set_editing ~uuid:"b1" ~buffer:"dirty before exit" ~caret:16 ~base:"old";
+  let* release = delay_exit_save h ~fail:false exit in
+  check (label ^ ": exit save reached the worker") (Option.is_some release);
+  set_editing ~uuid:"b2" ~buffer:"second editor" ~caret:13 ~base:"second";
+  Option.iter (fun finish -> finish ()) release;
+  let* () = settle h 40 in
+  check (label ^ ": late exit save leaves the clicked editor open")
+    (S.editing_uuid () = Some "b2");
+  check (label ^ ": late exit save does not select the old block")
+    (not (S.String_set.mem "b1" (S.selected ())));
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_exit_race_preserves_clicked_editor (h : host) =
+  let* () =
+    run_exit_race_click h ~label:"escape" ~exit:(fun () -> A.exit_edit ~select:true)
+  in
+  run_exit_race_click h ~label:"shift selection" ~exit:(fun () -> A.shift_arrow_select true)
+
+
+(* Shift+Up/Down at a boundary takes the same save-before-exit path; when
+   no newer editor appears, completion still selects the exited block. *)
+let test_shift_exit_without_click_selects (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "old" ];
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  set_editing ~uuid:"b1" ~buffer:"dirty shift exit" ~caret:15 ~base:"old";
+  let* release = delay_exit_save h ~fail:false (fun () -> A.shift_arrow_select true) in
+  check "shift exit save reached the worker" (Option.is_some release);
+  check "shift exit waits for the save" (S.editing_uuid () = Some "b1");
+  Option.iter (fun finish -> finish ()) release;
+  let* () = settle h 40 in
+  check "shift exit without a click exits editing" (S.editing () = None);
+  check "shift exit without a click selects the exited block"
+    (S.String_set.equal (S.selected ()) (S.String_set.singleton "b1")
+     && S.anchor () = Some "b1" && not (S.value ()).S.action_bar);
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  reset_editor ();
+  Js.Promise.resolve ()
+
+(* A rejected exit save must not resurrect the older editing session over
+   the editor a click opened while the write was in flight. *)
+let test_rejected_exit_save_preserves_clicked_editor (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "old"; Test_check.block "b2" "second" ];
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  set_editing ~uuid:"b1" ~buffer:"rejected before exit" ~caret:19 ~base:"old";
+  let* release = delay_exit_save h ~fail:true (fun () -> A.exit_edit ~select:true) in
+  check "rejected exit save reached the worker" (Option.is_some release);
+  set_editing ~uuid:"b2" ~buffer:"second editor" ~caret:13 ~base:"second";
+  Option.iter (fun fail -> fail ()) release;
+  let* () = settle h 40 in
+  (* Expected failures while rejected-save recovery restores the older
+     session unconditionally instead of detecting the replacement editor. *)
+  xfail "rejected exit save leaves the clicked editor open"
+    (S.editing_uuid () = Some "b2");
+  xfail "rejected exit save keeps the clicked editor input"
+    ((editing_now ()).S.buffer = "second editor");
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -2528,7 +3347,7 @@ let test_navigation_retires_dirty_editor (h : host) =
         A.run_structure ~restore:(S.editing ()) structure (fun () -> ());
         Editor_keys.apply_input "b1" (EI.Delete EI.Del_backward);
         Editor_keys.apply_input "b1" (EI.Insert "q");
-        S.pending_focus_actions := [ (fun () -> Editor_keys.apply_input "b1" (EI.Insert "x")) ];
+        S.pending_focus_actions := [ S.make_focus_action S.Focus_action_input (fun () -> Editor_keys.apply_input "b1" (EI.Insert "x"); S.Focus_replay_consumed) ];
         let saved = ref W.Nil and complete = ref (fun () -> ()) in
         Runtime.worker := Some
           { Worker_client.invoke_fn = (fun name args ->
@@ -2741,6 +3560,119 @@ let test_navigation_history (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_combined_navigation_data_history (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "moved block"; Test_check.block "b2" "second moved block" ];
+  let saved = h.snapshot () in
+  let original_hash = Ui_services.nav_hash () in
+  let previous_worker = !Runtime.worker in
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.of_list [ "b1"; "b2" ]
+      ; anchor = Some "b1"
+      ; selection_scope = "main" });
+  let cursor = S.history_cursor ~scope:"main" () in
+  S.set (fun st ->
+      { st with S.selected = S.String_set.empty; anchor = None });
+  let payload =
+    Transit.to_string
+      (A.History_ui.map
+         [ "old-state", A.History_ui.snapshot Model.Home
+         ; "new-state", A.History_ui.snapshot (Model.Page "MoveTarget") ])
+  in
+  let refreshes = ref 0 in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/undo-redo-undo", _ ->
+        Js.Promise.resolve
+          (W.Map
+             [ W.kw "undo?", W.Bool true
+             ; W.kw "editor-cursors", W.List [ cursor ]
+             ; W.kw "ui-state-str", W.String payload ])
+    | "thread-api/get-page-blocks-tree", _ ->
+        incr refreshes;
+        Js.Promise.resolve (worker_handler h name args)
+    | _ -> worker.Worker_client.invoke_fn name args)};
+  Runtime.send (Action.Navigate_to (Model.Page "MoveTarget"));
+  let history = Ops.undo () in
+  let rec wait_route_restore remaining =
+    if Ui_services.nav_hash () = Runtime.nav_hash "#/" || remaining = 0 then
+      Js.Promise.resolve ()
+    else
+      let* () = h.wait_ms 10 in
+      wait_route_restore (remaining - 1)
+  in
+  let* () = wait_route_restore 40 in
+  check "A combined undo finishes navigation input before restoring selection"
+    (S.String_set.is_empty (S.selected ()));
+  Runtime.send (Action.Navigate_to Model.Home);
+  Runtime.notify_nav_load_done ();
+  let* () = h.wait_ms 10 in
+  let* () = history in
+  check "A combined undo refreshes data instead of only restoring the route" (!refreshes > 0);
+  check "A combined undo still restores the source route"
+    (Ui_services.nav_hash () = Runtime.nav_hash "#/");
+  check "A combined undo restores the moved selection after navigation"
+    (S.String_set.equal (S.selected ()) (S.String_set.of_list [ "b1"; "b2" ])
+     && S.anchor () = Some "b1" && S.selection_scope () = "main");
+  Runtime.worker := previous_worker;
+  Ui_services.nav_replace_hash original_hash;
+  h.restore saved;
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_grouped_redo_skips_unmounted_editor_cursor (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "inbox block" ];
+  let saved = h.snapshot () in
+  let original_hash = Ui_services.nav_hash () in
+  set_editing ~uuid:"b1" ~buffer:"inbox block" ~caret:5 ~base:"inbox block";
+  let cursor = S.history_cursor () in
+  reset_editor ();
+  let projects =
+    { (Test_check.page [ Test_check.block "p1" "project block" ]) with
+      Model.page_title = "Projects"; page_uuid = Some "projects" }
+  in
+  let fields =
+    [ "old-state", A.History_ui.snapshot (Model.Page "p")
+    ; "new-state", A.History_ui.snapshot (Model.Page "Projects") ]
+  in
+  let workspace =
+    Option.map
+      (fun (st : Layout_state.t) -> (Runtime.signal_get st.layout).Layout_model.active_ws)
+      !Layout_state.st_ref
+  in
+  let fields =
+    match workspace with
+    | Some id -> ("workspace-id", W.Int id) :: fields
+    | None -> fields
+  in
+  let payload = Transit.to_string (A.History_ui.map fields) in
+  let result =
+    W.Map
+      [ W.kw "undo?", W.Bool false
+      ; W.kw "editor-cursors", W.List [ cursor ]
+      ; W.kw "block-content", W.String "inbox block"
+      ; W.kw "ui-state-str", W.String payload ]
+  in
+  let restoration = A.restore_history result in
+  check "grouped redo navigates to the target route"
+    (Ui_services.nav_hash () = Runtime.nav_hash "#/page/Projects");
+  h.restore { saved with Model.route = Model.Page "Projects"; route_page = Some projects };
+  Runtime.notify_nav_load_done ();
+  let* () = restoration in
+  let* () = h.wait_ms 30 in
+  check "grouped redo does not edit a block missing from the restored route"
+    (S.editing () = None);
+  Ui_services.nav_replace_hash original_hash;
+  h.restore saved;
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_history_after_navigation (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "first"; Test_check.block "b2" "second" ];
@@ -2859,6 +3791,79 @@ let test_delete_selection_history (h : host) =
                W.Keyword "editor-cursors", W.List [expected] ]) in
   check "undo restores the selected range anchor" ((S.read ()).anchor = Some "b2");
   reset_editor ();
+  let source = block "source" "Source" in
+  let embed = { (block "host" "") with Model.block_link = Some 9;
+    block_embed_children = [source] } in
+  stage_page h [source; embed];
+  S.set (fun st -> {st with S.selection_scope = "main"; anchor = Some "source";
+    selected = S.String_set.singleton "source";
+    selected_hosts = S.Hosts.singleton "source" ("host", "main")});
+  A.delete_selection ();
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  let before = Option.get (W.map_get !options "undo-redo/editor-info") in
+  reset_editor ();
+  stage_page h [source; embed];
+  let* () = A.restore_history
+      (W.Map [W.Keyword "undo?", W.Bool true;
+              W.Keyword "editor-cursors", W.List [before]]) in
+  let check_delete ?(action=A.delete_selection) label ids =
+    ops := [];
+    action ();
+    let* () = h.wait_ms 25 in
+    let* () = settle h 40 in
+    check label (List.exists (function
+      | W.Array [W.Keyword "delete-blocks"; W.Array [W.List sent; _]] ->
+          sent = List.map (fun uuid -> W.Uuid uuid) ids
+      | _ -> false) !ops);
+    reset_editor ();
+    Runtime.send Action.Title_edit_done;
+    Js.Promise.resolve ()
+  in
+  let* () = check_delete "undo keeps the selected embed as the next deletion target" ["host"] in
+  let parent = { (block ~children:[embed] "parent" "Parent") with
+                 Model.block_default_collapsed = true } in
+  let stage () = stage_page h [parent; block "middle" "Middle"; source] in
+  stage ();
+  A.select_single_in ~scope:"main" "middle";
+  A.extend_selection false;
+  let* () = check_delete "Shift+Down deletes the visible source, leaving its hidden embed"
+      ["middle"; "source"] in
+  stage ();
+  S.set (fun st -> {st with S.selection_scope = "main"; anchor = Some "source";
+    selected = S.String_set.of_list ["parent"; "source"];
+    selected_hosts = S.Hosts.of_list ["parent", ("parent", "main"); "source", ("source", "main")]});
+  let* () = check_delete "a selected parent does not hide a separately selected source"
+      ["parent"; "source"] in
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-blocks", [_; W.Array [request]] ->
+        let id = Option.get (W.map_get_uuid request "id") in
+        Js.Promise.resolve (W.List [W.Map [W.kw "block", W.Map [W.kw "block/uuid", W.Uuid id]]])
+    | "thread-api/export-blocks-as-format", _ -> Js.Promise.resolve (W.String "Selected")
+    | _ -> worker.invoke_fn name args)};
+  stage_page h [source; embed];
+  S.set (fun st -> {st with S.selection_scope = "main"; anchor = Some "source";
+    selected = S.String_set.singleton "source";
+    selected_hosts = S.Hosts.singleton "source" ("host", "main")});
+  let* () = check_delete ~action:A.cut_selection_text
+      "Cut removes the selected embed without deleting its source" ["host"] in
+  let second = {embed with Model.block_uuid = Some "second";
+    block_embed_children = [block "source" "Source"]} in
+  stage_page h [source; embed; second];
+  S.set (fun st -> {st with S.selection_scope = "main"; anchor = Some "source";
+    selected = S.String_set.singleton "source";
+    selected_hosts = S.Hosts.singleton "source" ("second", "main")});
+  let* () = check_delete ~action:A.cut_selection_text
+      "Cut removes only the second embed when the source is rendered first" ["second"] in
+  stage_page h [block ~children:[embed] "parent" "Parent"; source];
+  S.set (fun st -> {st with S.selection_scope = "main"; anchor = Some "parent";
+    selected = S.String_set.of_list ["parent"; "source"];
+    selected_hosts = S.Hosts.singleton "source" ("host", "main")});
+  let* () = check_delete ~action:A.cut_selection_text
+      "Cutting a parent through an embed leaves the source intact" ["parent"] in
+  Runtime.worker := Some worker;
   let rec first_block = function
     | [] -> Js.Promise.resolve ()
     | (name, selected, reject, title_focus) :: rest ->
@@ -2996,6 +4001,81 @@ let test_task_cycle (h : host) =
   check "The shortcut host rejects unavailable task values without writing"
     (!writes = [Some 31;Some 32;Some 33;None;Some 31]);
   Runtime.worker := Some worker;
+  Js.Promise.resolve ()
+
+let test_number_list_shortcut (h : host) =
+  reset_editor ();
+  stage_page h [Test_check.block "b1" "first"; Test_check.block "b2" "second"];
+  let toggle = (Cmdk_host.services ()).Cmdk_services.toggle_own_list in
+  let prop = W.kw "logseq.property/order-list-type" and number = W.String "number" in
+  let ids = W.List [W.Uuid "b1"; W.Uuid "b2"] in
+  let block numbered =
+    W.Map [W.kw "block", W.Map (if numbered then [prop, number] else [])] in
+  let run label states expected =
+    install_worker ~repo:h.repo { h with base_handler = (fun name args ->
+      if name = "thread-api/get-blocks" then W.List (List.map block states)
+      else h.base_handler name args) };
+    toggle ["b1"; "b2"];
+    let* () = h.wait_ms 0 in
+    let* () = settle h 40 in
+    check ("t n applies one selection-wide transaction: " ^ label)
+      (List.filter ((=) "thread-api/apply-outliner-ops") !calls = ["thread-api/apply-outliner-ops"]
+       && !ops = [expected]);
+    Js.Promise.resolve () in
+  let set = W.Array [W.kw "batch-set-property"; W.Array [ids; prop; number; W.Map []]] in
+  let* () = run "plain" [false; false] set in
+  let* () = run "mixed" [true; false] set in
+  let* () = run "numbered" [true; true]
+      (W.Array [W.kw "batch-remove-property"; W.Array [ids; prop]]) in
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
+(* frontend.handler.editor-test keyup-handler-converts-backticks-to-code-block:
+   typing a complete backtick fence opens a code block rather than leaving
+   literal fence characters in the outliner row. *)
+let test_backtick_fence_conversion (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"" ~caret:0 ~base:"";
+  for _ = 1 to 3 do
+    Editor_keys.apply_input "b1" (EI.Insert "`")
+  done;
+  let* () = settle h 40 in
+  let converts_to_code =
+    List.exists
+      (function
+        | W.Array
+            [ W.Keyword "set-block-property"
+            ; W.Array
+                [ W.Uuid "b1"
+                ; W.Keyword "logseq.property.node/display-type"
+                ; W.Keyword "code" ] ] -> true
+        | _ -> false)
+      !ops
+  in
+  check "typing a backtick fence converts the block to code" converts_to_code;
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  let owner = object
+    method asset_target = "comments-area"
+    method changed _ = ()
+    method current = true
+    method dismiss = ()
+    method submit _ = ()
+  end in
+  A.enter_draft ~uuid:"comment-child" ~scope:"main" ~buffer:"" ~owner;
+  let* () = settle h 40 in
+  for _ = 1 to 3 do
+    Editor_keys.apply_input "comment-child" (EI.Insert "`")
+  done;
+  let* () = settle h 40 in
+  check "a comment draft retains its backticks without writing a block"
+    (match S.editing () with
+     | Some e -> S.is_draft e && e.S.buffer <> "" && !ops = []
+     | None -> false);
+  reset_editor ();
   Js.Promise.resolve ()
 
 let test_code_conversion_focus (h : host) =
@@ -3549,6 +4629,134 @@ let test_quick_add_opening (h : host) =
   Keymap_data.quick_capture_support := support;
   Js.Promise.resolve ()
 
+(* frontend.handler.editor-async-test quick-add-creates-block-for-current-user:
+   existing Quick Add blocks owned by another user must not suppress a new
+   draft block for the current user. *)
+let test_quick_add_current_user_block (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let other_user = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee" in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        match name, args with
+        | "thread-api/get-case-page", [ _; W.String "Quick add" ] ->
+            Js.Promise.resolve
+              (W.Map
+                 [ W.kw "block/uuid", W.Uuid "quick-page"
+                 ; W.kw "block/title", W.String "Quick add" ])
+        | "thread-api/get-page-blocks-tree", [ _; W.Uuid "quick-page"; _ ] ->
+            Js.Promise.resolve
+              (W.List
+                 [ W.Map
+                     [ W.kw "block/uuid", W.Uuid "quick-note"
+                     ; W.kw "block/title", W.String "Someone else's note"
+                     ; W.kw "logseq.property/created-by-ref",
+                       W.Map
+                         [ W.kw "block/uuid", W.Uuid other_user
+                         ; W.kw "block/title", W.String "Other user" ] ] ])
+        | _ -> worker.Worker_client.invoke_fn name args)
+    };
+  let previous_token = Ui_services.storage_get "id-token" in
+  Ui_services.storage_set "id-token"
+    "x.eyJzdWIiOiJkZGRkZGRkZC1kZGRkLWRkZGQtZGRkZC1kZGRkZGRkZGRkZGQifQ.y";
+  let* loaded = A.load_quick_add h.repo in
+  check "Quick Add loads for a signed-in user" loaded;
+  check "Quick Add creates a draft when existing notes belong to another user"
+    (List.mem "insert-blocks" (op_names ()));
+  Dialogs_state.close_named "quick-add";
+  (match previous_token with
+   | Some token -> Ui_services.storage_set "id-token" token
+   | None -> Ui_services.storage_remove "id-token");
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_quick_add_reuses_current_user_block (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let current_user = "dddddddd-dddd-dddd-dddd-dddddddddddd" in
+  let note id title user children =
+    let author = Option.to_list (Option.map (fun uuid ->
+      W.kw "logseq.property/created-by-ref",
+      W.Map [ W.kw "block/uuid", W.Uuid uuid; W.kw "block/title", W.String "Author" ]) user) in
+    W.Map ([ W.kw "block/uuid", W.Uuid id; W.kw "block/title", W.String title
+           ; W.kw "block/children", W.List children ] @ author)
+  in
+  let moved = ref false in
+  let drafts () =
+    let nested = note "nested" "Child" (Some current_user) [] in
+    let child = note "second" "Second" (Some current_user) [nested] in
+    W.List
+      ([ note "offline" "Offline" None []
+       ; note "quick-note" "My note" (Some current_user) (if !moved then [child] else [])
+       ; note "other-note" "Other" (Some "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee") [] ]
+       @ if !moved then [] else [child])
+  in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        match name, args with
+        | "thread-api/get-case-page", [ _; W.String "Quick add" ] ->
+            Js.Promise.resolve
+              (W.Map [ W.kw "block/uuid", W.Uuid "quick-page"; W.kw "block/title", W.String "Quick add" ])
+        | "thread-api/get-page-blocks-tree", [ _; W.Uuid "quick-page"; _ ] ->
+            Js.Promise.resolve (drafts ())
+        | "thread-api/get-journal-page-by-day", _ ->
+            Js.Promise.resolve
+              (W.Map [ W.kw "block/uuid", W.Uuid "today"; W.kw "block/title", W.String "Today" ])
+        | "thread-api/get-page-blocks-tree", [ _; W.Uuid "today"; _ ] -> Js.Promise.resolve (W.List [])
+        | "thread-api/apply-outliner-ops", [_; W.Array [op]; _]
+          when op = Ops.move_blocks_bottom ["second"] "quick-note" ->
+            moved := true;
+            worker.Worker_client.invoke_fn name args
+        | _ -> worker.Worker_client.invoke_fn name args)
+    };
+  let previous_token = Ui_services.storage_get "id-token" in
+  Ui_services.storage_set "id-token"
+    "x.eyJzdWIiOiJkZGRkZGRkZC1kZGRkLWRkZGQtZGRkZC1kZGRkZGRkZGRkZGQifQ.y";
+  let inserts_before = List.length (List.filter (fun name -> name = "insert-blocks") (op_names ())) in
+  let* loaded = A.load_quick_add h.repo in
+  let inserts_after = List.length (List.filter (fun name -> name = "insert-blocks") (op_names ())) in
+  check "Quick Add loads for a signed-in user with an existing draft" loaded;
+  check "Quick Add reuses an existing block created by the current user"
+    (inserts_after = inserts_before);
+  let draft_ids () =
+    List.filter_map (fun b -> b.Model.block_uuid) (Quick_add_state.value ()).blocks
+  in
+  check "signed-in Quick Add retains unowned drafts and skips other authors"
+    (draft_ids () = [ "offline"; "quick-note"; "second" ]);
+  let* () = Quick_add_state.refresh () in
+  check "refresh keeps other authors' notes out of Quick Add"
+    (draft_ids () = [ "offline"; "quick-note"; "second" ]);
+  let* () = h.wait_ms 25 in
+  reset_editor ();
+  A.select_single_in ~scope:"quick-add" "second";
+  S.set (fun st -> { st with S.selected = S.String_set.add "nested" st.S.selected });
+  A.indent_or_outdent ~indent:true;
+  let* () = settle h 40 in
+  check "Tab moves a selected subtree under the previous visible draft"
+    (!moved && draft_ids () = [ "offline"; "quick-note" ]);
+  A.quick_add_blocks_to_today ();
+  let rec wait_for_submission remaining =
+    if not (Dialogs_state.is_open "quick-add") || remaining = 0 then Js.Promise.resolve ()
+    else let* () = h.wait_ms 10 in wait_for_submission (remaining - 1)
+  in
+  let* () = wait_for_submission 40 in
+  check "submission moves the unowned draft and the visible parent with its child"
+    (not (Dialogs_state.is_open "quick-add")
+     && List.mem (Ops.move_blocks ["offline"; "quick-note"] "today" ~sibling:false) !ops);
+  (match previous_token with
+   | Some token -> Ui_services.storage_set "id-token" token
+   | None -> Ui_services.storage_remove "id-token");
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_quick_add_pending_indent (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -3574,7 +4782,8 @@ let test_quick_add_pending_indent (h : host) =
         (match op with
          | W.Array [W.Keyword "save-block"; W.Array (block :: _)] ->
              saved := Option.get (W.map_get_string block "block/title")
-         | W.Array [W.Keyword "indent-outdent-blocks"; W.Array [_; W.Bool indent; _]] ->
+         | W.Array [W.Keyword ("indent-outdent-blocks" | "move-blocks"); _] ->
+             let indent = op = Ops.move_blocks_bottom [note] "qa-parent" in
              (* The text save has settled but the worker has not moved the
                 row yet. The visible draft must already show its new parent. *)
              nested := indent;
@@ -3596,15 +4805,17 @@ let test_quick_add_pending_indent (h : host) =
   let* () = move ~shift:false "a" in
   let* () = move ~shift:true "b" in
   check "Quick Add persists pending input before both moves"
-    (op_names () = ["save-block"; "indent-outdent-blocks"; "save-block"; "indent-outdent-blocks"]);
+    (op_names () = ["save-block"; "move-blocks"; "save-block"; "indent-outdent-blocks"]);
   Editor_keys.apply_input note (EI.Insert "c");
   let* () = Ops.flush_pending_save () in
   check "An ordinary text save still refreshes the Quick Add draft"
     (match (Quick_add_state.value ()).blocks with
      | [_; child] -> child.Model.block_title = "Noteabc"
      | _ -> false);
-  reset_editor ();
   Dialogs_state.close_named "quick-add";
+  let* () = settle h 40 in
+  check "closing Quick Add retires its overlay-owned editor" (S.editing () = None);
+  reset_editor ();
   Quick_add_state.set (fun _ -> previous);
   Runtime.worker := Some worker;
   Js.Promise.resolve ()
@@ -3795,6 +5006,23 @@ let test_selected_open (h : host) =
   Editor_keys.on_normal_key enter;
   check "Protected journal titles do not enter title editing"
     (not (h.snapshot ()).Model.editing_title);
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_toggle_open_blocks (h : host) =
+  let parent = Test_check.block ~children:[Test_check.block "child" "child"] "parent" "parent" in
+  stage_page h [parent];
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  S.set_collapsed "parent" true;
+  A.toggle_open_blocks ();
+  let* () = settle h 40 in
+  check "Toggle open blocks expands a manually collapsed parent"
+    (not (S.effective_collapsed parent));
+  A.toggle_open_blocks ();
+  let* () = settle h 40 in
+  check "Toggle open blocks collapses the expanded parent again"
+    (S.effective_collapsed parent);
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -4359,6 +5587,261 @@ let test_native_drag_scoped_drop (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let drag_target_is scope uuid zone =
+  match S.drag () with
+  | Some { S.target = Some (owner, actual); _ } ->
+      actual = zone && owner.S.scope = scope && owner.S.uuid = uuid
+  | _ -> false
+
+let arm_main_drag source =
+  A.select_single_in ~scope:"main" source;
+  Editor_keys.arm_drag (native_drag_event ~scope:"main" ~uuid:source
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.)
+
+let finish_native_drop ?(alt = false) h move =
+  Editor_keys.on_native_pointerup { move with Ui_services.buttons = 0; alt };
+  let* () = h.wait_ms 25 in
+  settle h 40
+
+let test_native_drag_inside_embed (h : host) =
+  let* () = settle h 40 in
+  let inner, _, _ = embed_projection "inner-host" "inner-target" "inner" in
+  let parent = Test_check.block ~children:[Test_check.block "first" "first"; inner]
+      "outer-target" "outer" in
+  let outer = {(Test_check.block "outer-host" "") with
+    Model.block_link = Some 2; block_embed_children = [parent]} in
+  stage_page h [outer; Test_check.block "source" "source"];
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let outer_scope = Outliner_projection.embedded_scope ~scope:"main" outer in
+  let inner_scope = Outliner_projection.embedded_scope ~scope:outer_scope inner in
+  let register scope parent_scope host =
+    let displayed = S.rendered_block ~scope:parent_scope host in
+    S.register_block_source ~scope ~kind:S.Outliner (fun () -> [displayed]) in
+  let unregister_outer = register outer_scope "main" outer in
+  let unregister_inner = register inner_scope outer_scope inner in
+  install_worker ~repo:h.repo h;
+  arm_main_drag "source";
+  let move x = native_drag_event ~scope:inner_scope ~uuid:"inner-target"
+      ~content_left:42. ~pending:(ref false) ~buttons:1 ~x ~y:6. in
+  let preview x zone =
+    Editor_keys.on_native_pointermove (move x);
+    drag_target_is inner_scope "inner-target" zone in
+  check "inside an embed, 50px previews a sibling after the inner host"
+    (preview 50. Block_drag.Sibling);
+  check "inside an embed, 51px previews a child of the linked block"
+    (preview 51. Block_drag.Nested);
+  let* () = finish_native_drop h (move 50.) in
+  check "release moves the block after the inner host"
+    (!ops = [ Ops.move_blocks ["source"] "inner-host" ~sibling:true ]);
+  unregister_inner ();
+  unregister_outer ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_native_drag_embed_top_pending_release_uses_preview (h : host) =
+  let* () = settle h 40 in
+  let embed, displayed, embedded_scope =
+    embed_projection "pending-embed-host" "pending-embed-target" "embedded target" in
+  stage_page h (embed.Model.block_embed_children @
+    [Test_check.block "pending-embed-source" "source";
+     Test_check.block "pending-embed-previous" "previous"; embed]);
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let unregister = S.register_block_source ~scope:embedded_scope ~kind:S.Outliner
+      (fun () -> [displayed]) in
+  install_worker ~repo:h.repo h;
+  arm_main_drag "pending-embed-source";
+  let measured = ref false in
+  let move = native_drag_event ~scope:embedded_scope ~uuid:"pending-embed-target"
+      ~content_left:0. ~pending:measured ~buttons:1 ~x:20. ~y:6. in
+  Editor_keys.on_native_pointermove move;
+  check "embedded top-edge preview stays on the visible row"
+    (drag_target_is embedded_scope "pending-embed-target" Block_drag.Sibling);
+  measured := true;
+  Editor_keys.on_native_pointermove move;
+  check "pending measurement keeps the visible embedded preview"
+    (drag_target_is embedded_scope "pending-embed-target" Block_drag.Sibling);
+  let* () = finish_native_drop h move in
+  check "pending release drops after the embed host"
+    (!ops = [ Ops.move_blocks [ "pending-embed-source" ] "pending-embed-host" ~sibling:true ]);
+  unregister ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_native_drag_embed_top_pending_ignores_other_row_preview (h : host) =
+  let* () = settle h 40 in
+  let embed, displayed, embedded_scope =
+    embed_projection "other-row-embed-host" "other-row-embed-target" "embedded target" in
+  stage_page h [ Test_check.block "other-row-first" "first";
+                 Test_check.block "other-row-previous" "previous"; embed;
+                 Test_check.block "other-row-source" "source" ];
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let unregister = S.register_block_source ~scope:embedded_scope ~kind:S.Outliner
+      (fun () -> [displayed]) in
+  install_worker ~repo:h.repo h;
+  arm_main_drag "other-row-source";
+  Editor_keys.on_native_pointermove (native_drag_event ~scope:"main" ~uuid:"other-row-previous"
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:20. ~y:20.);
+  check "ordinary row owns the initial preview"
+    (drag_target_is "main" "other-row-previous" Block_drag.Sibling);
+  Editor_keys.on_native_pointermove (native_drag_event ~scope:embedded_scope ~uuid:"other-row-embed-target"
+    ~content_left:0. ~pending:(ref true) ~buttons:1 ~x:20. ~y:6.);
+  check "pending measurement cannot reuse another row's preview"
+    (match S.drag () with
+     | Some drag -> drag.S.target = None
+     | None -> false);
+  unregister ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let drag_journal uuid date blocks =
+  {(Test_check.page blocks) with Model.page_uuid = Some uuid; page_journal_day = Some date}
+
+let test_native_drag_embed_top_journal_day_boundary (h : host) =
+  let* () = settle h 40 in
+  let saved = h.snapshot () and previous_worker = !Runtime.worker in
+  let embed, displayed, embedded_scope =
+    embed_projection "journal-embed-host" "journal-embed-target" "embedded target" in
+  let first = drag_journal "journal-day-one" 20261005
+      [ Test_check.block "journal-previous-day-tail" "previous day" ] in
+  let second = drag_journal "journal-day-two" 20261004
+      [ embed; Test_check.block "journal-embed-source" "source" ] in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded [first; second]);
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let unregister = S.register_block_source ~scope:embedded_scope ~kind:S.Outliner
+      (fun () -> [displayed]) in
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some { worker with Worker_client.invoke_fn =
+    (fun name args ->
+      if name = "thread-api/get-block-parent" && args = [W.String h.repo; W.Uuid "journal-embed-host"] then
+        Js.Promise.resolve (W.Map [W.Keyword "block/uuid", W.Uuid "journal-day-two"])
+      else worker.Worker_client.invoke_fn name args) };
+  arm_main_drag "journal-embed-source";
+  let move = native_drag_event ~scope:embedded_scope ~uuid:"journal-embed-target"
+      ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:20. ~y:6. in
+  Editor_keys.on_native_pointermove move;
+  check "first embedded root of a journal day targets the host top, not the prior day"
+    (drag_target_is embedded_scope "journal-embed-target" Block_drag.Top);
+  let* () = finish_native_drop h move in
+  check "journal boundary release inserts at the top of the embed host's day"
+    (!ops = [ Ops.move_blocks_top [ "journal-embed-source" ] "journal-day-two" ]);
+  unregister ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  Runtime.worker := previous_worker;
+  h.restore saved;
+  Js.Promise.resolve ()
+
+let test_native_drag_embed_top_journal_copy_does_not_shadow_host (h : host) ~nested =
+  let* () = settle h 40 in
+  let saved = h.snapshot () in
+  let embedded_target = Test_check.block "journal-copy-target" "embedded target" in
+  let real_host = {(Test_check.block "journal-copy-host" "") with
+    Model.block_link = Some 1; block_embed_children = [embedded_target]} in
+  let shadow_copy = {real_host with
+    Model.block_original = Some ("journal-shadow-embed", "main")} in
+  let shadow_embed = {(Test_check.block "journal-shadow-embed" "") with
+    Model.block_link = Some 2; block_embed_children = [shadow_copy]} in
+  let displayed = S.rendered_block ~scope:"main" real_host in
+  let embedded_scope = Outliner_projection.embedded_scope ~scope:"main" real_host in
+  let first = drag_journal "journal-copy-day-one" 20261005 [shadow_embed] in
+  let siblings = [Test_check.block "journal-copy-previous" "previous"; real_host] in
+  let roots = if nested then [Test_check.block ~children:siblings "parent" "parent"]
+    else siblings in
+  let second = drag_journal "journal-copy-day-two" 20261004
+      (roots @ [Test_check.block "journal-copy-source" "source"]) in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded [first; second]);
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let unregister = S.register_block_source ~scope:embedded_scope ~kind:S.Outliner
+      (fun () -> [displayed]) in
+  install_worker ~repo:h.repo h;
+  arm_main_drag "journal-copy-source";
+  let move = native_drag_event ~scope:embedded_scope ~uuid:"journal-copy-target"
+      ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:20. ~y:6. in
+  Editor_keys.on_native_pointermove move;
+  check "an embedded copy in an earlier journal does not shadow the real host"
+    (drag_target_is embedded_scope "journal-copy-target" Block_drag.Sibling);
+  let* () = finish_native_drop h move in
+  check "journal drop inserts after the real host"
+    (!ops = [ Ops.move_blocks [ "journal-copy-source" ] "journal-copy-host" ~sibling:true ]);
+  unregister ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  h.restore saved;
+  Js.Promise.resolve ()
+
+let test_native_drag_embed_top_alt_targets_structural_host (h : host) =
+  let* () = settle h 40 in
+  let first_embed, _, _ =
+    embed_projection "alt-first-embed-host" "alt-first-embedded" "first embedded" in
+  let second_embed, second_displayed, second_scope =
+    embed_projection "alt-second-embed-host" "alt-second-embedded" "second embedded" in
+  stage_page h [ first_embed; second_embed;
+                 Test_check.block "alt-embed-source" "source" ];
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let unregister = S.register_block_source ~scope:second_scope ~kind:S.Outliner
+      (fun () -> [second_displayed]) in
+  install_worker ~repo:h.repo h;
+  arm_main_drag "alt-embed-source";
+  let move = native_drag_event ~scope:second_scope ~uuid:"alt-second-embedded"
+      ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:20. ~y:6. in
+  Editor_keys.on_native_pointermove move;
+  check "Alt-drop highlights the second displayed embed"
+    (drag_target_is second_scope "alt-second-embedded" Block_drag.Sibling);
+  let* () = finish_native_drop ~alt:true h move in
+  check "Alt-drop inserts the reference after the second embed host"
+    (match !ops with
+     | [ W.Array [ W.Keyword "insert-blocks";
+                   W.Array [ _; W.Uuid target; opts ] ] ] ->
+         target = "alt-second-embed-host"
+         && W.map_get opts "sibling?" = Some (W.Bool true)
+     | _ -> false);
+  unregister ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_alt_drag_appends_after_last_child (h : host) =
+  let* () = settle h 40 in
+  let last = Test_check.block "alt-last" "existing child" in
+  let parent = Test_check.block ~children:[last] "alt-parent" "parent" in
+  stage_page h [parent; Test_check.block "alt-source" "source"];
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some { worker with Worker_client.invoke_fn =
+    (fun name args ->
+      match name, args with
+      | "thread-api/get-block-sibling",
+        [_; W.Array [W.Keyword "block/uuid"; W.Uuid "alt-parent"]; W.Keyword "last-child"] ->
+          Js.Promise.resolve (W.Map [W.Keyword "block/uuid", W.Uuid "alt-last"])
+      | _ -> worker.Worker_client.invoke_fn name args) };
+  A.begin_block_drag ~scope:"main" "alt-source";
+  A.drop_dragged_block ~alt:true ~scope:"main" "alt-source" "alt-parent" "nested";
+  A.end_block_drag ();
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "nested Alt-drop appends the reference after the last direct child"
+    (match !ops with
+     | [ W.Array [ W.Keyword "insert-blocks";
+                   W.Array [ _; W.Uuid "alt-last"; opts ] ] ] ->
+         W.map_get opts "sibling?" = Some (W.Bool true)
+     | _ -> false);
+  Runtime.worker := Some worker;
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_drag_selection_state (h : host) =
   let saved = h.snapshot () in
   reset_editor ();
@@ -4501,6 +5984,147 @@ let test_zoom_out_origin (h : host) =
           h.restore { (h.snapshot ()) with Model.repo = Some "different-graph" };
           Ui_services.nav_replace_hash "#/page/different-graph-destination"), false ]
 
+(* frontend.handler.db-based.recent-test: new navigations prepend without
+   reordering an existing entry, the list is capped at 15, and storage is
+   partitioned per graph. *)
+let test_recent_pages_storage_order (h : host) =
+  let repo = h.repo and other_repo = h.repo ^ "-other" in
+  let previous = Ui_services.storage_get "recent-pages" in
+  let restore () =
+    match previous with
+    | Some value -> Ui_services.storage_set "recent-pages" value
+    | None -> Ui_services.storage_remove "recent-pages"
+  in
+  Ui_services.storage_remove "recent-pages";
+  for id = 1 to 15 do
+    Sidebar_state.push_recent repo id
+  done;
+  let initial = Sidebar_state.recent_ids_of_storage repo in
+  check "recent pages prepend new navigations in reverse visit order"
+    (initial = List.init 15 (fun i -> 15 - i));
+  Sidebar_state.push_recent repo 10;
+  check "reopening an existing recent page keeps its position"
+    (Sidebar_state.recent_ids_of_storage repo = initial);
+  Sidebar_state.push_recent repo 16;
+  let capped = Sidebar_state.recent_ids_of_storage repo in
+  check "recent pages retain only the newest fifteen entries"
+    (List.length capped = 15 && List.hd capped = 16
+     && not (List.mem 1 capped) && List.mem 2 capped);
+  Sidebar_state.push_recent other_repo 99;
+  check "recent page storage is independent per graph"
+    (Sidebar_state.recent_ids_of_storage repo = capped
+     && Sidebar_state.recent_ids_of_storage other_repo = [ 99 ]);
+  restore ();
+  Js.Promise.resolve ()
+
+(* frontend.handler.worker-test: ui-request resolution/rejection forwards
+   the request id and exact result/error payload back to the worker. *)
+let test_ui_request_resolution (h : host) =
+  let* () = settle h 40 in
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let seen = ref [] in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        seen := !seen @ [ name, args ];
+        Js.Promise.resolve W.Nil)
+    };
+  let request ?(payload=[]) id action =
+    W.Map
+      ([ W.kw "request-id", W.String id
+       ; W.kw "action", W.Keyword action ] @ payload)
+  in
+  let drain () =
+    let result = !seen in
+    seen := [];
+    result
+  in
+  Ui_requests.handle
+    (request "req-keychain" "native-get-e2ee-password"
+       ~payload:[ W.kw "payload", W.Map [ W.kw "key", W.String "test-account" ] ]);
+  let* () = h.wait_ms 10 in
+  check "web keychain resolution forwards id and unsupported result"
+    (drain ()
+     = [ "thread-api/resolve-ui-request",
+         [ W.String "req-keychain"
+         ; W.Map [ W.kw "supported?", W.Bool false ] ] ]);
+  Ui_requests.handle (request "req-unknown" "unknown-action");
+  let* () = h.wait_ms 10 in
+  (match drain () with
+   | [ "thread-api/reject-ui-request", [ W.String "req-unknown"; payload ] ] ->
+       let code = W.get payload "code" in
+       check "unsupported action returns a rejection code"
+         (match code with
+          | Some (W.Keyword ("ui-request-rejected" | "unsupported-ui-action")) -> true
+          | _ -> false);
+       xfail "unsupported ui request rejects with the master error code"
+         (code = Some (W.Keyword "unsupported-ui-action"))
+   | _ -> check "unsupported action rejects the original request exactly once" false);
+  Ui_requests.handle
+    (request "req-missing-import" "read-import-file"
+       ~payload:[ W.kw "payload", W.Map [ W.kw "path", W.String "missing.md" ] ]);
+  let* () = h.wait_ms 10 in
+  (match drain () with
+   | [ (("thread-api/reject-ui-request" as method_), [ W.String "req-missing-import"; _ ]) ]
+   | [ (("thread-api/resolve-ui-request" as method_), [ W.String "req-missing-import"; W.Nil ]) ] ->
+       xfail "missing import session rejects instead of resolving nil"
+         (method_ = "thread-api/reject-ui-request")
+   | _ -> check "missing import answers the original request exactly once" false);
+  Runtime.worker := Some worker;
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
+(* frontend.handler.page-test favorite-page-actions: the toggle reads the
+   target's persisted favorite state immediately before writing, so a stale
+   menu or another view cannot flip it in the wrong direction. *)
+let test_favorite_toggle_uses_persisted_state (h : host) =
+  let sidebar_state () =
+    let state v = Signal.state (Signal.scheduler ()) v in
+    ({ favorites = state []; home_page = state None
+     ; favorite_drop = state None; recents = state []
+     ; nav_checked = state []; nav_tag_uuids = state []
+     ; block_sources = Hashtbl.create 4; items = state []
+     ; open_menu = state ""; groups_collapsed = state []
+     ; left_width = state 246.; right_fraction = state 0.3
+     ; viewport_w = state 1280.
+     ; restored_repo = ref None; restoring = ref true
+     ; history_repo = ref None; history_state = ref None } : Sidebar_state.t)
+  in
+  let run initial =
+    let* () = settle h 40 in
+    reset_editor ();
+    stage_page h [ Test_check.block "b1" "Host" ];
+    install_worker ~repo:h.repo h;
+    let worker = Option.get !Runtime.worker in
+    let writes = ref [] in
+    Runtime.worker := Some
+      { worker with
+        Worker_client.invoke_fn = (fun name args ->
+          match name, args with
+          | "thread-api/favorited-page?", [ W.String _; W.Uuid "fav-page" ] ->
+              Js.Promise.resolve (W.Bool initial)
+          | "thread-api/set-page-favorite",
+            [ W.String _; W.Uuid "fav-page"; W.Bool value ] ->
+              writes := value :: !writes;
+              Js.Promise.resolve W.Nil
+          | "thread-api/get-favorite-pages", [ W.String _ ] ->
+              Js.Promise.resolve (W.List [])
+          | _ -> worker.Worker_client.invoke_fn name args)
+      };
+    Sidebar_state.toggle_favorite_uuid (sidebar_state ()) "fav-page";
+    let* () = settle h 40 in
+    Js.Promise.resolve (List.rev !writes)
+  in
+  let* favorited_writes = run true in
+  check "favorite toggle removes a currently favorited page"
+    (favorited_writes = [ false ]);
+  let* unfavorited_writes = run false in
+  check "favorite toggle adds a currently unfavorited page"
+    (unfavorited_writes = [ true ]);
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
 let test_asset_insert_placement (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -4530,6 +6154,24 @@ let test_asset_insert_placement (h : host) =
   check "Slash upload captures the editing middle block, not its following sibling"
     (upload.A.upload_target = "asset-target");
   let* () = run None true false false in
+  (* master editor-async db-based asset saves preserve the active editor by
+     serializing its dirty text before inserting the asset. *)
+  reset_editor ();
+  stage_page h [ block "asset-target" "Before" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"asset-target" ~buffer:"Draft" ~caret:5 ~base:"Before";
+  let upload = Option.get (A.capture_asset_upload ()) in
+  let* () = A.commit_uploaded_assets upload [asset] in
+  check "Asset insertion saves dirty editor text before inserting"
+    (op_names () = [ "save-block"; "insert-blocks" ]);
+  (match !ops with
+   | W.Array [ W.Keyword "save-block"; W.Array (saved :: _) ]
+     :: W.Array [ W.Keyword "insert-blocks"; W.Array [ _; W.Uuid "asset-target"; W.Map insert_opts ] ]
+        :: _ ->
+       check "Asset insertion saves the active target and inserts as its sibling"
+         (Wire.map_get_string saved "block/title" = Some "Draft"
+          && W.get (W.Map insert_opts) "sibling?" = Some (W.Bool true))
+   | _ -> check "asset save/insert op shapes" false);
   reset_editor ();
   install_worker ~repo:h.repo h;
   let upload = Option.get (A.capture_asset_upload ~drop_target:"asset-target" ()) in
@@ -4856,6 +6498,26 @@ let test_template_does_not_save_search_title (h : host) =
     { kind = Template_search; anchor = None; previous_results = None
     ; flip = None; flipx = None; query = "Audit Template"; tpos = 0; tlen = 14
     ; items = []; chosen = 0; auuid = "b1"; editor = None; title_editor = None; replaced_source = None } in
+  let popup = Option.get !Popups_state.active in
+  let worker = Option.get !Runtime.worker in
+  let row i title = W.Map [W.Keyword "block/uuid", W.Uuid (string_of_int i);
+                           W.Keyword "block/title", W.String title] in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/pull", [_; _; W.Keyword "logseq.class/Template"] ->
+        Js.Promise.resolve (W.Map [W.Keyword "db/id", W.Int 42])
+    | "thread-api/get-class-objects", [_; W.Int 42] ->
+        Js.Promise.resolve (W.Array (List.init 100 (fun i -> row i "A daily audit template")
+                                     @ [row 100 "Audit Template"]))
+    | _ -> worker.invoke_fn name args)};
+  popup.templates := ["old", "Audit Template"];
+  Popups_state.open_ac ~auuid:"b1" ~tpos:0 ~query:ac.query popup Template_search;
+  let* () = h.wait_ms 20 in
+  check "Template picker replaces stale choices and ranks matches before limiting"
+    (match (Popups_state.get popup).ac with
+     | Some {items = {ai_act = Template_apply "100"; _} :: rest; _} -> List.length rest = 99
+     | _ -> false);
+  Runtime.worker := Some worker;
   Popups_state.apply_template (Option.get !Popups_state.active) ac "template";
   let* () = h.wait_ms 20 in
   check "Template search text is not persisted as a content block"
@@ -4878,7 +6540,10 @@ let test_template_does_not_save_search_title (h : host) =
           if template_op && outcome="rejected" then h.reject_promise "template rejected"
           else
             let* response = worker.invoke_fn name args in
-            if template_op && (outcome="inserted" || outcome="typed") then begin
+            if template_op && (outcome="empty" || outcome="stale") then begin
+              if outcome="stale" then A.sync_buffer "b1" "new input";
+              Js.Promise.resolve (W.Map [W.Keyword "result", W.Nil])
+            end else if template_op && (outcome="inserted" || outcome="typed") then begin
               Runtime.current_page := Option.map (fun p -> {p with Model.page_blocks =
                 [Test_check.block "b1" "T83 Template inserted child"]}) !Runtime.current_page;
               h.sync_page ();
@@ -4886,15 +6551,24 @@ let test_template_does_not_save_search_title (h : host) =
               Js.Promise.resolve (W.Map [W.Keyword "result", W.Map
                 [W.Keyword "blocks", W.Array [W.Map [W.Keyword "block/uuid",W.Uuid "b1"]]]])
             end else Js.Promise.resolve response) };
+        let hint_ids () =
+          List.filter_map (fun toast ->
+            if toast.Model.toast_text = I18n.t "editor/template-empty-hint"
+            then Some toast.Model.toast_id else None) (h.snapshot ()).Model.toasts in
+        let before = hint_ids () in
         let ac = {ac with tlen=1; query=""} in
         Popups_state.apply_template (Option.get !Popups_state.active) ac "template";
         let* () = h.wait_ms 30 in
+        let hints = List.filter (fun id -> not (List.mem id before)) (hint_ids ()) in
+        check ("Template hint only for a current empty result: " ^ outcome)
+          (List.length hints = (if outcome="empty" then 1 else 0));
+        List.iter Toast.dismiss hints;
         if outcome="inserted" then begin
           check "Template replacement refreshes the reused target editor"
             (A.live_buffer "b1"="T83 Template inserted child"
              && (editing_now ()).S.base="T83 Template inserted child");
           A.save_if_dirty "b1"
-        end else if outcome="typed" then
+        end else if outcome="typed" || outcome="stale" then
           check "Template completion preserves newer editor input"
             (A.live_buffer "b1"="new input")
         else
@@ -4909,7 +6583,7 @@ let test_template_does_not_save_search_title (h : host) =
         Runtime.worker := Some worker;
         run rest
   in
-  run ["","inserted"; "/","inserted"; "/","typed"; "/","empty"; "/","rejected"]
+  run ["","inserted"; "/","inserted"; "/","typed"; "/","empty"; "/","stale"; "/","rejected"]
 
 let test_slash_cancellation_titles (h : host) =
   let rec next = function
@@ -5091,11 +6765,13 @@ let test_tag_attachment_failure (h : host) =
     (!attempts = 3 && !refreshes > 0 && Editor_actions.live_buffer "b1" = "Notes"
      && Option.is_none (Ops.pending_save_for "b1"));
   ignore (Ops.take_pending_save ());
+  (* The close is incidental cleanup here; clear the synthetic overlay editor
+     first so its now-real retirement cannot outlive this fixture's worker. *)
+  reset_editor ();
   Dialogs_state.close_named "quick-add";
   Quick_add_state.set (fun _ -> previous_quick_add);
   Popups_state.active := previous_popup;
   Runtime.worker := Some worker;
-  reset_editor ();
   Js.Promise.resolve ()
 
 let test_journal_refresh_identity () =
@@ -5117,7 +6793,8 @@ let test_journal_refresh_identity () =
 let run (_h : host) =
   test_journal_refresh_identity ();
   test_measure_deferred ();
-  test_stale_line_ranges ()
+  test_stale_line_ranges ();
+  test_external_paste_text_transforms ()
 
 (* async stage: chained into the drive runner's promise drain *)
 let async_stage (h : host) : unit Js.Promise.t =
@@ -5145,6 +6822,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_query_navigation_conversion h in
   let* () = test_youtube_timestamp_selection h in
   let* () = test_quick_add_opening h in
+  let* () = test_quick_add_current_user_block h in
+  let* () = test_quick_add_reuses_current_user_block h in
   let* () = test_quick_add_pending_indent h in
   let* () = test_reference_preview h in
   let* () = test_autocomplete_dismiss_resumes_pending_save h in
@@ -5157,6 +6836,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
   let* () = test_enter_split h in
+  let* () = test_enter_at_block_start_inserts_above h in
   let* () = test_new_block_command_ignores_quick_add_binding h in
   let* () = test_exit_during_input h in
   let* () = test_fast_numbered_enter h in
@@ -5167,20 +6847,32 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_continuous_delete_xfail h in
   let* () = test_backspace_merge_prev h in
   let* () = test_master_boundary_parity h in
+  let* () = test_comments_area_arrow_navigation h in
+  let* () = test_draft_selection_restoration h in
   let* () = test_backspace_crosses_journal_boundary h in
   let* () = test_cross_journal_move_keeps_descendants h in
   let* () = test_indent_outdent h in
   let* () = test_indent_undo_key_dispatch h in
   let* () = test_indent_type_double_undo_caret h in
   let* () = test_indent_undo_restores_start_pos h in
+  let* () = test_clipboard_text_paste_editor_lifetime h in
+  let* () = test_memory_clipboard_block_paste h in
+  let* () = test_markdown_paste_extract_lifetime h in
+  let* () = test_collapsed_parent_structured_clipboard h in
   let* () = test_exit_waits_for_save h in
+  let* () = test_exit_race_preserves_clicked_editor h in
+  let* () = test_shift_exit_without_click_selects h in
+  let* () = test_rejected_exit_save_preserves_clicked_editor h in
   let* () = test_modifier_select_preserves_sidebar_scope h in
   let* () = test_sidebar_escape_selection h in
   let* () = test_select_all_exit h in
   let* () = test_task_cycle h in
+  let* () = test_number_list_shortcut h in
+  let* () = test_backtick_fence_conversion h in
   let* () = test_enter_edit_origin h in
   let* () = test_exit_after_navigation h in
   let* () = test_navigation_retires_dirty_editor h in
+  let* () = test_grouped_redo_skips_unmounted_editor_cursor h in
   let* () = test_history_after_navigation h in
   let* () = test_navigation_history h in
   let* () = test_property_history h in
@@ -5194,6 +6886,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_journal_batch_page_fields h in
   test_selection_direction h;
   let* () = test_selected_open h in
+  let* () = test_toggle_open_blocks h in
   let* () = test_scoped_collapse_commands h in
   let* () = test_indent_selected_descendant h in
   let* () = test_scoped_indent_target h in
@@ -5207,10 +6900,21 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_native_drag_release_uses_last_preview h in
   let* () = test_native_drag_zone_uses_content_left h in
   let* () = test_native_drag_scoped_drop h in
+  let* () = test_native_drag_inside_embed h in
+  let* () = test_native_drag_embed_top_pending_release_uses_preview h in
+  let* () = test_native_drag_embed_top_pending_ignores_other_row_preview h in
+  let* () = test_native_drag_embed_top_journal_day_boundary h in
+  let* () = test_native_drag_embed_top_journal_copy_does_not_shadow_host h ~nested:false in
+  let* () = test_native_drag_embed_top_journal_copy_does_not_shadow_host h ~nested:true in
+  let* () = test_native_drag_embed_top_alt_targets_structural_host h in
+  let* () = test_alt_drag_appends_after_last_child h in
   let* () = test_drag_selection_state h in
   let* () = test_drop_top_owner h in
   let* () = test_zoom_out_origin h in
   let* () = test_append_owner h in
+  let* () = test_recent_pages_storage_order h in
+  let* () = test_ui_request_resolution h in
+  let* () = test_favorite_toggle_uses_persisted_state h in
   let* () = test_asset_insert_placement h in
   let* () = test_breadcrumb_parent_loading h in
   h.restore saved;

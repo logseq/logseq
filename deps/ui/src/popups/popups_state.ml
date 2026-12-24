@@ -506,7 +506,12 @@ let consume_preview_edit_exit () =
   preview_edit_exited := false;
   pending
 
-let () = Editor_state.on_edit_exit (fun uuid ->
+let preview_editor_scope scope =
+  scope = "preview"
+  || Option.exists (fun (owner : Property_navigation.owner) -> owner.scope = "preview")
+       (Property_navigation.field_owner scope)
+
+let () = Editor_state.on_edit_exit (fun ~scope uuid ->
     let suppressed =
       match !preview_edit_exit_suppressed with
       | Some suppressed_uuid when suppressed_uuid = uuid ->
@@ -516,9 +521,7 @@ let () = Editor_state.on_edit_exit (fun uuid ->
     in
     match !active with
     | Some t ->
-        let keep_preview =
-          Editor_state.find_in (Editor_state.blocks_in_scope "preview") uuid <> None
-        in
+        let keep_preview = preview_editor_scope scope in
         if keep_preview && not suppressed
            && Editor_actions.escape_edit_exit_in_progress () then
           preview_edit_exited := true;
@@ -822,6 +825,9 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
          ~english:(U.en_text "editor.slash/cloze") ~icon:"brackets-contain"
          (Emit ("{{cloze }}", 2))]
     ] in
+  let items =
+    if Settings_state.config_bool "ui/show-command-doc?" ~default:true then items
+    else List.map (fun item -> {item with ai_title = None; ai_help = false}) items in
   let labels = Hashtbl.create (List.length items) in
   let items = List.fold_right (fun item result ->
       if (match item.ai_act with Portable_command _ -> true | _ -> false) then item :: result
@@ -1467,38 +1473,42 @@ let load_tag_titles t =
             Ui_services.log_error ("popups classes failed", e);            Js.Promise.resolve ()))
 ;;
 
-(* template-search: blocks tagged logseq.class/Template (cljs
-   search/template-search = get-tag-objects + fuzzy) *)
 let load_templates t =
   let session = !(t.session) and graph = repo () in
+  let current () = session = !(t.session) && graph = repo () in
   ignore
-    (let* w =
-      Runtime.invoke2 "thread-api/q" (Wire.String graph)
-        (Wire.Array
-           [ Wire.String
-               "[:find ?u ?ti :where [?b :block/tags ?t] \
-                [?t :db/ident :logseq.class/Template] \
-                [?b :block/uuid ?u] [?b :block/title ?ti]]"
-           ])
-    in
-    let rows = Wire.elems w in
-    if session = !(t.session) && graph = repo () then (
-    t.templates :=
-      List.filter_map
-        (fun row ->
-          match Wire.elems row with
-          | [ u; ti ] -> (
-              match (u, Wire.as_string ti) with
-              | Wire.Uuid u, Some ti -> Some (u, ti)
-              | Wire.String u, Some ti -> Some (u, ti)
-              | _ -> None)
-          | _ -> None)
-        rows;
-    (match (get t).ac with
-     | Some ({ kind = Template_search; _ } as ac) ->
-         set_ac t (Some (refresh_items t ac))
-     | _ -> ()));
-    Js.Promise.resolve ())
+    ((let* tag = Runtime.invoke3 "thread-api/pull" (Wire.String graph)
+         (Wire.Array [Wire.Keyword "db/id"]) (Wire.Keyword "logseq.class/Template") in
+      if not (current ()) then Js.Promise.resolve () else
+      let id = match Wire.map_get_int tag "db/id" with
+        | Some id -> id
+        | None -> failwith "Missing Template class" in
+      let* objects = Runtime.invoke2 "thread-api/get-class-objects"
+          (Wire.String graph) (Wire.Int id) in
+      if not (current ()) then Js.Promise.resolve () else
+      let rows = match objects with
+        | Wire.Array rows -> rows
+        | _ -> failwith "Invalid Template class objects" in
+      let template row =
+        match Wire.map_get_uuid row "block/uuid", Wire.map_get_string row "block/title" with
+        | Some uuid, Some title ->
+            (* The worker expands references even inside literal source ranges. *)
+            Some (match Wire.map_get_string row "block/raw-title" with
+              | Some raw when raw <> title && Title_refs.source_ranges raw <> [] ->
+                  let* label = Outliner_ops.title_for_edit raw in
+                  Js.Promise.resolve (uuid, label)
+              | _ -> Js.Promise.resolve (uuid, title))
+        | _ -> None
+      in
+      let* templates = List.filter_map template rows |> Array.of_list |> Js.Promise.all in
+      (match (get t).ac with
+       | Some ({ kind = Template_search; _ } as ac) when current () ->
+           t.templates := Array.to_list templates;
+           set_ac t (Some (refresh_items t ac))
+       | _ -> ());
+      Js.Promise.resolve ())
+     |> Views_db.catch_quiet ~on_error:(fun () ->
+          if current () then Toast.error (U.t "editor/template-load-error")))
 ;;
 
 (* ---- open / update ---- *)
@@ -1684,11 +1694,12 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source
   (match kind with
    | Page_ref -> load_page_titles t
    | Tag_search -> load_tag_titles t
-   | Template_search -> load_templates t
+   | Template_search -> t.templates := []
    | Embed_ref | Slash | Emoji_search -> ());
   set_cm t None;
   if query = "" then set_ac t (Some (refresh_items t ac))
   else ac_update t ac query;
+  if kind = Template_search then load_templates t;
   position_ac t ac
   end
 ;;
@@ -2180,6 +2191,7 @@ let apply_template t ac uuid =
       close_ac t;
       ignore
         ((let* sop = Outliner_ops.save_block_parsed buuid buf in
+         if not (current ()) then Js.Promise.resolve () else
          let* result = Outliner_ops.apply_and_refresh_result
            ~opts:(Outliner_ops.op_opts "apply-template")
            [ sop; Outliner_ops.apply_template uuid buuid ] in
@@ -2190,7 +2202,11 @@ let apply_template t ac uuid =
                   && live.buffer = buf
               | _ -> false in
          let* () =
-           if unchanged () && Option.is_some (Outliner_ops.last_inserted_uuid result) then begin
+           if not (unchanged ()) then Js.Promise.resolve ()
+           else if Option.bind result (fun r -> Wire.get r "result") = Some Wire.Nil then begin
+             Toast.warning (U.t "editor/template-empty-hint");
+             Js.Promise.resolve ()
+           end else if Option.is_some (Outliner_ops.last_inserted_uuid result) then begin
              Editor_state.set_silent (fun st ->
                match st.Editor_state.editing with
                | Some e -> {st with Editor_state.editing = Some {e with base = buf}}
@@ -2307,7 +2323,7 @@ let run_query t ac ~advanced =
             Editor_state.clear_editor_start_pos ();
             Editor_state.retire_title_override buuid !conversion_buffer;
             Editor_state.set (fun st -> {st with Editor_state.editing = None});
-            Editor_state.notify_edit_exit buuid
+            Editor_state.notify_edit_exit ~scope:editing.scope buuid
           end;
           Js.Promise.resolve ())
         |> Views_db.catch_quiet ~on_error:(fun () ->

@@ -79,6 +79,8 @@ type editor_target =
   ; target_reopen : (int -> unit) option
   }
 
+type selection_target = unit -> unit
+
 type t =
   {
     (* -- host facts -------------------------------------------------- *)
@@ -148,6 +150,7 @@ type t =
   ; editing_target : unit -> editor_target option
   ; restore_editing : editor_target -> unit
   ; editing : unit -> bool
+  ; selection_target : unit -> selection_target option
   ; selected_uuids : unit -> string list (* document order *)
   ; selected_set : unit -> string list (* unordered selection *)
   ; find_parent_uuid : string -> string option

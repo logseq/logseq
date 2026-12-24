@@ -246,17 +246,6 @@ let page_name_matches db segment =
   else
     fun page -> string_value page "block/name" = Some name
 
-(* initial-data/get-first-page-by-title — oldest page? id for :block/title. *)
-let first_page_by_title db page_name : entity_id option =
-  datoms db Avet ~a:"block/title" ~v:(String page_name) ()
-  |> List.of_seq
-  |> List.filter_map (fun d ->
-         match ent_of_id db d.e with
-         | Some e when is_page e && not (is_journal e) && not (expired_recycled_page e) -> Some d.e
-         | _ -> None)
-  |> List.sort compare
-  |> fun l -> List.nth_opt l 0
-
 (* cljs parse-uuid accepts the canonical 8-4-4-4-12 hex form. *)
 let is_uuid_string s =
   let hex c =
@@ -282,42 +271,78 @@ let journal_title_of_day (day : int) (fmt : string) : string =
   Date_time_util.formatter_of_date fmt
     (day / 10000, day / 100 mod 100, day mod 100)
 
-(* A custom journal title can collide with an ordinary page name. Keep the
-   ordinary name addressable, while journals still resolve by day or UUID. *)
+(* common-config/library-page-name / quick-add-page-name *)
+let library_page_name = "Library"
+let quick_add_page_name = "Quick add"
+
+(* sqlite-create-graph/built-in-pages-names *)
+let built_in_pages_names = [ library_page_name; quick_add_page_name; "Contents" ]
+
+(* db-db/library? — built-in page titled "Library" *)
+let is_library (e : entity) : bool =
+  built_in e && string_value e "block/title" = Some library_page_name
+
+let is_namespace_root (page : entity) =
+  match ref_ent page "block/parent" with
+  | None -> true
+  | Some parent -> is_library parent
+
+(* A custom journal title can collide with an ordinary page name.
+   Journals remain addressable by day or UUID. *)
+let select_page_name_candidate page_name (pages : entity list) =
+  let candidates =
+    match pages with
+    | [] | [ _ ] -> pages
+    | _ ->
+        (* A bare name still finds a unique nested leaf. When a root page
+           shares that name, it owns the unqualified link. *)
+        if List.exists (fun p -> internal_page p && is_namespace_root p) pages
+        then List.filter (fun p -> not (internal_page p) || is_namespace_root p) pages
+        else pages
+  in
+  match List.sort (fun a b -> compare a.id b.id) candidates with
+  | [] -> None
+  | [ page ] -> Some page
+  | page :: others ->
+      let custom_journal =
+        is_journal page &&
+        match int_value page "block/journal-day" with
+        | None -> false
+        | Some day ->
+            let default_name =
+              journal_title_of_day day Date_time_util.default_journal_title_formatter
+              |> page_name_sanity_lc
+            in
+            page_name_sanity_lc page_name <> default_name
+      in
+      if custom_journal then
+        match List.find_opt (fun other -> not (is_journal other)) others with
+        | Some _ as ordinary -> ordinary
+        | None -> Some page
+      else Some page
+
+let pages_by_exact_title db page_name =
+  datoms db Avet ~a:"block/title" ~v:(String page_name) ()
+  |> Seq.filter_map (fun d ->
+         match ent_of_id db d.e with
+         | Some e when is_page e && not (is_journal e) && not (expired_recycled_page e) -> Some e
+         | _ -> None)
+  |> List.of_seq
+
+let first_page_by_title db page_name : entity_id option =
+  pages_by_exact_title db page_name
+  |> select_page_name_candidate page_name
+  |> Option.map (fun p -> p.id)
+
 let first_page_by_name db page_name : entity_id option =
-  let ids =
+  let pages =
     pages_by_name db page_name
     |> List.filter_map (fun d ->
            match ent_of_id db d.e with
-           | Some page when not (expired_recycled_page page) -> Some d.e
+           | Some page when not (expired_recycled_page page) -> Some page
            | _ -> None)
-    |> List.sort compare
   in
-  match ids with
-  | [] -> None
-  | [ id ] -> Some id
-  | id :: others ->
-      let is_custom_journal =
-        match ent_of_id db id with
-        | Some page when is_journal page ->
-            (match int_value page "block/journal-day" with
-             | Some day ->
-                 let default_name =
-                   journal_title_of_day day Date_time_util.default_journal_title_formatter
-                   |> page_name_sanity_lc
-                 in
-                 page_name_sanity_lc page_name <> default_name
-             | None -> false)
-        | _ -> false
-      in
-      if is_custom_journal then
-        let ordinary_id =
-          List.find_opt
-            (fun id -> Option.exists (fun page -> not (is_journal page)) (ent_of_id db id))
-            others
-        in
-        Some (Option.value ordinary_id ~default:id)
-      else Some id
+  Option.map (fun p -> p.id) (select_page_name_candidate page_name pages)
 
 let journal_title_format db : string =
   match counted_entity db (Ident "logseq.class/Journal") with
@@ -374,7 +399,7 @@ let get_page_by_ns_path db (s : string) : entity option =
       (* rest is already nearest-first (the split was reversed) *)
       let parents = List.map (page_name_matches db) rest in
       let rec chain_matches (e : entity) = function
-        | [] -> true
+        | [] -> is_namespace_root e
         | matches :: names ->
             (match ref_ent e "block/parent" with
              | Some p when matches p
@@ -973,81 +998,129 @@ let get_bidirectional_properties db (target_id : entity_id)
   in
   if created_from_property then []
   else begin
-    let attrs =
-      Ds_timed.q_string ~caller:__FUNCTION__ db
-        "[:find [?a ...] :where
-          [?property :db/ident ?a]
-          [?property :db/valueType :db.type/ref]
-          [?property :logseq.property/classes ?class]]"
-      |> List.filter_map (function
-           | [ Result_attr a ] -> Some a
-           | [ Result_value (Keyword a) ] -> Some a
-           | _ -> None)
-      |> List.filter (fun a ->
-             match Schema.split_namespaced_attr a with
-             | Some ns, _ when user_property_namespace ns || plugin_property a ->
-                 (match counted_entity db (Ident a) with
-                  | Some p ->
-                      value p "db/valueType" = Some (Keyword "db.type/ref")
-                      && ref_ids p "logseq.property/classes" <> []
-                  | None -> false)
-             | _ -> false)
-    in
-    let referrers =
-      List.concat_map
+    let enabled_classes : (entity_id, entity) Hashtbl.t = Hashtbl.create 4 in
+    Seq.iter
+      (fun (d : datom) ->
+        if not (Hashtbl.mem enabled_classes d.e) then
+          match ent_of_id db d.e with
+          | Some cls
+            when is_class cls && not (built_in cls) && not (recycled cls) ->
+              Hashtbl.add enabled_classes d.e cls
+          | _ -> ())
+      (datoms db Avet ~a:"logseq.property.class/enable-bidirectional?"
+         ~v:(Bool true) ());
+    if Hashtbl.length enabled_classes = 0 then []
+    else begin
+      let seen_prop = Hashtbl.create 16 in
+      let attrs = ref [] in
+      Seq.iter
+        (fun (d : datom) ->
+          if not (Hashtbl.mem seen_prop d.e) then begin
+            Hashtbl.add seen_prop d.e ();
+            let ident = ref None in
+            let is_ref = ref false in
+            Seq.iter
+              (fun (pd : datom) ->
+                match pd.a, pd.v with
+                | "db/ident", Keyword a -> ident := Some a
+                | "db/valueType", Keyword "db.type/ref" -> is_ref := true
+                | _ -> ())
+              (datoms db Eavt ~e:d.e ());
+            match !ident, !is_ref with
+            | Some a, true -> (
+                match Schema.split_namespaced_attr a with
+                | Some ns, _ when user_property_namespace ns || plugin_property a ->
+                    attrs := a :: !attrs
+                | _ -> ())
+            | _ -> ()
+          end)
+        (datoms db Aevt ~a:"logseq.property/classes" ());
+      let recycled_cache : (entity_id, bool) Hashtbl.t = Hashtbl.create 32 in
+      let rec is_recycled_eid eid =
+        match Hashtbl.find_opt recycled_cache eid with
+        | Some b -> b
+        | None ->
+            let direct =
+              match find_datom db Eavt ~e:eid ~a:"logseq.property/deleted-at" () with
+              | Some d -> truthy (Some d.v)
+              | None -> false
+            in
+            let res =
+              if direct then true
+              else
+                match find_datom db Eavt ~e:eid ~a:"block/parent" () with
+                | Some { v = Ref pid; _ } when pid <> eid -> is_recycled_eid pid
+                | _ -> false
+            in
+            Hashtbl.add recycled_cache eid res;
+            res
+      in
+      let groups_tbl : (entity_id, (entity_id, unit) Hashtbl.t * entity list ref) Hashtbl.t =
+        Hashtbl.create (Hashtbl.length enabled_classes)
+      in
+      let seen_referrer = Hashtbl.create 32 in
+      List.iter
         (fun a ->
-          List.of_seq (datoms db Avet ~a ~v:(Ref target_id) ())
-          |> List.filter_map (fun (d : datom) -> ent_of_id db d.e))
-        attrs
-    in
-    let class_entities =
-      List.concat_map
-        (fun (e : entity) ->
-          if
-            e.id = target_id || recycled e || is_class e || is_property e
-          then []
-          else
-            List.filter_map
-              (fun (t : entity) ->
-                if is_class t && not (built_in t) && not (recycled t)
-                then Some (t.id, e)
-                else None)
-              (ref_ents e "block/tags"))
-        referrers
-    in
-    let groups =
-      List.fold_left
-        (fun acc (cid, e) ->
-          match List.assoc_opt cid acc with
-          | Some es when List.exists (fun (x : entity) -> x.id = e.id) es -> acc
-          | Some es -> (cid, e :: es) :: List.remove_assoc cid acc
-          | None -> (cid, [ e ]) :: acc)
-        [] class_entities
-    in
-    let created_at (e : entity) =
-      (* epoch-ms reads back numeric (Int/Float); Instant only for
-         legacy ~t-decoded data *)
-      match value e "block/created-at" with
-      | Some (Int64 n) -> Some n
-      | Some (Float f) -> Some (Int64.of_float f)
-      | Some (Instant ms) -> Some ms
-      | _ -> None
-    in
-    let cmp_created_at a b =
-      match created_at a, created_at b with
-      | None, None -> 0
-      | None, Some _ -> -1
-      | Some _, None -> 1
-      | Some x, Some y -> Int64.compare x y
-    in
-    List.filter_map
-      (fun (cid, ents) ->
-        match ent_of_id db cid with
-        | None -> None
-        | Some class_ ->
-            if value class_ "logseq.property.class/enable-bidirectional?"
-               = Some (Bool true)
-            then begin
+          Seq.iter
+            (fun (d : datom) ->
+              let eid = d.e in
+              if eid <> target_id && not (Hashtbl.mem seen_referrer eid) then begin
+                Hashtbl.add seen_referrer eid ();
+                let matching_cids = ref [] in
+                Seq.iter
+                  (fun (td : datom) ->
+                    match td.v with
+                    | Ref cid when Hashtbl.mem enabled_classes cid ->
+                        matching_cids := cid :: !matching_cids
+                    | _ -> ())
+                  (datoms db Eavt ~e:eid ~a:"block/tags" ());
+                if !matching_cids <> [] && not (is_recycled_eid eid) then
+                  match ent_of_id db eid with
+                  | Some e when not (is_class e || is_property e) ->
+                      List.iter
+                        (fun cid ->
+                          let seen_ents, ents_ref =
+                            match Hashtbl.find_opt groups_tbl cid with
+                            | Some g -> g
+                            | None ->
+                                let g = Hashtbl.create 8, ref [] in
+                                Hashtbl.add groups_tbl cid g;
+                                g
+                          in
+                          if not (Hashtbl.mem seen_ents eid) then begin
+                            Hashtbl.add seen_ents eid ();
+                            ents_ref := e :: !ents_ref
+                          end)
+                        !matching_cids
+                  | _ -> ()
+              end)
+            (datoms db Avet ~a ~v:(Ref target_id) ()))
+        !attrs;
+      let groups =
+        Hashtbl.fold (fun cid (_, ents_ref) acc -> (cid, !ents_ref) :: acc)
+          groups_tbl []
+      in
+      let created_at (e : entity) =
+        (* epoch-ms reads back numeric (Int/Float); Instant only for
+           legacy ~t-decoded data *)
+        match value e "block/created-at" with
+        | Some (Int64 n) -> Some n
+        | Some (Float f) -> Some (Int64.of_float f)
+        | Some (Instant ms) -> Some ms
+        | _ -> None
+      in
+      let cmp_created_at a b =
+        match created_at a, created_at b with
+        | None, None -> 0
+        | None, Some _ -> -1
+        | Some _, None -> 1
+        | Some x, Some y -> Int64.compare x y
+      in
+      List.filter_map
+        (fun (cid, ents) ->
+          match Hashtbl.find_opt enabled_classes cid with
+          | None -> None
+          | Some class_ ->
               let custom_title =
                 match value class_
                         "logseq.property.class/bidirectional-property-title" with
@@ -1071,11 +1144,10 @@ let get_bidirectional_properties db (target_id : entity_id)
                 { title
                 ; class_
                 ; entities = List.sort cmp_created_at ents
-                }
-            end
-            else None)
-      groups
-    |> List.sort (fun g1 g2 -> cmp_created_at g1.class_ g2.class_)
+                })
+        groups
+      |> List.sort (fun g1 g2 -> cmp_created_at g1.class_ g2.class_)
+    end
   end
 
 (* ldb/get-block-parents — walk :block/parent up to [depth] (default
@@ -1156,25 +1228,12 @@ let uuid_value (e : entity) (a : attr) : string option =
 (* entity-util/object? — has any :block/tags *)
 let is_object (e : entity) : bool = values e "block/tags" <> []
 
-(* common-config/library-page-name / quick-add-page-name *)
-let library_page_name = "Library"
-let quick_add_page_name = "Quick add"
-
-(* sqlite-create-graph/built-in-pages-names *)
-let built_in_pages_names = [ library_page_name; quick_add_page_name; "Contents" ]
-
-(* db-db/library? — built-in page titled "Library" *)
-let is_library (e : entity) : bool =
-  built_in e && string_value e "block/title" = Some library_page_name
-
 (* A normal create can reuse journals or ordinary pages at the top level,
    including direct Library children, but never namespace/class/property pages. *)
 let reusable_for_create (page : entity) : bool =
   is_journal page
   || (internal_page page && not (is_class page) && not (is_property page)
-      && (Option.is_none (value page "block/parent")
-          || Option.fold ~none:false ~some:is_library
-               (ref_ent page "block/parent")))
+      && is_namespace_root page)
 
 (* db-db/inline-tag? — "#[[uuid]]" occurs in the raw title *)
 let inline_tag (raw_title : string) (tag_uuid : string) : bool =

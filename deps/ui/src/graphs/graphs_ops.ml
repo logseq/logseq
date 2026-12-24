@@ -88,12 +88,7 @@ let is_demo repo =
   || let lr = String.length repo and ls = String.length suffixed in
      lr > ls && String.sub repo (lr - ls) ls = suffixed
 
-let short_name repo =
-  let p = "logseq_db_" in
-  let lp = String.length p in
-  if String.length repo > lp && String.sub repo 0 lp = p then
-    String.sub repo lp (String.length repo - lp)
-  else repo
+let short_name = Runtime.short_graph_name
 
 let resolve_link ~uuid_of repos target =
   let normalize s = Js.String.toLowerCase (String.trim s) in
@@ -397,6 +392,14 @@ let navigate_journal ?(drain = true) repo =
          had opened. *)
       Js.Promise.reject (Failure "Graph open failed"))
 
+let on_cloud_graph = ref (fun ~repo:(_ : string) ~uuid:(_ : string) -> ())
+
+let remember_graph_uuid repo uuid =
+  Ui_services.session_set "ls-tab-graph-id" uuid;
+  Runtime.current_graph_uuid := Some uuid;
+  Graphs_meta.remember_uuid repo uuid;
+  Runtime.sync_hash_graph_id ()
+
 (* -- create -- *)
 
 (* cljs create-db (with creating-remote-graph?) then
@@ -422,6 +425,9 @@ let create_remote name e2ee =
     Js.Promise.resolve r
   end
   else begin
+    (match Wire.map_get_string w "graph-id" with
+     | Some uuid when uuid <> "" && Runtime.repo () = r -> !on_cloud_graph ~repo:r ~uuid
+     | _ -> ());
     let* _ = list_remote_graphs () in
     Rtc_ops.start r;
     Js.Promise.resolve r
@@ -626,7 +632,9 @@ let upload ~graph_e2ee repo =
            && Option.equal ( == ) session (Rtc_flows.graph_session ())
         then
           (match Wire.map_get_string w "graph-id" with
-           | Some uuid when uuid <> "" -> Rtc_flows.remember_uploaded_graph ~repo ~uuid
+           | Some uuid when uuid <> "" ->
+               Rtc_flows.remember_uploaded_graph ~repo ~uuid;
+               !on_cloud_graph ~repo ~uuid
            | _ -> ());
         let* _ = list_remote_graphs () in
         Rtc_ops.start repo;
@@ -674,10 +682,6 @@ let () =
          boot prefers the last opened graph over the alphabetical first. *)
       if not !Quick_add_state.standalone then Ui_services.storage_set "ls-last-repo" repo;
       (match Wire.as_uuid w with
-       | Some uuid ->
-           Ui_services.session_set "ls-tab-graph-id" uuid;
-           Runtime.current_graph_uuid := Some uuid;
-           Graphs_meta.remember_uuid repo uuid;
-           Runtime.sync_hash_graph_id ()
+       | Some uuid -> remember_graph_uuid repo uuid
        | None -> ());
       Js.Promise.resolve ())

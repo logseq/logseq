@@ -29,6 +29,112 @@ let await task =
   | Some (Error e) -> raise e
   | None -> failwith "task still pending"
 
+let valid_utf8 s =
+  let rec loop idx =
+    if idx >= String.length s then true
+    else
+      let decoded = String.get_utf_8_uchar s idx in
+      Uchar.utf_decode_is_valid decoded
+      && loop (idx + Uchar.utf_decode_length decoded)
+  in
+  loop 0
+
+let repeat_text n s = String.concat "" (List.init n (fun _ -> s))
+
+let archive_digest title =
+  Db_sync_checksum.checksum_of_state
+    (Db_sync_checksum.digest_string
+       (Db_sync_checksum.fnv_offset, Db_sync_checksum.djb_offset)
+       title)
+
+let markdown_archive_filename_tests () =
+  let open Datascript in
+  let exact_title = repeat_text 84 "日" in
+  let bmp_title = repeat_text 85 "日" in
+  let percent_title = repeat_text 100 "%" in
+  let astral_title = repeat_text 130 "😀" in
+  let combining_title = repeat_text 120 ("e" ^ "\204\129") in
+  let titles =
+    [ exact_title; bmp_title; percent_title; astral_title; combining_title ]
+  in
+  let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
+  let scalar a v = a, One_value v in
+  ignore
+    (transact_conn conn
+       (List.mapi
+          (fun index title ->
+             let id = index + 1 in
+             Entity
+               { db_id = Some (Entity_id id)
+               ; attrs =
+                   [ scalar "block/uuid"
+                       (Uuid (Printf.sprintf "00000000-0000-4000-8000-%012d" id))
+                   ; scalar "block/name" (String title)
+                   ; scalar "block/title" (String title) ]
+               })
+          titles));
+  let repo = "test/native-markdown-archive-filenames" in
+  Worker_state.set_datascript_conn repo conn;
+  let exported =
+    await
+      (Dispatcher.invoke "thread-api/export-get-all-markdown-files"
+         [ Wire.String repo; Wire.Map [] ])
+  in
+  Worker_state.drop_datascript_conn repo;
+  let files =
+    match exported with
+    | Wire.Array items ->
+        List.filter_map
+          (function
+            | Wire.Array [ Wire.String path; Wire.String content ] ->
+                Some (path, content)
+            | _ -> None)
+          items
+    | _ -> []
+  in
+  check "native markdown archive exports every filename fixture"
+    (List.length files = List.length titles);
+  List.iter
+    (fun (path, _) ->
+       let component_len = String.length path - String.length "pages/" in
+       check "native markdown archive filename stays within UTF-8 budget"
+         (component_len <= 255);
+       check "native markdown archive filename remains valid UTF-8"
+         (valid_utf8 path))
+    files;
+  let carried_title content =
+    if String.length content >= 8 && String.sub content 0 8 = "title:: " then
+      match String.index_opt content '\n' with
+      | Some newline when newline >= 8 ->
+          Some (String.sub content 8 (newline - 8))
+      | _ -> None
+    else None
+  in
+  let digest_suffix path =
+    let len = String.length path in
+    if len >= 22 && String.sub path (len - 22) 3 = "%2D" then String.sub path (len - 19) 16
+    else ""
+  in
+  List.iter
+    (fun title ->
+       match
+         List.find_opt
+           (fun (_, content) -> carried_title content = Some title)
+           files
+       with
+       | Some (path, _) ->
+           check "native markdown archive digest covers the full title"
+             (match digest_suffix path with
+              | exception Invalid_argument _ -> false
+              | digest -> digest = archive_digest title)
+       | None -> check "native markdown archive carries the over-budget title" false)
+    [ bmp_title; percent_title; astral_title; combining_title ];
+  check "native markdown archive preserves exact-boundary reversible filename"
+    (List.exists
+       (fun (path, content) ->
+         path = "pages/" ^ exact_title ^ ".md" && content = "")
+       files)
+
 let graph_store_durability_tests () =
   let open Datascript in
   let exec db sql = Sqlite.exec db ~sql ~bind:[||] in
@@ -626,7 +732,10 @@ let () =
      Ldb.first_page_by_name (db conn) "ΟΣ" = Some 1
      && Ldb.first_page_by_name (db conn) "ας" = None
      && Option.is_some (Ldb.get_page (db conn) (String "ΟΣ/Notes"))
-     && Option.is_some (Outliner_page.get_page_by_parent_name (db conn) "ΟΣ" "Notes" false));
+     && (match Ldb.get_page (db conn) (String "ΟΣ") with
+         | Some parent ->
+             Option.is_some (Outliner_page.get_page_by_parent (db conn) parent "Notes" false)
+         | None -> false));
   check "filename stops before an incomplete UTF-8 scalar"
     (let prefix = String.make 254 'a' in
      Sanitize_filename.of_string (prefix ^ "中") = prefix);
@@ -681,6 +790,7 @@ let () =
   (* --- dispatcher --- *)
   Worker_core.init ();
   let _worker_db_dir = setup () in
+  markdown_archive_filename_tests ();
   search_normalization_memory_tests ();
   search_build_memory_tests ();
   search_dirty_rebuild_test ();

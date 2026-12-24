@@ -667,6 +667,20 @@ type migrate_result =
   ; to_version : Db_schema.schema_version
   ; upgrade_reports : tx_report option list }
 
+(* Affected clients could detach this built-in property without changing the
+   schema version. Restore only the missing edge, preserving custom fields. *)
+let repair_template_schema conn db =
+  let attr = "logseq.property.class/properties" in
+  match entity db (Ident "logseq.class/Template"),
+        entity db (Ident "logseq.property/template-applied-to") with
+  | Some tag, Some property
+    when Option.is_none (find_datom db Eavt ~e:tag.id ~a:attr ~v:(Ref property.id) ())
+         && Db_class.built_in_class_property tag property ->
+      Some (Db_tx.transact conn [Add (Entity_id tag.id, attr, Ref property.id)]
+        ~tx_meta:[ "fix-db?", Bool true; "db-migrate?", Bool true
+                 ; "migrate-updates", Map [String "fix", Keyword "repair-template-schema"] ])
+  | _ -> None
+
 (* db-migrate/migrate *)
 let migrate ?(target_version = Db_schema.version) (conn : conn) :
     migrate_result option =
@@ -683,7 +697,11 @@ let migrate ?(target_version = Db_schema.version) (conn : conn) :
   let compare_result =
     Db_schema.compare_schema_version target_version version_in_db
   in
-  if compare_result = 0 then None
+  if compare_result = 0 then
+    Option.map (fun report ->
+      { from_version = version_in_db; to_version = target_version
+      ; upgrade_reports = [Some report] })
+      (repair_template_schema conn db)
   else if compare_result < 0 then
     (Broadcast.to_clients ~kind:"notification"
        ~transit_payload:

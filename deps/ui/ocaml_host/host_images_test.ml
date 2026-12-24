@@ -397,9 +397,11 @@ let () =
   let executor, pump = Lui_resource.executor_queued () in
   let visible = ref false in
   let encoded = oriented_jpeg (jpeg_baseline ()) 6 in
+  let source = ref encoded and changes = ref [] in
   let images = Host_images.create ~executor ~pixel_scale:(fun () -> 2.)
     ~visible:(fun _ -> !visible)
-    ~source:(fun _ _ _ -> Lui_resource_loaders.Bytes encoded) ~on_change:ignore () in
+    ~source:(fun _ _ _ -> Lui_resource_loaders.Bytes !source)
+    ~on_change:(fun id -> changes := id :: !changes) () in
   let store = Lui_store.create () in
   let apply ops =
     let patch = batch ops in
@@ -422,11 +424,49 @@ let () =
     check "Thumbnail uses device pixels and keeps the oriented natural size"
       (preview.iw = 4 && preview.ih = 8 && Host_images.natural_size images 2 = Some (8,16));
     check "A lightbox keeps all source pixels" (full.iw = 8 && full.ih = 16);
-    apply [SetProp (2, WidthValue, IntValue 4); SetProp (2, HeightValue, IntValue 8)];
+    let copy id = Option.get (Host_images.clipboard_png images id) () in
+    check "Copying a thumbnail yields the same PNG as copying the full image"
+      (copy 2 = copy 3);
+    let resizing = SetProp (2, DataAttrs,
+      StringValue (data_attrs_encode ["data-asset-resizing", "true"])) in
+    let size w = [SetProp (2, WidthValue, IntValue w); SetProp (2, HeightValue, IntValue (2 * w))] in
+    let preview_visible () = match Host_images.image_of images 2 with
+      | Some image -> image == preview
+      | None -> false in
+    apply [resizing];
+    List.iter (fun w ->
+      apply (size w);
+      check "A live resize keeps drawing the same bitmap without decoding" (preview_visible () && pump () = 0))
+      [3; 5; 4];
+    apply (RemoveProp (2, DataAttrs) :: size 2);
+    check "Cancelling reuses the starting bitmap" (preview_visible () && pump () = 0);
+    apply (resizing :: size 4);
+    apply [RemoveProp (2, DataAttrs)];
+    check "Release keeps the preview visible until the final bitmap arrives" (preview_visible ());
+    check "The temporary preview does not report its pixel dimensions as the original size"
+      (Host_images.natural_size images 2 = None);
     check "Resize requests the new resolution" (pump () = 1);
     Host.drain ();
     check "A resized asset is not stuck on the old thumbnail"
-      ((Option.get (Host_images.image_of images 2)).ih = 16))
+      ((Option.get (Host_images.image_of images 2)).ih = 16
+       && Host_images.natural_size images 2 = Some (8,16));
+    changes := [];
+    source := Bytes.empty;
+    apply (size 3);
+    check "The old bitmap is visible while the source reloads"
+      (Option.is_some (Host_images.image_of images 2) && pump () = 1);
+    Host.drain ();
+    check "A failed reload repaints the removed preview"
+      (!changes = [2] && Host_images.image_of images 2 = None);
+    source := encoded;
+    apply (size 4);
+    ignore (pump ());
+    Host.drain ();
+    apply (resizing :: size 3);
+    apply [SetProp (2, UrlValue, StringValue "different")];
+    check "A different image never shows the old preview" (Host_images.image_of images 2 = None);
+    apply [DropNode 2];
+    check "Dropping the resized thumbnail releases it" (Host_images.owner_count images = 1))
 
 let test_publish_image_variants () =
   let w, h = 1001, 2001 in

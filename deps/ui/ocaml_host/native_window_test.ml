@@ -643,6 +643,7 @@ let () =
      CreateNode (2, Button); InsertChild (1,2,0)];
   let rect_of = function
     | 1 -> Lui_scene.rect 0. 0. 800. 96.
+    | 7 -> Lui_scene.rect 100. 16. 200. 64.
     | 5 -> Lui_scene.rect 16. 160. 64. 64.
     | 6 -> Lui_scene.rect 350. 16. 100. 64.
     | _ -> Lui_scene.rect 16. 16. 64. 64. in
@@ -665,6 +666,9 @@ let () =
   apply [RemoveProp (6,PointerCapture)];
   check "Releasing the pointer region restores titlebar dragging"
     (draggable (drag_regions rect_of) 200. 20.);
+  apply [CreateNode (7,Slider); InsertChild (1,7,3)];
+  check "The recent days slider receives drags in the titlebar"
+    (not (draggable (drag_regions rect_of) 80. 20.));
   check "Document content became a window drag area" (not (draggable regions 200. 100.));
   apply
     [CreateNode (3,Box);InsertChild (1,3,1);CreateNode (4,Box);InsertChild (3,4,0);

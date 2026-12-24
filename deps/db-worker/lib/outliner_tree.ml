@@ -62,20 +62,6 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summar
     ~(db : db) ~(root : pulled_entity option) ~(root_id : entity_id)
     (blocks : pulled_entity list) : Wire.t list =
   let summarize = Option.value ref_summary ~default:(Plain_value.ref_value_summary db) in
-  let tag_summaries = Hashtbl.create 16 in
-  let summarize_tag id =
-    match Hashtbl.find_opt tag_summaries id with
-    | Some tag -> tag
-    | None ->
-        let hidden_from_node = match Ldb.ent_of_id db id with
-          | Some tag -> Ldb.truthy (Ldb.value tag "logseq.property.class/hide-from-node")
-          | None -> false in
-        let tag = Wire.Map
-            ((Wire.keyword "logseq.property.class/hide-from-node", Wire.Bool hidden_from_node)
-             :: Wire.as_map (summarize id)) in
-        Hashtbl.add tag_summaries id tag;
-        tag
-  in
   let authors = Hashtbl.create 8 in
   let author_wire id =
     match Hashtbl.find_opt authors id with
@@ -101,9 +87,8 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summar
     List.map
       (fun (k, v) ->
         match (k, v) with
-        | ( Wire.Keyword ("block/tags" | "block/refs" as kind)
+        | ( Wire.Keyword ("block/tags" | "block/refs")
           , (Wire.Set xs | Wire.List xs | Wire.Array xs) ) ->
-            let summarize = if kind = "block/tags" then summarize_tag else summarize in
             ( k
             , Wire.List
                 (List.map
@@ -213,7 +198,7 @@ let expand_page_refs ~summarize (db : db) (ws : Wire.t list) : Wire.t list =
       match Ldb.ent_of_id db id with
       | None -> title
       | Some e ->
-          Db_content.id_ref_to_title_ref ~preserve_bracketed_tags:true title
+          Db_content.renderer_title_refs title
             (Ldb.ref_ents e "block/refs")
   in
   let rec go (w : Wire.t) : Wire.t =

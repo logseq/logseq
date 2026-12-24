@@ -197,13 +197,12 @@ let clear_slash_text () =
                   Edit_model.select m' ~anchor:i ~focus:i))
       | None -> ())
 
-let find_by_checksum ~repo checksum k =
+let find_by_checksum ~upload checksum k =
+  let repo = upload.Editor_actions.upload_repo in
   (let* w =
     Runtime.invoke2 "thread-api/q" (W.String repo)
       (W.Array
-         [ W.String
-             "[:find (pull ?b [:block/uuid :block/title]) . :in $ ?c \
-              :where [?b :logseq.property.asset/checksum ?c]]"
+         [ Editor_actions.asset_checksum_query upload
          ; W.String checksum ])
   in
   let* v =
@@ -232,7 +231,7 @@ let asset_block_map ~block_id ~title ~ext ~size ~checksum =
 (* one file -> block map option; writes the pfs file on the way. idx=0
    reuses the editing block's uuid when its content is empty
    (cljs empty-target?) *)
-let asset_of_file ~upload ~idx f =
+let asset_of_file ~upload ~idx ~collected f =
   Editor_actions.check_asset_upload upload;
   let name = B.file_name f in
   let ext = ext_of_name name in
@@ -247,7 +246,13 @@ let asset_of_file ~upload ~idx f =
     let u8 = Js.Typed_array.Uint8Array.fromBuffer buf () in
     let* checksum = A.sha256_hex u8 in
     Editor_actions.check_asset_upload upload;
-    find_by_checksum ~repo:upload.Editor_actions.upload_repo checksum (function
+    if Option.is_some upload.upload_property &&
+       List.exists (fun block -> W.map_get_string block "logseq.property.asset/checksum"
+                                 = Some checksum) collected then
+      Js.Promise.resolve None
+    else find_by_checksum ~upload checksum (function
+      | Some (uuid, _) when Option.is_some upload.upload_property ->
+          Js.Promise.resolve (Some (W.Uuid uuid))
       | Some (uuid, t) ->
           if Editor_actions.asset_upload_current upload then
             Toast.warning (I18n.asset_already_exists t uuid);
@@ -283,7 +288,7 @@ let collect_files upload files =
   let rec go i acc =
     if i >= Array.length files then Js.Promise.resolve (List.rev acc)
     else
-      let* v = asset_of_file ~upload ~idx:i files.(i) in
+      let* v = asset_of_file ~upload ~idx:i ~collected:acc files.(i) in
       match v with Some b -> go (i + 1) (b :: acc)
     | None -> go (i + 1) acc
   in
@@ -306,13 +311,18 @@ let upload_files ?upload ?drop_target (files : Js.Json.t array) =
           Ui_services.log_error ("Asset upload failed", error);
           if Editor_actions.asset_upload_current upload then
             Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
-          Js.Promise.resolve ()))
+          Js.Promise.resolve ())
+        |> Editor_actions.track_asset_upload upload)
   | _ -> ()
 
 (* cljs image-uploader hid an <input type=file> per editor; here the
    picker is imperative — a transient input via the open-file-picker
    op, no persistent node in the tree. Both the slash command and
    editor_actions.trigger_asset_upload go through this. *)
+let pick_property_files ~multiple upload =
+  Web_dom.open_file_picker ~multiple (fun files ->
+    if Editor_actions.asset_upload_current upload then upload_files ~upload files)
+
 let pick_files () =
   clear_slash_text ();
   Option.iter (fun upload -> Web_dom.open_file_picker (fun files -> upload_files ~upload files))
@@ -372,6 +382,16 @@ let finish_drag uuid w =
            "logseq.property.asset/resize-metadata"
            (W.Map [ W.Keyword "width", W.Int (int_of_float w) ]) ])
 
+(* resize gesture width: centered images grow symmetrically around the
+   column center, so one side of pointer travel maps to twice the width
+   delta; the 60px floor matches the cljs resize handler *)
+let drag_width ~centered ~side ~start_x ~x ~start_w =
+  let dx =
+    (if side = `Left then start_x -. x else x -. start_x)
+    *. (if centered then 2. else 1.)
+  in
+  max 60. (start_w +. dx)
+
 let start_drag ~scope ~side ~uuid ~start_x =
   match B.query_selector ("#asset-resize-" ^ uuid) with
   | None -> ()
@@ -380,9 +400,26 @@ let start_drag ~scope ~side ~uuid ~start_x =
       | Some frame, Some origin when not (Ui_services.env_publishing ()) ->
           let start_w = B.el_offset_width frame in
           let start_h = B.el_offset_height frame in
+          (* the outer alignment row positions a fixed-width column; unless
+             the column (and its wrap row) track the same live width, a
+             centered preview keeps its left edge pinned during the gesture
+             and jumps sideways once the saved width re-centers it. The
+             column gets width only — its height stays auto so the action
+             bar below the image is not clipped. *)
+          let width_only =
+            match B.query_selector ("#asset-col-" ^ uuid) with
+            | Some el -> [ el ]
+            | None -> []
+          in
+          let sized =
+            [ box; frame ]
+            @ (match B.query_selector ("#asset-row-" ^ uuid) with
+               | Some el -> [ el ]
+               | None -> [])
+          in
           let original = List.map (fun el ->
             el, B.el_style_get_property el "width", B.el_style_get_property el "height")
-            [box; frame] in
+            (width_only @ sized) in
           let width = ref start_w in
           let active = ref true in
           let current () =
@@ -410,16 +447,20 @@ let start_drag ~scope ~side ~uuid ~start_x =
           and on_move ev =
             if not !active || not (current ()) then cancel ()
             else begin
-              let dx =
-                if side = `Left then start_x -. Web_dom.ev_client_x ev
-                else Web_dom.ev_client_x ev -. start_x
+              let centered =
+                match S.find uuid with
+                | Some b -> b.Model.block_asset_align = Some "center"
+                | None -> false
               in
-              width := max 60. (start_w +. dx);
+              width := drag_width ~centered ~side ~start_x
+                         ~x:(Web_dom.ev_client_x ev) ~start_w;
               let w = string_of_int (int_of_float !width) ^ "px" in
               let h = string_of_int (int_of_float (start_h *. !width /. start_w)) ^ "px" in
               List.iter (fun el ->
+                B.el_style_set_property el "width" w) width_only;
+              List.iter (fun el ->
                 B.el_style_set_property el "width" w;
-                B.el_style_set_property el "height" h) [box; frame]
+                B.el_style_set_property el "height" h) sized
             end
           and on_up _ev =
             let save = !active && current () && !width <> start_w in
@@ -446,33 +487,42 @@ let delete_asset uuid =
   if ext <> "" then
     ignore (A.delete_asset ~repo:(repo ()) ~name:(uuid ^ "." ^ ext));
   ignore
-    (Outliner_ops.apply_and_refresh
-       [ Outliner_ops.delete_blocks [ uuid ] ])
+    (let* () =
+       Outliner_ops.apply_and_refresh
+         [ Outliner_ops.delete_blocks [ uuid ] ]
+     in
+     (* Deleting the asset rewrites references in open blocks too. The
+        broadcast echo can remain deferred while editing, so reconcile the
+        clean editor against the spliced operation result immediately. *)
+     Outliner_ops.resync_open_editor ())
 
-let set_align uuid a =
+let align_op uuid alignment =
+  Outliner_ops.set_block_property uuid "logseq.property.asset/align"
+    (W.Keyword alignment)
+
+let set_align uuid alignment =
   ignore
     (Outliner_ops.apply_and_refresh
        ~opts:(Outliner_ops.op_opts "set-block-property")
-       [ Outliner_ops.set_block_property uuid
-           "logseq.property.asset/align" (W.String a) ])
+       [ align_op uuid alignment ])
+
+let alignment_menu_items uuid align_v =
+  let item value label checked =
+    Views_popup.MCheckGroup
+      ( "asset-align"
+      , label
+      , checked
+      , fun _ -> set_align uuid value )
+  in
+  [ item "left" (I18n.t "asset/align-left") (align_v = None || align_v = Some "left")
+  ; item "center" (I18n.t "asset/align-center") (align_v = Some "center")
+  ; item "right" (I18n.t "asset/align-right") (align_v = Some "right")
+  ]
 
 let menu_items uuid (b : Model.block) : Views_popup.menu_item list =
-  let align_v = b.Model.block_asset_align in
   [ Views_popup.MSub
       ( (I18n.t "asset/align")
-      , [ Views_popup.MCheck
-            ( (I18n.t "asset/align-left")
-            , align_v = None || align_v = Some "left"
-            , fun _ -> set_align uuid "left" )
-        ; Views_popup.MCheck
-            ( (I18n.t "asset/align-center")
-            , align_v = Some "center"
-            , fun _ -> set_align uuid "center" )
-        ; Views_popup.MCheck
-            ( (I18n.t "asset/align-right")
-            , align_v = Some "right"
-            , fun _ -> set_align uuid "right" )
-        ] )
+      , alignment_menu_items uuid b.Model.block_asset_align )
   ; Views_popup.MSep
   ; Views_popup.MItem
       ( (I18n.t "asset/delete")
@@ -539,6 +589,10 @@ let request_remote_download uuid ext =
   end
 
 let resolve_img uuid file ext st =
+  (* readiness means the object URL is still cached. Deleting or rewriting
+     the file invalidates that cache, so a re-resolution first drops the
+     sticky true state instead of letting a remount paint an empty URL. *)
+  if Runtime.signal_get st then Runtime.signal_set st false;
   ignore
     ((let* _ = A.object_url ~repo:(repo ()) ~name:file ~mime:(mime_of_ext ext) in
      Runtime.signal_set st true;
@@ -603,13 +657,13 @@ let measure_on_load uuid (b : Model.block) =
                    (W.Int (int_of_float (B.el_nat_height img))) ])
       | _ -> ())
 
-let asset_img uuid (b : Model.block) file : t =
-  let src =
-    (* url_cache keys are repo|name — see Asset_store.cache_key *)
-    match Hashtbl.find_opt A.url_cache (A.cache_key (repo ()) file) with
-    | Some u -> u
-    | None -> ""
-  in
+let cached_file_url file =
+  (* url_cache keys are repo|name — see Asset_store.cache_key *)
+  match Hashtbl.find_opt A.url_cache (A.cache_key (repo ()) file) with
+  | Some url when url <> "" -> Some url
+  | _ -> None
+
+let asset_img uuid (b : Model.block) url : t =
   (* title tooltip is dropped — alt covers the same text; no tooltip
      prop exists on image. #asset-img-<uuid> ids the .lui-image wrapper —
      the lightbox and measure paths reach the inner .lui-image-pixels *)
@@ -617,7 +671,7 @@ let asset_img uuid (b : Model.block) file : t =
   Ui_components.with_props [Ui_components.Prop.image_fit `fit] @@
   image ~key:("acimg-" ^ uuid)
     ~accessibility_identifier:("asset-img-" ^ uuid)
-    ~url:src ~alt:b.Model.block_title ~loading:`lazy_
+    ~url ~alt:b.Model.block_title ~loading:`lazy_
     ~referrer_policy:`no_referrer ~width:w ~height:h
     ~corner_radius:4 ~background:Render_inline.image_backdrop
     ~on_load:(fun _ -> measure_on_load uuid b)
@@ -660,29 +714,40 @@ let asset_container uuid (b : Model.block) : t =
     let hover value = Runtime.signal_set hovered value in
     let w, h = img_dims b in
     let ready = ready_for uuid ext context in
-    (if not (Runtime.signal_get ready) then
+    let main =
+      match b.Model.block_asset_align with
+      | Some "center" -> `center
+      | Some "right" -> `end_
+      | _ -> `start
+    in
+    (if not (Runtime.signal_get ready) || cached_file_url file = None then
        resolve_img uuid file ext ready);
     (* the lightbox press lives on the img branch only — clicks on the
        action bar (sibling, outside the pressable) must not open it *)
     (box ~key:("ac-" ^ uuid) ~style_class:"asset-container"
-       ([ reactive (fun r ->
-             if r then
-               row ~width:w ~height:h
-               [ overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
-                 ~accessibility_identifier:("asset-resize-" ^ uuid)
-                 ~style_class:"ls-resize-image"
-                 ~on_pointer_enter:(fun _ -> hover true)
-                 ~on_pointer_leave:(fun _ -> hover false)
-                 (lightbox_trigger uuid (asset_img uuid b file)
-                  :: if Ui_services.env_publishing () then [] else
-                    let height = max 30 (h * 15 / 100) in
-                    List.map (resize_handle ~scope:context.ui_scope
-                      ~hovered:(Signal.value hovered) ~height uuid)
-                      [`Left; `Right]) ]
-             else box ~key:"acph" ~width:w ~height:h ~corner_radius:4
-                    ~background:Render_inline.image_backdrop [])
-           (Signal.value (ready))
-       ] @ (if Ui_services.env_publishing () then [] else [ action_bar uuid b ]))))
+       [ row ~key:("acw-" ^ uuid) ~main
+           [ column ~key:("aci-" ^ uuid) ~width:w
+               ~accessibility_identifier:("asset-col-" ^ uuid)
+               ([ reactive (fun r ->
+                     match r, cached_file_url file with
+                     | true, Some url ->
+                       row ~width:w ~height:h
+                         ~accessibility_identifier:("asset-row-" ^ uuid)
+                       [ overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
+                         ~accessibility_identifier:("asset-resize-" ^ uuid)
+                         ~style_class:"ls-resize-image"
+                         ~on_pointer_enter:(fun _ -> hover true)
+                         ~on_pointer_leave:(fun _ -> hover false)
+                         (lightbox_trigger uuid (asset_img uuid b url)
+                          :: if Ui_services.env_publishing () then [] else
+                            let height = max 30 (h * 15 / 100) in
+                            List.map (resize_handle ~scope:context.ui_scope
+                              ~hovered:(Signal.value hovered) ~height uuid)
+                              [`Left; `Right]) ]
+                     | _ -> box ~key:"acph" ~width:w ~height:h ~corner_radius:4
+                            ~background:Render_inline.image_backdrop [])
+                   (Signal.value (ready))
+               ] @ (if Ui_services.env_publishing () then [] else [ action_bar uuid b ])) ] ]))
 
 let image_block = asset_container
 
@@ -950,23 +1015,26 @@ let block_view uuid (b : Model.block) : t =
     | Some "pdf" -> []
     | Some ext when not (is_image ext) -> []
     | _ ->
-        [ Ui_parts.pressable
-            ~on_press:(fun _ -> Editor_actions.enter_edit uuid 0)
-            (box ~key:("abt-" ^ uuid) ~min_height:24
-               [ text ~key:("abtt-" ^ uuid) ~value:b.Model.block_title
-                   ~style_class:"block-title-wrap" [] ]) ]
+        let title = box ~key:("abt-" ^ uuid) ~min_height:24
+            [ text ~key:("abtt-" ^ uuid) ~value:b.Model.block_title
+                ~style_class:"block-title-wrap" [] ] in
+        if S.title_too_long uuid b then
+          [ text ~font_size:"0.875rem" ~foreground:"var(--lx-warning-color)"
+              ~value:(I18n.t "block/large-block-warning") []
+          ; title ]
+        else [ Ui_parts.pressable ~on_press:(fun _ -> Editor_actions.enter_edit uuid 0) title ]
   in
   column ~key:("abw-" ^ uuid) ~style_class:"asset-block-wrap" ~grow:1.
     ([ box ~key:("abcc-" ^ uuid) ~grow:1. [ content_view uuid b ] ] @ title_row)
 
-let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : t =
+let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : t =
   let block = Decode.block_of_wire value in
   let thumbnail uuid url =
+    let img = Ui_components.with_props
+        [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
+        (image ~url ~alt:"" ~width ~height ~loading:`lazy_ ~referrer_policy:`no_referrer []) in
     box ~width ~height ~style_class:"asset-container"
-      [lightbox_trigger uuid
-        (Ui_components.with_props [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
-          (image ~url ~alt:"" ~width ~height
-             ~loading:`lazy_ ~referrer_policy:`no_referrer []))] in
+      [if preview_image then lightbox_trigger uuid img else img] in
   match block.Model.block_uuid, block.Model.block_asset_type with
   | Some uuid, Some ext when is_image ext ->
       (match block.Model.block_asset_url with

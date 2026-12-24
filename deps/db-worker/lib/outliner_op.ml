@@ -438,19 +438,7 @@ let apply_template_op conn result_ref (template_id : Wire.t)
           match Ldb.get_journal_page_by_day db journal_day with
           | Some _ -> ()
           | None ->
-              let title =
-                match
-                  Ldb.ent_of_ref db (Ident "logseq.class/Journal")
-                with
-                | Some e -> (
-                    match Ldb.string_value e "logseq.property.journal/title-format" with
-                    | Some fmt -> Ldb.journal_title_of_day journal_day fmt
-                    | None -> Ldb.journal_title_of_day journal_day
-                                Date_time_util.default_journal_title_formatter)
-                | None ->
-                    Ldb.journal_title_of_day journal_day
-                      Date_time_util.default_journal_title_formatter
-              in
+              let title = Ldb.journal_title_of_day journal_day (Ldb.journal_title_format db) in
               ignore
                 (Outliner_page.create_bang conn title
                    ~opts:(fun () ->

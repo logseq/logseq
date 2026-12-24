@@ -22,11 +22,7 @@ let resolve_block_entity db (id_or_page_name : value) : entity option =
       | Some i -> entity db (Entity_id i)
       | None -> None)
   | Keyword k -> entity db (Ident k)
-  | String s ->
-      if Ldb.is_uuid_string s then
-        entity db (Lookup_ref ("block/uuid", Uuid s))
-      else
-        Option.bind (Ldb.first_page_by_name db s) (Ldb.ent_of_id db)
+  | String _ -> Ldb.get_page db id_or_page_name
   | _ -> None
 
 let block_has_children (db : db) (block_id : entity_id) : bool =
@@ -150,13 +146,6 @@ let empty_render_display_properties =
     ; (Wire.keyword "description-property", Wire.Nil)
     ; (Wire.keyword "class-properties-property", Wire.Nil) ]
 
-let display_properties_render_ctx ~cache db (block : entity)
-    ~show_empty_and_hidden_properties : Wire.t =
-  Display_properties.display_properties ~cache db block ~gallery_view:false
-    ~page_title:false ~sidebar_properties:false ~tag_dialog:false
-    ~publishing:false ~state_hide_empty_properties:false
-    ~show_empty_and_hidden_properties
-
 let assoc_base_render_data ~cache db (block : entity) (block_map : Wire.t) : Wire.t =
   let m =
     Plain_value.assoc "block.temp/reactions" (block_reactions db block.id)
@@ -173,18 +162,20 @@ let assoc_base_render_data ~cache db (block : entity) (block_map : Wire.t) : Wir
   in
   Wire.Map m
 
-let render_property_parts ~cache db (block : entity)
+let render_property_parts ~state_hide_empty_properties ~cache db (block : entity)
     ~show_empty_and_hidden_properties =
   let plain = plain_render_block ~cache db block in
   if plain then Wire.Map [], empty_render_display_properties
   else
     block_positioned_properties_map ~cache db block,
-    display_properties_render_ctx ~cache db block ~show_empty_and_hidden_properties
+    Display_properties.display_properties ~cache db block ~gallery_view:false
+      ~page_title:false ~sidebar_properties:false ~tag_dialog:false
+      ~publishing:false ~state_hide_empty_properties ~show_empty_and_hidden_properties
 
 let assoc_render_property_data ~cache db (block : entity)
     ~show_empty_and_hidden_properties (block_map : Wire.t) : Wire.t =
   let positioned, display =
-    render_property_parts ~cache db block ~show_empty_and_hidden_properties
+    render_property_parts ~state_hide_empty_properties:false ~cache db block ~show_empty_and_hidden_properties
   in
   Wire.Map
     (Wire.as_map block_map
@@ -267,9 +258,10 @@ let wire_merge (a : (Wire.t * Wire.t) list) (b : (Wire.t * Wire.t) list) =
    get-block-and-children
    --------------------------------------------------------------- *)
 
-let block_refs_count_dispatch db (block_id : entity_id) : int option =
+let block_refs_count_dispatch ?(cache = Render_snapshot.new_batch_cache ()) db
+    (block_id : entity_id) : int option =
   Render_snapshot.block_refs_count
-    ~cache:(Render_snapshot.new_batch_cache ())
+    ~cache
     ~tag_ids:(Render_snapshot.tag_ids_of db block_id)
     ~ident_v:
       (match Seq.uncons (datoms db Eavt ~e:block_id ~a:"db/ident" ()) with
@@ -578,8 +570,8 @@ let result_blocks (result : Wire.t) : Wire.t list =
        | None -> children)
   | _ -> []
 
-let assoc_block_metadata db conflicts_by_block commented_block_uuids
-    now_ms render_data (block : Wire.t) : Wire.t =
+let assoc_block_metadata ~cache db conflicts_by_block commented_block_uuids
+    now_ms render_data include_task_spent_time (block : Wire.t) : Wire.t =
   let m = Wire.as_map block in
   let block_id =
     match Plain_value.map_get "db/id" m with
@@ -594,25 +586,25 @@ let assoc_block_metadata db conflicts_by_block commented_block_uuids
   let m =
     m
     |> Plain_value.assoc "block.temp/refs-count"
-         (match block_refs_count_dispatch db block_id with
+         (match block_refs_count_dispatch ~cache db block_id with
           | Some n -> Wire.Int n
           | None -> Wire.Nil)
     |> Plain_value.assoc "block.temp/comment-thread-present?"
          (Wire.Bool
             (match block_uuid with
-             | Some u -> List.mem u commented_block_uuids
+             | Some u -> Hashtbl.mem commented_block_uuids u
              | None -> false))
     |> Plain_value.assoc "block.temp/sync-conflicts"
          (Wire.Array
             (match block_uuid with
              | Some u -> (
-                 match List.assoc_opt u conflicts_by_block with
+                 match Hashtbl.find_opt conflicts_by_block u with
                  | Some cs -> List.map conflict_wire cs
                  | None -> [])
              | None -> []))
   in
   let m =
-    if render_data then
+    if render_data && include_task_spent_time then
       Plain_value.assoc "block.temp/task-spent-time"
         (match
            Endpoint_query.task_spent_time_impl db block_id now_ms
@@ -624,12 +616,13 @@ let assoc_block_metadata db conflicts_by_block commented_block_uuids
   in
   Wire.Map m
 
-let assoc_result_block_metadata (result : Wire.t) db conflicts_by_block
-    commented_block_uuids now_ms render_data root_render_data : Wire.t =
+let assoc_result_block_metadata ~cache (result : Wire.t) db conflicts_by_block
+    commented_block_uuids now_ms render_data root_render_data
+    include_task_spent_time : Wire.t =
   let assoc_children cs =
     List.map
-      (assoc_block_metadata db conflicts_by_block commented_block_uuids now_ms
-         render_data)
+      (assoc_block_metadata ~cache db conflicts_by_block commented_block_uuids
+         now_ms render_data include_task_spent_time)
       cs
   in
   match result with
@@ -640,10 +633,10 @@ let assoc_result_block_metadata (result : Wire.t) db conflicts_by_block
              match k, v with
              | Wire.Keyword "block", (Wire.Map _ as bm) ->
                  ( k
-                 , assoc_block_metadata db conflicts_by_block
+                 , assoc_block_metadata ~cache db conflicts_by_block
                      commented_block_uuids now_ms
                      (render_data || root_render_data)
-                     bm )
+                     include_task_spent_time bm )
              | Wire.Keyword "children", Wire.Array cs ->
                  (k, Wire.Array (assoc_children cs))
              | Wire.Keyword "children", Wire.List cs ->
@@ -652,8 +645,8 @@ let assoc_result_block_metadata (result : Wire.t) db conflicts_by_block
            kvs)
   | _ -> result
 
-let wire_bool k m =
-  match Wire.get k m with Some (Wire.Bool b) -> b | _ -> false
+let wire_bool ?(default = false) k m =
+  match Wire.get k m with Some (Wire.Bool b) -> b | _ -> default
 
 let opts_of_wire (opts : Wire.t) : gb_opts =
   let props =
@@ -704,9 +697,9 @@ let pack_property_areas db requests =
           | field -> field) row)
     | _ -> invalid_arg "Invalid block property area row"
   in
-  let pack_block block ~show_empty_and_hidden_properties =
+  let pack_block block ~state_hide_empty_properties ~show_empty_and_hidden_properties ~include_task_spent_time =
     let positioned, display =
-      render_property_parts ~cache db block ~show_empty_and_hidden_properties
+      render_property_parts ~state_hide_empty_properties ~cache db block ~show_empty_and_hidden_properties
     in
     let positioned_idents = Hashtbl.create 8 in
     let pack_positioned group =
@@ -734,13 +727,15 @@ let pack_property_areas db requests =
         |> List.filter (fun (key, _) -> key <> Wire.keyword "db/id")
     in
     let values =
-      match Ldb.value block "logseq.property/status" with
-      | None -> values
-      | Some _ ->
-          match Endpoint_query.task_spent_time_impl db block.id now_ms with
-          | Wire.Array [_; Wire.Int seconds] as time when seconds > 0 ->
-              (Wire.keyword "block.temp/task-spent-time", time) :: values
-          | _ -> values
+      if not include_task_spent_time then values
+      else
+        match Ldb.value block "logseq.property/status" with
+        | None -> values
+        | Some _ ->
+            match Endpoint_query.task_spent_time_impl db block.id now_ms with
+            | Wire.Array [_; Wire.Int seconds] as time when seconds > 0 ->
+                (Wire.keyword "block.temp/task-spent-time", time) :: values
+            | _ -> values
     in
     Wire.Map
       ((Wire.keyword "block.temp/positioned-properties", Wire.Map groups)
@@ -755,9 +750,13 @@ let pack_property_areas db requests =
       | Some (Wire.Uuid uuid as id), Some opts ->
           let show_empty_and_hidden_properties =
             wire_bool "show-empty-and-hidden-properties?" opts in
+          let include_task_spent_time =
+            wire_bool ~default:true "include-task-spent-time?" opts in
           Option.map (fun block ->
             id, Plain_value.with_explicit_ref_fields_recursive
-                  (pack_block block ~show_empty_and_hidden_properties))
+                  (pack_block block ~show_empty_and_hidden_properties
+                     ~state_hide_empty_properties:(wire_bool "state-hide-empty-properties?" opts)
+                     ~include_task_spent_time))
             (resolve_block_entity db (Uuid uuid))
       | _ -> invalid_arg "Invalid block property area request") requests
   in
@@ -822,6 +821,7 @@ let get_blocks_response repo (requests : Wire.t) : Wire.t option =
           results
       in
       let commented_block_uuids =
+        let tbl = Hashtbl.create 16 in
         if metadata_blocks <> [] then
           metadata_blocks
           |> List.filter_map (fun b ->
@@ -830,7 +830,8 @@ let get_blocks_response repo (requests : Wire.t) : Wire.t option =
                  | Some (Wire.String u) -> Some u
                  | _ -> None)
           |> comment_thread_block_uuids db
-        else []
+          |> List.iter (fun u -> Hashtbl.replace tbl u ());
+        tbl
       in
       let conflicts_by_block =
         if metadata_blocks <> [] && not (Worker_state.publishing ()) then
@@ -851,12 +852,11 @@ let get_blocks_response repo (requests : Wire.t) : Wire.t option =
              let result =
                match Wire.get "opts" req with
                | Some o when wire_bool "block-metadata?" o ->
-                   assoc_result_block_metadata result db
-                     (Hashtbl.fold (fun k v acc -> (k, v) :: acc)
-                        conflicts_by_block [])
-                     commented_block_uuids now_ms
+                   assoc_result_block_metadata ~cache result db
+                     conflicts_by_block commented_block_uuids now_ms
                      (wire_bool "render-data?" o)
                      (wire_bool "root-render-data?" o)
+                     (wire_bool ~default:true "include-task-spent-time?" o)
                | _ -> result
              in
              Plain_value.with_explicit_ref_fields_recursive

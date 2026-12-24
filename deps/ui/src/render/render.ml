@@ -643,7 +643,7 @@ let table_el ~self lines : t =
 let block_els ~self ~wrap_attrs ~prefix s : t list =
   let kind_of l =
     let l = String.trim l in
-    if String.length l > 0 && l.[0] = '>' then `Quote
+    if String.starts_with ~prefix:"> " l then `Quote
     else if String.length l > 0 && l.[0] = '|' then `Table
     else `Para
   in
@@ -707,24 +707,25 @@ let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = 
             ~cls:"block-title-wrap as-heading" ~self ?query_function ~wrap_attrs ~prefix
             ?highlight
         in
-        (match (if Platform.desktop then String.index_opt rest '\n' else None) with
+        (match String.index_opt rest '\n' with
          | None -> heading_line rest
          | Some i ->
              (* Master renders the text after the first break as block body. *)
              let with_body heading body =
                column ~grow:1. ~min_width:0 ~cross:`stretch [ heading; body ]
              in
-             (match highlight, Render_inline.plain_text ~allow_newlines:true rest with
-              | None, Some _ ->
-                  let body = String.sub rest (i + 1) (String.length rest - i - 1) in
-                  with_body (heading_line (String.sub rest 0 i))
-                    (wrap ~cls:"block-body" body)
-              | _ ->
-                  let first, body = Render_inline.native_heading_lines ~self ?query_function ?highlight rest in
-                  let heading = heading_line ~parsed:first "" in
-                  match body with
-                  | None -> heading
-                  | Some body -> with_body heading (wrap ~cls:"block-body" ~parsed:body "")))
+             if Option.is_none highlight &&
+                Option.is_some (Render_inline.plain_text ~allow_newlines:true rest)
+             then
+               let body = String.sub rest (i + 1) (String.length rest - i - 1) in
+               with_body (heading_line (String.sub rest 0 i))
+                 (wrap ~cls:"block-body" ~self ?query_function ?highlight body)
+             else
+               let first, body = Render_inline.heading_lines ~self ?query_function ?highlight rest in
+               let heading = heading_line ~parsed:first "" in
+               match body with
+               | None -> heading
+               | Some body -> with_body heading (wrap ~cls:"block-body" ~parsed:body ""))
     | None ->
         if rest = "" then
           D.el ~key:"btw-empty" ~tag:"span"
@@ -748,7 +749,7 @@ let html_body s =
 (* "> body" blockquote — cljs markup renders
    blockquote.ls-blockquote > .is-paragraph > content + <br> *)
 let quote_body s =
-  if String.length s > 1 && s.[0] = '>' then
+  if String.starts_with ~prefix:"> " s then
     let strip_marker l =
       let l =
         if String.length l > 0 && l.[0] = '>' then

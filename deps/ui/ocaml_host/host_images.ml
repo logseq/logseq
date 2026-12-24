@@ -16,10 +16,16 @@ type playback =
   }
 
 type decoded =
-  | Still of Lui_scene.image * (int * int)
+  | Still of Lui_scene.image * (int * int) * (unit -> bytes) option
   | Animated of playback
   | Deferred_preview of Lui_scene.image * string
-type owner={url:string;max_edge:int;scope:Signal.scope;entry:decoded Resource.entry}
+type owner =
+  { url : string
+  ; max_edge : int
+  ; scope : Signal.scope
+  ; entry : decoded Resource.entry
+  ; mutable preview : Lui_scene.image option
+  }
 type t={pixel_scale:(unit -> float) option;cache:decoded Resource.t;owners:(int,owner) Hashtbl.t;
   pending:(int,string) Hashtbl.t;visible:int -> bool;
   playing:(int,playback) Hashtbl.t;executor:Resource.executor;
@@ -134,7 +140,7 @@ let decode_first_frame task (decoder, (info : Host_image.animation_info)) =
       let image = Lui_scene.new_image ~w:info.width ~h:info.height frame.pixels in
       if info.frames = 1 then begin
         Host_image.close_animation decoder;
-        Ok (Still (image, (info.width, info.height)))
+        Ok (Still (image, (info.width, info.height), None))
       end else
         Ok (Animated
           { decoder; image; frames = info.frames; plays = info.plays; index = 0
@@ -143,7 +149,7 @@ let decode_first_frame task (decoder, (info : Host_image.animation_info)) =
       Host_image.close_animation decoder;
       match cancelled_or_failed with Ok _ -> Error "cancelled" | Error message -> Error message
 
-let decode ~max_edge ~defer_webp task encoded =
+let decode ~max_edge ~defer_webp ~source task encoded =
   let still () =
     (* A scroll can reveal several full-resolution images in one frame.
        Limit in-flight pixel buffers and skip queued images once their
@@ -151,7 +157,16 @@ let decode ~max_edge ~defer_webp task encoded =
     Semaphore.Counting.acquire still_image_slots;
     Fun.protect ~finally:(fun () -> Semaphore.Counting.release still_image_slots) (fun () ->
       if Resource.task_cancelled task then Error "cancelled"
-      else Result.map (fun (image, size) -> Still (image, size))
+      else Result.map (fun ((image : Lui_scene.image), size) ->
+        (* Only reduced previews need a second decode for Copy image. Reopen
+           local files on demand and avoid fetching remote images twice. *)
+        let original =
+          if size = (image.iw, image.ih) then None
+          else match source with
+            | Loaders.Path path -> Some (fun () ->
+                In_channel.with_open_bin path In_channel.input_all |> Bytes.unsafe_of_string)
+            | Bytes _ | Fetch _ -> Some (fun () -> encoded) in
+        Still (image, size, original))
         (Host_image.decode_sized ~max_edge encoded)) in
   if Resource.task_cancelled task then Error "cancelled"
   else if Host_image.animated_webp encoded then
@@ -194,8 +209,18 @@ let sync_node t retired store id =
          | _ -> 0)
     | _ -> 0 in
   match url, Hashtbl.find_opt t.owners id with
-  | Some url, Some owner when owner.url = url && owner.max_edge = max_edge -> ()
-  | url, _ ->
+  | Some url, Some owner when owner.url = url &&
+      (owner.max_edge = max_edge ||
+       (lazy_image && Lui_query.data_attr store id "data-asset-resizing" = Some "true")) -> ()
+  | url, previous ->
+      (* Keep the last pixels on screen while the final resolution decodes. *)
+      let preview = match url, previous with
+        | Some url, Some owner when lazy_image && owner.url = url ->
+            (match Resource.state owner.entry with
+             | Ready (Still (image, _, _)) -> Some image
+             | Loading -> owner.preview
+             | _ -> None)
+        | _ -> None in
       release t retired id;
       Option.iter
         (fun url ->
@@ -208,14 +233,17 @@ let sync_node t retired store id =
             let load task =
               match Loaders.bytes_of_source task source with
               | Error _ as error -> error
-              | Ok encoded -> decode ~max_edge ~defer_webp:t.defer_webp task encoded
+              | Ok encoded -> decode ~max_edge ~defer_webp:t.defer_webp ~source task encoded
             in
             let entry =
               Resource.request t.cache ~scope ~load
                 (Loaders.key_of_source ~kind:("img:" ^ string_of_int max_edge) source)
             in
-            Hashtbl.add t.owners id { url; max_edge; scope; entry };
+            let owner = { url; max_edge; scope; entry; preview } in
+            Hashtbl.add t.owners id owner;
             Resource.watch ~scope entry (fun entry ->
+              let had_preview = Option.is_some owner.preview in
+              owner.preview <- None;
               match Resource.state entry with
               | Loading -> ()
               | Ready (Still _) -> t.on_change id
@@ -227,6 +255,7 @@ let sync_node t retired store id =
                   if p.next <> Stopped then Hashtbl.replace t.playing p.image.iid p;
                   t.on_change id
               | Failed error ->
+                  if had_preview then t.on_change id;
                   Printf.eprintf "[native image] %s: %s\n%!" url error)
           end)
         url
@@ -247,6 +276,8 @@ let sync_batch t store batch =
       | CreateExtension (id, _, _) ->
           dropped := true;
           release t retired id
+      | SetProp (id, DataAttrs, _) | RemoveProp (id, DataAttrs)
+        when Hashtbl.mem t.owners id -> Hashtbl.replace dirty id ()
       | SetProp (id, (UrlValue | ImageIdValue | LoadingValue | WidthValue | HeightValue | SourceWidth), _)
       | RemoveProp (id, (UrlValue | ImageIdValue | LoadingValue | WidthValue | HeightValue | SourceWidth)) ->
           Hashtbl.replace dirty id ()
@@ -291,18 +322,34 @@ let refresh_math t store =
 
 let image_of t id = match Hashtbl.find_opt t.owners id with
   | Some owner -> (match Resource.state owner.entry with
-      | Ready (Still (image, _) | Deferred_preview (image, _)) -> Some image
+      | Ready (Still (image, _, _) | Deferred_preview (image, _)) -> Some image
       | Ready (Animated p) -> Some p.image
-      | _ -> None)
+      | Loading -> owner.preview
+      | Failed _ -> None)
   | None -> None
 
 let natural_size t id =
   match Hashtbl.find_opt t.owners id with
   | Some owner ->
       (match Resource.state owner.entry with
-       | Ready (Still (_, size)) -> Some size
-       | _ -> Option.map (fun image -> image.Lui_scene.iw, image.ih) (image_of t id))
+       | Ready (Still (_, size, _)) -> Some size
+       | Ready (Animated {image; _} | Deferred_preview (image, _)) -> Some (image.iw, image.ih)
+       | Loading | Failed _ -> None)
   | None -> None
+
+let clipboard_png t id =
+  let encode (image : Lui_scene.image) =
+    Host_png.encode_compressed ~w:image.iw ~h:image.ih (Host_png.unpremultiply image.ipix) in
+  match Hashtbl.find_opt t.owners id with
+  | None -> None
+  | Some owner ->
+      match Resource.state owner.entry with
+      | Ready (Still (_, _, Some original)) -> Some (fun () ->
+          match Host_image.decode (original ()) with
+          | Ok image -> encode image
+          | Error message -> failwith message)
+      | Ready (Still (image, _, None) | Animated {image; _}) -> Some (fun () -> encode image)
+      | Ready (Deferred_preview _) | Loading | Failed _ -> None
 
 let resolve_export_image t image =
   match Hashtbl.find_opt t.previews image.Lui_scene.iid with

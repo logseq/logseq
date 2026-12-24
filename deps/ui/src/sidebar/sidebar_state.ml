@@ -325,8 +325,12 @@ let on_left_split_resize st v =
   Ui_services.storage_set left_width_key (Printf.sprintf "%.8g" width)
 
 (* the right dock is the split's SECOND pane — its fraction is 1 - v *)
-let on_right_split_resize st v =
-  let viewport = Runtime.signal_get st.viewport_w in
+let on_right_split_resize ?viewport st v =
+  let viewport =
+    match viewport with
+    | Some width -> width
+    | None -> Runtime.signal_get st.viewport_w
+  in
   let minimum = Float.max right_fraction_min (320. /. viewport) in
   let f = clampf minimum right_fraction_max
     (1. -. v) in
@@ -346,8 +350,12 @@ let effective_right_fraction ~left_open ~left_width ~viewport fraction =
   Float.min fraction
     (Float.max 0. ((viewport -. left -. 180.) /. viewport))
 
+(* Small-viewport side panels overlay their content instead of docking.
+   Keep a visible strip of the primary surface beside the panel. *)
+let small_overlay_width viewport = viewport *. 0.74
+
 let left_inner_width width viewport =
-  max 0 (int_of_float (Float.round (if viewport<640. then viewport*.0.74 else width))-1)
+  max 0 (int_of_float (Float.round (if viewport<640. then small_overlay_width viewport else width))-1)
 
 (* ---------- edge-swipe + small-viewport behavior (cljs
    left_sidebar.cljs) ----------
@@ -647,7 +655,7 @@ let push_page_route target =
 (* cljs db-based-open-block-ref!: a page-ref to a Pdf-annotation opens
    the PDF viewer at that highlight instead of zooming the annotation
    block page. *)
-let try_open_pdf_annotation target : bool Js.Promise.t =
+let try_open_pdf_annotation ?(open_pdf = Pdf_assets.open_block_ref) target : bool Js.Promise.t =
   if not (Wire.is_uuid_string target) then Js.Promise.resolve false
   else
     let* w =
@@ -668,7 +676,7 @@ let try_open_pdf_annotation target : bool Js.Promise.t =
     if
       is_annot && b.block_asset_ref <> None && b.block_hl <> None
     then (
-      Pdf_assets.open_block_ref b;
+      open_pdf b;
       Js.Promise.resolve true)
     else Js.Promise.resolve false
 
@@ -1371,6 +1379,7 @@ let publish_navigation_page st (page : Model.page) =
         || old.page_is_tag<>page.page_is_tag || old.page_is_property<>page.page_is_property
         || old.page_tags<>page.page_tags || old.page_tag_idents<>page.page_tag_idents
         || old.page_tag_uuids<>page.page_tag_uuids || old.page_tag_db_ids<>page.page_tag_db_ids
+        || old.page_hidden_tag_ids<>page.page_hidden_tag_ids
         || old.page_tag_icons<>page.page_tag_icons) in
   let publish state =
     let pages=Runtime.signal_get state in
@@ -1382,6 +1391,7 @@ let publish_navigation_page st (page : Model.page) =
             page_is_tag=page.page_is_tag;page_is_property=page.page_is_property;
             page_tags=page.page_tags;page_tag_idents=page.page_tag_idents;
             page_tag_uuids=page.page_tag_uuids;page_tag_db_ids=page.page_tag_db_ids;
+            page_hidden_tag_ids=page.page_hidden_tag_ids;
             page_tag_icons=page.page_tag_icons}) pages) in
   publish st.favorites;
   publish st.recents
@@ -1641,7 +1651,13 @@ let on_doc_click st ev =
   else match page_ref_target ev with
   | Some el ->
       prevent_default ev;
-      Option.iter (activate_page_ref st ev) (page_ref_destination el)
+      Option.iter (fun target ->
+        match Pdf_assets.open_block_ref_in_new_window with
+        | Some open_pdf when (ev.ctrl || (Ui_services.env_is_mac () && ev.meta))
+                             && el.Ui_services.attr "data-pdf-annotation" = Some "true" ->
+            Page_ops.cancel_title_navigation ();
+            ignore (try_open_pdf_annotation ~open_pdf target)
+        | _ -> activate_page_ref st ev target) (page_ref_destination el)
   | None ->
       (* cljs left_sidebar.cljs: below the sm breakpoint a tap on a
          navigation target inside the open sidebar closes it *)

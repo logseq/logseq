@@ -61,7 +61,10 @@ let merge_configs current next =
   | _, Wire.Map _ -> next
   | _ -> Wire.Map []
 
-let effective_config graph =
+let on_graph_shortcuts = ref (fun (_ : string) (_ : Wire.t option) -> ())
+
+let effective_config repo graph =
+  !on_graph_shortcuts repo (Wire.get graph "shortcuts");
   merge_configs (merge_configs db_default_config !global_config) graph
 
 let start_of_week config =
@@ -397,7 +400,7 @@ let note_file_saved repo path content =
     match parse_config content with
     | config ->
         Runtime.send
-          (Action.Graph_config_loaded (repo, effective_config config));
+          (Action.Graph_config_loaded (repo, effective_config repo config));
         (* :custom-css-url may have changed — re-apply like cljs
            restore-repo-config! → add-style-if-exists! *)
         ignore (Custom_css.reset_for_repo repo)
@@ -493,6 +496,9 @@ let edit_config text transform =
   copy close (String.length text);
   cfg, Buffer.contents out
 
+let set_global_config config =
+  global_config := validate_runtime_config ~path:global_config_path config
+
 let read_config repo =
   match !published_config with
   | Some config ->
@@ -516,6 +522,7 @@ let read_config repo =
       match validate_config effective with
       | config ->
           global_config := global;
+          !on_graph_shortcuts repo (Wire.get graph "shortcuts");
           Js.Promise.resolve config
       | exception (Invalid_argument _ | Config_duplicate_key _ | Config_schema_error _ as error) ->
           (* Individual config files are sanitized above; this final fallback keeps
@@ -573,7 +580,7 @@ let persist_config repo (cfg, content) =
   in
   if Rtc_error.is_error result then failwith "Failed to write graph configuration";
   Runtime.send
-    (Action.Graph_config_loaded (repo, effective_config runtime_cfg));
+    (Action.Graph_config_loaded (repo, effective_config repo runtime_cfg));
   Js.Promise.resolve ()
 
 let write_config repo cfg =

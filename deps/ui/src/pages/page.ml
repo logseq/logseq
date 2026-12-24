@@ -427,8 +427,7 @@ let title_editor (page : Model.page) : t =
 (* cljs title-tag chip: .block-tag > .flex.items-center > a.hash-symbol +
    a.tag[draggable][data-ref] > span. The .ls-block-right/.hover wrappers
    render even when the page has no tags (empty container). *)
-(* cljs tags-cp drops internal/private/hide-from-node class idents —
-   journal pages never show a #Journal chip *)
+(* Page titles can show Tag and Property, but still honor Hide from node. *)
 let title_tag_chips ~hover ~focused (page : Model.page) : t =
   let opt_at l i =
     match List.nth_opt l i with
@@ -439,8 +438,11 @@ let title_tag_chips ~hover ~focused (page : Model.page) : t =
     List.filter_map
       (fun (i, tag) ->
         let ident = opt_at page.Model.page_tag_idents i in
-        if Tree.hidden_tag_ident ident
-           && ident <> "logseq.class/Tag" && ident <> "logseq.class/Property" then
+        let hidden = Option.fold ~none:false
+            ~some:(fun id -> List.mem id page.page_hidden_tag_ids)
+            (List.nth_opt page.page_tag_db_ids i) in
+        if hidden || (Outliner_ops.internal_tag_ident ident
+           && ident <> "logseq.class/Tag" && ident <> "logseq.class/Property") then
           None
         else Some (i, tag))
       (List.mapi (fun i tag -> (i, tag)) page.Model.page_tags)
@@ -586,7 +588,7 @@ let page_plugin_slots ctx (page : Model.page) : t list =
        (Plugin_host.ui_items_of_type "pagebar")
 
 let title_tags (p : Model.page) =
-  p.page_tags, p.page_tag_idents, p.page_tag_uuids, p.page_tag_db_ids
+  p.page_tags, p.page_tag_idents, p.page_tag_uuids, p.page_tag_db_ids, p.page_hidden_tag_ids
 
 let page_title_el (m : Model.t) (page : Model.page) : t =
  Lui_elements.custom (fun ctx parent ->
@@ -1153,8 +1155,7 @@ let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
     ea = eb
     && a.page_title = b.page_title && a.page_icon = b.page_icon
     && Model.page_node_icon a = Model.page_node_icon b
-    && a.page_tags = b.page_tags && a.page_tag_idents = b.page_tag_idents
-    && a.page_tag_uuids = b.page_tag_uuids && a.page_tag_db_ids = b.page_tag_db_ids
+    && title_tags a = title_tags b
     && a.page_is_tag = b.page_is_tag && a.page_is_property = b.page_is_property
     && a.page_db_collapsable = b.page_db_collapsable && a.page_uuid = b.page_uuid
   in
@@ -1531,9 +1532,10 @@ let unlinked_refs_eq (a : Model.t) (b : Model.t) =
   && linked_refs_eq a b
 
 let linked_refs_el (m : Model.t) : t =
-  match m.route_page with
-  | None -> Logseq_el.nothing
-  | Some page -> (
+  match m.route, m.route_page with
+  (* The zoom root owns this view and its reference count toggles it. *)
+  | Model.Block_zoom _, _ | _, None -> Logseq_el.nothing
+  | _, Some page -> (
       match page.Model.page_uuid with
       | None -> Logseq_el.nothing
       | Some uuid ->
@@ -1578,13 +1580,33 @@ let page_tabs_el (m : Model.t) : t =
 
 (* cljs page.cljs recycled? branch — soft-delete keeps the route and
    replaces the outliner with :page/moved-to-recycle *)
-let recycled_page_view () =
+let recycled_page_view (page : Model.page) =
+  let restore_button =
+    match page.Model.page_uuid with
+    | Some uuid when page.Model.page_can_restore ->
+        Ui_components.button ~key:"recycled-restore"
+          ~accessibility_identifier:"recycled-restore"
+          ~variant:`primary ~size:`sm
+          ~text:(I18n.t "storage.recycle/restore")
+          ~on_press:(fun _ ->
+            ignore (Page_ops.restore_recycled uuid page.Model.page_title))
+          []
+    | Some _ | None -> Logseq_el.nothing
+  in
   column ~key:"page-recycled" ~style_class:"page cp__page-inner-wrap" ~grow:1.
     ~padding_horizontal:8
-    [ column ~key:"page-inner" ~gap:32 ~margin_bottom:64
+    [ column ~key:"page-inner" ~gap:16 ~margin_bottom:64
         [ box ~key:"moved" ~opacity:0.75
             [ paragraph ~key:"moved-t" ~margin:0
-                ~value:(I18n.t "page/moved-to-recycle") [] ] ] ]
+                ~value:(I18n.t "page/moved-to-recycle") [] ]
+        ; row ~key:"recycled-actions" ~gap:8
+            [ restore_button
+            ; Ui_components.button ~key:"recycled-open-recycle"
+                ~accessibility_identifier:"recycled-open-recycle"
+                ~variant:`outline ~size:`sm
+                ~text:(I18n.t "storage.recycle/open")
+                ~on_press:(fun _ -> Page_ops.open_recycle ())
+                [] ] ] ]
 
 let page_view_live (ms : Model.t Signal.signal) : t =
  Lui_elements.custom (fun ctx parent ->
@@ -1650,14 +1672,14 @@ let page_view_ms (ms : Model.t Signal.signal) : t =
   reactive
     ~equal:(fun (a : Model.t) (b : Model.t) ->
       let recycled = function
-        | Some (p : Model.page) -> p.page_recycled
-        | None -> false
+        | Some (p : Model.page) when p.page_recycled -> Some p.page_can_restore
+        | _ -> None
       in
       recycled a.route_page = recycled b.route_page
       && page_key a.route_page = page_key b.route_page)
     (fun (m : Model.t) ->
       match m.route_page with
-      | Some p when p.page_recycled -> recycled_page_view ()
+      | Some p when p.page_recycled -> recycled_page_view p
       | _ -> page_view_live ms)
     ms
 

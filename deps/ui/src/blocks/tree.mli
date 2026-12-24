@@ -19,7 +19,7 @@ val bullet_height : library:bool -> Model.block -> int
 val web_heading_offset : string -> int option -> (string * string) list
 val children_indent : int
 val collapse_control_width : int
-val guide_offset : library:bool -> Model.block -> int
+val guide_offset : ?fold_width:int -> library:bool -> Model.block -> int
 val native_collapse_rail_props : Ui_components.Prop.t list
 val threading_chain_state : Signal.scheduler -> string list Signal.state
 val heading_control_offset : int option -> int option
@@ -27,7 +27,6 @@ val preview_marker :
   library:bool ->
   scope:string ->
   String.t -> Model.block -> [< `general | `tree_item ] Lui_elements.el
-val hidden_tag_ident : string -> bool
 val query_owner : Model.block -> string option
 val tag_chip :
   key:string ->
@@ -35,7 +34,7 @@ val tag_chip :
   tag:string -> tuuid:string -> ident:string -> dbid:int -> Lui_elements.t
 val guide_line_left : width:int -> float -> float
 (** Left inset of a guide line centered on the given offset. *)
-val property_guide : library:bool -> flat:bool -> Model.block -> Lui_elements.t
+val property_guide : ?fold_width:int -> library:bool -> flat:bool -> Model.block -> Lui_elements.t
 val positioned_line :
   Lui_ui.ui_context ->
   scope:string ->

@@ -199,6 +199,14 @@ let popout_uuid () = argv_value "--pdf-open"
 
 let popout_mode () = popout_uuid () <> None
 
+(* The inline PDF and workspace are the two children of the native pane row.
+   Keep the workspace share derived from the PDF grow value so responsive
+   chrome measures the same width the row allocates. *)
+let inline_pdf_grow = 0.72
+
+let inline_workspace_width viewport =
+  viewport *. (1. /. (inline_pdf_grow +. 1.))
+
 let pending_writes = ref 0
 
 (* Context and entity lookups can still be preparing a write while the
@@ -235,15 +243,15 @@ let track_write p =
             (fun error -> settle_write (Error error)));
   p
 
-let popout_launch_page_consumed = ref false
+let popout_launch_consumed = ref false
 
-let popout_page () =
-  if !popout_launch_page_consumed then None
+let popout_target hls =
+  if !popout_launch_consumed || not (popout_mode ()) then None, None
   else begin
-    popout_launch_page_consumed := true;
-    match argv_value "--pdf-page" with
-    | Some value -> int_of_string_opt value
-    | None -> None
+    popout_launch_consumed := true;
+    let highlight = Option.bind (argv_value "--pdf-highlight") (fun id ->
+        List.find_opt (fun hl -> hl.Model.hl_id = Some id) hls) in
+    Option.bind (argv_value "--pdf-page") int_of_string_opt, highlight
   end
 
 let open_popout_asset uuid =
@@ -296,47 +304,6 @@ let asset_uuid (asset : Model.pdf_asset) =
   | Some uuid -> Some uuid
   | None ->
       if asset.Model.pdf_url <> "" then Some asset.Model.pdf_key else None
-
-let string_contains text needle =
-  let text_len = String.length text in
-  let needle_len = String.length needle in
-  let rec scan index =
-    if index + needle_len > text_len then false
-    else if String.sub text index needle_len = needle then true
-    else scan (index + 1)
-  in
-  needle_len = 0 || scan 0
-
-let hash_with_graph_id hash =
-  let hash = if String.starts_with ~prefix:"#/" hash then hash else "#/" in
-  if string_contains hash "graph-id=" then hash else Runtime.nav_hash hash
-
-
-let request_popout ~uuid ?dbid ?page ?external_url ?path () =
-  let payload =
-    J.stringify
-      (J.object_list
-        ([ "uuid", J.string uuid
-         ; "hash", J.string (hash_with_graph_id (Platform.location_hash ())) ]
-         @ (match dbid with
-            | Some id when id > 0 -> [ "dbid", J.string (string_of_int id) ]
-            | _ -> [])
-         @ (match page with
-            | Some page when page > 0 -> [ "page", J.string (string_of_int page) ]
-            | _ -> [])
-         @ (match external_url with
-            | Some url when url <> "" -> [ "external_url", J.string url ]
-            | _ -> [])
-         @ (match path with
-            | Some path when path <> "" -> [ "path", J.string path ]
-            | _ -> [])))
-  in
-  Platform.request_host "pdf-popout" payload
-
-let open_pdf_file_in_new_window ~uuid ~ext:_ ~(b : Model.block) =
-  request_popout ~uuid ?dbid:b.Model.block_db_id
-    ?external_url:b.Model.block_asset_url ()
-
 
 (* Annotation blocks belong to a PDF asset in the graph. *)
 let can_annotate (asset : Model.pdf_asset) =
@@ -839,7 +806,7 @@ let on_dom_event name payload =
                     | Some _ -> None
                     | None -> Some v.asset.Model.pdf_url
                   in
-                  request_popout ~uuid ?dbid:v.asset.Model.pdf_block_db_id
+                  Pdf_assets.request_popout ~uuid ?dbid:v.asset.Model.pdf_block_db_id
                     ~page:v.page ?external_url:v.asset.Model.pdf_block_external_url
                     ?path ()
               | None -> ())
@@ -996,16 +963,18 @@ let load_view (a : Model.pdf_asset) =
      in
      let show_view () =
        Pdf_state.set_hls hls;
-       let highlight = !Pdf_state.ref_hl in
+       let launch_page, launch_highlight = popout_target hls in
+       let highlight = match !Pdf_state.ref_hl with
+         | Some _ as requested -> requested
+         | None -> launch_highlight in
        Pdf_state.ref_hl := None;
        let ref_hl = Option.bind highlight highlight_jump in
-       let launch_page = popout_page () in
        let page =
          match highlight with
          | Some hl -> hl.hl_page
          | None -> (
              match launch_page with
-             | Some page when popout_mode () && page > 0 -> page
+             | Some page when page > 0 -> page
              | _ -> Option.value page_opt ~default:1)
        in
        set_view
@@ -1545,12 +1514,11 @@ let viewer_el ~toolbar_left : Lui_elements.t =
 let container_el ~key ~id ~toolbar_left : Lui_elements.t =
   Lui_elements.scoped (fun context ->
     Lui_elements.column ~key ~accessibility_identifier:id
-     ~grow:(reactive (fun ao -> if Option.is_some ao then (if popout_mode () then 1. else 0.72) else 0.)
+     ~grow:(reactive (fun ao -> if Option.is_some ao then (if popout_mode () then 1. else inline_pdf_grow) else 0.)
               (asset_signal context))
      [ viewer_el ~toolbar_left ])
 
 let install () =
-  Pdf_assets.set_open_pdf_file_in_new_window_hook open_pdf_file_in_new_window;
   Pdf_state.highlight_request :=
     (fun hl ->
       update_view (fun v ->

@@ -10,10 +10,6 @@ type package = {
   mutable attempted_stamp : (float * int) option;
 }
 type scan_error = { scan_dir : string; scan_error : string; }
-type preferences = {
-  pref_disabled : string list;
-  pref_active_theme : string option;
-}
 val theme_changed : (unit -> unit) ref
 val refresh_active_theme : unit -> unit
 val autoload : unit -> (string * string) list Ui_task.t

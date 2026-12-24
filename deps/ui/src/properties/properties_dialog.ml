@@ -50,6 +50,7 @@ type dlg_state =
   ; d_placement : placement
   ; mutable d_phase : phase
   ; mutable d_phase_sig : phase Signal.state option
+  ; mutable d_flush_time : unit -> unit
   }
 
 let current : dlg_state option ref = ref None
@@ -88,6 +89,7 @@ let set_phase d p =
 let close () =
   retire_open ();
   let previous = !current in
+  Option.iter (fun d -> d.d_flush_time ()) previous;
   let on_close = !current_on_close in
   current_on_close := (fun () -> ());
   current := None;
@@ -507,7 +509,7 @@ let type_select_view d name : t =
          [ Ui_components.with_props
              [Ui_components.Prop.font_size "14px";
               Ui_components.Prop.line_height "20px"]
-             (select ~key:"type-control"
+             (select ~key:"type-control" ~min_width:208
                 ~placeholder:(I18n.t "property/select-type-placeholder")
                 ~height:32 ~padding_horizontal:8 ~padding_vertical:0
                 ~gap:0 ~corner_radius:6 ~border_width:1
@@ -520,7 +522,14 @@ let type_select_view d name : t =
          ; reactive (fun open_ ->
              if not open_ then spacer []
              else
-               Ui_components.menu_card ~key:"type-options"
+               (* A vertical override suppresses native select-item centering.
+                  Without PopupX the menu still uses the trigger as its anchor. *)
+               (if Lui_ui.host context = Lui_protocol.WebHost then Fun.id
+                else fun menu -> Ui_parts.float_prop Lui_protocol.PopupY ~value:0. menu) @@
+               Ui_components.with_props [Ui_components.Prop.min_width 208;
+                 Ui_components.Prop.position `fixed] @@
+               Ui_components.menu_card ~key:"type-options" ~offset:6.
+                 ~data_attrs:["data-app-menu", "false"]
                  ~anchor:`below
                  ~anchor_alignment:`start ~on_dismiss:dismiss
                  (List.map (fun (ty,label) ->
@@ -633,7 +642,8 @@ let value_items ?closed_values ~on_pick prop wire_values =
         let title = D.ref_title c in
         match D.entity_id_of c with
         | Some id when String.trim title <> "" ->
-            Some (Sel.item ~key:("entity-" ^ string_of_int id) title (fun () -> on_pick id))
+            Some (Sel.item ~key:("entity-" ^ string_of_int id)
+                    ?icon:(V.closed_value_icon_id c) title (fun () -> on_pick id))
         | _ -> None)
       closed
   else
@@ -729,6 +739,7 @@ let date_value_view d prop : t =
     | None -> column ~width:556 []
     | Some value -> V.date_picker_content ctx ~ident ~is_datetime ~value
         ~on_value:write ~on_dismiss:dismiss
+        ~register_flush:(fun flush -> d.d_flush_time <- flush)
         ~on_clear:(fun () ->
           write (W.Keyword "logseq.property/empty-placeholder");
           dismiss ())) (Signal.value loaded)))
@@ -792,7 +803,7 @@ let value_edit_view d prop : t =
       read_selected ()) in
   let write_new value = if owned () then
     after_write (D.batch_set_property ~block_uuids:(owners d) ~ident:(ident_of prop) ~value) in
-  if not (List.mem ty ["checkbox"; "date"; "datetime"])
+  if not (List.mem ty ["checkbox"; "date"; "datetime"; "asset"])
      && ident_of prop <> "logseq.property/icon" then ignore (read_selected ());
   if ty = "date" || ty = "datetime" then Lui_elements.mount context ?parent (date_value_view d prop)
   else if ty = "checkbox" then
@@ -882,7 +893,12 @@ let value_edit_view d prop : t =
                eligible_for values rest in
          let* eligible = eligible_for closed (owners d) in
          Js.Promise.resolve (value_items ~closed_values:eligible ~on_pick prop [])))
-    else if List.mem ty [ "node"; "page"; "class"; "property"; "asset" ] then
+    else if ty = "asset" then
+      Lui_elements.mount context ?parent
+        (V.asset_picker ~block_uuids:(owners d) ~ident:(ident_of prop)
+           ~many:(is_many prop)
+           ~close:(fun () -> close_current d) ~refresh:S.refresh_all)
+    else if List.mem ty [ "node"; "page"; "class"; "property" ] then
       let _, initial, on_search, on_load_more =
         V.node_items_source ~block_uuid:d.d_target.uuid ~prop
           ~on_pick
@@ -924,6 +940,10 @@ let date_phase = function
   | Value_edit prop -> List.mem (type_of prop) ["date";"datetime"]
   | Prop_select | Type_select _ | Node_tags _ -> false
 
+let asset_phase = function
+  | Value_edit prop -> type_of prop = "asset"
+  | Prop_select | Type_select _ | Node_tags _ -> false
+
 let icon_phase = function
   | Value_edit prop -> ident_of prop = "logseq.property/icon"
   | Prop_select | Type_select _ | Node_tags _ -> false
@@ -952,7 +972,7 @@ let dialog_content ?compact_width ~phase d : t =
     Ui_components.with_props
       (if content_sized then [Ui_components.Prop.width_auto;
         Ui_components.Prop.min_width 224; Ui_components.Prop.max_width 600] else [])
-    (column ~gap:0 ?width:(if icon_phase p then Some 380 else if date_phase p || content_sized then None else match p with
+    (column ~gap:0 ?width:(if icon_phase p then Some 380 else if date_phase p || asset_phase p || content_sized then None else match p with
       | Prop_select -> Some 224 | Type_select _ -> None | _ -> compact_width)
       [match p with
        | Prop_select -> prop_select_view d
@@ -966,7 +986,7 @@ let trigger_popover key d phase =
     [ Ui_components.Prop.overflow `auto; Ui_components.card_shadow ]
     (Ui_parts.int_prop Lui_protocol.MaxHeight
        ~value:(reactive (fun p ->
-         if date_phase p || icon_phase p then
+         if date_phase p || icon_phase p || asset_phase p then
            max 0 (int_of_float (Ui_services.dom_viewport_height ()) - 16)
          else 288) phase)
        (popover ~target:(Anchor { side = `below; source = Target key
@@ -1041,7 +1061,7 @@ let host ~in_dialog : t =
                   ~style_class:"ls-property-dialog"
                   ~on_dismiss:(fun _ -> close ())
                   [ Ui_parts.int_prop Lui_protocol.MaxWidth
-                      ~value:(reactive (fun p -> if date_phase p then 564 else 520) phase)
+                      ~value:(reactive (fun p -> if asset_phase p then 656 else if date_phase p then 564 else 520) phase)
                       (Ui_parts.int_prop Lui_protocol.MinWidth
                          ~value:(reactive (fun p -> if date_phase p then 564 else 340) phase)
                          (Ui_parts.int_prop Lui_protocol.PaddingValue
@@ -1064,7 +1084,7 @@ let open_at ?(on_close = fun () -> ()) ~remove ~phase placement target =
   S.close_all_view_overlays ();
   close ();
   let d = { d_target = target; d_remove = remove; d_placement = placement
-          ; d_phase = phase; d_phase_sig = None } in
+          ; d_phase = phase; d_phase_sig = None; d_flush_time = (fun () -> ()) } in
   current := Some d;
   current_on_close := on_close;
   publish (Some d)

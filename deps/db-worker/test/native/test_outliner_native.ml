@@ -1061,6 +1061,37 @@ let test_toggle_reaction_op () =
   let block'' = entity_by_uuid_exn conn target_uuid in
   check "toggle-reaction-op toggled off" (reactions_of block'' = [])
 
+(* frontend.handler.reaction-test/toggle-reaction-anonymous: reactions
+   without a signed-in user are keyed to the anonymous owner, so a second
+   toggle removes the same reaction instead of adding another. *)
+let test_toggle_reaction_anonymous_op () =
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Test" };
+            blocks = [ { default_block with b_title = Some "Block" } ] } ]
+      ()
+  in
+  let block = find_block conn "Block" in
+  let target_uuid = uuid_of block in
+  let op () =
+    apply_ops conn
+      [ Wire.List
+          [ Wire.Keyword "toggle-reaction"
+          ; Wire.List [ Wire.Uuid target_uuid; Wire.String "+1"; Wire.Nil ] ] ]
+  in
+  op ();
+  let reactions = reactions_of (entity_by_uuid_exn conn target_uuid) in
+  check "anonymous toggle adds one unowned reaction"
+    (match reactions with
+     | [ reaction ] ->
+         Ldb.string_value reaction "logseq.property.reaction/emoji-id" = Some "+1"
+         && Ldb.ref_ent reaction "logseq.property/created-by-ref" = None
+     | _ -> false);
+  op ();
+  check "anonymous toggle removes the unowned reaction"
+    (reactions_of (entity_by_uuid_exn conn target_uuid) = [])
+
 (* (deftest collapse-expand-blocks-op ...) *)
 let test_collapse_expand_blocks_op () =
   let conn =
@@ -1351,6 +1382,10 @@ let test_apply_tagged_template_to_blank_target () =
         { page = {default_page with pg_title = Some "Template target"};
           blocks = [{default_block with b_title = Some ""; b_uuid = Some target_uuid}] } ] () in
   let template = find_block conn "T83 Useful Template" in
+  let child = find_block conn "T83 Template inserted child" in
+  let assignment = "logseq.property/template-applied-to" in
+  let task = ident_ent_exn (db_of conn) "logseq.class/Task" in
+  ignore (Datascript.transact_conn conn [Add (Entity_id child.id, assignment, Ref task.id)]);
   let apply template_uuid = ignore (Outliner_op.apply_ops conn
     (Wire.List [Wire.List [Wire.Keyword "save-block"; Wire.List
        [Wire.Map [Wire.Keyword "block/uuid",Wire.Uuid target_uuid;
@@ -1367,6 +1402,9 @@ let test_apply_tagged_template_to_blank_target () =
     (Ldb.parent_children target = []);
   check "applying a tagged template records the source template"
     (Option.map (fun (e : entity) -> e.id) (Ldb.ref_ent target "logseq.property/used-template") = Some template.id);
+  check "manual insertion keeps automatic assignments only on the source"
+    (Ldb.ref_ids target assignment = []
+     && Ldb.ref_ids (entity_by_uuid_exn conn (uuid_of child)) assignment = [task.id]);
   check "applying a tagged template leaves the source tree intact"
     (List.map ent_title (Ldb.parent_children (entity_by_uuid_exn conn (uuid_of template)))
       = [Some "T83 Template inserted child"]);
@@ -2064,6 +2102,94 @@ let test_create_namespace_pages () =
     (fun () ->
        create_page conn "property1/class" ~split_namespace:true ~class_:true ())
 
+(* Regression: class titles are case-sensitive identities. If both root
+   tags exist, a namespaced child must extend the exact-case root rather
+   than the oldest case-insensitive :block/name collision. *)
+let test_create_namespace_class_uses_exact_case_root () =
+  let conn = create_conn_with_blocks () in
+  let _, uppercase_uuid = create_page conn "Movie" ~class_:true () in
+  let _, lowercase_uuid = create_page conn "movie" ~class_:true () in
+  let uppercase = entity_by_uuid_exn conn (Option.get uppercase_uuid) in
+  let lowercase = entity_by_uuid_exn conn (Option.get lowercase_uuid) in
+  check "case-distinct root tags coexist" (uppercase.id <> lowercase.id);
+  let _, drama_uuid =
+    create_page conn "movie/Drama" ~split_namespace:true ~class_:true ()
+  in
+  let drama = entity_by_uuid_exn conn (Option.get drama_uuid) in
+  let extends = Ldb.ref_ents drama "logseq.property.class/extends" in
+  check "namespaced class extends exact-case root"
+    (List.exists (fun parent -> parent.id = lowercase.id) extends);
+  check "namespaced class does not extend case-variant root"
+    (not (List.exists (fun parent -> parent.id = uppercase.id) extends))
+
+(* Regression: an ordinary page and a root tag may share an exact title.
+   A namespaced class must still resolve its root to the same-kind class
+   rather than letting the unrelated page capture the namespace. *)
+let test_create_namespace_class_prefers_class_root_over_page_collision () =
+  let conn = create_conn_with_blocks () in
+  let _, ordinary_uuid = create_page conn "movie" () in
+  let _, class_uuid = create_page conn "movie" ~class_:true () in
+  let ordinary = entity_by_uuid_exn conn (Option.get ordinary_uuid) in
+  let class_root = entity_by_uuid_exn conn (Option.get class_uuid) in
+  check "same-title ordinary page and root class coexist"
+    (ordinary.id <> class_root.id && Ldb.is_class class_root
+     && not (Ldb.is_class ordinary));
+  let _, drama_uuid =
+    create_page conn "movie/Drama" ~split_namespace:true ~class_:true ()
+  in
+  let drama = entity_by_uuid_exn conn (Option.get drama_uuid) in
+  check "namespaced class extends the same-title class root"
+    (List.map (fun (parent : entity) -> parent.id)
+       (Ldb.ref_ents drama "logseq.property.class/extends")
+     = [ class_root.id ])
+
+let test_namespace_page_prefers_page_root () =
+  let conn = create_conn_with_blocks () in
+  ignore (create_page conn "Topic" ~class_:true ());
+  let _, root = create_page conn "Topic" () in
+  let _, child = create_page conn "Topic/Child" ~split_namespace:true () in
+  let page = entity_by_uuid_exn conn (Option.get child) in
+  check "ordinary child belongs to the page despite the older tag"
+    (Option.map uuid_of (Ldb.ref_ent page "block/parent") = root)
+
+let test_namespace_import_identity () =
+  let conn = create_conn_with_blocks () in
+  let _, nested = create_page conn "Projects/Launch" ~split_namespace:true () in
+  let _, root = create_page conn "Launch" () in
+  let nested = Option.get nested and root = Option.get root in
+  let db = db_of conn in
+  check "bare link still targets the newer root"
+    (Option.map uuid_of (Ldb.get_case_page db (String "Launch")) = Some root);
+  let import title attrs expected =
+    let page : Datascript.value = Map ((Keyword "block/title", String "Launch") :: attrs) in
+    let data : Datascript.value = Map [Keyword "pages-and-blocks", Vector [
+      Map [Keyword "page", page;
+           Keyword "blocks", Vector [Map [Keyword "block/title", String title]]]]] in
+    let db = db_of conn in
+    let txs = match Sqlite_export.build_import data db None with
+      | Ok txs -> Sqlite_export.import_tx_data txs
+      | Error message -> failwith message in
+    ignore (Datascript.transact_conn conn (Sqlite_build.tx_ops_of_values db txs));
+    let block = Option.get (find_block_by_content (db_of conn) title) in
+    check title (Option.map uuid_of (Ldb.ref_ent block "block/page") = Some expected) in
+  import "Title only" [] nested;
+  import "Root by UUID" [Keyword "block/uuid", Uuid root] root;
+  import "Nested by UUID" [Keyword "block/uuid", Uuid nested] nested
+
+let test_namespace_case_sensitive_child () =
+  let conn = create_conn_with_blocks () in
+  ignore (create_page conn "Topic" ());
+  let child name =
+    let _, uuid = create_page conn name ~split_namespace:true ~class_:true () in
+    entity_by_uuid_exn conn (Option.get uuid)
+  in
+  let upper = child "Topic/Movie" in
+  let lower = child "Topic/movie" in
+  check "case-distinct tags share the same parent"
+    (upper.id <> lower.id && ent_title lower = Some "movie"
+     && Ldb.ref_ids upper "logseq.property.class/extends"
+        = Ldb.ref_ids lower "logseq.property.class/extends")
+
 (* (deftest create-page ...) *)
 let test_create_page () =
   let conn = create_conn_with_blocks () in
@@ -2556,6 +2682,44 @@ let test_restore_namespace_parent_before_child_reattaches () =
   assert_namespace_restored ~name:"restore-namespace-parent-first"
     (db_of conn) parent_uuid child_uuid
 
+let test_restore_namespace_child_without_own_deleted_at_is_rejected () =
+  let conn = create_conn_with_blocks () in
+  let parent, _, parent_uuid, child_uuid, parent_id =
+    create_namespace_parent_child conn "Foo" "Bar"
+  in
+  recycle_page_bang conn parent;
+  check "restore-namespace-ancestor-only parent recycled"
+    (Outliner_recycle.recycled (entity_by_uuid_exn conn parent_uuid));
+  check "restore-namespace-ancestor-only child not recycled"
+    (not (Outliner_recycle.recycled (entity_by_uuid_exn conn child_uuid)));
+  check "restore-namespace-ancestor-only child restore rejected"
+    (not (Outliner_recycle.restore conn child_uuid));
+  let child' = entity_by_uuid_exn conn child_uuid in
+  check "restore-namespace-ancestor-only child stays attached"
+    (match Ldb.ref_ent child' "block/parent" with
+     | Some p -> p.id = parent_id
+     | None -> false);
+  check "restore-namespace-ancestor-only child still has no deleted-at"
+    (not (Outliner_recycle.recycled child'))
+
+let test_restore_namespace_page_twice_keeps_parent () =
+  let conn = create_conn_with_blocks () in
+  let parent, child, parent_uuid, child_uuid, _ =
+    create_namespace_parent_child conn "Foo" "Bar"
+  in
+  recycle_page_bang conn child;
+  recycle_page_bang conn parent;
+  check "restore-namespace-twice parent restored"
+    (Outliner_recycle.restore conn parent_uuid);
+  check "restore-namespace-twice child restored"
+    (Outliner_recycle.restore conn child_uuid);
+  assert_namespace_restored ~name:"restore-namespace-twice first"
+    (db_of conn) parent_uuid child_uuid;
+  check "restore-namespace-twice second child restore rejected"
+    (not (Outliner_recycle.restore conn child_uuid));
+  assert_namespace_restored ~name:"restore-namespace-twice second"
+    (db_of conn) parent_uuid child_uuid
+
 (* (deftest apply-ops-restore-namespace-child-before-parent-reattaches ...) *)
 let test_apply_ops_restore_namespace_child_before_parent_reattaches () =
   let conn = create_conn_with_blocks () in
@@ -2639,6 +2803,11 @@ let test_restore_namespace_parent_skips_child_moved_elsewhere () =
 let page_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "create-class" `Quick test_create_class;
     Alcotest.test_case "create-namespace-pages" `Quick test_create_namespace_pages;
+    Alcotest.test_case "create-namespace-class-uses-exact-case-root" `Quick test_create_namespace_class_uses_exact_case_root;
+    Alcotest.test_case "create-namespace-class-prefers-class-root-over-page-collision" `Quick test_create_namespace_class_prefers_class_root_over_page_collision;
+    Alcotest.test_case "namespace-page-prefers-page-root" `Quick test_namespace_page_prefers_page_root;
+    Alcotest.test_case "namespace-import-identity" `Quick test_namespace_import_identity;
+    Alcotest.test_case "namespace-case-sensitive-child" `Quick test_namespace_case_sensitive_child;
     Alcotest.test_case "create-page" `Quick test_create_page;
     Alcotest.test_case "rename-page-rejects-case-variant-of-existing-page" `Quick test_rename_page_rejects_case_variant_of_existing_page;
     Alcotest.test_case "create-page-with-tag-named-tag" `Quick test_create_page_with_tag_named_tag;
@@ -2680,6 +2849,8 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "apply-ops-permanently-delete-recycled-block-removes-subtree-only" `Quick test_apply_ops_permanently_delete_recycled_block;
     Alcotest.test_case "restore-namespace-child-before-parent-reattaches" `Quick test_restore_namespace_child_before_parent_reattaches;
     Alcotest.test_case "restore-namespace-parent-before-child-reattaches" `Quick test_restore_namespace_parent_before_child_reattaches;
+    Alcotest.test_case "restore-namespace-child-without-own-deleted-at-is-rejected" `Quick test_restore_namespace_child_without_own_deleted_at_is_rejected;
+    Alcotest.test_case "restore-namespace-page-twice-keeps-parent" `Quick test_restore_namespace_page_twice_keeps_parent;
     Alcotest.test_case "apply-ops-restore-namespace-child-before-parent-reattaches" `Quick test_apply_ops_restore_namespace_child_before_parent_reattaches;
     Alcotest.test_case "restore-namespace-children-then-parent-reattaches-all" `Quick test_restore_namespace_children_then_parent_reattaches_all;
     Alcotest.test_case "restore-namespace-parent-skips-child-moved-elsewhere" `Quick test_restore_namespace_parent_skips_child_moved_elsewhere;
@@ -2782,6 +2953,7 @@ let op_cases : unit Alcotest.test_case list =
   ; Alcotest.test_case "apply-outdent-modes" `Quick test_apply_outdent_modes
   ; Alcotest.test_case "insert-blocks-preserves-existing-reference-ids" `Quick test_insert_blocks_preserves_existing_reference_ids;
     Alcotest.test_case "toggle-reaction-op" `Quick test_toggle_reaction_op;
+    Alcotest.test_case "toggle-reaction-anonymous-op" `Quick test_toggle_reaction_anonymous_op;
     Alcotest.test_case "collapse-expand-blocks-op" `Quick test_collapse_expand_blocks_op;
     Alcotest.test_case "resolve-indent-outdent-parent-original-test" `Quick test_resolve_indent_outdent_parent_original;
     Alcotest.test_case "apply-ops-plugin-property-sequence-test" `Quick test_apply_ops_plugin_property_sequence;
@@ -3127,6 +3299,100 @@ let test_existing_inline_class_uses_its_canonical_uuid () =
   check "tag uuid is the canonical class uuid"
     (first_ref_uuid block "block/tags" = Some class_uuid)
 
+let save_block_with_stale_cached_ref ~reuse_id =
+  let sibling = gen_uuid () in
+  let conn =
+    Db_test_util.create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "target" };
+            blocks = [ { default_block with b_title = Some "anchor" }
+                     ; { default_block with b_title = Some "merged"; b_uuid = Some sibling } ] } ]
+      ()
+  in
+  let anchor = Option.get (find_block_by_content (db_of conn) "anchor") in
+  let target_uuid = gen_uuid () in
+  ignore (create_page conn "Cached Ref" ~uuid:target_uuid ());
+  let old_target = entity_by_uuid_exn conn target_uuid in
+  ignore
+    (Datascript.transact_conn conn
+       [ RetractEntity (Entity_id old_target.id) ]);
+  ignore (create_page conn "Cached Ref" ~uuid:target_uuid ());
+  let new_target = entity_by_uuid_exn conn target_uuid in
+  check "fixture rebinds the same uuid to a new entity id"
+    (new_target.id <> old_target.id);
+  if reuse_id then
+    ignore
+      (Datascript.transact_conn conn
+         [ Add (Entity_id old_target.id, "block/uuid", Uuid (gen_uuid ())) ]);
+  let cached_ref =
+    Datascript.Map
+      [ Datascript.String "db/id", Int64 (Int64.of_int old_target.id)
+      ; Datascript.String "block/uuid", (if reuse_id then String target_uuid else Uuid target_uuid)
+      ; Datascript.String "block/title", String "Cached Ref"
+      ; Datascript.String "block/name", String "cached ref" ]
+  in
+  let input =
+    [ "block/uuid", Uuid (uuid_of anchor)
+    ; "block/title", String ("[[" ^ target_uuid ^ "]]")
+    ; "block/refs", Datascript.List [ cached_ref ] ]
+  in
+  save_block_bang conn input ();
+  let saved = entity_by_uuid_exn conn (uuid_of anchor) in
+  check "only the rebound entity id is stored"
+    (Ldb.ref_ids saved "block/refs" = [ new_target.id ]);
+  let merged_title = "merged [[" ^ target_uuid ^ "]]" in
+  let merged_input = Block_map.put input "block/title" (String merged_title) in
+  ignore (Outliner_op.apply_ops conn
+    (Wire.List
+       [ Wire.List [ Wire.Keyword "delete-blocks"; Wire.List
+           [ Wire.List [ Wire.Uuid sibling ]; Wire.Map [] ] ]
+       ; Wire.List [ Wire.Keyword "save-block"; Wire.List
+           [ Ds_wire.transit_of_value (bm_as_value merged_input); Wire.Map [] ] ] ])
+    (Wire.Map [ Wire.Keyword "outliner-op", Wire.Keyword "delete-blocks" ]));
+  let merged = entity_by_uuid_exn conn (uuid_of anchor) in
+  check "a merge retains the sole link to the empty page"
+    (Ldb.string_value merged "block/title" = Some merged_title
+     && Ldb.ref_ids merged "block/refs" = [ new_target.id ]);
+  let upload =
+    Outliner_op_construct.sanitize_block_payload (db_of conn)
+      (Ds_wire.transit_of_value (bm_as_value input))
+  in
+  check "the upload records the stable UUID instead of the cached id"
+    (Wire.get "block/refs" upload
+     = Some (Wire.Set [ Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid target_uuid ] ]));
+  ignore (Datascript.transact_conn conn [ RetractEntity (Entity_id new_target.id) ]);
+  let title = "edited [[" ^ target_uuid ^ "]]" in
+  save_block_bang conn (Block_map.put input "block/title" (String title)) ();
+  let edited = entity_by_uuid_exn conn (uuid_of anchor) in
+  check "deleting the target preserves the edit without a dangling reference"
+    (Ldb.string_value edited "block/title" = Some title
+     && Ldb.ref_ids edited "block/refs" = []);
+  let pending_uuid = gen_uuid () in
+  let pending =
+    Datascript.Map
+      [ Datascript.Keyword "db/id", Int64 (-1L)
+      ; Datascript.Keyword "block/uuid", Uuid pending_uuid
+      ; Datascript.Keyword "block/title", String "Pending target"
+      ; Datascript.Keyword "block/page", Ref (Option.get (Ldb.ref_ent anchor "block/page")).id
+      ; Datascript.Keyword "block/parent", Ref anchor.id
+      ; Datascript.Keyword "block/order", String "a0"
+      ; Datascript.Keyword "block/created-at", Int64 1700000000000L
+      ; Datascript.Keyword "block/updated-at", Int64 1700000000000L ]
+  in
+  save_block_bang conn
+    [ "block/uuid", Uuid (uuid_of anchor)
+    ; "block/title", String ("[[" ^ pending_uuid ^ "]]")
+    ; "block/refs", Datascript.List [ pending ] ]
+    ();
+  let created = entity_by_uuid_exn conn pending_uuid in
+  check "temporary reference maps still create their target"
+    (Ldb.string_value created "block/title" = Some "Pending target"
+     && Ldb.ref_ids (entity_by_uuid_exn conn (uuid_of anchor)) "block/refs" = [ created.id ])
+
+let test_save_block_collapses_stale_cached_ref_maps () =
+  save_block_with_stale_cached_ref ~reuse_id:false;
+  save_block_with_stale_cached_ref ~reuse_id:true
+
 (* (deftest insert-blocks-reuses-page-created-after-reference-parsing ...)
    cljs gp-block/page-name->map -> Outliner_page.page_name_to_map. *)
 let test_insert_blocks_reuses_page_created_after_reference_parsing () =
@@ -3356,6 +3622,455 @@ let test_insert_same_block_repeated_page_refs_creates_one_page () =
          "see [[internet]] and [[internet]]")
   in
   check "one ref uuid" (List.length (ref_uuid_set block) = 1)
+
+(* Canonical save-block input from the LUI editor is already parsed: the
+   title contains [[uuid]] links and each missing page ref carries the
+   original title plus a fresh uuid. Namespace refs must create their
+   parent chain rather than validating the slash-bearing full path as one
+   flat page title. *)
+let test_save_block_resolves_namespaced_page_refs () =
+  let inline_ref title uuid =
+    Datascript.Map
+      [ Datascript.String "block/uuid", Uuid uuid
+      ; Datascript.String "block/title", String title
+      ; Datascript.String "block/name", String (Unicode.lowercase title)
+      ; Datascript.String "block/tags"
+      , Datascript.Vector [ Datascript.Keyword "logseq.class/Page" ] ]
+  in
+  let conn_with_anchor () =
+    let conn = conn_with_target () in
+    let anchor = Option.get (find_block_by_content (db_of conn) "anchor") in
+    (conn, uuid_of anchor)
+  in
+  let save_inline conn block_uuid uuid page_title =
+    save_block_bang conn
+      [ "block/uuid", Uuid block_uuid
+      ; "block/title", String ("[[" ^ uuid ^ "]]")
+      ; "block/refs", Datascript.List [ inline_ref page_title uuid ] ]
+      ()
+  in
+  let conn, block_uuid = conn_with_anchor () in
+  let parent_uuid = gen_uuid () in
+  save_inline conn block_uuid parent_uuid "R21/Parent";
+  let parent = Option.get (Ldb.get_page (db_of conn) (String "R21/Parent")) in
+  check "save-block namespaced ref keeps requested leaf uuid"
+    (Ldb.uuid_value parent "block/uuid" = Some parent_uuid);
+  check "save-block namespaced ref creates its namespace parent"
+    (match Ldb.ref_ent parent "block/parent" with
+     | Some p -> ent_title p = Some "R21"
+     | None -> false);
+  let saved = entity_by_uuid_exn conn block_uuid in
+  check "save-block links the namespaced leaf ref"
+    (List.map uuid_of (Ldb.ref_ents saved "block/refs") = [ parent_uuid ]);
+
+  (* A later edit generates another fresh uuid for the same typed name;
+     resolution must reuse the existing namespace leaf and rewrite the
+     title instead of creating a duplicate. *)
+  let duplicate_uuid = gen_uuid () in
+  save_inline conn block_uuid duplicate_uuid "R21/Parent";
+  let saved = entity_by_uuid_exn conn block_uuid in
+  check "save-block reuses existing namespaced page"
+    (Ldb.string_value saved "block/title" = Some ("[[" ^ parent_uuid ^ "]]")
+     && List.map uuid_of (Ldb.ref_ents saved "block/refs") = [ parent_uuid ]);
+  check "save-block does not duplicate an existing namespaced page"
+    (page_count (db_of conn) "parent" = 1);
+
+  let conn2, block_uuid2 = conn_with_anchor () in
+  let leaf_uuid = gen_uuid () in
+  save_inline conn2 block_uuid2 leaf_uuid "R21/Parent/Leaf";
+  let leaf = Option.get (Ldb.get_page (db_of conn2) (String "R21/Parent/Leaf")) in
+  check "save-block multi-level namespaced ref keeps requested leaf uuid"
+    (Ldb.uuid_value leaf "block/uuid" = Some leaf_uuid);
+  check "save-block multi-level namespaced ref creates parent chain"
+    ((match Ldb.ref_ent leaf "block/parent" with
+      | Some p -> (
+          match Ldb.ref_ent p "block/parent" with
+          | Some gp -> [ ent_title gp; ent_title p ]
+          | None -> [])
+      | None -> [])
+     = [ Some "R21"; Some "Parent" ]);
+
+  throws_with "direct slash page titles remain invalid" "can't include \"/\""
+    (fun () -> create_page conn "Direct/Invalid" ())
+
+let canonical_inline_ref title uuid =
+  Datascript.Map
+    [ Datascript.String "block/uuid", Uuid uuid
+    ; Datascript.String "block/title", String title
+    ; Datascript.String "block/name", String (Unicode.lowercase title)
+    ; Datascript.String "block/tags"
+    , Datascript.Vector [ Datascript.Keyword "logseq.class/Page" ] ]
+
+let save_canonical_inline_refs conn block_uuid refs =
+  let title =
+    refs
+    |> List.map (fun (_, uuid) -> "[[" ^ uuid ^ "]]")
+    |> String.concat " "
+  in
+  save_block_bang conn
+    [ "block/uuid", Uuid block_uuid
+    ; "block/title", String title
+    ; "block/refs", Datascript.List (List.map fst refs) ]
+    ()
+
+let test_paste_overlapping_namespace_refs () =
+  let parent = "Projects/Launch" and child = "Projects/Launch/Notes" in
+  let paste class_ paths =
+    let conn = conn_with_target () in
+    let block_uuid = gen_uuid () in
+    let refs = List.map (fun path ->
+      if class_ then class_ref_map path else canonical_inline_ref path (gen_uuid ())) paths in
+    let link uuid = (if class_ then "#" else "") ^ Page_ref.to_page_ref uuid in
+    let title = String.concat " " (List.map (fun r ->
+      link (Option.get (Outliner_core.uuid_of_value r))) refs) in
+    let block = [ "block/uuid", Uuid block_uuid; "block/title", String title
+        ; "block/refs", Datascript.List refs ]
+        @ (if class_ then [ "block/tags", Datascript.List refs ] else []) in
+    let target = Option.get (find_block_by_content (db_of conn) "anchor") in
+    let tx, _ = Outliner_core.insert_blocks (db_of conn) [ block ]
+        (Block_map.of_entity target) paste_opts in
+    (* Allocate another entity first so the final IDs differ from the snapshot. *)
+    let extra =
+      Entity { db_id = None; attrs = [ "block/uuid", One_value (Uuid (gen_uuid ())) ] }
+    in
+    ignore (Datascript.transact_conn conn (extra :: tx.tx_data));
+    let db = db_of conn in
+    let page name =
+      check ("one " ^ name) (page_count db name = 1);
+      Option.get (Ldb.ent_of_id db (List.hd (eids_named db name)))
+    in
+    let launch = page "launch" and notes = page "notes" in
+    let expected = List.map (fun path ->
+      link (uuid_of (if path = parent then launch else notes))) paths in
+    let saved = entity_by_uuid_exn conn block_uuid in
+    check "pasted block title uses committed UUIDs"
+      (ent_title saved = Some (String.concat " " expected));
+    let attr = if class_ then "logseq.property.class/extends" else "block/parent" in
+    check "pasted namespace links share one parent" (Ldb.ref_ids notes attr = [ launch.id ]);
+    let targets = List.sort String.compare [ uuid_of launch; uuid_of notes ] in
+    check "pasted block links both pages" (ref_uuid_set saved = targets);
+    if class_ then
+      check "pasted block has both tags"
+        (List.sort String.compare (List.map uuid_of (Ldb.ref_ents saved "block/tags")) = targets)
+  in
+  List.iter (fun paths -> paste false paths; paste true paths)
+    [ [ child; parent ]; [ parent; child ] ]
+
+let test_save_block_namespace_uuid_leaf () =
+  let conn = conn_with_target () in
+  let block = Option.get (find_block_by_content (db_of conn) "anchor") in
+  let missing = gen_uuid () and leaf = gen_uuid () and sibling = gen_uuid () in
+  let path = "Project/" ^ missing in
+  save_canonical_inline_refs conn (uuid_of block)
+    [ canonical_inline_ref path leaf, leaf
+    ; canonical_inline_ref "Project/Notes" sibling, sibling
+    ; Datascript.Vector [ Datascript.Keyword "block/uuid"; Uuid missing ], missing ];
+  check "the dangling lookup does not drop a namespaced page or its parent"
+    (ref_uuid_set (entity_by_uuid_exn conn (uuid_of block))
+     = List.sort String.compare [ leaf; sibling ]);
+  check "the UUID leaf is still attached to Project"
+    (Option.map uuid_of (Ldb.get_page (db_of conn) (String path)) = Some leaf)
+
+let test_save_block_independent_paths () =
+  List.iter (fun (first, second) ->
+    let conn = conn_with_target () in
+    let block = Option.get (find_block_by_content (db_of conn) "anchor") in
+    let a = gen_uuid () and b = gen_uuid () in
+    let save a b =
+      save_canonical_inline_refs conn (uuid_of block)
+        [ canonical_inline_ref first a, a; canonical_inline_ref second b, b ]
+    in
+    save a b;
+    let check_refs () =
+      let db = db_of conn in
+      let saved = entity_by_uuid_exn conn (uuid_of block) in
+      let display = Render_snapshot.renderer_display_title db
+          (Ldb.value saved "block/title") saved.id in
+      check "the rendered title keeps both paths"
+        (display = Some ("[[" ^ first ^ "]] [[" ^ second ^ "]]"));
+      List.iter (fun (path, uuid) ->
+        if not (String.contains path '/') then
+          check ("resolve exact title on edit: " ^ path)
+            (Option.map uuid_of (Ldb.get_case_page db (String path)) = Some uuid);
+        check ("resolve " ^ path)
+          (Option.map uuid_of (Endpoint_block.resolve_block_entity db (String path))
+           = Some uuid)) [ first, a; second, b ];
+      check (first ^ " and " ^ second ^ " keep distinct targets")
+        (ref_uuid_set (entity_by_uuid_exn conn (uuid_of block))
+         = List.sort String.compare [ a; b ])
+    in
+    check_refs ();
+    save (gen_uuid ()) (gen_uuid ());
+    check_refs ())
+    [ "Home/Work/Notes", "Work/Notes"; "Work/Notes", "Home/Work/Notes"
+    ; "Projects/Alpha", "Alpha"; "Alpha", "Projects/Alpha" ]
+
+let test_save_block_reuses_class_leaf () =
+  let conn = conn_with_target () in
+  let block = Option.get (find_block_by_content (db_of conn) "anchor") in
+  let save () =
+    let tag = class_ref_map "Topic/Child" in
+    let u = Option.get (Outliner_core.uuid_of_value tag) in
+    save_block_bang conn
+      [ "block/uuid", Uuid (uuid_of block)
+      ; "block/title", String ("#[[" ^ u ^ "]]")
+      ; "block/refs", Datascript.List [ tag ]
+      ; "block/tags", Datascript.List [ tag ] ] ();
+    u
+  in
+  let leaf = save () in
+  let check_leaf () =
+    let saved = entity_by_uuid_exn conn (uuid_of block) in
+    check "saved tag and link both point to the child"
+      (List.map uuid_of (Ldb.ref_ents saved "block/tags") = [ leaf ]
+       && List.mem leaf (ref_uuid_set saved)
+       && ent_title saved = Some ("#[[" ^ leaf ^ "]]"));
+    let child = entity_by_uuid_exn conn leaf in
+    check "child extends only Topic"
+      (List.map ent_title (Ldb.ref_ents child "logseq.property.class/extends")
+       = [ Some "Topic" ])
+  in
+  check_leaf ();
+  ignore (save ());
+  check_leaf ()
+
+let test_save_block_namespaced_ref_matches_parent_identity () =
+  let conn = conn_with_target () in
+  let block_uuid = uuid_of (Option.get (find_block_by_content (db_of conn) "anchor")) in
+  let _ = create_page conn "Home/Work/Notes" ~split_namespace:true () in
+  let home_leaf = Option.get (Ldb.get_page (db_of conn) (String "Home/Work/Notes")) in
+  let leaf_uuid = gen_uuid () in
+  save_canonical_inline_refs conn block_uuid
+    [ canonical_inline_ref "School/Work/Notes" leaf_uuid, leaf_uuid ];
+  check "school namespace leaf exists"
+    (Ldb.get_page (db_of conn) (String "School/Work/Notes") <> None);
+  let school_leaf =
+    Option.get (Ldb.get_page (db_of conn) (String "School/Work/Notes"))
+  in
+  check "same-name leaf under another namespace is not captured"
+    (school_leaf.id <> home_leaf.id);
+  check "distinct namespaced ref keeps requested leaf uuid"
+    (Ldb.uuid_value school_leaf "block/uuid" = Some leaf_uuid);
+  check "distinct namespaced ref has its own parent chain"
+    ((match Ldb.ref_ent school_leaf "block/parent" with
+      | Some work -> (
+          match Ldb.ref_ent work "block/parent" with
+          | Some school -> [ ent_title school; ent_title work ]
+          | None -> [])
+      | None -> [])
+     = [ Some "School"; Some "Work" ]);
+  check "same-name namespace segments stay distinct"
+    (page_count (db_of conn) "work" = 2
+     && page_count (db_of conn) "notes" = 2)
+
+let test_save_block_sibling_namespaced_refs_share_parent () =
+  let conn = conn_with_target () in
+  let block_uuid = uuid_of (Option.get (find_block_by_content (db_of conn) "anchor")) in
+  let alpha_uuid = gen_uuid () in
+  let beta_uuid = gen_uuid () in
+  save_canonical_inline_refs conn block_uuid
+    [ canonical_inline_ref "Projects/Alpha" alpha_uuid, alpha_uuid
+    ; canonical_inline_ref "Projects/Beta" beta_uuid, beta_uuid ];
+  let alpha = Option.get (Ldb.get_page (db_of conn) (String "Projects/Alpha")) in
+  let beta = Option.get (Ldb.get_page (db_of conn) (String "Projects/Beta")) in
+  check "one shared namespace parent"
+    (page_count (db_of conn) "projects" = 1);
+  check "sibling leaves use the same parent"
+    (match Ldb.ref_ent alpha "block/parent", Ldb.ref_ent beta "block/parent" with
+     | Some a, Some b -> a.id = b.id && ent_title a = Some "Projects"
+     | _ -> false);
+  check "sibling leaves keep their requested uuids"
+    (Ldb.uuid_value alpha "block/uuid" = Some alpha_uuid
+     && Ldb.uuid_value beta "block/uuid" = Some beta_uuid);
+
+  (* Once the parent exists in the committed db, a later overlapping save
+     must reuse it as well. *)
+  let gamma_uuid = gen_uuid () in
+  save_canonical_inline_refs conn block_uuid
+    [ canonical_inline_ref "Projects/Gamma" gamma_uuid, gamma_uuid ];
+  let gamma = Option.get (Ldb.get_page (db_of conn) (String "Projects/Gamma")) in
+  check "sequential overlapping save does not duplicate the parent"
+    (page_count (db_of conn) "projects" = 1);
+  check "sequential overlapping save uses the existing parent"
+    (match Ldb.ref_ent alpha "block/parent", Ldb.ref_ent gamma "block/parent" with
+     | Some a, Some g -> a.id = g.id
+     | _ -> false)
+
+(* The first segment of a namespace path denotes a root page. A nested
+   leaf that merely shares the segment title must not capture the root
+   position, no matter which reference the speculative snapshot
+   populated first: both reference orders must build the same two
+   independent hierarchies. *)
+let test_save_block_nested_leaf_does_not_capture_namespace_root () =
+  [ "nested-first", [ "Projects/Alpha"; "Alpha/Beta"; "Alpha" ]
+  ; "root-first", [ "Alpha/Beta"; "Projects/Alpha"; "Alpha" ] ]
+  |> List.iter (fun (label, titles) ->
+       let conn = conn_with_target () in
+       let block_uuid =
+         uuid_of (Option.get (find_block_by_content (db_of conn) "anchor"))
+       in
+       let uuids = List.map (fun title -> title, gen_uuid ()) titles in
+       let refs =
+         List.map
+           (fun (title, uuid) -> canonical_inline_ref title uuid, uuid)
+           uuids
+       in
+       save_canonical_inline_refs conn block_uuid refs;
+       let db = db_of conn in
+       check (label ^ ": one shared Projects root")
+         (page_count db "projects" = 1);
+       check (label ^ ": nested and root Alpha stay independent")
+         (page_count db "alpha" = 2);
+       check (label ^ ": exactly one Beta leaf")
+         (page_count db "beta" = 1);
+       let beta_uuid = List.assoc "Alpha/Beta" uuids in
+       let leaf_uuid = List.assoc "Projects/Alpha" uuids in
+       let beta =
+         match eids_named db "beta" with
+         | [ id ] -> Option.get (Ldb.ent_of_id db id)
+         | _ -> failwith "expected exactly one beta"
+       in
+       check (label ^ ": Beta leaf keeps its requested uuid")
+         (Ldb.uuid_value beta "block/uuid" = Some beta_uuid);
+       let beta_parent =
+         Option.get (Ldb.ref_ent beta "block/parent")
+       in
+       check (label ^ ": the bare link uses the same root as Beta")
+         (List.mem (uuid_of beta_parent)
+            (ref_uuid_set (entity_by_uuid_exn conn block_uuid)));
+       check (label ^ ": Beta nests under a root Alpha")
+         (ent_title beta_parent = Some "Alpha"
+          && (match Ldb.ref_ent beta_parent "block/parent" with
+              | None -> true
+              | Some grandparent -> Ldb.is_library grandparent));
+       let nested_alpha =
+         eids_named db "alpha"
+         |> List.filter_map (Ldb.ent_of_id db)
+         |> List.find (fun e ->
+              match Ldb.ref_ent e "block/parent" with
+              | Some parent -> ent_title parent = Some "Projects"
+              | None -> false)
+       in
+       check (label ^ ": nested Alpha leaf keeps its requested uuid")
+         (Ldb.uuid_value nested_alpha "block/uuid" = Some leaf_uuid);
+       check (label ^ ": nested Alpha has no Beta child")
+         (Ldb.reverse_attr_values db nested_alpha.id "block/_parent"
+          |> List.filter_map (function Ref id -> Ldb.ent_of_id db id | _ -> None)
+          |> List.for_all (fun child -> ent_title child <> Some "Beta")))
+
+(* Top-level tags extend the Root Tag class. That extension is the class
+   analogue of a page whose parent is the Library, so it must not make the
+   tag ineligible as the root of a namespace path. *)
+let test_namespaced_class_ref_reuses_root_tag () =
+  let conn = conn_with_target () in
+  let _, root_uuid = create_page conn "Topic" ~class_:true () in
+  let root_uuid = Option.get root_uuid in
+  let root = entity_by_uuid_exn conn root_uuid in
+  check "top-level tag extends Root Tag"
+    (List.filter_map Ldb.ident_of
+       (Ldb.ref_ents root "logseq.property.class/extends")
+     = [ "logseq.class/Root" ]);
+  let leaf_uuid = gen_uuid () in
+  let class_ref =
+    Datascript.Map
+      [ Datascript.Keyword "block/uuid", Uuid leaf_uuid
+      ; Datascript.Keyword "block/title", String "Topic/Child"
+      ; Datascript.Keyword "block/name", String "topic/child"
+      ; Datascript.Keyword "block/type", String "page" ]
+  in
+  let _block, page_txs =
+    Outliner_core.resolve_page_refs (db_of conn)
+      [ "block/title", String ("#[[" ^ leaf_uuid ^ "]]")
+      ; "block/refs", Datascript.List [ class_ref ]
+      ; "block/tags", Datascript.List [ class_ref ] ]
+  in
+  ignore (Datascript.transact_conn conn page_txs);
+  let db = db_of conn in
+  check "namespaced ref does not duplicate the root tag"
+    (page_count db "topic" = 1);
+  let child =
+    match eids_named db "child" with
+    | [ id ] -> Option.get (Ldb.ent_of_id db id)
+    | _ -> failwith "expected exactly one Child tag"
+  in
+  check "namespaced child keeps its requested uuid"
+    (Ldb.uuid_value child "block/uuid" = Some leaf_uuid);
+  check "namespaced child extends the original root tag"
+    (List.map (fun (parent : entity) -> parent.id)
+       (Ldb.ref_ents child "logseq.property.class/extends")
+     = [ root.id ])
+
+(* A custom journal title can collide with an ordinary page title. General
+   page lookup resolves the collision in favor of the ordinary page; root
+   namespace resolution must use the same identity instead of whichever
+   matching entity has the lower eid. *)
+let test_save_block_namespaced_root_prefers_ordinary_page_over_custom_journal () =
+  let conn = conn_with_target () in
+  let journal_uuid = gen_uuid () in
+  let ordinary_uuid = gen_uuid () in
+  transact_maps conn
+    [ Db_test_util.
+        [ "block/uuid", Uuid journal_uuid
+        ; "block/name", Str "shared"
+        ; "block/title", Str "Shared"
+        ; "block/journal-day", Int64 20240102
+        ; "block/tags", Set_ [ Kw "logseq.class/Journal" ]
+        ; "block/created-at", Int64 1
+        ; "block/updated-at", Int64 1 ] ];
+  transact_maps conn
+    [ Db_test_util.
+        [ "block/uuid", Uuid ordinary_uuid
+        ; "block/name", Str "shared"
+        ; "block/title", Str "Shared"
+        ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+        ; "block/created-at", Int64 2
+        ; "block/updated-at", Int64 2 ] ];
+  let ordinary = entity_by_uuid_exn conn ordinary_uuid in
+  check "ordinary page wins the colliding name lookup"
+    (Ldb.first_page_by_name (db_of conn) "Shared" = Some ordinary.id);
+  let block_uuid =
+    uuid_of (Option.get (find_block_by_content (db_of conn) "anchor"))
+  in
+  let leaf_uuid = gen_uuid () in
+  save_canonical_inline_refs conn block_uuid
+    [ canonical_inline_ref "Shared/Leaf" leaf_uuid, leaf_uuid ];
+  let leaf =
+    Option.get (Ldb.get_page (db_of conn) (String "Shared/Leaf"))
+  in
+  check "journal collision does not duplicate the ordinary root"
+    (page_count (db_of conn) "shared" = 2);
+  check "namespaced leaf keeps its requested uuid"
+    (Ldb.uuid_value leaf "block/uuid" = Some leaf_uuid);
+  check "namespaced leaf uses the ordinary root page"
+    (match Ldb.ref_ent leaf "block/parent" with
+     | Some parent -> parent.id = ordinary.id
+     | None -> false)
+
+let test_paste_namespace_and_parent () =
+  let conn = conn_with_target () in
+  let block_uuid = gen_uuid () in
+  let notes = gen_uuid () and launch = gen_uuid () in
+  let block =
+    [ "block/uuid", Uuid block_uuid
+    ; "block/title", String ("[[" ^ notes ^ "]] [[" ^ launch ^ "]]")
+    ; "block/refs", Datascript.List
+        [ canonical_inline_ref "Projects/Launch/Notes" notes
+        ; canonical_inline_ref "Projects/Launch" launch ] ]
+  in
+  let db = db_of conn in
+  let _, txs = Outliner_core.resolve_page_refs db ~base_db:db block in
+  check "paste never writes to speculative entity IDs"
+    (not (List.exists (function
+        | Entity { db_id = Some (Entity_id id); _ } -> id > 0 && Ldb.ent_of_id db id = None
+        | _ -> false) txs));
+  paste_blocks conn [block];
+  let db = db_of conn in
+  let parent = Option.get (Ldb.get_page db (String "Projects/Launch")) in
+  let child = Option.get (Ldb.get_page db (String "Projects/Launch/Notes")) in
+  check "paste reuses the parent created by the longer link"
+    (page_count db "launch" = 1
+     && ref_uuid_set (entity_by_uuid_exn conn block_uuid)
+        = List.sort String.compare [uuid_of parent; uuid_of child])
 
 let test_insert_cross_block_repeated_page_refs_creates_one_page () =
   let conn = conn_with_target () in
@@ -4150,6 +4865,18 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "insert-blocks-reuses-page-when-ref-tags-are-a-scalar-keyword" `Quick test_insert_blocks_reuses_page_when_ref_tags_are_a_scalar_keyword;
     Alcotest.test_case "insert-blocks-resolves-journal-class-tagged-refs" `Quick test_insert_blocks_resolves_journal_class_tagged_refs;
     Alcotest.test_case "insert-same-block-repeated-page-refs-creates-one-page" `Quick test_insert_same_block_repeated_page_refs_creates_one_page;
+    Alcotest.test_case "save-block-collapses-stale-cached-ref-maps" `Quick test_save_block_collapses_stale_cached_ref_maps;
+    Alcotest.test_case "save-block-resolves-namespaced-page-refs" `Quick test_save_block_resolves_namespaced_page_refs;
+    Alcotest.test_case "paste-overlapping-namespace-refs" `Quick test_paste_overlapping_namespace_refs;
+    Alcotest.test_case "save-block-namespace-uuid-leaf" `Quick test_save_block_namespace_uuid_leaf;
+    Alcotest.test_case "save-block-independent-paths" `Quick test_save_block_independent_paths;
+    Alcotest.test_case "save-block-reuses-class-leaf" `Quick test_save_block_reuses_class_leaf;
+    Alcotest.test_case "save-block-namespaced-ref-matches-parent-identity" `Quick test_save_block_namespaced_ref_matches_parent_identity;
+    Alcotest.test_case "save-block-sibling-namespaced-refs-share-parent" `Quick test_save_block_sibling_namespaced_refs_share_parent;
+    Alcotest.test_case "save-block-nested-leaf-does-not-capture-namespace-root" `Quick test_save_block_nested_leaf_does_not_capture_namespace_root;
+    Alcotest.test_case "namespaced-class-ref-reuses-root-tag" `Quick test_namespaced_class_ref_reuses_root_tag;
+    Alcotest.test_case "save-block-namespaced-root-prefers-ordinary-page-over-custom-journal" `Quick test_save_block_namespaced_root_prefers_ordinary_page_over_custom_journal;
+    Alcotest.test_case "paste-namespace-and-parent" `Quick test_paste_namespace_and_parent;
     Alcotest.test_case "insert-cross-block-repeated-page-refs-creates-one-page" `Quick test_insert_cross_block_repeated_page_refs_creates_one_page;
     Alcotest.test_case "insert-case-distinct-class-refs-creates-both" `Quick test_insert_case_distinct_class_refs_creates_both;
     Alcotest.test_case "all-pages-classifies-paste-created-pages-as-pages" `Quick test_all_pages_classifies_paste_created_pages_as_pages;
@@ -4364,6 +5091,29 @@ let test_paste_copied_blocks_consumes_empty_target () =
      | Some e -> ent_title e = Some "b1"
      | None -> false)
 
+let test_paste_beside_embed () =
+  let conn = nested_copy_conn () in
+  let db = db_of conn in
+  let source = Option.get (source_parent db) in
+  let host = Option.get (find_block_by_content db "") in
+  let copied = copied_blocks_for db (Option.get (find_block_by_content db "parent-2")) true in
+  ldb_transact conn ~outliner_op:"save-block"
+    [ Add (Entity_id host.id, "block/link", Ref source.id) ];
+  let current block = entity_by_uuid_exn conn (uuid_of block) in
+  let paste ~sibling =
+    insert_blocks_bang conn copied (target_bm (current host))
+      ~opts:{ Outliner_core.default_insert_opts with
+              outliner_op = Some "paste"; sibling; replace_empty_target_specified = true } ()
+  in
+  paste ~sibling:true;
+  check "sibling paste keeps the linked source unchanged"
+    (outline_child_titles (current source) = ["child-1a"; "child-1b"]);
+  check "sibling paste inserts after the link"
+    (outline_sibling_titles (current host) = [""; "parent-2"; "dest-anchor"]);
+  paste ~sibling:false;
+  check "child paste still follows the link"
+    (outline_child_titles (current source) = ["child-1a"; "child-1b"; "parent-2"])
+
 (* (deftest copy-paste-keeps-original-children-when-uuids-still-exist) *)
 let test_copy_paste_keeps_original_children_when_uuids_still_exist () =
   let conn = nested_copy_conn () in
@@ -4424,6 +5174,67 @@ let test_copy_paste_keeps_original_children_when_pasting_beside_existing_block
         Ldb.string_value p "block/title")
   in
   check "original stays on source page" (page_title = Some "source")
+
+let test_copy_paste_into_copied_tree_clones () =
+  let paste_into_self () =
+    let conn = nested_copy_conn () in
+    let db = db_of conn in
+    let parent = Option.get (source_parent db) in
+    let parent_uuid = uuid_of parent in
+    let copied = copied_blocks_for db parent true in
+    insert_blocks_bang conn copied (target_bm parent)
+      ~opts:{ Outliner_core.default_insert_opts with
+              sibling = false; keep_uuid = false; outliner_op = Some "paste" }
+      ();
+    let original = Option.get (entity_by_uuid conn parent_uuid) in
+    let clones =
+      List.filter (fun b -> ent_title b = Some "parent-1")
+        (Ldb.sort_by_order (Ldb.ref_ents original "block/_parent"))
+    in
+    check "self paste inserts one cloned root" (List.length clones = 1);
+    match clones with
+    | [ clone ] ->
+        check "self paste clone gets a fresh uuid" (uuid_of clone <> parent_uuid);
+        check "self paste clone keeps copied children"
+          (outline_child_titles clone = [ "child-1a"; "child-1b" ])
+    | _ -> ()
+  in
+  let paste_into_descendant () =
+    let conn = nested_copy_conn () in
+    let db = db_of conn in
+    let parent = Option.get (source_parent db) in
+    let child = Option.get (find_block_by_content db "child-1a") in
+    let copied = copied_blocks_for db parent true in
+    insert_blocks_bang conn copied (target_bm child)
+      ~opts:{ Outliner_core.default_insert_opts with
+              sibling = true; keep_uuid = false; outliner_op = Some "paste" }
+      ();
+    let parent_after = Option.get (entity_by_uuid conn (uuid_of parent)) in
+    check "descendant paste inserts the clone beside the descendant"
+      (outline_child_titles parent_after = [ "child-1a"; "parent-1"; "child-1b" ])
+  in
+  paste_into_self ();
+  paste_into_descendant ()
+
+let test_copy_paste_replaces_empty_child_in_copied_tree () =
+  let conn = nested_copy_conn () in
+  let child = Option.get (find_block_by_content (db_of conn) "child-1a") in
+  let child_uuid = uuid_of child in
+  ldb_transact conn ~outliner_op:"save-block"
+    [ Add (Entity_id child.id, "block/title", String "") ];
+  let db = db_of conn in
+  let parent = Option.get (source_parent db) in
+  let copied = copied_blocks_for db parent true in
+  paste_copied_tree_bang conn copied (entity_by_uuid_exn conn child_uuid)
+    { Outliner_core.default_insert_opts with
+      keep_uuid = false; replace_empty_target = true; replace_empty_target_specified = true };
+  let original = entity_by_uuid_exn conn (uuid_of parent) in
+  let clone = entity_by_uuid_exn conn child_uuid in
+  check "replacement stays under the original parent"
+    (outline_child_titles original = [ "parent-1"; "child-1b" ]);
+  check "cloned root reuses the empty child's uuid" (ent_title clone = Some "parent-1");
+  check "cloned root keeps both copied children"
+    (outline_child_titles clone = [ ""; "child-1b" ])
 
 (* (deftest copy-paste-with-keep-uuid-false-duplicates-nested-tree) *)
 let test_copy_paste_with_keep_uuid_false_duplicates_nested_tree () =
@@ -4842,11 +5653,14 @@ let copy_paste_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "copy-paste-keeps-original-children-when-uuids-still-exist" `Quick test_copy_paste_keeps_original_children_when_uuids_still_exist;
     Alcotest.test_case "copy-paste-keeps-original-children-when-pasting-beside-existing-block" `Quick test_copy_paste_keeps_original_children_when_pasting_beside_existing_block;
     Alcotest.test_case "copy-paste-with-keep-uuid-false-duplicates-nested-tree" `Quick test_copy_paste_with_keep_uuid_false_duplicates_nested_tree;
+    Alcotest.test_case "copy-paste-into-copied-tree-clones" `Quick test_copy_paste_into_copied_tree_clones;
+    Alcotest.test_case "copy-paste-replaces-empty-child-in-copied-tree" `Quick test_copy_paste_replaces_empty_child_in_copied_tree;
     Alcotest.test_case "cut-paste-moves-nested-tree" `Quick test_cut_paste_moves_nested_tree;
     Alcotest.test_case "cut-paste-restores-asset-identity" `Quick test_cut_paste_restores_asset_identity;
     Alcotest.test_case "non-paste-keep-uuid-reuses-live-child-identities" `Quick test_non_paste_keep_uuid_reuses_live_child_identities;
     Alcotest.test_case "undo-restore-keeps-live-child-uuid" `Quick test_undo_restore_keeps_live_child_uuid;
     Alcotest.test_case "paste-page-entity-links-to-existing-page" `Quick test_paste_page_entity_links_to_existing_page;
+    Alcotest.test_case "paste-beside-embed" `Quick test_paste_beside_embed;
     Alcotest.test_case "paste-copied-blocks-consumes-empty-target" `Quick test_paste_copied_blocks_consumes_empty_target;
     Alcotest.test_case "copied-asset-list-style-is-independent-of-source" `Quick
       test_copied_asset_list_style_is_independent_of_source;

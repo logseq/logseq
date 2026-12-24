@@ -56,6 +56,13 @@ let navigation_offset ~offset ~cap ~height ~scale step =
     | `Line direction -> offset +. direction *. 40. *. scale in
   Float.max 0. (Float.min cap target)
 
+(* During a preserve-scroll zoom transition the host scale is published
+   before layout rescales the mounted scroll offsets. Read those still
+   old-scale device pixels with the scale that produced them. *)
+let logical_scroll_offset ~current_scale ~pending_rescale offset =
+  let scale = Option.value pending_rescale ~default:current_scale in
+  offset /. scale
+
 (* A popup owns its own keys. A modal may page its contents, but
    must never fall through to the document behind it. *)
 let navigation_pane store ~overlay ~modal ~focused_pane ~main ~scrollable =
@@ -109,7 +116,8 @@ let native_menu_position store menu ~rect_of ~window_scale =
 
 let native_menu_spec ?anchor store menu ~x ~y =
   let kind = Lui_store.kind store menu in
-  let ordinary_menu = kind = "context-menu" || kind = "dropdown-menu" in
+  let ordinary_menu = kind = "context-menu" ||
+    (kind = "dropdown-menu" && Lui_query.data_attr store menu "data-app-menu" <> Some "false") in
   let role_menu = kind = "popover" && Lui_query.data_attr store menu "data-app-menu" = Some "true" in
   let unsupported = ref false in
   (* Layout containers also admit Press events. Only a registered
@@ -318,8 +326,9 @@ let titlebar_node store id =
   prop_has_attribute store id "data-window-titlebar" "data-attrs"
 
 let window_control store id =
-  Lui_store.kind store id = "button" || Lui_store.bool_prop store id "press-enabled"
-  || Lui_store.bool_prop store id "pointer-capture"
+  match Lui_store.kind store id with
+  | "button" | "slider" -> true
+  | _ -> Lui_store.bool_prop store id "press-enabled" || Lui_store.bool_prop store id "pointer-capture"
 
 module Node_ids = Set.Make (Int)
 module Node_map = Map.Make (Int)
@@ -703,7 +712,10 @@ let pointer_cursor ?(shift=false) ui store rects node =
     if id <= 0 || depth > 64 then "default"
     else
       let kind = Lui_store.kind store id in
-      if shift && shift_target id kind then "e-resize"
+      if (match Lui_store.string_prop store id "style-class" with
+          | Some ("image-resize" | "ls-table-resize-handle") -> true
+          | _ -> false) then "col-resize"
+      else if shift && shift_target id kind then "e-resize"
       else
       match Lui_query.data_attr store id "data-plugin-cursor" with
       | Some c when c <> "" -> c

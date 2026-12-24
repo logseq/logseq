@@ -1610,7 +1610,7 @@
  :storage.recycle/page-deleted-at "Pàgina suprimida {1}"
  :storage.recycle/readonly "Paperera (només lectura)"
  :storage.recycle/restore "Restaurar"
- :storage.recycle/retention-desc "Les pàgines i els blocs suprimits es queden aquí fins que es restauren o s'eliminen automàticament després de 30 dies."
+ :storage.recycle/retention-desc "Les pàgines suprimides es queden aquí fins que es restauren o s'eliminen automàticament després de 30 dies. La supressió ordinària de blocs és permanent."
  :storage.recycle/title "Paperera"
 
  :sync/assets-downloading-count "Descàrrega de fitxers ({1})"

@@ -27,6 +27,7 @@ val query_content : V.inst -> V.vstate -> t
 val query_view_el : V.inst -> t
 val load_blocks :
   ?merge:bool ->
+  ?metadata:bool ->
   ?fresh:(unit -> bool) ->
   ?on_error:(unit -> unit) ->
   ?finally:(unit -> unit) ->

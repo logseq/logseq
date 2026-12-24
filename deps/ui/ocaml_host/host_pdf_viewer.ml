@@ -109,6 +109,7 @@ type viewer_state = {
   mutable anchor_page : int;
   mutable scroll_x : float;
   mutable scroll_y : float;
+  mutable scrollbar_grab : float option;
   mutable keyboard_scroll_focus : int option;
   mutable drag : drag option;
   mutable menu : menu option;
@@ -262,6 +263,7 @@ let jump_to_page state page =
   clear_highlight_flash state;
   state.selection <- None;
   state.menu <- None;
+  state.scrollbar_grab <- None;
   state.anchor_page <- max 1 (min page state.page_count);
   state.scroll_page <- None;
   state.scroll_x <- 0.;
@@ -286,7 +288,7 @@ let state_for id attrs =
         | exception _ -> attrs.page, None in
       let state =
         { anchor_page = min attrs.page page_count; scroll_x = 0.; scroll_y = 0.;
-          keyboard_scroll_focus = None;
+          scrollbar_grab = None; keyboard_scroll_focus = None;
           drag = None; menu = None; selection = None; key; page_count;
           document; shortcut_keys = Keymap_data.chord ();
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
@@ -499,6 +501,30 @@ let pages_in_view state attrs geom =
     normalize_scroll state attrs geom;
     fst (collect ())
   end else pages
+
+let page_pitch state attrs geom page =
+  (unscrolled_page state attrs geom page).h +. geom.page_margin
+
+(* Use page fractions so dragging never measures all the intervening pages.
+   Walk back just one viewport to find the last legal anchor. *)
+let scrollbar state attrs geom =
+  let r = geom.content and s = geom.device_scale in
+  let pitch = page_pitch state attrs geom in
+  let rec end_position page remaining =
+    let height = pitch page in
+    if remaining < height then float page -. remaining /. height
+    else if page = 1 then 0.
+    else end_position (page - 1) (remaining -. height)
+  in
+  let limit = end_position state.page_count (r.h -. geom.page_margin) in
+  if limit <= 0. || r.h <= Lui_theme.scrollbar_min_thumb *. s then None
+  else
+    let total = float state.page_count +. geom.page_margin /. pitch 1 in
+    let height = Float.max (Lui_theme.scrollbar_min_thumb *. s) (r.h *. (1. -. limit /. total)) in
+    let position = float (state.anchor_page - 1) +. state.scroll_y /. pitch state.anchor_page in
+    let y = r.y +. (r.h -. height) *. Float.min 1. (position /. limit) in
+    let width = Lui_theme.scrollbar_width *. s in
+    Some (rect (r.x +. r.w -. width -. Lui_theme.scrollbar_margin *. s) y width height, limit)
 
 let sync_zoom state attrs geom =
   let raster_scale = page_scale state attrs geom state.anchor_page *. geom.device_scale in
@@ -2010,7 +2036,11 @@ let paint ~repaint ctx store node frame =
       let before = !image_cache_clock in
       let page_ops = List.concat_map page_ops pages in
       trim_image_cache ~before;
-      base @ [ clip ] @ page_ops @ drag_ops @ [ Pop_clip ]
+      let scrollbar_ops = match scrollbar state attrs geom with
+        | None -> []
+        | Some (thumb, _) -> [ rounded_fill fg (thumb.w /. 2.) thumb 0.6 ]
+      in
+      base @ [ clip ] @ page_ops @ drag_ops @ scrollbar_ops @ [ Pop_clip ]
       @ toolbar_ops
       @ overlay_ops
 
@@ -2335,6 +2365,10 @@ let scroll_document id attrs state geom ~dx vertical =
   state.scroll_x <- Float.max 0. (scroll_x +. dx);
   (match vertical with
    | `By dy -> state.scroll_y <- scroll_y +. dy
+   | `Position position ->
+       let page = min state.page_count (1 + int_of_float position) in
+       state.anchor_page <- page;
+       state.scroll_y <- (position -. float (page - 1)) *. page_pitch state current_attrs geom page
    | `Start ->
        state.anchor_page <- 1;
        state.scroll_y <- 0.
@@ -2418,7 +2452,7 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
                             (Lui_store.string_prop store focused "accessibility-identifier"))) ->
             (* Drawing an annotation can leave its mode toggle focused. *)
             None
-        | Some _ when Option.is_some state.drag -> Some ()
+        | Some _ when Option.is_some state.drag || Option.is_some state.scrollbar_grab -> Some ()
         | Some _ ->
           let frame = rect_of id in
           let geom = geometry (pdf_context scale frame) attrs frame in
@@ -2446,8 +2480,9 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
           Some ()
         end else
           let state = Hashtbl.find states id in
-          if state.drag = None && state.selection = None && state.menu = None then None
+          if state.drag = None && state.scrollbar_grab = None && state.selection = None && state.menu = None then None
           else begin
+            state.scrollbar_grab <- None;
             state.drag <- None;
             state.selection <- None;
             state.menu <- None;
@@ -2506,6 +2541,30 @@ let handle_input store ~scale ~rect_of ~hit_path input =
     let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
     find path
   in
+  let scroll_thumb id attrs state x y =
+    let frame = rect_of id in
+    let current = zoom_attrs state attrs in
+    let geom = geometry (pdf_context scale frame) current frame in
+    let r = geom.content in
+    let dragging = Option.is_some state.scrollbar_grab in
+    if not dragging && (not (inside r x y) || x < r.x +. r.w -. geom.page_margin) then false
+    else match scrollbar state current geom with
+      | None -> dragging
+      | Some (thumb, _) when not dragging && not (inside thumb x y)
+                             && Option.is_some (page_at state current geom x y) ->
+          false
+      | Some (thumb, limit) ->
+          let grab = match state.scrollbar_grab with
+            | Some grab -> grab
+            | None when y >= thumb.y && y <= thumb.y +. thumb.h -> y -. thumb.y
+            | None -> thumb.h /. 2.
+          in
+          state.scrollbar_grab <- Some grab;
+          let fraction = (y -. r.y -. grab) /. (r.h -. thumb.h) in
+          let target = if fraction >= 1. then `End else `Position (Float.max 0. fraction *. limit) in
+          scroll_document id attrs state geom ~dx:0. target;
+          true
+  in
   match input with
   | Lui_window.Input.Button_down (x, y, Lui_window.Input.Left, _, mods) -> (
       let dx = x *. scale and dy = y *. scale in
@@ -2547,9 +2606,11 @@ let handle_input store ~scale ~rect_of ~hit_path input =
           | Some attrs ->
               let state = state_for id attrs in
               let dx = x *. scale and dy = y *. scale in
-              let area = attrs.can_annotate && (attrs.area_mode || mods.meta || mods.shift) in
-              state.selection <- None;
-              state.drag <- Some { node = id; area; x0 = dx; y0 = dy; x1 = dx; y1 = dy; live_selection = None };
+              if state.menu <> None || not (scroll_thumb id attrs state dx dy) then begin
+                let area = attrs.can_annotate && (attrs.area_mode || mods.meta || mods.shift) in
+                state.selection <- None;
+                state.drag <- Some { node = id; area; x0 = dx; y0 = dy; x1 = dx; y1 = dy; live_selection = None }
+              end;
               true))
   | Lui_window.Input.Move (x, y) -> (
       last_pointer := (x, y);
@@ -2560,6 +2621,10 @@ let handle_input store ~scale ~rect_of ~hit_path input =
             | Some drag when drag.node = id ->
                 drag.x1 <- x *. scale;
                 drag.y1 <- y *. scale;
+                true
+            | _ when Option.is_some state.scrollbar_grab ->
+                Option.iter (fun attrs -> ignore (scroll_thumb id attrs state (x *. scale) (y *. scale)))
+                  (attrs_of store id);
                 true
             | _ -> acc || Option.is_some state.menu)
           states false
@@ -2605,6 +2670,9 @@ let handle_input store ~scale ~rect_of ~hit_path input =
       Hashtbl.iter
         (fun id state ->
           match state.drag with
+          | None when Option.is_some state.scrollbar_grab ->
+              state.scrollbar_grab <- None;
+              result := true
           | None -> ()
           | Some drag when drag.node <> id -> ()
           | Some drag ->
@@ -2738,14 +2806,14 @@ let handle_input store ~scale ~rect_of ~hit_path input =
               let frame = rect_of id in
               let geom = geometry (pdf_context scale frame) attrs frame in
               let x = x *. scale and y = y *. scale in
-              if state.drag = None && inside geom.content x y then begin
+              if state.drag = None && state.scrollbar_grab = None && inside geom.content x y then begin
                 let current_attrs = zoom_attrs state attrs in
                 sync_zoom state current_attrs geom;
                 if zoom then begin
                   if dy <> 0. then zoom_at_pointer id attrs current_attrs state geom ~x ~y ~dy
                 end else begin
-                  (* Use the same points per SDL wheel unit as the Linux graph scroller. *)
-                  let wheel_scale = if Host_platform.platform_code = 4 then 44. *. scale else scale in
+                  (* Match Lui_scroll's points per SDL wheel unit. *)
+                  let wheel_scale = 44. *. scale in
                   scroll_document id attrs state geom
                     ~dx:(dx *. wheel_scale) (`By (-1. *. dy *. wheel_scale))
                 end

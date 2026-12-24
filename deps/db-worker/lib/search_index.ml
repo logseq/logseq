@@ -22,7 +22,7 @@ module U16 = struct
   let length = Array.length
   let sub_u (u : t) start len =
     let n = Array.length u in
-    let start = max 0 start in
+    let start = min n (max 0 start) in
     let len = max 0 (min len (n - start)) in
     Array.sub u start len
 
@@ -406,8 +406,49 @@ let find_non_overlap_term_match (text_lc : U16.t) (term : string)
   in
   loop 0
 
-let find_matches ?(descending = false) (text : string) (terms : string list) : term_match list =
-  let text_lc = U16.of_string (Unicode.lowercase text) in
+(* Unicode case mappings can change UTF-16 length: for example, U+0130
+   lowercases to "i" plus U+0307. Matching is performed in lowercased
+   coordinates, while snippets and highlights are sliced from the original
+   string. Build monotone boundary maps so a match overlapping part of an
+   expanded scalar covers that scalar in original coordinates. *)
+let lowercase_boundary_maps (text : string) (lower_len : int)
+    : int array * int array =
+  let original = U16.of_string text in
+  let n = Array.length original in
+  let start_map = Array.make (lower_len + 1) 0 in
+  let end_map = Array.make (lower_len + 1) 0 in
+  let rec loop original_pos lower_pos =
+    if original_pos < n then begin
+      let scalar_len =
+        if original_pos + 1 < n && original.(original_pos) >= 0xD800
+           && original.(original_pos) <= 0xDBFF
+           && original.(original_pos + 1) >= 0xDC00
+           && original.(original_pos + 1) <= 0xDFFF
+        then 2 else 1
+      in
+      let scalar = U16.sub_string original original_pos scalar_len in
+      let mapped_len =
+        Unicode.js_length (Unicode.lowercase scalar)
+      in
+      for k = 0 to mapped_len do
+        let lp = lower_pos + k in
+        if lp <= lower_len then begin
+          start_map.(lp) <-
+            (if k = mapped_len then original_pos + scalar_len
+             else original_pos);
+          end_map.(lp) <-
+            (if k = 0 then original_pos else original_pos + scalar_len)
+        end
+      done;
+      loop (original_pos + scalar_len) (lower_pos + mapped_len)
+    end
+    else if lower_pos <> lower_len then
+      invalid_arg "Inconsistent UTF-16 length after lowercasing"
+  in
+  loop 0 0;
+  start_map, end_map
+
+let select_matches text_lc terms =
   let with_order = List.mapi (fun i t -> (i, t)) terms in
   let sorted =
     List.stable_sort
@@ -416,18 +457,40 @@ let find_matches ?(descending = false) (text : string) (terms : string list) : t
         if l1 <> l2 then compare l2 l1 else compare i1 i2)
       with_order
   in
-  let selected =
-    List.fold_left
-      (fun sel (_, term) ->
-         match find_non_overlap_term_match text_lc term
-                 (U16.of_string (Unicode.lowercase term)) sel with
-         | Some m -> m :: sel
-         | None -> sel)
-      [] sorted
+  List.fold_left
+    (fun sel (_, term) ->
+       match find_non_overlap_term_match text_lc term
+               (U16.of_string (Unicode.lowercase term)) sel with
+       | Some m -> m :: sel
+       | None -> sel)
+    [] sorted
+
+let find_matches text terms =
+  let text_lc = U16.of_string (Unicode.lowercase text) in
+  let matches =
+    select_matches text_lc terms
+    |> List.stable_sort (fun a b -> compare a.idx b.idx)
   in
-  List.stable_sort
-    (fun a b -> if descending then compare b.idx a.idx else compare a.idx b.idx)
-    selected
+  if matches = [] || Unicode.js_length text = Array.length text_lc then matches
+  else
+    let start_map, end_map = lowercase_boundary_maps text (Array.length text_lc) in
+    List.map
+      (fun m ->
+        let idx = start_map.(m.idx) and mend = end_map.(m.mend) in
+        { m with idx; len = mend - idx; mend })
+      matches
+
+(* Only the final splices share a range. Window selection and scoring need
+   every term, even when two lowercase hits cover one original scalar. *)
+let highlight_ranges matches =
+  List.fold_left
+    (fun ranges m ->
+      match ranges with
+      | prev :: rest when overlap_match prev m ->
+          let mend = max prev.mend m.mend in
+          { prev with mend; len = mend - prev.idx } :: rest
+      | _ -> m :: ranges)
+    [] matches
 
 let find_break_before (s : U16.t) (start : int) (e : int) : int option =
   let rec loop i =
@@ -455,7 +518,7 @@ let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : s
   (* find-matches must see the clipped *string*: cljs clips the string
      then indexes it, so work on the clipped text's own unit array. *)
   let clipped_s = U16.to_string clipped in
-  let matches = find_matches ~descending:true clipped_s terms in
+  let matches = find_matches clipped_s terms |> highlight_ranges in
   List.fold_left
     (fun (acc : string) (m : term_match) ->
        let acc_u = U16.of_string acc in
@@ -640,6 +703,12 @@ let fts_literal (match_input : string) : string =
 
 let fts_phrase_input match_input = fts_literal match_input ^ "*"
 
+let search_index_normalize content =
+  Fz.search_normalize ~lower_case:false true content
+
+let fts_literal_search_input q =
+  fts_phrase_input (search_index_normalize q)
+
 let dangling_bool_re = Regexp.compile "(^|\\s)(AND|OR|NOT)\\s*$"
 let whitespace_re = Regexp.compile "\\s"
 let dangling_boolean_operator (s : string) = Regexp.test dangling_bool_re s
@@ -746,11 +815,12 @@ let bind_text_opt = function Sqlite.Text s -> Some s | _ -> None
 
 (* ---- build-search-bind / search-blocks-aux ---- *)
 
-let build_search_bind q input page limit use_namespace_last_part : Sqlite.bind array =
+let build_search_bind ?(match_input = get_match_input) q input page limit
+    use_namespace_last_part : Sqlite.bind array =
   let namespace = use_namespace_last_part && Ns_util.namespace_page (Some q) in
   let last_part =
     if namespace then
-      Some (get_match_input (Ns_util.get_last_part q))
+      Some (match_input (Ns_util.get_last_part q))
     else None
   in
   let t s = Sqlite.Text s in
@@ -762,9 +832,13 @@ let build_search_bind q input page limit use_namespace_last_part : Sqlite.bind a
 
 let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~q
     ~input ~page ~limit : result list =
-  try
-    let bind = build_search_bind q input page limit use_namespace_last_part in
-    let rows = Sqlite.query db ~sql ~bind in
+  let rows_of ~match_input input =
+    let bind =
+      build_search_bind ~match_input q input page limit use_namespace_last_part
+    in
+    Sqlite.query db ~sql ~bind
+  in
+  let results_of rows =
     List.filter_map
       (fun row ->
          match row with
@@ -777,9 +851,24 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
               | None -> None)
          | _ -> None)
       rows
-  with exn ->
-    Worker_log.error "Search blocks failed" [ ("error", Printexc.to_string exn) ];
-    []
+  in
+  let rows =
+    try
+      match input with
+      | `Like pattern -> rows_of ~match_input:get_match_input pattern
+      | `Match ->
+          (try rows_of ~match_input:get_match_input (get_match_input q)
+           with Sqlite.Sqlite_error message
+             when Ns_util.str_contains message "fts5: syntax error"
+                  || Ns_util.str_contains message "unterminated string"
+                  || Ns_util.str_contains message "unknown special query:"
+                  || (String.contains q ':' && Ns_util.str_contains message "no such column:") ->
+             rows_of ~match_input:fts_literal_search_input (fts_literal_search_input q))
+    with Sqlite.Sqlite_error _ as exn ->
+      Worker_log.error "Search blocks failed" [ "error", Printexc.to_string exn ];
+      []
+  in
+  results_of rows
 
 (* ---- fuzzy ---- *)
 
@@ -951,8 +1040,7 @@ let hidden_entity (n : Ev.node) : bool =
 let page_or_object (n : Ev.node) : bool =
   (Ev.is_page n || Ev.object_ n) && not (hidden_entity n)
 
-let sanitize (content : string) : string =
-  Fz.search_normalize ~lower_case:false true content
+let sanitize (content : string) : string = search_index_normalize content
 
 (* ---- recur-replace-uuid-in-block-title on nodes ----
    Same as Db_content but operates on Entity_view nodes and accepts the
@@ -1263,7 +1351,8 @@ let reciprocal_rank_fusion ?(weights = []) (result_lists : result list list) : r
 let matched_term_set (text : string option) (terms : string list) : string list =
   match text with
   | Some t when not (is_blank t) ->
-      List.map (fun m -> Unicode.lowercase m.term) (find_matches t terms)
+      select_matches (U16.of_string (Unicode.lowercase t)) terms
+      |> List.map (fun m -> Unicode.lowercase m.term)
       |> List.sort_uniq compare
   | _ -> []
 
@@ -1851,11 +1940,11 @@ let get_affected_blocks (r : tx_report) : (entity list * entity list) option =
         (fun (d : datom) -> if List.mem d.a direct_vis then Some d.e else None)
         datoms'
     in
-    let block_page_eids =
-      List.filter_map
-        (fun (d : datom) -> if d.a = "block/page" then Some d.e else None)
-        datoms'
-    in
+    let block_page_eids = Hashtbl.create 128 in
+    List.iter
+      (fun (d : datom) ->
+         if d.a = "block/page" then Hashtbl.replace block_page_eids d.e ())
+      datoms';
     let page_hierarchy_eids =
       List.filter_map
         (fun (d : datom) ->
@@ -1863,7 +1952,7 @@ let get_affected_blocks (r : tx_report) : (entity list * entity list) option =
            (* Descendant titles include the namespace path. A rename retracts
               the old value, whereas initial page creation only adds one. *)
            | "block/title" | "block/name" when not d.added -> Some d.e
-           | "block/parent" when not (List.mem d.e block_page_eids) -> Some d.e
+           | "block/parent" when not (Hashtbl.mem block_page_eids d.e) -> Some d.e
            | _ -> None)
         datoms'
     in
@@ -2277,7 +2366,6 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
   |> fuzzy_block_rows_to_results q
 
 let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p opts node_picker =
-  let match_input = get_match_input q in
   let short_literal =
     if has_trigram q then None
     else
@@ -2333,7 +2421,7 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
   let matched_result =
     if (not opts.opt_page_only) && (not tag_title) && (not enough_exact_title)
     then
-      search_blocks_aux search_db ~sql:match_sql ~q ~input:match_input ~page:opts.opt_page
+      search_blocks_aux search_db ~sql:match_sql ~q ~input:`Match ~page:opts.opt_page
         ~limit:match_limit ~use_namespace_last_part:(Ns_util.namespace_page (Some q))
     else []
   in
@@ -2343,7 +2431,7 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
     | Some literal when (not opts.opt_page_only) && (not tag_title) ->
         let lookup term =
           let input = "%" ^ ws_to_pct (like_escape term) ^ "%" in
-          search_blocks_aux search_db ~sql:non_match_sql ~q ~input ~page:opts.opt_page
+          search_blocks_aux search_db ~sql:non_match_sql ~q ~input:(`Like input) ~page:opts.opt_page
             ~limit:limit_p
         in
         let rows = lookup literal in

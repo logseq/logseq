@@ -1377,6 +1377,8 @@ let test_import_org_page_title_when_property_appears_in_middle () =
     (find_page db "end_to_end_note") "";
   check_none "Importer should not fall back to the org-roam file stem"
     (find_page db "20230410145300-end_to_end_note") "";
+  Alcotest.(check (option string)) "Org file tags retain the directive value"
+    (Some ":PUBLIC:") (prop_get_string (find_page_exn db "end_to_end_note") "user.property/filetags");
   check_valid "Imported graph validates" db
 
 let test_import_empty_journal_file () =
@@ -1715,6 +1717,11 @@ let test_import_removes_pre_block_marker_and_missing_block_refs () =
        (Seq.exists (fun (d : datom) -> d.a = "block/pre-block?")
           (Datascript.datoms db Eavt ())))
     "";
+  eq "Non-property content before the first outline block is imported"
+    "Plain pre-block"
+    (Option.value ~default:""
+       (get_string' (find_block_exn db "Plain pre-block") "block/title"))
+    "";
   eq "Missing OG block refs are removed from imported content" "Missing ref"
     (Option.value ~default:"" (get_string' missing_block "block/title"))
     "";
@@ -1770,6 +1777,144 @@ let test_import_removes_pre_block_marker_and_missing_block_refs () =
     (List.map (fun e -> e.id) (ref_ents' existing_block "block/refs"))
     "";
   check_valid "Imported graph validates" db
+
+let test_import_preserves_non_outline_pre_block_content () =
+  (* cljs import-preserves-non-outline-pre-block-content — plain files,
+     page properties, property-only files, and content before the first
+     outline block. *)
+  let file =
+    write_temp_graph_file "pages/winsock.md"
+      "This is a paragraph about winsock.\n\nAnother paragraph.\n\n```javascript\nconsole.log('hi')\n```\n"
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "winsock" in
+  let children = ordered_children page in
+  let titles =
+    List.filter_map (fun b -> Ldb.string_value b "block/title") children
+  in
+  let nested_titles =
+    List.concat_map
+      (fun b ->
+        List.filter_map
+          (fun child -> Ldb.string_value child "block/title")
+          (ordered_children b))
+      children
+  in
+  check "A file with no outline bullets or headings still imports content"
+    (children <> []) "";
+  check "Paragraph content is imported"
+    (List.exists
+       (fun title -> str_contains title "This is a paragraph about winsock.")
+       titles)
+    "";
+  check "Fenced code content is imported"
+    (List.exists (fun title -> str_contains title "console.log") titles
+     || List.exists (fun title -> str_contains title "console.log") nested_titles)
+    "";
+  check "Legacy pre-block markers are never transacted"
+    (not
+       (Seq.exists (fun (d : datom) -> d.a = "block/pre-block?")
+          (Datascript.datoms db Eavt ())))
+    "";
+  check_valid "Plain pre-block import validates" db;
+
+  let file =
+    write_temp_graph_file "pages/notes.md"
+      "note-type:: draft\ntopic:: networking\n\nWinsock is a Windows API.\n"
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "notes" in
+  let titles =
+    List.filter_map
+      (fun b -> Ldb.string_value b "block/title")
+      (ordered_children page)
+  in
+  check_v "Page-level properties are imported onto the page"
+    (Map
+       [ Keyword "user.property/note-type", String "draft"
+       ; Keyword "user.property/topic", String "networking"
+       ; Keyword "block/tags", Vector [ Keyword "logseq.class/Page" ] ])
+    (props_select
+       [ "user.property/note-type"; "user.property/topic"; "block/tags" ]
+       page)
+    "";
+  check "Non-property body is imported as block content"
+    (List.exists
+       (fun title -> str_contains title "Winsock is a Windows API.")
+       titles)
+    "";
+  check "Page property text is not duplicated into the block title"
+    (not
+       (List.exists
+          (fun title ->
+            str_contains title "note-type::" || str_contains title "topic::")
+          titles))
+    "";
+  check "Legacy pre-block markers are never transacted for property body import"
+    (not
+       (Seq.exists (fun (d : datom) -> d.a = "block/pre-block?")
+          (Datascript.datoms db Eavt ())))
+    "";
+  check_valid "Property body import validates" db;
+
+  let file =
+    write_temp_graph_file "pages/only-props.md" "note-type:: draft\n"
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "only-props" in
+  check_v "Property-only files still import page properties"
+    (Map
+       [ Keyword "user.property/note-type", String "draft"
+       ; Keyword "block/tags", Vector [ Keyword "logseq.class/Page" ] ])
+    (props_select [ "user.property/note-type"; "block/tags" ] page)
+    "";
+  check "Property-only pre-blocks are omitted as empty blocks"
+    (ordered_children page = []) "";
+  check "Legacy pre-block markers are never transacted for property-only import"
+    (not
+       (Seq.exists (fun (d : datom) -> d.a = "block/pre-block?")
+          (Datascript.datoms db Eavt ())))
+    "";
+  check_valid "Property-only import validates" db;
+
+  let file =
+    write_temp_graph_file "pages/intro.md"
+      "note-type:: open\n\nIntro paragraph before any outline.\n\n- first bullet\n- second bullet\n"
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "intro" in
+  let titles =
+    List.filter_map
+      (fun b -> Ldb.string_value b "block/title")
+      (ordered_children page)
+  in
+  check_v "Intro page-level properties are imported onto the page"
+    (Map
+       [ Keyword "user.property/note-type", String "open"
+       ; Keyword "block/tags", Vector [ Keyword "logseq.class/Page" ] ])
+    (props_select [ "user.property/note-type"; "block/tags" ] page)
+    "";
+  eq "Intro content is imported as a sibling of later outline blocks"
+    [ "Intro paragraph before any outline."; "first bullet"; "second bullet" ]
+    titles "";
+  check "Legacy pre-block markers are never transacted for intro import"
+    (not
+       (Seq.exists (fun (d : datom) -> d.a = "block/pre-block?")
+          (Datascript.datoms db Eavt ())))
+    "";
+  check_valid "Intro import validates" db
 
 let test_import_converts_markdown_headings_to_db_heading_metadata () =
   let file =
@@ -2598,6 +2743,330 @@ let test_import_missing_local_pdf_asset_link_is_ignored_quietly () =
      interception — not interceptable natively; the observable state (ignored
      asset entry + clean validation) is asserted. *)
   check_valid "Imported graph validates" db
+
+let check_opening_asset ?literal ?(embed = false) ?(backlink = false) content =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{:file/name-format :triple-lowbar}")
+      ; ("pages/Agenda.md", "- Discuss\n")
+      ; ("pages/opening-asset.md", content)
+      ; ("assets/opening.png", "png") ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let block = find_block_re_exn db "Opening paragraph" in
+  let asset = find_block_exn db "opening" in
+  check "opening paragraph asset link resolves through the imported asset uuid"
+    (match getv' block "block/title", getv' asset "block/uuid" with
+     | Some (String title), Some (Uuid asset_uuid) ->
+         str_includes title asset_uuid
+     | _ -> false)
+    "";
+  Option.iter (fun code ->
+    check "the repeated example stays literal"
+      (str_contains (Option.get (Ldb.string_value block "block/title")) code) "") literal;
+  check "opening paragraph refs include the imported asset entity"
+    (List.exists (fun e -> e.id = asset.id) (ref_ents' block "block/refs"))
+    "";
+  if backlink then
+    check "the quote links back to Agenda"
+      (List.mem "Agenda" (ref_titles block "block/refs")) "";
+  if embed then
+    let agenda = find_page_exn db "Agenda" in
+    check "the embed points to Agenda"
+      (List.exists (fun child ->
+        List.exists (fun target -> target.id = agenda.id) (ref_ents' child "block/link"))
+        (ordered_children block)) ""
+
+let test_quoted_attachment_backlink () =
+  check_opening_asset ~backlink:true
+    "> Opening paragraph [[Agenda]] and [diagram](../assets/opening.png)\n"
+
+let test_tagged_attachment () =
+  check_opening_asset
+    "Opening paragraph [Diagram for #Work](../assets/opening.png) #Work\n"
+
+let test_opening_attachment_rule () =
+  check_opening_asset "Opening paragraph `code` [x](../assets/opening.png)\n\n---\n\nAfter\n"
+
+let test_opening_attachment_embed () =
+  check_opening_asset ~embed:true
+    "> Opening paragraph [x](../assets/opening.png) {{embed [[Agenda]]}}\n"
+
+let test_import_pre_block_asset_link_rebuilds_block_refs () =
+  check_opening_asset "Opening paragraph [x](../assets/opening.png) before any outline.\n\n- first bullet\n"
+
+let test_opening_literal_asset () =
+  let literal = "`[x](../assets/opening.png)`" in
+  check_opening_asset ~literal
+    ("Opening paragraph 😀 " ^ literal ^ " and [x](../assets/opening.png)\n")
+
+let test_opening_quote_asset () =
+  check_opening_asset "> Opening paragraph [x](../assets/opening.png)\n"
+
+let test_import_org_file_directives_are_not_duplicated_in_content () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/directives.org",
+          "#+title: directive page\n#+filetags: :PUBLIC:\n\nOpening org text survives.\n\n#+hugo: more\n\nTrailing org text survives.\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "directive page" in
+  let titles =
+    List.filter_map
+      (fun b -> Ldb.string_value b "block/title")
+      (ordered_children page)
+  in
+  check "org file directives are removed while opening body text survives"
+    (match titles with
+     | [ title ] ->
+       str_includes title "Opening org text survives."
+       && str_includes title "Trailing org text survives."
+     | _ -> false)
+    "";
+  check "org title directive is not duplicated"
+    (not (List.exists (fun title -> str_contains title "#+title") titles)) "";
+  check "other org property directives are not duplicated"
+    (not (List.exists (fun title -> str_contains title "#+filetags" || str_contains title "#+hugo") titles)) ""
+
+let test_import_markdown_fence_drawer_text_survives_before_first_block () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/fenced-drawer.md",
+          "```text\n:PROPERTIES:\n:ID: not-metadata\n:END:\n```\n\n- first bullet\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let fence = find_block_re_exn db ":ID: not-metadata" in
+  check "fenced drawer-looking markdown remains visible code content"
+    (match getv' fence "block/title" with
+     | Some (String title) ->
+         str_includes title ":PROPERTIES:"
+         && str_includes title ":ID: not-metadata"
+         && str_includes title ":END:"
+     | _ -> false)
+    ""
+
+let test_import_markdown_unclosed_drawer_preserves_following_content () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/unclosed-drawer.md",
+          ":PROPERTIES:\n:tags: Work\n\nMeeting notes\n\n- Follow up\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "unclosed-drawer" in
+  let titles =
+    List.filter_map
+      (fun b -> Ldb.string_value b "block/title")
+      (ordered_children page)
+  in
+  check "paragraph after an unclosed drawer survives"
+    (List.exists (fun title -> str_contains title "Meeting notes") titles) "";
+  check "bullet after an unclosed drawer survives"
+    (List.exists (fun title -> str_contains title "Follow up") titles) ""
+
+let test_import_markdown_later_property_group_remains_content () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/separated-properties.md",
+          "alpha:: one\n\nbeta:: two\n\nOpening paragraph. 😀\n\n- first bullet\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "separated-properties" in
+  check_v "only the earliest separated property group is page metadata"
+    (Map
+       [ Keyword "user.property/alpha", String "one"
+       ; Keyword "block/tags", Vector [ Keyword "logseq.class/Page" ] ])
+    (props_select [ "user.property/alpha"; "user.property/beta"; "block/tags" ] page)
+    "";
+  let titles =
+    List.filter_map
+      (fun b -> Ldb.string_value b "block/title")
+      (ordered_children page)
+  in
+  check "earliest separated property group is not duplicated in content"
+    (not (List.exists (fun title -> str_contains title "alpha:: one") titles)) "";
+  check "later separated property group remains imported content"
+    (List.exists (fun title -> str_contains title "beta:: two") titles) "";
+  check "opening text after separated property groups survives"
+    (List.exists (fun title -> str_contains title "Opening paragraph.") titles) ""
+
+let test_import_org_directives_inside_src_and_example_survive () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/directive-blocks.org",
+          "#+title: directive blocks\n#+filetags: :PUBLIC:\n\nOpening org text survives.\n\n#+begin_src org\n#+title: literal source title\n#+end_src\n\n#+begin_example\n#+filetags: literal example\n#+end_example\n\n- first bullet\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let block = find_block_re_exn db "literal source title" in
+  match getv' block "block/title" with
+  | Some (String title) ->
+      check "org directive-looking lines inside source and example blocks survive"
+        (str_includes title "#+title: literal source title"
+         && str_includes title "#+filetags: literal example")
+        "";
+      check "actual org file directives are removed from pre-block content"
+        (not (str_includes title "#+title: directive blocks")
+         && not (str_includes title "#+filetags: :PUBLIC:"))
+        ""
+  | _ -> check "org directive pre-block title is a string" false ""
+
+let test_import_markdown_tilde_fence_property_text_survives_before_first_block () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/tilde-fenced-property.md",
+          "~~~text\n中😀\nnote:: inside fence\n~~~\n\nnote-type:: draft\n\n- first bullet\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let block = find_block_re_exn db "inside fence" in
+  match getv' block "block/title" with
+  | Some (String title) ->
+      check "unicode and property-looking text inside a tilde fence survive"
+        (str_includes title "中😀" && str_includes title "note:: inside fence")
+        "";
+      check "actual markdown page property is removed from pre-block content"
+        (not (str_includes title "note-type:: draft")) ""
+  | _ -> check "tilde fence pre-block title is a string" false ""
+
+let import_opening path content =
+  let graph_dir =
+    write_temp_file_graph [ "logseq/config.edn", "{}"; "pages/" ^ path, content ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn { (default_import_opts ()) with convert_all_tags = true });
+  let db = Datascript.db conn in
+  check_valid path db;
+  find_page_exn db (Filename.remove_extension path)
+
+let child_titles page =
+  List.filter_map (fun b -> Ldb.string_value b "block/title") (ordered_children page)
+
+let test_opening_drawer () =
+  let drawer = ":PROPERTIES:\n:tags: Work\n" in
+  let notes = "\nMeeting notes\n- Follow up\n" in
+  let malformed = import_opening "incomplete.md" (drawer ^ notes) in
+  Alcotest.(check (list string)) "unterminated drawer remains literal"
+    [ drawer ^ "\nMeeting notes"; "Follow up" ] (child_titles malformed);
+  let closed = import_opening "closed.md" (drawer ^ ":END:\n" ^ notes) in
+  Alcotest.(check (list string)) "only a complete drawer becomes metadata"
+    [ "Meeting notes"; "Follow up" ] (child_titles closed);
+  check "tag belongs to page" (List.mem "Work" (ref_titles closed "block/tags")) ""
+
+let test_org_metadata_only () =
+  let page = import_opening "Demo.org"
+    "#+title: Demo\n#+project: [[Mercury]]\n\n:PROPERTIES:\n:Project: Apollo\n:ID: c537c812-1ec9-4f13-adaf-1a39fd7da967\n:END:\n" in
+  Alcotest.(check (list string)) "title and drawer are metadata" [] (child_titles page);
+  Alcotest.(check (option string)) "drawer value belongs to page"
+    (Some "Apollo") (prop_get_string page "user.property/project");
+  check_none "overridden directive does not create a referenced page"
+    (find_page page.db "Mercury") ""
+
+let test_org_drawer_after_opening_text_remains_content () =
+  let page = import_opening "split-metadata.org"
+    "#+title: split-metadata\n\nOpening text.\n\n:PROPERTIES:\n:foo: bar\n:END:\n" in
+  let titles = child_titles page in
+  check "opening text survives" (List.exists (fun t -> str_contains t "Opening text.") titles) "";
+  check "an independent later drawer remains content"
+    (List.exists (fun t -> str_contains t ":PROPERTIES:" && str_contains t ":foo: bar") titles) ""
+
+let check_opening_query content =
+  let page = import_opening "single.md" content in
+  check "a standalone query is converted"
+    (List.exists (fun b -> Option.is_some (prop_get b "logseq.property/query"))
+       (ordered_children page)) ""
+
+let test_query_hard_break () = check_opening_query "{{query [[A]]}}  \n"
+
+let test_query_blank_paragraph () =
+  check_opening_query
+    "\n#+BEGIN_QUERY\n{:title \"Open\" :query [:find ?b :where [?b :block/title]]}\n#+END_QUERY\n"
+
+let test_opening_quotes () =
+  let page = import_opening "quotes.md" "> First\n\n> Second\n" in
+  Alcotest.(check (list string)) "opening quotes retain source order"
+    [ "First\nSecond" ] (child_titles page)
+
+let test_opening_outline () =
+  let page = import_opening "outline.org" "Intro\n\n** First\n*** Child\n** Second\n" in
+  Alcotest.(check (list string)) "opening prose is a sibling"
+    [ "Intro"; "First"; "Second" ] (List.map String.trim (child_titles page));
+  Alcotest.(check (list string)) "nested headings keep their parent"
+    [ "Child" ] (List.map String.trim (child_titles (List.nth (ordered_children page) 1)))
+
+let test_opening_queries () =
+  check_opening_query "{{query [[A]]}}\n";
+  let page = import_opening "queries.md"
+    "Before {{query [[A]]}} keep this {{query [[B]]}} After\n" in
+  check "surrounding text survives multiple queries"
+    (List.exists (fun t -> str_contains t "keep this" && str_contains t "{{query")
+       (child_titles page)) ""
+
+let test_opening_advanced_query () =
+  let page = import_opening "advanced.md"
+    "Before\n\n#+BEGIN_QUERY\n{:title \"Open\" :query [:find ?b :where [?b :block/title]]}\n#+END_QUERY\n\nAfter\n" in
+  check "a titled query keeps surrounding prose"
+    (List.exists (fun t -> str_contains t "Before" && str_contains t "After") (child_titles page)) ""
+
+let test_import_pre_block_mixed_quote_keeps_file_order () =
+  let graph_dir =
+    write_temp_file_graph
+      [ ("logseq/config.edn", "{}")
+      ; ( "pages/opening-quote.md",
+          "Opening before quote.\n\n#+BEGIN_QUOTE\nquoted text\n#+END_QUOTE\n\nAfter quote.\n\n- first bullet\n" )
+      ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let block = find_block_re_exn db "quoted text" in
+  match getv' block "block/title" with
+  | Some (String title) ->
+      let index_of needle =
+        match Common_util.str_index_of title needle with
+        | Some i -> i
+        | None -> -1
+      in
+      let opening = index_of "Opening before quote." in
+      let quoted = index_of "> quoted text" in
+      let after = index_of "After quote." in
+      check "mixed quote pre-block content is transformed"
+        (opening >= 0 && quoted >= 0 && after >= 0) "";
+      check "headingless pre-block quote content keeps file order"
+        (opening >= 0 && quoted > opening && after > quoted) ""
+  | _ -> check "mixed quote pre-block title is a string" false ""
 
 let test_import_asset_link_rebuilds_block_refs () =
   let block_uuid = "aaaaaaaa-0000-4000-8000-000000000001" in
@@ -3958,10 +4427,11 @@ let test_export_basic_graph_with_convert_all_tags () =
     (Option.is_none
        (prop_get (find_block_re_exn db "Saito")
           "logseq.property.node/display-type")) "";
+  let quote = find_block_re_exn db "markdown quote" in
+  let quote_refs = ref_ents' quote "block/refs" in
   eq "Markdown quote imports as full multi-line quote"
     "markdown quote\n[[wut]]\nline 3"
-    (Option.value ~default:""
-       (get_string' (find_block_re_exn db "markdown quote") "block/title"))
+    (Db_content.id_ref_to_title_ref (Option.get (get_string' quote "block/title")) quote_refs)
     "";
   check
     "Mixed #+BEGIN_QUOTE block retains heading and quote content in block title"
@@ -4929,6 +5399,14 @@ let test_import_normalizes_existing_random_journal_uuid_and_text_refs () =
      | Some p -> Some p.id
      | None -> None) ""
 
+let test_selective_inline_tags () =
+  Alcotest.(check string) "only complete tags are removed"
+    "中😀 #artist #art/work #艺术家 #art-2 , ."
+    (Gp.content_without_tags_ignore_case
+       "中😀 #artist #art/work #艺术家 #art-2 #ART, #[[art]]." [ "art"; "艺术" ]);
+  Alcotest.(check string) "page references preserve longer selected tags"
+    "[[page]] #artist" (Db_content.replace_inline_tag "#art #artist" "art" "[[page]]")
+
 let test_export_files_with_tag_classes_option () =
   let file_graph_dir =
     Filename.concat (test_resources_dir ()) "exporter-test-graph"
@@ -5671,6 +6149,234 @@ let test_page_alias_sanitise_for_import_cross_file () =
          | _ -> false)
        !(import_state.Gp.ignored_properties)) ""
 
+let test_import_quote_preserves_page_ref_inside_inline_code () =
+  let file =
+    write_temp_graph_file "pages/quote-code.md"
+      "- > Link [[Plain Target]] and `[[Plain Target]]`\n"
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let target_uuid =
+    match getv' (find_page_exn db "Plain Target") "block/uuid" with
+    | Some (Uuid u) | Some (String u) -> u
+    | _ -> failwith "Plain Target uuid not found"
+  in
+  let block = find_block_re_exn db "^Link " in
+  let actual = Option.value ~default:"" (get_string' block "block/title") in
+  check "quoted inline code keeps the original page-ref syntax"
+    (actual = "Link [[" ^ target_uuid ^ "]] and `[[Plain Target]]`")
+    (Printf.sprintf "title=%S" actual)
+
+let test_import_removable_tag_embed_stays_on_parent () =
+  let graph_dir =
+    write_temp_file_graph
+      [ "logseq/config.edn", "{}"
+      ; "pages/embed-source.md", "- #convertible {{embed [[Embed Target]]}}\n"
+      ; "pages/Embed Target.md", "- target body\n" ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_file_graph_to_db graph_dir conn
+       { (default_import_opts ()) with convert_all_tags = true });
+  let db = Datascript.db conn in
+  let page = find_page_exn db "embed-source" in
+  let top_blocks =
+    Ldb.sort_by_order
+      (q_entities_in db
+         "[:find [?b ...] :in $ ?page :where [?b :block/page ?page] [?b :block/parent ?page]]"
+         [ Int64 (Int64.of_int page.id) ])
+  in
+  match top_blocks with
+  | [ block ] ->
+      let child_count = List.length (ordered_children block) in
+      let has_link = getv' block "block/link" <> None in
+      check "removable tag does not force the embed into a child"
+        (has_link && child_count = 0)
+        (Printf.sprintf "title=%S children=%d link=%b"
+           (Option.value ~default:"" (get_string' block "block/title"))
+           child_count has_link)
+  | _ ->
+      check "embed source imports as one top-level block" false
+        (Printf.sprintf "top-blocks=%d" (List.length top_blocks))
+
+let test_import_embed_child_precedes_imported_children () =
+  let graph_dir =
+    write_temp_file_graph
+      [ "logseq/config.edn", "{}"
+      ; ( "pages/embed-source.md"
+        , "- {{embed [[Embed Target]]}}\n  - first nested note\n  - second nested note\n" )
+      ; "pages/Embed Target.md", "- target body\n" ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "embed-source" in
+  let top_blocks =
+    Ldb.sort_by_order
+      (q_entities_in db
+         "[:find [?b ...] :in $ ?page :where [?b :block/page ?page] [?b :block/parent ?page]]"
+         [ Int64 (Int64.of_int page.id) ])
+  in
+  match top_blocks with
+  | [ block ] ->
+      let child_rows =
+        List.map
+          (fun child ->
+            ( getv' child "block/link" <> None
+            , Option.value ~default:"" (get_string' child "block/title") ))
+          (ordered_children block)
+      in
+      check "embed row precedes nested imported bullets"
+        (child_rows = [ true, ""; false, "first nested note"; false, "second nested note" ])
+        (Printf.sprintf "children=%s"
+           (String.concat ","
+              (List.map
+                 (fun (is_embed, title) ->
+                   Printf.sprintf "%s:%S"
+                     (if is_embed then "embed" else "block") title)
+                 child_rows)))
+  | _ ->
+      check "embed source imports as one top-level block" false
+        (Printf.sprintf "top-blocks=%d" (List.length top_blocks))
+
+let test_import_template_embed_child_precedes_reparented_notes () =
+  let graph_dir =
+    write_temp_file_graph
+      [ "logseq/config.edn", "{}"
+      ; ( "pages/template-source.md"
+        , "- {{embed [[Embed Target]]}}\n  template:: embed-template\n  - first nested note\n  - second nested note\n" )
+      ; "pages/Embed Target.md", "- target body\n" ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  match find_template_by_title db "embed-template" with
+  | Some template_root ->
+      (match ordered_children template_root with
+       | [ content_block ] ->
+           let child_rows =
+             List.map
+               (fun child ->
+                 ( getv' child "block/link" <> None
+                 , Option.value ~default:"" (get_string' child "block/title") ))
+               (ordered_children content_block)
+           in
+           check "template embed row precedes reparented notes"
+             (child_rows = [ true, ""; false, "first nested note"; false, "second nested note" ])
+             (Printf.sprintf "children=%s"
+                (String.concat ","
+                   (List.map
+                      (fun (is_embed, title) ->
+                        Printf.sprintf "%s:%S"
+                          (if is_embed then "embed" else "block") title)
+                      child_rows)))
+       | content_blocks ->
+           check "template has one content block" false
+             (Printf.sprintf "content-blocks=%d" (List.length content_blocks)))
+  | None -> check "embed-template imports" false ""
+
+let test_import_code_snippet_precedes_later_embed_with_children () =
+  let graph_dir =
+    write_temp_file_graph
+      [ "logseq/config.edn", "{}"
+      ; ( "pages/embed-source.md"
+        , "- before\n  ```bash\n  echo \"ok\"\n  ```\n  {{embed [[Embed Target]]}}\n  - nested imported note\n" )
+      ; "pages/Embed Target.md", "- target body\n" ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_file_graph_to_db graph_dir conn
+       { (default_import_opts ()) with extract_code_snippets = true });
+  let db = Datascript.db conn in
+  let page = find_page_exn db "embed-source" in
+  let top_blocks =
+    Ldb.sort_by_order
+      (q_entities_in db
+         "[:find [?b ...] :in $ ?page :where [?b :block/page ?page] [?b :block/parent ?page]]"
+         [ Int64 (Int64.of_int page.id) ])
+  in
+  match top_blocks with
+  | [ block ] ->
+      let child_rows =
+        List.map
+          (fun child ->
+            ( getv' child "block/link" <> None
+            , List.exists
+                (fun ident -> ident = "logseq.class/Code-block")
+                (ref_idents child "block/tags")
+            , Option.value ~default:"" (get_string' child "block/title") ))
+          (ordered_children block)
+      in
+      check "extracted code keeps source order before the later embed"
+        (child_rows
+         = [ false, false, "nested imported note"
+           ; false, true, "echo \"ok\""
+           ; true, false, "" ])
+        (Printf.sprintf "children=%s"
+           (String.concat ","
+              (List.map
+                 (fun (is_embed, is_code, title) ->
+                   Printf.sprintf "%s:%S"
+                     (if is_embed then "embed" else if is_code then "code" else "block")
+                     title)
+                 child_rows)))
+  | _ ->
+      check "embed source imports as one top-level block" false
+        (Printf.sprintf "top-blocks=%d" (List.length top_blocks))
+
+let test_import_removable_tag_embed_preserves_imported_children () =
+  let graph_dir =
+    write_temp_file_graph
+      [ "logseq/config.edn", "{}"
+      ; ( "pages/embed-source.md"
+        , "- #convertible {{embed [[Embed Target]]}}\n  - nested imported note\n" )
+      ; "pages/Embed Target.md", "- target body\n" ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_file_graph_to_db graph_dir conn
+       { (default_import_opts ()) with convert_all_tags = true });
+  let db = Datascript.db conn in
+  let page = find_page_exn db "embed-source" in
+  let top_blocks =
+    Ldb.sort_by_order
+      (q_entities_in db
+         "[:find [?b ...] :in $ ?page :where [?b :block/page ?page] [?b :block/parent ?page]]"
+         [ Int64 (Int64.of_int page.id) ])
+  in
+  match top_blocks with
+  | [ block ] ->
+      let children = ordered_children block in
+      let parent_is_embed = getv' block "block/link" <> None in
+      let imported_child_visible =
+        List.exists
+          (fun child ->
+            get_string' child "block/title" = Some "nested imported note")
+          children
+      in
+      let embed_child_created =
+        List.exists (fun child -> getv' child "block/link" <> None) children
+      in
+      check "tagged embed with imported children stays an empty parent"
+        ((not parent_is_embed) && imported_child_visible && embed_child_created)
+        (Printf.sprintf
+           "title=%S parent-link=%b children=%d imported-child=%b embed-child=%b"
+           (Option.value ~default:"" (get_string' block "block/title"))
+           parent_is_embed (List.length children) imported_child_visible
+           embed_child_created)
+  | _ ->
+      check "embed source imports as one top-level block" false
+        (Printf.sprintf "top-blocks=%d" (List.length top_blocks))
+
 (* =====================================================================
    cases — registered in test_db_native.ml as the "gp-exporter" suite
    ===================================================================== *)
@@ -5718,6 +6424,8 @@ let cases : unit Alcotest.test_case list =
       test_import_repairs_duplicated_block_ids;
     tc "import-removes-pre-block-marker-and-missing-block-refs"
       test_import_removes_pre_block_marker_and_missing_block_refs;
+    tc "import-preserves-non-outline-pre-block-content"
+      test_import_preserves_non_outline_pre_block_content;
     tc "import-converts-markdown-headings-to-db-heading-metadata"
       test_import_converts_markdown_headings_to_db_heading_metadata;
     tc "import-generated-markdown-file-graph"
@@ -5765,6 +6473,12 @@ let cases : unit Alcotest.test_case list =
       test_export_doc_file_accepts_numeric_last_modified_at;
     tc "update-asset-links-in-block-title"
       test_update_asset_links_in_block_title;
+    tc "import-pre-block-asset-link-rebuilds-block-refs"
+      test_import_pre_block_asset_link_rebuilds_block_refs;
+    tc "import-org-file-directives-are-not-duplicated-in-content"
+      test_import_org_file_directives_are_not_duplicated_in_content;
+    tc "import-markdown-fence-drawer-text-survives-before-first-block"
+      test_import_markdown_fence_drawer_text_survives_before_first_block;
     tc "import-asset-link-rebuilds-block-refs"
       test_import_asset_link_rebuilds_block_refs;
     tc "import-missing-local-pdf-asset-link-is-ignored-quietly"
@@ -5820,6 +6534,7 @@ let cases : unit Alcotest.test_case list =
       test_imported_block_properties_export_in_deterministic_order;
     tc "import-normalizes-existing-random-journal-uuid-and-text-refs"
       test_import_normalizes_existing_random_journal_uuid_and_text_refs;
+    tc "selective-inline-tags" test_selective_inline_tags;
     tc "export-files-with-tag-classes-option"
       test_export_files_with_tag_classes_option;
     tc "export-files-with-property-classes-option"
@@ -5845,4 +6560,42 @@ let cases : unit Alcotest.test_case list =
       test_export_files_without_extract_code_snippet;
     tc "page-alias-sanitise-for-import" test_page_alias_sanitise_for_import;
     tc "page-alias-sanitise-for-import-cross-file"
-      test_page_alias_sanitise_for_import_cross_file ]
+      test_page_alias_sanitise_for_import_cross_file;
+    tc "import-org-directives-inside-src-and-example-survive"
+      test_import_org_directives_inside_src_and_example_survive;
+    tc "import-markdown-unclosed-drawer-preserves-following-content"
+      test_import_markdown_unclosed_drawer_preserves_following_content;
+    tc "import-markdown-later-property-group-remains-content"
+      test_import_markdown_later_property_group_remains_content;
+    tc "import-markdown-tilde-fence-property-text-survives-before-first-block"
+      test_import_markdown_tilde_fence_property_text_survives_before_first_block;
+    tc "import-pre-block-mixed-quote-keeps-file-order"
+      test_import_pre_block_mixed_quote_keeps_file_order;
+    tc "opening-drawer" test_opening_drawer;
+    tc "opening-quotes" test_opening_quotes;
+    tc "opening-outline" test_opening_outline;
+    tc "opening-queries" test_opening_queries;
+    tc "opening-quote-asset" test_opening_quote_asset;
+    tc "opening-advanced-query" test_opening_advanced_query;
+    tc "opening-literal-asset" test_opening_literal_asset;
+    tc "org-metadata-only" test_org_metadata_only;
+    tc "org-drawer-after-opening-text-remains-content"
+      test_org_drawer_after_opening_text_remains_content;
+    tc "opening-attachment-rule" test_opening_attachment_rule;
+    tc "opening-attachment-embed" test_opening_attachment_embed;
+    tc "query-hard-break" test_query_hard_break;
+    tc "query-blank-paragraph" test_query_blank_paragraph;
+    tc "quoted-attachment-backlink" test_quoted_attachment_backlink;
+    tc "tagged-attachment" test_tagged_attachment;
+    tc "import-quote-preserves-page-ref-inside-inline-code"
+      test_import_quote_preserves_page_ref_inside_inline_code;
+    tc "import-embed-child-precedes-imported-children"
+      test_import_embed_child_precedes_imported_children;
+    tc "import-template-embed-child-precedes-reparented-notes"
+      test_import_template_embed_child_precedes_reparented_notes;
+    tc "import-code-snippet-precedes-later-embed-with-children"
+      test_import_code_snippet_precedes_later_embed_with_children;
+    tc "import-removable-tag-embed-stays-on-parent"
+      test_import_removable_tag_embed_stays_on_parent;
+    tc "import-removable-tag-embed-preserves-imported-children"
+      test_import_removable_tag_embed_preserves_imported_children ]

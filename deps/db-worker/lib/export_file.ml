@@ -857,9 +857,11 @@ let structured_tree db ~block_uuid ~(opts : tree_opts) ~(ctx : context)
         node.export_children
       else [ node ]
 
-(* get-all-page->content — export every page as (title, content). *)
+(* get-all-page->content — export every page as (title, content, journal
+   day). The journal day lets whole-graph Markdown export preserve journal
+   identity in the file path; Markdown content itself has no journal marker. *)
 let get_all_page_content db ~(ctx : context) :
-    (string option * string) list =
+    (string option * string * int option) list =
   let built_in_pages = [ "Library"; "Quick add"; "Contents" ] in
   Datascript.datoms db Datascript.Avet ~a:"block/name" ()
   |> Seq.filter_map (fun (d : datom) -> Ldb.ent_of_id db d.e)
@@ -883,4 +885,11 @@ let get_all_page_content db ~(ctx : context) :
                  ~ctx
            | _ -> ""
          in
-         (title, content))
+         let journal_day =
+           if Ldb.is_journal e then
+             match Ldb.value e "block/journal-day" with
+             | Some (Int64 day) -> Datascript.Util.int64_to_int day
+             | _ -> None
+           else None
+         in
+         (title, content, journal_day))

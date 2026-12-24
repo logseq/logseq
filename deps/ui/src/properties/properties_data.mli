@@ -74,6 +74,10 @@ val all_classes : unit -> Wire.t Js.Promise.t
 val uuid_ref : string -> W.t
 val entity : W.t -> Wire.t Js.Promise.t
 val entity_by_uuid : string -> Wire.t Js.Promise.t
+val displays_checkbox : Wire.t -> int -> bool
+val choice_checkbox_scope : string -> int -> (int list * int list) option Js.Promise.t
+val hide_empty_properties : Model.t -> bool
+val show_task_history : unit -> bool
 val unpack_property_areas : W.t -> (string * W.t) list
 val render_data_batch :
   show_hidden_for:(String.t -> bool) ->

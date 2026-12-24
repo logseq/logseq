@@ -275,11 +275,166 @@ let task_history_visibility ~registry ~profile =
          let config = Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool enabled] in
          ignore (Lui_app.send session.S.app (Action.Graph_config_loaded (repo, config)));
          S.flush session in
-       check "task history is visible by default" (visible ());
-       show false;
-       check "hiding task history removes the elapsed time from a mounted task" (not (visible ()));
+       check "task history is hidden by default" (not (visible ()));
        show true;
-       check "showing task history restores the existing elapsed time" (visible ()))
+       check "showing task history reveals the elapsed time on a mounted task" (visible ());
+       show false;
+       check "hiding task history removes the elapsed time from a mounted task" (not (visible ())))
+
+let task_history_refetch_on_enable ~registry ~profile ~finish =
+  let open Promise_ext in
+  let previous_model_source = !Runtime.model_source
+  and previous_read_model = !Runtime.read_model
+  and previous_worker = !Runtime.worker
+  and previous_flush = !Runtime.app_flush in
+  let repo = "task-history-refetch" in
+  let block_uuid = "00000000-0000-4000-9000-000000007a5c" in
+  let requested_history = ref [] in
+  let current_model = ref { Model.initial with repo = Some repo; graph_config = Wire.Map [] } in
+  Runtime.read_model := (fun () -> !current_model);
+  Runtime.worker := Some {
+    Worker_client.invoke_fn = (fun name args -> Js.Promise.resolve (match name, args with
+      | "thread-api/get-block-property-areas", [_; Wire.Array entries] ->
+          let target_history =
+            List.find_map (function
+              | Wire.Map entry
+                when List.assoc_opt (Wire.String "id") entry = Some (Wire.Uuid block_uuid) ->
+                  Some (match List.assoc_opt (Wire.String "opts") entry with
+                    | Some opts -> Wire.get opts "include-task-spent-time?" = Some (Wire.Bool true)
+                    | None -> false)
+              | _ -> None) entries
+          in
+          (match target_history with
+           | Some include_history ->
+               requested_history := !requested_history @ [include_history];
+               let area_fields =
+                 [ Wire.kw "block.temp/positioned-properties", Wire.Map []
+                 ; Wire.kw "block.temp/display-properties", Wire.Map [] ]
+                 @ (if include_history then
+                      [ Wire.kw "block.temp/task-spent-time",
+                        Wire.Array
+                          [ Wire.Array
+                              [ Wire.Map
+                                  [ Wire.kw "db/id", Wire.Int 1
+                                  ; Wire.kw "logseq.property.history/ref-value-title", Wire.String "Doing"
+                                  ; Wire.kw "block/created-at", Wire.Int 1000 ] ]
+                          ; Wire.Int 65 ] ]
+                    else [])
+               in
+               Wire.Map
+                 [ Wire.kw "properties", Wire.Map []
+                 ; Wire.kw "areas", Wire.Map [ Wire.Uuid block_uuid, Wire.Map area_fields ] ]
+           | None -> Wire.Nil)
+      | _ -> Wire.Nil));
+    on_message = (fun _ _ -> ());
+    dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  let mounted_area = ref None in
+  let session = S.mount ~registry ~profile
+      ~initial:!current_model
+      ~reducer:(fun m a ->
+        let m' = Update.update m a in
+        current_model := m';
+        m')
+      ~view:(fun _ model _ ->
+        Runtime.model_source := Some model;
+        Lui_elements.scoped (fun context ->
+          let area = Properties_state.block_data context block_uuid in
+          mounted_area := Some area;
+          Lui_elements.row [])) () in
+  Runtime.app_flush := (fun () -> S.flush session);
+  let has_task_time () =
+    match !mounted_area with
+    | Some area -> Option.is_some (Runtime.signal_get area.Properties_state.a_state).task_time
+    | None -> false
+  in
+  let restore () =
+    ignore (Lui_app.dispose session.S.app);
+    Runtime.model_source := previous_model_source;
+    Runtime.read_model := previous_read_model;
+    Runtime.worker := previous_worker;
+    Runtime.app_flush := previous_flush;
+    finish ()
+  in
+  let wait_ms ms =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+      ignore (Js.Global.setTimeout ~f:(fun () ->
+        let value = () in
+        resolve value [@u]) ms))
+  in
+  let rec wait_until remaining predicate =
+    if predicate () || remaining = 0 then Js.Promise.resolve ()
+    else
+      let* () = wait_ms 10 in
+      wait_until (remaining - 1) predicate
+  in
+  let initial_load =
+    match !mounted_area with
+    | Some { Properties_state.a_initial_load = Some load; _ } -> load
+    | _ -> failwith "mounted block area did not start its initial fetch"
+  in
+  (* The initial load exposes its own promise. The refetch does not, so
+     poll for its observable completion instead of guessing timer lengths. *)
+  ignore (
+    let* () = initial_load in
+    S.flush session;
+    check "initial mounted block fetch omits task history when setting is off"
+      (!requested_history = [false] && not (has_task_time ()));
+    ignore (Lui_app.send session.S.app
+      (Action.Graph_config_loaded
+         (repo, Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool true])));
+    S.flush session;
+    let* () = wait_until 100 (fun () ->
+      !requested_history = [false; true] && has_task_time ()) in
+    S.flush session;
+    check "enabling task history refetches mounted block areas with task spent time"
+      (!requested_history = [false; true] && has_task_time ());
+    restore ();
+    Js.Promise.resolve ())
+
+let cross_window_routing_config_refresh ~finish =
+  let previous_read_model = !Runtime.read_model
+  and previous_worker = !Runtime.worker
+  and previous_send = !Runtime.app_send
+  and previous_published = !Sdk_config.published_config in
+  let repo = "cross-window-routing-config" in
+  let file_content = ref "{:default-home {:page \"Inbox\"}}" in
+  let current_model = ref {
+    Model.initial with
+    repo = Some repo;
+    graph_config = Wire.Map [Wire.kw "default-home", Wire.Map [Wire.kw "page", Wire.String "Inbox"]];
+  } in
+  let file_reads = ref 0 in
+  Sdk_config.published_config := None;
+  Runtime.read_model := (fun () -> !current_model);
+  Runtime.app_send := (fun a -> current_model := Update.update !current_model a; true);
+  Runtime.worker := Some {
+    Worker_client.invoke_fn = (fun name args -> Js.Promise.resolve (match name, args with
+      | "thread-api/get-file-content", [Wire.String r; Wire.String "logseq/config.edn"] when r = repo ->
+          incr file_reads;
+          Wire.String !file_content
+      | _ -> Wire.Nil));
+    on_message = (fun _ _ -> ());
+    dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  let restore () =
+    Runtime.read_model := previous_read_model;
+    Runtime.worker := previous_worker;
+    Runtime.app_send := previous_send;
+    Sdk_config.published_config := previous_published;
+    finish ()
+  in
+  ignore (Js.Promise.then_ (fun target_before ->
+    check "go_to_journals_target uses cached default-home config when clean"
+      (target_before = "#/all-journals");
+    file_content := "{}";
+    Subs_state.mark_graph_config_dirty ();
+    let reads_before = !file_reads in
+    Js.Promise.then_ (fun target_after ->
+      check "go_to_journals_target rereads config.edn after cross-window config change"
+        (!file_reads = reads_before + 1 && target_after = "#/");
+      restore ();
+      Js.Promise.resolve ())
+      (Router.go_to_journals_target ()))
+    (Router.go_to_journals_target ()))
 
 let settings_config ~registry ~profile ~finish =
   let previous_settings = !Settings_state.st and previous_model = !Runtime.read_model
@@ -345,9 +500,9 @@ let settings_config ~registry ~profile ~finish =
           =Some (I18n.t label)) (nodes session)) in
       let switch () = switch_for "settings.editor/show-brackets" in
       if owner <> "appearance" then
-        check (owner ^ " shows the task history switch enabled by default")
+        check (owner ^ " shows the task history switch disabled by default")
           (Hashtbl.find_opt (switch_for "settings.editor/show-task-history").M.props "checked"
-           = Some (P.BoolValue true));
+           = Some (P.BoolValue false));
       check (owner ^ " reads persisted config before Settings has loaded")
         (Hashtbl.find_opt (switch ()).M.props "checked"=Some (P.BoolValue false));
       let publish repo cfg =
@@ -356,10 +511,10 @@ let settings_config ~registry ~profile ~finish =
         S.flush session in
       if owner <> "appearance" then begin
         publish "settings-config-fixture"
-          (Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool false]);
-        check (owner ^ " reflects the graph setting when task history is hidden")
+          (Wire.Map [Wire.kw "ui/show-task-history?", Wire.Bool true]);
+        check (owner ^ " reflects the graph setting when task history is enabled")
           (Hashtbl.find_opt (switch_for "settings.editor/show-task-history").M.props "checked"
-           = Some (P.BoolValue false))
+           = Some (P.BoolValue true))
       end;
       publish "settings-config-fixture" (config true);
       check (owner ^ " follows a live graph configuration edit")
@@ -593,7 +748,8 @@ let table_resize_transaction () =
   let module V = Views_state in
   let initial = { (V.empty_vstate ()) with
     V.view_uuid = "table-a"; sized = V.Smap.singleton "title" 180 } in
-  let start = V.start_table_resize initial ~owner:7 ~column:"title" ~x:50. ~width:180 in
+  let start = V.start_table_resize initial ~owner:7 ~column:"title" ~x:50. ~width:180
+    ~prefix:(V.Smap.singleton "name" 240) in
   let move = V.move_table_resize start ~owner:7 ~x:82.6 in
   check "Resize preview leaves the persisted-width map unchanged"
     (move.V.sized = initial.V.sized &&
@@ -604,6 +760,8 @@ let table_resize_transaction () =
   let release = V.finish_table_resize move ~owner:7 ~commit:true in
   check "Release commits the rounded preview once"
     (release.V.table_resize = None && V.Smap.find "title" release.V.sized = 213 &&
+      not (V.Smap.mem "name" release.V.sized) &&
+      V.Smap.find "name" release.V.table_flex_widths = 240 &&
       V.finish_table_resize release ~owner:7 ~commit:true = release);
   let low = V.move_table_resize start ~owner:7 ~x:(-1000.) in
   let high = V.move_table_resize start ~owner:7 ~x:1000. in
@@ -1342,27 +1500,65 @@ let sidebar_history ~registry ~profile ~finish =
     |> Js.Promise.catch (fun _ -> check "Sidebar history workflow completes" false;
       cleanup ();Js.Promise.resolve ()))
 
-let preview_block_spacing ~registry ~profile =
+let preview_sections ~registry ~profile ~rows =
+  let uuid = "preview-containing-page" in
+  let key = Properties_area.page_key uuid in
   let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
   and previous_settings = !Settings_state.st and previous_popup = !Popups_state.active in
   Fun.protect ~finally:(fun () ->
     Editor_state.st:=previous_editor; Editor_state.field_sigs_opt:=previous_fields;
-    Settings_state.st:=previous_settings; Popups_state.active:=previous_popup) (fun () ->
-    let page = {(Test_check.page []) with Model.page_title="Containing page"} in
-    List.iter (fun (root_uuid,block_preview) ->
+    Settings_state.st:=previous_settings; Popups_state.active:=previous_popup;
+    Hashtbl.remove Properties_state.primed key) (fun () ->
+    let value_uuid = "00000000-0000-4000-8000-000000000036" in
+    let text_row = Wire.(Map [kw "property-id", kw "fixture/text";
+      kw "property", Map [kw "block/title", String "Text"; kw "logseq.property/type", kw "default"];
+      kw "value", Map [kw "block/uuid", Uuid value_uuid; kw "block/title", String "Note"]]) in
+    Properties_state.prime_area key {Properties_state.empty_area_data with rows=text_row::rows};
+    let page = {(Test_check.page []) with Model.page_title="Containing page"; page_uuid=Some uuid} in
+    List.iter (fun (page,block_preview) ->
+      let root_uuid = if block_preview then Some "preview-spacing-root" else Some uuid in
+      let captured = ref None in
       Editor_state.st:=None; Editor_state.field_sigs_opt:=None; Settings_state.st:=None;
       let session = S.mount ~registry ~profile ~initial:Model.initial
         ~reducer:(fun model () -> model) ~view:(fun _ _ _ -> Lui_elements.scoped (fun context ->
-          (Popups_view.pv_popover (Popups_state.make context.Lui_ui.ui_scheduler)
-            {Popups_state.pv_rect=(10.,10.,80.,20.);pv_content={pc_title="Containing page";
+          let st = Popups_state.make context.Lui_ui.ui_scheduler in
+          let pv = {Popups_state.pv_rect=(10.,10.,80.,20.);pv_content={pc_title="Containing page";
               pc_page=Some page;pc_root_uuid=root_uuid;pc_ref_counts=None;
               pc_blocks=[Test_check.block "preview-spacing-root" "Preview parent"
-                ~children:[Test_check.block "preview-spacing-child" "Preview child"]]}}))) () in
+                ~children:[Test_check.block "preview-spacing-child" "Preview child"]]}} in
+          captured := Some st;
+          Popups_state.set_pv st (Some pv);
+          Lui_elements.column [Properties_area.page_area ~scope:"main" page;
+                               Popups_view.pv_popover st pv])) () in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app)) (fun () ->
         let sections=List.find (fun n -> class_has n "page") (nodes session) in
         let title=List.find (fun n -> M.string_prop n "accessibility-identifier"
           =Some "page title") (nodes session) in
         let prop n key value = Hashtbl.find_opt n.M.props key=Some (P.IntValue value) in
+        let anchors = List.filter_map (fun n -> M.string_prop n "accessibility-identifier")
+            (nodes session) |> List.filter (fun id -> String.starts_with ~prefix:"property-node-" id
+              && String.ends_with ~suffix:"fixture/bottom-node" id) in
+        if page.page_is_tag || page.page_is_property then
+          check "Collapsed class and property pages show properties only in the preview"
+            (List.length anchors = 1 && Property_navigation.page "preview" <> None
+             && Property_navigation.page "main" = None)
+        else if block_preview then
+          check "Block previews omit containing page properties" (List.length anchors = 1)
+        else begin
+          check "Page and preview have distinct picker anchors"
+            (match anchors with [a;b] -> a <> b | _ -> false);
+          let st = Option.get !captured in
+          let submit scope =
+            let owner = Option.get (Property_navigation.page scope) in
+            match Property_navigation.stops owner with
+            | Property_navigation.Field {scope;uuid} :: _ when uuid = value_uuid ->
+                Editor_state.notify_edit_exit ~scope uuid
+            | _ -> check "Text property field is registered" false in
+          submit "preview";
+          check "Submitting preview text keeps the card open" ((Popups_state.get st).pv <> None);
+          submit "main";
+          check "Submitting the same text outside the preview closes it" ((Popups_state.get st).pv = None)
+        end;
         check "Page and block previews retain Master's section gap and page-inner bottom margin"
           (prop sections "gap" 32 && prop sections "margin-bottom" 64);
         check "Block preview breadcrumbs retain both my-2 margins without changing page titles"
@@ -1370,7 +1566,8 @@ let preview_block_spacing ~registry ~profile =
            && prop title "margin-bottom" (if block_preview then 8 else 0));
         check "Page preview titles retain Master's ls-block vertical padding, unlike breadcrumbs"
           (prop title "padding-vertical" (if block_preview then 0 else 2))))
-      [Some "preview-spacing-root",true;page.Model.page_uuid,false])
+      [page,true; page,false; {page with page_is_tag=true},false;
+       {page with page_is_property=true},false])
 
 let preview_block_editing ~registry ~profile ~finish =
   let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
@@ -1458,7 +1655,7 @@ let preview_block_editing ~registry ~profile ~finish =
        && Option.is_some (Editor_state.block_source "preview"));
     (match !captured with
      | Some st ->
-         Editor_state.notify_edit_exit uuid;
+         Editor_state.notify_edit_exit ~scope:"preview" uuid;
          check "Leaving a preview block editor keeps the hover preview open"
            ((Popups_state.get st).Popups_state.pv<>None);
          check "A non-Escape preview edit exit does not arm the Escape guard"
@@ -1469,7 +1666,7 @@ let preview_block_editing ~registry ~profile ~finish =
            ((Popups_state.get st).Popups_state.pv=None);
          Popups_state.set_pv st preview_before_close;
          Editor_actions.with_escape_edit_exit (fun () ->
-           Editor_state.notify_edit_exit uuid);
+           Editor_state.notify_edit_exit ~scope:"preview" uuid);
          Popups_view.handle_keydown st escape_event;
          check "A synchronous Escape edit exit keeps the preview open for that key"
            ((Popups_state.get st).Popups_state.pv<>None);
@@ -1479,7 +1676,7 @@ let preview_block_editing ~registry ~profile ~finish =
          Popups_state.set_pv st preview_before_close;
          Popups_state.suppress_preview_edit_exit uuid;
          Editor_actions.with_escape_edit_exit (fun () ->
-           Editor_state.notify_edit_exit uuid);
+           Editor_state.notify_edit_exit ~scope:"preview" uuid);
          Popups_view.handle_keydown st escape_event;
          check "A popup-first synchronous Escape edit exit leaves no stale guard"
            ((Popups_state.get st).Popups_state.pv=None)
@@ -2183,6 +2380,15 @@ let property_panel_navigation ~registry ~profile =
     (List.length values = 3 && List.for_all (fun node ->
        List.mem_assoc "data-edit-scope" (attrs node)
        && not (List.mem_assoc "data-tooltip" (attrs node))) values);
+  let outline = List.hd (matching "property-block-container") in
+  let fold = List.hd (matching "block-control") in
+  let int node key = match Hashtbl.find node.M.props key with P.IntValue n -> n | _ -> assert false in
+  check "Text folds fit between columns and leave the bullet aligned with other panel values"
+    (let width = int fold "min-width" in
+     int outline "margin-left" + width = 0 && int (List.hd (matching "property-panel-row")) "gap" >= width);
+  let number = List.find (fun n -> button_label n = Some "0") (matching "pv-scalar") in
+  check "Panel numbers use full-size value typography"
+    (M.string_prop number "font-size" = Some "1rem" && M.string_prop number "line-height" = Some "1.5rem");
   check "Property children have the normal outline guide and draggable bullets"
     (List.length (matching "block-children-indent-guide") = 1
      && List.for_all (fun id ->
@@ -2296,7 +2502,7 @@ let run_views ~registry ~profile ~finish =
   in
   with_outline many_text_property_rendering;
   with_outline property_panel_navigation;
-  preview_block_spacing ~registry ~profile;
+  preview_sections ~registry ~profile ~rows:(bottom_pills_rows ());
   zoom_breadcrumb_links ~registry ~profile;
   page_disclosure ~registry ~profile;
   tag_hover ~registry ~profile;
@@ -2304,10 +2510,12 @@ let run_views ~registry ~profile ~finish =
   preview_reference_disclosure ~registry ~profile;
   show_brackets_rendering ~registry ~profile;
   task_history_visibility ~registry ~profile;
-  let finish () = preview_block_editing ~registry ~profile ~finish:(fun () ->
+  let finish () = task_history_refetch_on_enable ~registry ~profile ~finish:(fun () ->
+    cross_window_routing_config_refresh ~finish:(fun () ->
+    preview_block_editing ~registry ~profile ~finish:(fun () ->
     sidebar_history ~registry ~profile ~finish:(fun () ->
     keymap_recording_workflow ~registry ~profile
-      ~finish:(fun () -> configured_continuations finish))) in
+      ~finish:(fun () -> configured_continuations finish))))) in
   configured_popup_ownership ();
   table_resize_transaction ();
   table_range_selection ();
@@ -2553,14 +2761,18 @@ let run_views ~registry ~profile ~finish =
     Ui_services.storage_remove "id-token";
     Ui_services.storage_set "sync-server-url" "https://sync.invalid";
     Rtc_flows.db_rtc_uuid := Some "remote-uuid";
+    Rtc_flows.db_rtc_repo := model.repo;
+    let recent_controls_visible model =
+      Rtc_indicator.recent_controls_visible ~graphs:(Graphs_ops.remote_graphs ())
+        ~resolved:(Option.bind !Rtc_flows.db_rtc_uuid (fun _ -> !Rtc_flows.db_rtc_repo)) model in
     check "Signed-out recent highlights do not mount their controls"
-      (not (Chrome.recent_controls_visible model));
+      (not (recent_controls_visible model));
     Settings_state.st := None;
     let recent = mount (fun _ -> Lui_elements.scoped (fun context ->
       Settings_state.ensure context;
       Settings_state.toggle_recent ();
       let source = Signal.state context.Lui_ui.ui_scheduler model in
-      (Chrome.recent_slider (Signal.value source)))) in
+      (Rtc_indicator.recent_slider (Signal.value source)))) in
     check "Plain local-page shortcut mode has no Quit highlight button or slider"
       (not (List.exists (fun node -> node.M.kind = "slider"
         || button_label node = Some (I18n.t "header/quit-highlight-recent-blocks")) (nodes recent))
@@ -2571,14 +2783,16 @@ let run_views ~registry ~profile ~finish =
       [{name = "Recent"; uuid = "remote-uuid"; e2ee = false; role = "manager";
         ready = true; schema_version = None; created_at = None}];
     check "Eligible remote graphs can show recent controls"
-      (Chrome.recent_controls_visible model);
-    Rtc_flows.db_rtc_repo := model.repo;
+      (recent_controls_visible model);
+    check "A DB UUID from another graph cannot enable the slider"
+      (not (Rtc_indicator.recent_controls_visible ~graphs:(Graphs_ops.remote_graphs ())
+        ~resolved:(Some (Graph.full_graph_name "Other")) model));
     Settings_state.st := None;
     let remote = mount (fun _ -> Lui_elements.scoped (fun context ->
       Settings_state.ensure context;
       Settings_state.toggle_recent ();
       let source = Signal.state context.Lui_ui.ui_scheduler model in
-      (Chrome.recent_slider (Signal.value source)))) in
+      (Rtc_indicator.recent_slider (Signal.value source)))) in
     check "Eligible remote highlight mode mounts its slider"
       (List.exists (fun node -> node.M.kind = "slider") (nodes remote));
     let quit = List.find (fun node -> button_label node =
@@ -2590,20 +2804,20 @@ let run_views ~registry ~profile ~finish =
        && Settings_state.Recent_blocks.is_empty (Settings_state.value ()).recent_blocks);
     ignore (Lui_app.dispose remote.S.app);
     check "No open graph has no recent controls"
-      (not (Chrome.recent_controls_visible Model.initial));
+      (not (recent_controls_visible Model.initial));
     Rtc_flows.db_rtc_uuid := None;
     let rtc = Decode.rtc_of_wire (Wire.Map []) in
     check "An RTC state without a graph UUID cannot show recent controls"
-      (not (Chrome.recent_controls_visible {model with rtc = Some rtc}));
+      (not (recent_controls_visible {model with rtc = Some rtc}));
     check "Another remote graph's RTC state cannot show recent controls"
-      (not (Chrome.recent_controls_visible
+      (not (recent_controls_visible
         {model with rtc = Some {rtc with rtc_graph_uuid = Some "another-uuid"}}));
     check "Matching RTC state enables controls before the DB UUID resolves"
-      (Chrome.recent_controls_visible
+      (recent_controls_visible
         {model with rtc = Some {rtc with rtc_graph_uuid = Some "remote-uuid"}});
     Graphs_ops.set_remote_graphs [];
     check "Signed-in local graphs still do not show recent controls"
-      (not (Chrome.recent_controls_visible model)));
+      (not (recent_controls_visible model)));
   let market_state = ref None in
   let marketplace = mount (fun _ -> Lui_elements.scoped (fun ctx ->
     let filter = Signal.state ctx.Lui_ui.ui_scheduler Plugins_view.All
@@ -2917,6 +3131,67 @@ let run_views ~registry ~profile ~finish =
   check "Calendar activation commits the navigated date"
     (Option.map Dates.journal_day_of !picked_date=Some (next.year*10000+next.month*100+next.day));
   ignore (Lui_app.dispose calendar.S.app);
+  let datetime_picks = ref [] in
+  let flush_time = ref (fun () -> ()) in
+  let datetime_calendar = mount (fun _ -> Ui_components.calendar ~week_starts_on:0
+      ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label
+      ~initial:(Dates.make ~year:2024 ~month:1 ~day:31 ~hours:12 ~minutes:45 ())
+      ~datetime:true
+      ~register_flush:(fun flush -> flush_time := flush) ~translate:I18n.t
+      ~on_pick:(fun date -> datetime_picks := date :: !datetime_picks) ()) in
+  let find_identifier session id = List.find (fun n -> M.string_prop n "accessibility-identifier"
+      =Some id) (nodes session) in
+  S.press datetime_calendar (find_identifier datetime_calendar "calendar-next").M.id;
+  let time_input = find_identifier datetime_calendar "calendar-time-input" in
+  S.dispatch datetime_calendar (P.TextChanged (time_input.M.id,"14:30"));
+  check "Datetime time edits do not commit before the picker is dismissed"
+    (!datetime_picks=[]);
+  !flush_time ();
+  check "Dismissing a datetime picker commits the edited time on the selected date"
+    (!datetime_picks=[Dates.make ~year:2024 ~month:1 ~day:31 ~hours:14 ~minutes:30 ()]);
+  ignore (Lui_app.dispose datetime_calendar.S.app);
+  let invalid_picks = ref [] in
+  let flush_invalid = ref (fun () -> ()) in
+  let invalid_calendar = mount (fun _ -> Ui_components.calendar ~week_starts_on:0
+      ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label
+      ~initial:(Dates.make ~year:2024 ~month:1 ~day:31 ~hours:12 ~minutes:45 ())
+      ~datetime:true
+      ~register_flush:(fun flush -> flush_invalid := flush) ~translate:I18n.t
+      ~on_pick:(fun date -> invalid_picks := date :: !invalid_picks) ()) in
+  let invalid_input = find_identifier invalid_calendar "calendar-time-input" in
+  S.dispatch invalid_calendar (P.TextChanged (invalid_input.M.id,"14:3"));
+  !flush_invalid ();
+  check "Dismissing a datetime picker does not write an incomplete time"
+    (!invalid_picks=[]);
+  ignore (Lui_app.dispose invalid_calendar.S.app);
+  let clear_picks = ref [] and clears = ref 0 in
+  let flush_cleared = ref (fun () -> ()) in
+  let clear_calendar = mount (fun _ -> Ui_components.calendar ~week_starts_on:0
+      ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label
+      ~initial:(Dates.make ~year:2024 ~month:1 ~day:31 ~hours:12 ~minutes:45 ())
+      ~datetime:true
+      ~on_clear:(fun () -> incr clears)
+      ~register_flush:(fun flush -> flush_cleared := flush) ~translate:I18n.t
+      ~on_pick:(fun date -> clear_picks := date :: !clear_picks) ()) in
+  let clear_time_input = find_identifier clear_calendar "calendar-time-input" in
+  S.dispatch clear_calendar (P.TextChanged (clear_time_input.M.id,"14:30"));
+  S.press clear_calendar (find_identifier clear_calendar "calendar-clear").M.id;
+  !flush_cleared ();
+  check "Clearing a datetime picker discards its pending time edit"
+    (!clear_picks=[] && !clears=1);
+  ignore (Lui_app.dispose clear_calendar.S.app);
+  let untouched_picks = ref [] in
+  let flush_untouched = ref (fun () -> ()) in
+  let untouched_calendar = mount (fun _ -> Ui_components.calendar ~week_starts_on:0
+      ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label
+      ~initial:(Dates.make ~year:2024 ~month:2 ~day:29 ~hours:12 ~minutes:45 ())
+      ~datetime:true
+      ~register_flush:(fun flush -> flush_untouched := flush) ~translate:I18n.t
+      ~on_pick:(fun date -> untouched_picks := date :: !untouched_picks) ()) in
+  !flush_untouched ();
+  check "Dismissing an untouched datetime picker does not write its initial value"
+    (!untouched_picks=[]);
+  ignore (Lui_app.dispose untouched_calendar.S.app);
   let labelled_calendar = mount (fun _ -> Ui_components.calendar ~week_starts_on:0 ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label
       ~initial:(Dates.make ~year:2024 ~month:2 ~day:29 ()) ~translate:I18n.t
       ~on_pick:(fun _ -> ()) ()) in
@@ -3501,6 +3776,257 @@ let run_views ~registry ~profile ~finish =
           && M.string_prop node "text"=Some "Journal, Page") (nodes selector));
       ignore (Lui_app.dispose selector.S.app);Runtime.worker:=previous_worker;
       Runtime.read_model:=previous_model;done_ ())
+  in
+  let linked_embed_hydration_check done_ =
+    let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
+    and previous_flush = !Runtime.app_flush in
+    let previous_collapsed=(Editor_state.read()).Editor_state.collapsed in
+    Editor_state.set (fun st ->
+      {st with Editor_state.collapsed=
+        Editor_state.String_set.add "cycle-target" previous_collapsed});
+    Runtime.read_model:=(fun () -> {Model.initial with repo=Some "linked-embed-fixture"});
+    let tree_requests=ref [] in
+    let nested_target=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "nested-target"
+      ; Wire.kw "db/id",Wire.Int 60
+      ; Wire.kw "block/title",Wire.String "Nested target"
+      ; Wire.kw "block/children",Wire.Array [] ] in
+    let embedded_page_child=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "embedded-page-child"
+      ; Wire.kw "db/id",Wire.Int 81
+      ; Wire.kw "block/title",Wire.String "Embedded page child"
+      ; Wire.kw "block/children",Wire.Array [] ] in
+    let embedded_page=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "embedded-page"
+      ; Wire.kw "db/id",Wire.Int 80
+      ; Wire.kw "block/name",Wire.String "embedded-page" ] in
+    let plain_page_child=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "plain-page-child"
+      ; Wire.kw "db/id",Wire.Int 91
+      ; Wire.kw "block/title",Wire.String "Plain page child"
+      ; Wire.kw "block/parent-uuid",Wire.Uuid "plain-page-row"
+      ; Wire.kw "block/children",Wire.Array [] ] in
+    let nested_host=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "nested-host"
+      ; Wire.kw "db/id",Wire.Int 43
+      ; Wire.kw "block/title",Wire.String ""
+      ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 60]
+      ; Wire.kw "block/children",Wire.Array [] ] in
+    let fallback_target=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "embed-target"
+      ; Wire.kw "db/id",Wire.Int 42
+      ; Wire.kw "block/title",Wire.String "Linked source"
+      ; Wire.kw "block/collapsed?",Wire.Bool true ] in
+    let cycle_inner=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "cycle-inner"
+      ; Wire.kw "db/id",Wire.Int 72
+      ; Wire.kw "block/title",Wire.String ""
+      ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 70]
+      ; Wire.kw "block/children",Wire.Array [] ] in
+    let cycle_target=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "cycle-target"
+      ; Wire.kw "db/id",Wire.Int 70
+      ; Wire.kw "block/title",Wire.String "Cycle target"
+      ; Wire.kw "block/children",Wire.Array [cycle_inner] ] in
+    let restore () =
+      Runtime.worker:=previous_worker;
+      Runtime.read_model:=previous_model;
+      Runtime.app_flush := previous_flush;
+      Editor_state.set (fun st -> {st with Editor_state.collapsed=previous_collapsed})
+    in
+    let snapshot_response resources =
+      let value_for key =
+        match key with
+        | Wire.Array [Wire.Keyword "block-ref-counts"; Wire.Array uuids] ->
+            Wire.Map (List.map (fun uuid ->
+              uuid, Wire.Int (if uuid=Wire.Uuid "embed-target" then 7 else 0)) uuids)
+        | _ -> Wire.Map [] in
+      Wire.Map
+        [ Wire.kw "slots", Wire.Map (List.map (fun key ->
+            Wire.Array [Wire.Keyword "resource";key],
+            Wire.Map [Wire.kw "value",value_for key]) resources) ] in
+    Runtime.worker:=Some {Worker_client.invoke_fn=(fun method_ args ->
+      let response=
+        if method_="thread-api/get-page-blocks-tree" then
+          match args with
+          | [_;Wire.Int 42;_] -> tree_requests:= !tree_requests @ [42]; Wire.Array [nested_host]
+          | [_;Wire.Int 60;_] -> tree_requests:= !tree_requests @ [60]; Wire.Array [nested_target]
+          | [_;Wire.Int 70;_] -> tree_requests:= !tree_requests @ [70]; Wire.Array [cycle_target]
+          | [_;Wire.Int 80;_] -> tree_requests:= !tree_requests @ [80]; Wire.Array [embedded_page_child]
+          | _ -> Wire.Nil
+        else if method_="thread-api/get-blocks" then
+          match args with
+          | [_;Wire.Array requests] ->
+              Wire.List (List.map (fun request ->
+                match Wire.get request "id" with
+                | Some (Wire.Int 42) ->
+                    Wire.Map [Wire.kw "id",Wire.Int 42;Wire.kw "block",fallback_target]
+                | Some (Wire.Int 80) ->
+                    Wire.Map [Wire.kw "id",Wire.Int 80;Wire.kw "block",embedded_page]
+                | Some id -> (
+                    let uuid=Option.get (Wire.as_uuid id) in
+                    let block=
+                      if uuid="embed-host" then Wire.Map
+                        [ Wire.kw "block/uuid",Wire.Uuid uuid
+                        ; Wire.kw "db/id",Wire.Int 20
+                        ; Wire.kw "block/title",Wire.String ""
+                        ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 42] ]
+                      else if uuid="page-embed-host" then Wire.Map
+                        [ Wire.kw "block/uuid",Wire.Uuid uuid
+                        ; Wire.kw "db/id",Wire.Int 22
+                        ; Wire.kw "block/title",Wire.String ""
+                        ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 80] ]
+                      else if uuid="plain-page-row" then Wire.Map
+                        [ Wire.kw "block/uuid",Wire.Uuid uuid
+                        ; Wire.kw "db/id",Wire.Int 90
+                        ; Wire.kw "block/name",Wire.String "plain-page" ]
+                      else Wire.Map
+                        [ Wire.kw "block/uuid",Wire.Uuid uuid
+                        ; Wire.kw "db/id",Wire.Int 30
+                        ; Wire.kw "block/title",Wire.String "Normal reference" ] in
+                    let children=
+                      if uuid="plain-page-row" then Wire.Array [plain_page_child]
+                      else if uuid="normal-row" then Wire.Array
+                        [ Wire.Map
+                            [ Wire.kw "block/uuid",Wire.Uuid "cycle-host"
+                            ; Wire.kw "block/parent-uuid",Wire.Uuid uuid
+                            ; Wire.kw "db/id",Wire.Int 21
+                            ; Wire.kw "block/title",Wire.String ""
+                            ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 70] ] ]
+                      else Wire.Array [] in
+                    Wire.Map [Wire.kw "id",Wire.Uuid uuid;Wire.kw "block",block;
+                      Wire.kw "children",children])
+                | None -> invalid_arg "Unexpected get-blocks id") requests)
+          | _ -> Wire.List []
+        else if method_="thread-api/get-render-snapshots" then
+          match args with
+          | [_;Wire.Map fields] -> (
+              match Wire.get (Wire.Map fields) "resources" with
+              | Some resources -> snapshot_response (Wire.elems resources)
+              | None -> Wire.Map [])
+          | _ -> Wire.Map []
+        else Wire.Nil in
+      Js.Promise.resolve response);on_message=(fun _ _ -> ());
+      dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    let instance=ref None in
+    let mounted=mount (fun _ -> Lui_elements.scoped (fun context ->
+      let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
+        ~kind:Views_state.KLinkedRefs ~feature:"linked-references" ~owner:Wire.Nil in
+      instance:=Some inst;Logseq_el.nothing)) in
+    let inst=Option.get !instance in
+    Views_state.update inst (fun state -> {state with Views_state.display_type="list"});
+    let row_uuids=["embed-host";"normal-row";"page-embed-host";"plain-page-row"] in
+    let load = Views_view.load_blocks ~metadata:false inst ~list_row_uuids:row_uuids row_uuids in
+    load (fun () ->
+        let state=Views_state.get inst in
+        let host_model=Hashtbl.find state.Views_state.list_models "embed-host"
+        and normal_model=Hashtbl.find state.Views_state.list_models "normal-row"
+        and page_embed_model=Hashtbl.find state.Views_state.list_models "page-embed-host"
+        and plain_page_model=Hashtbl.find state.Views_state.list_models "plain-page-row" in
+        let source = Model.empty_block ~uuid:"repeated" ~title:"Repeated" ~is_page:false in
+        let embed uuid = {host_model with Model.block_uuid=Some uuid;
+          block_embed_children=[source]} in
+        let parent = {normal_model with Model.block_children=
+          [source; embed "first-host"; embed "last-host"]} in
+        let row = mount (fun _ ->
+          !Render_state.block_row_static ~collapse_scope:"linked-references-test:normal-row"
+            ~persist_collapse:false
+            (Editor_state.rendered_block_tree ~scope:"linked-references-test:normal-row" parent)) in
+        let owners = nodes row |> List.filter_map (fun node ->
+          if M.string_prop node "accessibility-identifier" <> Some "ls-block-repeated"
+          then None else
+          let attrs = P.data_attrs_decode (Option.get (M.string_prop node "data-attrs")) in
+          let scope = List.assoc "data-cid" attrs in
+          check "nested embeds share the row selection with ordinary siblings"
+            (Editor_state.selection_owner_scope scope = "linked-references-test:normal-row");
+          Some (Editor_state.original_uuid_in_scope ~scope "repeated")) in
+        check "repeated source and nested embeds have distinct structural owners"
+          (List.sort String.compare owners = ["first-host"; "last-host"; "repeated"]);
+        ignore (Lui_app.dispose row.S.app);
+        let count id=List.length (List.filter (fun x -> x=id) !tree_requests) in
+        check "list hydration fetches each independent embed target once" (count 42=1 && count 70=1);
+        check "list hydration follows a nested embed target" (count 60=1);
+        let rendered=Editor_state.rendered_block_tree ~scope:"linked-references-test" host_model in
+        check "hydrated linked-reference embed uses the fallback entity root"
+          (rendered.Model.block_title="Linked source");
+        check "hydrated linked-reference embed resolves target reference counts"
+          (rendered.Model.block_ref_count=7);
+        check "hydrated linked-reference embed projects nested linked content"
+          ((List.hd rendered.Model.block_children).Model.block_title="Nested target");
+        let cycle_model = List.hd normal_model.Model.block_children in
+        let rendered_cycle=Editor_state.rendered_block_tree ~scope:"linked-references-test" cycle_model in
+        check "cyclic embed hydration terminates at the guarded child"
+          (rendered_cycle.Model.block_title="Cycle target"
+           && (List.hd rendered_cycle.Model.block_children).Model.block_title="");
+        check "normal references keep their own row content"
+          (normal_model.Model.block_title="Normal reference");
+        let rendered_page_embed=Editor_state.rendered_block_tree ~scope:"linked-references-test" page_embed_model in
+        check "hydrated linked-reference page embeds project the page outline"
+          (rendered_page_embed.Model.block_is_page
+           && rendered_page_embed.Model.block_original<>None
+           && (List.hd rendered_page_embed.Model.block_children).Model.block_uuid=Some "embedded-page-child");
+        check "ordinary page references hydrate their complete row tree"
+          (plain_page_model.Model.block_is_page
+           && plain_page_model.Model.block_original=None
+           && (List.hd plain_page_model.Model.block_children).Model.block_uuid=Some "plain-page-child");
+        let row_element uuid =
+          mount (fun _ -> Views_table.list_row_el inst ~row_uuid:uuid
+            ~blk:(Hashtbl.find state.Views_state.blocks uuid)) in
+        let page_embed_row=row_element "page-embed-host"
+        and plain_page_reference=row_element "plain-page-row" in
+        let has_block session uuid=
+          List.exists (fun node ->
+            Drive.Model.string_prop node "accessibility-identifier"=Some ("ls-block-" ^ uuid))
+            (nodes session) in
+        let row_data_attr session uuid key=
+          match List.find_opt (fun node ->
+            Drive.Model.string_prop node "accessibility-identifier"=Some ("ls-block-" ^ uuid))
+            (nodes session) with
+          | Some node ->
+              List.assoc_opt key (P.data_attrs_decode
+                (Option.value (Drive.Model.string_prop node "data-attrs") ~default:""))
+          | None -> None in
+        check "linked-reference page embed rows mount the embedded page root"
+          (has_block page_embed_row "embedded-page");
+        check "linked-reference page embed rows retain the embedded page outline"
+          (row_data_attr page_embed_row "embedded-page" "data-haschild"=Some "true");
+        check "embedded pages show their outline by default"
+          (has_block page_embed_row "embedded-page-child");
+        check "ordinary linked-reference page rows mount their page root"
+          (has_block plain_page_reference "plain-page-row");
+        check "ordinary linked-reference page rows still strip page children"
+          (row_data_attr plain_page_reference "plain-page-row" "data-haschild"=Some "false");
+        ignore (Lui_app.dispose page_embed_row.S.app);
+        ignore (Lui_app.dispose plain_page_reference.S.app);
+        check "embedded target collapse state is collected"
+          (Editor_state.is_collapsed_in ~scope:"linked-references-test" "embed-target");
+        check "uncollapsed embedded targets clear stale collapse state"
+          (not (Editor_state.is_collapsed_in ~scope:"linked-references-test" "cycle-target"));
+        check "hydrated embed targets and descendants are watched"
+          (List.for_all (Hashtbl.mem inst.Views_state.watch_entities)
+            ["embed-target";"nested-host";"nested-target";"cycle-target";"cycle-inner"]);
+        let keys = [Wire.Array [Wire.Keyword "entity";Wire.Uuid "other"]] in
+        Views_state.set_catalog_watch inst keys false;
+        Views_state.set_resource_watch inst keys false;
+        check "unrelated child changes leave the hydrated list alone"
+          (not (Views_state.resource_watch_hit inst
+            [Wire.Array [Wire.Keyword "children";Wire.Uuid "other"]]));
+        check "hydrated embed parents invalidate on structural child changes"
+          (Views_state.resource_watch_hit inst
+            [Wire.Array [Wire.Keyword "children";Wire.Uuid "embed-target"]]);
+        let row_scope="linked-references-test:embed-host" in
+        let rendered_row=Editor_state.rendered_block_tree ~scope:row_scope host_model in
+        let remove_source=Editor_state.register_block_source ~scope:row_scope
+          ~kind:Editor_state.Outliner (fun () -> [rendered_row]) in
+        check "self-owned static embed scope resolves without recursion"
+          (Editor_state.selection_owner_scope row_scope=row_scope);
+        Editor_state.clear_collapse_scope ~descendants:true
+          ~scope:"linked-references-test" ();
+        remove_source ();
+        load (fun () ->
+          check "identical hydration preserves list model identity"
+            ((Views_state.get inst).Views_state.list_models == state.Views_state.list_models);
+          ignore (Lui_app.dispose mounted.S.app);restore ();done_ ()))
   in
   let filter_edit_check done_ =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
@@ -4777,7 +5303,8 @@ let run_views ~registry ~profile ~finish =
                 let d : Properties_dialog.dlg_state =
                   {d_target={uuid="node-owner";uuids=[];db_id=Some 79;is_tag=false;title=""};
                    d_remove=false;d_placement=Properties_dialog.Centered;
-                   d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+                   d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None;
+                   d_flush_time=(fun () -> ())} in
                 chosen:=[];created:=[];
                 Properties_dialog.current:=Some d;
                 let dialog=mount (fun _ -> Properties_dialog.value_edit_view d prop) in
@@ -5089,7 +5616,7 @@ let run_views ~registry ~profile ~finish =
           let d : Properties_dialog.dlg_state =
             {d_target={uuid="property-owner";uuids=[];db_id=Some 79;is_tag=false;title=""};
              d_remove=false;d_placement=Properties_dialog.Centered;
-             d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+             d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None;d_flush_time=(fun () -> ())} in
           Properties_dialog.current := (if in_panel then None else Some d);
           if in_panel then (Properties_state.view_overlays_state := None;Properties_dialog.current_sig := None);
           let picker = mount (fun _ -> Lui_elements.custom (fun context parent ->
@@ -5231,7 +5758,7 @@ let run_views ~registry ~profile ~finish =
         let d : Properties_dialog.dlg_state =
           {d_target={uuid=ctx.block_uuid;uuids=[];db_id=ctx.block_id;is_tag=false;title=""};
            d_remove=false;d_placement=Properties_dialog.Centered;
-           d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+           d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None;d_flush_time=(fun () -> ())} in
         Properties_dialog.add_empty_text_block d prop;
         ignore (Js.Global.setTimeout ~f:(fun () ->
           let uuid = Option.get (List.find_map (function
@@ -5332,7 +5859,7 @@ let run_views ~registry ~profile ~finish =
           let d : Properties_dialog.dlg_state =
             {d_target={uuid="owner-a";uuids=["owner-a";"owner-b"];db_id=None;is_tag=false;title=""};
              d_remove=false;d_placement=Properties_dialog.Centered;
-             d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+             d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None;d_flush_time=(fun () -> ())} in
           Properties_dialog.add_empty_text_block d prop;
           ignore (Js.Global.setTimeout ~f:(fun () ->
             check ("Creating " ^ (if many then "many " else "single ") ^ ty ^ " seeds only fresh owned value blocks")
@@ -5482,7 +6009,7 @@ let run_views ~registry ~profile ~finish =
       let d : Properties_dialog.dlg_state =
         {d_target={uuid="date-owner";uuids=[];db_id=Some 79;is_tag=false;title=""};
          d_remove=false;d_placement=Properties_dialog.Centered;
-         d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+         d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None;d_flush_time=(fun () -> ())} in
       let picker = mount (fun _ -> Properties_dialog.date_value_view d prop) in
       ignore (Js.Global.setTimeout ~f:(fun () ->
         let find id = List.find_opt (fun n ->
@@ -5529,6 +6056,7 @@ let run_views ~registry ~profile ~finish =
               ~ident:"fixture/date" ~is_datetime:false
               ~value:(Wire.Map [Wire.kw "block/journal-day",Wire.Int 20261101])
               ~on_value:(fun value -> Properties_value.set_picker_value ctx ~ident:"fixture/date" ~value)
+              ~register_flush:(fun _ -> ())
               ~on_clear:(fun () -> ()) ~on_dismiss:(fun () -> ())))
             else None in
           (match selector with
@@ -5547,7 +6075,7 @@ let run_views ~registry ~profile ~finish =
             let d : Properties_dialog.dlg_state =
               {d_target={uuid="date-owner";uuids=[];db_id=Some 79;is_tag=false;title=""};
                d_remove=false;d_placement=Properties_dialog.Centered;
-               d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+               d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None;d_flush_time=(fun () -> ())} in
             let reopened=mount (fun _ -> Properties_dialog.date_value_view d prop) in
             ignore (Js.Global.setTimeout ~f:(fun () ->
               check "Reopening a saved Date selects its journal day rather than an epoch date"
@@ -5678,7 +6206,7 @@ let run_views ~registry ~profile ~finish =
           let d : Properties_dialog.dlg_state =
             {d_target={uuid="type-target";uuids=[];db_id=None;is_tag=false;title=""};
              d_remove=false;d_placement=Properties_dialog.Centered;
-             d_phase=Properties_dialog.Type_select name;d_phase_sig=None} in
+             d_phase=Properties_dialog.Type_select name;d_phase_sig=None;d_flush_time=(fun () -> ())} in
           let picker = mount (fun _ -> Properties_dialog.type_select_view d name) in
           let control = List.find_opt (fun n -> n.M.kind="select") (nodes picker) in
           check ("new property has a type selection control: "^ty) (Option.is_some control);
@@ -5692,6 +6220,8 @@ let run_views ~registry ~profile ~finish =
                 (List.find_map (fun n -> match M.string_prop n "text" with
                   | Some value when value=name -> Some value | _ -> None) (nodes picker) |> Option.value ~default:"");
               let menu = List.hd (menus ()) in
+              check "web picker can find the sibling select for keyboard focus"
+                (Option.is_some control.M.parent && menu.M.parent=control.M.parent);
               S.dismiss picker menu.M.id;
               check "type dismissal preserves the property workflow and control"
                 (menus ()=[] && List.exists (fun n -> n.M.id=control.M.id) (nodes picker));
@@ -6286,6 +6816,21 @@ let run_views ~registry ~profile ~finish =
       S.dispatch property_menu (P.PointerEnter (submenu ()).M.id);
       fire_timers ();
       check "Entering the UI-position submenu cancels its close grace" (popover_count () = 2);
+      let panel = (submenu ()).M.id in
+      S.dispatch property_menu (P.PointerEnter position_row.M.id);
+      S.dispatch property_menu (P.PointerLeave panel);
+      fire_timers ();
+      check "Returning through the overlap keeps the submenu open over its trigger"
+        (popover_count () = 2);
+      S.dispatch property_menu (P.PointerEnter panel);
+      S.dispatch property_menu (P.PointerLeave position_row.M.id);
+      fire_timers ();
+      check "Crossing the overlap keeps the submenu open over its panel" (popover_count () = 2);
+      S.dispatch property_menu (P.PointerLeave panel);
+      fire_timers ();
+      check "Leaving both surfaces closes the submenu" (popover_count () = 1);
+      S.dispatch property_menu (P.PointerEnter position_row.M.id);
+      fire_timers ();
       S.press property_menu position_row.M.id;
       check "Pressing an open UI-position row closes only its submenu" (popover_count () = 1);
       let default_row = List.find (fun node ->
@@ -7142,6 +7687,8 @@ let run_views ~registry ~profile ~finish =
              ~kind:(Views_state.KQuery {block_uuid="group-query-fixture"}) ~feature:"query" ~owner:Wire.Nil in
            let state = Views_state.empty_vstate () in
            Hashtbl.replace state.Views_state.ref_titles "group-journal-fixture" "T94 Journal";
+           Hashtbl.replace state.Views_state.blocks "group-choice-fixture"
+             (Wire.Map [Wire.kw "logseq.property/value", Wire.Int 125]);
            Hashtbl.replace state.Views_state.blocks "group-row-fixture"
              (Wire.Map [Wire.kw "block/title", Wire.String "Grouped row"]);
            let state = {state with Views_state.loading=false;
@@ -7158,6 +7705,12 @@ let run_views ~registry ~profile ~finish =
                  [Views_table.table_el {grouped with Views_state.kind=Views_state.KAllPages} state]
              ; Views_table.table_group_heading grouped state
                  (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "group-journal-fixture"])
+             ; Views_table.table_group_heading grouped state
+                 (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "group-choice-fixture"])
+             ; Views_table.table_group_heading grouped state
+                 (Wire.Map [Wire.kw "kind", Wire.Keyword "scalar"; Wire.kw "value", Wire.Float 123.45678])
+             ; Views_table.table_group_heading grouped state
+                 (Wire.Map [Wire.kw "kind", Wire.Keyword "scalar"; Wire.kw "value", Wire.Float 1e20])
              ; Views_table.table_group_heading grouped state Wire.Nil
              ; Views_table.table_group_heading grouped state
                  (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "unavailable-group-fixture"]) ])));
@@ -7240,9 +7793,16 @@ let run_views ~registry ~profile ~finish =
   check "Pinned cells share the horizontal scroller in all table bodies"
     (List.for_all (fun uuid -> M.string_prop (body_of uuid) "overflow" = None)
       ["flat-select-fixture"; "grouped-select-fixture"; "pages-select-fixture"]);
-  let journal = List.find (fun n -> M.string_prop n "text"=Some "group-journal-fixture") (nodes sorting) in
   let attr node key = List.assoc_opt key (P.data_attrs_decode
     (Option.value (M.string_prop node "data-attrs") ~default:"")) in
+  let heading uuid = List.find (fun n -> attr n "data-uuid" = Some uuid) (nodes sorting) in
+  let journal = heading "group-journal-fixture" in
+  check "Table group headings show numeric choices without a block title"
+    (M.string_prop (heading "group-choice-fixture") "text" = Some "125");
+  check "Group headings preserve whole numbers outside the integer range"
+    (List.exists (fun n -> M.string_prop n "text" = Some (string_of_float 1e20)) (nodes sorting));
+  check "Table group headings preserve decimal values"
+    (List.exists (fun n -> M.string_prop n "text" = Some "123.45678") (nodes sorting));
   let row_tab_stops uuid enabled =
     List.for_all (fun column ->
       let cell = width_cell uuid column in
@@ -7268,7 +7828,7 @@ let run_views ~registry ~profile ~finish =
        created_cells);
   check "Entity table group headings use the navigating page-reference target and link color"
     (class_has journal "page-ref"
-     && attr journal "data-uuid"=Some "group-journal-fixture"
+     && M.string_prop journal "text" = Some "T94 Journal"
      && M.string_prop journal "foreground"=Some "var(--lx-accent-11, var(--ls-link-text-color))");
   check "Empty and unavailable table groups do not fabricate reference links"
     (not (List.exists (fun n -> attr n "data-uuid"=Some "unavailable-group-fixture") (nodes sorting)));
@@ -7782,6 +8342,7 @@ let run_views ~registry ~profile ~finish =
   let highlight_toggles = ref 0 in
   let routed_commands = ref [] and legacy_selection = ref 0 in
   let restored_edits = ref [] in
+  let restored_selections = ref 0 in
   let services =
     { (Cmdk_host.services ()) with
       repo = (fun () -> None)
@@ -8058,6 +8619,29 @@ let run_views ~registry ~profile ~finish =
     check "Palette Escape restores the edit session captured when it opened"
       (!restored_edits = [target]
        && not (Cmdk_state.get search_st).open_);
+    let selection () = incr restored_selections in
+    restored_selections := 0;
+    open_search pages;
+    Cmdk_state.set search_st {(Cmdk_state.get search_st) with
+      restore_selection_at_open = Some selection};
+    escape (); drain ();
+    check "Palette Escape restores the logical selection captured when it opened"
+      (!restored_selections = 1
+       && not (Cmdk_state.get search_st).open_
+       && Stub_dom.get_field document "activeElement" == body);
+    restored_selections := 0;
+    open_search pages;
+    Cmdk_state.set search_st {(Cmdk_state.get search_st) with
+      restore_selection_at_open = Some selection};
+    let outside_click () = Cmdk_view.handle_click search_st
+      {search_button=false; inside_modal=false; mod_key=false; item_key=None; shift=false} in
+    outside_click ();
+    outside_click ();
+    drain ();
+    check "Palette outside dismissal restores its captured selection once"
+      (!restored_selections = 1
+       && not (Cmdk_state.get search_st).open_
+       && Stub_dom.get_field document "activeElement" == body);
     Cmdk_state.set search_st Cmdk_state.initial_view;
     open_search pages; escape ();
     run_timer (); run_timer ();
@@ -8323,7 +8907,9 @@ let run_views ~registry ~profile ~finish =
   let owned_before = List.map (fun id -> id, Keymap_data.effective_shortcut id)
     ["ui/toggle-left-sidebar"; "ui/toggle-right-sidebar"; "ui/toggle-help";
      "auto-complete/complete"] in
-  let snapshot = Keymap_data.reassign_binding "ui/toggle-left-sidebar" "shift+ctrl+f10" in
+  let snapshot = ref None in
+  Keymap_data.reassign_binding ~on_saved:(fun saved -> snapshot := Some saved)
+    "ui/toggle-left-sidebar" "shift+ctrl+f10";
   List.iter (fun (id, expected) ->
     check ("reassign preserves legal bindings for " ^ id)
       (Keymap_data.effective_shortcut id = Keymap_data.Binds expected))
@@ -8334,7 +8920,7 @@ let run_views ~registry ~profile ~finish =
   Keymap_data.reload_shortcuts ();
   check "reassigned ownership survives storage reload"
     ((Keymap_data.binding_conflicts "ui/toggle-left-sidebar" "ctrl+shift+f10").exact = []);
-  Keymap_data.save_shortcuts snapshot;
+  Keymap_data.undo_shortcuts (Option.get !snapshot);
   Keymap_data.reload_shortcuts ();
   check "undo restores all affected shortcut owners without touching legal overlaps"
     (List.for_all (fun (id, binding) -> Keymap_data.effective_shortcut id = binding)
@@ -8468,7 +9054,7 @@ let run_views ~registry ~profile ~finish =
       Graphs_ops.on_repos_changed := repos_changed_before;
       builder_property_values_check (fun () ->
       async_selection_check (fun () -> reference_facet_check (fun () -> filter_value_check (fun () ->
-        filter_reference_titles_check (fun () -> filter_edit_check (fun () -> filter_operator_check (fun () -> page_name_filter_check (fun () -> filter_input_check ();filter_scope_check ();config_boot_check (fun () -> config_save_check (fun () -> custom_date_check (fun () -> property_date_check (fun () -> type_choice_check (fun () -> Runtime.app_flush := previous_flush;finish ())))))))))))));
+        linked_embed_hydration_check (fun () -> filter_reference_titles_check (fun () -> filter_edit_check (fun () -> filter_operator_check (fun () -> page_name_filter_check (fun () -> filter_input_check ();filter_scope_check ();config_boot_check (fun () -> config_save_check (fun () -> custom_date_check (fun () -> property_date_check (fun () -> type_choice_check (fun () -> Runtime.app_flush := previous_flush;finish ()))))))))))))));
       Js.Promise.resolve ()) (Js.Promise.resolve ()))))
 
 let popup_press (ev : Ui_services.ev) =
@@ -8622,23 +9208,118 @@ let dialogs () =
   Dialogs_state.open_ "layer-capture";
   check "opening a dialog captures the logical editing session for restoration"
     (match List.assoc_opt (Dialogs_state.Named "layer-capture") !Dialogs_state.focus_returns with
-     | Some (_, Some captured) -> captured.Editor_state.uuid = "dialog-editing"
+     | Some { Dialogs_state.return_editing = Some captured; _ } ->
+         captured.Editor_state.uuid = "dialog-editing"
      | _ -> false);
   let previous_exited = Editor_state.exited_editing () in
   Editor_state.set (fun st ->
       { st with Editor_state.editing = None; Editor_state.selected = Editor_state.String_set.empty });
+  let previous_editor = Editor_state.read () in
   Editor_state.note_exited_editing dialog_editing;
   Dialogs_state.open_ "layer-capture-exited";
   check "opening a dialog captures an editor blur-committed by its trigger"
     (match List.assoc_opt (Dialogs_state.Named "layer-capture-exited") !Dialogs_state.focus_returns with
-     | Some (_, Some captured) -> captured.Editor_state.uuid = "dialog-editing"
+     | Some { Dialogs_state.return_editing = Some captured; _ } ->
+         captured.Editor_state.uuid = "dialog-editing"
      | _ -> false);
+  let selected_blocks = Editor_state.String_set.of_list [ "selection-gamma"; "selection-beta" ] in
+  Editor_state.set (fun st ->
+      { st with
+        Editor_state.editing = None
+      ; selected = selected_blocks
+      ; selection_scope = "main"
+      ; selected_footer = None
+      ; anchor = Some "selection-gamma"
+      ; action_bar = true
+      });
+  Dialogs_state.open_ "layer-selection-restore";
+  check "opening a dialog captures the logical block selection for restoration"
+    (match List.assoc_opt (Dialogs_state.Named "layer-selection-restore") !Dialogs_state.focus_returns with
+     | Some { Dialogs_state.return_selection = Some captured; _ } ->
+         Editor_state.String_set.equal captured.Editor_state.snapshot_selected selected_blocks
+         && captured.Editor_state.snapshot_scope = "main"
+         && captured.Editor_state.snapshot_anchor = Some "selection-gamma"
+         && captured.Editor_state.snapshot_action_bar
+     | _ -> false);
+  (* Quick add replaces that selection with its own editing scope while it is
+     open. Clicking its close control blur-commits that editor before the
+     dialog layer itself closes. *)
+  Editor_state.set (fun st ->
+      { st with
+        Editor_state.editing = None
+      ; selected = Editor_state.String_set.empty
+      ; selection_scope = "quick-add"
+      ; selected_footer = None
+      ; anchor = None
+      ; action_bar = false
+      });
+  let window : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
+  let previous_timeout : Js.Json.t = Stub_dom.get_field window "setTimeout" in
+  let timers = Queue.create () in
+  Stub_dom.set_field window "setTimeout" (fun callback _ms ->
+      Queue.add callback timers; Queue.length timers);
+  Fun.protect
+    ~finally:(fun () -> Stub_dom.set_field window "setTimeout" previous_timeout)
+    (fun () ->
+      Dialogs_state.close_named "layer-selection-restore";
+      while not (Queue.is_empty timers) do Queue.take timers () done);
+  let restored = Editor_state.selection_state () in
+  check "closing a dialog restores the prior logical block selection"
+    (Editor_state.String_set.equal restored.Editor_state.selected selected_blocks
+     && restored.Editor_state.selection_scope = "main"
+     && restored.Editor_state.selected_footer = None
+     && restored.Editor_state.anchor = Some "selection-gamma"
+     && restored.Editor_state.action_bar);
+  (* Browser Back can close the layer and navigate away in one gesture:
+     the logical selection captured on the origin page must not be
+     restored onto the new route, where normal-mode selection shortcuts
+     would mutate off-screen blocks. *)
+  Editor_state.set (fun st ->
+      { st with
+        Editor_state.editing = None
+      ; selected = selected_blocks
+      ; selection_scope = "main"
+      ; selected_footer = None
+      ; anchor = Some "selection-gamma"
+      ; action_bar = true
+      });
+  let previous_read_model = !Runtime.read_model in
+  Fun.protect
+    ~finally:(fun () -> Runtime.read_model := previous_read_model)
+    (fun () ->
+      Dialogs_state.open_ "layer-selection-navigated";
+      (* Quick add displaces that selection, then navigating away clears
+         it before the close gesture reaches the layer. *)
+      Editor_state.set (fun st ->
+          { st with
+            Editor_state.editing = None
+          ; selected = Editor_state.String_set.empty
+          ; selection_scope = "quick-add"
+          ; selected_footer = None
+          ; anchor = None
+          ; action_bar = false
+          });
+      Runtime.read_model :=
+        (fun () -> { Model.initial with Model.route = Model.All_graphs });
+      Stub_dom.set_field window "setTimeout" (fun callback _ms ->
+          Queue.add callback timers; Queue.length timers);
+      Fun.protect
+        ~finally:(fun () -> Stub_dom.set_field window "setTimeout" previous_timeout)
+        (fun () ->
+          Dialogs_state.close_named "layer-selection-navigated";
+          while not (Queue.is_empty timers) do Queue.take timers () done);
+      let after_navigation = Editor_state.selection_state () in
+      check "closing a dialog after navigating away does not restore the prior selection"
+        (Editor_state.String_set.is_empty after_navigation.Editor_state.selected
+         && after_navigation.Editor_state.selection_scope = "quick-add"
+         && after_navigation.Editor_state.anchor = None));
+  Editor_state.set (fun _ -> previous_editor);
   (match previous_exited with
    | Some exited -> Editor_state.note_exited_editing exited
    | None -> Editor_state.clear_exited_editing ());
   Dialogs_state.focus_returns := previous_returns;
-  Editor_state.set (fun st -> { st with Editor_state.editing = previous_editing });
   Dialogs_state.set (fun _ -> previous);
+  Editor_state.set (fun st -> { st with Editor_state.editing = previous_editing });
   List.iter (fun name -> check ("dialog event recognizes " ^ name) (Dialogs_state.known name))
     [ "sync-server"; "publish-server"; "rtc-collaborators"; "quick-add" ];
   Dialogs_state.set (fun _ -> previous)

@@ -15,12 +15,22 @@ type confirm = {
   checkbox : confirm_checkbox option;
   on_confirm : unit -> unit;
 }
+type file_graph_options =
+  { extract_code : bool Signal.state
+  ; all_tags : bool Signal.state
+  ; tags : string Signal.state
+  ; remove_tags : bool Signal.state
+  ; properties : string Signal.state
+  ; parents : string Signal.state
+  }
+
 type prompt_preview =
   { heading : string
   ; summary : string
   ; details : string
   ; logo : string option
   ; change_file : (string -> unit) option
+  ; file_graph : file_graph_options option
   }
 
 type prompt = {
@@ -70,6 +80,12 @@ type t = {
   docinfo : docinfo option;
   tag : tag option;
 }
+type focus_return = {
+  return_element : Ui_services.el option;
+  return_editing : Editor_state.editing option;
+  return_selection : Editor_state.selection_snapshot option;
+  return_context : string * Model.route;
+}
 val initial : t
 val st : t Signal.state option ref
 val mount : Lui_ui.ui_context -> t -> unit
@@ -91,6 +107,8 @@ val open_ui_request : ui_request -> unit
 val clear_ui_request : unit -> unit
 val expire_ui_request : string -> unit
 val close_named : string -> unit
+val update_return_selection :
+  layer -> (Editor_state.selection_snapshot -> Editor_state.selection_snapshot option) -> unit
 val close_all : unit -> unit
 val ask :
   title:string ->
@@ -123,5 +141,7 @@ val open_tag : uuid:string -> db_id:int -> title:string -> unit
 val close_tag : unit -> unit
 val known : string -> bool
 val init : unit -> unit
-val focus_returns : (layer * (Ui_services.el option * Editor_state.editing option)) list ref
+val focus_returns : (layer * focus_return) list ref
 val set_editing_restore_hook : (Editor_state.editing -> unit) -> unit
+val set_selection_restore_hook : (Editor_state.selection_snapshot -> unit) -> unit
+val set_editing_exit_hook : (Editor_state.editing -> (unit -> unit) -> unit) -> unit

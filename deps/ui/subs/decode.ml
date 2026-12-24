@@ -287,6 +287,27 @@ let hl_of_wire (v : Wire.t option) : Model.hl option =
        | None -> None)
   | _ -> None
 
+(* The graph hl-color property is authoritative. hl-value also carries a
+   denormalized color for the PDF viewer payload, so annotations recolored
+   before the two values were written together can disagree. *)
+let annotation_hl w color =
+  Option.map
+    (fun (hl : Model.hl) ->
+      match color with
+      | Some _ -> { hl with hl_color = color }
+      | None -> hl)
+    (hl_of_wire (Wire.get w "logseq.property.pdf/hl-value"))
+
+let annotation_hl_of_wire w =
+  annotation_hl w (prop_label w "logseq.property.pdf/hl-color")
+
+let tag_hidden tag =
+  match Wire.get tag "logseq.property.class/hide-from-node" with
+  | Some (Wire.Bool hidden) -> hidden
+  | _ ->
+      Wire.get tag "block/hidden?" = Some (Wire.Bool true)
+      || Wire.get tag "hidden?" = Some (Wire.Bool true)
+
 let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
     (w : Wire.t) : Model.block =
   let uuid = Wire.map_get_uuid w "block/uuid" in
@@ -331,33 +352,20 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
     | Some (Wire.List xs) | Some (Wire.Array xs) | Some (Wire.Set xs) -> xs
     | _ -> []
   in
-  let tag_ids =
-    List.filter_map
-      (fun t ->
-        match t with
-        | Wire.Int i -> Some i
-        | Wire.Int64 i -> Some (Int64.to_int i)
-        | _ -> Wire.map_get_int t "db/id")
-      tag_entries
+  let tag_id = function
+    | Wire.Int i -> Some i
+    | Wire.Int64 i -> Some (Int64.to_int i)
+    | tag -> Wire.map_get_int tag "db/id"
   in
-  (* tag wires carry {db/id, db/ident?, block/title?, icon?} once the
-     worker expands the ref; use them eagerly when present *)
+  (* Keep every class for structural checks, including those without chips. *)
+  let chips = List.filter (fun tag -> not (tag_hidden tag)) tag_entries in
   let tag_titles =
     List.filter_map
-      (fun t ->
-        match t with
-        | Wire.Map _ -> Wire.map_get_string t "block/title"
+      (function
+        | Wire.Map _ as tag -> Wire.map_get_string tag "block/title"
         | Wire.Keyword s -> Some s
         | _ -> None)
-      tag_entries
-  in
-  let tag_idents =
-    List.filter_map
-      (fun t ->
-        match Wire.get t "db/ident" with
-        | Some (Wire.Keyword s) | Some (Wire.String s) -> Some s
-        | _ -> None)
-      tag_entries
+      chips
   in
   let num_prop k =
     match Wire.get w k with
@@ -376,12 +384,12 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
         | _ -> None)
     | _ -> None
   in
-  let hl = hl_of_wire (Wire.get w "logseq.property.pdf/hl-value") in
+  let hl_color = prop_label w "logseq.property.pdf/hl-color" in
   { block_uuid = uuid
   ; block_db_id = db_id
   ; block_title = title
   ; block_level = level
-  ; block_tag_ids = tag_ids
+  ; block_tag_ids = List.filter_map tag_id tag_entries
   ; block_tags = tag_titles
   ; block_display_type = prop_label w "logseq.property.node/display-type"
   ; block_order_list = order_list
@@ -398,8 +406,8 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
           | Wire.Map _ ->
               Option.value (Wire.map_get_uuid t "block/uuid") ~default:""
           | _ -> "")
-        tag_entries
-  ; block_tag_db_ids = tag_ids
+        chips
+  ; block_tag_db_ids = List.filter_map tag_id chips
   ; block_page_name =
       (match Wire.get w "block/page" with
        | Some (Wire.Map _ as p) -> (
@@ -411,7 +419,8 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
       (match Wire.get w "block/page" with
        | Some (Wire.Map _ as p) -> Wire.map_get_uuid p "block/uuid"
        | _ -> Wire.map_get_uuid w "block/page-uuid")
-  ; block_tag_idents = tag_idents
+  ; block_tag_idents = List.filter_map Node_icon.tag_ident tag_entries
+  ; block_chip_idents = List.filter_map Node_icon.tag_ident chips
   ; block_icon = Node_icon.own w
   ; block_tag_icons = Node_icon.inherited tag_entries
   ; block_reactions = reactions_of_wire w
@@ -476,9 +485,9 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
   ; block_ls_type = prop_label w "logseq.property/ls-type"
   ; block_hl_type = prop_label w "logseq.property.pdf/hl-type"
   ; block_hl_page = num_prop "logseq.property.pdf/hl-page"
-  ; block_hl_color = prop_label w "logseq.property.pdf/hl-color"
+  ; block_hl_color = hl_color
   ; block_bg_color = prop_label w "logseq.property/background-color"
-  ; block_hl = hl
+  ; block_hl = annotation_hl w hl_color
   ; block_asset_ref =
       (match Wire.get w "logseq.property/asset" with
        | Some m -> Wire.map_get_int m "db/id"
@@ -571,6 +580,14 @@ let tag_idents tags =
   |> List.filter (fun tag -> Option.is_some (page_tag_title tag))
   |> List.map (fun tag -> Option.value (page_tag_ident tag) ~default:"")
 
+let page_recycle_state w =
+  let recycled =
+    match Option.bind (Wire.get w "recycled?") Wire.as_bool with
+    | Some b -> b
+    | None -> Option.is_some (Wire.get w "logseq.property/deleted-at")
+  in
+  recycled, Wire.get w "can-restore?" = Some (Wire.Bool true)
+
 (* accepts entity maps (block/title) and get-page-route-info maps
    (page-title/page-uuid/page-id) *)
 let decode_page ~route (w : Wire.t) : Model.page option =
@@ -607,6 +624,7 @@ let decode_page ~route (w : Wire.t) : Model.page option =
       if title = "" && page_uuid = None && page_db_id = None then None
       else
         (* The implicit Page tag contributes an inherited icon, but has no chip. *)
+        let page_recycled, page_can_restore = page_recycle_state w in
         let all_tags = page_tag_entries w in
         let tags = if route then List.filter (fun tag ->
             page_tag_ident tag <> Some "logseq.class/Page" &&
@@ -662,17 +680,16 @@ let decode_page ~route (w : Wire.t) : Model.page option =
             (fun tag -> Wire.map_get_uuid tag "block/uuid") tags
         ; page_tag_db_ids = List.filter_map
             (fun tag -> Wire.map_get_int tag "db/id") tags
+        ; page_hidden_tag_ids = List.filter_map (fun tag ->
+            if tag_hidden tag then Wire.map_get_int tag "db/id" else None) tags
         ; page_tag_icons = Node_icon.inherited all_tags
         ; page_blocks = []
         ; page_outline_pending = false
         ; page_linked_refs = []
         ; page_parents = []
         ; page_db_collapsable = db_collapsable_of_wire w
-        ; page_recycled =
-            (match Option.bind (Wire.get w "recycled?") Wire.as_bool with
-             | Some b -> b
-             | None ->
-                 Option.is_some (Wire.get w "logseq.property/deleted-at"))
+        ; page_recycled
+        ; page_can_restore
         }
   | _ -> None
 

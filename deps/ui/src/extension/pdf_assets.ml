@@ -257,7 +257,9 @@ let load_hls_data (asset : Model.pdf_asset)
   | Some ref_id ->
       let hls_p =
         (let* rows =
-           q "[:find (pull ?e [*]) :in $ ?ref-id \
+           q "[:find (pull ?e [:logseq.property.pdf/hl-value \
+                     {:logseq.property.pdf/hl-color [:block/title]}]) \
+              :in $ ?ref-id \
               :where [?e :logseq.property/asset ?ref-id]]"
              [ W.Int ref_id ]
          in
@@ -266,11 +268,7 @@ let load_hls_data (asset : Model.pdf_asset)
               vectors — W.elems covers Set/Array/List *)
            List.filter_map
              (fun row ->
-               List.find_map
-                 (fun e ->
-                   Decode.hl_of_wire
-                     (W.get e "logseq.property.pdf/hl-value"))
-                 (W.elems row))
+               List.find_map Decode.annotation_hl_of_wire (W.elems row))
              (W.elems rows)
          in
          Js.Promise.resolve hls)
@@ -367,27 +365,48 @@ let ensure_ref_block (asset : Model.pdf_asset) (hl : Model.hl)
               | None -> Js.Promise.resolve ())
          | _ -> Js.Promise.resolve ())
 
-(* cljs update-hl-block! — mirror color onto the ref block property *)
 let update_hl_block (hl : Model.hl) =
   match hl.hl_id, hl.hl_color with
   | Some uuid, Some color ->
+      let source_repo = repo () in
       ignore
-        (let* id = highlight_color_id color in
+        (let* id, annotation =
+           Js.Promise.all2
+             (highlight_color_id color, entity_of (Properties_data.uuid_ref uuid))
+         in
          match id with
-         | Some cid ->
-             Properties_data.set_block_property ~block_uuid:uuid
-               ~ident:"logseq.property.pdf/hl-color"
-               ~value:(W.Int cid)
-         | None -> Js.Promise.resolve (W.Map []))
+         | Some color_id when repo () = source_repo ->
+             (match Outliner_ops.pdf_highlight_color_ops ~uuid ~color ~color_id annotation with
+              | Some ops -> Outliner_ops.apply_and_refresh ops
+              | None -> Js.Promise.resolve ())
+         | _ -> Js.Promise.resolve ())
   | _ -> ()
 
-(* cljs del-ref-block! *)
 let del_ref_block (hl : Model.hl) =
   match hl.hl_id with
   | Some uuid ->
+      let source_repo = repo () in
+      let viewing_annotation () =
+        repo () = source_repo
+        && Option.exists (fun page -> page.Model.page_uuid = Some uuid)
+             (Runtime.model ()).Model.route_page
+      in
+      let was_visible = viewing_annotation () in
       ignore
-        (Outliner_ops.apply_and_refresh
-           [ Outliner_ops.delete_blocks [ uuid ] ])
+        ((let* () =
+            Outliner_ops.apply_and_refresh [ Outliner_ops.delete_blocks [ uuid ] ]
+          in
+          if not (was_visible && viewing_annotation ()) then Js.Promise.resolve ()
+          else
+            (* A refresh can supersede the operation both before and after
+               submission. Only the stored block distinguishes those cases. *)
+            let* block = Outliner_ops.fetch_block_by_uuid source_repo uuid in
+            if Option.is_none block && viewing_annotation () then
+              Runtime.send Action.Page_load_failed;
+            Js.Promise.resolve ())
+         |> Js.Promise.catch (fun e ->
+                Ui_services.log_error ("pdf annotation delete failed", e);
+                Js.Promise.resolve ()))
   | None -> ()
 
 (* cljs copy-hl-ref! — ensure the ref block exists, then copy [[uuid]].
@@ -430,6 +449,8 @@ let goto_annotations_page ?id (asset : Model.pdf_asset) =
       Ui_services.nav_set_hash
         (Runtime.nav_hash ("#/page/" ^ u ^ anchor))
   | None -> ()
+
+let open_block_ref_in_new_window = None
 
 (* cljs db-based-open-block-ref! — annotation-block click opens its pdf
    and arms :pdf/ref-highlight for the next viewer boot *)

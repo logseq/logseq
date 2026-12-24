@@ -84,6 +84,7 @@ val focus_or_enter_edit :
   ?submit_on_enter:bool ->
   ?reopen:(int -> unit) -> scope:string -> String.t -> int -> unit
 val restore_editing_session : S.editing -> unit
+val restore_selection_snapshot : S.selection_snapshot -> unit
 val last_edit_uuid : string option ref
 val library_context : scope:string -> unit -> bool
 val with_escape_edit_exit : (unit -> 'a) -> 'a
@@ -127,11 +128,12 @@ type selected_snapshot = {
   roots : Model.block list;
   unresolved : S.String_set.t;
 }
-val selected_snapshot : unit -> selected_snapshot
+val selected_snapshot : ?for_delete:bool -> unit -> selected_snapshot
 val selected_uuids : unit -> string list
 val open_selected_block : at_end:bool -> unit -> unit
 val index_of : 'a list -> 'a -> int
 val anchor_is_page_title : string -> bool
+val selection_range : ?head_scope:string -> ?head_owner:(string * string) -> string -> string -> (string * (string * string)) list
 val range_between : string -> string -> string list
 val extend_selection : bool -> unit
 val select_single_in : scope:string -> S.String_set.elt -> unit
@@ -191,9 +193,9 @@ val paste_session_current : unit -> unit -> bool
 val insert_embed : target_id:int -> unit
 val paste_clipboard_text : String.t -> unit Ui_task.t
 val paste_clipboard_structured : string -> unit Ui_task.t
-val paste_focus : unit -> Wire.t option -> unit
+val paste_focus : ?scope:string -> unit -> Wire.t option -> unit
 val paste_copied_blocks :
-  bool * Wire.t list ->
+  ?scope:string -> bool * Wire.t list ->
   string -> sibling:bool -> replace_empty:bool -> Wire.t option Js.Promise.t
 val splice_clipboard_text : String.t -> string -> unit
 val paste_into_editor :
@@ -268,7 +270,11 @@ type asset_upload = {
   upload_sibling : bool;
   upload_empty : bool;
   upload_confirmed : bool;
+  upload_property : ((string list -> unit Js.Promise.t) * (bool -> unit)) option;
 }
+val active_asset_clauses : string
+val track_asset_upload : asset_upload -> unit Js.Promise.t -> unit Js.Promise.t
+val asset_checksum_query : asset_upload -> Wire.t
 val capture_asset_upload :
   ?drop_target:String.t -> unit -> asset_upload option
 val asset_upload_current : asset_upload -> bool
