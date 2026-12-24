@@ -1,6 +1,6 @@
 module Ids = Set.Make (Int)
 
-type block = { id : int; title : string; depth : int; linked : bool }
+type block = { id : int; title : string; display : string; depth : int; linked : bool }
 type target = Update of int | Root | After of int | Child of int
 type mode = Browse | Find of string * int | Edit of target * string | Help
 
@@ -70,7 +70,7 @@ let find m query origin start delta =
     if remaining = 0 then { m with error = Some "No matches. Esc back" }
     else
       let i = (i + count) mod count in
-      match Str.search_forward pattern m.visible.(i).title 0 with
+      match Str.search_forward pattern m.visible.(i).display 0 with
       | _ -> { m with cursor = i; error = None }
       | exception Not_found -> loop (i+delta) (remaining-1)
   in

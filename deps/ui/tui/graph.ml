@@ -44,11 +44,29 @@ let ( let* ) = Result.bind
 (* "show" expands linked blocks and replaces UUIDs with display labels.
    Editing needs the original block ID and unmodified source instead. *)
 let page_query = {|
-[:find (pull ?b [:db/id :block/title :block/parent :block/order :block/link])
+[:find (pull ?b [:db/id :block/title :block/parent :block/order
+                 {:block/link [:db/id :block/title]}
+                 {:block/refs [:block/uuid :block/title]}])
  :in $ ?page
  :where [?b :block/page ?page]
         (not [?b :logseq.property/created-from-property])]
 |}
+
+let reference = Str.regexp {|\[\[\([0-9a-fA-F-]+\)\]\]|}
+
+let display_title child title =
+  match member "block/refs" child with
+  | `List (_ :: _ as refs) ->
+      let labels = Hashtbl.create (List.length refs) in
+      List.iter (fun ref_ ->
+        match member "block/uuid" ref_, member "block/title" ref_ with
+        | `String uuid, `String label -> Hashtbl.replace labels uuid label
+        | _ -> ()) refs;
+      Str.global_substitute reference (fun s ->
+        match Hashtbl.find_opt labels (Str.matched_group 1 s) with
+        | Some label -> "[[" ^ label ^ "]]"
+        | None -> Str.matched_string s) title
+  | _ -> title
 
 let outline root data =
   let rows = member "result" data |> to_list in
@@ -69,8 +87,13 @@ let outline root data =
       let id = member "db/id" child |> to_int in
       let title = member "block/title" child |> to_string_option
         |> Option.value ~default:"" in
-      let linked = member "block/link" child <> `Null in
-      Dynarray.add_last blocks { id; title; depth; linked };
+      let linked, display = match member "block/link" child with
+        | `Null -> false, display_title child title
+        | link ->
+            let label = member "block/title" link |> to_string_option
+              |> Option.value ~default:"" in
+            true, "[linked block] " ^ label in
+      Dynarray.add_last blocks { id; title; display; depth; linked };
       visit (depth+1) id)
   in
   visit 0 root;
