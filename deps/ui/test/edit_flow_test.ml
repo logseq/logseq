@@ -4240,6 +4240,15 @@ let test_quote_prefix_conversion (h : host) =
   check "a non-leading greater-than remains literal"
     ((editing_now ()).S.buffer = "a>" && quote_ops () = []);
   reset_editor ();
+  stage_page h [ Test_check.block "b1" "existing" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"existing" ~caret:0 ~base:"existing";
+  ops := [];
+  Editor_keys.apply_input "b1" (EI.Insert ">");
+  let* () = settle h 40 in
+  check "a leading marker converts existing text without consuming it"
+    (quote_ops () <> [] && (editing_now ()).S.buffer = "existing");
+  reset_editor ();
   Js.Promise.resolve ()
 
 let test_code_conversion_focus (h : host) =

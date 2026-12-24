@@ -486,8 +486,9 @@ let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
       Ui_parts.pressable ~on_press:(fun _ ->
         on_input (Edit_input.Pointer
           { offset = start_off_of initial.idx + 1; extend = false; upstream = false }))
-        (row ~style_class:("ed-r ed-pill" ^ cls_suffix initial)
-           [Logseq_katex.el ~block:false ~display:false ~tex:initial.display ()])
+        (Ui_components.with_props (frag_binds initial.cls)
+           (row ~style_class:("ed-r ed-pill" ^ cls_suffix initial)
+              [Logseq_katex.el ~block:false ~display:false ~tex:initial.display ()]))
   | Frag_pill when List.mem "ed-block-ref" (String.split_on_char ' ' (Signal.sample frag_s).cls) ->
       let f = Signal.sample frag_s in
       Ui_components.with_props
