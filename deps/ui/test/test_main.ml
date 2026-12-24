@@ -1985,6 +1985,29 @@ let test_outliner_ops3 () =
      && Editor_actions.decode_block_clipboard ~repo:"graph" ("[[" ^ parent ^ "]]") = None);
   check "Logseq clipboard preserves cut intent, preorder, parent refs and properties"
     (cut && maps = [parent_block; block child "Child" [Wire.kw "block/parent", parent_ref]]);
+  (* frontend.handler.common-test: copied block payloads keep the
+     original raw title even when the fetched entity also carries a
+     display-resolved title. *)
+  let raw_title_block =
+    block parent "rendered title"
+      [ Wire.kw "block/raw-title", Wire.String "raw title" ]
+  in
+  let copied_title data =
+    match Editor_actions.decode_block_clipboard ~repo:"graph" data with
+    | Some (Editor_actions.Clipboard_blocks (_, [ copied ])) ->
+        Wire.map_get_string copied "block/title"
+    | _ -> None
+  in
+  xfail "structured clipboard uses raw titles instead of display titles"
+    (copied_title
+       (Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false
+          [ raw_title_block ])
+     = Some "raw title");
+  check "structured clipboard keeps titles without raw titles"
+    (copied_title
+       (Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false
+          [ block parent "plain title" [] ])
+     = Some "plain title");
   check "paste_blocks op"
     (match
        op_name_args (Outliner_ops.paste_blocks maps "tgt"
