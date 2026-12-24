@@ -7635,9 +7635,11 @@ let () =
   let verify message condition = if not condition then errors := message :: !errors in
   List.iter (fun kind ->
     let store=Lui_store.create () in
+    let long_caption=String.make 4101 'l' in
     Lui_store.apply_batch store {generation=1;ops=[CreateNode (1,kind);
       SetProp (1,TextValue,StringValue "x");
-      CreateNode (2,Text);SetProp (2,TextValue,StringValue "Unchanged caption")
+      CreateNode (2,Text);SetProp (2,TextValue,StringValue "Unchanged caption");
+      CreateNode (3,Text);SetProp (3,TextValue,StringValue long_caption)
     ]};
     if kind=Text then
       Lui_store.apply_op store (SetProp (1,StyleClass,StringValue "ed-r ed-raw"));
@@ -7675,6 +7677,17 @@ let () =
      verify "Caret-prefix measurement evicted the current wrapped layout" (current==repeated));
     let repeated_caption,_,_=Text_engine.text_layout engine 2 rect "Unchanged caption" in
     verify "Editing invalidated an unrelated caption layout" (caption==repeated_caption);
+    let long_disposed=Weak.create 1 in
+    (let current,_,_=Text_engine.text_layout engine 3 rect long_caption in
+     Weak.set long_disposed 0 (Some current);
+     ignore (Text_engine.measure_text ~width:0. engine 3 long_caption);
+     ignore (Text_engine.text_layout engine 3 {rect with w=320.} long_caption);
+     let repeated,_,_=Text_engine.text_layout engine 3 rect long_caption in
+     verify "Long static text was not cached while its node was mounted" (current==repeated));
+    Lui_store.apply_op store (DropNode 3);
+    ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
+    Gc.full_major ();
+    verify "A disposed long static caption retained its layout" (Weak.get long_disposed 0=None);
     Lui_store.apply_op store (DropNode 1);
     ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
     Gc.full_major ();
