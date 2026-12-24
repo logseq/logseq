@@ -86,6 +86,7 @@ type view = {
   move_mode : bool;
   editing_at_open : string option;
   restore_edit_at_open : Svs.editor_target option;
+  restore_selection_at_open : Svs.selection_target option;
   groups : group list;
   expanded : group_id list;
   locked : bool;

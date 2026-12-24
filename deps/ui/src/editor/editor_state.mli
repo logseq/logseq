@@ -58,6 +58,18 @@ type drag_preview = {
   target : (drag_owner * Block_drag.zone) option;
 }
 val drag_owner : scope:string -> string -> drag_owner
+type selection_snapshot = {
+  snapshot_selected : String_set.t;
+  snapshot_hosts : (string * (string * string)) list;
+  snapshot_scope : string;
+  snapshot_footer : string option;
+  snapshot_anchor : string option;
+  snapshot_action_bar : bool;
+}
+type draft_selection_return = {
+  draft_snapshot : selection_snapshot;
+  draft_context : string * Model.route;
+}
 type editing = {
   uuid : string;
   buffer : string;
@@ -67,6 +79,7 @@ type editing = {
   submit_on_enter : bool;
   reopen : (int -> unit) option;
   owner : editing_owner;
+  selection_return : draft_selection_return option;
   epoch : int ref;
 }
 val mk_editing :
@@ -74,6 +87,7 @@ val mk_editing :
   ?submit_on_enter:bool ->
   ?reopen:(int -> unit) ->
   ?owner:editing_owner ->
+  ?selection_return:draft_selection_return option ->
   uuid:string ->
   buffer:string -> scope:string -> base:string -> unit -> editing
 val is_draft : editing -> bool
@@ -93,14 +107,6 @@ type t = {
   expanded_ui : String_set.t;
   inv_tick : int;
   drag : drag_preview option;
-}
-type selection_snapshot = {
-  snapshot_selected : String_set.t;
-  snapshot_hosts : (string * (string * string)) list;
-  snapshot_scope : string;
-  snapshot_footer : string option;
-  snapshot_anchor : string option;
-  snapshot_action_bar : bool;
 }
 val initial : t
 val st : t Signal.state option ref

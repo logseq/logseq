@@ -432,6 +432,122 @@ let arm_focus ?(schedule = true) request =
 
 let request_focus uuid caret = arm_focus (make_focus_request uuid caret)
 
+let restore_selection_snapshot (snapshot : S.selection_snapshot) =
+  S.set (fun st ->
+      { st with
+        S.selected = snapshot.S.snapshot_selected
+      ; selected_hosts = snapshot.S.snapshot_hosts
+      ; selection_scope = snapshot.S.snapshot_scope
+      ; selected_footer = snapshot.S.snapshot_footer
+      ; anchor = snapshot.S.snapshot_anchor
+      ; action_bar = snapshot.S.snapshot_action_bar
+      })
+
+let projected_rows ~scope =
+  let scope = S.selection_owner_scope scope in
+  let main_scope = match Runtime.route () with Model.Block_zoom uuid -> "zoom-" ^ uuid | _ -> "main" in
+  if scope <> main_scope then None else
+  let model = Runtime.model () in
+  let rows = match Outline_viewport_state.current_rows model with
+    | Some rows -> rows
+    | None ->
+        let pages = match model.Model.route_page with Some page -> [page] | None -> model.journals in
+        let sections = List.mapi (fun index page ->
+          {Outliner_projection.section_key = string_of_int index; repository = model.repo;
+            scope; page; is_last = false}) pages in
+        let projection = Outliner_projection.create ~children_of:S.children_of
+            ~expanded:(fun ~scope block -> not (S.effective_collapsed ~scope block)) sections in
+        Outliner_projection.rows projection in
+  Some rows
+
+let empty_journal ~scope owner =
+  Option.exists (List.exists (fun page ->
+    page.Model.page_uuid = Some owner && page.page_blocks = []
+    && not page.page_outline_pending)) (S.journals_in_scope scope)
+
+let visible_selection_snapshot (snapshot : S.selection_snapshot) =
+  let scope = snapshot.snapshot_scope in
+  let module Set = S.String_set in
+  (* The range anchor can be a visible row toggled out of the selection.
+     If it disappeared, start at the first surviving row in outline order. *)
+  let keep (acc : S.selection_snapshot) = function
+    | None -> acc
+    | Some uuid as row ->
+        let selected = Set.mem uuid snapshot.snapshot_selected in
+        if not selected && row <> snapshot.snapshot_anchor then acc
+        else
+          let anchor =
+            if row = snapshot.snapshot_anchor
+               || (acc.snapshot_anchor = None && snapshot.snapshot_anchor <> None)
+            then row else acc.snapshot_anchor
+          in
+          {acc with snapshot_anchor = anchor;
+            snapshot_selected = if selected then Set.add uuid acc.snapshot_selected
+                                else acc.snapshot_selected}
+  in
+  let empty = {snapshot with snapshot_selected = Set.empty;
+    snapshot_anchor = None; snapshot_footer = None} in
+  let current =
+    match projected_rows ~scope with
+    | Some rows ->
+        List.fold_left (fun acc -> function
+          | Outliner_projection.Block row -> keep acc row.block.block_uuid
+          | Header section -> keep acc section.page.page_uuid
+          | Footer section when section.page.page_uuid = snapshot.snapshot_footer ->
+              {acc with S.snapshot_footer = snapshot.snapshot_footer}
+          | Footer _ -> acc) empty rows
+    | None when Option.is_some (S.outliner_blocks_in_scope scope) ->
+        List.fold_left (fun acc block -> keep acc block.Model.block_uuid)
+          {empty with snapshot_footer = snapshot.snapshot_footer} (S.flat_visible ~scope ())
+    | None -> empty
+  in
+  let current =
+    {current with snapshot_hosts =
+       List.filter (fun (uuid, _) -> Set.mem uuid current.snapshot_selected)
+         current.snapshot_hosts}
+  in
+  (* A footer that survives after every originally selected row disappeared
+     is a degraded mixed selection, not a standalone footer choice. *)
+  if not (Set.is_empty current.snapshot_selected)
+     || (Set.is_empty snapshot.snapshot_selected
+         && Option.exists (empty_journal ~scope) current.snapshot_footer)
+  then Some current
+  else None
+
+(* Explicit drafts are inline editing sessions rather than dialog layers,
+   but they use the same logical selection snapshot. Restoration waits one
+   turn so a dismissal can first finish closing its composer or installing
+   the replacement editor used by the empty-comment Enter flow. *)
+let schedule_draft_selection_restore (editing : S.editing) =
+  match editing.S.owner, editing.S.selection_return with
+  | S.Explicit_draft _, Some return ->
+      let structure_at_dismiss = !S.structure_owner in
+      Ui_services.timers_later ~ms:0 (fun () ->
+          let repo, route = return.S.draft_context in
+          let context_current =
+            Runtime.repo () = repo && Runtime.route () = route
+          in
+          (* The submit operation may still own the structure gate when it
+             dismisses its draft; only a newer operation or queued input is
+             a replacement editing context. *)
+          let replacement_structure =
+            match structure_at_dismiss, !S.structure_owner with
+            | None, Some _ -> true
+            | Some before, Some now ->
+                not (before.S.structure_token == now.S.structure_token)
+            | _ -> false
+          in
+          let superseded =
+            Option.is_some (S.editing ())
+            || S.selection_active ()
+            || replacement_structure
+            || not (Queue.is_empty S.pending_edit_actions)
+          in
+          if context_current && not superseded then
+            Option.iter restore_selection_snapshot
+              (visible_selection_snapshot return.S.draft_snapshot))
+  | _ -> ()
+
 let dismiss_draft ?(notify = true) (editing : S.editing) =
   match editing.S.owner, S.editing () with
   | S.Explicit_draft owner, Some live when live.S.epoch == editing.S.epoch ->
@@ -442,7 +558,8 @@ let dismiss_draft ?(notify = true) (editing : S.editing) =
       S.history_input_before := None;
       S.set (fun st -> {st with S.editing = None});
       S.notify_edit_exit ~scope:editing.scope editing.S.uuid;
-      if notify then owner#dismiss
+      if notify then owner#dismiss;
+      schedule_draft_selection_restore editing
   | _ -> ()
 
 let submit_draft uuid =
@@ -874,17 +991,6 @@ let restore_editing_session (e : S.editing) =
       focus_or_enter_edit ~submit_on_enter:e.S.submit_on_enter ~scope:e.S.scope
         e.S.uuid caret
 
-let restore_selection_snapshot (snapshot : S.selection_snapshot) =
-  S.set (fun st ->
-      { st with
-        S.selected = snapshot.S.snapshot_selected
-      ; selected_hosts = snapshot.S.snapshot_hosts
-      ; selection_scope = snapshot.S.snapshot_scope
-      ; selected_footer = snapshot.S.snapshot_footer
-      ; anchor = snapshot.S.snapshot_anchor
-      ; action_bar = snapshot.S.snapshot_action_bar
-      })
-
 let () = Dialogs_state.set_editing_restore_hook restore_editing_session
 let () = Dialogs_state.set_selection_restore_hook restore_selection_snapshot
 
@@ -1188,16 +1294,22 @@ let after_pending_input ?(dismiss_drafts = true) commit =
 let enter_draft ~uuid ~scope ~buffer ~(owner : S.draft_owner) =
   if not (Ui_services.env_publishing ()) && owner#current then begin
     let context = Runtime.repo (), Runtime.route () in
+    let selection_return =
+      match S.selection_snapshot () with
+      | None -> None
+      | Some snapshot ->
+          Some { S.draft_snapshot = snapshot; draft_context = context }
+    in
     let install () =
       if context = (Runtime.repo (), Runtime.route ()) && owner#current then begin
         !(S.close_property_editor) ();
         S.history_input_before := None;
         let caret = String.length buffer in
         let editing = S.mk_editing ~caret ~owner:(S.Explicit_draft owner)
-            ~uuid ~scope ~buffer ~base:buffer () in
+            ~selection_return ~uuid ~scope ~buffer ~base:buffer () in
         S.set (fun st -> {st with S.editing = Some editing;
           selection_scope = scope; selected = S.String_set.empty;
-          anchor = None; action_bar = false});
+          selected_footer = None; anchor = None; action_bar = false});
         arm_focus (make_focus_request ~owner:(scope, editing.S.epoch) uuid caret)
       end;
       Js.Promise.resolve ()
@@ -1326,23 +1438,6 @@ let within_focused_root ~outdent uuid =
              | Some (Some parent, _) -> parent.Model.block_uuid <> Some root
              | _ -> true)
   | _ -> true
-
-let projected_rows ~scope =
-  let scope = S.selection_owner_scope scope in
-  let main_scope = match Runtime.route () with Model.Block_zoom uuid -> "zoom-" ^ uuid | _ -> "main" in
-  if scope <> main_scope then None else
-  let model = Runtime.model () in
-  let rows = match Outline_viewport_state.current_rows model with
-    | Some rows -> rows
-    | None ->
-        let pages = match model.Model.route_page with Some page -> [page] | None -> model.journals in
-        let sections = List.mapi (fun index page ->
-          {Outliner_projection.section_key = string_of_int index; repository = model.repo;
-            scope; page; is_last = false}) pages in
-        let projection = Outliner_projection.create ~children_of:S.children_of
-            ~expanded:(fun ~scope block -> not (S.effective_collapsed ~scope block)) sections in
-        Outliner_projection.rows projection in
-  Some rows
 
 let outline_rows ~scope =
   Option.map (List.filter_map (function Outliner_projection.Block row -> Some row | _ -> None))
@@ -2593,11 +2688,6 @@ let visible_neighbor ~scope ~selection ~vertical uuid up =
       let scope = if selection then S.selection_owner_scope scope else scope in
       Option.map (fun block -> `Block (block, scope))
         ((if up then S.prev_visible ~scope else S.next_visible ~scope) uuid)
-
-let empty_journal ~scope owner =
-  Option.exists (List.exists (fun page ->
-    page.Model.page_uuid = Some owner && page.page_blocks = []
-    && not page.page_outline_pending)) (S.journals_in_scope scope)
 
 let select_footer ~scope owner =
   if empty_journal ~scope owner then begin
@@ -4970,7 +5060,11 @@ let selection_after_quick_add ~journal ~blocks (snapshot : S.selection_snapshot)
       let snapshot_anchor = match snapshot.snapshot_anchor with
         | Some uuid when not (S.String_set.mem uuid selected) -> S.String_set.choose_opt selected
         | anchor -> anchor in
-      Some {snapshot with snapshot_selected = selected; snapshot_anchor}
+      let snapshot_hosts =
+        List.filter (fun (uuid, _) -> S.String_set.mem uuid selected)
+          snapshot.snapshot_hosts
+      in
+      Some {snapshot with snapshot_selected = selected; snapshot_hosts; snapshot_anchor}
 
 (* move every "Quick add" child to the end of today's journal *)
 let move_qa_blocks_to_today repo blocks uuids =

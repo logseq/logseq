@@ -1899,6 +1899,272 @@ let test_comments_area_arrow_navigation (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let embed_projection host_uuid target_uuid target_title =
+  let embedded_target = Test_check.block target_uuid target_title in
+  let embed = {(Test_check.block host_uuid "") with
+    Model.block_link = Some 1; block_embed_children = [embedded_target]} in
+  let displayed = S.rendered_block ~scope:"main" embed in
+  let embedded_scope = Outliner_projection.embedded_scope ~scope:"main" embed in
+  embed, displayed, embedded_scope
+
+let test_draft_selection_restoration (h : host) =
+  let* () = settle h 40 in
+  stage_page h
+    [ Test_check.block "b1" "first"; Test_check.block "b2" "second"
+    ; Test_check.block ~children:[ Test_check.block "child" "child" ] "parent" "parent"
+    ; Test_check.block ~children:[ Test_check.block "child2" "child2" ] "parent2" "parent2"
+    ; Test_check.block "z" "first"; Test_check.block "a" "second"
+    ; Test_check.block "m" "third"; Test_check.block "last" "last" ];
+  install_worker ~repo:h.repo h;
+  let make_owner () = object
+    method asset_target = "comments-area"
+    method changed _ = ()
+    method current = true
+    method dismiss = ()
+    method submit _ = ()
+  end in
+  let select ?(scope = "main") uuids =
+    S.set (fun st ->
+      { st with
+        S.editing = None
+      ; selected = S.String_set.of_list uuids
+      ; selection_scope = scope
+      ; selected_footer = None
+      ; anchor = List.nth_opt uuids 0
+      ; action_bar = true
+      })
+  in
+  let rec wait_for_draft uuid n : unit Js.Promise.t =
+    match S.editing () with
+    | Some editing when editing.S.uuid = uuid -> Js.Promise.resolve ()
+    | _ when n <= 0 ->
+        check (Printf.sprintf "comment draft %s activated" uuid) false;
+        Js.Promise.resolve ()
+    | _ ->
+        let* () = h.wait_ms 1 in
+        wait_for_draft uuid (n - 1)
+  in
+  let activate ?(scope = "main") uuid =
+    let owner = make_owner () in
+    A.enter_draft ~uuid ~scope ~buffer:"draft" ~owner;
+    wait_for_draft uuid 50
+  in
+  let dismiss_active () =
+    match S.editing () with
+    | Some editing -> A.dismiss_draft editing
+    | None -> check "draft activation produced an editing session" false
+  in
+  let selected_is uuids =
+    S.String_set.equal (S.selected ()) (S.String_set.of_list uuids)
+  in
+
+  select [ "b1"; "b2" ];
+  let* () = activate "comment-restore-basic" in
+  check "comment draft activation temporarily replaces block selection"
+    (not (S.selection_active ()));
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "dismissing a comment draft restores the prior block selection"
+    (S.editing () = None && selected_is [ "b1"; "b2" ]
+     && (S.selection_state ()).S.anchor = Some "b1"
+     && (S.selection_state ()).S.action_bar);
+
+  select [ "b1" ];
+  let* () = activate "comment-restore-superseded-selection" in
+  S.set (fun st ->
+    { st with
+      S.selected = S.String_set.singleton "b2"
+    ; anchor = Some "b2"
+    ; action_bar = true
+    });
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a replacement block selection supersedes comment draft restoration"
+    (selected_is [ "b2" ] && (S.selection_state ()).S.anchor = Some "b2");
+
+  select [ "b1" ];
+  let* () = activate "comment-restore-superseded-editing" in
+  dismiss_active ();
+  S.set (fun st ->
+    { st with
+      S.editing =
+        Some (S.mk_editing ~uuid:"b2" ~buffer:"second" ~scope:"main" ~base:"second" ())
+    });
+  let* () = h.wait_ms 25 in
+  check "a replacement editing session supersedes comment draft restoration"
+    ((match S.editing () with Some editing -> editing.S.uuid = "b2" | None -> false)
+     && not (S.selection_active ()));
+
+  reset_editor ();
+  select [ "b1" ];
+  let* () = activate "comment-restore-superseded-structure" in
+  dismiss_active ();
+  hold_structure_input ();
+  let* () = h.wait_ms 25 in
+  check "a pending replacement structure supersedes comment draft restoration"
+    (not (S.selection_active ()));
+  release_structure_input ();
+
+  select [ "child" ];
+  let* () = activate "comment-restore-collapsed-child" in
+  A.exit_edit ~select:false;
+  check "collapse control input dismissed the comment draft" (S.editing () = None);
+  A.toggle_collapse ~scope:"main" "parent";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "a child hidden by collapsing its parent is not reselected"
+    (not (S.selection_active ()));
+  S.set_collapsed ~scope:"main" "parent" false;
+
+  select [ "child2"; "z"; "a"; "m" ];
+  let* () = activate "comment-restore-partially-hidden-selection" in
+  A.exit_edit ~select:false;
+  check "partial collapse control input dismissed the comment draft" (S.editing () = None);
+  A.toggle_collapse ~scope:"main" "parent2";
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "restoring a collapsed selection keeps only visible blocks and repairs the anchor"
+    (A.selected_uuids () = ["z"; "a"; "m"] && S.anchor () = Some "z");
+  A.extend_selection false;
+  check "extending the restored range keeps its visible blocks in document order"
+    (A.selected_uuids () = ["z"; "a"; "m"; "last"]);
+  S.set_collapsed ~scope:"main" "parent2" false;
+
+  select ["a"];
+  S.set (fun st -> {st with S.anchor = Some "z"});
+  let* () = activate "comment-toggled-anchor" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a toggled-off visible row remains the range anchor"
+    (selected_is ["a"] && S.anchor () = Some "z");
+
+  select ["last"];
+  A.extend_selection false;
+  check "the last block extends to the footer" ((S.selection_state ()).selected_footer = Some "p");
+  let* () = activate "comment-footer" in
+  check "draft activation suspends the footer too" (not (S.selection_active ()));
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "dismissal restores the whole block and footer range"
+    (selected_is ["last"] && (S.selection_state ()).selected_footer = Some "p"
+     && S.anchor () = Some "last");
+
+  select ["p"];
+  let* () = activate "comment-title-only" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "dismissing a page comment restores the selected title"
+    (selected_is ["p"] && S.anchor () = Some "p");
+
+  select ["p"; "b1"];
+  let* () = activate "comment-page-title" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a page title can anchor the restored selection"
+    (selected_is ["p"; "b1"] && S.anchor () = Some "p");
+
+  select ["z"; "last"];
+  let* () = activate "comment-removed-row" in
+  stage_page h [Test_check.block "last" "last"];
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a removed row cannot receive the restored selection"
+    (selected_is ["last"] && S.anchor () = Some "last");
+
+  let nested = Test_check.block "last-child" "last child" in
+  stage_page h [Test_check.block ~children:[nested] "last-parent" "parent"];
+  select ["last-child"];
+  A.extend_selection false;
+  check "the final child extends to the page footer"
+    ((S.selection_state ()).selected_footer = Some "p");
+  let* () = activate "comment-hidden-footer-range" in
+  A.exit_edit ~select:false;
+  A.toggle_collapse ~scope:"main" "last-parent";
+  let* () = h.wait_ms 25 in
+  check "hiding the last selected child does not leave a standalone page footer"
+    (not (S.selection_active ()));
+  S.set_collapsed ~scope:"main" "last-parent" false;
+
+  let saved = h.snapshot () in
+  let journal = {(Test_check.page []) with Model.page_uuid = Some "empty-day";
+    page_journal_day = Some 20261005} in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded [journal]);
+  A.select_footer ~scope:"main" "empty-day";
+  check "the empty journal accepts a standalone footer"
+    ((S.selection_state ()).selected_footer = Some "empty-day");
+  let* () = activate "comment-empty-journal" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a standalone empty journal footer remains selectable after dismissal"
+    ((S.selection_state ()).selected_footer = Some "empty-day" && selected_is []);
+  h.restore saved;
+
+  let page_saved = h.snapshot () in
+  let removal_day blocks =
+    {(Test_check.page blocks) with Model.page_uuid = Some "removal-day";
+      page_journal_day = Some 20261006}
+  in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded
+    [removal_day [Test_check.block "removed-tail" "removed tail"]]);
+  select ["removed-tail"];
+  A.extend_selection false;
+  check "the final journal block extends to the page footer"
+    ((S.selection_state ()).selected_footer = Some "removal-day");
+  let* () = activate "comment-removed-footer-range" in
+  Runtime.send (Action.Journals_loaded [removal_day []]);
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "removing the last selected row does not restore a standalone journal footer"
+    (not (S.selection_active ()));
+  h.restore page_saved;
+
+  let embed, displayed, embed_scope = embed_projection "link" "target" "embedded" in
+  stage_page h [embed; Test_check.block "host-row" "host"];
+  let unregister_embed = S.register_block_source ~scope:embed_scope ~kind:S.Outliner
+      (fun () -> [displayed]) in
+  select ~scope:embed_scope ["target"; "host-row"];
+  let* () = activate ~scope:embed_scope "comment-embed-range" in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a selection starting inside an embed retains the host row and original scope"
+    (selected_is ["target"; "host-row"] && S.anchor () = Some "target"
+     && S.selection_scope () = embed_scope);
+  unregister_embed ();
+
+  let scope = "sidebar-restore" in
+  let child = Test_check.block "child" "sidebar" in
+  let unregister = S.register_block_source ~scope ~kind:S.Outliner (fun () -> [child]) in
+  let open_sidebar_draft () =
+    select ~scope ["child"];
+    activate ~scope "sidebar-comment"
+  in
+  let* () = open_sidebar_draft () in
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "a live sidebar can receive its own selection"
+    (S.selection_scope () = scope && selected_is ["child"]);
+  let* () = open_sidebar_draft () in
+  dismiss_active ();
+  unregister ();
+  A.clear_selection ~scope:"main" ();
+  let* () = h.wait_ms 25 in
+  check "closing the sidebar retires the draft selection"
+    (S.selection_scope () = "main" && not (S.selection_active ()));
+
+  select [ "b1" ];
+  let* () = activate "comment-restore-navigated" in
+  Runtime.send (Action.Navigate_to Model.All_graphs);
+  dismiss_active ();
+  let* () = h.wait_ms 25 in
+  check "navigating away supersedes comment draft selection restoration"
+    (not (S.selection_active ()));
+  stage_page h [ Test_check.block "b1" "first"; Test_check.block "b2" "second" ];
+  reset_editor ();
+  A.clear_selection ();
+  Js.Promise.resolve ()
+
 let test_backspace_crosses_journal_boundary (h : host) =
   let* () = settle h 40 in
   let saved = h.snapshot () and previous_worker = !Runtime.worker in
@@ -4620,14 +4886,6 @@ let finish_native_drop ?(alt = false) h move =
   let* () = h.wait_ms 25 in
   settle h 40
 
-let embed_projection host_uuid target_uuid target_title =
-  let embedded_target = Test_check.block target_uuid target_title in
-  let embed = {(Test_check.block host_uuid "") with
-    Model.block_link = Some 1; block_embed_children = [embedded_target]} in
-  let displayed = S.rendered_block ~scope:"main" embed in
-  let embedded_scope = Outliner_projection.embedded_scope ~scope:"main" embed in
-  embed, displayed, embedded_scope
-
 let test_native_drag_inside_embed (h : host) =
   let* () = settle h 40 in
   let inner, _, _ = embed_projection "inner-host" "inner-target" "inner" in
@@ -5710,6 +5968,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_backspace_merge_prev h in
   let* () = test_master_boundary_parity h in
   let* () = test_comments_area_arrow_navigation h in
+  let* () = test_draft_selection_restoration h in
   let* () = test_backspace_crosses_journal_boundary h in
   let* () = test_cross_journal_move_keeps_descendants h in
   let* () = test_indent_outdent h in

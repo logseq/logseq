@@ -24,6 +24,65 @@ let () =
 
 let () = Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files
 
+(* Regression harness for layout scroll restoration: the scroller clamps like
+   a short DOM page, while timers are pumped manually so the stale retry runs
+   at the exact navigation boundary. *)
+let test_layout_scroll_restore_retry () =
+  let module L = Layout_model in
+  let initial = L.of_page (L.Page "short") in
+  let layout = L.set_scroll initial (L.active initial).focus 720. in
+  let scheduler = Signal.scheduler () in
+  let st =
+    { Layout_state.layout = Signal.state scheduler layout
+    ; gen = Signal.state scheduler 0
+    ; repo = None
+    ; last_synced_route = None
+    ; restore_pending = false
+    ; persisted_layout = layout
+    }
+  in
+  let scroller = Stub_dom.make_element "div" in
+  let scroll = ref 0. and scroll_max = ref 0. in
+  let descriptor = Js.Json.object_ (Js.Dict.empty ()) in
+  Stub_dom.set_field descriptor "configurable" true;
+  Stub_dom.set_field descriptor "get" (fun () -> !scroll);
+  Stub_dom.set_field descriptor "set"
+    (fun v -> scroll := Float.max 0. (Float.min v !scroll_max));
+  Stub_dom.define_prop scroller "scrollTop" descriptor;
+  let document = Stub_dom.document () and window = Stub_dom.window () in
+  let previous_by_id : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
+  let previous_timeout : (unit -> unit) -> int -> int = Stub_dom.get_field window "setTimeout" in
+  let pending = Queue.create () in
+  Stub_dom.set_field document "getElementById"
+    (fun id -> if id = "main-content-container" then scroller else previous_by_id id);
+  Stub_dom.set_field window "setTimeout"
+    (fun f _ms ->
+      Queue.add f pending;
+      Queue.length pending);
+  let previous_hash = Ui_services.nav_hash () in
+  let restore () =
+    Ui_services.nav_replace_hash previous_hash;
+    Stub_dom.set_field document "getElementById" previous_by_id;
+    Stub_dom.set_field window "setTimeout" previous_timeout
+  in
+  let run_timer () = (Queue.take pending) () in
+  Fun.protect
+    ~finally:restore
+    (fun () ->
+      Ui_services.nav_replace_hash "#/page/short";
+      Layout_state.route_committed st (Model.Page "short");
+      run_timer ();
+      check "the short page clamps the first restored offset"
+        ((Stub_dom.get_field scroller "scrollTop" : float) = 0.);
+      scroll_max := 1000.;
+      Ui_services.nav_replace_hash "#/page/long?anchor=ls-block-b";
+      Layout_state.sync_pane_from_route st (Model.Page "long");
+      run_timer ();
+      check "a stale scroll retry cannot cross into another visit"
+        ((Stub_dom.get_field scroller "scrollTop" : float) = 0.))
+
+let () = test_layout_scroll_restore_retry ()
+
 (* Consume the native benchmark's Transit rows through the palette's actual
    visibility and grouping logic. Only selectable node UUIDs are scored. *)
 let () =
