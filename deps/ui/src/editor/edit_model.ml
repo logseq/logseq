@@ -358,7 +358,7 @@ type t =
   ; caret : int               (* focus end; unit offset, codepoint-aligned *)
   ; caret_upstream : bool     (* use the preceding row at a shared wrap offset *)
   ; anchor : int option       (* selection anchor; None = collapsed *)
-  ; pending_closer : [ `None | `Ref of int | `Leading_dollar ]
+  ; pending_closer : [ `None | `Ref of int | `Leading_dollar | `Quote_space ]
   ; pointer_anchor_upstream : bool option  (* row affinity at the start of a drag *)
   ; composition : (int * int) option
       (* IME marked range. Contract: composing text is NOT in [source];

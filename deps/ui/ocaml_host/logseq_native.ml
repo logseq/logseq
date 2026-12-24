@@ -19,6 +19,7 @@ module Lui_shell = Host_platform.Shell
 (* ocaml_host_stubs.c: NSApplication activation for a bare-binary
    launch — see its comment. *)
 external native_activate : unit -> unit = "logseq_native_activate"
+external native_malloc_trim : unit -> bool = "logseq_native_malloc_trim"
 
 (* ocaml_host_stubs.c: fullSizeContentView + transparent titlebar so
    cp__header renders where the title bar sits. *)
@@ -1603,6 +1604,8 @@ let () =
     Native_embed.initialize ?prefers_dark ~window Host_platform.platform_code 0
       {|{"paintsCaret":true}|}
   in
+  (* Load shared preferences before the initialization domain reads them. *)
+  let content_zoom = ref (Platform_native.content_zoom ()) in
   let initial_patches =
     if accessory then Host_requests.start_accessory initialize
     else
@@ -1794,6 +1797,8 @@ let () =
   in
   let backing, scale = window_scales () in
   if scale <= 0. then failwith ("Initial window display scale: " ^ Sdl.get_error ());
+  let display_scale_cell = ref scale in
+  let scale = !display_scale_cell *. !content_zoom in
   let initial_layout_width, initial_layout_height =
     layout_size ~backing ~scale !window_size in
   let dw, dh = !window_pixels in
@@ -1810,8 +1815,6 @@ let () =
   in
   let scale_cell = ref scale in
   let backing_scale = ref backing in
-  let display_scale_cell = ref scale in
-  let content_zoom = ref 1. in
   let metrics = Renderer_metrics.create ~now:(perf_s ()) in
   (* CPU presentation stays in C so SDL can read the raster rows directly;
      the portable ctypes texture API requires a byte-wise bigarray copy. *)
@@ -3204,6 +3207,9 @@ let () =
   in
   let set_content_zoom zoom =
     let zoom = Float.max 0.5 (Float.min 3. zoom) in
+    (try Platform_native.save_content_zoom zoom with
+     | (Sys_error _ | Unix.Unix_error _) as exn ->
+         warn "Cannot save desktop zoom: %s" (Printexc.to_string exn));
     if zoom <> !content_zoom then begin
       content_zoom := zoom;
       sync_display_scale ~preserve_scroll:true ();
@@ -8091,6 +8097,7 @@ let () =
       ; "pending_batches", Obj.repr Native_embed.pending_batches
       ; "caption_layouts", Obj.repr text_engine.Text_engine.layouts
       ; "editing_layouts", Obj.repr text_engine.editing_layouts
+      ; "static_layouts", Obj.repr text_engine.static_layouts
       ; "glyph_slots", Obj.repr text_engine.slots
       ; "metric_layouts", Obj.repr metrics_text_engine.layouts
       ; "icon_sources", Obj.repr Host_icons.svgs
@@ -8145,6 +8152,7 @@ let () =
           ; "subtree_snapshots",`Int (Hashtbl.length Native_embed.subtree_cache)
           ; "caption_layouts",`Int (Host_platform.Text.Cache.length text_engine.layouts)
           ; "editing_nodes",`Int (Hashtbl.length text_engine.editing_layouts)
+          ; "static_nodes",`Int (Hashtbl.length text_engine.static_layouts)
           ; "page_signals",`Int (Hashtbl.length Subs_state.page_items)
           ; "journal_signals",`Int (Hashtbl.length Subs_state.journal_items)
           ; "property_areas",`Int (Hashtbl.length Properties_state.areas)
@@ -8737,15 +8745,18 @@ let () =
                   ready) then begin
               if not editing then begin
                 Host_platform.Text.Cache.clear text_engine.layouts;
+                Hashtbl.reset text_engine.static_layouts;
                 Hashtbl.reset text_engine.flow_bodies;
                 Hashtbl.reset measure_memo;
                 Lui_layout.discard_mirror (Option.get !layout_engine);
                 Lui_host.invalidate_paint host;
                 idle_paint_trimmed := true
               end;
-              (* Reclaim major heap capacity after staging or sustained activity. *)
+              (* Reclaim OCaml heap and native allocator capacity after staging or
+                 sustained activity. *)
               Daemon_client.boot_mark "compact idle heap";
               Gc.compact ();
+              ignore (native_malloc_trim ());
               last_compacted_heap_words := (Gc.quick_stat ()).heap_words;
               Daemon_client.boot_mark "idle heap compacted"
             end

@@ -134,7 +134,7 @@ let payload_title item payload =
   | L.Terminal _ -> "terminal"
   | L.Browser url -> url
   | L.Search q -> if q = "" then t "nav/search" else display_title lookup_title q
-  | L.Page name | L.Anchored_page (name, _) | L.Block name ->
+  | L.Page name | L.Anchored_page (name, _) | L.Block name | L.Pdf name ->
       let raw =
         (* A rename invalidates the shared metadata cache and a miss
            re-pulls + bumps the generation, so the cache is the one title

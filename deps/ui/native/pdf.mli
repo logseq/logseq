@@ -55,6 +55,7 @@ val asset_signal : Lui_ui.ui_context -> Model.pdf_asset option Signal.signal
 val popout_mode : unit -> bool
 val inline_workspace_width : float -> float
 val await_writes : unit -> unit Js.Promise.t
+val tab_view : string -> Lui_elements.t
 val container_el :
   key:string -> id:string -> toolbar_left:int Signal.signal -> Lui_elements.t
 val install : unit -> unit

@@ -67,6 +67,7 @@ type t = {
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
   editing_layouts : (int, int * Lui_text.Cache.t) Hashtbl.t;
+  static_layouts : (int, Lui_text.Cache.t) Hashtbl.t;
   mutable layout_revision : int;
   flow_bodies : (int, int * int * flow_body option) Hashtbl.t;
   flow_placements : (int, Lui_paint.text_placement) Hashtbl.t;

@@ -11,7 +11,7 @@
 (rule
  (target network_link_flags.sexp)
  (enabled_if (= %{os_type} Win32))
- (action (write-file %{target} "(-lole32 -luuid)")))
+ (action (write-file %{target} "(-lole32 -luuid -lshell32)")))
 
 (rule
  (target network_link_flags.sexp)

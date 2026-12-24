@@ -736,7 +736,7 @@ let table_cell_navigation ?activate ?edit inst ~group_key ~row_uuid ~rows ~colum
            (fun cell -> cell.Ui_services.closest ".ls-table-row"))
   | _ -> ()
 
-let file_cell inst c ~row_uuid blk =
+let file_cell ?bind_edit ?bind_toggle inst c ~row_uuid blk =
   let ext = Option.value (W.map_get_string blk "logseq.property.asset/type") ~default:"" in
   if Asset_dom.is_image ext then
     reactive ~equal:(fun a b -> column_width a c = column_width b c)
@@ -745,7 +745,17 @@ let file_cell inst c ~row_uuid blk =
   else
     let title = Option.value (W.map_get_string blk "block/title") ~default:"" in
     let label = Wr.asset_file_label ~title ~uuid:row_uuid ~ext in
-    inner_cell [text ~value:label ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis []]
+    let open_file ~new_window = Asset_dom.open_table_file ~uuid:row_uuid ~ext ~label ~new_window blk in
+    let activate () = open_file ~new_window:false in
+    Lui_elements.scoped (fun ctx ->
+      Option.iter (fun bind -> bind ctx.ui_scope activate) bind_edit;
+      Option.iter (fun bind -> bind ctx.ui_scope activate) bind_toggle;
+      inner_cell [text ~value:label ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+        ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
+        ~on_press_detail:(fun detail ->
+          if detail.button = 0 then
+            let modifier = if Ui_services.env_is_mac () then 4 else 1 in
+            open_file ~new_window:(detail.modifiers land modifier <> 0)) []])
 
 let refresh_cell inst row_uuid =
   let view_uuid = (V.get inst).V.view_uuid and repo = Runtime.repo () in
@@ -800,7 +810,7 @@ let cell_content ?bind_edit ?bind_toggle inst ~row_uuid ~blk (c : V.column) : t 
   match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
        | "block/title" -> title_cell inst ~row_uuid ~blk c
-       | "file" -> file_cell inst c ~row_uuid blk
+       | "file" -> file_cell ?bind_edit ?bind_toggle inst c ~row_uuid blk
        | "block.temp/refs-count" when inst.V.kind = V.KAllPages
            && W.get blk c.V.c_id = Some W.Nil -> backlink_count inst row_uuid
        | _ -> (
