@@ -997,20 +997,6 @@ let cm_popover (st : S.t) : t =
                              ; align = `center; offset = 0.; align_offset = 0. }
                   | None -> At (0., 0.))
                 vs)
-        ~available_height_signal:
-          (Logseq_el.own context
-             (Signal.map
-                (fun (v : S.view) ->
-                  match v.S.cm with
-                  | Some m ->
-                      (* a flipped menu grows upward from the anchor's
-                         top edge; a below menu fills down to the
-                         viewport edge *)
-                      if m.S.flip then Float.max 0. (m.S.atop -. 5.)
-                      else
-                        available_below m.S.cy
-                  | None -> 0.)
-                vs))
               ~data_attrs:[ ("data-keep-selection", "") ]
               ~on_dismiss:(fun _ -> close_cm st)
               [ box ~key:"cm-wrap" ~min_height:0
