@@ -487,8 +487,14 @@ let delete_asset uuid =
   if ext <> "" then
     ignore (A.delete_asset ~repo:(repo ()) ~name:(uuid ^ "." ^ ext));
   ignore
-    (Outliner_ops.apply_and_refresh
-       [ Outliner_ops.delete_blocks [ uuid ] ])
+    (let* () =
+       Outliner_ops.apply_and_refresh
+         [ Outliner_ops.delete_blocks [ uuid ] ]
+     in
+     (* Deleting the asset rewrites references in open blocks too. The
+        broadcast echo can remain deferred while editing, so reconcile the
+        clean editor against the spliced operation result immediately. *)
+     Outliner_ops.resync_open_editor ())
 
 let align_op uuid alignment =
   Outliner_ops.set_block_property uuid "logseq.property.asset/align"
@@ -583,6 +589,10 @@ let request_remote_download uuid ext =
   end
 
 let resolve_img uuid file ext st =
+  (* readiness means the object URL is still cached. Deleting or rewriting
+     the file invalidates that cache, so a re-resolution first drops the
+     sticky true state instead of letting a remount paint an empty URL. *)
+  if Runtime.signal_get st then Runtime.signal_set st false;
   ignore
     ((let* _ = A.object_url ~repo:(repo ()) ~name:file ~mime:(mime_of_ext ext) in
      Runtime.signal_set st true;
@@ -647,13 +657,13 @@ let measure_on_load uuid (b : Model.block) =
                    (W.Int (int_of_float (B.el_nat_height img))) ])
       | _ -> ())
 
-let asset_img uuid (b : Model.block) file : t =
-  let src =
-    (* url_cache keys are repo|name — see Asset_store.cache_key *)
-    match Hashtbl.find_opt A.url_cache (A.cache_key (repo ()) file) with
-    | Some u -> u
-    | None -> ""
-  in
+let cached_file_url file =
+  (* url_cache keys are repo|name — see Asset_store.cache_key *)
+  match Hashtbl.find_opt A.url_cache (A.cache_key (repo ()) file) with
+  | Some url when url <> "" -> Some url
+  | _ -> None
+
+let asset_img uuid (b : Model.block) url : t =
   (* title tooltip is dropped — alt covers the same text; no tooltip
      prop exists on image. #asset-img-<uuid> ids the .lui-image wrapper —
      the lightbox and measure paths reach the inner .lui-image-pixels *)
@@ -661,7 +671,7 @@ let asset_img uuid (b : Model.block) file : t =
   Ui_components.with_props [Ui_components.Prop.image_fit `fit] @@
   image ~key:("acimg-" ^ uuid)
     ~accessibility_identifier:("asset-img-" ^ uuid)
-    ~url:src ~alt:b.Model.block_title ~loading:`lazy_
+    ~url ~alt:b.Model.block_title ~loading:`lazy_
     ~referrer_policy:`no_referrer ~width:w ~height:h
     ~corner_radius:4 ~background:Render_inline.image_backdrop
     ~on_load:(fun _ -> measure_on_load uuid b)
@@ -710,7 +720,7 @@ let asset_container uuid (b : Model.block) : t =
       | Some "right" -> `end_
       | _ -> `start
     in
-    (if not (Runtime.signal_get ready) then
+    (if not (Runtime.signal_get ready) || cached_file_url file = None then
        resolve_img uuid file ext ready);
     (* the lightbox press lives on the img branch only — clicks on the
        action bar (sibling, outside the pressable) must not open it *)
@@ -719,7 +729,8 @@ let asset_container uuid (b : Model.block) : t =
            [ column ~key:("aci-" ^ uuid) ~width:w
                ~accessibility_identifier:("asset-col-" ^ uuid)
                ([ reactive (fun r ->
-                     if r then
+                     match r, cached_file_url file with
+                     | true, Some url ->
                        row ~width:w ~height:h
                          ~accessibility_identifier:("asset-row-" ^ uuid)
                        [ overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
@@ -727,13 +738,13 @@ let asset_container uuid (b : Model.block) : t =
                          ~style_class:"ls-resize-image"
                          ~on_pointer_enter:(fun _ -> hover true)
                          ~on_pointer_leave:(fun _ -> hover false)
-                         (lightbox_trigger uuid (asset_img uuid b file)
+                         (lightbox_trigger uuid (asset_img uuid b url)
                           :: if Ui_services.env_publishing () then [] else
                             let height = max 30 (h * 15 / 100) in
                             List.map (resize_handle ~scope:context.ui_scope
                               ~hovered:(Signal.value hovered) ~height uuid)
                               [`Left; `Right]) ]
-                     else box ~key:"acph" ~width:w ~height:h ~corner_radius:4
+                     | _ -> box ~key:"acph" ~width:w ~height:h ~corner_radius:4
                             ~background:Render_inline.image_backdrop [])
                    (Signal.value (ready))
                ] @ (if Ui_services.env_publishing () then [] else [ action_bar uuid b ])) ] ]))
