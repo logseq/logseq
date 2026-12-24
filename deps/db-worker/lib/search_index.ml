@@ -1116,9 +1116,9 @@ let sanitize (content : string) : string = search_index_normalize content
 (* Contiguous substring candidates for unlinked-reference existence.
    Interactive search broadens into ranked fuzzy matching and pulls complete
    result documents; existence only needs exact substring candidates. Use the
-   existing trigram FTS index when Unicode full lowering is known to agree
-   with FTS's simple case folding. Rare contextual/expanding cases keep the
-   generic search path instead of scanning the index. *)
+   existing trigram FTS index for ASCII and caseless queries. Non-ASCII cased,
+   contextual/expanding, and short queries keep the generic search path instead
+   of scanning the index. *)
 let substring_block_uuids (db : Sqlite.db) (q : string) ~(limit : int) : string list option =
   let indexed_q = Unicode.lowercase (sanitize q) in
   let units = U16.of_string indexed_q in
