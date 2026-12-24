@@ -3267,6 +3267,100 @@ let test_existing_inline_class_uses_its_canonical_uuid () =
   check "tag uuid is the canonical class uuid"
     (first_ref_uuid block "block/tags" = Some class_uuid)
 
+let save_block_with_stale_cached_ref ~reuse_id =
+  let sibling = gen_uuid () in
+  let conn =
+    Db_test_util.create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "target" };
+            blocks = [ { default_block with b_title = Some "anchor" }
+                     ; { default_block with b_title = Some "merged"; b_uuid = Some sibling } ] } ]
+      ()
+  in
+  let anchor = Option.get (find_block_by_content (db_of conn) "anchor") in
+  let target_uuid = gen_uuid () in
+  ignore (create_page conn "Cached Ref" ~uuid:target_uuid ());
+  let old_target = entity_by_uuid_exn conn target_uuid in
+  ignore
+    (Datascript.transact_conn conn
+       [ RetractEntity (Entity_id old_target.id) ]);
+  ignore (create_page conn "Cached Ref" ~uuid:target_uuid ());
+  let new_target = entity_by_uuid_exn conn target_uuid in
+  check "fixture rebinds the same uuid to a new entity id"
+    (new_target.id <> old_target.id);
+  if reuse_id then
+    ignore
+      (Datascript.transact_conn conn
+         [ Add (Entity_id old_target.id, "block/uuid", Uuid (gen_uuid ())) ]);
+  let cached_ref =
+    Datascript.Map
+      [ Datascript.String "db/id", Int64 (Int64.of_int old_target.id)
+      ; Datascript.String "block/uuid", (if reuse_id then String target_uuid else Uuid target_uuid)
+      ; Datascript.String "block/title", String "Cached Ref"
+      ; Datascript.String "block/name", String "cached ref" ]
+  in
+  let input =
+    [ "block/uuid", Uuid (uuid_of anchor)
+    ; "block/title", String ("[[" ^ target_uuid ^ "]]")
+    ; "block/refs", Datascript.List [ cached_ref ] ]
+  in
+  save_block_bang conn input ();
+  let saved = entity_by_uuid_exn conn (uuid_of anchor) in
+  check "only the rebound entity id is stored"
+    (Ldb.ref_ids saved "block/refs" = [ new_target.id ]);
+  let merged_title = "merged [[" ^ target_uuid ^ "]]" in
+  let merged_input = Block_map.put input "block/title" (String merged_title) in
+  ignore (Outliner_op.apply_ops conn
+    (Wire.List
+       [ Wire.List [ Wire.Keyword "delete-blocks"; Wire.List
+           [ Wire.List [ Wire.Uuid sibling ]; Wire.Map [] ] ]
+       ; Wire.List [ Wire.Keyword "save-block"; Wire.List
+           [ Ds_wire.transit_of_value (bm_as_value merged_input); Wire.Map [] ] ] ])
+    (Wire.Map [ Wire.Keyword "outliner-op", Wire.Keyword "delete-blocks" ]));
+  let merged = entity_by_uuid_exn conn (uuid_of anchor) in
+  check "a merge retains the sole link to the empty page"
+    (Ldb.string_value merged "block/title" = Some merged_title
+     && Ldb.ref_ids merged "block/refs" = [ new_target.id ]);
+  let upload =
+    Outliner_op_construct.sanitize_block_payload (db_of conn)
+      (Ds_wire.transit_of_value (bm_as_value input))
+  in
+  check "the upload records the stable UUID instead of the cached id"
+    (Wire.get "block/refs" upload
+     = Some (Wire.Set [ Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid target_uuid ] ]));
+  ignore (Datascript.transact_conn conn [ RetractEntity (Entity_id new_target.id) ]);
+  let title = "edited [[" ^ target_uuid ^ "]]" in
+  save_block_bang conn (Block_map.put input "block/title" (String title)) ();
+  let edited = entity_by_uuid_exn conn (uuid_of anchor) in
+  check "deleting the target preserves the edit without a dangling reference"
+    (Ldb.string_value edited "block/title" = Some title
+     && Ldb.ref_ids edited "block/refs" = []);
+  let pending_uuid = gen_uuid () in
+  let pending =
+    Datascript.Map
+      [ Datascript.Keyword "db/id", Int64 (-1L)
+      ; Datascript.Keyword "block/uuid", Uuid pending_uuid
+      ; Datascript.Keyword "block/title", String "Pending target"
+      ; Datascript.Keyword "block/page", Ref (Option.get (Ldb.ref_ent anchor "block/page")).id
+      ; Datascript.Keyword "block/parent", Ref anchor.id
+      ; Datascript.Keyword "block/order", String "a0"
+      ; Datascript.Keyword "block/created-at", Int64 1700000000000L
+      ; Datascript.Keyword "block/updated-at", Int64 1700000000000L ]
+  in
+  save_block_bang conn
+    [ "block/uuid", Uuid (uuid_of anchor)
+    ; "block/title", String ("[[" ^ pending_uuid ^ "]]")
+    ; "block/refs", Datascript.List [ pending ] ]
+    ();
+  let created = entity_by_uuid_exn conn pending_uuid in
+  check "temporary reference maps still create their target"
+    (Ldb.string_value created "block/title" = Some "Pending target"
+     && Ldb.ref_ids (entity_by_uuid_exn conn (uuid_of anchor)) "block/refs" = [ created.id ])
+
+let test_save_block_collapses_stale_cached_ref_maps () =
+  save_block_with_stale_cached_ref ~reuse_id:false;
+  save_block_with_stale_cached_ref ~reuse_id:true
+
 (* (deftest insert-blocks-reuses-page-created-after-reference-parsing ...)
    cljs gp-block/page-name->map -> Outliner_page.page_name_to_map. *)
 let test_insert_blocks_reuses_page_created_after_reference_parsing () =
@@ -4739,6 +4833,7 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "insert-blocks-reuses-page-when-ref-tags-are-a-scalar-keyword" `Quick test_insert_blocks_reuses_page_when_ref_tags_are_a_scalar_keyword;
     Alcotest.test_case "insert-blocks-resolves-journal-class-tagged-refs" `Quick test_insert_blocks_resolves_journal_class_tagged_refs;
     Alcotest.test_case "insert-same-block-repeated-page-refs-creates-one-page" `Quick test_insert_same_block_repeated_page_refs_creates_one_page;
+    Alcotest.test_case "save-block-collapses-stale-cached-ref-maps" `Quick test_save_block_collapses_stale_cached_ref_maps;
     Alcotest.test_case "save-block-resolves-namespaced-page-refs" `Quick test_save_block_resolves_namespaced_page_refs;
     Alcotest.test_case "paste-overlapping-namespace-refs" `Quick test_paste_overlapping_namespace_refs;
     Alcotest.test_case "save-block-namespace-uuid-leaf" `Quick test_save_block_namespace_uuid_leaf;

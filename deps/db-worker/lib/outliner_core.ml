@@ -389,11 +389,20 @@ let remove_orphaned_refs_when_save ?(orphan_cleanup = Immediate)
   let new_refs =
     match Block_map.attr_value m "block/refs" with
     | Some (Vector vs) | Some (List vs) | Some (Set vs) ->
-        List.filter
+        List.filter_map
           (fun v ->
-            match id_of_value v with
-            | Some id -> Some id <> self_page_id
-            | None -> true)
+            let ref_value =
+              match v with
+              | Vector [ Keyword "block/uuid"; Uuid u ]
+              | List [ Keyword "block/uuid"; Uuid u ] ->
+                  (match entity db (Lookup_ref ("block/uuid", Uuid u)) with
+                   | Some page -> Ref page.id
+                   | None -> v)
+              | _ -> v
+            in
+            match id_of_value ref_value with
+            | Some id when Some id = self_page_id -> None
+            | _ -> Some ref_value)
           vs
     | _ -> []
   in
@@ -709,11 +718,17 @@ let resolve_page_ref (db : db) ~creation_db ?(base_db : db option) (v : value)
       | Set vs -> Set (List.map tag_identity vs)
       | tag -> tag_identity tag
     in
-    let v = match v with
-      | Map kvs -> Map (List.map (fun (k, value) ->
-          if k = Keyword "block/tags" || k = String "block/tags"
-          then k, tags value else k, value) kvs)
-      | _ -> v
+    (* Resolve cached references before dangling_ref filters deleted targets.
+       A rebase can assign the cached id to another entity. *)
+    let v = match id_of_value v, map_key_of v "block/uuid" with
+      | Some id, Some (Uuid uuid | String uuid) when id > 0 ->
+          Vector [ Keyword "block/uuid"; Uuid uuid ]
+      | _ ->
+          (match v with
+           | Map kvs -> Map (List.map (fun (k, value) ->
+               if k = Keyword "block/tags" || k = String "block/tags"
+               then k, tags value else k, value) kvs)
+           | _ -> v)
     in
     (v, [])
   else
