@@ -51,7 +51,25 @@ type edn =
 
 let rec edn_to_string = function
   | Kw s -> ":" ^ s
-  | Str s -> Printf.sprintf "%S" s
+  | Str s ->
+      (* EDN string literal: raw UTF-8 bytes pass through; only the
+         structural characters are escaped. Printf "%S" would emit OCaml
+         decimal byte escapes (\230\151\165) that are not valid EDN and
+         decode to ASCII digit noise. *)
+      let buf = Buffer.create (String.length s + 2) in
+      Buffer.add_char buf '"';
+      String.iter
+        (fun c ->
+          match c with
+          | '"' -> Buffer.add_string buf "\\\""
+          | '\\' -> Buffer.add_string buf "\\\\"
+          | '\n' -> Buffer.add_string buf "\\n"
+          | '\t' -> Buffer.add_string buf "\\t"
+          | '\r' -> Buffer.add_string buf "\\r"
+          | _ -> Buffer.add_char buf c)
+        s;
+      Buffer.add_char buf '"';
+      Buffer.contents buf
   | Int64 n -> string_of_int n
   | Flt f ->
       let s = Printf.sprintf "%g" f in

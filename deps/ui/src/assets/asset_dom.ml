@@ -382,6 +382,16 @@ let finish_drag uuid w =
            "logseq.property.asset/resize-metadata"
            (W.Map [ W.Keyword "width", W.Int (int_of_float w) ]) ])
 
+(* resize gesture width: centered images grow symmetrically around the
+   column center, so one side of pointer travel maps to twice the width
+   delta; the 60px floor matches the cljs resize handler *)
+let drag_width ~centered ~side ~start_x ~x ~start_w =
+  let dx =
+    (if side = `Left then start_x -. x else x -. start_x)
+    *. (if centered then 2. else 1.)
+  in
+  max 60. (start_w +. dx)
+
 let start_drag ~scope ~side ~uuid ~start_x =
   match B.query_selector ("#asset-resize-" ^ uuid) with
   | None -> ()
@@ -390,9 +400,26 @@ let start_drag ~scope ~side ~uuid ~start_x =
       | Some frame, Some origin when not (Ui_services.env_publishing ()) ->
           let start_w = B.el_offset_width frame in
           let start_h = B.el_offset_height frame in
+          (* the outer alignment row positions a fixed-width column; unless
+             the column (and its wrap row) track the same live width, a
+             centered preview keeps its left edge pinned during the gesture
+             and jumps sideways once the saved width re-centers it. The
+             column gets width only — its height stays auto so the action
+             bar below the image is not clipped. *)
+          let width_only =
+            match B.query_selector ("#asset-col-" ^ uuid) with
+            | Some el -> [ el ]
+            | None -> []
+          in
+          let sized =
+            [ box; frame ]
+            @ (match B.query_selector ("#asset-row-" ^ uuid) with
+               | Some el -> [ el ]
+               | None -> [])
+          in
           let original = List.map (fun el ->
             el, B.el_style_get_property el "width", B.el_style_get_property el "height")
-            [box; frame] in
+            (width_only @ sized) in
           let width = ref start_w in
           let active = ref true in
           let current () =
@@ -420,16 +447,20 @@ let start_drag ~scope ~side ~uuid ~start_x =
           and on_move ev =
             if not !active || not (current ()) then cancel ()
             else begin
-              let dx =
-                if side = `Left then start_x -. Web_dom.ev_client_x ev
-                else Web_dom.ev_client_x ev -. start_x
+              let centered =
+                match S.find uuid with
+                | Some b -> b.Model.block_asset_align = Some "center"
+                | None -> false
               in
-              width := max 60. (start_w +. dx);
+              width := drag_width ~centered ~side ~start_x
+                         ~x:(Web_dom.ev_client_x ev) ~start_w;
               let w = string_of_int (int_of_float !width) ^ "px" in
               let h = string_of_int (int_of_float (start_h *. !width /. start_w)) ^ "px" in
               List.iter (fun el ->
+                B.el_style_set_property el "width" w) width_only;
+              List.iter (fun el ->
                 B.el_style_set_property el "width" w;
-                B.el_style_set_property el "height" h) [box; frame]
+                B.el_style_set_property el "height" h) sized
             end
           and on_up _ev =
             let save = !active && current () && !width <> start_w in
@@ -459,30 +490,33 @@ let delete_asset uuid =
     (Outliner_ops.apply_and_refresh
        [ Outliner_ops.delete_blocks [ uuid ] ])
 
-let set_align uuid a =
+let align_op uuid alignment =
+  Outliner_ops.set_block_property uuid "logseq.property.asset/align"
+    (W.Keyword alignment)
+
+let set_align uuid alignment =
   ignore
     (Outliner_ops.apply_and_refresh
        ~opts:(Outliner_ops.op_opts "set-block-property")
-       [ Outliner_ops.set_block_property uuid
-           "logseq.property.asset/align" (W.String a) ])
+       [ align_op uuid alignment ])
+
+let alignment_menu_items uuid align_v =
+  let item value label checked =
+    Views_popup.MCheckGroup
+      ( "asset-align"
+      , label
+      , checked
+      , fun _ -> set_align uuid value )
+  in
+  [ item "left" (I18n.t "asset/align-left") (align_v = None || align_v = Some "left")
+  ; item "center" (I18n.t "asset/align-center") (align_v = Some "center")
+  ; item "right" (I18n.t "asset/align-right") (align_v = Some "right")
+  ]
 
 let menu_items uuid (b : Model.block) : Views_popup.menu_item list =
-  let align_v = b.Model.block_asset_align in
   [ Views_popup.MSub
       ( (I18n.t "asset/align")
-      , [ Views_popup.MCheck
-            ( (I18n.t "asset/align-left")
-            , align_v = None || align_v = Some "left"
-            , fun _ -> set_align uuid "left" )
-        ; Views_popup.MCheck
-            ( (I18n.t "asset/align-center")
-            , align_v = Some "center"
-            , fun _ -> set_align uuid "center" )
-        ; Views_popup.MCheck
-            ( (I18n.t "asset/align-right")
-            , align_v = Some "right"
-            , fun _ -> set_align uuid "right" )
-        ] )
+      , alignment_menu_items uuid b.Model.block_asset_align )
   ; Views_popup.MSep
   ; Views_popup.MItem
       ( (I18n.t "asset/delete")
@@ -670,29 +704,39 @@ let asset_container uuid (b : Model.block) : t =
     let hover value = Runtime.signal_set hovered value in
     let w, h = img_dims b in
     let ready = ready_for uuid ext context in
+    let main =
+      match b.Model.block_asset_align with
+      | Some "center" -> `center
+      | Some "right" -> `end_
+      | _ -> `start
+    in
     (if not (Runtime.signal_get ready) then
        resolve_img uuid file ext ready);
     (* the lightbox press lives on the img branch only — clicks on the
        action bar (sibling, outside the pressable) must not open it *)
     (box ~key:("ac-" ^ uuid) ~style_class:"asset-container"
-       ([ reactive (fun r ->
-             if r then
-               row ~width:w ~height:h
-               [ overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
-                 ~accessibility_identifier:("asset-resize-" ^ uuid)
-                 ~style_class:"ls-resize-image"
-                 ~on_pointer_enter:(fun _ -> hover true)
-                 ~on_pointer_leave:(fun _ -> hover false)
-                 (lightbox_trigger uuid (asset_img uuid b file)
-                  :: if Ui_services.env_publishing () then [] else
-                    let height = max 30 (h * 15 / 100) in
-                    List.map (resize_handle ~scope:context.ui_scope
-                      ~hovered:(Signal.value hovered) ~height uuid)
-                      [`Left; `Right]) ]
-             else box ~key:"acph" ~width:w ~height:h ~corner_radius:4
-                    ~background:Render_inline.image_backdrop [])
-           (Signal.value (ready))
-       ] @ (if Ui_services.env_publishing () then [] else [ action_bar uuid b ]))))
+       [ row ~key:("acw-" ^ uuid) ~main
+           [ column ~key:("aci-" ^ uuid) ~width:w
+               ~accessibility_identifier:("asset-col-" ^ uuid)
+               ([ reactive (fun r ->
+                     if r then
+                       row ~width:w ~height:h
+                         ~accessibility_identifier:("asset-row-" ^ uuid)
+                       [ overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
+                         ~accessibility_identifier:("asset-resize-" ^ uuid)
+                         ~style_class:"ls-resize-image"
+                         ~on_pointer_enter:(fun _ -> hover true)
+                         ~on_pointer_leave:(fun _ -> hover false)
+                         (lightbox_trigger uuid (asset_img uuid b file)
+                          :: if Ui_services.env_publishing () then [] else
+                            let height = max 30 (h * 15 / 100) in
+                            List.map (resize_handle ~scope:context.ui_scope
+                              ~hovered:(Signal.value hovered) ~height uuid)
+                              [`Left; `Right]) ]
+                     else box ~key:"acph" ~width:w ~height:h ~corner_radius:4
+                            ~background:Render_inline.image_backdrop [])
+                   (Signal.value (ready))
+               ] @ (if Ui_services.env_publishing () then [] else [ action_bar uuid b ])) ] ]))
 
 let image_block = asset_container
 

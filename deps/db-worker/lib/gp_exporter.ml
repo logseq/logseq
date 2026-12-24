@@ -4847,6 +4847,24 @@ let lookup_imported_page_uuid (db : db)
            | _ -> None)
         | _ -> None))
 
+(* File-backed non-journal pages remain ordinary even when their title is
+   date-shaped. Lookup them without falling back to a same-named journal:
+   DB graphs permit that collision because :block/name is not unique. *)
+let lookup_existing_ordinary_page_uuid (db : db) (page_name : string) :
+    string option =
+  Ldb.pages_by_name db page_name
+  |> List.sort (fun (a : datom) b -> compare a.e b.e)
+  |> List.find_map (fun (d : datom) ->
+      match Ldb.ent_of_id db d.e with
+      | Some e
+        when not (Ldb.expired_recycled_page e)
+             && not (Ldb.is_journal e) && not (Ldb.built_in e)
+             && not (Ldb.is_property e) ->
+        (match Ldb.value e "block/uuid" with
+         | Some (Uuid u) -> Some u
+         | _ -> None)
+      | _ -> None)
+
 (* ---------- journal helpers ---------- *)
 
 let journal_file_re =
@@ -5249,7 +5267,25 @@ let build_pages_tx (conn : conn) (pages : BM.t list) (blocks : BM.t list)
   in
   let all_existing_page_uuids = get_page_names_to_uuids import_state in
   let all_pages =
-    List.map (fun p -> modify_page_tx p all_existing_page_uuids) all_pages_star
+    List.map
+      (fun p ->
+        let p = modify_page_tx p all_existing_page_uuids in
+        if
+          truthy_opt (getv p (export_attr "file-page?"))
+          && getv p "block/journal-day" = None
+        then
+          match get_uuid p "block/uuid" with
+          | Some u ->
+            (match Datascript.entity db (Lookup_ref ("block/uuid", Uuid u)) with
+             | Some e when Ldb.is_journal e ->
+               (* Extraction resolves same-named pages before the importer can
+                  distinguish a file-backed ordinary page from a journal.
+                  Never reuse the journal entity as that ordinary page. *)
+               BM.put p "block/uuid" (Uuid (Common_uuid.new_block_id ()))
+             | _ -> p)
+          | None -> p
+        else p)
+      all_pages_star
   in
   let page_lookup_name (m : BM.t) : string option =
     match get_string m (export_attr "original-name") with
@@ -5257,7 +5293,13 @@ let build_pages_tx (conn : conn) (pages : BM.t list) (blocks : BM.t list)
     | None -> get_string m "block/name"
   in
   let existing_page_uuid (m : BM.t) : string option =
-    lookup_imported_page_uuid db all_existing_page_uuids (page_lookup_name m)
+    match page_lookup_name m with
+    | Some name
+      when truthy_opt (getv m (export_attr "file-page?"))
+           && getv m "block/journal-day" = None ->
+      lookup_existing_ordinary_page_uuid db name
+    | _ ->
+      lookup_imported_page_uuid db all_existing_page_uuids (page_lookup_name m)
   in
   let db_existing_page_uuids = Hashtbl.create 127 in
   let all_new_page_uuids = Hashtbl.create 127 in
@@ -5285,6 +5327,26 @@ let build_pages_tx (conn : conn) (pages : BM.t list) (blocks : BM.t list)
   Hashtbl.iter
     (fun n u -> Hashtbl.replace page_names_to_uuids.pui_pre_journal n u)
     all_new_page_uuids;
+  (* Within one file, an explicit non-journal file page is the authoritative
+     owner for that file's blocks. This overlay is deliberately narrower than
+     changing journal reference priority globally: date-shaped links in other
+     files still resolve as journals, while pages/Foo.md can coexist with
+     journals/yyyy_MM_dd.md when both produce the same visible title. *)
+  List.iter
+    (fun page ->
+      if
+        truthy_opt (getv page (export_attr "file-page?"))
+        && getv page "block/journal-day" = None
+      then
+        let uuid =
+          match existing_page_uuid page with
+          | Some _ as existing -> existing
+          | None -> get_uuid page "block/uuid"
+        in
+        match page_lookup_name page, uuid with
+        | Some name, Some u -> page_uuid_replace page_names_to_uuids name u
+        | _ -> ())
+    all_pages;
   let per_file_state =
     { pfs_page_names_to_uuids = page_names_to_uuids
     ; pfs_classes_tx = options.classes_tx

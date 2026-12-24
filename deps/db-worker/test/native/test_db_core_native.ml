@@ -2370,6 +2370,653 @@ let test_import_file_graph_plain_markdown_paragraphs () =
     (page_block_titles (db_of empty_conn) "empty" = []);
   check_markdown_scan_block_count "empty.md" "" 0
 
+(* Whole-graph Markdown export must preserve journal identity in the file
+   path: the exported Markdown content has no journal marker, while the
+   Notes-folder importer uses the file-graph journals/yyyy_MM_dd.md
+   convention to distinguish journals from ordinary date-named pages. *)
+let test_markdown_export_import_journal_roundtrip () =
+  let file path content =
+    Wire.Map
+      [ kw "path", Wire.String path; kw "file/content", Wire.String content ]
+  in
+  let import_files repo conn files =
+    Worker_state.set_datascript_conn repo conn;
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  let source_files =
+    Wire.Array
+      [ import_config_file
+      ; file "journals/2026_12_23.md" "- roundtrip journal block"
+      ; file "pages/Roundtrip Note.md" "- ordinary note" ]
+  in
+  let source_result = import_files source_repo source_conn source_files in
+  check "source import completed"
+    (wire_str "status" source_result = Some "completed"
+     || wire_field "status" source_result = Some (Wire.Keyword "completed"));
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files =
+    wire_array_items exported
+    |> List.filter_map (function
+      | Wire.Array [ Wire.String path; Wire.String content ]
+      | Wire.List [ Wire.String path; Wire.String content ] ->
+          if String.trim content = "" then None else Some (path, content)
+      | _ -> None)
+  in
+  check "Markdown export uses the journal file-graph path"
+    (List.exists
+       (fun (path, _) -> path = "journals/2026_12_23.md")
+       exported_files);
+  check "Markdown export does not use the ambiguous journal title path"
+    (not
+       (List.exists
+          (fun (path, _) -> path = "Dec 23rd, 2026.md")
+          exported_files));
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_files =
+    Wire.Array
+      (import_config_file
+       :: List.map (fun (path, content) -> file path content) exported_files)
+  in
+  let target_result = import_files target_repo target_conn target_files in
+  check "roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let journal = Ldb.get_journal_page_by_day target_db 20261223 in
+  check "roundtrip import creates the journal" (journal <> None);
+  let journal_title_datoms =
+    List.of_seq
+      (Datascript.datoms target_db Avet ~a:"block/title"
+         ~v:(String "Dec 23rd, 2026") ())
+  in
+  check "roundtrip import has one visible journal-titled entity"
+    (List.length journal_title_datoms = 1);
+  check "the visible journal-titled entity is the journal"
+    (match journal, journal_title_datoms with
+     | Some journal, [ d ] -> d.e = journal.id
+     | _ -> false);
+  check "imported journal content belongs to the journal"
+    (match journal, find_block_by_content target_db "roundtrip journal block" with
+     | Some journal, Some block ->
+         (match Ldb.ref_ent block "block/page" with
+          | Some page -> page.id = journal.id
+          | None -> false)
+     | _ -> false)
+
+let markdown_file path content =
+  Wire.Map
+    [ kw "path", Wire.String path; kw "file/content", Wire.String content ]
+
+let markdown_export_pairs exported =
+  wire_array_items exported
+  |> List.filter_map (function
+    | Wire.Array [ Wire.String path; Wire.String content ]
+    | Wire.List [ Wire.String path; Wire.String content ] ->
+        if String.trim content = "" then None else Some (path, content)
+    | _ -> None)
+
+let import_markdown_archive ?(config_file = import_config_file) repo conn pairs =
+  Worker_state.set_datascript_conn repo conn;
+  let files =
+    Wire.Array
+      (config_file
+       :: List.filter_map
+            (fun (path, content) ->
+              if path = "logseq/config.edn" then None
+              else Some (markdown_file path content))
+            pairs)
+  in
+  api "import-file-graph" [ Wire.String repo; config_file; files; Wire.Map [] ]
+
+let page_id_of_block_content db content =
+  match find_block_by_content db content with
+  | Some block ->
+    (match Ldb.ref_ent block "block/page" with
+     | Some page -> Some page.id
+     | None -> None)
+  | None -> None
+
+(* Regression coverage for the legacy importer's pages/contents.* special
+   case: a dotted ordinary page must not be reinterpreted as the built-in
+   Contents page when a Markdown archive is imported. *)
+let test_markdown_export_import_contents_prefix_collision () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let contents_uuid = "eeeeeeee-0000-4000-8000-000000000101" in
+  let planning_uuid = "eeeeeeee-0000-4000-8000-000000000102" in
+  let contents_block_uuid = "eeeeeeee-0000-4000-8000-000000000103" in
+  let planning_block_uuid = "eeeeeeee-0000-4000-8000-000000000104" in
+  let page uuid title name extra =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/name", Str name
+    ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+    @ extra
+  in
+  let block uuid page_uuid content =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str content
+    ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/order", Str "a0"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  transact_maps source_conn
+    [ page contents_uuid "Contents" "contents"
+        [ "logseq.property/built-in?", Bool true ]
+    ; page planning_uuid "contents.planning" "contents.planning" []
+    ; block contents_block_uuid contents_uuid "contents home block"
+    ; block planning_block_uuid planning_uuid "planning ordinary block" ];
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  check "contents-prefix export keeps Contents readable"
+    (List.exists
+       (fun (path, _) -> path = "pages/Contents.md")
+       exported_files);
+  check "contents-prefix export escapes the ordinary page dot"
+    (List.exists
+       (fun (path, _) -> path = "pages/contents%2Eplanning.md")
+       exported_files);
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "contents-prefix roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let contents_page = Ldb.get_page target_db (String "contents") in
+  let planning_page = Ldb.get_page target_db (String "contents.planning") in
+  check "contents-prefix roundtrip keeps Contents" (contents_page <> None);
+  check "contents-prefix roundtrip keeps contents.planning"
+    (planning_page <> None);
+  check "contents home block belongs to Contents"
+    (match contents_page, page_id_of_block_content target_db "contents home block" with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false);
+  check "planning block belongs to contents.planning"
+    (match planning_page, page_id_of_block_content target_db "planning ordinary block" with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false)
+
+(* Structural filename characters are escaped in ordinary-page archive stems
+   so they survive the legacy importer's dot/percent decoding as title text. *)
+let test_markdown_export_import_encoded_page_filenames () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let page uuid title name =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/name", Str name
+    ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let block uuid page_uuid content =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str content
+    ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/order", Str "a0"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let dotted_uuid = "eeeeeeee-0000-4000-8000-000000000201" in
+  let percent_uuid = "eeeeeeee-0000-4000-8000-000000000202" in
+  let backslash_uuid = "eeeeeeee-0000-4000-8000-000000000203" in
+  let slash_uuid = "eeeeeeee-0000-4000-8000-000000000204" in
+  transact_maps source_conn
+    [ page dotted_uuid "alpha.beta" "alpha.beta"
+    ; page percent_uuid "100% sure" "100% sure"
+    ; page backslash_uuid "back\\slash" "back\\slash"
+    ; page slash_uuid "slash/name" "slash/name"
+    ; block "eeeeeeee-0000-4000-8000-000000000211" dotted_uuid
+        "dotted ordinary block"
+    ; block "eeeeeeee-0000-4000-8000-000000000212" percent_uuid
+        "percent ordinary block"
+    ; block "eeeeeeee-0000-4000-8000-000000000213" backslash_uuid
+        "backslash ordinary block"
+    ; block "eeeeeeee-0000-4000-8000-000000000214" slash_uuid
+        "slash ordinary block" ];
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  List.iter
+    (fun expected ->
+      check ("encoded export path " ^ expected)
+        (List.exists (fun (path, _) -> path = expected) exported_files))
+    [ "pages/alpha%2Ebeta.md"
+    ; "pages/100%25 sure.md"
+    ; "pages/back%5Cslash.md"
+    ; "pages/slash%2Fname.md" ];
+  check "encoded slash export does not create a nested archive path"
+    (not
+       (List.exists
+          (fun (path, _) -> path = "pages/slash/name.md")
+          exported_files));
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "encoded-filename roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let page_named name = Ldb.get_page target_db (String name) in
+  let block_in_page page_content page_name =
+    match page_named page_name, page_id_of_block_content target_db page_content with
+    | Some page, Some page_id -> page.id = page_id
+    | _ -> false
+  in
+  check "dotted ordinary page does not become a namespace"
+    (page_named "alpha.beta" <> None && page_named "alpha" = None);
+  check "dotted block belongs to the dotted ordinary page"
+    (block_in_page "dotted ordinary block" "alpha.beta");
+  check "percent block belongs to the literal percent page"
+    (block_in_page "percent ordinary block" "100% sure");
+  check "backslash block belongs to the literal backslash page"
+    (block_in_page "backslash ordinary block" "back\\slash");
+  let slash_parent = page_named "slash" in
+  let slash_leaf = page_named "name" in
+  check "encoded slash roundtrips as namespace structure"
+    (match slash_parent, slash_leaf with
+     | Some parent, Some leaf ->
+       (match Ldb.ref_ent leaf "block/parent" with
+        | Some parent_ref -> parent_ref.id = parent.id
+        | None -> false)
+     | _ -> false);
+  check "slash block belongs to the slash/name namespace page"
+    (block_in_page "slash ordinary block" "slash/name")
+
+(* 79 UTF-8 Japanese characters (237 bytes) + "ab" + six percent signs:
+   245 raw stem bytes, so the unescaped component including .md fits the
+   255-byte filesystem budget at 249 bytes, but percent-escaping the six
+   structural % characters inflates the encoded component to 261 bytes. *)
+let long_percent_title =
+  let buf = Buffer.create 256 in
+  for _ = 1 to 79 do
+    Buffer.add_string buf "日"
+  done;
+  Buffer.add_string buf "ab";
+  Buffer.add_string buf (String.make 6 '%');
+  Buffer.contents buf
+
+let markdown_page_component_lengths exported_files =
+  List.filter_map
+    (fun (path, _) ->
+      let prefix = "pages/" in
+      if Common_util.str_starts_with path prefix then
+        Some (String.length path - String.length prefix)
+      else None)
+    exported_files
+
+let title_datom_count db title =
+  List.length
+    (List.of_seq
+       (Datascript.datoms db Avet ~a:"block/title" ~v:(String title) ()))
+
+let block_titles_containing db needle =
+  List.of_seq (Datascript.datoms db Avet ~a:"block/title" ())
+  |> List.filter (fun (d : Datascript.datom) ->
+         match d.v with
+         | String s -> Common_util.str_includes s needle
+         | _ -> false)
+
+(* Regression: a long non-ASCII title whose structural escapes push the
+   encoded archive component past the 255-byte filesystem budget must still
+   round-trip. The exporter bounds the filename with a deterministic digest
+   stem and carries the full title in the file-head title property that the
+   legacy importer already prefers over the filename. *)
+let test_markdown_export_import_long_title_byte_budget () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let page_uuid = "eeeeeeee-0000-4000-8000-000000000301" in
+  let block_uuid = "eeeeeeee-0000-4000-8000-000000000311" in
+  transact_maps source_conn
+    [ [ "block/uuid", Uuid page_uuid
+      ; "block/title", Str long_percent_title
+      ; "block/name", Str long_percent_title
+      ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+      ; "block/created-at", Int64 1
+      ; "block/updated-at", Int64 1 ]
+    ; [ "block/uuid", Uuid block_uuid
+      ; "block/title", Str "long title ordinary block"
+      ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+      ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+      ; "block/order", Str "a0"
+      ; "block/created-at", Int64 1
+      ; "block/updated-at", Int64 1 ] ];
+  check "fixture title fits the byte budget before escaping"
+    (String.length long_percent_title + String.length ".md" <= 255);
+  check "fixture escaping would exceed the byte budget"
+    (String.length long_percent_title + (2 * 6) + String.length ".md" > 255);
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let component_lengths = markdown_page_component_lengths exported_files in
+  check "long-title export emits a pages/ file" (component_lengths <> []);
+  List.iter
+    (fun len ->
+      check "archive filename component stays within the 255-byte budget"
+        (len <= 255))
+    component_lengths;
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "long-title roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  check "long-title roundtrip keeps exactly one visibly titled entity"
+    (title_datom_count target_db long_percent_title = 1);
+  check "long-title roundtrip block belongs to the original page"
+    (match
+       Ldb.get_page target_db (String long_percent_title),
+       page_id_of_block_content target_db "long title ordinary block"
+     with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false);
+  check "long-title roundtrip adds no visible title:: block noise"
+    (block_titles_containing target_db "title::" = []);
+  let blocks_in_page =
+    match Ldb.get_page target_db (String long_percent_title) with
+    | Some page ->
+      Datascript.q_string target_db
+        ~inputs:
+          [ Arg_scalar (Result_value (Int64 (Int64.of_int page.id))) ]
+        "[:find [?b ...] :in $ ?page-id :where [?b :block/page ?page-id]]"
+    | None -> []
+  in
+  check "long-title roundtrip creates only the original content block"
+    (List.length blocks_in_page = 1)
+
+let test_markdown_import_reuses_live_page () =
+  let conn = create_pipeline_conn () in
+  let page uuid =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str "Foo"
+    ; "block/name", Str "foo"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1
+    ; "block/tags", Set_ [ Kw "logseq.class/Page" ] ]
+  in
+  let live = "eeeeeeee-0000-4000-8000-000000000421" in
+  transact_maps conn
+    [ ("logseq.property/deleted-at", Int64 1)
+      :: page "eeeeeeee-0000-4000-8000-000000000420"
+    ; page live ];
+  ignore (import_markdown_archive (fresh_repo ()) conn
+            [ "pages/Foo.md", "- live page content" ]);
+  let db = db_of conn in
+  let expected = Datascript.entity db (Lookup_ref ("block/uuid", Uuid live)) in
+  check "an expired page cannot claim a replacement page's imported blocks"
+    (page_id_of_block_content db "live page content" = Some (Option.get expected).id)
+
+let check_markdown_title_pair title_a title_b =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let page uuid title =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/name", Str title
+    ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let block uuid page_uuid content =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str content
+    ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/order", Str "a0"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let uuid_a = "eeeeeeee-0000-4000-8000-000000000401" in
+  let uuid_b = "eeeeeeee-0000-4000-8000-000000000402" in
+  transact_maps source_conn
+    [ page uuid_a title_a
+    ; page uuid_b title_b
+    ; block "eeeeeeee-0000-4000-8000-000000000411" uuid_a
+        "shared prefix block alpha"
+    ; block "eeeeeeee-0000-4000-8000-000000000412" uuid_b
+        "shared prefix block omega" ];
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let page_paths =
+    List.filter_map
+      (fun (path, _) ->
+        if Common_util.str_starts_with path "pages/" then Some path else None)
+      exported_files
+  in
+  check "long-titled export emits two distinct page files"
+    (List.length page_paths = 2
+     && (match page_paths with
+        | [ a; b ] -> a <> b
+        | _ -> false));
+  List.iter
+    (fun path ->
+      check "shared-prefix filename stays within the byte budget"
+        (String.length path - String.length "pages/" <= 255))
+    page_paths;
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "shared-prefix roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  check "shared-prefix roundtrip keeps both full titles"
+    (title_datom_count target_db title_a = 1
+     && title_datom_count target_db title_b = 1);
+  check "shared-prefix alpha block belongs to title a page"
+    (match
+       Ldb.get_page target_db (String title_a),
+       page_id_of_block_content target_db "shared prefix block alpha"
+     with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false);
+  check "shared-prefix omega block belongs to title b page"
+    (match
+       Ldb.get_page target_db (String title_b),
+       page_id_of_block_content target_db "shared prefix block omega"
+     with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false)
+
+let test_markdown_export_import_long_title_prefix_collision () =
+  let shared = String.concat "" (List.init 80 (fun _ -> "日")) in
+  let title suffix = shared ^ suffix ^ String.make 3 '%' in
+  check_markdown_title_pair (title "aaaaaa") (title "bbbbbb")
+
+let test_markdown_export_import_digest_stem_collision () =
+  let long_title = String.make 253 'a' in
+  let literal_stem = String.make 235 'a' ^ "-df1f7590b4eadbc2" in
+  check_markdown_title_pair long_title literal_stem
+
+(* An ordinary page may intentionally have the same visible title as a
+   journal in a DB graph. The Markdown archive keeps those two files in
+   separate file-graph locations, and importing the ordinary file must own
+   its blocks even though the journal stem is registered before it. *)
+let test_markdown_export_import_journal_page_collision () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let title = "Dec 23rd, 2026" in
+  let name = "dec 23rd, 2026" in
+  let journal_uuid = gen_journal_uuid 20261223 in
+  let ordinary_uuid = "dddddddd-0000-4000-8000-000000000101" in
+  let journal_block_uuid = "dddddddd-0000-4000-8000-000000000102" in
+  let ordinary_block_uuid = "dddddddd-0000-4000-8000-000000000103" in
+  let page uuid tags =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/name", Str name
+    ; "block/tags", Set_ tags
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let block uuid page_uuid content =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str content
+    ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/order", Str "a0"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  transact_maps source_conn
+    [ page journal_uuid [ Kw "logseq.class/Journal" ]
+      @ [ "block/journal-day", Int64 20261223 ]
+    ; page ordinary_uuid [ Kw "logseq.class/Page" ]
+    ; block journal_block_uuid journal_uuid "collision journal block"
+    ; block ordinary_block_uuid ordinary_uuid "collision ordinary block" ];
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  check "collision export uses the journal file-graph path"
+    (List.exists
+       (fun (path, _) -> path = "journals/2026_12_23.md")
+       exported_files);
+  check "collision export keeps the ordinary page under pages/"
+    (List.exists
+       (fun (path, _) -> path = "pages/Dec 23rd, 2026.md")
+       exported_files);
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "collision roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let journal = Ldb.get_journal_page_by_day target_db 20261223 in
+  check "collision roundtrip creates the journal" (journal <> None);
+  let journal_page_id = page_id_of_block_content target_db "collision journal block" in
+  let ordinary_page_id = page_id_of_block_content target_db "collision ordinary block" in
+  check "collision journal block belongs to the journal"
+    (match journal, journal_page_id with
+     | Some journal, Some page_id -> page_id = journal.id
+     | _ -> false);
+  check "collision ordinary block does not belong to the journal"
+    (match journal, ordinary_page_id with
+     | Some journal, Some page_id -> page_id <> journal.id
+     | _ -> false);
+  check "collision ordinary page keeps its visible title"
+    (match ordinary_page_id with
+     | Some page_id ->
+       (match Ldb.ent_of_id target_db page_id with
+        | Some page -> Ldb.string_value page "block/title" = Some title
+        | None -> false)
+     | None -> false)
+
+(* Custom journal title formats are archive metadata, not encoded in the
+   canonical journal stem. Re-exporting the effective format as config.edn
+   lets the existing file-graph importer canonicalize both the journal file
+   and links such as [[2026-12-23]] to the same journal entity. *)
+let test_markdown_export_import_custom_journal_title_roundtrip () =
+  let custom_config_file =
+    markdown_file "logseq/config.edn"
+      "{:journal/page-title-format \"yyyy-MM-dd\"}"
+  in
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  let source_result =
+    import_markdown_archive ~config_file:custom_config_file source_repo source_conn
+      [ "journals/2026_12_23.md", "- custom journal block"
+      ; "pages/Note.md", "- link [[2026-12-23]]" ]
+  in
+  check "custom-title source import completed"
+    (wire_str "status" source_result = Some "completed"
+     || wire_field "status" source_result = Some (Wire.Keyword "completed"));
+  let source_db = db_of source_conn in
+  check "custom-title source journal uses the custom title"
+    (match Ldb.get_journal_page_by_day source_db 20261223 with
+     | Some journal -> Ldb.string_value journal "block/title" = Some "2026-12-23"
+     | None -> false);
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let exported_config =
+    match List.assoc_opt "logseq/config.edn" exported_files with
+    | Some content -> markdown_file "logseq/config.edn" content
+    | None -> import_config_file
+  in
+  check "custom-title export carries the journal format config"
+    (List.exists
+       (fun (path, content) ->
+         path = "logseq/config.edn"
+         && Graph_dir.contains_substring content "yyyy-MM-dd")
+       exported_files);
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive ~config_file:exported_config target_repo target_conn
+      exported_files
+  in
+  check "custom-title roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let journal = Ldb.get_journal_page_by_day target_db 20261223 in
+  check "custom-title roundtrip creates the journal" (journal <> None);
+  let custom_title_datoms =
+    List.of_seq
+      (Datascript.datoms target_db Avet ~a:"block/title"
+         ~v:(String "2026-12-23") ())
+  in
+  check "custom-title roundtrip has one visible journal-titled entity"
+    (List.length custom_title_datoms = 1);
+  check "the custom-titled entity is the journal"
+    (match journal, custom_title_datoms with
+     | Some journal, [ d ] -> d.e = journal.id
+     | _ -> false);
+  check "custom-title journal content belongs to the journal"
+    (match journal, page_id_of_block_content target_db "custom journal block" with
+     | Some journal, Some page_id -> page_id = journal.id
+     | _ -> false);
+  let link_block =
+    List.of_seq (Datascript.datoms target_db Avet ~a:"block/title" ())
+    |> List.find_map (fun (d : datom) ->
+        match d.v with
+        | String title when Graph_dir.contains_substring title "link" ->
+          Ldb.ent_of_id target_db d.e
+        | _ -> None)
+  in
+  check "custom-title link references the journal"
+    (match journal, link_block with
+     | Some journal, Some block ->
+       List.exists (fun (ref_page : entity) -> ref_page.id = journal.id)
+         (Ldb.ref_ents block "block/refs")
+     | _ -> false)
+
 let test_import_file_graph_strips_utf8_bom () =
   let repo = fresh_repo () in
   let conn = create_pipeline_conn () in
@@ -5492,6 +6139,24 @@ let cases =
       test_import_file_graph_imports_documents
   ; Alcotest.test_case "import-file-graph-plain-markdown-paragraphs" `Quick
       test_import_file_graph_plain_markdown_paragraphs
+  ; Alcotest.test_case "markdown-export-import-journal-roundtrip" `Quick
+      test_markdown_export_import_journal_roundtrip
+  ; Alcotest.test_case "markdown-export-import-contents-prefix-collision" `Quick
+      test_markdown_export_import_contents_prefix_collision
+  ; Alcotest.test_case "markdown-export-import-encoded-page-filenames" `Quick
+      test_markdown_export_import_encoded_page_filenames
+  ; Alcotest.test_case "markdown-export-import-long-title-byte-budget" `Quick
+      test_markdown_export_import_long_title_byte_budget
+  ; Alcotest.test_case "markdown-import-reuses-live-page" `Quick
+      test_markdown_import_reuses_live_page
+  ; Alcotest.test_case "markdown-export-import-digest-stem-collision" `Quick
+      test_markdown_export_import_digest_stem_collision
+  ; Alcotest.test_case "markdown-export-import-long-title-prefix-collision" `Quick
+      test_markdown_export_import_long_title_prefix_collision
+  ; Alcotest.test_case "markdown-export-import-journal-page-collision" `Quick
+      test_markdown_export_import_journal_page_collision
+  ; Alcotest.test_case "markdown-export-import-custom-journal-title-roundtrip" `Quick
+      test_markdown_export_import_custom_journal_title_roundtrip
   ; Alcotest.test_case "import-file-graph-strips-utf8-bom" `Quick
       test_import_file_graph_strips_utf8_bom
   ; Alcotest.test_case "import-file-graph-bom-properties-do-not-abort" `Quick
