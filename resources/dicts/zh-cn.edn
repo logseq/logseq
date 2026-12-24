@@ -144,7 +144,7 @@
  :block/invalid-hiccup "无效的 hiccup"
  :block/invalid-link "无效链接"
  :block/invalid-url "无效的 URL"
- :block/large-block-warning "大块内容将不可编辑和搜索以避免拖慢应用，请使用其他编辑器编辑此块。"
+ :block/large-block-warning "块标题超过了设置的长度上限，无法通过点击进入编辑。"
  :block/last-edited-label "最后编辑：{1}"
  :block/not-found-warning "未找到块"
  :block/open "打开块"

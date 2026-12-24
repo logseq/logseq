@@ -346,13 +346,15 @@ type snapshot =
 let primed : (string, snapshot) Hashtbl.t = Hashtbl.create 16
 let access = ref 0
 let touch () = incr access; !access
-let primed_repo = ref None
+let primed_context = ref (None, false)
+
+let property_context (m : Model.t) = m.repo, D.hide_empty_properties m
 
 let ensure_primed_repo () =
-  let repo = (Runtime.model ()).Model.repo in
-  if !primed_repo <> repo then begin
+  let context = property_context (Runtime.model ()) in
+  if !primed_context <> context then begin
     Hashtbl.clear primed;
-    primed_repo := repo
+    primed_context := context
   end
 
 (* Counts invalidations so a background batch cannot store older values. *)
@@ -464,8 +466,10 @@ let prepare_page_area (page : Model.page) =
       let key = page_area_key uuid in
       if area_fresh key then Js.Promise.resolve (fun () -> ())
       else
+        let context = property_context (Runtime.model ()) in
         let* data = fetch_page_area ~uuid ~is_tag:page.page_is_tag ~db_id:page.page_db_id in
-        Js.Promise.resolve (fun () -> prime_area key data)
+        Js.Promise.resolve (fun () ->
+          if context = property_context (Runtime.model ()) then prime_area key data)
   | _ -> Js.Promise.resolve (fun () -> ())
 
 let area_data_of_block_wire block_w : area_data =
@@ -531,11 +535,12 @@ let prime_block_areas ~current uuids : unit Js.Promise.t =
   match missing with
   | [] -> Js.Promise.resolve ()
   | _ ->
+      let context = property_context (Runtime.model ()) in
       let task_history = D.show_task_history () in
       let* pairs =
         D.render_data_batch ~show_hidden_for:show_empty_enabled missing
       in
-      if current () then List.iter
+      if current () && context = property_context (Runtime.model ()) then List.iter
         (fun (uuid, block_w) ->
           match block_w with
           | W.Map _ ->
@@ -607,12 +612,12 @@ let prime_tree_in_background ?(current = fun () -> true) blocks =
     in
     ignore (Ui_services.timers_timeout (fun () -> step uuids) 80)
 
-let task_history_of_model (m : Model.t) =
-  m.Model.repo, W.get m.Model.graph_config "ui/show-task-history?" = Some (W.Bool true)
+let area_settings (m : Model.t) =
+  property_context m, W.get m.Model.graph_config "ui/show-task-history?" = Some (W.Bool true)
 
-let task_history_watch : (Model.t Signal.signal * Signal.subscription) option ref = ref None
+let area_settings_watch : (Model.t Signal.signal * Signal.subscription) option ref = ref None
 
-let refresh_block_areas_for_task_history () =
+let refresh_property_areas () =
   incr primed_revision;
   ensure_primed_repo ();
   retain_primed (fun _ snapshot -> snapshot.task_history);
@@ -627,27 +632,27 @@ let refresh_block_areas_for_task_history () =
        Runtime.flush_now ();
        Js.Promise.resolve ())
 
-let ensure_task_history_watch () =
+let ensure_area_settings_watch () =
   match !Runtime.model_source with
   | None -> ()
   | Some source -> (
-      match !task_history_watch with
+      match !area_settings_watch with
       | Some (current, _) when current == source -> ()
       | previous ->
           Option.iter (fun (_, sub) -> Signal.dispose_subscription sub) previous;
-          let state = ref (task_history_of_model (Signal.get source)) in
+          let state = ref (area_settings (Signal.get source)) in
           let sub =
             Signal.subscribe ~emit_initial:false source (fun m ->
-              let prev_repo, prev_on = !state in
-              let next_repo, next_on = task_history_of_model m in
-              state := next_repo, next_on;
+              let (prev_repo, prev_hide), prev_on = !state in
+              let ((next_repo, next_hide), next_on) as settings = area_settings m in
+              state := settings;
               if Option.is_some next_repo && prev_repo = next_repo
-                 && not prev_on && next_on then
+                 && (prev_hide <> next_hide || (not prev_on && next_on)) then
                 ignore (Ui_task.bind (Ui_task.resolve ()) (fun () ->
-                  refresh_block_areas_for_task_history ();
+                  refresh_property_areas ();
                   Ui_task.resolve ())))
           in
-          task_history_watch := Some (source, sub))
+          area_settings_watch := Some (source, sub))
 
 (* shared per-key data state — created with the mounting context's
    scheduler on first use; the fetch fires once and every refresh()
@@ -655,7 +660,7 @@ let ensure_task_history_watch () =
 let area (context : Lui_ui.ui_context) ~key
     ~(fetch : (area_data -> unit) -> unit Js.Promise.t) :
     area =
-  ensure_task_history_watch ();
+  ensure_area_settings_watch ();
   (* entries are keyed by block/page but the signal belongs to the
      mounting scheduler — multi-boot harnesses (and any future
      multi-scheduler host) must never combine a stale entry's state
@@ -671,11 +676,11 @@ let area (context : Lui_ui.ui_context) ~key
     let refresh () =
       incr fetch_generation;
       let generation = !fetch_generation in
-      let repo = Runtime.repo () in
       let show_hidden = show_empty_enabled (primed_key_uuid key) in
+      let context = property_context (Runtime.model ()) in
       let task_history = D.show_task_history () in
       fetch (fun d ->
-        if generation = !fetch_generation && Runtime.repo () = repo
+        if generation = !fetch_generation && property_context (Runtime.model ()) = context
            && show_empty_enabled (primed_key_uuid key) = show_hidden
            && D.show_task_history () = task_history then begin
           prime_area ~task_history key d;

@@ -2936,7 +2936,8 @@ let on_click ev =
            Their backing block has no editable row title, so generic row clicks
            must never turn it into an edit session. *)
         match S.find uuid with
-        | Some block when Comments_ops.is_comments_area block -> ()
+        | Some block when Comments_ops.is_comments_area block
+                          || S.title_too_long (S.title_for uuid block.block_title) -> ()
         | _ -> A.enter_edit ~scope uuid caret
       in
       match closest ".block-add-button" target with

@@ -314,10 +314,12 @@ let outline_preview ~journals ~library item height =
 
 let journal_preview ~library = outline_preview ~journals:false ~library
 
-let reference_row rows : Tree.row_setup = fun ctx block_source ->
+let reference_row ~zoom_root rows : Tree.row_setup = fun ctx block_source ->
   let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
   let initial = Signal.get block_source in
-  let expanded = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let zoomed = zoom_root <> None && initial.Model.block_uuid = zoom_root in
+  let expanded = Signal.state ctx.Lui_ui.ui_scheduler
+      (zoomed && Settings_state.config_bool "ui/auto-expand-block-refs?" ~default:true) in
   let count = Signal.state ctx.ui_scheduler initial.Model.block_ref_count in
   let repo = Runtime.repo () in
   let alive = ref true and generation = ref 0 in
@@ -374,8 +376,9 @@ let reference_row rows : Tree.row_setup = fun ctx block_source ->
     ; below_block = (fun block ->
         if block.Model.block_ref_count <= 0 then None else
         let uuid = Option.get block.block_uuid in
+        let view = if zoomed then Views_view.route_view ~virtualize:false else Views_view.view in
         Some (Tree.reference_panel ~uuid ~expanded
-          (Views_view.view ~kind:Views_state.KLinkedRefs ~owner:(Wire.Uuid uuid)))) } in
+          (view ~kind:Views_state.KLinkedRefs ~owner:(Wire.Uuid uuid)))) } in
   let source = own (Signal.map2 (fun (block : Model.block) count ->
     if block.block_ref_count = count then block else {block with block_ref_count=count})
     block_source (Signal.value count)) in
@@ -383,7 +386,7 @@ let reference_row rows : Tree.row_setup = fun ctx block_source ->
 
 (* A sidebar can mount an entire page. Subscribe once per tree and route
    invalidations to the mounted occurrences of each block. *)
-let reference_rows owner : Tree.row_setup =
+let reference_rows ?zoom_root owner : Tree.row_setup =
   let rows = Hashtbl.create 64 in
   let subscription = Runtime.on_sync ~watch:(Subs_state.watch_tags ["refs"])
     (function
@@ -393,7 +396,7 @@ let reference_rows owner : Tree.row_setup =
               Option.iter (List.iter (fun load -> load ())) (Hashtbl.find_opt rows uuid)
           | _ -> ()) affected) in
   Signal.on_dispose owner.Lui_ui.ui_scope (fun () -> Runtime.off_sync subscription);
-  reference_row rows
+  reference_row ~zoom_root rows
 
 let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
  Lui_elements.scoped (fun ctx ->
@@ -601,7 +604,10 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
           | _ -> 0) (Lazy.force state.rows)))))
     | _ -> None in
   let journals = Option.is_some section_minimum_height in
-  let setup = reference_rows ctx in
+  let zoom_root = match (Signal.get state.model).Model.route with
+    | Model.Block_zoom uuid -> Some uuid
+    | _ -> None in
+  let setup = reference_rows ?zoom_root ctx in
   let mount ?measured source =
     let initial = Signal.get source in
     let content = match initial with

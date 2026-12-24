@@ -146,13 +146,6 @@ let empty_render_display_properties =
     ; (Wire.keyword "description-property", Wire.Nil)
     ; (Wire.keyword "class-properties-property", Wire.Nil) ]
 
-let display_properties_render_ctx ~cache db (block : entity)
-    ~show_empty_and_hidden_properties : Wire.t =
-  Display_properties.display_properties ~cache db block ~gallery_view:false
-    ~page_title:false ~sidebar_properties:false ~tag_dialog:false
-    ~publishing:false ~state_hide_empty_properties:false
-    ~show_empty_and_hidden_properties
-
 let assoc_base_render_data ~cache db (block : entity) (block_map : Wire.t) : Wire.t =
   let m =
     Plain_value.assoc "block.temp/reactions" (block_reactions db block.id)
@@ -169,18 +162,20 @@ let assoc_base_render_data ~cache db (block : entity) (block_map : Wire.t) : Wir
   in
   Wire.Map m
 
-let render_property_parts ~cache db (block : entity)
+let render_property_parts ~state_hide_empty_properties ~cache db (block : entity)
     ~show_empty_and_hidden_properties =
   let plain = plain_render_block ~cache db block in
   if plain then Wire.Map [], empty_render_display_properties
   else
     block_positioned_properties_map ~cache db block,
-    display_properties_render_ctx ~cache db block ~show_empty_and_hidden_properties
+    Display_properties.display_properties ~cache db block ~gallery_view:false
+      ~page_title:false ~sidebar_properties:false ~tag_dialog:false
+      ~publishing:false ~state_hide_empty_properties ~show_empty_and_hidden_properties
 
 let assoc_render_property_data ~cache db (block : entity)
     ~show_empty_and_hidden_properties (block_map : Wire.t) : Wire.t =
   let positioned, display =
-    render_property_parts ~cache db block ~show_empty_and_hidden_properties
+    render_property_parts ~state_hide_empty_properties:false ~cache db block ~show_empty_and_hidden_properties
   in
   Wire.Map
     (Wire.as_map block_map
@@ -702,9 +697,9 @@ let pack_property_areas db requests =
           | field -> field) row)
     | _ -> invalid_arg "Invalid block property area row"
   in
-  let pack_block block ~show_empty_and_hidden_properties ~include_task_spent_time =
+  let pack_block block ~state_hide_empty_properties ~show_empty_and_hidden_properties ~include_task_spent_time =
     let positioned, display =
-      render_property_parts ~cache db block ~show_empty_and_hidden_properties
+      render_property_parts ~state_hide_empty_properties ~cache db block ~show_empty_and_hidden_properties
     in
     let positioned_idents = Hashtbl.create 8 in
     let pack_positioned group =
@@ -760,6 +755,7 @@ let pack_property_areas db requests =
           Option.map (fun block ->
             id, Plain_value.with_explicit_ref_fields_recursive
                   (pack_block block ~show_empty_and_hidden_properties
+                     ~state_hide_empty_properties:(wire_bool "state-hide-empty-properties?" opts)
                      ~include_task_spent_time))
             (resolve_block_entity db (Uuid uuid))
       | _ -> invalid_arg "Invalid block property area request") requests

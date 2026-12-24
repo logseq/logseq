@@ -147,7 +147,7 @@
  :block/invalid-hiccup "Invalid hiccup"
  :block/invalid-link "Invalid link"
  :block/invalid-url "Invalid URL"
- :block/large-block-warning "Large block will not be editable or searchable to not slow down the app, please use another editor to edit this block."
+ :block/large-block-warning "Large block. The title exceeds the configured length limit. Click-to-edit is disabled."
  :block/last-edited-label "Last edited: {1}"
  :block/not-found-warning "No block found"
  :block/open "Open block"
