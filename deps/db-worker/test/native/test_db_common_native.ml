@@ -680,6 +680,53 @@ let test_url () =
     ; "prop:: value", false
     ; "a:", false ]
 
+(* URL property validation in master uses `new URL`. These authority cases
+   cover the parseability contract without depending on URL normalization. *)
+let test_url_parses_master_authority_cases () =
+  List.iter
+    (fun (x, y) -> check (Printf.sprintf "url-parses %S" x) (Ns_util.url_parses x = y))
+    [ "http://user%zz@example.com/", true
+    ; "http://example.com\\path", true
+    ; "http:\\\\example.com", true
+    ; "file://server/share", true
+    ; "file:///share", true
+    ; "file://Jane Doe@server/share", false
+    ; "file://server:80/share", false
+    ; "http://:8080\\path", false
+    ; "http://:8080/path", false
+    ; {|http://exa"mple.com/|}, true
+    ; "http://exa{mple.com/", true
+    ; "https://[2001:db8::1]:8443/path", true
+    ; "http://1.2.3.4", true
+    ; "http://1.2.3", true
+    ; "http://0xC0A80001", true
+    ; "http://0300.0250.0000.0001", true
+    ; "http://4294967295", true
+    ; "http://999.example.com", true
+    ; "zotero://1.2.3.999", true
+    ; "http://exa%30mple", true
+    ; "http://exa%41mple", true
+    ; "http://exa%C3%A9mple", true
+    ; "zotero://exa%25mple", true
+    ; "http://user@", false
+    ; "http://example.com:65536", false
+    ; "http://[12345::]/", false
+    ; "http://1.2.3.999", false
+    ; "http://999.1.1.1", false
+    ; "http://example.999", false
+    ; "http://09.1.1.1", false
+    ; "http://4294967296", false
+    ; "http://a:b:80/x", false
+    ; "zotero://a:b:80/x", false
+    ; "http://exa%25mple", false
+    ; "http://exa%00mple", false
+    ; "http://exa%20mple", false
+    ; "http://exa%2fmple", false
+    ; "http://%ff.com", false
+    ; "http://exa[mple.com/", false
+    ; "http://exa mple.com/", false
+    ; "http://exa%zzmple.com/", false ]
+
 (* graph_dir_test.cljs — repo->encoded-graph-dir-name + the
    graph-name-whitespace-boundaries deftest (the other 4 deftests are
    ported in test_common_native.ml's graph_dir_test group) *)
@@ -1232,6 +1279,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "get-block-refs-count-page-without-db-ident-test" `Quick test_get_block_refs_count_page_without_db_ident;
     Alcotest.test_case "page-ref?" `Quick test_page_ref;
     Alcotest.test_case "url?" `Quick test_url;
+    Alcotest.test_case "url-parses-master-authority-cases" `Quick test_url_parses_master_authority_cases;
     Alcotest.test_case "graph-dir" `Quick test_graph_dir;
     Alcotest.test_case "client-id-allowed?" `Quick test_client_id_allowed;
     Alcotest.test_case "jwt-exp-seconds-vs-ms" `Quick test_jwt_exp_seconds_vs_ms;
