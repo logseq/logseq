@@ -896,6 +896,74 @@ let test_page_mirror_preserves_markdown_semantic_block_formatting_test () =
         "Formats" "pages/Formats.md"
         "- ## Heading block\n- > quote line 1\n  > quote line 2\n- ```clojure\n  (println \"hi\")\n  (+ 1 2)\n  ```")
 
+let test_page_mirror_retains_unencoded_backlog_status_property_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ pb "Backlog Tasks"
+                ~children:
+                  [ blk "backlog task" ~tags:[ "logseq.class/Task" ]
+                      ~properties:
+                        [ "logseq.property/status",
+                          Kw "logseq.property/status.backlog" ]
+                      () ]
+                () ]
+          ~pre_txs:
+            (status_closed_value_decl "logseq.property/status.backlog" "Backlog"
+             :: status_ontology_pre_txs)
+          ()
+      in
+      let db = db_of conn in
+      let page = page_by_title db "Backlog Tasks" in
+      ignore (mirror_page db page ());
+      let content =
+        Option.value ~default:""
+          (read_file_opt (page_path "pages/Backlog Tasks.md"))
+      in
+      check "backlog task does not emit a lossy marker"
+        (not (contains_sub content "- BACKLOG"));
+      check "unencoded backlog status remains a mirror property"
+        (contains_sub content "* Status:: Backlog"))
+
+let test_page_mirror_keeps_tags_outside_code_and_math_fences_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ pb "Tagged Fences"
+                ~children:
+                  [ blk "print(\"hi\")"
+                      ~tags:[ "logseq.class/Code-block"; "Example" ]
+                      ~properties:
+                        [ "logseq.property.node/display-type", Kw "code"
+                        ; "logseq.property.code/lang", Str "python" ]
+                      ()
+                  ; blk "x + y"
+                      ~tags:[ "Formula" ]
+                      ~properties:
+                        [ "logseq.property.node/display-type", Kw "math" ]
+                      () ]
+                () ]
+          ()
+      in
+      let db = db_of conn in
+      let page = page_by_title db "Tagged Fences" in
+      ignore (mirror_page db page ());
+      let content =
+        Option.value ~default:""
+          (read_file_opt (page_path "pages/Tagged Fences.md"))
+      in
+      check "code fence info string is not corrupted by a tag"
+        (contains_sub content "```python\n  print(\"hi\")\n  ```"
+         && not (contains_sub content "```python #Example"));
+      check "math opening fence is not corrupted by a tag"
+        (contains_sub content "$$\n  x + y\n  $$"
+         && not (contains_sub content "$$ #Formula"));
+      check "fenced block tags remain represented as properties"
+        (contains_sub content "* tags:: [[Example]]"
+         && contains_sub content "* tags:: [[Formula]]"))
+
 (* (deftest page-mirror-emits-todo-for-task-with-default-status-test ...) *)
 let test_page_mirror_emits_todo_for_task_with_default_status_test () =
   with_mirror_fs (fun () ->
@@ -1017,7 +1085,7 @@ let test_page_mirror_does_not_treat_numbered_content_lines_as_blocks_test () =
       in
       check_mirrored_content "numbered content lines are not blocks" conn
         "Numbered Content" "pages/Numbered Content.md"
-        "- intro #Project\n  1. continuation\n- ``` #Snippet\n  1. code line\n  ```\n- TODO second #Next")
+        "- intro #Project\n  1. continuation\n- ```\n  1. code line\n  ```\n  * tags:: [[Snippet]]\n- TODO second #Next")
 
 (* (deftest page-mirror-renders-embedded-node-content-and-tags-test ...) *)
 let test_incremental_page_embed () =
@@ -2480,6 +2548,12 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "page-mirror-preserves-markdown-semantic-block-formatting-test" `Quick
       test_page_mirror_preserves_markdown_semantic_block_formatting_test
+  ; Alcotest.test_case
+      "page-mirror-retains-unencoded-backlog-status-property-test" `Quick
+      test_page_mirror_retains_unencoded_backlog_status_property_test
+  ; Alcotest.test_case
+      "page-mirror-keeps-tags-outside-code-and-math-fences-test" `Quick
+      test_page_mirror_keeps_tags_outside_code_and_math_fences_test
   ; Alcotest.test_case
       "page-mirror-emits-todo-for-task-with-default-status-test" `Quick
       test_page_mirror_emits_todo_for_task_with_default_status_test

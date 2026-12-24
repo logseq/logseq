@@ -3027,6 +3027,11 @@ let status_content_of (block : entity) : string option =
   | Some status -> Ldb.property_value_content status
   | None -> None
 
+let has_tag_title (block : entity) (title : string) : bool =
+  Ldb.ref_ents block "block/tags"
+  |> List.exists (fun (tag : entity) ->
+         Ldb.string_value tag "block/title" = Some title)
+
 (* Markdown is the file-format exchange surface: structured task and tag
    memberships need the same inline markers that the file-graph importer
    already recognizes. *)
@@ -3036,7 +3041,7 @@ let test_markdown_export_import_task_and_tag_fidelity () =
   let source_result =
     import_markdown_archive source_repo source_conn
       [ ( "pages/Tasks.md"
-        , "- TODO task one\n- DONE task done one\n- WAIT task waiting\n- IN-PROGRESS task progressing\n- tagged block #tagalpha\n" ) ]
+        , "- TODO task one\n- DONE task done one\n- WAIT task waiting\n- IN-PROGRESS task progressing\n- tagged block #tagalpha\n- multiword draft #[[Release Notes]]\n" ) ]
   in
   check "task/tag source import completed"
     (wire_str "status" source_result = Some "completed"
@@ -3052,6 +3057,9 @@ let test_markdown_export_import_task_and_tag_fidelity () =
     (Graph_dir.contains_substring tasks_content "- DONE task done one");
   check "markdown export emits structured tag inline"
     (Graph_dir.contains_substring tasks_content "#tagalpha");
+  check "markdown export brackets a multiword structured tag"
+    (Graph_dir.contains_substring tasks_content "#[[Release Notes]]"
+     && not (Graph_dir.contains_substring tasks_content "#Release Notes"));
   check "represented TODO status is not duplicated as a property"
     (not (Graph_dir.contains_substring tasks_content "Status:: Todo"));
   check "represented DONE status is not duplicated as a property"
@@ -3075,6 +3083,7 @@ let test_markdown_export_import_task_and_tag_fidelity () =
   let todo_block = find_block_by_content target_db "task one" in
   let done_block = find_block_by_content target_db "task done one" in
   let tagged_block = find_block_by_content target_db "tagged block" in
+  let multiword_block = find_block_by_content target_db "multiword draft" in
   let waiting_block = find_block_by_content target_db "task waiting" in
   let progressing_block = find_block_by_content target_db "task progressing" in
   check "roundtrip TODO block is a task"
@@ -3108,6 +3117,10 @@ let test_markdown_export_import_task_and_tag_fidelity () =
   check "roundtrip structured tag membership survives"
     (match tagged_block with
      | Some block -> Ldb.has_tag block "user.class/tagalpha"
+     | None -> false);
+  check "roundtrip multiword structured tag membership survives"
+    (match multiword_block with
+     | Some block -> has_tag_title block "Release Notes"
      | None -> false);
   let edge_repo = fresh_repo () in
   let edge_conn = create_pipeline_conn () in
@@ -3161,6 +3174,157 @@ let test_markdown_export_import_task_and_tag_fidelity () =
     (not (Graph_dir.contains_substring edge_content "- BACKLOG"));
   check "built-in status datom uses the established task marker encoding"
     (Graph_dir.contains_substring edge_content "- TODO ordinary status")
+
+let custom_status_choice_pre_tx uuid title order : (string * edn) list list =
+  [ [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/page", Kw "logseq.property/status"
+    ; "block/parent", Kw "logseq.property/status"
+    ; "block/closed-value-property", Kw "logseq.property/status"
+    ; "logseq.property/created-from-property", Kw "logseq.property/status"
+    ; "block/order", Str order ] ]
+
+let status_ref_prop uuid : prop_value = Vec [ Kw "block/uuid"; Uuid uuid ]
+
+(* Custom marker spelling is significant: only an exact importer-supported
+   marker may replace the property-backed choice in Markdown. *)
+let test_markdown_export_import_custom_status_exactness () =
+  let source_repo = fresh_repo () in
+  let mixed_uuid = "44444444-2222-4333-8444-555555555555" in
+  let exact_uuid = "55555555-2222-4333-8444-555555555555" in
+  let source_conn =
+    create_pipeline_conn_with_blocks
+      ~pre_txs:
+        (custom_status_choice_pre_tx mixed_uuid "In Progress" "b0"
+         @ custom_status_choice_pre_tx exact_uuid "IN-PROGRESS" "b1")
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Custom Statuses" }
+          ; blocks =
+              [ { default_block with
+                  b_title = Some "mixed case custom status"
+                ; b_tags = [ "logseq.class/Task" ]
+                ; b_properties =
+                    [ "logseq.property/status", status_ref_prop mixed_uuid ] }
+              ; { default_block with
+                  b_title = Some "exact custom status"
+                ; b_tags = [ "logseq.class/Task" ]
+                ; b_properties =
+                    [ "logseq.property/status", status_ref_prop exact_uuid ] } ] } ]
+      ()
+  in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let content =
+    Option.value ~default:""
+      (List.assoc_opt "pages/Custom Statuses.md" exported_files)
+  in
+  check "mixed-case custom status is not coerced to a marker"
+    (not (Graph_dir.contains_substring content "- IN-PROGRESS mixed case"));
+  check "mixed-case custom status remains property-backed"
+    (Graph_dir.contains_substring (Unicode.lowercase content) "status:: in progress");
+  check "exact custom status still uses the importer marker"
+    (Graph_dir.contains_substring content "- IN-PROGRESS exact custom status");
+  check "exact custom status marker is not duplicated as a property"
+    (not (Graph_dir.contains_substring content "Status:: IN-PROGRESS"));
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "custom-status roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  (* The file importer has no built-in Status property representation. It
+     preserves the archived mixed-case text as a user property instead; the
+     regression being guarded is the lossy coercion to IN-PROGRESS. *)
+  check "mixed-case custom status text survives as property text"
+    (match find_block_by_content target_db "mixed case custom status" with
+     | Some block ->
+       (match Ldb.ref_ent block "user.property/status" with
+        | Some property_value ->
+          Ldb.property_value_content property_value = Some "In Progress"
+        | None -> false)
+       && Ldb.value block "logseq.property/status" = None
+     | None -> false);
+  check "exact custom status text survives roundtrip"
+    (match find_block_by_content target_db "exact custom status" with
+     | Some block -> status_content_of block = Some "IN-PROGRESS"
+     | None -> false)
+
+(* Tags on fenced nodes cannot be inline fence metadata. The file importer
+   already supports block-level tags:: properties outside the fenced body. *)
+let test_markdown_export_import_fenced_block_tags () =
+  let source_repo = fresh_repo () in
+  let source_conn =
+    create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Tagged Fences" }
+          ; blocks =
+              [ { default_block with
+                  b_title = Some "print(\"hi\")"
+                ; b_tags = [ "logseq.class/Code-block"; "Example" ]
+                ; b_properties =
+                    [ "logseq.property.node/display-type", Kw "code"
+                    ; "logseq.property.code/lang", Str "python" ] }
+              ; { default_block with
+                  b_title = Some "x + y"
+                ; b_tags = [ "Formula" ]
+                ; b_properties =
+                    [ "logseq.property.node/display-type", Kw "math" ] } ] } ]
+      ()
+  in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let content =
+    Option.value ~default:""
+      (List.assoc_opt "pages/Tagged Fences.md" exported_files)
+  in
+  check "code fence language is preserved without an inline tag"
+    (Graph_dir.contains_substring content "```python\n  print(\"hi\")\n  ```"
+     && not (Graph_dir.contains_substring content "```python #Example"));
+  check "math fence opening is preserved without an inline tag"
+    (Graph_dir.contains_substring content "$$\n  x + y\n  $$"
+     && not (Graph_dir.contains_substring content "$$ #Formula"));
+  check "fenced block tags export as block properties"
+    (Graph_dir.contains_substring content "tags:: [[Example]]"
+     && Graph_dir.contains_substring content "tags:: [[Formula]]");
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "fenced-tag roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let code_block = find_block_by_content target_db "print(\"hi\")" in
+  let math_block = find_block_by_content target_db "x + y" in
+  check "roundtrip code content language and display type survive"
+    (match code_block with
+     | Some block ->
+       Ldb.value block "logseq.property.node/display-type" = Some (Keyword "code")
+       && Ldb.value block "logseq.property.code/lang" = Some (String "python")
+     | None -> false);
+  check "roundtrip math display type survives"
+    (match math_block with
+     | Some block ->
+       Ldb.value block "logseq.property.node/display-type" = Some (Keyword "math")
+     | None -> false);
+  check "roundtrip fenced code tag membership survives"
+    (match code_block with
+     | Some block -> has_tag_title block "Example"
+     | None -> false);
+  check "roundtrip fenced math tag membership survives"
+    (match math_block with
+     | Some block -> has_tag_title block "Formula"
+     | None -> false)
 
 let test_import_file_graph_strips_utf8_bom () =
   let repo = fresh_repo () in
@@ -6603,6 +6767,10 @@ let cases =
       test_markdown_export_import_custom_journal_title_roundtrip
   ; Alcotest.test_case "markdown-export-import-task-and-tag-fidelity" `Quick
       test_markdown_export_import_task_and_tag_fidelity
+  ; Alcotest.test_case "markdown-export-import-custom-status-exactness" `Quick
+      test_markdown_export_import_custom_status_exactness
+  ; Alcotest.test_case "markdown-export-import-fenced-block-tags" `Quick
+      test_markdown_export_import_fenced_block_tags
   ; Alcotest.test_case "import-file-graph-strips-utf8-bom" `Quick
       test_import_file_graph_strips_utf8_bom
   ; Alcotest.test_case "import-file-graph-bom-properties-do-not-abort" `Quick

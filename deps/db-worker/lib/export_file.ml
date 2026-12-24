@@ -18,7 +18,7 @@ type context =
 (* cljs block->content-context used by the markdown mirror. *)
 let mirror_context =
   { export_bullet_indentation = "  "
-  ; excluded_properties = [ "logseq.property/status" ]
+  ; excluded_properties = []
   ; export_properties_as_list_items = true
   ; export_node_property_values_as_page_refs = true
   ; export_default_property_values_as_blocks = true
@@ -290,12 +290,29 @@ let visible_sorted_properties db (block : entity) (ctx : context)
   in
   (props, sorted)
 
+let empty_placeholder_value db (v : value) : bool =
+  match v with
+  | Keyword "logseq.property/empty-placeholder" -> true
+  | Ref id ->
+      (match Ldb.ent_of_id db id with
+       | Some e -> Ldb.ident_of e = Some "logseq.property/empty-placeholder"
+       | None -> false)
+  | _ -> false
+
 let rec block_properties_content db ~ancestors (block : entity) level ~(opts : tree_opts)
     (ctx : context) : string option =
   let props, sorted = visible_sorted_properties db block ctx in
   let status_is_encoded = Markdown_file_format.task_status_marker db block <> None in
+  let status_is_empty_placeholder =
+    match List.assoc_opt "logseq.property/status" props with
+    | Some tv ->
+        (match tx_values db tv with
+         | [] -> false
+         | vs -> List.for_all (empty_placeholder_value db) vs)
+    | None -> false
+  in
   let props, sorted =
-    if status_is_encoded then
+    if status_is_encoded || status_is_empty_placeholder then
       ( List.filter (fun (a, _) -> a <> "logseq.property/status") props
       , List.filter
           (fun property ->
@@ -305,55 +322,69 @@ let rec block_properties_content db ~ancestors (block : entity) level ~(opts : t
           sorted )
     else (props, sorted)
   in
-  match props with
-  | [] -> None
-  | props ->
-      let spaces_tabs =
-        if level = 0 then ""
-        else repeated_export_indent ctx (level - 1) ^ "  "
-      in
-      let value_level =
-        level + (if ctx.export_properties_as_list_items then 2 else 1)
-      in
-      let lines =
-        List.filter_map
-          (fun (property : entity) ->
-             match Ldb.value property "db/ident" with
-             | Some (Keyword ident) ->
-                 (match List.assoc_opt ident props with
-                  | Some tv ->
-                      let property_title =
-                        match Ldb.string_value property "block/title" with
-                        | Some t -> t
-                        | None ->
-                            (match Ldb.string_value property "block/raw-title" with
-                             | Some t -> t
-                             | None -> ident)
-                      in
-                      if default_property_values_as_blocks property tv ctx then
-                        Some
-                          (property_line_content property_title None spaces_tabs ctx
-                           ^ "\n"
-                           ^ property_value_blocks_content db ~ancestors property tv
-                               value_level ~opts ctx)
-                      else
-                        let value =
-                          match tx_values db tv with
-                          | [ v ] -> property_value_to_string db property v ctx
-                          | vs ->
-                              Some
-                                (List.filter_map
-                                   (fun v -> property_value_to_string db property v ctx)
-                                   vs
-                                 |> String.concat ", ")
-                        in
-                        Some
-                          (property_line_content property_title value spaces_tabs ctx)
-                  | None -> None)
-             | _ -> None)
-          sorted
-      in
-      (match lines with [] -> None | _ -> Some (String.concat "\n" lines))
+  let spaces_tabs =
+    if level = 0 then ""
+    else repeated_export_indent ctx (level - 1) ^ "  "
+  in
+  let value_level =
+    level + (if ctx.export_properties_as_list_items then 2 else 1)
+  in
+  let lines =
+    List.filter_map
+      (fun (property : entity) ->
+         match Ldb.value property "db/ident" with
+         | Some (Keyword ident) ->
+             (match List.assoc_opt ident props with
+              | Some tv ->
+                  let property_title =
+                    match Ldb.string_value property "block/title" with
+                    | Some t -> t
+                    | None ->
+                        (match Ldb.string_value property "block/raw-title" with
+                         | Some t -> t
+                         | None -> ident)
+                  in
+                  if default_property_values_as_blocks property tv ctx then
+                    Some
+                      (property_line_content property_title None spaces_tabs ctx
+                       ^ "\n"
+                       ^ property_value_blocks_content db ~ancestors property tv
+                           value_level ~opts ctx)
+                  else
+                    let value =
+                      match tx_values db tv with
+                      | [ v ] -> property_value_to_string db property v ctx
+                      | vs ->
+                          Some
+                            (List.filter_map
+                               (fun v -> property_value_to_string db property v ctx)
+                               vs
+                             |> String.concat ", ")
+                    in
+                    Some
+                      (property_line_content property_title value spaces_tabs ctx)
+              | None -> None)
+         | _ -> None)
+      sorted
+  in
+  let lines =
+    match
+      if Markdown_file_format.fenced_file_format_block block then
+        match Markdown_file_format.tag_titles block with
+        | [] -> None
+        | titles ->
+            Some
+              (property_line_content "tags"
+                 (Some
+                    (String.concat ", "
+                       (List.map (fun title -> "[[" ^ title ^ "]]") titles)))
+                 spaces_tabs ctx)
+      else None
+    with
+    | None -> lines
+    | Some tags_line -> lines @ [ tags_line ]
+  in
+  (match lines with [] -> None | _ -> Some (String.concat "\n" lines))
 
 (* property-value-block-title — value entity's title through
    recur-replace-uuid (preserving block refs when context asks). *)

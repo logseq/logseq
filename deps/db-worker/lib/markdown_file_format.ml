@@ -9,12 +9,7 @@ let ref_or_tag_re = Regexp.compile "(#?)\\[\\[([^\\[\\]]+)\\]\\]"
 let simple_hashtag_re =
   Regexp.compile ~caseless:true "(^|\\s)#([^\\s#\\[\\]\\(\\),.;:'\"`]+)"
 
-let whitespace_re = Regexp.compile "\\s+"
-
 let simple_tag_token_re = Regexp.compile "[^\\s#\\[\\]\\(\\),.;:'\"`]+"
-
-let replace_all_const re rep s =
-  Regexp.replace_all re ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ -> rep) s
 
 let group m i =
   if i < Array.length m.Regexp.groups then m.Regexp.groups.(i) else None
@@ -59,18 +54,13 @@ let content_ref_targets (title : string) : ref_target list =
        end)
     (page_ref_targets @ tag_targets)
 
-let importer_roundtrip_status_markers =
-  [ "TODO"; "DOING"; "DONE"; "CANCELED"; "WAIT"; "WAITING"; "IN-PROGRESS" ]
+let importer_custom_status_markers = [ "WAIT"; "WAITING"; "IN-PROGRESS" ]
 
-let normalized_status_content (content : string) : string option =
-  let c = Unicode.trim content in
-  if c = "" then None
-  else
-    let marker =
-      Unicode.uppercase c |> replace_all_const whitespace_re "-"
-    in
-    if List.mem marker importer_roundtrip_status_markers then Some marker
-    else None
+(* Custom choices round-trip through the importer only when their stored text
+   is already one of its exact marker spellings. Normalizing mixed-case or
+   whitespace-containing choice text would reimport as a different choice. *)
+let exact_custom_status_marker (content : string) : string option =
+  if List.mem content importer_custom_status_markers then Some content else None
 
 let built_in_status_marker (ident : string) : string option =
   match ident with
@@ -85,7 +75,7 @@ let status_marker db (v : value) : string option =
   | Keyword k ->
       (match built_in_status_marker k with
        | Some _ as marker -> marker
-       | None -> normalized_status_content k)
+       | None -> exact_custom_status_marker k)
   | Ref id ->
       (match Ldb.ent_of_id db id with
        | Some status ->
@@ -93,11 +83,11 @@ let status_marker db (v : value) : string option =
             | Some _ as marker -> marker
             | None ->
                 (match Ldb.string_value status "block/title" with
-                 | Some c -> normalized_status_content c
+                 | Some c -> exact_custom_status_marker c
                  | None ->
                      (match Ldb.value status "logseq.property/value" with
-                      | Some (String c) -> normalized_status_content c
-                      | Some (Int64 n) -> normalized_status_content (Int64.to_string n)
+                      | Some (String c) -> exact_custom_status_marker c
+                      | Some (Int64 n) -> exact_custom_status_marker (Int64.to_string n)
                       | _ -> None)))
        | None -> None)
   | _ -> None
@@ -134,7 +124,10 @@ let task_status_marker db (block : entity) : string option =
     in
     Option.bind status_value (status_marker db)
 
-let simple_tag_token title = Regexp.test simple_tag_token_re title
+let simple_tag_token title =
+  match Regexp.exec ~pos:0 simple_tag_token_re title with
+  | Some m -> m.Regexp.offset = 0 && m.last = String.length title
+  | None -> false
 
 let token_title token =
   if
@@ -146,18 +139,14 @@ let token_title token =
     String.sub token 1 (String.length token - 1)
   else token
 
-let tag_token (tag : entity) : string option =
-  let title =
-    match Ldb.string_value tag "block/title" with
-    | Some t -> Some t
-    | None -> Ldb.string_value tag "block/name"
-  in
-  match title with
-  | Some title when Unicode.trim title <> "" ->
-      Some
-        (if simple_tag_token title then "#" ^ title
-         else "#[[" ^ title ^ "]]")
-  | _ -> None
+let tag_title (tag : entity) : string option =
+  match Ldb.string_value tag "block/title" with
+  | Some t when Unicode.trim t <> "" -> Some t
+  | Some _ -> None
+  | None ->
+      (match Ldb.string_value tag "block/name" with
+       | Some t when Unicode.trim t <> "" -> Some t
+       | _ -> None)
 
 let built_in_tag (tag : entity) : bool =
   Ldb.built_in tag
@@ -169,11 +158,26 @@ let built_in_tag (tag : entity) : bool =
        | None -> false)
   | _ -> false
 
-let tag_tokens (block : entity) : string list =
+let tag_titles (block : entity) : string list =
   Ldb.ref_ents block "block/tags"
   |> List.filter (fun t -> not (built_in_tag t))
-  |> List.filter_map tag_token
+  |> List.filter_map tag_title
   |> List.sort compare
+
+let fenced_file_format_block (block : entity) : bool =
+  match Ldb.value block "logseq.property.node/display-type" with
+  | Some (Keyword ("code" | "math")) -> true
+  | _ -> false
+
+let tag_token_for_title title =
+  if simple_tag_token title then "#" ^ title else "#[[" ^ title ^ "]]"
+
+(* Inline hashtags belong to the textual first line. Code and math nodes
+   serialize that line as fence syntax, so their tags use a block property
+   instead of corrupting the fence. *)
+let tag_tokens (block : entity) : string list =
+  if fenced_file_format_block block then []
+  else List.map tag_token_for_title (tag_titles block)
 
 let content_has_status_marker content marker =
   content = marker
