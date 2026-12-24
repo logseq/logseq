@@ -5217,6 +5217,31 @@ let test_graphs_ops () =
   check "removable normal" (Graphs_ops.removable "logseq_db_A");
   model_stub := saved
 
+(* frontend.handler.events.rtc-error-test: E2EE password failures are
+   recognized through direct error codes and nested worker causes, while
+   unrelated download failures keep their generic handling. *)
+let test_rtc_error () =
+  let error inner = Wire.Tagged ("error", inner) in
+  let coded code =
+    error (Wire.Map [ Wire.kw "code", Wire.Keyword code ])
+  in
+  check "RTC errors recognize an invalid E2EE password code"
+    (Rtc_error.report (coded "db-sync/invalid-e2ee-password"));
+  let nested =
+    error
+      (Wire.Map
+         [ ( Wire.kw "error"
+           , Wire.Map [ Wire.kw "message", Wire.String "decrypt-aes-key" ] ) ])
+  in
+  check "RTC errors recognize a nested E2EE decrypt failure"
+    (Rtc_error.report nested);
+  let unrelated =
+    error
+      (Wire.Map [ Wire.kw "error-message", Wire.String "snapshot download failed" ])
+  in
+  check "RTC errors ignore unrelated download failures"
+    (not (Rtc_error.report unrelated))
+
 let test_boot () =
   Array.iter (fun (key, value) ->
     check ("English UI text follows the canonical dictionary: " ^ key)
@@ -7285,6 +7310,7 @@ let () =
   test_settings_state ();
   test_cards_state ();
   test_graphs_ops ();
+  test_rtc_error ();
   test_boot ();
   test_update3 ();
   test_runtime_nav ();
