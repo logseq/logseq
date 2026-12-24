@@ -199,7 +199,36 @@ let connect ~url ~on_event =
                              read_payload ())
                        in
                        read_payload ()
-                   | `Connection_close | `Ping | `Pong | `Other _ ->
+                   | `Ping ->
+                       (* RFC 6455 requires a pong carrying the ping's
+                          application data. Control payloads are small, but
+                          reads can still be split by the transport. *)
+                       let pong_payload = Buffer.create 8 in
+                       let rec read_payload () =
+                         Httpun_ws.Payload.schedule_read
+                           payload
+                           ~on_eof:(fun () ->
+                             let len = Buffer.length pong_payload in
+                             if len = 0 then Httpun_ws.Wsd.send_pong wsd
+                             else
+                               let s = Buffer.contents pong_payload in
+                               let payload =
+                                 Bigstringaf.of_string ~off:0 ~len s
+                               in
+                               Httpun_ws.Wsd.send_pong
+                                 ~application_data:
+                                   { Httpun_ws.IOVec.buffer = payload
+                                   ; off = 0
+                                   ; len }
+                                 wsd)
+                           ~on_read:(fun b ~off ~len ->
+                             Buffer.add_string
+                               pong_payload
+                               (Bigstringaf.substring b ~off ~len);
+                             read_payload ())
+                       in
+                       read_payload ()
+                   | `Connection_close | `Pong | `Other _ ->
                        Httpun_ws.Payload.schedule_read payload
                          ~on_eof:(fun () -> ())
                          ~on_read:(fun _ ~off:_ ~len:_ -> ()))
