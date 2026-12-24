@@ -5368,6 +5368,72 @@ let test_user_token_lifecycle ~finish =
           restore ();
           Js.Promise.resolve ()))
 
+(* frontend.handler.db-based.sync-test/rtc-start-syncs-auth-state-before-db-sync-start:
+   the worker must receive the auth app state before db-sync-start tries to
+   open the remote-graph websocket. LUI also awaits the sync config because
+   daemon transports do not preserve un-awaited invocation ordering. *)
+let test_rtc_start_ordering ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_access = Ui_services.storage_get "access-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage "access-token" previous_access;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  let repo = "rtc-start-ordering-fixture" in
+  let calls = ref [] in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Ui_services.storage_set "access-token" "access-token";
+  Ui_services.storage_set "refresh-token" "refresh-token";
+  Rtc_ops.start repo;
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            0))
+  in
+  ignore
+    ((let* () = settle () in
+      let expected_payload =
+        Wire.Map
+          [ Wire.kw "git/current-repo", Wire.String repo
+          ; Wire.kw "auth/id-token", Wire.String "id-token"
+          ; Wire.kw "auth/access-token", Wire.String "access-token"
+          ; Wire.kw "auth/refresh-token", Wire.String "refresh-token"
+          ; Wire.kw "auth/oauth-client-id", Wire.String Rtc_ops.client_id
+          ; Wire.kw "auth/oauth-token-url", Wire.String Rtc_ops.oauth_token_url
+          ]
+      in
+      check "RTC start sends auth state, sync config, then db-sync-start"
+        (!calls
+         = [ "thread-api/sync-app-state", [ expected_payload ]
+           ; "thread-api/set-db-sync-config", [ Rtc_ops.db_sync_config () ]
+           ; "thread-api/db-sync-start", [ Wire.String repo ] ]);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC start ordering test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
 (* frontend.handler.common.page-test/favorite-mutations-use-atomic-worker-commands:
    favorite writes go through the worker's atomic set-page-favorite command,
    not renderer-side transaction reconstruction. *)
@@ -7997,6 +8063,7 @@ let () =
   test_embedded_enter ~finish:(fun () ->
   test_annotation_writes ~finish:(fun () ->
   test_user_token_lifecycle ~finish:(fun () ->
+  test_rtc_start_ordering ~finish:(fun () ->
   test_favorite_atomic_mutations ~finish:(fun () ->
   test_sdk_search_page_filter ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
@@ -8015,4 +8082,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))))))))))))
+          test_editor_cmds ()))))))))))))))))))))))))))
