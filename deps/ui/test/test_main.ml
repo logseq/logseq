@@ -5337,6 +5337,64 @@ let test_scoped_keyboard_selection () =
         A.move_selection_focus true;
         check "ArrowUp returns from an embedded root to its preceding host row"
           (S.selected () = S.String_set.singleton "before-embed")) [linking;page_link];
+      let embedded_source scope host =
+        S.make_block_source ~scope ~kind:S.Outliner
+          (fun () -> [S.rendered_block ~scope:"main" host]) in
+      model_stub := {Model.initial with route_page = Some (page [linked; linking; page_link])};
+      S.extra_sources := [embedded_source "first" linking; embedded_source "second" page_link];
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      let toggle scope uuid host =
+        let target = Web_dom.create_element "div" in
+        Web_dom.el_set_class target "ls-block";
+        Web_dom.el_set_attr target "data-cid" scope;
+        Web_dom.el_set_attr target "data-blockid" uuid;
+        Option.iter (Web_dom.el_set_attr target "data-originalblockid") host;
+        let ev = Ui_dom_web.ev_of (Stub_dom.make_event ~target "pointerdown") in
+        Block_selection.pointerdown {ev with buttons = 1; meta = true};
+        Block_selection.pointerup ev;
+        ignore (Block_selection.consume_suppress ()) in
+      let placements () = List.map (fun uuid ->
+        fst (S.selected_owner_in_scope ~scope:(S.selection_scope ()) uuid)) (A.selected_uuids ()) in
+      toggle "first" "linked" (Some "linking");
+      toggle "second" "target" (Some "page-link");
+      check "Modifier selection retains the host of each embed"
+        (placements () = ["linking"; "page-link"]);
+      let snapshot = Option.get (S.selection_snapshot ()) in
+      A.clear_selection ();
+      A.restore_selection_snapshot snapshot;
+      toggle "second" "target" (Some "page-link");
+      check "Deselecting a second embed leaves the first host selected"
+        (placements () = ["linking"]);
+      toggle "first" "linked" (Some "linking");
+      toggle "main" "linked" None;
+      toggle "second" "target" (Some "page-link");
+      check "An ordinary selected source stays independent of a nested copy"
+        (placements () = ["linked"; "page-link"]);
+      model_stub := {Model.initial with route_page = Some (page [linking; linked; page_link])};
+      A.clear_selection ();
+      A.select_single_in ~scope:"main" "linked";
+      check "A selected source after its embed keeps its own identity"
+        (placements () = ["linked"]);
+      S.set (fun st -> {st with selected=S.String_set.of_list ["linked"; "target"]});
+      check "Range members resolve to their host even without a pointer press"
+        (placements () = ["linked"; "page-link"]);
+      let nested = {linked_page with Model.block_children = [linked]} in
+      model_stub := {Model.initial with route_page = Some (page [nested])};
+      S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+        selected = S.String_set.of_list ["target"; "child"]});
+      let roots (snapshot : A.selected_snapshot) = List.filter_map (fun b -> b.Model.block_uuid) snapshot.A.roots in
+      check "Detaching a page preserves a separately selected grandchild in the delete request"
+        (roots (A.selected_snapshot ~for_delete:true ()) = ["target"; "child"]
+         && roots (A.selected_snapshot ()) = ["target"]);
+      let outline = [S.rendered_block ~scope:"reference" linking; block "after" "After"] in
+      S.extra_sources := [S.make_block_source ~scope:"reference" ~kind:S.Outliner (fun () -> outline);
+        S.make_block_source ~scope:"nested" ~kind:S.Outliner ~focused_root:"linked"
+          (fun () -> [List.hd outline])];
+      S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+        selection_scope="nested"; selected=S.String_set.singleton "linked"; anchor=Some "linked"});
+      A.extend_selection false;
+      check "Keyboard selection crosses the nested embed boundary"
+        (A.selected_uuids () = ["linked"; "after"]);
       let empty_page_link = {page_link with Model.block_embed_children =
         [{linked_page with Model.block_children = []}]} in
       model_stub := {Model.initial with route_page = Some

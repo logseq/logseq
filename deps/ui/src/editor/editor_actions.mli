@@ -128,7 +128,7 @@ type selected_snapshot = {
   roots : Model.block list;
   unresolved : S.String_set.t;
 }
-val selected_snapshot : unit -> selected_snapshot
+val selected_snapshot : ?for_delete:bool -> unit -> selected_snapshot
 val selected_uuids : unit -> string list
 val open_selected_block : at_end:bool -> unit -> unit
 val index_of : 'a list -> 'a -> int

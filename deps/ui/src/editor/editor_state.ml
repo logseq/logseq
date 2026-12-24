@@ -95,6 +95,7 @@ let with_model e model =
 type t =
   { editing : editing option
   ; selected : String_set.t
+  ; selected_hosts : (string * (string * string)) list
   ; selection_scope : string
   ; selected_footer : string option
   ; anchor : string option (* selection focus end for shift-arrow *)
@@ -117,6 +118,7 @@ type t =
 let initial =
   { editing = None
   ; selected = String_set.empty
+  ; selected_hosts = []
   ; selection_scope = "main"
   ; selected_footer = None
   ; anchor = None
@@ -135,6 +137,7 @@ let initial =
    replace it without losing the user's keyboard anchor. *)
 type selection_snapshot =
   { snapshot_selected : String_set.t
+  ; snapshot_hosts : (string * (string * string)) list
   ; snapshot_scope : string
   ; snapshot_footer : string option
   ; snapshot_anchor : string option
@@ -475,13 +478,18 @@ let bump_invalidation () =
   | Some st -> Signal.update st (fun s -> { s with inv_tick = s.inv_tick + 1 })
   | None -> ()
 
-(* updates that must repaint now (called from document listeners, outside
-   LUI's event dispatch); Signal.update composes with any pending staged
-   value so deferred on_init writes aren't lost *)
-(* updates with no visual dependency — folded into the next flush *)
-let set_silent f =
-  let st = state () in
-  Signal.update st f
+(* Membership is shared by UUID, but explicit embed selections also
+   identify a placement. Forget that placement as soon as it is deselected. *)
+let update_selection f (before : t) =
+  let after = f before in
+  if after.selected_hosts = [] || after.selected == before.selected then after
+  else {after with selected_hosts = List.filter (fun (uuid, _) ->
+    String_set.mem uuid after.selected) after.selected_hosts}
+
+let set f =
+  Signal.update (state ()) (update_selection f);
+  Ui_services.request_flush ()
+let set_silent f = Signal.update (state ()) (update_selection f)
 
 (* reads fall back to `initial` before the first editor mounts — e.g. on
    an empty page only the title editor exists, but renderers still query
@@ -527,6 +535,7 @@ let selection_snapshot () =
   else
     Some
       { snapshot_selected = st.selected
+      ; snapshot_hosts = st.selected_hosts
       ; snapshot_scope = st.selection_scope
       ; snapshot_footer = st.selected_footer
       ; snapshot_anchor = st.anchor
@@ -817,15 +826,20 @@ let rec rendered_block_tree ~scope (b : Model.block) =
   { b with Model.block_children =
       List.map (rendered_block_tree ~scope) b.block_children }
 
-let rec find_in blocks uuid =
+let rec find_in_tree ~projection blocks uuid =
   match blocks with
   | [] -> None
   | b :: rest -> (
       if Model.block_has_uuid uuid b then Some b
-      else
-        match find_in (children_of b) uuid with
-        | Some _ as r -> r
-        | None -> find_in rest uuid)
+      else match projection, b.block_original, b.block_embed_children with
+        | Some scope, None, [target] when b.block_link <> None && Model.block_has_uuid uuid target ->
+            Some (rendered_block ~scope b)
+        | _ ->
+            match find_in_tree ~projection (children_of b) uuid with
+            | Some _ as r -> r
+            | None -> find_in_tree ~projection rest uuid)
+
+let find_in blocks uuid = find_in_tree ~projection:None blocks uuid
 
 (* Field sources support editing lookup but do not own an outliner
    presentation. The distinction is explicit at each registration. *)
@@ -899,20 +913,33 @@ let iter_writable_outlines f =
        focused_root; _} -> f focused_root (source_blocks ()) publish
     | _ -> ()) !extra_sources
 
-let rec original_owner_in_scope ~scope uuid =
+let rec owner_in_scope ~project ~scope uuid =
+  let find_owner = find_in_tree ~projection:(if project then Some scope else None) in
   let found = match journals_in_scope scope with
     | Some journals ->
-        List.find_map (fun page -> find_in page.Model.page_blocks uuid) journals
-    | None -> Option.bind (outliner_blocks_in_scope scope) (fun blocks -> find_in blocks uuid)
+        List.find_map (fun page -> find_owner page.Model.page_blocks uuid) journals
+    | None -> Option.bind (outliner_blocks_in_scope scope) (fun blocks -> find_owner blocks uuid)
   in
   match found with
   | Some {Model.block_original = Some original; _} -> original
   | None ->
       let owner = selection_owner_scope scope in
-      if owner = scope then uuid, scope else original_owner_in_scope ~scope:owner uuid
+      if owner = scope then uuid, scope else owner_in_scope ~project ~scope:owner uuid
   | Some _ -> uuid, scope
 
+let original_owner_in_scope = owner_in_scope ~project:false
 let original_uuid_in_scope ~scope uuid = fst (original_owner_in_scope ~scope uuid)
+
+let selected_owner_in_scope ~scope uuid =
+  let st = selection_state () in
+  if scope <> st.selection_scope || not (String_set.mem uuid st.selected) then
+    original_owner_in_scope ~scope uuid
+  else match List.assoc_opt uuid st.selected_hosts with
+    | Some owner -> owner
+    | None ->
+        (* The anchor already has an exact editing or navigation scope.
+           Only intermediate range members need the outline projection. *)
+        owner_in_scope ~project:(st.anchor <> Some uuid) ~scope uuid
 
 let find uuid =
   let model = Runtime.model () in

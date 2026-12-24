@@ -5,7 +5,7 @@
 module S = Editor_state
 module Ops = Outliner_ops
 
-let structural_uuid ~scope uuid = S.original_uuid_in_scope ~scope uuid
+let structural_uuid ~scope uuid = fst (S.selected_owner_in_scope ~scope uuid)
 
 let closest sel t =
   match t with Some el -> el.Ui_services.closest sel | None -> None
@@ -878,6 +878,7 @@ let restore_selection_snapshot (snapshot : S.selection_snapshot) =
   S.set (fun st ->
       { st with
         S.selected = snapshot.S.snapshot_selected
+      ; selected_hosts = snapshot.S.snapshot_hosts
       ; selection_scope = snapshot.S.snapshot_scope
       ; selected_footer = snapshot.S.snapshot_footer
       ; anchor = snapshot.S.snapshot_anchor
@@ -1021,6 +1022,8 @@ let rec exit_edit_impl ~remember_editing ~select =
                   ; selected_footer = (if select then None else st.selected_footer)
                   ; selected =
                       (if select then S.String_set.singleton e.uuid else st.selected)
+                  ; selected_hosts =
+                      (if select then [] else st.selected_hosts)
                   ; anchor = (if select then Some e.uuid else st.anchor)
                     (* Escape / shift+arrow-from-edit select without the
                        action bar (master show-action-bar! checks selection
@@ -1315,7 +1318,7 @@ let optimistic_structure_edit ?owner ?(before_publish = fun () -> ()) transform 
 
 (* The worker knows the graph hierarchy, not the UI's focused root. *)
 let within_focused_root ~outdent uuid =
-  match focused_outliner_root (S.interaction_scope ()) with
+  match focused_outliner_root (S.selection_owner_scope (S.interaction_scope ())) with
   | Some root ->
       uuid <> root
       && (not outdent
@@ -1397,7 +1400,7 @@ let follow_move ~scope ~destination ~original ~owner uuid =
               selection_scope = destination});
             request_focus uuid current.model.caret
         | None, None when S.selection_scope () = scope && S.selected () == selected ->
-            S.set (fun st -> {st with S.selection_scope = destination})
+            S.set (fun st -> {st with S.selection_scope = destination; selected_hosts = []})
         | _ -> ()
     end
 
@@ -1418,7 +1421,7 @@ let indent_sibling_run ~scope = function
 
 let apply_indent_outdent ~focus uuids indent =
   let scope = S.interaction_scope () in
-  let original, owner = S.original_owner_in_scope ~scope focus in
+  let original, owner = S.selected_owner_in_scope ~scope focus in
   let parent_original, destination =
     if indent then
       match S.prev_sibling ~scope:owner original with
@@ -2190,7 +2193,7 @@ type selected_snapshot =
   ; unresolved : S.String_set.t
   }
 
-let selected_snapshot () =
+let selected_snapshot ?(for_delete = false) () =
   let selection = S.selected () in
   let seen = ref S.String_set.empty and ordered = ref [] in
   let blocks = ref [] and roots = ref [] in
@@ -2209,7 +2212,13 @@ let selected_snapshot () =
            blocks := b :: !blocks;
            if not under_selected then roots := b :: !roots
        | _ -> ());
-      if !remaining > 0 then walk (under_selected || selected) (S.children_of b);
+      if !remaining > 0 then (
+        (* Deleting a page only detaches it. Let the worker decide which
+           selected descendants to delete. An embedded page is a host block. *)
+        let covers_children = selected && (not for_delete || not b.block_is_page
+          || Option.exists (fun u -> structural_uuid ~scope:(S.selection_scope ()) u <> u)
+               b.block_uuid) in
+        walk (under_selected || covers_children) (S.children_of b));
       walk under_selected rest
     | _ -> ()
   in
@@ -2272,7 +2281,9 @@ let next_after_subtree ~scope uuid =
 
 let selection_neighbor ~scope ~selected projection uuid up =
   match projection with
-  | None -> (if up then S.prev_visible ~scope uuid else next_after_subtree ~scope uuid)
+  | None ->
+      let scope = S.selection_owner_scope scope in
+      if up then S.prev_visible ~scope uuid else next_after_subtree ~scope uuid
   | Some rows ->
       let matches row = row.Outliner_projection.block.Model.block_uuid = Some uuid in
       let target = match List.find_opt (fun row -> matches row && row.Outliner_projection.scope = scope) rows with
@@ -2391,6 +2402,7 @@ let select_single_in ~scope uuid =
   S.set (fun st ->
       { st with
         S.selected = S.String_set.singleton uuid
+      ; selected_hosts = []
       ; selected_footer = None
       ; selection_scope = scope
       ; anchor = Some uuid
@@ -2499,6 +2511,7 @@ let visible_neighbor ~scope ~selection ~vertical uuid up =
         | row :: rest -> scan (Some row) rest in
       scan None rows
   | None ->
+      let scope = if selection then S.selection_owner_scope scope else scope in
       Option.map (fun block -> `Block (block, scope))
         ((if up then S.prev_visible ~scope else S.next_visible ~scope) uuid)
 
@@ -2560,7 +2573,7 @@ let indent_or_outdent ~indent =
       if indent then
         List.iter
           (fun u ->
-            let original, scope = S.original_owner_in_scope ~scope:(S.interaction_scope ()) u in
+            let original, scope = S.selected_owner_in_scope ~scope:(S.interaction_scope ()) u in
             match S.prev_sibling ~scope original with
             | Some s -> (
                 let target_scope = match s.Model.block_link with
@@ -2629,7 +2642,7 @@ let move_blocks_up_down ?uuid up =
       match uuids with
       | [] -> Js.Promise.resolve ()
       | focus :: _ ->
-          let original, owner = S.original_owner_in_scope ~scope focus in
+          let original, owner = S.selected_owner_in_scope ~scope focus in
           let uuids = List.map (structural_uuid ~scope) uuids in
           let edge = if up then original else List.hd (List.rev uuids) in
           let destination = move_destination ~scope:owner edge up in
@@ -2783,7 +2796,7 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
               Js.Promise.resolve ()))
 
 let delete_selection_with_focus ~edit_previous () =
-  let snapshot = selected_snapshot () in
+  let snapshot = selected_snapshot ~for_delete:true () in
   if S.String_set.is_empty snapshot.unresolved then
     delete_selected_uuids ~edit_previous ~selected:snapshot.selection ~scope:snapshot.scope
       ~before:(S.history_cursor ())
@@ -3235,13 +3248,10 @@ let write_selection_copy ?(capture = fun () -> ()) ?(edit_previous = true) ~plai
       else
         (* Moving a projected root must leave its source subtree in place. *)
         let roots = List.filter_map (fun b -> b.Model.block_uuid) blocks in
-        let ids, cut_ids =
-          if S.selection_owner_scope snapshot.scope = snapshot.scope then
-            roots, snapshot.uuids
-          else
-            let placements = List.map (structural_uuid ~scope:snapshot.scope) roots in
-            placements, placements
-        in
+        let ids = List.map (structural_uuid ~scope:snapshot.scope) roots in
+        let cut_ids =
+          if ids = roots && S.selection_owner_scope snapshot.scope = snapshot.scope
+          then snapshot.uuids else ids in
         let data = block_clipboard ~repo:(Runtime.repo ()) ~cut ids in
         let written = Ui_services.clipboard_write_blocks ~cut data in
         ignore (Ui_task.bind (after_clipboard_write ~current written ignore) (fun () ->
@@ -3727,7 +3737,7 @@ let selected_paste_target () =
   let scope = S.selection_scope () in
   match List.rev (selected_uuids ()) with
   | uuid :: _ ->
-      let host, owner = S.original_owner_in_scope ~scope uuid in
+      let host, owner = S.selected_owner_in_scope ~scope uuid in
       Some (owner, host, true)
   | [] ->
       match (S.value ()).S.selected_footer with

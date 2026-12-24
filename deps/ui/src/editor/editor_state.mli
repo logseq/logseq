@@ -82,6 +82,7 @@ val with_model : editing -> Edit_model.t -> editing
 type t = {
   editing : editing option;
   selected : String_set.t;
+  selected_hosts : (string * (string * string)) list;
   selection_scope : string;
   selected_footer : string option;
   anchor : string option;
@@ -95,6 +96,7 @@ type t = {
 }
 type selection_snapshot = {
   snapshot_selected : String_set.t;
+  snapshot_hosts : (string * (string * string)) list;
   snapshot_scope : string;
   snapshot_footer : string option;
   snapshot_anchor : string option;
@@ -309,6 +311,7 @@ val iter_writable_outlines :
   (string option -> Model.block list -> (Model.block list -> unit) -> unit) ->
   unit
 val original_owner_in_scope : scope:string -> String.t -> String.t * string
+val selected_owner_in_scope : scope:string -> string -> string * string
 val original_uuid_in_scope : scope:string -> String.t -> String.t
 val find : String.t -> Model.block option
 type occurrence_registry = {

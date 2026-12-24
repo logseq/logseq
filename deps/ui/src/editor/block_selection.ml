@@ -230,15 +230,10 @@ let arm ev origin (block_el : Ui_services.el) =
   | Some uuid ->
       let scope = Editor_actions.scope_of_el block_el in
       S.set (fun st ->
-          if st.S.selection_scope = scope then st
-          else if (ev.Ui_services.shift || ev.Ui_services.meta || ev.Ui_services.ctrl)
-                  && S.selection_owner_scope st.selection_scope = S.selection_owner_scope scope
-          then
-            (* Keep the shared selection, but remember which occurrence
-               owns the clicked embed when its target also appears elsewhere. *)
-            if block_el.attr "data-originalblockid" <> None then
-              { st with S.selection_scope = scope }
-            else st
+          if st.S.selection_scope = scope
+             || ((ev.Ui_services.shift || ev.Ui_services.meta || ev.Ui_services.ctrl)
+                 && S.selection_owner_scope st.selection_scope = S.selection_owner_scope scope)
+          then st
           else
             {
               st with
@@ -250,7 +245,26 @@ let arm ev origin (block_el : Ui_services.el) =
       (* the row's control band (collapse arrow, bullet) runs its
          own shift-click behaviors — the selection modifiers only
          apply to the content area *)
-      if not (modifier_select ev uuid) then (
+      let previous = S.read () in
+      if modifier_select ev uuid then (
+        (* Several selected embeds can share an outline, but each structural
+           operation must act on the host that was actually clicked. *)
+        S.set (fun st ->
+          let hosts = match previous.anchor with
+            | Some anchor when S.String_set.mem anchor st.selected
+                               && not (List.mem_assoc anchor st.selected_hosts) ->
+                (anchor, S.original_owner_in_scope ~scope:previous.selection_scope anchor)
+                :: st.selected_hosts
+            | _ -> st.selected_hosts in
+          let hosts =
+            if not (S.String_set.mem uuid st.selected) then hosts
+            else
+              let host = match block_el.attr "data-originalblockid" with
+                | Some _ -> S.original_owner_in_scope ~scope uuid
+                | None -> uuid, scope in
+              (uuid, host) :: List.remove_assoc uuid hosts in
+          {st with S.selected_hosts = hosts}))
+      else (
         if origin <> Row && S.selection_active () then Editor_actions.clear_selection ();
         set_anchor uuid;
         gesture_context :=
