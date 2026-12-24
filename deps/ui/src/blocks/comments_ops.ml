@@ -67,19 +67,44 @@ let reveal_if_requested uuid =
    ineligible. *)
 let eligible_target_uuids uuids =
   let selected = Editor_state.String_set.of_list uuids in
+  (* Master filters through the entity's real :block/parent chain. Scan
+     block_children rather than children_of here: embedded rows are a view
+     projection, not a containment relation, so an embedded occurrence must
+     not make the embed host the source block's ancestor. *)
+  let rec data_parent_in blocks uuid =
+    match blocks with
+    | [] -> None
+    | parent :: rest ->
+        if
+          List.exists
+            (fun (child : Model.block) -> child.Model.block_uuid = Some uuid)
+            parent.Model.block_children
+        then Some parent
+        else (
+          match data_parent_in parent.Model.block_children uuid with
+          | Some _ as found -> found
+          | None -> data_parent_in rest uuid)
+  in
+  let data_parent uuid =
+    let scope =
+      Editor_state.selection_owner_scope (Editor_state.interaction_scope ())
+    in
+    match Editor_state.outliner_blocks_in_scope scope with
+    | Some blocks -> data_parent_in blocks uuid
+    | None -> None
+  in
   let parent_of (b : Model.block) =
-    Option.bind b.Model.block_uuid (fun uuid ->
-        Option.bind (Editor_state.find_parent uuid) fst)
+    Option.bind b.Model.block_uuid data_parent
   in
   let rec selected_ancestor uuid =
-    match Editor_state.find_parent uuid with
-    | Some (Some parent, _) -> (
+    match data_parent uuid with
+    | Some parent -> (
         match parent.Model.block_uuid with
         | Some parent_uuid ->
             Editor_state.String_set.mem parent_uuid selected
             || selected_ancestor parent_uuid
         | None -> false)
-    | _ -> false
+    | None -> false
   in
   List.filter
     (fun uuid ->

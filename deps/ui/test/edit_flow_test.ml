@@ -2543,9 +2543,7 @@ let test_comment_selection_targets (h : host) =
     ; anchor = Some "first"
     ; action_bar = true
     });
-  Comments.add_comment ();
-  let* () = h.wait_ms 5 in
-  let targets =
+  let target_refs () =
     match !ensure_args with
     | [ W.String _repo; W.List refs ] | [ W.String _repo; W.Array refs ] ->
         List.filter_map
@@ -2553,8 +2551,35 @@ let test_comment_selection_targets (h : host) =
           refs
     | _ -> []
   in
+  Comments_ops.ensure_for ~on_ready:(fun _ -> ())
+    [ "first"; "parent"; "child"; "comments-area"; "comment"; "second" ];
+  let* () = h.wait_ms 5 in
   check "comment creation uses eligible top-level selection roots"
-    (targets = [ "first"; "parent"; "second" ]);
+    (target_refs () = [ "first"; "parent"; "second" ]);
+  (* An embedded occurrence is a view projection, not real containment:
+     selecting the embed host must not hide the separately selected source. *)
+  let embedded_source = Test_check.block "embedded-source" "source" in
+  let embed_host =
+    { (Test_check.block "embed-host" "") with
+      Model.block_link = Some 1
+    ; block_embed_children = [ embedded_source ] }
+  in
+  stage_page h [ embed_host; Test_check.block "embedded-source" "source" ];
+  ensure_args := [];
+  S.set (fun st ->
+    { st with
+      S.editing = None
+    ; selected = S.String_set.of_list [ "embed-host"; "embedded-source" ]
+    ; selection_scope = "main"
+    ; selected_footer = None
+    ; anchor = Some "embed-host"
+    ; action_bar = true
+    });
+  Comments_ops.ensure_for ~on_ready:(fun _ -> ())
+    [ "embed-host"; "embedded-source" ];
+  let* () = h.wait_ms 5 in
+  check "embed projection does not hide a selected source block"
+    (target_refs () = [ "embed-host"; "embedded-source" ]);
   A.clear_selection ();
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
