@@ -6,6 +6,8 @@
             [logseq.db-sync.platform.core :as platform]
             [logseq.db-sync.worker.handler.assets :as assets-handler]
             [logseq.db-sync.worker.handler.index :as index-handler]
+            [logseq.db-sync.worker.dispatch :as worker-dispatch]
+            [logseq.db-sync.worker.asset-link :as asset-link]
             [logseq.db-sync.worker.handler.sync :as sync-handler]
             [logseq.db-sync.worker.http :as http]
             [promesa.core :as p]))
@@ -28,6 +30,11 @@
       (= path "/health")
       (http/json-response :worker/health {:ok true})
 
+      ;; Semantic REST API (MCP/code-mode surface) — same dispatch as the worker.
+      (or (= path "/openapi.json")
+          (string/starts-with? path "/api/"))
+      (worker-dispatch/handle-worker-fetch request env)
+
       (or (= path "/graphs")
           (string/starts-with? path "/graphs/"))
       (index-handler/handle-fetch index-self request)
@@ -39,12 +46,13 @@
       (if (= method "OPTIONS")
         (assets-handler/handle request env)
         (if-let [{:keys [graph-id]} (assets-handler/parse-asset-path path)]
-          (if (admin-token-valid? request env)
-            (assets-handler/handle request env)
-            (p/let [access-resp (index-handler/graph-access-response request env graph-id)]
-              (if (.-ok access-resp)
-                (assets-handler/handle request env)
-                access-resp)))
+          (p/let [signed-download? (when (= method "GET") (asset-link/<valid-request? request env))]
+            (if (or signed-download? (admin-token-valid? request env))
+              (assets-handler/handle request env)
+              (p/let [access-resp (index-handler/graph-access-response request env graph-id)]
+                (if (.-ok access-resp)
+                  (assets-handler/handle request env)
+                  access-resp))))
           (http/bad-request "invalid asset path")))
 
       (= method "OPTIONS")
@@ -53,22 +61,17 @@
       (string/starts-with? path "/sync/")
       (if-let [{:keys [graph-id tail]} (node-routes/parse-sync-path path)]
         (if (seq graph-id)
-          (if (= method "OPTIONS")
-            (common/options-response)
-            (if (admin-token-valid? request env)
+          (p/let [admin? (admin-token-valid? request env)
+                  access-resp (when-not admin?
+                                (index-handler/graph-access-response request env graph-id))]
+            (if (or admin? (.-ok access-resp))
               (let [ctx (graph/get-or-create-graph registry deps graph-id)
                     new-url (js/URL. (str (.-origin url) tail (.-search url)))]
                 (.set (.-searchParams new-url) "graph-id" graph-id)
                 (let [rewritten (platform/request (.toString new-url) request)]
+                  (.set (.-headers rewritten) "x-graph-id" graph-id)
                   (sync-handler/handle-http ctx rewritten)))
-              (p/let [access-resp (index-handler/graph-access-response request env graph-id)]
-                (if (.-ok access-resp)
-                  (let [ctx (graph/get-or-create-graph registry deps graph-id)
-                        new-url (js/URL. (str (.-origin url) tail (.-search url)))]
-                    (.set (.-searchParams new-url) "graph-id" graph-id)
-                    (let [rewritten (platform/request (.toString new-url) request)]
-                      (sync-handler/handle-http ctx rewritten)))
-                  access-resp))))
+              access-resp))
           (http/bad-request "missing graph id"))
         (http/bad-request "missing graph id"))
 

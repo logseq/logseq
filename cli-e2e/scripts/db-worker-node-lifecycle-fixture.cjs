@@ -81,13 +81,31 @@ const mode = args[args.indexOf('--mode') + 1];
   lifecycle.assertOwnership(runtime);
   fs.writeFileSync(path.join(graphDir, 'db.sqlite-wal'), 'preserved');
   await barrier('before-publication');
+  let heldHealthRequest;
   const server = http.createServer((request, response) => {
     response.setHeader('Connection', 'close');
+    // Simulate a worker mid-teardown: once <root>/begin-teardown exists, health
+    // checks hit a resetting endpoint while the process itself is still alive.
+    // 'teardown-exit' exits shortly after the first reset; 'teardown-stuck' stays up.
+    if ((mode === 'teardown-exit' || mode === 'teardown-stuck')
+        && fs.existsSync(path.join(root, 'begin-teardown'))) {
+      request.socket.destroy();
+      if (mode === 'teardown-exit') setTimeout(() => process.exit(0), 150);
+      return;
+    }
     if (request.url === '/healthz') {
-      response.end(JSON.stringify({ ...identity, 'root-dir': runtime.root, host: '127.0.0.1',
+      const send = () => response.end(JSON.stringify({ ...identity, 'root-dir': runtime.root, host: '127.0.0.1',
         port: server.address().port, status: 'ready',
         ...(option('--health-field') ? { [option('--health-field')]: JSON.parse(option('--health-value')) } : {}) }));
+      if (mode === 'hold-first-health' && !heldHealthRequest && fs.existsSync(path.join(root, 'delay-health'))) {
+        heldHealthRequest = request;
+        fs.writeFileSync(path.join(root, 'health-requested'), 'yes');
+      } else if (mode === 'slow-health' && fs.existsSync(path.join(root, 'delay-health'))) {
+        fs.writeFileSync(path.join(root, 'health-requested'), 'yes');
+        setTimeout(send, 1500);
+      } else send();
     } else if (request.url === '/v1/shutdown') {
+      heldHealthRequest?.socket.destroy();
       response.end('{}');
       if (mode === 'stubborn') {
         fs.writeFileSync(path.join(runtime.root, 'server-list'), '');

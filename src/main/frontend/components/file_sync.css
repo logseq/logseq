@@ -1,5 +1,4 @@
 :root {
-  --ls-color-file-sync-error: var(--color-red-600);
   --ls-color-file-sync-pending: var(--color-yellow-600);
   --ls-color-file-sync-idle: var(--color-green-600);
 }
@@ -13,7 +12,7 @@
               @apply after:content-['*'];
 
               &:after {
-                  @apply absolute bottom-2.5 right-1 w-[7px] h-[7px] rounded-full opacity-100 text-transparent;
+                  @apply absolute bottom-2.5 right-[7px] w-[7px] h-[7px] rounded-full opacity-100 text-transparent;
 
                   background-color: var(--ls-color-file-sync-pending);
               }

@@ -57,7 +57,7 @@ env:
   CLOJURE_VERSION: '1.12.4.1618'
   NODE_VERSION: '24'
   JAVA_VERSION: '21'
-  OCAML_VERSION: '5.1.1'
+  OCAML_VERSION: '5.5.2'
 
 jobs:
   compile-cljs:
@@ -120,6 +120,9 @@ jobs:
         uses: ocaml/setup-ocaml@v3
         with:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
+
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
 
       - name: Fetch OCaml deps
         working-directory: cli
@@ -221,6 +224,7 @@ jobs:
           path: |
             static
             deps/graph-lifecycle
+            sidecar
           include-hidden-files: true
 
   build-linux-x64:
@@ -259,6 +263,9 @@ jobs:
       - name: Build/Release Electron App
         run: pnpm install --frozen-lockfile && pnpm electron:make
         working-directory: ./static
+
+      - name: Verify packaged embedding sidecar
+        run: test -f static/dist/linux-unpacked/resources/sidecar/embedding_server.py
 
       - name: Save artifacts
         run: |
@@ -317,6 +324,9 @@ jobs:
       - name: Build/Release Electron App
         run: pnpm electron:make-linux-arm64
         working-directory: ./static
+
+      - name: Verify packaged embedding sidecar
+        run: test -f static/dist/linux-arm64-unpacked/resources/sidecar/embedding_server.py
 
       - name: Save artifacts
         run: |
@@ -398,6 +408,10 @@ jobs:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
 
+      - name: Verify packaged embedding sidecar
+        run: |
+          if (-not (Test-Path "static/dist/win-unpacked/resources/sidecar/embedding_server.py")) { exit 1 }
+
       - name: Save Artifact
         run: |
           mkdir builds
@@ -471,6 +485,10 @@ jobs:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+
+      - name: Verify packaged embedding sidecar
+        run: |
+          if (-not (Test-Path "static/dist/win-arm64-unpacked/resources/sidecar/embedding_server.py")) { exit 1 }
 
       - name: Save Artifact
         run: |
@@ -554,6 +572,9 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
+      - name: Verify packaged embedding sidecar
+        run: test -f static/dist/mac/Logseq.app/Contents/Resources/sidecar/embedding_server.py
+
       - name: Save x64 artifacts
         run: |
           mkdir -p builds
@@ -571,7 +592,7 @@ jobs:
 
   build-macos-arm64:
     needs: [ compile-cljs ]
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Download The Static Asset
         uses: actions/download-artifact@v4
@@ -637,6 +658,9 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID_EMAIL }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      - name: Verify packaged embedding sidecar
+        run: test -f static/dist/mac-arm64/Logseq.app/Contents/Resources/sidecar/embedding_server.py
 
       - name: Save arm64 artifacts
         run: |

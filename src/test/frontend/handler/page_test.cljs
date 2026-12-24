@@ -1,14 +1,22 @@
 (ns frontend.handler.page-test
   (:require [cljs.test :refer [async deftest is]]
+            [clojure.string :as string]
+            [frontend.commands :as commands]
+            [frontend.config :as config]
+            [frontend.context.i18n :refer [t]]
             [frontend.date :as date]
             [frontend.db.async :as db-async]
+            [frontend.db.transact :as db-transact]
             [frontend.handler.common.page :as page-common-handler]
             [frontend.handler.db-based.page :as db-page-handler]
             [frontend.handler.editor :as editor-handler]
+            [frontend.handler.graph :as graph-handler]
+            [frontend.handler.notification :as notification]
             [frontend.handler.page :as page-handler]
             [frontend.handler.plugin :as plugin-handler]
             [frontend.state :as state]
             [frontend.util :as util]
+            [frontend.util.url :as url-util]
             [promesa.core :as p]))
 
 (deftest favorite-page-actions-load-page-through-worker-test
@@ -50,14 +58,16 @@
             (p/finally done))))))
 
 (defn- install-page-on-chosen-stubs!
-  [loaded-page calls]
-  (let [original-clear-editor-action! state/clear-editor-action!
+  [input loaded-page calls]
+  (let [original-get-input state/get-input
+        original-clear-editor-action! state/clear-editor-action!
         original-stop util/stop
         original-<get-block db-async/<get-block
-        original-insert-command! editor-handler/insert-command!
+        original-insert! commands/insert!
         original-get-selected-text editor-handler/get-selected-text
         original-conj-block-ref! state/conj-block-ref!
         original-create! page-handler/<create!]
+    (set! state/get-input (constantly input))
     (set! state/clear-editor-action!
           (fn []
             (swap! calls conj [:clear-editor-action])))
@@ -68,10 +78,11 @@
           (fn [repo id opts]
             (swap! calls conj [:get-block repo id opts])
             (p/resolved loaded-page)))
-    (set! editor-handler/insert-command!
-          (fn [& args]
-            (swap! calls conj (into [:insert-command] args))
-            (p/resolved nil)))
+    (set! commands/insert!
+          (fn [id value options]
+            (set! (.-value input) value)
+            (set! (.-selectionStart input) (count value))
+            (swap! calls conj [:insert-command id value options])))
     (set! editor-handler/get-selected-text (constantly nil))
     (set! state/conj-block-ref!
           (fn [& args]
@@ -80,10 +91,11 @@
           (fn [& _]
             (throw (js/Error. "existing worker-loaded page should not be recreated"))))
     (fn restore-page-on-chosen-stubs! []
+      (set! state/get-input original-get-input)
       (set! state/clear-editor-action! original-clear-editor-action!)
       (set! util/stop original-stop)
       (set! db-async/<get-block original-<get-block)
-      (set! editor-handler/insert-command! original-insert-command!)
+      (set! commands/insert! original-insert!)
       (set! editor-handler/get-selected-text original-get-selected-text)
       (set! state/conj-block-ref! original-conj-block-ref!)
       (set! page-handler/<create! original-create!))))
@@ -102,36 +114,36 @@
           calls (atom [])
           previous-state (state/get-state)
           previous-worker @state/*db-worker
-          restore! (install-page-on-chosen-stubs! loaded-page calls)]
+          input #js {:value "[[Pa]]" :selectionStart 4}
+          restore! (install-page-on-chosen-stubs! input loaded-page calls)]
       (state/swap-state! assoc :git/current-repo "test")
       (reset! state/*db-worker
               (fn [& args]
                 (swap! calls conj (vec args))
                 (p/resolved [])))
-      (let [handler (#'page-handler/page-on-chosen-handler "edit-input" :markdown "Pa")]
+      (let [handler (page-handler/on-chosen-handler input "edit-input" 2 :markdown)]
         (-> (try
-              (handler {:block/uuid page-id
-                        :block/title "Page"}
-                       event)
+              (let [pending (handler {:db/id 10 :block/uuid page-id :block/title "Page" :page-ref "Page"} event)]
+                (is (= "[[Page]]" (.-value input)))
+                pending)
               (catch :default error
                 (p/rejected error)))
             (p/then
              (fn []
                (let [calls' (vec (remove #(= :thread-api/update-thread-atom (first %)) @calls))
                      insert-call (some #(when (= :insert-command (first %)) %) calls')
-                     insert-opts (nth insert-call 4 nil)]
+                     insert-opts (nth insert-call 3 nil)]
                  (is (= [[:stop event]
-                         [:clear-editor-action]
-                         [:get-block "test" page-id {:children? false}]
-                         [:thread-api/datoms "test" :avet :block/name "page"]
-                         [:insert-command "edit-input" "[[Page]]" :markdown
+                         [:insert-command "edit-input" "[[Page]]"
                           {:last-pattern "[[Pa"
                            :end-pattern "]]"
                            :command :page-ref}]
+                         [:clear-editor-action]
+                         [:get-block "test" page-id {:children? false}]
                          [:conj-block-ref loaded-page]]
                         (mapv (fn [call]
                                 (if (= :insert-command (first call))
-                                  (update call 4 dissoc :postfix-fn)
+                                  (update call 3 dissoc :postfix-fn)
                                   call))
                               calls'))
                       (pr-str calls'))
@@ -313,6 +325,231 @@
       (finally
         (restore!)))))
 
+(defn- autocomplete-input
+  [value pos]
+  (doto (js-obj)
+    (aset "value" value)
+    (aset "selectionStart" pos)
+    (aset "selectionEnd" pos)
+    (aset "focus" (fn []))))
+
+(defn- autocomplete-select-event
+  []
+  (doto (js-obj)
+    (aset "identifier" "auto-complete/select")
+    (aset "preventDefault" (fn []))
+    (aset "stopPropagation" (fn []))))
+
+(defn- <save-new-page-reference
+  [title page]
+  (let [block {:db/id 42 :block/uuid (random-uuid) :block/title ""}
+        input (autocomplete-input (str "[[" title "]]") (+ 2 (count title)))
+        creation (p/deferred)
+        saved (atom nil)
+        previous-state (state/get-state)]
+    (state/set-state! :editor/block-refs #{})
+    (p/with-redefs [state/get-input (constantly input)
+                    state/get-edit-block (constantly block)
+                    state/get-date-formatter (constantly "yyyy/MM/dd")
+                    state/get-editor-info (constantly nil)
+                    commands/insert! (fn [_ value _] (set! (.-value input) value))
+                    page-handler/<create! (fn [_ _] creation)
+                    db-transact/apply-outliner-ops
+                    (fn [_ ops _] (reset! saved (get-in ops [0 1 0])))]
+      (let [choose (page-handler/on-chosen-handler input "edit-input" 2 :markdown)
+            completion (choose {:block/title (str (t :editor/new-page) " " title)}
+                               (autocomplete-select-event))
+            value (.-value input)
+            expected-ref (str "[[" (:block/uuid page) "]]")
+            save (editor-handler/save-block-if-changed! block value)]
+        (is (= (str "[[" (:block/title page) "]]") value))
+        (p/resolve! creation page)
+        (-> (p/do!
+             (p/all [completion save])
+             (is (= expected-ref (:block/title @saved)))
+             (is (= [(:block/uuid page)] (mapv :block/uuid (:block/refs @saved))))
+             (editor-handler/save-block-if-changed! block (str value " more"))
+             (is (= (str expected-ref " more") (:block/title @saved))))
+            (p/finally #(state/replace-state! previous-state)))))))
+
+(deftest save-new-page-reference-before-creation-finishes-test
+  (async done
+    (-> (p/do!
+         (<save-new-page-reference "Projects/Launch"
+                                   {:db/id 12 :block/title "Launch" :block/name "launch"
+                                    :block/uuid (random-uuid)})
+         (<save-new-page-reference "2026/05/18"
+                                   {:db/id 13 :block/title "2026/05/18" :block/journal-day 20260518
+                                    :block/uuid #uuid "00000001-2026-0518-0000-000000000000"}))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
+(defn- run-hashtag-convert-selection
+  [page-id]
+  (try
+    ((page-handler/on-chosen-handler (autocomplete-input "#test" 5) "edit-input" 0 :markdown)
+     {:block/title "test"
+      :db/id 4
+      :block/uuid page-id
+      :convert-page-to-tag? true}
+     (autocomplete-select-event))
+    (catch :default error
+      (p/rejected error))))
+
+(defn- install-convert-page-to-tag-stubs!
+  "Like `install-hashtag-on-chosen-stubs!` but <get-block resolves entities
+   from the get-block-results queue atom (pre/post-conversion snapshots) and
+   convert-page-to-tag! is stubbed too. Returns a restore fn."
+  [get-block-results calls]
+  (let [restore-hashtag! (install-hashtag-on-chosen-stubs! nil calls)
+        original-convert-page-to-tag! db-page-handler/convert-page-to-tag!]
+    (set! db-async/<get-block
+          (fn [repo id opts]
+            (swap! calls conj [:get-block repo id opts])
+            (let [result (first @get-block-results)]
+              (swap! get-block-results
+                     (fn [results] (if (next results) (next results) results)))
+              (p/resolved result))))
+    (set! db-page-handler/convert-page-to-tag!
+          (fn [& args]
+            (swap! calls conj (into [:convert-page-to-tag] args))
+            (p/resolved nil)))
+    (fn []
+      (set! db-page-handler/convert-page-to-tag! original-convert-page-to-tag!)
+      (restore-hashtag!))))
+
+(deftest hashtag-convert-page-to-tag-uses-post-conversion-snapshot-test
+  (async done
+    (let [page-id #uuid "66666666-6666-6666-6666-666666666666"
+          page-entity {:db/id 4
+                       :block/uuid page-id
+                       :block/title "test"
+                       :block/name "test"
+                       :block/tags [{:db/ident :logseq.class/Page}]}
+          class-entity (assoc page-entity
+                              :db/ident :logseq.class.test
+                              :block/tags [{:db/ident :logseq.class/Tag}])
+          get-block-results (atom [page-entity class-entity])
+          calls (atom [])
+          restore! (install-convert-page-to-tag-stubs! get-block-results calls)]
+      (-> (run-hashtag-convert-selection page-id)
+          (p/then
+           (fn []
+             (let [convert-calls (filter #(= :convert-page-to-tag (first %)) @calls)
+                   get-block-calls (filter #(= :get-block (first %)) @calls)
+                   tag-call (some #(when (= :tag-on-chosen (first %)) %) @calls)
+                   insert-call (some #(when (= :insert-command (first %)) %) @calls)]
+               (is (= 1 (count convert-calls))
+                   "convert-page-to-tag! runs once for the pre-conversion page")
+               (is (= [page-entity] (subvec (first convert-calls) 1)))
+               (is (= 2 (count get-block-calls))
+                   "chosen-result is re-resolved after conversion")
+               (is (= ["test" class-entity true "#test" 5 "#test"]
+                      (subvec tag-call 1))
+                   "tag-on-chosen sees the post-conversion class snapshot")
+               (is (= [:insert-command "edit-input" "" :markdown
+                       {:last-pattern "#test"
+                        :end-pattern nil
+                        :command :page-ref}]
+                      insert-call)))))
+          (p/catch
+           (fn [error]
+             (is false (str error))))
+          (p/finally
+           (fn []
+             (restore!)
+             (done)))))))
+
+(deftest hashtag-convert-page-to-tag-rejected-keeps-editor-text-test
+  (async done
+    (let [page-id #uuid "77777777-7777-7777-7777-777777777777"
+          page-entity {:db/id 4
+                       :block/uuid page-id
+                       :block/title "test"
+                       :block/name "test"
+                       :block/tags [{:db/ident :logseq.class/Page}]}
+          ;; Conversion rejected (e.g. duplicate tag): page is still a Page
+          get-block-results (atom [page-entity])
+          calls (atom [])
+          restore! (install-convert-page-to-tag-stubs! get-block-results calls)]
+      (-> (run-hashtag-convert-selection page-id)
+          (p/then
+           (fn []
+             (let [convert-calls (filter #(= :convert-page-to-tag (first %)) @calls)
+                   tag-call (some #(when (= :tag-on-chosen (first %)) %) @calls)
+                   insert-call (some #(when (= :insert-command (first %)) %) @calls)]
+               (is (= 1 (count convert-calls))
+                   "convert-page-to-tag! is still attempted")
+               (is (nil? insert-call)
+                   "rejected conversion does not rewrite the typed hashtag")
+               (is (nil? tag-call)
+                   "rejected conversion does not tag the block"))))
+          (p/catch
+           (fn [error]
+             (is false (str error))))
+          (p/finally
+           (fn []
+             (restore!)
+             (done)))))))
+
+(deftest hashtag-class-alias-does-not-convert-page-test
+  (async done
+    (let [alias-id #uuid "88888888-8888-8888-8888-888888888888"
+          class-id #uuid "99999999-9999-9999-9999-999999999999"
+          alias-entity {:db/id 5
+                        :block/uuid alias-id
+                        :block/title "ET"
+                        :block/name "et"
+                        :block/tags [{:db/ident :logseq.class/Page}]
+                        :block/alias-source-page-class? true
+                        :block/alias-source-page-id 6
+                        :block/alias-source-page-uuid class-id}
+          class-entity {:db/id 6
+                        :block/uuid class-id
+                        :block/title "Example Tag"
+                        :block/name "example tag"
+                        :db/ident :user.class/ExampleTag
+                        :block/tags [{:db/ident :logseq.class/Tag}]}
+          get-block-results (atom [alias-entity])
+          calls (atom [])
+          restore! (install-convert-page-to-tag-stubs! get-block-results calls)]
+      (set! db-async/<get-alias-source-page
+            (fn [repo id]
+              (swap! calls conj [:get-alias-source-page repo id])
+              (p/resolved class-entity)))
+      (-> (try
+            ((page-handler/on-chosen-handler (autocomplete-input "#ET" 3) "edit-input" 0 :markdown)
+             {:block/title "ET"
+              :db/id 5
+              :block/uuid alias-id
+              :convert-page-to-tag? true}
+             (autocomplete-select-event))
+            (catch :default error
+              (p/rejected error)))
+          (p/then
+           (fn []
+             (let [convert-calls (filter #(= :convert-page-to-tag (first %)) @calls)
+                   tag-call (some #(when (= :tag-on-chosen (first %)) %) @calls)
+                   insert-call (some #(when (= :insert-command (first %)) %) @calls)]
+               (is (empty? convert-calls)
+                   "An alias of a tag must never be converted")
+               (is (= ["Example Tag" class-entity true "#ET" 3 "#ET"]
+                      (subvec tag-call 1))
+                   "Choosing the alias tags the block with the source tag")
+               (is (= [:insert-command "edit-input" "" :markdown
+                       {:last-pattern "#ET"
+                        :end-pattern nil
+                        :command :page-ref}]
+                      insert-call)))))
+          (p/catch
+           (fn [error]
+             (is false (str error))))
+          (p/finally
+           (fn []
+             (restore!)
+             (done)))))))
+
+
 (deftest chosen-result-loads-uuid-result-through-worker-test
   (async done
     (let [tag-id #uuid "22222222-2222-2222-2222-222222222222"
@@ -438,3 +675,86 @@
                (state/replace-state! previous-state)
                (reset! state/*db-worker previous-worker)
                (done))))))))
+
+(deftest copy-page-url-uses-web-url-when-graph-id-is-known-test
+  (let [page-uuid #uuid "33333333-3333-3333-3333-333333333333"
+        copied (atom nil)
+        shown (atom [])]
+    (with-redefs [graph-handler/current-graph-id (constantly "remote-graph-uuid")
+                  state/get-current-repo (constantly "logseq_db_work")
+                  util/copy-to-clipboard! (fn [text & _opts]
+                                            (reset! copied text))
+                  notification/show! (fn [content status & _]
+                                       (swap! shown conj [content status]))]
+      (page-handler/copy-page-url page-uuid)
+      (is (= (url-util/get-logseq-web-page-url config/app-website
+                                               "remote-graph-uuid"
+                                               (str page-uuid))
+             @copied))
+      (is (string/includes? @copied "/#/page/"))
+      (is (not (string/starts-with? @copied "https://logseq.com/")))
+      (is (empty? @shown)))))
+
+(deftest copy-page-url-uses-desktop-url-when-graph-id-is-missing-test
+  (let [page-uuid #uuid "33333333-3333-3333-3333-333333333333"
+        copied (atom nil)
+        shown (atom [])]
+    (with-redefs [graph-handler/current-graph-id (constantly nil)
+                  state/get-current-repo (constantly "logseq_db_work")
+                  util/copy-to-clipboard! (fn [text & _opts]
+                                            (reset! copied text))
+                  notification/show! (fn [content status & _]
+                                       (swap! shown conj [content status]))]
+      (page-handler/copy-page-url page-uuid)
+      (is (= "logseq://graph/work?block-id=33333333-3333-3333-3333-333333333333"
+             @copied))
+      (is (empty? @shown)))))
+
+(deftest copy-page-url-uses-desktop-url-for-local-graph-id-test
+  (let [page-uuid #uuid "33333333-3333-3333-3333-333333333333"
+        copied (atom nil)
+        shown (atom [])]
+    (with-redefs [graph-handler/current-graph-id (constantly "00000000-b7a0-4824-9d31-60fdbf37d922")
+                  state/get-current-repo (constantly "logseq_db_work")
+                  util/copy-to-clipboard! (fn [text & _opts]
+                                            (reset! copied text))
+                  notification/show! (fn [content status & _]
+                                       (swap! shown conj [content status]))]
+      (page-handler/copy-page-url page-uuid)
+      (is (= "logseq://graph/work?block-id=33333333-3333-3333-3333-333333333333"
+             @copied))
+      (is (not (string/includes? @copied "app.logseq.com")))
+      (is (empty? @shown)))))
+
+(deftest copy-page-url-uses-desktop-url-for-self-hosted-sync-graph-test
+  (let [page-uuid #uuid "33333333-3333-3333-3333-333333333333"
+        copied (atom nil)
+        shown (atom [])]
+    (with-redefs [graph-handler/current-graph-id (constantly "remote-graph-uuid")
+                  config/get-custom-sync-server-url (constantly "https://sync.example.com")
+                  state/get-current-repo (constantly "logseq_db_work")
+                  util/copy-to-clipboard! (fn [text & _opts]
+                                            (reset! copied text))
+                  notification/show! (fn [content status & _]
+                                       (swap! shown conj [content status]))]
+      (page-handler/copy-page-url page-uuid)
+      (is (= "logseq://graph/work?block-id=33333333-3333-3333-3333-333333333333"
+             @copied))
+      (is (not (string/includes? @copied "app.logseq.com")))
+      (is (empty? @shown)))))
+
+(deftest copy-page-url-warns-when-no-url-can-be-built-test
+  (let [shown (atom [])]
+    (with-redefs [graph-handler/current-graph-id (constantly nil)
+                  state/get-current-repo (constantly nil)
+                  util/copy-to-clipboard! (fn [& _]
+                                            (throw (js/Error. "must not copy")))
+                  notification/show! (fn [content status & _]
+                                       (swap! shown conj [content status]))]
+      (page-handler/copy-page-url #uuid "33333333-3333-3333-3333-333333333333")
+      (is (= [[(t :page/copy-url-unavailable-warning) :warning]]
+             @shown))
+      (page-handler/copy-page-url nil)
+      (is (= [[(t :page/copy-url-unavailable-warning) :warning]
+              [(t :page/no-page-found-to-copy) :warning]]
+             @shown)))))

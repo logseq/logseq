@@ -1,8 +1,8 @@
 (ns logseq.db-sync.worker-handler-index-test
   (:require [cljs.test :refer [async deftest is]]
-            [clojure.string :as string]
             [logseq.db-sync.common :as common]
             [logseq.db-sync.index :as index]
+            [logseq.db-sync.node.storage :as node-storage]
             [logseq.db-sync.worker.auth :as auth]
             [logseq.db-sync.worker.handler.index :as index-handler]
             [promesa.core :as p]))
@@ -65,14 +65,10 @@
                                index/<user-rsa-key-pair (fn [_db _user-id]
                                                           (p/resolved {:public-key "pk"
                                                                        :encrypted-private-key "enc"}))
-                               common/<d1-all (fn [& _]
-                                                (p/resolved #js {:results #js []}))
-                               common/get-sql-rows (fn [result]
-                                                     (aget result "results"))
-                               common/<d1-run (fn [_db sql & args]
-                                                (swap! d1-runs conj {:sql sql
-                                                                     :args args})
-                                                (p/resolved {:ok true}))]
+                               index/<create-graph! (fn [& args]
+                                                      (swap! d1-runs conj args)
+                                                      (p/resolved {:graph-id "created" :graph-e2ee? true
+                                                                   :graph-ready-for-use? true}))]
                  (p/let [resp (index-handler/handle {:db :db
                                                      :env #js {}
                                                      :request request
@@ -84,8 +80,7 @@
                          body (js->clj (js/JSON.parse text) :keywordize-keys true)
                          graph-insert (first @d1-runs)]
                    (is (= 200 (.-status resp)))
-                   (is (string/includes? (:sql graph-insert) "graph_ready_for_use"))
-                   (is (= 1 (nth (:args graph-insert) 5)))
+                   (is (true? (last graph-insert)))
                    (is (= true (:graph-ready-for-use? body)))))
                (p/then (fn []
                          (done)))
@@ -155,19 +150,12 @@
                                                   (p/resolved #js {"graph-name" "Graph E2EE"
                                                                    "schema-version" "65"
                                                                    "graph-e2ee?" true}))
-                               index/<graph-name-exists? (fn [_db _graph-name _user-id]
-                                                           (p/resolved false))
                                index/<user-rsa-key-pair (fn [_db _user-id]
                                                           (p/resolved nil))
-                               index/<index-upsert! (fn
-                                                      ([_db _graph-id _graph-name _user-id _schema-version _graph-e2ee?]
-                                                       (swap! index-upsert-calls* inc)
-                                                       (p/resolved nil))
-                                                      ([_db _graph-id _graph-name _user-id _schema-version _graph-e2ee? _graph-ready-for-use?]
-                                                       (swap! index-upsert-calls* inc)
-                                                       (p/resolved nil)))
-                               index/<graph-member-upsert! (fn [& _]
-                                                             (p/resolved nil))]
+                               index/<create-graph! (fn [& _]
+                                                      (swap! index-upsert-calls* inc)
+                                                      (p/resolved {:graph-id "created" :graph-e2ee? false
+                                                                   :graph-ready-for-use? true}))]
                  (p/let [resp (index-handler/handle {:db :db
                                                      :env #js {}
                                                      :request request
@@ -195,19 +183,12 @@
                                                   (p/resolved #js {"graph-name" "Graph Plain"
                                                                    "schema-version" "65"
                                                                    "graph-e2ee?" false}))
-                               index/<graph-name-exists? (fn [_db _graph-name _user-id]
-                                                           (p/resolved false))
                                index/<user-rsa-key-pair (fn [_db _user-id]
                                                           (p/resolved nil))
-                               index/<index-upsert! (fn
-                                                      ([_db _graph-id _graph-name _user-id _schema-version _graph-e2ee?]
-                                                       (swap! index-upsert-calls* inc)
-                                                       (p/resolved nil))
-                                                      ([_db _graph-id _graph-name _user-id _schema-version _graph-e2ee? _graph-ready-for-use?]
-                                                       (swap! index-upsert-calls* inc)
-                                                       (p/resolved nil)))
-                               index/<graph-member-upsert! (fn [& _]
-                                                             (p/resolved nil))]
+                               index/<create-graph! (fn [& _]
+                                                      (swap! index-upsert-calls* inc)
+                                                      (p/resolved {:graph-id "created" :graph-e2ee? false
+                                                                   :graph-ready-for-use? true}))]
                  (p/let [resp (index-handler/handle {:db :db
                                                      :env #js {}
                                                      :request request
@@ -227,30 +208,73 @@
                           (is false (str error))
                           (done)))))))
 
-(deftest graphs-delete-supports-node-delete-hook-without-do-namespace-test
+(deftest graphs-create-with-and-without-reservations-test
+  (async done
+    (let [raw (new node-storage/sqlite ":memory:" nil)
+          db (#'node-storage/wrap-db raw)
+          reservation (apply str (repeat 16 "1a"))
+          create (fn [graph-name ready? creation-id]
+                   (let [body (cond-> {:graph-name graph-name :schema-version "65"
+                                       :graph-e2ee? false :graph-ready-for-use? ready?}
+                                creation-id (assoc :creation-id creation-id))
+                         request (js/Request. "http://localhost/graphs"
+                                              #js {:method "POST" :body (js/JSON.stringify (clj->js body))})]
+                     (p/let [response (index-handler/handle {:db db :env #js {} :request request
+                                                            :url (js/URL. (.-url request))
+                                                            :claims #js {"sub" "test-user"}
+                                                            :route {:handler :graphs/create}})
+                             result (.json response)]
+                       [(.-status response) (aget result "graph-id")])))]
+      (-> (p/let [_ (index/<index-init! db)
+                  empty-graph (create "Empty" true reservation)
+                  retry (create "Empty" true reservation)
+                  snapshot (create "Snapshot" false reservation)
+                  snapshot-retry (create "Snapshot" false reservation)
+                  invalid (create "Invalid" true "invalid")
+                  conflict (create "Empty" true (apply str (repeat 32 "0")))
+                  legacy (create "Legacy" true nil)
+                  duplicate (create "Legacy" true nil)
+                  another (create "Another" true nil)]
+            ;; These IDs must match the native client's reservations.
+            (is (= [200 "0e18dfba-125c-8d38-a66c-0b33705950c3"] empty-graph retry))
+            (is (= [200 "dc4981ed-79e8-8ff3-aa9f-2480bde4538f"] snapshot snapshot-retry))
+            (is (= 400 (first invalid) (first conflict) (first duplicate)))
+            (is (= 200 (first legacy) (first another)))
+            (is (not= (second legacy) (second another))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn [] (.close raw) (done)))))))
+
+(deftest graphs-delete-requires-manager-and-supports-node-delete-hook-test
   (async done
          (let [request (js/Request. "http://localhost/graphs/graph-1" #js {:method "DELETE"})
                url (js/URL. (.-url request))
-               hook-calls* (atom [])]
-           (-> (p/with-redefs [index/<user-has-access-to-graph? (fn [_db _graph-id _user-id]
-                                                                  (p/resolved true))
+               hook-calls* (atom [])
+               manager?* (atom false)
+               handle-request (fn []
+                                (index-handler/handle {:db :db
+                                                       :env #js {"DB_SYNC_DELETE_GRAPH"
+                                                                 (fn [graph-id]
+                                                                   (swap! hook-calls* conj graph-id)
+                                                                   (p/resolved true))}
+                                                       :request request
+                                                       :url url
+                                                       :claims #js {"sub" "user-1"}
+                                                       :route {:handler :graphs/delete
+                                                               :path-params {:graph-id "graph-1"}}}))]
+           (-> (p/with-redefs [index/<user-is-manager? (fn [_db _graph-id _user-id]
+                                                         (p/resolved @manager?*))
                                index/<graph-delete-metadata! (fn [_db _graph-id]
                                                                (p/resolved true))
                                index/<graph-delete-index-entry! (fn [_db _graph-id]
                                                                   (p/resolved true))]
-                 (p/let [resp (index-handler/handle {:db :db
-                                                     :env #js {"DB_SYNC_DELETE_GRAPH"
-                                                               (fn [graph-id]
-                                                                 (swap! hook-calls* conj graph-id)
-                                                                 (p/resolved true))}
-                                                     :request request
-                                                     :url url
-                                                     :claims #js {"sub" "user-1"}
-                                                     :route {:handler :graphs/delete
-                                                             :path-params {:graph-id "graph-1"}}})
-                         text (.text resp)
+                 (p/let [member-response (handle-request)
+                         _ (is (= 403 (.-status member-response)))
+                         _ (is (= [] @hook-calls*))
+                         _ (reset! manager?* true)
+                         manager-response (handle-request)
+                         text (.text manager-response)
                          body (js->clj (js/JSON.parse text) :keywordize-keys true)]
-                   (is (= 200 (.-status resp)))
+                   (is (= 200 (.-status manager-response)))
                    (is (= {:graph-id "graph-1" :deleted true} body))
                    (is (= ["graph-1"] @hook-calls*))))
                (p/then (fn []

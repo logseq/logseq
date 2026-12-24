@@ -15,6 +15,7 @@
             [frontend.handler.db-based.page :as db-page-handler]
             [frontend.handler.db-based.property :as db-property-handler]
             [frontend.handler.editor :as editor-handler]
+            [frontend.handler.editor.assets :as editor-assets]
             [frontend.handler.notification :as notification]
             [frontend.handler.page :as page-handler]
             [frontend.handler.property :as property-handler]
@@ -30,7 +31,6 @@
             [frontend.util.cursor :as cursor]
             [frontend.util.entity :as entity]
             [frontend.util.page :as page-util]
-            [goog.functions :refer [debounce]]
             [lambdaisland.glogi :as log]
             [logseq.common.config :as common-config]
             [logseq.common.util.macro :as macro-util]
@@ -105,6 +105,53 @@
       (and (map? value)
            (= (:db/ident value) :logseq.property/empty-placeholder))))
 
+(defn- property-value-collection?
+  "Entity maps are colls, so cardinality-many checks must exclude them."
+  [value]
+  (or (set? value)
+      (and (sequential? value)
+           (not (string? value)))))
+
+(defn- property-value-empty-for-render?
+  [value]
+  (or (nil? value)
+      (empty-placeholder-value? value)
+      (and (property-value-collection? value)
+           (or (empty? value)
+               (every? empty-placeholder-value? value)))))
+
+(defn- property-value-blocks
+  "Blocks that can be mounted in the property value editor.
+
+  After Backspace on an empty many-valued url/default slot the row can still
+  contain empty-placeholder, nil, or a snapshot without :block/uuid.
+  blocks-container throws Invalid block row for those (db-test#1340)."
+  [value-block]
+  (let [items (cond
+                (property-value-collection? value-block)
+                value-block
+
+                (or (map? value-block) (uuid? value-block))
+                [value-block]
+
+                :else
+                [])]
+    (vec
+     (keep (fn [item]
+             (cond
+               (empty-placeholder-value? item)
+               nil
+
+               (uuid? item)
+               item
+
+               (and (map? item) (uuid? (:block/uuid item)))
+               item
+
+               :else
+               nil))
+           items))))
+
 (defn- unset-default-value?
   "Show the Set default value trigger only when no value entity exists.
 
@@ -142,9 +189,12 @@
     (keep value->db-id value)
     (some-> value value->db-id vector)))
 
-(defn- property-value-selected?
-  [property-value value]
-  (contains? (set (property-value->ids property-value)) value))
+(defn- selected-option-ids
+  "Open text and URL pickers show one option per label, while each block owns a copy."
+  [property-value ids-by-label]
+  (if ids-by-label
+    (keep #(get ids-by-label (db-property/property-value-content %)) property-value)
+    (property-value->ids property-value)))
 
 (defn- property-multiple-values?
   [property]
@@ -415,7 +465,7 @@
                                           :property property})))))))
 
 (defn- add-or-remove-property-value
-  [block property value selected? {:keys [refresh-result-f entity-id?] :as opts}]
+  [block property value selected? {:keys [refresh-result-f entity-id? ids-by-label] :as opts}]
   (let [many? (property-multiple-values? property)
         entity-id? (or entity-id?
                        (and (= :db.type/ref (:db/valueType property))
@@ -425,7 +475,9 @@
         repo (state/get-current-repo)]
     (p/let [current-block (db-async/<get-block repo current-block-ref {:children? false})
             selected? (if many?
-                        (not (property-value-selected? (get current-block (:db/ident property)) value))
+                        (not (contains? (set (selected-option-ids (get current-block (:db/ident property))
+                                                                 ids-by-label))
+                                        value))
                         selected?)]
      (if selected?
        (if many?
@@ -1243,13 +1295,14 @@
     (some #(contains? class-ids (if (integer? %) % (:db/id %))) (:block/tags node'))))
 
 (defn- scoped-class-nodes
-  [property classes result structured-children-by-class-id]
-  (let [broad-scope? (broad-scoped-node-property? property classes)]
-    (if (some? result)
-      (let [class-ids (scoped-class-ids classes structured-children-by-class-id)]
-        (filter #(node-matches-scoped-classes? class-ids %) result))
-      (when broad-scope?
-        []))))
+  [property classes result structured-children-by-class-id selected-nodes]
+  (if (some? result)
+    (let [class-ids (scoped-class-ids classes structured-children-by-class-id)
+          matching (filter #(node-matches-scoped-classes? class-ids %) result)]
+      (util/distinct-by #(:db/id (or (:value %) %))
+                        (concat matching selected-nodes)))
+    (when (broad-scoped-node-property? property classes)
+      [])))
 
 (defn- <load-initial-node-choices
   ([repo property non-root-classes]
@@ -1271,7 +1324,8 @@
    {:keys [block multiple-choices? dropdown? input-opts on-input add-new-choice! target] :as opts}
   result]
   (let [[*input set-input!] (hooks/use-state nil)
-        {:keys [all-classes class-options extends-class-options structured-children-by-class-id
+        [*selected-choices set-*selected-choices!] (hooks/use-state nil)
+        {:keys [all-classes class-options extends-class-options selected-nodes structured-children-by-class-id
                 extends-by-class-id]} (:class-data opts)
         classes (:logseq.property/classes property)
         tags? (= :block/tags (:db/ident property))
@@ -1328,10 +1382,14 @@
 	                result
 
                 (seq classes)
-                (scoped-class-nodes property classes result structured-children-by-class-id)
+                (scoped-class-nodes property classes result structured-children-by-class-id
+                                    (filter (fn [choice]
+                                              (contains? selected-choice-ids
+                                                         (:db/id (or (:value choice) choice))))
+                                            (concat selected-nodes result)))
 
                 :else
-                (if (empty? result)
+                (if (and (empty? result) (not (:node-picker? opts)))
                   (let [v (get block (:db/ident property))]
                     (remove #(= :logseq.property/empty-placeholder (:db/ident %))
                             (if (every? entity-map? v) v [v])))
@@ -1416,6 +1474,7 @@
                 opts
                 {:multiple-choices? multiple-choices?
                  :tap-*input-val set-input!
+                 :tap-*selected-choices set-*selected-choices!
                  :items options
                  :selected-choices selected-choices
                  :dropdown? dropdown?
@@ -1434,7 +1493,7 @@
                  :extract-chosen-fn :value
                  :extract-fn (fn [x] (or (:label-value x) (:label x)))
                  :input-opts input-opts
-                 :on-input (debounce on-input 50)
+                 :on-input on-input
                  :on-chosen (fn [chosen selected?]
                               (p/let [add-tag-property? (and (= (:db/ident property) :logseq.property.class/properties) (not (integer? chosen)))
                                       id (if (integer? chosen)
@@ -1456,8 +1515,12 @@
                                    (add-or-remove-property-value block property id selected? {})
                                    (when (fn? add-new-choice!)
                                      (add-new-choice!
-                                      {:value (select-keys entity [:db/id :block/uuid])
-                                       :label (:block/title entity)})))
+                                      {:value (select-keys entity [:db/id :block/uuid :block/tags])
+                                       :label (:block/title entity)}))
+                                   ;; A new option selects the raw input string, so swap it for the
+                                   ;; created entity's id to keep the checkbox and toggles consistent
+                                   (when (and selected? *selected-choices (not (integer? chosen)))
+                                     (swap! *selected-choices (fn [choices] (-> (set choices) (disj chosen) (conj id))))))
                                   (when-not add-tag-property?
                                     (log/error :msg "No :db/id found or created for chosen" :chosen chosen)))))})
 
@@ -1503,17 +1566,10 @@
 (hsx/defc property-value-select-node
   [block property opts
    {:keys [*show-new-property-config?]}]
-  (let [[initial-choices set-initial-choices-state!] (hooks/use-state nil)
-        [result set-result!] (hooks/use-state nil)
-        *initial-choices (hooks/use-ref nil)
-        current-initial-choices (fn []
-                                  (or (hooks/deref *initial-choices) initial-choices))
-        set-initial-choices! (fn [value]
-                               (hooks/set-ref! *initial-choices value)
-                               (set-initial-choices-state! value))
-        set-result-and-initial-choices! (fn [value]
-                                          (set-initial-choices! value)
-                                          (set-result! value))
+  (let [[initial-choices set-initial-choices!] (hooks/use-state nil)
+        [matches set-matches!] (hooks/use-state nil)
+        [query set-query!] (hooks/use-state "")
+        [first-page set-first-page!] (hooks/use-state nil)
         repo (state/get-current-repo)
         [class-data set-class-data!] (hooks/use-state nil)
         all-classes (:all-classes class-data)
@@ -1537,41 +1593,64 @@
 
                           :else
                           nil))})
-        opts' (assoc opts
-                     :block block
-                     :class-data class-data
-                     :input-opts input-opts
-                     :on-input (fn [v]
-                                 (if (string/blank? v)
-                                   (set-result! (current-initial-choices))
-                                   ;; TODO rank initial choices higher
-                                  (p/let [result (search/block-search (state/get-current-repo) v {:enable-snippet? false
-                                                                                                 :include-breadcrumb? true
-                                                                                                 :built-in? false})]
-                                    (set-result!
-                                     (cond-> result
-                                       (and page-class
-                                            (= :block/tags (:db/ident property))
-                                            (string/includes? (string/lower-case "Page")
-                                                              (string/lower-case v)))
-                                       (conj page-class))))))
-                     :add-new-choice! (fn [new-choice]
-                                        (set-initial-choices! (add-initial-node-choice (current-initial-choices) new-choice))))
-        extends-property? (= (:db/ident property) :logseq.property.class/extends)]
+        extends-property? (= (:db/ident property) :logseq.property.class/extends)
+        node-picker? (and (= :node (:logseq.property/type property))
+                         (not extends-property?)
+                         (not= :block/tags (:db/ident property)))
+        ;; Render enough for the viewport first. Scrolling, including via the
+        ;; arrow keys, expands to the select component's full result limit.
+        limit (when node-picker? (if first-page 100 20))
+        initial-limit (when node-picker? (if (and first-page (string/blank? query)) 100 20))
+        result (if (string/blank? query) initial-choices matches)
+        opts' (cond-> (assoc opts
+                             :block block
+                             :class-data class-data
+                             :node-picker? node-picker?
+                             :input-opts input-opts
+                             :input-debounce-ms (if node-picker? 25 150)
+                             :on-input (fn [v]
+                                         (set-first-page! nil)
+                                         (set-query! v))
+                             :add-new-choice! (fn [choice]
+                                                (set-initial-choices! add-initial-node-choice choice)))
+                node-picker?
+                (assoc :first-page first-page
+                       :on-load-more (when-not first-page set-first-page!)))]
 
     (hooks/use-effect!
      (fn []
-       (p/let [{:keys [initial-choices] :as selector-data}
-               (db-async/<get-property-node-selector-data repo {:property property
-                                                                :block block})
-               initial-choices (if (= :property (:logseq.property/type property))
-                                 (<load-initial-node-choices repo property nil)
-                                 initial-choices)]
-         (set-class-data! (dissoc selector-data :initial-choices))
-         (when-not extends-property?
-           (set-result-and-initial-choices! initial-choices)))
-       nil)
-     [repo (:db/ident property) (:db/id block)])
+       (let [active? (volatile! true)]
+         (p/let [data (db-async/<get-property-node-selector-data repo {:property property
+                                                                       :node-limit initial-limit
+                                                                       :block block})
+                 choices (if (= :property (:logseq.property/type property))
+                           (<load-initial-node-choices repo property nil)
+                           (:initial-choices data))]
+           (when @active?
+             (set-class-data! (dissoc data :initial-choices))
+             (when-not extends-property?
+               (set-initial-choices! choices))))
+         #(vreset! active? false)))
+     [repo (:db/ident property) (:db/id block) initial-limit])
+
+    (hooks/use-effect!
+     (fn []
+       (when-not (string/blank? query)
+         (let [active? (volatile! true)
+               classes (:logseq.property/classes property)
+               search-opts (cond-> {:enable-snippet? false :include-breadcrumb? true :built-in? false}
+                             limit (assoc :node-picker? true :limit limit)
+                             (and limit (seq classes))
+                             (assoc :node-class-ids (scoped-class-ids classes (:structured-children-by-class-id class-data))))]
+           (p/let [results (search/block-search repo query search-opts)]
+             (when @active?
+               (set-matches!
+                (cond-> results
+                  (and page-class (= :block/tags (:db/ident property))
+                       (string/includes? "page" (string/lower-case query)))
+                  (conj page-class)))))
+           #(vreset! active? false))))
+     [repo query limit page-class (:db/ident property) (:structured-children-by-class-id class-data)])
 
     (when class-data
       (select-node property opts' result))))
@@ -1645,17 +1724,19 @@
                             :else
                             items)
                           (remove nil?))
+               ids-by-label (when (and (not closed-values?) (db-property/many? property)
+                                       (contains? #{:default :url} type))
+                              (into {} (map (juxt :label :value)) items))
                on-chosen (fn [chosen selected?]
                            (let [value (if (map? chosen) (:value chosen) chosen)]
                              (add-or-remove-property-value block property value selected?
                                                            {:entity-id? (when (integer? value) true)
+                                                            :ids-by-label ids-by-label
                                                             :exit-edit? exit-edit?
                                                             :refresh-result-f refresh-result-f})))
                selected-choices' (get block (:db/ident property))
                selected-choices (when-not (= type :checkbox)
-                                  (if (every? #(and (map? %) (:db/id %)) selected-choices')
-                                    (map :db/id selected-choices')
-                                    [selected-choices']))]
+                                  (selected-option-ids selected-choices' ids-by-label))]
          (select-aux block property
                      {:multiple-choices? multiple-choices?
                       :items items
@@ -1686,9 +1767,17 @@
         multiple-values? (db-property/many? property)
         block-container (state/get-component :block/container)
         blocks-container (state/get-component :block/blocks-container)
-        value-block (if (and (coll? value-block) (every? entity-map? value-block))
-                      (set (remove #(= (:db/ident %) :logseq.property/empty-placeholder) value-block))
-                      value-block)
+        value-blocks (property-value-blocks value-block)
+        value-block (cond
+                      (empty? value-blocks)
+                      nil
+
+                      (or multiple-values?
+                          (property-value-collection? value-block))
+                      (set value-blocks)
+
+                      :else
+                      (first value-blocks))
         default-value (:logseq.property/default-value property)
         default-value? (and
                         (:db/id default-value)
@@ -1729,7 +1818,11 @@
          {:tabIndex 0
           :class (if (:table-view? opts) "cursor-pointer" "cursor-text")
           :style {:min-height 20 :margin-left 3}
-          :on-click #(<create-new-block! block property "")}
+          :on-click #(<create-new-block! block property "")
+          :on-key-down (fn [e]
+                         (when (contains? #{"Backspace" "Delete"} (util/ekey e))
+                           (util/stop e)
+                           (delete-block-property! block property opts)))}
          (when (:class-schema? opts)
            (t :property/add-description))]))))
 
@@ -1904,8 +1997,9 @@
            [:<> (page-cp opts value)]))
 
        (contains? #{:node :class :property :page :asset} type)
-       (when-let [reference (state/get-component :block/reference)]
-         (when value (reference {:table-view? table-view?} (:block/uuid value))))
+       (when-let [block-uuid (and value (:block/uuid value))]
+         (when-let [reference (state/get-component :block/reference)]
+           (reference {:table-view? table-view?} block-uuid)))
 
        (and (map? value) (some? (db-property/property-value-content value)))
        (let [content (str (db-property/property-value-content value))]
@@ -1923,11 +2017,14 @@
         popup-content (fn content-fn [target]
                         [:div.property-select
                          (case type
-                           (:entity :number :default :url :checkbox)
-                           (select block property select-opts' opts)
-
                            (:node :class :property :page :date)
-                           (property-value-select-node block property select-opts' (assoc opts :target target)))])
+                           (property-value-select-node block property select-opts' (assoc opts :target target))
+
+                           ;; :entity :number :default :url :checkbox, and any
+                           ;; other type: a property with closed values comes
+                           ;; here whatever its type, and a nil type threw
+                           ;; "No matching clause" (db-test #1363)
+                           (select block property select-opts' opts))])
         trigger-id (str "trigger-" (:container-id opts) "-" (:db/id block) "-" (:db/id property))
         show-popup! (fn [target]
                       (when-let [anchor (hooks/deref *el)]
@@ -2009,7 +2106,7 @@
             :class "text-xs"
             :on-click (fn [e]
                         (util/stop e)
-                        (publish-handler/unpublish-page! block))}
+                        (publish-handler/<unpublish-page! (:block/uuid block) (:block/title value)))}
            (t :publish/unpublish)))]
 
        text-ref-type?
@@ -2374,7 +2471,7 @@
                         (let [files (array-seq files)]
                           (when (seq files)
                             (set-saving! true)
-                            (-> (editor-handler/db-based-save-assets! repo files)
+                            (-> (editor-assets/db-based-save-assets! repo files :save-only? true)
                                 (p/then
                                  (fn [saved-assets]
                                    (let [saved-assets (vec (remove nil? saved-assets))]
@@ -2632,17 +2729,25 @@
 (hsx/defc multiple-values
   [block property opts]
   (let [value (get block (:db/ident property))
-           value' (if (coll? value) value
-                      (when (some? value) #{value}))]
-       (multiple-values-inner block property value' opts)))
+        value' (cond
+                 (property-value-collection? value)
+                 value
+
+                 (some? value)
+                 #{value}
+
+                 :else
+                 nil)]
+    (multiple-values-inner block property value' opts)))
 
 (defn- resolved-property-value-for-render
   [block property multiple-values?]
-  (let [v (get block (:db/ident property))
+  (let [property-ident (:db/ident property)
+        v (get block property-ident)
         block-loaded? (some? (:block/uuid block))]
     (or
      (cond
-       (and multiple-values? (or (set? v) (coll? v) (nil? v)))
+       (and multiple-values? (or (property-value-collection? v) (nil? v)))
        v
        multiple-values?
        #{v}
@@ -2650,7 +2755,11 @@
        (first v)
        :else
        v)
-     (when block-loaded?
+     (when (and block-loaded?
+                ;; Defaults of class-declared properties only apply to class
+                ;; members; defaults of other properties apply everywhere.
+                (or (contains? (:block.temp/class-property-idents block) property-ident)
+                    (not (:block.temp/class-declared? property))))
        (:logseq.property/default-value property)))))
 
 (hsx/defc ^:large-vars/cleanup-todo property-value
@@ -2692,7 +2801,7 @@
                                     (:db/id block)
                                     (:db/ident property)))}
                       (t :ui/fix))]
-        (let [empty-value? (when (coll? v) (= :logseq.property/empty-placeholder (:db/ident (first v))))
+        (let [empty-value? (property-value-empty-for-render? v)
               closed-values? (seq (:property/closed-values property))
               value-cp [:div.property-value-inner
                         {:data-type type

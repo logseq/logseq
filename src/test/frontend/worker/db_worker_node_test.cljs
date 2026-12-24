@@ -9,6 +9,7 @@
             [frontend.worker.db-core :as db-core]
             [frontend.worker.db-worker-node :as db-worker-node]
             [frontend.worker.platform.node :as platform-node]
+            [frontend.worker.sync.download :as sync-download]
             [goog.object :as gobj]
             [logseq.cli.root-dir :as cli-root]
             [logseq.cli.server :as cli-server]
@@ -680,7 +681,8 @@
          (let [data-dir (node-helper/create-tmp-dir "db-worker-create-empty-start")
                repo (str "logseq_db_create_empty_start_" (subs (str (random-uuid)) 0 8))
                invoke-calls (atom [])]
-           (-> (p/with-redefs [platform-node/node-platform (fn [_opts] #js {})
+           (-> (p/with-redefs [platform-node/node-platform (fn [_opts]
+                                                             {:storage {:db-exists? (fn [_] (p/resolved false))}})
                                db-core/init-core! (fn [_platform]
                                                     #js {:remoteInvoke (fn [method args-transit]
                                                                          (swap! invoke-calls conj
@@ -707,7 +709,8 @@
          (let [data-dir (node-helper/create-tmp-dir "db-worker-default-start")
                repo (str "logseq_db_default_start_" (subs (str (random-uuid)) 0 8))
                invoke-calls (atom [])]
-           (-> (p/with-redefs [platform-node/node-platform (fn [_opts] #js {})
+           (-> (p/with-redefs [platform-node/node-platform (fn [_opts]
+                                                             {:storage {:db-exists? (fn [_] (p/resolved true))}})
                                db-core/init-core! (fn [_platform]
                                                     #js {:remoteInvoke (fn [method args-transit]
                                                                          (swap! invoke-calls conj
@@ -727,12 +730,67 @@
                           (is false (str "unexpected error: " e))))
                (p/finally done)))))
 
+(deftest db-worker-node-start-daemon-defers-open-for-new-graph
+  "A graph without a db file is opened by the first create-or-open-db call,
+   whose opts decide how it is initialized (e.g. debug-transit import datoms)."
+  (async done
+         (let [data-dir (node-helper/create-tmp-dir "db-worker-defer-open")
+               repo (str "logseq_db_defer_open_" (subs (str (random-uuid)) 0 8))
+               invoke-calls (atom [])]
+           (-> (p/with-redefs [platform-node/node-platform (fn [_opts]
+                                                             {:storage {:db-exists? (fn [_] (p/resolved false))}})
+                               db-core/init-core! (fn [_platform]
+                                                    #js {:remoteInvoke (fn [method args-transit]
+                                                                         (swap! invoke-calls conj
+                                                                                [method
+                                                                                 (ldb/read-transit-str args-transit)])
+                                                                         (p/resolved (ldb/write-transit-str nil)))})]
+                 (p/let [{:keys [stop!]} (start-daemon! {:root-dir data-dir
+                                                         :repo repo
+                                                         :log-level "error"})
+                         _ (is (= [["thread-api/init" []]]
+                                  @invoke-calls))
+                         _ (stop!)]
+                   true))
+               (p/catch (fn [e]
+                          (is false (str "unexpected error: " e))))
+               (p/finally done)))))
+
+(deftest db-worker-node-start-daemon-opens-new-graph-for-cli-owner
+  "The CLI never sends create-or-open-db, so a cli-owned worker eagerly opens
+   the graph even when its db file does not exist yet."
+  (async done
+         (let [data-dir (node-helper/create-tmp-dir "db-worker-cli-eager-open")
+               repo (str "logseq_db_cli_eager_open_" (subs (str (random-uuid)) 0 8))
+               invoke-calls (atom [])]
+           (-> (p/with-redefs [platform-node/node-platform (fn [_opts]
+                                                             {:storage {:db-exists? (fn [_] (p/resolved false))}})
+                               db-core/init-core! (fn [_platform]
+                                                    #js {:remoteInvoke (fn [method args-transit]
+                                                                         (swap! invoke-calls conj
+                                                                                [method
+                                                                                 (ldb/read-transit-str args-transit)])
+                                                                         (p/resolved (ldb/write-transit-str nil)))})]
+                 (p/let [{:keys [stop!]} (start-daemon! {:root-dir data-dir
+                                                         :repo repo
+                                                         :owner-source "cli"
+                                                         :log-level "error"})
+                         _ (is (= [["thread-api/init" []]
+                                   ["thread-api/create-or-open-db" [repo {}]]]
+                                  @invoke-calls))
+                         _ (stop!)]
+                   true))
+               (p/catch (fn [e]
+                          (is false (str "unexpected error: " e))))
+               (p/finally done)))))
+
 (deftest db-worker-node-stop-closes-bound-repo
   (async done
          (let [data-dir (node-helper/create-tmp-dir "db-worker-stop-close-db")
                repo (str "logseq_db_stop_close_" (subs (str (random-uuid)) 0 8))
                invoke-calls (atom [])]
-           (-> (p/with-redefs [platform-node/node-platform (fn [_opts] #js {})
+           (-> (p/with-redefs [platform-node/node-platform (fn [_opts]
+                                                             {:storage {:db-exists? (fn [_] (p/resolved true))}})
                                db-core/init-core! (fn [_platform]
                                                     #js {:remoteInvoke (fn [method args-transit]
                                                                          (swap! invoke-calls conj
@@ -758,7 +816,8 @@
          (let [data-dir (node-helper/create-tmp-dir "db-worker-server-list")
                repo (str "logseq_db_server_list_" (subs (str (random-uuid)) 0 8))
                server-list-file (server-list/path data-dir)]
-           (-> (p/with-redefs [platform-node/node-platform (fn [_opts] #js {})
+           (-> (p/with-redefs [platform-node/node-platform (fn [_opts]
+                                                             {:storage {:db-exists? (fn [_] (p/resolved true))}})
                                db-core/init-core! (fn [_platform]
                                                     #js {:remoteInvoke (fn [_method _args-transit]
                                                                          (p/resolved (ldb/write-transit-str nil)))})]
@@ -779,6 +838,7 @@
   (let [repo-error #'db-worker-node/repo-error
         bound-repo "logseq_db_bound"]
     (is (nil? (repo-error :thread-api/list-db [] bound-repo)))
+    (is (nil? (repo-error :thread-api/scan-file-graph [nil [] {}] bound-repo)))
     (is (nil? (repo-error :thread-api/get-db-sync-config [] bound-repo)))
     (is (nil? (repo-error :thread-api/sync-app-state [{:auth/id-token "token"}] bound-repo)))
     (is (nil? (repo-error :thread-api/db-sync-list-remote-graphs [] bound-repo)))
@@ -1532,6 +1592,7 @@
           ctx (lifecycle/context storage repo)]
       (-> (p/let [{:keys [host port stop!]} (start-daemon! {:root-dir data-dir :repo repo})
                   _ (reset! daemon {:stop! stop!})
+                  _ (invoke host port "thread-api/create-or-open-db" [repo {}])
                   binary (invoke host port "thread-api/export-db-binary" [repo])
                   _ (invoke host port "thread-api/import-db-binary" [repo binary])
                   _ (invoke host port "thread-api/backup-db-sqlite" [repo (node-path/join data-dir "backup.sqlite")])
@@ -1560,6 +1621,7 @@
           original lifecycle/assertOwnership]
       (-> (p/let [{:keys [host port stop!]} (start-daemon! {:root-dir data-dir :repo repo})
                   _ (reset! daemon {:stop! stop!})
+                  _ (invoke host port "thread-api/create-or-open-db" [repo {}])
                   binary (invoke host port "thread-api/export-db-binary" [repo])]
             (set! lifecycle/assertOwnership
                   (fn [_] (throw (ex-info "Graph ownership transaction was lost" {:code :repo-locked}))))
@@ -1636,6 +1698,7 @@
            (-> (p/let [{:keys [host port stop!]}
                        (start-daemon! {:root-dir data-dir :repo repo})
                        _ (reset! daemon {:stop! stop!})
+                       _ (invoke host port "thread-api/create-or-open-db" [repo {}])
                        ;; Build a deterministic block to use as target and fetch Journal tag db/id
                        journal (invoke host port "thread-api/pull"
                                        [repo [:db/id] [:db/ident :logseq.class/Journal]])
@@ -1713,6 +1776,8 @@
            (-> (p/let [{first-host :host first-port :port first-stop! :stop!}
                        (start-daemon! {:root-dir data-dir :repo repo})
                        _ (invoke first-host first-port
+                                 "thread-api/create-or-open-db" [repo {}])
+                       _ (invoke first-host first-port
                                  "thread-api/transact"
                                  [repo
                                   [{:db/ident :logseq.kv/graph-last-gc-at
@@ -1747,3 +1812,22 @@
                           (is (= "sync close failed" (.-message error)))
                           (is (= ["thread-api/db-sync-stop" "thread-api/close-db"] @calls))))
                (p/finally done)))))
+
+(deftest close-bound-repo-awaits-snapshot-cleanup-before-closing
+  (async done
+    (let [calls (atom [])
+          cleanup (p/deferred)
+          proxy #js {:remoteInvoke (fn [method _]
+                                     (swap! calls conj method)
+                                     (p/resolved (ldb/write-transit-str nil)))}]
+      (-> (p/with-redefs [sync-download/close-import-state-for-repo! (fn [repo]
+                                                                     (swap! calls conj repo)
+                                                                     cleanup)]
+            (let [closing (#'db-worker-node/<close-bound-repo! proxy "demo")]
+              (p/let [_ (p/delay 0)]
+                (is (= ["thread-api/db-sync-stop" "demo"] @calls))
+                (p/resolve! cleanup true)
+                (p/let [_ closing]
+                  (is (= ["thread-api/db-sync-stop" "demo" "thread-api/close-db"] @calls))))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally done)))))

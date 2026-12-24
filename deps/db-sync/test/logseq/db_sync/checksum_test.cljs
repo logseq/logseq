@@ -71,6 +71,46 @@
       (is (= checksum-before
              (checksum/update-checksum checksum-before tx-report))))))
 
+(deftest unicode-snapshot-and-journal-checksum-parity-test
+  ;; The OCaml Native and Melange checksum tests use the same logical data.
+  (let [u (uuid "0180a55d-0000-7000-0000-000000000001")
+        base (d/db-with (d/empty-db db-schema/schema)
+                        [{:db/id 1 :block/uuid u :block/name "𐐷-café"
+                          :block/title "中文🙂 café e\u0301"}])
+        initial (checksum/recompute-checksum base)
+        edited (assert-incremental=full! base initial [[:db/add 1 :block/title "漢字🚀 hélène"]])
+        encrypted (assert-incremental=full! (:db edited) (:checksum edited)
+                                           [{:db/ident :logseq.kv/graph-rtc-e2ee? :kv/value true}])]
+    (is (= "33be0e894dfdda13" initial))
+    (is (= "f6316f9583773d55" (:checksum edited)))
+    (is (= "3960442260e738d6" (:checksum encrypted)))))
+
+(deftest incremental-checksum-follows-tag-eligibility-after-ident-change-test
+  (let [base (d/db-with (d/empty-db db-schema/schema)
+                        [{:db/id 1 :db/ident :logseq.class/Page}
+                         {:db/id 2 :block/uuid (random-uuid) :block/tags [1]
+                          :block/title "Page identified only by tag"}])
+        initial (checksum/recompute-checksum base)
+        renamed (assert-incremental=full! base initial
+                                         [[:db/add 1 :db/ident :test/ordinary-tag]])]
+    (is (not= "0000000000000000" initial))
+    (is (= "0000000000000000" (:checksum renamed)))))
+
+(deftest checksum-uses-content-checksum-of-offloaded-title-test
+  (let [u (uuid "0180a55d-0000-7000-0000-000000000001")
+        base (d/db-with (d/empty-db db-schema/schema) [{:db/id 1 :block/uuid u :block/name "page"}])
+        stored (assert-incremental=full!
+                base (checksum/recompute-checksum base)
+                [[:db/add 1 :block/title ""]
+                 [:db/add 1 :logseq.property.sync/large-title-object
+                  {:asset-type "txt" :asset-uuid "title-1" :title-checksum "94521b08dcca334a"}]])
+        next-title (assert-incremental=full!
+                    (:db stored) (:checksum stored)
+                    [[:db/add 1 :logseq.property.sync/large-title-object
+                      {:asset-type "txt" :asset-uuid "title-2" :title-checksum "94521b08dcca334b"}]])]
+    (is (= "520f1b407ce46f48" (:checksum stored)))
+    (is (not= (:checksum stored) (:checksum next-title)))))
+
 (deftest incremental-checksum-matches-recompute-on-rebased-retract-entity-log-repro-test
   (testing "incremental checksum should equal full recompute on rebased retract-entity replay payload"
     (let [{:keys [db-before db-after tx-data]} (load-rebased-retract-checksum-fixture)
@@ -526,6 +566,18 @@
           full (checksum/recompute-checksum (:db-after tx-report))
           incremental (checksum/update-checksum checksum-before tx-report)]
       (is (= full incremental)))))
+
+(deftest incremental-checksum-matches-recompute-for-entity-with-two-block-uuids-test
+  (testing "an edit of an entity whose stored datoms hold 2 :block/uuid values (init-db does not check cardinality) keeps the incremental checksum equal to the recompute, which counts the entity once per uuid datom"
+    (let [db (d/init-db (map (fn [[e a v]] (d/datom e a v))
+                             [[1 :block/uuid (random-uuid)] [1 :block/name "page-a"]
+                              [2 :block/uuid (random-uuid)] [2 :block/uuid (random-uuid)]
+                              [2 :block/title "Block"] [2 :block/page 1]])
+                        db-schema/schema)
+          tx-report (d/with db [[:db/add 2 :block/title "Block edited"]])
+          checksum-before (checksum/recompute-checksum (:db-before tx-report))]
+      (is (= (checksum/recompute-checksum (:db-after tx-report))
+             (checksum/update-checksum checksum-before tx-report))))))
 
 (deftest checksum-ignores-non-page-non-block-entities-test
   (testing "entities with uuid but without page semantics do not affect checksum"

@@ -4,7 +4,7 @@
             [promesa.core :as p]))
 
 (def ^:private view-resource-kinds #{:view-data :views})
-(def ^:private flush-kind-order [:view-resources :resources :blocks :children])
+(def ^:private flush-kind-order [:view-resources :blocks :children :resources])
 (def ^:private limits {:view-resources 25 :resources 25 :blocks 1000 :children 25})
 (def ^:private slot-kind {:block :blocks :children :children :resource :resources})
 (def ^:private cancelled-error
@@ -47,24 +47,35 @@
 
 (defn- put-back!
   [entries]
-  (when (seq entries)
-    (swap! *batch
-           (fn [batch]
-             (reduce (fn [batch entry]
-                       (assoc batch (entry-key entry) entry))
-                     batch
-                     entries)))))
+  (doseq [{:keys [result solo?] :as entry} entries]
+    (let [batch-key (entry-key entry)]
+      (if-let [pending (get @*batch batch-key)]
+        (do
+          ;; A remounted slot can already have a new request queued. Keep it
+          ;; and complete the older caller from the same snapshot load.
+          (when solo?
+            (swap! *batch assoc-in [batch-key :solo?] true))
+          (-> (:result pending)
+              (p/then #(p/resolve! result %))
+              (p/catch #(p/reject! result %))))
+        (swap! *batch assoc batch-key entry)))))
 
 (defn- request-groups
-  "Flush view-data before other resources, then blocks, then children.
+  "Flush view-data first, then blocks, then children, then other resources.
   One mixed batch used to wait on open-block-tree or block-ref-count
-  before Tags/All Pages could paint their first window."
+  before Tags/All Pages could paint their first window. Blocks and children
+  leave before other resources so an open page's own blocks do not queue
+  behind its title decorations and linked references."
   [entries]
-  (let [entries-by-kind (group-by entry-flush-kind entries)]
-    (mapcat (fn [kind]
-              (map vec (partition-all (get limits kind)
-                                      (get entries-by-kind kind))))
-            flush-kind-order)))
+  (let [{solo true batched false} (group-by #(boolean (:solo? %)) entries)
+        entries-by-kind (group-by entry-flush-kind batched)]
+    (concat
+     ;; entries of a failed batch, each in its own request (see flush!)
+     (map vector solo)
+     (mapcat (fn [kind]
+               (map vec (partition-all (get limits kind)
+                                       (get entries-by-kind kind))))
+             flush-kind-order))))
 
 (defn- worker-request
   [entries]
@@ -79,6 +90,13 @@
 
 (defn- take-next-request-group!
   []
+  ;; Each dequeue scans and requeues pending entries. Retrying n entries alone
+  ;; alongside q other queued entries costs O(n^2 + n*q) in queue processing.
+  ;; Retain this design for normal workloads: retries only follow failures,
+  ;; with batches bounded to 25 resources/children or 1000 blocks. Expected
+  ;; data sizes and failure frequency do not warrant a scheduler change.
+  ;; Large backlogs or widespread failures remain a potential hotspot; require
+  ;; representative measurements showing material impact before optimizing.
   (let [entries (take-batch!)
         {wanted true cancelled false} (group-by still-wanted? entries)]
     (reject! cancelled cancelled-error)
@@ -117,7 +135,16 @@
                             (p/resolve! (:result entry) value)))
                         (catch :default error
                           (reject! entries error)))))
-            (p/catch #(reject! entries %))
+            (p/catch (fn [error]
+                       ;; The worker fails a whole batch when one of its
+                       ;; resources fails (a block deleted after its request
+                       ;; was queued: "Missing renderer resource entity").
+                       ;; Send each entry again alone, so only the failing
+                       ;; one is rejected and the others still load.
+                       (if (and (next entries)
+                                (not (::cancelled (ex-data error))))
+                         (put-back! (map #(assoc % :solo? true) entries))
+                         (reject! entries error))))
             (p/finally (fn []
                          (reset! *flushing? false)
                          (flush!))))))))

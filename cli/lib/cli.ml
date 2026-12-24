@@ -28,7 +28,7 @@ let command_metadata () =
          Example.metadata ();
          Doctor.metadata ();
          Debug.metadata ();
-         Agent.metadata ();
+         Bot.metadata ();
          Auth_command.metadata ();
        |])
 
@@ -39,7 +39,12 @@ let make_app ?version:_ () =
 
 let make_app_context = make_app
 let env_lookup env key = Vec.assoc_opt key env
-let is_option token = String.length token > 0 && token.[0] = '-'
+(* See cli_parse.ml — only a dash followed by markdown whitespace is a
+   list-item value; every other dash prefix is still an option. *)
+let is_option token =
+  let is_blank c = c = ' ' || c = '\t' || c = '\n' || c = '\r' in
+  let n = String.length token in
+  n > 0 && token.[0] = '-' && not (n > 1 && is_blank token.[1])
 let option_value key options =
   Vec.find_map
     (fun (candidate, value) -> if candidate = key then value else None)
@@ -75,7 +80,7 @@ let boolean_option = function
   | "include-built-in" | "include-journal" | "journal-only" | "include-hidden"
   | "with-properties" | "with-extends" | "with-classes" | "with-type"
   | "page-hierarchy" | "linked-references" | "ref-id-footer" | "progress"
-  | "upload-keys" ->
+  | "upload-keys" | "dry-run" ->
       true
   | _ -> false
 
@@ -247,14 +252,14 @@ let verbose_line config result =
                  (Edn_util.keyword "root-dir", Edn_util.string config.root_dir);
                |])))
 
-type raw_argv
-type parsed_argv
-type resolved_config
-type built_action
-type executed_action
-type error
-type final
-type not_final
+type raw_argv = [ `Raw_argv ]
+type parsed_argv = [ `Parsed_argv ]
+type resolved_config = [ `Resolved_config ]
+type built_action = [ `Built_action ]
+type executed_action = [ `Executed_action ]
+type error = [ `Error ]
+type final = [ `Final ]
+type not_final = [ `Not_final ]
 
 type ('phase, 'final) state =
   | Raw_argv_state : run_input -> (raw_argv, not_final) state
@@ -281,30 +286,35 @@ let parse_args : type marker.
     (raw_argv, marker) state ->
     (parsed_argv, not_final) state Error.build_result =
  fun app (Raw_argv_state input) ->
-  let input =
-    match input.stdin with
-    | Some _ -> input
-    | None when stdin_required_for_show_id input.argv ->
-        { input with stdin = Some (read_stdin_all ()) }
-    | None -> input
-  in
   let options, positional = parse_tokens input.argv in
   let mode = output_mode_of_options options in
-  let help =
-    if option_present "version" options then None
-    else help_group app.registry options positional
-  in
-  match help with
-  | Some group ->
-      Command_registry.render_help ~group app.registry
-      |> set_pending_message_output mode;
-      Error (Error.unknown_command "")
-  | None -> (
-      match parse_request app input with
-      | Ok request -> Ok (Parsed_argv_state (input, request))
-      | Error err ->
-          set_pending_error_output mode err;
-          Error err)
+  match Cli_parse.validate_graph_option options with
+  | Error err ->
+      set_pending_error_output mode err;
+      Error err
+  | Ok () -> (
+      let input =
+        match input.stdin with
+        | Some _ -> input
+        | None when stdin_required_for_show_id input.argv ->
+            { input with stdin = Some (read_stdin_all ()) }
+        | None -> input
+      in
+      let help =
+        if option_present "version" options then None
+        else help_group app.registry options positional
+      in
+      match help with
+      | Some group ->
+          Command_registry.render_help ~group app.registry
+          |> set_pending_message_output mode;
+          Error (Error.unknown_command "")
+      | None -> (
+          match parse_request app input with
+          | Ok request -> Ok (Parsed_argv_state (input, request))
+          | Error err ->
+              set_pending_error_output mode err;
+              Error err))
 
 let resolve_request_config app request input =
   Cli_config.resolve ~defaults:app.defaults ~env:(env_lookup input.env)

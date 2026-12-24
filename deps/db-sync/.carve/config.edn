@@ -1,5 +1,7 @@
 {:paths ["src"]
  :api-namespaces [;; CLI entry points
                   logseq.db-sync.node.find-checksum-drift
-                  logseq.db-sync.node.recompute-log-checksum]
+                  logseq.db-sync.node.recompute-log-checksum
+                  ;; Framed downloads are consumed by frontend.worker.sync.download.
+                  logseq.db-sync.snapshot]
  :report {:format :ignore}}

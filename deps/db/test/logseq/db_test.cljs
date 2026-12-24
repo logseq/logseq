@@ -50,6 +50,29 @@
     :block/uuid #uuid "d95f2912-a7af-41b9-8ed5-28861f7fc0be"
     :logseq.property.class/extends [:block/uuid #uuid "7008db08-ba0c-4aa9-afc6-7e4783e40a99"]}])
 
+(deftest derived-block-properties-are-never-transacted
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "linked page"} :blocks [{:block/title "host"}]}])
+        host (:db/id (db-test/find-block-by-content @conn "host"))
+        page (:db/id (ldb/get-page @conn "linked page"))
+        props {:block/tags #{:logseq.class/Page}}]
+    (ldb/transact! conn [{:db/id host :block/properties props
+                          :block/refs [{:db/id page :block/properties props}]}])
+    (is (seq (d/datoms @conn :eavt host :block/refs page)))
+    (is (empty? (d/datoms @conn :aevt :block/properties)))
+    (doseq [tx-meta [nil {:skip-validate-db? true}]
+            op [[:db/add host :block/properties props]
+                [:db/cas host :block/properties nil []]
+                {:db/id host :block/parent {:db/id page :block/properties []}}]]
+      (let [before @conn]
+        (is (thrown-with-msg? js/Error #"derived attribute"
+                              (db-test/silence-stderr
+                               (ldb/transact! conn [[:db/add host :block/title "changed"] op] tx-meta))))
+        (is (identical? before @conn))))
+    (d/transact! conn [[:db/add host :block/properties []]])
+    (ldb/transact! conn [[:db/retract host :block/properties]])
+    (is (empty? (d/datoms @conn :aevt :block/properties)))))
+
 (deftest get-class-extends
   (let [conn (db-test/create-conn)]
     (d/transact! conn class-parents-data)
@@ -70,6 +93,20 @@
     ;; Case sensitive classes
     (is (= "movie" (:block/title (ldb/get-case-page @conn "movie"))))
     (is (= "Movie" (:block/title (ldb/get-case-page @conn "Movie"))))))
+
+(deftest get-case-page-prefers-ordinary-page-over-journal-title
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:build/journal 20241218}}
+               {:page {:block/title "Dec 18th, 2024"}}])
+        journal (ldb/get-journal-page-by-day @conn 20241218)
+        page (ldb/get-case-page @conn "Dec 18th, 2024")]
+    (is (ldb/journal? journal))
+    (is (some? page))
+    (is (not (ldb/journal? page)))
+    (is (= (:db/id page) (:db/id (ldb/get-case-page @conn "Dec 18th, 2024")))
+        "exact-title lookup skips journals so import cannot merge into them")
+    (is (= (:db/id journal) (:db/id (ldb/get-page @conn "Dec 18th, 2024")))
+        "get-page still resolves the journal by default name")))
 
 (deftest get-journal-page-by-day
   (let [conn (db-test/create-conn-with-blocks
@@ -133,6 +170,20 @@
     (is (some? after))
     (is (= (:db/id before) (:db/id (ldb/get-left-sibling after))))
     (is (= (:db/id after) (:db/id (ldb/get-right-sibling before))))))
+
+(deftest closed-value-siblings-are-the-other-closed-values-of-its-property
+  (let [values [["a" (random-uuid)] ["b" (random-uuid)] ["c" (random-uuid)]]
+        conn (db-test/create-conn-with-blocks
+              {:properties {:user.property/choice
+                            {:logseq.property/type :default
+                             :build/closed-values (mapv (fn [[title u]] {:value title :uuid u}) values)}}})
+        [first-value middle-value last-value] (sort-by :block/order
+                                                       (map (fn [[_ u]] (d/entity @conn [:block/uuid u])) values))]
+    (is (= 3 (count (distinct (map :block/order [first-value middle-value last-value])))))
+    (is (= (:db/id last-value) (:db/id (ldb/get-right-sibling middle-value))))
+    (is (= (:db/id first-value) (:db/id (ldb/get-left-sibling middle-value))))
+    (is (nil? (ldb/get-right-sibling last-value)))
+    (is (nil? (ldb/get-left-sibling first-value)))))
 
 (deftest page-exists
   (let [conn (db-test/create-conn-with-blocks
@@ -217,6 +268,76 @@
          (fn [temp-conn]
            (ldb/transact! temp-conn [[:db/add [:block/uuid (:block/uuid block)] :block/order "a1"]])))
       (is (= "a1" (:block/order (d/entity @conn block-id)))))))
+
+(deftest batch-transact-with-temp-conn-keeps-tx-ids-unique-test
+  (testing "replaying multiple inner txs does not leave :max-tx behind datom txs"
+    (let [conn (d/create-conn {})
+          live-reports (atom [])]
+      (d/transact! conn [{:db/id -1 :item/name "a"}])
+      (d/listen! conn ::capture-batch-tx #(swap! live-reports conj %))
+      (try
+        (ldb/batch-transact-with-temp-conn!
+         conn {}
+         (fn [temp-conn _]
+           (d/transact! temp-conn [{:db/id -1 :item/name "b"}])
+           (d/transact! temp-conn [{:db/id -1 :item/name "c"}])))
+        (finally
+          (d/unlisten! conn ::capture-batch-tx)))
+      (let [db @conn
+            max-datom-tx (reduce max (map :tx (d/datoms db :eavt)))
+            batch-txs (set (map :tx (:tx-data (first @live-reports))))]
+        (is (= 1 (count @live-reports)))
+        (is (= 1 (count batch-txs))
+            "inner temp-conn txs collapse to one live tx id")
+        (is (>= (:max-tx db) max-datom-tx))
+        (is (= (:max-tx db) (first batch-txs)))
+        (let [new-tx (:tx (first (:tx-data (d/transact! conn [{:db/id -1 :item/name "d"}]))))]
+          (is (not-any? #(= new-tx (:tx %)) (d/datoms db :eavt))))))))
+
+(deftest batch-transact-with-temp-conn-keeps-replaced-history-ref-test
+  (testing "cardinality-one history ref replacement on temp conn does not delete the history entity"
+    (let [conn (db-test/create-conn-with-blocks
+                {:pages-and-blocks
+                 [{:page {:block/title "Page"}
+                   :blocks [{:block/title "Target block"}
+                            {:block/title "Choice a"}
+                            {:block/title "Choice b"}]}]})
+          target-block (db-test/find-block-by-content @conn "Target block")
+          choice-a (db-test/find-block-by-content @conn "Choice a")
+          choice-b (db-test/find-block-by-content @conn "Choice b")
+          history-uuid (random-uuid)
+          now (js/Date.now)
+          _ (d/transact! conn [{:block/uuid history-uuid
+                                :block/created-at now
+                                :block/updated-at now
+                                :logseq.property.history/block (:db/id target-block)
+                                :logseq.property.history/property (:db/id (d/entity @conn :logseq.property/status))
+                                :logseq.property.history/ref-value (:db/id choice-a)}])
+          history-id (:db/id (d/entity @conn [:block/uuid history-uuid]))]
+      (ldb/batch-transact-with-temp-conn!
+       conn {}
+       (fn [temp-conn]
+         (ldb/transact! temp-conn [[:db/add history-id :logseq.property.history/ref-value (:db/id choice-b)]])))
+      (let [history (d/entity @conn history-id)]
+        (is (some? history)
+            "replacing a history ref must not retract the history entity")
+        (is (= (:db/id choice-b)
+               (:db/id (:logseq.property.history/ref-value history))))))))
+
+(deftest batch-transact-with-temp-conn-preserves-temp-eids-test
+  (testing "entities allocated on the temp conn keep the same eids on the live conn"
+    (let [conn (d/create-conn {})
+          _ (d/transact! conn [{:db/id -1 :item/name "a"}])
+          max-eid-before (:max-eid @conn)
+          temp-eid (atom nil)]
+      (ldb/batch-transact-with-temp-conn!
+       conn {}
+       (fn [temp-conn _]
+         (d/transact! temp-conn [{:db/id -1 :item/name "b"}])
+         (reset! temp-eid (:max-eid @temp-conn))))
+      (is (= @temp-eid (:max-eid @conn)))
+      (is (= "b" (:item/name (d/entity @conn @temp-eid))))
+      (is (> @temp-eid max-eid-before)))))
 
 (deftest batch-transact-with-temp-conn-before-commit-can-abort-live-commit-test
   (testing "before-commit runs after temp work and before the live conn is modified"
@@ -379,6 +500,28 @@
       (is (= "People" (:title (first results))))
       (is (= ["Alice"]
              (map :block/title (:entities (first results))))))))
+
+(deftest get-all-pages-excludes-nested-pages-under-recycled-parent
+  (let [conn (db-test/create-conn-with-blocks
+              {:pages-and-blocks
+               [{:page {:block/title "page1"}
+                 :blocks [{:block/title "page2"
+                           :block/name "page2"
+                           :build/tags [:logseq.class/Page]}]}
+                {:page {:block/title "keep"}}]})
+        page1 (db-test/find-page-by-title @conn "page1")
+        titles (fn [db]
+                 (->> (ldb/get-all-pages db)
+                      (map :block/title)
+                      set))]
+    (is (contains? (titles @conn) "page2"))
+    (d/transact! conn [{:db/id (:db/id page1)
+                        :logseq.property/deleted-at 1}])
+    (let [after (titles @conn)]
+      (is (contains? after "keep"))
+      (is (not (contains? after "page1")))
+      (is (not (contains? after "page2"))
+          "ldb/get-all-pages must hide nested pages under a recycled parent."))))
 
 (deftest get-bidirectional-properties-ignores-recycled-entities
   (let [conn (db-test/create-conn-with-blocks

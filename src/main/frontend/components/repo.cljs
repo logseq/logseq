@@ -1,14 +1,18 @@
 (ns frontend.components.repo
-  (:require [clojure.string :as string]
+  (:require [cljs-bean.core :as bean]
+            [clojure.string :as string]
+            [electron.ipc :as ipc]
             [frontend.components.rtc.indicator :as rtc-indicator]
             [frontend.config :as config]
             [frontend.context.i18n :as i18n :refer [t]]
+            [frontend.handler.db-based.import :as db-import-handler]
             [frontend.handler.db-based.sync :as rtc-handler]
             [frontend.handler.events.rtc-error :as rtc-error]
             [frontend.handler.graph :as graph]
             [frontend.handler.notification :as notification]
             [frontend.handler.repo :as repo-handler]
             [frontend.handler.route :as route-handler]
+            [frontend.handler.ui :as ui-handler]
             [frontend.handler.user :as user-handler]
             [frontend.mobile.util :as mobile-util]
             [frontend.rfx :as rfx]
@@ -24,6 +28,8 @@
             [medley.core :as medley]
             [promesa.core :as p]
             [io.factorhouse.hsx.core :as hsx]))
+
+(declare existing-local-graph-action? choose-existing-local-graph-source!)
 
 (defn graph-sync-icon-name
   [{:keys [remote? graph-e2ee?]}]
@@ -56,53 +62,64 @@
   (when (rtc-error/e2ee-decrypt-failed? error)
     (notification/show! (t :encryption/wrong-password) :error false)))
 
-(defn- graph-e2ee-enabled?
-  [{:keys [url graph-e2ee?] :as graph}]
-  (cond
-    (contains? graph :graph-e2ee?)
-    (p/resolved (true? graph-e2ee?))
-
-    (= url (state/get-current-repo))
-    (p/let [e2ee? (<invoke-db-worker :thread-api/get-key-value url :logseq.kv/graph-rtc-e2ee?)]
-      (if (nil? e2ee?) true (true? e2ee?)))
-
-    :else
-    (p/resolved true)))
-
 (defn- <ensure-current-graph-for-upload!
   [repo]
   (if (= repo (state/get-current-repo))
     (p/resolved nil)
     (state/pub-event! [:graph/switch repo])))
 
+(hsx/defc upload-local-graph-e2ee-checkbox
+  [initial-e2ee? *e2ee?]
+  (let [[graph-e2ee? set-graph-e2ee?] (hooks/use-state initial-e2ee?)]
+    [:div.flex.flex-row.items-center.gap-1.mb-6
+     (shui/checkbox
+      {:id "rtc-upload-graph-e2ee"
+       :checked graph-e2ee?
+       :on-checked-change
+       (fn []
+         (let [v (not graph-e2ee?)]
+           (set-graph-e2ee? v)
+           (reset! *e2ee? v)))})
+     [:label.opacity-70.text-sm
+      {:for "rtc-upload-graph-e2ee"}
+      (t :graph/encrypt-data-label)]]))
+
 (defn upload-local-graph-with-confirm!
   [{:keys [url] :as graph}]
-  (let [graph-name (config/db-graph-name url)
-        dialog-config {:cancel-label (t :ui/cancel)
-                       :ok-label (t :ui/confirm)}]
-    (-> (shui/dialog-confirm!
-         [:p.font-medium.mb-6 (t :graph/upload-local-confirm-desc graph-name)]
-         dialog-config)
-        (p/then
-         (fn []
-           (p/let [_ (<ensure-current-graph-for-upload! url)
-                   graph-e2ee? (graph-e2ee-enabled? graph)]
-             (let [mobile? (util/mobile?)
-                   hide-upload-log! (fn []
-                                      (when mobile?
-                                        (shui/popup-hide! :rtc-graph-upload-log)))]
-              (when mobile?
-                (shui/popup-show! nil
-                                  (fn []
-                                    (rtc-indicator/uploading-logs))
-                                  {:id :rtc-graph-upload-log}))
-              (rtc-indicator/on-upload-finished-task
-               hide-upload-log!)
-              (-> (rtc-handler/<rtc-upload-graph! url graph-e2ee?)
-                  (p/catch (fn [error]
-                             (handle-cloud-graph-error! error)
-                             (p/rejected error)))
-                  (p/finally hide-upload-log!)))))))))
+  (when-not (state/get-state :rtc/downloading-graph-uuid)
+    (let [initial-e2ee? (if (contains? graph :graph-e2ee?)
+                          (true? (:graph-e2ee? graph))
+                          true)
+          graph-name (config/db-graph-name url)
+          dialog-config {:cancel-label (t :ui/cancel)
+                         :ok-label (t :ui/confirm)}
+          *e2ee? (atom initial-e2ee?)]
+      (-> (shui/dialog-confirm!
+           [:div
+            [:p.font-medium.mb-6 (t :graph/upload-local-confirm-desc graph-name)]
+            (upload-local-graph-e2ee-checkbox initial-e2ee? *e2ee?)]
+           dialog-config)
+          (p/then
+           (fn []
+             (when-not (state/get-state :rtc/downloading-graph-uuid)
+               (p/let [_ (<ensure-current-graph-for-upload! url)
+                       graph-e2ee? @*e2ee?]
+                 (let [mobile? (util/mobile?)
+                       hide-upload-log! (fn []
+                                           (when mobile?
+                                             (shui/popup-hide! :rtc-graph-upload-log)))]
+                   (when mobile?
+                     (shui/popup-show! nil
+                                       (fn []
+                                         (rtc-indicator/uploading-logs))
+                                       {:id :rtc-graph-upload-log}))
+                   (rtc-indicator/on-upload-finished-task
+                    hide-upload-log!)
+                   (-> (rtc-handler/<rtc-upload-graph! url graph-e2ee?)
+                       (p/catch (fn [error]
+                                  (handle-cloud-graph-error! error)
+                                  (p/rejected error)))
+                       (p/finally hide-upload-log!)))))))))))
 
 (hsx/defc normalized-graph-label
   [{:keys [url remote?] :as graph} on-click]
@@ -306,7 +323,9 @@
 
 (hsx/defc repos-cp
   []
-  (let [login? (boolean (rfx/use-sub [:auth/id-token]))
+  (let [session (rfx/use-sub [:auth/graph-session])
+        login? (boolean (rfx/use-sub [:auth/id-token]))
+        list-remotes? (and login? (user-handler/can-list-remote-graphs?))
         repos (rfx/use-sub [:me :repos])
         repos (util/distinct-by :url repos)
         remotes (rfx/use-sub [:rtc/graphs])
@@ -326,9 +345,9 @@
         (group-by (fn [graph] (= "manager" (:graph<->user-user-type graph))) remote-graphs)]
     (hooks/use-effect!
      (fn []
-       (when (and login? (user-handler/rtc-group?))
+       (when list-remotes?
          (rtc-handler/<get-remote-graphs)))
-     [login?])
+     [session])
     [:div#graphs
      (when-not (util/capacitor?)
        [:h1.title (t :graph/all-graphs)])
@@ -340,16 +359,21 @@
          [:div.mr-8
           (ui/button
            (t :graph/create-new)
-           :on-click #(state/pub-event! [:graph/new-db-graph]))]])
+           :on-click #(state/pub-event! [:graph/new-db-graph]))]
+         (when (existing-local-graph-action?)
+           [:div.mr-8
+            (ui/button
+             (t :graph.add-existing/action)
+             :class "add-existing-graph-btn"
+             :data-testid "add-existing-graph"
+             :on-click choose-existing-local-graph-source!)])])
 
       [:div
        [:h2.text-lg.font-medium.mb-4 (t :graph/local-graphs)]
        (when (seq local-graphs)
          (repos-inner local-graphs))]
 
-      (when (and (user-handler/rtc-group?)
-                 (seq remote-graphs)
-                 login?)
+      (when (and list-remotes? (seq remote-graphs))
         [:<>
          (when (seq own-graphs)
            [:div
@@ -394,7 +418,9 @@
                            :hover-detail repo-url ;; show full path on hover
                            :options {:on-click
                                      (fn [e]
-                                       (when (and ready-for-use? (not downloading?))
+                                       (when (and ready-for-use?
+                                                  (not downloading-graph-id)
+                                                  (not (state/get-state :rtc/downloading-graph-uuid)))
                                          (when-let [on-click (:on-click opts)]
                                            (on-click e))
                                          (if (and (gobj/get e "shiftKey") (:root graph))
@@ -436,6 +462,15 @@
        :on-click (fn [] (route-handler/redirect! {:to :import}))}
       (shui/tabler-icon "database-import")
       [:span (t :import/notes)]))
+
+   (when (existing-local-graph-action?)
+     (shui/button
+      {:size :sm :variant :ghost
+       :class "add-existing-graph-btn"
+       :data-testid "add-existing-graph"
+       :on-click choose-existing-local-graph-source!}
+      (shui/tabler-icon "folder-plus")
+      [:span (t :graph.add-existing/action)]))
 
    (when-not config/publishing?
      (shui/button {:size :sm :variant :ghost
@@ -622,6 +657,106 @@
   (or (include-reserved-chars? graph-name)
       (string/includes? graph-name "+")
       (string/includes? graph-name "/")))
+
+(defn existing-local-graph-action?
+  "Electron DB builds can re-add a local graph from disk after OS reinstall."
+  []
+  (boolean (and (util/electron?) (not config/publishing?))))
+
+(defn- <on-existing-local-graph-imported!
+  []
+  (p/do!
+   (graph/<upsert-current-graph-registry!)
+   (graph/remember-current-graph-id-in-tab!)
+   (state/pub-event! [:graph/sync-context])
+   (notification/show! (t :import/file-finished) :success)
+   (route-handler/redirect-to-home!)
+   (js/setTimeout ui-handler/re-render-root! 500)))
+
+(hsx/defc add-existing-graph-name-dialog
+  [default-name on-submit]
+  (let [[input set-input!] (hooks/use-state (or default-name ""))
+        submit! (fn []
+                  (let [graph-name (string/trim input)]
+                    (cond
+                      (string/blank? graph-name)
+                      (notification/show! (t :import/empty-graph-name) :error)
+
+                      (invalid-graph-name? graph-name)
+                      (invalid-graph-name-warning)
+
+                      (repo-handler/graph-already-exists? graph-name)
+                      (notification/show! (t :import/graph-name-conflict) :error)
+
+                      :else
+                      (on-submit graph-name))))]
+    [:div.container
+     [:div.sm:flex.sm:items-start
+      [:div.mt-3.text-center.sm:mt-0.sm:text-left
+       [:h3#modal-headline.leading-6.font-medium.pb-2
+        (t :import/new-graph-name)]]]
+     (shui/input
+      {:auto-focus true
+       :value input
+       :placeholder (t :graph/name-placeholder)
+       :on-change (fn [e]
+                    (set-input! (util/evalue e)))
+       :on-key-down (fn [e]
+                      (when (= "Enter" (util/ekey e))
+                        (submit!)))})
+     [:div.mt-5.sm:mt-4.flex
+      (ui/button (t :ui/submit)
+                 {:on-click submit!})]]))
+
+(defn <add-existing-local-graph!
+  [source]
+  (when (existing-local-graph-action?)
+    (p/let [^js ret (ipc/ipc :showOpenDialog
+                             (merge {:title (t :graph.add-existing/action)}
+                                    (case source
+                                      :folder {:properties ["openDirectory"]}
+                                      {:properties ["openFile"]
+                                       :filters [{:name "Logseq"
+                                                  :extensions ["sqlite" "zip"]}]})))
+            path (some-> (bean/->clj ret) :filePaths first)]
+      (when-not (string/blank? path)
+        (shui/dialog-open!
+         #(add-existing-graph-name-dialog
+           (db-import-handler/suggested-graph-name path)
+           (fn [graph-name]
+             (shui/dialog-close!)
+             (db-import-handler/<import-existing-local-graph!
+              path graph-name <on-existing-local-graph-imported!)))
+         {:id :add-existing-graph-name
+          :title (t :import/new-graph-name)})))))
+
+(hsx/defc add-existing-graph-source-dialog
+  []
+  [:div.flex.flex-col.gap-3.p-1
+   (shui/button
+    {:class "add-existing-graph-folder-btn"
+     :data-testid "add-existing-graph-folder"
+     :on-click (fn []
+                 (shui/dialog-close!)
+                 (<add-existing-local-graph! :folder))}
+    (t :graph.add-existing/folder-action))
+   (shui/button
+    {:variant :secondary
+     :class "add-existing-graph-file-btn"
+     :data-testid "add-existing-graph-file"
+     :on-click (fn []
+                 (shui/dialog-close!)
+                 (<add-existing-local-graph! :file))}
+    (t :graph.add-existing/file-action))])
+
+(defn choose-existing-local-graph-source!
+  []
+  (when (existing-local-graph-action?)
+    (shui/dialog-open!
+     add-existing-graph-source-dialog
+     {:id :add-existing-graph-source
+      :title (t :graph.add-existing/action)})))
+
 
 (defn ensure-e2ee-rsa-key-for-cloud!
   [{:keys [cloud? graph-e2ee? refresh-token token user-uuid e2ee-rsa-key-ensured?]} set-e2ee-rsa-key-ensured?]

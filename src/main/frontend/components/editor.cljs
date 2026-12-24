@@ -8,8 +8,10 @@
             [frontend.context.i18n :refer [t]]
             [frontend.date :as date]
             [frontend.db.async :as db-async]
+            [frontend.db.hooks :as db-hooks]
             [frontend.handler.block :as block-handler]
             [frontend.handler.editor :as editor-handler]
+            [frontend.handler.editor.assets :as editor-assets]
             [frontend.handler.editor.lifecycle :as lifecycle]
             [frontend.handler.page :as page-handler]
             [frontend.handler.paste :as paste-handler]
@@ -38,18 +40,25 @@
   []
   (rfx/use-sub [:editor/content (:block/uuid (state/get-edit-block))]))
 
+(defn- block-heading-value
+  [block]
+  (pu/lookup block :logseq.property/heading))
+
 (defn filter-commands
-  [page? commands]
-  (if page?
-    (let [task-groups #{(t :editor.slash/group-task-status)
-                        (t :editor.slash/group-task-date)
-                        (t :editor.slash/group-priority)}]
-      (filter (fn [item]
-                (or
-                 (= (t :command.editor/add-property) (first item))
-                 (when (= (count item) 5)
-                   (contains? task-groups (last item))))) commands))
-    commands))
+  [page? has-heading? commands]
+  (seq
+   (if page?
+     (let [task-groups #{(t :editor.slash/group-task-status)
+                         (t :editor.slash/group-task-date)
+                         (t :editor.slash/group-priority)}]
+       (filter (fn [item]
+                 (or
+                  (= (t :command.editor/add-property) (first item))
+                  (when (= (count item) 5)
+                    (contains? task-groups (last item))))) commands))
+     (if has-heading?
+       commands
+       (remove #(= (t :editor.slash/clear-heading) (first %)) commands)))))
 
 (defn node-render
   [block q {:keys [db-tag?]}]
@@ -90,13 +99,21 @@
 (hsx/defc commands
   [id format]
   (let [[matched'] (hooks/use-atom *matched-commands)
-        page? (entity/page? (state/get-edit-block))
-        matched (or (filter-commands page? matched') no-matched-commands)
-        filtered? (not= matched @commands/*initial-commands)]
+        edit-block (state/get-edit-block)
+        {:keys [status value error]} (db-hooks/use-block-projection-snapshot
+                                      (:block/uuid edit-block)
+                                      block-heading-value)
+        page? (entity/page? edit-block)
+        has-heading? (boolean
+                      (case status
+                        :ready value
+                        :loading (block-heading-value edit-block)
+                        :missing nil
+                        :error (throw error)))
+        matched (or (filter-commands page? has-heading? matched') no-matched-commands)]
     (ui/auto-complete
      matched
-     (cond->
-      {:item-render
+     {:item-render
        (fn [item]
          (let [command-name (first item)
                command-doc (get item 2)
@@ -138,12 +155,10 @@
                                              format
                                              {:restore? restore-slash?
                                               :command command}))))
-       :class
-       "cp__commands-slash"}
-       (not filtered?)
-       (assoc :get-group-name
-              (fn [item]
-                (when (= (count item) 5) (last item))))))))
+        :class
+        "cp__commands-slash"
+
+        :get-group-name commands/command-group-name})))
 
 (defn- page-on-chosen-handler
   [embed? input id q pos format]
@@ -175,7 +190,8 @@
     (let [page-exists? (and (nil? (:block/parent exact-page))
                             (if db-tag?
                               (entity/class? exact-page)
-                              (entity/page? exact-page)))]
+                              (or (entity/internal-page? exact-page)
+                                  (entity/journal? exact-page))))]
       (if (or page-exists?
               (and db-tag? (class-alias? exact-page)))
         partial-matched-pages
@@ -192,10 +208,10 @@
   [q db-tag? set-matched-pages! set-exact-page!]
   (if (string/blank? q)
     (when db-tag?
-      (p/let [classes (db-async/<get-all-classes (state/get-current-repo)
-                                                 {:except-root-class? true})]
+      (p/let [repo (state/get-current-repo)
+              classes (db-async/<get-all-classes repo {:except-root-class? true})]
         (set-exact-page! nil)
-        (set-matched-pages! classes)))
+        (set-matched-pages! (editor-handler/classes-for-tag-completion repo classes))))
     (p/let [block (db-async/<get-block (state/get-current-repo) q {:children? false})
             result (if db-tag?
                      (p/let [classes (editor-handler/get-matched-classes q)]
@@ -209,7 +225,7 @@
                                 :convert-page-to-tag? true
                                 :friendly-title (t :page.convert/page-to-tag-action q)} classes)
                          classes))
-                             (editor-handler/<get-matched-blocks q {:nlp-pages? true
+                             (editor-handler/<get-matched-blocks q {:page-ref? true
                                                                     :built-in? true
                                                                     :page-only? false}))]
       (set-exact-page! block)
@@ -499,7 +515,7 @@
      :type "file"
      :on-change (fn [e]
                   (let [files (.-files (.-target e))]
-                    (editor-handler/upload-asset! id files format editor-handler/*asset-uploading? false)))
+                    (editor-assets/upload-asset! id files format editor-handler/*asset-uploading? false)))
      :hidden true}]])
 
 (def search-timeout (atom nil))
@@ -511,8 +527,12 @@
      (let [input' (gdom/getElement id)
            keydown-handler (editor-handler/keydown-not-matched-handler format)
            keyup-handler (editor-handler/keyup-handler component-state input')
-           on-key-down #(keydown-handler % (.-keyCode %))
-           on-key-up #(keyup-handler % (.-keyCode %))]
+           ;; Command fields own their keystrokes while the block stays mounted.
+           block-event? (fn [e]
+                          (or (identical? input' (.-target e))
+                              (not= :input (state/get-editor-action))))
+           on-key-down #(when (block-event? %) (keydown-handler % (.-keyCode %)))
+           on-key-up #(when (block-event? %) (keyup-handler % (.-keyCode %)))]
        (.addEventListener js/window "keydown" on-key-down)
        (.addEventListener js/window "keyup" on-key-up)
        #(do
@@ -600,7 +620,8 @@
 
 (hsx/defc shui-editor-popups
   [id format action _data]
-  (hooks/use-effect!
+  ;; Mount the menu and its shortcuts before the next keydown can arrive.
+  (hooks/use-layout-effect!
    (fn []
      (let [pid (case action
                  :commands

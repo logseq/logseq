@@ -1,21 +1,24 @@
 (ns frontend.handler.global-config-test
   (:require ["fs" :as fs-node]
             ["fs/promises" :as fsp]
-            ["path" :as node-path]
             [clojure.edn :as edn]
             [cljs.test :refer [is]]
+            [electron.ipc :as ipc]
             [frontend.fs :as fs]
+            [frontend.handler.config :as config-handler]
             [frontend.handler.global-config :as global-config-handler]
+            [frontend.modules.shortcut.core :as shortcut]
             [frontend.state :as state]
             [frontend.test.helper :as test-helper :include-macros true :refer [deftest-async]]
             [frontend.test.node-fixtures :as node-fixtures]
             [frontend.test.node-helper :as test-node-helper]
+            [frontend.util :as util]
             [promesa.core :as p]))
 
-(defn- create-fresh-global-root
-  "Temp ~/.logseq-style root with no config/ directory."
+(defn- create-global-root-without-config
+  "Mirrors a fresh Logseq DB install: ~/.logseq exists, but config/config.edn does not."
   []
-  (let [root-dir (node-path/resolve (test-node-helper/create-tmp-dir))]
+  (let [root-dir (test-node-helper/create-tmp-dir)]
     (reset! global-config-handler/root-dir root-dir)
     root-dir))
 
@@ -25,43 +28,111 @@
   (when (and root-dir (fs-node/existsSync root-dir))
     (fs-node/rmSync root-dir #js {:recursive true :force true})))
 
-(deftest-async set-global-config-kv-creates-missing-config-edn
-  {:before (node-fixtures/setup-get-fs!)
-   :after (node-fixtures/restore-get-fs!)}
-  (let [root-dir (create-fresh-global-root)
-        previous-state (state/get-state)
-        config-dir (global-config-handler/global-config-dir)
-        config-path (global-config-handler/global-config-path)]
-    (p/with-redefs [fs/write-file! (fn [path content]
-                                     (fsp/writeFile path content))]
-      (-> (p/do!
-           (is (false? (fs-node/existsSync config-dir))
-               "fresh install has no global config dir")
-           (global-config-handler/set-global-config-kv!
-            :shortcuts {:publish/open-dialog []})
-           (is (true? (fs-node/existsSync config-path))
-               "write creates missing config/config.edn")
-           (is (= {:publish/open-dialog []}
-                  (:shortcuts (edn/read-string (str (fs-node/readFileSync config-path)))))))
-          (p/finally
-            (fn []
-              (state/replace-state! previous-state)
-              (delete-global-root root-dir)))))))
+(defn- read-global-config
+  []
+  (edn/read-string (str (fs-node/readFileSync (global-config-handler/global-config-path)))))
 
-(deftest-async create-then-restore-global-config-on-fresh-install
+(deftest-async start-creates-missing-global-config-edn
   {:before (node-fixtures/setup-get-fs!)
    :after (node-fixtures/restore-get-fs!)}
-  (let [root-dir (create-fresh-global-root)
+  (let [root-dir (create-global-root-without-config)
         previous-state (state/get-state)
         config-path (global-config-handler/global-config-path)]
-    (-> (p/do!
-         (#'global-config-handler/create-global-config-file-if-not-exists nil)
-         (global-config-handler/restore-global-config!)
-         (is (true? (fs-node/existsSync config-path))
-             "start create-before-restore writes the default file")
-         (is (map? (state/get-global-config))
-             "restore loads the newly created file"))
+    (is (not (fs-node/existsSync config-path))
+        "precondition: global config.edn is missing")
+    (-> (p/with-redefs [ipc/ipc (fn [op & _args]
+                                  (is (= "getLogseqDotDirRoot" op))
+                                  (p/resolved root-dir))]
+          (p/do!
+           (global-config-handler/start {:repo "logseq_db_global_config"})
+           (is (fs-node/existsSync (global-config-handler/global-config-dir))
+               "start creates ~/.logseq/config when it is missing")
+           (is (fs-node/existsSync config-path)
+               "start creates ~/.logseq/config/config.edn when it is missing")
+           (is (map? (read-global-config))
+               "created config.edn is readable edn")
+           (is (map? (state/get-global-config))
+               "global config state is restored after create")))
         (p/finally
-          (fn []
-            (state/replace-state! previous-state)
-            (delete-global-root root-dir))))))
+         (fn []
+           (state/replace-state! previous-state)
+           (delete-global-root root-dir))))))
+
+(deftest-async set-global-config-kv-creates-missing-global-config-edn
+  {:before (node-fixtures/setup-get-fs!)
+   :after (node-fixtures/restore-get-fs!)}
+  (let [root-dir (create-global-root-without-config)
+        previous-state (state/get-state)
+        config-path (global-config-handler/global-config-path)
+        shortcuts {:ui/toggle-theme "t z"}]
+    (is (not (fs-node/existsSync config-path))
+        "precondition: global config.edn is missing")
+    (-> (p/with-redefs [fs/write-file! fsp/writeFile]
+          (p/do!
+           (global-config-handler/set-global-config-kv! :shortcuts shortcuts)
+           (is (fs-node/existsSync (global-config-handler/global-config-dir))
+               "shortcut save creates ~/.logseq/config when it is missing")
+           (is (fs-node/existsSync config-path)
+               "shortcut save creates ~/.logseq/config/config.edn when it is missing")
+           (is (= shortcuts (:shortcuts (read-global-config)))
+               "created config.edn persists the shortcut change")
+           (is (= shortcuts (:shortcuts (state/get-global-config)))
+               "in-memory global config includes the shortcut change")))
+        (p/finally
+         (fn []
+           (state/replace-state! previous-state)
+           (delete-global-root root-dir))))))
+
+(deftest-async persist-user-shortcuts-batch-creates-missing-global-config-edn
+  {:before (node-fixtures/setup-get-fs!)
+   :after (node-fixtures/restore-get-fs!)}
+  (let [root-dir (create-global-root-without-config)
+        previous-state (state/get-state)
+        config-path (global-config-handler/global-config-path)]
+    (is (not (fs-node/existsSync config-path))
+        "precondition: global config.edn is missing")
+    (-> (p/with-redefs [config-handler/set-config! (fn [_k _v] nil)
+                        util/electron? (constantly true)
+                        fs/write-file! fsp/writeFile]
+          (p/do!
+           (shortcut/persist-user-shortcuts-batch! [[:ui/toggle-theme "t z"]])
+           (is (fs-node/existsSync config-path)
+               "keyboard shortcut save creates missing global config.edn")
+           (is (= {:ui/toggle-theme "t z"}
+                  (:shortcuts (read-global-config))))))
+        (p/finally
+         (fn []
+           (state/replace-state! previous-state)
+           (delete-global-root root-dir))))))
+
+(deftest-async overlapping-shortcut-saves-keep-both-bindings
+  {:before (node-fixtures/setup-get-fs!)
+   :after (node-fixtures/restore-get-fs!)}
+  (let [root-dir (create-global-root-without-config)
+        previous-state (state/get-state)
+        write-count (atom 0)]
+    (-> (p/with-redefs [config-handler/set-config! (fn [_k _v] nil)
+                        util/electron? (constantly true)
+                        fs/write-file! (fn [path content]
+                                         (let [n (swap! write-count inc)]
+                                           (p/do!
+                                            (when (= 1 n)
+                                              (p/delay 40))
+                                            (fsp/writeFile path content))))]
+          (let [first-save (shortcut/persist-user-shortcut! :ui/toggle-theme "t z")
+                second-save (shortcut/persist-user-shortcut! :ui/toggle-brackets "t b")]
+            (p/do!
+             first-save
+             second-save
+             (is (= {:ui/toggle-theme "t z"
+                     :ui/toggle-brackets "t b"}
+                    (:shortcuts (state/get-global-config)))
+                 "in-memory shortcuts keep both overlapping saves")
+             (is (= {:ui/toggle-theme "t z"
+                     :ui/toggle-brackets "t b"}
+                    (:shortcuts (read-global-config)))
+                 "config.edn keeps both overlapping saves"))))
+        (p/finally
+         (fn []
+           (state/replace-state! previous-state)
+           (delete-global-root root-dir))))))

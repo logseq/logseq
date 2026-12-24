@@ -8,8 +8,7 @@
             [frontend.handler.editor :as editor-handler]
             [frontend.handler.notification :as notification]
             [frontend.state :as state]
-            [logseq.common.util :as common-util]
-            [logseq.common.util.page-ref :as page-ref]
+            [frontend.util.ref :as ref]
             [logseq.db :as ldb]
             [logseq.shui.ui :as shui]
             [promesa.core :as p]))
@@ -83,9 +82,17 @@
                  ;; Re-throw as we don't want to proceed with a nonexistent class
                  (throw e)))))
 
+(defn- adjacent-reference
+  [edit-content current-pos last-pattern]
+  (when-let [tag-start (string/last-index-of (subs edit-content 0 current-pos) last-pattern)]
+    (let [[_ target] (re-find #"\[\[([^\[\]\r\n]+)\]\]$" (subs edit-content 0 tag-start))]
+      (when-not (string/blank? target)
+          (ref/normalize-lookup target)))))
+
 (defn tag-on-chosen-handler
   [chosen chosen-result class? edit-content current-pos last-pattern]
-  (let [tag (string/trim chosen)
+  (let [repo (state/get-current-repo)
+        tag (string/trim chosen)
         edit-block (state/get-edit-block)
         create-opts {:redirect? false}
         existing-result? (:db/id chosen-result)]
@@ -95,16 +102,13 @@
                          (<create-class! tag create-opts)
                          (page-common-handler/<create! tag create-opts)))]
         (when class?
-          (let [tag-entity (or (when existing-result? chosen-result) result)
-                hash-idx (string/last-index-of (subs edit-content 0 current-pos) last-pattern)
-                add-tag-to-nearest-node? (= page-ref/right-brackets (common-util/safe-subs edit-content (- hash-idx 2) hash-idx))
-                nearest-node (some-> (editor-handler/get-nearest-page) string/trim)]
-            (if (and add-tag-to-nearest-node? (not (string/blank? nearest-node)))
-              (p/let [node-ent (db-async/<get-case-page (state/get-current-repo) nearest-node)
-                      ;; Save because nearest node doesn't exist yet
-                      _ (when-not node-ent (editor-handler/save-current-block!))
-                      node-ent' (or node-ent (db-async/<get-case-page (state/get-current-repo) nearest-node))
-                      _ (add-tag (state/get-current-repo) (:block/uuid node-ent') tag-entity)]
-                ;; Notify as action has been applied to a node off screen
-                (notification/show! (t :page/added-tag-to-node (:block/title tag-entity) (:block/title node-ent'))))
-              (add-tag (state/get-current-repo) (:block/uuid edit-block) tag-entity))))))))
+          (let [tag-entity (or (when existing-result? chosen-result) result)]
+            (if-let [reference (adjacent-reference edit-content current-pos last-pattern)]
+              (p/let [lookup (or (:block/uuid (ref/referenced-block edit-block reference)) reference)
+                      node (db-async/<get-block repo lookup {:children? false})
+                      node (or node (p/do! (editor-handler/save-current-block!)
+                                           (db-async/<get-block repo lookup {:children? false})))]
+                (when-let [node-id (:block/uuid node)]
+                  (p/do! (add-tag repo node-id tag-entity)
+                         (notification/show! (t :page/added-tag-to-node (:block/title tag-entity) (:block/title node))))))
+              (add-tag repo (:block/uuid edit-block) tag-entity))))))))

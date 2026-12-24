@@ -5,9 +5,12 @@
    [clojure.string :as string]
    [datascript.conn :as dc]
    [datascript.core :as d]
+   [datascript.storage :as ds-storage]
    [frontend.common.crypt :as crypt]
    [frontend.test.noise :as test-noise]
+   [frontend.worker.db-core :as db-core]
    [frontend.worker.db-listener :as db-listener]
+   [frontend.worker.db.migrate :as db-migrate]
    [frontend.worker-common.util :as worker-util]
    [frontend.worker.handler.page :as worker-page]
    [frontend.worker.pipeline :as worker-pipeline]
@@ -26,23 +29,32 @@
    [frontend.worker.sync.presence :as sync-presence]
    [frontend.worker.sync.temp-sqlite :as sync-temp-sqlite]
    [frontend.worker.sync.transport :as sync-transport]
+   [frontend.worker.sync.upload :as sync-upload]
    [frontend.worker.sync.util :as sync-util]
    [frontend.worker.undo-redo :as undo-redo]
    [logseq.common.config :as common-config]
    [logseq.common.util :as common-util]
+   [logseq.common.util.date-time :as date-time-util]
    [logseq.common.util.page-ref :as page-ref]
    [logseq.db :as ldb]
    [logseq.db-sync.checksum :as sync-checksum]
+   [logseq.db-sync.node.storage :as sync-node-storage]
+   [logseq.db-sync.order :as sync-order]
    [logseq.db-sync.storage :as sync-storage]
+   [logseq.db-sync.tx-sanitize :as tx-sanitize]
    [logseq.db-sync.worker.handler.sync :as sync-handler]
    [logseq.db-sync.worker.ws :as ws]
    [logseq.db.common.delete-blocks :as delete-blocks]
+   [logseq.db.common.sqlite :as common-sqlite]
    [logseq.db.common.normalize :as db-normalize]
    [logseq.db.frontend.schema :as db-schema]
    [logseq.db.frontend.validate :as db-validate]
+   [logseq.db.sqlite.export :as sqlite-export]
    [logseq.db.sqlite.util :as sqlite-util]
    [logseq.db.test.helper :as db-test]
+   [logseq.graph-parser.block :as gp-block]
    [logseq.outliner.core :as outliner-core]
+   [logseq.outliner.input :as outliner-input]
    [logseq.outliner.op :as outliner-op]
    [logseq.outliner.page :as outliner-page]
    [logseq.outliner.property :as outliner-property]
@@ -97,105 +109,18 @@
 (use-fixtures :once (test-noise/mute-console-fixture ::db-sync-test))
 (use-fixtures :each reset-logseq-db-hooks-fixture)
 
-(defn- js-row
-  [m]
-  (let [row (js-obj)]
-    (doseq [[k v] m]
-      (aset row (name k) v))
-    row))
-
-(defn- js-rows
-  [rows]
-  (into-array (map js-row rows)))
-
 (defn- make-storage-sql
   []
-  (let [state (atom {:kvs {}
-                     :tx-log {}
-                     :meta {}})
-        sql (doto (js-obj)
-              (aset "exec"
-                    (fn [sql & args]
-                      (cond
-                        (or (string/includes? sql "create table")
-                            (string/includes? sql "alter table")
-                            (string/includes? sql "select 1 from"))
-                        #js []
-
-                        (string/includes? sql "delete from kvs")
-                        (do
-                          (swap! state assoc :kvs {})
-                          nil)
-
-                        (string/includes? sql "delete from tx_log")
-                        (do
-                          (swap! state assoc :tx-log {})
-                          nil)
-
-                        (string/includes? sql "delete from sync_meta")
-                        (do
-                          (swap! state assoc :meta {})
-                          nil)
-
-                        (or (string/includes? sql "insert into kvs")
-                            (string/includes? sql "insert or replace into kvs"))
-                        (do
-                          (doseq [[addr content addresses] (partition 3 args)]
-                            (swap! state assoc-in [:kvs addr]
-                                   {:addr addr
-                                    :content content
-                                    :addresses addresses}))
-                          nil)
-
-                        (string/includes? sql "select content, addresses from kvs where addr = ?")
-                        (if-let [{:keys [content addresses]} (get-in @state [:kvs (first args)])]
-                          (js-rows [{:content content
-                                     :addresses addresses}])
-                          (js-rows []))
-
-                        (string/includes? sql "insert into tx_log")
-                        (let [[t tx created-at outliner-op] args]
-                          (swap! state assoc-in [:tx-log t]
-                                 {:t t
-                                  :tx tx
-                                  :created-at created-at
-                                  :outliner-op outliner-op})
-                          nil)
-
-                        (string/includes? sql "select t, tx, outliner_op from tx_log")
-                        (let [since (first args)
-                              rows (->> (:tx-log @state)
-                                        vals
-                                        (filter (fn [row] (> (:t row) since)))
-                                        (sort-by :t)
-                                        (map (fn [row]
-                                               {:t (:t row)
-                                                :tx (:tx row)
-                                                :outliner_op (:outliner-op row)})))]
-                          (js-rows rows))
-
-                        (string/includes? sql "insert into sync_meta")
-                        (let [[k v] args]
-                          (swap! state assoc-in [:meta k] v)
-                          nil)
-
-                        (string/includes? sql "select value from sync_meta")
-                        (if-let [value (get-in @state [:meta (first args)])]
-                          (js-rows [{:value value}])
-                          (js-rows []))
-
-                        :else
-                        #js []))))]
-    {:state state
-     :sql sql}))
+  (let [Database (js/require "better-sqlite3")
+        sql (#'sync-node-storage/wrap-db (new Database ":memory:"))]
+    (sync-storage/init-schema! sql)
+    sql))
 
 (defn- kvs-rows
-  [storage-state]
-  (->> (:kvs @storage-state)
-       vals
-       (sort-by :addr)
-       (mapv (fn [{:keys [addr content addresses]}]
-               [addr content addresses]))))
+  [sql]
+  (mapv (fn [row]
+          [(aget row "addr") (aget row "content") (aget row "addresses")])
+        (.exec sql "select addr, content, addresses from kvs order by addr")))
 
 (defn- non-recycle-validation-entities
   [validation]
@@ -224,6 +149,66 @@
                   (str "select tx_id, pending, failed, created_at "
                        "from client_ops where kind = 'tx' and tx_id = ? limit 1")
                   (str tx-id)))
+
+(defn- client-ops-tx-counts
+  [^js db & {:keys [outliner-op]}]
+  (let [sql (str "select "
+                 "coalesce(sum(case when pending = 1 then 1 else 0 end), 0) as pending, "
+                 "coalesce(sum(case when failed = 1 then 1 else 0 end), 0) as failed, "
+                 "count(*) as total "
+                 "from client_ops where kind = 'tx'"
+                 (when outliner-op " and outliner_op = ?"))
+        row (if outliner-op
+              (sqlite-get-row db sql (name outliner-op))
+              (sqlite-get-row db sql))]
+    {:pending (aget row "pending")
+     :failed (aget row "failed")
+     :total (aget row "total")}))
+
+(defn- pending-fix-txs
+  [repo]
+  (->> (sync-apply/pending-txs repo)
+       (filterv #(= :fix (:outliner-op %)))))
+
+(defn- seed-duplicate-sibling-orders!
+  [{:keys [conn child1 child2 child3]}]
+  (d/transact! conn [[:db/add (:db/id child1) :block/order "b5w"]
+                     [:db/add (:db/id child2) :block/order "b5w"]
+                     [:db/add (:db/id child3) :block/order "b5xV"]])
+  {:child1-id (:db/id child1)
+   :child2-id (:db/id child2)
+   :child3-id (:db/id child3)})
+
+(defn- enqueue-duplicate-order-fix!
+  [conn child1-id child2-id]
+  (#'sync-apply/repair-applied-txs!
+   conn
+   {:tx-data [(d/datom child1-id :block/order "b5w" 1 true)
+              (d/datom child2-id :block/order "b5w" 1 true)]}))
+
+(defn- sibling-orders
+  [db parent]
+  (->> (:block/_parent (d/entity db (:db/id parent)))
+       (map :block/order)
+       vec))
+
+(defn- reject-inflight-tx!
+  [client tx-id & {:keys [error-detail retryable]
+                   :or {error-detail "db transact failed"
+                        retryable false}}]
+  (let [raw-message (js/JSON.stringify
+                     (clj->js (cond-> {:type "tx/reject"
+                                       :reason "db transact failed"
+                                       :t 3
+                                       :failed-tx-id (str tx-id)
+                                       :retryable retryable}
+                                (some? error-detail) (assoc :error-detail error-detail))))]
+    (try
+      (with-silenced-console-error
+        #(sync-handle-message/handle-message! test-repo client raw-message))
+      nil
+      (catch :default e
+        e))))
 
 (defn- sync-conflict-rows
   [db block-uuid]
@@ -316,6 +301,13 @@
      :child1 child1
      :child2 child2
      :child3 child3}))
+
+(defn- mark-graph-remote!
+  "Marks the graph of a setup map as one that syncs, as upload and download
+  do, and returns the map. The stored checksum is kept only on such a graph."
+  [{:keys [conn] :as setup}]
+  (d/transact! conn [(ldb/kv :logseq.kv/graph-remote? true)])
+  setup)
 
 (defn- setup-two-parents
   []
@@ -450,6 +442,462 @@
   (outliner-op/apply-ops! conn
                           (mapv #(normalize-op-block-ids @conn %) ops)
                           opts))
+
+(defn- upload-pending-and-assert-converged!
+  [conn server-conn]
+  (let [{:keys [tx-entries drop-tx-ids]}
+        (sync-apply/prepare-upload-tx-entries conn (sync-apply/pending-txs test-repo))]
+    (doseq [{:keys [tx-data outliner-op]} tx-entries]
+      ;; Validate raw lookups before the server's stale-rebase handling can drop them.
+      (d/with @server-conn tx-data)
+      (#'sync-handler/apply-tx-entry!
+       server-conn {:tx (sqlite-util/write-transit-str tx-data) :outliner-op outliner-op}))
+    (is (= (sync-checksum/recompute-checksum @conn)
+           (sync-checksum/recompute-checksum @server-conn)))
+    (sync-apply/mark-pending-txs-false! test-repo (into drop-tx-ids (map :tx-id tx-entries)))
+    (is (empty? (sync-apply/pending-txs test-repo)))))
+
+(defn- mentions-tempid?
+  [tempids item]
+  (cond
+    (map? item) (contains? tempids (:db/id item))
+    (vector? item) (boolean (some #(and (string? %) (contains? tempids %)) item))
+    :else false))
+
+(deftest outliner-upload-chunks-preserve-entities-and-acknowledgment-test
+  (doseq [delete? [false true]]
+    (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)
+          _ (when delete? (outliner-page/delete! conn (:block/uuid parent)))
+          server-conn (d/conn-from-db @conn)
+          new-block-uuids (vec (repeatedly 6 random-uuid))
+          ;; The inserted blocks are created under string tempids equal to
+          ;; their uuids, and their datoms refer to one another through them.
+          new-block-tempids (set (map str new-block-uuids))]
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          (apply-ops! conn
+                      (if delete?
+                        [[:recycle-delete-permanently [(:block/uuid parent)]]]
+                        [[:insert-blocks [(mapv (fn [n block-uuid]
+                                                  {:block/uuid block-uuid
+                                                   :block/title (str "Chunk block " n)})
+                                                (range 6)
+                                                new-block-uuids)
+                                          (:db/id parent) {:sibling? false :keep-uuid? true}]]])
+                      local-tx-meta)
+          (with-redefs [sync-apply/max-upload-request-datoms (if delete? 2 15)]
+            ;; tempid-requests counts the requests that carry any datom of the
+            ;; inserted blocks. How many requests the whole upload takes is
+            ;; not asserted: the insert also replaces the page's
+            ;; :block/updated-at, whose datoms carry no tempid, and their
+            ;; position in the tx varies between runs; when they fall outside
+            ;; the tempid group they travel in a request of their own.
+            (loop [requests 0
+                   tempid-requests 0]
+              (let [pending (sync-apply/pending-txs test-repo)
+                    {:keys [tx-entries]} (sync-apply/prepare-upload-tx-entries test-repo conn pending)]
+                (if (seq tx-entries)
+                  (do
+                    (is (< requests 20) "Chunk progress must be bounded")
+                    (when (< requests 20)
+                      (is (= tx-entries (:tx-entries (sync-apply/prepare-upload-tx-entries test-repo conn pending)))
+                          "Before acknowledgment a retry must contain the same chunk")
+                      (doseq [{:keys [tx-data outliner-op]} tx-entries]
+                        (d/with @server-conn tx-data)
+                        (let [entry {:tx (sqlite-util/write-transit-str tx-data) :outliner-op outliner-op}]
+                          (#'sync-handler/apply-tx-entry! server-conn entry)
+                          ;; A lost response resends the chunk before advancing the cursor.
+                          (#'sync-handler/apply-tx-entry! server-conn entry)))
+                      (#'sync-apply/commit-large-upload-progress! test-repo tx-entries)
+                      (sync-apply/mark-pending-txs-false! test-repo (keep :tx-id tx-entries))
+                      (recur (inc requests)
+                             (cond-> tempid-requests
+                               (some #(mentions-tempid? new-block-tempids %)
+                                     (mapcat :tx-data tx-entries))
+                               inc))))
+                  (do
+                    (if delete?
+                      (is (> requests 1) "Permanent deletion must span requests")
+                      (is (= 1 tempid-requests) "Interleaved tempid dependencies must stay in one atomic request"))
+                    (is (empty? (sync-apply/pending-txs test-repo)))
+                    (is (= (sync-checksum/recompute-checksum @conn)
+                           (sync-checksum/recompute-checksum @server-conn)))))))))))))
+
+(deftest additional-outliner-operations-upload-test
+  (doseq [op [:restore-recycled :recycle-delete-permanently :collapse-expand-blocks :batch-import-edn]
+          rebase? [false true]]
+    (testing (str op ", rebase=" rebase?)
+      (let [{:keys [conn client-ops-conn child1 child2]} (setup-parent-child)
+            [_ recycled-uuid] (outliner-page/create! conn "Recycled upload page" {})
+            _ (outliner-page/delete! conn recycled-uuid)
+            source-conn (db-test/create-conn-with-blocks
+                         [{:page {:block/title "Imported upload page"}
+                           :blocks [{:block/title "Imported child"}]}])
+            export-map (sqlite-export/build-export @source-conn
+                                                   {:export-type :page
+                                                    :page-id (:db/id (ldb/get-page @source-conn "Imported upload page"))})
+            args (case op
+                   (:restore-recycled :recycle-delete-permanently) [recycled-uuid]
+                   :collapse-expand-blocks [[{:block/uuid (:block/uuid child1) :block/collapsed? true}] {}]
+                   :batch-import-edn [export-map {}])
+            server-conn (d/conn-from-db @conn)]
+        (with-datascript-conns conn client-ops-conn
+          (fn []
+            (let [result (apply-ops! conn [[op args]] local-tx-meta)]
+              (is (nil? (:error result))))
+            (when rebase?
+              (let [remote-tx (:tx-data (ldb/transact! server-conn
+                                                     [[:db/add (:db/id child2) :block/title "Remote edit"]]))]
+                (sync-apply/apply-remote-tx! test-repo nil remote-tx)))
+            (case op
+              :restore-recycled (is (not (ldb/recycled? (d/entity @conn [:block/uuid recycled-uuid]))))
+              :recycle-delete-permanently (is (nil? (d/entity @conn [:block/uuid recycled-uuid])))
+              :collapse-expand-blocks (is (true? (:block/collapsed? (d/entity @conn (:db/id child1)))))
+              :batch-import-edn (is (some? (ldb/get-page @conn "Imported upload page"))))
+            (upload-pending-and-assert-converged! conn server-conn)))))))
+
+(deftest rebase-save-new-page-reference-and-insert-sibling-test
+  (doseq [persisted-bad-history? [false true]
+          recycle? [false true]
+          move-reference-to-library? [false true]]
+    (testing (str "reference plus Enter, persisted bad history=" persisted-bad-history?
+                  ", recycle=" recycle? ", move reference to Library=" move-reference-to-library?)
+      (let [{:keys [conn client-ops-conn child1 child2]} (setup-parent-child)
+            [_ recycled-uuid] (outliner-page/create! conn "TickTick" {})
+            remote-conn (d/conn-from-db @conn)
+            parsed-ref (gp-block/page-name->map "New Contact" @conn true
+                                                date-time-util/default-journal-title-formatter)
+            page-uuid (:block/uuid parsed-ref)]
+        (with-datascript-conns conn client-ops-conn
+          (fn []
+            (apply-ops! conn
+                        [[:save-block [{:block/uuid (:block/uuid child1)
+                                        :block/title (str "Call [[" page-uuid "]]")
+                                        :block/refs [parsed-ref]} {}]]
+                         [:insert-blocks [[{:block/title "" :block/uuid (random-uuid)}]
+                                          (:db/id child1) {:sibling? true}]]]
+                        (assoc local-tx-meta :outliner-op :insert-blocks))
+            (let [inserted (ldb/get-right-sibling (d/entity @conn (:db/id child1)))
+                  inserted-uuid (:block/uuid inserted)
+                  pending (first (sync-apply/pending-txs test-repo))
+                  tx-id (:tx-id pending)]
+              (is (not= page-uuid inserted-uuid))
+              (when-not persisted-bad-history?
+                (is (= inserted-uuid
+                       (get-in pending [:forward-outliner-ops 1 1 0 0 :block/uuid]))))
+              (when persisted-bad-history?
+                ;; The affected client stored the created reference UUID as the
+                ;; inserted sibling UUID, while its durable datoms stayed correct.
+                (client-op/upsert-local-tx-entry!
+                 test-repo
+                 (assoc pending
+                        :normalized-tx-data (:tx pending)
+                        :reversed-tx-data (:reversed-tx pending)
+                        :forward-outliner-ops
+                        (-> (:forward-outliner-ops pending)
+                            (assoc-in [1 1 0 0 :block/uuid] page-uuid)
+                            (assoc-in [1 1 0 0 :block/parent] [:block/uuid nil])))))
+              (when recycle?
+                (apply-ops! conn [[:delete-page [recycled-uuid {}]]] local-tx-meta))
+              (when move-reference-to-library?
+                (apply-ops! conn
+                            [[:move-blocks [[page-uuid]
+                                             (:block/uuid (ldb/get-built-in-page @conn common-config/library-page-name))
+                                             {:sibling? false}]]]
+                            local-tx-meta))
+              (dotimes [attempt 2]
+                (let [title (str "Remote edit " attempt)
+                      remote-tx (:tx-data (ldb/transact! remote-conn
+                                                        [[:db/add (:db/id child2) :block/title title]]))]
+                  (is (= :applied
+                         (try
+                           (sync-apply/apply-remote-tx! test-repo nil remote-tx)
+                           :applied
+                           (catch :default error (ex-message error)))))
+                  (is (= title (:block/title (d/entity @conn (:db/id child2)))))
+                  (is (= "New Contact" (:block/title (d/entity @conn [:block/uuid page-uuid]))))
+                  (is (= (when move-reference-to-library?
+                           (:db/id (ldb/get-built-in-page @conn common-config/library-page-name)))
+                         (:db/id (:block/parent (d/entity @conn [:block/uuid page-uuid])))))
+                  (is (= inserted-uuid
+                         (:block/uuid (ldb/get-right-sibling (d/entity @conn (:db/id child1)))))))
+                (is (= inserted-uuid
+                       (get-in (client-op/get-local-tx-entry test-repo tx-id)
+                               [:forward-outliner-ops 1 1 0 0 :block/uuid]))))
+              (is (some #{tx-id} (map :tx-id (sync-apply/pending-txs test-repo))))
+              (when recycle?
+                (is (ldb/recycled? (d/entity @conn [:block/uuid recycled-uuid]))))
+              (upload-pending-and-assert-converged! conn remote-conn))))))))
+
+(deftest rebase-persisted-nil-reference-test
+  (doseq [scenario [:local-page :same-name-remote-page :missing-metadata]]
+    (testing (name scenario)
+      (let [recoverable? (not= :missing-metadata scenario)
+            remote-page-uuid (when (= :same-name-remote-page scenario) (random-uuid))
+            {:keys [conn client-ops-conn child1 child2]} (setup-parent-child)
+            server-conn (d/conn-from-db @conn)
+            parsed-ref (gp-block/page-name->map "Reference Page" @conn true
+                                               date-time-util/default-journal-title-formatter)
+            ref-uuid (:block/uuid parsed-ref)
+            block-uuid (:block/uuid child1)
+            sibling-uuid (random-uuid)
+            descendant-uuid (random-uuid)
+            title (str "See [[" ref-uuid "]]")
+            entity (fn [id] (d/entity @conn [:block/uuid id]))]
+        (with-datascript-conns conn client-ops-conn
+          (fn []
+            (apply-ops! conn
+                        [[:save-block [{:block/uuid block-uuid
+                                        :block/title title
+                                        :block/refs [parsed-ref]} {}]]
+                         [:insert-blocks [[{:block/title "" :block/uuid sibling-uuid}
+                                           {:block/title "Child note"
+                                            :block/uuid descendant-uuid
+                                            :block/parent [:block/uuid sibling-uuid]}]
+                                          (:db/id child1)
+                                          {:sibling? true :keep-uuid? true}]]]
+                        (assoc local-tx-meta :outliner-op :insert-blocks))
+            (let [{:keys [tx-id tx reversed-tx forward-outliner-ops] :as pending}
+                  (first (sync-apply/pending-txs test-repo))
+                  saved-title (:block/title (entity block-uuid))
+                  forward (update-in forward-outliner-ops [0 1 0]
+                                     (fn [block]
+                                       (cond-> (assoc block :block/refs #{nil})
+                                         (= :local-page scenario)
+                                         (dissoc :block.temp/sync-created-refs)
+
+                                         (not recoverable?)
+                                         (dissoc :block.temp/sync-rebase-refs
+                                                 :block.temp/sync-created-refs))))]
+              (is (= :save-block (ffirst forward)))
+              (is (string/starts-with? saved-title "See "))
+              (is (= sibling-uuid (-> (entity descendant-uuid) :block/parent :block/uuid)))
+              (client-op/upsert-local-tx-entry!
+               test-repo (assoc pending :normalized-tx-data tx
+                                :reversed-tx-data reversed-tx :forward-outliner-ops forward))
+              (let [page-tx (when remote-page-uuid
+                              (:tx-data (outliner-page/create @server-conn "Reference Page"
+                                                              {:uuid remote-page-uuid})))
+                    remote-tx (into [[:db/add (:db/id child2) :block/title "Remote edit"]] page-tx)]
+                (sync-apply/apply-remote-tx! test-repo nil
+                                            (:tx-data (ldb/transact! server-conn remote-tx))))
+              (is (= "Remote edit" (:block/title (entity (:block/uuid child2)))))
+              (when recoverable?
+                (is (= (str "See [[" (or remote-page-uuid ref-uuid) "]]")
+                       (:block/raw-title (entity block-uuid))))
+                (sync-apply/apply-remote-tx!
+                 test-repo nil
+                 (:tx-data (ldb/transact! server-conn
+                                          [[:db/add (:db/id child2) :block/title "Second remote edit"]])))
+                (is (= "Second remote edit" (:block/title (entity (:block/uuid child2))))))
+              (let [row (client-op-tx-row client-ops-conn tx-id)]
+                (if recoverable?
+                  (do
+                    (is (= 1 (aget row "pending")))
+                    (is (= 0 (aget row "failed")))
+                    (is (= saved-title (:block/title (entity block-uuid))))
+                    (is (= #{(or remote-page-uuid ref-uuid)}
+                           (set (map :block/uuid (:block/refs (entity block-uuid))))))
+                    (is (= sibling-uuid (-> (entity descendant-uuid) :block/parent :block/uuid)))
+                    (is (= "Child note" (:block/title (entity descendant-uuid))))
+                    (upload-pending-and-assert-converged! conn server-conn))
+                  (do
+                    (is (= 0 (aget row "pending")))
+                    (is (= 1 (aget row "failed")))
+                    (is (= "child 1" (:block/title (entity block-uuid))))
+                    (is (nil? (entity descendant-uuid)))
+                    (is (= 1 (:failed-local (db-sync/status test-repo))))
+                    (client-op/cleanup-finished-history-ops! test-repo #{})
+                    (is (= forward (:forward-outliner-ops
+                                    (client-op/get-local-tx-entry test-repo tx-id))))))))))))))
+
+(deftest rebase-insert-page-in-library-with-reference-test
+  (doseq [with-reference? [false true]]
+    (testing (str "Library page insertion, with reference=" with-reference?)
+      (let [{:keys [conn client-ops-conn child1]} (setup-parent-child)
+            server-conn (d/conn-from-db @conn)
+            library (ldb/get-built-in-page @conn common-config/library-page-name)
+            parsed-ref (gp-block/page-name->map "Referenced Page" @conn true
+                                                date-time-util/default-journal-title-formatter)
+            title (if with-reference?
+                    (str "Page with [[" (:block/uuid parsed-ref) "]]")
+                    "Library Page")
+            page (cond-> (gp-block/page-name->map title @conn true
+                                                 date-time-util/default-journal-title-formatter)
+                   with-reference? (assoc :block/refs [parsed-ref]))]
+        (with-datascript-conns conn client-ops-conn
+          (fn []
+            (apply-ops! conn [[:insert-blocks [[page] (:db/id library)
+                                              {:sibling? false :keep-uuid? true}]]]
+                        local-tx-meta)
+            (let [page-uuid (:block/uuid page)
+                  page-before (d/entity @conn [:block/uuid page-uuid])
+                  pending (first (sync-apply/pending-txs test-repo))]
+              (is (= page-uuid (get-in pending [:forward-outliner-ops 0 1 0 0 :block/uuid])))
+              (ldb/transact! server-conn [[:db/add (:db/id child1) :block/title "Remote edit"]])
+              (sync-apply/apply-remote-tx! test-repo nil
+                                         [[:db/add (:db/id child1) :block/title "Remote edit"]])
+              (let [inserted (d/entity @conn [:block/uuid page-uuid])]
+                (is (ldb/page? inserted))
+                (is (= (:block/title page-before) (:block/title inserted)))
+                (is (= (:block/uuid library) (:block/uuid (:block/parent inserted))))
+                (is (= "Remote edit" (:block/title (d/entity @conn (:db/id child1)))))
+                (when with-reference?
+                  (is (= (set (map :block/uuid (:block/refs page-before)))
+                         (set (map :block/uuid (:block/refs inserted)))))
+                  (is (contains? (set (map :block/uuid (:block/refs inserted))) (:block/uuid parsed-ref)))
+                  (is (= "Referenced Page"
+                         (:block/title (d/entity @conn [:block/uuid (:block/uuid parsed-ref)]))))))
+              (upload-pending-and-assert-converged! conn server-conn))))))))
+
+(deftest rebase-multiple-insertions-preserves-identities-test
+  (doseq [keep-uuid? [false true]
+          replace-empty-target? [false true]]
+    (let [{:keys [conn client-ops-conn child1 child2 child3]} (setup-parent-child)
+          _ (when replace-empty-target?
+              (ldb/transact! conn [[:db/add (:db/id child1) :block/title ""]]))
+          server-conn (d/conn-from-db @conn)]
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          (apply-ops! conn
+                      [[:insert-blocks [[{:block/uuid (random-uuid) :block/title "First insertion"}]
+                                       (:db/id child1) {:sibling? true :keep-uuid? keep-uuid?
+                                                        :replace-empty-target? replace-empty-target?}]]
+                       [:insert-blocks [[{:block/uuid (random-uuid) :block/title "Second insertion"}]
+                                       (:db/id child2) {:sibling? true :keep-uuid? keep-uuid?}]]]
+                      local-tx-meta)
+          (let [first-uuid (if replace-empty-target?
+                             (:block/uuid child1)
+                             (:block/uuid (ldb/get-right-sibling (d/entity @conn (:db/id child1)))))
+                second-uuid (:block/uuid (ldb/get-right-sibling (d/entity @conn (:db/id child2))))]
+            (apply-ops! conn [[:save-block [{:block/uuid second-uuid :block/title "Second edited"} {}]]]
+                        local-tx-meta)
+            (let [remote-tx (:tx-data (ldb/transact! server-conn
+                                                   [[:db/add (:db/id child3) :block/title "Remote edit"]]))]
+              (is (= :applied (try (sync-apply/apply-remote-tx! test-repo nil remote-tx)
+                                  :applied (catch :default e (ex-message e))))))
+            (is (= "First insertion" (:block/title (d/entity @conn [:block/uuid first-uuid]))))
+            (is (= "Second edited" (:block/title (d/entity @conn [:block/uuid second-uuid]))))
+            (doseq [{:keys [tx-data outliner-op]} (:tx-entries (sync-apply/prepare-upload-tx-entries
+                                                             conn (sync-apply/pending-txs test-repo)))]
+              (is (true? (#'sync-handler/apply-tx-entry!
+                          server-conn {:tx (sqlite-util/write-transit-str tx-data) :outliner-op outliner-op}))))
+            (is (= (sync-checksum/recompute-checksum @conn)
+                   (sync-checksum/recompute-checksum @server-conn)))))))))
+
+(deftest compound-save-empty-target-then-insert-preserves-identities-test
+  (let [{:keys [conn client-ops-conn child1 child2]} (setup-parent-child)
+        _ (ldb/transact! conn [[:db/add (:db/id child1) :block/title ""]])
+        server-conn (d/conn-from-db @conn)
+        first-uuid (random-uuid)
+        second-uuid (random-uuid)]
+    (with-datascript-conns conn client-ops-conn
+      (fn []
+        (apply-ops! conn
+                    [[:save-block [{:block/uuid (:block/uuid child1) :block/title "Typed"} {}]]
+                     [:insert-blocks [[{:block/uuid first-uuid :block/title "First"}
+                                       {:block/uuid second-uuid :block/title "Second"}]
+                                      (:db/id child1) {:sibling? true :keep-uuid? true
+                                                       :replace-empty-target? false}]]]
+                    local-tx-meta)
+        (let [tx (:tx-data (ldb/transact! server-conn [[:db/add (:db/id child2) :block/title "Remote"]]))]
+          (sync-apply/apply-remote-tx! test-repo nil tx))
+        (doseq [[id title] [[(:block/uuid child1) "Typed"] [first-uuid "First"] [second-uuid "Second"]]]
+          (is (= title (:block/title (d/entity @conn [:block/uuid id])))))
+        (upload-pending-and-assert-converged! conn server-conn)))))
+
+(deftest rebase-nested-insert-then-delete-preserves-tree-test
+  (let [{:keys [conn client-ops-conn child1 child2]} (setup-parent-child)
+        server-conn (d/conn-from-db @conn)
+        root-uuid (random-uuid)
+        child-uuid (random-uuid)
+        grandchild-uuid (random-uuid)]
+    (with-datascript-conns conn client-ops-conn
+      (fn []
+        (apply-ops! conn
+                    [[:insert-blocks [[{:block/uuid root-uuid :block/title "Inserted root"}
+                                      {:block/uuid child-uuid :block/title "Inserted child"
+                                       :block/parent [:block/uuid root-uuid]}
+                                      {:block/uuid grandchild-uuid :block/title "Inserted grandchild"
+                                       :block/parent [:block/uuid child-uuid]}]
+                                     (:db/id child1) {:sibling? true :keep-uuid? true}]]]
+                    local-tx-meta)
+        (is (= child-uuid (:block/uuid (:block/parent (d/entity @conn [:block/uuid grandchild-uuid])))))
+        (apply-ops! conn [[:delete-blocks [[child-uuid] {}]]
+                         [:recycle-delete-permanently [child-uuid]]] local-tx-meta)
+        (is (nil? (d/entity @conn [:block/uuid grandchild-uuid])))
+        (let [remote-tx (:tx-data (ldb/transact! server-conn
+                                               [[:db/add (:db/id child2) :block/title "Remote edit"]]))]
+          (is (= :applied (try (sync-apply/apply-remote-tx! test-repo nil remote-tx)
+                              :applied (catch :default e (ex-message e))))))
+        (is (= "Inserted root" (:block/title (d/entity @conn [:block/uuid root-uuid]))))
+        (is (nil? (d/entity @conn [:block/uuid child-uuid])))
+        (is (nil? (d/entity @conn [:block/uuid grandchild-uuid])))
+        (doseq [{:keys [tx-data outliner-op]} (:tx-entries (sync-apply/prepare-upload-tx-entries
+                                                         conn (sync-apply/pending-txs test-repo)))]
+          (is (true? (#'sync-handler/apply-tx-entry!
+                      server-conn {:tx (sqlite-util/write-transit-str tx-data) :outliner-op outliner-op}))))
+        (is (= (sync-checksum/recompute-checksum @conn)
+               (sync-checksum/recompute-checksum @server-conn)))))))
+
+(deftest bookkeeping-timestamps-do-not-revalidate-entities-test
+  (testing "an entity that is already invalid on the server must not fail txs
+            that only stamp it with :block/updated-at/:block/created-at"
+    (let [{:keys [conn client-ops-conn child1 child2]} (setup-parent-child)
+          server-conn (d/conn-from-db @conn)
+          new-uuid (random-uuid)
+          server-page (db-test/find-page-by-title @server-conn "page 1")]
+      ;; Corrupt the shared page on the server: strip a required attr
+      ;; bypassing validation (simulating drift accumulated by old versions).
+      (d/transact! server-conn [[:db/retract (:db/id server-page) :block/title]])
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          (apply-ops! conn
+                      [[:insert-blocks [[{:block/uuid new-uuid :block/title "rapid insert"}]
+                                        (:db/id child1)
+                                        {:sibling? true :keep-uuid? true}]]
+                       [:delete-blocks [[(:block/uuid child2)] {}]]]
+                      local-tx-meta)
+          (let [prepared (sync-apply/prepare-upload-tx-entries
+                          conn (sync-apply/pending-txs test-repo))]
+            (is (seq (:tx-entries prepared)))
+            (doseq [{:keys [tx-data outliner-op]} (:tx-entries prepared)]
+              (is (true? (try (#'sync-handler/apply-tx-entry!
+                               server-conn {:tx (sqlite-util/write-transit-str tx-data)
+                                            :outliner-op outliner-op})
+                              (catch :default e (ex-message e))))))
+            ;; the page itself stays divergent (server missing :block/title),
+            ;; everything else converges
+            (let [local-datoms (set (d/datoms @conn :eavt))
+                  server-datoms (set (d/datoms @server-conn :eavt))]
+              (is (= #{} (set/difference server-datoms local-datoms)))
+              (is (= #{[(:db/id server-page) :block/title "page 1"]}
+                     (set (map (juxt :e :a :v)
+                               (set/difference local-datoms server-datoms))))))))))))
+
+(deftest stamps-on-missing-entities-are-dropped-test
+  (testing "sanitize-tx drops raw-eid stamp ops on entities the server doesn't
+            have, so they can't resurrect invalid ghost entities"
+    (let [{:keys [conn child1]} (setup-parent-child)
+          live-eid (:db/id child1)
+          dead-eid (inc (apply max (map :e (d/datoms @conn :eavt))))
+          missing-uuid (random-uuid)]
+      (is (= [[:db/add live-eid :block/updated-at 1]
+              [:db/add [:block/uuid (:block/uuid child1)] :block/title "x"]
+              [:db/add [:block/uuid missing-uuid] :block/updated-at 1]
+              {:db/id live-eid :block/updated-at 1}
+              {:db/id dead-eid :block/title "kept — not a pure stamp"}]
+             (#'tx-sanitize/sanitize-tx
+              @conn
+              [[:db/add dead-eid :block/updated-at 1]
+               [:db/add live-eid :block/updated-at 1]
+               [:db/add [:block/uuid (:block/uuid child1)] :block/title "x"]
+               ;; lookup-refs pass through unresolved; the tx fails on them later
+               [:db/add [:block/uuid missing-uuid] :block/updated-at 1]
+               {:db/id dead-eid :block/updated-at 1}
+               {:db/id live-eid :block/updated-at 1}
+               {:db/id dead-eid :block/updated-at 1 :block/order "a0"}
+               {:db/id dead-eid :block/title "kept — not a pure stamp"}]))))))
 
 (deftest resolve-ws-token-refreshes-when-token-expired-test
   (async done
@@ -981,6 +1429,53 @@
                                   (is nil (str error)))))))
                (p/finally done)))))
 
+(deftest large-upload-chunks-keep-value-replacement-in-one-request-test
+  ;; The server validates each request as a whole transaction. A retract of a
+  ;; required attribute's old value that arrives without the add of its new
+  ;; value leaves the entity invalid, and the server rejects the request.
+  (let [{:keys [conn client-ops-conn parent child1]} (setup-parent-child)
+        server-conn (d/conn-from-db @conn)
+        page (:block/page parent)
+        page-ref [:block/uuid (:block/uuid page)]
+        child-ref [:block/uuid (:block/uuid child1)]
+        old-updated-at (:block/updated-at page)
+        new-updated-at (inc old-updated-at)
+        ;; The page's timestamp replacement straddles an unrelated datom, so a
+        ;; 1-datom cap would put its retract and its add in different requests.
+        tx-data [[:db/retract page-ref :block/updated-at old-updated-at]
+                 [:db/add child-ref :block/title "child 1 renamed"]
+                 [:db/add page-ref :block/updated-at new-updated-at]]]
+    (with-datascript-conns conn client-ops-conn
+      (fn []
+        (seed-client-op-txs! test-repo
+                             [{:db-sync/tx-id (random-uuid)
+                               :db-sync/pending? true
+                               :db-sync/created-at 1
+                               :db-sync/outliner-op :save-block
+                               :db-sync/normalized-tx-data tx-data}])
+        (with-redefs [sync-apply/max-upload-request-datoms 1]
+          (loop [requests 0]
+            (let [pending (sync-apply/pending-txs test-repo)
+                  {:keys [tx-entries]} (sync-apply/prepare-upload-tx-entries test-repo conn pending)]
+              (if (and (seq tx-entries) (< requests 10))
+                (do
+                  (doseq [{:keys [tx-data outliner-op]} tx-entries]
+                    (try
+                      (#'sync-handler/apply-tx-entry! server-conn
+                                                      {:tx (sqlite-util/write-transit-str tx-data)
+                                                       :outliner-op outliner-op})
+                      (catch :default e
+                        (is false (str "The server rejects request " requests ": " (ex-message e))))))
+                  (#'sync-apply/commit-large-upload-progress! test-repo tx-entries)
+                  (sync-apply/mark-pending-txs-false! test-repo (keep :tx-id tx-entries))
+                  (recur (inc requests)))
+                (do
+                  (is (empty? (sync-apply/pending-txs test-repo)))
+                  (is (= new-updated-at
+                         (:block/updated-at (d/entity @server-conn (:db/id page)))))
+                  (is (= "child 1 renamed"
+                         (:block/title (d/entity @server-conn (:db/id child1))))))))))))))
+
 (deftest flush-pending-keeps-oversized-tempid-group-in-one-request-test
   (async done
          (let [{:keys [conn client-ops-conn]} (setup-parent-child)
@@ -1441,7 +1936,7 @@
 (deftest pull-ok-does-not-anchor-remote-checksum-before-verify-test
   (testing "pull/ok compares the incrementally updated local checksum instead of anchoring the remote checksum"
     (async done
-           (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)
+           (let [{:keys [conn client-ops-conn parent]} (mark-graph-remote! (setup-parent-child))
                  parent-id (:db/id parent)
                  remote-tx-data [[:db/add parent-id :block/title "remote-checksum-anchor"]]
                  local-checksum-after-remote (-> (d/with @conn remote-tx-data)
@@ -1464,7 +1959,7 @@
              (with-datascript-conns conn client-ops-conn
                (fn []
                  (reset! db-sync/*repo->latest-remote-tx {})
-                 (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn))
+                 (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
                  (d/listen! conn ::pull-ok-checksum
                             (fn [tx-report]
                               (when (and (seq (:tx-data tx-report))
@@ -1602,11 +2097,11 @@
 
 (deftest tx-reject-db-transact-failed-keeps-checksum-aligned-test
   (testing "a rejected local rollback should update the stored checksum incrementally"
-    (let [{:keys [conn client-ops-conn child1]} (setup-parent-child)
+    (let [{:keys [conn client-ops-conn child1]} (mark-graph-remote! (setup-parent-child))
           child-uuid (:block/uuid child1)]
       (with-datascript-conns conn client-ops-conn
         (fn []
-          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn))
+          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
           (db-listener/listen-db-changes! test-repo conn :handler-keys [:checksum-test])
           (outliner-core/delete-blocks! conn [child1] {})
           (let [tx-id (:tx-id (first (#'sync-apply/pending-txs test-repo)))
@@ -1656,7 +2151,7 @@
           parent-uuid (:block/uuid parent)]
       (with-datascript-conns conn client-ops-conn
         (fn []
-          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn))
+          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
           (db-listener/listen-db-changes! test-repo conn :handler-keys [:checksum-test])
           (outliner-core/delete-blocks! conn [parent] {})
           (let [tx-id (:tx-id (first (#'sync-apply/pending-txs test-repo)))
@@ -1692,11 +2187,11 @@
 
 (deftest tx-reject-db-transact-failed-rebase-keeps-checksum-aligned-test
   (testing "rollback plus rebase of later pending txs should keep the stored checksum aligned"
-    (let [{:keys [conn client-ops-conn parent-a a-child-1 b-child-1]} (setup-two-parents)
+    (let [{:keys [conn client-ops-conn parent-a a-child-1 b-child-1]} (mark-graph-remote! (setup-two-parents))
           deleted-uuid (:block/uuid a-child-1)]
       (with-datascript-conns conn client-ops-conn
         (fn []
-          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn))
+          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
           (db-listener/listen-db-changes! test-repo conn :handler-keys [:checksum-test])
           (outliner-core/delete-blocks! conn [a-child-1] {})
           (outliner-core/move-blocks! conn [b-child-1] parent-a {:sibling? false})
@@ -1828,6 +2323,121 @@
               (is (= 0 (aget failed-ent "pending")))
               (is (= 1 (aget failed-ent "failed")))
               (is (empty? tx-entries)))))))))
+
+(deftest tx-reject-retains-retryable-and-error-detail-test
+  (testing "tx/reject records server retryable and error-detail on the thrown rejection"
+    (let [failed-tx-id (random-uuid)
+          raw-message (js/JSON.stringify
+                       (clj->js {:type "tx/reject"
+                                 :reason "db transact failed"
+                                 :t 3
+                                 :failed-tx-id (str failed-tx-id)
+                                 :retryable false
+                                 :error-detail "server exception detail"}))
+          *captured (atom nil)
+          client {:repo test-repo
+                  :graph-id "graph-1"
+                  :inflight (atom [failed-tx-id])
+                  :online-users (atom [])
+                  :ws-state (atom :open)}]
+      (with-redefs [client-op/get-local-tx (constantly 0)
+                    sync-log-state/rtc-log (fn [type payload]
+                                             (reset! *captured {:type type
+                                                                :payload payload}))]
+        (let [error (try
+                      (with-silenced-console-error
+                        #(sync-handle-message/handle-message! test-repo client raw-message))
+                      nil
+                      (catch :default e
+                        e))
+              data (ex-data error)
+              captured @*captured]
+          (is (some? error))
+          (is (= :db-sync/tx-rejected (:type data)))
+          (is (false? (:retryable data)))
+          (is (= "server exception detail" (:error-detail data)))
+          (is (= :rtc.log/tx-rejected (:type captured)))
+          (is (false? (-> captured :payload :retryable)))
+          (is (= "server exception detail" (-> captured :payload :error-detail))))))))
+
+(deftest tx-reject-duplicate-order-fix-does-not-regenerate-loop-test
+  (testing "a rejected repair rolls back to the server orders without queuing a replacement"
+    (let [{:keys [conn client-ops-conn parent] :as setup} (setup-parent-child)
+          {:keys [child1-id child2-id]} (seed-duplicate-sibling-orders! setup)
+          server-db @conn]
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          (enqueue-duplicate-order-fix! conn child1-id child2-id)
+          (let [fix-txs (pending-fix-txs test-repo)
+                fix-tx-id (:tx-id (first fix-txs))
+                client {:repo test-repo
+                        :graph-id "graph-1"
+                        :inflight (atom [fix-tx-id])
+                        :online-users (atom [])
+                        :ws-state (atom :open)}]
+            (is (= 1 (count fix-txs)))
+            (is (some? fix-tx-id))
+            (is (= 3 (count (distinct (sibling-orders @conn parent)))))
+            (with-redefs [client-op/get-local-tx (constantly 3)
+                          sync-assets/enqueue-asset-sync! (fn [& _])
+                          sync-apply/enqueue-flush-pending! (fn [& _])]
+              (let [error (reject-inflight-tx! client fix-tx-id)
+                    counts-after (client-ops-tx-counts client-ops-conn :outliner-op :fix)
+                    pending-after (pending-fix-txs test-repo)
+                    failed-row (client-op-tx-row client-ops-conn fix-tx-id)]
+                (is (some? error))
+                (is (= :db-sync/tx-rejected (:type (ex-data error))))
+                (is (= 0 (aget failed-row "pending")))
+                (is (= 1 (aget failed-row "failed")))
+                (is (empty? pending-after)
+                    "rejected :fix must not be replaced by a new pending :fix")
+                (is (= 1 (:failed counts-after)))
+                (is (= 0 (:pending counts-after)))
+                (is (= (sibling-orders server-db parent) (sibling-orders @conn parent)))
+                (sync-handle-message/handle-message! test-repo client
+                                                     "{\"type\":\"hello\",\"t\":3}")
+                (sync-apply/apply-remote-tx! test-repo client
+                                            [[:db/add (:db/id parent) :block/title "remote edit"]])
+                (is (= "remote edit" (:block/title (d/entity @conn (:db/id parent)))))
+                (is (= (sibling-orders server-db parent) (sibling-orders @conn parent))
+                    "an equal-head reconnect and unrelated incoming edit preserve convergence")
+                (dotimes [_ 2]
+                  (let [next-fix-id (:tx-id (first (pending-fix-txs test-repo)))]
+                    (when next-fix-id
+                      (reset! (:inflight client) [next-fix-id]))
+                    (reject-inflight-tx! client (or next-fix-id fix-tx-id))))
+                (let [counts-final (client-ops-tx-counts client-ops-conn :outliner-op :fix)]
+                  (is (= 1 (:failed counts-final))
+                      "failed :fix rows must not grow on repeated reject")
+                  (is (= 0 (:pending counts-final))))))))))))
+
+(deftest tx-reject-duplicate-order-fix-preserves-later-user-edit-test
+  (testing "a later user edit and repair of the same block replay in queue order"
+    (let [{:keys [conn client-ops-conn parent] :as setup} (setup-parent-child)
+          {:keys [child1-id child2-id child3-id]} (seed-duplicate-sibling-orders! setup)
+          server-db @conn
+          collision-order (:block/order (d/entity server-db child3-id))]
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          (enqueue-duplicate-order-fix! conn child1-id child2-id)
+          (let [user-report (d/transact! conn [[:db/add child1-id :block/order collision-order]])
+                _ (#'sync-apply/repair-applied-txs! conn user-report)
+                [rejected-fix user-tx later-fix :as pending] (sync-apply/pending-txs test-repo)
+                fix-tx-id (:tx-id rejected-fix)
+                client {:repo test-repo
+                        :graph-id "graph-1"
+                        :inflight (atom [fix-tx-id])
+                        :online-users (atom [])
+                        :ws-state (atom :open)}]
+            (is (= 3 (count pending)))
+            (is (= :fix (:outliner-op rejected-fix) (:outliner-op later-fix)))
+            (is (= :db-sync/tx-rejected (:type (ex-data (reject-inflight-tx! client fix-tx-id)))))
+            (let [rebased (sync-apply/pending-txs test-repo)
+                  replayed-db (reduce (fn [db tx] (d/db-with db (:tx tx))) server-db rebased)]
+              (is (= (mapv :tx-id [user-tx later-fix]) (mapv :tx-id rebased)))
+              (is (= "b5w" (:block/order (d/entity @conn child2-id))))
+              (is (= 3 (count (distinct (sibling-orders @conn parent)))))
+              (is (= (sibling-orders replayed-db parent) (sibling-orders @conn parent))))))))))
 
 (deftest tx-reject-stale-keeps-inflight-op-pending-test
   (testing "stale tx/reject should keep inflight ops pending for retry"
@@ -2049,6 +2659,88 @@
                                   (reset! db-sync/*repo->latest-remote-tx latest-prev)
                                   (done))))))))))
 
+(deftest pull-with-migration-publishes-new-journal-block-test
+  (async done
+    (let [base-conn (db-test/create-conn-with-blocks [{:page {:build/journal 20241216}}])
+          receiver-sql (make-storage-sql)
+          receiver-storage (sync-storage/new-sqlite-storage receiver-sql)
+          conn (d/conn-from-datoms (d/datoms @base-conn :eavt) (d/schema @base-conn)
+                                  {:storage receiver-storage})
+          journal (ldb/get-journal-page-by-day @conn 20241216)
+          journal-ref [:block/uuid (:block/uuid journal)]
+          block-uuid (random-uuid)
+          title "Written while the receiving client was offline"
+          server-sql (make-storage-sql)
+          client-ops-conn (new-client-ops-db)
+          client (assoc (test-sync-client)
+                        :inflight (atom [])
+                        :online-users (atom [])
+                        :ws-state (atom :open))
+          deltas (atom [])
+          broadcast-before shared-service/broadcast-to-clients!
+          remote-tx-before @db-sync/*repo->latest-remote-tx
+          remote-checksum-before @sync-apply/*repo->latest-remote-checksum
+          now 1734393600000]
+      (-> (p/do!
+           (d/conn-from-datoms (d/datoms @conn :eavt) (d/schema @conn)
+                               {:storage (sync-storage/new-sqlite-storage server-sql)})
+           (let [server-conn (sync-storage/open-conn server-sql)
+                 server #js {:sql server-sql :conn server-conn :schema-ready true}
+                 entries (mapv (fn [[op tx-data]]
+                                 {:tx (sqlite-util/write-transit-str tx-data)
+                                  :outliner-op op
+                                  :tx-id (str (random-uuid))})
+                               [[:db-migrate [[:db/add journal-ref :block/created-at now]]]
+                                [:insert-blocks [[:db/add -1 :block/uuid block-uuid]
+                                                 [:db/add -1 :block/title title]
+                                                 [:db/add -1 :block/parent journal-ref]
+                                                 [:db/add -1 :block/page journal-ref]
+                                                 [:db/add -1 :block/order "a0"]
+                                                 [:db/add -1 :block/created-at now]
+                                                 [:db/add -1 :block/updated-at now]]]])
+                 response (with-redefs [ws/broadcast! (fn [& _] nil)]
+                            (sync-handler/handle-tx-batch! server nil entries 0))
+                 pull (sync-handler/pull-response server 0)
+                 raw-message (atom nil)]
+             (is (= "tx/batch/ok" (:type response)) (:error-detail response))
+             (is (= [:db-migrate :insert-blocks] (mapv :outliner-op (:txs pull))))
+             (ws/send! #js {:readyState 1 :send #(reset! raw-message %)} pull)
+             (is (nil? (d/entity @conn [:block/uuid block-uuid])))
+             (swap! db-sync/*repo->latest-remote-tx dissoc test-repo)
+             (swap! sync-apply/*repo->latest-remote-checksum dissoc test-repo)
+             (reset! ldb/*transact-pipeline-fn worker-pipeline/transact-pipeline)
+             (set! shared-service/broadcast-to-clients!
+                   (fn [event payload]
+                     (when (= :sync-db-changes event)
+                       (swap! deltas conj (:delta payload)))))
+             (db-listener/listen-db-changes! test-repo conn :handler-keys [:sync-db-to-main-thread])
+             (with-datascript-conns conn client-ops-conn
+               (fn []
+                 (p/let [_ (sync-handle-message/handle-message! test-repo client @raw-message)]
+                   (is (= 2 (client-op/get-local-tx test-repo)
+                          (get @db-sync/*repo->latest-remote-tx test-repo)))
+                   (is (empty? (sync-apply/pending-txs test-repo)))
+                   (is (= title (:block/title (d/entity @conn [:block/uuid block-uuid]))
+                          (:block/title (d/entity @server-conn [:block/uuid block-uuid]))))
+                   (let [delta (first @deltas)
+                         block-title (get-in delta [:blocks block-uuid :block/title])
+                         journal-upserts (get-in delta [:children (:block/uuid journal) :upsert])
+                         reopened (common-sqlite/get-storage-conn receiver-storage db-schema/schema)]
+                     (is (= title block-title)
+                         "The already-open client must receive the inserted journal block.")
+                     (is (some #(= block-uuid (first %)) journal-upserts)
+                         "The journal's child list must include the new block.")
+                     (is (= title (:block/title (d/entity @reopened [:block/uuid block-uuid]))))))))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn []
+                       (set! shared-service/broadcast-to-clients! broadcast-before)
+                       (reset! db-sync/*repo->latest-remote-tx remote-tx-before)
+                       (reset! sync-apply/*repo->latest-remote-checksum remote-checksum-before)
+                       (.close client-ops-conn)
+                       (.close receiver-sql)
+                       (.close server-sql)
+                       (done)))))))
+
 (deftest pull-ok-batched-txs-preserve-tempid-boundaries-test
   (testing "pull/ok applies tx batches without cross-tx tempid collisions"
     (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)
@@ -2088,7 +2780,8 @@
           tx-id-before (:block/tx-id journal)
           journal-class (d/entity @conn :logseq.class/Journal)
           title-format "EEE, dd.MM.yyyy"
-          title "Fri, 14.03.2025"]
+          title "Fri, 14.03.2025"
+          page-name "fri, 14.03.2025"]
       (reset! ldb/*transact-pipeline-fn worker-pipeline/transact-pipeline)
       (with-datascript-conns conn client-ops-conn
         (fn []
@@ -2097,12 +2790,16 @@
            nil
            [{:tx-data [[:db/add (:db/id journal-class)
                         :logseq.property.journal/title-format title-format]
-                       [:db/add (:db/id journal) :block/title title]]}])
+                       [:db/add (:db/id journal) :block/title title]
+                       [:db/add (:db/id journal) :block/name page-name]]}])
           (is (= title-format
                  (:logseq.property.journal/title-format
                   (d/entity @conn :logseq.class/Journal))))
           (is (= title
                  (:block/title
+                  (db-test/find-journal-by-journal-day @conn 20250314))))
+          (is (= page-name
+                 (:block/name
                   (db-test/find-journal-by-journal-day @conn 20250314))))
           (is (not= tx-id-before
                     (:block/tx-id
@@ -2128,7 +2825,7 @@
               (d/unlisten! conn ::capture-remote-db-migrate-tx-meta)))
           (is (some (fn [tx-meta]
                       (and (:db-migrate? tx-meta)
-                           (:skip-validate-db? tx-meta)))
+                           (:transact-remote? tx-meta)))
                     @tx-metas))
           (is (= "remote-migration-only"
                  (:block/title (first (d/q '[:find [(pull ?e [:block/title]) ...]
@@ -2205,6 +2902,42 @@
                   (when platform-prev
                     (platform/set-platform! platform-prev))
                   (done)))))))
+
+(deftest journal-asset-download-resumes-without-replaying-the-pull
+  (async done
+         (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)
+               page-uuid (:block/uuid (:block/page parent))
+               asset-uuid (random-uuid)
+               client (assoc (test-sync-client) :asset-queue (atom (p/resolved nil)))
+               paused? (atom true)
+               downloaded (atom [])
+               resume! (fn []
+                         (sync-apply/resume-journal-downloads! test-repo client)
+                         @(:asset-queue client))]
+           (-> (with-datascript-conns
+                 conn client-ops-conn
+                 (fn []
+                   (p/with-redefs [worker-state/*db-sync-client (atom client)
+                                   platform/current (constantly (minimal-platform :cli))
+                                   sync-auth/asset-paused? (fn [_] @paused?)
+                                   platform/asset-stat (constantly (p/resolved nil))
+                                   sync-assets/download-remote-asset!
+                                   (fn [_ _ id _]
+                                     (swap! downloaded conj id)
+                                     (p/resolved nil))]
+                     (p/let [_ (sync-apply/apply-remote-txs!
+                                test-repo client
+                                [{:tx-data (remote-asset-tx-data asset-uuid page-uuid "deferred.png")}])
+                             _ (client-op/update-local-tx test-repo 42)
+                             _ (resume!)
+                             _ (is (empty? @downloaded))
+                             _ (reset! paused? false)
+                             _ (resume!)
+                             _ (resume!)]
+                       (is (= [asset-uuid] @downloaded))
+                       (is (= 42 (client-op/get-local-tx test-repo)))))))
+               (p/catch (fn [e] (is false (str e))))
+               (p/finally done)))))
 
 (deftest apply-remote-txs-keeps-browser-assets-lazy-test
   (async done
@@ -2371,7 +3104,7 @@
 
 (deftest local-checksum-matches-recompute-after-post-pipeline-update-test
   (testing "stored checksum matches recompute when updated from post-pipeline tx report"
-    (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)]
+    (let [{:keys [conn client-ops-conn parent]} (mark-graph-remote! (setup-parent-child))]
       (with-datascript-conns conn client-ops-conn
         (fn []
           (let [page-id (:db/id (:block/page parent))
@@ -2393,22 +3126,220 @@
 
 (deftest local-checksum-listener-updates-in-release-mode-test
   (testing "db-worker-node release keeps the stored checksum aligned incrementally"
-    (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)]
+    (let [{:keys [conn client-ops-conn parent]} (mark-graph-remote! (setup-parent-child))]
       (with-datascript-conns conn client-ops-conn
         (fn []
-          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn))
+          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
           (with-redefs [worker-util/dev-or-test? false]
             (db-listener/listen-db-changes! test-repo conn :handler-keys [:checksum-test])
             (d/transact! conn [[:db/add (:db/id parent) :block/title "Release checksum block"]])
             (is (= (sync-checksum/recompute-checksum @conn)
                    (client-op/get-local-checksum test-repo)))))))))
 
-(deftest local-checksum-ignores-aborted-batch-transact-test
-  (testing "an aborted batch transaction must not advance the stored checksum"
+(deftest local-checksum-heals-when-covered-commit-lags-test
+  (testing "a checksum write lost to process death is recomputed on reopen"
+    (let [{:keys [conn client-ops-conn parent]} (mark-graph-remote! (setup-parent-child))]
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          (client-op/update-local-checksum test-repo
+                                           (sync-checksum/recompute-checksum @conn)
+                                           (:max-tx @conn))
+          ;; Commit lands without its checksum write, as when the process dies
+          ;; between the graph store and the post-commit checksum update
+          (d/transact! conn [[:db/add (:db/id parent) :block/title "lost checksum write"]])
+          (is (not= (sync-checksum/recompute-checksum @conn)
+                    (client-op/get-local-checksum test-repo)))
+          (db-sync/reconcile-local-checksum! test-repo conn)
+          (is (= (sync-checksum/recompute-checksum @conn)
+                 (client-op/get-local-checksum test-repo))))))))
+
+(deftest local-checksum-untouched-when-covered-commit-current-test
+  (testing "an up-to-date checksum is not recomputed on reopen"
+    (let [{:keys [conn client-ops-conn]} (setup-parent-child)]
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          (client-op/update-local-checksum test-repo "stale" (:max-tx @conn))
+          (db-sync/reconcile-local-checksum! test-repo conn)
+          (is (= "stale" (client-op/get-local-checksum test-repo))))))))
+
+(defrecord ^:private InMemoryStorage [*disk]
+  ds-storage/IStorage
+  (-store [_ addr+data-seq _delete-addrs]
+    (doseq [[addr data] addr+data-seq]
+      (vswap! *disk assoc addr data)))
+  (-restore [_ addr]
+    (get @*disk addr)))
+
+(deftest reopened-graph-keeps-max-tx-of-pipeline-transaction-test
+  (testing "a transaction the worker pipeline extends spans several tx ids in 1
+           stored tail entry; the graph reopened from storage keeps its :max-tx,
+           so the stored checksum still covers it and the reopen does not recompute"
+    (let [{:keys [conn client-ops-conn parent]} (mark-graph-remote! (setup-parent-child))
+          storage (->InMemoryStorage (volatile! {}))
+          ;; new index nodes: storing the test graph's own db would give
+          ;; addresses to nodes other tests' graphs share
+          _ (d/conn-from-datoms (d/datoms @conn :eavt) (:schema @conn) {:storage storage})
+          stored-conn (d/restore-conn storage)
+          pipeline-before @ldb/*transact-pipeline-fn]
+      (ldb/register-transact-pipeline-fn! worker-pipeline/transact-pipeline)
+      (try
+        (ldb/transact! stored-conn [[:db/add (:db/id parent) :block/title "edited"]]
+                       {:outliner-op :save-block})
+        (let [max-tx (:max-tx @stored-conn)
+              tail-txs (set (map :tx (last (:tx-tail @(:atom stored-conn)))))
+              reopened (common-sqlite/get-storage-conn storage db-schema/schema)
+              datoms-with-tx #(set (map (juxt :e :a :v :tx) (d/datoms % :eavt)))]
+          (is (< 1 (count tail-txs)) "the pipeline added a d/with of its own")
+          (is (= max-tx (apply max tail-txs)))
+          (is (= (datoms-with-tx @stored-conn) (datoms-with-tx @reopened))
+              "the replayed tail datoms keep their own tx ids")
+          (is (= max-tx (:max-tx @reopened)))
+          (is (every? #(<= (:tx %) (:max-tx @reopened)) (d/datoms @reopened :eavt))
+              "the next tx id the reopened graph hands out is on no datom yet")
+          (is (= "edited" (:block/title (d/entity @reopened (:db/id parent)))))
+          (with-datascript-conns reopened client-ops-conn
+            (fn []
+              (client-op/update-local-checksum test-repo "stale" max-tx)
+              (db-sync/reconcile-local-checksum! test-repo reopened)
+              (is (= "stale" (client-op/get-local-checksum test-repo))))))
+        (finally
+          (reset! ldb/*transact-pipeline-fn pipeline-before))))))
+
+(defn- count-checksum-writes
+  "Runs f with client-op/update-local-checksum counted; returns the count."
+  [f]
+  (let [writes (atom 0)
+        update-local-checksum client-op/update-local-checksum]
+    (with-redefs [client-op/update-local-checksum
+                  (fn [& args]
+                    (swap! writes inc)
+                    (apply update-local-checksum args))]
+      (f))
+    @writes))
+
+(deftest local-graph-edit-writes-no-checksum-test
+  (testing "an edit on a graph that does not sync stores no checksum"
     (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)]
       (with-datascript-conns conn client-ops-conn
         (fn []
-          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn))
+          (db-listener/listen-db-changes! test-repo conn :handler-keys [:checksum-test])
+          (is (= 0 (count-checksum-writes
+                    #(d/transact! conn [[:db/add (:db/id parent) :block/title "local edit"]]))))
+          (is (nil? (client-op/get-local-checksum test-repo)))
+          (is (nil? (client-op/get-local-checksum-covered-tx test-repo))))))))
+
+(deftest remote-graph-edit-writes-checksum-test
+  (testing "an edit on a graph that syncs keeps the stored checksum current"
+    (let [{:keys [conn client-ops-conn parent]} (mark-graph-remote! (setup-parent-child))]
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
+          (db-listener/listen-db-changes! test-repo conn :handler-keys [:checksum-test])
+          (is (= 1 (count-checksum-writes
+                    #(d/transact! conn [[:db/add (:db/id parent) :block/title "remote edit"]]))))
+          (is (= (sync-checksum/recompute-checksum @conn)
+                 (client-op/get-local-checksum test-repo)))
+          (is (= (:max-tx @conn)
+                 (client-op/get-local-checksum-covered-tx test-repo))))))))
+
+(deftest local-graph-open-does-not-recompute-checksum-test
+  (testing "opening a graph that does not sync never recomputes its checksum, even when the stored one lags"
+    (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)
+          recomputes (atom 0)
+          recompute-checksum sync-checksum/recompute-checksum]
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          ;; stored by an app version that kept the checksum on every graph
+          (client-op/update-local-checksum test-repo (recompute-checksum @conn) (:max-tx @conn))
+          (d/transact! conn [[:db/add (:db/id parent) :block/title "edit after the last checksum write"]])
+          (let [stored (client-op/get-local-checksum test-repo)
+                covered-tx (client-op/get-local-checksum-covered-tx test-repo)]
+            (is (not= covered-tx (:max-tx @conn)))
+            (with-redefs [sync-checksum/recompute-checksum
+                          (fn [db]
+                            (swap! recomputes inc)
+                            (recompute-checksum db))]
+              (db-sync/reconcile-local-checksum! test-repo conn))
+            (is (= 0 @recomputes))
+            (is (= stored (client-op/get-local-checksum test-repo)))
+            (is (= covered-tx (client-op/get-local-checksum-covered-tx test-repo)))))))))
+
+(deftest graph-becoming-remote-starts-from-full-checksum-test
+  (testing "the transaction that makes a graph remote stores a full recompute, not an update of a stale checksum"
+    (let [{:keys [conn client-ops-conn parent child1]} (setup-parent-child)]
+      ;; The E2EE flag is already set, so the transaction below does not flip
+      ;; it; a flip recomputes the checksum on its own (update-checksum).
+      (d/transact! conn [(ldb/kv :logseq.kv/graph-rtc-e2ee? false)])
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          ;; stored by an app version that kept the checksum on every graph,
+          ;; then edits that did not update it
+          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
+          (d/transact! conn [[:db/add (:db/id parent) :block/title "edit while local"]])
+          (d/transact! conn [[:db/add (:db/id child1) :block/title "another edit while local"]])
+          (db-listener/listen-db-changes! test-repo conn :handler-keys [:checksum-test])
+          ;; the shape of upload's set-graph-sync-metadata! transaction
+          (ldb/transact! conn [(ldb/kv :logseq.kv/graph-uuid (random-uuid))
+                               (ldb/kv :logseq.kv/graph-remote? true)
+                               (ldb/kv :logseq.kv/graph-rtc-e2ee? false)]
+                         {:outliner-op :set-kvs})
+          (is (= (sync-checksum/recompute-checksum @conn)
+                 (client-op/get-local-checksum test-repo)))
+          (is (= (:max-tx @conn)
+                 (client-op/get-local-checksum-covered-tx test-repo))))))))
+
+(deftest upload-after-local-edits-stores-and-sends-full-checksum-test
+  (async done
+         (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)
+               graph-id (str (random-uuid))
+               urls (atom [])]
+           (-> (with-datascript-conns
+                 conn
+                 client-ops-conn
+                 (fn []
+                   ;; stored by an app version that kept the checksum on every graph
+                   (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
+                   (db-listener/listen-db-changes! test-repo conn :handler-keys [:checksum-test])
+                   (d/transact! conn [[:db/add (:db/id parent) :block/title "local edit before upload"]])
+                   (-> (p/with-redefs [sync-upload/http-base-url (constantly "https://sync.example.test")
+                                       sync-crypt/graph-e2ee? (constantly false)
+                                       sync-upload/list-remote-graphs! (fn [] (p/resolved []))
+                                       sync-crypt/<preflight-upload-e2ee! (fn [_repo _graph-e2ee?] (p/resolved nil))
+                                       sync-util/require-auth-token! (fn [_context] nil)
+                                       sync-util/fetch-json (fn [url _request _opts]
+                                                              (swap! urls conj url)
+                                                              (p/resolved
+                                                               (if (string/ends-with? url "/graphs")
+                                                                 {:graph-id graph-id :graph-e2ee? false}
+                                                                 {:ok true :count 1})))
+                                       sync-upload/<prepare-upload-temp-sqlite! (fn [& _] (p/resolved {:db :temp-db}))
+                                       sync-upload/count-kvs-rows (constantly 1)
+                                       sync-upload/fetch-kvs-rows (fn [_db last-addr _limit]
+                                                                    (if (neg? last-addr)
+                                                                      #js [#js [1 "content" nil]]
+                                                                      #js []))
+                                       sync-upload/<snapshot-upload-body (fn [rows] (p/resolved {:body rows :encoding nil}))
+                                       sync-temp-sqlite/<cleanup-temp-sqlite! (fn [_temp] nil)
+                                       worker-util/post-message (fn [& _] nil)]
+                         (sync-upload/upload-graph! test-repo nil))
+                       (p/then (fn [_]
+                                 (let [recomputed (sync-checksum/recompute-checksum @conn)
+                                       finished-url (some #(when (string/includes? % "finished=true") %) @urls)]
+                                   (is (true? (:kv/value (d/entity @conn :logseq.kv/graph-remote?))))
+                                   (is (= recomputed (client-op/get-local-checksum test-repo)))
+                                   (is (= (:max-tx @conn) (client-op/get-local-checksum-covered-tx test-repo)))
+                                   (is (string/includes? (str finished-url)
+                                                         (str "checksum=" (js/encodeURIComponent recomputed)))))))
+                       (p/catch (fn [error]
+                                  (is nil (str error)))))))
+               (p/finally done)))))
+
+(deftest local-checksum-ignores-aborted-batch-transact-test
+  (testing "an aborted batch transaction must not advance the stored checksum"
+    (let [{:keys [conn client-ops-conn parent]} (mark-graph-remote! (setup-parent-child))]
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
           (db-listener/listen-db-changes! test-repo conn :handler-keys [:checksum-test])
           (let [checksum-before (client-op/get-local-checksum test-repo)
                 title-before (:block/title parent)]
@@ -2437,10 +3368,10 @@
 
 (deftest local-checksum-updates-for-final-batch-report-with-batch-flag-test
   (testing "a committed final batch tx report must update checksum even if the conn batch flag is still set"
-    (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)]
+    (let [{:keys [conn client-ops-conn parent]} (mark-graph-remote! (setup-parent-child))]
       (with-datascript-conns conn client-ops-conn
         (fn []
-          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn))
+          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
           (db-listener/listen-db-changes! test-repo conn :handler-keys [:checksum-test])
           (try
             (swap! conn assoc :batch-tx? true)
@@ -2457,10 +3388,10 @@
 
 (deftest local-checksum-updates-non-batch-report-with-stale-batch-flag-test
   (testing "a non-batch tx report must not be skipped because conn batch state is stale"
-    (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)]
+    (let [{:keys [conn client-ops-conn parent]} (mark-graph-remote! (setup-parent-child))]
       (with-datascript-conns conn client-ops-conn
         (fn []
-          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn))
+          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
           (db-listener/listen-db-changes! test-repo conn :handler-keys [:checksum-test])
           (try
             (swap! conn assoc :batch-tx? true)
@@ -2476,10 +3407,10 @@
 
 (deftest local-checksum-updates-ldb-non-batch-report-with-stale-batch-flag-test
   (testing "ldb/transact! must not tag non-batch reports from stale conn batch state"
-    (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)]
+    (let [{:keys [conn client-ops-conn parent]} (mark-graph-remote! (setup-parent-child))]
       (with-datascript-conns conn client-ops-conn
         (fn []
-          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn))
+          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
           (db-listener/listen-db-changes! test-repo conn :handler-keys [:checksum-test])
           (try
             (swap! conn assoc :batch-tx? true)
@@ -2544,7 +3475,7 @@
                                   "stale child update"]]}]]
       (with-datascript-conns conn client-ops-conn
         (fn []
-          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn))
+          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
           (with-silenced-console-error
             (fn []
               (is (= :ok
@@ -2613,45 +3544,91 @@
             (is (= (sync-checksum/recompute-checksum @conn)
                    (sync-checksum/recompute-checksum @server-conn)))))))))
 
+(deftest journal-title-migration-survives-sync-rebase-test
+  (async done
+    (let [conn (db-test/create-conn-with-blocks [{:page {:build/journal 20241216}}])
+          journal-id (:db/id (ldb/get-journal-page-by-day @conn 20241216))
+          updated-at 1734393600000
+          client-ops-conn (new-client-ops-db)
+          server-sql (make-storage-sql)]
+      (d/transact! conn [[:db/add journal-id :block/title "Dec 16th, 2024"]
+                         [:db/add journal-id :block/name "dec 16th, 2024"]
+                         [:db/retract journal-id :block/created-at]
+                         [:db/add journal-id :block/updated-at updated-at]
+                         [:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd"]
+                         [:db/add :logseq.kv/schema-version :kv/value {:major 65 :minor 35}]])
+      (let [server-conn (d/conn-from-datoms (d/datoms @conn :eavt) (d/schema @conn)
+                                           {:storage (sync-storage/new-sqlite-storage server-sql)})
+            server #js {:sql server-sql :conn server-conn :schema-ready true}]
+        (-> (with-datascript-conns
+              conn client-ops-conn
+              (fn []
+                ;; Graph startup queues migration reports before attaching its listeners.
+                (d/unlisten! conn ::listen-db)
+                (p/let [_ (#'db-core/<handle-migrate-result-local-txs! test-repo (db-migrate/migrate conn))
+                        _ (is (= #{:db-migrate} (set (map :outliner-op (sync-apply/pending-txs test-repo)))))
+                        _ (#'sync-apply/apply-remote-txs! test-repo nil
+                                                        [{:tx-data [{:db/ident :logseq.kv/graph-remote?
+                                                                     :kv/value true}]}])]
+                  (let [entries (mapv (fn [{:keys [tx tx-id outliner-op]}]
+                                        {:tx (sqlite-util/write-transit-str tx)
+                                         :tx-id tx-id
+                                         :outliner-op outliner-op})
+                                      (sync-apply/pending-txs test-repo))
+                        response (with-redefs [ws/broadcast! (fn [& _] nil)]
+                                   (sync-handler/handle-tx-batch! server nil entries 0))]
+                    (is (= "tx/batch/ok" (:type response)) (pr-str (:error-detail response)))
+                    (is (= "2024-12-16" (:block/title (d/entity @server-conn journal-id))))
+                    (doseq [db [@conn @server-conn]]
+                      (let [journal (d/entity db journal-id)]
+                        (is (= updated-at (:block/created-at journal)))
+                        (is (= updated-at (:block/updated-at journal)))))))))
+            (p/catch (fn [error] (is false (str error))))
+            (p/finally (fn []
+                         (.close client-ops-conn)
+                         (.close server-sql)
+                         (done))))))))
+
 (deftest snapshot-roundtrip-first-page-and-block-after-upload-keeps-server-checksum-in-sync-test
   (testing "freshly uploaded graph storage roundtrip keeps the first page/block tx in sync"
-    (let [base-conn (db-test/create-conn)
-          local-storage (make-storage-sql)
-          server-storage (make-storage-sql)
-          local-conn (d/conn-from-datoms (d/datoms @base-conn :eavt)
-                                         (d/schema @base-conn)
-                                         {:storage (sync-storage/new-sqlite-storage (:sql local-storage))})
-          client-ops-conn (new-client-ops-db)
-          _ (#'sync-handler/import-snapshot-rows! (:sql server-storage) "kvs" (kvs-rows (:state local-storage)))
-          server-conn (sync-storage/open-conn (:sql server-storage))
-          page-uuid (random-uuid)
-          block-uuid (random-uuid)
-          server-self #js {:sql (:sql server-storage)
-                           :conn server-conn
-                           :schema-ready true}]
-      (with-datascript-conns local-conn client-ops-conn
-        (fn []
-          (worker-page/create! local-conn "Fresh Sync Page" :uuid page-uuid)
-          (outliner-core/insert-blocks! local-conn
-                                        [{:block/title "Fresh graph block"
-                                          :block/uuid block-uuid}]
-                                        (d/entity @local-conn [:block/uuid page-uuid])
-                                        {:sibling? false
-                                         :keep-uuid? true})
-          (let [sanitize-tx (fn [tx]
-                              (->> tx
-                                   (db-normalize/remove-retract-entity-ref @local-conn)
-                                   distinct
-                                   vec))
-                tx-entries (mapv (fn [{:keys [tx outliner-op]}]
-                                   {:tx (sqlite-util/write-transit-str (sanitize-tx tx))
-                                    :outliner-op outliner-op})
-                                 (#'sync-apply/pending-txs test-repo))
-                response (with-redefs [ws/broadcast! (fn [& _] nil)]
-                           (sync-handler/handle-tx-batch! server-self nil tx-entries 0))]
-            (is (= "tx/batch/ok" (:type response)))
-            (is (= (sync-checksum/recompute-checksum @local-conn)
-                   (sync-checksum/recompute-checksum @server-conn)))))))))
+    (let [local-sql (make-storage-sql)
+          server-sql (make-storage-sql)]
+      (try
+        (let [base-conn (db-test/create-conn)
+              local-conn (d/conn-from-datoms (d/datoms @base-conn :eavt)
+                                            (d/schema @base-conn)
+                                            {:storage (sync-storage/new-sqlite-storage local-sql)})
+              client-ops-conn (new-client-ops-db)
+              _ (#'sync-handler/import-snapshot-rows! server-sql "kvs" (kvs-rows local-sql))
+              server-conn (sync-storage/open-conn server-sql)
+              page-uuid (random-uuid)
+              block-uuid (random-uuid)
+              server-self #js {:sql server-sql :conn server-conn :schema-ready true}]
+          (with-datascript-conns local-conn client-ops-conn
+            (fn []
+              (worker-page/create! local-conn "Fresh Sync Page" :uuid page-uuid)
+              (outliner-core/insert-blocks! local-conn
+                                            [{:block/title "Fresh graph block"
+                                              :block/uuid block-uuid}]
+                                            (d/entity @local-conn [:block/uuid page-uuid])
+                                            {:sibling? false :keep-uuid? true})
+              (let [sanitize-tx (fn [tx]
+                                  (->> tx
+                                       (db-normalize/remove-retract-entity-ref @local-conn)
+                                       distinct
+                                       vec))
+                    tx-entries (mapv (fn [{:keys [tx outliner-op]}]
+                                       {:tx (sqlite-util/write-transit-str (sanitize-tx tx))
+                                        :outliner-op outliner-op})
+                                     (#'sync-apply/pending-txs test-repo))
+                    response (with-redefs [ws/broadcast! (fn [& _] nil)]
+                               (sync-handler/handle-tx-batch! server-self nil tx-entries 0))]
+                (is (= "tx/batch/ok" (:type response)))
+                (is (= (sync-checksum/recompute-checksum @local-conn)
+                       (sync-checksum/recompute-checksum @server-conn)))))))
+        (finally
+          (.close local-sql)
+          (.close server-sql))))))
 
 (deftest reaction-add-enqueues-pending-sync-tx-test
   (testing "adding a reaction should enqueue tx for db-sync"
@@ -2952,6 +3929,34 @@
             (is (false? (:fail-fast-called? result)))
             (is (= 1 (:broadcast-count result)))
             (is (= 0 (:pending-count result)))))))))
+
+(deftest process-asset-op-settles-external-attachment-without-local-file-test
+  (async done
+         (let [{:keys [conn client-ops-conn]} (setup-parent-child)
+               asset-uuid (random-uuid)]
+           (d/transact! conn [{:block/uuid asset-uuid
+                               :block/title "External attachment"
+                               :logseq.property.asset/type "pdf"
+                               :logseq.property.asset/checksum "external-sha-256"
+                               :logseq.property.asset/external-url "https://example.test/attachment.pdf"}])
+           (-> (with-datascript-conns
+                 conn
+                 client-ops-conn
+                 (fn []
+                   (p/with-redefs [sync-assets/upload-remote-asset!
+                                   (fn [& _]
+                                     (p/rejected (ex-info "read-asset failed"
+                                                          {:type :rtc.exception/read-asset-failed})))]
+                     (client-op/add-asset-ops test-repo [[:update-asset 10 {:block-uuid asset-uuid}]])
+                     (p/let [_ (sync-assets/process-asset-ops!
+                                 test-repo
+                                 {:graph-id "graph-id"}
+                                 {:current-client-f (constantly nil)
+                                  :fail-fast-f (fn [tag data]
+                                                 (throw (ex-info (name tag) data)))})]
+                       (is (zero? (client-op/get-unpushed-asset-ops-count test-repo)))))))
+               (p/catch (fn [error] (is false (str error))))
+               (p/finally done)))))
 
 (deftest process-asset-ops-retries-missing-file-without-blocking-later-ops-test
   (async done
@@ -4116,6 +5121,7 @@
                 {:pages-and-blocks
                  [{:page {:block/title "page1"}
                    :blocks [{:block/title "task"
+                             :build/tags [:logseq.class/Task]
                              :build/properties {:status "Todo"}}]}]})
           client-ops-conn (new-client-ops-db)]
       (with-datascript-conns conn client-ops-conn
@@ -4773,6 +5779,28 @@
               (is (some? block-after))
               (is (= block-uuid (:block/uuid block-after))))))))))
 
+(deftest rebase-insert-preserves-explicit-creator-test
+  (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)
+        [_ bot-uuid] (outliner-page/create! conn "review-bot" {})
+        reply-uuid (random-uuid)
+        creator-uuid #(some-> (d/entity @conn [:block/uuid reply-uuid])
+                              :logseq.property/created-by-ref :block/uuid)]
+    (with-datascript-conns conn client-ops-conn
+      (fn []
+        (outliner-input/apply-ops!
+         conn
+         [[:logseq.outliner/insert-blocks-input
+           [[{:block/uuid reply-uuid
+              :block/title "Bot reply"
+              :logseq.property/created-by-ref (d/entid @conn [:block/uuid bot-uuid])}]
+            (:block/uuid parent)
+            {:keep-uuid? true}]]]
+         local-tx-meta)
+        (is (= bot-uuid (creator-uuid)) "The initial write uses the bot page.")
+        (#'sync-apply/apply-remote-tx!
+         test-repo nil [[:db/add (:db/id parent) :block/title "Updated request"]])
+        (is (= bot-uuid (creator-uuid)) "A pending reply keeps its author after sync rebase.")))))
+
 (deftest rebase-local-insert-then-save-keeps-cardinality-one-values-test
   (testing "rebasing local insert followed by save should not leave duplicate cardinality-one attrs"
     (let [{:keys [conn client-ops-conn parent child1]} (setup-parent-child)
@@ -4825,7 +5853,7 @@
                 (str (:errors validation)))))))))
 
 (deftest rebase-insert-indent-save-sequence-keeps-structural-state-test
-  (testing "rebasing insert -> indent -> save keeps parent linkage and local page attrs stable"
+  (testing "rebasing insert -> indent -> save follows a parent moved to a different page"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
                  [{:page {:block/title "page 1"}
@@ -4866,7 +5894,7 @@
             (is (some? block-after))
             (is (= "121" (:block/title block-after)))
             (is (= parent-uuid (-> block-after :block/parent :block/uuid)))
-            (is (= (:block/uuid page-1) (-> block-after :block/page :block/uuid)))))))))
+            (is (= (:block/uuid page-2) (-> block-after :block/page :block/uuid)))))))))
 
 (deftest rebase-keeps-local-insert-and-save-when-sibling-target-deleted-test
   (testing "local insert followed by save should survive when remote deletes only the sibling insert target"
@@ -5091,7 +6119,7 @@
                 tx-ids (mapv :tx-id pending-before)
                 local-checksum (sync-checksum/recompute-checksum @conn)]
             (is (seq pending-before))
-            (client-op/update-local-checksum test-repo local-checksum)
+            (client-op/update-local-checksum test-repo local-checksum (:max-tx @conn))
             (reset! (:inflight client) tx-ids)
             (with-redefs [sync-log-state/rtc-log (fn [type payload]
                                                    (reset! *captured {:type type
@@ -5169,7 +6197,7 @@
           (reset! db-sync/*repo->latest-remote-tx {test-repo 5})
           (reset! db-sync/*repo->latest-remote-checksum {test-repo actual-checksum})
           (client-op/update-local-tx test-repo 5)
-          (client-op/update-local-checksum test-repo actual-checksum)
+          (client-op/update-local-checksum test-repo actual-checksum (:max-tx @conn))
           (try
             (with-redefs [sync-log-state/rtc-log (fn [type payload]
                                                    (reset! *captured {:type type
@@ -5199,7 +6227,7 @@
                                                    :checksum remote-checksum}))]
       (with-datascript-conns conn client-ops-conn
         (fn []
-          (client-op/update-local-checksum test-repo stale-checksum)
+          (client-op/update-local-checksum test-repo stale-checksum (:max-tx @conn))
           (is (= :ok
                  (try
                    (sync-handle-message/handle-message! test-repo client raw-message)
@@ -5209,11 +6237,11 @@
 
 (deftest local-checksum-stays-in-sync-after-undo-redo-sequence-test
   (testing "insert/delete/indent/outdent with undo-all/redo-all keeps cached checksum aligned"
-    (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)
+    (let [{:keys [conn client-ops-conn parent]} (mark-graph-remote! (setup-parent-child))
           inserted-uuid (random-uuid)]
       (with-datascript-conns conn client-ops-conn
         (fn []
-          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn))
+          (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
           (d/listen! conn ::checksum-sync
                      (fn [tx-report]
                        (when-not (:batch-tx? @conn)
@@ -5650,6 +6678,30 @@
             (is (every? some? orders))
             (is (= (count orders) (count (distinct orders))))))))))
 
+(deftest offline-journal-template-preserves-remote-edit-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Templates"}
+                :blocks [{:block/title "Daily"
+                          :build/children [{:block/title "Notes"
+                                            :build/children [{:block/title ""}]}]}]}])
+        template (db-test/find-block-by-content @conn "Daily")]
+    (d/transact! conn [[:db/add (:db/id template) :logseq.property/template-applied-to :logseq.class/Journal]])
+    (reset! ldb/*transact-pipeline-fn worker-pipeline/transact-pipeline)
+    (with-datascript-conns conn (new-client-ops-db)
+      (fn []
+        (let [{:keys [tx-data page-uuid]} (outliner-page/create @conn "Dec 16th, 2024" {:today-journal? true})]
+          (ldb/transact! conn tx-data {:outliner-op :save-block})
+          (let [page (d/entity @conn [:block/uuid page-uuid])
+                child (-> page :block/_parent first :block/_parent first)
+                child-ref [:block/uuid (:block/uuid child)]
+                creation (first (sync-apply/pending-txs test-repo))]
+            (is (= "" (:block/title child)))
+            (sync-apply/apply-remote-txs!
+             test-repo nil
+             [{:tx-data (:tx creation)}
+              {:tx-data [[:db/add child-ref :block/title "Desktop note"]]}])
+            (is (= "Desktop note" (:block/title (d/entity @conn child-ref))))))))))
+
 (deftest create-today-journal-does-not-rewrite-existing-journal-timestamps-test
   (testing "create today journal skips timestamp rewrite when the journal page already exists"
     (let [conn (db-test/create-conn)
@@ -6079,6 +7131,93 @@
           (let [pending (#'sync-apply/pending-txs test-repo)]
             (is (= local-title (:block/title (d/entity @conn [:block/uuid block-uuid]))))
             (is (= 1 (count pending)))))))))
+
+(deftest rebase-raw-pending-insert-follows-parent-to-new-page-test
+  (let [conn (db-test/create-conn-with-blocks
+              {:pages-and-blocks [{:page {:block/title "page 1"}
+                                   :blocks [{:block/title "parent"}]}
+                                  {:page {:block/title "page 2"}}]})
+        parent (db-test/find-block-by-content @conn "parent")
+        source [:block/uuid (:block/uuid (:block/page parent))]
+        destination [:block/uuid (:block/uuid (db-test/find-page-by-title @conn "page 2"))]
+        parent-ref [:block/uuid (:block/uuid parent)]
+        child-uuid (random-uuid)
+        child-ref [:block/uuid child-uuid]
+        server-conn (d/conn-from-db @conn)
+        local-insert [[:db/add "offline-child" :block/uuid child-uuid]
+                      [:db/add "offline-child" :block/title "offline child"]
+                      [:db/add "offline-child" :block/created-at 100]
+                      [:db/add "offline-child" :block/updated-at 100]
+                      [:db/add "offline-child" :block/parent parent-ref]
+                      [:db/add "offline-child" :block/page source]
+                      [:db/add "offline-child" :block/order "a0"]]
+        remote-move [[:db/add parent-ref :block/parent destination]
+                     [:db/add parent-ref :block/page destination]]]
+    (d/transact! conn local-insert)
+    (d/transact! server-conn remote-move)
+    (with-datascript-conns conn (new-client-ops-db)
+      (fn []
+        (seed-client-op-txs! test-repo
+                             [{:db-sync/tx-id (random-uuid)
+                               :db-sync/outliner-op :rebase
+                               :db-sync/normalized-tx-data local-insert
+                               :db-sync/reversed-tx-data [[:db/retractEntity child-ref]]}])
+        (#'sync-apply/apply-remote-txs! test-repo nil [{:tx-data remote-move}])
+        (let [pending (#'sync-apply/pending-txs test-repo)
+              child (d/entity @conn child-ref)]
+          (is (= 1 (count pending)))
+          (is (= (second parent-ref) (-> child :block/parent :block/uuid)))
+          (is (= (second destination) (-> child :block/page :block/uuid)))
+          (doseq [{:keys [tx]} pending]
+            (d/transact! server-conn (tx-sanitize/sanitize-tx @server-conn tx)))
+          (is (= (sync-checksum/recompute-checksum @server-conn)
+                 (sync-checksum/recompute-checksum @conn))))))))
+
+(deftest rebase-preserves-pending-order-repair-test
+  (doseq [remote-move? [false true]]
+    (testing (if remote-move? "the remote move resolves the duplicate" "the duplicate still needs repair")
+      (let [{:keys [conn client-ops-conn a-child-1 parent-b]} (setup-two-parents)
+            child2 (db-test/find-block-by-content @conn "a child 2")
+            child1-ref [:block/uuid (:block/uuid a-child-1)]
+            child2-ref [:block/uuid (:block/uuid child2)]
+            parent-ref [:block/uuid (:block/uuid parent-b)]
+            move-order "az"
+            collision (d/transact! conn [[:db/add child1-ref :block/order "a0"]
+                                         [:db/add child2-ref :block/order "a0"]])
+            server-conn (d/conn-from-db @conn)
+            repair (sync-order/fix-duplicate-orders! conn (:tx-data collision) {:outliner-op :fix})
+            orders (fn [db] (mapv #(:block/order (d/entity db %)) [child1-ref child2-ref]))
+            repaired-orders (orders @conn)
+            {:keys [normalized-tx-data reversed-datoms]} (sync-apply/normalize-rebased-pending-tx repair)
+            remote-edit (if remote-move?
+                          [[:db/add child1-ref :block/parent parent-ref]
+                           [:db/add child1-ref :block/order move-order]]
+                          [[:db/add child2-ref :block/title "remote child"]])
+            tx-id (random-uuid)]
+        (with-datascript-conns conn client-ops-conn
+          (fn []
+            (seed-client-op-txs!
+             test-repo
+             [{:db-sync/tx-id tx-id
+               :db-sync/outliner-op :fix
+               :db-sync/normalized-tx-data normalized-tx-data
+               :db-sync/reversed-tx-data reversed-datoms}])
+            (d/transact! server-conn remote-edit)
+            (#'sync-apply/apply-remote-txs! test-repo nil [{:tx-data remote-edit}])
+            (let [pending (#'sync-apply/pending-txs test-repo)]
+              (if remote-move?
+                (do
+                  (is (empty? pending))
+                  (is (= (:block/uuid parent-b)
+                         (:block/uuid (:block/parent (d/entity @conn child1-ref)))))
+                  (is (= [move-order "a0"] (orders @conn))))
+                (do
+                  (is (= [[tx-id :fix]] (mapv (juxt :tx-id :outliner-op) pending)))
+                  (is (= repaired-orders (orders @conn)))
+                  (doseq [{:keys [tx]} pending]
+                    (d/transact! server-conn tx))))
+              (is (= (sync-checksum/recompute-checksum @server-conn)
+                     (sync-checksum/recompute-checksum @conn))))))))))
 
 (deftest rebase-keeps-fix-pending-tx-with-empty-reversed-data-test
   (testing "schema fix txs with no reverse data should not be replayed as local rebases"
@@ -6615,6 +7754,91 @@
       (is (contains? sync-retracted-ids (:db/id property-value)))
       (is (contains? sync-retracted-ids (:db/id nested-child))))))
 
+(deftest rebase-delete-expansion-keeps-children-moved-out-in-same-tx-test
+  (testing "replaying a merge keeps the children it moves out of the retracted block"
+    (let [conn (db-test/create-conn-with-blocks
+                {:pages-and-blocks
+                 [{:page {:block/title "page 1"}
+                   :blocks [{:block/title "prev"}
+                            {:block/title "merged"
+                             :build/children [{:block/title "moved"
+                                               :build/children [{:block/title "grandchild"}]}
+                                              {:block/title "left behind"}]}]}]})
+          uuid-of #(:block/uuid (db-test/find-block-by-content @conn %))
+          [prev merged moved grandchild left-behind]
+          (map uuid-of ["prev" "merged" "moved" "grandchild" "left behind"])
+          tx-data [[:db/add [:block/uuid moved] :block/parent [:block/uuid prev]]
+                   [:db/retractEntity [:block/uuid merged]]]
+          expanded (#'sync-apply/expand-block-retracts-to-descendants @conn tx-data)
+          retracted (->> expanded
+                         (keep (fn [[op ref]]
+                                 (when (= :db/retractEntity op)
+                                   (second ref))))
+                         set)]
+      (is (= #{merged left-behind} retracted))
+      (ldb/transact! conn expanded {:outliner-op :rebase
+                                    :skip-validate-db? true})
+      (is (nil? (d/entity @conn [:block/uuid merged])))
+      (is (nil? (d/entity @conn [:block/uuid left-behind])))
+      (is (= prev (-> (d/entity @conn [:block/uuid moved]) :block/parent :block/uuid)))
+      (is (= moved (-> (d/entity @conn [:block/uuid grandchild]) :block/parent :block/uuid))))))
+
+(deftest merge-delete-keeps-moved-children-on-server-and-other-clients-test
+  (testing "merging a block into the previous one keeps the children it moves there everywhere"
+    (let [conn (db-test/create-conn-with-blocks
+                {:pages-and-blocks
+                 [{:page {:block/title "page 1"}
+                   :blocks [{:block/title "prev"}
+                            {:block/title "merged"
+                             :build/children [{:block/title "moved"
+                                               :build/children [{:block/title "grandchild"}]}
+                                              {:block/title "concurrent child"}]}]}]})
+          client-ops-conn (new-client-ops-db)
+          server-conn (d/conn-from-db @conn)
+          server-sql (make-storage-sql)
+          ;; The server's tx journal, which other clients pull.
+          _ (#'sync-storage/listen-db-updates! server-sql server-conn)
+          conn-b (d/conn-from-db @conn)
+          uuid-of #(:block/uuid (db-test/find-block-by-content @conn %))
+          [prev merged moved grandchild concurrent-child]
+          (map uuid-of ["prev" "merged" "moved" "grandchild" "concurrent child"])
+          concurrent-ref [:block/uuid concurrent-child]
+          tree (fn [db]
+                 {:merged (some? (d/entity db [:block/uuid merged]))
+                  :concurrent-child (some? (d/entity db concurrent-ref))
+                  :moved-parent (-> (d/entity db [:block/uuid moved]) :block/parent :block/uuid)
+                  :grandchild-parent (-> (d/entity db [:block/uuid grandchild]) :block/parent :block/uuid)})
+          expected {:merged false
+                    :concurrent-child false
+                    :moved-parent prev
+                    :grandchild-parent moved}]
+      ;; The concurrent child reached the server and client B before client A merged.
+      (d/transact! conn [[:db/retractEntity concurrent-ref]])
+      (is (some? (d/entity @conn-b concurrent-ref)))
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          ;; The ops and label the editor uses for Backspace at the start of `merged`.
+          (apply-ops! conn
+                      [[:move-blocks [[moved] prev {:sibling? false}]]
+                       [:delete-blocks [[merged] {}]]]
+                      (assoc local-tx-meta :outliner-op :delete-blocks))
+          (is (= expected (tree @conn)))
+          (is (= [:delete-blocks] (mapv :outliner-op (sync-apply/pending-txs test-repo))))
+          (upload-pending-and-assert-converged! conn server-conn)))
+      (is (= expected (tree @server-conn)))
+      (let [remote-txs (mapv (fn [{:keys [t tx outliner-op]}]
+                               {:t t
+                                :outliner-op outliner-op
+                                :tx-data (sqlite-util/read-transit-str tx)})
+                             (sync-storage/fetch-tx-since server-sql 0))]
+        (.close server-sql)
+        (is (some #{[:db/retractEntity concurrent-ref]} (mapcat :tx-data remote-txs)))
+        (with-datascript-conns conn-b nil
+          #(sync-apply/apply-remote-txs! test-repo nil remote-txs)))
+      (is (= expected (tree @conn-b)))
+      (is (= (sync-checksum/recompute-checksum @conn)
+             (sync-checksum/recompute-checksum @conn-b))))))
+
 (deftest apply-remote-txs-computes-remote-deletes-once-per-batch-test
   (testing "a large remote batch keeps delete filtering without repeatedly rescanning the pull"
     (let [{:keys [conn parent child2]} (setup-parent-child)
@@ -6840,7 +8064,7 @@
 (deftest apply-remote-txs-rechecks-local-txs-when-local-edit-races-without-local-batch-test
   (testing "remote apply without initial local changes must not batch a racing local tx into the remote checksum"
     (async done
-      (let [{:keys [conn client-ops-conn parent child1]} (setup-parent-child)
+      (let [{:keys [conn client-ops-conn parent child1]} (mark-graph-remote! (setup-parent-child))
             child1-uuid (:block/uuid child1)
             local-child-uuid (random-uuid)
             original-batch-transact! ldb/batch-transact!
@@ -6860,7 +8084,7 @@
         (-> (with-datascript-conns
               conn client-ops-conn
               (fn []
-                (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn))
+                (client-op/update-local-checksum test-repo (sync-checksum/recompute-checksum @conn) (:max-tx @conn))
                 (db-listener/listen-db-changes! test-repo conn :handler-keys [:checksum-test])
                 (js/Promise.resolve
                  (p/with-redefs [ldb/batch-transact!
@@ -7257,7 +8481,7 @@
                  installed-pools (atom [])
                  test-platform {:env {:runtime :node
                                       :owner-source :test}
-                                :storage {:install-opfs-pool (fn [sqlite* pool-name]
+                                :storage {:install-temp-pool (fn [sqlite* pool-name]
                                                                (swap! installed-pools conj {:sqlite sqlite*
                                                                                             :pool-name pool-name})
                                                                pool)
@@ -7316,7 +8540,6 @@
                              :title title
                              :aes-key aes-key
                              :http-base "https://example.com"
-                             :auth-headers nil
                              :fail-fast-f db-sync/fail-fast
                              :encrypt-text-value-f sync-crypt/<encrypt-text-value})
                          body @captured-body]
@@ -7351,7 +8574,6 @@
                                     :obj {:asset-uuid "title-1" :asset-type "txt"}
                                     :aes-key aes-key
                                     :http-base "https://example.com"
-                                    :auth-headers nil
                                     :fail-fast-f db-sync/fail-fast
                                     :decrypt-text-value-f sync-crypt/<decrypt-text-value})]
                      (is (= title result))))
@@ -7362,6 +8584,61 @@
                      (set! js/fetch fetch-prev)
                      (reset! worker-state/*db-sync-config config-prev)
                      (done))))))))
+
+(deftest hello-restores-denied-titles-after-the-pull-cursor-advances
+  (async done
+         (let [names (mapv #(str "block-" %) (range 12))
+               conn (db-test/create-conn-with-blocks
+                     {:pages-and-blocks [{:page {:block/title "titles"}
+                                          :blocks (mapv #(hash-map :block/title %) names)}]})
+               ids (mapv #(:db/id (db-test/find-block-by-content @conn %)) names)
+               tx (mapcat (fn [eid]
+                            [[:db/add eid :block/title ""]
+                             [:db/add eid sync-large-title/large-title-object-attr
+                              (sync-large-title/large-title-object (str eid) "txt")]])
+                          ids)
+               client {:repo test-repo :graph-id (str (random-uuid))
+                       :asset-queue (atom (p/resolved nil)) :inflight (atom [])
+                       :online-users (atom []) :ws-state (atom :open)}
+               token (atom "expired")
+               calls (atom [])
+               receive! #(sync-handle-message/handle-message! test-repo client (js/JSON.stringify (clj->js %)))
+               hello! (fn [] (receive! {:type "hello" :t 2}) @(:asset-queue client))
+               old-fetch js/fetch
+               latest @db-sync/*repo->latest-remote-tx]
+           (set! js/fetch (fn [_ _]
+                            (swap! calls conj @token)
+                            (p/resolved
+                             (if (= "expired" @token)
+                               #js {:ok false :status 403}
+                               #js {:ok true :status 200 :arrayBuffer (fn [] (.encode (js/TextEncoder.) "restored"))}))))
+           (-> (with-datascript-conns
+                 conn (new-client-ops-db)
+                 (fn []
+                   (p/with-redefs [worker-state/*db-sync-client (atom client)
+                                   worker-state/*db-sync-config (atom {:http-base "https://sync.example.test"})
+                                   worker-state/get-id-token (fn [] @token)
+                                   sync-apply/enqueue-flush-pending! (fn [& _] nil)]
+                     (p/let [_ (receive! {:type "pull/ok" :t 2
+                                         :txs [{:t 2 :tx (sqlite-util/write-transit-str (vec tx))}]})
+                             _ (is (= 2 (client-op/get-local-tx test-repo)))
+                             _ (is (<= 1 (count @calls) 10))
+                             sent (count @calls)
+                             _ (hello!)
+                             _ (is (= sent (count @calls)))
+                             _ (d/transact! conn [[:db/add (first ids) :block/title "edited locally"]])
+                             _ (reset! token "renewed")
+                             _ (hello!)
+                             _ (hello!)]
+                       (is (= 11 (count (filter #{"renewed"} @calls))))
+                       (is (= (cons "edited locally" (repeat 11 "restored"))
+                              (map #(:block/title (d/entity @conn %)) ids)))
+                       (is (= 2 (client-op/get-local-tx test-repo)))))))
+               (p/catch (fn [e] (is false (str e))))
+               (p/finally (fn []
+                            (set! js/fetch old-fetch)
+                            (reset! db-sync/*repo->latest-remote-tx latest)
+                            (done)))))))
 
 (deftest rehydrate-large-title-test
   (testing "rehydrate fills empty title from object storage"
@@ -7642,6 +8919,147 @@
      :local-empty-uuid local-empty-uuid
      :seed-conn seed-conn
      :client-ops-conn client-ops-conn}))
+
+(deftest compound-template-and-insert-upload-test
+  (doseq [keep-uuid? [false true]
+          template-first? [false true]
+          explicit-sibling? [false true]]
+    (let [{:keys [template-root-uuid empty-target-uuid seed-conn client-ops-conn]}
+          (setup-rebase-apply-template-repro-state)
+          conn (d/conn-from-db @seed-conn)
+          server-conn (d/conn-from-db @seed-conn)
+          seed (db-test/find-block-by-content @conn "seed")
+          template-op [:apply-template [template-root-uuid empty-target-uuid
+                                        (if explicit-sibling? {:sibling? true} {})]]
+          insert-op [:insert-blocks [[{:block/uuid (random-uuid) :block/title "Compound followup"}]
+                                    (:block/uuid seed) {:sibling? true :keep-uuid? keep-uuid?}]]]
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          (apply-ops! conn (if template-first? [template-op insert-op] [insert-op template-op]) local-tx-meta)
+          (let [followup-uuid (:block/uuid (db-test/find-block-by-content @conn "Compound followup"))
+                tx (:tx-data (ldb/transact! server-conn [[:db/add (:db/id seed) :block/title "Remote seed"]]))]
+            (sync-apply/apply-remote-tx! test-repo nil tx)
+            (is (= "Compound followup" (:block/title (d/entity @conn [:block/uuid followup-uuid]))))
+            (is (= 2 (count (d/q '[:find [?e ...] :where [?e :block/title "3"]] @conn))))
+            (upload-pending-and-assert-converged! conn server-conn)))))))
+
+(deftest rebase-template-after-target-permanently-deleted-test
+  (let [{:keys [template-root-uuid empty-target-uuid seed-conn client-ops-conn]}
+        (setup-rebase-apply-template-repro-state)
+        conn (d/conn-from-db @seed-conn)
+        server-conn (d/conn-from-db @seed-conn)
+        seed (db-test/find-block-by-content @conn "seed")]
+    (with-datascript-conns conn client-ops-conn
+      (fn []
+        (apply-template-to-empty-target! conn template-root-uuid empty-target-uuid)
+        (apply-ops! conn [[:delete-blocks [[empty-target-uuid] {}]]
+                         [:recycle-delete-permanently [empty-target-uuid]]] local-tx-meta)
+        (let [tx (:tx-data (ldb/transact! server-conn [[:db/add (:db/id seed) :block/title "Remote seed"]]))]
+          (sync-apply/apply-remote-tx! test-repo nil tx))
+        (is (nil? (d/entity @conn [:block/uuid empty-target-uuid])))
+        (is (= 1 (count (d/q '[:find [?e ...] :where [?e :block/title "2"]] @conn))))
+        (upload-pending-and-assert-converged! conn server-conn)))))
+
+(deftest template-uploads-after-rebase-and-undo-redo-test
+  (doseq [rebase? [false true]
+          undo-redo? [false true]]
+    (let [{:keys [template-root-uuid empty-target-uuid seed-conn client-ops-conn]}
+          (setup-rebase-apply-template-repro-state)
+          conn (d/conn-from-db @seed-conn)
+          server-conn (d/conn-from-db @seed-conn)
+          seed (db-test/find-block-by-content @conn "seed")]
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          (with-redefs [undo-redo/*apply-history-action! (atom sync-apply/apply-history-action!)]
+              (apply-template-to-empty-target! conn template-root-uuid empty-target-uuid)
+              (let [inserted (select-offline-inserted-three conn template-root-uuid)
+                    inserted-uuid (:block/uuid inserted)]
+                (is (uuid? inserted-uuid))
+                (when undo-redo?
+                  (undo-redo/undo test-repo)
+                  (undo-redo/redo test-repo))
+                (when rebase?
+                  (let [tx (:tx-data (ldb/transact! server-conn
+                                                  [[:db/add (:db/id seed) :block/title "Remote seed"]]))]
+                    (sync-apply/apply-remote-tx! test-repo nil tx)))
+                (is (= "3" (:block/title (d/entity @conn [:block/uuid inserted-uuid]))))
+                (upload-pending-and-assert-converged! conn server-conn))))))))
+
+(defn- setup-template-text-property-state
+  [explicit-value-block? with-reference? nonempty-target?]
+  (let [{:keys [seed-conn template-3-uuid empty-target-uuid] :as state}
+        (setup-rebase-apply-template-repro-state)
+        property-id :user.property/template-notes
+        page-uuid (:block/uuid (db-test/find-page-by-title @seed-conn "page 1"))
+        text (str "Template notes" (when with-reference? (str "\n" (page-ref/->page-ref page-uuid))))]
+    (outliner-property/upsert-property! seed-conn property-id
+                                        {:logseq.property/type :default :db/cardinality :db.cardinality/one}
+                                        {:property-name "template-notes"})
+    (if explicit-value-block?
+      (outliner-property/create-property-text-block! seed-conn [:block/uuid template-3-uuid]
+                                                     property-id text {})
+      (outliner-property/set-block-property! seed-conn [:block/uuid template-3-uuid] property-id text))
+    (when nonempty-target?
+      (ldb/transact! seed-conn [[:db/add [:block/uuid empty-target-uuid] :block/title "Existing target"]]))
+    (assoc state :property-text text :reference-uuid (when with-reference? page-uuid))))
+
+(defn- assert-template-text-property
+  [db inserted-uuid value-uuid source-uuid text reference-uuid]
+  (let [copied (d/entity db [:block/uuid inserted-uuid])
+        value (:user.property/template-notes copied)
+        original (:user.property/template-notes (d/entity db [:block/uuid source-uuid]))]
+    (is (= "3" (:block/title copied)))
+    (is (= (str "Edited " text) (:v (first (d/datoms db :eavt (:db/id value) :block/title)))))
+    (is (= text (:v (first (d/datoms db :eavt (:db/id original) :block/title)))))
+    (is (= value-uuid (:block/uuid value)))
+    (is (= inserted-uuid (:block/uuid (:block/parent value))))
+    (is (= source-uuid (:block/uuid (:block/parent original))))
+    (when reference-uuid
+      (is (contains? (set (map :block/uuid (:block/refs value))) reference-uuid)))))
+
+(deftest template-text-property-uploads-after-rebase-and-undo-redo-test
+  (doseq [explicit-value-block? [false true]
+          with-reference? [false true]
+          nonempty-target? [false true]
+          rebase? [false true]
+          undo-redo? [false true]
+          edit-before-rebase? [false true]]
+    (testing (pr-str {:explicit-value-block? explicit-value-block? :with-reference? with-reference?
+                     :nonempty-target? nonempty-target? :rebase? rebase?
+                     :undo-redo? undo-redo? :edit-before-rebase? edit-before-rebase?})
+      (let [{:keys [template-root-uuid template-3-uuid empty-target-uuid seed-conn client-ops-conn
+                    property-text reference-uuid]}
+            (setup-template-text-property-state explicit-value-block? with-reference? nonempty-target?)
+            conn (d/conn-from-db @seed-conn)
+            server-conn (d/conn-from-db @seed-conn)
+            seed (db-test/find-block-by-content @conn "seed")
+            source-value (:user.property/template-notes (d/entity @conn [:block/uuid template-3-uuid]))]
+        (with-datascript-conns conn client-ops-conn
+          (fn []
+            (with-redefs [undo-redo/*apply-history-action! (atom sync-apply/apply-history-action!)]
+              (apply-template-with-opts! conn template-root-uuid empty-target-uuid {:sibling? true})
+              (let [inserted (select-offline-inserted-three conn template-root-uuid)
+                    inserted-uuid (:block/uuid inserted)
+                    value-uuid (:block/uuid (:user.property/template-notes inserted))
+                    edit! #(apply-ops! conn [[:save-block [(cond-> {:block/uuid value-uuid
+                                                                   :block/title (str "Edited " property-text)}
+                                                            reference-uuid (assoc :block/refs [{:block/uuid reference-uuid}])) {}]]]
+                                      local-tx-meta)]
+                (is (uuid? value-uuid))
+                (is (not= (:block/uuid source-value) value-uuid))
+                (when undo-redo?
+                  (undo-redo/undo test-repo)
+                  (undo-redo/redo test-repo))
+                (when edit-before-rebase? (edit!))
+                (when rebase?
+                  (doseq [title ["Remote seed" "Remote seed again"]]
+                    (let [tx (:tx-data (ldb/transact! server-conn [[:db/add (:db/id seed) :block/title title]]))]
+                      (sync-apply/apply-remote-tx! test-repo nil tx))))
+                (when-not edit-before-rebase? (edit!))
+                (upload-pending-and-assert-converged! conn server-conn)
+                (doseq [db [@conn @server-conn]]
+                  (assert-template-text-property db inserted-uuid value-uuid template-3-uuid
+                                                 property-text reference-uuid))))))))))
 
 (deftest rebase-apply-template-preserves-followup-insert-target-uuid-test
   (testing "rebase should replay apply-template with stable UUIDs so follow-up insert-blocks is not dropped"

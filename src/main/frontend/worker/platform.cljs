@@ -38,11 +38,11 @@
   [platform]
   (:storage platform))
 
-(defn install-storage-pool
+(defn install-temp-storage-pool
   [platform sqlite pool-name]
-  (if-let [f (get-in platform [:storage :install-opfs-pool])]
+  (if-let [f (get-in platform [:storage :install-temp-pool])]
     (f sqlite pool-name)
-    (throw (ex-info "platform storage/install-opfs-pool missing"
+    (throw (ex-info "platform storage/install-temp-pool missing"
                     {:pool-name pool-name}))))
 
 (defn resolve-db-path

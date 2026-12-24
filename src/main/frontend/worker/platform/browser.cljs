@@ -76,6 +76,10 @@
   (.installOpfsSAHPoolVfs ^js sqlite #js {:name pool-name
                                           :initialCapacity 20}))
 
+(defn- install-temp-pool
+  [sqlite _pool-name]
+  (install-opfs-pool sqlite (str "logseq-sync-" (random-uuid))))
+
 (defn- export-file
   [pool path]
   (.exportFile ^js pool path))
@@ -202,6 +206,7 @@
          :runtime :browser
          :owner-source (owner-source)}
    :storage {:install-opfs-pool install-opfs-pool
+             :install-temp-pool install-temp-pool
              :list-graphs list-graphs
              :db-exists? db-exists?
              :resolve-db-path (fn [_repo _pool path] path)

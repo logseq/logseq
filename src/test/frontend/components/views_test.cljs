@@ -11,6 +11,7 @@
             [frontend.db.async :as db-async]
             [frontend.db.hooks :as db-hooks]
             [frontend.db.subs :as subs]
+            [frontend.handler.property :as property-handler]
             [frontend.modules.outliner.op :as outliner-op]
             [frontend.state :as state]
             [frontend.util :as util]
@@ -133,6 +134,32 @@
         (is (= view-parent
                (some #(get-in (vec %) [2 :view-parent]) @calls*))
             (pr-str @calls*))))))
+
+(deftest resolved-property-value-default-is-scoped-to-class-members-test
+  (let [resolve #'property-value/resolved-property-value-for-render
+        status-property {:db/ident :logseq.property/status
+                         :block.temp/class-declared? true
+                         :logseq.property/default-value {:db/ident :logseq.property/status.todo}}
+        unbound-property {:db/ident :user.property/mood
+                          :block.temp/class-declared? false
+                          :logseq.property/default-value "happy"}]
+    (is (nil? (resolve {:block/uuid (random-uuid)}
+                       status-property false))
+        "Non-member rows do not render a class-declared default")
+    (is (= {:db/ident :logseq.property/status.todo}
+           (resolve {:block/uuid (random-uuid)
+                     :block.temp/class-property-idents #{:logseq.property/status}}
+                    status-property false))
+        "Class member rows still render the class default")
+    (is (= "happy"
+           (resolve {:block/uuid (random-uuid)}
+                    unbound-property false))
+        "Defaults of properties declared by no class still apply everywhere")
+    (is (= :logseq.property/status.doing
+           (resolve {:block/uuid (random-uuid)
+                     :logseq.property/status :logseq.property/status.doing}
+                    status-property false))
+        "A stored value wins over any default")))
 
 (deftest gallery-property-value-receives-view-parent
   (let [view-parent {:db/ident :logseq.class/Task}]
@@ -442,6 +469,53 @@
                    :logseq.property.view/gallery-asset-property-ident :user.property/website)
             (test-gallery-columns [website-property title-property])))
         "A configured URL property is used as the cover source.")))
+
+(deftest gallery-cover-property-selection-awaits-property-id-test
+  "Cover property selection must await <property-ident->id before writing
+   (db-test#1609). Asset and URL covers both resolve to a property entity id."
+  (async done
+    (let [view-entity {:db/id 77}
+          ident->id {:user.property/cover 101
+                     :user.property/lien 202}
+          writes (atom [])
+          original-repo state/get-current-repo
+          original-invoke state/<invoke-db-worker
+          original-set-block-property! property-handler/set-block-property!]
+      (set! state/get-current-repo (fn [] "gallery-cover-test"))
+      (set! state/<invoke-db-worker
+            (fn [api repo attrs ident]
+              (is (= :thread-api/pull api))
+              (is (= "gallery-cover-test" repo))
+              (is (= [:db/id] attrs))
+              (p/then (p/delay 0)
+                      (fn [_] {:db/id (get ident->id ident)}))))
+      (set! property-handler/set-block-property!
+            (fn [block-id property-ident value]
+              (swap! writes conj {:block-id block-id
+                                  :property-ident property-ident
+                                  :value value})))
+      (is (true? (p/promise? (#'views/<property-ident->id :user.property/cover)))
+          "<property-ident->id returns a promise that must be awaited")
+      (-> (p/let [_ (#'views/set-gallery-asset-property! view-entity :user.property/cover)
+                  _ (#'views/set-gallery-asset-property! view-entity :user.property/lien)]
+            (is (= [{:block-id 77
+                     :property-ident :logseq.property.view/gallery-asset-property
+                     :value 101}
+                    {:block-id 77
+                     :property-ident :logseq.property.view/gallery-asset-property
+                     :value 202}]
+                   @writes)
+                "Asset and URL cover selections persist the resolved property entity id.")
+            (doseq [{:keys [value]} @writes]
+              (is (integer? value))
+              (is (false? (p/promise? value)))))
+          (p/catch (fn [error]
+                     (is false (str error))))
+          (p/finally (fn []
+                       (set! state/get-current-repo original-repo)
+                       (set! state/<invoke-db-worker original-invoke)
+                       (set! property-handler/set-block-property! original-set-block-property!)
+                       (done)))))))
 
 (deftest gallery-card-cover-url-extracts-remote-image-urls-test
   (let [image-url "https://picsum.photos/400/300.jpg"]
@@ -799,14 +873,6 @@
         (is (= window-rows (:rows paint)))
         (is (false? (:ready? (#'views/loaded-view-paint nil)))
             "A cold view stays on the short skeleton until that first window exists.")))))
-
-(deftest loaded-view-keeps-previous-paint-while-next-search-loads-test
-  (let [ready-view-data {:partition :flat
-                         :count 1
-                         :rows [(random-uuid)]}]
-    (is (= ready-view-data (#'views/view-paint-source ready-view-data nil)))
-    (is (= ready-view-data (#'views/view-paint-source nil ready-view-data))
-        "Typing into the view search changes the resource key before the worker returns; keep the old view mounted so the input stays open.")))
 
 (deftest first-window-fills-a-tall-viewport-from-screen-height-test
   (let [view-uuid (random-uuid)
@@ -1443,3 +1509,5 @@
                        (set! outliner-op/delete-page! original-delete-page!)
                        (set! state/pub-event! original-pub-event!)
                        (done)))))))
+
+

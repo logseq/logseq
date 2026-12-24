@@ -352,13 +352,28 @@
     (let [[_repo ops] args]
       (api-tools/build-upsert-nodes-edn db ops))
 
+    :thread-api/api-build-insert-block-tree
+    (let [[_repo tool-args] args]
+      (api-tools/build-insert-block-tree db tool-args))
+
+    :thread-api/api-build-move-blocks
+    (let [[_repo tool-args] args]
+      (api-tools/build-move-blocks db tool-args))
+
     :thread-api/export-edn
     {:export-edn-error "Export EDN is not available in plugin API unit tests"}
 
     (:thread-api/update-thread-atom
      :thread-api/undo-redo-set-pending-editor-info
      :thread-api/undo-redo-record-editor-info
-     :thread-api/undo-redo-record-ui-state)
+     :thread-api/undo-redo-record-ui-state
+     ;; Incidental calls from background flows (rtc start/stop, presence)
+     ;; that can fire while this stub is installed.
+     :thread-api/db-sync-start
+     :thread-api/db-sync-stop
+     :thread-api/db-sync-update-presence
+     :thread-api/get-rtc-graph-uuid
+     :thread-api/sync-app-state)
     nil
     ::unhandled))
 

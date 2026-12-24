@@ -1,4 +1,12 @@
-let is_option token = String.length token > 0 && token.[0] = '-'
+(* A dash followed by markdown whitespace (space, tab, newline, CR)
+   starts a list item in a quoted free-text value such as --blocks, not
+   an option. Every other dash prefix keeps the strict option meaning so
+   `--1`-style tokens are still rejected as unknown options rather than
+   swallowed as values. *)
+let is_option token =
+  let is_blank c = c = ' ' || c = '\t' || c = '\n' || c = '\r' in
+  let n = String.length token in
+  n > 0 && token.[0] = '-' && not (n > 1 && is_blank token.[1])
 
 let option_value key options =
   Vec.find_map
@@ -6,6 +14,16 @@ let option_value key options =
     options
 
 let option_present key options = Vec.mem_assoc key options
+
+let validate_graph_option options =
+  let count =
+    Vec.fold_left
+      (fun count (key, _) -> if key = "graph" then count + 1 else count)
+      0 options
+  in
+  if count > 1 then
+    Error (Error.invalid_options "Option --graph may only be specified once")
+  else Ok ()
 
 let normalize_key = function
   | "-g" -> Some "graph"
@@ -34,10 +52,10 @@ let split_equals_option token =
 
 let boolean_option = function
   | "version" | "help" | "verbose" | "profile" | "enable-sync" | "expand"
-  | "fix" | "include-built-in" | "include-journal" | "journal-only"
+  | "fix" | "force" | "include-built-in" | "include-journal" | "journal-only"
   | "include-hidden" | "with-properties" | "with-extends" | "with-classes"
   | "with-type" | "page-hierarchy" | "linked-references" | "ref-id-footer"
-  | "progress" | "upload-keys" | "pretty-print" ->
+  | "progress" | "upload-keys" | "pretty-print" | "dry-run" | "no-repeat" ->
       true
   | _ -> false
 
@@ -215,7 +233,8 @@ let allowed_options_for_path path =
     Vec.append common_list_options (option_names [| "tags"; "properties" |])
   else if path2 path "list" "asset" then common_list_options
   else if path2 path "remove" "block" then option_names [| "id"; "uuid" |]
-  else if path2 path "remove" "page" then option_names [| "id"; "page" |]
+  else if path2 path "remove" "page" then
+    option_names [| "id"; "page"; "force" |]
   else if path2_any path "remove" (option_names [| "tag"; "property" |]) then
     option_names [| "id"; "name" |]
   else if path2 path "upsert" "block" then
@@ -230,6 +249,7 @@ let allowed_options_for_path path =
         "content";
         "blocks";
         "blocks-file";
+        "dry-run";
         "update-tags";
         "update-properties";
         "remove-tags";
@@ -240,6 +260,7 @@ let allowed_options_for_path path =
       [|
         "id";
         "page";
+        "rename";
         "restore";
         "update-tags";
         "update-properties";
@@ -320,6 +341,13 @@ let allowed_options_for_path path =
   else if path3 path "sync" "config" "set" then Vec.empty
   else if path2 path "debug" "pull" then
     option_names [| "id"; "uuid"; "ident" |]
+  else if path2 path "bot" "listen" then option_names [| "bot"; "workspace"; "agent" |]
+  else if path3 path "bot" "scheduled" "list" then option_names [| "bot" |]
+  else if path3 path "bot" "scheduled" "create" then
+    option_names [| "bot"; "content"; "scheduled"; "repeat" |]
+  else if path3 path "bot" "scheduled" "update" then
+    option_names [| "bot"; "uuid"; "content"; "scheduled"; "repeat"; "no-repeat" |]
+  else if path3 path "bot" "scheduled" "cancel" then option_names [| "bot"; "uuid" |]
   else if path1 path "doctor" then option_names [| "dev-script" |]
   else if path1 path "login" then option_names [| "username"; "password" |]
   else if
@@ -530,10 +558,11 @@ let validate_option_values path options =
       else Ok ())
 
 let validate_options path options =
-  Error.bind (validate_known_options path options) (fun () ->
-      Error.bind (validate_boolean_option_values options) (fun () ->
-          Error.bind (validate_global_values options) (fun () ->
-              validate_option_values path options)))
+  Error.bind (validate_graph_option options) (fun () ->
+      Error.bind (validate_known_options path options) (fun () ->
+          Error.bind (validate_boolean_option_values options) (fun () ->
+              Error.bind (validate_global_values options) (fun () ->
+                  validate_option_values path options))))
 
 let sync_config_key_or_error = function
   | None -> Ok None
@@ -560,6 +589,9 @@ let parsed_remove_command options = function
               {
                 id = int64_option "id" options;
                 page = option_value "page" options;
+                force =
+                  Option.value (bool_option_value "force" options)
+                    ~default:false;
               }))
   | "tag" ->
       Some
@@ -601,8 +633,12 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
                     (option_value "pos" options)
                     Block.position_of_string;
                 content = content_option_or_args options args;
-                blocks_edn = option_value "blocks" options;
+                blocks_markdown = option_value "blocks" options;
                 blocks_file = option_value "blocks-file" options;
+                dry_run =
+                  Option.value
+                    (bool_option_value "dry-run" options)
+                    ~default:false;
                 update_tags_edn = option_value "update-tags" options;
                 update_properties_edn = option_value "update-properties" options;
                 remove_tags_edn = option_value "remove-tags" options;
@@ -616,6 +652,7 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
                 id = int64_option "id" options;
                 page = option_value "page" options;
                 restore = option_present "restore" options;
+                rename = option_value "rename" options;
                 update_tags_edn = option_value "update-tags" options;
                 update_properties_edn = option_value "update-properties" options;
                 remove_tags_edn = option_value "remove-tags" options;
@@ -765,6 +802,7 @@ let parsed_list_command options = function
 let path_alias_overrides = function
   | [| "graph"; "validate" |] -> [ ("-f", "--fix") ]
   | [| "graph"; "export" |] -> [ ("-f", "--file") ]
+  | [| "remove"; "page" |] -> [ ("-f", "--force") ]
   | [| "list"; "page" | "tag" | "property" |] -> [ ("-e", "--expand") ]
   | _ -> []
 
@@ -1100,8 +1138,35 @@ let parse ?stdin argv =
                           | Ok ident -> Some ident
                           | Error _ -> None);
                     })))
-    | [| "agent"; "bridge" |] ->
-        make [| "agent"; "bridge" |] (Agent Agent.Parsed_bridge)
+    | [| "bot"; "scheduled"; ("list" | "create" | "update" | "cancel" as verb) |] ->
+        let field key =
+          if option_present key options then
+            Some (Option.value ~default:"" (option_value key options))
+          else None
+        in
+        let command = match verb with
+          | "list" -> Bot.List_tasks
+          | "cancel" -> Bot.Cancel_task (field "uuid")
+          | "create" -> Bot.Create_task
+          | _ -> Bot.Update_task (field "uuid")
+        in
+        make [| "bot"; "scheduled"; verb |]
+          (Bot (Bot.Parsed_scheduled {
+            command; name = field "bot"; content = field "content"; scheduled = field "scheduled";
+            repeat = field "repeat"; no_repeat = bool_option_value "no-repeat" options = Some true }))
+    | [| "bot"; "listen" |] ->
+        let name = option_value "bot" options in
+        let workspace =
+          if option_present "workspace" options then
+            Some (Option.value ~default:"" (option_value "workspace" options))
+          else None
+        in
+        let agent =
+          if option_present "agent" options then
+            Some (Option.value ~default:"" (option_value "agent" options))
+          else None
+        in
+        make [| "bot"; "listen" |] (Bot (Bot.Parsed_listen { name; workspace; agent }))
     | [| "doctor" |] ->
         make [| "doctor" |]
           (Doctor

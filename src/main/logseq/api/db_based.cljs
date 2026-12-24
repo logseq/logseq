@@ -4,7 +4,6 @@
             [cljs-bean.core :as bean]
             [cljs.reader]
             [clojure.string :as string]
-            [clojure.walk :as walk]
             [frontend.db.async :as db-async]
             [frontend.handler.common.page :as page-common-handler]
             [frontend.handler.db-based.page :as db-page-handler]
@@ -45,14 +44,26 @@
   (p/let [favorites (page-handler/<get-favorites)]
     (sdk-utils/result->js favorites)))
 
+(defn- batch-block-uuid
+  "JSON callers can only send a block uuid as a string."
+  [id]
+  (cond
+    (nil? id) (random-uuid)
+    (uuid? id) id
+    (and (string? id) (common-util/uuid-string? id)) (uuid id)
+    :else (throw (ex-info (str "Invalid block uuid: " (pr-str id)) {:uuid id}))))
+
+(defn- assign-batch-block-uuids
+  [blocks]
+  (mapv (fn [block]
+          (cond-> (update block :uuid batch-block-uuid)
+            (seq (:children block))
+            (update :children assign-batch-block-uuids)))
+        blocks))
+
 (defn insert-batch-blocks
   [this target blocks opts]
-  (let [blocks' (walk/prewalk
-                 (fn [f]
-                   (if (and (map? f) (:content f) (nil? (:uuid f)))
-                     (assoc f :uuid (random-uuid))
-                     f))
-                 blocks)
+  (let [blocks' (assign-batch-block-uuids blocks)
         {:keys [sibling before schema]} opts
         flat-blocks (outliner-core/tree-vec-flatten blocks' :children)
         block-uuids (mapv :uuid flat-blocks)
@@ -190,11 +201,12 @@
                           :property-ident (:db/ident property)})))))))
 
 (defn upsert-block-property
-  [this block key' value {:keys [schema reset-property-values]}]
+  [this block key' value {:keys [schema reset-property-values entity-id?]}]
   (let [opts {:plugin this
               :schema (when schema
                         {key schema})
-              :reset-property-values reset-property-values}]
+              :reset-property-values reset-property-values
+              :entity-id? entity-id?}]
     (api-block/db-based-save-block-properties! block {key' value} opts)))
 
 (defn get-all-tags
@@ -411,10 +423,21 @@
     (db-property-handler/remove-block-property! (:block/uuid block)
                                                 :logseq.property/icon)))
 
+(defn- block-identity->uuid
+  [block-identity]
+  (let [block-uuid (if (map? block-identity)
+                     (:uuid block-identity)
+                     block-identity)]
+    (sdk-utils/uuid-or-throw-error block-uuid)))
+
 (defn add-property-value-choices [property-id ^js choices]
   (when-let [values (and property-id (bean/->clj choices))]
-    (db-property-handler/add-existing-values-to-closed-values!
-     property-id values)))
+    (p/let [property (<get-block (block-identity->uuid (bean/->clj property-id)))]
+      (when-not (entity/property? property)
+        (throw (ex-info "Not a valid property" {:property property-id})))
+      (db-property-handler/add-existing-values-to-closed-values!
+       (:db/ident property)
+       (mapv block-identity->uuid values)))))
 
 (defn set-property-node-tags [property-id ^js tag-ids]
   (let [tag-ids (and property-id (seq (bean/->clj tag-ids)))]

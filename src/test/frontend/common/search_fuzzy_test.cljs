@@ -44,6 +44,16 @@
                                              :limit 5})]
       (is (= "粗体" (:locale (first results)))))))
 
+(deftest fuzzy-search-multi-prefers-a-name-match-over-a-group-name-match
+  (testing "/time: the command named Current time comes before the other commands of the Time & date group"
+    (let [group "Time & date"
+          data [["Tomorrow" group] ["Yesterday" group] ["Today" group]
+                ["Current time" group] ["Date picker" group]]]
+      (is (= "Current time"
+             (first (first (fuzzy/fuzzy-search-multi data "time"
+                                                     {:extract-fns [first second]
+                                                      :limit 50}))))))))
+
 (deftest fuzzy-search-multi-returns-empty-when-no-match
   (testing "returns empty seq when query matches nothing"
     (let [data [{:locale "粗体" :en "Bold"}]]

@@ -2,8 +2,10 @@
   (:require ["react" :as react]
             ["react-dom/server" :as react-dom-server]
             [cljs.test :refer [async deftest is]]
+            [clojure.string :as string]
             [datascript.core :as d]
             [frontend.components.property.value :as property-value]
+            [frontend.components.select :as select]
             [frontend.db.async :as db-async]
             [frontend.db.hooks :as db-hooks]
             [frontend.handler.block :as block-handler]
@@ -28,6 +30,14 @@
         (if (some? previous-react)
           (gobj/set js/globalThis "React" previous-react)
           (js-delete js/globalThis "React"))))))
+
+(deftest expanding-node-suggestions-preserves-keyboard-selection
+  (let [initial (mapv #(hash-map :value %) (range 80 100))
+        expanded (mapv #(hash-map :value %) (range 100))
+        rows (#'select/append-results initial expanded 100)]
+    (is (= initial (take 20 rows)))
+    (is (= (nth initial 8) (nth rows 8)))
+    (is (= (range 80) (map :value (drop 20 rows))))))
 
 (deftest alias-node-selection-preserves-entity-id-semantics-test
   (async done
@@ -112,6 +122,141 @@
   (is (false? (#'property-value/empty-placeholder-value?
                {:db/id 10
                 :db/ident :logseq.property/priority.low}))))
+
+(deftest property-value-collection-excludes-entity-maps-test
+  (is (true? (#'property-value/property-value-collection? #{{:db/id 1}})))
+  (is (true? (#'property-value/property-value-collection? [{:db/id 1}])))
+  (is (false? (#'property-value/property-value-collection?
+               {:db/id 9
+                :db/ident :logseq.property/empty-placeholder}))
+      "A single entity map is not a many-valued collection.")
+  (is (false? (#'property-value/property-value-collection? "https://example.com"))))
+
+(deftest property-value-empty-for-render-test
+  (is (true? (#'property-value/property-value-empty-for-render? nil)))
+  (is (true? (#'property-value/property-value-empty-for-render?
+              :logseq.property/empty-placeholder)))
+  (is (true? (#'property-value/property-value-empty-for-render?
+              {:db/id 9
+               :db/ident :logseq.property/empty-placeholder})))
+  (is (true? (#'property-value/property-value-empty-for-render?
+              #{{:db/ident :logseq.property/empty-placeholder}})))
+  (is (false? (#'property-value/property-value-empty-for-render?
+               {:db/id 10
+                :block/uuid (random-uuid)
+                :block/title "https://logseq.com"}))))
+
+(deftest property-value-blocks-skips-empty-and-nil-blockid-rows-test
+  (let [value-uuid (random-uuid)
+        value-block {:db/id 11
+                     :block/uuid value-uuid
+                     :block/title "https://logseq.com"}]
+    (is (= []
+           (#'property-value/property-value-blocks nil)))
+    (is (= []
+           (#'property-value/property-value-blocks
+            :logseq.property/empty-placeholder)))
+    (is (= []
+           (#'property-value/property-value-blocks
+            {:db/id 9
+             :db/ident :logseq.property/empty-placeholder}))
+        "A cardinality-many empty-placeholder entity must not become a nested ls-block.")
+    (is (= []
+           (#'property-value/property-value-blocks
+            #{nil
+              {:db/id 9
+               :db/ident :logseq.property/empty-placeholder}
+              {:db/id 12}}))
+        "Backspace can leave nil or uuid-less snapshots in the many-valued set.")
+    (is (= [value-block]
+           (#'property-value/property-value-blocks
+            #{value-block
+              nil
+              {:db/ident :logseq.property/empty-placeholder}})))
+    (is (= [value-uuid]
+           (#'property-value/property-value-blocks #{value-uuid}))
+        "Unresolved UUIDs stay mountable; blocks-container accepts raw UUIDs.")))
+
+(deftest resolved-many-value-does-not-treat-entity-map-as-collection-test
+  (let [property {:db/ident :user.property/websites
+                  :logseq.property/type :url
+                  :db/cardinality :db.cardinality/many}
+        placeholder {:db/id 9
+                     :db/ident :logseq.property/empty-placeholder
+                     :block/uuid (random-uuid)}
+        block {:db/id 1
+               :block/uuid #uuid "11111111-1111-1111-1111-111111111111"
+               :user.property/websites placeholder}]
+    (is (= #{placeholder}
+           (#'property-value/resolved-property-value-for-render block property true))
+        "A leftover empty-placeholder entity on a many property must stay wrapped as a set.")))
+
+(deftest empty-multi-value-url-slot-renders-without-invalid-block-row-test
+  (let [property {:db/ident :user.property/websites
+                  :logseq.property/type :url
+                  :db/cardinality :db.cardinality/many}
+        block {:db/id 1
+               :block/uuid #uuid "11111111-1111-1111-1111-111111111111"}
+        invalid-row {:db/id 12}
+        blocks-container-calls (atom [])]
+    (with-redefs [state/use-container-id (constantly 1)
+                  state/get-component (fn [k]
+                                        (when (= k :block/blocks-container)
+                                          (fn [_config blocks]
+                                            (swap! blocks-container-calls conj blocks)
+                                            (throw (ex-info "Invalid block row" {:block (first blocks)})))))]
+      (let [html (render-static
+                  (property-value/property-normal-block-value
+                   block
+                   property
+                   #{nil
+                     {:db/ident :logseq.property/empty-placeholder}
+                     invalid-row}
+                   {}))]
+        (is (empty? @blocks-container-calls)
+            "Empty many-valued leftovers must not reach blocks-container.")
+        (is (string/includes? html "ls-empty-text-property")
+            "Backspace leftovers render as the empty slot, not catch-error.")))))
+
+(deftest single-value-select-with-no-type-shows-the-select-test
+  ;; db-test #1363: a property with closed values comes to this popup whatever
+  ;; its type, and a nil type threw "No matching clause" while rendering
+  (let [property {:db/id 5
+                  :db/ident :user.property/size
+                  :property/closed-values [{:db/id 6 :block/title "S"}]}
+        block {:db/id 1
+               :block/uuid #uuid "11111111-1111-1111-1111-111111111111"}]
+    (with-redefs [property-value/select (fn [& _] [:div.stub-select "select"])
+                  property-value/property-value-select-node (fn [& _] [:div.stub-node "node"])]
+      (let [html (render-static
+                  (property-value/single-value-select block property nil {} {:editing? true}))]
+        (is (string/includes? html "stub-select")
+            "the closed values are offered in the plain select")))))
+
+(deftest filled-multi-value-url-slot-still-mounts-blocks-test
+  (let [value-uuid (random-uuid)
+        value-block {:db/id 11
+                     :block/uuid value-uuid
+                     :block/title "https://logseq.com"}
+        property {:db/ident :user.property/websites
+                  :logseq.property/type :url
+                  :db/cardinality :db.cardinality/many}
+        block {:db/id 1
+               :block/uuid #uuid "11111111-1111-1111-1111-111111111111"}
+        blocks-container-calls (atom [])]
+    (with-redefs [state/use-container-id (constantly 1)
+                  state/get-component (fn [k]
+                                        (when (= k :block/blocks-container)
+                                          (fn [_config blocks]
+                                            (swap! blocks-container-calls conj blocks)
+                                            [:div.mounted-value (str (count blocks))])))]
+      (let [html (render-static
+                  (property-value/property-normal-block-value
+                   block property #{value-block} {}))]
+        (is (= [value-uuid]
+               (mapv :block/uuid (first @blocks-container-calls)))
+            "Filled many-valued url blocks still mount in blocks-container.")
+        (is (string/includes? html "mounted-value"))))))
 
 (deftest canonical-property-without-closed-values-still-selects-priority-test
   (let [property {:db/ident :logseq.property/priority
@@ -360,17 +505,38 @@
                    :db/ident :logseq.class/Tag}]
     (is (= []
            (#'property-value/scoped-class-nodes
-            property [page-class tag-class] nil {})))))
+            property [page-class tag-class] nil {} [])))))
 
-(deftest property-value-selected-detects-current-ref-value-test
-  (is (true? (#'property-value/property-value-selected?
-              [{:db/id 4
-                :db/ident :logseq.class/Page}]
-              4)))
-  (is (false? (#'property-value/property-value-selected?
-               [{:db/id 5
-                 :db/ident :logseq.class/Tag}]
-               4))))
+(deftest selected-option-ids-preserve-refs-and-match-local-text-copies
+  (is (= [4] (#'property-value/selected-option-ids [{:db/id 4 :db/ident :logseq.class/Page}] nil)))
+  (is (= [10] (#'property-value/selected-option-ids [{:db/id 5 :block/title "red"}] {"red" 10})))
+  (is (empty? (#'property-value/selected-option-ids [{:db/id 5 :block/title "blue"}] {"red" 10}))))
+
+(deftest batch-toggle-removes-local-text-by-picker-id
+  (async done
+         (let [a (random-uuid)
+               b (random-uuid)
+               block {:block/uuid a :user.property/color [{:db/id 5 :block/title "red"}
+                                                          {:db/id 6 :block/title "blue"}]}
+               property {:db/ident :user.property/color
+                         :db/valueType :db.type/ref
+                         :db/cardinality :db.cardinality/many}
+               calls* (atom [])]
+           (-> (p/with-redefs [state/get-current-repo (constantly "test")
+                               property-value/get-operating-blocks (constantly [block {:block/uuid b}])
+                               db-async/<get-block (fn [& _] (p/resolved block))
+                               db-property-handler/batch-set-property!
+                               (fn [& _] (is false "Already selected") (p/resolved nil))
+                               db-property-handler/batch-delete-property-value!
+                               (fn [ids k v] (swap! calls* conj [(vec ids) k v]) (p/resolved nil))]
+                 (#'property-value/add-or-remove-property-value
+                  block property 10 true {:ids-by-label {"red" 10}}))
+               (p/then (fn [_]
+                         (is (= [[[a b] :user.property/color 10]] @calls*))
+                         (done)))
+               (p/catch (fn [error]
+                          (is false (str error))
+                          (done)))))))
 
 (deftest property-multiple-values-treats-tags-as-many-test
   (is (true? (#'property-value/property-multiple-values?
@@ -495,7 +661,72 @@
             property
             [topic-class]
             [matching-parent matching-child matching-wrapped matching-entity-tags unrelated]
-            {10 [11]})))))
+            {10 [11]} [])))))
+
+(deftest scoped-node-selector-renders-hydrated-selected-choices-test
+  (let [selected {:db/id 200
+                  :block/uuid #uuid "22222222-2222-2222-2222-222222222222"
+                  :block/title "Read [[11111111-1111-1111-1111-111111111111]]"}
+        property {:db/ident :user.property/subjects
+                  :logseq.property/type :node
+                  :logseq.property/classes [{:db/id 10 :db/ident :user.class/Subject}]}
+        selected-choice {:value selected :label "Read [[Named page]]"}
+        unrelated-choice {:value {:db/id 201 :block/title "Already removed"}
+                          :label "Already removed"}
+        captured* (atom nil)]
+    (with-redefs [hooks/use-state (fn [initial] [initial identity])
+                  hooks/use-memo (fn [f _deps] (f))
+                  hooks/use-effect! (fn [& _])
+                  property-value/select-aux (fn [_block _property opts]
+                                              (reset! captured* opts)
+                                              nil)]
+      (doseq [values [[selected] selected]
+              result [[] [(assoc-in selected-choice [:value :block/tags] [10])]]]
+        (render-static
+         (property-value/select-node
+          property
+          {:block {:db/id 1 :user.property/subjects values}
+           :multiple-choices? true
+           :class-data {:selected-nodes [selected-choice unrelated-choice]}}
+          result))
+        (is (= ["Read [[Named page]]"] (map :label-value (:items @captured*))))
+        (is (= [200] (map :value (:items @captured*))))
+        (is (= [200] (:selected-choices @captured*))))
+      (render-static
+       (property-value/select-node
+        property
+        {:block {:db/id 1 :user.property/subjects []}
+         :multiple-choices? true
+         :class-data {:selected-nodes [selected-choice]}}
+        []))
+      (is (empty? (:items @captured*))
+          "A hydrated out-of-scope choice disappears once it is no longer selected."))))
+
+(deftest scoped-node-selector-keeps-newly-selected-choices-test
+  (let [selected {:db/id 200
+                  :block/uuid #uuid "22222222-2222-2222-2222-222222222222"
+                  :block/title "New subject"}
+        property {:db/ident :user.property/subjects
+                  :logseq.property/type :node
+                  :logseq.property/classes [{:db/id 10 :db/ident :user.class/Subject}]}
+        captured* (atom nil)]
+    (with-redefs [hooks/use-state (fn [initial] [initial identity])
+                  hooks/use-memo (fn [f _deps] (f))
+                  hooks/use-effect! (fn [& _])
+                  property-value/select-aux (fn [_block _property opts]
+                                              (reset! captured* opts)
+                                              nil)]
+      (doseq [choice [selected (assoc {:value (select-keys selected [:db/id :block/uuid])}
+                                     :label "New subject")]]
+        (render-static
+         (property-value/select-node
+          property
+          {:block {:db/id 1 :user.property/subjects [selected]}
+           :multiple-choices? true
+           :class-data {:selected-nodes []}}
+          [choice {:db/id 201 :block/title "Unselected out of scope"}]))
+        (is (= [200] (map :value (:items @captured*))))
+        (is (= ["New subject"] (map :label-value (:items @captured*))))))))
 
 (deftest scoped-class-nodes-keeps-hydrated-broad-scope-initial-choices-test
   (let [property {:logseq.property/type :node}
@@ -510,7 +741,7 @@
                           :label "Unrelated block"}]
     (is (= [matching-choice]
            (#'property-value/scoped-class-nodes
-            property [page-class] [matching-choice unrelated-choice] {})))))
+            property [page-class] [matching-choice unrelated-choice] {} [])))))
 
 (deftest load-initial-node-choices-loads-existing-values-for-broad-page-scope-test
   (async done

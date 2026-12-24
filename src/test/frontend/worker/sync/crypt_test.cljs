@@ -10,6 +10,7 @@
             [frontend.worker.sync.util :as sync-util]
             [frontend.worker.ui-request :as ui-request]
             [logseq.db :as ldb]
+            [logseq.db-sync.worker.handler.e2ee :as e2ee-handler]
             [promesa.core :as p]))
 
 (def ^:private decrypt-snapshot-datoms-batch-orig sync-crypt/<decrypt-snapshot-datoms-batch)
@@ -18,6 +19,42 @@
   [aes-key value]
   (p/let [encrypted (crypt/<encrypt-text aes-key (ldb/write-transit-str value))]
     (ldb/write-transit-str encrypted)))
+
+(deftest password-change-succeeds-when-local-cache-write-fails-test
+  (async done
+    (let [cloud-key-pair (atom {:public-key "public-key"
+                               :encrypted-private-key "old-encrypted-key"})
+          writes (atom [])
+          <reject-write (fn [k _]
+                          (swap! writes conj k)
+                          (p/rejected (js/Error. "Local KV write failed")))
+          stale (ldb/write-transit-str (assoc @cloud-key-pair :encrypted-private-key "stale"))
+          node-platform {:env {:runtime :node :owner-source :cli}
+                         :storage {:read-text! (constantly (p/resolved "{\"refresh-token\":\"test-token\"}"))}
+                         :kv {:get (constantly (p/resolved stale)) :set! <reject-write}
+                         :crypto {:save-secret-text! <reject-write}}]
+      (-> (p/with-redefs [sync-crypt/e2ee-base (constantly "https://sync.example.test")
+                          sync-crypt/<resolve-user-uuid (constantly (p/resolved "user-1"))
+                          sync-crypt/<re-encrypt-private-key (fn [encrypted-key _ _]
+                                                               (is (= "old-encrypted-key" encrypted-key))
+                                                               (p/resolved "new-encrypted-key"))
+                          crypt/<encrypt-text-by-text-password (constantly {:cipher "password-cache"})
+                          sync-util/fetch-json (fn [_ {:keys [method body]} _]
+                                                 (when (= "POST" method)
+                                                   (reset! cloud-key-pair
+                                                           (js->clj (js/JSON.parse body) :keywordize-keys true)))
+                                                 (p/resolved @cloud-key-pair))
+                          platform/current (constantly node-platform)]
+            (sync-crypt/<change-e2ee-password! nil "user-1" "old-password" "new-password"))
+          (p/then (fn [result]
+                    (is (nil? result))
+                    (is (= ["rtc-user-rsa-key-pair###https://sync.example.test###user-1"
+                            "logseq-encrypted-password"] @writes))
+                    (is (= "new-encrypted-key" (:encrypted-private-key @cloud-key-pair)))))
+          (p/catch (fn [error]
+                     (is (= "new-encrypted-key" (:encrypted-private-key @cloud-key-pair)))
+                     (is false (str "Password rotation failed after upload: " error))))
+          (p/finally done)))))
 
 (deftest cli-node-auth-token-reads-state-test
   (let [config-prev @worker-state/*db-sync-config
@@ -236,45 +273,83 @@
                           (is false (str e))))
                (p/finally done)))))
 
-(deftest save-e2ee-password-uses-secret-storage-in-electron-runtime-test
+(deftest electron-e2ee-password-cache-does-not-affect-cli-cache-test
   (async done
-         (let [platform-map {:env {:runtime :node
-                                   :owner-source :electron}}
-               secret-calls (atom [])
-               file-calls (atom [])
-               auth-read-calls (atom [])
-               encrypt-calls (atom [])]
-           (-> (p/with-redefs [crypt/<encrypt-text-by-text-password (fn [refresh-token password]
-                                                                      (swap! encrypt-calls conj [refresh-token password])
-                                                                      {:cipher "payload"})
-                               platform/current (fn [] platform-map)
-                               platform/read-text! (fn [platform' path]
-                                                     (swap! auth-read-calls conj {:platform platform'
-                                                                                  :path path})
-                                                     (p/resolved "{\"refresh-token\":\"refresh-from-auth-file\"}"))
-                               platform/save-secret-text! (fn [platform' key text]
-                                                            (swap! secret-calls conj {:platform platform'
-                                                                                      :key key
-                                                                                      :text text})
-                                                            (p/resolved nil))
-                               platform/write-text! (fn [platform' path text]
-                                                      (swap! file-calls conj {:platform platform'
-                                                                              :path path
-                                                                              :text text})
-                                                      (p/resolved nil))]
-                 (#'sync-crypt/<save-e2ee-password "password"))
-               (p/then (fn [_]
-                         (is (= 1 (count @auth-read-calls)))
-                         (is (= "~/logseq/auth.json" (:path (first @auth-read-calls))))
-                         (is (= [["refresh-from-auth-file" "password"]] @encrypt-calls))
-                         (is (= 1 (count @secret-calls)))
-                         (is (= platform-map (:platform (first @secret-calls))))
-                         (is (= "logseq-encrypted-password" (:key (first @secret-calls))))
-                         (is (string? (:text (first @secret-calls))))
-                         (is (empty? @file-calls))))
-               (p/catch (fn [e]
-                          (is false (str e))))
-               (p/finally done)))))
+    (let [state-prev @worker-state/*state
+          owner (atom :cli)
+          secrets (atom {})
+          cli-token "cli-refresh-token"
+          electron-token "electron-refresh-token"
+          password "graph-password"]
+      (swap! worker-state/*state assoc :auth/refresh-token electron-token)
+      (-> (p/with-redefs [platform/current (fn [] {:env {:runtime :node :owner-source @owner}})
+                          platform/read-text! (fn [_platform _path]
+                                                (p/resolved (js/JSON.stringify #js {:refresh-token cli-token})))
+                          platform/save-secret-text! (fn [_platform key text]
+                                                       (swap! secrets assoc key text)
+                                                       (p/resolved nil))
+                          platform/read-secret-text (fn [_platform key]
+                                                      (p/resolved (get @secrets key)))
+                          platform/delete-secret-text! (fn [_platform key]
+                                                         (swap! secrets dissoc key)
+                                                         (p/resolved nil))]
+            (p/let [_ (#'sync-crypt/<save-e2ee-password password)
+                    _ (reset! owner :electron)
+                    _ (#'sync-crypt/<save-e2ee-password password)
+                    electron-password (#'sync-crypt/<read-e2ee-password electron-token)
+                    _ (reset! owner :cli)
+                    cli-password (#'sync-crypt/<read-e2ee-password cli-token)
+                    _ (reset! owner :electron)
+                    _ (#'sync-crypt/<clear-e2ee-password!)
+                    electron-text (#'sync-crypt/<read-e2ee-password-text electron-token)
+                    _ (reset! owner :cli)
+                    cli-password-after-clear (#'sync-crypt/<read-e2ee-password cli-token)]
+              (is (= password electron-password cli-password cli-password-after-clear))
+              (is (nil? electron-text))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn []
+                       (reset! worker-state/*state state-prev)
+                       (done)))))))
+
+(deftest electron-reuses-the-cached-e2ee-password-for-different-graphs
+  (async done
+    (let [state-prev @worker-state/*state
+          encrypted (atom nil)
+          first-graph (str (random-uuid))
+          second-graph (str (random-uuid))
+          account-key-pair {:public-key "test-public-key"
+                            :encrypted-private-key (ldb/write-transit-str :test-encrypted-private-key)}]
+      (swap! worker-state/*state assoc :auth/refresh-token "electron-session-token")
+      (-> (p/with-redefs [platform/current (constantly {:env {:runtime :node :owner-source :electron}})
+                          platform/read-text! (fn [& _]
+                                                (p/resolved "{\"refresh-token\":\"separate-cli-file-token\"}"))
+                          platform/save-secret-text! (fn [_platform _key text]
+                                                       (p/resolved (reset! encrypted text)))
+                          platform/read-secret-text (fn [_platform _key]
+                                                      (p/resolved @encrypted))
+                          platform/kv-set! (fn [& _] (p/resolved nil))
+                          sync-crypt/e2ee-base (constantly "https://sync.example.test")
+                          sync-crypt/<get-user-rsa-key-pair-raw (fn [_base] (p/resolved account-key-pair))
+                          sync-crypt/<fetch-graph-encrypted-aes-key-raw
+                          (fn [_base graph-id]
+                            (p/resolved {:encrypted-aes-key (ldb/write-transit-str graph-id)}))
+                          crypt/<decrypt-private-key
+                          (fn [password _encrypted-private-key]
+                            (is (= "e2ee-password" password))
+                            (p/resolved :test-private-key))
+                          crypt/<decrypt-aes-key (fn [_private-key graph-id] (p/resolved graph-id))
+                          ui-request/<request
+                          (fn [& _]
+                            (p/rejected (ex-info "Unexpected E2EE password prompt" {})))]
+            (p/let [_ (#'sync-crypt/<save-e2ee-password "e2ee-password")
+                    first-key (sync-crypt/<fetch-graph-aes-key-for-download first-graph)
+                    second-key (sync-crypt/<fetch-graph-aes-key-for-download second-graph)]
+              (is (= [first-graph second-graph] [first-key second-key]))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn []
+                       (swap! @#'sync-crypt/*graph->aes-key dissoc first-graph second-graph)
+                       (reset! worker-state/*state state-prev)
+                       (done)))))))
 
 (deftest save-e2ee-password-missing-refresh-token-in-auth-file-test
   (async done
@@ -407,7 +482,7 @@
                (p/then (fn [password]
                          (is (= "decrypted-password" password))
                          (is (= 1 (count @secret-calls)))
-                         (is (= "logseq-encrypted-password" (:key (first @secret-calls))))
+                         (is (= "logseq-electron-encrypted-password" (:key (first @secret-calls))))
                          (is (empty? @file-calls))))
                (p/catch (fn [e]
                           (is false (str e))))
@@ -1353,3 +1428,42 @@
              (p/catch (fn [e]
                         (is false (str e))
                         (done))))))
+
+(deftest semantic-ciphertext-decrypts-after-download-for-each-graph-member-test
+  (async done
+         (-> (p/let [aes-key (crypt/<generate-aes-key)
+                     exported-key (crypt/<export-aes-key aes-key)
+                     key-base64 (js/btoa (.join (js/Array.from exported-key #(js/String.fromCharCode %)) ""))
+                     request (js/Request. "https://sync.example.test/api/v1/graphs/graph-1/e2ee/encrypt"
+                                          #js {:method "POST"
+                                               :headers #js {"content-type" "application/json"}
+                                               :body (js/JSON.stringify #js {:key key-base64
+                                                                             :texts #js ["Shared 名称" "shared 名称"]})})
+                     response (e2ee-handler/handle {:request request :env #js {}
+                                                    :graph-id "graph-1" :handler :semantic/e2ee-encrypt})
+                     body (.json response)
+                     texts (aget body "texts")]
+               (is (= 200 (.-status response)))
+               (p/loop [members ["original-member" "later-member"]]
+                 (when-let [member (first members)]
+                   (p/let [pair (crypt/<generate-rsa-key-pair)
+                           wrapped (crypt/<encrypt-aes-key (:publicKey pair) aes-key)
+                           downloaded-key
+                           (p/with-redefs [sync-crypt/e2ee-base (constantly "https://sync.example.test")
+                                           sync-crypt/<clear-item! (fn [_] (p/resolved nil))
+                                           sync-crypt/<set-item! (fn [_ _] (p/resolved nil))
+                                           sync-crypt/<get-user-rsa-key-pair-raw
+                                           (fn [_] (p/resolved {:public-key "synthetic-public-key"
+                                                                :encrypted-private-key "synthetic-encrypted-private-key"}))
+                                           sync-crypt/<decrypt-private-key (fn [_] (p/resolved (:privateKey pair)))
+                                           sync-crypt/<fetch-graph-encrypted-aes-key-raw
+                                           (fn [_ _] (p/resolved {:encrypted-aes-key (ldb/write-transit-str wrapped)}))]
+                             (sync-crypt/<fetch-graph-aes-key-for-download (str (random-uuid))))
+                           decrypted (decrypt-snapshot-datoms-batch-orig
+                                      downloaded-key
+                                      [{:a :block/title :v (aget texts 0)}
+                                       {:a :block/name :v (aget texts 1)}])]
+                     (is (= ["Shared 名称" "shared 名称"] (mapv :v decrypted)) member)
+                     (p/recur (next members))))))
+             (p/catch #(is false (str %)))
+             (p/finally done))))

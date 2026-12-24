@@ -1,0 +1,130 @@
+(ns logseq.db-sync.node-assets-test
+  (:require ["fs" :as fs]
+            ["os" :as os]
+            ["path" :as node-path]
+            [cljs.test :refer [async deftest is]]
+            [logseq.db-sync.node.assets :as assets]
+            [logseq.db-sync.node.graph :as graph]
+            [logseq.db-sync.node.server :as server]
+            [logseq.db-sync.protocol :as protocol]
+            [logseq.db-sync.worker.asset-link :as asset-link]
+            [logseq.db-sync.worker.handler.sync :as sync]
+            [promesa.core :as p]))
+
+(defn- temp-dir []
+  (.mkdtempSync fs (node-path/join (os/tmpdir) "db-sync-assets-")))
+
+(deftest deleted-assets-follow-graph-lifetime
+  (async done
+         (let [dir (temp-dir)
+               bucket (assets/make-bucket (node-path/join dir "assets"))
+               deps {:config {:data-dir dir} :assets-bucket bucket}
+               registry (atom {})
+               graph-id (str (random-uuid))
+               ctx (graph/get-or-create-graph registry deps graph-id)
+               pending (atom [])
+               id (random-uuid)
+               key (str graph-id "/" id ".png")
+               put! #(.put bucket % (js/Uint8Array. #js [7]) #js {})
+               exists? #(.existsSync fs (node-path/join dir "assets" %))
+               submit! (fn [tx]
+                         (sync/handle-tx-batch! ctx nil [{:tx (protocol/tx->transit tx)}]
+                                                (sync/t-now ctx) {:graph-id graph-id}))]
+           (aset (.-state ctx) "waitUntil" #(swap! pending conj %))
+           (-> (p/let [_ (put! key)
+                       _ (put! (str graph-id "/other.png"))
+                       _ (put! "another/other.png")
+                       created (submit! [{:block/uuid id :logseq.property.asset/type "png"}])
+                       removed (submit! [[:db/retractEntity [:block/uuid id]]])
+                       _ (p/all @pending)]
+                 (is (= "tx/batch/ok" (:type created) (:type removed)))
+                 (is (not (exists? key)))
+                 (is (not (exists? (str key ".meta.json"))))
+                 (is (exists? (str graph-id "/other.png")))
+                 (p/let [_ (graph/delete-graph! registry deps graph-id)]
+                   (is (not (exists? graph-id)))
+                   (is (exists? "another/other.png"))))
+               (p/catch #(is false (str %)))
+               (p/finally (fn []
+                            (graph/close-graphs! registry)
+                            (.rmSync fs dir #js {:recursive true :force true})
+                            (done)))))))
+
+(deftest streamed-asset-roundtrip
+  (async done
+         (let [dir (temp-dir)
+               bucket (assets/make-bucket dir)
+               body (js/ReadableStream.
+                     #js {:start (fn [controller]
+                                   (.enqueue controller (js/Uint8Array. #js [0 255]))
+                                   (.enqueue controller (js/Uint8Array. #js [128 7]))
+                                   (.close controller))})]
+           (-> (p/let [_ (.put bucket "graph/image.png" body
+                               #js {:httpMetadata #js {:contentType "image/png"}
+                                    :customMetadata #js {:checksum "test-checksum"}})
+                       ^js stored (.get bucket "graph/image.png")]
+                 (is (= [0 255 128 7] (vec (array-seq (.-body stored)))))
+                 (is (= "image/png" (aget (.-httpMetadata stored) "contentType")))
+                 (is (= "test-checksum" (aget (.-customMetadata stored) "checksum"))))
+               (p/catch #(is false (str %)))
+               (p/finally (fn [] (.rmSync fs dir #js {:recursive true :force true}) (done)))))))
+
+(deftest signed-asset-download-without-bearer-token
+  (async done
+         (let [dir (temp-dir)
+               stop-server! (atom nil)
+               secret "local-asset-link-test-secret"
+               graph-id (str (random-uuid))
+               asset-id (random-uuid)]
+           (-> (p/let [{:keys [base-url stop!]} (server/start! (assoc {:port 0 :data-dir dir}
+                                                                  :asset-link-secret secret))
+                       _ (reset! stop-server! stop!)
+                       bucket (assets/make-bucket (node-path/join dir "assets"))
+                       _ (.put bucket (str graph-id "/" asset-id ".png")
+                               (js/Uint8Array. #js [0 255 7]) #js {})
+                       link (asset-link/<temporary-url (js/Request. base-url)
+                                                       #js {:ASSET_LINK_SECRET secret}
+                                                       graph-id asset-id "png")
+                       response (js/fetch (:url link))
+                       payload (.arrayBuffer response)
+                       invalid (js/fetch (str (:url link) "0"))]
+                 (is (= 200 (.-status response)))
+                 (is (= [0 255 7] (vec (array-seq (js/Uint8Array. payload)))))
+                 (is (= 401 (.-status invalid))))
+               (p/catch #(is false (str %)))
+               (p/finally (fn []
+                            (p/let [_ (when-let [stop! @stop-server!] (stop!))]
+                              (.rmSync fs dir #js {:recursive true :force true})
+                              (done))))))))
+
+(deftest failed-stream-does-not-publish-an-asset
+  (async done
+         (let [dir (temp-dir)
+               bucket (assets/make-bucket dir)
+               body (js/ReadableStream.
+                     #js {:start (fn [controller]
+                                   (.enqueue controller (js/Uint8Array. #js [1 2]))
+                                   (.error controller (js/Error. "upload failed")))})]
+           (-> (p/let [result (-> (.put bucket "graph/broken.png" body #js {})
+                                  (p/then (fn [_] :accepted))
+                                  (p/catch (fn [error] (.-message error))))
+                       stored (.get bucket "graph/broken.png")]
+                 (is (= "upload failed" result))
+                 (is (nil? stored))
+                 (is (empty? (.readdirSync fs (node-path/join dir "graph")))))
+               (p/catch #(is false (str %)))
+               (p/finally (fn [] (.rmSync fs dir #js {:recursive true :force true}) (done)))))))
+
+(deftest graph-close-cancels-snapshot-validation
+  (let [dir (temp-dir)
+        registry (atom {})
+        deps {:config {:data-dir dir}}
+        ^js ctx (graph/get-or-create-graph registry deps (str (random-uuid)))
+        validation (js/AbortController.)]
+    (try
+      (set! (.-snapshot-checksum-validation ctx) validation)
+      (graph/close-graphs! registry)
+      (is (.-aborted ^js (.-signal validation)))
+      (is (nil? (.-sql ctx)))
+      (finally
+        (.rmSync fs dir #js {:recursive true :force true})))))

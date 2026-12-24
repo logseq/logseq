@@ -45,7 +45,7 @@ COMMANDS:
     uninstall           Removes Logseq installation (keeps user data)
 
 ARGUMENTS:
-    VERSION    Version to install (e.g., "0.10.14"). Default: latest
+    VERSION    Version to install (latest, nightly, or a tag such as 0.10.14). Default: latest
 
 OPTIONS:
     --help, -h          Show this help message
@@ -66,10 +66,10 @@ HELP
 
 uninstall() {
     log_info "Searching for Logseq installations..."
-    
+
     local user_removed=false
     local system_removed=false
-    
+
     # User installation paths
     local -a user_paths=(
         "$HOME/.local/share/logseq"
@@ -77,7 +77,7 @@ uninstall() {
         "$HOME/.local/share/applications/logseq.desktop"
         "$HOME/.local/share/icons/hicolor/512x512/apps/logseq.png"
     )
-    
+
     # System installation paths
     local -a system_paths=(
         "/opt/logseq"
@@ -85,7 +85,7 @@ uninstall() {
         "/usr/share/applications/logseq.desktop"
         "/usr/share/icons/hicolor/512x512/apps/logseq.png"
     )
-    
+
     # Remove user installation
     log_info "Checking user installation..."
     for path in "${user_paths[@]}"; do
@@ -95,7 +95,7 @@ uninstall() {
             user_removed=true
         fi
     done
-    
+
     # Remove system installation
     log_info "Checking system-wide installation..."
     for path in "${system_paths[@]}"; do
@@ -110,16 +110,16 @@ uninstall() {
             fi
         fi
     done
-    
+
     # Update desktop databases
     if [[ "$user_removed" == true ]] && [[ -d "$HOME/.local/share/applications" ]]; then
         update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
     fi
-    
+
     if [[ "$system_removed" == true ]]; then
         update-desktop-database /usr/share/applications 2>/dev/null || true
     fi
-    
+
     # Final status message
     if [[ "$user_removed" == true ]] || [[ "$system_removed" == true ]]; then
         log_info "Logseq has been uninstalled successfully!"
@@ -141,7 +141,7 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         --prefix)
-            INSTALL_DIR="$2"
+            INSTALL_DIR="${2:?--prefix requires a directory}"
             shift 2
             ;;
         --user)
@@ -177,7 +177,7 @@ if [[ "$USER_INSTALL" == true ]]; then
     INSTALL_DIR="${INSTALL_DIR/#\/opt\/logseq/$HOME/.local/share/logseq}"
     BIN_DIR="$HOME/.local/bin"
     mkdir -p "$BIN_DIR"
-    
+
     # Add local bin to PATH if not already there
     if ! echo "$PATH" | grep -q "$HOME/.local/bin"; then
         log_info "Adding $HOME/.local/bin to PATH..."
@@ -195,27 +195,63 @@ if [[ "$USER_INSTALL" == false && $EUID -ne 0 ]]; then
     exit 1
 fi
 
-# Create temporary directory
-TEMP_DIR=$(mktemp -d)
-if [[ "$VERBOSE" == true ]]; then
-    log_info "Using temporary directory: $TEMP_DIR"
-fi
+# Release names changed from x64 to x86_64 after 0.x.
+ARCH=$(uname -m)
+case "$ARCH" in
+    x86_64|x64)
+        ARCH_PATTERN='(x86_64|x64)'
+        ARCH=x86_64
+        if [[ "$VERSION" == 0.* ]]; then ARCH=x64; fi
+        ;;
+    aarch64|arm64)
+        ARCH_PATTERN=arm64
+        ARCH=arm64
+        ;;
+    *)
+        log_error "Unsupported architecture: $ARCH"
+        exit 1
+        ;;
+esac
 
-cd "$TEMP_DIR"
-
-# Determine download URL
-if [[ "$VERSION" == "latest" ]]; then
-    log_info "Fetching latest release information..."
-    LATEST_RELEASE=$(curl -s https://api.github.com/repos/logseq/logseq/releases/latest)
-    DOWNLOAD_URL=$(echo "$LATEST_RELEASE" | grep -o '"browser_download_url": "[^"]*Logseq-linux-x64-[^"]*\.zip"' | cut -d'"' -f4)
-    
+if [[ "$VERSION" == latest || "$VERSION" == nightly ]]; then
+    API_URL="https://api.github.com/repos/logseq/logseq/releases/latest"
+    if [[ "$VERSION" == nightly ]]; then
+        API_URL="https://api.github.com/repos/logseq/logseq/releases/tags/nightly"
+    fi
+    log_info "Fetching $VERSION release information..."
+    if ! RELEASE_INFO=$(curl -fsSL "$API_URL"); then
+        log_error "Failed to fetch $VERSION release information"
+        exit 1
+    fi
+    DOWNLOAD_URL=$(grep -Eo '"browser_download_url":[[:space:]]*"[^"]*/Logseq-linux-'"$ARCH_PATTERN"'-[^"]+\.zip"' <<< "$RELEASE_INFO" | head -1 | cut -d'"' -f4)
     if [[ -z "$DOWNLOAD_URL" ]]; then
-        log_error "Could not find download URL for latest version"
+        log_error "Could not find a Linux ZIP for $VERSION ($ARCH)"
         exit 1
     fi
 else
-    DOWNLOAD_URL="https://github.com/logseq/logseq/releases/download/${VERSION}/Logseq-linux-x64-${VERSION}.zip"
+    DOWNLOAD_URL="https://github.com/logseq/logseq/releases/download/${VERSION}/Logseq-linux-${ARCH}-${VERSION}.zip"
 fi
+
+# Stage on the destination filesystem. Keep other files in a custom prefix untouched.
+mkdir -p "$INSTALL_DIR"
+INSTALL_DIR=$(realpath -- "$INSTALL_DIR")
+APP_DIR="$INSTALL_DIR/logseq-desktop"
+if [[ -L "$APP_DIR" || ( -e "$APP_DIR" && ! -f "$APP_DIR/.logseq-installed" ) ]]; then
+    log_error "Refusing to replace an unmanaged path: $APP_DIR"
+    exit 1
+fi
+TEMP_DIR=$(mktemp -d "$INSTALL_DIR/.logseq.XXXXXXXX")
+cleanup() {
+    if [[ -d "$TEMP_DIR/previous" && ! -e "$APP_DIR" ]]; then
+        mv "$TEMP_DIR/previous" "$APP_DIR" || return 1
+    fi
+    rm -rf "$TEMP_DIR"
+}
+trap cleanup EXIT
+if [[ "$VERBOSE" == true ]]; then
+    log_info "Using temporary directory: $TEMP_DIR"
+fi
+cd "$TEMP_DIR"
 
 log_info "Download URL: $DOWNLOAD_URL"
 
@@ -224,42 +260,51 @@ log_info "Downloading Logseq..."
 if ! wget -q --show-progress -O logseq.zip "$DOWNLOAD_URL"; then
     log_error "Failed to download Logseq $VERSION"
     log_error "Please check if version $VERSION exists on GitHub releases"
-    rm -rf "$TEMP_DIR"
     exit 1
 fi
 
 # Extract archive
 log_info "Extracting archive..."
-unzip -q logseq.zip
+unzip -q logseq.zip -d extracted
+EXTRACTED_DIR=extracted
+for dir in extracted/Logseq-linux-*; do
+    if [[ -d "$dir" ]]; then
+        EXTRACTED_DIR="$dir"
+        break
+    fi
+done
 
-# Find the extracted directory
-EXTRACTED_DIR=$(find . -maxdepth 2 -type d -name "Logseq-linux-x64*" | head -1)
-
-if [[ -z "$EXTRACTED_DIR" ]]; then
-    log_error "Could not find extracted Logseq directory"
-    rm -rf "$TEMP_DIR"
+if [[ -f "$EXTRACTED_DIR/logseq" ]]; then
+    LOGSEQ_BIN=logseq
+elif [[ -f "$EXTRACTED_DIR/Logseq" ]]; then
+    LOGSEQ_BIN=Logseq
+else
+    log_error "Could not find the Logseq executable in the archive"
     exit 1
 fi
 
-# Install files
-log_info "Installing files..."
-if [[ "$USER_INSTALL" == false ]]; then
-    mkdir -p "$INSTALL_DIR"
-    cp -r "$EXTRACTED_DIR"/* "$INSTALL_DIR/"
-    chmod +x "$INSTALL_DIR/Logseq"
-    ln -sf "$INSTALL_DIR/Logseq" "$BIN_DIR/logseq"
-else
-    mkdir -p "$INSTALL_DIR"
-    cp -r "$EXTRACTED_DIR"/* "$INSTALL_DIR/"
-    chmod +x "$INSTALL_DIR/Logseq"
-    ln -sf "$INSTALL_DIR/Logseq" "$BIN_DIR/logseq"
+chmod +x "$EXTRACTED_DIR/$LOGSEQ_BIN"
+if [[ "$USER_INSTALL" == false && -f "$EXTRACTED_DIR/chrome-sandbox" ]]; then
+    log_info "Setting sandbox permissions..."
+    chown root:root "$EXTRACTED_DIR/chrome-sandbox"
+    chmod 4755 "$EXTRACTED_DIR/chrome-sandbox"
 fi
 
-# Fix sandbox permissions
-if [[ "$USER_INSTALL" == false && -f "$INSTALL_DIR/chrome-sandbox" ]]; then
-    log_info "Setting sandbox permissions..."
-    chown root:root "$INSTALL_DIR/chrome-sandbox"
-    chmod 4755 "$INSTALL_DIR/chrome-sandbox"
+# Electron prefers app.asar over app/. Replace the entire payload on version changes.
+log_info "Installing files..."
+touch "$EXTRACTED_DIR/.logseq-installed"
+if [[ -d "$APP_DIR" ]]; then
+    mv "$APP_DIR" "$TEMP_DIR/previous"
+fi
+mv -T "$EXTRACTED_DIR" "$APP_DIR"
+if ! ln -sfT "$APP_DIR/$LOGSEQ_BIN" "$BIN_DIR/logseq"; then
+    mv "$APP_DIR" "$TEMP_DIR/failed"
+    exit 1
+fi
+
+if [[ "$USER_INSTALL" == true && -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns &&
+      $(</proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]; then
+    log_warn "AppArmor restricts user namespaces. Ask your administrator for a profile allowing Logseq to use them or install system-wide."
 fi
 
 # Desktop integration
@@ -278,17 +323,17 @@ if [[ "$SKIP_DESKTOP" == false ]]; then
     else
         ICON_DIR="/usr/share/icons/hicolor/512x512/apps"
     fi
-    
+
     # Ensure the directory exists regardless of install type
     mkdir -p "$ICON_DIR"
-    
+
     # Create desktop file
     cat > "$DESKTOP_FILE" << DESKTOP_EOF
 [Desktop Entry]
 Version=1.0
 Name=Logseq
 Comment=Logseq - A privacy-first, open-source platform for knowledge management and collaboration
-Exec=$INSTALL_DIR/Logseq $([ "$USER_INSTALL" = true ] && echo "--no-sandbox") %U
+Exec="$BIN_DIR/logseq" %U
 Icon=$ICON_DIR/logseq.png
 Terminal=false
 Type=Application
@@ -296,24 +341,26 @@ Categories=Office;Productivity;Utility;TextEditor;
 MimeType=application/x-logseq;
 StartupWMClass=Logseq
 DESKTOP_EOF
-    
+
     # Make desktop file executable
     chmod +x "$DESKTOP_FILE"
-    
+
     # 1. Find and copy the icon (try current paths first, then fallbacks)
-    if [[ -f "$INSTALL_DIR/resources/app/icons/logseq.png" ]]; then
-        cp "$INSTALL_DIR/resources/app/icons/logseq.png" "$ICON_DIR/logseq.png"
-    elif [[ -f "$INSTALL_DIR/resources/app.asar.unpacked/dist/icon.png" ]]; then
-        cp "$INSTALL_DIR/resources/app.asar.unpacked/dist/icon.png" "$ICON_DIR/logseq.png"
-    elif [[ -f "$INSTALL_DIR/resources/app/icon.png" ]]; then
-        cp "$INSTALL_DIR/resources/app/icon.png" "$ICON_DIR/logseq.png"
+    if [[ -f "$APP_DIR/resources/app/icons/logseq.png" ]]; then
+        cp "$APP_DIR/resources/app/icons/logseq.png" "$ICON_DIR/logseq.png"
+    elif [[ -f "$APP_DIR/resources/app.asar.unpacked/dist/icon.png" ]]; then
+        cp "$APP_DIR/resources/app.asar.unpacked/dist/icon.png" "$ICON_DIR/logseq.png"
+    elif [[ -f "$APP_DIR/resources/app/icon.png" ]]; then
+        cp "$APP_DIR/resources/app/icon.png" "$ICON_DIR/logseq.png"
+    elif [[ -f "$APP_DIR/logseq.png" ]]; then
+        cp "$APP_DIR/logseq.png" "$ICON_DIR/logseq.png"
     fi
-    
+
     # 2. Update desktop file to use purely the icon name for system-wide installs
     if [[ "$USER_INSTALL" == false ]]; then
         sed -i "s|Icon=$ICON_DIR/logseq.png|Icon=logseq|" "$DESKTOP_FILE"
     fi
-    
+
     # Update desktop database
     if [[ "$USER_INSTALL" == false ]]; then
         update-desktop-database /usr/share/applications/ 2>/dev/null || true
@@ -322,24 +369,17 @@ DESKTOP_EOF
     fi
 fi
 
-# Clean up
-rm -rf "$TEMP_DIR"
-
-# Verify installation
+# Report the version from the downloaded asset without launching Electron.
 if command -v logseq >/dev/null 2>&1; then
-    # Safely extract the version number from `package.json` as a priority, preventing the script from hanging during the launch of the Electron process.
-    if [[ -f "$INSTALL_DIR/resources/app/package.json" ]]; then
-        INSTALLED_VERSION=$(grep -m 1 '"version"' "$INSTALL_DIR/resources/app/package.json" | cut -d'"' -f4 || echo "unknown")
-    else
-        # Fallback Plan: Add a 2-second timeout to forcibly terminate the process, preventing the application from hanging.
-        INSTALLED_VERSION=$(timeout 2 logseq --version 2>/dev/null | head -1 || echo "unknown")
-    fi
-    
+    INSTALLED_VERSION=${DOWNLOAD_URL#*/Logseq-linux-*-}
+    INSTALLED_VERSION=${INSTALLED_VERSION%.zip}
+    INSTALLED_VERSION=${INSTALLED_VERSION//%2B/+}
+
     log_info "Logseq installed successfully!"
     log_info "Version: $INSTALLED_VERSION"
-    log_info "Location: $INSTALL_DIR"
+    log_info "Location: $APP_DIR"
     log_info "Command: logseq"
-    
+
     if [[ "$SKIP_DESKTOP" == false ]]; then
         log_info "Desktop integration: Enabled"
         log_info "You can find Logseq in your applications menu"

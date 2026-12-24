@@ -1,5 +1,7 @@
 (ns logseq.db-sync.worker.handler.index
-  (:require [lambdaisland.glogi :as log]
+  (:require [clojure.string :as string]
+            [lambdaisland.glogi :as log]
+            [logseq.db :as ldb]
             [logseq.db-sync.common :as common]
             [logseq.db-sync.index :as index]
             [logseq.db-sync.worker.auth :as auth]
@@ -48,7 +50,17 @@
   (p/do!
    (index/<graph-delete-metadata! db graph-id)
    (<delete-graph-storage! env url graph-id)
+   ;; D1 enqueues R2 cleanup atomically with removal of the graph row.
    (index/<graph-delete-index-entry! db graph-id)))
+
+(defn- transit->base64
+  "base64 of a transit-encoded raw Uint8Array, e.g. the wrapped AES key."
+  [value]
+  (when (string? value)
+    (let [decoded (try (ldb/read-transit-str value)
+                       (catch :default _ nil))]
+      (when (instance? js/Uint8Array decoded)
+        (js/btoa (.join (js/Array.from decoded (fn [b] (js/String.fromCharCode b))) ""))))))
 
 (defn- <safe-user-activity-touch!
   [db user-id]
@@ -84,6 +96,12 @@
         (p/resolved nil)))
     (p/resolved nil)))
 
+(defn- <reserved-graph-id [owner creation-id ready?]
+  (let [prefix (if ready? "logseq/empty-graph:" "logseq/initial-snapshot:")]
+    (p/let [hex-digest (auth/<sha-256-hex (str prefix owner ":" creation-id))]
+      (str (subs hex-digest 0 8) "-" (subs hex-digest 8 12) "-8" (subs hex-digest 13 16)
+           "-a" (subs hex-digest 17 20) "-" (subs hex-digest 20 32)))))
+
 (defn ^:large-vars/cleanup-todo handle [{:keys [db ^js env request url claims route]}]
   (let [path-params (:path-params route)
         graph-id (:graph-id path-params)
@@ -103,38 +121,39 @@
         (http/unauthorized))
 
       :graphs/create
-      (.then (common/read-json request)
-             (fn [result]
-               (if (nil? result)
-                 (http/bad-request "missing body")
-                 (let [body (js->clj result :keywordize-keys true)
-                       body (http/coerce-http-request :graphs/create body)
-                       graph-id (str (random-uuid))]
-                   (cond
-                     (not (string? user-id))
-                     (http/unauthorized)
+      (p/let [data (common/read-json request)
+              body (when data
+                     (http/coerce-http-request :graphs/create (js->clj data :keywordize-keys true)))
+              {:keys [creation-id graph-name schema-version graph-e2ee? graph-ready-for-use?]} body
+              graph-e2ee? (if (nil? graph-e2ee?) true (true? graph-e2ee?))
+              graph-ready-for-use? (if (nil? graph-ready-for-use?) true (true? graph-ready-for-use?))]
+        (cond
+          (not (string? user-id))
+          (http/unauthorized)
 
-                     (nil? body)
-                     (http/bad-request "invalid body")
+          (nil? data)
+          (http/bad-request "missing body")
 
-                     :else
-                     (p/let [{:keys [graph-name schema-version graph-e2ee? graph-ready-for-use?]} body
-                             graph-e2ee? (if (nil? graph-e2ee?) true (true? graph-e2ee?))
-                             graph-ready-for-use? (if (nil? graph-ready-for-use?) true (true? graph-ready-for-use?))
-                             name-exists? (index/<graph-name-exists? db graph-name user-id)
-                             user-rsa-key-pair (index/<user-rsa-key-pair db user-id)
-                             has-user-rsa-key-pair?
-                             (and (string? (:public-key user-rsa-key-pair))
-                                  (string? (:encrypted-private-key user-rsa-key-pair)))]
-                       (if name-exists?
-                         (http/bad-request "duplicate graph name")
-                         (if (and graph-e2ee? (not has-user-rsa-key-pair?))
-                           (http/bad-request "missing user rsa key pair")
-                           (p/let [_ (index/<index-upsert! db graph-id graph-name user-id schema-version graph-e2ee? graph-ready-for-use?)
-                                   _ (index/<graph-member-upsert! db graph-id user-id "manager" user-id)]
-                             (http/json-response :graphs/create {:graph-id graph-id
-                                                                 :graph-e2ee? graph-e2ee?
-                                                                 :graph-ready-for-use? graph-ready-for-use?}))))))))))
+          (nil? body)
+          (http/bad-request "invalid body")
+
+          (and creation-id (not (re-matches #"[0-9a-f]{32}" creation-id)))
+          (http/bad-request "invalid graph creation id")
+
+          :else
+          (p/let [key-pair (when graph-e2ee? (index/<user-rsa-key-pair db user-id))]
+            (if (and graph-e2ee?
+                     (not (and (string? (:public-key key-pair))
+                               (string? (:encrypted-private-key key-pair)))))
+              (http/bad-request "missing user rsa key pair")
+              (p/let [graph-id (if creation-id
+                                 (<reserved-graph-id user-id creation-id graph-ready-for-use?)
+                                 (str (random-uuid)))
+                      graph (index/<create-graph! db graph-id graph-name user-id schema-version
+                                                  graph-e2ee? graph-ready-for-use?)]
+                (if graph
+                  (http/json-response :graphs/create graph)
+                  (http/bad-request "duplicate graph name")))))))
 
       :graphs/access
       (cond
@@ -255,8 +274,8 @@
         (http/unauthorized)
 
         :else
-        (p/let [owns? (index/<user-has-access-to-graph? db graph-id user-id)]
-          (if (not owns?)
+        (p/let [manager? (index/<user-is-manager? db graph-id user-id)]
+          (if (not manager?)
             (http/forbidden)
             (p/let [_ (<delete-graph! db env url graph-id)]
               (http/json-response :graphs/delete {:graph-id graph-id :deleted true})))))
@@ -311,7 +330,9 @@
           (if (not access?)
             (http/forbidden)
             (p/let [encrypted-aes-key (index/<graph-encrypted-aes-key db graph-id user-id)]
-              (http/json-response :e2ee/graph-aes-key {:encrypted-aes-key encrypted-aes-key})))))
+              (http/json-response :e2ee/graph-aes-key
+                                  {:encrypted-aes-key encrypted-aes-key
+                                   :encrypted-aes-key-base64 (transit->base64 encrypted-aes-key)})))))
 
       :e2ee/graph-aes-key-post
       (cond
@@ -399,12 +420,20 @@
               (http/unauthorized))
 
             :else
-            (p/let [claims (auth/auth-claims request env)
-                    _ (when claims
+            (p/let [claims (auth/semantic-auth-claims request env)
+                    _ (when (and claims (nil? (aget claims "pat_id")))
                         (index/<user-upsert! db claims))]
               (if (nil? claims)
                 (http/unauthorized)
-                (p/let [user-id (aget claims "sub")
+                (if (and (string? (aget claims "pat_graph_id"))
+                         ;; PAT claims may only fetch their graph's wrapped AES key (agent bootstrap)
+                         (not (and (= :e2ee/graph-aes-key-get (:handler route))
+                                   (= (aget claims "pat_graph_id")
+                                      (some-> route :path-params :graph-id))
+                                   (contains? (into #{} (string/split (or (aget claims "scope") "") #"\s+"))
+                                              "logseq/read"))))
+                  (http/forbidden)
+                  (p/let [user-id (aget claims "sub")
                         _ (<safe-user-activity-touch! db user-id)
                         response (handle {:db db
                                           :env env
@@ -417,7 +446,7 @@
                                      (string? graph-id)
                                      (< (.-status response) 400))
                             (<safe-graph-activity-touch! db graph-id))]
-                    response))))))
+                    response)))))))
       (catch :default error
         (js/console.error "DEBUG handle-fetch error:" error)
         (log/error :db-sync/index-error error)

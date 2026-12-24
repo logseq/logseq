@@ -170,10 +170,6 @@
   (let [current-selected (util/get-selected-text)]
     (cursor/move-cursor-forward input (+ 2 (count current-selected)))))
 
-(defn- existing-chosen-result?
-  [chosen-result]
-  (:db/id chosen-result))
-
 (defn- <chosen-result
   [repo chosen-result]
   (cond
@@ -200,20 +196,37 @@
                            [:db/id :block/title :block/name :block/uuid :block/tags]
                            [:block/name (util/page-name-sanity-lc page)]))
 
+(defn- <class-alias-source
+  "If `page` is an alias of a class, return that class. Resolve before
+   convert-to-tag so choosing `#<alias>` never converts the alias page."
+  [repo page]
+  (when (and (:db/id page) (not (entity/class? page)))
+    (p/let [source (db-async/<get-alias-source-page repo (:db/id page))]
+      (when (entity/class? source)
+        source))))
+
 (defn- tag-on-chosen-handler
   [input id pos format current-pos edit-content q]
   (fn [chosen-result ^js e]
     (util/stop e)
     (state/clear-editor-action!)
     (p/let [repo (state/get-current-repo)
+            convert-page-to-tag? (:convert-page-to-tag? chosen-result)
             chosen-result (<chosen-result repo chosen-result)
-            _ (when (and (:convert-page-to-tag? chosen-result)
+            alias-source (<class-alias-source repo chosen-result)
+            class-alias-source? (boolean alias-source)
+            chosen-result (or alias-source chosen-result)
+            convert-page-to-tag? (and convert-page-to-tag? (not class-alias-source?))
+            _ (when (and convert-page-to-tag?
                          (entity/page? chosen-result)
                          (not (entity/class? chosen-result)))
                 (db-page-handler/convert-page-to-tag! chosen-result))
-            target (when (and (:db/id chosen-result) (not (entity/class? chosen-result)))
-                     (db-async/<get-alias-source-page repo (:db/id chosen-result)))
-            chosen-result (if (and target (not (entity/class? chosen-result)) (entity/class? target)) target chosen-result)
+            ;; Re-resolve after conversion so entity/class? reflects the post-conversion snapshot
+            chosen-result (if convert-page-to-tag?
+                            (<chosen-result repo chosen-result)
+                            chosen-result)
+            conversion-rejected? (and convert-page-to-tag?
+                                      (not (entity/class? chosen-result)))
             chosen (:block/title chosen-result)
             class? (or (string/includes? chosen (str (t :editor/new-tag) " "))
                        (entity/class? chosen-result))
@@ -237,62 +250,58 @@
                              q))
             last-pattern (str "#" (when wrapped? page-ref/left-brackets) last-pattern)
             tag-in-page-auto-complete? (= page-ref/right-brackets (common-util/safe-subs edit-content current-pos (+ current-pos 2)))]
-      (p/do!
-       (editor-handler/insert-command! id
-                                       (if (and class? (not inline-tag?)) "" (str "#" wrapped-tag))
-                                       format
-                                       {:last-pattern last-pattern
-                                        :end-pattern (when wrapped? page-ref/right-brackets)
-                                        :command :page-ref})
-       (when-not tag-in-page-auto-complete?
-         (db-page-handler/tag-on-chosen-handler chosen chosen-result class? edit-content current-pos last-pattern))
-       (when input (.focus input))))))
+      (if conversion-rejected?
+        (when input (.focus input))
+        (p/do!
+         (editor-handler/insert-command! id
+                                         (if (and class? (not inline-tag?)) "" (str "#" wrapped-tag))
+                                         format
+                                         {:last-pattern last-pattern
+                                          :end-pattern (when wrapped? page-ref/right-brackets)
+                                          :command :page-ref})
+         (when-not tag-in-page-auto-complete?
+           (db-page-handler/tag-on-chosen-handler chosen chosen-result class? edit-content current-pos last-pattern))
+         (when input (.focus input)))))))
 
 (defn- page-on-chosen-handler
-  [id format q]
+  [input id format q]
   (fn [chosen-result e]
     (util/stop e)
-    (state/clear-editor-action!)
-    (p/let [repo (state/get-current-repo)
-            chosen-result (<chosen-result repo chosen-result)
-            _ (when-not chosen-result
-                (throw (ex-info "No chosen item"
-                                {:chosen chosen-result})))
-            chosen (:block/title chosen-result)
-            chosen' (string/replace-first chosen (str (t :editor/new-page) " ") "")
-            nlp-title (or (:nlp-original-title chosen-result) chosen')
-            [chosen' chosen-result] (or (when (and (:nlp-date? chosen-result) (not (existing-chosen-result? chosen-result)))
-                                          (when-let [result (date/nld-parse nlp-title)]
-                                            (let [d (doto (goog.date.DateTime.) (.setTime (.getTime result)))
-                                                  gd (goog.date.Date. (.getFullYear d) (.getMonth d) (.getDate d))
-                                                  page (date/js-date->journal-title gd)]
-                                              [page (<page-by-title repo page)])))
-                                        [chosen' chosen-result])
-            datoms (state/<invoke-db-worker :thread-api/datoms repo :avet :block/name (util/page-name-sanity-lc chosen'))
-            multiple-pages-same-name? (> (count datoms) 1)
-            ref-text (if (and (existing-chosen-result? chosen-result)
-                              (or multiple-pages-same-name?
-                                  (not (entity/page? chosen-result))))
-                       (ref/->page-ref (:block/uuid chosen-result))
-                       (get-page-ref-text chosen'))
-            result (when-not (existing-chosen-result? chosen-result)
-                     (<create! chosen'
-                               {:redirect? false
-                                :split-namespace? true}))
-            ref-text' (if result
-                        (let [title (:block/title result)]
-                          (ref/->page-ref title))
-                        ref-text)
-            _ (editor-handler/insert-command! id
-                                              ref-text'
-                                              format
-                                              {:last-pattern (str page-ref/left-brackets (if (editor-handler/get-selected-text) "" q))
-                                               :end-pattern page-ref/right-brackets
-                                               :postfix-fn   (fn [s] (util/replace-first page-ref/right-brackets s ""))
-                                               :command :page-ref})
-            chosen-result (or result chosen-result)]
-      (when (:db/id chosen-result)
-        (state/conj-block-ref! chosen-result)))))
+    (when-not chosen-result
+      (throw (ex-info "No chosen item" {:chosen chosen-result})))
+    (let [repo (state/get-current-repo)
+          new-page? (not (or (:db/id chosen-result) (:nlp-date? chosen-result)))
+          chosen (cond-> (:block/title chosen-result)
+                   new-page? (string/replace-first (str (t :editor/new-page) " ") ""))
+          journal (when (:nlp-date? chosen-result)
+                    (some-> (or (:nlp-original-title chosen-result) chosen)
+                            date/nld-parse
+                            date/js-date->goog-date
+                            date/js-date->journal-title))
+          title (or journal chosen)
+          namespace? (and new-page? (text/namespace-page? title)
+                          (not (date/journal-title->int title)))
+          target (cond
+                   (:db/id chosen-result) (:page-ref chosen-result)
+                   namespace? (string/trim (text/get-namespace-last-part title))
+                   :else title)]
+      (editor-handler/insert-command! id (get-page-ref-text target) format
+                                      {:last-pattern (str page-ref/left-brackets (if (editor-handler/get-selected-text) "" q))
+                                       :end-pattern page-ref/right-brackets
+                                       :postfix-fn (fn [s] (util/replace-first page-ref/right-brackets s ""))
+                                       :command :page-ref})
+      (let [completion (p/let [existing (if journal
+                                          (<page-by-title repo title)
+                                          (<chosen-result repo chosen-result))
+                               page (if (:db/id existing)
+                                      existing
+                                      (<create! title {:redirect? false :split-namespace? true}))]
+                         (when (and (:db/id page) (identical? input (state/get-input)))
+                           (state/conj-block-ref! page))
+                         page)]
+        (if namespace?
+          (editor-handler/<track-page-ref! repo (:block/uuid (state/get-edit-block)) completion)
+          completion)))))
 
 (defn on-chosen-handler
   [input id pos format]
@@ -320,7 +329,7 @@
           (util/stop e)
           (state/clear-editor-action!))
         (tag-on-chosen-handler input id pos format current-pos edit-content q))
-      (page-on-chosen-handler id format q))))
+      (page-on-chosen-handler input id format q))))
 
 (defn create-today-journal!
   []
@@ -371,9 +380,12 @@
    (let [id (page-util/get-current-page-uuid)]
      (copy-page-url id)))
   ([page-uuid]
-   (if page-uuid
-     (util/copy-to-clipboard!
-      (url-util/get-logseq-web-page-url config/app-website
-                                        (graph-handler/current-graph-id)
-                                        (str page-uuid)))
-     (notification/show! (t :page/no-page-found-to-copy) :warning))))
+   (if-not page-uuid
+     (notification/show! (t :page/no-page-found-to-copy) :warning)
+     (if-let [url (url-util/entity-url-for-copy config/app-website
+                                                (graph-handler/current-graph-id)
+                                                (state/get-current-repo)
+                                                (str page-uuid)
+                                                :page)]
+       (util/copy-to-clipboard! url)
+       (notification/show! (t :page/copy-url-unavailable-warning) :warning)))))

@@ -9,6 +9,7 @@
             [clojure.string :as string]
             [cognitect.transit :as transit]
             [logseq.cli.root-dir :as root-dir]
+            [logseq.common.graph :as common-graph]
             [logseq.common.graph-dir :as graph-dir]
             [logseq.common.defkeywords :refer [defkeyword]]
             [logseq.db-worker.daemon :as daemon]
@@ -88,7 +89,8 @@
   (let [dir? #(and % (.isDirectory %))]
     (p/let [entries (fs/readdir data-dir #js {:withFileTypes true})
             db-dirs (->> entries
-                         (filter dir?))
+                         (filter dir?)
+                         (remove #(common-graph/snapshot-import-dir? data-dir (.-name ^js %))))
             graph-names (map (fn [dirent]
                                (graph-dir/decode-canonical-graph-dir-key (.-name dirent)))
                              db-dirs)]
@@ -473,16 +475,24 @@
                  (.closeSync ^js @collection*)
                  nil)})))
 
-(defn- install-opfs-pool
-  [data-dir _sqlite pool-name]
-  (p/let [repo-dir-path (repo-dir data-dir pool-name)
-          _ (ensure-dir! repo-dir-path)
-          ^js pool (js-obj)]
-    (set! (.-repoDir pool) repo-dir-path)
+(defn- storage-pool
+  [directory temporary?]
+  (let [^js pool #js {:repoDir directory :temporary temporary?}]
     (set! (.-getCapacity pool) (fn [] 1))
     (set! (.-pauseVfs pool) (fn [] nil))
     (set! (.-unpauseVfs pool) (fn [] nil))
     pool))
+
+(defn- install-opfs-pool
+  [data-dir _sqlite pool-name]
+  (let [directory (repo-dir data-dir pool-name)]
+    (p/let [_ (ensure-dir! directory)]
+      (storage-pool directory false))))
+
+(defn- install-temp-pool
+  [_sqlite _pool-name]
+  (p/let [directory (fs/mkdtemp (node-path/join (os/tmpdir) "logseq-sync-"))]
+    (storage-pool directory true)))
 
 (defn- export-file
   [pool path]
@@ -500,12 +510,14 @@
 (defn- remove-vfs!
   [write-guard-fn ^js pool]
   (when pool
-    (p/let [_ (when write-guard-fn (write-guard-fn))
-            directory (.-repoDir pool)
-            entries (fs/readdir directory)]
-      (p/all (map (fn [entry]
-                    (fs/rm (node-path/join directory entry) #js {:recursive true :force true}))
-                  (array-seq entries))))))
+    (let [directory (.-repoDir pool)]
+      (if (.-temporary pool)
+        (fs/rm directory #js {:recursive true :force true})
+        (p/let [_ (when write-guard-fn (write-guard-fn))
+                entries (fs/readdir directory)]
+          (p/all (map (fn [entry]
+                        (fs/rm (node-path/join directory entry) #js {:recursive true :force true}))
+                      (array-seq entries))))))))
 
 (defn- read-text!
   [data-dir path]
@@ -604,11 +616,11 @@
     (let [state (transit/read kv-transit-reader contents)]
       (if (map? state)
         state
-        {}))
+        (throw (ex-info "Invalid KV store contents" {}))))
     (catch :default error
       (log/warn :db-worker-node-kv-parse-failed
                 {:error error})
-      {})))
+      (throw error))))
 
 (defn- serialize-kv-state
   [state]
@@ -671,29 +683,73 @@
     (<delete-secret-text! kv key)
     ((:set! kv) key nil)))
 
+(defn- <with-kv-write-lock
+  "Holds a SQLite write lock across the JSON read and rename. SQLite releases
+  it when the connection closes or the owning process exits."
+  [lock-path <f]
+  (let [^js db (new DatabaseSync lock-path)
+        deadline (+ (js/performance.now) 10000)]
+    (letfn [(<begin! []
+              (try
+                (.exec db "BEGIN IMMEDIATE")
+                (catch :default error
+                  (cond
+                    (not= 5 (.-errcode ^js error)) ; SQLITE_BUSY
+                    (p/rejected error)
+
+                    (>= (js/performance.now) deadline)
+                    (p/rejected (ex-info "Timed out waiting for KV write lock" {:lock-path lock-path} error))
+
+                    :else
+                    (p/then (p/delay 25) <begin!)))))]
+      (-> (p/let [_ (<begin!)] (<f))
+          (p/finally #(.close db))))))
+
+(defn- <replace-kv-file!
+  [kv-path contents]
+  (let [tmp-path (node-path/join (node-path/dirname kv-path) (str ".kv-store.json.tmp-" (random-uuid)))]
+    (p/let [^js file (fs/open tmp-path "wx" 8r600)]
+      (-> (p/do (p/finally (.writeFile file contents "utf8") #(.close file))
+                (fs/rename tmp-path kv-path))
+          (p/catch (fn [error]
+                     (-> (fs/rm tmp-path #js {:force true})
+                         (p/catch (fn [cleanup-error]
+                                    (log/warn :db-worker-node-kv-cleanup-failed {:error cleanup-error})))
+                         (p/then (fn [_] (throw error))))))))))
+
 (defn- kv-store
   [data-dir]
+  ;; The worker of every open graph has its own kv-store on this file, so each
+  ;; get reads the file and each set! merges its key into what the file holds
+  ;; then, under a SQLite lock shared by all processes. A set! replaces the file
+  ;; by a rename, so an interrupted write leaves the previous file.
   (let [kv-path (node-path/join data-dir "kv-store.json")
-        state (atom nil)
-        <load! (fn []
-                 (if (some? @state)
-                   (p/resolved @state)
-                   (-> (fs/readFile kv-path "utf8")
-                       (p/then (fn [contents]
-                                 (let [data (parse-kv-state contents)]
-                                   (reset! state data)
-                                   @state)))
-                       (p/catch (fn [_]
-                                  (reset! state {})
-                                  @state)))))]
+        lock-path (node-path/join data-dir ".kv-store-write.sqlite")
+        *last-write (atom (p/resolved nil))
+        <read-state (fn []
+                      (-> (fs/readFile kv-path "utf8")
+                          (p/then parse-kv-state)
+                          (p/catch (fn [error]
+                                     (if (= "ENOENT" (.-code ^js error))
+                                       {}
+                                       (p/rejected error))))))
+        <write-key! (fn [k value]
+                      (<with-kv-write-lock
+                       lock-path
+                       (fn []
+                         (p/let [state (<read-state)]
+                           (<replace-kv-file! kv-path (serialize-kv-state (assoc state k value)))))))]
     {:get (fn [k]
-            (p/let [_ (<load!)]
-              (get @state k)))
+            (-> (p/let [state (<read-state)]
+                  (get state k))
+                (p/catch (constantly nil))))
+     ;; Writes in this process run one after another so none reads the file
+     ;; before the previous one replaced it
      :set! (fn [k value]
-             (p/let [_ (<load!)
-                     _ (swap! state assoc k value)
-                     payload (serialize-kv-state @state)]
-               (fs/writeFile kv-path payload "utf8")))}))
+             (swap! *last-write
+                    (fn [last-write]
+                      (p/then (p/catch last-write (constantly nil))
+                              (fn [_] (<write-key! k value))))))}))
 
 (defn- track-platform-writes
   [platform]
@@ -714,7 +770,7 @@
                               (if-let [f (get result k)] (assoc result k (wrap f)) result))
                             m ks))]
     (cond-> (-> platform
-                (update :storage wrap-keys [:install-opfs-pool :import-db :remove-vfs! :write-text!
+                (update :storage wrap-keys [:install-opfs-pool :install-temp-pool :import-db :remove-vfs! :write-text!
                                             :write-text-atomic! :delete-file! :asset-write-bytes! :asset-delete!])
                 (update :sqlite wrap-keys [:open-db :backup-db])
                 (assoc ::drain-writes! (fn []
@@ -759,6 +815,7 @@
              :owner-source owner-source}
        :storage {:install-opfs-pool (fn [sqlite-module pool-name]
                                       (install-opfs-pool data-dir sqlite-module pool-name))
+                 :install-temp-pool install-temp-pool
                  :list-graphs (fn [] (list-graphs data-dir))
                  :db-exists? (fn [graph] (db-exists? data-dir graph))
                  :resolve-db-path (fn [_repo pool path]

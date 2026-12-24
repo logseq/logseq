@@ -95,7 +95,9 @@ let command_desc_for_path registry path =
   |> Option.map (fun (command : Command_registry.command_meta) -> command.doc)
   |> Option.value ~default:""
 
-let zsh_quote_entry name desc = "'" ^ name ^ ":" ^ desc ^ "'"
+let zsh_quote_entry name desc =
+  let entry = name ^ ":" ^ desc in
+  "'" ^ String.concat "'\\''" (String.split_on_char '\'' entry) ^ "'"
 
 let zsh_escape_desc doc =
   let buffer = Buffer.create (String.length doc) in

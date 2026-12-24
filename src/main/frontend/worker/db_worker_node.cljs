@@ -7,6 +7,7 @@
             [logseq.db-worker.daemon :as daemon]
             [frontend.worker.platform.node :as platform-node]
             [frontend.worker.state :as worker-state]
+            [frontend.worker.sync.download :as sync-download]
             [lambdaisland.glogi :as log]
             [logseq.common.graph-dir :as graph-dir]
             [logseq.common.version :as build-version]
@@ -207,7 +208,10 @@
    (<close-after!
     (<invoke! proxy "thread-api/db-sync-stop" :thread-api/db-sync-stop [])
     (fn []
-      (when-let [drain! (::platform-node/drain-writes! @*platform)] (drain!))))
+      (<close-after!
+       (sync-download/close-import-state-for-repo! repo)
+       (fn []
+         (when-let [drain! (::platform-node/drain-writes! @*platform)] (drain!))))))
    #(<invoke! proxy "thread-api/close-db" :thread-api/close-db [repo])))
 
 (def ^:private non-repo-methods
@@ -219,6 +223,7 @@
     :thread-api/db-sync-update-presence
     :thread-api/db-sync-ensure-user-rsa-keys
     :thread-api/list-db
+    :thread-api/scan-file-graph
     :thread-api/get-version
     :thread-api/set-context
     :thread-api/sync-app-state
@@ -619,7 +624,19 @@
                       _ (<init-worker! proxy)
                       _ (let [method-kw :thread-api/create-or-open-db
                               method-str (normalize-method-str method-kw)]
-                          (<invoke! proxy method-str method-kw [repo (startup-db-opts opts)]))]
+                          (p/let [db-exists? (if (= :cli owner-source)
+                                               ;; The CLI never sends
+                                               ;; create-or-open-db, so a
+                                               ;; cli-owned worker must open
+                                               ;; the graph itself.
+                                               true
+                                               ((get-in platform [:storage :db-exists?]) repo))]
+                            ;; A not-yet-created graph is initialized by the
+                            ;; first create-or-open-db call's opts (e.g. import
+                            ;; datoms), so only eagerly open a graph that
+                            ;; already exists on disk.
+                            (when (or db-exists? (:create-empty-db? opts))
+                              (<invoke! proxy method-str method-kw [repo (startup-db-opts opts)]))))]
                 (start-http-server! {:proxy proxy
                                      :repo repo
                                      :host host

@@ -5,6 +5,7 @@
             [datascript.core :as d]
             [logseq.common.graph-dir :as graph-dir]
             [logseq.common.path :as path]
+            [logseq.db :as ldb]
             [logseq.db.sqlite.util :as sqlite-util]))
 
 (defn create-kvs-table!
@@ -13,9 +14,9 @@
   (.exec sqlite-db "create table if not exists kvs (addr INTEGER primary key, content TEXT, addresses JSON)"))
 
 (defn get-storage-conn
-  "Given a datascript storage, returns a datascript connection for it"
+  "Given a datascript storage, returns a datascript connection for it."
   [storage schema]
-  (or (d/restore-conn storage)
+  (or (ldb/restore-storage-conn storage)
       (d/create-conn schema {:storage storage})))
 
 (defn sanitize-db-name

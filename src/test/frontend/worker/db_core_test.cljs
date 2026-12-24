@@ -1,13 +1,16 @@
 (ns frontend.worker.db-core-test
-  (:require [cljs.test :refer [async deftest is]]
+  (:require ["path" :as node-path]
+            [cljs.test :refer [async deftest is]]
             [clojure.string :as string]
             [datascript.core :as d]
             [datascript.impl.entity :as de]
             [datascript.storage :as storage]
             [frontend.common.thread-api :as thread-api]
             [frontend.db.query-dsl :as query-dsl]
+            [frontend.test.node-helper :as node-helper]
             [frontend.worker-common.util :as worker-util]
             [frontend.worker.db-core :as db-core]
+            [frontend.worker.db.migrate :as db-migrate]
             [frontend.worker.db-listener :as db-listener]
             [frontend.worker.export :as worker-export]
             [frontend.worker.handler.block :as block-handler]
@@ -18,6 +21,7 @@
             [frontend.worker.handler.search :as search-handler]
             [frontend.worker.pipeline :as worker-pipeline]
             [frontend.worker.platform :as platform]
+            [frontend.worker.platform.node :as platform-node]
             [frontend.worker.query-dsl :as worker-query-dsl]
             [frontend.worker.search :as search]
             [frontend.worker.shared-service :as shared-service]
@@ -30,6 +34,7 @@
             [goog.object :as gobj]
             [logseq.common.config :as common-config]
             [logseq.common.log :as log]
+            [logseq.common.util.date-time :as date-time-util]
             [logseq.db :as ldb]
             [logseq.db.common.initial-data :as common-initial-data]
             [logseq.db.common.order :as db-order]
@@ -71,7 +76,7 @@
           :thread-api/db-sync-close-db :thread-api/db-sync-invalidate-search-db
           :thread-api/db-sync-rehydrate-large-titles :thread-api/db-sync-import-prepare :thread-api/db-sync-import-rows-chunk
           :thread-api/db-sync-import-finalize :thread-api/release-access-handles :thread-api/db-exists
-          :thread-api/export-db-binary :thread-api/import-file-graph
+          :thread-api/export-db-binary :thread-api/import-file-graph :thread-api/scan-file-graph
           :thread-api/export-client-ops-db-binary :thread-api/backup-db-sqlite
           :thread-api/import-db-binary :thread-api/search-blocks :thread-api/search-upsert-blocks :thread-api/search-delete-blocks
           :thread-api/search-truncate-tables :thread-api/search-build-blocks-indice :thread-api/search-build-blocks-indice-in-worker
@@ -79,7 +84,7 @@
           :thread-api/markdown-mirror-set-enabled :thread-api/markdown-mirror-flush :thread-api/markdown-mirror-regenerate
           :thread-api/export-get-debug-datoms :thread-api/export-get-all-page->content :thread-api/validate-db
           :thread-api/recompute-checksum-diagnostics :thread-api/export-edn :thread-api/import-edn
-          :thread-api/get-fsrs-due-card-block-ids :thread-api/get-view-data
+          :thread-api/get-fsrs-due-card-block-ids :thread-api/get-fsrs-card-block-ids :thread-api/get-view-data
           :thread-api/get-class-objects :thread-api/validate-block-tag
           :thread-api/convert-tag-to-page
           :thread-api/convert-page-to-tag
@@ -610,12 +615,47 @@
                                              (swap! handled-reports conj
                                                     {:repo repo
                                                      :tx-report tx-report}))]
-      (#'db-core/handle-migrate-result-local-txs!
+      (#'db-core/<handle-migrate-result-local-txs!
        test-repo
        {:upgrade-result-coll [migration-tx-report]})
       (is (= [{:repo test-repo
                :tx-report migration-tx-report}]
              @handled-reports)))))
+
+(deftest journal-title-migration-refreshes-persisted-search-test
+  (async done
+    (-> (restoring-worker-state
+         (fn []
+           (let [conn (db-test/create-conn-with-blocks
+                       [{:page {:build/journal 20241216}}
+                        {:page {:block/title "References"}
+                         :blocks [{:block/title "reference"}]}])
+                 journal (ldb/get-journal-page-by-day @conn 20241216)
+                 block (db-test/find-block-by-content @conn "reference")
+                 expected #{(:block/uuid journal) (:block/uuid block)}
+                 path (node-path/join (node-helper/create-tmp-dir "migration-search-db") "search.sqlite")]
+             (d/transact! conn [{:db/id (:db/id block)
+                                :block/title (str "[[" (:block/uuid journal) "]]")
+                                :block/refs [(:db/id journal)]}])
+             (p/let [db (#'platform-node/open-sqlite-db nil {:path path})]
+               (search/create-tables-and-triggers! db)
+               (search/upsert-blocks! db (clj->js (search/build-blocks-indice @conn)))
+               (.exec db (str "PRAGMA user_version = " search-handler/search-db-version))
+               (d/transact! conn [[:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd EEEE"]
+                                 {:db/ident :logseq.kv/schema-version :kv/value {:major 65 :minor 35}}])
+               (reset! worker-state/*sqlite-conns {test-repo {:search db}})
+               (reset! worker-state/*datascript-conns {test-repo conn})
+               (ldb/register-transact-pipeline-fn! worker-pipeline/transact-pipeline)
+               (-> (p/let [_ (#'db-core/<handle-migrate-result-local-txs! test-repo (db-migrate/migrate conn))]
+                     (let [query #(set (map :block/uuid (search/search-blocks conn db % {:limit 20 :enable-snippet? false})))]
+                       (is (= expected (query "2024-12-16 Monday")))
+                       (is (= "2024-12-16 monday" (:block/name (d/entity @conn (:db/id journal)))))
+                       (is (empty? (query "Dec 16th, 2024")))))
+                   (p/finally (fn []
+                                (ldb/register-transact-pipeline-fn! identity)
+                                (.close db))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
 
 (deftest built-in-sync-repair-tx-data-covers-65-26-through-65-28-test
   (let [tx-data (#'db-core/built-in-sync-repair-tx-data)
@@ -1217,6 +1257,115 @@
                 (is false (str "unexpected error: " error))))
      (p/finally done))))
 
+(deftest search-build-blocks-indice-in-worker-moves-version-four-index-to-rowid-keys-test
+  (async done
+    (->
+     (restoring-worker-state
+      (fn []
+        (let [build-index! (get @thread-api/*thread-apis :thread-api/search-build-blocks-indice-in-worker)
+              build-ids @#'search-handler/*search-index-build-ids
+              page (str (random-uuid))
+              blocks (mapv (fn [i] {:id (str (random-uuid)) :title (str "block " i) :page page}) (range 450))
+              rows (fn [db sql] (js->clj (.exec db #js {:sql sql :rowMode "array"})))
+              path (node-path/join (node-helper/create-tmp-dir "search-db") "search.sqlite")]
+          (platform/set-platform! (build-test-platform {:runtime :node}))
+          (p/let [db (#'platform-node/open-sqlite-db nil {:path path})]
+            ;; a version 4 index: FTS rows found by id, rowids drifted by updates
+            (.exec db "CREATE TABLE blocks (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, page TEXT)")
+            (.exec db "CREATE VIRTUAL TABLE blocks_fts USING fts5(id, title, page, tokenize=\"trigram\")")
+            (.exec db "CREATE TRIGGER blocks_ai AFTER INSERT ON blocks BEGIN
+                         INSERT INTO blocks_fts (id, title, page) VALUES (new.id, new.title, new.page);
+                       END;")
+            (.exec db "CREATE TRIGGER blocks_au AFTER UPDATE ON blocks BEGIN
+                         DELETE from blocks_fts where id = old.id;
+                         INSERT INTO blocks_fts (id, title, page) VALUES (new.id, new.title, new.page);
+                       END;")
+            (search/upsert-blocks! db (clj->js blocks))
+            (search/upsert-blocks! db (clj->js (map #(assoc % :title "edited") (take 10 blocks))))
+            (.exec db "PRAGMA user_version = 4")
+            (reset! worker-state/*sqlite-conns {test-repo {:search db}})
+            ;; no datascript conn: the move reads the search db only
+            (p/let [result (build-index! test-repo false)
+                    _ (<wait-for-progress! build-ids #(nil? (get % test-repo)) 1000)]
+              (is (= 4 result) "the old index serves search while it moves, so the graph is ready at once")
+              (is (= [[search-handler/search-db-version]] (rows db "PRAGMA user_version")))
+              (is (= [[450]] (rows db "SELECT count(*) FROM blocks_fts")))
+              (is (= [] (rows db "SELECT b.id FROM blocks b LEFT JOIN blocks_fts f ON f.rowid = b.rowid
+                                  WHERE f.id IS NOT b.id OR f.title IS NOT b.title")))
+              (is (= [[10]] (rows db "SELECT count(*) FROM blocks_fts WHERE title MATCH 'edited'")))
+              (.close db))))))
+     (p/catch (fn [error]
+                (is false (str "unexpected error: " error))))
+     (p/finally done))))
+
+(deftest search-rowid-migration-truncated-before-start-test
+  (async done
+    (->
+     (restoring-worker-state
+      (fn []
+        (let [build-index! (get @thread-api/*thread-apis :thread-api/search-build-blocks-indice-in-worker)
+              truncate! (get @thread-api/*thread-apis :thread-api/search-truncate-tables)
+              build-ids @#'search-handler/*search-index-build-ids
+              block-id (str (random-uuid))
+              page-id (str (random-uuid))
+              rows (fn [db sql] (js->clj (.exec db #js {:sql sql :rowMode "array"})))
+              path (node-path/join (node-helper/create-tmp-dir "search-db") "search.sqlite")]
+          (platform/set-platform! (build-test-platform {:runtime :node}))
+          (p/let [db (#'platform-node/open-sqlite-db nil {:path path})]
+            (search/create-tables-and-triggers! db)
+            (.exec db "PRAGMA user_version = 4")
+            (reset! worker-state/*sqlite-conns {test-repo {:search db}})
+            (-> (p/let [result (build-index! test-repo false)
+                        _ (truncate! test-repo)
+                        _ (<wait-for-progress! build-ids #(nil? (get % test-repo)) 1000)]
+                  (is (= 4 result))
+                  (is (nil? (get @build-ids test-repo)))
+                  (is (= [[0]] (rows db "PRAGMA user_version")))
+                  (is (= [] (rows db "SELECT name FROM sqlite_master WHERE name GLOB 'blocks_fts_next*'")))
+                  (is (= [["blocks_ad"] ["blocks_ai"] ["blocks_au"]]
+                         (rows db "SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")))
+                  (search/upsert-blocks! db #js [#js {:id block-id :title "after truncate" :page page-id}])
+                  (is (= [[block-id]] (rows db "SELECT id FROM blocks_fts WHERE title MATCH 'truncate'"))))
+                (p/finally (fn [] (.close db))))))))
+     (p/catch (fn [error]
+                (is false (str "unexpected error: " error))))
+     (p/finally done))))
+
+(deftest search-rowid-migration-superseded-before-start-test
+  (async done
+    (->
+     (restoring-worker-state
+      (fn []
+        (let [build-ids @#'search-handler/*search-index-build-ids
+              block-id (str (random-uuid))
+              page-id (str (random-uuid))
+              rows (fn [db sql] (js->clj (.exec db #js {:sql sql :rowMode "array"})))
+              path (node-path/join (node-helper/create-tmp-dir "search-db") "search.sqlite")]
+          (platform/set-platform! (build-test-platform {:runtime :node}))
+          (p/let [db (#'platform-node/open-sqlite-db nil {:path path})]
+            (search/create-tables-and-triggers! db)
+            (.exec db "PRAGMA user_version = 4")
+            (reset! worker-state/*sqlite-conns {test-repo {:search db}})
+            (swap! build-ids assoc test-repo "old-build")
+            (let [migration (#'search-handler/<migrate-fts-to-rowid! test-repo db "old-build")]
+              (swap! build-ids assoc test-repo "new-build")
+              (search/start-fts-rowid-migration! db)
+              (search/upsert-blocks! db #js [#js {:id block-id :title "new build" :page page-id}])
+              (-> migration
+                  (p/then (fn [_] (is false "the superseded migration must stop")))
+                  (p/catch (fn [error]
+                             (is (= :search/stale-index-build (:type (ex-data error))))))
+                  (p/then (fn [_]
+                            (is (= "new-build" (get @build-ids test-repo)))
+                            (is (= [[block-id]] (rows db "SELECT id FROM blocks_fts_next")))
+                            (is (= [[4]] (rows db "PRAGMA user_version")))))
+                  (p/finally (fn []
+                               (swap! build-ids dissoc test-repo)
+                               (.close db)))))))))
+     (p/catch (fn [error]
+                (is false (str "unexpected error: " error))))
+     (p/finally done))))
+
 (deftest vector-embedding-title-truncates-long-text-test
   (let [vector-embedding-title #'search-handler/vector-embedding-title
         long-title (apply str (repeat 6000 "x"))]
@@ -1391,7 +1540,35 @@
        (is (= "/graph/search/vector"
               (vector-index-path test-repo pool)))))))
 
-;; ---- checkpoint-db! tests ----
+;; ---- sqlite WAL / checkpoint tests ----
+
+(deftest enable-sqlite-wal-mode-sets-exclusive-wal-and-synchronous-normal
+  (let [enable-sqlite-wal-mode! #'db-core/enable-sqlite-wal-mode!
+        sql-calls (atom [])
+        db #js {:exec (fn [sql]
+                        (swap! sql-calls conj sql)
+                        #js [])}]
+    (enable-sqlite-wal-mode! db)
+    (is (= ["PRAGMA locking_mode=exclusive"
+            "PRAGMA journal_mode=WAL"
+            "PRAGMA synchronous=NORMAL"]
+           @sql-calls))))
+
+(deftest enable-sqlite-wal-mode-sqlite-reports-wal-and-synchronous-normal
+  (let [Database (js/require "better-sqlite3")
+        node-path (js/require "path")
+        dir (node-helper/create-tmp-dir "wal-pragma")
+        db (new Database (.join node-path dir "graph.sqlite"))
+        pragma (fn [name]
+                 (aget (.get (.prepare db (str "PRAGMA " name))) name))]
+    (try
+      (#'db-core/enable-sqlite-wal-mode! db)
+      (is (= "exclusive" (pragma "locking_mode")))
+      (is (= "wal" (pragma "journal_mode")))
+      (is (= 1 (pragma "synchronous"))
+          "sqlite NORMAL is 1; FULL (the WAL default) is 2")
+      (finally
+        (.close db)))))
 
 (deftest checkpoint-db-executes-wal-checkpoint
   (let [checkpoint-db! #'db-core/checkpoint-db!
@@ -1886,8 +2063,12 @@
      (let [get-latest-journals! (get-thread-api :thread-api/get-latest-journals)
            conn (d/create-conn task-spent-time-schema)
            old-uuid #uuid "11111111-1111-1111-1111-111111111111"
-           latest-uuid #uuid "22222222-2222-2222-2222-222222222222"]
+           latest-uuid #uuid "22222222-2222-2222-2222-222222222222"
+           expected-title (date-time-util/int->journal-title
+                           20240102
+                           date-time-util/default-journal-title-formatter)]
        (d/transact! conn (sqlite-create-graph/build-db-initial-data "{}"))
+       ;; Stored titles are stale ISO strings; headings follow the current title-format.
        (d/transact! conn [{:block/uuid old-uuid
                            :block/title "2024-01-01"
                            :block/name "2024-01-01"
@@ -1901,8 +2082,8 @@
        (reset! worker-state/*datascript-conns {test-repo conn})
        (let [result (get-latest-journals! test-repo 1)]
          (is (= [latest-uuid] (mapv :block/uuid result)))
-         (is (= ["Jan 2nd, 2024"] (mapv :block/title result)))
-         (is (= ["Jan 2nd, 2024"] (mapv :block/raw-title result))))))))
+         (is (= [expected-title] (mapv :block/title result)))
+         (is (= [expected-title] (mapv :block/raw-title result))))))))
 
 (deftest get-latest-journals-bounded-scan
   (restoring-worker-state
@@ -2621,6 +2802,24 @@
   (is (not (contains? result :staged-assets)))
   (is (not (contains? result :ignored-properties))))
 
+(deftest compact-import-result-preserves-location-without-property-values
+  (let [result (#'db-core/compact-import-result
+                {:files []
+                 :import-state
+                 {:ignored-files (atom [{:path "pages/Skipped.edn" :reason :unsupported-file-format}])
+                  :ignored-assets (atom [{:path "assets/missing.png" :reason "Missing asset"}])
+                  :ignored-properties (atom [{:property :rating
+                                              :value "invalid rating"
+                                              :location {:page "Home"}}])}}
+                [] {:errors []})]
+    (is (= [{:path "pages/Skipped.edn" :reason :unsupported-file-format}]
+           (mapv #(select-keys % [:path :reason]) (:ignored-files-detail result))))
+    (is (= [{:path "assets/missing.png" :reason "Missing asset"}]
+           (mapv #(select-keys % [:path :reason]) (:ignored-assets-detail result))))
+    (is (= [{:property :rating :location {:page "Home"}}]
+           (:ignored-properties-detail result)))
+    (is (= 1 (:ignored-properties-count result)))))
+
 (deftest import-file-graph-imports-documents-into-worker-conn
   (async done
          (->
@@ -2677,6 +2876,44 @@
                         "File-graph import must not broadcast renderer deltas to clients."))
                   (p/finally (fn []
                                (reset! ldb/*transact-pipeline-fn pipeline-before))))))))
+          (p/catch
+           (fn [error]
+             (is false (str error))))
+          (p/finally done))))
+
+(deftest scan-file-graph-rejects-with-file-and-reason
+  (async done
+         (->
+          (restoring-worker-state
+           (fn []
+             (let [scan! (get @thread-api/*thread-apis :thread-api/scan-file-graph)
+                   pipeline-before @ldb/*transact-pipeline-fn
+                   config-file {:path "logseq/config.edn"
+                                :file/content "{:meta/version 1 :journal/page-title-format \"yyyy-MM-dd EEEE\"}"}
+                   files [config-file
+                          {:path "journals/2022_03_27.md"
+                           :file/content (str "- {{query (and (todo now doing))}}\n"
+                                              "  query-table:: false\n"
+                                              "  query-sort-by:: clock-time\n")}]]
+               (is (fn? scan!))
+               (reset! worker-state/*main-thread (fn [& _] (p/resolved nil)))
+               (ldb/register-transact-pipeline-fn! worker-pipeline/transact-pipeline)
+               (p/with-redefs
+                 [db-sync/update-local-sync-checksum! (fn [& _] nil)
+                  db-sync/handle-local-tx! (fn [& _] nil)
+                  shared-service/broadcast-to-clients! (fn [& _] nil)]
+                 (-> (scan! config-file files {:user-options {}})
+                     (p/then (fn [_]
+                               (is false "scan should reject")))
+                     (p/catch (fn [error]
+                                (is (= :file-graph-import/file-failed (:code (ex-data error))))
+                                (is (= "journals/2022_03_27.md" (:path (ex-data error))))
+                                (is (string/includes? (ex-message error) "clock-time"))
+                                (let [roundtrip (-> error ldb/write-transit-str ldb/read-transit-str)]
+                                  (is (= (ex-message error) (ex-message roundtrip)))
+                                  (is (= (ex-data error) (ex-data roundtrip))))))
+                     (p/finally (fn []
+                                  (reset! ldb/*transact-pipeline-fn pipeline-before))))))))
           (p/catch
            (fn [error]
              (is false (str error))))
@@ -2756,12 +2993,15 @@
                   db-sync/handle-local-tx! (fn [& _] nil)
                   shared-service/broadcast-to-clients! (fn [& _] nil)]
                  (->
-                  (p/let [result (import-file-graph! test-repo config-file files {:user-options {}})]
-                    (is (nil? (ldb/get-page @conn "missing"))
-                        "A missing lazy file is not imported as an empty page.")
-                    (is (pos? (:ignored-files-count result))
-                        "Read failure is recorded as an ignored file.")
-                    (is (= :completed-with-errors (:status result))))
+                  (import-file-graph! test-repo config-file files {:user-options {}})
+                  (p/then (fn [_]
+                            (is false "A lazy-read failure must reject so import does not finish as a partial graph.")))
+                  (p/catch (fn [error]
+                             (is (= :file-graph-import/file-failed (:code (ex-data error))))
+                             (is (= "pages/Missing.md" (:path (ex-data error))))
+                             (is (string/includes? (or (ex-message error) "") "ENOENT"))
+                             (is (nil? (ldb/get-page @conn "missing"))
+                                 "A missing lazy file is not imported as an empty page.")))
                   (p/finally (fn []
                                (reset! ldb/*transact-pipeline-fn pipeline-before))))))))
           (p/catch
@@ -2865,6 +3105,48 @@
            (fn [error]
              (is false (str error))))
           (p/finally done))))
+
+(deftest import-file-graph-keeps-unavailable-pdf-links-without-creating-assets
+  (async done
+         (-> (restoring-worker-state
+              (fn []
+                (let [import-file-graph! (get @thread-api/*thread-apis :thread-api/import-file-graph)
+                      conn (db-test/create-conn)
+                      missing-relative "Relative ![Missing](../assets/missing-relative.pdf)"
+                      missing-absolute "Absolute ![Missing](file:///old/missing-absolute.pdf)"
+                      unreadable "Unreadable ![Private](file:///old/private.pdf)"
+                      config-file {:path "logseq/config.edn" :file/content "{}"}
+                      files [config-file
+                             {:path "pages/Home.md"
+                              :file/content (str "- " missing-relative "\n"
+                                                 "- " missing-absolute "\n"
+                                                 "- " unreadable "\n"
+                                                 "- Available ![Present](file:///old/present.pdf)")}]
+                      fake-fsp #js {:open (fn [path _mode]
+                                           (if (= "/old/private.pdf" path)
+                                             (p/rejected (js/Error. "EACCES"))
+                                             (p/resolved #js {:close #(p/resolved nil)})))
+                                    :stat (fn [path]
+                                            (if (= "/old/missing-absolute.pdf" path)
+                                              (p/rejected (js/Error. "ENOENT"))
+                                              (p/resolved #js {:size 100 :isFile (constantly true)})))}]
+                  (reset! worker-state/*datascript-conns {test-repo conn})
+                  (platform/set-platform! (build-test-platform {:runtime :node}))
+                  (p/with-redefs [db-core/node-fs-promises (constantly fake-fsp)
+                                  shared-service/broadcast-to-clients! (fn [& _] nil)]
+                    (p/let [result (import-file-graph! test-repo config-file files {})]
+                      (is (= 3 (:ignored-assets-count result)))
+                      (is (some? (db-test/find-block-by-content @conn missing-relative)))
+                      (is (some? (db-test/find-block-by-content @conn missing-absolute)))
+                      (is (some? (db-test/find-block-by-content @conn unreadable)))
+                      (is (= ["present"]
+                             (d/q '[:find [?title ...]
+                                    :where
+                                    [?b :block/tags :logseq.class/Asset]
+                                    [?b :block/title ?title]]
+                                  @conn))))))))
+             (p/catch (fn [error] (is false (str error))))
+             (p/finally done))))
 
 (deftest import-file-graph-reports-progress-via-node-post-message
   (async done
@@ -2994,14 +3276,11 @@
 
 (deftest transact-failed-logs-tx-count-not-tx-data-test
   (let [conn (db-test/create-conn)
-        tx-data [{:db/id -1
-                  :block/uuid (random-uuid)
-                  :block/title "block-1"}]
         logs (atom [])
-        original-error (js/Error. "store failed")]
+        original-error (js/Error. "store failed")
+        tx-data [[:db.fn/call (fn [_db] (throw original-error))]]]
     (with-redefs [log/error (fn [& args]
-                              (swap! logs conj args))
-                  d/transact! (fn [& _] (throw original-error))]
+                              (swap! logs conj args))]
       (try
         (ldb/transact! conn tx-data {:skip-validate-db? true})
         (is false "expected transact! to throw")
@@ -3015,6 +3294,25 @@
       (is (pos? (:tx-count payload)))
       (is (not (contains? payload :tx-data)))
       (is (string/includes? (:error payload) "store failed")))))
+
+(deftest transact-failed-logs-non-error-object-test
+  (let [conn (db-test/create-conn)
+        logs (atom [])
+        original-error #js {:foo 1}
+        tx-data [[:db.fn/call (fn [_db] (throw original-error))]]]
+    (with-redefs [log/error (fn [& args]
+                              (swap! logs conj args))]
+      (try
+        (ldb/transact! conn tx-data {:skip-validate-db? true})
+        (is false "expected transact! to throw")
+        (catch :default e
+          (is (identical? original-error e)))))
+    (let [payload (some (fn [args]
+                          (some #(when (and (map? %) (:tx-count %)) %) args))
+                        @logs)]
+      (is (some? payload))
+      (is (not (string/includes? (:error payload) "[object Object]"))
+          "Non-Error throws must not log as [object Object]"))))
 
 (deftest get-date-scheduled-or-deadlines-filters-sorts-and-groups-worker-results
   (restoring-worker-state
@@ -3070,6 +3368,40 @@
                 (set (map :block/title page-a))))
          (is (= ["other page"]
                 (mapv :block/title page-b))))))))
+
+(deftest get-date-scheduled-or-deadlines-uses-local-calendar-day-bounds
+  (restoring-worker-state
+   (fn []
+     (let [get-date-scheduled-or-deadlines! (get @thread-api/*thread-apis :thread-api/get-date-scheduled-or-deadlines)
+           conn (d/create-conn db-schema/schema)
+           page-id -1
+           today 20260928
+           [start end] (date-time-util/journal-day-local-range-ms today 7)
+           today-no-time (.getTime (js/Date. 2026 8 28 0 0 0 0))
+           yesterday-21 (.getTime (js/Date. 2026 8 27 21 0 0 0))
+           plus6-21 (.getTime (js/Date. 2026 9 4 21 0 0 0))]
+       (d/transact! conn (sqlite-create-graph/build-db-initial-data "{}"))
+       (d/transact! conn [{:db/id page-id
+                           :block/title "Tasks"
+                           :block/uuid #uuid "33333333-3333-3333-3333-333333333333"}
+                          {:block/title "today no-time"
+                           :block/page page-id
+                           :logseq.property/scheduled today-no-time
+                           :logseq.property/status :logseq.property/status.todo}
+                          {:block/title "yesterday 21:00"
+                           :block/page page-id
+                           :logseq.property/deadline yesterday-21
+                           :logseq.property/status :logseq.property/status.todo}
+                          {:block/title "+6d 21:00"
+                           :block/page page-id
+                           :logseq.property/scheduled plus6-21
+                           :logseq.property/status :logseq.property/status.todo}])
+       (reset! worker-state/*datascript-conns {test-repo conn})
+       (let [result (get-date-scheduled-or-deadlines! test-repo start end)
+             titles (->> result vals (apply concat) (map :block/title) set)]
+         (is (contains? titles "today no-time"))
+         (is (not (contains? titles "yesterday 21:00")))
+         (is (contains? titles "+6d 21:00")))))))
 
 (deftest get-property-node-selector-data-prepares-worker-owned-db-data-test
   (restoring-worker-state
@@ -3263,6 +3595,7 @@
        (d/transact! conn (sqlite-create-graph/build-db-initial-data "{}"))
        (d/transact! conn [{:db/id first-block-tempid
                            :block/title "Object"
+                           :block/name "object"
                            :block/uuid first-block-id
                            :block/tags :logseq.class/Page}
                           {:db/id second-block-tempid
@@ -3615,6 +3948,89 @@
                               (ldb/sort-by-order (ldb/get-page-blocks @conn (:db/id favorites-page))))]
            (is (= [page-b-id page-a-id] page-ids))))))))
 
+(defn- transact-duplicate-favorites!
+  "Favorites page whose two blocks both link to the same page, as left behind by
+   importing an OG config.edn with `:favorites [\"foo\" \"Foo\"]` (#8596)."
+  [conn {:keys [favorites-page-uuid page-uuid other-page-uuid]}]
+  (d/transact! conn [{:block/uuid favorites-page-uuid
+                      :block/title common-config/favorites-page-name
+                      :block/name common-config/favorites-page-name}
+                     {:block/uuid page-uuid
+                      :block/title "Foo"
+                      :block/name "foo"}
+                     {:block/uuid other-page-uuid
+                      :block/title "Bar"
+                      :block/name "bar"}
+                     {:block/uuid #uuid "44444444-4444-4444-4444-444444444444"
+                      :block/title ""
+                      :block/page [:block/uuid favorites-page-uuid]
+                      :block/parent [:block/uuid favorites-page-uuid]
+                      :block/order "a"
+                      :block/link [:block/uuid page-uuid]}
+                     {:block/uuid #uuid "55555555-5555-5555-5555-555555555555"
+                      :block/title ""
+                      :block/page [:block/uuid favorites-page-uuid]
+                      :block/parent [:block/uuid favorites-page-uuid]
+                      :block/order "b"
+                      :block/link [:block/uuid other-page-uuid]}
+                     {:block/uuid #uuid "66666666-6666-6666-6666-666666666666"
+                      :block/title ""
+                      :block/page [:block/uuid favorites-page-uuid]
+                      :block/parent [:block/uuid favorites-page-uuid]
+                      :block/order "c"
+                      :block/link [:block/uuid page-uuid]}]))
+
+(def ^:private duplicate-favorites-ids
+  {:favorites-page-uuid #uuid "11111111-1111-1111-1111-111111111111"
+   :page-uuid #uuid "22222222-2222-2222-2222-222222222222"
+   :other-page-uuid #uuid "33333333-3333-3333-3333-333333333333"})
+
+(deftest get-favorite-pages-dedupes-pages-linked-twice
+  (restoring-worker-state
+   (fn []
+     (let [get-favorites! (get @thread-api/*thread-apis :thread-api/get-favorite-pages)
+           conn (d/create-conn db-schema/schema)
+           {:keys [page-uuid other-page-uuid]} duplicate-favorites-ids]
+       (transact-duplicate-favorites! conn duplicate-favorites-ids)
+       (reset! worker-state/*datascript-conns {test-repo conn})
+       (is (fn? get-favorites!))
+       (when (fn? get-favorites!)
+         (is (= [page-uuid other-page-uuid]
+                (mapv :block/uuid (get-favorites! test-repo)))))))))
+
+(deftest unfavorite-page-removes-duplicate-favorite-blocks
+  (restoring-worker-state
+   (fn []
+     (let [set-favorite! (get @thread-api/*thread-apis :thread-api/set-page-favorite)
+           conn (d/create-conn db-schema/schema)
+           {:keys [favorites-page-uuid page-uuid other-page-uuid]} duplicate-favorites-ids]
+       (transact-duplicate-favorites! conn duplicate-favorites-ids)
+       (reset! worker-state/*datascript-conns {test-repo conn})
+       (when (fn? set-favorite!)
+         (set-favorite! test-repo page-uuid false)
+         (let [favorites-page (d/entity @conn [:block/uuid favorites-page-uuid])
+               other-page-id (:db/id (d/entity @conn [:block/uuid other-page-uuid]))]
+           (is (= [other-page-id]
+                  (mapv #(get-in % [:block/link :db/id])
+                        (ldb/get-page-blocks @conn (:db/id favorites-page)))))))))))
+
+(deftest reorder-favorites-drops-duplicate-favorite-blocks
+  (restoring-worker-state
+   (fn []
+     (let [reorder! (get @thread-api/*thread-apis :thread-api/reorder-favorites)
+           conn (d/create-conn db-schema/schema)
+           {:keys [favorites-page-uuid page-uuid other-page-uuid]} duplicate-favorites-ids]
+       (transact-duplicate-favorites! conn duplicate-favorites-ids)
+       (reset! worker-state/*datascript-conns {test-repo conn})
+       (when (fn? reorder!)
+         (reorder! test-repo [other-page-uuid page-uuid])
+         (let [favorites-page (d/entity @conn [:block/uuid favorites-page-uuid])
+               page-id (:db/id (d/entity @conn [:block/uuid page-uuid]))
+               other-page-id (:db/id (d/entity @conn [:block/uuid other-page-uuid]))]
+           (is (= [other-page-id page-id]
+                  (mapv #(get-in % [:block/link :db/id])
+                        (ldb/sort-by-order (ldb/get-page-blocks @conn (:db/id favorites-page))))))))))))
+
 (deftest get-page-route-info-resolves-page-flags-and-alias-source
   (restoring-worker-state
    (fn []
@@ -3624,9 +4040,11 @@
            alias-uuid #uuid "22222222-2222-2222-2222-222222222222"
            hidden-uuid #uuid "33333333-3333-3333-3333-333333333333"
            heading-uuid #uuid "44444444-4444-4444-4444-444444444444"]
+       (d/transact! conn [{:db/ident :logseq.class/Page}])
        (d/transact! conn [{:block/uuid alias-uuid
                            :block/title "Alias"
-                           :block/name "alias"}
+                           :block/name "alias"
+                           :block/tags [[:db/ident :logseq.class/Page]]}
                           {:block/uuid hidden-uuid
                            :block/title "Hidden"
                            :block/name "hidden"
@@ -3647,6 +4065,7 @@
          (is (= {:page-id (:db/id alias-page)
                  :page-uuid alias-uuid
                  :page-title "Alias"
+                 :route/eligible-for-recent? true
                  :hidden? false
                  :property? false
                  :built-in? false
@@ -3657,6 +4076,7 @@
          (is (= {:page-id (:db/id heading-block)
                  :page-uuid heading-uuid
                  :page-title "Heading Block"
+                 :route/eligible-for-recent? false
                  :hidden? false
                  :property? false
                  :built-in? false
@@ -3667,6 +4087,7 @@
          (is (= {:page-id (:db/id hidden-page)
                  :page-uuid hidden-uuid
                  :page-title "Hidden"
+                 :route/eligible-for-recent? false
                  :hidden? true
                  :property? false
                  :built-in? false

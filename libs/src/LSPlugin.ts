@@ -1,88 +1,47 @@
-import * as CSS from 'csstype'
+import type * as CSS from 'csstype'
 
 import EventEmitter from 'eventemitter3'
 import { LSPluginCaller } from './LSPlugin.caller'
 import { LSPluginExperiments } from './modules/LSPlugin.Experiments'
 import { IAsyncStorage, LSPluginFileStorage } from './modules/LSPlugin.Storage'
 import { LSPluginNet } from './modules/LSPlugin.Net'
+import type {
+  IPluginSearchServiceHooks,
+  SettingSchemaDesc,
+  StyleOptions,
+  StyleString,
+  Theme,
+  ThemeMode,
+  UIOptions,
+  UISlotIdentity,
+} from './LSPlugin.types'
+
+export type {
+  ILSPluginThemeManager,
+  IPluginSearchServiceHooks,
+  LegacyTheme,
+  LSPluginPkgConfig,
+  PluginLocalIdentity,
+  SearchBlockItem,
+  SearchFileItem,
+  SearchIndiceInitStatus,
+  SearchPageItem,
+  SettingSchemaDesc,
+  StyleOptions,
+  StyleString,
+  Theme,
+  ThemeMode,
+  UIBaseOptions,
+  UIContainerAttrs,
+  UIOptions,
+  UIPathIdentity,
+  UIPathOptions,
+  UISlotIdentity,
+  UISlotOptions,
+} from './LSPlugin.types'
 
 export type WithOptional<T, K extends keyof T> = Omit<T, K> &
   Partial<Pick<T, K>>
-
-export type PluginLocalIdentity = string
-
-export type ThemeMode = 'light' | 'dark'
-
-export interface LegacyTheme {
-  name: string
-  url: string
-  description?: string
-  mode?: ThemeMode
-  pid: PluginLocalIdentity
-}
-
-export interface Theme extends LegacyTheme {
-  mode: ThemeMode
-}
-
-export type StyleString = string
-export type StyleOptions = {
-  key?: string
-  style: StyleString
-}
-
-export type UIContainerAttrs = {
-  draggable: boolean
-  resizable: boolean
-}
-
-export type UIBaseOptions = {
-  key?: string
-  replace?: boolean
-  template: string | null
-  style?: CSS.Properties
-  attrs?: Record<string, string>
-  close?: 'outside' | string
-  reset?: boolean // reset slot content or not
-}
-
-export type UIPathIdentity = {
-  /**
-   * DOM selector
-   */
-  path: string
-}
-
-export type UISlotIdentity = {
-  /**
-   * Slot key
-   */
-  slot: string
-}
-
-export type UISlotOptions = UIBaseOptions & UISlotIdentity
-
-export type UIPathOptions = UIBaseOptions & UIPathIdentity
-
-export type UIOptions = UIBaseOptions | UIPathOptions | UISlotOptions
-
-export interface LSPluginPkgConfig {
-  id: PluginLocalIdentity
-  main: string
-  entry: string // alias of main
-  title: string
-  mode: 'shadow' | 'iframe'
-  themes: Theme[]
-  icon: string
-  /**
-   * Alternative entrypoint for development.
-   */
-  devEntry: string
-  /**
-   * For legacy themes, do not use.
-   */
-  theme: unknown
-}
 
 export interface LSPluginBaseInfo {
   /**
@@ -128,6 +87,9 @@ export type RendererKey = string
 export type IEntityID = { id: EntityID; [key: string]: any }
 export type IBatchBlock = {
   content: string
+
+  /** UUID to assign to the new block in a DB graph. */
+  uuid?: string
 
   /**
    * @NOTE: not supported for DB graph
@@ -292,26 +254,6 @@ export type SimpleCommandKeybinding = {
   mac?: string // special for Mac OS
 }
 
-export type SettingSchemaDesc = {
-  key: string
-  type:
-    | 'string'
-    | 'number'
-    | 'boolean'
-    | 'enum'
-    | 'object'
-    | 'heading'
-    | 'button'
-  default: string | number | boolean | Array<any> | object | null
-  title: string
-  description: string // support markdown
-  inputAs?: 'color' | 'date' | 'datetime-local' | 'range' | 'textarea'
-  enumChoices?: Array<string>
-  enumPicker?: 'select' | 'radio' | 'checkbox' // default: select
-  buttonText?: string // Button label. Required when type is `button`.
-  buttonAction?: string // `provideModel` method name. Required when type is `button`.
-}
-
 export type ExternalCommandType =
   | 'logseq.command/run'
   | 'logseq.editor/cycle-todo'
@@ -353,49 +295,11 @@ export type ExternalCommandType =
 
 export type UserProxyNSTags = 'app' | 'editor' | 'db' | 'git' | 'ui' | 'assets' | 'utils' | 'commands'
 
-export type SearchIndiceInitStatus = boolean
-export type SearchBlockItem = {
-  id: EntityID
-  uuid: BlockIdentity
-  content: string
-  page: EntityID
-}
-export type SearchPageItem = string
-export type SearchFileItem = string
-
 export type PropertySchema = {
   type: 'default' | 'number' | 'node' | 'date' | 'checkbox' | 'url' | string,
   cardinality: 'many' | 'one',
   hide: boolean
   public: boolean
-}
-
-export interface IPluginSearchServiceHooks {
-  name: string
-  options?: Record<string, any>
-
-  onQuery: (
-    graph: string,
-    key: string,
-    opts: Partial<{ limit: number }>
-  ) => Promise<{
-    graph: string
-    key: string
-    blocks?: Array<Partial<SearchBlockItem>>
-    pages?: Array<SearchPageItem>
-    files?: Array<SearchFileItem>
-  }>
-
-  onIndiceInit: (graph: string) => Promise<SearchIndiceInitStatus>
-  onIndiceReset: (graph: string) => Promise<void>
-  onBlocksChanged: (
-    graph: string,
-    changes: {
-      added: Array<SearchBlockItem>
-      removed: Array<EntityID>
-    }
-  ) => Promise<void>
-  onGraphRemoved: (graph: string, opts?: {}) => Promise<any>
 }
 
 /**
@@ -788,7 +692,7 @@ export interface IEditorProxy extends Record<string, any> {
   /**
    * @example https://github.com/logseq/logseq-plugin-samples/tree/master/logseq-reddit-hot-news
    *
-   * `keepUUID` will allow you to set a custom UUID for blocks by setting their properties.id
+   * Set `uuid` on a batch block to choose its UUID in a DB graph.
    */
   insertBatchBlock: (
     srcBlock: BlockIdentity,
@@ -921,6 +825,8 @@ export interface IEditorProxy extends Record<string, any> {
     value: any,
     options?: Partial<{
       reset: boolean
+      /** Treat numeric property values as entity IDs. Defaults to false (literal numbers). */
+      entityId: boolean
     }>
   ) => Promise<void>
 
@@ -1084,19 +990,6 @@ export interface IAssetsProxy {
    * @param path
    */
   builtInOpen(path: string): Promise<boolean | undefined>
-}
-
-export interface ILSPluginThemeManager {
-  get themes(): Map<PluginLocalIdentity, Theme[]>
-
-  registerTheme(id: PluginLocalIdentity, opt: Theme): Promise<void>
-
-  unregisterTheme(id: PluginLocalIdentity, effect?: boolean): Promise<void>
-
-  selectTheme(
-    opt: Theme | LegacyTheme,
-    options: { effect?: boolean; emit?: boolean }
-  ): Promise<void>
 }
 
 export type LSPluginUserEvents = 'ui:visible:changed' | 'settings:changed'

@@ -1,5 +1,5 @@
 (ns frontend.worker.db-worker-test
-  (:require [cljs.test :refer [async deftest is]]
+  (:require [cljs.test :refer [async deftest is use-fixtures]]
             [clojure.string :as string]
             [datascript.core :as d]
             [frontend.common.thread-api :as thread-api]
@@ -13,6 +13,7 @@
             [frontend.worker.sync.crypt :as sync-crypt]
             [frontend.worker.sync.download :as sync-download]
             [frontend.worker.sync.log-and-state :as rtc-log-and-state]
+            [frontend.worker.sync.temp-sqlite :as sync-temp-sqlite]
             [logseq.db.frontend.schema :as db-schema]
             [promesa.core :as p]))
 
@@ -24,6 +25,19 @@
 (def ^:private rtc-log-orig rtc-log-and-state/rtc-log)
 (def ^:private update-local-tx-orig client-op/update-local-tx)
 (def ^:private broadcast-to-clients-orig shared-service/broadcast-to-clients!)
+
+;; The cleanup of an async test's `restoring-worker-state`, run by the :after
+;; fixture: cljs.test runs it once the test called `done` and before the next
+;; test starts. Chained after the test's promise, it ran after `done`, in the
+;; middle of the next test, and reset the platform and the vars that test had
+;; just set.
+(defonce ^:private *pending-cleanup (atom nil))
+
+(use-fixtures :each
+  {:after (fn []
+            (when-let [cleanup @*pending-cleanup]
+              (reset! *pending-cleanup nil)
+              (cleanup)))})
 ;; Keep this compact to satisfy lint:large-vars while still checking full coverage.
 (def ^:private expected-db-core-thread-apis
   (into #{}
@@ -55,7 +69,7 @@
           :thread-api/markdown-mirror-set-enabled :thread-api/markdown-mirror-flush :thread-api/markdown-mirror-regenerate
           :thread-api/export-get-debug-datoms :thread-api/export-get-all-page->content :thread-api/validate-db
           :thread-api/recompute-checksum-diagnostics :thread-api/export-edn :thread-api/import-edn
-          :thread-api/get-fsrs-due-card-block-ids :thread-api/get-view-data
+          :thread-api/get-fsrs-due-card-block-ids :thread-api/get-fsrs-card-block-ids :thread-api/get-view-data
           :thread-api/get-class-objects :thread-api/validate-block-tag
           :thread-api/convert-tag-to-page
           :thread-api/convert-page-to-tag
@@ -156,7 +170,8 @@
     (reset! worker-state/*sqlite #js {})
     (let [result (f)]
       (if (p/promise? result)
-        (p/finally result cleanup)
+        (do (reset! *pending-cleanup cleanup)
+            result)
         (do
           (cleanup)
           result)))))
@@ -378,6 +393,8 @@
               (with-fake-create-or-open-db
                 test-repo conn
                 (fn []
+                  ;; done after p/with-redefs has put the vars back, not inside it: otherwise
+                  ;; the next test in the process starts with broadcast-to-clients! still redefined
                   (-> (p/with-redefs [rtc-log-and-state/rtc-log (fn [& _] nil)
                                       client-op/update-local-tx (fn [& _] nil)
                                       shared-service/broadcast-to-clients! (fn [& _] nil)]
@@ -385,13 +402,60 @@
                                 second-import (prepare test-repo true "graph-1" false)
                                 stale-outcome (capture-outcome #(finalize test-repo "graph-1" 42 (:import-id first-import)))]
                           (is (= :db-sync/stale-import (some-> stale-outcome :error ex-data :type)))
-                          (-> (finalize test-repo "graph-1" 42 (:import-id second-import))
-                              (p/then (fn [_]
-                                        (is true)
-                                        (done))))))
+                          (finalize test-repo "graph-1" 42 (:import-id second-import))))
+                      (p/then (fn [_] (is true)))
                       (p/catch (fn [error]
-                                 (is false (str error))
-                                 (done)))))))))))
+                                 (is false (str error))))
+                      (p/finally (fn [] (done)))))))))))
+
+(deftest cancelled-import-closes-a-pool-that-is-still-opening
+  (async done
+    (let [state @#'sync-download/*import-state
+          previous @state
+          started (p/deferred)
+          opening (p/deferred)
+          calls (atom [])]
+      (reset! state {:repo test-repo :graph-id "graph" :import-id "import"})
+      (-> (p/with-redefs [sync-temp-sqlite/<create-temp-sqlite-db! (fn [& _]
+                                                                    (p/resolve! started nil)
+                                                                    opening)
+                          platform/current (constantly {})
+                          platform/remove-storage-pool! (fn [_ pool]
+                                                           (swap! calls conj pool)
+                                                           (p/resolved nil))
+                          sync-download/import-rows-batch! (fn [& _]
+                                                            (swap! calls conj :written))]
+            (let [result (capture-outcome #(sync-download/import-rows-chunk! [] "graph" "import"))]
+              (p/let [_ started]
+                (let [cleanup (sync-download/close-import-state-for-repo! test-repo)]
+                  (p/resolve! opening {:db #js {:close #(swap! calls conj :closed)}
+                                       :pool :removed})
+                  (p/let [_ cleanup
+                          outcome result]
+                    (is (= :db-sync/stale-import (some-> outcome :error ex-data :type)))
+                    (is (= [:closed :removed] @calls))
+                    (is (nil? @state)))))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn []
+                       (reset! state previous)
+                       (done)))))))
+
+(deftest temp-sqlite-open-failure-removes-allocated-pool
+  (async done
+    (restoring-worker-state
+     (fn []
+       (let [removed (atom [])
+             open-error (ex-info "simulated SQLite open failure" {})]
+         (-> (p/with-redefs [platform/install-temp-storage-pool (fn [& _] (p/resolved :pool))
+                             platform/sqlite-open (fn [& _] (p/rejected open-error))
+                             platform/remove-storage-pool! (fn [_ pool]
+                                                              (swap! removed conj pool)
+                                                              (p/resolved nil))]
+               (p/let [outcome (capture-outcome sync-temp-sqlite/<create-temp-sqlite-db!)]
+                 (is (identical? open-error (:error outcome)))
+                 (is (= [:pool] @removed))))
+             (p/catch (fn [error] (is false (str error))))
+             (p/finally done)))))))
 
 (deftest db-sync-import-finalize-cleans-temp-pool-on-success-test
   (async done
@@ -444,23 +508,22 @@
                                         (swap! rows-db-closed* inc))}]
               (reset! worker-state/*db-sync-config {:http-base "https://sync.example.test"})
               (set! js/fetch (fn [_url _opts]
-                               (p/resolved #js {:ok true})))
+                               (p/resolved (js/Response. ""))))
               (-> (p/with-redefs [rtc-log-and-state/rtc-log (fn [& _] nil)
                                   sync-download/fetch-json (fn [_url _opts schema]
                                                              (case schema
-                                                               :sync/pull (p/resolved {:t 77})
-                                                               :sync/snapshot-download (p/resolved {:url "https://snapshot.example.test"})
+                                                               :sync/snapshot-download (p/resolved {:t 77 :url "https://snapshot.example.test"})
                                                                (p/rejected (ex-info "unexpected schema" {:schema schema}))))
-                                  sync-download/prepare-import! (fn [repo _reset? gid _graph-e2ee? & _]
-                                                                  (reset! @#'sync-download/*import-state
-                                                                          {:import-id import-id
-                                                                           :repo repo
-                                                                           :graph-id gid
-                                                                           :rows-db rows-db
-                                                                           :rows-pool rows-pool
-                                                                           :rows-path "/download-import.sqlite"
-                                                                           :rows-imported? false})
-                                                                  (p/resolved {:import-id import-id}))
+                                  sync-download/<prepare-import-with-key! (fn [repo _reset? gid _graph-e2ee? & _]
+                                                                           (reset! @#'sync-download/*import-state
+                                                                                   {:import-id import-id
+                                                                                    :repo repo
+                                                                                    :graph-id gid
+                                                                                    :rows-db rows-db
+                                                                                    :rows-pool rows-pool
+                                                                                    :rows-path "/download-import.sqlite"
+                                                                                    :rows-imported? false})
+                                                                           (p/resolved {:import-id import-id}))
                                   sync-download/import-rows-chunk! (fn [_rows _graph-id _import-id]
                                                                      (p/resolved true))
                                   sync-download/finalize-import! (fn [& _]
@@ -683,8 +746,7 @@
   (let [results {:status {:state :connected}
                  :ensure-keys {:ok true}
                  :list-graphs [{:graph-id "g1"}]
-                 :upload-stopped? true
-                 :download-missing-assets {:total 2 :downloaded 2 :skipped-existing 0}}]
+                 :upload-stopped? true}]
     (with-redefs [db-worker/db-sync-dbs-open? (fn [repo]
                                                 (swap! calls conj [:db-sync-dbs-open? repo])
                                                 true)
@@ -702,10 +764,10 @@
                                              :presence-updated)
                   db-sync/request-asset-download! (fn [repo asset-uuid]
                                                     (swap! calls conj [:request-asset-download repo asset-uuid])
-                                                    :asset-requested)
+                                                    (p/deferred))
                   db-sync/download-missing-assets! (fn [repo graph-id]
                                                      (swap! calls conj [:download-missing-assets repo graph-id])
-                                                     (:download-missing-assets results))
+                                                     nil)
                   sync-crypt/<grant-graph-access! (fn [repo graph-id target-email]
                                                     (swap! calls conj [:grant-graph-access repo graph-id target-email])
                                                     :granted)
@@ -715,8 +777,8 @@
                   db-sync/list-remote-graphs! (fn []
                                                 (swap! calls conj [:list-remote-graphs])
                                                 (:list-graphs results))
-                  db-sync/upload-graph! (fn [repo]
-                                          (swap! calls conj [:upload-graph repo])
+                  db-sync/upload-graph! (fn [repo graph-e2ee?]
+                                          (swap! calls conj [:upload-graph repo graph-e2ee?])
                                           :uploading)
                   db-sync/create-remote-graph! (fn [repo opts]
                                                  (swap! calls conj [:create-remote-graph repo opts])
@@ -745,9 +807,8 @@
     (is (= :started ((get-thread-api :thread-api/db-sync-start) repo)))
     (is (= :stopped ((get-thread-api :thread-api/db-sync-stop))))
     (is (= :presence-updated ((get-thread-api :thread-api/db-sync-update-presence) block)))
-    (is (= :asset-requested ((get-thread-api :thread-api/db-sync-request-asset-download) repo asset)))
-    (is (= (:download-missing-assets results)
-           ((get-thread-api :thread-api/db-sync-download-missing-assets) repo graph-id)))
+    (is (nil? ((get-thread-api :thread-api/db-sync-request-asset-download) repo asset)))
+    (is (nil? ((get-thread-api :thread-api/db-sync-download-missing-assets) repo graph-id)))
     (is (= :granted ((get-thread-api :thread-api/db-sync-grant-graph-access) repo graph-id email)))
     (is (= (:ensure-keys results) ((get-thread-api :thread-api/db-sync-ensure-user-rsa-keys) opts)))
     (is (= (:ensure-keys results) ((get-thread-api :thread-api/db-sync-ensure-user-rsa-keys))))

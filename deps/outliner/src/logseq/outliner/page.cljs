@@ -74,7 +74,7 @@
 (defn ^:api build-page-retract-tx
   "Build cleanup tx-data for deleting a schema page.
    This is pure and can be reused by sync repair."
-  [db page & [{:keys [include-page-retract? today-page?]
+  [db page & [{:keys [include-page-retract? today-page? skip-ref-title-rewrite?]
                :or {include-page-retract? true}}]]
   (let [page-id (:db/id page)
         page-blocks-tx-data (->> (:block/_page page)
@@ -97,8 +97,14 @@
       (concat page-blocks-tx-data
               property-pair-tx-data
               restore-class-parent-tx
-              (db-refs->page page)
+              (when-not skip-ref-title-rewrite? (db-refs->page page))
               page-tx))))
+
+(defn ^:api today-journal-page?
+  "Whether deleting the page only clears its blocks."
+  [page]
+  (when-let [day (:block/journal-day page)]
+    (= (date-time-util/ms->journal-day (js/Date.)) day)))
 
 (defn delete!
   "Deletes a page. Returns true if able to delete page. If unable to delete,
@@ -107,22 +113,22 @@
   1. today page content is truncated but the page itself can't be deleted
   2. properties and tags will be hard retracted
   3. other pages will be moved to Recycle"
-  [conn page-uuid & {:keys [persist-op? rename? error-handler deleted-by-uuid now-ms]
+  [conn page-uuid & {:keys [persist-op? rename? error-handler deleted-by-uuid now-ms skip-ref-title-rewrite?]
                      :or {persist-op? true
                           error-handler (fn [{:keys [msg]}] (js/console.error msg))}}]
   (assert (uuid? page-uuid) (str ::delete! " wrong page-uuid: " (if page-uuid page-uuid "nil")))
   (when page-uuid
     (when-let [page (d/entity @conn [:block/uuid page-uuid])]
-      (let [today-page? (when-let [day (:block/journal-day page)]
-                          (= (date-time-util/ms->journal-day (js/Date.)) day))
-            tx-meta (cond-> (outliner-tx-meta/ensure-outliner-ops
+      (let [tx-meta (cond-> (outliner-tx-meta/ensure-outliner-ops
                              {:outliner-op :delete-page
                               :deleted-page (:block/title page)
                               :persist-op? persist-op?}
                              [:delete-page [page-uuid {:deleted-by-uuid deleted-by-uuid
                                                        :now-ms now-ms}]])
                       rename?
-                      (assoc :source-outliner-op :rename-page))]
+                      (assoc :source-outliner-op :rename-page)
+                      skip-ref-title-rewrite?
+                      (assoc :skip-ref-title-rewrite? true))]
         ;; TODO: maybe we should add $$$favorites to built-in pages?
         (cond
           (or (ldb/built-in? page) (ldb/hidden? page))
@@ -130,20 +136,20 @@
             (error-handler {:msg "Built-in page cannot be deleted"})
             false)
 
-          today-page?
+          (today-journal-page? page)
           (let [tx-data (build-page-retract-tx @conn page {:today-page? true})]
             (when (seq tx-data)
               (ldb/transact! conn tx-data tx-meta))
             {:truncated? true})
 
           (or (ldb/class? page) (ldb/property? page))
-          (let [tx-data (build-page-retract-tx @conn page {})]
+          (let [tx-data (build-page-retract-tx @conn page {:skip-ref-title-rewrite? skip-ref-title-rewrite?})]
             (ldb/transact! conn tx-data tx-meta)
             true)
 
           :else
-          (let [ref-rewrite-tx-data (db-refs->page page)
-                ref-rewrite-save-ops (db-refs->page-save-ops page)
+          (let [ref-rewrite-tx-data (when-not skip-ref-title-rewrite? (db-refs->page page))
+                ref-rewrite-save-ops (when-not skip-ref-title-rewrite? (db-refs->page-save-ops page))
                 tx-data (concat ref-rewrite-tx-data
                                 (outliner-recycle/recycle-page-tx-data @conn page {:deleted-by-uuid deleted-by-uuid
                                                                                    :now-ms now-ms}))
@@ -385,7 +391,8 @@
   [db title*
    {uuid' :uuid
     :keys [tags properties persist-op?
-           class? journal? today-journal? split-namespace? class-ident-namespace]
+           class? journal? today-journal? split-namespace? class-ident-namespace
+           encrypted-title? encrypted-name]
     :or   {properties               nil
            persist-op?              true}
     :as options}]
@@ -393,8 +400,9 @@
         resolved-tags (resolve-create-page-tags db tags)
         class? (or class? (some (fn [t] (= :logseq.class/Tag (resolved-tag-ident db t))) resolved-tags))
         class-ident-namespace? (and class? class-ident-namespace (string? class-ident-namespace))
-        title (sanitize-title title*)
-        _ (outliner-validate/validate-page-title-no-hashtag title {:node {:block/title title}})
+        title (if encrypted-title? title* (sanitize-title title*))
+        _ (when-not encrypted-title?
+            (outliner-validate/validate-page-title-no-hashtag title {:node {:block/title title}}))
         types (cond class?
                     #{:logseq.class/Tag}
                     (or journal? today-journal?)
@@ -457,11 +465,13 @@
           :else
           {:page-uuid (:block/uuid existing-page)
            :title (:block/title existing-page)}))
-      (let [page (gp-block/page-name->map title db true date-formatter
-                                          {:class? class?
-                                           :page-uuid (when (uuid? uuid') uuid')
-                                           :skip-existing-page-check? true})
+      (let [page (cond-> (gp-block/page-name->map title db true date-formatter
+                                                {:class? class?
+                                                 :page-uuid (when (uuid? uuid') uuid')
+                                                 :skip-existing-page-check? true})
+                   encrypted-title? (assoc :block/name encrypted-name))
             [page parents'] (if (and (not (:block/journal-day page))
+                                     (not encrypted-title?)
                                      (text/namespace-page? title)
                                      split-namespace?)
                               (let [pages (split-namespace-pages db page date-formatter class?)]
@@ -470,8 +480,10 @@
         (when (and page (or (nil? (:db/ident page))
                             ;; New page creation must not override built-in entities
                             (not (db-malli-schema/internal-ident? (:db/ident page)))))
-          ;; Don't validate journal names because they can have '/'
-          (when-not (or (contains? types :logseq.class/Journal)
+          ;; Don't validate journal names because they can have '/', nor
+          ;; encrypted titles which are opaque ciphertext packages
+          (when-not (or encrypted-title?
+                        (contains? types :logseq.class/Journal)
                         (contains? (set (:block/tags page)) :logseq.class/Journal))
             (outliner-validate/validate-page-title-characters (str (:block/title page)) {:node page})
             (doseq [parent parents']

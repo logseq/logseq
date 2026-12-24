@@ -11,5 +11,6 @@
   melange-transit-melange
   melange-edn-melange
   rrbvec
+  stm_spec_melange
   melange.js
   melange.node))

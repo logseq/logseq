@@ -162,11 +162,15 @@
 
 (def app-name common-config/app-name)
 
-;; FIXME:
+(def production-web-app-url
+  "Stable web app origin. Shareable page/block URLs must use this host, not the
+   marketing site at https://logseq.com."
+  "https://app.logseq.com")
+
 (def app-website
   (if dev?
     "http://localhost:3001"
-    (util/format "https://%s.com" app-name)))
+    production-web-app-url))
 
 (def markup-formats
   #{:org :md :markdown :asciidoc :adoc :rst})
@@ -363,11 +367,13 @@
        (path/path-join repo-dir app-name custom-css-file)))))
 
 (defn get-export-css-path
+  "Absolute disk path for Electron local HTML export.
+  Kept on disk (not in the DB) because publishing reads repo-dir/logseq/export.css."
   ([]
    (get-export-css-path (state/get-current-repo)))
   ([repo]
    (when-let [repo-dir (get-repo-dir repo)]
-     (path/path-join repo-dir app-name  export-css-file))))
+     (path/path-join repo-dir app-name export-css-file))))
 
 (defn get-repo-assets-root
   [repo]

@@ -8,6 +8,7 @@
             [frontend.context.i18n :refer [t]]
             [frontend.handler.common.developer :as dev-common-handler]
             [frontend.handler.repo :as repo-handler]
+            [frontend.handler.route :as route-handler]
             [frontend.modules.shortcut.core :as shortcut]
             [frontend.search :as search]
             [frontend.state :as state]
@@ -16,7 +17,6 @@
             [frontend.util.text :as text-util]
             [logseq.shui.hooks :as hooks]
             [logseq.shui.ui :as shui]
-            [reitit.frontend.easy :as rfe]
             [io.factorhouse.hsx.core :as hsx]))
 
 (hsx/defc render-item
@@ -35,9 +35,12 @@
 	                                          (.preventDefault e))
 	                              :disabled (:disabled? result)}))
 	              value]
-             (when (and (map? result) (:id result))
-               [:div.tip.flex
-                [:code.opacity-20.bg-transparent (:id result)]])]]
+             [:div.tip.flex.items-center.gap-1
+              (when (and (not multiple-choices?)
+                         (selected-choices (:value result)))
+                (ui/icon "check" {:size 14}))
+              (when (and (map? result) (:id result))
+                [:code.opacity-20.bg-transparent (:id result)])]]]
     (if header
       [:div.flex.flex-col.gap-1
        header
@@ -45,7 +48,7 @@
       row)))
 
 (hsx/defc search-input
-  [*input {:keys [prompt-key input-default-placeholder input-opts on-input]}]
+  [*input {:keys [prompt-key input-default-placeholder input-opts on-input input-debounce-ms]}]
   (let [[input set-input!] (hooks/use-state @*input)
         *input-el (hooks/use-ref nil)
         auto-focus? (not (util/mobile?))]
@@ -60,13 +63,13 @@
      (fn []
        (reset! *input input)
        (when (fn? on-input) (on-input input)))
-     [(hooks/use-debounced-value input 100)])
+     [(hooks/use-debounced-value input input-debounce-ms)])
 
     (hooks/use-effect!
      (fn []
        (when (= "" @*input)
          (set-input! "")))
-     [(hooks/use-debounced-value @*input 100)])
+     [(hooks/use-debounced-value @*input input-debounce-ms)])
 
     (hooks/use-effect!
      (fn []
@@ -91,10 +94,18 @@
                              (set-input! v)))}
              input-opts)]]))
 
+(defn- append-results
+  [first-page results limit]
+  ;; Keyboard navigation tracks an index. Keep the displayed rows in place
+  ;; even if the larger candidate set ranks other results ahead of them.
+  (take limit (util/distinct-by :value (concat first-page results))))
+
 (hsx/defc ^:large-vars/cleanup-todo select
   "Provides a select dropdown powered by a fuzzy search. Takes the following options:
    * :items - Vec of things to select from. Assumes a vec of maps with :value key by default. Required option
    * :limit - Limit number of items to search. Default is 100
+   * :on-load-more - Receives the visible results when scrolling starts
+   * :first-page - Keep these rows in place when more results arrive
    * :on-chosen - Optional fn to perform an action with chosen item
    * :extract-fn - Fn applied to each item during fuzzy search. Default is :value
    * :extract-chosen-fn - Fn applied to each item when choosing an item. Default is identity
@@ -104,10 +115,10 @@
    * :new-case-sensitive? - Boolean to allow new values to be case sensitive
    * :loading? - whether it's loading the items
    TODO: Describe more options"
-  [{:keys [items limit on-chosen empty-placeholder grouped?
+  [{:keys [items limit first-page on-load-more on-chosen empty-placeholder grouped?
            prompt-key input-default-placeholder close-modal?
            extract-fn extract-chosen-fn host-opts on-input input-opts
-           item-cp transform-fn tap-*input-val
+           item-cp transform-fn tap-*input-val tap-*selected-choices
            multiple-choices? on-apply new-case-sensitive?
            dropdown? show-new-when-not-exact-match? exact-match-exclude-items
            input-container initial-open? loading?
@@ -143,6 +154,12 @@
              (when (fn? tap-*input-val)
                (tap-*input-val *input)))
            [tap-*input-val *input])
+        _ (hooks/use-effect!
+           (fn []
+             (when (fn? tap-*selected-choices)
+               (tap-*selected-choices *selected-choices))
+             nil)
+           [tap-*selected-choices])
         full-choices (cond->>
                       (remove nil? items)
                        (seq input)
@@ -184,6 +201,7 @@
                              (cons new-option search-result'))
                            (remove nil?)))
                         search-result')
+        search-result (if first-page (append-results first-page search-result limit) search-result)
         choose-result! (fn [raw-chosen e]
                          (util/stop-propagation e)
                          (when clear-input-on-chosen?
@@ -209,6 +227,7 @@
                                        {:prompt-key prompt-key
                                         :input-default-placeholder input-default-placeholder
                                         :input-opts input-opts*
+                                        :input-debounce-ms (:input-debounce-ms opts 100)
                                         :on-input on-input}))
         results-container-f (fn []
                               (if loading?
@@ -217,6 +236,7 @@
                                 [:div
                                  {:class (when (seq search-result) "py-1")}
                                  [:div.item-results-wrap
+                                  {:class (when (or first-page on-load-more) "paged")}
                                   (ui/auto-complete
                                    search-result
                                    {:grouped? grouped?
@@ -241,8 +261,12 @@
        nil)
      [tap-*input-val])
     [:div.cp__select
-     (merge {:class "cp__select-main"}
-            host-opts)
+     (cond-> (merge {:class "cp__select-main"} host-opts)
+       on-load-more
+       (assoc :on-scroll-capture
+              (fn [e]
+                (when (pos? (.. e -target -scrollTop))
+                  (on-load-more (vec search-result))))))
 
      (if dropdown?
        (ui/dropdown
@@ -253,6 +277,20 @@
        [:<>
         (if (fn? input-container) (input-container) input-container)
         (results-container-f)])]))
+
+(defn graph-open-add-graph!
+  "Navigate to All graphs in-app. Electron intercepts bare :href as an OS URL."
+  []
+  (state/close-dialog!)
+  (route-handler/redirect-to-all-graphs))
+
+(defn graph-open-empty-placeholder
+  [t]
+  [:div.px-4.py-2
+   [:div.mb-2 (t :graph.switch/empty-desc)]
+   (ui/button
+    (t :graph.switch/add-graph-action)
+    :on-click graph-open-add-graph!)])
 
 (defn select-config
   "Config that supports multiple types (uses) of this component. To add a new
@@ -280,13 +318,7 @@
                          :graph url}))))
     :prompt-key :graph.switch/select-prompt
     :on-chosen #(state/pub-event! [:graph/switch (:graph %)])
-    :empty-placeholder (fn [t]
-                         [:div.px-4.py-2
-                          [:div.mb-2 (t :graph.switch/empty-desc)]
-                          (ui/button
-                           (t :graph.switch/add-graph-action)
-                           :href (rfe/href :graphs)
-                           :on-click state/close-dialog!)])}
+    :empty-placeholder graph-open-empty-placeholder}
    :graph-remove
    {:items-fn (fn []
                 (->> (state/get-repos)

@@ -11,36 +11,44 @@
             [logseq.common.util.namespace :as ns-util]
             [logseq.db :as ldb]
             [logseq.db.frontend.block-title :as db-block-title]
+            [logseq.db.frontend.class :as db-class]
             [logseq.db.frontend.content :as db-content]
+            [logseq.db.frontend.entity-util :as entity-util]
             [logseq.graph-parser.text :as text]))
 
 (def ^:private max-vector-search-results 10)
 (def ^:private min-vector-search-score 0.5)
 (def ^:private vector-upsert-batch-size 1024)
 
+(defn- blocks-fts-triggers
+  "Triggers that keep `fts-table` in step with the blocks table. An FTS row has
+  the rowid of its blocks row, so a delete or an update finds it by rowid:
+  FTS5 cannot index the id column, and a lookup by id reads every FTS row."
+  [trigger-prefix fts-table]
+  [;; delete
+   (str "CREATE TRIGGER IF NOT EXISTS " trigger-prefix "_ad AFTER DELETE ON blocks
+         BEGIN
+             DELETE FROM " fts-table " WHERE rowid = old.rowid;
+         END;")
+   ;; insert
+   (str "CREATE TRIGGER IF NOT EXISTS " trigger-prefix "_ai AFTER INSERT ON blocks
+         BEGIN
+             INSERT INTO " fts-table " (rowid, id, title, page)
+             VALUES (new.rowid, new.id, new.title, new.page);
+         END;")
+   ;; update
+   (str "CREATE TRIGGER IF NOT EXISTS " trigger-prefix "_au AFTER UPDATE ON blocks
+         BEGIN
+             DELETE FROM " fts-table " WHERE rowid = old.rowid;
+             INSERT INTO " fts-table " (rowid, id, title, page)
+             VALUES (new.rowid, new.id, new.title, new.page);
+         END;")])
+
 (defn- add-blocks-fts-triggers!
   "Table bindings of blocks tables and the blocks FTS virtual tables"
   [db]
-  (let [triggers [;; delete
-                  "CREATE TRIGGER IF NOT EXISTS blocks_ad AFTER DELETE ON blocks
-                  BEGIN
-                      DELETE from blocks_fts where id = old.id;
-                  END;"
-                  ;; insert
-                  "CREATE TRIGGER IF NOT EXISTS blocks_ai AFTER INSERT ON blocks
-                  BEGIN
-                      INSERT INTO blocks_fts (id, title, page)
-                      VALUES (new.id, new.title, new.page);
-                  END;"
-                  ;; update
-                  "CREATE TRIGGER IF NOT EXISTS blocks_au AFTER UPDATE ON blocks
-                  BEGIN
-                      DELETE from blocks_fts where id = old.id;
-                      INSERT INTO blocks_fts (id, title, page)
-                      VALUES (new.id, new.title, new.page);
-                  END;"]]
-    (doseq [trigger triggers]
-      (.exec db trigger))))
+  (doseq [trigger (blocks-fts-triggers "blocks" "blocks_fts")]
+    (.exec db trigger)))
 
 (defn- create-blocks-table!
   [db]
@@ -51,10 +59,10 @@
                         page TEXT)"))
 
 (defn- create-blocks-fts-table!
-  [db]
+  [db table]
   ;; The trigram tokenizer extends FTS5 to support substring matching in general, instead of the usual token matching. When using the trigram tokenizer, a query or phrase token may match any sequence of characters within a row, not just a complete token.
   ;; Check https://www.sqlite.org/fts5.html#the_experimental_trigram_tokenizer.
-  (.exec db "CREATE VIRTUAL TABLE IF NOT EXISTS blocks_fts USING fts5(id, title, page, tokenize=\"trigram\")"))
+  (.exec db (str "CREATE VIRTUAL TABLE IF NOT EXISTS " table " USING fts5(id, title, page, tokenize=\"trigram\")")))
 
 (defn- create-blocks-title-index!
   [db]
@@ -65,7 +73,7 @@
   [db]
   (try
     (create-blocks-table! db)
-    (create-blocks-fts-table! db)
+    (create-blocks-fts-table! db "blocks_fts")
     (create-blocks-title-index! db)
     (add-blocks-fts-triggers! db)
     (catch :default e
@@ -83,10 +91,65 @@
   (.exec db "
 DROP TABLE IF EXISTS blocks;
 DROP TABLE IF EXISTS blocks_fts;
+DROP TABLE IF EXISTS blocks_fts_next;
 DROP TRIGGER IF EXISTS blocks_ad;
 DROP TRIGGER IF EXISTS blocks_ai;
 DROP TRIGGER IF EXISTS blocks_au;
 "))
+
+(def ^:private drop-next-fts-triggers-sql "
+DROP TRIGGER IF EXISTS blocks_fts_next_ad;
+DROP TRIGGER IF EXISTS blocks_fts_next_ai;
+DROP TRIGGER IF EXISTS blocks_fts_next_au;
+")
+
+(defn start-fts-rowid-migration!
+  "Starts moving an index whose blocks_fts rows have rowids unrelated to their
+  blocks rows (search index version 4 and older) to rowid keys: creates
+  blocks_fts_next with rowid triggers of its own. blocks_fts and its triggers
+  keep serving queries until `finish-fts-rowid-migration!`. A move cut short
+  (graph closed, app quit) starts over."
+  [db]
+  (.transaction db
+                (fn [tx]
+                  (.exec tx (str drop-next-fts-triggers-sql
+                                 "DROP TABLE IF EXISTS blocks_fts_next;"))
+                  (create-blocks-fts-table! tx "blocks_fts_next")
+                  (doseq [trigger (blocks-fts-triggers "blocks_fts_next" "blocks_fts_next")]
+                    (.exec tx trigger)))))
+
+(defn copy-fts-rowid-batch!
+  "Copies into blocks_fts_next the blocks rows after rowid `after`, at most
+  `limit` of them, that it lacks (its triggers add the rows written since the
+  start). Returns the last rowid of the batch, nil when no row is left."
+  [db after limit]
+  (let [last-rowid (-> (.exec db #js {:sql "SELECT max(rowid) FROM (SELECT rowid FROM blocks WHERE rowid > ? ORDER BY rowid LIMIT ?)"
+                                      :bind #js [after limit]
+                                      :rowMode "array"})
+                       (aget 0)
+                       (aget 0))]
+    (when (some? last-rowid)
+      (.exec db #js {:sql "INSERT INTO blocks_fts_next (rowid, id, title, page)
+                           SELECT rowid, id, title, page FROM blocks
+                           WHERE rowid > ? AND rowid <= ?
+                             AND NOT EXISTS (SELECT 1 FROM blocks_fts_next f WHERE f.rowid = blocks.rowid)"
+                     :bind #js [after last-rowid]})
+      last-rowid)))
+
+(defn finish-fts-rowid-migration!
+  "Replaces blocks_fts and its triggers with blocks_fts_next and rowid
+  triggers, and sets the index version, in 1 transaction."
+  [db version]
+  (.transaction db
+                (fn [tx]
+                  (.exec tx (str drop-next-fts-triggers-sql "
+DROP TRIGGER IF EXISTS blocks_ad;
+DROP TRIGGER IF EXISTS blocks_ai;
+DROP TRIGGER IF EXISTS blocks_au;
+DROP TABLE blocks_fts;
+ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
+                  (add-blocks-fts-triggers! tx)
+                  (.exec tx (str "PRAGMA user_version = " version)))))
 
 (defn- clj-list->sql
   "Turn clojure list into SQL list
@@ -711,11 +774,9 @@ DROP TRIGGER IF EXISTS blocks_au;
      (let [weight (or (get weights list-idx) 1.0)]
        (reduce-kv
         (fn [scores rank {:keys [id]}]
-          (if id
-            (update scores id (fnil + 0) (/ weight (+ rrf-k rank 1)))
-            scores))
+          (update scores id (fnil + 0) (/ weight (+ rrf-k rank 1))))
         scores
-        (vec results))))
+        (unique-search-results results))))
    {}
    (vec result-lists)))
 
@@ -838,7 +899,7 @@ DROP TRIGGER IF EXISTS blocks_au;
        (code-block? code-class block))))
 
 (defn- search-result->block-result
-  [conn q code-class option {:keys [id page title snippet] :as result}]
+  [conn q code-class option {:keys [id page snippet] :as result}]
   (let [block-id (uuid id)]
     (when-let [block (or (get result search-result-block-key)
                          (d/entity @conn [:block/uuid block-id]))]
@@ -847,9 +908,12 @@ DROP TRIGGER IF EXISTS blocks_au;
                                    (select-keys [:block/uuid :block/title]))
               alias-match (matched-alias q block)
               page-or-object-result? (page-or-object? block)
-              result-title (if page-or-object-result?
-                             (block-result-title block)
-                             (or title (:block/title block)))
+              ;; pulled maps lack :block/refs, so ref titles resolve via entity
+              result-title (block-result-title
+                            (if (and (map? block)
+                                     (db-content/title-has-id-ref? (:block/title block)))
+                              (d/entity @conn [:block/uuid (:block/uuid block)])
+                              block))
               display-title (if (:enable-snippet? option)
                               (ensure-highlighted-snippet snippet result-title q)
                               (if page-or-object-result?
@@ -871,16 +935,25 @@ DROP TRIGGER IF EXISTS blocks_au;
                             block
                             {:title display-title
                              :alias (:block/title alias)
-                             :truncate? false})]
+                             :truncate? false})
+              page? (ldb/page? block)
+              breadcrumb-ancestors (when (:include-breadcrumb? option)
+                                   (block-breadcrumb/block-breadcrumb @conn block))]
           (cond-> {:db/id (:db/id block)
                    :block/uuid (:block/uuid block)
                    :block/title display-title
                    :block.temp/original-title (:block/title block)
                    :block.temp/unique-title unique-title
-                   :page? (ldb/page? block)}
+                   :page? page?}
+            (:page-ref? option)
+            (assoc :page-ref (if (and page? (not (next (entity-util/get-pages-by-name @conn (:block/title block)))))
+                               (:block/title block)
+                               (:block/uuid block)))
+
             (:include-breadcrumb? option)
-            (assoc :block.temp/breadcrumb
-                   (block-breadcrumb/block-breadcrumb @conn block))
+            (assoc :block.temp/breadcrumb breadcrumb-ancestors
+                   :block.temp/breadcrumb-ref-titles
+                   (block-breadcrumb/breadcrumb-ref-titles @conn (into [block] breadcrumb-ancestors)))
 
             block-page
             (assoc :block/page block-page)
@@ -921,10 +994,149 @@ DROP TRIGGER IF EXISTS blocks_au;
                            (:title result) (assoc :title (:title result))
                            (:vector-title result) (assoc :vector-title (:vector-title result))))))))))))
 
+(defn- page-name-prefix-results
+  [db search-db q limit remove-accents? & [candidate-limit]]
+  (let [prefix (fuzzy/search-normalize (common-util/page-name-sanity-lc q) remove-accents?)]
+    (when-not (string/blank? prefix)
+      (let [indexed-prefix (fuzzy/search-normalize prefix true)
+            [sql pattern] (if (>= (.-length (js/Array.from indexed-prefix)) 3)
+                            ["select id from blocks_fts where id = page and title MATCH ?"
+                             (fts-phrase-input indexed-prefix)]
+                            ;; SQLite LIKE folds ASCII only. Check Unicode titles against the page name below.
+                            ["select id from blocks where id = page and (title LIKE ? escape '\\' or title glob '*[^ -~]*')"
+                             (str "%" (string/join (map like-escape-char indexed-prefix)) "%")])
+            ;; Short prefixes may match thousands of pages. For the picker, prioritize
+            ;; short titles in SQLite before resolving and scoring a bounded set.
+            rows (if candidate-limit
+                   (exec-search-blocks-fuzzy search-db (str sql " order by length(title) limit ?")
+                                             [pattern candidate-limit])
+                   (exec-search-blocks-fuzzy search-db sql [pattern]))]
+        (->> rows
+             (keep (fn [[id]]
+                     (let [page (d/entity db [:block/uuid (uuid id)])
+                           page-name (fuzzy/search-normalize (:block/name page) remove-accents?)]
+                       (when (and page-name
+                                  (string/starts-with? page-name prefix)
+                                  (ldb/page? page)
+                                  (not (hidden-entity? page)))
+                         (let [title (:block/title page)]
+                           {:id id
+                            :page id
+                            :title title
+                            :keyword-score (fuzzy/score q title)})))))
+             (sort-by :keyword-score >)
+             (take limit))))))
+
+(defn- scoped-node-rows
+  "Read exact titles first. Advance by rowid so out-of-scope hits can fill
+  multiple SQL batches without consuming the picker window."
+  [search-db normalized exact-only? batch-size]
+  (let [rows (fn rows [condition pattern after]
+               (lazy-seq
+                (let [batch (exec-search-blocks-fuzzy
+                             search-db
+                             (str "select id, page, title, rowid from blocks where "
+                                  condition " and rowid > ? order by rowid limit ?")
+                             [pattern after batch-size])]
+                  (concat batch (when (= batch-size (count batch))
+                                  (rows condition pattern (peek (peek batch))))))))
+        cleaned (fuzzy/clean-str normalized)]
+    (concat (rows "title = ? collate nocase" normalized 0)
+            (when-not exact-only?
+              ;; Prioritize prefixes using the existing NOCASE title index.
+              (exec-search-blocks-fuzzy
+               search-db
+               "select id, page, title from blocks where title like ? escape '\\'
+                order by title collate nocase limit ?"
+               [(str (string/join (map like-escape-char normalized)) "%") batch-size]))
+            (when-not exact-only?
+              ;; SQLite LIKE folds ASCII only. Check other cased scripts with
+              ;; the same normalization used to rank the picker results.
+              (let [non-ascii (string/replace cleaned #"[\x00-\x7f]" "")]
+                (if (not= non-ascii (string/upper-case non-ascii))
+                  (filter (fn [[_ _ title]] (pos? (fuzzy/score cleaned title)))
+                          (rows "title glob ?" "*[^ -~]*" 0))
+                  (rows "title like ? escape '\\'" (fuzzy-like-pattern cleaned) 0)))))))
+
+(defn- scoped-node-candidates
+  [db search-db q class-ids limit tag-title?]
+  (let [normalized (fuzzy/search-normalize q true)
+        batch-size (fuzzy-candidate-limit limit)
+        exact-only? (or tag-title? (string/blank? (fuzzy/clean-str normalized)))
+        ;; Probe a bounded slice of the tag index. For small scopes, search
+        ;; those titles directly instead of visiting every unrelated SQL hit.
+        ids (db-class/class-object-ids-for-classes db class-ids (inc fuzzy-search-max-candidate-limit))
+        small? (<= (count ids) fuzzy-search-max-candidate-limit)
+        rows (if small?
+               (when (seq ids)
+                 (let [uuids (mapv #(str (:block/uuid (d/entity db %))) ids)]
+                   (exec-search-blocks-fuzzy
+                    search-db
+                    (str "select id, page, title from blocks where id in ("
+                         (string/join "," (repeat (count ids) "?")) ")")
+                    uuids)))
+               (scoped-node-rows search-db normalized exact-only? batch-size))
+        visible? (fn [[id _ title]]
+                   (and (or (not exact-only?) (= normalized (string/lower-case title)))
+                        (when-let [block (d/entity db [:block/uuid (uuid id)])]
+                          (and (or small? (some #(contains? class-ids (:v %))
+                                                (d/datoms db :eavt (:db/id block) :block/tags)))
+                               (not (ldb/built-in? block))
+                               (not (hidden-entity? block))))))]
+    (->> rows
+         (filter visible?)
+         (common-util/distinct-by first)
+         (take (if small? (count ids) batch-size))
+         (fuzzy-block-rows->results q))))
+
+(defn- keyword-candidates
+  [db search-db q tag-title? limit limit-p {:keys [page page-only? code-only?] :as option}]
+  (let [match-input (get-match-input q)
+        non-match-input (when (<= (count q) 2)
+                          (str "%" (string/replace q #"\s+" "%") "%"))
+        ;; Rank the page-name prefixes independently of the block candidate limit.
+        page-prefix-result (when-not (or page tag-title? code-only?)
+                             (page-name-prefix-results db search-db q limit-p
+                                                       (get option :feature/enable-search-remove-accents? true)
+                                                       (when (:node-picker? option)
+                                                         (fuzzy-candidate-limit limit-p))))
+        exact-title-result (when (and (not page-only?)
+                                      (or (:node-picker? option) (exact-title-query? q)))
+                             (search-blocks-exact-title-aux search-db q page limit-p))
+        enough-exact-title-results? (>= (count exact-title-result) limit-p)
+        ;; don't use sqlite snippet function anymore, all snippets will be handled by ensure-highlighted-snippet
+        select "select id, page, title, rank from blocks_fts where "
+        pg-sql (if page "page = ? and" "")
+        match-sql (if (ns-util/namespace-page? q)
+                    (str select pg-sql " (title match ? or title match ?) limit ?")
+                    (str select pg-sql " title match ? limit ?"))
+        non-match-sql (str select pg-sql " title like ? limit ?")
+        ;; Full-text terms can match out of order. Rank the full picker
+        ;; window before taking the first page of a multiword search.
+        match-limit (if (and (:node-picker? option) (multi-term-query? q))
+                      (max 100 limit-p)
+                      limit-p)
+        matched-result (when (and (not page-only?)
+                                  (not tag-title?)
+                                  (not enough-exact-title-results?))
+                         (search-blocks-aux search-db match-sql q match-input page match-limit (ns-util/namespace-page? q)))
+        non-match-result (when (and (not page-only?) (not tag-title?) non-match-input)
+                           (->> (search-blocks-aux search-db non-match-sql q non-match-input page limit-p)
+                                (map (fn [result]
+                                       (assoc result :keyword-score (fuzzy/score q (:title result)))))))
+        skip-fuzzy? (or enough-exact-title-results?
+                        tag-title?
+                        (and (multi-term-query? q)
+                             (seq matched-result)))
+        fuzzy-result (when-not skip-fuzzy?
+                       (search-blocks-fuzzy-aux search-db q page limit))]
+    (concat page-prefix-result exact-title-result fuzzy-result matched-result non-match-result)))
+
 (defn search-blocks
   "Options:
    * :page - the page to specifically search on
    * :limit - Number of result to limit search results. Defaults to 100
+   * :node-class-ids - Set of allowed class ids including descendants for the Node picker
    * :search-limit - Number of result to limit sqlite search results. Defaults to nil
    * :enable-snippet? - Whether to replace title with snippet. Defaults to true
    * :dev? - Allow all nodes to be seen for development. Defaults to false
@@ -938,51 +1150,26 @@ DROP TRIGGER IF EXISTS blocks_au;
    (let [tag-title? (boolean (tag-title-query q))
          q (or (tag-title-query q) q)]
      (when-not (string/blank? q)
-       (let [option (assoc option :enable-snippet? enable-snippet?)
-             match-input (get-match-input q)
-             non-match-input (when (<= (count q) 2)
-                               (str "%" (string/replace q #"\s+" "%") "%"))
+       (let [db @conn
+             option (assoc option :enable-snippet? enable-snippet?)
              limit (or limit 100)
              limit-p (or search-limit limit)
-             exact-title-result (when (and (not page-only?)
-                                           (exact-title-query? q))
-                                  (search-blocks-exact-title-aux search-db q page limit-p))
-             enough-exact-title-results? (>= (count exact-title-result) limit-p)
-             ;; don't use sqlite snippet function anymore, all snippets will be handled by ensure-highlighted-snippet
-             select "select id, page, title, rank from blocks_fts where "
-             pg-sql (if page "page = ? and" "")
-             match-sql (if (ns-util/namespace-page? q)
-                         (str select pg-sql " title match ? or title match ? limit ?")
-                         (str select pg-sql " title match ? limit ?"))
-             non-match-sql (str select pg-sql " title like ? limit ?")
-             matched-result (when (and (not page-only?)
-                                       (not tag-title?)
-                                       (not enough-exact-title-results?))
-                              (search-blocks-aux search-db match-sql q match-input page limit-p (ns-util/namespace-page? q)))
-             non-match-result (when (and (not page-only?) (not tag-title?) non-match-input)
-                                (->> (search-blocks-aux search-db non-match-sql q non-match-input page limit-p)
-                                     (map (fn [result]
-                                            (assoc result :keyword-score (fuzzy/score q (:title result)))))))
-             skip-fuzzy? (or enough-exact-title-results?
-                             tag-title?
-                             (and (multi-term-query? q)
-                                  (seq matched-result)))
-             fuzzy-result (when-not skip-fuzzy?
-                            (search-blocks-fuzzy-aux search-db q page limit))
+             class-ids (:node-class-ids option)
+             candidates (if class-ids
+                          (scoped-node-candidates db search-db q class-ids limit tag-title?)
+                          (keyword-candidates db search-db q tag-title? limit limit-p option))
              vector-result (when (and (not page-only?)
                                       (:feature/enable-semantic-search? option))
                              (vector-search-blocks vector-index {:limit limit-p
                                                                  :page page
                                                                  :query-embedding (:query-embedding option)}))
-             ;;  _ (prn :debug "Search results before combine:" enable-snippet? (map :snippet matched-result))
-             ;;  _ (doseq [item (concat fuzzy-result matched-result)]
-             ;;      (prn :debug :keyword-search-result item))
-             combined-result (combine-results @conn
-                                              (concat exact-title-result fuzzy-result matched-result non-match-result)
-                                              vector-result
-                                              q)
+             combined-result (cond->> (combine-results db candidates vector-result q)
+                               (and class-ids (seq vector-result))
+                               (filter (fn [result]
+                                         (some #(contains? class-ids (:db/id %))
+                                               (:block/tags (get result search-result-block-key))))))
              code-class (when code-only?
-                          (d/entity @conn :logseq.class/Code-block))
+                          (d/entity db :logseq.class/Code-block))
              matched-count (when include-matched-count?
                              (count (filter #(search-result-visible? conn code-class option %) combined-result)))
              result (->> combined-result

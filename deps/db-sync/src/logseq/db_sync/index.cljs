@@ -71,6 +71,22 @@
        ");"))
 (def ^:private daily-active-entities-create-index-sql
   "create index if not exists idx_daily_active_entities_type_day on daily_active_entities (entity_type, day_utc)")
+(def ^:private personal-access-tokens-create-table-sql
+  (str "create table if not exists personal_access_tokens ("
+       "id TEXT primary key,"
+       "user_id TEXT not null,"
+       "graph_id TEXT not null,"
+       "token_hash TEXT not null unique,"
+       "token_prefix TEXT not null,"
+       "permission TEXT not null,"
+       "created_at INTEGER not null,"
+       "expires_at INTEGER not null,"
+       "check (permission in ('read', 'write', 'both'))"
+       ")"))
+(def ^:private personal-access-tokens-user-index-sql
+  "create index if not exists idx_personal_access_tokens_user_created_at on personal_access_tokens (user_id, created_at desc)")
+(def ^:private personal-access-tokens-graph-index-sql
+  "create index if not exists idx_personal_access_tokens_graph_id on personal_access_tokens (graph_id)")
 
 (defn- duplicate-column-error?
   [error column-name]
@@ -142,6 +158,7 @@
                         ");"))
    (<ensure-graph-e2ee-column! db)
    (<ensure-graph-ready-for-use-column! db)
+   (common/<d1-run db "create table if not exists retired_graph_reservations (graph_id text primary key)")
    (common/<d1-run db
                    (str "create table if not exists users ("
                         "id TEXT primary key,"
@@ -185,7 +202,10 @@
                    "create index if not exists idx_graphs_user_id_updated_at on graphs (user_id, updated_at desc)")
    (common/<d1-run db
                    "create index if not exists idx_users_email on users (email)")
-   (common/<d1-run db daily-active-entities-create-index-sql)))
+   (common/<d1-run db daily-active-entities-create-index-sql)
+   (common/<d1-run db personal-access-tokens-create-table-sql)
+   (common/<d1-run db personal-access-tokens-user-index-sql)
+   (common/<d1-run db personal-access-tokens-graph-index-sql)))
 
 (defn- utc-day-str
   [timestamp-ms]
@@ -288,7 +308,6 @@
   (let [cursor-key (when cursor (decode-semantic-graph-cursor cursor))
         [cursor-updated-at cursor-graph-id] cursor-key
         conditions (cond-> [(str "(g.user_id = ? or m.user_id = ?) ")
-                            "g.graph_e2ee = 0"
                             "g.graph_ready_for_use = 1"]
                      (string? name) (conj "lower(g.graph_name) = lower(?)")
                      cursor-key (conj "(g.updated_at < ? or (g.updated_at = ? and g.graph_id > ?))"))
@@ -296,7 +315,7 @@
                (string? name) (conj name)
                cursor-key (conj cursor-updated-at cursor-updated-at cursor-graph-id)
                true (conj (inc limit)))
-        sql (str "select g.graph_id, g.graph_name, g.schema_version, g.graph_ready_for_use, "
+        sql (str "select g.graph_id, g.graph_name, g.schema_version, g.graph_e2ee, g.graph_ready_for_use, "
                  "g.created_at, g.updated_at, m.role, m.invited_by "
                  "from graphs g "
                  "left join graph_members m on g.graph_id = m.graph_id and m.user_id = ? "
@@ -310,7 +329,7 @@
                            {:graph-id (aget row "graph_id")
                             :graph-name (aget row "graph_name")
                             :schema-version (aget row "schema_version")
-                            :graph-e2ee? false
+                            :graph-e2ee? (graph-e2ee-sql->bool (aget row "graph_e2ee"))
                             :graph-ready-for-use? (graph-ready-for-use-sql->bool (aget row "graph_ready_for_use"))
                             :role (aget row "role")
                             :invited-by (aget row "invited_by")
@@ -323,42 +342,144 @@
                        (encode-semantic-graph-cursor (aget row "updated_at")
                                                      (aget row "graph_id"))))))))
 
-(defn <index-upsert!
-  ([db graph-id graph-name user-id schema-version graph-e2ee?]
-   (<index-upsert! db graph-id graph-name user-id schema-version graph-e2ee? true))
-  ([db graph-id graph-name user-id schema-version graph-e2ee? graph-ready-for-use?]
-   (p/let [now (common/now-ms)
-           graph-e2ee? (graph-e2ee-bool->sql graph-e2ee?)
-           graph-ready-for-use? (graph-ready-for-use-bool->sql graph-ready-for-use?)
-           result (common/<d1-run db
-                                  (str "insert into graphs (graph_id, graph_name, user_id, schema_version, graph_e2ee, graph_ready_for_use, created_at, updated_at) "
-                                       "values (?, ?, ?, ?, ?, ?, ?, ?) "
-                                       "on conflict(graph_id) do update set "
-                                       "graph_name = excluded.graph_name, "
-                                       "user_id = excluded.user_id, "
-                                       "schema_version = excluded.schema_version, "
-                                       "graph_e2ee = excluded.graph_e2ee, "
-                                       "graph_ready_for_use = excluded.graph_ready_for_use, "
-                                       "updated_at = excluded.updated_at")
-                                  graph-id
-                                  graph-name
-                                  user-id
-                                  schema-version
-                                  graph-e2ee?
-                                  graph-ready-for-use?
-                                  now
-                                  now)]
-     result)))
+(defn <semantic-graph-get
+  [db user-id graph-id]
+  (when (and (string? user-id) (string? graph-id))
+    (p/let [result (common/<d1-all
+                           db
+                           (str "select g.graph_id, g.graph_name, g.schema_version, g.graph_e2ee, g.graph_ready_for_use, "
+                                "g.created_at, g.updated_at, m.role, m.invited_by "
+                                "from graphs g "
+                                "left join graph_members m on g.graph_id = m.graph_id and m.user_id = ? "
+                                "where g.graph_id = ? and (g.user_id = ? or m.user_id = ?) "
+                                "and g.graph_ready_for_use = 1")
+                           user-id graph-id user-id user-id)
+            row (first (common/get-sql-rows result))]
+      (when row
+        {:graph-id (aget row "graph_id")
+         :graph-name (aget row "graph_name")
+         :schema-version (aget row "schema_version")
+         :graph-e2ee? (graph-e2ee-sql->bool (aget row "graph_e2ee"))
+         :graph-ready-for-use? (graph-ready-for-use-sql->bool (aget row "graph_ready_for_use"))
+         :role (aget row "role")
+         :invited-by (aget row "invited_by")
+         :created-at (aget row "created_at")
+         :updated-at (aget row "updated_at")}))))
 
-(defn <graph-ready-for-use?
+(defn <owned-ready-graphs
+  [db user-id graph-id]
+  (let [sql (str "select graph_id, graph_name, graph_e2ee from graphs where user_id = ? and graph_ready_for_use = 1"
+                 (when graph-id " and graph_id = ?")
+                 " order by updated_at desc, graph_id")
+        args (cond-> [user-id] graph-id (conj graph-id))]
+    (p/let [result (apply common/<d1-all db sql args)]
+      (mapv (fn [row]
+              {:graph-id (aget row "graph_id")
+               :graph-name (aget row "graph_name")
+               :graph-e2ee? (graph-e2ee-sql->bool (aget row "graph_e2ee"))})
+            (common/get-sql-rows result)))))
+
+(defn <personal-access-token-create!
+  [db {:keys [id user-id graph-id token-hash token-prefix permission created-at expires-at]}]
+  (common/<d1-run
+   db
+   (str "insert into personal_access_tokens "
+        "(id, user_id, graph_id, token_hash, token_prefix, permission, created_at, expires_at) "
+        "values (?, ?, ?, ?, ?, ?, ?, ?)")
+   id user-id graph-id token-hash token-prefix permission created-at expires-at))
+
+(defn <personal-access-tokens-list
+  [db user-id]
+  (p/let [result (common/<d1-all
+                         db
+                         (str "select p.id, p.graph_id, g.graph_name, p.token_prefix, p.permission, "
+                              "p.created_at, p.expires_at "
+                              "from personal_access_tokens p "
+                              "left join graphs g on g.graph_id = p.graph_id "
+                              "where p.user_id = ? order by p.created_at desc")
+                         user-id)
+          rows (common/get-sql-rows result)]
+    (mapv (fn [row]
+            {:id (aget row "id")
+             :graph-id (aget row "graph_id")
+             :graph-name (aget row "graph_name")
+             :token-prefix (aget row "token_prefix")
+             :permission (aget row "permission")
+             :created-at (aget row "created_at")
+             :expires-at (aget row "expires_at")})
+          rows)))
+
+(defn <personal-access-token-delete!
+  [db id user-id]
+  (common/<d1-run db
+                  "delete from personal_access_tokens where id = ? and user_id = ?"
+                  id user-id))
+
+(defn <personal-access-token-by-hash
+  [db token-hash]
+  (p/let [result (common/<d1-all
+                         db
+                         (str "select id, user_id, graph_id, token_prefix, permission, "
+                              "created_at, expires_at "
+                              "from personal_access_tokens where token_hash = ?")
+                         token-hash)
+          row (first (common/get-sql-rows result))]
+    (when row
+      {:id (aget row "id")
+       :user-id (aget row "user_id")
+       :graph-id (aget row "graph_id")
+       :token-prefix (aget row "token_prefix")
+       :permission (aget row "permission")
+       :created-at (aget row "created_at")
+       :expires-at (aget row "expires_at")})))
+
+(defn <create-graph!
+  [^js db graph-id graph-name user-id schema-version graph-e2ee? graph-ready-for-use?]
+  (let [now (common/now-ms)
+        e2ee (graph-e2ee-bool->sql graph-e2ee?)
+        ready (graph-ready-for-use-bool->sql graph-ready-for-use?)
+        ;; A snapshot may have been published since the original reservation.
+        match-graph (str "where graph_id = ? and graph_name = ? and user_id = ? and graph_e2ee = ? "
+                         "and graph_ready_for_use >= ? "
+                         "and not exists (select 1 from retired_graph_reservations r where r.graph_id = graphs.graph_id)")
+        insert (.bind (.prepare db
+                                (str "insert into graphs (graph_id, graph_name, user_id, schema_version, graph_e2ee, graph_ready_for_use, created_at, updated_at) "
+                                     "select ?, ?, ?, ?, ?, ?, ?, ? "
+                                     "where not exists (select 1 from graphs where graph_name = ? and user_id = ?) "
+                                     "and not exists (select 1 from retired_graph_reservations where graph_id = ?) "
+                                     "on conflict(graph_id) do nothing"))
+                      graph-id graph-name user-id schema-version e2ee ready now now graph-name user-id graph-id)
+        membership (.bind (.prepare db
+                                    (str "insert into graph_members (user_id, graph_id, role, invited_by, created_at) "
+                                         "select user_id, graph_id, 'manager', user_id, ? from graphs "
+                                         match-graph " on conflict(user_id, graph_id) do nothing"))
+                          now graph-id graph-name user-id e2ee ready)
+        lookup (.bind (.prepare db (str "select graph_ready_for_use from graphs " match-graph))
+                      graph-id graph-name user-id e2ee ready)]
+    ;; Create the graph and owner membership atomically. Return current readiness
+    ;; so a late retry cannot mistake a published graph for an empty staging area.
+    (p/let [rows (if (fn? (.-transaction db))
+                   (.transaction db
+                                 (fn []
+                                   (.run insert)
+                                   (.run membership)
+                                   (.all lookup)))
+                   (p/let [results (.batch db #js [insert membership lookup])]
+                     (common/get-sql-rows (aget results 2))))]
+      (when-let [row (first rows)]
+        {:graph-id graph-id
+         :graph-e2ee? graph-e2ee?
+         :graph-ready-for-use? (graph-ready-for-use-sql->bool (aget row "graph_ready_for_use"))}))))
+
+(defn <graph-sync-settings
   [db graph-id]
   (when (string? graph-id)
     (p/let [result (common/<d1-all db
-                                   "select graph_ready_for_use from graphs where graph_id = ?"
-                                   graph-id)
-            rows (common/get-sql-rows result)
-            row (first rows)]
-      (graph-ready-for-use-sql->bool (some-> row (aget "graph_ready_for_use"))))))
+                                   "select graph_ready_for_use, graph_e2ee from graphs where graph_id = ?"
+                                   graph-id)]
+      (when-let [row (first (common/get-sql-rows result))]
+        {:graph-ready-for-use? (graph-ready-for-use-sql->bool (aget row "graph_ready_for_use"))
+         :graph-e2ee? (graph-e2ee-sql->bool (aget row "graph_e2ee"))}))))
 
 (defn <graph-e2ee?
   [db graph-id]
@@ -380,28 +501,24 @@
 
 (defn <graph-delete-metadata! [db graph-id]
   (p/do!
+   ;; Block reservation retries before removing membership or resetting storage.
+   (common/<d1-run db (str "insert or ignore into retired_graph_reservations (graph_id) "
+                           "select graph_id from graphs where graph_id = ? and substr(graph_id, 15, 1) = '8'")
+                   graph-id)
+   (common/<d1-run db "delete from personal_access_tokens where graph_id = ?" graph-id)
    (common/<d1-run db "delete from graph_aes_keys where graph_id = ?" graph-id)
    (common/<d1-run db "delete from graph_members where graph_id = ?" graph-id)))
 
 (defn <graph-delete-index-entry! [db graph-id]
   (common/<d1-run db "delete from graphs where graph_id = ?" graph-id))
 
-(defn <graph-name-exists?
-  [db graph-name user-id]
-  (when (and (string? graph-name) (string? user-id))
-    (p/let [result (common/<d1-all db
-                                   "select graph_id from graphs where graph_name = ? and user_id = ?"
-                                   graph-name
-                                   user-id)
-            rows (common/get-sql-rows result)]
-      (boolean (seq rows)))))
-
 (defn <user-upsert! [db claims]
   (let [user-id (aget claims "sub")]
     (when (string? user-id)
-      (let [email (aget claims "email")
+      ;; Optional profile claims must bind as SQL NULL, never JavaScript undefined.
+      (let [email (or (aget claims "email") nil)
             email-verified (aget claims "email_verified")
-            username (aget claims "cognito:username")
+            username (or (aget claims "cognito:username") nil)
             email-verified (cond
                              (true? email-verified) 1
                              (false? email-verified) 0
@@ -418,9 +535,12 @@
                                          (str "insert into users (id, email, email_verified, username, created_at) "
                                               "values (?, ?, ?, ?, ?) "
                                               "on conflict(id) do update set "
-                                              "email = excluded.email, "
-                                              "email_verified = excluded.email_verified, "
-                                              "username = excluded.username, "
+                                              "email = coalesce(excluded.email, users.email), "
+                                              "email_verified = case "
+                                              "when excluded.email is null then users.email_verified "
+                                              "when excluded.email is not users.email then excluded.email_verified "
+                                              "else coalesce(excluded.email_verified, users.email_verified) end, "
+                                              "username = coalesce(excluded.username, users.username), "
                                               "created_at = coalesce(users.created_at, excluded.created_at)")
                                          user-id
                                          email
@@ -542,6 +662,22 @@
              :email (aget row "email")
              :username (aget row "username")})
           rows)))
+
+(defn <graph-member-public-keys
+  "RSA public keys of every graph member that has uploaded a user key pair."
+  [db graph-id]
+  (when (string? graph-id)
+    (p/let [result (common/<d1-all db
+                                  (str "select k.user_id, k.public_key "
+                                       "from graph_members m "
+                                       "join user_rsa_keys k on k.user_id = m.user_id "
+                                       "where m.graph_id = ?")
+                                  graph-id)
+            rows (common/get-sql-rows result)]
+      (mapv (fn [row]
+              {:user-id (aget row "user_id")
+               :public-key (aget row "public_key")})
+            rows))))
 
 (defn <graph-member-update-role! [db graph-id user-id role]
   (common/<d1-run db

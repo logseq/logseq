@@ -283,20 +283,37 @@ let sync_config_value config =
            | None -> Edn_util.nil );
        |])
 
-let add_runtime_auth key value fields =
-  match value with
-  | Some value when String.trim value <> "" ->
-      Vec.push_back fields (Edn_util.keyword key, Edn_util.string value)
-  | _ -> fields
-
 let runtime_auth_state config =
-  let fields =
-    Vec.empty
-    |> add_runtime_auth "auth/id-token" config.Cli_config.id_token
-    |> add_runtime_auth "auth/access-token" config.Cli_config.access_token
-    |> add_runtime_auth "auth/refresh-token" config.Cli_config.refresh_token
+  let nonblank = function
+    | Some value when String.trim value <> "" -> Some value
+    | _ -> None
   in
-  if Vec.is_empty fields then None else Some (Edn_util.map_t_vec fields)
+  let field key value =
+    ( Edn_util.keyword key,
+      match value with
+      | Some text -> Edn_util.string text
+      | None -> Edn_util.nil )
+  in
+  match
+    ( nonblank config.Cli_config.id_token,
+      nonblank config.access_token,
+      nonblank config.refresh_token )
+  with
+  | None, None, None -> None
+  | id_token, access_token, refresh_token ->
+      (* The worker merges state, so clear credentials absent from this session. *)
+      Some
+        (Edn_util.map_t_vec
+           (Vec.of_array
+              [|
+                field "auth/id-token" id_token;
+                field "auth/access-token" access_token;
+                field "auth/refresh-token" refresh_token;
+                field "auth/oauth-token-url"
+                  (Oauth_config.token_endpoint config);
+                field "auth/oauth-client-id"
+                  (Oauth_config.oauth_client_id config);
+              |]))
 
 let config_with_auth config (auth : Auth_state.auth_data) =
   {
@@ -337,11 +354,7 @@ let prepare_worker_runtime invoke_config config =
       Transport.thread_api_sync_app_state invoke_config ~auth_state >>= fun _ ->
       set_sync_config ()
 
-let unquote_transit_value = function
-  | Melange_edn_melange.Any
-      (Melange_edn_melange.Tagged (("transit/quote" | "'"), value)) ->
-      value
-  | value -> value
+let unquote_transit_value = Edn_util.unquote_transit_value
 
 let result_value result =
   let result = unquote_transit_value result in
@@ -468,11 +481,7 @@ let graphs_value graphs =
     | _, Some graphs -> Edn_util.vector_vec graphs
     | _ -> Edn_util.vector_vec (Vec.of_array [| graphs |])
 
-let tagged_error_value value =
-  match unquote_transit_value value with
-  | Melange_edn_melange.Any (Melange_edn_melange.Tagged ("error", value)) ->
-      Some value
-  | _ -> None
+let tagged_error_value = Edn_util.tagged_error_value
 
 let remote_graphs_error graphs =
   match tagged_error_value graphs with
@@ -482,16 +491,7 @@ let remote_graphs_error graphs =
       | Some values -> Vec.find_map tagged_error_value values
       | None -> None)
 
-let worker_error_message ~default_message value =
-  let message =
-    match Edn_util.get_string value "message" with
-    | Some message -> message
-    | None -> (
-        match Edn_util.as_string_like value with
-        | Some message -> message
-        | None -> default_message)
-  in
-  message
+let worker_error_message = Edn_util.worker_error_message
 
 let worker_error ~code ~default_message value =
   Error.make ~context:value code (worker_error_message ~default_message value)
@@ -861,7 +861,6 @@ let execute_status mode config repo =
       Cli_effect.pure
         (Cli_result.error ~command:Command_id.Sync_status mode err)
   | Ok invoke_config ->
-      prepare_worker_runtime invoke_config config >>= fun _ ->
       Transport.thread_api_db_sync_status invoke_config ~repo >>= fun result ->
       Cli_effect.pure
         (Cli_result.ok ~command:Command_id.Sync_status mode (Raw result))
@@ -871,7 +870,6 @@ let execute_stop mode config repo =
   | Error err ->
       Cli_effect.pure (Cli_result.error ~command:Command_id.Sync_stop mode err)
   | Ok invoke_config ->
-      prepare_worker_runtime invoke_config config >>= fun _ ->
       Transport.thread_api_db_sync_stop invoke_config >>= fun result ->
       Cli_effect.pure
         (Cli_result.ok ~command:Command_id.Sync_stop mode
@@ -1090,8 +1088,14 @@ let invoke_download_graph mode _config invoke_config repo graph_id graph_e2ee
         ~graph_id ~graph_e2ee
     >>= fun result ->
       Cli_effect.pure
-        (Cli_result.ok ~command:Command_id.Sync_download mode
-           (Raw (result_value result))) )
+        (match tagged_error_value result with
+        | Some value ->
+            Cli_result.error ~command:Command_id.Sync_download mode
+              (worker_error ~code:Error.Exception
+                 ~default_message:"sync download failed" value)
+        | None ->
+            Cli_result.ok ~command:Command_id.Sync_download mode
+              (Raw (result_value result))) )
     (fun () ->
       match subscription with
       | Some subscription -> subscription.Transport.close ()

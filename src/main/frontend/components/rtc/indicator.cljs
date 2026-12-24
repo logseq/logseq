@@ -7,10 +7,13 @@
             [frontend.handler.db-based.rtc-flows :as rtc-flows]
             [frontend.context.i18n :refer [locale-format-date t]]
             [frontend.handler.db-based.sync :as rtc-handler]
+            [frontend.handler.editor :as editor]
+            [frontend.handler.notification :as notification]
             [frontend.rfx :as rfx]
             [frontend.state :as state]
             [frontend.ui :as ui]
             [frontend.util :as util]
+            [lambdaisland.glogi :as log]
             [logseq.shui.hooks :as hooks]
             [logseq.shui.ui :as shui]
             [promesa.core :as p]
@@ -27,7 +30,8 @@
 
 (defn rtc-state->detail-info
   [state]
-  {:pending-local-ops (:unpushed-block-update-count state)
+  {:repo (:repo state)
+   :pending-local-ops (:unpushed-block-update-count state)
    :pending-asset-ops (:pending-asset-ops-count state)
    :missing-asset-upload-files (:missing-asset-upload-files state)
    :pending-server-ops (or (:pending-server-ops-count state)
@@ -114,23 +118,55 @@
 (defn- asset-status-label
   [label-key]
   (case label-key
-    :sync/missing-asset-files (t :sync/missing-asset-files)
     :sync/pending-asset-uploads (t :sync/pending-asset-uploads)
     :sync/assets-uploading (t :sync/assets-uploading)
     :sync/assets-downloading (t :sync/assets-downloading)))
 
+(defn- <confirm-delete-asset-block!
+  [repo block-uuid asset-type title]
+  (-> (shui/dialog-confirm!
+       {:title (t :sync/missing-asset-delete-title)
+        :content [:div.space-y-2
+                  [:div.break-words.font-medium title]
+                  [:p (t :sync/missing-asset-delete-description)]]
+        :outside-cancel? true
+        :cancel-label (t :ui/cancel)
+        :ok-label (t :sync/missing-asset-delete-action)})
+      (p/then
+       (fn []
+         (when (= repo (state/get-current-repo))
+           (p/let [block (db-async/<get-block repo block-uuid {:children? false})]
+             (when (and (= repo (state/get-current-repo))
+                        (= asset-type (:logseq.property.asset/type block))
+                        (string/blank? (:logseq.property.asset/external-url block)))
+               (editor/delete-block-aux! block))))))
+      (p/catch
+       (fn [error]
+         (when error
+           (log/error :sync/delete-missing-asset-block-failed {:block-uuid block-uuid
+                                                              :error error})
+           (notification/show! (t :sync/missing-asset-delete-error) :error))))))
+
 (hsx/defc missing-asset-files
-  [files]
-  (when (seq files)
-    [:details.assets-missing-files
-     [:summary
-      (t :sync/missing-asset-files-count (count files))]
-     [:div.flex.flex-col.gap-1.text-sm
-      (for [{:keys [file]} files]
-        [:div.flex.flex-row.gap-1.items-center
-         {:key file}
-         (ui/icon "alert-triangle" {:size 14})
-         [:span.truncate file]])]]))
+  [repo files]
+  [:details.assets-missing-files.w-80.max-w-full
+   [:summary.cursor-pointer (t :sync/missing-asset-files-count (count files))]
+   [:p.mt-2.text-sm (t :sync/missing-asset-files-description)]
+   [:ul.mt-2.max-h-60.overflow-y-auto
+    {:aria-label (t :sync/missing-asset-files)}
+    (for [{:keys [asset-id asset-type file] :block/keys [uuid title]} files
+          :let [title (when-not (string/blank? title) title)]]
+      [:li.flex.items-center.justify-between.gap-2.border-t.py-2.text-sm
+       {:key asset-id}
+       [:div.min-w-0
+        (when title [:div.break-words.font-medium title])
+        [:div.break-all.text-xs.opacity-75.select-text file]]
+       (when uuid
+         (shui/button
+          {:variant :ghost
+           :size :sm
+           :on-click #(<confirm-delete-asset-block! repo uuid asset-type (or title file))}
+          (t :sync/missing-asset-delete-action)))])]])
 
 (hsx/defc assets-progressing
   [progress]
@@ -191,7 +227,7 @@
 (hsx/defc details
   []
   (let [online? (rfx/use-sub [:network/online?])
-        repo (state/get-current-repo)
+        repo (rfx/use-sub [:git/current-repo])
         asset-progress (rfx/use-sub [:rtc/asset-upload-download-progress repo])
         [expand-debug? set-expand-debug!] (hooks/use-state false)
         show-checksums? (or config/dev? util/node-test?)
@@ -200,6 +236,7 @@
                 download-logs upload-logs misc-logs pending-local-ops pending-asset-ops
                 missing-asset-upload-files pending-server-ops]}
         detail-info
+        missing-asset-upload-files (when (= repo (:repo detail-info)) missing-asset-upload-files)
         asset-rows (asset-status-rows {:pending-asset-ops pending-asset-ops
                                        :missing-asset-upload-files missing-asset-upload-files
                                        :asset-transfer-counts (asset-transfer-counts asset-progress)})]
@@ -208,11 +245,13 @@
      [:div [:span.font-medium.mr-1 (or pending-local-ops 0)] (t :sync/pending-local-changes)]
      (for [{:keys [count label-key]} asset-rows]
        [:div {:key (name label-key)}
-        [:span.font-medium.mr-1 count]
-        (asset-status-label label-key)])
+        (if (= :sync/missing-asset-files label-key)
+          (missing-asset-files repo missing-asset-upload-files)
+          [:<>
+           [:span.font-medium.mr-1 count]
+           (asset-status-label label-key)])])
      ;; FIXME: pending-server-ops
      [:div [:span.font-medium.mr-1 (or pending-server-ops 0)] (t :sync/pending-server-changes)]
-     (missing-asset-files missing-asset-upload-files)
      (assets-progressing asset-progress)
      ;; FIXME: What's the type for downloaded log?
      (when-let [latest-log (some (fn [l] (when (contains? #{:rtc.log/push-local-update} (:type l)) l)) misc-logs)]

@@ -11,6 +11,9 @@
             [frontend.fs :as fs]
             [frontend.handler.assets :as assets-handler]
             [frontend.handler.export :as export]
+            [frontend.handler.export.common :as export-common]
+            [frontend.handler.export.html :as export-html]
+            [frontend.handler.export.opml :as export-opml]
             [frontend.handler.export.text :as export-text]
             [frontend.handler.notification :as notification]
             [frontend.persist-db :as persist-db]
@@ -19,6 +22,7 @@
             [frontend.util :as util]
             [frontend.worker.export :as worker-export]
             [logseq.db.sqlite.build :as sqlite-build]
+            [logseq.db.test.helper :as db-test]
             [promesa.core :as p]))
 
 (def test-files
@@ -94,7 +98,15 @@
          :block/uuid uuid-10
          :build/tags [:logseq.class/Code-block]
          :build/properties {:logseq.property.node/display-type :code
-                            :logseq.property.code/lang "clojure"}}]}]))
+                            :logseq.property.code/lang "clojure"}}]}
+     {:page {:block/title "page6"}
+      :blocks
+      [{:block/title "((00000000-0000-4000-8000-0000000009ff))"
+        :build/keep-uuid? true
+        :block/uuid #uuid "00000000-0000-4000-8000-000000000601"}
+       {:block/title "see ((00000000-0000-4000-8000-0000000009ff)) here"
+        :build/keep-uuid? true
+        :block/uuid #uuid "00000000-0000-4000-8000-000000000602"}]}]))
 
 (defn- load-export-test-files!
   []
@@ -185,15 +197,16 @@
 
 (deftest export-sqlite-db-on-web-uses-file-system-writable-when-available
   (async done
-    (let [writes (atom [])
+    (let [repo "logseq_db_team/fieldlogseq_db_notes\\archive"
+          writes (atom [])
           picker-calls (atom [])
           original-electron? util/electron?
           original-export-db persist-db/<export-db
           original-picker (.-showSaveFilePicker js/window)
           payload (js/Uint8Array. #js [1 2 3])]
       (set! util/electron? (constantly false))
-      (set! persist-db/<export-db (fn [repo opts]
-                                    (is (= "logseq_db_big_graph" repo))
+      (set! persist-db/<export-db (fn [export-repo opts]
+                                    (is (= repo export-repo))
                                     (is (= {:return-data? true} opts))
                                     (p/resolved payload)))
       (set! (.-showSaveFilePicker js/window)
@@ -207,9 +220,11 @@
                                                   :close (fn []
                                                            (swap! writes conj [:close])
                                                            (p/resolved nil))}))})))
-      (-> (export/export-repo-as-sqlite-db! "logseq_db_big_graph")
+      (-> (export/export-repo-as-sqlite-db! repo)
           (p/then (fn [_]
                     (is (= 1 (count @picker-calls)))
+                    (is (re-matches #"logseq_db_team_fieldlogseq_db_notes_archive_\d+\.sqlite"
+                                    (.-suggestedName (first @picker-calls))))
                     (is (= [[:write payload] [:close]] @writes))))
           (p/catch (fn [e]
                      (is false (str "unexpected error: " e))))
@@ -421,6 +436,49 @@
             (is false (str error))
             (cleanup!)))))))
 
+(deftest-async backup-db-graph-retains-latest-versions-test
+  (let [repo "logseq_db_example"
+        current (atom "previous")
+        version-names (map #(str % ".db.sqlite") (range 1000 1014))
+        entries (atom (into #{"notes.txt"} version-names))
+        data (.encode (js/TextEncoder.) "updated")
+        backups #js {:name "backups"
+                     :values (fn []
+                               (->> @entries
+                                    (map (fn [name]
+                                           #js {:kind "file"
+                                                :name name
+                                                :getFile (fn []
+                                                           (js/Promise.resolve (js/File. #js [] name)))}))
+                                    into-array
+                                    .values))
+                     :removeEntry (fn [name]
+                                    (p/then (p/resolved nil)
+                                            (fn [_] (swap! entries disj name))))}
+        snapshot #js {:getFile (fn [] (js/File. #js [@current] "db.sqlite"))
+                      :move (fn [_ name]
+                              (swap! entries conj name)
+                              (reset! current ""))
+                      :createWritable (fn []
+                                        #js {:write (fn [contents]
+                                                      (reset! current (.decode (js/TextDecoder.) contents)))
+                                             :close (constantly nil)})}
+        directory #js {:getDirectoryHandle (constantly backups)
+                       :getFileHandle (constantly snapshot)}
+        root #js {:getDirectoryHandle (constantly directory)
+                  :queryPermission (constantly "granted")}]
+    (p/with-redefs [util/web-platform? true
+                    util/time-ms (constantly 1014)
+                    state/get-current-repo (constantly repo)
+                    state/<invoke-db-worker (constantly "backup")
+                    idb/get-item (constantly root)
+                    persist-db/<export-db (constantly data)]
+      (p/let [result (export/backup-db-graph repo)]
+        (is (true? result))
+        (is (= "updated" @current))
+        (is (= (into #{"notes.txt"} (map #(str % ".db.sqlite") (range 1003 1015)))
+               @entries))))))
+
 (deftest export-blocks-as-markdown-without-properties
   (async done
     (p/let [first-content (<export-blocks-as-markdown
@@ -454,12 +512,25 @@
             without-properties (<export-blocks-as-markdown
                                 [(uuid "f81f4f64-578a-42ff-8741-19adac45f42a")]
                                 {:remove-options #{:property}})]
-      (is (= (string/trim "
-- issue
-  reproducible-steps:: Switch to a password protected graph")
+      (is (= (str "- issue\n"
+                  "  reproducible-steps::  \n"
+                  "\t- Switch to a password protected graph")
              (string/trim with-properties)))
       (is (= "- issue"
              (string/trim without-properties)))
+      (done))))
+
+(deftest export-blocks-as-markdown-keeps-ref-to-missing-block
+  (async done
+    (p/let [only-ref (<export-blocks-as-markdown
+                      [#uuid "00000000-0000-4000-8000-000000000601"]
+                      {:remove-options #{}})
+            in-text (<export-blocks-as-markdown
+                     [#uuid "00000000-0000-4000-8000-000000000602"]
+                     {:remove-options #{}})]
+      (is (= "- ((00000000-0000-4000-8000-0000000009ff))" (string/trim only-ref))
+          "a block that is only a ref to a missing block keeps the ref")
+      (is (= "- see ((00000000-0000-4000-8000-0000000009ff)) here" (string/trim in-text)))
       (done))))
 
 (deftest export-page-as-markdown-preserves-semantic-block-formatting
@@ -477,6 +548,109 @@
   ```")
              (string/trim content)))
       (done))))
+
+(defn- global-get
+  [k]
+  (aget js/globalThis k))
+
+(defn- global-set!
+  [k v]
+  (aset js/globalThis k v))
+
+(defn- install-node-xml-prettify-stub!
+  "Node has no DOMParser. prettifyXml falls back to the original markup when
+   the stub serializer reports a parser error."
+  []
+  (global-set! "DOMParser"
+               (js* "class { parseFromString(source) { return {source: source}; } }"))
+  (global-set! "XSLTProcessor"
+               (js* "class { importStylesheet() {} transformToDocument(doc) { return doc; } }"))
+  (global-set! "XMLSerializer"
+               (js* "class { serializeToString(doc) { return '<parsererror>' + ((doc && doc.source) || ''); } }")))
+
+(defn- with-node-xml-prettify-stub
+  [f]
+  (let [parser (global-get "DOMParser")
+        xslt (global-get "XSLTProcessor")
+        serializer (global-get "XMLSerializer")]
+    (install-node-xml-prettify-stub!)
+    (try
+      (f)
+      (finally
+        (global-set! "DOMParser" parser)
+        (global-set! "XSLTProcessor" xslt)
+        (global-set! "XMLSerializer" serializer)))))
+
+(deftest prettify-xml-falls-back-when-xslt-import-fails
+  (let [parser (global-get "DOMParser")
+        xslt (global-get "XSLTProcessor")
+        serializer (global-get "XMLSerializer")
+        source "<div><ul><li>a</li><li>b</li></ul></div>"]
+    (global-set! "DOMParser"
+                 (js* "class { parseFromString(source) { return {source: source}; } }"))
+    (global-set! "XSLTProcessor"
+                 (js* "class { importStylesheet() { throw Object.assign(new Error('NS_ERROR_FAILURE'), {result: 0x80600001}); } transformToDocument() { throw new Error('unused'); } }"))
+    (global-set! "XMLSerializer"
+                 (js* "class { serializeToString() { return '<should-not-use/>'; } }"))
+    (try
+      (is (= source (browser-utils/prettifyXml source))
+          "Optional HTML prettify must return the original markup when XSLTProcessor.importStylesheet throws.")
+      (finally
+        (global-set! "DOMParser" parser)
+        (global-set! "XSLTProcessor" xslt)
+        (global-set! "XMLSerializer" serializer)))))
+
+(deftest export-image-asset-block-keeps-asset-reference
+  (testing "a nested image block keeps an asset reference in markdown, html, and opml"
+    (with-node-xml-prettify-stub
+      (fn []
+        (let [image-uuid #uuid "14630000-0000-4000-8000-000000000146"
+              parent-uuid #uuid "14630000-0000-4000-8000-000000000001"
+              db @(db-test/create-conn-with-blocks
+                   {:pages-and-blocks
+                    [{:page {:block/title "Image export"}
+                      :blocks
+                      [{:block/title "Notes"
+                        :block/uuid parent-uuid
+                        :build/keep-uuid? true
+                        :build/children
+                        [{:block/title "Nested text"}
+                         {:block/title "Sunset caption"
+                          :block/uuid image-uuid
+                          :build/keep-uuid? true
+                          :build/tags #{:logseq.class/Asset}
+                          :build/properties {:logseq.property.asset/type "png"
+                                             :logseq.property.asset/checksum "img-checksum"
+                                             :logseq.property.asset/size 128}}
+                         {:block/title "More text"}]}]}]})
+              content-config {:export-bullet-indentation "\t"
+                              :encode-highlight-as-mark? true}
+              options {:remove-options #{:property}}
+              asset-ref (str "../assets/" image-uuid ".png")
+              image-md (str "![Sunset caption](" asset-ref ")")
+              markdown (worker-export/export-blocks-as-format
+                        db parent-uuid :markdown options content-config)
+              image-only (worker-export/export-blocks-as-format
+                          db image-uuid :markdown options content-config)
+              {:keys [content format]} (worker-export/get-blocks-export-data
+                                        db parent-uuid
+                                        {:include-properties? false}
+                                        content-config)
+              html (export-html/export-helper content format options)
+              opml (export-opml/export-helper content format options)]
+          (is (= (string/trim (str "\n- Notes\n"
+                                   "\t- Nested text\n"
+                                   "\t- " image-md "\n"
+                                   "\t- More text"))
+                 (string/trim markdown))
+              "markdown copy/export keeps the image markup")
+          (is (= (str "- " image-md)
+                 (string/trim image-only))
+              "exporting the image block alone keeps the asset reference")
+          (is (string/includes? html "<img") html)
+          (is (string/includes? html asset-ref) html)
+          (is (string/includes? html "alt=\"Sunset caption\"") html)
+          (is (string/includes? opml image-md) opml))))))
 
 (deftest export-blocks-as-markdown-level<N
   (async done
@@ -534,6 +708,16 @@
              (string/trim second-content)))
       (done))))
 
+(deftest export-tag-followed-by-a-macro
+  (testing "the parser takes a macro right after a tag into the tag: the export keeps it, and does not fail"
+    (let [block-uuid #uuid "6b000000-0000-4000-8000-0000000000d1"
+          db @(db-test/create-conn-with-blocks
+               {:pages-and-blocks
+                [{:page {:block/title "Page A"}
+                  :blocks [{:block/title "a #x^^h^^{{x}}" :block/uuid block-uuid :build/keep-uuid? true}]}]})]
+      (is (= "- a #x^^h^^{{x}}\n"
+             (worker-export/export-blocks-as-format db block-uuid :markdown {} {}))))))
+
 (deftest export-blocks-as-markdown-open-blocks-only
   (async done
     (testing "collapsed descendants are excluded when :open-blocks-only is enabled"
@@ -553,6 +737,47 @@
 	- hidden-child")
                (string/trim all-content)))
         (done)))))
+
+(deftest embedded-export-inherits-filter-options
+  (testing "block and page embeds apply the enclosing export filters to all descendants"
+    (let [parent-id #uuid "6b000000-0000-4000-8000-000000000001"
+          block-holder-id #uuid "6b000000-0000-4000-8000-000000000003"
+          page-holder-id #uuid "6b000000-0000-4000-8000-000000000004"
+          db @(db-test/create-conn-with-blocks
+               {:properties {:user.property/notes {:logseq.property/type :default}}
+                :pages-and-blocks
+                [{:page {:block/title "Page A"}
+                  :blocks
+                  [{:block/title "Parent block" :block/uuid parent-id :build/keep-uuid? true
+                    :build/properties
+                    {:user.property/notes
+                     {:build/property-value :block
+                      :block/title "Value"
+                      :build/children
+                      [{:block/title "Collapsed value child" :block/collapsed? true
+                        :build/children [{:block/title "Hidden value grandchild"}]}]}}
+                    :build/children
+                    [{:block/title "Collapsed child" :block/collapsed? true
+                      :build/children [{:block/title "Hidden grandchild"}]}]}]}
+                 {:page {:block/title "Page B"}
+                  :blocks [{:block/title (str "{{embed ((" parent-id "))}}")
+                            :block/uuid block-holder-id :build/keep-uuid? true}
+                           {:block/title "{{embed [[Page A]]}}"
+                            :block/uuid page-holder-id :build/keep-uuid? true}]}]})]
+      (doseq [holder-id [block-holder-id page-holder-id]
+              open-only? [false true]
+              remove-properties? [false true]]
+        (let [content (worker-export/export-blocks-as-format
+                       db holder-id :markdown
+                       {:remove-options (if remove-properties? #{:property} #{})
+                        :other-options {:open-blocks-only open-only?}}
+                       (export-common/get-content-config))]
+          (is (string/includes? content "Parent block"))
+          (is (string/includes? content "Collapsed child"))
+          (is (= (not open-only?) (string/includes? content "Hidden grandchild")))
+          (is (= (not remove-properties?) (string/includes? content "Collapsed value child")))
+          (is (= (and (not remove-properties?) (not open-only?))
+                 (string/includes? content "Hidden value grandchild"))))))))
 
 (deftest export-page-as-markdown-open-blocks-only
   (async done

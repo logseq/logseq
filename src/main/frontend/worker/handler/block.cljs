@@ -13,6 +13,7 @@
    [frontend.worker.state :as worker-state]
    [frontend.worker.sync.client-op :as client-op]
    [logseq.common.util :as common-util]
+   [logseq.common.util.date-time :as date-time-util]
    [logseq.db :as ldb]
    [logseq.db.common.initial-data :as common-initial-data]
    [logseq.db.common.reference :as db-reference]))
@@ -132,34 +133,49 @@
 
 (declare block-refs-count block-positioned-properties-map)
 
+(defn- journal-title-format
+  [db]
+  (or (when-let [journal-class-id (d/entid db :logseq.class/Journal)]
+        (eavt-scalar db journal-class-id :logseq.property.journal/title-format))
+      date-time-util/default-journal-title-formatter))
+
+(defn- computed-journal-title
+  "Journal headings follow the current title-format even when the stored datom is stale."
+  [db entity-id]
+  (when-let [journal-day (and (tagged-with-ident? db entity-id :logseq.class/Journal)
+                              (eavt-scalar db entity-id :block/journal-day))]
+    (date-time-util/int->journal-title journal-day (journal-title-format db))))
+
 (defn renderer-display-title
   "Return the renderer-facing block title with id refs resolved."
   [db entity-id]
-  (let [stored-title (eavt-scalar db entity-id :block/title)]
-    (cond
-      (and (string? stored-title)
-           (string/includes? stored-title "[["))
-      (:block/title (d/entity db entity-id))
+  (or (computed-journal-title db entity-id)
+      (let [stored-title (eavt-scalar db entity-id :block/title)]
+        (cond
+          (and (string? stored-title)
+               (string/includes? stored-title "[["))
+          (:block/title (d/entity db entity-id))
 
-      (string? stored-title)
-      stored-title
+          (string? stored-title)
+          stored-title
 
-      :else
-      nil)))
+          :else
+          nil))))
 
 (defn renderer-raw-title
   [db entity-id]
-  (let [stored-title (eavt-scalar db entity-id :block/title)]
-    (cond
-      (and (string? stored-title)
-           (string/includes? stored-title "[["))
-      (:block/raw-title (d/entity db entity-id))
+  (or (computed-journal-title db entity-id)
+      (let [stored-title (eavt-scalar db entity-id :block/title)]
+        (cond
+          (and (string? stored-title)
+               (string/includes? stored-title "[["))
+          (:block/raw-title (d/entity db entity-id))
 
-      (string? stored-title)
-      stored-title
+          (string? stored-title)
+          stored-title
 
-      :else
-      nil)))
+          :else
+          nil))))
 
 (defn canonical-block
   [db entity]
@@ -196,7 +212,7 @@
                (let [{value-type :db/valueType
                       cardinality :db/cardinality} (render-attr-schema db a)
                      value (if (= :db.type/ref value-type)
-                             (block-breadcrumb/shallow-ref-identity db v)
+                             (block-breadcrumb/shallow-ref-identity db v a)
                              v)]
                  (if (= :db.cardinality/many cardinality)
                    (update result a (fnil conj []) value)
@@ -210,6 +226,8 @@
                      (block-refs-count db entity-id)
                      :block.temp/has-children?
                      (block-has-children? db entity-id)
+                     :block.temp/class-property-idents
+                     (property-handler/block-class-property-idents db {:db/id entity-id})
                      :block.temp/positioned-properties
                      (block-positioned-properties-map db {:db/id entity-id}))
         (and (:logseq.property/view-for block)
@@ -303,7 +321,11 @@
           (fail-render-read! "Invalid direct-child UUID"
                              {:parent-uuid parent-uuid
                               :block-uuid child-uuid}))
-        (when-not (string? order)
+        ;; :block/order is {:optional true} for pages in normal-page, so a
+        ;; parented page may legitimately have none. Sort those first,
+        ;; matching ldb/sort-by-order, rather than failing the whole
+        ;; membership read.
+        (when-not (or (nil? order) (string? order))
           (fail-render-read! "Invalid direct-child order"
                              {:parent-uuid parent-uuid
                               :block-uuid child-uuid
@@ -715,10 +737,12 @@
   [db repo id]
   (let [block (d/entity db id)
         title (string/lower-case (:block/title block))
+        page-ids (ldb/page-alias-set db id)
         result (search-handler/search-blocks repo title {:limit 100})]
     (boolean (some (fn [candidate]
                      (let [candidate (d/entity db (:db/id candidate))]
-                       (and (not= id (:db/id candidate))
+                       (and (not (contains? page-ids (:db/id candidate)))
+                            (not (contains? page-ids (:db/id (:block/page candidate))))
                             (not ((set (map :db/id (:block/refs candidate))) id))
                             (string/includes? (string/lower-case (:block/title candidate)) title))))
                    result))))

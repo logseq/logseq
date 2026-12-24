@@ -23,16 +23,14 @@
                             block-content))))
 
 (defn- build-retracted-tx
-  ([retracted-blocks]
-   (build-retracted-tx retracted-blocks #{}))
-  ([retracted-blocks extra-retract-ids]
+  [retracted-blocks extra-retract-ids skip-ref-title-rewrite?]
   (let [refs (->> (mapcat (fn [block] (:block/_refs block)) retracted-blocks)
                   (common-util/distinct-by :db/id))
         retract-ids (into (set (map :db/id retracted-blocks)) extra-retract-ids)]
     (mapcat
      (fn [ref]
        (let [id (:db/id ref)
-             replaced-title (when-not (contains? retract-ids id)
+             replaced-title (when-not (or skip-ref-title-rewrite? (contains? retract-ids id))
                               (when-let [raw-title (:block/raw-title ref)]
                                 (reduce
                                  (fn [raw-title block]
@@ -46,7 +44,7 @@
                   replaced-title
                   (conj [:db/add id :block/title replaced-title]))]
          tx))
-     refs))))
+     refs)))
 
 (defn- block-entity?
   [entity]
@@ -165,19 +163,63 @@
                (conj result entity)))
       result)))
 
+(defn parent-op?
+  "Whether a transaction item explicitly changes `:block/parent`."
+  [tx]
+  (cond
+    (map? tx)
+    (contains? tx :block/parent)
+
+    (vector? tx)
+    (and (contains? #{:db/add :db/retract :db/cas :db.fn/cas} (first tx))
+         (= :block/parent (nth tx 2 nil)))
+
+    :else false))
+
+(defn- attached-to-page?
+  [db attached-by-id eid]
+  (let [[attached? path]
+        (loop [id eid path #{}]
+          (cond
+            (nil? id) [false path]
+            (contains? @attached-by-id id) [(get @attached-by-id id) path]
+            (contains? path id) [false path]
+            :else (let [entity (d/entity db id)
+                        path (conj path id)]
+                    (if (entity-util/page-anchor? entity)
+                      [true path]
+                      (recur (-> entity :block/parent :db/id) path)))))]
+    (vswap! attached-by-id into (map #(vector % attached?)) path)
+    attached?))
+
+(defn detached-ids
+  "Returns the ids in `candidate-ids` that have no path to a page once `txs`
+  apply. `candidate-ids` are blocks in `db` under the blocks `txs` retract. A
+  merge moves the merged block's children to the previous block in the same tx,
+  so they stay attached and are not returned."
+  [db txs candidate-ids]
+  (if (and (seq candidate-ids) (some parent-op? txs))
+    (let [db-after (:db-after (d/with db txs))
+          attached-by-id (volatile! {})]
+      (into [] (remove (partial attached-to-page? db-after attached-by-id)) candidate-ids))
+    candidate-ids))
+
 (defn expand-delete-blocks-tx
-  "Expands delete-blocks retracts to the current DB subtree before transacting."
+  "Adds retracts for the descendants of retracted blocks that `txs` leave
+  without a path to a page."
   [db txs {:keys [outliner-op]}]
   (if (= :delete-blocks outliner-op)
-    (let [subtree-tx (->> (retracted-entities db txs)
-                          (filter block-entity?)
-                          (mapcat block-subtree-entities)
-                          (map (fn [entity] [:db/retractEntity (:db/id entity)])))]
+    (let [subtree-ids (->> (retracted-entities db txs)
+                           (filter block-entity?)
+                           (mapcat block-subtree-entities)
+                           (map :db/id))
+          subtree-tx (map (fn [id] [:db/retractEntity id])
+                          (detached-ids db txs subtree-ids))]
       (distinct (concat txs subtree-tx)))
     txs))
 
 (defn- direct-cleanup-tx
-  [entities]
+  [entities skip-ref-title-rewrite?]
   (let [retracted-blocks (filter block-entity? entities)
         retracted-history-self-entities (filter property-history-entity? entities)
         retracted-history-self-tx (map (fn [history] [:db/retractEntity (:db/id history)])
@@ -204,12 +246,12 @@
                                           history-entities)
                                  (keep :db/id)
                                  set)
-        retracted-tx (build-retracted-tx retracted-blocks cleanup-retract-ids)
+        retracted-tx (build-retracted-tx retracted-blocks cleanup-retract-ids skip-ref-title-rewrite?)
         delete-views (map (fn [view] [:db/retractEntity (:db/id view)]) view-entities)]
     (vec (concat retracted-tx delete-views retracted-history-self-tx retract-history-tx retract-reactions-tx))))
 
 (defn- build-cleanup-tx
-  [db txs]
+  [db txs skip-ref-title-rewrite?]
   (let [initial-entities (concat (retracted-entities db txs)
                                  (property-history-ref-retracted-entities db txs))]
     (loop [pending-entities initial-entities
@@ -218,12 +260,12 @@
       (if-let [entities (seq (remove #(contains? seen-ids (:db/id %))
                                      pending-entities))]
         (let [seen-ids' (into seen-ids (map :db/id) entities)
-              next-tx (direct-cleanup-tx entities)]
+              next-tx (direct-cleanup-tx entities skip-ref-title-rewrite?)]
           (recur (retracted-entities db next-tx) seen-ids' (into cleanup-tx next-tx)))
         (distinct cleanup-tx)))))
 
 (defn update-refs-history
   "When an entity is deleted, related property history, views and reactions
    are deleted"
-  [db txs _opts]
-  (seq (build-cleanup-tx db txs)))
+  [db txs {:keys [skip-ref-title-rewrite?]}]
+  (seq (build-cleanup-tx db txs skip-ref-title-rewrite?)))

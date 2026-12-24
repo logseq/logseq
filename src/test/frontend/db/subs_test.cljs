@@ -4,12 +4,35 @@
             [frontend.db.subs :as subs]
             [frontend.state :as state]
             [frontend.worker.db-listener :as db-listener]
+            [frontend.worker.handler.block :as block-handler]
+            [frontend.worker.render-delta :as render-delta]
             [frontend.worker.handler.render-resource.engine :as render-engine]
             [logseq.db :as ldb]
             [logseq.db.test.helper :as db-test]
-            [promesa.core :as p]))
+            [promesa.core :as p]
+            [cljs.cache :as cache]
+            [frontend.common.cache :as common-cache]))
 
 (def ^:private test-graph-id "subs-test-graph")
+
+(deftest empty-lru-evicts-as-the-factory-cache-test
+  ;; the warm block cache and the parse cache are built empty (no 20000 / 5000
+  ;; placeholder entries); they must hold, hit and evict exactly as
+  ;; lru-cache-factory's cache of that size
+  (let [limit 5
+        ops (concat (map (fn [i] [:miss i]) (range 8))
+                    [[:hit 4] [:miss 9] [:evict 6] [:miss 10] [:miss 4] [:miss 11]])
+        run (fn [c] (reduce (fn [c [op k]]
+                              (case op
+                                :miss (cache/miss c k (str "v" k))
+                                :hit (cache/hit c k)
+                                :evict (cache/evict c k)))
+                            c ops))
+        factory (run (cache/lru-cache-factory {} :threshold limit))
+        lean (run (common-cache/empty-lru limit))]
+    (is (= (into {} (seq factory)) (into {} (seq lean))))
+    (is (= limit (count lean)))
+    (is (some? (#'subs/empty-warm-cache)))))
 
 (defn- block
   ([block-uuid tx-id title]
@@ -150,6 +173,30 @@
                      (unsubscribe!))
                    (reset! state/*db-worker previous-db-worker)))))))))
 
+(deftest children-of-a-parent-that-is-gone-are-missing-not-an-error-test
+  ;; Key fuzzer: Enter, then Ctrl+Z (or Down, Ctrl+Z) with no wait undid the inserted block while its children
+  ;; slot was loading; the worker's "Missing direct-children parent" became an :error snapshot, which the
+  ;; hooks throw in render, and the app showed "Something went wrong".
+  (async done
+         (let [parent-uuid (random-uuid)
+               other-uuid (random-uuid)]
+           (finish-async!
+            done
+            (p/with-redefs [subs/<load-children
+                            (fn [_graph-id requested-uuid]
+                              (p/rejected (js/Error. (if (= requested-uuid parent-uuid)
+                                                       "Missing direct-children parent"
+                                                       "temporary worker failure"))))]
+              (let [unsubscribe (subs/subscribe-children! parent-uuid (fn []))
+                    unsubscribe-other (subs/subscribe-children! other-uuid (fn []))]
+                (p/let [_ (p/delay 0)]
+                  (is (= :missing (:status (subs/children-snapshot parent-uuid)))
+                      "children of a parent that is gone render as missing")
+                  (is (= :error (:status (subs/children-snapshot other-uuid)))
+                      "any other failed read stays an error")
+                  (unsubscribe)
+                  (unsubscribe-other))))))))
+
 (deftest mounted-error-snapshot-retries-when-worker-recovers-test
   (async done
          (let [resource-key [:journals]
@@ -228,6 +275,51 @@
                 (fn []
                   (when-let [unsubscribe! @unsubscribe]
                     (unsubscribe!)))))))))
+
+(deftest orderless-children-roundtrip-through-snapshots-and-deltas-test
+  (async done
+         (let [conn (db-test/create-conn)
+               parent-uuid (random-uuid)
+               child-uuid (random-uuid)]
+           (d/transact! conn [{:db/id -1
+                              :block/uuid parent-uuid
+                              :block/tx-id 1
+                              :block/title "Parent"
+                              :block/name "parent"
+                              :block/tags :logseq.class/Page}
+                             {:block/uuid child-uuid
+                              :block/tx-id 1
+                              :block/title "Child"
+                              :block/name "child"
+                              :block/tags :logseq.class/Page
+                              :block/parent -1}])
+           (finish-async!
+            done
+            (p/with-redefs [subs/<load-children
+                            (fn [_graph-id requested-parent]
+                              (let [{:keys [basis-rev parent-tx-id items]}
+                                    (block-handler/direct-children-membership @conn requested-parent)]
+                                (p/resolved (children-patch basis-rev requested-parent parent-tx-id items))))]
+              (let [unsubscribe (subs/subscribe-children! parent-uuid (fn []))]
+                (->
+                 (p/let [_ (p/delay 0)
+                         _ (is (= {:status :ready :value [child-uuid]}
+                                  (subs/children-snapshot parent-uuid)))]
+                   (doseq [[tx-data expected]
+                           [[[[:db/add [:block/uuid parent-uuid] :logseq.property/deleted-at 1000]] []]
+                            [[[:db/retract [:block/uuid parent-uuid] :logseq.property/deleted-at 1000]] [child-uuid]]]]
+                     (let [report (d/transact! conn tx-data)
+                           commit (render-delta/build
+                                   {:graph-id test-graph-id
+                                    :rev (:max-tx (:db-after report))
+                                    :blocks {}
+                                    :deleted-block-uuids #{}
+                                    :affected-keys #{}
+                                    :tx-report report})]
+                       (subs/apply-delta! (-> commit ldb/write-transit-str ldb/read-transit-str))
+                       (is (= {:status :ready :value expected}
+                              (subs/children-snapshot parent-uuid))))))
+                 (p/finally unsubscribe))))))))
 
 (deftest block-changed-uses-only-tx-id-test
   (let [block-uuid (random-uuid)
@@ -959,6 +1051,37 @@
                   (is (empty? @calls)
                       "Old graph-local subscription keys must not be replayed against a new graph.")
                   (run! (fn [unsubscribe] (unsubscribe)) unsubscribes))))))))
+
+(deftest same-graph-reset-reloads-mounted-resources-test
+  (async done
+         (let [resource-key [:favorites]
+               calls (atom [])]
+           (finish-async!
+            done
+            (p/with-redefs [subs/<load-resource
+                            (fn [graph-id requested-key]
+                              (let [n (count @calls)]
+                                (swap! calls conj [graph-id requested-key])
+                                (p/resolved
+                                 (all-resource-patch
+                                  (inc n)
+                                  requested-key
+                                  (if (zero? n) [] [:imported-page])))))]
+              (let [unsubscribe (subs/subscribe-resource! resource-key (fn []))]
+                (p/let [_ (p/delay 0)
+                        first-snapshot (subs/resource-snapshot resource-key)
+                        _ (subs/reset-graph! test-graph-id)
+                        _ (p/delay 0)
+                        second-snapshot (subs/resource-snapshot resource-key)]
+                  (is (= [[test-graph-id resource-key]
+                          [test-graph-id resource-key]]
+                         @calls)
+                      "Restoring the same graph after import must reload mounted resources.")
+                  (is (= {:status :ready :value []} first-snapshot)
+                      "The empty graph created before file import loads empty favorites.")
+                  (is (= {:status :ready :value [:imported-page]} second-snapshot)
+                      "Imported favorites must replace the empty pre-import snapshot without a remount.")
+                  (unsubscribe))))))))
 
 (deftest resource-invalidation-reloads-only-mounted-intersections-test
   (async done

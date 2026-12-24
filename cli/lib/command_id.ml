@@ -60,7 +60,11 @@ type t =
   | Skill_show
   | Skill_install
   | Example
-  | Agent_bridge
+  | Bot_listen
+  | Bot_scheduled_list
+  | Bot_scheduled_create
+  | Bot_scheduled_update
+  | Bot_scheduled_cancel
 
 let path segments = Vec.of_array segments
 
@@ -142,7 +146,11 @@ let table =
       (Skill_show, "skill-show", path [| "skill"; "show" |]);
       (Skill_install, "skill-install", path [| "skill"; "install" |]);
       (Example, "example", path [| "example" |]);
-      (Agent_bridge, "agent-bridge", path [| "agent"; "bridge" |]);
+      (Bot_listen, "bot-listen", path [| "bot"; "listen" |]);
+      (Bot_scheduled_list, "bot-scheduled-list", path [| "bot"; "scheduled"; "list" |]);
+      (Bot_scheduled_create, "bot-scheduled-create", path [| "bot"; "scheduled"; "create" |]);
+      (Bot_scheduled_update, "bot-scheduled-update", path [| "bot"; "scheduled"; "update" |]);
+      (Bot_scheduled_cancel, "bot-scheduled-cancel", path [| "bot"; "scheduled"; "cancel" |]);
     |]
 
 let to_string t =
@@ -159,7 +167,8 @@ let is_write = function
   | Remove_block | Remove_page | Remove_tag | Remove_property | Sync_start
   | Sync_stop | Sync_upload | Sync_download | Sync_asset_download
   | Sync_ensure_keys | Sync_grant_access | Sync_config_set | Sync_config_unset
-  | Login | Logout | Skill_install ->
+  | Login | Logout | Skill_install | Bot_listen
+  | Bot_scheduled_create | Bot_scheduled_update | Bot_scheduled_cancel ->
       true
   | _ -> false
 

@@ -2,8 +2,6 @@
   (:require [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.common.config :as common-config]
-            [logseq.common.util :as common-util]
-            [logseq.common.util.date-time :as date-time-util]
             [logseq.common.util.page-ref :as page-ref]
             [logseq.common.uuid :as common-uuid]
             [logseq.db :as ldb]
@@ -96,6 +94,11 @@
         [_ page-uuid] (outliner-page/create! conn "fooz" {})]
     (is (= "fooz" (:block/title (d/entity @conn [:block/uuid page-uuid])))
         "Page created correctly")
+
+    (let [[_ foo-uuid] (outliner-page/create! conn "Foo" {})
+          [_ foo-lc-uuid] (outliner-page/create! conn "foo" {})]
+      (is (= foo-uuid foo-lc-uuid)
+          "Creating a case variant of an existing page opens the existing page"))
 
     (is (thrown-with-msg?
          js/Error
@@ -232,7 +235,11 @@
       (is (some? b1'))
       (is (= (:block/uuid recycle-page) (:block/uuid (:block/parent d1'))))
       (is (integer? (:logseq.property/deleted-at d1')))
-      (is (nil? (:block/raw-title b1')))
+      (is (= (str "b1 " (page-ref/->page-ref (:block/uuid d1)))
+             (:v (first (d/datoms @conn :eavt (:db/id b1') :block/title))))
+          "Recycling preserves the child's original title and internal page reference")
+      (is (empty? (d/datoms @conn :eavt (:db/id b1') :block/raw-title))
+          "Raw title is a derived lookup, not a stored attribute")
       (is (contains? (set (map :db/id (:block/refs b1')))
                      (:db/id d1)))
       (is (= (:block/uuid d1') (:block/uuid (:block/page b1')))))))
@@ -306,18 +313,27 @@
                 (map #(:db/ident (d/entity @conn (:db/id %))))))
         "New journal only has Journal tag")))
 
-(deftest create-journal-keeps-default-block-name-with-custom-title-format
+(deftest create-journal-name-uses-current-formatter
   (let [conn (db-test/create-conn)
         _ (d/transact! conn [[:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd EEEE"]])
         [_ page-uuid] (outliner-page/create! conn "Dec 16th, 2024" {})
-        page (d/entity @conn [:block/uuid page-uuid])
-        default-name (-> (:block/journal-day page)
-                         (date-time-util/int->journal-title date-time-util/default-journal-title-formatter)
-                         common-util/page-name-sanity-lc)]
+        page (d/entity @conn [:block/uuid page-uuid])]
     (is (= "2024-12-16 Monday" (:block/title page))
         "Journal title follows configured formatter")
-    (is (= default-name (:block/name page))
-        "Journal block/name remains the default formatter, independent of title format")))
+    (is (= "2024-12-16 Monday" (:v (first (d/datoms @conn :eavt (:db/id page) :block/title))))
+        "Stored :block/title matches the configured formatter, not only the Entity computed title")
+    (is (= "2024-12-16 monday" (:block/name page)))))
+
+(deftest create-journal-with-dd-mm-yyyy-stores-configured-name
+  (let [conn (db-test/create-conn)
+        _ (d/transact! conn [[:db/add :logseq.class/Journal :logseq.property.journal/title-format "dd-MM-yyyy"]])
+        [_ page-uuid] (outliner-page/create! conn "Dec 4th, 2026" {:journal? true})
+        page (d/entity @conn [:block/uuid page-uuid])]
+    (is (= 20261204 (:block/journal-day page)))
+    (is (= "04-12-2026" (:block/title page)))
+    (is (= "04-12-2026" (:v (first (d/datoms @conn :eavt (:db/id page) :block/title)))))
+    (is (= "04-12-2026" (:block/name page))
+        "DB graphs must not keep the default-format :block/name after create")))
 
 (deftest create-slash-formatted-journal-does-not-create-namespace-pages
   (let [conn (db-test/create-conn)
@@ -335,3 +351,27 @@
         "Journal title is not split into a month namespace page")
     (is (nil? (ldb/get-page @conn "18"))
         "Journal title is not split into a day namespace page")))
+
+(deftest rename-page-rejects-case-variant-of-existing-page
+  (let [conn (db-test/create-conn)
+        [_ foo-uuid] (outliner-page/create! conn "Foo" {})
+        [_ bar-uuid] (outliner-page/create! conn "Bar" {})
+        foo (d/entity @conn [:block/uuid foo-uuid])
+        bar (d/entity @conn [:block/uuid bar-uuid])]
+    (try
+      (outliner-validate/validate-block-title @conn "foo" bar)
+      (is false "expected a duplicate-name notification")
+      (catch :default e
+        (is (re-find #"Duplicate page" (ex-message e))
+            "Renaming Bar to foo is refused because Foo already exists")
+        (is (= :page.validation/duplicate-name (get-in (ex-data e) [:payload :i18n-key])))
+        (is (= "Another page named \"foo\" already exists."
+               (get-in (ex-data e) [:payload :message])))))
+    (is (= "Bar" (:block/title bar))
+        "Bar keeps its original title after the refused rename")
+    (is (= "Foo" (:block/title foo))
+        "Foo is unchanged")
+    (is (= 1 (count (d/q '[:find [?e ...] :where [?e :block/name "foo"]] @conn)))
+        "The graph still has one page named foo")
+    (is (nil? (outliner-validate/validate-block-title @conn "FOO" foo))
+        "A page can be renamed to a case variant of its own title")))

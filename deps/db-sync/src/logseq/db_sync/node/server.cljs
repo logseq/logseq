@@ -25,9 +25,12 @@
 
 (defn- make-env [cfg index-db assets-bucket]
   (let [allow-unverified-jwt-claims (some-> js/process .-env (aget "DB_SYNC_ALLOW_UNVERIFIED_JWT_CLAIMS"))
+        admin-token (some-> js/process .-env (aget "DB_SYNC_ADMIN_TOKEN"))
         env (doto (js-obj)
               (aset "DB" index-db)
+              (aset "DB_SYNC_PAT_ALLOW_GRAPH_OWNERS" true)
               (aset "LOGSEQ_SYNC_ASSETS" assets-bucket)
+              (aset "ASSET_LINK_SECRET" (:asset-link-secret cfg))
               ;; Node adapter serves snapshot transit stream without gzip to avoid
               ;; browser/adapter content-encoding mismatches during graph download.
               (aset "DB_SYNC_SNAPSHOT_STREAM_GZIP" "false")
@@ -36,9 +39,17 @@
               (aset "COGNITO_JWKS_URL" (:cognito-jwks-url cfg)))]
     (when (some? allow-unverified-jwt-claims)
       (aset env "DB_SYNC_ALLOW_UNVERIFIED_JWT_CLAIMS" allow-unverified-jwt-claims))
+    (when (seq admin-token)
+      (aset env "DB_SYNC_ADMIN_TOKEN" admin-token))
     env))
 
 (defn- request-origin-opts
+  "Origin embedded in URLs returned to clients.
+
+  `DB_SYNC_BASE_URL` wins when it is set. Otherwise leave scheme and host unset
+  so the request keeps the Host header and `X-Forwarded-Proto`. Forcing `http`
+  here makes snapshot download return an http URL, which the secure desktop
+  context cannot fetch."
   [cfg]
   (if-let [base-url (:base-url cfg)]
     (let [url (js/URL. base-url)
@@ -48,16 +59,14 @@
                    protocol)]
       {:scheme scheme
        :host (.-host url)})
-    {:scheme "http"}))
+    {}))
 
-(defn- access-allowed?
+(defn- <authorized-user
   [env graph-id request]
   (p/let [claims (auth/auth-claims request env)
-          user-id (when claims (aget claims "sub"))
-          db (aget env "DB")]
-    (if (string? user-id)
-      (index/<user-has-access-to-graph? db graph-id user-id)
-      false)))
+          user (presence/claims->user claims)
+          allowed? (when user (index/<user-has-access-to-graph? (aget env "DB") graph-id (:user-id user)))]
+    (when allowed? user)))
 
 (defn- attach-ws! [^js ctx ^js socket]
   (let [state (.-state ctx)]
@@ -81,20 +90,16 @@
   (.destroy socket))
 
 (defn- handle-ws-connection
-  [ctx env request ^js socket]
-  (p/let [claims (auth/auth-claims request env)
-          user (presence/claims->user claims)]
-    (when user
-      (presence/add-presence! ctx socket user))
-    (presence/broadcast-online-users! ctx))
+  [ctx user ^js socket]
+  (presence/add-presence! ctx socket user)
+  (presence/broadcast-online-users! ctx)
   (.on socket "message"
        (fn [data]
-         (let [text (if (string? data) data (.toString data))]
-           (try
-             (ws-handler/handle-ws-message! ctx socket text)
-             (catch :default e
-               (log/error :db-sync/ws-error e)
-               (.send socket (js/JSON.stringify #js {:type "error" :message "server error"})))))))
+         (-> (p/do (ws-handler/handle-ws-message! ctx socket (str data)))
+             (p/catch (fn [error]
+                        (log/error :db-sync/ws-error error)
+                        (when (= 1 (.-readyState socket))
+                          (.send socket (js/JSON.stringify #js {:type "error" :message "server error"}))))))))
   (.on socket "close"
        (fn []
          (presence/remove-presence! ctx socket)
@@ -107,9 +112,25 @@
          (detach-ws! ctx socket)
          (log/error :db-sync/ws-error error))))
 
+(defn- local-do-namespace
+  "Durable Object namespace stand-in that forwards to the local graph context."
+  [registry deps]
+  #js {:idFromName (fn [graph-id] graph-id)
+       :get (fn [_do-id]
+              #js {:fetch (fn [request]
+                            (let [url (platform/request-url request)
+                                  graph-id (.get (.-searchParams url) "graph-id")]
+                              (sync-handler/handle-http
+                               (graph/get-or-create-graph registry deps graph-id)
+                               request)))})})
+
+(defn- unlimited-limiter []
+  #js {:limit (fn [_opts] (p/resolved #js {:success true}))})
+
 (defn start!
   [overrides]
   (let [cfg (config/normalize-config overrides)
+        _ (logging/set-root-level! (:log-level cfg))
         request-origin (request-origin-opts cfg)
         index-db (storage/open-index-db (:data-dir cfg))
         assets-bucket (assets/make-bucket (node-path/join (:data-dir cfg) "assets"))
@@ -120,7 +141,10 @@
         env (doto (make-env cfg index-db assets-bucket)
               (aset "DB_SYNC_DELETE_GRAPH"
                     (fn [graph-id]
-                      (graph/delete-graph! registry deps graph-id))))
+                      (graph/delete-graph! registry deps graph-id)))
+              (aset "LOGSEQ_SYNC_DO" (local-do-namespace registry deps))
+              (aset "SEMANTIC_READ_RATE_LIMITER" (unlimited-limiter))
+              (aset "SEMANTIC_WRITE_RATE_LIMITER" (unlimited-limiter)))
         server (.createServer http
                               (fn [req res]
                                 (-> (p/let [request (platform-node/request-from-node req request-origin)
@@ -136,29 +160,29 @@
                                        (platform-node/send-response! res (worker-http/error-response "server error" 500)))))))
         WSS (or (.-WebSocketServer ws) (.-Server ws))
         ^js wss (new WSS #js {:noServer true})]
+    (graph/resume-asset-cleanup! (:data-dir cfg))
     (.on server "error" (fn [error] (log/error :db-sync/node-server-error {:error error})))
     (.on wss "error" (fn [error] (log/error :db-sync/node-ws-error {:error error})))
     (p/let [_ (index/<index-init! index-db)]
       (.on server "upgrade"
            (fn [req ^js socket head]
-             (let [request (platform-node/request-from-node req request-origin)
-                   url (platform/request-url request)
-                   path (.-pathname url)
-                   parsed (node-routes/parse-sync-path path)
-                   graph-id (:graph-id parsed)]
-               (if (and graph-id (seq graph-id))
-                 (p/let [allowed? (access-allowed? env graph-id request)]
-                   (if allowed?
-                     (let [ctx (graph/get-or-create-graph registry deps graph-id)]
-                       (p/let [ready-for-sync? (sync-handler/<ready-for-sync? ctx graph-id)]
-                         (if ready-for-sync?
-                           (.handleUpgrade wss req socket head
-                                           (fn [ws-socket]
-                                             (attach-ws! ctx ws-socket)
-                                             (handle-ws-connection ctx env request ws-socket)))
-                           (reject-ws-upgrade! socket 409 "graph not ready"))))
+             (-> (p/let [request (platform-node/request-from-node req request-origin)
+                         url (platform/request-url request)
+                         graph-id (:graph-id (node-routes/parse-sync-path (.-pathname url)))
+                         user (when (seq graph-id) (<authorized-user env graph-id request))]
+                   (if user
+                     (p/let [ctx (graph/get-or-create-graph registry deps graph-id)
+                             ready? (sync-handler/<ready-for-sync? ctx graph-id)]
+                       (if (and ready? (.-sql ^js ctx))
+                         (.handleUpgrade wss req socket head
+                                         (fn [ws-socket]
+                                           (attach-ws! ctx ws-socket)
+                                           (handle-ws-connection ctx user ws-socket)))
+                         (reject-ws-upgrade! socket 409 "graph not ready")))
                      (.destroy socket)))
-                 (.destroy socket)))))
+                 (p/catch (fn [error]
+                            (log/error :db-sync/ws-error error)
+                            (.destroy socket))))))
       (p/let [_ (js/Promise.
                  (fn [resolve]
                    (.listen server (:port cfg)

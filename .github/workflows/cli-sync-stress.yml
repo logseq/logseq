@@ -10,6 +10,7 @@ on:
       - 'cli/**'
       - 'cli-e2e/**'
       - 'deps/db-sync/**'
+      - 'deps/graph-lifecycle/**'
       - 'src/main/frontend/worker/**'
       - 'src/test/frontend/worker/**'
       - '.github/workflows/cli-sync-stress.yml'
@@ -23,6 +24,7 @@ on:
       - 'cli/**'
       - 'cli-e2e/**'
       - 'deps/db-sync/**'
+      - 'deps/graph-lifecycle/**'
       - 'src/main/frontend/worker/**'
       - 'src/test/frontend/worker/**'
       - '.github/workflows/cli-sync-stress.yml'
@@ -33,12 +35,25 @@ env:
   CLOJURE_VERSION: '1.12.4.1618'
   JAVA_VERSION: '21'
   NODE_VERSION: '24'
-  OCAML_VERSION: '5.1.1'
+  OCAML_VERSION: '5.5.2'
   BABASHKA_VERSION: '1.12.215'
 
 jobs:
   cli-sync-stress:
     name: CLI sync/offline stress
+    environment:
+      # GitHub requires approval for each external fork update before starting this workflow.
+      name: >-
+        ${{ (!contains(fromJSON('["push","pull_request"]'), github.event_name) ||
+             (github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.id != null &&
+              github.event.pull_request.head.repo.id != github.event.repository.id &&
+              contains(fromJSON('["NONE","FIRST_TIMER","FIRST_TIME_CONTRIBUTOR","CONTRIBUTOR"]'), github.event.pull_request.author_association)) ||
+             (contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), fromJSON(github.actor_id)) &&
+              (github.event_name == 'push' ||
+               contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), github.event.pull_request.user.id))))
+            && 'ci-auto' || 'ci-review' }}
+      deployment: false
     runs-on: ubuntu-22.04
     timeout-minutes: 30
 
@@ -73,6 +88,12 @@ jobs:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
 
+      - name: Cache Maven dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-cli-sync-stress-maven-v1-${{ github.job }}-java-${{ env.JAVA_VERSION }}-clojure-${{ env.CLOJURE_VERSION }}-babashka-${{ env.BABASHKA_VERSION }}-${{ hashFiles('**/deps.edn', '**/nbb.edn', '**/bb.edn') }}
+
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
         with:
@@ -80,6 +101,9 @@ jobs:
 
       - name: Install CLI Linux runtime deps
         run: sudo apt-get update && sudo apt-get install -y libsecret-1-0
+
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
 
       - name: Fetch OCaml deps
         working-directory: cli
@@ -92,7 +116,7 @@ jobs:
         run: pnpm --dir cli install --frozen-lockfile --ignore-workspace
 
       - name: Fetch db-sync pnpm deps
-        run: pnpm --dir deps/db-sync install --frozen-lockfile
+        run: pnpm --dir deps/db-sync install --frozen-lockfile --ignore-workspace
 
       - name: Build stress runtime
         run: |

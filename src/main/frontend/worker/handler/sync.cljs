@@ -6,7 +6,8 @@
             [frontend.worker.sync :as db-sync]
             [frontend.worker.sync.client-op :as client-op]
             [frontend.worker.sync.crypt :as sync-crypt]
-            [frontend.worker.sync.download :as sync-download]))
+            [frontend.worker.sync.download :as sync-download]
+            [promesa.core :as p]))
 
 (def-thread-api :thread-api/set-db-sync-config
   [config]
@@ -31,7 +32,10 @@
 
 (def-thread-api :thread-api/db-sync-request-asset-download
   [repo asset-uuid]
-  (db-sync/request-asset-download! repo asset-uuid))
+  (when-let [download (db-sync/request-asset-download! repo asset-uuid)]
+    ;; The download logs failures and broadcasts file availability.
+    (p/catch download identity))
+  nil)
 
 (def-thread-api :thread-api/db-sync-download-missing-assets
   [repo graph-id]
@@ -54,8 +58,8 @@
   (db-sync/list-remote-graphs!))
 
 (def-thread-api :thread-api/db-sync-upload-graph
-  [repo]
-  (db-sync/upload-graph! repo))
+  [repo graph-e2ee?]
+  (db-sync/upload-graph! repo graph-e2ee?))
 
 (def-thread-api :thread-api/db-sync-create-remote-graph
   [repo graph-e2ee? graph-ready-for-use?]

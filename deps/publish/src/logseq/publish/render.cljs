@@ -3,12 +3,15 @@
   (:require-macros [hiccups.core])
   (:require [clojure.string :as string]
             [hiccups.runtime]
+            [logseq.common.defkeywords :refer [defkeyword]]
             [logseq.common.util :as common-util]
             [logseq.db.frontend.property :as db-property]
             [logseq.db.frontend.property.type :as db-property-type]
             [logseq.graph-parser.mldoc :as gp-mldoc]
             [logseq.publish.common :as publish-common]
             [logseq.publish.model :as publish-model]))
+
+(defkeyword :image-variants "Maps asset UUID strings to confirmed pixel widths by variant size or \"base\".")
 
 ;; Timestamp in milliseconds used for cache busting static assets.
 (defonce version 1779272152856)
@@ -696,6 +699,12 @@
         [node]
         [])
 
+      (= "Latex_Fragment" type)
+      (let [[mode s] data]
+        [[:span.math-inline
+          (cond-> {} (= "Displayed" mode) (assoc :data-display "true"))
+          (hiccups.runtime/escape-html (str s))]])
+
       :else
       (content->nodes (str data) uuid->title graph-uuid))))
 
@@ -760,6 +769,16 @@
 
       "Horizontal_Rule"
       [[:hr]]
+
+      "Displayed_Math"
+      [[:div.math-block (hiccups.runtime/escape-html (str data))]]
+
+      "Latex_Environment"
+      (let [[_ name option content] block-ast'
+            tex (if (= (string/lower-case (str name)) "equation")
+                  (str content)
+                  (str "\\begin{" name "}" option "\n" content "\\end{" name "}"))]
+        [[:div.math-block (hiccups.runtime/escape-html tex)]])
 
       (let [fallback (content->nodes (str data) (:uuid->title ctx) (:graph-uuid ctx))]
         (when (seq fallback)
@@ -865,18 +884,22 @@
   [graph-uuid asset-uuid asset-type variant]
   (str "/asset/" graph-uuid "/" asset-uuid "@" variant "." asset-type))
 
-(defn- variant-width
-  [block size]
-  (let [asset-width (:logseq.property.asset/width block)
-        asset-height (:logseq.property.asset/height block)]
-    (if (and (number? asset-width)
-             (number? asset-height)
-             (pos? asset-width)
-             (pos? asset-height))
-      (let [max-dim (max asset-width asset-height)
-            scale (min 1 (/ size max-dim))]
-        (js/Math.round (* asset-width scale)))
-      size)))
+(defn- asset-srcset
+  [base-url graph-uuid asset-uuid asset-type variants]
+  (let [candidates (into [] (keep (fn [size]
+                                   (let [width (get variants size)]
+                                     (when (and (int? width) (<= 1 width size))
+                                       [(asset-variant-url graph-uuid asset-uuid asset-type size)
+                                        width]))))
+                         publish-image-variant-sizes)
+        base-width (get variants "base")]
+    (when (seq candidates)
+      (->> (cond-> candidates
+             (and (int? base-width) (<= 1 base-width 1600)) (conj [base-url base-width]))
+           (common-util/distinct-by second)
+           (sort-by second)
+           (map (fn [[url width]] (str url " " width "w")))
+           (string/join ", ")))))
 
 (defn- asset-node [block ctx]
   (let [asset-type (:logseq.property.asset/type block)
@@ -891,14 +914,8 @@
                       asset-uuid
                       (contains? publish-image-variant-types ext))
         srcset (when variant?
-                 (->> publish-image-variant-sizes
-                      (map (fn [size]
-                             (let [width (variant-width block size)]
-                               (str (asset-variant-url graph-uuid asset-uuid asset-type size)
-                                    " "
-                                    width
-                                    "w"))))
-                      (string/join ", ")))]
+                 (asset-srcset asset-url' graph-uuid asset-uuid asset-type
+                               (get (:image-variants ctx) (str asset-uuid))))]
     (when asset-url'
       (cond
         (contains? #{"png" "jpg" "jpeg" "gif" "webp" "svg" "bmp" "avif" "jxl"} ext)
@@ -1182,6 +1199,7 @@
         ctx {:uuid->title uuid->title
              :name->uuid name->uuid
              :graph-uuid graph-uuid
+             :image-variants (:image-variants payload)
              :property-title-by-ident property-title-by-ident
              :property-type-by-ident property-type-by-ident
              :property-hidden-by-ident property-hidden-by-ident
@@ -1564,7 +1582,7 @@
     (str "<!doctype html>" (render-hiccup doc))))
 
 (defn render-password-html
-  [graph-uuid page-uuid wrong?]
+  [graph-uuid path wrong?]
   (let [title "Protected page"
         doc [:html
              (render-head title)
@@ -1580,9 +1598,7 @@
                 [:p.tag-sub "This page is password protected."]
                 (when wrong?
                   [:p.password-error "Incorrect password."])
-                [:form.password-form {:method "GET"}
-                 (when page-uuid
-                   [:input {:type "hidden" :name "page" :value page-uuid}])
+                [:form.password-form {:method "POST" :action path}
                  [:label.password-label {:for "publish-password"} "Enter password"]
                  [:input.password-input {:id "publish-password"
                                          :name "password"

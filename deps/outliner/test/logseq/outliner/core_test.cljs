@@ -2,8 +2,11 @@
   (:require [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.db :as ldb]
+            [logseq.db.common.normalize :as normalize]
+            [logseq.db.frontend.property :as db-property]
             [logseq.db.test.helper :as db-test]
             [logseq.outliner.core :as outliner-core]
+            [logseq.outliner.op :as outliner-op]
             [logseq.outliner.page :as outliner-page]
             [logseq.common.config :as common-config]
             [logseq.common.util :as common-util]
@@ -207,6 +210,84 @@
         (is (= canonical-uuid
                (:block/uuid (first (:block/refs (first (:blocks result)))))))))))
 
+(deftest insert-blocks-missing-uuid-refs-become-broken
+  ;; Both ref shapes produced for a uuid with no entity — a generated page map
+  ;; and a [:block/uuid id] lookup — are dropped, and the title keeps the uuid
+  ;; the user typed so it renders as a broken ref.
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "page1"}
+                :blocks [{:block/title "host"}]}])
+        missing-uuid (random-uuid)
+        missing-uuid-2 (random-uuid)
+        gen-uuid (random-uuid)
+        ;; mirrors the frontend parse of [[<uuid>]] when the entity doesn't exist
+        parsed-ref {:block/type "page"
+                    :block/name (str missing-uuid)
+                    :block/title (str missing-uuid)
+                    :block/uuid gen-uuid}
+        host (db-test/find-block-by-content @conn "host")
+        result (outliner-core/insert-blocks
+                @conn
+                [{:block/uuid (random-uuid)
+                  :block/title (str "a [[" gen-uuid "]] b ((" missing-uuid-2 "))")
+                  :block/raw-title (str "a [[" gen-uuid "]] b ((" missing-uuid-2 "))")
+                  :block/refs [parsed-ref
+                               [:block/uuid missing-uuid]
+                               [:block/uuid missing-uuid-2]]}]
+                host
+                {:sibling? true
+                 :keep-uuid? true})]
+    (d/transact! conn (:tx-data result))
+    (let [inserted (first (:blocks result))]
+      (is (= (str "a [[" missing-uuid "]] b ((" missing-uuid-2 "))")
+             (:block/title inserted)
+             (:block/raw-title inserted)))
+      (is (empty? (:block/refs inserted)))
+      (is (nil? (d/entity @conn [:block/uuid missing-uuid])))
+      (is (nil? (d/entity @conn [:block/uuid missing-uuid-2]))))))
+
+(deftest insert-blocks-preserves-valid-refs
+  ;; A db/id ref, [:block/uuid] lookups to an entity created by this batch or
+  ;; by a page-ref in the same block, and a uuid-named ref resolving to an
+  ;; existing entity must all survive ref resolution.
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "page1"}
+                :blocks [{:block/title "host"}
+                         {:block/title "linked"}]}])
+        linked (db-test/find-block-by-content @conn "linked")
+        linked-uuid (:block/uuid linked)
+        host (db-test/find-block-by-content @conn "host")
+        sibling-uuid (random-uuid)
+        page-uuid (random-uuid)
+        gen-uuid (random-uuid)
+        result (outliner-core/insert-blocks
+                @conn
+                [{:block/uuid sibling-uuid
+                  :block/title "sibling"}
+                 {:block/uuid (random-uuid)
+                  :block/title (str "[[" gen-uuid "]]")
+                  :block/raw-title (str "[[" gen-uuid "]]")
+                  :block/refs [{:db/id (:db/id linked)}
+                               [:block/uuid sibling-uuid]
+                               {:block/type "page"
+                                :block/name (str linked-uuid)
+                                :block/title (str linked-uuid)
+                                :block/uuid gen-uuid}
+                               {:block/type "page"
+                                :block/name "newpage"
+                                :block/title "newpage"
+                                :block/uuid page-uuid}
+                               [:block/uuid page-uuid]]}]
+                host
+                {:sibling? true
+                 :keep-uuid? true})]
+    (d/transact! conn (:tx-data result))
+    (let [inserted (second (:blocks result))
+          inserted-entity (d/entity @conn [:block/uuid (:block/uuid inserted)])]
+      (is (= (str "[[" linked-uuid "]]") (:block/title inserted)))
+      (is (= #{linked-uuid sibling-uuid page-uuid}
+             (set (map :block/uuid (:block/refs inserted-entity))))))))
+
 (deftest test-delete-block-with-default-property
   (testing "Delete block with default property hard retracts the block subtree"
     (let [conn (db-test/create-conn-with-blocks
@@ -237,6 +318,43 @@
         (is (= "page2" (:block/title page2')))
         (is (nil? (:block/parent page2')))
         (is (nil? (:block/order page2')))))))
+
+(defn- child-titles
+  [conn parent]
+  (->> (:block/_parent (d/entity @conn (:db/id parent)))
+       ldb/sort-by-order
+       (mapv :block/title)))
+
+(defn- nested-outline-conn
+  "Page with a (children a1; a2 with child a2x), b, c."
+  []
+  (db-test/create-conn-with-blocks
+   [{:page {:block/title "page1"}
+     :blocks [{:block/title "a"
+               :build/children [{:block/title "a1"}
+                                {:block/title "a2"
+                                 :build/children [{:block/title "a2x"}]}]}
+              {:block/title "b"}
+              {:block/title "c"}]}]))
+
+(deftest delete-blocks-deletes-grandchild-when-selected-page-ancestor-does-not-retract-it
+  (testing "Page A contains page B contains X; deleting A+X still deletes X"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "page-a"}
+                  :blocks [{:block/title "a-child"}]}
+                 {:page {:block/title "page-b"}
+                  :blocks [{:block/title "x"}]}])
+          page-a (ldb/get-page @conn "page-a")
+          page-b (ldb/get-page @conn "page-b")
+          _ (d/transact! conn [{:db/id (:db/id page-b)
+                                :block/order "a1"
+                                :block/parent (:db/id page-a)}])
+          x (db-test/find-block-by-content @conn "x")]
+      (outliner-core/delete-blocks! conn [page-a x] {})
+      (is (nil? (db-test/find-block-by-content @conn "x")))
+      (is (some? (ldb/get-page @conn "page-a")))
+      (is (nil? (:block/parent (ldb/get-page @conn "page-a"))))
+      (is (some? (ldb/get-page @conn "page-b"))))))
 
 (deftest delete-blocks-hard-retracts-subtree
   (let [user-uuid (random-uuid)
@@ -372,6 +490,76 @@
           (db-test/silence-stderr
             (outliner-core/move-blocks! conn [placeholder] target {:sibling? true}))))))
 
+(deftest moves-keep-selected-descendants-under-their-ancestor
+  (doseq [[operation reversed? expected-order]
+          [[:move false ["b" "a" "c"]]
+           [:move true ["b" "a" "c"]]
+           [:up false ["a" "b" "c"]]
+           [:down false ["b" "a" "c"]]]]
+    (testing (str operation ", reversed selection: " reversed?)
+      (let [conn (nested-outline-conn)
+            page (db-test/find-page-by-title @conn "page1")
+            a (db-test/find-block-by-content @conn "a")
+            a2 (db-test/find-block-by-content @conn "a2")
+            a2x (db-test/find-block-by-content @conn "a2x")
+            b (db-test/find-block-by-content @conn "b")
+            selection (if reversed? [a2x a] [a a2x])]
+        (case operation
+          :move (outliner-core/move-blocks! conn selection b {:sibling? true})
+          :up (outliner-core/move-blocks-up-down! conn selection true)
+          :down (outliner-core/move-blocks-up-down! conn selection false))
+        (is (= expected-order (child-titles conn page)))
+        (is (= ["a1" "a2"] (child-titles conn a)))
+        (is (= ["a2x"] (child-titles conn a2)))))))
+
+(deftest resolve-position-places-moved-blocks
+  (doseq [[position moved target parent expected]
+          [["before" ["c"] "b" "page1" ["a" "c" "b"]]
+           ["before" ["c"] "a" "page1" ["c" "a" "b"]]
+           ["before" ["c"] "a2" "a" ["a1" "c" "a2"]]
+           ["before" ["a" "b"] "c" "page1" ["a" "b" "c"]]
+           ["after" ["a"] "b" "page1" ["b" "a" "c"]]
+           ["after" ["c"] "a1" "a" ["a1" "c" "a2"]]
+           ["after" ["a2" "b"] "a1" "a" ["a1" "a2" "b"]]
+           ["first-child" ["c"] "a" "a" ["c" "a1" "a2"]]
+           ["last-child" ["c"] "a" "a" ["a1" "a2" "c"]]
+           ["first-child" ["c"] "page1" "page1" ["c" "a" "b"]]
+           ["last-child" ["a"] "page1" "page1" ["b" "c" "a"]]
+           ["last-child" ["a" "c"] "page1" "page1" ["b" "a" "c"]]
+           ["last-child" ["b" "c"] "page1" "page1" ["a" "b" "c"]]
+           ["last-child" ["a1" "a2"] "a" "a" ["a1" "a2"]]
+           ["first-child" ["a" "c"] "page1" "page1" ["a" "c" "b"]]]]
+    (testing (str "move " moved " " position " " target)
+      (let [conn (nested-outline-conn)
+            lookup (fn [title]
+                     (if (= "page1" title)
+                       (db-test/find-page-by-title @conn title)
+                       (db-test/find-block-by-content @conn title)))
+            blocks (mapv lookup moved)
+            [target' opts] (outliner-core/resolve-position @conn (lookup target) position
+                                                           (set (map :db/id blocks)))]
+        (outliner-core/move-blocks! conn blocks target' opts)
+        (is (= expected (child-titles conn (lookup parent))))))))
+
+(deftest resolve-position-rejects-sibling-positions-for-pages
+  (let [conn (nested-outline-conn)
+        page (db-test/find-page-by-title @conn "page1")]
+    (is (nil? (outliner-core/resolve-position @conn page "before")))
+    (is (nil? (outliner-core/resolve-position @conn page "after")))))
+
+(deftest resolve-position-rejects-sibling-positions-for-property-values
+  (let [conn (db-test/create-conn-with-blocks
+              {:properties {:summary {:logseq.property/type :default}}
+               :pages-and-blocks
+               [{:page {:block/title "page1"}
+                 :blocks [{:block/title "note"
+                           :build/properties {:summary "Launch on Friday"}}]}]})
+        note (db-test/find-block-by-content @conn "note")
+        value (:user.property/summary note)]
+    (is (some? (:logseq.property/created-from-property value)))
+    (is (nil? (outliner-core/resolve-position @conn value "before")))
+    (is (nil? (outliner-core/resolve-position @conn value "after")))))
+
 (deftest move-blocks-protects-comment-blocks
   (let [conn (db-test/create-conn-with-blocks
               [{:page {:block/title "page1"}
@@ -401,6 +589,12 @@
                         :block/tags #{-1}}
                        [:db/add (:db/id comments-area) :block/tags :logseq.class/Comments]
                        [:db/add (:db/id tagged-comment) :block/tags :logseq.class/Comment]])
+
+    (testing "move-allowed? tells which moves are skipped"
+      (is (false? (outliner-core/move-allowed? @conn [tagged-comment] target {:sibling? false})))
+      (is (false? (outliner-core/move-allowed? @conn [ordinary] (d/entity @conn (:db/id comments-area))
+                                               {:sibling? false :top? true})))
+      (is (true? (outliner-core/move-allowed? @conn [ordinary] target {:sibling? false}))))
 
     (testing "#Comment blocks cannot be moved after creation"
       (outliner-core/move-blocks! conn [tagged-comment] target {:sibling? false})
@@ -436,3 +630,356 @@
       (outliner-core/move-blocks! conn [ordinary] tagged-comment {:sibling? false})
       (is (= (:db/id page)
              (:db/id (:block/parent (d/entity @conn (:db/id ordinary)))))))))
+
+(defn- reset-page-updated-at!
+  [conn page]
+  (d/transact! conn [{:db/id (:db/id page)
+                      :block/updated-at 1}])
+  (:block/updated-at (d/entity @conn (:db/id page))))
+
+(defn- page-updated-at
+  [conn page]
+  (:block/updated-at (d/entity @conn (:db/id page))))
+
+(deftest page-updated-at-bumps-on-child-insert-reorder-and-move
+  (testing "inserting a child block bumps the page updated-at"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "page1"}
+                  :blocks [{:block/title "parent"}]}])
+          page (db-test/find-page-by-title @conn "page1")
+          parent (db-test/find-block-by-content @conn "parent")
+          before (reset-page-updated-at! conn page)]
+      (outliner-core/insert-blocks!
+       conn
+       [{:block/uuid (random-uuid)
+         :block/title "inserted-child"}]
+       parent
+       {:sibling? false
+        :keep-uuid? true})
+      (is (some? (db-test/find-block-by-content @conn "inserted-child")))
+      (is (> (page-updated-at conn page) before)
+          "Adding a child block must bump the page :block/updated-at")))
+
+  (testing "reordering sibling blocks bumps the page updated-at"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "page1"}
+                  :blocks [{:block/title "first"}
+                           {:block/title "second"}]}])
+          page (db-test/find-page-by-title @conn "page1")
+          second-block (db-test/find-block-by-content @conn "second")
+          before (reset-page-updated-at! conn page)]
+      (outliner-core/move-blocks-up-down! conn [second-block] true)
+      (is (= "second"
+             (:block/title (first (ldb/sort-by-order (:block/_parent (d/entity @conn (:db/id page))))))))
+      (is (> (page-updated-at conn page) before)
+          "Changing block order must bump the page :block/updated-at")))
+
+  (testing "move-blocks bumps source and destination page updated-at"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "page1"}
+                  :blocks [{:block/title "moved"}]}
+                 {:page {:block/title "page2"}
+                  :blocks [{:block/title "dest"}]}])
+          page1 (db-test/find-page-by-title @conn "page1")
+          page2 (db-test/find-page-by-title @conn "page2")
+          moved (db-test/find-block-by-content @conn "moved")
+          dest (db-test/find-block-by-content @conn "dest")
+          before-src (reset-page-updated-at! conn page1)
+          before-dest (reset-page-updated-at! conn page2)]
+      (outliner-core/move-blocks! conn [moved] dest {:sibling? false})
+      (is (= (:db/id dest)
+             (:db/id (:block/parent (db-test/find-block-by-content @conn "moved")))))
+      (is (> (page-updated-at conn page1) before-src)
+          "Removing a block must bump the source page :block/updated-at")
+      (is (> (page-updated-at conn page2) before-dest)
+          "Adding a block must bump the destination page :block/updated-at")))
+
+  (testing "apply-ops move-blocks bumps page updated-at"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "page1"}
+                  :blocks [{:block/title "first"}
+                           {:block/title "second"}]}])
+          page (db-test/find-page-by-title @conn "page1")
+          first-block (db-test/find-block-by-content @conn "first")
+          second-block (db-test/find-block-by-content @conn "second")
+          before (reset-page-updated-at! conn page)]
+      (outliner-op/apply-ops!
+       conn
+       [[:move-blocks [[(:block/uuid second-block)]
+                       (:block/uuid first-block)
+                       {:sibling? false}]]]
+       {})
+      (is (= (:db/id first-block)
+             (:db/id (:block/parent (db-test/find-block-by-content @conn "second")))))
+      (is (> (page-updated-at conn page) before)
+          "move-blocks via apply-ops must bump the page :block/updated-at")))
+
+  (testing "moving a page between parent pages bumps both parents"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "Projects"}}
+                 {:page {:block/title "Alpha"}}
+                 {:page {:block/title "Archive"}}])
+          projects (db-test/find-page-by-title @conn "Projects")
+          alpha (db-test/find-page-by-title @conn "Alpha")
+          archive (db-test/find-page-by-title @conn "Archive")]
+      (outliner-core/move-blocks! conn [alpha] projects {:sibling? false})
+      (is (= (:db/id projects)
+             (:db/id (:block/parent (d/entity @conn (:db/id alpha))))))
+      (let [before-src (reset-page-updated-at! conn projects)
+            before-dest (reset-page-updated-at! conn archive)
+            before-moved (reset-page-updated-at! conn alpha)]
+        (outliner-core/move-blocks! conn [alpha] archive {:sibling? false})
+        (is (= (:db/id archive)
+               (:db/id (:block/parent (d/entity @conn (:db/id alpha))))))
+        (is (> (page-updated-at conn projects) before-src)
+            "Removing a nested page must bump the former parent page :block/updated-at")
+        (is (> (page-updated-at conn archive) before-dest)
+            "Adding a nested page must bump the destination page :block/updated-at")
+        (is (= before-moved (page-updated-at conn alpha))
+            "Relocating a page does not rewrite that page's own :block/updated-at")))))
+
+(deftest page-updated-at-bumps-source-page-on-keep-uuid-reparent
+  (testing "keep-uuid insert of a live block stamps the source and destination pages"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "source"}
+                  :blocks [{:block/title "moved"}]}
+                 {:page {:block/title "dest"}
+                  :blocks [{:block/title "anchor"}]}])
+          source (db-test/find-page-by-title @conn "source")
+          dest (db-test/find-page-by-title @conn "dest")
+          moved (db-test/find-block-by-content @conn "moved")
+          dest-anchor (db-test/find-block-by-content @conn "anchor")
+          before-src (reset-page-updated-at! conn source)
+          before-dest (reset-page-updated-at! conn dest)]
+      (outliner-core/insert-blocks!
+       conn
+       [moved]
+       dest-anchor
+       {:sibling? true
+        :keep-uuid? true})
+      (is (= (:db/id dest)
+             (:db/id (:block/page (d/entity @conn (:db/id moved))))))
+      (is (> (page-updated-at conn source) before-src)
+          "Reparenting a live block must bump the source page :block/updated-at")
+      (is (> (page-updated-at conn dest) before-dest)
+          "Reparenting a live block must bump the destination page :block/updated-at"))))
+
+(deftest page-updated-at-bumps-on-child-delete
+  (testing "deleting a child block bumps the page updated-at"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "page1"}
+                  :blocks [{:block/title "doomed"}]}])
+          page (db-test/find-page-by-title @conn "page1")
+          doomed (db-test/find-block-by-content @conn "doomed")
+          before (reset-page-updated-at! conn page)]
+      (outliner-core/delete-blocks! conn [doomed] {})
+      (is (nil? (db-test/find-block-by-content @conn "doomed")))
+      (is (> (page-updated-at conn page) before)
+          "Deleting a child block must bump the page :block/updated-at"))))
+
+(defn- clipboard-asset-block
+  [asset]
+  {:db/id (:db/id asset)
+   :block/uuid (:block/uuid asset)
+   :block/title (:block/title asset)
+   :block/tags #{:logseq.class/Asset}
+   :logseq.property.asset/type (:logseq.property.asset/type asset)
+   :logseq.property.asset/checksum (:logseq.property.asset/checksum asset)
+   :logseq.property.asset/size (:logseq.property.asset/size asset)})
+
+(defn- page-child-titles
+  [db page-title]
+  (->> (:block/_parent (ldb/get-page db page-title))
+       ldb/sort-by-order
+       (mapv :block/title)))
+
+(deftest paste-existing-asset-blocks-embeds-each-original
+  (testing "copy+paste of multiple assets embeds each original without colliding uuids"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "source"}
+                  :blocks [{:block/title "report"
+                            :build/tags #{:logseq.class/Asset}
+                            :build/properties {:logseq.property.asset/type "pdf"
+                                               :logseq.property.asset/checksum "abc"
+                                               :logseq.property.asset/size 42
+                                               :logseq.property/order-list-type "number"}}
+                           {:block/title "photo"
+                            :build/tags #{:logseq.class/Asset}
+                            :build/properties {:logseq.property.asset/type "png"
+                                               :logseq.property.asset/checksum "img"
+                                               :logseq.property.asset/size 10}}]}
+                 {:page {:block/title "dest"}
+                  :blocks [{:block/title "target"
+                            :build/properties {:logseq.property/order-list-type "number"}}]}])
+          report (db-test/find-block-by-content @conn "report")
+          photo (db-test/find-block-by-content @conn "photo")
+          target (db-test/find-block-by-content @conn "target")
+          copied-blocks [(assoc (clipboard-asset-block report) :logseq.property/order-list-type "number")
+                         (clipboard-asset-block photo)]
+          list-type-id (:db/id (:logseq.property/order-list-type report))
+          _ (d/transact! conn [[:db/retract (:db/id report) :logseq.property/order-list-type list-type-id]
+                               [:db/add (:db/id photo) :logseq.property/order-list-type list-type-id]])
+          _ (outliner-core/insert-blocks!
+             conn copied-blocks target
+             {:sibling? true
+              :outliner-op :paste
+              :ordered-list? false
+              :keep-uuid? false})
+          dest-children (->> (:block/_parent (ldb/get-page @conn "dest"))
+                             ldb/sort-by-order)
+          pasted (remove #(= "target" (:block/title %)) dest-children)]
+      (is (= ["report" "photo"] (page-child-titles @conn "source")))
+      (is (every? #(not (contains? #{(:block/uuid report) (:block/uuid photo)} (:block/uuid %))) pasted))
+      (is (= 2 (count pasted)))
+      (is (= 2 (count (set (map :block/uuid pasted)))))
+      (is (= #{(:db/id report) (:db/id photo)}
+             (set (map (comp :db/id :block/link) pasted))))
+      (is (= ["number" nil]
+             (mapv (comp db-property/property-value-content :logseq.property/order-list-type) pasted)))
+      (is (every? nil? (map :logseq.property.asset/type pasted))))))
+
+(deftest paste-cut-asset-block-reinserts-same-identity
+  (testing "cut+paste of an existing asset reinserts the same uuid-backed asset"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "source"}
+                  :blocks [{:block/title "report"
+                            :build/tags #{:logseq.class/Asset}
+                            :build/properties {:logseq.property.asset/type "pdf"
+                                               :logseq.property.asset/checksum "abc"
+                                               :logseq.property.asset/size 42}}]}
+                 {:page {:block/title "dest"}
+                  :blocks [{:block/title ""}]}])
+          asset (db-test/find-block-by-content @conn "report")
+          asset-uuid (:block/uuid asset)
+          clipboard (clipboard-asset-block asset)
+          target (db-test/find-block-by-content @conn "")
+          reports (atom [])]
+      (outliner-core/delete-blocks! conn [asset] {})
+      (d/listen! conn ::cut-paste-sync #(swap! reports conj %))
+      (is (nil? (d/entity @conn [:block/uuid asset-uuid]))
+          "Cut retracts the source asset before paste")
+      (outliner-core/insert-blocks!
+       conn
+       [clipboard]
+       target
+       {:sibling? true
+        :outliner-op :paste
+        :keep-uuid? true
+        :replace-empty-target? true})
+      (let [{:keys [db-before db-after tx-data]} (last @reports)
+            synced (:db-after (d/with db-before (normalize/normalize-tx-data db-after db-before tx-data)))
+            moved (d/entity @conn [:block/uuid asset-uuid])
+            dest-page (ldb/get-page @conn "dest")]
+        (is (= "pdf" (:logseq.property.asset/type (d/entity synced [:block/uuid asset-uuid]))))
+        (is (= (:block/uuid dest-page)
+               (:block/uuid (:block/parent (d/entity synced [:block/uuid asset-uuid])))))
+        (is (some? moved))
+        (is (= "pdf" (:logseq.property.asset/type moved)))
+        (is (= "abc" (:logseq.property.asset/checksum moved)))
+        (is (= (:db/id dest-page) (:db/id (:block/parent moved)))
+            "Cut+paste should move the asset without creating a blank node")
+        (is (empty? (page-child-titles @conn "source")))
+        (is (= ["report"] (page-child-titles @conn "dest")))
+        (when moved
+          (outliner-core/insert-blocks! conn [clipboard] moved
+                                        {:sibling? true :outliner-op :paste :keep-uuid? true})
+          (let [copies (ldb/sort-by-order (:block/_parent (ldb/get-page @conn "dest")))]
+            (is (= [asset-uuid] (mapv :block/uuid (filter ldb/asset? copies))))
+            (is (= asset-uuid (:block/uuid (:block/link (last copies)))))))))))
+
+(deftest insert-template-still-skips-asset-blocks
+  (testing "template insertion continues to drop assets that cannot clone their files"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "template"}
+                  :blocks [{:block/title "report"
+                            :build/tags #{:logseq.class/Asset}
+                            :build/properties {:logseq.property.asset/type "pdf"
+                                               :logseq.property.asset/checksum "abc"
+                                               :logseq.property.asset/size 42}}
+                           {:block/title "note"}]}
+                 {:page {:block/title "dest"}
+                  :blocks [{:block/title "target"}]}])
+          asset (db-test/find-block-by-content @conn "report")
+          note (db-test/find-block-by-content @conn "note")
+          target (db-test/find-block-by-content @conn "target")]
+      (outliner-core/insert-blocks!
+       conn
+       [(clipboard-asset-block asset)
+        {:block/uuid (:block/uuid note)
+         :block/title (:block/title note)}]
+       target
+       {:sibling? true
+        :outliner-op :insert-template-blocks
+        :insert-template? true
+        :keep-uuid? false})
+      (is (= ["target" "note"] (page-child-titles @conn "dest"))))))
+
+(defn- asset-paste-fixture
+  []
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "source"}
+                :blocks [{:block/title "report"
+                          :build/tags #{:logseq.class/Asset}
+                          :build/properties {:logseq.property.asset/type "pdf"
+                                             :logseq.property.asset/checksum "abc"
+                                             :logseq.property.asset/size 42}
+                          :build/children [{:block/title "annotation"}]}]}
+               {:page {:block/title "dest"}
+                :blocks [{:block/title "target"}]}])]
+    {:conn conn
+     :asset (db-test/find-block-by-content @conn "report")
+     :child (db-test/find-block-by-content @conn "annotation")
+     :target (db-test/find-block-by-content @conn "target")}))
+
+(deftest paste-asset-embeds-subtree-without-cloning-descendants
+  (let [{:keys [conn asset child target]} (asset-paste-fixture)
+        child-map (assoc (into {} child) :db/id (:db/id child)
+                         :block/parent [:block/uuid (:block/uuid asset)])
+        sibling {:block/uuid (random-uuid) :block/title "note"}]
+    (outliner-core/insert-blocks! conn [(clipboard-asset-block asset) child-map sibling]
+                                  target {:sibling? true :outliner-op :paste})
+    (let [[_ pasted note] (ldb/sort-by-order (:block/_parent (ldb/get-page @conn "dest")))]
+      (is (= (:db/id asset) (:db/id (:block/link pasted))))
+      (is (empty? (:block/_parent pasted)))
+      (is (= [(:db/id child)] (mapv :db/id (:block/_parent (:block/link pasted)))))
+      (is (= "note" (:block/title note)))
+      (is (= 1 (count (d/datoms @conn :avet :block/title "annotation")))))))
+
+(deftest paste-preserves-untitled-target-asset
+  (doseq [cut? [false true]]
+    (let [{:keys [conn asset target]} (asset-paste-fixture)
+          clipboard (clipboard-asset-block asset)
+          target-uuid (:block/uuid target)]
+      (d/transact! conn [{:db/id (:db/id target)
+                         :block/title ""
+                         :block/tags :logseq.class/Asset
+                         :logseq.property.asset/type "png"
+                         :logseq.property.asset/checksum "image"
+                         :logseq.property.asset/size 10}])
+      (when cut? (outliner-core/delete-blocks! conn [asset] {}))
+      (outliner-core/insert-blocks! conn [clipboard] (d/entity @conn [:block/uuid target-uuid])
+                                    {:sibling? true :outliner-op :paste
+                                     :keep-uuid? cut? :replace-empty-target? true})
+      (let [preserved (d/entity @conn [:block/uuid target-uuid])]
+        (is (= "png" (:logseq.property.asset/type preserved)))
+        (is (= "" (:block/title preserved)))
+        (is (nil? (:block/link preserved)))
+        (is (= ["" "report"] (page-child-titles @conn "dest")))))))
+
+(deftest paste-asset-rejects-missing-source
+  (let [{:keys [conn asset target]} (asset-paste-fixture)
+        clipboard (clipboard-asset-block asset)]
+    (outliner-core/delete-blocks! conn [asset] {})
+    (let [before @conn]
+      (is (thrown-with-msg? js/Error #"Cannot paste a missing asset"
+                            (outliner-core/insert-blocks! conn [clipboard] target
+                                                          {:sibling? true :outliner-op :paste})))
+      (is (identical? before @conn)))))
+
+(deftest paste-asset-rejects-embedding-an-ancestor
+  (let [{:keys [conn asset child]} (asset-paste-fixture)
+        before @conn]
+    (is (thrown-with-msg? js/Error #"Cannot embed an asset inside itself"
+                          (outliner-core/insert-blocks! conn [(clipboard-asset-block asset)] child
+                                                        {:sibling? true :outliner-op :paste})))
+    (is (identical? before @conn))))

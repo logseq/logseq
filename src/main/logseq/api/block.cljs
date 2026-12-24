@@ -131,7 +131,7 @@
     :else :default))
 
 (defn- set-block-properties!
-  [plugin block-id properties {:keys [page-id reset-property-values]}]
+  [plugin block-id properties {:keys [page-id reset-property-values entity-id?]}]
   (ui-outliner-tx/transact!
    {:outliner-op :set-block-properties
     :ui/page-id page-id}
@@ -179,18 +179,25 @@
          (ensure-property-upsert-control plugin property-ident property-id)
          (outliner-op/upsert-property! property-ident schema' {:property-name property-id}))
 
-       (when (and property (or (and many? reset-property-values) (nil? value'))) ; delete property from this block
-         (outliner-op/remove-block-property! block-id property-ident))
+       (cond
+         (or (nil? value') (and many? reset-property-values (empty? value')))
+         (outliner-op/remove-block-property! block-id property-ident)
 
-       (let [set-property! (fn [value]
-                             (outliner-op/set-block-property! block-id property-ident
-                                                              (convert-json-and-string property-type value)))
-             values (if (sequential? value') value' [value'])]
-         (doseq [value values]
-           (set-property! value)))))))
+         (and many? reset-property-values)
+         (outliner-op/batch-set-property! [block-id] property-ident
+                                          (mapv #(convert-json-and-string property-type %) value')
+                                          {:entity-id? (true? entity-id?)})
+
+         :else
+         (doseq [item (if many? value' [value'])]
+           (if (and (= :number property-type) (some? item))
+             (outliner-op/batch-set-property! [block-id] property-ident item
+                                              {:entity-id? (true? entity-id?)})
+             (outliner-op/set-block-property! block-id property-ident
+                                              (convert-json-and-string property-type item)))))))))
 
 (defn db-based-save-block-properties!
-  [block properties & {:keys [page-id plugin schema reset-property-values]}]
+  [block properties & {:keys [page-id plugin schema reset-property-values entity-id?]}]
   (when-let [block-id (and (seq properties) (:block/uuid block))]
     (let [properties (mapv (fn [[k v]]
                              (let [ident (get-db-ident-from-property-name k plugin)]
@@ -205,7 +212,8 @@
                                properties
                                (or property-results []))]
         (set-block-properties! plugin block-id properties {:page-id page-id
-                                                           :reset-property-values reset-property-values})))))
+                                                           :reset-property-values reset-property-values
+                                                           :entity-id? entity-id?})))))
 
 (defn <sync-children-blocks!
   [block]
