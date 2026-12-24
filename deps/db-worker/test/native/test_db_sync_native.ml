@@ -21471,6 +21471,47 @@ let test_asset_download_failure_backs_off_retry () =
                   Sync_assets.clear_download_retry (test_repo, graph_id, asset_uuid, "png");
                   Sync_assets.clear_download_retry (test_repo, graph_id, second_asset_uuid, "png")))))
 
+let test_asset_download_auth_cooldown_does_not_spin () =
+  preserve_state (fun () ->
+      let conn = Db_test_util.create_conn_bare () in
+      let ops = Sqlite.open_db ~path:":memory:" in
+      Fun.protect ~finally:(fun () -> Sqlite.close ops) (fun () ->
+          with_datascript_conns conn (Some ops) (fun () ->
+              let graph_id = fresh_uuid () in
+              let asset_uuid = fresh_uuid () in
+              Sync_util.auth_token_fn := (fun () -> Some "expired-token");
+              Sync_assets.download_remote_asset_fn := (fun _ _ _ _ ->
+                  Db_worker_effect.error
+                    (Sync_util.ex_info "download asset failed"
+                       [ Wire.Keyword "type", kw "rtc.exception/download-asset-failed"
+                       ; ( Wire.Keyword "data"
+                         , Wire.Map [ Wire.Keyword "status", Wire.Int 404 ] ) ]));
+              let retry_callbacks = Queue.create () in
+              let retry_delays = Queue.create () in
+              Native_test_hooks.install_timers
+                ~set_timeout:(fun delay callback ->
+                  Queue.push delay retry_delays;
+                  Queue.push callback retry_callbacks;
+                  { Native_test_hooks.cancelled = false })
+                ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+              Fun.protect ~finally:Native_test_hooks.restore_timers (fun () ->
+                  Sync_state.db_sync_client := Some (mk_client ~graph_id:(Some graph_id) ());
+                  ignore
+                    (await_error
+                       (Sync_assets.download_remote_asset_if_missing test_repo graph_id
+                          asset_uuid "png"));
+                  check "the initial failure schedules one retry"
+                    (Queue.length retry_delays = 1);
+                  Unix.sleepf 2.1;
+                  Sync_client.stop_current ();
+                  Sync_state.db_sync_client := Some (mk_client ~graph_id:(Some graph_id) ());
+                  Sync_auth.note_asset_status graph_id (Some "expired-token") 401;
+                  Sync_assets.ensure_download_retry_batch test_repo graph_id;
+                  check "auth cooldown delays the expired retry instead of spinning"
+                    (Queue.length retry_delays = 2
+                     && List.nth (List.of_seq (Queue.to_seq retry_delays)) 1 > 1000);
+                  Sync_assets.clear_download_retry (test_repo, graph_id, asset_uuid, "png")))))
+
 let test_desktop_snapshot_assets_do_not_block () =
   preserve_state (fun () ->
       Unix.putenv "LOGSEQ_OWNER_SOURCE" "electron";
@@ -21763,6 +21804,8 @@ let () =
     ; ( "snapshot-assets"
       , [ Alcotest.test_case "asset-download-failure-backs-off-retry" `Quick
             test_asset_download_failure_backs_off_retry
+        ; Alcotest.test_case "asset-download-auth-cooldown-does-not-spin" `Quick
+            test_asset_download_auth_cooldown_does_not_spin
         ; Alcotest.test_case "desktop-starts-background-download" `Quick
             test_desktop_snapshot_assets_do_not_block
         ; Alcotest.test_case "journal-auth-drop-recovers-on-hello" `Quick

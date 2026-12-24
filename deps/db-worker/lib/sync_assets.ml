@@ -665,7 +665,12 @@ let rec ensure_download_retry_batch repo graph_id =
         let state = download_retry_batch_state_unlocked repo graph_id in
         if (not state.running) && state.timer = None then
           match next_download_retry_delay_unlocked repo graph_id with
-          | Some delay_ms ->
+          | Some retry_delay_ms ->
+              let delay_ms =
+                match Sync_auth.asset_denial_remaining_ms graph_id with
+                | Some auth_delay_ms -> max retry_delay_ms auth_delay_ms
+                | None -> retry_delay_ms
+              in
               let timer =
                 Timers.set_timeout delay_ms (fun () ->
                     Sync_state.with_graph_access (fun () -> state.timer <- None);
@@ -705,7 +710,9 @@ and start_download_retry_batch repo graph_id =
           let queue = ref due in
           let pop () =
             Sync_state.with_graph_access (fun () ->
-                if not (download_retry_sync_active_unlocked repo graph_id) then None
+                if not (download_retry_sync_active_unlocked repo graph_id)
+                   || Option.is_some (Sync_auth.asset_denial_status graph_id)
+                then None
                 else
                   match !queue with
                   | [] -> None
