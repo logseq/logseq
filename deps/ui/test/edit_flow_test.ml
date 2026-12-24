@@ -2667,6 +2667,68 @@ let test_comment_current_context (h : host) =
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
+(* frontend.handler.editor-async-test/insert-comment-tags-created-comment-block and
+   comment-delete-uses-atomic-worker-command. *)
+let test_comment_insert_and_delete_contract (h : host) =
+  let document = Stub_dom.document () in
+  let previous_by_id : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
+  let area_el = Stub_dom.make_element "div" in
+  let box_el = Stub_dom.make_element "div" in
+  let textarea_el = Stub_dom.make_element "textarea" in
+  Stub_dom.set_field area_el "id" "area-area";
+  Stub_dom.add_class box_el "ls-comment-add";
+  Stub_dom.append_child box_el textarea_el;
+  Stub_dom.append_child area_el box_el;
+  Stub_dom.set_field textarea_el "value" "  review this  ";
+  Stub_dom.set_field document "getElementById"
+    (fun id -> if id = "area-area" then area_el else previous_by_id id);
+  stage_page h [ Test_check.block "area" "Comments" ];
+  install_worker ~repo:h.repo h;
+  Comments_ops.submit "area";
+  let* () = h.wait_ms 30 in
+  Stub_dom.set_field document "getElementById" previous_by_id;
+  let insertion =
+    List.find_opt (fun op -> op_name op = "insert-blocks") !ops
+  in
+  let rec has_keyword keyword wire =
+    wire = W.Keyword keyword
+    ||
+    match wire with
+    | W.Array xs | W.List xs | W.Set xs -> List.exists (has_keyword keyword) xs
+    | W.Map kvs -> List.exists (fun (k, v) -> has_keyword keyword k || has_keyword keyword v) kvs
+    | W.Tagged (_, x) -> has_keyword keyword x
+    | _ -> false
+  in
+  let insertion_contract =
+    match insertion with
+    | Some (W.Array [ W.Keyword "insert-blocks"
+                    ; W.Array [ W.List [ block ]; W.Uuid area_uuid; W.Map opts ] ]) ->
+        area_uuid = "area"
+        && wire_has "review this" block
+        && has_keyword "logseq.class/Comment" block
+        && List.mem (Wire.Keyword "sibling?", Wire.Bool false) opts
+        && List.mem (Wire.Keyword "bottom?", Wire.Bool true) opts
+    | _ -> false
+  in
+  check "comment submission inserts a tagged child at the comments end"
+    insertion_contract;
+  check "comment submission clears the reply box"
+    ((Stub_dom.get_field textarea_el "value" : string) = "");
+  let delete_args = ref [] in
+  let base_handler name args =
+    if name = "thread-api/delete-comment" then delete_args := args;
+    h.base_handler name args
+  in
+  stage_page h [ Test_check.block "comment" "first" ];
+  install_worker ~repo:h.repo { h with base_handler };
+  Comments_ops.delete "comment";
+  let* () = h.wait_ms 5 in
+  check "comment deletion uses the atomic worker command"
+    (!delete_args = [ W.String h.repo; W.Uuid "comment" ]
+     || !delete_args = [ W.String h.repo; W.String "comment" ]);
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
 let test_backspace_crosses_journal_boundary (h : host) =
   let* () = settle h 40 in
   let saved = h.snapshot () and previous_worker = !Runtime.worker in
@@ -7146,6 +7208,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_draft_selection_restoration h in
   let* () = test_comment_selection_targets h in
   let* () = test_comment_current_context h in
+  let* () = test_comment_insert_and_delete_contract h in
   let* () = test_backspace_crosses_journal_boundary h in
   let* () = test_cross_journal_move_keeps_descendants h in
   let* () = test_indent_outdent h in
