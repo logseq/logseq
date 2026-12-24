@@ -132,6 +132,69 @@ let get_missing_asset_upload_files repo : Wire.t list =
 let clear_missing_asset_upload_files repo =
   Hashtbl.remove repo_missing_asset_upload_files repo
 
+type upload_retry =
+  { failures : int
+  ; last_failure : Time.monotonic_ms
+  }
+
+(* repo, graph, asset UUID, asset type and checksum identify one payload
+   revision. Editing the asset changes type/checksum and must get a fresh
+   immediate upload attempt. *)
+type upload_retry_key = string * string * string * string * string
+
+let upload_retries = Hashtbl.create 16
+let initial_upload_retry_delay_ms = 2_000.
+let max_upload_retry_delay_ms = 300_000.
+
+let upload_retry_delay failures =
+  min max_upload_retry_delay_ms
+    (initial_upload_retry_delay_ms
+     *. (2. ** float_of_int (failures - 1)))
+
+let upload_retry_key repo graph_id asset_uuid asset_type checksum : upload_retry_key =
+  (repo, graph_id, asset_uuid, asset_type, checksum)
+
+let upload_retry_active key =
+  Sync_state.with_graph_access (fun () ->
+      match Hashtbl.find_opt upload_retries key with
+      | Some state ->
+          let elapsed =
+            Time.diff_monotonic_ms state.last_failure (Time.monotonic_now ())
+          in
+          elapsed < upload_retry_delay state.failures
+      | None -> false)
+
+let note_upload_failure key =
+  Sync_state.with_graph_access (fun () ->
+      let failures =
+        match Hashtbl.find_opt upload_retries key with
+        | Some state -> state.failures + 1
+        | None -> 1
+      in
+      Hashtbl.replace upload_retries key
+        { failures; last_failure = Time.monotonic_now () })
+
+let clear_upload_retries_for_asset repo asset_uuid =
+  Sync_state.with_graph_access (fun () ->
+      let stale =
+        Hashtbl.fold
+          (fun ((retry_repo, _, retry_uuid, _, _) as key) _ stale ->
+             if retry_repo = repo && retry_uuid = asset_uuid then key :: stale
+             else stale)
+          upload_retries []
+      in
+      List.iter (Hashtbl.remove upload_retries) stale)
+
+let clear_upload_retries repo =
+  Sync_state.with_graph_access (fun () ->
+      let stale =
+        Hashtbl.fold
+          (fun ((retry_repo, _, _, _, _) as key) _ stale ->
+             if retry_repo = repo then key :: stale else stale)
+          upload_retries []
+      in
+      List.iter (Hashtbl.remove upload_retries) stale)
+
 let broadcast kind data =
   Broadcast.to_clients ~kind
     ~transit_payload:(Transit_codec.to_string (Wire.Array [ Wire.Keyword kind; data ]))
@@ -799,6 +862,7 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
     && Sync_client_op.asset_op_is_pending db asset_op
   in
   let complete () =
+    clear_upload_retries_for_asset repo asset_uuid;
     clear_missing_asset_upload_file repo asset_uuid;
     Sync_client_op.complete_asset_op db asset_op;
     Option.iter broadcast_rtc_state (current_client repo);
@@ -859,6 +923,7 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
                ; ("size", string_of_int size) ];
              complete ()
          | Some _, Some at, Some cs ->
+             let retry_key = upload_retry_key repo graph_id asset_uuid at cs in
              let matching_asset () =
                if not (is_pending ()) then None
                else
@@ -896,6 +961,8 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
                             [ ("persist-op?", Bool true) ]);
                        complete ())
              in
+             if upload_retry_active retry_key then Db_worker_effect.pure ()
+             else
              Db_worker_effect.catch
                (!upload_remote_asset_fn repo (Some graph_id) asset_uuid (Some at) (Some cs)
                 >>= acknowledge_upload)
@@ -904,6 +971,7 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
                   | Dispatcher.Exn_info (_, kvs) ->
                       (match Wire.get "type" (Wire.Map kvs) with
                        | Some (Wire.Keyword "rtc.exception/read-asset-failed") ->
+                           note_upload_failure retry_key;
                            let keep_missing () =
                              (match current_client repo with
                               | Some client -> broadcast_rtc_state client
@@ -925,6 +993,7 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
                                   A rebase can change the revision without replacing the queue row. *)
                                if restored && published () then complete () else keep_missing ())
                        | Some (Wire.Keyword "rtc.exception/upload-asset-failed") ->
+                           note_upload_failure retry_key;
                            Db_worker_effect.pure ()
                        | _ ->
                            Worker_log.error "db-sync/asset-upload-failed"

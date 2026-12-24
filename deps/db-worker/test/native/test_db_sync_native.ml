@@ -5310,8 +5310,10 @@ let test_process_asset_op_settles_external_attachment_without_local_file () =
                check_asset_op_dropped (process_pending_asset_op asset_uuid);
                check "no local upload attempted" (!upload_calls = 0))))
 
-(* cljs process-asset-ops-retries-missing-file-without-blocking-later-ops-test *)
-let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
+(* Missing local payloads stay pending, but automatic upload retries back off
+   instead of hot-looping on every asset-sync enqueue. Later independent asset
+   operations must still make progress. *)
+let test_process_asset_ops_backs_off_missing_file_without_blocking_later_ops
     () =
   preserve_state (fun () ->
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
@@ -5399,11 +5401,11 @@ let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
            in
            restored := true;
            process_asset_ops ();
-           let pending_after_retry =
+           let pending_after_immediate_retry =
              Sync_client_op.get_unpushed_asset_ops_count repo
            in
-           check "upload calls"
-             (!upload_calls = [ missing_uuid; later_uuid; missing_uuid ]);
+           check "immediate retry is cooled down"
+             (!upload_calls = [ missing_uuid; later_uuid ]);
            check "pending after missing" (pending_after_missing = 1);
            check "later remote metadata"
              (match later_remote_metadata with
@@ -5413,21 +5415,13 @@ let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
                   = Some (Wire.String "later-sha-256")
                   && Wire.get "type" m = Some (Wire.String "pdf")
               | None -> false);
-           check "pending after retry" (pending_after_retry = 0);
-           check "missing remote metadata"
+           check "pending after immediate retry" (pending_after_immediate_retry = 1);
+           check "cooled-down missing upload has no remote metadata"
              (match ent_by_block_uuid (Datascript.db conn) missing_uuid with
-              | Some e -> (
-                  match
-                    Ldb.value e "logseq.property.asset/remote-metadata"
-                  with
-                  | Some v ->
-                      let m = Ds_wire.transit_of_value v in
-                      Wire.get "checksum" m
-                      = Some (Wire.String "missing-sha-256")
-                      && Wire.get "type" m = Some (Wire.String "pdf")
-                  | None -> false)
+              | Some e ->
+                  Ldb.value e "logseq.property.asset/remote-metadata" = None
               | None -> false);
-           check "broadcasts" (!broadcast_count = 3)))
+           check "broadcasts" (!broadcast_count = 2)))
 
 let test_process_asset_op_recovers_missing_file_from_remote scenario () =
   preserve_state (fun () ->
@@ -22337,9 +22331,9 @@ let () =
             `Quick
             test_process_asset_op_settles_external_attachment_without_local_file
         ; Alcotest.test_case
-            "process-asset-ops-retries-missing-file-without-blocking-later-ops"
+            "process-asset-ops-backs-off-missing-file-without-blocking-later-ops"
             `Quick
-            test_process_asset_ops_retries_missing_file_without_blocking_later_ops
+            test_process_asset_ops_backs_off_missing_file_without_blocking_later_ops
         ; Alcotest.test_case
             "process-asset-op-recovers-missing-file-from-remote"
             `Quick
