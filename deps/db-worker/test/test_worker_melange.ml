@@ -203,6 +203,14 @@ let () =
       (Db_sync_checksum.update_checksum before ~db_before:db
          ~db_after:tx.db_after ~tx_data:tx.tx_data)
       after Fest.expect);
+  Fest.test "OPFS directory limits count the leading dot and UTF-8 bytes" (fun () ->
+    let repeat n text = String.concat "" (List.init n (fun _ -> text)) in
+    List.iter (fun name ->
+      let repo = "logseq_db_" ^ name in
+      let bytes = buffer_utf8_length ("." ^ Graph_dir.pool_name repo) in
+      Fest.equal (Endpoint_lifecycle.pool_dir_too_long repo) (bytes > 255) Fest.expect)
+      [String.make 242 'a'; String.make 243 'a'; repeat 80 {js|中|js} ^ "ab";
+       repeat 81 {js|中|js}; repeat 60 {js|😀|js} ^ "ab"; repeat 61 {js|😀|js}]);
   Fest.test "browser runtime reads worker URL flags" (fun () ->
     let previous_process = browser_process in
     let previous_location = browser_location in

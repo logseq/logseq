@@ -5313,6 +5313,22 @@ let test_graphs_ops () =
   check "invalid_chars"
     (Graphs_ops.invalid_chars "a:b*c+d" = [ ':'; '*'; '+' ]);
   check "invalid_chars ok" (Graphs_ops.invalid_chars "MyGraph" = []);
+  let cjk = String.concat "" (List.init 80 (fun _ -> {js|中|js})) in
+  check "new graph accepts exactly 255 UTF-8 bytes including the OPFS prefix"
+    (not (Graphs_ops.invalid_name (cjk ^ "ab")));
+  check "new graph rejects 256 UTF-8 bytes before submitting"
+    (Graphs_ops.invalid_name (cjk ^ {js|中|js}));
+  check "the graph storage limit accounts for the pool's stripped prefix"
+    (not (Graphs_ops.invalid_name ("notes-logseq_db_" ^ String.make 236 'x')));
+  let previous_send = !Runtime.app_send in
+  let state = ref Model.initial in
+  Fun.protect ~finally:(fun () -> Runtime.app_send := previous_send) (fun () ->
+    Runtime.app_send := (fun action -> state := Update.update !state action; true);
+    for _ = 1 to 2 do Graphs_ops.warn_invalid_name (cjk ^ {js|中|js}) done);
+  check "repeated long names show one temporary warning"
+    (match !state.Model.toasts with
+     | [{Model.toast_duration = Some ms; _}] -> ms > 0
+     | _ -> false);
   eqs "short_name" "MyGraph" (Graphs_ops.short_name "logseq_db_MyGraph");
   eqs "short_name other" "other" (Graphs_ops.short_name "other");
   check "is_demo exact" (Graphs_ops.is_demo "logseq_db_Demo");

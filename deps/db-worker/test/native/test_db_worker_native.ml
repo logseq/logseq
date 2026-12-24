@@ -414,12 +414,28 @@ let test_graph_import_reserves_a_fresh_target () =
     ignore (await_error (fresh "invalid-sqlite"));
     check "failed fresh SQLite import removes partial database"
       (not (await (Sqlite.db_exists ~repo:"invalid-sqlite")));
-    let broken = "broken-transit" in
+    let neighbor = "foo-search.sqlite" in
+    ignore (invoke "thread-api/create-or-open-db"
+      [Wire.String neighbor; Wire.Map [kw "close-other-db?", Wire.Bool false]]);
+    ignore (invoke "thread-api/close-db" [Wire.String neighbor]);
+    ignore (await_error (fresh "foo"));
+    check "failed import leaves the neighboring graph intact"
+      (await (Sqlite.db_exists ~repo:neighbor));
+    let existing = Endpoint_search.search_db_path "existing" in
+    await (File_sys.write_text existing "preserve");
+    ignore (await_error (fresh "existing"));
+    check "failed import leaves a pre-existing sibling file intact"
+      (Sys.file_exists existing && await (File_sys.read_text existing) = "preserve");
+    let broken = "logseq_db_" ^ String.make 243 't' in
     ignore (await_error (Dispatcher.invoke "thread-api/import-graph"
       [Wire.String broken; Wire.Map [kw "debug-transit-raw", Wire.String "bad"]]));
     check "failed import removes only its own database"
       (not (await (Sqlite.db_exists ~repo:broken))
-       && Option.get (Worker_state.datascript_conn source) == original))
+       && Option.get (Worker_state.datascript_conn source) == original);
+    check "failed long-name import can retry with the same name"
+      (invoke "thread-api/import-graph"
+        [Wire.String broken; Wire.Map [kw "edn", export; kw "config", Wire.String "{}"]]
+       = Wire.Bool true))
 
 let create_only_args repo =
   [ Wire.String repo
@@ -456,6 +472,40 @@ let test_create_only_create_or_open_protects_existing_graphs () =
               (create_only_args fresh)));
       check "create-only rejects the closed graph without deleting it"
         (await (Sqlite.db_exists ~repo:fresh)))
+
+let test_search_db_storage_budget () =
+  with_repo_env (fun () ->
+    List.iter (fun size ->
+      let repo = "logseq_db_" ^ String.make size 's' in
+      let path = Endpoint_search.search_db_path repo in
+      check "search database and SQLite journal fit their directory"
+        (String.length (Filename.basename path ^ "-journal") <= 255);
+      check "keep a sibling search database whenever all SQLite files fit"
+        ((Filename.dirname path = Root_dir.worker_db_dir ()) = (size <= 223));
+      ignore (invoke "thread-api/create-or-open-db" [Wire.String repo]);
+      check "search database was opened" (Sys.file_exists path);
+      ignore (invoke "thread-api/close-db" [Wire.String repo]))
+      [223; 224; 228; 231; 255])
+
+let test_create_or_open_rejects_overlong_graph_name () =
+  with_repo_env (fun () ->
+      let native_boundary_repo = "logseq_db_" ^ String.make 243 'b' in
+      ignore
+        (invoke "thread-api/create-or-open-db"
+           [ Wire.String native_boundary_repo ]);
+      check "native graph uses the graph-directory limit"
+        (await (Sqlite.db_exists ~repo:native_boundary_repo));
+      ignore (invoke "thread-api/close-db" [ Wire.String native_boundary_repo ]);
+      let repo = "logseq_db_" ^ String.make 300 'a' in
+      let error =
+        await_error
+          (Dispatcher.invoke "thread-api/create-or-open-db" [ Wire.String repo ])
+      in
+      check "overlong graph name rejected before storage"
+        (Dispatcher.exn_message error
+         = "Graph name is too long for graph storage");
+      check "overlong graph name creates no database"
+        (not (await (Sqlite.db_exists ~repo))))
 
 let test_create_only_initialization_failure_removes_only_created_storage () =
   with_repo_env (fun () ->
@@ -2081,6 +2131,9 @@ let cases : unit Alcotest.test_case list =
       test_create_only_initialization_failure_removes_only_created_storage
   ; Alcotest.test_case "create-only-foreign-data-during-open-is-preserved" `Quick
       test_create_only_foreign_data_during_open_is_preserved
+  ; Alcotest.test_case "search-db-storage-budget" `Quick test_search_db_storage_budget
+  ; Alcotest.test_case "create-or-open-rejects-overlong-graph-name" `Quick
+      test_create_or_open_rejects_overlong_graph_name
   ; Alcotest.test_case "binary-import-requires-graph-root" `Quick
       test_binary_import_requires_graph_root
   ; Alcotest.test_case "binary-import-preserves-existing-graph-on-invalid-payload" `Quick
