@@ -115,7 +115,9 @@ let as_bytes = function
 let as_sqlite_import_path = function
   | Melange_edn_melange.Any
       (Melange_edn_melange.Tagged ("cli/sqlite-import-path", value)) ->
-      as_string value
+      (* Paths are byte sequences, not display text. Preserve the exact
+         filename instead of normalizing it as UTF-8 text. *)
+      raw_string value
   | _ -> None
 
 let as_list = function
