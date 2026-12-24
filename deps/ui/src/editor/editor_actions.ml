@@ -1541,14 +1541,29 @@ let apply_indent_outdent ~focus uuids indent =
     | Some (Wire.Bool b) -> b
     | _ -> false
   in
-  if parent_original = None && indent_sibling_run ~scope:owner uuids then
+  let sibling_run = parent_original = None && indent_sibling_run ~scope:owner uuids in
+  let operation =
+    (* Quick Add filters roots by author. The stored left sibling may be hidden. *)
+    if indent && owner = "quick-add" then
+      match S.find_parent_in_scope ~scope:owner original with
+      | Some (None, _) when sibling_run ->
+          Option.bind (S.prev_sibling ~scope:owner original) (fun previous ->
+            Option.map (Ops.move_blocks_bottom uuids)
+              (S.rendered_block ~scope:owner previous).Model.block_uuid)
+      | Some (Some _, _) -> Some (Ops.indent_outdent ~logical uuids true)
+      | _ -> None
+    else Some (Ops.indent_outdent ?parent_original ~logical uuids indent)
+  in
+  if sibling_run && Option.is_some operation then
     optimistic_structure_edit (fun blocks ->
         if indent then Model.indent_in_blocks blocks uuids
         else Model.outdent_in_blocks ~logical blocks uuids);
-  let* () = Ops.apply_and_refresh ~opts
-    [ Ops.indent_outdent ?parent_original ~logical uuids indent ] in
-  follow ();
-  Js.Promise.resolve ()
+  match operation with
+  | None -> Js.Promise.resolve ()
+  | Some op ->
+      let* () = Ops.apply_and_refresh ~opts [op] in
+      follow ();
+      Js.Promise.resolve ()
 
 (* cljs keydown-new-block: Enter on an empty last child outdents it
    instead of inserting a sibling (when no right sibling exists) *)
@@ -2652,7 +2667,10 @@ let indent_or_outdent ~indent =
     | Some u when not (S.String_set.mem u sel) -> [u]
     | Some _ | None ->
         let snapshot = selected_snapshot () in
-        if S.String_set.is_empty snapshot.unresolved then snapshot.uuids else []
+        if not (S.String_set.is_empty snapshot.unresolved) then []
+        else if indent && snapshot.scope = "quick-add" then
+          List.filter_map (fun b -> b.Model.block_uuid) snapshot.roots
+        else snapshot.uuids
   in
   let uuids = List.filter (within_focused_root ~outdent:(not indent)) uuids
   in
@@ -4904,7 +4922,11 @@ let load_quick_add repo =
   match Option.bind (Decode.page_of_summary page) (fun p -> p.Model.page_uuid) with
   | None -> Js.Promise.resolve false
   | Some puuid when Runtime.repo () = repo ->
-      let* blocks = fetch_qa_blocks repo puuid in
+      let fetch_drafts () =
+        let* blocks = fetch_qa_blocks repo puuid in
+        Js.Promise.resolve (Quick_add_state.drafts blocks)
+      in
+      let* blocks = fetch_drafts () in
       let* blocks =
         match blocks with
         | _ :: _ -> Js.Promise.resolve blocks
@@ -4913,7 +4935,7 @@ let load_quick_add repo =
             let uuid = Ui_services.env_random_uuid () in
             let* () = Ops.apply ~opts:(Ops.op_opts "insert-blocks")
               [Ops.insert_blocks [Ops.block_map ~title:"" uuid] puuid ~sibling:false] in
-            fetch_qa_blocks repo puuid
+            fetch_drafts ()
       in
       if Runtime.repo () <> repo then Js.Promise.resolve false
       else begin
@@ -4978,7 +5000,7 @@ let selection_after_quick_add ~journal ~blocks (snapshot : S.selection_snapshot)
       in
       Some {snapshot with snapshot_selected = selected; snapshot_hosts; snapshot_anchor}
 
-(* move every "Quick add" child to the end of today's journal *)
+(* Append the open drafts after the last journal block, regardless of its author. *)
 let move_qa_blocks_to_today repo blocks uuids =
   let day = Dates.today_journal_day () in
   let* page_w =

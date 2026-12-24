@@ -4055,9 +4055,26 @@ let test_backtick_fence_conversion (h : host) =
         | _ -> false)
       !ops
   in
-  (* Expected failure while LUI only offers code conversion through the
-     slash command and never recognizes the typed fence on input. *)
-  xfail "typing a backtick fence converts the block to code" converts_to_code;
+  check "typing a backtick fence converts the block to code" converts_to_code;
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  let owner = object
+    method asset_target = "comments-area"
+    method changed _ = ()
+    method current = true
+    method dismiss = ()
+    method submit _ = ()
+  end in
+  A.enter_draft ~uuid:"comment-child" ~scope:"main" ~buffer:"" ~owner;
+  let* () = settle h 40 in
+  for _ = 1 to 3 do
+    Editor_keys.apply_input "comment-child" (EI.Insert "`")
+  done;
+  let* () = settle h 40 in
+  check "a comment draft retains its backticks without writing a block"
+    (match S.editing () with
+     | Some e -> S.is_draft e && e.S.buffer <> "" && !ops = []
+     | None -> false);
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -4648,11 +4665,92 @@ let test_quick_add_current_user_block (h : host) =
     "x.eyJzdWIiOiJkZGRkZGRkZC1kZGRkLWRkZGQtZGRkZC1kZGRkZGRkZGRkZGQifQ.y";
   let* loaded = A.load_quick_add h.repo in
   check "Quick Add loads for a signed-in user" loaded;
-  (* Expected failure while LUI reuses any existing Quick Add block without
-     comparing logseq.property/created-by-ref with the current user. *)
-  xfail "Quick Add creates a draft when existing notes belong to another user"
+  check "Quick Add creates a draft when existing notes belong to another user"
     (List.mem "insert-blocks" (op_names ()));
   Dialogs_state.close_named "quick-add";
+  (match previous_token with
+   | Some token -> Ui_services.storage_set "id-token" token
+   | None -> Ui_services.storage_remove "id-token");
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_quick_add_reuses_current_user_block (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let current_user = "dddddddd-dddd-dddd-dddd-dddddddddddd" in
+  let note id title user children =
+    let author = Option.to_list (Option.map (fun uuid ->
+      W.kw "logseq.property/created-by-ref",
+      W.Map [ W.kw "block/uuid", W.Uuid uuid; W.kw "block/title", W.String "Author" ]) user) in
+    W.Map ([ W.kw "block/uuid", W.Uuid id; W.kw "block/title", W.String title
+           ; W.kw "block/children", W.List children ] @ author)
+  in
+  let moved = ref false in
+  let drafts () =
+    let nested = note "nested" "Child" (Some current_user) [] in
+    let child = note "second" "Second" (Some current_user) [nested] in
+    W.List
+      ([ note "offline" "Offline" None []
+       ; note "quick-note" "My note" (Some current_user) (if !moved then [child] else [])
+       ; note "other-note" "Other" (Some "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee") [] ]
+       @ if !moved then [] else [child])
+  in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        match name, args with
+        | "thread-api/get-case-page", [ _; W.String "Quick add" ] ->
+            Js.Promise.resolve
+              (W.Map [ W.kw "block/uuid", W.Uuid "quick-page"; W.kw "block/title", W.String "Quick add" ])
+        | "thread-api/get-page-blocks-tree", [ _; W.Uuid "quick-page"; _ ] ->
+            Js.Promise.resolve (drafts ())
+        | "thread-api/get-journal-page-by-day", _ ->
+            Js.Promise.resolve
+              (W.Map [ W.kw "block/uuid", W.Uuid "today"; W.kw "block/title", W.String "Today" ])
+        | "thread-api/get-page-blocks-tree", [ _; W.Uuid "today"; _ ] -> Js.Promise.resolve (W.List [])
+        | "thread-api/apply-outliner-ops", [_; W.Array [op]; _]
+          when op = Ops.move_blocks_bottom ["second"] "quick-note" ->
+            moved := true;
+            worker.Worker_client.invoke_fn name args
+        | _ -> worker.Worker_client.invoke_fn name args)
+    };
+  let previous_token = Ui_services.storage_get "id-token" in
+  Ui_services.storage_set "id-token"
+    "x.eyJzdWIiOiJkZGRkZGRkZC1kZGRkLWRkZGQtZGRkZC1kZGRkZGRkZGRkZGQifQ.y";
+  let inserts_before = List.length (List.filter (fun name -> name = "insert-blocks") (op_names ())) in
+  let* loaded = A.load_quick_add h.repo in
+  let inserts_after = List.length (List.filter (fun name -> name = "insert-blocks") (op_names ())) in
+  check "Quick Add loads for a signed-in user with an existing draft" loaded;
+  check "Quick Add reuses an existing block created by the current user"
+    (inserts_after = inserts_before);
+  let draft_ids () =
+    List.filter_map (fun b -> b.Model.block_uuid) (Quick_add_state.value ()).blocks
+  in
+  check "signed-in Quick Add retains unowned drafts and skips other authors"
+    (draft_ids () = [ "offline"; "quick-note"; "second" ]);
+  let* () = Quick_add_state.refresh () in
+  check "refresh keeps other authors' notes out of Quick Add"
+    (draft_ids () = [ "offline"; "quick-note"; "second" ]);
+  let* () = h.wait_ms 25 in
+  reset_editor ();
+  A.select_single_in ~scope:"quick-add" "second";
+  S.set (fun st -> { st with S.selected = S.String_set.add "nested" st.S.selected });
+  A.indent_or_outdent ~indent:true;
+  let* () = settle h 40 in
+  check "Tab moves a selected subtree under the previous visible draft"
+    (!moved && draft_ids () = [ "offline"; "quick-note" ]);
+  A.quick_add_blocks_to_today ();
+  let rec wait_for_submission remaining =
+    if not (Dialogs_state.is_open "quick-add") || remaining = 0 then Js.Promise.resolve ()
+    else let* () = h.wait_ms 10 in wait_for_submission (remaining - 1)
+  in
+  let* () = wait_for_submission 40 in
+  check "submission moves the unowned draft and the visible parent with its child"
+    (not (Dialogs_state.is_open "quick-add")
+     && List.mem (Ops.move_blocks ["offline"; "quick-note"] "today" ~sibling:false) !ops);
   (match previous_token with
    | Some token -> Ui_services.storage_set "id-token" token
    | None -> Ui_services.storage_remove "id-token");
@@ -4684,7 +4782,8 @@ let test_quick_add_pending_indent (h : host) =
         (match op with
          | W.Array [W.Keyword "save-block"; W.Array (block :: _)] ->
              saved := Option.get (W.map_get_string block "block/title")
-         | W.Array [W.Keyword "indent-outdent-blocks"; W.Array [_; W.Bool indent; _]] ->
+         | W.Array [W.Keyword ("indent-outdent-blocks" | "move-blocks"); _] ->
+             let indent = op = Ops.move_blocks_bottom [note] "qa-parent" in
              (* The text save has settled but the worker has not moved the
                 row yet. The visible draft must already show its new parent. *)
              nested := indent;
@@ -4706,7 +4805,7 @@ let test_quick_add_pending_indent (h : host) =
   let* () = move ~shift:false "a" in
   let* () = move ~shift:true "b" in
   check "Quick Add persists pending input before both moves"
-    (op_names () = ["save-block"; "indent-outdent-blocks"; "save-block"; "indent-outdent-blocks"]);
+    (op_names () = ["save-block"; "move-blocks"; "save-block"; "indent-outdent-blocks"]);
   Editor_keys.apply_input note (EI.Insert "c");
   let* () = Ops.flush_pending_save () in
   check "An ordinary text save still refreshes the Quick Add draft"
@@ -6724,6 +6823,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_youtube_timestamp_selection h in
   let* () = test_quick_add_opening h in
   let* () = test_quick_add_current_user_block h in
+  let* () = test_quick_add_reuses_current_user_block h in
   let* () = test_quick_add_pending_indent h in
   let* () = test_reference_preview h in
   let* () = test_autocomplete_dismiss_resumes_pending_save h in

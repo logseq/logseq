@@ -15,4 +15,5 @@ val value : unit -> t
 val revision : unit -> int
 val set : (t -> t) -> unit
 val reset : unit -> unit
+val drafts : Model.block list -> Model.block list
 val refresh : ?current:(unit -> bool) -> unit -> unit Js.Promise.t
