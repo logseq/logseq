@@ -4205,9 +4205,6 @@ let cases =
       test_direct_move_to_end_undo_redo_restores_sibling_order
   ; Alcotest.test_case "outliner-ops-undo-redo-property-test" `Quick
       test_outliner_ops_undo_redo_property
-  (* journal-format, namespaced/tagged/slash/shared-namespace create regression
-     cases are intentionally absent here: they depend on master semantic inverse
-     history or slash-date-create behavior that LUI does not implement. *)
   ; Alcotest.test_case "registered-operations-have-history-policy" `Quick (fun () ->
       List.iter (fun (op, _) -> check op (Outliner_op.operation_policy op <> None))
         Outliner_op.op_args_spec;
