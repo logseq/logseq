@@ -977,11 +977,7 @@ let content_without_tags_ignore_case (content : string) (tags : string list) :
     string =
   let sorted = List.sort (fun a b -> compare b a) tags in
   List.fold_left
-    (fun content tag ->
-      let c = Common_util.replace_ignore_case content ("#" ^ tag) "" in
-      Common_util.replace_ignore_case c
-        ("#" ^ Page_ref.left_brackets ^ tag ^ Page_ref.right_brackets)
-        "")
+    (fun content tag -> Db_content.replace_inline_tag content tag "")
     content sorted
   |> Unicode.trim
 
@@ -1002,12 +998,7 @@ let replace_namespaced_tags_with_id_refs (content : string) (tags : value list)
       | Some name when Ns_util.namespace_page (Some name) ->
         let uuid = Option.value ~default:"" (get_uuid tm "block/uuid") in
         let id_ref = Page_ref.to_page_ref uuid in
-        let c =
-          Common_util.replace_ignore_case content ("#" ^ name) ("#" ^ id_ref)
-        in
-        Common_util.replace_ignore_case c
-          ("#" ^ Page_ref.to_page_ref name)
-          ("#" ^ id_ref)
+        Db_content.replace_inline_tag content name ("#" ^ id_ref)
       | _ -> content)
     content sorted
   |> Unicode.trim

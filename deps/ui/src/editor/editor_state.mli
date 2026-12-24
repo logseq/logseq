@@ -344,7 +344,7 @@ val retire_title_override : string -> string -> unit
 val settle_title_override :
   String.t -> revision:int -> displayed:string -> stored:string -> unit
 val unsaved_title_override : string -> string -> bool
-val title_too_long : string -> bool
+val title_too_long : string -> Model.block -> bool
 val title_for : string -> string -> string
 val title_signal :
   Lui_ui.ui_context -> string option -> string -> string Signal.signal

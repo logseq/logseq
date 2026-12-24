@@ -317,9 +317,9 @@ let journal_preview ~library = outline_preview ~journals:false ~library
 let reference_row ~zoom_root rows : Tree.row_setup = fun ctx block_source ->
   let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
   let initial = Signal.get block_source in
-  let zoomed = zoom_root <> None && initial.Model.block_uuid = zoom_root in
-  let expanded = Signal.state ctx.Lui_ui.ui_scheduler
-      (zoomed && Settings_state.config_bool "ui/auto-expand-block-refs?" ~default:true) in
+  let zoomed, expanded = match zoom_root with
+    | Some (uuid, expanded) when initial.Model.block_uuid = Some uuid -> true, expanded
+    | _ -> false, Signal.state ctx.Lui_ui.ui_scheduler false in
   let count = Signal.state ctx.ui_scheduler initial.Model.block_ref_count in
   let repo = Runtime.repo () in
   let alive = ref true and generation = ref 0 in
@@ -387,6 +387,10 @@ let reference_row ~zoom_root rows : Tree.row_setup = fun ctx block_source ->
 (* A sidebar can mount an entire page. Subscribe once per tree and route
    invalidations to the mounted occurrences of each block. *)
 let reference_rows ?zoom_root owner : Tree.row_setup =
+  (* A virtual row can remount while the same zoom view stays open. *)
+  let zoom_state = Option.map (fun uuid ->
+    uuid, Signal.state owner.Lui_ui.ui_scheduler
+      (Settings_state.config_bool "ui/auto-expand-block-refs?" ~default:true)) zoom_root in
   let rows = Hashtbl.create 64 in
   let subscription = Runtime.on_sync ~watch:(Subs_state.watch_tags ["refs"])
     (function
@@ -396,7 +400,7 @@ let reference_rows ?zoom_root owner : Tree.row_setup =
               Option.iter (List.iter (fun load -> load ())) (Hashtbl.find_opt rows uuid)
           | _ -> ()) affected) in
   Signal.on_dispose owner.Lui_ui.ui_scope (fun () -> Runtime.off_sync subscription);
-  reference_row ~zoom_root rows
+  reference_row ~zoom_root:zoom_state rows
 
 let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
  Lui_elements.scoped (fun ctx ->

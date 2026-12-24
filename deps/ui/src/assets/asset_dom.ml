@@ -1004,11 +1004,14 @@ let block_view uuid (b : Model.block) : t =
     | Some "pdf" -> []
     | Some ext when not (is_image ext) -> []
     | _ ->
-        [ Ui_parts.pressable
-            ~on_press:(fun _ -> Editor_actions.enter_edit uuid 0)
-            (box ~key:("abt-" ^ uuid) ~min_height:24
-               [ text ~key:("abtt-" ^ uuid) ~value:b.Model.block_title
-                   ~style_class:"block-title-wrap" [] ]) ]
+        let title = box ~key:("abt-" ^ uuid) ~min_height:24
+            [ text ~key:("abtt-" ^ uuid) ~value:b.Model.block_title
+                ~style_class:"block-title-wrap" [] ] in
+        if S.title_too_long uuid b then
+          [ text ~font_size:"0.875rem" ~foreground:"var(--lx-warning-color)"
+              ~value:(I18n.t "block/large-block-warning") []
+          ; title ]
+        else [ Ui_parts.pressable ~on_press:(fun _ -> Editor_actions.enter_edit uuid 0) title ]
   in
   column ~key:("abw-" ^ uuid) ~style_class:"asset-block-wrap" ~grow:1.
     ([ box ~key:("abcc-" ^ uuid) ~grow:1. [ content_view uuid b ] ] @ title_row)

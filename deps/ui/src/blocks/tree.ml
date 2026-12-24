@@ -854,8 +854,7 @@ let query_owner (b : Model.block) =
   if Render.is_query_block b || Render.is_cards_block b then b.block_uuid else None
 
 let content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~editable uuid (b : Model.block) : t =
-  let oversized = b.block_display_type <> Some "code"
-                  && S.title_too_long (S.title_for uuid b.block_title) in
+  let oversized = S.title_too_long uuid b in
   let editable = editable && not oversized in
   let b = match live with
     | `Rich title -> { b with Model.block_title = title }
@@ -1052,7 +1051,8 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
               Render_inline.remember_asset b;
               Asset_dom.preview_dimensions b
             end else None in
-          let native_image = Ui_services.env_native_block_controls () && Asset_dom.is_image ext in
+          let native_image = Ui_services.env_native_block_controls () && Asset_dom.is_image ext
+                             && not (S.title_too_long uuid b) in
           Ui_components.with_props [Ui_components.Prop.position `relative] @@
           column ~key:("ae-" ^ uuid) ~grow:1.
             [ (if native_image && not editable then Asset_dom.content_view uuid b

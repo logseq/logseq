@@ -2937,7 +2937,7 @@ let on_click ev =
            must never turn it into an edit session. *)
         match S.find uuid with
         | Some block when Comments_ops.is_comments_area block
-                          || S.title_too_long (S.title_for uuid block.block_title) -> ()
+                          || S.title_too_long uuid block -> ()
         | _ -> A.enter_edit ~scope uuid caret
       in
       match closest ".block-add-button" target with

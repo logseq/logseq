@@ -1124,13 +1124,15 @@ let unsaved_title_override uuid title =
   | Some { displayed; revision = Some _; stored = None } -> displayed = title
   | _ -> false
 
-let title_too_long title =
-  let limit, _ = title_settings (Runtime.model ()) in
-  String.length title > limit && Asset_store.utf16_length title > limit
-
 let title_for uuid fallback =
   Option.fold ~none:fallback ~some:(fun value -> value.displayed)
     (Hashtbl.find_opt display_overrides uuid)
+
+let title_too_long uuid (block : Model.block) =
+  let title = title_for uuid block.block_title in
+  let limit, _ = title_settings (Runtime.model ()) in
+  block.block_display_type <> Some "code"
+  && String.length title > limit && Asset_store.utf16_length title > limit
 
 let title_signal (ctx : Lui_ui.ui_context) uuid title =
   match uuid with

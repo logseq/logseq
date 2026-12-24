@@ -2,17 +2,19 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chromium } from 'playwright';
 
 const origin = process.env.LOGSEQ_UI_TEST_URL || 'http://localhost:3001';
 
-async function openGraph(t) {
+async function openGraph(t, virtualized = false) {
+  const entry = origin + '/index.html?rtc-test=true' + (virtualized ? '&virtualized=true' : '');
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.goto(origin + '/index.html?rtc-test=true');
+  await page.goto(entry);
   const ready = () => page.waitForFunction(() =>
     window.logseq?.api && document.querySelector('.cp__graphs-selector .item')?.textContent.includes('Demo'));
   await ready();
@@ -23,7 +25,7 @@ async function openGraph(t) {
   const insert = title => api('insert_block', name, title);
   const configure = async options => {
     await api('set_current_graph_configs', options);
-    await page.goto(origin + '/index.html?rtc-test=true#/page/' + name);
+    await page.goto(entry + '#/page/' + name);
     await page.reload();
     await ready();
   };
@@ -144,7 +146,7 @@ test('Importing a folder applies the chosen rules after the preview scan', async
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'pages'));
   await writeFile(join(root, 'pages', 'Stories.md'), [
-    '- Alpha #Movie',
+    '- Alpha #Movie #Moviegoer',
     '- Beta #Other',
     '- Gamma',
     '  kind:: [[Novel]]',
@@ -179,11 +181,58 @@ test('Importing a folder applies the chosen rules after the preview scan', async
   await page.getByRole('button', { name: 'Import', exact: true }).last().click();
   await page.getByText('Import finished!', { exact: true }).waitFor();
   const [selected, other, typed, code] = await api('get_page_blocks_tree', 'Stories');
-  assert.equal(selected.title, 'Alpha');
+  assert.match(selected.title, /^Alpha\s+\[\[Moviegoer\]\]$/);
   assert.equal(selected.tags[0].title, 'Movie');
   assert.equal(other.tags?.length ?? 0, 0);
   assert.equal(typed.tags[0].title, 'Novel');
   assert.match(code.title, /`inline`/);
   assert.equal(code.children.length, 1);
   assert.equal(code.children[0].title, 'echo 42');
+});
+
+test('Image titles respect the same click limit as text', async t => {
+  const { page, api, insert } = await openGraph(t);
+  const { uuid } = await insert('Photos');
+  await page.locator('#ls-block-' + uuid + ' .block-title-wrap').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' /Upload an asset');
+  const choose = page.waitForEvent('filechooser');
+  await page.locator('.cp__commands-slash a.menu-link').first().click();
+  await (await choose).setFiles(fileURLToPath(new URL('../../../resources/img/logo.png', import.meta.url)));
+  const image = page.locator('.asset-block-wrap .block-title-wrap').first();
+  await image.waitFor();
+  await page.keyboard.press('Escape');
+  await api('set_current_graph_configs', { 'block/title-max-length': 2 });
+  const row = page.locator('.ls-block').filter({ has: page.locator('.asset-block-wrap') }).first();
+  const warning = row.getByText(/Large block/);
+  await warning.waitFor();
+  await image.click();
+  assert.equal(await row.locator('.editor-wrapper').count(), 0);
+  await api('set_current_graph_configs', { 'block/title-max-length': 4 });
+  await warning.waitFor({ state: 'detached' });
+  await image.click();
+  await row.locator('.editor-wrapper').waitFor();
+});
+
+test('Zoom references remember manual toggles after a virtual scroll', async t => {
+  const { page, api, insert, configure } = await openGraph(t, true);
+  const { uuid } = await insert('Target');
+  await api('insert_block', uuid, `Source [[${uuid}]]`, { sibling: true, before: true });
+  await api('insert_batch_block', uuid, Array.from({ length: 130 }, (_, i) => ({ content: 'Item ' + i })));
+  await configure({ 'ui/auto-expand-block-refs?': true });
+  await page.locator(`a.page-ref[data-uuid="${uuid}"]`).first().click();
+  const count = page.locator(`[data-cid="zoom-${uuid}"] .block-refs-count`).first();
+  await count.waitFor();
+  const incoming = page.getByText('Source', { exact: false }).first();
+  await incoming.waitFor();
+  await count.click();
+  await incoming.waitFor({ state: 'detached' });
+  const viewport = page.locator('#main-content-container');
+  await viewport.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await count.waitFor({ state: 'detached' });
+  await viewport.evaluate(el => { el.scrollTop = 0; });
+  await count.waitFor();
+  assert.equal(await incoming.count(), 0);
+  await count.click();
+  await incoming.waitFor();
 });
