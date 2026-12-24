@@ -858,6 +858,28 @@ let test_node_picker_ranks_multiword () =
       check_eq ("multiword rank " ^ q) expected (List.hd (result_titles rows)))
       ["blue sky", "Blue sky"; "project plan", "Project plan overview"])
 
+let test_highlight_unicode_case_expansion_offsets () =
+  let terms = [ "i"; "\u{0307}" ] in
+  check "both terms contribute to vector ranking on a single scalar"
+    (Search_index.matched_term_set (Some "\u{0130}") terms = terms);
+  let hit = "ab\u{0130}foo" in
+  let title = String.make 300 'z' ^ " " ^ hit in
+  let snippet = Search_index.ensure_highlighted_snippet None (Some title) "abi \u{0307}foo" in
+  check "window keeps both terms sharing an expanded scalar"
+    (String.ends_with ~suffix:(mk_open ^ hit ^ mk_close) (Option.get snippet));
+  let title = "\u{0130}\u{0130}x" in
+  let query = "x" in
+  let result = Search_index.ensure_highlighted_snippet None (Some title) query in
+  check_eq "unicode case expansion highlights original-coordinate match"
+    ("\u{0130}\u{0130}" ^ mk_open ^ "x" ^ mk_close)
+    (Option.value result ~default:"<nil>");
+  let overlap_result =
+    Search_index.ensure_highlighted_snippet None (Some "\u{0130}") "i \u{0307}"
+  in
+  check_eq "case expansion matches overlapping one scalar merge cleanly"
+    (mk_open ^ "\u{0130}" ^ mk_close)
+    (Option.value overlap_result ~default:"<nil>")
+
 let test_search_blocks_preserves_mixed_chinese_preview () =
   let title = "Repro · 列边界拖拽热区过窄，难以命中，光标反馈弱" in
   let conn, sdb = graph_with_blocks [ "Unicode search fixture" ] in
@@ -2799,6 +2821,7 @@ let () =
   test_node_picker_scope_and_reference ();
   test_node_picker_large_scope ();
   test_node_picker_ranks_multiword ();
+  test_highlight_unicode_case_expansion_offsets ();
   test_search_blocks_preserves_mixed_chinese_preview ();
   test_ensure_highlighted_snippet_adds_marker ();
   test_ensure_highlighted_snippet_keeps_existing ();

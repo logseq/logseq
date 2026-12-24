@@ -22,7 +22,7 @@ module U16 = struct
   let length = Array.length
   let sub_u (u : t) start len =
     let n = Array.length u in
-    let start = max 0 start in
+    let start = min n (max 0 start) in
     let len = max 0 (min len (n - start)) in
     Array.sub u start len
 
@@ -406,8 +406,49 @@ let find_non_overlap_term_match (text_lc : U16.t) (term : string)
   in
   loop 0
 
-let find_matches ?(descending = false) (text : string) (terms : string list) : term_match list =
-  let text_lc = U16.of_string (Unicode.lowercase text) in
+(* Unicode case mappings can change UTF-16 length: for example, U+0130
+   lowercases to "i" plus U+0307. Matching is performed in lowercased
+   coordinates, while snippets and highlights are sliced from the original
+   string. Build monotone boundary maps so a match overlapping part of an
+   expanded scalar covers that scalar in original coordinates. *)
+let lowercase_boundary_maps (text : string) (lower_len : int)
+    : int array * int array =
+  let original = U16.of_string text in
+  let n = Array.length original in
+  let start_map = Array.make (lower_len + 1) 0 in
+  let end_map = Array.make (lower_len + 1) 0 in
+  let rec loop original_pos lower_pos =
+    if original_pos < n then begin
+      let scalar_len =
+        if original_pos + 1 < n && original.(original_pos) >= 0xD800
+           && original.(original_pos) <= 0xDBFF
+           && original.(original_pos + 1) >= 0xDC00
+           && original.(original_pos + 1) <= 0xDFFF
+        then 2 else 1
+      in
+      let scalar = U16.sub_string original original_pos scalar_len in
+      let mapped_len =
+        Unicode.js_length (Unicode.lowercase scalar)
+      in
+      for k = 0 to mapped_len do
+        let lp = lower_pos + k in
+        if lp <= lower_len then begin
+          start_map.(lp) <-
+            (if k = mapped_len then original_pos + scalar_len
+             else original_pos);
+          end_map.(lp) <-
+            (if k = 0 then original_pos else original_pos + scalar_len)
+        end
+      done;
+      loop (original_pos + scalar_len) (lower_pos + mapped_len)
+    end
+    else if lower_pos <> lower_len then
+      invalid_arg "Inconsistent UTF-16 length after lowercasing"
+  in
+  loop 0 0;
+  start_map, end_map
+
+let select_matches text_lc terms =
   let with_order = List.mapi (fun i t -> (i, t)) terms in
   let sorted =
     List.stable_sort
@@ -416,18 +457,40 @@ let find_matches ?(descending = false) (text : string) (terms : string list) : t
         if l1 <> l2 then compare l2 l1 else compare i1 i2)
       with_order
   in
-  let selected =
-    List.fold_left
-      (fun sel (_, term) ->
-         match find_non_overlap_term_match text_lc term
-                 (U16.of_string (Unicode.lowercase term)) sel with
-         | Some m -> m :: sel
-         | None -> sel)
-      [] sorted
+  List.fold_left
+    (fun sel (_, term) ->
+       match find_non_overlap_term_match text_lc term
+               (U16.of_string (Unicode.lowercase term)) sel with
+       | Some m -> m :: sel
+       | None -> sel)
+    [] sorted
+
+let find_matches text terms =
+  let text_lc = U16.of_string (Unicode.lowercase text) in
+  let matches =
+    select_matches text_lc terms
+    |> List.stable_sort (fun a b -> compare a.idx b.idx)
   in
-  List.stable_sort
-    (fun a b -> if descending then compare b.idx a.idx else compare a.idx b.idx)
-    selected
+  if matches = [] || Unicode.js_length text = Array.length text_lc then matches
+  else
+    let start_map, end_map = lowercase_boundary_maps text (Array.length text_lc) in
+    List.map
+      (fun m ->
+        let idx = start_map.(m.idx) and mend = end_map.(m.mend) in
+        { m with idx; len = mend - idx; mend })
+      matches
+
+(* Only the final splices share a range. Window selection and scoring need
+   every term, even when two lowercase hits cover one original scalar. *)
+let highlight_ranges matches =
+  List.fold_left
+    (fun ranges m ->
+      match ranges with
+      | prev :: rest when overlap_match prev m ->
+          let mend = max prev.mend m.mend in
+          { prev with mend; len = mend - prev.idx } :: rest
+      | _ -> m :: ranges)
+    [] matches
 
 let find_break_before (s : U16.t) (start : int) (e : int) : int option =
   let rec loop i =
@@ -455,7 +518,7 @@ let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : s
   (* find-matches must see the clipped *string*: cljs clips the string
      then indexes it, so work on the clipped text's own unit array. *)
   let clipped_s = U16.to_string clipped in
-  let matches = find_matches ~descending:true clipped_s terms in
+  let matches = find_matches clipped_s terms |> highlight_ranges in
   List.fold_left
     (fun (acc : string) (m : term_match) ->
        let acc_u = U16.of_string acc in
@@ -1263,7 +1326,8 @@ let reciprocal_rank_fusion ?(weights = []) (result_lists : result list list) : r
 let matched_term_set (text : string option) (terms : string list) : string list =
   match text with
   | Some t when not (is_blank t) ->
-      List.map (fun m -> Unicode.lowercase m.term) (find_matches t terms)
+      select_matches (U16.of_string (Unicode.lowercase t)) terms
+      |> List.map (fun m -> Unicode.lowercase m.term)
       |> List.sort_uniq compare
   | _ -> []
 
