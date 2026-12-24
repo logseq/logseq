@@ -1674,8 +1674,12 @@ let handle_contextmenu st (ev : Ui_services.ev) =
               S.open_cm_link st ~scope ~ax ~atop ~abot ~block_id ~target
           | None -> ())
       | None ->
-      if el.Ui_services.closest ".ls-page-title-context" <> None then (
-        let title = Option.get (el.Ui_services.closest ".ls-page-title-context") in
+      (* Page and journal headers contain property outlines. Their bullets
+         belong to the value block, even inside the page title wrapper. *)
+      let block_target = el.Ui_services.closest
+          ".bullet-container[data-blockid], .ls-block[data-originalblockid]" in
+      match block_target, el.Ui_services.closest ".ls-page-title-context" with
+      | None, Some title -> (
         let uuid = title.Ui_services.attr "data-page-uuid" in
         let model = Runtime.model () in
         match List.find_opt (fun (page : Model.page) -> page.page_uuid = uuid)
@@ -1690,16 +1694,7 @@ let handle_contextmenu st (ev : Ui_services.ev) =
               (Some (ax, atop, abot, false, page.page_uuid)));
             Runtime.flush ()
         | None -> ())
-      else
-      (* cljs app-context-menu-observer: the block menu only opens from
-         .bullet-container[data-blockid] (or a :block/link row's
-         .ls-block[data-originalblockid]); right-click on block text is left to
-         the native menu unless it lands inside an existing selection *)
-      match
-        el.Ui_services.closest
-          ".bullet-container[data-blockid], .ls-block[data-originalblockid]"
-      with
-      | Some blk -> (
+      | Some blk, _ -> (
           let id =
             match blk.Ui_services.attr "data-originalblockid" with
             | Some oid -> Some oid
@@ -1727,7 +1722,7 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                 ~occurrence_id:(macro_occurrence ()) ~occurrence_type:(macro_occurrence_type ())
                 ~multi:(List.length (selected ()) >= 2)
           | None -> ())
-      | None -> (
+      | None, None -> (
           (* Right-click inside a block selection shows the selection menu.
              A single selected block gets its own block menu. *)
           match el.Ui_services.closest ".ls-block[data-blockid]" with

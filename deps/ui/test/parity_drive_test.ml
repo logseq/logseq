@@ -1520,6 +1520,16 @@ let test_cm_scope st =
       check "Completing a context-menu action releases its block selection"
         (E.String_set.is_empty (E.selected ()) && (E.read ()).anchor = None
          && not (E.read ()).action_bar);
+      let nested = Option.get ev.Ui_services.target in
+      let property_hit = { nested with closest = (function
+        | ".ls-page-title-context" -> Some row
+        | selector -> nested.closest selector) } in
+      Popups_view.handle_contextmenu st {ev with target=Some property_hit};
+      check "A property bullet inside a page header targets its value block"
+        (match (P.get st).P.cm with
+         | Some cm -> cm.block_id = uuid && cm.scope = scope
+         | None -> false);
+      P.close_cm st;
       A.select_single_in ~scope uuid;
       P.close_cm st;
       check "Closing an absent context menu preserves unrelated block selection"
