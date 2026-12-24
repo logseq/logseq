@@ -17,7 +17,7 @@ val threading_elbow :
 val can_preview_journal : P.row -> bool
 val journal_preview :
   library:bool -> Outliner_projection.row -> float -> Lui_elements.t
-val reference_rows : Lui_ui.ui_context -> Tree.row_setup
+val reference_rows : ?zoom_root:string -> Lui_ui.ui_context -> Tree.row_setup
 val block_row :
   setup:Tree.row_setup ->
   state:Outline_viewport_state.t ->

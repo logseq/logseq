@@ -2705,10 +2705,18 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
                    | Some (Ref_label_rich content) -> [content]
                    | None when is_page -> [ text ~value:title [] ]
                    | None ->
-                       [ row ~display:`contents
-                           (if is_math then [ katex_el ~block:false ~display:false (first_line title) ]
+                       let content value =
+                         row ~display:`contents
+                           (if is_math then [ katex_el ~block:false ~display:false value ]
                             else inline_content ~in_label:true ~refs:child_refs ~self:uuid ~table
-                              ~query_function:None (first_line title)) ]))
+                              ~query_function:None value) in
+                       if not (String.contains title '\n') then [content title]
+                       else
+                         let full model =
+                           Wire.get model.Model.graph_config "ui/show-full-blocks?" = Some (Wire.Bool true) in
+                         [ reactive ~equal:(fun a b -> full a = full b)
+                             (fun model -> content (if full model then title else first_line title))
+                             model_source ]))
         in
         let left, right = reference_brackets context ~table in
         let children =

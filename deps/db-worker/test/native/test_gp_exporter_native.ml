@@ -5399,6 +5399,14 @@ let test_import_normalizes_existing_random_journal_uuid_and_text_refs () =
      | Some p -> Some p.id
      | None -> None) ""
 
+let test_selective_inline_tags () =
+  Alcotest.(check string) "only complete tags are removed"
+    "中😀 #artist #art/work #艺术家 #art-2 , ."
+    (Gp.content_without_tags_ignore_case
+       "中😀 #artist #art/work #艺术家 #art-2 #ART, #[[art]]." [ "art"; "艺术" ]);
+  Alcotest.(check string) "page references preserve longer selected tags"
+    "[[page]] #artist" (Db_content.replace_inline_tag "#art #artist" "art" "[[page]]")
+
 let test_export_files_with_tag_classes_option () =
   let file_graph_dir =
     Filename.concat (test_resources_dir ()) "exporter-test-graph"
@@ -6396,6 +6404,7 @@ let cases : unit Alcotest.test_case list =
       test_imported_block_properties_export_in_deterministic_order;
     tc "import-normalizes-existing-random-journal-uuid-and-text-refs"
       test_import_normalizes_existing_random_journal_uuid_and_text_refs;
+    tc "selective-inline-tags" test_selective_inline_tags;
     tc "export-files-with-tag-classes-option"
       test_export_files_with_tag_classes_option;
     tc "export-files-with-property-classes-option"

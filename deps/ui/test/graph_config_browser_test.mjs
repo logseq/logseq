@@ -1,0 +1,238 @@
+// Run with node --test against a freshly built app served by scripts/serve-static.mjs.
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { chromium } from 'playwright';
+
+const origin = process.env.LOGSEQ_UI_TEST_URL || 'http://localhost:3001';
+
+async function openGraph(t, virtualized = false) {
+  const entry = origin + '/index.html?rtc-test=true' + (virtualized ? '&virtualized=true' : '');
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(entry);
+  const ready = () => page.waitForFunction(() =>
+    window.logseq?.api && document.querySelector('.cp__graphs-selector .item')?.textContent.includes('Demo'));
+  await ready();
+  const api = (key, ...args) => page.evaluate(([key, ...args]) => window.logseq.api[key](...args), [key, ...args]);
+  const name = 'ConfigCheck';
+  await api('create_page', name, {}, { redirect: true, createFirstBlock: false });
+  await page.waitForSelector('.ls-page-title');
+  const insert = title => api('insert_block', name, title);
+  const configure = async options => {
+    await api('set_current_graph_configs', options);
+    await page.goto(entry + '#/page/' + name);
+    await page.reload();
+    await ready();
+  };
+  return { page, api, insert, configure };
+}
+
+test('Only the zoomed block opens incoming references automatically', async t => {
+  const { page, insert, configure } = await openGraph(t);
+  const { uuid } = await insert('Target');
+  await insert(`Source [[${uuid}]]`);
+  const target = page.locator(`.ls-block[data-blockid="${uuid}"]`).first();
+  const counter = target.locator('.block-refs-count');
+  const incoming = target.getByText('Source', { exact: false });
+  for (const enabled of [true, false]) {
+    await configure({ 'ui/auto-expand-block-refs?': enabled });
+    await counter.waitFor();
+    assert.equal(await incoming.count(), 0);
+    await page.locator(`a.page-ref[data-uuid="${uuid}"]`).first().click();
+    await page.locator(`[data-cid="zoom-${uuid}"] .block-refs-count`).waitFor();
+    if (enabled) {
+      await incoming.first().waitFor({ timeout: 3000 });
+      await counter.click();
+    }
+    assert.equal(await incoming.count(), 0);
+    await counter.click();
+    await incoming.first().waitFor();
+    assert.equal(await page.getByText('Linked references', { exact: true }).count(), 1);
+  }
+});
+
+test('Full references and title folding affect different occurrences of a multiline block', async t => {
+  const { page, api, insert, configure } = await openGraph(t);
+  const { uuid } = await insert('Heading\nBody line');
+  await insert(`See [[${uuid}]]`);
+  const reference = page.locator(`a.page-ref[data-uuid="${uuid}"]`);
+  const row = page.locator('#ls-block-' + uuid);
+  await configure({ 'ui/show-full-blocks?': false, 'outliner/block-title-collapse-enabled?': false });
+  assert.equal(await reference.innerText(), 'Heading');
+  assert.equal(await row.getAttribute('data-haschild'), 'false');
+  await api('set_current_graph_configs', { 'ui/show-full-blocks?': true });
+  await reference.getByText(/Body line/).first().waitFor();
+  assert.match(await reference.innerText(), /Heading\s+Body line/);
+  assert.equal(await row.getAttribute('data-haschild'), 'false');
+  await api('set_current_graph_configs', { 'outliner/block-title-collapse-enabled?': true });
+  await row.locator('.rotating-arrow').waitFor({ state: 'attached' });
+  await row.hover();
+  await row.locator('.block-control').click();
+  await row.getByText('Heading', { exact: true }).waitFor();
+  assert.match(await reference.innerText(), /Body line/);
+  await row.locator('.block-control').click();
+  await row.getByText(/Body line/).first().waitFor();
+});
+
+test('The editable title length counts UTF-16 units and preserves the full text', async t => {
+  const { page, api, insert, configure } = await openGraph(t);
+  const limit = await insert('中😀');
+  const large = await insert('中😀x');
+  await configure({ 'block/title-max-length': 3 });
+  const row = page.locator('#ls-block-' + large.uuid);
+  assert.match(await row.innerText(), /Large block/);
+  await row.locator('.block-title-wrap').click();
+  assert.equal(await row.locator('.editor-wrapper').count(), 0);
+  assert.equal(await row.locator('.block-title-wrap').innerText(), '中😀x');
+  const editable = page.locator('#ls-block-' + limit.uuid);
+  assert.doesNotMatch(await editable.innerText(), /Large block/);
+  await editable.locator('.block-title-wrap').click();
+  await editable.locator('.editor-wrapper').waitFor();
+  await page.keyboard.press('Escape');
+  await api('set_current_graph_configs', { 'block/title-max-length': 4 });
+  await row.getByText(/Large block/).waitFor({ state: 'detached' });
+});
+
+test('Slash command descriptions can be hidden without removing commands', async t => {
+  const { page, insert, configure } = await openGraph(t);
+  const { uuid } = await insert('Edit');
+  for (const show of [true, false]) {
+    await configure({ 'ui/show-command-doc?': show });
+    await page.locator('#ls-block-' + uuid + ' .block-title-wrap').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' /');
+    const menu = page.locator('.cp__commands-slash');
+    await menu.locator('a.menu-link').first().waitFor();
+    assert.equal((await menu.locator('a.menu-link[title]:not([title=""])').count()) > 0, show);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+  }
+});
+
+test('Hide empty properties keeps populated class properties', async t => {
+  const { page, api, insert, configure } = await openGraph(t);
+  const { uuid } = await insert('Book');
+  await api('create_tag', 'Books', { tagProperties: [{ name: 'Publisher' }, { name: 'Writer' }] });
+  await api('add_block_tag', uuid, 'Books');
+  await api('upsert_block_property', uuid, 'Writer', 'Ada');
+  const row = page.locator('#ls-block-' + uuid);
+  await configure({ 'ui/hide-empty-properties?': false });
+  const empty = row.getByText('Publisher', { exact: true }).first();
+  await empty.waitFor();
+  await api('set_current_graph_configs', { 'ui/hide-empty-properties?': true });
+  await empty.waitFor({ state: 'detached' });
+  await row.getByText('Ada', { exact: true }).first().waitFor();
+  await page.reload();
+  await row.getByText('Ada', { exact: true }).first().waitFor();
+  assert.equal(await empty.count(), 0);
+  await page.keyboard.press('p');
+  await page.keyboard.press('a');
+  await empty.waitFor();
+  await page.keyboard.press('p');
+  await page.keyboard.press('a');
+  await empty.waitFor({ state: 'detached' });
+  await api('set_current_graph_configs', { 'ui/hide-empty-properties?': false });
+  await empty.waitFor();
+});
+
+test('Importing a folder applies the chosen rules after the preview scan', async t => {
+  const { page, api } = await openGraph(t);
+  const root = await mkdtemp(join(tmpdir(), 'import-rules-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'pages'));
+  await writeFile(join(root, 'pages', 'Stories.md'), [
+    '- Alpha #Movie #Moviegoer',
+    '- Beta #Other',
+    '- Gamma',
+    '  kind:: [[Novel]]',
+    '- Before `inline`',
+    '  ```bash',
+    '  echo 42',
+    '  ```',
+    '  After',
+  ].join('\n'));
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Import', exact: true }).click();
+  const chooseFolder = async () => {
+    const chooser = page.waitForEvent('filechooser');
+    await page.locator('#import-file-graph').click();
+    await (await chooser).setFiles(root);
+    await page.getByText('Import preview', { exact: true }).waitFor();
+  };
+  await chooseFolder();
+  const tags = page.getByPlaceholder('tag 1, tag 2');
+  await tags.fill('Other');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await tags.waitFor({ state: 'detached' });
+  await chooseFolder();
+  assert.equal(await tags.inputValue(), '');
+  const all = page.getByText('Import all tags', { exact: true });
+  await all.click();
+  assert.equal(await tags.isDisabled(), true);
+  await all.click();
+  await tags.fill(' movie, Movie ');
+  await page.getByPlaceholder('e.g. type').fill('kind');
+  await page.getByText('Extract fenced code from text as child blocks', { exact: true }).click();
+  await page.getByRole('button', { name: 'Import', exact: true }).last().click();
+  await page.getByText('Import finished!', { exact: true }).waitFor();
+  const [selected, other, typed, code] = await api('get_page_blocks_tree', 'Stories');
+  assert.match(selected.title, /^Alpha\s+\[\[Moviegoer\]\]$/);
+  assert.equal(selected.tags[0].title, 'Movie');
+  assert.equal(other.tags?.length ?? 0, 0);
+  assert.equal(typed.tags[0].title, 'Novel');
+  assert.match(code.title, /`inline`/);
+  assert.equal(code.children.length, 1);
+  assert.equal(code.children[0].title, 'echo 42');
+});
+
+test('Image titles respect the same click limit as text', async t => {
+  const { page, api, insert } = await openGraph(t);
+  const { uuid } = await insert('Photos');
+  await page.locator('#ls-block-' + uuid + ' .block-title-wrap').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' /Upload an asset');
+  const choose = page.waitForEvent('filechooser');
+  await page.locator('.cp__commands-slash a.menu-link').first().click();
+  await (await choose).setFiles(fileURLToPath(new URL('../../../resources/img/logo.png', import.meta.url)));
+  const image = page.locator('.asset-block-wrap .block-title-wrap').first();
+  await image.waitFor();
+  await page.keyboard.press('Escape');
+  await api('set_current_graph_configs', { 'block/title-max-length': 2 });
+  const row = page.locator('.ls-block').filter({ has: page.locator('.asset-block-wrap') }).first();
+  const warning = row.getByText(/Large block/);
+  await warning.waitFor();
+  await image.click();
+  assert.equal(await row.locator('.editor-wrapper').count(), 0);
+  await api('set_current_graph_configs', { 'block/title-max-length': 4 });
+  await warning.waitFor({ state: 'detached' });
+  await image.click();
+  await row.locator('.editor-wrapper').waitFor();
+});
+
+test('Zoom references remember manual toggles after a virtual scroll', async t => {
+  const { page, api, insert, configure } = await openGraph(t, true);
+  const { uuid } = await insert('Target');
+  await api('insert_block', uuid, `Source [[${uuid}]]`, { sibling: true, before: true });
+  await api('insert_batch_block', uuid, Array.from({ length: 130 }, (_, i) => ({ content: 'Item ' + i })));
+  await configure({ 'ui/auto-expand-block-refs?': true });
+  await page.locator(`a.page-ref[data-uuid="${uuid}"]`).first().click();
+  const count = page.locator(`[data-cid="zoom-${uuid}"] .block-refs-count`).first();
+  await count.waitFor();
+  const incoming = page.getByText('Source', { exact: false }).first();
+  await incoming.waitFor();
+  await count.click();
+  await incoming.waitFor({ state: 'detached' });
+  const viewport = page.locator('#main-content-container');
+  await viewport.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await count.waitFor({ state: 'detached' });
+  await viewport.evaluate(el => { el.scrollTop = 0; });
+  await count.waitFor();
+  assert.equal(await incoming.count(), 0);
+  await count.click();
+  await incoming.waitFor();
+});

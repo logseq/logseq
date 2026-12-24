@@ -326,6 +326,12 @@ let text_value_blocks value =
 let invoke name args =
   Runtime.invoke ("thread-api/" ^ name) args
 
+let hide_empty_properties (model : Model.t) =
+  W.get model.graph_config "ui/hide-empty-properties?" = Some (W.Bool true)
+
+let hide_empty_option () =
+  W.Keyword "state-hide-empty-properties?", W.Bool (hide_empty_properties (Runtime.model ()))
+
 (* opts map for get-display-properties. *)
 let display_opts ~page_title ~tag_dialog ~sidebar =
   W.Map
@@ -334,7 +340,7 @@ let display_opts ~page_title ~tag_dialog ~sidebar =
     ; (W.Keyword "sidebar-properties?", W.Bool sidebar)
     ; (W.Keyword "tag-dialog?", W.Bool tag_dialog)
     ; (W.Keyword "publishing?", W.Bool (Ui_services.env_publishing ()))
-    ; (W.Keyword "state-hide-empty-properties?", W.Bool false)
+    ; hide_empty_option ()
     ]
 
 let display_props ?(page_title = false) ?(tag_dialog = false)
@@ -584,6 +590,7 @@ let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t 
   | [] -> Js.Promise.resolve []
   | _ ->
       let include_task_history = show_task_history () in
+      let hide_empty = hide_empty_option () in
       (try
          (let* w =
             invoke "get-block-property-areas"
@@ -597,6 +604,7 @@ let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t 
                            , W.Map
                                [ ( W.Keyword "show-empty-and-hidden-properties?"
                                  , W.Bool (show_hidden_for u) )
+                               ; hide_empty
                                ; ( W.Keyword "include-task-spent-time?"
                                  , W.Bool include_task_history ) ]
                            ) ])

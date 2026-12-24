@@ -466,6 +466,22 @@ let title_ref_to_id_ref ?(replace_tag = true) (title : string) (refs : value lis
     title
     refs'
 
+(* Selected and unselected tags are rewritten separately. A shorter tag
+   must never consume the beginning of a longer one in either pass. *)
+let replace_inline_tag content name replacement =
+  let bracketed = "#" ^ page_ref name in
+  let plain = "#" ^ name in
+  let pattern = Common_util.escape_regex_chars bracketed ^ "|"
+                ^ Common_util.escape_regex_chars plain in
+  Regexp.replace_all (Regexp.compile ~caseless:true pattern)
+    ~f:(fun ~match_ ~groups:_ ~offset ~input ->
+      let stop = offset + String.length match_ in
+      if String.starts_with ~prefix:"#[[" match_ || tag_ends_at input stop
+         || (input.[stop] = '.' && tag_ends_at input (stop + 1))
+      then replacement
+      else match_)
+    content
+
 (* db-content/replace-tags-with-id-refs *)
 let replace_tags_with_id_refs (content : string) (tags : (attr * value) list list)
     : string =
@@ -474,9 +490,7 @@ let replace_tags_with_id_refs (content : string) (tags : (attr * value) list lis
        (fun content tag ->
          match ref_map_uuid tag, ref_map_string tag "block/title" with
          | Some u, Some t ->
-             let id_ref = page_ref u in
-             Common_util.replace_ignore_case content ("#" ^ page_ref t) id_ref
-             |> fun c -> Common_util.replace_ignore_case c ("#" ^ t) id_ref
+             replace_inline_tag content t (page_ref u)
          | _ -> content)
        content
        (sort_ref_maps tags))
