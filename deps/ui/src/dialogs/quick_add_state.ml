@@ -50,8 +50,9 @@ let drafts blocks =
   | None -> blocks
   | Some user ->
       List.filter (fun (block : Model.block) ->
-        Option.bind block.block_created_by (fun author -> author.Model.author_uuid)
-        = Some user) blocks
+        match block.block_created_by with
+        | None -> true
+        | Some author -> author.Model.author_uuid = Some user) blocks
 
 (* A later transaction can finish fetching before an earlier one. Only the
    newest request for the still-mounted draft may publish its snapshot. *)
