@@ -135,6 +135,7 @@ let clear_missing_asset_upload_files repo =
 type upload_retry =
   { failures : int
   ; last_failure : Time.monotonic_ms
+  ; credential : string option
   }
 
 (* repo, graph, asset UUID, asset type and checksum identify one payload
@@ -162,6 +163,9 @@ let upload_retry_key repo graph_id asset_uuid asset_type checksum : upload_retry
 
 let upload_retry_remaining_unlocked key now =
   match Hashtbl.find_opt upload_retries key with
+  | Some state when state.credential <> Sync_util.auth_token () ->
+      Hashtbl.remove upload_retries key;
+      None
   | Some state ->
       let elapsed = Time.diff_monotonic_ms state.last_failure now in
       let remaining = upload_retry_delay state.failures -. elapsed in
@@ -217,7 +221,9 @@ let note_upload_failure key =
         | None -> 1
       in
       Hashtbl.replace upload_retries key
-        { failures; last_failure = Time.monotonic_now () })
+        { failures
+        ; last_failure = Time.monotonic_now ()
+        ; credential = Sync_util.auth_token () })
 
 let clear_upload_retries_for_asset repo asset_uuid =
   Sync_state.with_graph_access (fun () ->
