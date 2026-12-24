@@ -606,9 +606,10 @@ let title_cell inst ~row_uuid ~blk (c : V.column) : t =
 let visible_multi_values (c : V.column) xs =
   List.filter
     (fun x ->
-      Wr.prop_text x <> ""
-      && (c.V.c_id <> "block/tags"
-          || Wr.ident_of_value x <> Some "logseq.class/Page"))
+      if c.V.c_id = "block/tags" then
+        Option.exists ((<>) "") (Wr.ref_title x)
+        && Wr.ident_of_value x <> Some "logseq.class/Page"
+      else Wr.prop_text x <> "")
     xs
 
 let prop_cell ~blk (c : V.column) : t =

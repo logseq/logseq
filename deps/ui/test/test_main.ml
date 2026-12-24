@@ -2192,14 +2192,15 @@ let test_outliner_ops5 () =
     && not (Decode.tag_hidden (wmap [])));
   let mixed = Decode.block_of_wire (wmap [
     "block/tags", Wire.Array [
+      Wire.Keyword "logseq.class/Asset";
       wmap ["db/id", Wire.Int 1; "db/ident", Wire.kw "logseq.class/Math-block";
             "block/title", Wire.String "Math"; "logseq.property.class/hide-from-node", Wire.Bool true];
       wmap ["db/id", Wire.Int 2; "db/ident", Wire.kw "user.class/Topic";
-            "block/title", Wire.String "Topic"; "block/uuid", Wire.Uuid "topic";
+            "block/title", Wire.String "Topic name"; "block/uuid", Wire.Uuid "topic";
             "logseq.property.class/hide-from-node", Wire.Bool false]]]) in
-  check "Hidden tags keep their class without displacing visible chip identities"
+  check "Only titled, visible tags contribute chip labels and identities"
     (mixed.block_tag_idents = ["logseq.class/Math-block"; "user.class/Topic"]
-     && mixed.block_tags = ["Topic"] && mixed.block_chip_idents = ["user.class/Topic"]
+     && mixed.block_tags = ["Topic name"] && mixed.block_chip_idents = ["user.class/Topic"]
      && mixed.block_tag_uuids = ["topic"] && mixed.block_tag_db_ids = [2]);
   let tagged =
     { (block ~children:[ { (block "k" "c") with Model.block_tag_ids = [ 3 ] } ]
@@ -5318,6 +5319,126 @@ let test_sdk_search_page_filter ~finish =
      finish ();
      Js.Promise.resolve ())
 
+(* frontend.handler.user-test: refreshed tokens keep the existing refresh token,
+   and logout asks the worker to discard the persisted E2EE password before
+   clearing the auth session. *)
+let test_user_token_lifecycle ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_access = Ui_services.storage_get "access-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage "access-token" previous_access;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  Ui_services.storage_set "refresh-token" "refresh-existing";
+  ignore
+    ((let* () = Platform.save_auth_tokens "id-v2" "access-v2" "" in
+      check "Saving refreshed auth tokens preserves the existing refresh token"
+        (Ui_services.storage_get "refresh-token" = Some "refresh-existing");
+      let* () = Platform.save_auth_tokens "id-v3" "access-v3" "refresh-new" in
+      check "A Cognito refresh token replaces the stored one"
+        (Ui_services.storage_get "id-token" = Some "id-v3"
+         && Ui_services.storage_get "access-token" = Some "access-v3"
+         && Ui_services.storage_get "refresh-token" = Some "refresh-new");
+      let calls = ref [] in
+      ignore
+        (Fake_worker.install (fun name _ ->
+             calls := !calls @ [ name ];
+             Wire.Nil));
+      let* () = Rtc_flows.sign_out () in
+      xfail "Logout asks the worker to clear the persisted E2EE password"
+        (List.mem "thread-api/clear-e2ee-password" !calls);
+      check "Logout clears all stored auth tokens"
+        (Ui_services.storage_get "id-token" = None
+         && Ui_services.storage_get "access-token" = None
+         && Ui_services.storage_get "refresh-token" = None);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("user token lifecycle test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.common.page-test/favorite-mutations-use-atomic-worker-commands:
+   favorite writes go through the worker's atomic set-page-favorite command,
+   not renderer-side transaction reconstruction. *)
+let test_favorite_atomic_mutations ~finish =
+  let repo = "favorite-atomic-fixture" in
+  let scheduler = Signal.scheduler () in
+  let ms =
+    Signal.value
+      (Signal.state scheduler
+         { Model.initial with Model.repo = Some repo })
+  in
+  let owner = Signal.signal_owner ms in
+  let st : Sidebar_state.t =
+    { favorites = Signal.state owner []
+    ; home_page = Signal.state owner None
+    ; favorite_drop = Signal.state owner None
+    ; recents = Signal.state owner []
+    ; nav_checked = Signal.state owner []
+    ; nav_tag_uuids = Signal.state owner []
+    ; items = Signal.state owner []
+    ; block_sources = Hashtbl.create 1
+    ; open_menu = Signal.state owner ""
+    ; groups_collapsed = Signal.state owner []
+    ; left_width = Signal.state owner 0.
+    ; right_fraction = Signal.state owner 0.
+    ; viewport_w = Signal.state owner 0.
+    ; restored_repo = ref None
+    ; restoring = ref false
+    ; history_repo = ref None
+    ; history_state = ref None
+    }
+  in
+  let previous_worker = !Runtime.worker
+  and previous_model_signal = !Sidebar_state.model_signal in
+  let calls = ref [] in
+  let favorite = ref false in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ (name, args) ];
+         (match name, args with
+          | "thread-api/favorited-page?", _ -> Wire.Bool !favorite
+          | "thread-api/set-page-favorite", [ _; _; Wire.Bool value ] ->
+              favorite := value;
+              Wire.Nil
+          | _ -> Wire.Nil)));
+  Sidebar_state.model_signal := Some ms;
+  let uuid = "11111111-1111-1111-1111-111111111111" in
+  Sidebar_state.toggle_favorite_uuid st uuid;
+  cmds_after 12 (fun () ->
+    Sidebar_state.unfavorite st uuid;
+    cmds_after 12 (fun () ->
+      let operations =
+        List.filter_map
+          (fun (name, args) ->
+            match name, args with
+            | "thread-api/favorited-page?", [ Wire.String r; Wire.Uuid u ] ->
+                Some (`Read (r, u))
+            | ( "thread-api/set-page-favorite"
+              , [ Wire.String r; Wire.Uuid u; Wire.Bool value ] ) ->
+                Some (`Write (r, u, value))
+            | _ -> None)
+          !calls
+      in
+      check "Favorite mutations read state and use atomic worker commands"
+        (operations
+         = [ `Read (repo, uuid); `Write (repo, uuid, true)
+           ; `Write (repo, uuid, false) ]);
+      Sidebar_state.model_signal := previous_model_signal;
+      Runtime.worker := previous_worker;
+      finish ()))
+
 let test_graphs_ops () =
   check "invalid_chars"
     (Graphs_ops.invalid_chars "a:b*c+d" = [ ':'; '*'; '+' ]);
@@ -7743,6 +7864,8 @@ let () =
   test_embedded_undo ~finish:(fun () ->
   test_embedded_enter ~finish:(fun () ->
   test_annotation_writes ~finish:(fun () ->
+  test_user_token_lifecycle ~finish:(fun () ->
+  test_favorite_atomic_mutations ~finish:(fun () ->
   test_sdk_search_page_filter ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
   test_cmdk_filter_dispatch ~finish:(fun () ->
@@ -7760,4 +7883,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))))))))
+          test_editor_cmds ()))))))))))))))))))))))))

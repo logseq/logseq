@@ -191,7 +191,18 @@ let export_client_ops_db_binary args =
         match Sync_state.client_ops_conn_opt repo with
         | Some db ->
             let f = Sqlite.filename db in
-            if Sqlite.pooled_runtime () then f else Filename.basename f
+            if Sqlite.pooled_runtime () || Filename.is_relative f then f
+            else begin
+              let prefix =
+                if String.length dir > 0 && dir.[String.length dir - 1] = '/'
+                then dir
+                else dir ^ "/"
+              in
+              let prefix_len = String.length prefix in
+              if String.length f > prefix_len && String.sub f 0 prefix_len = prefix
+              then String.sub f prefix_len (String.length f - prefix_len)
+              else ""
+            end
         | None -> ""
       in
       let candidates =
