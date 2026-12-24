@@ -472,11 +472,16 @@ and connect repo (client : Sync_state.client) (url : string)
           end)
 
 let stop_current () =
-  match !Sync_state.db_sync_client with
-  | Some client ->
-      Sync_state.db_sync_client := None;
-      stop_client client
-  | None -> ()
+  let client =
+    Sync_state.with_graph_access (fun () ->
+        match !Sync_state.db_sync_client with
+        | Some client ->
+            Sync_state.db_sync_client := None;
+            Sync_assets.stop_download_retries client.repo;
+            Some client
+        | None -> None)
+  in
+  Option.iter stop_client client
 
 let stop_for_repo repo =
   (match !start_inflight_target with
