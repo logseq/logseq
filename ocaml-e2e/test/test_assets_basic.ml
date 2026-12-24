@@ -365,6 +365,22 @@ let () =
       Pw.click_l (Playwright.locator_first (Util.get_by_text env "Delete image" true))
     in
     let* () = E2e_assert.have_count env img_q 0 in
+    let* (asset_file_exists_before_graph_delete : bool) =
+      Pw.eval_js_arg env
+        {|async key => {
+          const sep = key.indexOf('|');
+          const graph = key.slice(0, sep);
+          const uuid = key.slice(sep + 1);
+          try {
+            const stat = await pfs.stat('/' + graph + '/assets/' + uuid + '.png');
+            return stat.type === 'file';
+          } catch (_) {
+            return false;
+          }
+        }|}
+        (graph_name ^ "|" ^ asset_uuid)
+    in
+    Fest.equal asset_file_exists_before_graph_delete true Fest.expect;
     let* () = Graph.remove_local_graph env graph_name in
     let card =
       Pw.q env (Printf.sprintf "div[data-testid='logseq_db_%s']" graph_name)
