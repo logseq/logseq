@@ -4079,6 +4079,37 @@ let test_number_list_shortcut (h : host) =
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
+(* frontend.handler.editor-test keyup-handler-converts-backticks-to-code-block:
+   typing a complete backtick fence opens a code block rather than leaving
+   literal fence characters in the outliner row. *)
+let test_backtick_fence_conversion (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"" ~caret:0 ~base:"";
+  for _ = 1 to 3 do
+    Editor_keys.apply_input "b1" (EI.Insert "`")
+  done;
+  let* () = settle h 40 in
+  let converts_to_code =
+    List.exists
+      (function
+        | W.Array
+            [ W.Keyword "set-block-property"
+            ; W.Array
+                [ W.Uuid "b1"
+                ; W.Keyword "logseq.property.node/display-type"
+                ; W.Keyword "code" ] ] -> true
+        | _ -> false)
+      !ops
+  in
+  (* Expected failure while LUI only offers code conversion through the
+     slash command and never recognizes the typed fence on input. *)
+  xfail "typing a backtick fence converts the block to code" converts_to_code;
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_code_conversion_focus (h : host) =
   let previous_focus = !S.code_focus in
   let mounted = ref false and focused = ref [] in
@@ -5932,6 +5963,24 @@ let test_asset_insert_placement (h : host) =
   check "Slash upload captures the editing middle block, not its following sibling"
     (upload.A.upload_target = "asset-target");
   let* () = run None true false false in
+  (* master editor-async db-based asset saves preserve the active editor by
+     serializing its dirty text before inserting the asset. *)
+  reset_editor ();
+  stage_page h [ block "asset-target" "Before" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"asset-target" ~buffer:"Draft" ~caret:5 ~base:"Before";
+  let upload = Option.get (A.capture_asset_upload ()) in
+  let* () = A.commit_uploaded_assets upload [asset] in
+  check "Asset insertion saves dirty editor text before inserting"
+    (op_names () = [ "save-block"; "insert-blocks" ]);
+  (match !ops with
+   | W.Array [ W.Keyword "save-block"; W.Array (saved :: _) ]
+     :: W.Array [ W.Keyword "insert-blocks"; W.Array [ _; W.Uuid "asset-target"; W.Map insert_opts ] ]
+        :: _ ->
+       check "Asset insertion saves the active target and inserts as its sibling"
+         (Wire.map_get_string saved "block/title" = Some "Draft"
+          && W.get (W.Map insert_opts) "sibling?" = Some (W.Bool true))
+   | _ -> check "asset save/insert op shapes" false);
   reset_editor ();
   install_worker ~repo:h.repo h;
   let upload = Option.get (A.capture_asset_upload ~drop_target:"asset-target" ()) in
@@ -6627,6 +6676,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_select_all_exit h in
   let* () = test_task_cycle h in
   let* () = test_number_list_shortcut h in
+  let* () = test_backtick_fence_conversion h in
   let* () = test_enter_edit_origin h in
   let* () = test_exit_after_navigation h in
   let* () = test_navigation_retires_dirty_editor h in
