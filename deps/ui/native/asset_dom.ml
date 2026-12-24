@@ -1497,14 +1497,16 @@ let file_link ?(gallery = false) ~source ~label (block : Model.block) =
 
 let open_table_file ~uuid ~ext ~label:_ ~new_window value =
   let b = Decode.block_of_wire value in
-  if ext = "pdf" then open_pdf_asset ~uuid ~ext ~b new_window
-  else match b.Model.block_asset_url with
-    | Some url when http_media_url url -> Platform.open_url url
-    | Some url when url <> "" -> ()
-    | _ ->
-        let file = uuid ^ "." ^ ext in
-        if local_asset_exists (Runtime.repo ()) file then Platform.open_url (asset_source file)
-        else request_asset_download (Runtime.repo ()) uuid
+  let open_local () =
+    if ext = "pdf" then open_pdf_asset ~uuid ~ext ~b new_window
+    else Platform.open_url (asset_source (uuid ^ "." ^ ext)) in
+  match b.Model.block_asset_url with
+  | Some url when http_media_url url -> Platform.open_url url
+  | Some url when url <> "" ->
+      if ext = "pdf" && Option.is_some (Pdf_assets.external_pdf_path url) then open_local ()
+  | _ ->
+      if local_asset_exists (Runtime.repo ()) (uuid ^ "." ^ ext) then open_local ()
+      else request_asset_download (Runtime.repo ()) uuid
 
 let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : Lui_elements.t =
   let block = Decode.block_of_wire value in

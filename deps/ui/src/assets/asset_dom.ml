@@ -612,12 +612,12 @@ let ready_for uuid ext context : bool Signal.state =
 (* worker wrote assets/<uuid>.<ext> to pfs after a remote download —
    re-resolve the object URL and flip the img on *)
 let on_asset_write_finish ~repo' ~asset_id =
-  if repo' = repo () then
+  if repo' = repo () then (
+    Hashtbl.remove download_requested asset_id;
     match Hashtbl.find_opt ready_sigs asset_id with
     | Some (_, ext, st) ->
-        Hashtbl.remove download_requested asset_id;
         resolve_img asset_id (asset_id ^ "." ^ ext) ext st
-    | None -> ()
+    | None -> ())
 
 (* a download request issued before db-sync-start has a live client is a
    silent no-op on the worker — on each rtc-sync-state broadcast re-resolve
@@ -1043,8 +1043,10 @@ let open_table_file ~uuid ~ext ~label ~new_window:_ value =
   | Some url when url <> "" -> Option.iter open_file (external_http_media_url url)
   | _ ->
       ignore (Js.Promise.catch (fun error ->
-        Ui_services.log_error ("Open asset file failed", error);
-        Toast.warning (I18n.t1 "asset/missing-file" label);
+        if graph = repo () then (
+          Ui_services.log_error ("Open asset file failed", error);
+          request_remote_download uuid ext;
+          Toast.warning (I18n.t1 "asset/missing-file" label));
         Js.Promise.resolve ())
         (let* url = A.object_url ~repo:graph ~name:file ~mime:(mime_of_ext ext) in
          if graph = repo () then open_file url;
