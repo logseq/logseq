@@ -5434,6 +5434,66 @@ let test_rtc_start_ordering ~finish =
           restore ();
           Js.Promise.resolve ()))
 
+(* frontend.handler.db-based.sync-test/remote-graph-list-is-isolated-across-account-switch:
+   a slow account-A response must not populate the remote-graph cache after
+   the user has switched to account B. *)
+let test_remote_graph_account_isolation ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_worker = !Runtime.worker
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    Runtime.worker := previous_worker;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let finish_request = ref None in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name _args ->
+            if name = "thread-api/db-sync-list-remote-graphs" then
+              Js.Promise.make (fun ~resolve ~reject:_ ->
+                  finish_request := Some (fun value -> resolve value [@u]))
+            else Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "account-a";
+  Graphs_ops.remote_cache := None;
+  Rtc_flows.graph_session_state := None;
+  let request = Graphs_ops.list_remote_graphs () in
+  check "Remote graph list is loading for the first account"
+    (Graphs_ops.remote_loading ());
+  Ui_services.storage_set "id-token" "account-b";
+  let graph =
+    Wire.Map
+      [ Wire.kw "graph-name", Wire.String "Sample"
+      ; Wire.kw "graph-id", Wire.String "graph-id"
+      ; Wire.kw "role", Wire.String "manager"
+      ; Wire.kw "graph-ready-for-use?", Wire.Bool true ]
+  in
+  (match !finish_request with
+   | Some finish -> finish (Wire.List [ graph ])
+   | None -> check "Remote graph list reached the worker" false);
+  ignore
+    ((let* result = request in
+      check "A stale account response resolves without remote graphs"
+        (result = []);
+      check "A stale account response does not populate the cache"
+        (Graphs_ops.remote_graphs () = [] && not (Graphs_ops.remote_loading ()));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("remote graph account isolation test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
 (* frontend.handler.common.page-test/favorite-mutations-use-atomic-worker-commands:
    favorite writes go through the worker's atomic set-page-favorite command,
    not renderer-side transaction reconstruction. *)
@@ -8064,6 +8124,7 @@ let () =
   test_annotation_writes ~finish:(fun () ->
   test_user_token_lifecycle ~finish:(fun () ->
   test_rtc_start_ordering ~finish:(fun () ->
+  test_remote_graph_account_isolation ~finish:(fun () ->
   test_favorite_atomic_mutations ~finish:(fun () ->
   test_sdk_search_page_filter ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
@@ -8082,4 +8143,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))))))))))))
+          test_editor_cmds ())))))))))))))))))))))))))))
