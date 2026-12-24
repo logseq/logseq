@@ -1320,7 +1320,7 @@ let backfill_fuzzy_titles db ~after ~last =
         (function
           | [| Sqlite.Integer rowid; Sqlite.Text title |] ->
               Sqlite.exec db
-                ~sql:"UPDATE blocks SET fuzzy_title = ? WHERE rowid = ?"
+                ~sql:"UPDATE blocks SET fuzzy_title = ? WHERE rowid = ? AND fuzzy_title IS NULL"
                 ~bind:[| Sqlite.Text (Fz.normalize_for_score title); Sqlite.Integer rowid |]
           | _ -> ())
         rows)
