@@ -5415,7 +5415,8 @@ let test_page_home_config_updates ~finish =
                | _ -> Wire.Nil))
       ; on_message = (fun _ _ -> ())
       ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
-  model_stub := { Model.initial with Model.repo = Some repo };
+  model_stub := { Model.initial with Model.repo = Some repo
+    ; graph_config = Wire.Map [ Wire.kw "default-home", Wire.Map [ Wire.kw "page", Wire.String "Old Page"; Wire.kw "sidebar", Wire.Array [ Wire.String "Contents" ] ] ] };
   ignore
     ((let* () = Page_ops.rename uuid "New Page" in
       check "Page rename uses the atomic worker rename op"
@@ -5431,7 +5432,7 @@ let test_page_home_config_updates ~finish =
                  ; _ ] ) -> r = repo && u = uuid
              | _ -> false)
            !calls);
-      xfail "Renaming the default home page updates default-home config"
+      check "Renaming the default home page updates default-home config"
         (List.exists
            (fun content ->
              contains ":page \"New Page\"" content
@@ -5454,7 +5455,7 @@ let test_page_home_config_updates ~finish =
                  ; _ ] ) -> r = repo && u = uuid
              | _ -> false)
            !calls);
-      xfail "Deleting the default home page clears only its default-home page entry"
+      check "Deleting the default home page clears only its default-home page entry"
         (List.exists
            (fun content ->
              not (contains ":page \"Old Page\"" content)
