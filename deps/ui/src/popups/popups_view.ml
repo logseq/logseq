@@ -1127,6 +1127,7 @@ let pv_open st (wrap : Ui_services.el) =
   in
   let is_current () =
     generation = !pv_generation
+    && (S.get st).S.cm = None
     && graph = Router.repo ()
     && Option.exists (fun el -> el == wrap) !pv_pending
     && wrap.Ui_services.connected ()
@@ -1559,6 +1560,14 @@ let place_editor_caret_at_point block_id x y =
   attempt 4
 
 let handle_contextmenu st (ev : Ui_services.ev) =
+  (* Keep a preview that owns the menu, but dismiss a hover card over
+     the source link before opening that link's menu. *)
+  (match ev.Ui_services.target with
+   | Some el when (S.get st).S.pv <> None
+                  && el.Ui_services.closest ".preview-ref-link" <> None
+                  && el.Ui_services.closest ".ls-preview-popup" = None ->
+       close_pv st
+   | _ -> pv_cancel_show ());
   match ev.Ui_services.target with
   | None -> ()
   | Some el when el.Ui_services.closest ".property-k" <> None ->
@@ -2010,7 +2019,7 @@ let handle_mousemove st hover (ev : Ui_services.ev) =
            | Some lnk -> S.ac_mousemove st lnk
            | None -> ())
        | None -> ());
-      pv_track st el)
+      if (S.get st).S.cm = None then pv_track st el)
   | None -> cm_hover_cancel hover
 ;;
 

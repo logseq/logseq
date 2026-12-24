@@ -2715,7 +2715,16 @@ let test_preview_lifetime st ~finish =
   after 40 (fun () ->
     check "A measurement completed after pointer exit cannot reopen the preview"
       (!measured && (P.get st).P.pv = None);
-    run ["Preview page"; "00000000-0000-0000-0000-000000000123"])
+    let rect () =
+      P.open_cm_link st ~scope:"main" ~ax:120. ~atop:240. ~abot:260.
+        ~block_id:child ~target:"Preview page";
+      (120., 240., 80., 20.) in
+    Popups_view.pv_open st {link with rect};
+    after 40 (fun () ->
+      check "Opening a context menu during measurement prevents a late reference preview"
+        ((P.get st).P.cm <> None && (P.get st).P.pv = None);
+      P.close_cm st;
+      run ["Preview page"; "00000000-0000-0000-0000-000000000123"]))
 
 let run ~finish =
   ignore (Fake_worker.install worker_handler);
