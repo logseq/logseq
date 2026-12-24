@@ -223,7 +223,8 @@ let connect ~url ~on_event =
                                else `Normal_closure
                              in
                              Httpun_ws.Wsd.close ~code:close_code wsd;
-                             emit_close ~reason code)
+                             emit_close ~reason code;
+                             finish ws)
                            ~on_read:(fun b ~off ~len ->
                              Buffer.add_string
                                close_payload
