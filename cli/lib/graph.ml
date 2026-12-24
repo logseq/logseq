@@ -1181,13 +1181,18 @@ let execute_graph_import mode graph repo opts config =
   let prepare_import =
     match opts.import_type with
     | Import_sqlite ->
-        if Cli_unix.file_exists input_path then
-          pure (Ok (Prepared_sqlite_path input_path))
-        else
+        if not (Cli_unix.file_exists input_path) then
           pure
             (Error
                (Error.invalid_options
                   ("graph import --input does not exist: " ^ opts.input)))
+        else if Cli_unix.is_directory input_path then
+          pure
+            (Error
+               (Error.invalid_options
+                  ("graph import --input is a directory, not a SQLite file: "
+                  ^ opts.input)))
+        else pure (Ok (Prepared_sqlite_path input_path))
     | Import_edn ->
         Cli_effect.map
           (Result.map (fun data -> Prepared_edn_data data))
