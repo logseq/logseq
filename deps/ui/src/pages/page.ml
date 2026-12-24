@@ -1218,7 +1218,9 @@ let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
                        (box ~key:"journal-min-height-spacer" ~min_height:0
                           ~data_attrs:["data-projection-spacer", ""] [])) ])
          @ [ if_ ~test:(reactive (fun section -> not section.Outliner_projection.is_last) source)
-               (box ~key:"journal-separator" ~height:1
+               (let action_clearance = if Platform.desktop then 32 else 0 in
+                box ~key:"journal-separator" ~height:1
+                  ~margin_top:(-action_clearance) ~margin_bottom:action_clearance
                   ~background:"hsl(var(--border))" []) ])
   in
   (Ui_parts.class_signal ps (fun page -> page_wrap_cls (Signal.get ms) page)
