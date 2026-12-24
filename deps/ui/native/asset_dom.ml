@@ -1589,20 +1589,20 @@ let show_image_file path =
 
 let image_menu uuid (b : Model.block) ~source ~file ~clicked =
   let repo = Runtime.repo () in
-  let item ?variant key action =
-    Ui_components.dropdown_menu_item ~key ~text:(I18n.t key) ?variant
+  let item ?variant icon key action =
+    Ui_components.dropdown_menu_item ~key ~icon:(`app icon) ~text:(I18n.t key) ?variant
       ~on_press:(fun _ -> action ()) [] in
   let align value =
-    Ui_components.dropdown_menu_item ~key:value ~text:(I18n.t ("asset/align-" ^ value))
+    Ui_components.dropdown_menu_item ~key:value ~icon:(`app ("layout-align-" ^ value)) ~text:(I18n.t ("asset/align-" ^ value))
       ~checked:(Option.value b.block_asset_align ~default:"left" = value)
-      ~selection_placement:`leading ~on_press:(fun _ ->
+      ~selection_placement:`trailing ~on_press:(fun _ ->
         ignore (Outliner_ops.apply_and_refresh
           ~opts:(Outliner_ops.op_opts "set-block-property")
           [Outliner_ops.set_block_property uuid "logseq.property.asset/align" (W.Keyword value)])) [] in
   let open_source = match b.block_asset_url with
     | None | Some "" ->
-        [item "asset/show-file-in-folder" (fun () -> show_image_file (Asset_store.asset_path repo file))]
-    | Some url when http_media_url url -> [item "asset/open-in-browser" (fun () -> Platform.open_url url)]
+        [item "folder-pin" "asset/show-file-in-folder" (fun () -> show_image_file (Asset_store.asset_path repo file))]
+    | Some url when http_media_url url -> [item "external-link" "asset/open-in-browser" (fun () -> Platform.open_url url)]
     | Some _ -> [] in
   let confirm_delete () =
     Dialogs_state.ask ~title:(I18n.t "asset/confirm-delete-image")
@@ -1614,10 +1614,10 @@ let image_menu uuid (b : Model.block) ~source ~file ~clicked =
     [ Lui_elements.menu_trigger ~accessibility_identifier:("asset-menu-btn-" ^ uuid)
         ~label:(I18n.t "ui/show-more") ~icon:(`app "dots-vertical")
         (Ui_components.dropdown_menu ~min_width:192
-          ([Ui_components.submenu ~text:(I18n.t "asset/align") (List.map align ["left"; "center"; "right"]);
-            item "asset/copy" (fun () -> copy_image !clicked source)]
+          ([Ui_components.submenu ~icon:(`app "layout-align-left") ~text:(I18n.t "asset/align") (List.map align ["left"; "center"; "right"]);
+            item "copy" "asset/copy" (fun () -> copy_image !clicked source)]
            @ open_source @ [Menu_item.separator ~key:"separator" ();
-             item ~variant:`destructive "asset/delete" confirm_delete])) ]
+             item ~variant:`destructive "trash" "asset/delete" confirm_delete])) ]
 
 let resizable_image context uuid b ~width_state ~drag ~trigger ~action_menu =
   let open Lui_elements in

@@ -6460,11 +6460,17 @@ let () = with_test_entry (fun () ->
     check "Enter opens image actions" (menu () <> 0);
     List.iter (fun key -> check ("Image menu opens with " ^ key) (visible key))
       ["asset/align"; "asset/copy"; "asset/open-in-browser"; "asset/delete"];
+    let check_icon key icon =
+      let id = List.find (fun id -> named (I18n.t key) id && Lui_query.is_desc store id (menu ())) (nodes ()) in
+      check ("Image menu icon for " ^ key) (Lui_store.string_prop store id "icon" = Some ("app:" ^ icon)) in
+    check_icon "asset/align" "layout-align-left";
+    check_icon "asset/copy" "copy";
     let top = menu () in
     press Arrow_right;
     check "Right opens the alignment submenu" (menu () <> 0 && menu () <> top);
     List.iter (fun key -> check ("Image alignment has " ^ key) (visible key))
       ["asset/align-left"; "asset/align-center"; "asset/align-right"];
+    check_icon "asset/align-center" "layout-align-center";
     press Escape;
     press Escape;
     check "Escape returns focus to image actions" (menu () = 0 && Lui_window.Ui.focused ui = trigger);
