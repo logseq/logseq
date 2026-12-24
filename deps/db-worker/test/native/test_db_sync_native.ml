@@ -5521,14 +5521,16 @@ let test_process_asset_op_recovers_missing_file_from_remote scenario () =
 
 (* A cut/pasted asset can keep its UUID while its payload is missing. If the
    same verified content still exists under another local asset UUID, the
-   checksum is enough to upload the missing payload. Recovery must not write
-   the target file itself: a concurrent save can legitimately recreate that
-   file, and restoring donor bytes over it would lose the newer revision. *)
+   checksum is enough to upload the missing payload. Donor bytes must not be
+   written directly over the target file: a concurrent save can legitimately
+   recreate that file. The completed upload instead restores the local copy
+   through the normal verified remote-download path, so graph backups include
+   the recovered attachment. *)
 let test_upload_remote_asset_recovers_missing_file_from_checksum_donor () =
   preserve_state (fun () ->
-      let conn, _ops, parent, _c1, _c2, _c3 = setup_parent_child () in
+      let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
       ignore (seed_asset_class_and_page conn parent);
-      let repo = test_repo ^ "-asset-checksum-donor" in
+      let repo = test_repo in
       Worker_state.set_db_sync_config
         (wire_map [ "http-base", Wire.String "https://sync.test" ]);
       let asset_uuid = fresh_uuid () in
@@ -5557,11 +5559,11 @@ let test_upload_remote_asset_recovers_missing_file_from_checksum_donor () =
         (Datascript.transact_conn conn
            [ asset_entity asset_uuid "missing.pdf"
            ; asset_entity donor_uuid "donor.pdf" ]);
-      Worker_state.set_datascript_conn repo conn;
       Sync_util.auth_token_fn := (fun () -> Some "test-token");
       Sync_deps.graph_e2ee := Some (fun _ -> false);
       let posts = ref 0 in
       let uploaded_payloads = ref [] in
+      let downloads = ref 0 in
       Native_test_hooks.install_http
         ~send:(fun (request : Native_test_hooks.http_req) ->
           incr posts;
@@ -5577,17 +5579,35 @@ let test_upload_remote_asset_recovers_missing_file_from_checksum_donor () =
         ~finally:(fun () ->
             Native_test_hooks.restore_http ();
             List.iter (fun path -> if Sys.file_exists path then Unix.unlink path)
-              [ asset_path; donor_path ];
-            Worker_state.drop_datascript_conn repo)
+              [ asset_path; donor_path ])
         (fun () ->
-           await_unit (Asset_store.write_bytes ~repo ~name:donor_file payload);
-           await_unit
-             (Sync_assets.upload_remote_asset repo (Some "graph-id") asset_uuid
-                (Some "pdf") (Some checksum));
-           check "checksum donor payload reached upload preparation" (!posts = 1);
-           check "checksum donor payload uploaded" (!uploaded_payloads = [ payload ]);
-           check "recovery does not create or replace the target file"
-             (not (Sys.file_exists asset_path))))
+           with_datascript_conns conn (Some ops) (fun () ->
+               await_unit (Asset_store.write_bytes ~repo ~name:donor_file payload);
+               Sync_assets.download_remote_asset_fn :=
+                 (fun download_repo _graph_id download_uuid download_type ->
+                    incr downloads;
+                    check "restored asset download target"
+                      (download_repo = repo && download_uuid = asset_uuid
+                       && download_type = Some "pdf");
+                    Asset_store.write_bytes ~repo ~name:asset_file payload);
+               Db_transact.transact_fn := (fun conn tx_data _ ->
+                   Some (Datascript.transact_conn_string conn
+                           ("[" ^ String.concat " " (List.map Ds_wire.edn_of_transit tx_data) ^ "]")));
+               Sync_client_op.add_asset_ops repo
+                 [ Wire.Array
+                     [ kw "update-asset"; Wire.Int 10
+                     ; wire_map [ "block-uuid", Wire.Uuid asset_uuid ] ] ];
+               let client = mk_client ~graph_id:(Some "graph-id") ~repo () in
+               await_unit
+                 (Sync_assets.process_asset_ops repo client
+                    ~current_client:(fun _ -> Some client) ~broadcast_rtc_state:ignore);
+               check "checksum donor payload reached upload preparation" (!posts = 1);
+               check "checksum donor payload uploaded" (!uploaded_payloads = [ payload ]);
+               check "completed upload restores the missing local copy"
+                 (!downloads = 1
+                  && await_task (Asset_store.read_bytes ~repo ~name:asset_file) = payload);
+               check "asset operation completed"
+                 (Sync_client_op.get_unpushed_asset_ops_count repo = 0))))
 
 let test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph () =
   preserve_state (fun () ->

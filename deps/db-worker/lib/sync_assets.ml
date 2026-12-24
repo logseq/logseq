@@ -948,7 +948,7 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
              let acknowledge_upload () =
                Sync_state.with_graph_access (fun () ->
                    match matching_asset () with
-                   | None -> Db_worker_effect.pure ()
+                   | None -> Db_worker_effect.pure false
                    | Some (current, _) ->
                        ignore
                          (!Db_transact.transact_fn current
@@ -959,11 +959,28 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
                                     [ Wire.Keyword "checksum", Wire.String cs
                                     ; Wire.Keyword "type", Wire.String at ] ] ]
                             [ ("persist-op?", Bool true) ]);
-                       complete ())
+                       complete () >>= fun () -> Db_worker_effect.pure true)
+             in
+             let restore_uploaded_asset acknowledged =
+               if not acknowledged then Db_worker_effect.pure ()
+               else
+                 Asset_store.exists ~repo ~name:(asset_file_name asset_uuid at)
+                 >>= fun exists ->
+                 if exists then Db_worker_effect.pure ()
+                 else
+                   Db_worker_effect.catch
+                     (download_remote_asset_if_missing repo graph_id asset_uuid at
+                      >>= fun _ -> Db_worker_effect.pure ())
+                     (fun download_error ->
+                        Worker_log.warn "db-sync/asset-download-after-upload-failed"
+                          [ ("repo", repo); ("asset-uuid", asset_uuid)
+                          ; ("error", Printexc.to_string download_error) ];
+                        Db_worker_effect.pure ())
              in
              Db_worker_effect.catch
                (!upload_remote_asset_fn repo (Some graph_id) asset_uuid (Some at) (Some cs)
-                >>= acknowledge_upload)
+                >>= acknowledge_upload
+                >>= restore_uploaded_asset)
                (fun e ->
                   match e with
                   | Dispatcher.Exn_info (_, kvs) ->
