@@ -46,3 +46,14 @@
    sh
    -c
    "node \"$DUNE_SOURCEROOT/../../scripts/generate-ui-theme.mjs\" \"$DUNE_SOURCEROOT/../../resources/css\" %{target}")))
+
+; Use the same graph repair template as the settings handler on master.
+(rule
+ (target graph_config_template.ml)
+ (deps (universe))
+ (action
+  (with-stdout-to %{target}
+   (progn
+    (echo "let content = {config|")
+    (run sh -c "cat \"$DUNE_SOURCEROOT/../common/resources/templates/config.edn\"")
+    (echo "|config}")))))

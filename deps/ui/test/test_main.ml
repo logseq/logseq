@@ -6400,6 +6400,173 @@ let test_graph_creation_and_open ~finish =
           restore ();
           Js.Promise.resolve ()))
 
+(* frontend.handler.repo-config-test restore cases: reading graph config
+   goes through the worker file endpoint, and a missing or malformed file
+   falls back to usable defaults instead of breaking startup/settings. *)
+let test_repo_config_restore_fallback ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker in
+  let file_content = ref (Wire.String "{:ui/show-brackets? false}") in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    Sdk_config.set_global_config (Wire.Map []);
+    finish ()
+  in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         match name with
+         | "thread-api/get-file-content" -> !file_content
+         | _ -> Wire.Nil));
+  let bool_value key config = Wire.get config key in
+  ignore
+    ((let* valid = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "Repo config restore reads config.edn through the worker"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/get-file-content"
+             && args = [ Wire.String "logseq_db_repo_config_restore"
+                       ; Wire.String Sdk_config.config_path ])
+           !calls);
+      check "Repo config restore uses the persisted setting"
+        (bool_value "ui/show-brackets?" valid = Some (Wire.Bool false));
+      file_content := Wire.Nil;
+      let* missing = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "A missing repo config still provides default settings"
+        (bool_value "feature/enable-search-remove-accents?" missing
+         = Some (Wire.Bool true));
+      file_content := Wire.String "{:ui/show-brackets?";
+      let* invalid = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "A malformed repo config falls back to default settings"
+        (bool_value "feature/enable-search-remove-accents?" invalid
+         = Some (Wire.Bool true));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          check "repo config restore completed" false;
+          Ui_services.log_error ("repo config restore test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.config-test/set-config-reads-current-config-through-worker-test,
+   set-config-recreates-missing-config-edn-test, and
+   set-config-repairs-invalid-config-edn-test. LUI persists file entities through
+   thread-api/transact instead of master's save-file!, but the recovery contract
+   is the same: a settings write must not be locked by a missing or malformed
+   config.edn. *)
+let test_config_mutation_recovery ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker in
+  let restore () =
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  let file_content = ref (Wire.String "{:ui/show-brackets? false}") in
+  let calls = ref [] in
+  let writes = ref [] in
+  let reject = ref false in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         match name, args with
+         | "thread-api/get-file-content", _ -> !file_content
+         | "thread-api/transact", [ Wire.String _; Wire.Array files; _; _ ] ->
+             let batch = List.map (fun file ->
+               Option.get (Wire.map_get_string file "file/path"),
+               Option.get (Wire.map_get_string file "file/content")) files in
+             writes := batch :: !writes;
+             if !reject then Wire.Tagged ("error", Wire.String "Write failed")
+             else (
+               file_content := Wire.String (List.assoc Sdk_config.config_path batch);
+               Wire.Nil)
+         | _ -> Wire.Nil));
+  let transacted_contents () =
+    List.concat !writes |> List.filter_map (fun (path, text) ->
+      if path = Sdk_config.config_path then Some text else None)
+  in
+  let write_key repo key value =
+    Sdk_config.mutate_config repo (fun cfg ->
+        let key_wire = Wire.kw key in
+        let entries =
+          match cfg with Wire.Map entries -> entries | _ -> []
+        in
+        let kept =
+          List.filter (fun (existing, _) -> existing <> key_wire) entries
+        in
+        Wire.Map (kept @ [ key_wire, Wire.Bool value ]))
+  in
+  let write_brackets repo value = write_key repo "ui/show-brackets?" value in
+  let contains needle text = Str_util.contains text needle in
+  ignore
+    ((let* () = write_brackets "logseq_db_config_valid" true in
+      check "Config mutation reads the current config through the worker"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/get-file-content"
+             && args = [ Wire.String "logseq_db_config_valid"
+                       ; Wire.String Sdk_config.config_path ])
+           !calls);
+      check "Config mutation preserves and updates the current config entry"
+        (!writes = [[Sdk_config.config_path, "{:ui/show-brackets? true}"]]);
+      writes := [];
+      file_content := Wire.Nil;
+      let* () = write_brackets "logseq_db_config_missing" false in
+      let missing_content = String.concat "
+" (transacted_contents ()) in
+      check "A missing config file is recreated with the requested setting"
+        (contains ":ui/show-brackets? false" missing_content);
+      check "A missing config file is recreated from the default config"
+        (contains ":meta/version 1" missing_content);
+      writes := [];
+      let check_repair source =
+        writes := [];
+        file_content := Wire.String source;
+        let* () = write_brackets "logseq_db_config_invalid" false in
+        let backup = match !writes with
+          | [[(path, original); (config, repaired)]]
+            when config = Sdk_config.config_path && path <> config && original = source
+                 && contains ":ui/show-brackets? false" repaired && contains ":meta/version 1" repaired
+                 && Wire.map_get_int (Edn.parse_exact repaired) "start-of-week" = Some 6 ->
+              Some path
+          | _ -> None in
+        check "A single transaction backs up the exact source before repairing config"
+          (Option.is_some backup);
+        Js.Promise.resolve backup in
+      let broken = "{; preserve this comment\r\n :preferred-format :markdown :ui/show-brackets?" in
+      let* first_backup = check_repair broken in
+      let* second_backup = check_repair "{:a 1 :a 2}" in
+      check "Successive config repairs retain distinct backups" (first_backup <> second_backup);
+      writes := [];
+      file_content := Wire.String broken;
+      reject := true;
+      let* failed =
+        (let* () = write_brackets "logseq_db_config_invalid" true in Js.Promise.resolve false)
+        |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
+      reject := false;
+      check "A failed transaction leaves the original file intact without a repair-only retry"
+        (failed && !file_content = Wire.String broken && List.length !writes = 1);
+      writes := [];
+      file_content := Wire.String "{}";
+      let first = write_key "logseq_db_config_overlap" "ui/enable-tooltip?" true in
+      let second = write_key "logseq_db_config_overlap" "ui/show-brackets?" false in
+      let* () = first in
+      let* () = second in
+      let final_content =
+        match !file_content with Wire.String text -> text | _ -> ""
+      in
+      check "Overlapping config mutations preserve both settings"
+        (contains ":ui/enable-tooltip? true" final_content
+         && contains ":ui/show-brackets? false" final_content
+         && List.length (transacted_contents ()) = 2);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          check "config mutation recovery completed" false;
+          Ui_services.log_error ("config mutation recovery test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
 let test_boot () =
   Array.iter (fun (key, value) ->
     check ("English UI text follows the canonical dictionary: " ^ key)
@@ -8681,6 +8848,8 @@ let () =
      stage, so it does not depend on the shared drive mount. *)
   test_startup_graph_resolution ~finish:(fun () ->
   test_graph_creation_and_open ~finish:(fun () ->
+  test_repo_config_restore_fallback ~finish:(fun () ->
+  test_config_mutation_recovery ~finish:(fun () ->
   Ui_dom_web_regression_test.backup_pruning ~finish:(fun () ->
   Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
   Ui_dom_web_regression_test.desktop_create_reservation ~finish:(fun () ->
@@ -8716,4 +8885,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))))))))))))))))))
+          test_editor_cmds ()))))))))))))))))))))))))))))))))))
