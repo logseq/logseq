@@ -745,7 +745,14 @@ let file_cell inst c ~row_uuid blk =
   else
     let title = Option.value (W.map_get_string blk "block/title") ~default:"" in
     let label = Wr.asset_file_label ~title ~uuid:row_uuid ~ext in
-    inner_cell [text ~value:label ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis []]
+    let open_file (detail : Lui_protocol.pointer_detail) =
+      if detail.button = 0 then
+        let modifier = if Ui_services.env_is_mac () then 4 else 1 in
+        Asset_dom.open_table_file ~uuid:row_uuid ~ext ~label
+          ~new_window:(detail.modifiers land modifier <> 0) blk
+    in
+    inner_cell [text ~value:label ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+      ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))" ~on_press_detail:open_file []]
 
 let refresh_cell inst row_uuid =
   let view_uuid = (V.get inst).V.view_uuid and repo = Runtime.repo () in

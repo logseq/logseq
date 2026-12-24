@@ -1027,6 +1027,29 @@ let block_view uuid (b : Model.block) : t =
   column ~key:("abw-" ^ uuid) ~style_class:"asset-block-wrap" ~grow:1.
     ([ box ~key:("abcc-" ^ uuid) ~grow:1. [ content_view uuid b ] ] @ title_row)
 
+let open_table_file ~uuid ~ext ~label ~new_window:_ value =
+  let b = Decode.block_of_wire value in
+  let file = uuid ^ "." ^ ext and graph = repo () in
+  let open_file url =
+    if ext = "pdf" then
+      Pdf_assets.open_pdf_file ~original_path:("../assets/" ^ file) ~href:url ~b
+    else
+      let a = B.create_element "a" in
+      B.el_set_attr a "href" url;
+      B.el_set_attr a "download" label;
+      B.el_click a
+  in
+  match b.Model.block_asset_url with
+  | Some url when url <> "" -> Option.iter open_file (external_http_media_url url)
+  | _ ->
+      ignore (Js.Promise.catch (fun error ->
+        Ui_services.log_error ("Open asset file failed", error);
+        Toast.warning (I18n.t1 "asset/missing-file" label);
+        Js.Promise.resolve ())
+        (let* url = A.object_url ~repo:graph ~name:file ~mime:(mime_of_ext ext) in
+         if graph = repo () then open_file url;
+         Js.Promise.resolve ()))
+
 let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : t =
   let block = Decode.block_of_wire value in
   let thumbnail uuid url =

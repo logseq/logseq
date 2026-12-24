@@ -1495,6 +1495,17 @@ let file_link ?(gallery = false) ~source ~label (block : Model.block) =
       else Lui_elements.link ~url:source ~style_class:"asset-container"
           ~text:label ~foreground ~on_press []
 
+let open_table_file ~uuid ~ext ~label:_ ~new_window value =
+  let b = Decode.block_of_wire value in
+  if ext = "pdf" then open_pdf_asset ~uuid ~ext ~b new_window
+  else match b.Model.block_asset_url with
+    | Some url when http_media_url url -> Platform.open_url url
+    | Some url when url <> "" -> ()
+    | _ ->
+        let file = uuid ^ "." ^ ext in
+        if local_asset_exists (Runtime.repo ()) file then Platform.open_url (asset_source file)
+        else request_asset_download (Runtime.repo ()) uuid
+
 let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : Lui_elements.t =
   let block = Decode.block_of_wire value in
   match block.Model.block_uuid, block.Model.block_asset_type with
@@ -1575,17 +1586,22 @@ let copy_image node source =
 
 let show_image_file path =
   if not (Sys.file_exists path) then Toast.warning (I18n.t1 "asset/missing-file" path)
-  else if not (Platform.is_mac ()) then
+  else if not (Sys.win32 || Platform.is_mac ()) then
     Platform.open_url (Platform.resource_url (Filename.dirname path))
   else
     let reveal = asset_io (fun () ->
-      let pid = Unix.create_process "/usr/bin/open" [|"open"; "-R"; path|]
+      if Sys.win32 then Platform_native.reveal_in_explorer path
+      else let pid = Unix.create_process "/usr/bin/open" [|"open"; "-R"; path|]
           Unix.stdin Unix.stdout Unix.stderr in
       if snd (Unix.waitpid [] pid) <> Unix.WEXITED 0 then failwith "Finder reveal failed") in
     ignore (Js.Promise.catch (fun error ->
-      Ui_services.log_error ("Image reveal failed", error);
+      Ui_services.log_error ("File reveal failed", error);
       Toast.warning (I18n.t1 "asset/missing-file" path);
       Js.Promise.resolve ()) reveal)
+
+let show_asset_in_folder uuid =
+  Option.bind (Editor_state.find uuid) (Editor_state.local_asset_file uuid)
+  |> Option.iter (fun file -> show_image_file (Asset_store.asset_path (Runtime.repo ()) file))
 
 let image_menu uuid (b : Model.block) ~source ~file ~clicked =
   let repo = Runtime.repo () in
