@@ -537,6 +537,66 @@ let fix_non_closed_values (conn : conn) : unit =
     ignore
       (transact_fix conn tx_data [ "fix-db?", Bool true ])
 
+(* Invalid URL values are stored through generated value blocks. Once such a
+   block's title becomes invalid, the owning entity fails validation but the
+   structural fix pipeline has no safe semantic repair. Match property removal:
+   retract the invalid assignment and release unreferenced generated value
+   blocks through the existing outliner cleanup. *)
+let valid_url_assignment (db : db) (v : value) : bool =
+  match Db_property_type.entity_of_value db v with
+  | Some e ->
+      if Ldb.ident_of e = Some "logseq.property/empty-placeholder" then true
+      else
+        (match Ldb.string_value e "block/title" with
+         (* validate_db_streaming treats a missing title as valid; a blank,
+            parseable URL, or macro is the strict valid shape. *)
+         | None -> true
+         | Some title ->
+             Unicode.trim title = ""
+             || Ns_util.url_parses title
+             || Macro_util.macro (Unicode.trim title))
+  | None -> false
+
+let value_entity_id (v : value) : entity_id option =
+  match v with
+  | Ref id -> Some id
+  | Int64 id -> Datascript.Util.int64_to_int id
+  | _ -> None
+
+let fix_invalid_url_values (conn : conn) : unit =
+  let db = Conn.db conn in
+  let tx_data =
+    List.of_seq
+      (datoms db Avet ~a:"logseq.property/type" ~v:(Keyword "url") ())
+    |> List.concat_map (fun (property_type_datom : datom) ->
+           match Ldb.ent_of_id db property_type_datom.e with
+           | None -> []
+           | Some property ->
+               (match Ldb.ident_of property with
+                | None -> []
+                | Some ident ->
+                    let invalid =
+                      List.of_seq (datoms db Avet ~a:ident ())
+                      |> List.filter (fun (d : datom) ->
+                             not (valid_url_assignment db d.v))
+                    in
+                    if invalid = [] then []
+                    else
+                      let releasing_ids =
+                        invalid |> List.map (fun (d : datom) -> d.e)
+                        |> List.sort_uniq compare
+                      in
+                      let value_ids =
+                        invalid
+                        |> List.filter_map (fun (d : datom) -> value_entity_id d.v)
+                      in
+                      List.map (fun (d : datom) -> retract_v d.e ident d.v) invalid
+                      @ Outliner_property.released_value_blocks_tx db property
+                          value_ids releasing_ids))
+  in
+  if tx_data <> [] then
+    ignore (transact_fix conn tx_data [ "fix-db?", Bool true ])
+
 (* fix-icon-wrong-type! *)
 let fix_icon_wrong_type (conn : conn) : unit =
   let db = Conn.db conn in
@@ -698,6 +758,7 @@ let validate_db ?(fix = true) (conn : conn) : Wire.t =
     fix_icon_wrong_type conn;
     ignore (Db_migrate.ensure_built_in_data_exists conn);
     fix_non_closed_values conn;
+    fix_invalid_url_values conn;
     fix_num_prefix_db_idents conn;
     fix_missing_internal_page_parent_orders conn
   end;

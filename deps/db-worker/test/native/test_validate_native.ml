@@ -160,6 +160,45 @@ let test_repairs_file_entity_created_by_without_deleting_file () =
   check "no errors after repair"
     (errors_empty (Worker_db_validate.validate_db conn))
 
+let test_repairs_invalid_url_property_values () =
+  let open Db_test_util in
+  let conn =
+    create_conn_with_blocks
+      ~properties:[ "link", { default_property with p_type = "url" } ]
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "page1" }
+          ; blocks =
+              [ { default_block with b_title = Some "owner"
+                ; b_properties = [ "link", Str "https://logseq.com" ] } ] } ]
+      ()
+  in
+  let owner = Option.get (find_block_by_content (db_of conn) "owner") in
+  let value_block =
+    match Ldb.value owner "user.property/link" with
+    | Some (Ref id) -> Option.get (Ldb.ent_of_id (db_of conn) id)
+    | _ -> failwith "url property value block missing"
+  in
+  ignore
+    (Datascript.transact_conn conn
+       [ Add
+           ( Entity_id value_block.id
+           , "block/title"
+           , String "not a url" ) ]);
+  check "invalid url value is flagged"
+    (db_error_count (Datascript.db conn) > 0);
+  let result =
+    with_transact_pipeline (fun () -> Worker_db_validate.validate_db conn)
+  in
+  let db = Datascript.db conn in
+  let owner = ent_of_ref_exn db (Entity_id owner.id) in
+  check "no errors in result" (errors_empty result);
+  check "invalid url property reference removed"
+    (Ldb.value owner "user.property/link" = None);
+  check "released url value block removed"
+    (Ldb.ent_of_id db value_block.id = None);
+  check "no errors after repair"
+    (errors_empty (Worker_db_validate.validate_db conn))
+
 (* validate-db-repairs-invalid-pages-properties-and-classes *)
 let test_repairs_invalid_pages_properties_and_classes () =
   let conn = create_db_graph_conn () in
@@ -403,6 +442,8 @@ let () =
         ; Alcotest.test_case
             "validate-db-repairs-file-entity-created-by-without-deleting-file"
             `Quick test_repairs_file_entity_created_by_without_deleting_file
+        ; Alcotest.test_case "validate-db-repairs-invalid-url-property-values"
+            `Quick test_repairs_invalid_url_property_values
         ; Alcotest.test_case
             "validate-db-repairs-invalid-pages-properties-and-classes"
             `Quick test_repairs_invalid_pages_properties_and_classes
