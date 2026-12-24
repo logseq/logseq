@@ -209,6 +209,7 @@ type field_sigs = {
   anchor_sig : string option Signal.signal;
   action_bar_sig : bool Signal.signal;
   collapse_sig : collapse_view Signal.signal;
+  title_settings_sig : (int * bool) Signal.signal;
   invalidation_sig : int Signal.signal;
   drag_sig : drag_preview option Signal.signal;
 }
@@ -220,6 +221,7 @@ val selection_sig : unit -> (string * String_set.t) Signal.signal
 val anchor_sig : unit -> string option Signal.signal
 val action_bar_sig : unit -> bool Signal.signal
 val collapse_sig : unit -> collapse_view Signal.signal
+val title_settings_sig : unit -> (int * bool) Signal.signal
 val invalidation_sig : unit -> int Signal.signal
 val drag_sig : unit -> drag_preview option Signal.signal
 val bump_invalidation : unit -> unit
@@ -295,6 +297,7 @@ val restore_history : (Wire.t -> unit Js.Promise.t) ref
 val page_blocks : unit -> Model.block list
 val children_of : Model.block -> Model.block list
 val has_query_body : Model.block -> bool
+val can_fold_title : Model.block -> bool
 val can_fold_block : Model.block -> bool
 val rendered_block : scope:string -> Model.block -> Model.block
 val rendered_block_tree : scope:string -> Model.block -> Model.block
@@ -347,6 +350,7 @@ val retire_title_override : string -> string -> unit
 val settle_title_override :
   String.t -> revision:int -> displayed:string -> stored:string -> unit
 val unsaved_title_override : string -> string -> bool
+val title_too_long : string -> Model.block -> bool
 val title_for : string -> string -> string
 val title_signal :
   Lui_ui.ui_context -> string option -> string -> string Signal.signal

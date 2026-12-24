@@ -313,29 +313,13 @@ let display_properties ?(cache = Render_snapshot.new_batch_cache ()) db
   (* Upstream hide-empty checks use nil? on the value in the properties
      map. Existing blank values and empty placeholders are non-nil there,
      so only a missing value counts as empty. *)
-  let empty_property_value (v : Wire.t) : bool = v = Wire.Nil in
-  let hide_with_property_id property_id =
-    match property_policy ~cache db property_id with
-    | None -> false
-    | Some policy ->
-        if show_empty_and_hidden_properties then false
-        else if policy.hidden then true
-        else if state_hide_empty_properties then
-          empty_property_value (get_prop property_id)
-        else if policy.hide_empty then empty_property_value (get_prop property_id)
-        else false
-  in
-  let property_hide_f ((property_id, property_value) : string * Wire.t) =
-    if publishing then
-      match property_value with
-      | Wire.Nil -> true
-      | _ -> hide_with_property_id property_id
-    else if state_hide_empty_properties then (
-      match property_policy ~cache db property_id with
-      | Some policy when policy.hidden ->
-          hide_with_property_id property_id
-      | _ -> empty_property_value property_value)
-    else hide_with_property_id property_id
+  let property_hide_f ((property_id, value) : string * Wire.t) =
+    (publishing && value = Wire.Nil)
+    || (not show_empty_and_hidden_properties
+        && match property_policy ~cache db property_id with
+           | Some policy ->
+               policy.hidden || ((state_hide_empty_properties || policy.hide_empty) && value = Wire.Nil)
+           | None -> state_hide_empty_properties && value = Wire.Nil)
   in
   let block_hidden_properties, block_own_properties' =
     List.partition property_hide_f

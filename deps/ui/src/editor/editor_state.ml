@@ -409,6 +409,14 @@ let equal_collapse_view a b =
   && String_set.equal a.cv_collapsed_ui b.cv_collapsed_ui
   && String_set.equal a.cv_expanded_ui b.cv_expanded_ui
 
+let title_settings (model : Model.t) =
+  let limit = match Wire.get model.graph_config "block/title-max-length" with
+    | Some (Wire.Int n) -> n
+    | _ -> 10_000 in
+  let fold = Wire.get model.graph_config "outliner/block-title-collapse-enabled?"
+             = Some (Wire.Bool true) in
+  limit, fold
+
 type field_sigs =
   { editing_sig : editing option Signal.signal
   ; editing_target_sig : (string * string) option Signal.signal
@@ -417,6 +425,7 @@ type field_sigs =
   ; anchor_sig : string option Signal.signal
   ; action_bar_sig : bool Signal.signal
   ; collapse_sig : collapse_view Signal.signal
+  ; title_settings_sig : (int * bool) Signal.signal
   ; invalidation_sig : int Signal.signal
   ; drag_sig : drag_preview option Signal.signal
   }
@@ -457,6 +466,11 @@ let field_sigs () =
                    ; cv_expanded_ui = st.expanded_ui
                    })
                  s)
+        ; title_settings_sig =
+            (match !Runtime.model_source with
+             | Some source when Signal.signal_owner source == Signal.signal_owner s ->
+                 Signal.cutoff ( = ) (Signal.map title_settings source)
+             | _ -> Signal.constant (Signal.signal_owner s) (title_settings (Runtime.model ())))
         ; invalidation_sig =
             Signal.cutoff ( = ) (Signal.map (fun st -> st.inv_tick) s)
         ; drag_sig =
@@ -474,6 +488,7 @@ let selection_sig () = (field_sigs ()).selection_sig
 let anchor_sig () = (field_sigs ()).anchor_sig
 let action_bar_sig () = (field_sigs ()).action_bar_sig
 let collapse_sig () = (field_sigs ()).collapse_sig
+let title_settings_sig () = (field_sigs ()).title_settings_sig
 let invalidation_sig () = (field_sigs ()).invalidation_sig
 let drag_sig () = (field_sigs ()).drag_sig
 
@@ -817,9 +832,17 @@ let has_query_body (b : Model.block) =
   List.mem "logseq.class/Query" b.block_tag_idents
   || List.mem "logseq.class/Cards" b.block_tag_idents
 
-(* cljs collapsable?: children, db properties or a query/cards body. *)
+let can_fold_title (b : Model.block) =
+  let title = b.block_title in
+  String.contains title '\n' && snd (title_settings (Runtime.model ()))
+  && not (b.block_is_query || has_query_body b)
+  && b.block_display_type <> Some "code" && b.block_display_type <> Some "math"
+  && Str_util.source_fence_at title 0 = None
+  && not (String.starts_with ~prefix:"> " title || String.starts_with ~prefix:"|" title)
+  && not (Str_util.contains_ci title "{{query" || Str_util.contains_ci title "#+begin_query")
+
 let can_fold_block b =
-  children_of b <> [] || b.Model.block_db_collapsable || has_query_body b
+  children_of b <> [] || b.Model.block_db_collapsable || has_query_body b || can_fold_title b
 
 let rendered_block ~scope (b : Model.block) =
   match b.block_link, b.block_embed_children with
@@ -1168,6 +1191,12 @@ let unsaved_title_override uuid title =
 let title_for uuid fallback =
   Option.fold ~none:fallback ~some:(fun value -> value.displayed)
     (Hashtbl.find_opt display_overrides uuid)
+
+let title_too_long uuid (block : Model.block) =
+  let title = title_for uuid block.block_title in
+  let limit, _ = title_settings (Runtime.model ()) in
+  block.block_display_type <> Some "code"
+  && String.length title > limit && Asset_store.utf16_length title > limit
 
 let title_signal (ctx : Lui_ui.ui_context) uuid title =
   match uuid with
