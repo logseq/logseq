@@ -6257,6 +6257,46 @@ let () = with_test_entry (fun () ->
   print_endline "native empty journals projection: OK")
 
 let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry; Logseq_katex.register registry; Logseq_codemirror.register registry; Logseq_editor.register registry;
+  let worker = !Runtime.worker in
+  Runtime.worker := Some {
+    Worker_client.invoke_fn = (fun name _ -> match name with
+      | "thread-api/get-display-properties" -> Js.Promise.resolve Wire.Nil
+      | _ -> failwith ("Unexpected journal layout request: " ^ name));
+    on_message=(fun _ _ -> ()); dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+    (fun context _ _ ->
+      Editor_state.ensure context;
+      let day date =
+        let key = string_of_int date in
+        Option.get (Decode.page_of_route_info (Wire.Map
+          [Wire.kw "block/uuid", Wire.Uuid key; Wire.kw "block/title", Wire.String key;
+           Wire.kw "block/journal-day", Wire.Int date])) in
+      Page.journals_view_ms (Signal.constant context.Lui_ui.ui_scheduler
+        {Model.initial with route=Model.Journals; journals_status=Model.Journal_loaded;
+         journals=[day 20261224; day 20261223]})) in
+  Fun.protect ~finally:(fun () -> Runtime.worker := worker; ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let layout = Lui_layout.create () in
+    Lui_layout.sync ~width:800. ~height:1200. layout store;
+    let rect id = Option.get (Lui_layout.rect layout id) in
+    let nodes = Lui_store.preorder store in
+    let separator = nodes |> List.filter_map (Lui_layout.rect layout)
+      |> List.find (fun (r : Lui_scene.rect) -> r.h = 1. && r.w = 800.) in
+    let actions = List.find (fun id -> Lui_store.string_prop store id "style-class" =
+      Some "ls-page-title-actions") (List.rev nodes) in
+    let buttons = Lui_store.child_ids store actions
+      |> List.filter (fun id -> Lui_store.kind store id = "button") |> List.map rect in
+    check "Journal title buttons must clear the separator without shrinking"
+      (List.length buttons = 2 && List.for_all (fun (r : Lui_scene.rect) ->
+         r.y > separator.y +. separator.h && r.h = 24.) buttons));
+  print_endline "native journal title actions: OK")
+
+let () = with_test_entry (fun () ->
   let module W = Wire in
   let days = List.init 9 (fun i ->
     W.Map [W.kw "block/uuid", W.Uuid ("day-" ^ string_of_int i);
