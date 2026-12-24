@@ -17,7 +17,7 @@ type t = {
   caret : int;
   caret_upstream : bool;
   anchor : int option;
-  pending_closer : [ `None | `Ref of int | `Leading_dollar ];
+  pending_closer : [ `None | `Ref of int | `Leading_dollar | `Quote_space ];
   pointer_anchor_upstream : bool option;
   composition : (int * int) option;
   composition_text : string;

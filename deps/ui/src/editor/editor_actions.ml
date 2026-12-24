@@ -303,6 +303,8 @@ let rec apply_focus () =
           if !S.last_edit_input_ms <= armed_ms then
             (match S.editing () with
              | Some e when Edit_model.selection_range e.S.model <> None -> ()
+             | Some e when e.S.model.pending_closer = `Quote_space
+                           && e.S.model.caret = request.S.focus_caret -> ()
              | _ -> set_caret uuid request.S.focus_caret);
           (* the sink's runs prop and first layout can lag the landing —
              a split/merge's remount by far more than a patch or two —

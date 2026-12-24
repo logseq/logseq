@@ -19,6 +19,7 @@ module Lui_shell = Host_platform.Shell
 (* ocaml_host_stubs.c: NSApplication activation for a bare-binary
    launch — see its comment. *)
 external native_activate : unit -> unit = "logseq_native_activate"
+external native_malloc_trim : unit -> bool = "logseq_native_malloc_trim"
 
 (* ocaml_host_stubs.c: fullSizeContentView + transparent titlebar so
    cp__header renders where the title bar sits. *)
@@ -8091,6 +8092,7 @@ let () =
       ; "pending_batches", Obj.repr Native_embed.pending_batches
       ; "caption_layouts", Obj.repr text_engine.Text_engine.layouts
       ; "editing_layouts", Obj.repr text_engine.editing_layouts
+      ; "static_layouts", Obj.repr text_engine.static_layouts
       ; "glyph_slots", Obj.repr text_engine.slots
       ; "metric_layouts", Obj.repr metrics_text_engine.layouts
       ; "icon_sources", Obj.repr Host_icons.svgs
@@ -8145,6 +8147,7 @@ let () =
           ; "subtree_snapshots",`Int (Hashtbl.length Native_embed.subtree_cache)
           ; "caption_layouts",`Int (Host_platform.Text.Cache.length text_engine.layouts)
           ; "editing_nodes",`Int (Hashtbl.length text_engine.editing_layouts)
+          ; "static_nodes",`Int (Hashtbl.length text_engine.static_layouts)
           ; "page_signals",`Int (Hashtbl.length Subs_state.page_items)
           ; "journal_signals",`Int (Hashtbl.length Subs_state.journal_items)
           ; "property_areas",`Int (Hashtbl.length Properties_state.areas)
@@ -8737,15 +8740,18 @@ let () =
                   ready) then begin
               if not editing then begin
                 Host_platform.Text.Cache.clear text_engine.layouts;
+                Hashtbl.reset text_engine.static_layouts;
                 Hashtbl.reset text_engine.flow_bodies;
                 Hashtbl.reset measure_memo;
                 Lui_layout.discard_mirror (Option.get !layout_engine);
                 Lui_host.invalidate_paint host;
                 idle_paint_trimmed := true
               end;
-              (* Reclaim major heap capacity after staging or sustained activity. *)
+              (* Reclaim OCaml heap and native allocator capacity after staging or
+                 sustained activity. *)
               Daemon_client.boot_mark "compact idle heap";
               Gc.compact ();
+              ignore (native_malloc_trim ());
               last_compacted_heap_words := (Gc.quick_stat ()).heap_words;
               Daemon_client.boot_mark "idle heap compacted"
             end

@@ -515,26 +515,6 @@ let tree_block_selector =
            (Vec.of_array [| (kw "block/link", link_target_selector) |]);
        |])
 
-let page_blocks_query =
-  Cli_primitive.make_datascript_query
-    ~find:
-      (Vec.singleton
-         (Edn_util.list_vec
-            (Vec.of_array [| sym "pull"; sym "?b"; tree_block_selector |])))
-    ~in_:
-      (Vec.of_array
-         [|
-           Melange_edn_melange.symbol "$"; Melange_edn_melange.symbol "?page-id";
-         |])
-    ~where:
-      (Vec.of_array
-         [|
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array [| sym "?b"; kw "block/page"; sym "?page-id" |]));
-         |])
-    ()
-
 let page_hierarchy_children_query =
   Cli_primitive.make_datascript_query
     ~find:
@@ -568,24 +548,6 @@ let row_entity value =
 
 let id_of value = Edn_util.get_int64 value "db/id"
 
-let parent_id_of value =
-  match Edn_util.get value "block/parent" with
-  | Some parent -> (
-      match (Edn_util.as_map parent, Edn_util.as_int64 parent) with
-      | Some _, _ -> Edn_util.get_int64 parent "db/id"
-      | _, Some id -> Some id
-      | _ -> None)
-  | None -> None
-
-let page_id_of root =
-  match Edn_util.get root "block/page" with
-  | Some page -> (
-      match (Edn_util.as_map page, Edn_util.as_int64 page) with
-      | Some _, _ -> Edn_util.get_int64 page "db/id"
-      | _, Some id -> Some id
-      | _ -> id_of root)
-  | None -> id_of root
-
 let order_key value =
   match Edn_util.get value "block/order" with
   | Some value -> (
@@ -598,40 +560,6 @@ let order_key value =
 let assoc_children value children =
   if Vec.is_empty children then value
   else Edn_util.assoc "block/children" (Edn_util.vector_vec children) value
-
-let build_children ?max_depth blocks root_id =
-  let rec children_of depth parent_id =
-    match max_depth with
-    | Some max_depth when depth >= max_depth -> Vec.empty
-    | _ ->
-        blocks
-        |> Vec.filter (fun block -> parent_id_of block = Some parent_id)
-        |> Vec.sort (fun a b -> String.compare (order_key a) (order_key b))
-        |> Vec.map (fun block ->
-            match id_of block with
-            | Some id -> assoc_children block (children_of (depth + 1) id)
-            | None -> block)
-  in
-  children_of 1 root_id
-
-let fetch_page_blocks config repo page_id =
-  let open Cli_effect in
-  bind
-    (Transport.thread_api_q config ~repo
-       ~query:
-         (Edn_util.vector_t_vec
-            (Vec.of_array
-               [|
-                 Edn_util.any
-                   (Cli_primitive.datascript_query_to_edn page_blocks_query);
-                 Edn_util.int64 page_id;
-               |])))
-    (fun rows ->
-      let blocks =
-        Option.value (Edn_util.as_seq rows) ~default:Vec.empty
-        |> Vec.filter_map row_entity
-      in
-      pure (Vec.filter (fun block -> not (property_value_block block)) blocks))
 
 let fetch_page_hierarchy_children config repo parent_id =
   let open Cli_effect in
@@ -693,12 +621,16 @@ let fetch_linked_references config repo root_id =
         (fun blocks -> pure { count = Vec.length blocks; blocks }))
 
 let attach_children config repo ?max_depth root =
-  let open Cli_effect in
-  match (id_of root, page_id_of root) with
-  | Some root_id, Some page_id ->
-      bind (fetch_page_blocks config repo page_id) (fun blocks ->
-          pure (assoc_children root (build_children ?max_depth blocks root_id)))
-  | _ -> pure root
+  match id_of root with
+  | None -> Cli_effect.pure root
+  | Some id ->
+      Cli_effect.map
+        (fun tree ->
+          match Option.bind (Edn_util.get tree "block/children") Edn_util.as_seq with
+          | Some children -> assoc_children root children
+          | None -> raise (Show_error (Error.make Error.Exception "Worker did not return a projected page tree")))
+        (Transport.thread_api_get_page_blocks_tree config ~repo ~root:id
+           ~selector:tree_block_selector ~max_depth)
 
 let attach_page_hierarchy config repo ?max_depth root =
   let open Cli_effect in

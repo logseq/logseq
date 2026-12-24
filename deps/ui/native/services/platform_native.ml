@@ -21,6 +21,7 @@ let native_system =
 
 let is_mac () = native_system = "Darwin"
 
+external reveal_in_explorer : string -> unit = "logseq_native_reveal_in_explorer"
 external process_id : int -> int = "logseq_native_process_id"
 
 external read_online : unit -> bool option = "logseq_native_network_online"
