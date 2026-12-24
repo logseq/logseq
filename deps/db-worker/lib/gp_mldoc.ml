@@ -460,7 +460,14 @@ let collect_page_properties (ast : value list) (config : string) : value list =
         directives
     in
     if properties <> [] then
-      Vector [ Vector [ String "Properties"; Vector properties ]; Nil ] :: others
+      let positions =
+        List.filter_map
+          (function Vector [ _; pos_meta ] -> Some pos_meta | _ -> None)
+          directives
+      in
+      let pos_meta = Map [ Keyword "source-ranges", Vector positions ] in
+      Vector [ Vector [ String "Properties"; Vector properties ]; pos_meta ]
+      :: others
     else ast
 
 (* mldoc/->edn *)

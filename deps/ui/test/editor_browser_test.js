@@ -1367,6 +1367,53 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       assert(saved === 'boundary' && !input(), {saved, editing: input()?.id});
     });
   }
+  const copyHeading = (start, end, expected) => {
+    const selection = window.getSelection();
+    selection.setBaseAndExtent(start, 0, end, end.childNodes.length);
+    const copied = new DataTransfer();
+    start.dispatchEvent(new ClipboardEvent('copy', {clipboardData: copied, bubbles: true, cancelable: true}));
+    selection.removeAllRanges();
+    assert(copied.getData('text/plain') === expected, {expected, copied: copied.getData('text/plain')});
+  };
+  await test('Regression: multiline heading separates the body and preserves Markdown on copy', async () => {
+    const link = '[site](https://example.org)';
+    const {blocks} = await fixture(['# Roses\n' + link + '\nNotes']);
+    key('Escape');
+    const block = document.querySelector('#block-content-' + blocks[0].uuid);
+    await wait(() => block.querySelector('.block-body a'));
+    const heading = block.querySelector('.block-title-wrap');
+    const body = block.querySelector('.block-body');
+    const anchor = body.querySelector('a');
+    assert(heading.textContent === 'Roses' && body.textContent.includes('Notes'), {html: block.innerHTML});
+    copyHeading(body, body, link + '\nNotes');
+    copyHeading(anchor, anchor, link);
+    copyHeading(heading, heading, 'Roses');
+    copyHeading(heading, anchor, 'Roses\n' + link);
+  });
+
+  await test('Regression: multiline heading keeps bold across the first break', async () => {
+    const {blocks} = await fixture(['# **Meeting\nnotes**']);
+    key('Escape');
+    const block = document.querySelector('#block-content-' + blocks[0].uuid);
+    await wait(() => block.querySelector('.block-body'));
+    const heading = block.querySelector('.block-title-wrap');
+    const body = block.querySelector('.block-body');
+    assert(heading.textContent === 'Meeting' && body.textContent === 'notes', {html: block.innerHTML});
+    assert(heading.querySelector('b') && body.querySelector('b'), {html: block.innerHTML});
+    copyHeading(heading, body, '**Meeting\nnotes**');
+  });
+
+  await test('Regression: multiline heading dollar prices do not swallow the body break', async () => {
+    const {blocks} = await fixture(['# Costs $10\nThen $20']);
+    key('Escape');
+    const block = document.querySelector('#block-content-' + blocks[0].uuid);
+    await wait(() => block.querySelector('.block-body'));
+    const heading = block.querySelector('.block-title-wrap');
+    const body = block.querySelector('.block-body');
+    assert(heading.textContent === 'Costs $10' && body.textContent === 'Then $20',
+      {heading: heading.textContent, body: body.textContent, html: block.innerHTML});
+  });
+
   await test('Review follow-up: heading autosave retains trailing whitespace', async () => {
     const {blocks} = await fixture(['base']);
     key('a', {metaKey: true}); insert('## heading  '); await pause(650);

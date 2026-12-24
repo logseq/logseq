@@ -207,16 +207,6 @@ let extract_page_alias_and_tags (page_m : Block_map.t) (page_name : string)
       (Clj_value.map_dissoc m Gp_property.editable_linkable_built_in_properties)
   | None -> page_m
 
-(* cljs (into {} pairs) — assoc semantics: first-inserted key position,
-   last-written value. *)
-let dedup_assoc_last (pairs : (attr * value) list) : (attr * value) list =
-  List.fold_left
-    (fun acc (k, v) ->
-      if List.mem_assoc k acc then
-        List.map (fun (k', v') -> if k' = k then (k', v) else (k', v')) acc
-      else acc @ [ (k, v) ])
-    [] pairs
-
 (* extract/build-page-map *)
 let build_page_map ~(properties : (attr * value) list)
     ~(invalid_properties : string list) ~(properties_text_values : (attr * value) list)
@@ -225,8 +215,8 @@ let build_page_map ~(properties : (attr * value) list)
     ~(skip_journal : bool) : Block_map.t * string list =
   (* cljs properties / properties-text-values arrive as maps (into {}),
      i.e. duplicate keys keep their first position but last value. *)
-  let properties = dedup_assoc_last properties in
-  let properties_text_values = dedup_assoc_last properties_text_values in
+  let properties = Gp_block.dedup_last_by fst properties in
+  let properties_text_values = Gp_block.dedup_last_by fst properties_text_values in
   let valid, invalid =
     List.partition
       (fun (k, _v) -> Gp_property.valid_property_name (":" ^ k))
