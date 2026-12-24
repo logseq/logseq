@@ -3,6 +3,8 @@ import argparse
 import json
 import logging
 import os
+import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from sentence_transformers import SentenceTransformer
@@ -123,12 +125,40 @@ class EmbeddingServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def shutdown_when_stdin_closes(server, stdin=None):
+    """Stops `server` once its stdin reaches end of file.
+
+    Logseq starts the server with a pipe as its stdin and never writes to it.
+    The pipe closes when Logseq exits, however it exits (a quit, a crash, a
+    force quit), so the server never outlives the app that started it.
+    """
+    stream = stdin if stdin is not None else sys.stdin.buffer
+
+    def watch():
+        try:
+            while stream.read(1024):
+                pass
+        except (OSError, ValueError):
+            pass
+        logging.info("Embedding server stdin closed, shutting down")
+        server.shutdown()
+
+    thread = threading.Thread(target=watch, name="stdin-watch", daemon=True)
+    thread.start()
+    return thread
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--log-file")
+    parser.add_argument(
+        "--exit-on-stdin-eof",
+        action="store_true",
+        help="stop when stdin closes, i.e. when the process that started the server exits",
+    )
     args = parser.parse_args()
 
     configure_logging(args.log_file)
@@ -144,6 +174,8 @@ def main():
             f"Embedding server listening on http://{args.host}:{args.port}/v1/embeddings",
             flush=True,
         )
+        if args.exit_on_stdin_eof:
+            shutdown_when_stdin_closes(server)
         server.serve_forever()
     except Exception:
         logging.exception("Embedding server failed")

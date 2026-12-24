@@ -48,7 +48,7 @@
       row)))
 
 (hsx/defc search-input
-  [*input {:keys [prompt-key input-default-placeholder input-opts on-input]}]
+  [*input {:keys [prompt-key input-default-placeholder input-opts on-input input-debounce-ms]}]
   (let [[input set-input!] (hooks/use-state @*input)
         *input-el (hooks/use-ref nil)
         auto-focus? (not (util/mobile?))]
@@ -63,13 +63,13 @@
      (fn []
        (reset! *input input)
        (when (fn? on-input) (on-input input)))
-     [(hooks/use-debounced-value input 100)])
+     [(hooks/use-debounced-value input input-debounce-ms)])
 
     (hooks/use-effect!
      (fn []
        (when (= "" @*input)
          (set-input! "")))
-     [(hooks/use-debounced-value @*input 100)])
+     [(hooks/use-debounced-value @*input input-debounce-ms)])
 
     (hooks/use-effect!
      (fn []
@@ -94,10 +94,18 @@
                              (set-input! v)))}
              input-opts)]]))
 
+(defn- append-results
+  [first-page results limit]
+  ;; Keyboard navigation tracks an index. Keep the displayed rows in place
+  ;; even if the larger candidate set ranks other results ahead of them.
+  (take limit (util/distinct-by :value (concat first-page results))))
+
 (hsx/defc ^:large-vars/cleanup-todo select
   "Provides a select dropdown powered by a fuzzy search. Takes the following options:
    * :items - Vec of things to select from. Assumes a vec of maps with :value key by default. Required option
    * :limit - Limit number of items to search. Default is 100
+   * :on-load-more - Receives the visible results when scrolling starts
+   * :first-page - Keep these rows in place when more results arrive
    * :on-chosen - Optional fn to perform an action with chosen item
    * :extract-fn - Fn applied to each item during fuzzy search. Default is :value
    * :extract-chosen-fn - Fn applied to each item when choosing an item. Default is identity
@@ -107,7 +115,7 @@
    * :new-case-sensitive? - Boolean to allow new values to be case sensitive
    * :loading? - whether it's loading the items
    TODO: Describe more options"
-  [{:keys [items limit on-chosen empty-placeholder grouped?
+  [{:keys [items limit first-page on-load-more on-chosen empty-placeholder grouped?
            prompt-key input-default-placeholder close-modal?
            extract-fn extract-chosen-fn host-opts on-input input-opts
            item-cp transform-fn tap-*input-val tap-*selected-choices
@@ -193,6 +201,7 @@
                              (cons new-option search-result'))
                            (remove nil?)))
                         search-result')
+        search-result (if first-page (append-results first-page search-result limit) search-result)
         choose-result! (fn [raw-chosen e]
                          (util/stop-propagation e)
                          (when clear-input-on-chosen?
@@ -218,6 +227,7 @@
                                        {:prompt-key prompt-key
                                         :input-default-placeholder input-default-placeholder
                                         :input-opts input-opts*
+                                        :input-debounce-ms (:input-debounce-ms opts 100)
                                         :on-input on-input}))
         results-container-f (fn []
                               (if loading?
@@ -226,6 +236,7 @@
                                 [:div
                                  {:class (when (seq search-result) "py-1")}
                                  [:div.item-results-wrap
+                                  {:class (when (or first-page on-load-more) "paged")}
                                   (ui/auto-complete
                                    search-result
                                    {:grouped? grouped?
@@ -250,8 +261,12 @@
        nil)
      [tap-*input-val])
     [:div.cp__select
-     (merge {:class "cp__select-main"}
-            host-opts)
+     (cond-> (merge {:class "cp__select-main"} host-opts)
+       on-load-more
+       (assoc :on-scroll-capture
+              (fn [e]
+                (when (pos? (.. e -target -scrollTop))
+                  (on-load-more (vec search-result))))))
 
      (if dropdown?
        (ui/dropdown

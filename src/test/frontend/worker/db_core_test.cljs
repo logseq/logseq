@@ -3276,14 +3276,11 @@
 
 (deftest transact-failed-logs-tx-count-not-tx-data-test
   (let [conn (db-test/create-conn)
-        tx-data [{:db/id -1
-                  :block/uuid (random-uuid)
-                  :block/title "block-1"}]
         logs (atom [])
-        original-error (js/Error. "store failed")]
+        original-error (js/Error. "store failed")
+        tx-data [[:db.fn/call (fn [_db] (throw original-error))]]]
     (with-redefs [log/error (fn [& args]
-                              (swap! logs conj args))
-                  d/transact! (fn [& _] (throw original-error))]
+                              (swap! logs conj args))]
       (try
         (ldb/transact! conn tx-data {:skip-validate-db? true})
         (is false "expected transact! to throw")
@@ -3300,14 +3297,11 @@
 
 (deftest transact-failed-logs-non-error-object-test
   (let [conn (db-test/create-conn)
-        tx-data [{:db/id -1
-                  :block/uuid (random-uuid)
-                  :block/title "block-1"}]
         logs (atom [])
-        original-error #js {:foo 1}]
+        original-error #js {:foo 1}
+        tx-data [[:db.fn/call (fn [_db] (throw original-error))]]]
     (with-redefs [log/error (fn [& args]
-                              (swap! logs conj args))
-                  d/transact! (fn [& _] (throw original-error))]
+                              (swap! logs conj args))]
       (try
         (ldb/transact! conn tx-data {:skip-validate-db? true})
         (is false "expected transact! to throw")

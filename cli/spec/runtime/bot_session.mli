@@ -25,7 +25,11 @@ type run_id
 type revision = int64
 (** Increases within a session whenever its effective human input changes. *)
 
+type occurrence = { task : string; scheduled_ms : int64; journal_day : int }
+type origin = Journal | Scheduled of occurrence
+
 type input = {
+  origin : origin;
   revision : revision;
   outline_edn : string;
   human_blocks : string list;
@@ -45,14 +49,27 @@ type attachment = { name : string; title : string }
 (** [name] is the exact name of the uploaded file. [title] is the text shown in
     the graph. Neither field is a local path. *)
 
-type attachments = { session_id : thread_id; files : attachment list }
-(** The adapter supplies the cloud session ID from its connection. *)
+type attachments = attachment list
+
+type repeat = private { unit_name : string; frequency : int; kind : string }
+type schedule = private { task_title : string; scheduled_ms : int64; repeat : repeat option }
+
+val make_repeat : unit_name:string -> frequency:int -> kind:string -> repeat
+val schedule_title : string -> string
+val schedule_time : int64 -> int64
+val make_schedule : title:string -> scheduled_ms:int64 -> repeat:repeat option -> schedule
+(** Shared validation for structured replies and CLI edits. Raises [Invalid_argument]
+    for an invalid title, timestamp or recurrence. *)
+
+val decode_schedule : Melange_edn_melange.any -> schedule
+(** Validate a request to create one native task in the listener's schedule. *)
 
 type reply = {
   conclusion : string;
   details : string list;
   tasks : string list;
   attachments : attachments option;
+  schedule : schedule option;
 }
 
 type agent_run = {
@@ -66,40 +83,9 @@ type agent_run = {
       which execution failed. *)
 }
 
-type plan_status = Pending | In_progress | Completed
-type plan_step = { step_title : string; status : plan_status }
-type progress_content = Summary of string | Plan of plan_step list
-(** A user-facing activity title or the agent's current ordered checklist.
-    An empty plan clears the previous checklist. Keep private reasoning,
-    raw commands and tool output out. *)
+type progress = { input_revision : revision; summary : string }
+(** The short user-facing title of the current step. *)
 
-type progress = { input_revision : revision; content : progress_content }
-
-type attachment_loader = limit:int -> string -> (string, string) result Cli_effect.t
-(** Load the named file as bytes, honoring the byte limit. *)
-
-module type AGENT = sig
-  val thread_prefix : string
-  (** Checkpoint namespace, including a trailing colon. The default backend
-      uses the empty prefix for its existing unqualified thread IDs. *)
-
-  val start :
-    workspace:string ->
-    thread:thread_id option ->
-    on_thread:(thread_id -> unit) ->
-    on_progress:(progress -> unit) ->
-    memory:string ->
-    input ->
-    agent_run
-  (** Create or resume the backend's session. Call [on_thread] before
-      submitting work, so the listener can persist the ID. If checkpointing
-      fails, stop without sending the request. Report progress only for active
-      work. The listener coalesces progress and decides when to publish it. *)
-
-  val attachment_loader : thread_id -> (attachment_loader, string) result Cli_effect.t
-  (** Open a loader scoped to the backend session, or report that attachments
-      are unavailable. *)
-end
 
 type turn_result = {
   reply : reply option;
@@ -191,6 +177,10 @@ val at_startup : key -> input -> snapshot
     Only a later change to the outline can start a turn. No reactions for
     the startup inputs are pending. *)
 val snapshot : t -> snapshot
+val pending_schedule : snapshot -> occurrence option
+(** The source of a scheduled turn still in progress or awaiting publication. *)
+val interrupted_schedule : snapshot -> occurrence option
+(** A model run with no durable result. Release its claim before recovery. *)
 val key : t -> key
 
 val recovery : snapshot -> input_event list * output_instruction list

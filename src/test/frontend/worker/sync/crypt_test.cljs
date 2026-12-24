@@ -20,6 +20,42 @@
   (p/let [encrypted (crypt/<encrypt-text aes-key (ldb/write-transit-str value))]
     (ldb/write-transit-str encrypted)))
 
+(deftest password-change-succeeds-when-local-cache-write-fails-test
+  (async done
+    (let [cloud-key-pair (atom {:public-key "public-key"
+                               :encrypted-private-key "old-encrypted-key"})
+          writes (atom [])
+          <reject-write (fn [k _]
+                          (swap! writes conj k)
+                          (p/rejected (js/Error. "Local KV write failed")))
+          stale (ldb/write-transit-str (assoc @cloud-key-pair :encrypted-private-key "stale"))
+          node-platform {:env {:runtime :node :owner-source :cli}
+                         :storage {:read-text! (constantly (p/resolved "{\"refresh-token\":\"test-token\"}"))}
+                         :kv {:get (constantly (p/resolved stale)) :set! <reject-write}
+                         :crypto {:save-secret-text! <reject-write}}]
+      (-> (p/with-redefs [sync-crypt/e2ee-base (constantly "https://sync.example.test")
+                          sync-crypt/<resolve-user-uuid (constantly (p/resolved "user-1"))
+                          sync-crypt/<re-encrypt-private-key (fn [encrypted-key _ _]
+                                                               (is (= "old-encrypted-key" encrypted-key))
+                                                               (p/resolved "new-encrypted-key"))
+                          crypt/<encrypt-text-by-text-password (constantly {:cipher "password-cache"})
+                          sync-util/fetch-json (fn [_ {:keys [method body]} _]
+                                                 (when (= "POST" method)
+                                                   (reset! cloud-key-pair
+                                                           (js->clj (js/JSON.parse body) :keywordize-keys true)))
+                                                 (p/resolved @cloud-key-pair))
+                          platform/current (constantly node-platform)]
+            (sync-crypt/<change-e2ee-password! nil "user-1" "old-password" "new-password"))
+          (p/then (fn [result]
+                    (is (nil? result))
+                    (is (= ["rtc-user-rsa-key-pair###https://sync.example.test###user-1"
+                            "logseq-encrypted-password"] @writes))
+                    (is (= "new-encrypted-key" (:encrypted-private-key @cloud-key-pair)))))
+          (p/catch (fn [error]
+                     (is (= "new-encrypted-key" (:encrypted-private-key @cloud-key-pair)))
+                     (is false (str "Password rotation failed after upload: " error))))
+          (p/finally done)))))
+
 (deftest cli-node-auth-token-reads-state-test
   (let [config-prev @worker-state/*db-sync-config
         state-prev @worker-state/*state]

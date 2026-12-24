@@ -7,6 +7,7 @@
             [frontend.worker-common.util :as worker-util]
             [frontend.worker.plain-value :as worker-plain]
             [frontend.worker.state :as worker-state]
+            [logseq.common.util :as common-util]
             [logseq.db :as ldb]
             [logseq.db.common.entity-plus :as entity-plus]
             [logseq.db.common.order :as db-order]
@@ -102,34 +103,44 @@
   (and (= :node (:logseq.property/type property))
        (some #(contains? broad-scoped-node-class-idents (:db/ident %)) classes)))
 
+(defn- hidden-node-choice?
+  [node]
+  (or (ldb/hidden? node)
+      (ldb/hidden? (:block/page node))))
+
 (defn- property-node-selector-values
   [db property option]
   (let [values (db-view/get-property-values db (:db/ident property) option)
         ;; Serialized property maps may omit attrs, so read the type from the
         ;; db; only :node values stand in for another node.
         node-type? (= :node (:logseq.property/type
-                             (d/entity db [:db/ident (:db/ident property)])))]
-    (mapv
+                             (d/entity db [:db/ident (:db/ident property)])))
+        ;; Choices share a few tags; summarize each tag once per call instead
+        ;; of once per choice, which took seconds on graphs with thousands of
+        ;; values (logseq/db-test#1522)
+        tag-summary (memoize #(worker-plain/attribute-value->plain db :block/tags %))
+        choice-value (fn [entity]
+                       (let [m (worker-plain/entity-forward-map
+                                db entity
+                                {:properties [:db/ident :block/uuid :block/alias]})
+                             tag-ids (map :v (d/datoms db :eavt (:db/id entity) :block/tags))]
+                         (cond-> m
+                           (seq tag-ids)
+                           (assoc :block/tags (mapv tag-summary tag-ids)))))]
+    (keep
      (fn [choice]
        (let [original-id (get-in choice [:value :db/id])
-             ;; Resolve hidden property value blocks to their target node so
-             ;; choice ids match the ids selected block snapshots resolve to
+             ;; A hidden value block can point to a visible node. Check the
+             ;; target, not the storage block, before filling the window.
              eid (if (and node-type? original-id)
                    (worker-plain/node-property-target-id db original-id (:db/ident property))
                    original-id)]
-       (if-let [entity (some->> eid
-                                (d/entity db))]
-         (cond-> (assoc choice :value
-                        (cond->
-                         (worker-plain/entity-forward-map
-                          db entity
-                          {:properties [:db/ident :block/uuid :block/tags :block/alias]})
-                          (seq (:block/_alias entity))
-                          (assoc :block/alias-source-page-id
-                                 (:db/id (first (:block/_alias entity))))))
-           (not= eid original-id)
-           (assoc :label (or (:block/title entity) (:label choice))))
-         choice)))
+         (if-let [entity (some->> eid (d/entity db))]
+           (when-not (and node-type? (hidden-node-choice? entity))
+             (cond-> (assoc choice :value (choice-value entity))
+               (not= eid original-id)
+               (assoc :label (or (:block/title entity) (:label choice)))))
+           choice)))
      values)))
 
 (defn- property-node-selector-initial-choices
@@ -160,11 +171,13 @@
                     (let [target (d/entity db (worker-plain/node-property-target-id
                                               db (:db/id value) property-ident))]
                       ;; Shallow renderer refs cannot expand linked titles without the DB.
-                      {:value (worker-plain/worker-plain-value db target)
-                       :label (db-content/recur-replace-uuid-in-block-title target)}))))
+                      (when-not (and (= :node (:logseq.property/type property))
+                                     (hidden-node-choice? target))
+                        {:value (worker-plain/worker-plain-value db target)
+                         :label (db-content/recur-replace-uuid-in-block-title target)})))))
           values)))
 
-(defn property-node-selector-data
+(defn- class-selector-data
   [db {:keys [property block] :as option}]
   (let [all-classes (get-all-classes db {:except-root-class? false
                                          :except-private-tags? false})
@@ -185,10 +198,15 @@
                            (and class? tag-class)
                            (conj tag-class))
         extends-property? (= (:db/ident property) :logseq.property.class/extends)
-        class-ids (->> (concat all-classes classes [(when extends-property? block)])
-                       (keep :db/id)
-                       distinct)
-        structured-children-by-class-id (->> class-ids
+        scope-class-ids (->> (concat classes [(when extends-property? block)])
+                             (keep :db/id)
+                             distinct)
+        class-ids (distinct (concat (keep :db/id all-classes) scope-class-ids))
+        ;; The picker reads descendants only of the property's classes and of
+        ;; the tag whose Extends is edited. One query per class of the graph
+        ;; made opening the picker slow on graphs with many tags
+        ;; (logseq/db-test#1522)
+        structured-children-by-class-id (->> scope-class-ids
                                              (map (fn [class-id]
                                                     [class-id (db-class/get-structured-children db class-id)]))
                                              (into {}))
@@ -203,9 +221,58 @@
      :extends-class-options extends-class-options
      :structured-children-by-class-id structured-children-by-class-id
      :extends-by-class-id extends-by-class-id
-     :initial-choices (property-node-selector-initial-choices db property non-root-classes option)
+     :initial-choices (some-> (property-node-selector-initial-choices db property non-root-classes option) vec)
      :selected-nodes (when (seq classes)
                        (property-node-selector-selected-nodes db property block))}))
+
+(defn- scoped-node-data
+  [db {:keys [property block node-limit] :as option}]
+  (let [classes (:logseq.property/classes property)
+        roots (mapv :db/id classes)
+        children (into {} (map (fn [id] [id (vec (db-class/get-structured-children db id))])) roots)
+        ids (distinct (concat roots (mapcat children roots)))
+        selected (property-node-selector-selected-nodes db property block)
+        non-root (remove #(= :logseq.class/Root (:db/ident %)) classes)
+        suggestion-classes (distinct (mapcat (fn [{:db/keys [id]}] (cons id (children id))) non-root))
+        ;; Page and Root-only properties suggest previously used values.
+        choices (if (or (empty? non-root) (broad-scoped-node-property? property non-root))
+                  (let [scope (set ids)]
+                    (->> (property-node-selector-values db property option)
+                         (filter (fn [{:keys [value]}]
+                                   (some #(scope (:db/id %)) (:block/tags value))))
+                         (take node-limit)
+                         vec))
+                  (->> (db-class/class-object-ids-for-classes db suggestion-classes node-limit)
+                       (mapv #(worker-plain/worker-plain-value db (d/entity db %)))))]
+    {:initial-choices choices
+     :selected-nodes selected
+     :structured-children-by-class-id children
+     ;; Inline tag completion and creation need descendant titles and root ancestors.
+     :all-classes (->> ids
+                       (map #(d/entity db %))
+                       (remove ldb/recycled?)
+                       (mapv #(select-keys % [:db/id :block/title :db/ident])))
+     :extends-by-class-id (into {} (map (fn [id]
+                                          [id (mapv #(select-keys % [:db/ident])
+                                                    (ldb/get-class-extends (d/entity db id)))]))
+                                roots)}))
+
+(defn property-node-selector-data
+  [db {:keys [property block node-limit] :as option}]
+  (cond
+    (nil? node-limit) (class-selector-data db option)
+    (seq (:logseq.property/classes property)) (scoped-node-data db option)
+    :else
+    ;; Unscoped node pickers search the graph separately as the user types.
+    ;; Hydrate only the first suggestions and always keep current selections.
+    (let [selected (property-node-selector-selected-nodes db property block)
+          choices (->> (concat selected (property-node-selector-values db property option))
+                       (remove (fn [{:keys [value]}]
+                                 (or (= (:db/id block) (:db/id value))
+                                     (= :logseq.property/empty-placeholder (:db/ident value)))))
+                       (common-util/distinct-by (comp :db/id :value))
+                       (take (max node-limit (count selected))))]
+      {:initial-choices (vec choices)})))
 
 (def-thread-api :thread-api/get-all-classes
   [repo opts]
@@ -384,41 +451,29 @@
        :or {remove-built-in-property? true
             remove-non-queryable-built-in-property? false
             remove-ui-non-suitable-properties? false}}]
-  (let [result (sort-by (juxt (fn [property]
-                                (some-> (:db/ident property)
-                                        (db-property/plugin-property?)))
-                              entity-util/built-in?
-                              :block/title)
-                        (remove entity-util/recycled?
-                                (ldb/get-all-properties db)))]
-    (cond->> result
-      remove-built-in-property?
-      (remove (fn [property]
-                (let [ident (:db/ident property)]
-                  (and (entity-util/built-in? property)
-                       (not (db-property/public-built-in-property? property))
-                       (not= ident :logseq.property/icon)))))
-      remove-non-queryable-built-in-property?
-      (remove (fn [property]
-                (let [ident (:db/ident property)]
-                  (and (entity-util/built-in? property)
-                       (not (:queryable? (db-property/built-in-properties ident)))))))
-      remove-ui-non-suitable-properties?
-      (remove (fn [property]
-                (ui-non-suitable-property? block property {:class-schema? class-schema?})))
-      true
-      (map (fn [property]
-             (let [display-property (display-property-map* db (:db/id property))
-                   raw-title (or (:block/raw-title property)
-                                 (:block/title property)
-                                 (:block/name property))]
-               (cond-> display-property
-                 raw-title
-                 (assoc :block/raw-title raw-title)
-
-                 (:logseq.property/deleted-at property)
-                 (assoc :logseq.property/deleted-at
-                        (:logseq.property/deleted-at property)))))))))
+  (let [properties (cond->> (ldb/get-all-properties db)
+                     remove-built-in-property?
+                     (remove (fn [property]
+                               (and (entity-util/built-in? property)
+                                    (not (db-property/public-built-in-property? property))
+                                    (not= (:db/ident property) :logseq.property/icon))))
+                     remove-non-queryable-built-in-property?
+                     (remove (fn [property]
+                               (and (entity-util/built-in? property)
+                                    (not (:queryable? (db-property/built-in-properties (:db/ident property)))))))
+                     remove-ui-non-suitable-properties?
+                     (remove #(ui-non-suitable-property? block % {:class-schema? class-schema?})))]
+    (->> properties
+         (remove entity-util/recycled?)
+         (sort-by (juxt #(some-> (:db/ident %) db-property/plugin-property?)
+                        entity-util/built-in?
+                        :block/title))
+         (map (fn [property]
+                (let [raw-title (or (:block/raw-title property)
+                                    (:block/title property)
+                                    (:block/name property))]
+                  (cond-> (display-property-map* db (:db/id property))
+                    raw-title (assoc :block/raw-title raw-title))))))))
 
 (def-thread-api :thread-api/get-all-properties
   [repo opts]
@@ -503,7 +558,7 @@
 (defn entity-direct-map
   [db entity keys]
   (if (de/entity? entity)
-    (select-keys (worker-plain/entity-forward-map db entity {}) keys)
+    (select-keys (worker-plain/entity-forward-map db entity {:properties keys :include-derived? false}) keys)
     (select-keys entity keys)))
 
 (defn- display-property-description

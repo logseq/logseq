@@ -313,6 +313,13 @@
                                  :size :sm} ok-label)])))
      )))
 
+(defn- checkbox-checked?
+  "Base UI marks a checked checkbox root with aria-checked and data-checked;
+  it doesn't set data-state."
+  [^js el]
+  (or (= "true" (.getAttribute el "aria-checked"))
+      (.hasAttribute el "data-checked")))
+
 (hsx/defc confirm-inner
   [config]
   (let [{:keys [id deferred outside-cancel? data-reminder data-reminder-label
@@ -340,7 +347,7 @@
                    :ref *ok-ref
                    :on-click (fn []
                                (when-let [^js reminder (and id data-reminder (hooks/deref *reminder-ref))]
-                                 (when (= "checked" (.-state (.-dataset reminder)))
+                                 (when (checkbox-checked? reminder)
                                    (js/localStorage.setItem (str id) (js/Date.now))))
                                (close!)
                                (p/resolve! deferred true))

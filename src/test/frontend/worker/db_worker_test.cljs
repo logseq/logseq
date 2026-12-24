@@ -777,8 +777,8 @@
                   db-sync/list-remote-graphs! (fn []
                                                 (swap! calls conj [:list-remote-graphs])
                                                 (:list-graphs results))
-                  db-sync/upload-graph! (fn [repo]
-                                          (swap! calls conj [:upload-graph repo])
+                  db-sync/upload-graph! (fn [repo graph-e2ee?]
+                                          (swap! calls conj [:upload-graph repo graph-e2ee?])
                                           :uploading)
                   db-sync/create-remote-graph! (fn [repo opts]
                                                  (swap! calls conj [:create-remote-graph repo opts])

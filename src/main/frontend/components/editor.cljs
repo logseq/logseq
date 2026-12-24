@@ -527,8 +527,12 @@
      (let [input' (gdom/getElement id)
            keydown-handler (editor-handler/keydown-not-matched-handler format)
            keyup-handler (editor-handler/keyup-handler component-state input')
-           on-key-down #(keydown-handler % (.-keyCode %))
-           on-key-up #(keyup-handler % (.-keyCode %))]
+           ;; Command fields own their keystrokes while the block stays mounted.
+           block-event? (fn [e]
+                          (or (identical? input' (.-target e))
+                              (not= :input (state/get-editor-action))))
+           on-key-down #(when (block-event? %) (keydown-handler % (.-keyCode %)))
+           on-key-up #(when (block-event? %) (keyup-handler % (.-keyCode %)))]
        (.addEventListener js/window "keydown" on-key-down)
        (.addEventListener js/window "keyup" on-key-up)
        #(do
@@ -616,7 +620,8 @@
 
 (hsx/defc shui-editor-popups
   [id format action _data]
-  (hooks/use-effect!
+  ;; Mount the menu and its shortcuts before the next keydown can arrive.
+  (hooks/use-layout-effect!
    (fn []
      (let [pid (case action
                  :commands

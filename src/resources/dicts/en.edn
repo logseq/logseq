@@ -1589,7 +1589,11 @@
 
  :property.choice/already-exists "Choice already exists."
  :property.choice/cant-delete-built-in "The choice can't be deleted because it's built-in."
+ :property.choice/has-children "Move child blocks out of property values before converting them to choices."
+ :property.choice/incomplete-values "Include all current property values when converting them to choices."
  :property.choice/invalid "Invalid choice \"{1}\" for this property: {2}"
+ :property.choice/not-allowed "\"{1}\" is not a choice for this property."
+ :property.choice/recycled-values "Restore or permanently delete blocks with this property in the recycle bin before adding choices."
 
  :property.color/blue "blue"
  :property.color/green "green"
@@ -2090,7 +2094,6 @@
  :window/minimize "Minimize"
  :window/restore "Restore"
 
- :youtube/embed-first-reminder-mobile "Please embed a YouTube video at first, then use this icon.\nRemember: You can paste a raw YouTube url as embedded video on mobile."
  :youtube/player-not-ready "YouTube player isn't ready yet."
  :youtube/timestamps-not-available-mobile "YouTube timestamps aren't available on mobile yet."
 

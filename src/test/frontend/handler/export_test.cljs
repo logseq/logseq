@@ -197,15 +197,16 @@
 
 (deftest export-sqlite-db-on-web-uses-file-system-writable-when-available
   (async done
-    (let [writes (atom [])
+    (let [repo "logseq_db_team/fieldlogseq_db_notes\\archive"
+          writes (atom [])
           picker-calls (atom [])
           original-electron? util/electron?
           original-export-db persist-db/<export-db
           original-picker (.-showSaveFilePicker js/window)
           payload (js/Uint8Array. #js [1 2 3])]
       (set! util/electron? (constantly false))
-      (set! persist-db/<export-db (fn [repo opts]
-                                    (is (= "logseq_db_big_graph" repo))
+      (set! persist-db/<export-db (fn [export-repo opts]
+                                    (is (= repo export-repo))
                                     (is (= {:return-data? true} opts))
                                     (p/resolved payload)))
       (set! (.-showSaveFilePicker js/window)
@@ -219,9 +220,11 @@
                                                   :close (fn []
                                                            (swap! writes conj [:close])
                                                            (p/resolved nil))}))})))
-      (-> (export/export-repo-as-sqlite-db! "logseq_db_big_graph")
+      (-> (export/export-repo-as-sqlite-db! repo)
           (p/then (fn [_]
                     (is (= 1 (count @picker-calls)))
+                    (is (re-matches #"logseq_db_team_fieldlogseq_db_notes_archive_\d+\.sqlite"
+                                    (.-suggestedName (first @picker-calls))))
                     (is (= [[:write payload] [:close]] @writes))))
           (p/catch (fn [e]
                      (is false (str "unexpected error: " e))))
@@ -432,6 +435,49 @@
           (catch :default error
             (is false (str error))
             (cleanup!)))))))
+
+(deftest-async backup-db-graph-retains-latest-versions-test
+  (let [repo "logseq_db_example"
+        current (atom "previous")
+        version-names (map #(str % ".db.sqlite") (range 1000 1014))
+        entries (atom (into #{"notes.txt"} version-names))
+        data (.encode (js/TextEncoder.) "updated")
+        backups #js {:name "backups"
+                     :values (fn []
+                               (->> @entries
+                                    (map (fn [name]
+                                           #js {:kind "file"
+                                                :name name
+                                                :getFile (fn []
+                                                           (js/Promise.resolve (js/File. #js [] name)))}))
+                                    into-array
+                                    .values))
+                     :removeEntry (fn [name]
+                                    (p/then (p/resolved nil)
+                                            (fn [_] (swap! entries disj name))))}
+        snapshot #js {:getFile (fn [] (js/File. #js [@current] "db.sqlite"))
+                      :move (fn [_ name]
+                              (swap! entries conj name)
+                              (reset! current ""))
+                      :createWritable (fn []
+                                        #js {:write (fn [contents]
+                                                      (reset! current (.decode (js/TextDecoder.) contents)))
+                                             :close (constantly nil)})}
+        directory #js {:getDirectoryHandle (constantly backups)
+                       :getFileHandle (constantly snapshot)}
+        root #js {:getDirectoryHandle (constantly directory)
+                  :queryPermission (constantly "granted")}]
+    (p/with-redefs [util/web-platform? true
+                    util/time-ms (constantly 1014)
+                    state/get-current-repo (constantly repo)
+                    state/<invoke-db-worker (constantly "backup")
+                    idb/get-item (constantly root)
+                    persist-db/<export-db (constantly data)]
+      (p/let [result (export/backup-db-graph repo)]
+        (is (true? result))
+        (is (= "updated" @current))
+        (is (= (into #{"notes.txt"} (map #(str % ".db.sqlite") (range 1003 1015)))
+               @entries))))))
 
 (deftest export-blocks-as-markdown-without-properties
   (async done

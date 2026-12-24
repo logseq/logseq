@@ -61,6 +61,10 @@ type t =
   | Skill_install
   | Example
   | Bot_listen
+  | Bot_scheduled_list
+  | Bot_scheduled_create
+  | Bot_scheduled_update
+  | Bot_scheduled_cancel
 
 val to_string : t -> string
 val to_path : t -> string Rrbvec.t

@@ -361,6 +361,23 @@
                    (is false (str error))))
         (p/finally done))))
 
+(deftest reset-many-property-retains-selected-value-block
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [block-id (str (:block/uuid (test-helper/find-block-by-content "alpha")))
+                    values #(:plugin.property._test_plugin/shade (test-helper/find-block-by-content "alpha"))
+                    _ (api-editor/upsert_block_property block-id "shade" #js ["blue" "orange"] nil)
+                    blue-id (some #(when (= "blue" (:block/title %)) (:db/id %)) (values))
+                    _ (is (pos-int? blue-id))
+                    _ (api-editor/upsert_block_property block-id "shade" #js [blue-id] #js {:reset true :entityId true})
+                    _ (is (= [blue-id] (map :db/id (values))))
+                    _ (api-editor/upsert_block_property block-id "shade" #js [] #js {:reset true})]
+              (is (empty? (values))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
 (deftest upsert-nil-number-keeps-empty-placeholder-over-default
   (async done
     (load-editor-page!)

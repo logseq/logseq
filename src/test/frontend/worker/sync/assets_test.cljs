@@ -666,3 +666,119 @@
                (p/catch (fn [error]
                           (is false (str "unexpected error: " error))))
                (p/finally done)))))
+
+(defn- with-asset-server
+  [done run-test]
+  (let [original-fetch js/fetch
+        original-config @worker-state/*db-sync-config
+        token (atom "original")
+        requests (atom [])
+        broadcasts (atom [])
+        respond (atom (fn [_] #js {:ok false :status 403}))]
+    (reset! worker-state/*db-sync-config {:http-base "https://sync.example.test"})
+    (set! js/fetch
+          (fn [url ^js opts]
+            (swap! requests conj [url (.-method opts) (some-> (.-headers opts) (aget "authorization"))])
+            (p/resolved (@respond (.-method opts)))))
+    (-> (p/with-redefs [worker-state/get-id-token (fn [] @token)
+                        sync-assets/graph-aes-key (constantly (p/resolved nil))
+                        platform/current (constantly {})
+                        platform/asset-stat (constantly (p/resolved nil))
+                        platform/asset-write-bytes! (constantly (p/resolved nil))
+                        platform/asset-read-bytes! (constantly (p/resolved (js/Uint8Array. 3)))
+                        shared-service/broadcast-to-clients! (fn [event payload]
+                                                                (swap! broadcasts conj [event payload]))]
+          (run-test {:token token :requests requests :respond respond :broadcasts broadcasts}))
+        (p/catch (fn [error] (is false (str "unexpected error: " error))))
+        (p/finally (fn []
+                     (set! js/fetch original-fetch)
+                     (reset! worker-state/*db-sync-config original-config)
+                     (done))))))
+
+(deftest denied-download-stops-batch-and-recovers-with-new-credentials
+  (async done
+         (with-asset-server
+           done
+           (fn [{:keys [token requests respond]}]
+             (let [graph-id (str (random-uuid))
+                   candidates (mapv (fn [kind] {:asset-uuid (random-uuid) :asset-type kind})
+                                    (take 80 (cycle ["png" "pdf" "mp4" "mp3" "zip"])))
+                   batch #(sync-assets/download-remote-assets-if-missing! "repo" graph-id candidates)
+                   attempt (fn [graph]
+                             (-> (sync-assets/download-remote-asset! "repo" graph (random-uuid) "pdf")
+                                 (p/catch ex-data)))]
+               (reset! respond (fn [_]
+                                 (reset! token "rotated")
+                                 #js {:ok false :status 401}))
+               (p/let [stale (attempt graph-id)
+                       _ (is (= 401 (-> stale :data :status)))
+                       _ (reset! respond (fn [_] #js {:ok false :status 500}))
+                       transient-error (attempt graph-id)
+                       _ (is (= 500 (-> transient-error :data :status)))
+                       _ (reset! respond (fn [_] #js {:ok false :status 403}))
+                       denied (batch)
+                       sent (count @requests)
+                       retry (batch)
+                       paused (attempt graph-id)]
+                 (is (<= 3 sent 12) "Only the first concurrent batch may leave the worker")
+                 (is (= 80 (:failed denied) (:failed retry)))
+                 (is (= :rtc.exception/download-asset-failed (:type paused)))
+                 (is (= 403 (get-in paused [:data :status])))
+                 (is (= sent (count @requests)))
+                 (reset! respond (fn [_] (mock-ok-download-response {:decoded-size 3})))
+                 (p/let [_ (attempt "other-graph")
+                         _ (is (= (inc sent) (count @requests)))
+                         _ (reset! token "renewed")
+                         recovered (batch)]
+                   (is (= 80 (:downloaded recovered)))
+                   (is (= "Bearer renewed" (last (last @requests)))))))))))
+
+(deftest denied-upload-retains-pending-work-and-clears-progress
+  (async done
+         (with-asset-server
+           done
+           (fn [{:keys [token requests respond broadcasts]}]
+             (let [id (random-uuid)
+                   conn (asset-conn id)
+                   op {:block/uuid id :update-asset [:update-asset 1 {:block-uuid id}]}
+                   client {:repo "repo" :graph-id (str (random-uuid))}
+                   removed (atom [])
+                   process! #(sync-assets/process-asset-ops!
+                              "repo" client {:current-client-f (constantly client)
+                                             :broadcast-rtc-state!-f (constantly nil)
+                                             :fail-fast-f db-sync/fail-fast})]
+               (reset! respond (fn [_] #js {:ok false :status 401}))
+               (p/with-redefs [worker-state/get-datascript-conn (constantly conn)
+                               client-op/get-all-asset-ops (constantly [op])
+                               client-op/remove-asset-op (fn [_ uuid] (swap! removed conj uuid))]
+                 (p/let [_ (process!)
+                         _ (process!)]
+                   (is (= 1 (count @requests)))
+                   (is (empty? @removed))
+                   (is (not (transfer-active? (latest-asset-progress @broadcasts (str id)))))
+                   (reset! token "renewed")
+                   (reset! respond (fn [_] #js {:ok true :status 200
+                                                :json (fn [] (p/resolved #js {:mode "proxy"}))}))
+                   (p/let [_ (process!)]
+                     (is (= ["POST" "POST" "PUT"] (map second @requests)))
+                     (is (= [id] @removed))))))))))
+
+(deftest rejected-signed-url-can-request-a-fresh-upload-plan
+  (async done
+         (with-asset-server
+           done
+           (fn [{:keys [requests respond]}]
+             (let [graph-id (str (random-uuid))
+                   signed-url "https://storage.example.test/upload"
+                   upload #(-> (sync-assets/upload-remote-asset! "repo" graph-id "file" "png" "checksum")
+                               (p/catch ex-data))]
+               (reset! respond (fn [method]
+                                 (if (= "POST" method)
+                                   #js {:ok true :status 200
+                                        :json (fn [] (p/resolved #js {:mode "direct" :url signed-url :headers #js {}}))}
+                                   #js {:ok false :status 403})))
+               (p/let [denied (upload)
+                       _ (upload)]
+                 (is (= 403 (-> denied :data :status)))
+                 (is (= ["POST" "PUT" "POST" "PUT"] (map second @requests)))
+                 (is (= [signed-url "PUT" nil] (last @requests)))))))))

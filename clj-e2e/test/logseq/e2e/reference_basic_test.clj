@@ -2,6 +2,7 @@
   (:require
    [clojure.string :as string]
    [clojure.test :refer [deftest is testing use-fixtures]]
+   [jsonista.core :as json]
    [logseq.e2e.api :refer [ls-api-call!]]
    [logseq.e2e.assert :as assert]
    [logseq.e2e.block :as b]
@@ -129,6 +130,58 @@
       (assert/assert-is-visible "#ui__ac-inner :text('ref target')")
       (is (no-raw-uuid? (inner-text "#ui__ac-inner") block-uuid)
           "[[ autocomplete shows resolved title, not raw [[uuid]]"))))
+
+(defn- js-json
+  [script]
+  (json/read-value (w/eval-js script) json/keyword-keys-object-mapper))
+
+(defn- page-block-snapshots
+  []
+  (js-json
+   "(() => JSON.stringify([...document.querySelectorAll('.ls-page-blocks .page-blocks-inner .ls-block')].flatMap((block) => {
+      const content = block.querySelector('.block-content');
+      if (!content) return [];
+      const ref = content.querySelector('a.page-ref');
+      return [{
+        text: content.innerText,
+        refText: ref ? ref.innerText : '',
+        uuid: ref ? ref.getAttribute('data-uuid') : null,
+        katexInRef: !!(ref && ref.querySelector('.katex')),
+        mathBlock: !!content.querySelector('.math-block .katex')
+      }];
+    })))"))
+
+(deftest math-as-block-link-label
+  (testing "display and inline math labels of block refs typeset and still link"
+    (b/new-block "Example target")
+    (let [block-uuid (.getAttribute (util/get-edit-block-container) "blockid")]
+      (b/new-block (str "[$$a^2 + b^2 = c^2$$]([[" block-uuid "]])"))
+      (b/new-block "$$a^2 + b^2 = c^2$$")
+      (b/new-block (str "[plain label]([[" block-uuid "]])"))
+      (b/new-block (str "[$x^2$]([[" block-uuid "]])"))
+      (util/exit-edit)
+
+      (w/wait-for ".ls-page-blocks a.page-ref .katex")
+      (w/wait-for ".ls-page-blocks .math-block .katex")
+      (assert/assert-have-count ".ls-page-blocks a.page-ref:has(.katex)" 2)
+
+      (let [blocks (->> (page-block-snapshots)
+                        (filter #(seq (string/trim (str (:text %))))))
+            [target display-label standalone plain inline-label] blocks]
+        (is (= 5 (count blocks)) blocks)
+        (is (string/includes? (:text target) "Example target"))
+        (is (= block-uuid (:uuid display-label)))
+        (is (= block-uuid (:uuid plain)))
+        (is (= block-uuid (:uuid inline-label)))
+        (is (true? (:katexInRef display-label)) display-label)
+        (is (true? (:katexInRef inline-label)) inline-label)
+        (is (false? (:katexInRef plain)) plain)
+        (is (true? (:mathBlock standalone)) standalone)
+        (is (string/includes? (:refText plain) "plain label"))
+        (doseq [block [display-label inline-label plain]]
+          (is (not (string/includes? (:refText block) "Displayed")) block)
+          (is (not (string/includes? (:refText block) "\"Inline\"")) block)
+          (is (no-raw-uuid? (:refText block) block-uuid)))))))
 
 (deftest page-self-mentions-are-excluded-from-references
   (testing "blocks on a page do not appear in that page's linked or unlinked references"
