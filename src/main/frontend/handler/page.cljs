@@ -189,12 +189,16 @@
     :else
     chosen-result))
 
-(defn- <page-by-title
-  [repo page]
-  (state/<invoke-db-worker :thread-api/pull
-                           repo
-                           [:db/id :block/title :block/name :block/uuid :block/tags]
-                           [:block/name (util/page-name-sanity-lc page)]))
+(defn- <journal-page-by-day
+  "Pulls the journal page of `journal-day`. A journal's `:block/name` doesn't
+  follow the configured journal title format, so it's found by its day."
+  [repo journal-day]
+  (p/let [page (db-async/<get-journal-page-by-day repo journal-day)]
+    (when-let [page-uuid (:block/uuid page)]
+      (state/<invoke-db-worker :thread-api/pull
+                               repo
+                               [:db/id :block/title :block/name :block/uuid :block/tags]
+                               [:block/uuid page-uuid]))))
 
 (defn- <class-alias-source
   "If `page` is an alias of a class, return that class. Resolve before
@@ -273,11 +277,11 @@
           new-page? (not (or (:db/id chosen-result) (:nlp-date? chosen-result)))
           chosen (cond-> (:block/title chosen-result)
                    new-page? (string/replace-first (str (t :editor/new-page) " ") ""))
-          journal (when (:nlp-date? chosen-result)
-                    (some-> (or (:nlp-original-title chosen-result) chosen)
-                            date/nld-parse
-                            date/js-date->goog-date
-                            date/js-date->journal-title))
+          journal-date (when (:nlp-date? chosen-result)
+                         (some-> (or (:nlp-original-title chosen-result) chosen)
+                                 date/nld-parse
+                                 date/js-date->goog-date))
+          journal (some-> journal-date date/js-date->journal-title)
           title (or journal chosen)
           namespace? (and new-page? (text/namespace-page? title)
                           (not (date/journal-title->int title)))
@@ -290,8 +294,9 @@
                                        :end-pattern page-ref/right-brackets
                                        :postfix-fn (fn [s] (util/replace-first page-ref/right-brackets s ""))
                                        :command :page-ref})
-      (let [completion (p/let [existing (if journal
-                                          (<page-by-title repo title)
+      (let [completion (p/let [existing (if journal-date
+                                          ;; A journal's name doesn't follow the configured title format.
+                                          (<journal-page-by-day repo (date/date->journal-day journal-date))
                                           (<chosen-result repo chosen-result))
                                page (if (:db/id existing)
                                       existing
