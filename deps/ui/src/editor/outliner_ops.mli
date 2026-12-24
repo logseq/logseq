@@ -60,6 +60,8 @@ val collapse_expand : (string * bool) list -> Wire.t
 val create_page : string -> Wire.t
 val create_class : string -> Wire.t
 val set_block_property : string -> string -> Wire.t -> Wire.t
+val pdf_highlight_color_ops :
+  uuid:string -> color:string -> color_id:int -> Wire.t -> Wire.t list option
 val batch_set_property :
   string list -> string -> Wire.t -> entity_id:bool -> Wire.t
 val remove_block_property : string -> string -> Wire.t

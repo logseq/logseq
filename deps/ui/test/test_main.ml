@@ -1141,6 +1141,108 @@ let () =
      Some author, None, false; Some author, Some other, false;
      Some author, Some author, true]
 
+let pdf_payload color =
+  let rect =
+    wmap
+      [ ("x1", Wire.Float 1.); ("y1", Wire.Float 2.)
+      ; ("x2", Wire.Float 3.); ("y2", Wire.Float 4.)
+      ; ("width", Wire.Float 100.); ("height", Wire.Float 200.) ]
+  in
+  wmap
+    [ ("page", Wire.Int 1)
+    ; ( "position"
+      , wmap
+          [ ("bounding", rect); ("rects", Wire.Array [ rect ])
+          ; ("page", Wire.Int 1) ] )
+    ; ("content", wmap [ ("text", Wire.String "pdf text") ])
+    ; ("properties", wmap [ ("color", Wire.kw color) ]) ]
+
+let test_annotation_writes ~finish =
+  let open Promise_ext in
+  let uuid = "00000000-0000-4000-8000-000000000123" in
+  let page = { (Test_check.page []) with Model.page_uuid = Some uuid } in
+  let origin = { Model.initial with repo = Some "A"; route = Model.Block_zoom uuid;
+                                    route_page = Some page } in
+  let highlight = Option.get (Decode.hl_of_wire (Some (pdf_payload "blue"))) in
+  let hl = { highlight with Model.hl_id = Some uuid } in
+  let saved = !model_stub and worker = !Runtime.worker and send = !Runtime.app_send
+  and hash = Ui_services.nav_hash () and gen = !Runtime.load_gen in
+  let writes = ref [] and switch_on = ref "" and deleted = ref false in
+  let start endpoint =
+    writes := [];
+    deleted := false;
+    switch_on := endpoint;
+    model_stub := origin;
+    Ui_services.nav_set_hash ("#/page/" ^ uuid ^ "?graph-id=A")
+  in
+  Runtime.app_send := (fun action ->
+      model_stub := Update.update !model_stub action;
+      true);
+  ignore (Fake_worker.install (fun name args ->
+    if name = !switch_on then (
+      model_stub := { origin with repo = Some "B" };
+      Ui_services.nav_set_hash ("#/page/" ^ uuid ^ "?graph-id=B"));
+    match name, args with
+    | "thread-api/get-property-closed-values", _ ->
+        Wire.Array [wmap ["block/title", Wire.String "blue"; "db/id", Wire.Int 42]]
+    | "thread-api/entity", _ -> wmap ["logseq.property.pdf/hl-value", pdf_payload "yellow"]
+    | "thread-api/apply-outliner-ops", [repo; ops; _] ->
+        if ops = Wire.Array [Outliner_ops.delete_blocks [uuid]] then deleted := true;
+        writes := (repo, ops) :: !writes;
+        wmap []
+    | "thread-api/get-blocks", _ when not !deleted ->
+        Wire.Array [wmap ["block", wmap ["block/uuid", Wire.Uuid uuid]]]
+    | _ -> Wire.Array []));
+  let settle () = Js.Promise.make (fun ~resolve ~reject:_ ->
+      ignore (Js.Global.setTimeout ~f:(fun () -> let value = () in resolve value [@u]) 0)) in
+  ignore (
+    start "thread-api/entity";
+    Pdf_assets.update_hl_block hl;
+    let* () = settle () in
+    check "A recolor cannot write a copied annotation in another graph" (!writes = []);
+    start "";
+    Pdf_assets.update_hl_block hl;
+    let* () = settle () in
+    check "A recolor writes both colors together and preserves the highlight"
+      (!writes = [Wire.String "A", Wire.Array
+          [Outliner_ops.set_block_property uuid "logseq.property.pdf/hl-color" (Wire.Int 42);
+           Outliner_ops.set_block_property uuid "logseq.property.pdf/hl-value" (pdf_payload "blue")]]);
+    start "thread-api/apply-outliner-ops";
+    Pdf_assets.del_ref_block hl;
+    let* () = settle () in
+    check "A late delete cannot clear the same annotation in another graph"
+      ((!model_stub).repo = Some "B" && (!model_stub).route_page = Some page);
+    start "";
+    Outliner_ops.schedule_save "00000000-0000-4000-8000-000000000456" "pending";
+    Pdf_assets.del_ref_block hl;
+    model_stub := Update.update origin (Action.Page_loaded page);
+    let* () = settle () in
+    check "A delete cancelled while saving keeps the annotation visible"
+      (not !deleted && (!model_stub).route_page = Some page);
+    start "";
+    Pdf_assets.del_ref_block hl;
+    model_stub := Update.update origin (Action.Page_loaded page);
+    let* () = settle () in
+    check "A refresh after submission cannot keep a deleted annotation visible"
+      (!deleted && (!model_stub).page_missing);
+    start "thread-api/get-blocks";
+    Pdf_assets.del_ref_block hl;
+    let* () = settle () in
+    check "A graph switch during the page refresh preserves the new graph"
+      ((!model_stub).repo = Some "B" && (!model_stub).route_page = Some page);
+    start "";
+    Pdf_assets.del_ref_block hl;
+    let* () = settle () in
+    check "Deleting the visible annotation clears the page"
+      ((!model_stub).page_missing && (!model_stub).route_page = None);
+    model_stub := saved;
+    Runtime.worker := worker;
+    Runtime.app_send := send;
+    Runtime.load_gen := gen;
+    Ui_services.nav_set_hash hash;
+    finish ();
+    Js.Promise.resolve ())
+
 let test_decode3 () =
   (* prop_label accepts scalar and entity-map values *)
   check "prop_label keyword"
@@ -1161,6 +1263,35 @@ let test_decode3 () =
        "k" = Some "s");
   check "prop_label miss"
     (Decode.prop_label (wmap []) "k" = None);
+  let stored color =
+    wmap ["id", Wire.String "original"; "properties",
+          wmap ["color", Wire.String color; "custom", Wire.Bool true]]
+  in
+  check "A recolor preserves string colors and unrelated annotation fields"
+    (Outliner_ops.pdf_highlight_color_ops ~uuid:"original" ~color:"blue" ~color_id:42
+       (wmap ["logseq.property.pdf/hl-value", stored "yellow"])
+     = Some [Outliner_ops.set_block_property "original" "logseq.property.pdf/hl-color" (Wire.Int 42);
+             Outliner_ops.set_block_property "original" "logseq.property.pdf/hl-value" (stored "blue")]);
+  let annotation color_prop =
+    wmap
+      [ ("logseq.property.pdf/hl-value", pdf_payload "yellow")
+      ; ( "logseq.property.pdf/hl-color"
+        , wmap [ ("block/title", Wire.String color_prop) ] ) ]
+  in
+  (match Decode.annotation_hl_of_wire (annotation "blue") with
+   | Some hl ->
+       check "PDF annotation graph color overrides stale payload color"
+         (hl.Model.hl_color = Some "blue" && hl.hl_text = "pdf text")
+   | None -> check "PDF annotation decoded" false);
+  check "Decoded annotation blocks carry the authoritative PDF color"
+    ((Decode.block_of_wire (annotation "blue")).block_hl
+     |> Option.map (fun hl -> hl.Model.hl_color) = Some (Some "blue"));
+  (match Decode.annotation_hl_of_wire
+           (wmap [ ("logseq.property.pdf/hl-value", pdf_payload "yellow") ]) with
+   | Some hl ->
+       check "PDF annotation payload color remains the fallback"
+         (hl.Model.hl_color = Some "yellow")
+   | None -> check "PDF annotation fallback decoded" false);
   check "order_list lowercases"
     (Decode.order_list_type_of_wire
        (wmap [ ("logseq.property/order-list-type", Wire.kw "Number") ])
@@ -6707,6 +6838,7 @@ let () =
   Ui_dom_web_regression_test.desktop_create_reservation ~finish:(fun () ->
   Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
   Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
+  test_annotation_writes ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
   test_cmdk_filter_dispatch ~finish:(fun () ->
   test_cmdk_enter_pending ~finish:(fun () ->
@@ -6723,4 +6855,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))))
+          test_editor_cmds ()))))))))))))))))))
