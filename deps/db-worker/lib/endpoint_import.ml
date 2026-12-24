@@ -792,7 +792,9 @@ let create_scan_conn () =
     Worker_db_fix.heal_instant_values conn;
     let tx =
       Sqlite_create_graph.initial_tx_data ~db:(Datascript.db conn)
-        ~config_content:Templates.config_edn ()
+        ~config_content:Templates.config_edn
+        ~import_type:(Keyword "file-graph")
+        ~graph_git_sha:(Common_version.revision ()) ()
     in
     ignore (Db_tx.transact ~tx_meta:[] conn tx);
     (* Fresh local graph creation runs the first recycle-gc marker before the
