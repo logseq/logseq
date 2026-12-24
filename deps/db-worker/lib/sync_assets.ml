@@ -361,6 +361,12 @@ let upload_remote_asset repo graph_id asset_uuid asset_type checksum
 (* test hook — cljs tests rebind upload-remote-asset! *)
 let upload_remote_asset_fn = ref upload_remote_asset
 
+(* The implementation is assigned after download_remote_asset_impl below so
+   upload recovery can use the same test hook despite OCaml definition order. *)
+let download_remote_asset_fn =
+  ref (fun _repo _graph_id _asset_uuid _asset_type ->
+       Db_worker_effect.error (Invalid_argument "download remote asset is not initialized"))
+
 let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op)
     ~current_client ~broadcast_rtc_state : unit Db_worker_effect.t =
   let asset_uuid = asset_op.uuid in
@@ -429,38 +435,56 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
                ; ("size", string_of_int size) ];
              complete ()
          | Some _, Some at, Some cs ->
+             let acknowledge_verified_remote () =
+               Sync_state.with_graph_access (fun () ->
+                   if not (is_pending ()) then Db_worker_effect.pure ()
+                   else begin
+                     (* Find the current display after any intervening rebase. *)
+                     (match Worker_state.datascript_conn repo with
+                      | Some conn when
+                          Option.is_some (entity (Conn.db conn)
+                            (Lookup_ref ("block/uuid", Uuid asset_uuid))) ->
+                          ignore
+                            (!Db_transact.transact_fn conn
+                               [ Wire.Map
+                                   [ Wire.Keyword "block/uuid", Wire.Uuid asset_uuid
+                                   ; Wire.Keyword "logseq.property.asset/remote-metadata"
+                                   , Wire.Map
+                                       [ Wire.Keyword "checksum", Wire.String cs
+                                       ; Wire.Keyword "type", Wire.String at ] ] ]
+                               [ ("persist-op?", Bool true) ])
+                      | _ -> ());
+                     complete ()
+                   end)
+             in
              Db_worker_effect.catch
                (!upload_remote_asset_fn repo (Some graph_id) asset_uuid (Some at) (Some cs)
-                >>= fun () ->
-                Sync_state.with_graph_access (fun () ->
-                    if not (is_pending ()) then Db_worker_effect.pure ()
-                    else begin
-                      (* Find the current display after any intervening rebase. *)
-                      (match Worker_state.datascript_conn repo with
-                       | Some conn when
-                           Option.is_some (entity (Conn.db conn)
-                             (Lookup_ref ("block/uuid", Uuid asset_uuid))) ->
-                           ignore
-                             (!Db_transact.transact_fn conn
-                                [ Wire.Map
-                                    [ Wire.Keyword "block/uuid", Wire.Uuid asset_uuid
-                                    ; Wire.Keyword "logseq.property.asset/remote-metadata"
-                                    , Wire.Map
-                                        [ Wire.Keyword "checksum", Wire.String cs
-                                        ; Wire.Keyword "type", Wire.String at ] ] ]
-                                [ ("persist-op?", Bool true) ])
-                       | _ -> ());
-                      complete ()
-                    end))
+                >>= acknowledge_verified_remote)
                (fun e ->
                   match e with
                   | Dispatcher.Exn_info (_, kvs) ->
                       (match Wire.get "type" (Wire.Map kvs) with
                        | Some (Wire.Keyword "rtc.exception/read-asset-failed") ->
-                           (match current_client repo with
-                            | Some client -> broadcast_rtc_state client
-                            | None -> ());
-                           Db_worker_effect.pure ()
+                           let keep_missing () =
+                             (match current_client repo with
+                              | Some client -> broadcast_rtc_state client
+                              | None -> ());
+                             Db_worker_effect.pure ()
+                           in
+                           if get "logseq.property.asset/remote-metadata" = None then
+                             keep_missing ()
+                           else
+                             Db_worker_effect.catch
+                               ((* A verified download proves that the server stores
+                                   this exact checksum, so the queued upload has
+                                   nothing left to publish. *)
+                                !download_remote_asset_fn repo (Some graph_id) asset_uuid (Some at)
+                                >>= acknowledge_verified_remote)
+                               (fun download_error ->
+                                  Worker_log.warn "db-sync/asset-download-recovery-failed"
+                                    [ ("repo", repo); ("asset-uuid", asset_uuid)
+                                    ; ("error", Printexc.to_string download_error) ];
+                                  keep_missing ())
                        | Some (Wire.Keyword "rtc.exception/upload-asset-failed") ->
                            Db_worker_effect.pure ()
                        | _ ->
@@ -698,7 +722,7 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
 
 (* cljs tests with-redefs download-remote-asset!; every caller goes
    through this ref so a substitute sees the same call sites. *)
-let download_remote_asset_fn = ref download_remote_asset_impl
+let () = download_remote_asset_fn := download_remote_asset_impl
 
 let download_remote_asset repo graph_id asset_uuid asset_type =
   !download_remote_asset_fn repo graph_id asset_uuid asset_type

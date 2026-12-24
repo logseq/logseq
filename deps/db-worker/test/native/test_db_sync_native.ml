@@ -5014,6 +5014,69 @@ let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
               | None -> false);
            check "broadcasts" (!broadcast_count = 3)))
 
+let test_process_asset_op_recovers_missing_file_from_remote () =
+  preserve_state (fun () ->
+      let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
+      let repo = test_repo ^ "-asset-remote-recovery" in
+      Worker_state.set_db_sync_config
+        (wire_map [ "http-base", Wire.String "https://sync.test" ]);
+      let asset_uuid = fresh_uuid () in
+      let payload = "recovered bytes" in
+      let checksum =
+        "6074758e3e57ecfc47a245b29715b34905145e2a8d4f9c3381b7e04596f0ea02"
+      in
+      let asset_path = Asset_store.path ~repo ~name:(asset_uuid ^ ".pdf") in
+      if Sys.file_exists asset_path then Unix.unlink asset_path;
+      ignore
+        (Datascript.transact_conn conn
+           [ Datascript.Entity
+               { db_id = None
+               ; attrs =
+                   [ "block/uuid", One_value (Uuid asset_uuid)
+                   ; "block/title", One_value (String "missing.pdf")
+                   ; "logseq.property.asset/type", One_value (String "pdf")
+                   ; "logseq.property.asset/checksum", One_value (String checksum)
+                   ; "logseq.property.asset/remote-metadata"
+                   , One_value
+                       (Datascript.Map
+                          [ Datascript.Keyword "checksum", Datascript.String checksum
+                          ; Datascript.Keyword "type", Datascript.String "pdf" ])
+                   ; "block/tags"
+                   , One_value (Ref_to (Ident "logseq.class/Asset")) ] } ]);
+      Worker_state.set_datascript_conn repo conn;
+      Hashtbl.replace Sync_state.client_ops_conns repo ops;
+      Fun.protect
+        ~finally:(fun () ->
+            Worker_state.drop_datascript_conn repo;
+            Hashtbl.remove Sync_state.client_ops_conns repo)
+        (fun () ->
+           let client = Sync_state.new_client repo in
+           client.Sync_state.graph_id <- Some "graph-id";
+           let download_calls = ref [] in
+           Sync_assets.download_remote_asset_fn :=
+             (fun repo _graph_id asset_uuid asset_type ->
+                let asset_type = Option.get asset_type in
+                download_calls := !download_calls @ [ asset_uuid, asset_type ];
+                Asset_store.write_bytes ~repo
+                  ~name:(asset_uuid ^ "." ^ asset_type) payload);
+           Sync_client_op.add_asset_ops repo
+             [ Wire.Array
+                 [ kw "update-asset"; Wire.Int 10
+                 ; wire_map [ "block-uuid", Wire.Uuid asset_uuid ] ] ];
+           await_unit
+             (Sync_assets.process_asset_ops repo client
+                ~current_client:(fun _ -> Some client)
+                ~broadcast_rtc_state:ignore);
+           let recovered =
+             await_task
+               (Asset_store.read_bytes ~repo ~name:(asset_uuid ^ ".pdf"))
+           in
+           check "remote asset downloaded once"
+             (!download_calls = [ asset_uuid, "pdf" ]);
+           check "missing payload recovered" (recovered = payload);
+           check "asset op completed"
+             (Sync_client_op.get_unpushed_asset_ops_count repo = 0)))
+
 let test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph () =
   preserve_state (fun () ->
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
@@ -21015,6 +21078,10 @@ let () =
             "process-asset-ops-retries-missing-file-without-blocking-later-ops"
             `Quick
             test_process_asset_ops_retries_missing_file_without_blocking_later_ops
+        ; Alcotest.test_case
+            "process-asset-op-recovers-missing-file-from-remote"
+            `Quick
+            test_process_asset_op_recovers_missing_file_from_remote
         ; Alcotest.test_case "asset-upload-keeps-newer-operation" `Quick
             (test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph:false)
         ; Alcotest.test_case "asset-upload-keeps-replacement-graph-operation" `Quick
