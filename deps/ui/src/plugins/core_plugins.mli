@@ -13,3 +13,4 @@ val picker : Layout_model.payload
 val cards : Layout_model.payload
 val terminal_ids : Layout_model.t -> string list
 val owns_pane : Layout_model.payload -> bool
+val sdk_pane : string -> Layout_model.payload

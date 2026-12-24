@@ -1103,7 +1103,8 @@ let service t invocation request =
   | Set_surface_visible (key, visible) ->
       let session = invocation.session in
       Ui_task.resolve
-        (if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
+        (if List.exists (fun (descriptor, _) -> not (surface_is_pane descriptor)
+             && surface_key descriptor = key) session.surfaces
          then begin
            !surface_visibility_hook session.plugin key visible;
            Ok Ui_tree_updated
@@ -1112,7 +1113,8 @@ let service t invocation request =
   | Set_surface_anchor (key, anchor) ->
       let session = invocation.session in
       Ui_task.resolve
-        (if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
+        (if List.exists (fun (descriptor, _) -> not (surface_is_pane descriptor)
+             && surface_key descriptor = key) session.surfaces
          then begin
            !surface_anchor_hook session.plugin key anchor;
            Ok Ui_tree_updated

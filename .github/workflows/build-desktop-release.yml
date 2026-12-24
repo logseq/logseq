@@ -290,6 +290,8 @@ jobs:
           & "$bin\ocamlobjinfo.opt.exe" -help
       - name: Install native theme generator dependencies
         run: pnpm install --dev --ignore-scripts --frozen-lockfile
+      - name: Install workspace plugin bundler
+        run: pnpm --dir deps/ui install --ignore-workspace --dev --ignore-scripts --frozen-lockfile
       - name: Pin Dune 3.24.2
         if: steps.deps.outputs.cache-hit != 'true'
         run: opam pin add --no-action --yes dune 3.24.2

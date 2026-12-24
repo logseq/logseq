@@ -584,12 +584,14 @@ let run path =
   let runner = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
 
   let surfaces = Plugin_host.portable_surfaces () in
-  check "four surfaces registered" (List.length surfaces = 4);
+  check "five surfaces registered" (List.length surfaces = 5);
+  check "only panes are workspace destinations"
+    (Plugin_popup_view.destinations () = ["ui-probe/study", "Study"]);
   check "surface registration order"
     (List.map
        (fun surface -> Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor)
        surfaces
-     = [ "main"; "growth"; "churn"; "late-popup" ]);
+     = [ "main"; "growth"; "churn"; "study"; "late-popup" ]);
   (* the growth panel re-rendered 40 structurally different trees; hoarding the
      path-keyed callback slots would be ~6500 live entries against a bounded
      table, so the runtime would already have retired with Resource_limit *)

@@ -5170,7 +5170,8 @@ let test_cards_retry ~finish =
   model_stub := {Model.initial with repo=Some "flashcards-retry-fixture"};
   let cards = Cards_state.init Signal.(value (state (scheduler ()) Model.initial)) in
   let fail_decks = ref true in
-  let worker = Fake_worker.install (fun _ _ -> Wire.Array []) in
+  let worker = Fake_worker.install (fun name _ ->
+    if name = "thread-api/get-fsrs-card-block-ids" then Wire.Int 0 else Wire.Array []) in
   Runtime.worker := Some {worker with invoke_fn=(fun name args ->
       if name = "thread-api/q" && !fail_decks then
         Js.Promise.reject (Failure "deck fixture unavailable")
@@ -5186,7 +5187,7 @@ let test_cards_retry ~finish =
     ignore (Js.Global.setTimeout ~f:(fun () ->
       check "Retry distinguishes an empty deck from a failed load"
         (Runtime.signal_get cards.Cards_state.status = Cards_state.Ready
-         && Runtime.signal_get cards.Cards_state.all_cards = []);
+         && not (Runtime.signal_get cards.Cards_state.has_cards));
       Cards_state.close cards;
       Cards_state.open_cards None;
       model_stub := {Model.initial with repo=Some "another-graph"};

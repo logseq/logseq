@@ -607,7 +607,8 @@ let media_redirect_probe () =
         flush ();
         Option.get !observed
       in
-      let descriptor = get (surface_descriptor (Json.Object [ "key", Json.String "main"; "title", Json.String "Main" ])) in
+      let descriptor = get (surface_descriptor (Json.Object
+        [ "key", Json.String "main"; "title", Json.String "Main"; "kind", Json.String "popup" ])) in
       (match settle (Plugin_broker.dispatch broker session invocation (Register_surface descriptor)) with
        | Ok Surface_registered -> ()
        | Error error -> failwith ("surface registration failed: " ^ error_name error)

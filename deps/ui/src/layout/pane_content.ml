@@ -127,6 +127,8 @@ let payload_title item payload =
       display_title lookup_title raw
   | L.Plugin _ when payload = Core_plugins.picker -> t "split.search/title"
   | L.Plugin _ when payload = Core_plugins.cards -> t "settings.features/enable-flashcards"
+  | L.Plugin ("logseq.sdk-pane", Some key) ->
+      Option.value (List.assoc_opt key (Plugin_popup_view.destinations ())) ~default:key
   | L.Plugin (id, _) ->
       Option.value (List.assoc_opt id (!Split_picker.extension_panes ())) ~default:id
 
@@ -183,7 +185,7 @@ let page_column ?(node_page = false) children =
 
 (* Pages render their title, tabs, outline and references. Blocks render
    themselves as the root of the outline. *)
-let document_body st id ~blocks (it : Pane_document.t) =
+let document_body st id ~outline ~blocks (it : Pane_document.t) =
   let scope = Layout_state.editing_scope id in
   let key = string_of_int id in
   let flags (rows : Model.block list) =
@@ -218,12 +220,18 @@ let document_body st id ~blocks (it : Pane_document.t) =
                      [ Ui_components.with_props [ Ui_components.Prop.position `relative ]
                          (box ~key:"rows" ~style_class:"page-blocks-inner"
                            ~data_attrs:[ "data-cid", scope ]
-                           [ Lui_elements.scoped (fun ctx ->
+                           [ (match outline with
+                             | Some state ->
+                                 Flat_outliner.view ~state
+                                   ~library:(Option.exists (fun p -> p.Model.page_is_library) it.page)
+                                   ~header:(fun ~source:_ -> Logseq_el.nothing)
+                                   ~footer:(fun ~source:_ ~body_spacing:_ ~spacing:_ -> Logseq_el.nothing) ()
+                             | None -> Lui_elements.scoped (fun ctx ->
                                keyed ~key:Tree.block_key ~cmp:String.compare
                                  ~source:(Logseq_el.own ctx (Signal.map
                                    (List.map (Editor_state.rendered_block_tree ~scope)) blocks))
                                  ~mount:(Tree.block_row_sig ~scope
-                                   ~setup:(Flat_outliner.reference_rows ctx)))
+                                   ~setup:(Flat_outliner.reference_rows ctx))))
                            ; Lui_elements.scoped (fun ctx ->
                                Editor_state.ensure ctx;
                                Add_button.el ?puuid:it.uuid ~scope
@@ -279,13 +287,15 @@ let pane_body st (leaf : L.leaf) =
       | Some it ->
           let node_page = Option.exists (fun page ->
             page.Model.page_is_tag || page.page_is_property) it.page in
-          scroller
-            [ page_column ~node_page
-                [ column ~key:(key ^ "-doc") ~grow:1.
-                    [ Lui_elements.scoped (fun ctx ->
-                        let blocks = Logseq_el.own ctx
-                          (Option.get (Pane_items.blocks_signal leaf.leaf_id)) in
-                        document_body st leaf.leaf_id ~blocks it) ] ] ]
+          Lui_elements.scoped (fun ctx ->
+            let blocks = Option.get (Pane_items.blocks_signal leaf.leaf_id) in
+            let outline = Option.map (fun page ->
+              Outline_viewport_state.page_pane ctx (Runtime.model_signal ())
+                (Layout_state.editing_scope leaf.leaf_id) page blocks) it.page in
+            scroller ?virtual_owner:(Option.bind outline Outline_viewport_state.owner)
+              [ page_column ~node_page
+                  [ column ~key:(key ^ "-doc") ~grow:1.
+                      [ document_body st leaf.leaf_id ~outline ~blocks it ] ] ])
       | None ->
           column ~key ~grow:1. ~cross:`center ~main:`center
             [ (if Pane_items.is_loading leaf.leaf_id then spinner []
@@ -307,6 +317,8 @@ let hosted_pane_content st ~main_content ~frame id =
         | Some Pane_items.Loading -> frame None (column ~grow:1. ~cross:`center ~main:`center [spinner []])
         | Some (Pane_items.Pane (leaf, _)) ->
             match leaf.payload with
+            | L.Plugin ("logseq.sdk-pane", Some key) ->
+                frame None (Plugin_popup_view.pane ~key ~unavailable:Pane_plugins.unavailable)
             | L.Browser url -> Pane_plugins.view ~frame Browser id url
             | L.Terminal session -> Pane_plugins.view ~frame Terminal id session
             | payload when payload = Core_plugins.cards -> Pane_plugins.view ~frame Flashcards id ""

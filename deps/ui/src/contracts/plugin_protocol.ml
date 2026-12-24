@@ -79,6 +79,7 @@ type settings_entry = {
 }
 type surface_chrome = Framed | Frameless
 type surface_descriptor = {
+  surface_pane : bool;
   surface_key : string;
   surface_title : string;
   surface_chrome : surface_chrome;
@@ -886,6 +887,10 @@ let surface_descriptor value =
       | Some (Json.String key), Some (Json.String title)
         when valid_surface_key key && String.length title >= 1 && String.length title <= 128 -> (
           match Json.get "kind" value with
+          | Some (Json.String "pane") when
+              List.for_all (fun key -> Json.get key value = None) ["width"; "height"; "chrome"] ->
+              Ok { surface_key = key; surface_title = title; surface_pane = true;
+                   surface_chrome = Frameless; surface_width = None; surface_height = None }
           | Some (Json.String "popup") -> (
               let fraction name =
                 match Json.get name value with
@@ -901,13 +906,14 @@ let surface_descriptor value =
               in
               match fraction "width", fraction "height", chrome with
               | Ok width, Ok height, Ok chrome ->
-                  Ok { surface_key = key; surface_title = title;
+                  Ok { surface_key = key; surface_title = title; surface_pane = false;
                        surface_chrome = chrome; surface_width = width; surface_height = height }
               | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error)
           | _ -> Error Invalid_request)
       | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
 
+let surface_is_pane descriptor = descriptor.surface_pane
 let surface_key descriptor = descriptor.surface_key
 
 (* assets-relative path validation: segments of safe characters, no

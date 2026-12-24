@@ -13,6 +13,9 @@ let plugins model query =
     { title = I18n.t p.label; icon; target = Launch create }, C.name p.id) in
   let items = items @ List.map (fun (id, title) ->
     { title; icon = "puzzle"; target = Document (L.Plugin (id, None)) }, id) (!extension_panes ()) in
+  let items = items @ List.map (fun (key, title) ->
+    { title; icon = "puzzle"; target = Document (C.sdk_pane key) }, key)
+    (Plugin_popup_view.destinations ()) in
   let extract (item, name) = item.title ^ " " ^ name in
   List.map fst (if query = "" then items else Fuzzy.fuzzy_search ~extract ~limit:8 items query)
 
@@ -116,6 +119,9 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
         let count = List.length (current ()) in
         if count > 0 then Signal.update cursor (fun i ->
           (i + count + (if direction = Next then 1 else -1)) mod count) in
+  let destinations = Logseq_el.own ctx (Signal.cutoff ( = )
+    (Logseq_el.own ctx (Signal.map (fun _ -> Plugin_popup_view.destinations ())
+      (Plugin_host.dirty_value ctx.Lui_ui.ui_scheduler)))) in
   let suffix = string_of_int leaf in
   let input_id = "split-search-" ^ suffix in
   Ui_services.dom_subscribe_field_key ~scope:ctx.ui_scope ~identifier:input_id
@@ -131,9 +137,9 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
         ~on_input:update ~on_navigate:navigate
         ~on_submit:submit [])
     ; scroll ~grow:1. ~min_height:0
-        [ reactive ~equal:(fun (a, q, r) (b, q2, r2) ->
-            a.Model.graph_config == b.Model.graph_config && q = q2 && r == r2)
-          (fun model q data ->
+        [ reactive ~equal:(fun (a, q, r, ps) (b, q2, r2, ps2) ->
+            a.Model.graph_config == b.Model.graph_config && q = q2 && r == r2 && ps = ps2)
+          (fun model q data _ ->
             let rows = choices model q data in
             let notice = match data, rows with
               | Error key, _ -> [text ~value:(I18n.t key) []]
@@ -145,4 +151,4 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
                 ~variant:`ghost ~main:`start ~text_alignment:`start ~height:36 ~min_width:0
                 ~background:(reactive (fun n -> if i = n then "var(--lx-gray-04)" else "transparent") (Signal.value cursor))
                 ~icon:(`app item.icon) ~text:item.title ~on_press:(fun () -> select item) []) rows @ notice))
-            (Runtime.model_signal ()) (Signal.value query) (Signal.value results) ] ])
+            (Runtime.model_signal ()) (Signal.value query) (Signal.value results) destinations ] ])

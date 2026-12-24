@@ -1017,3 +1017,41 @@ CAMLprim value logseq_qjs_close(value handle) {
     }
     CAMLreturn(Val_unit);
 }
+
+/* Invoke the linked bundle without compiling source on every layout pass.
+   Graph and pane values enter the runtime exclusively as data. */
+CAMLprim value logseq_qjs_workspace(value handle, value request) {
+    CAMLparam2(handle, request);
+    CAMLlocal1(copy);
+    EvalRuntime *eval = *(EvalRuntime **)Data_custom_val(handle);
+    if (!eval) caml_invalid_argument("Closed workspace runtime");
+    JSContext *ctx = eval->context;
+    JS_UpdateStackTop(eval->runtime);
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue sdk = JS_GetPropertyStr(ctx, global, "LogseqCore");
+    JS_FreeValue(ctx, global);
+    if (JS_IsException(sdk)) eval_throw_exception(ctx);
+    JSValue arg = JS_NewStringLen(ctx, String_val(request), caml_string_length(request));
+    if (JS_IsException(arg)) {
+        JS_FreeValue(ctx, sdk);
+        eval_throw_exception(ctx);
+    }
+    JSValue dispatch = JS_GetPropertyStr(ctx, sdk, "dispatch");
+    JSValue result = JS_IsException(dispatch) ? JS_EXCEPTION
+        : JS_Call(ctx, dispatch, sdk, 1, &arg);
+    JS_FreeValue(ctx, dispatch);
+    JS_FreeValue(ctx, arg);
+    JS_FreeValue(ctx, sdk);
+    if (JS_IsException(result)) eval_throw_exception(ctx);
+    if (!JS_IsString(result)) {
+        JS_FreeValue(ctx, result);
+        caml_failwith("Workspace did not return JSON");
+    }
+    size_t len;
+    const char *text = JS_ToCStringLen(ctx, &len, result);
+    JS_FreeValue(ctx, result);
+    if (!text) eval_throw_exception(ctx);
+    copy = caml_alloc_initialized_string(len, text);
+    JS_FreeCString(ctx, text);
+    CAMLreturn(copy);
+}

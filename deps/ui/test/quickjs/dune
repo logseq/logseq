@@ -33,3 +33,9 @@
  (modules plugin_ui_test)
  (modes native)
  (libraries logseq_ui_contracts))
+
+(test
+ (name workspace_test)
+ (modules workspace_test)
+ (modes native)
+ (libraries logseq_ui_native unix threads.posix))

@@ -79,21 +79,14 @@ let selector_row st =
         (text ~key:"prog" ~style_class:"ls-desc ls-nowrap"
         ~white_space:`nowrap ~font_size:"0.875rem" ~line_height:"1.25rem"
         ~value:(reactive
-                  (fun (pos : int) (cards : int list) ->
-                    let n = List.length cards in
+                  (fun (pos : int) (cards : int array) ->
+                    let n = Array.length cards in
                     let cur = if n = 0 then 0 else min (pos + 1) n in
                     Printf.sprintf "%d/%d" cur n)
                   (Signal.value st.Cards_state.pos)
                   (Signal.value st.Cards_state.cards))
         [])
     ]
-
-let ratings =
-  [ ("again", "flashcard.rating/again", "1", "var(--rx-red-10)")
-  ; ("hard", "flashcard.rating/hard", "2", "var(--rx-purple-10)")
-  ; ("good", "flashcard.rating/good", "3", "hsl(200 97% 37%)")
-  ; ("easy", "flashcard.rating/easy", "4", "var(--rx-green-10)")
-  ]
 
 let action_button ~key ~id ~label ~shortcut ~color ?disabled_signal on_press =
   Lui_elements.scoped (fun ctx ->
@@ -156,23 +149,25 @@ let info_btn st =
                       [ text ~font_weight:500
                           ~value:(t_ label_key) []
                       ; text ~value:(t_ desc_key) [] ])
-                  ratings))
+                  (Cards_state.ratings ())))
          (Signal.value st.Cards_state.info_open)
      ]))
 
-let rating_buttons st =
+let rating_buttons st actions =
   row ~key:"ratings" ~style_class:"ls-ratings" ~grow:1. ~min_width:0
     ~main:`center ~cross:`center ~gap:32 ~flex_wrap:`wrap
-    (List.mapi (rating_btn st) ratings @ [ info_btn st ])
+    (List.mapi (fun i id ->
+       let action = List.find (fun (name, _, _, _) -> name = id) (Cards_state.ratings ()) in
+       rating_btn st i action) actions @ [ info_btn st ])
 
 (* cljs phase-locked option map: :init/:show-cloze hide children,
    :show-answer shows them (plus ignore-block-collapsed? — Decode drops
    collapsed flags so LUI children are already expanded) *)
 let rec card_view ~scope st b phase =
   let cloze = Cards_state.has_cloze b.Model.block_title in
-  let np = Cards_state.next_phase cloze phase in
+  let view = Cards_state.review_view cloze phase in
   let b' =
-    if phase = "show-answer" then b
+    if view.children then b
     else { b with Model.block_children = [] }
   in
   (* Let the card body scroll independently of the review actions. *)
@@ -206,12 +201,12 @@ let rec card_view ~scope st b phase =
     ; Ui_components.with_props [Ui_components.Prop.padding_bottom 8]
         (row ~key:"actions" ~style_class:"ls-card-actions"
            ~margin_top:32 ~cross:`start ~shrink:0.
-           [ if np = "show-cloze" || np = "show-answer" then
-               let label = if np = "show-answer" then t_ "flashcard.review/show-answers"
-                 else t_ "flashcard.review/show-clozes" in
+           [ match view.prompt with
+             | Some prompt ->
+               let label = t_ prompt in
                action_button ~key:"answers" ~id:"card-answers" ~label ~shortcut:"S"
                  ~color:"hsl(var(--primary))" (fun _ -> Cards_state.advance_phase st)
-             else rating_buttons st ])
+             | None -> rating_buttons st view.actions ])
     ]
 
 (* the card subtree keyed on (eid, phase) — a fresh mount re-reads
@@ -269,13 +264,13 @@ let failed_body min_height ~retry st =
 
 let cards_body ?(scope = "cards") ?min_height ?(retry = Cards_state.reload) st =
   reactive
-    (fun cards pos phase cur all status ->
+    (fun cards pos phase cur has_cards status ->
       let min_height = Option.value min_height ~default:(default_min_height ()) in
       if status = Cards_state.Failed then failed_body min_height ~retry st
       else if status = Cards_state.Opening || status = Cards_state.Loading
       then loading_body min_height
       else
-      match List.nth_opt cards pos, cur with
+      match Cards_state.card_at cards pos, cur with
       | Some _, Some b ->
           column ~key:"cards" ~style_class:"ls-cards-col" ~grow:1. ~min_height:0
             [ card_view ~scope st b phase ]
@@ -283,7 +278,7 @@ let cards_body ?(scope = "cards") ?min_height ?(retry = Cards_state.reload) st =
       | None, _ ->
           (* cljs: (empty? block-ids) -> no-due (or create-a-card when the
              scope has no cards at all); a consumed list -> finished *)
-          if List.length cards = 0 && all = [] then
+          if Array.length cards = 0 && not has_cards then
             column ~key:"empty" ~style_class:"ls-card content ls-ml"
               ~margin_left:8
               ~min_height
@@ -292,7 +287,7 @@ let cards_body ?(scope = "cards") ?min_height ?(retry = Cards_state.reload) st =
               ; paragraph ~key:"d"
                   ~value:(I18n.t1 "flashcard.empty/desc" "#Card")
                   [] ]
-          else if List.length cards = 0 then
+          else if Array.length cards = 0 then
             column ~key:"nodue" ~style_class:"ls-card content ls-ml"
               ~margin_left:8
               ~min_height
@@ -307,12 +302,12 @@ let cards_body ?(scope = "cards") ?min_height ?(retry = Cards_state.reload) st =
               ~min_height
               [ paragraph ~key:"d"
                   ~value:(t_ "flashcard.review/finished") []
-              ; if all = [] then Logseq_el.nothing else practice_again_btn st ])
+              ; if not has_cards then Logseq_el.nothing else practice_again_btn st ])
     (Signal.value st.Cards_state.cards)
     (Signal.value st.Cards_state.pos)
     (Signal.value st.Cards_state.phase)
     (Signal.value st.Cards_state.cur)
-    (Signal.value st.Cards_state.all_cards)
+    (Signal.value st.Cards_state.has_cards)
     (Signal.value st.Cards_state.status)
 
 (* cljs :modal/show-cards -> shui/dialog-open! {:id :srs :label

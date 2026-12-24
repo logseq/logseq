@@ -24,10 +24,8 @@ type t =
   ; sel : int Signal.state (* -1 = All cards *)
   ; selected_deck_eid : int option ref
   ; opts_open : bool Signal.state
-  ; cards : int list Signal.state (* due block eids *)
-  ; all_cards : int list Signal.state (* every card eid in scope —
-                                         cljs *all-block-ids drives the
-                                         no-due/finished states *)
+  ; cards : int array Signal.state (* due block eids *)
+  ; has_cards : bool Signal.state
   ; pos : int Signal.state
   ; phase : string Signal.state
       (* cljs fsrs.cljs *phase: "init" | "show-cloze" | "show-answer" *)
@@ -38,6 +36,22 @@ type t =
   ; grading : bool Signal.state
   ; session : int ref
   }
+
+module Pane = Workspace_sdk.Pane
+let provider = lazy (Pane.describe "logseq.flashcards")
+let descriptor () = Lazy.force provider
+type review = { next: string; children: bool; reveal: bool;
+                prompt: string option; actions: string list }
+
+let review_view cloze phase =
+  let open Workspace_sdk in
+  let data = Pane.view (descriptor ()) ["phase", String phase; "cloze", Bool cloze] in
+  { next = string (member "next" data); children = boolean (member "children" data);
+    prompt = Json.as_string (member "prompt" data);
+    reveal = boolean (member "reveal" data); actions = list string (member "actions" data) }
+
+let next_phase cloze phase = (review_view cloze phase).next
+let ratings () = (descriptor ()).actions
 
 let st_ref : t option ref = ref None
 
@@ -169,18 +183,19 @@ let load_decks st repo =
    if accept_load st repo session then Runtime.signal_set st.decks decks;
    Js.Promise.resolve ()
 
+let card_at cards pos =
+  if pos >= 0 && pos < Array.length cards then Some cards.(pos) else None
+
 let ids_of_wire w =
   match w with
-  | Wire.Array xs | Wire.List xs -> List.filter_map Wire.as_int xs
-  | _ -> []
+  | Wire.Array xs | Wire.List xs -> Array.of_list (List.filter_map Wire.as_int xs)
+  | _ -> [||]
 
-(* the full due + all id sets for the selected scope — cljs
-   <get-due-card-block-ids / <get-card-block-ids *)
-let card_ids repo sel_arg ~due_only =
-  Runtime.invoke2
+let count_cards ~due_only repo selection =
+  Runtime.invoke3
     (if due_only then "thread-api/get-fsrs-due-card-block-ids"
      else "thread-api/get-fsrs-card-block-ids")
-    (Wire.String repo) sel_arg
+    (Wire.String repo) selection (Wire.Keyword "count")
 
 let sel_arg st =
   let sel = Runtime.signal_get st.sel in
@@ -193,7 +208,7 @@ let sel_arg st =
 let set_phase st v =
   (* cljs {:show-cloze?} only past :init — Render_inline reads the flag
      when each cloze mounts *)
-  Render_inline.cloze_reveal_all := v <> "init";
+  Render_inline.cloze_reveal_all := (review_view false v).reveal;
   Runtime.signal_set st.phase v
 
 (* fetch the current card's block subtree + breadcrumb + due labels *)
@@ -204,7 +219,7 @@ let load_current st repo =
   let pos = Runtime.signal_get st.pos in
   let session = !(st.session) in
   let current () = accept_load st repo session && Runtime.signal_get st.pos = pos in
-  match List.nth_opt (Runtime.signal_get st.cards) pos with
+  match card_at (Runtime.signal_get st.cards) pos with
   | None -> Runtime.signal_set st.status Ready
   | Some eid ->
       begin_load st;
@@ -253,31 +268,10 @@ let load_current st repo =
          Signal.set st.status Ready);
        (* due hints on the rating buttons — cljs btn-with-shortcut shows
           util/human-time of each rating's next :due *)
-       let* w =
-         Runtime.invoke3 "thread-api/pull" (Wire.String repo)
-           (Wire.String
-              "[:block/uuid :block/created-at :logseq.property.fsrs/state \
-               :logseq.property.fsrs/due]")
-           (Wire.Int eid)
-       in
-       let now = Int64.of_float (Ui_services.time_now ()) in
-       let card =
-         Fsrs_sched.card_of_property_wire
-           (match Wire.get w "logseq.property.fsrs/state" with
-            | Some (Wire.Map _ as m) -> m
-            | _ -> Wire.Map [])
-           (Option.bind (Wire.get w "logseq.property.fsrs/due")
-              Fsrs_sched.ms_of_wire)
-           ~created_at:(Option.bind
-                          (Wire.get w "block/created-at")
-                          Fsrs_sched.ms_of_wire)
-           ~now
-       in
-       (match card with
-        | Some c when current () ->
-            Runtime.signal_set st.due_labels
-              (Fsrs_sched.due_labels ~now c)
-        | _ -> ());
+       let* w = Pane.pull (descriptor ()) ~repo eid in
+       if current () then (
+         let now = Int64.of_float (Ui_services.time_now ()) in
+         Runtime.signal_set st.due_labels (Pane.preview (descriptor ()) ~now w));
        Js.Promise.resolve ())
       |> Js.Promise.catch (fun error ->
            Ui_services.log_error ("flashcard card load failed", error);
@@ -285,20 +279,30 @@ let load_current st repo =
            Js.Promise.resolve ())
       |> ignore
 
-let load_cards st repo =
+let load_cards ?(practice = false) st repo =
   restart st;
   let session = !(st.session) in
   begin_load st;
   Runtime.signal_set st.cur None;
-  Runtime.signal_set st.cards [];
-  Runtime.signal_set st.all_cards [];
-  (let sel_arg = sel_arg st in
-   let* due_w, all_w = Js.Promise.all2
-     (card_ids repo sel_arg ~due_only:true, card_ids repo sel_arg ~due_only:false) in
+  Runtime.signal_set st.cards [||];
+  Runtime.signal_set st.has_cards false;
+  (* Fetch a single queue. Only an empty due queue needs a second
+     request to distinguish an empty deck from a completed deck. *)
+  (let selection = sel_arg st in
+   let* result = Runtime.invoke2
+     (if practice then "thread-api/get-fsrs-card-block-ids"
+      else "thread-api/get-fsrs-due-card-block-ids")
+     (Wire.String repo) selection in
+   let cards = ids_of_wire result in
+   let* has_cards =
+     if Array.length cards > 0 then Js.Promise.resolve true
+     else if practice || not (accept_load st repo session) then Js.Promise.resolve false
+     else
+       let* count = count_cards ~due_only:false repo selection in
+       Js.Promise.resolve (Option.get (Wire.as_int count) > 0) in
    if accept_load st repo session then (
-     let due = ids_of_wire due_w and all = ids_of_wire all_w in
-     Runtime.signal_set st.all_cards all;
-     Runtime.signal_set st.cards due;
+     Runtime.signal_set st.has_cards has_cards;
+     Runtime.signal_set st.cards cards;
      Runtime.signal_set st.pos 0;
      set_phase st "init";
      load_current st repo);
@@ -346,75 +350,35 @@ let refresh_due_count = ref (fun () -> ())
 
 (* cljs rate-card! -> repeat-card! -> set-block-properties! *)
 let rate st rating =
-  match Fsrs_sched.rating_of_string rating with
-  | None -> ()
-  | Some _ when not (enabled ()) -> ()
-  | Some r ->
-      let r_ = repo () in
-      let pos = Runtime.signal_get st.pos in
-      (match List.nth_opt (Runtime.signal_get st.cards) pos with
-       | None -> ()
-       | Some eid ->
-           let session = !(st.session) in
-           if r_ = "" || not (active st r_ session)
-              || Runtime.signal_get st.grading
-              || Runtime.signal_get st.phase <> "show-answer" then ()
-           else (
-             Runtime.signal_set st.grading true;
-             (let* w =
-                Runtime.invoke3 "thread-api/pull" (Wire.String r_)
-                  (Wire.String
-                     "[:block/uuid :block/created-at \
-                      :logseq.property.fsrs/state \
-                      :logseq.property.fsrs/due]")
-                  (Wire.Int eid)
-              in
-              let now = Int64.of_float (Ui_services.time_now ()) in
-              let* () =
-                if not (active st r_ session) then Js.Promise.resolve ()
-                else match
-                 Fsrs_sched.card_of_property_wire
-                   (match Wire.get w "logseq.property.fsrs/state" with
-                    | Some (Wire.Map _ as m) -> m
-                    | _ -> Wire.Map [])
-                   (Option.bind (Wire.get w "logseq.property.fsrs/due")
-                      Fsrs_sched.ms_of_wire)
-                   ~created_at:
-                     (Option.bind (Wire.get w "block/created-at")
-                        Fsrs_sched.ms_of_wire)
-                   ~now
-               with
-               | None -> failwith "Cannot grade a card without FSRS state"
-               | Some card -> (
-                   let next = Fsrs_sched.next_card ~now card r in
-                   match Wire.map_get_uuid w "block/uuid" with
-                   | None -> failwith "Cannot grade a card without a block UUID"
-                   | Some uuid ->
-                       if not (active st r_ session) then Js.Promise.resolve ()
-                       else Outliner_ops.apply
-                         ~opts:(Outliner_ops.op_opts "set-block-property")
-                         [ Outliner_ops.set_block_property uuid
-                             "logseq.property.fsrs/state"
-                             (Fsrs_sched.state_wire ~rating:r next)
-                         ; Outliner_ops.set_block_property uuid
-                             "logseq.property.fsrs/due"
-                             (Wire.Int64 next.Fsrs_sched.due)
-                         ])
-              in
-              if active st r_ session then (
-                Runtime.signal_set st.grading false;
-                set_phase st "init";
-                Runtime.signal_set st.pos (pos + 1);
-                load_current st r_;
-                !refresh_due_count ());
-              Js.Promise.resolve ())
-             |> Js.Promise.catch (fun error ->
-                  if active st r_ session then Runtime.signal_set st.grading false;
-                  Ui_services.log_error ("Card grading failed", error);
-                  if active st r_ session then
-                    Toast.error (I18n.t1 "ui/error-boundary-error" "cards-grade:failed");
-                  Js.Promise.resolve ())
-             |> ignore))
+  let graph = repo () and session = !(st.session) in
+  let pos = Runtime.signal_get st.pos in
+  let current () = active st graph session && Runtime.signal_get st.pos = pos in
+  if graph <> "" && current () && not (Runtime.signal_get st.grading) then
+    let view = review_view false (Runtime.signal_get st.phase) in
+    match card_at (Runtime.signal_get st.cards) pos with
+    | Some eid when List.mem rating view.actions ->
+        Runtime.signal_set st.grading true;
+        (let* block = Pane.pull (descriptor ()) ~repo:graph eid in
+         let* () =
+           if not (current ()) then Js.Promise.resolve ()
+           else
+             let now = Int64.of_float (Ui_services.time_now ()) in
+             Pane.apply (descriptor ()) ~now ~action:rating block in
+         if current () then (
+           Runtime.signal_set st.grading false;
+           set_phase st "init";
+           Runtime.signal_set st.pos (pos + 1);
+           load_current st graph;
+           !refresh_due_count ());
+         Js.Promise.resolve ())
+        |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("Card grading failed", error);
+          if current () then (
+            Runtime.signal_set st.grading false;
+            Toast.error (I18n.t1 "ui/error-boundary-error" "cards-grade:failed"));
+          Js.Promise.resolve ())
+        |> ignore
+    | _ -> ()
 
 let toggle_opts st =
   if enabled () then
@@ -442,14 +406,8 @@ let select_deck st i =
 
 (* cljs practice-again! — review the whole scope, due or not *)
 let practice_again st =
-  if enabled () then begin
-    restart st;
-    Runtime.signal_set st.cards (Runtime.signal_get st.all_cards);
-    Runtime.signal_set st.pos 0;
-    set_phase st "init";
-    let r = repo () in
-    if r = "" then () else load_current st r
-  end
+  let graph = repo () in
+  if enabled () && graph <> "" then load_cards ~practice:true st graph
 
 let card_keys = Keymap_data.chord ()
 
@@ -500,8 +458,8 @@ let add_cards_block st =
 let reset_review st =
   Runtime.signal_set st.status Opening;
   Runtime.signal_set st.info_open false;
-  Runtime.signal_set st.cards [];
-  Runtime.signal_set st.all_cards [];
+  Runtime.signal_set st.cards [||];
+  Runtime.signal_set st.has_cards false;
   Runtime.signal_set st.pos 0;
   Runtime.signal_set st.cur None;
   Runtime.signal_set st.crumbs [];
@@ -537,8 +495,9 @@ let () =
     fun () ->
       let r = repo () in
       if enabled () && r <> "" && Due_count.ready () then
-        (let* w = card_ids r (Wire.String "global") ~due_only:true in
-         Due_count.set (fun _ -> List.length (ids_of_wire w));
+        (let* w = count_cards ~due_only:true r (Wire.String "global") in
+         if r = repo () && enabled () then
+           Option.iter (fun count -> Due_count.set (fun _ -> count)) (Wire.as_int w);
          Js.Promise.resolve ())
         |> ignore
 
@@ -563,13 +522,6 @@ let has_cloze (s : string) =
     i + ln <= ls && (String.sub s i ln = needle || go (i + 1))
   in
   go 0
-
-(* fsrs.cljs phase->next-phase *)
-let next_phase cloze phase =
-  match phase with
-  | "init" -> if cloze then "show-cloze" else "show-answer"
-  | "show-cloze" -> if cloze then "show-answer" else "init"
-  | _ -> "init"
 
 let cur_has_cloze st =
   match Runtime.signal_get st.cur with
@@ -606,8 +558,9 @@ let on_keydown ?(escape_close = true) ev st =
     else if editing || ev.Ui_services.composing || status = Closed
     then Keymap_data.reset_chord card_keys
     else
+      let commands = List.map (fun (id, _, _, _) -> "cards/" ^ id, id) (ratings ()) in
       let matched = Keymap_data.match_event card_keys
-        ~ids:["cards/toggle-answers"; "cards/again"; "cards/hard"; "cards/good"; "cards/easy"] ev in
+        ~ids:("cards/toggle-answers" :: List.map fst commands) ev in
       let consume () = ev.Ui_services.prevent_default (); ev.Ui_services.stop_immediate () in
       match matched with
       | Keymap_data.No_match when escape_close && ev.Ui_services.key = Some "Escape" ->
@@ -616,17 +569,7 @@ let on_keydown ?(escape_close = true) ev st =
       | Keymap_data.Command "cards/toggle-answers" -> consume (); advance_phase st
       | Keymap_data.Command command ->
           consume ();
-          let np =
-            next_phase (cur_has_cloze st) (Runtime.signal_get st.phase)
-          in
-          if np = "init" then
-            match command with
-            | "cards/again" -> rate st "again"
-            | "cards/hard" -> rate st "hard"
-            | "cards/good" -> rate st "good"
-            | "cards/easy" -> rate st "easy"
-            | _ -> ()
-          else ()
+          Option.iter (rate st) (List.assoc_opt command commands)
       | Keymap_data.Prefix -> consume ()
       | Keymap_data.No_match -> ()
 
@@ -636,8 +579,8 @@ let create owner : t =
   ; sel = Signal.state owner (-1)
   ; selected_deck_eid = ref None
   ; opts_open = Signal.state owner false
-  ; cards = Signal.state owner []
-  ; all_cards = Signal.state owner []
+  ; cards = Signal.state owner [||]
+  ; has_cards = Signal.state owner false
   ; pos = Signal.state owner 0
   ; phase = Signal.state owner "init"
   ; cur = Signal.state owner None

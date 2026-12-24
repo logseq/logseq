@@ -7,8 +7,8 @@ type t = {
   sel : int Signal.state;
   selected_deck_eid : int option ref;
   opts_open : bool Signal.state;
-  cards : int list Signal.state;
-  all_cards : int list Signal.state;
+  cards : int array Signal.state;
+  has_cards : bool Signal.state;
   pos : int Signal.state;
   phase : string Signal.state;
   cur : Model.block option Signal.state;
@@ -22,6 +22,7 @@ val st_ref : t option ref
 val create : Signal.scheduler -> t
 val cards_class_uuid : string -> string option Js.Promise.t
 val refs_to_names : string -> (string * string) list -> string
+val card_at : int array -> int -> int option
 val reload : t -> unit
 val rate : t -> string -> unit
 val toggle_opts : t -> unit
@@ -48,6 +49,11 @@ val start_review : t -> int option -> unit
 val start_all_cards : t -> unit
 val open_cards : int option -> unit
 val has_cloze : string -> bool
+val descriptor : unit -> Workspace_sdk.Pane.descriptor
+type review = { next: string; children: bool; reveal: bool;
+                prompt: string option; actions: string list }
+val review_view : bool -> string -> review
+val ratings : unit -> Workspace_sdk.Pane.action list
 val next_phase : bool -> string -> string
 val advance_phase : t -> unit
 val install_modal_listeners : scope:Signal.scope -> t -> unit

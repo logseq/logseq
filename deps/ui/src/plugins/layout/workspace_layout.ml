@@ -134,22 +134,25 @@ let header_background ctx =
 
 let inset layout = if alone layout then 0 else 2 * workspace_inset
 
-let geometry (layout, preview) width =
-  let width = max 0 (width - inset layout) in
-  let columns = Layout_state.columns layout preview in
-  let sizes = Pane_motion.widths ~width:(float width) (List.map snd columns) in
-  let round v = int_of_float (Float.round v) in
-  let places = List.map2 (fun (id, _) (x, w) -> id, (round x, round (x +. w) - round x))
-      columns (Pane_motion.positions sizes) in
+let geometry_input (layout, preview) width =
+  max 0 (width - inset layout), Layout_state.columns layout preview
+
+let arrange (width, columns) =
+  let rectangles = Workspace_sdk.Layout.arrange ~width (List.map snd columns) in
+  let places = List.map2 (fun (id, _) rect -> id, rect) columns rectangles in
   let right = List.fold_left (fun edge (_, (x, w)) -> max edge (x + w)) 0 places in
   { width = max width right; places }
 
+let geometry state width = arrange (geometry_input state width)
+
 let geometry_signal ctx st =
   let own s = Logseq_el.own ctx s in
-  own (Signal.cutoff ( = ) (own (Signal.map2 geometry
+  (* Scroll, navigation history and content changes leave geometry intact. *)
+  let inputs = own (Signal.cutoff ( = ) (own (Signal.map2 geometry_input
     (own (Signal.map2 (fun l p -> l, p)
       (Signal.value st.Layout_state.layout) (Signal.value st.preview)))
-    (Signal.value st.canvas_width))))
+    (Signal.value st.canvas_width)))) in
+  own (Signal.map arrange inputs)
 
 let measure_canvas st (frame : frame) =
   let width = int_of_float frame.width in
@@ -744,21 +747,10 @@ let tab_window (layout : L.t) width previous =
   let total = List.length layout.workspaces in
   let active = List.find_index (fun (w : L.workspace) -> w.ws_id = layout.active_ws)
       layout.workspaces |> Option.get in
-  let minimum = 92 + tab_gap in
-  let control = control_size + tab_gap in
-  let count, limit, show_more, show_new = match width with
-    | None -> 1, 180, false, true
-    | Some width ->
-        let room = width - 2 * strip_padding + tab_gap in
-        let overflow = total * minimum + control > room in
-        let available = room - (if overflow then 2 else 1) * control in
-        let count = min total (max 0 (available / minimum)) in
-        let limit = if count = 0 then 180 else min 180 (available / count - tab_gap) in
-        count, limit, overflow && room >= 2 * control, available >= 0 in
-  (* Move the window only as far as needed to reveal the active tab. *)
-  let first = min (total - count) (max (active - count + 1) (min active previous)) in
-  { first; visible = List.take count (List.drop first layout.workspaces);
-    limit; show_more; show_new }
+  let plan = Workspace_sdk.Layout.tabs ~count:total ~active ~width ~previous in
+  { first = plan.first;
+    visible = List.take plan.count (List.drop plan.first layout.workspaces);
+    limit = plan.limit; show_more = plan.show_more; show_new = plan.show_new }
 
 let render_tab_strip ctx : t =
   let ms = ctx.Layout_plugin.model in
@@ -828,7 +820,9 @@ let render_tab_strip ctx : t =
 
 let render_canvas ctx canvas : t =
   let st = ctx.Layout_plugin.state in
-  let split l = L.tiled (L.active l) in
+  let split l =
+    let tiled = L.tiled (L.active l) and tool = Option.is_some (single_tool_leaf l) in
+    Workspace_sdk.Layout.canvas ~tiled ~tool = `Panes in
   reactive ~equal:(fun a b -> split a = split b)
     (fun l -> if split l then split_canvas st canvas else single_canvas st canvas)
     (Signal.value st.Layout_state.layout)

@@ -746,3 +746,6 @@
 (rule (copy ../src/plugins/layout/workspace_layout.mli workspace_layout.mli))
 (rule (copy ../src/plugins/pane_plugins.ml pane_plugins.ml))
 (rule (copy ../src/plugins/pane_plugins.mli pane_plugins.mli))
+
+(rule (copy ../core_plugins/core_bundle.ml core_bundle.ml))
+(rule (copy ../src/sdk/workspace_sdk.ml workspace_sdk.ml))

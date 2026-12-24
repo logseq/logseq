@@ -163,6 +163,54 @@ still need their separate grants. The command slice requires a noncomposing,
 collapsed editor selection; delayed UI commits retain the plugin/editor lease.
 See [the command migration notes](../docs/api-migrations.md).
 
+## Workspace panes
+
+Register a pane during activation to make it searchable in the split picker.
+Use a stable key so saved workspaces can find it after a restart.
+
+```ts
+import { logseq, ui } from '@logseq/libs'
+
+void logseq.ready(async () => {
+  const count = logseq.state(0)
+  await logseq.UI.pane({ key: 'counter', title: 'Counter' }, () =>
+    ui.column([
+      ui.text(String(count.value)),
+      ui.button({ label: 'Add', onPress: () => { count.value += 1 } }),
+    ])
+  )
+})
+```
+
+The host owns the pane title, size, drag handle and navigation controls.
+Each plugin ID and surface key identifies one reactive tree shared by all
+openings. Register distinct keys for independent views. A pane and popup
+cannot share a key. Popup visibility and anchor operations reject pane keys.
+The existing broker checks grants on every data operation.
+
+### Linked providers
+
+The application builds its Layout and Flashcards providers from
+`deps/ui/core_plugins`. Melange bindings in `logseq.ml` call the typed
+`Workspace` registry in `libs/src/LSPlugin.workspace.ts`. The build embeds
+the same bundle in the web app and the desktop QuickJS evaluator. Only
+application code linked at build time can supply synchronous providers.
+Installed packages use the brokered pane API above.
+
+Layout receives a viewport and pane width shares. The host retains the
+workspace tree, editing scopes, scroll state and document bodies. A pane
+provider declares slots, actions and projected properties. Its view decides
+which controls to show. Its action returns a patch for the current block.
+The host validates property names and submits all changes in one outliner
+operation. The graph and block identity stay under host control.
+
+From `deps/ui`, run `LOGSEQ_WORKSPACE_BENCH=1 opam exec -- dune exec
+test/quickjs/workspace_test.exe` for native provider timings. This measures
+serialization, dispatch and result decoding. Use
+`ocaml-e2e/native/bench_workspace.cjs` with the native E2E binary environment
+and `test/quickjs/sdk_read_probe.exe` built to measure UI interactions on
+an isolated graph.
+
 ## Editor graph writes
 
 For the portable property-patch and receipt-only creation contracts, see the

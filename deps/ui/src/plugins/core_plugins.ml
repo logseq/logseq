@@ -51,5 +51,7 @@ let terminal_ids layout =
     List.fold_left (fun ids (f : L.floating) -> visit ids f.flo_leaf) ids w.floating)
     [] layout.L.workspaces
 
-let owns_pane payload =
-  payload = picker || payload = cards || Layout_model.is_tool_payload payload
+let sdk_pane key = Layout_model.Plugin ("logseq.sdk-pane", Some key)
+let owns_pane = function
+  | Layout_model.Plugin ("logseq.sdk-pane", Some _) -> true
+  | payload -> payload = picker || payload = cards || Layout_model.is_tool_payload payload

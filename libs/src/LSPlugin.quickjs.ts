@@ -1752,10 +1752,10 @@ function ensureNetworkEvents(): Promise<void> {
 }
 
 function surfaceDescriptor(
-  descriptor: UiSurfaceDescriptor
+  descriptor: UiSurfaceDescriptor, kind: 'popup' | 'pane'
 ): UiSurfaceDescriptor {
   const copy = data(descriptor)
-  const allowedKeys = ['key', 'title', 'width', 'height', 'chrome']
+  const allowedKeys = kind === 'pane' ? ['key', 'title'] : ['key', 'title', 'width', 'height', 'chrome']
   if (
     !copy ||
     typeof copy !== 'object' ||
@@ -1774,7 +1774,7 @@ function surfaceDescriptor(
     failure('Invalid_request')
   if (bytes(copy.key) > 64 || bytes(copy.title) > 128)
     failure('Resource_limit')
-  const surface = { key: copy.key, title: copy.title, kind: 'popup' } as {
+  const surface = { key: copy.key, title: copy.title, kind } as {
     key: string
     title: string
     kind: string
@@ -1790,14 +1790,14 @@ function surfaceDescriptor(
 
 async function registerSurface(
   descriptor: UiSurfaceDescriptor,
-  view?: () => unknown
+  view: () => unknown,
+  kind: 'popup' | 'pane'
 ): Promise<void> {
-  if (view !== undefined && typeof view !== 'function')
+  if (typeof view !== 'function')
     failure('Invalid_request')
-  const surface = surfaceDescriptor(descriptor)
+  const surface = surfaceDescriptor(descriptor, kind)
   const key = surface.key
   await call((host) => host.registerSurface(surface))
-  if (view === undefined) return
   await publishTree(key, view)
   panelBindings.set(key, view)
 }
@@ -2309,8 +2309,15 @@ export const logseq = surface({
       descriptor: UiSurfaceDescriptor,
       view: () => unknown
     ): Promise<void> {
-      if (typeof view !== 'function') failure('Invalid_request')
-      return registerSurface(descriptor, view)
+      return registerSurface(descriptor, view, 'popup')
+    },
+    /** Add a searchable, restorable destination to the workspace. All
+     * openings of this surface share its reactive state. */
+    async pane(
+      descriptor: Pick<UiSurfaceDescriptor, 'key' | 'title'>,
+      view: () => UiTree
+    ): Promise<void> {
+      return registerSurface(descriptor, view, 'pane')
     },
     /* plugin-controlled popup visibility: close after selection, open
        from a command, etc. Toolbar toggling stays host-driven. */

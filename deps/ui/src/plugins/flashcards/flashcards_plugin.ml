@@ -45,8 +45,8 @@ let header st =
         (text ~key:"progress" ~style_class:"ls-desc ls-nowrap"
            ~white_space:`nowrap ~font_size:"0.875rem" ~line_height:"1.25rem"
            ~value:(reactive
-                     (fun (pos : int) (cards : int list) ->
-                       let n = List.length cards in
+                     (fun (pos : int) (cards : int array) ->
+                       let n = Array.length cards in
                        let cur = if n = 0 then 0 else min (pos + 1) n in
                        Printf.sprintf "%d/%d" cur n)
                      (Signal.value st.Cards_state.pos)
@@ -79,6 +79,9 @@ let pane leaf_id =
       ~style_class:"ls-flashcards-pane"
       ~accessibility_identifier:("flashcards-pane-" ^ string_of_int leaf_id)
       ~data_attrs:[ "data-flashcards-pane", string_of_int leaf_id ]
-      [ header st
-      ; Cards_view.cards_body ~scope:scope_name ~min_height:0
-          ~retry:(fun st -> Cards_state.start_all_cards st) st ])
+      (List.map (function
+        | "progress" -> header st
+        | "review" -> Cards_view.cards_body ~scope:scope_name ~min_height:0
+            ~retry:(fun st -> Cards_state.start_all_cards st) st
+        | slot -> invalid_arg ("Unknown Flashcards slot: " ^ slot))
+        (Cards_state.descriptor ()).slots))

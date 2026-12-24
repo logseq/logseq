@@ -19572,9 +19572,9 @@ let () = with_test_entry (fun () ->
       List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"
         = Some "card-practice-again") (Lui_store.preorder store) in
     check "Empty decks have no retry action" (find () = None);
-    Signal.set cards.all_cards [1];
+    Signal.set cards.has_cards true;
     List.iter (fun finished ->
-      if finished then begin Signal.set cards.cards [1]; Signal.set cards.pos 1 end;
+      if finished then begin Signal.set cards.cards [|1|]; Signal.set cards.pos 1 end;
       let again = Option.get (find ()) in
       check "Practice again uses neutral outline styling"
         (Lui_store.string_prop store again "variant" = Some "outline"

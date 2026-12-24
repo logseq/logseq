@@ -282,6 +282,7 @@ void logseq.ready(async () => {
     ]) as never
   })
 
+  await logseq.UI.pane({ key: 'study', title: 'Study' }, () => ui.text(text.value))
   await logseq.UI.popup(
     { key: 'late-popup', title: 'Late popup', width: 0.5, height: 0.5, chrome: 'frameless' },
     () => logseq.ui.text(latePopup.value)

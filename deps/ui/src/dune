@@ -25,3 +25,5 @@
    codemirror-ml.weak_identity_map_melange codemirror-ml.language_clock_melange logseq-native-modes)
  (preprocess
   (pps melange.ppx lui.ppx)))
+
+(rule (copy ../core_plugins/web_bundle.ml workspace_runtime.ml))

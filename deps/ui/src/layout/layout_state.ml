@@ -298,7 +298,7 @@ let nav_hash_of_payload payload =
       Some ("#/page/" ^ Ui_services.uri_encode_component name ^
             "?anchor=" ^ Ui_services.uri_encode_component anchor)
   | L.Home -> Some "#/journals"
-  | L.Plugin _ when payload = Core_plugins.picker || payload = Core_plugins.cards -> None
+  | L.Plugin _ when Core_plugins.owns_pane payload -> None
   | L.Plugin (id, _) -> Some ("#/plugin/" ^ Ui_services.uri_encode_component id)
   | L.File path -> Some ("#/file/" ^ Ui_services.uri_encode_component path)
   | L.Screen screen -> Some ("#/" ^ L.screen_path screen)

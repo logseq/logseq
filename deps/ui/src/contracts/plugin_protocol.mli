@@ -264,6 +264,7 @@ val valid_asset_path : string -> bool
 val valid_asset_dir : string -> bool
 val max_asset_bytes : int
 val surface_descriptor : Json.t -> (surface_descriptor, error) result
+val surface_is_pane : surface_descriptor -> bool
 val surface_key : surface_descriptor -> string
 val surface_chrome_of : surface_descriptor -> surface_chrome
 val surface_width_of : surface_descriptor -> float option

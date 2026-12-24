@@ -18,6 +18,7 @@
   },
   "include": [
     "src/LSPlugin.quickjs.ts",
+    "src/LSPlugin.workspace.ts",
     "src/LSPlugin.quickjs-entry.ts",
     "../deps/ui/test/quickjs/*.ts"
   ]

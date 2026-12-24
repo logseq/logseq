@@ -63,6 +63,29 @@ let surface_panel ?(fill = false) ?(frameless = false) surface_s =
                 ~padding_vertical:(if frameless then 0 else 4) content))
     ])
 
+let panes () =
+  Plugin_host.portable_surfaces () |> List.filter_map (fun surface ->
+    let descriptor = surface.Plugin_host.surface_descriptor in
+    if Plugin_protocol.surface_is_pane descriptor then
+      Some (surface.surface_id ^ "/" ^ Plugin_protocol.surface_key descriptor, surface)
+    else None)
+
+let destinations () =
+  List.map (fun (key, surface) ->
+    key, Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor) (panes ())
+  |> List.sort compare
+
+let pane ~key ~unavailable = scoped (fun ctx ->
+  let surface = Logseq_el.own ctx (Signal.map (fun _ -> List.assoc_opt key (panes ()))
+    (Plugin_host.dirty_value ctx.Lui_ui.ui_scheduler)) in
+  column ~grow:1. ~min_width:0 ~min_height:0
+    [ keyed ~source:(reactive (fun entry -> [entry]) surface)
+        ~key:Option.is_some ~cmp:Bool.compare ~mount:(fun item ->
+          if Option.is_none (Signal.get item) then unavailable ()
+          else scoped (fun child ->
+            surface_panel ~fill:true ~frameless:true
+              (Logseq_el.own child (Signal.map Option.get item)))) ])
+
 let overlay ctx =
   let visible_s = Plugin_host.popup_visible_value ctx.Lui_ui.ui_scheduler in
   keyed
@@ -72,7 +95,8 @@ let overlay ctx =
         | None -> []
         | Some (id, key, chrome_key) ->
             List.filter_map (fun (surface : Plugin_host.portable_surface) ->
-              if surface.Plugin_host.surface_id = id
+              if not (Plugin_protocol.surface_is_pane surface.surface_descriptor)
+                 && surface.Plugin_host.surface_id = id
                  && Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = key
               then Some ((id, key, chrome_key), surface)
               else None)

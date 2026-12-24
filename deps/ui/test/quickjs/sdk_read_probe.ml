@@ -200,7 +200,86 @@ let check_registry () =
     (Graphs_meta.uuid_of repo = None && Graphs_meta.repo_of_uuid uuid = None &&
      Graphs_meta.repo_of_uuid first_uuid = Some other)
 
-let run path =
+let check_flashcards invoke =
+  model := { Model.initial with repo = Some repo };
+  let card = "00000000-0000-0000-0000-000000000500" in
+  let now = Int64.of_float (Ui_services.time_now ()) in
+  let ref_page = Wire.Array [Wire.kw "block/uuid"; Wire.Uuid uuid] in
+  let block = Wire.Map [
+    Wire.kw "block/uuid", Wire.Uuid card;
+    Wire.kw "block/title", Wire.String "Capital of {{cloze Japan}}";
+    Wire.kw "block/tags", Wire.Set [Wire.kw "logseq.class/Card"];
+    Wire.kw "block/created-at", Wire.Int64 now;
+    Wire.kw "block/updated-at", Wire.Int64 now;
+    Wire.kw "block/order", Wire.String "a5";
+    Wire.kw "block/page", ref_page; Wire.kw "block/parent", ref_page] in
+  ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [block]; Wire.Nil; Wire.Nil]);
+  let due () = invoke "thread-api/get-fsrs-due-card-block-ids"
+    [Wire.String repo; Wire.String "global"; Wire.Keyword "count"] |> Wire.as_int in
+  check "one due card" (due () = Some 1);
+  let st = Cards_state.create (Signal.scheduler ()) in
+  Cards_state.start_all_cards st;
+  spin (fun () -> Runtime.signal_get st.status = Failed || Runtime.signal_get st.due_labels <> []);
+  check "card loaded" (Runtime.signal_get st.status = Ready);
+  Cards_state.advance_phase st;
+  check "reveal cloze" (Runtime.signal_get st.phase = "show-cloze");
+  Cards_state.advance_phase st;
+  check "reveal answer" (Runtime.signal_get st.phase = "show-answer");
+  Cards_state.rate st "good";
+  Cards_state.rate st "again";
+  spin (fun () -> not (Runtime.signal_get st.grading));
+  check "advance once" (Runtime.signal_get st.pos = 1);
+  check "no due cards" (due () = Some 0);
+  let props = invoke "thread-api/pull" [Wire.String repo;
+    Wire.String "[:logseq.property.fsrs/state :logseq.property.fsrs/due]";
+    Wire.Array [Wire.kw "block/uuid"; Wire.Uuid card]] in
+  let state = Option.get (Wire.get props "logseq.property.fsrs/state") in
+  check "last rating" (Wire.get state "logseq/last-rating" = Some (Wire.Keyword "good"));
+  check "grade persisted" (Wire.map_get_int state "reps" = Some 1);
+  check "due persisted" (Wire.get props "logseq.property.fsrs/due" = Wire.get state "due");
+  Cards_state.start_all_cards st;
+  spin (fun () -> Runtime.signal_get st.status = Ready);
+  check "reviewed deck is not empty"
+    (Runtime.signal_get st.has_cards && Runtime.signal_get st.cards = [||]);
+  Cards_state.practice_again st;
+  spin (fun () -> Runtime.signal_get st.status = Ready);
+  check "practice loads the entire deck on demand"
+    (Array.length (Runtime.signal_get st.cards) = 1 && Runtime.signal_get st.pos = 0);
+  Cards_state.close st;
+  model := Model.initial;
+  print_endline "PASS Melange Flashcards review and graph write"
+
+(* Used by the native workspace performance fixture inside a fresh profile. *)
+let seed_workspace invoke =
+  let repo = Wire.String "logseq_db_Demo" in
+  let transact rows = ignore (invoke "thread-api/transact"
+    [repo; Wire.Array rows; Wire.Nil; Wire.Nil]) in
+  ignore (invoke "thread-api/create-or-open-db" [repo; Wire.Map [Wire.kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"]]);
+  let page = Wire.Array [Wire.kw "block/uuid"; Wire.Uuid uuid] in
+  transact [Wire.Map [
+    Wire.kw "block/name", Wire.String "workspace fixture";
+    Wire.kw "block/title", Wire.String "Workspace Fixture";
+    Wire.kw "block/uuid", Wire.Uuid uuid;
+    Wire.kw "block/created-at", Wire.Int 1;
+    Wire.kw "block/updated-at", Wire.Int 1;
+    Wire.kw "block/tags", Wire.Set [Wire.kw "logseq.class/Page"]]];
+  for batch = 0 to 9 do
+    transact (List.init 200 (fun i ->
+      let n = 200 * batch + i in
+      Wire.Map [
+        Wire.kw "block/uuid", Wire.Uuid (Printf.sprintf "00000000-0000-4000-8000-%012d" n);
+        Wire.kw "block/title", Wire.String (Printf.sprintf "Long page row %04d {{cloze example}}" n);
+        Wire.kw "block/created-at", Wire.Int 1; Wire.kw "block/updated-at", Wire.Int 1;
+        Wire.kw "block/tags", Wire.Set [Wire.kw "logseq.class/Card"];
+        Wire.kw "block/order", Wire.String (Printf.sprintf "a0%04d1" n);
+        Wire.kw "block/parent", page; Wire.kw "block/page", page]))
+  done;
+  let due opts =
+    invoke "thread-api/get-fsrs-due-card-block-ids" (repo :: Wire.String "global" :: opts) in
+  check "seeded 2000 cards" (List.length (Wire.elems (due [])) = 2000);
+  check "count the same cards" (Wire.as_int (due [Wire.kw "count"]) = Some 2000)
+
+let with_worker action =
   let root = Sys.getenv "LOGSEQ_ROOT_DIR" in
   check "probe requires an owned root"
     (Sys.file_exists (Filename.concat root ".quickjs-sdk-probe"));
@@ -212,6 +291,9 @@ let run path =
   let worker = Worker_client.create () in
   Runtime.worker := Some worker;
   let invoke name args = promise (Worker_client.invoke worker name args) in
+  action invoke
+
+let run path invoke =
   ignore (invoke "thread-api/create-or-open-db" [
     Wire.String repo;
     Wire.Map [Wire.kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"]]);
@@ -453,10 +535,14 @@ let run path =
   check "initialization diagnostics survive failure"
     (failed = Error Runtime_failure
      && contains diagnostic "[plugin:sdk-probe-failure] initialization failed");
+  check_flashcards invoke;
   check_shortcuts invoke;
   check_registry ();
   print_endline "SDK/QuickJS/application/worker graph contract passed"
 
 let () =
   if Array.length Sys.argv <> 2 then invalid_arg "sdk_read_probe <bundle.mjs>";
-  Fun.protect ~finally:cleanup (fun () -> run Sys.argv.(1))
+  let action = match Sys.argv.(1) with
+    | "--seed-workspace" -> seed_workspace
+    | path -> run path in
+  Fun.protect ~finally:cleanup (fun () -> with_worker action)

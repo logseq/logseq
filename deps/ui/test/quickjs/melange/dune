@@ -1,0 +1,17 @@
+; Use the same sources as the host without linking its UI and platform services.
+(copy_files ../../../src/layout/layout_model.ml*)
+(copy_files ../../../src/layout/layout_json.ml*)
+(copy_files ../../../src/plugins/flashcards/fsrs_sched.ml*)
+
+(melange.emit
+ (target js)
+ (modules logseq layout_json layout_model fsrs_sched layout flashcards)
+ (module_systems esm)
+ (libraries logseq_ui_contracts logseq_ui_shared melange.js)
+ (preprocess (pps melange.ppx)))
+
+(executable
+ (name probe)
+ (modules probe)
+ (modes native)
+ (libraries logseq_plugin_quickjs logseq_ui_shared logseq_ui_contracts unix))
