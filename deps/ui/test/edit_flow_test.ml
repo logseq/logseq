@@ -2505,6 +2505,60 @@ let test_draft_selection_restoration (h : host) =
   A.clear_selection ();
   Js.Promise.resolve ()
 
+(* frontend.handler.editor-async-test/ensure-comments-area-for-selected-blocks:
+   comment creation acts on the eligible top-level selection roots, never on
+   selected descendants, existing comments areas, or comment blocks. *)
+let test_comment_selection_targets (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let child = Test_check.block "child" "child" in
+  let parent = Test_check.block ~children:[ child ] "parent" "parent" in
+  let comment =
+    { (Test_check.block "comment" "reply") with Model.block_is_comment = true }
+  in
+  let comments_area =
+    { (Test_check.block ~children:[ comment ] "comments-area" "Comments") with
+      Model.block_is_comments_area = true }
+  in
+  stage_page h
+    [ Test_check.block "first" "first"; parent; comments_area
+    ; Test_check.block "second" "second" ];
+  let ensure_args = ref [] in
+  let base_handler name args =
+    if name = "thread-api/ensure-comments-area-for-blocks" then begin
+      ensure_args := args;
+      W.Map [ W.kw "block/uuid", W.Uuid "created-comments-area" ]
+    end
+    else h.base_handler name args
+  in
+  install_worker ~repo:h.repo { h with base_handler };
+  S.set (fun st ->
+    { st with
+      S.editing = None
+    ; selected =
+        S.String_set.of_list
+          [ "first"; "parent"; "child"; "comments-area"; "comment"; "second" ]
+    ; selection_scope = "main"
+    ; selected_footer = None
+    ; anchor = Some "first"
+    ; action_bar = true
+    });
+  Comments.add_comment ();
+  let* () = h.wait_ms 5 in
+  let targets =
+    match !ensure_args with
+    | [ W.String _repo; W.List refs ] | [ W.String _repo; W.Array refs ] ->
+        List.filter_map
+          (function W.String u | W.Uuid u -> Some u | _ -> None)
+          refs
+    | _ -> []
+  in
+  xfail "comment creation uses eligible top-level selection roots"
+    (targets = [ "first"; "parent"; "second" ]);
+  A.clear_selection ();
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
 let test_backspace_crosses_journal_boundary (h : host) =
   let* () = settle h 40 in
   let saved = h.snapshot () and previous_worker = !Runtime.worker in
@@ -6982,6 +7036,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_master_boundary_parity h in
   let* () = test_comments_area_arrow_navigation h in
   let* () = test_draft_selection_restoration h in
+  let* () = test_comment_selection_targets h in
   let* () = test_backspace_crosses_journal_boundary h in
   let* () = test_cross_journal_move_keeps_descendants h in
   let* () = test_indent_outdent h in
