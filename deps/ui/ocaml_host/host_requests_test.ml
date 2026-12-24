@@ -4742,6 +4742,10 @@ let () = with_test_entry (fun () ->
     Lui_store.string_prop store id "accessibility-identifier" = Some name)
     (Lui_store.preorder store) in
   let left_menu = toggle "left-menu" in
+  let paddings id = List.map (Lui_store.int_prop store id)
+    ["padding"; "padding-left"; "padding-right"; "padding-top"; "padding-bottom"] in
+  check "The split button's icon is as large as the other header icons"
+    (paddings (toggle "split-add") = paddings (toggle "toolbar-dots-btn"));
   check "The native sidebar toggle uses a panel icon"
     (Lui_store.string_prop store left_menu "icon" = Some "app:layout-sidebar");
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;

@@ -691,7 +691,7 @@ let split_controls ms : t =
           (box ~key:"split-rule" ~width:1 ~height:16 ~background:"hsl(var(--border))" [])
       ; Ui_components.chrome_button
           (Ui_components.icon_button ~key:"split-add" ~accessibility_identifier:"split-add"
-            ~variant:`ghost ~size:`icon ~width:32 ~height:32 ~padding:4 ~corner_radius:6
+            ~variant:`ghost ~size:`icon ~width:32 ~height:32
             ~label:(t "ui/split-right") ~icon:(`app "columns-2") ~disabled_signal:blocked
             ~data_attrs:(["data-tooltip", t "ui/split-right"]
               @ Keymap_data.tooltip_attrs "tabs/split")
