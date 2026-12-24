@@ -1656,18 +1656,9 @@ type wpo_frame =
   ; f_level : int
   ; f_indent : int }
 
-let with_parent_and_order (page_id : value) (blocks : Block_map.t list)
+let with_parents (page_id : value) (blocks : Block_map.t list)
     : Block_map.t list =
-  let is_macro b =
-    match Block_map.attr_value b "block/type" with
-    | Some (String "macro") -> true
-    | _ -> false
-  in
-  let rec split_with acc = function
-    | b :: rest when not (is_macro b) -> split_with (b :: acc) rest
-    | rest -> (List.rev acc, rest)
-  in
-  let normal_blocks, other_blocks = split_with [] blocks in
+  let normal_blocks = blocks in
   let result =
     let rec loop remaining frames result =
       match remaining with
@@ -1737,9 +1728,20 @@ let with_parent_and_order (page_id : value) (blocks : Block_map.t list)
       [ { f_ref = page_id; f_parent = None; f_level = 0; f_indent = 0 } ]
       []
   in
-  let result =
-    List.map
+  result
+
+let with_parent_and_order page_id blocks =
+  let is_macro b =
+    match Block_map.attr_value b "block/type" with
+    | Some (String "macro") -> true
+    | _ -> false
+  in
+  let rec split_with acc = function
+    | b :: rest when not (is_macro b) -> split_with (b :: acc) rest
+    | rest -> (List.rev acc, rest)
+  in
+  let normal_blocks, other_blocks = split_with [] blocks in
+  let result = with_parents page_id normal_blocks |> List.map
       (fun b -> Block_map.put b "block/order" (String (Db_order.gen_key_from_max ())))
-      result
   in
   result @ other_blocks

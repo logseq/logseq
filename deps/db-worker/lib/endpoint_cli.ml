@@ -34,9 +34,12 @@ let str_contains hay needle =
   let hl = String.length hay and nl = String.length needle in
   if nl = 0 then true
   else begin
+    let rec matches offset i =
+      i = nl || (hay.[offset + i] = needle.[i] && matches offset (i + 1))
+    in
     let rec go i =
       if i + nl > hl then false
-      else if String.sub hay i nl = needle then true
+      else if matches i 0 then true
       else go (i + 1)
     in
     go 0
@@ -74,19 +77,24 @@ let uuid_str e =
   | Some (Uuid u) -> Some u
   | _ -> None
 
-let property_entities db : entity list =
-  match entity db (Ident "logseq.class/Property") with
+let tagged_ids db ident =
+  match entity db (Ident ident) with
   | Some tag ->
-      List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref tag.id) ())
-      |> List.filter_map (fun (d : datom) -> entity db (Entity_id d.e))
-  | None -> []
+      datoms db Avet ~a:"block/tags" ~v:(Ref tag.id) ()
+      |> Seq.map (fun (d : datom) -> d.e)
+  | None -> Seq.empty
 
-let class_entities db : entity list =
-  match entity db (Ident "logseq.class/Tag") with
-  | Some tag ->
-      List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref tag.id) ())
-      |> List.filter_map (fun (d : datom) -> entity db (Entity_id d.e))
-  | None -> []
+let tagged_entities db ident =
+  tagged_ids db ident |> Seq.filter_map (Ldb.ent_of_id db) |> List.of_seq
+
+let property_entities db = tagged_entities db "logseq.class/Property"
+let class_entities db = tagged_entities db "logseq.class/Tag"
+
+let matching_titles db ident matches =
+  tagged_ids db ident |> Seq.filter_map (fun id ->
+    match find_datom db Eavt ~e:id ~a:"block/title" () with
+    | Some { v = String title; _ } when matches title -> Some id
+    | _ -> None)
 
 let map_drop_keys drop (pairs : (Wire.t * Wire.t) list) =
   List.filter (fun (k, _) -> not (List.mem k (List.map Wire.keyword drop))) pairs
@@ -661,7 +669,86 @@ let api_get_page_data db (title : string) : Wire.t =
         ]
   | None -> Wire.nil
 
+(* CLI search is literal substring matching, including for short queries and
+   punctuation. Only outline scopes apply the graph visibility rules. *)
+let cli_search db scope query include_hidden =
+  let needle = Unicode.lowercase query in
+  let matches text = str_contains (Unicode.lowercase text) needle in
+  let result id =
+    let field attr =
+      match find_datom db Eavt ~e:id ~a:attr () with
+      | Some d -> Some (Wire.keyword attr, Ds_wire.transit_of_value d.v)
+      | None -> None
+    in
+    Wire.Map ((Wire.keyword "db/id", Wire.Int id)
+              :: List.filter_map field [ "block/title"; "db/ident" ])
+  in
+  let schema_items ident =
+    matching_titles db ident matches |> Seq.map result |> List.of_seq
+  in
+  let visible id =
+    if include_hidden then not (Search_index.hidden_datom ~include_hidden:true db id)
+    else not (Search_index.hidden_entity_datom ~outline:true db id)
+  in
+  let outline_items attr =
+    datoms db Aevt ~a:attr ()
+    |> Seq.filter_map (fun (d : datom) ->
+      match d.v with
+      | String text when matches text && visible d.e -> Some (result d.e)
+      | _ -> None)
+    |> List.of_seq
+  in
+  Wire.Array (match scope with
+    | "property" -> schema_items "logseq.class/Property"
+    | "tag" -> schema_items "logseq.class/Tag"
+    | "block" -> outline_items "block/title"
+    | "page" -> outline_items "block/name"
+    | _ -> invalid_arg "invalid search scope")
+
+let lookup_named db kind name selector =
+  let accepts =
+    match kind with
+    | "page" -> (fun _ -> true)
+    | "tag" -> Ldb.is_class
+    | "property" -> Ldb.is_property
+    | _ -> invalid_arg "invalid lookup kind"
+  in
+  let ids =
+    Ldb.pages_by_name db name
+    |> List.filter_map (fun (d : datom) ->
+        if kind = "page" || Option.fold ~none:false ~some:accepts (Ldb.ent_of_id db d.e)
+        then Some (Entity_id d.e) else None)
+  in
+  let ids =
+    match kind, ids with
+    | "tag", [] ->
+        let normalized = Unicode.lowercase (Unicode.trim name) in
+        matching_titles db "logseq.class/Tag"
+          (fun title -> Unicode.lowercase (Unicode.trim title) = normalized)
+        |> Seq.map (fun id -> Entity_id id) |> List.of_seq
+    | _ -> ids
+  in
+  Ds_timed.pull_many_string ~caller:__FUNCTION__ db (Ds_wire.edn_text_of_arg selector) ids
+  |> List.filter_map (Option.map Ds_wire.transit_of_pulled)
+  |> fun rows -> Wire.Array rows
+
 let register_cli_endpoints () =
+  Read_query.register "thread-api/lookup-named" (fun args ->
+      with_conn args (fun db ->
+        match args with
+        | [_; Wire.String kind; Wire.String name; selector] ->
+            Db_worker_effect.pure (lookup_named db kind name selector)
+        | _ -> invalid_arg "invalid named lookup"));
+  Read_query.register "thread-api/parse-markdown-blocks" (fun args ->
+      match arg args 1 with
+      | Some (Wire.String text) -> Db_worker_effect.pure (Markdown_blocks.of_markdown text)
+      | _ -> invalid_arg "invalid markdown input");
+  Read_query.register "thread-api/cli-search" (fun args ->
+      with_conn args (fun db ->
+        match arg args 1, arg args 2, arg args 3 with
+        | Some (Wire.String scope), Some (Wire.String query), Some (Wire.Bool include_hidden) ->
+            Db_worker_effect.pure (cli_search db scope query include_hidden)
+        | _ -> invalid_arg "invalid search request"));
   Read_query.register "thread-api/cli-list-properties" (fun args ->
       with_conn args (fun db -> Db_worker_effect.pure (cli_list_properties db (arg args 1))));
   Read_query.register "thread-api/cli-list-tags" (fun args ->

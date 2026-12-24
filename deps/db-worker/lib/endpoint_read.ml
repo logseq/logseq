@@ -927,25 +927,29 @@ let page_parent_subtree db (page : entity) (have : entity_id list) :
 
 (* Read each child once. Its wildcard pull already includes the two
    exclusion attributes, and the tree builder orders siblings. *)
-let pull_page_subtree db (root_id : entity_id) =
-  let selector = Datascript.parse_pull_pattern_string db "[*]" in
+let pull_page_subtree ?(outline_only = false) ?(pattern = "[*]") ?max_depth db (root_id : entity_id) =
+  let selector = Datascript.parse_pull_pattern_string db pattern in
   let rec loop acc = function
     | [] -> acc
-    | id :: rest ->
+    | (id, depth) :: rest ->
         match Ds_timed.pull ~caller:__FUNCTION__ db selector (Entity_id id) with
         | None -> loop acc rest
         | Some block ->
             let excluded = id <> root_id &&
-              (List.mem_assoc (Keyword "logseq.property/created-from-property") block.pulled_attrs
+              ((outline_only && List.mem_assoc (Keyword "block/name") block.pulled_attrs)
+                 || List.mem_assoc (Keyword "logseq.property/created-from-property") block.pulled_attrs
                || List.mem_assoc (Keyword "block/closed-value-property") block.pulled_attrs) in
             if excluded then loop acc rest
             else
-              let pending = Seq.fold_left (fun pending (d : datom) ->
+              let pending =
+                if Option.fold ~none:false ~some:(fun limit -> depth >= limit) max_depth
+                then rest
+                else Seq.fold_left (fun pending (d : datom) ->
                 if d.e = root_id then invalid_arg "Cycle in page outline";
-                d.e :: pending) rest (datoms db Avet ~a:"block/parent" ~v:(Ref id) ()) in
+                (d.e, depth + 1) :: pending) rest (datoms db Avet ~a:"block/parent" ~v:(Ref id) ()) in
               loop (block :: acc) pending
   in
-  loop [] [root_id]
+  loop [] [root_id, 1]
 
 (* :thread-api/get-page-blocks-tree *)
 let get_page_blocks_tree args =
@@ -959,8 +963,31 @@ let get_page_blocks_tree args =
       Db_worker_effect.pure
         (match ref_t with
          | Some ref_t -> (
-             match Cljs_map.get option "initial-limit" with
-             | Some w when wire_truthy w ->
+             match Cljs_map.get option "children-selector", Cljs_map.get option "initial-limit" with
+             | Some selector, _ ->
+                 (* The tree builder needs parent, order and exclusion attributes. *)
+                 (match selector with
+                  | Wire.Array fields when List.mem (Wire.Symbol "*") fields -> ()
+                  | _ -> invalid_arg "children-selector requires a wildcard pull");
+                 let pattern = Ds_wire.edn_text_of_arg selector in
+                 let max_depth =
+                   match Cljs_map.get option "max-depth" with
+                   | None -> None
+                   | Some value ->
+                       (match Wire.as_int value with
+                        | Some depth when depth >= 1 -> Some depth
+                        | _ -> invalid_arg "max-depth must be a positive integer")
+                 in
+                 let children =
+                   match Ldb.get_page db (Ds_wire.value_of_transit ref_t) with
+                   | None -> []
+                   | Some root ->
+                       let blocks = pull_page_subtree ~outline_only:true ~pattern ?max_depth db root.id in
+                       Outliner_tree.vec_tree_data ~projected:true
+                         ~include_root:false ~db ~root:None ~root_id:root.id blocks
+                 in
+                 Wire.kw_map [ "block/children", Wire.Array children ]
+             | None, Some w when wire_truthy w ->
                  get_page_block_index db ref_t w
              | _ -> (
                  match Ldb.get_page db (Ds_wire.value_of_transit ref_t) with

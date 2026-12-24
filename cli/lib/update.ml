@@ -336,53 +336,6 @@ let pull_by_uuid invoke_config repo selector uuid =
     (vector_vec (Vec.of_array [| kw "block/uuid"; Edn_util.uuid uuid |]))
 
 let normalized_page_name value = String.lowercase_ascii (String.trim value)
-let variable value = Edn_util.symbol value
-let list_vec values = Edn_util.list_vec values
-let list values = list_vec values
-
-let query_value query =
-  Edn_util.any (Cli_primitive.datascript_query_to_edn query)
-
-let class_query selector class_ident =
-  Cli_primitive.make_datascript_query
-    ~find:
-      (Vec.of_array
-         [|
-           vector_vec
-             (Vec.of_array
-                [|
-                  list_vec
-                    (Vec.of_array
-                       [| variable "pull"; variable "?e"; selector |]);
-                  variable "...";
-                |]);
-         |])
-    ~in_:
-      (Vec.of_array
-         [|
-           Melange_edn_melange.symbol "$"; Melange_edn_melange.symbol "?name";
-         |])
-    ~where:
-      (Vec.of_array
-         [|
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array
-                   [| variable "?e"; kw "block/name"; variable "?name" |]));
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array
-                   [| variable "?e"; kw "block/tags"; variable "?t" |]));
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array
-                   [| variable "?t"; kw "db/ident"; kw class_ident |]));
-         |])
-    ()
-
-let tag_query selector = query_value (class_query selector "logseq.class/Tag")
-let property_query selector = class_query selector "logseq.class/Property"
-
 let rec first_entity value =
   match Edn_util.as_seq value with
   | Some values when not (Vec.is_empty values) ->
@@ -392,47 +345,8 @@ let rec first_entity value =
       | Some _ -> Some value
       | None -> None)
 
-let pull_tag_by_name invoke_config repo name =
-  Transport.thread_api_q invoke_config ~repo
-    ~query:
-      (Edn_util.vector_t_vec
-         (Vec.of_array
-            [|
-              tag_query tag_selector;
-              Edn_util.string (normalized_page_name name);
-            |]))
-
-let list_tags invoke_config repo =
-  Transport.thread_api_cli_list_tags invoke_config ~repo
-    ~options:(Edn_util.map_t_vec Vec.empty)
-
-let tag_name_matches name entity =
-  let expected = normalized_page_name name in
-  let matches value = String.equal (normalized_page_name value) expected in
-  match
-    ( Edn_util.get_string entity "block/title",
-      Edn_util.get_string entity "block/name" )
-  with
-  | Some title, _ when matches title -> true
-  | _, Some name when matches name -> true
-  | _ -> false
-
-let find_tag_by_name invoke_config repo name =
-  let open Cli_effect in
-  bind (list_tags invoke_config repo) (fun value ->
-      match Edn_util.as_seq value with
-      | Some tags -> pure (Vec.find_opt (tag_name_matches name) tags)
-      | None -> pure None)
-
-let pull_property_by_name invoke_config repo name =
-  Transport.thread_api_q invoke_config ~repo
-    ~query:
-      (Edn_util.vector_t_vec
-         (Vec.of_array
-            [|
-              query_value (property_query property_selector);
-              Edn_util.string (normalized_page_name name);
-            |]))
+let pull_property_by_name config repo name =
+  Add.pull_property_by_name config repo name property_selector
 
 let source_not_found () =
   Error.make Error.Source_not_found "source block not found"
@@ -501,18 +415,9 @@ let resolve_target invoke_config repo action =
   | None, None, None ->
       pure (Error (Error.make Error.Missing_target "target is required"))
 
-let pos_opts = function
-  | Some Block.Last_child ->
-      Edn_util.map_vec
-        (Vec.of_array
-           [|
-             (kw "sibling?", Edn_util.bool false);
-             (kw "bottom?", Edn_util.bool true);
-           |])
-  | Some Sibling ->
-      Edn_util.map_vec (Vec.of_array [| (kw "sibling?", Edn_util.bool true) |])
-  | Some First_child | None ->
-      Edn_util.map_vec (Vec.of_array [| (kw "sibling?", Edn_util.bool false) |])
+let pos_opts pos =
+  let position = Block.relative_position (Option.value pos ~default:Block.First_child) in
+  Edn_util.map_vec (Vec.singleton (kw "relative-position", Edn_util.string position))
 
 let lookup_of_tag = function
   | Selector.Tag_id id -> Edn_util.int64 id
@@ -524,7 +429,7 @@ let resolve_tag_id invoke_config repo = function
   | Selector.Tag_id id -> Cli_effect.pure (Ok id)
   | Tag_name name ->
       let open Cli_effect in
-      bind (find_tag_by_name invoke_config repo name) (fun result ->
+      bind (Add.find_tag_by_name invoke_config repo name) (fun result ->
           match Option.bind result id_of_entity with
           | Some id -> pure (Ok id)
           | None ->

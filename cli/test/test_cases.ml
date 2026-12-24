@@ -1890,8 +1890,8 @@ let () =
                    && Js.String.includes ~search:"logseq.class/Task" body ->
                 "[\"^ \",\"~:db/id\",77]"
             | 3
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"taskhome" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"taskhome" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\"]]"
             | 4
@@ -1965,8 +1965,8 @@ let () =
                    && Js.String.includes ~search:"missing-prop" body ->
                 "null"
             | 3
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"missing-prop" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"missing-prop" (String.lowercase_ascii body) ->
                 "[]"
             | _ ->
                 fail_test
@@ -2032,8 +2032,8 @@ let () =
             incr step;
             match !step with
             | 1
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"project" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"project" (String.lowercase_ascii body) ->
                 "[]"
             | 2
               when method_ = "thread-api/apply-outliner-ops" ->
@@ -2041,19 +2041,19 @@ let () =
                   fail_test ("missing tag create op: " ^ body);
                 "[]"
             | 3
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"project" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"project" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"~u22222222-2222-4222-8222-222222222222\",\"~:block/name\",\"project\",\"~:block/tags\",[[\"^ \
                  \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
             | 4
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"status" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"status" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/status\",\"~:logseq.property/type\",\"default\"]]"
             | 5
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"owner" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"owner" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",78,\"~:db/ident\",\"~:user.property/owner\",\"~:logseq.property/type\",\"default\"]]"
             | 6
@@ -2106,14 +2106,14 @@ let () =
             incr step;
             match !step with
             | 1
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"project" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"project" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"~u22222222-2222-4222-8222-222222222222\",\"~:block/name\",\"project\",\"~:block/tags\",[[\"^ \
                  \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
             | 2
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"missing-prop" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"missing-prop" (String.lowercase_ascii body) ->
                 "[]"
             | 3
               when method_ = "thread-api/pull"
@@ -2168,8 +2168,8 @@ let () =
             incr step;
             match !step with
             | 1
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"project" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"project" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"~u22222222-2222-4222-8222-222222222222\",\"~:block/name\",\"project\",\"~:block/tags\",[[\"^ \
                  \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
@@ -2239,8 +2239,8 @@ let () =
                    && Js.String.includes ~search:"node-prop" body ->
                 "null"
             | 3
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"node-prop" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"node-prop" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/node-prop\",\"~:logseq.property/type\",\"default\"]]"
             | 4
@@ -2282,16 +2282,19 @@ let () =
       let property_ident = "user.property/inline-note" in
       let server =
         invoke_server (fun method_ body ->
+            if method_ = "thread-api/parse-markdown-blocks" then
+              {|[["^ ","~:title","First inline","~:properties",[["inline-note","First note"]],"~:children",[]]]|}
+            else (
             incr step;
             match !step with
             | 1
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"inline-note" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"inline-note" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/inline-note\",\"~:logseq.property/type\",\"default\"]]"
             | 2
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"home" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"home" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 3
@@ -2309,7 +2312,7 @@ let () =
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
-                "")
+                ""))
       in
       with_server server (fun base_url ->
           let* output =
@@ -2339,21 +2342,23 @@ let () =
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
+            if method_ = "thread-api/parse-markdown-blocks" then
+              {|[["^ ","~:title","Task one","~:properties",[["status","todo"]],"~:children",[]]]|}
+            else (
             incr step;
             match !step with
             | 1
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"status" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"status" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",70,\"~:db/ident\",\"~:logseq.property/status\",\"~:logseq.property/type\",\"~:default\",\"~:db/valueType\",\"~:db.type/ref\"]]"
             | 2
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"closed-value-property" body ->
+              when method_ = "thread-api/get-property-closed-values" ->
                 "[[\"^ \
                  \",\"~:db/id\",76,\"~:db/ident\",\"~:logseq.property/status.todo\",\"~:block/title\",\"todo\"]]"
             | 3
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"home" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"home" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 4
@@ -2372,7 +2377,7 @@ let () =
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
-                "")
+                ""))
       in
       with_server server (fun base_url ->
           let* output =
@@ -2404,20 +2409,22 @@ let () =
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
+            if method_ = "thread-api/parse-markdown-blocks" then
+              {|[["^ ","~:title","Note block","~:properties",[["note","answer"]],"~:children",[]]]|}
+            else (
             incr step;
             match !step with
             | 1
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"note" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"note" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",70,\"~:db/ident\",\"~:user.property/note\",\"~:logseq.property/type\",\"~:default\",\"~:db/valueType\",\"~:db.type/ref\"]]"
             | 2
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"closed-value-property" body ->
+              when method_ = "thread-api/get-property-closed-values" ->
                 "[]"
             | 3
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"home" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"home" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 4
@@ -2435,7 +2442,7 @@ let () =
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
-                "")
+                ""))
       in
       with_server server (fun base_url ->
           let* output =
@@ -2465,11 +2472,14 @@ let () =
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
+            if method_ = "thread-api/parse-markdown-blocks" then
+              {|[["^ ","~:title","Parent","~:properties",[],"~:children",[["^ ","~:title","Child","~:properties",[],"~:children",[]]]]]|}
+            else (
             incr step;
             match !step with
             | 1
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"home" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"home" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 2
@@ -2489,7 +2499,7 @@ let () =
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
-                "")
+                ""))
       in
       with_server server (fun base_url ->
           let* output =
@@ -2523,8 +2533,8 @@ let () =
             incr step;
             match !step with
             | 1
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"home" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"home" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\"]]"
             | 2
@@ -2636,7 +2646,7 @@ let () =
       ("--target-id", "unexpected storage failure", "");
     ];
 
-  test_promise "upsert block update resolves tag names from tag list" (fun () ->
+  test_promise "upsert block update resolves tag names through the worker" (fun () ->
       let step = ref 0 in
       let captured_apply_body = ref None in
       let server =
@@ -2648,7 +2658,7 @@ let () =
                    && Js.String.includes ~search:"233" body ->
                 "[\"^ \
                  \",\"~:db/id\",233,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000233\"]"
-            | 2 when method_ = "thread-api/cli-list-tags"
+            | 2 when method_ = "thread-api/lookup-named"
               ->
                 "[[\"^ \",\"~:db/id\",200,\"~:block/title\",\"Tag A\"]]"
             | 3
@@ -2703,11 +2713,14 @@ let () =
       let property_ident = "user.property/related" in
       let server =
         invoke_server (fun method_ body ->
+            if method_ = "thread-api/parse-markdown-blocks" then
+              {|[["^ ","~:title","Comment area","~:properties",[["related","22222222-2222-4222-8222-222222222222"]],"~:children",[]]]|}
+            else (
             incr step;
             match !step with
             | 1
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"related" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"related" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/related\",\"~:logseq.property/type\",\"~:node\"]]"
             | 2
@@ -2716,8 +2729,8 @@ let () =
                 "[\"^ \
                  \",\"~:db/id\",88,\"~:block/uuid\",\"22222222-2222-4222-8222-222222222222\"]"
             | 3
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"home" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"home" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 4
@@ -2733,7 +2746,7 @@ let () =
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
-                "")
+                ""))
       in
       with_server server (fun base_url ->
           let* output =
@@ -2767,11 +2780,14 @@ let () =
       let property_ident = "user.property/related" in
       let server =
         invoke_server (fun method_ body ->
+            if method_ = "thread-api/parse-markdown-blocks" then
+              {|[["^ ","~:title","Comment area #Comments","~:properties",[["related","22222222-2222-4222-8222-222222222222"]],"~:children",[]]]|}
+            else (
             incr step;
             match !step with
             | 1
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"related" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"related" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/related\",\"~:logseq.property/type\",\"~:node\"]]"
             | 2
@@ -2780,8 +2796,8 @@ let () =
                 "[\"^ \
                  \",\"~:db/id\",88,\"~:block/uuid\",\"22222222-2222-4222-8222-222222222222\"]"
             | 3
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"home" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"home" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 4
@@ -2799,7 +2815,7 @@ let () =
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
-                "")
+                ""))
       in
       with_server server (fun base_url ->
           let* output =
@@ -2833,25 +2849,20 @@ let () =
       let property_ident = "user.property/duedate" in
       let server =
         invoke_server (fun method_ body ->
+            if method_ = "thread-api/parse-markdown-blocks" then
+              {|[["^ ","~:title","Ship it","~:properties",[["duedate","[[2026-09-23]]"]],"~:children",[]]]|}
+            else (
             let mark key = Hashtbl.replace seen key () in
             match () with
-            | _ when Js.String.includes ~search:"logseq.outliner/preview-ops" body ->
-                mark "preview"; "[]"
             | _
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"duedate" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"duedate" (String.lowercase_ascii body) ->
                 mark "prop";
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/duedate\",\"~:logseq.property/type\",\"~:date\"]]"
             | _
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"2026-09-23" body ->
-                mark "date";
-                "[[\"^ \
-                 \",\"~:db/id\",99,\"~:block/uuid\",\"33333333-3333-4333-8333-333333333333\",\"~:block/name\",\"2026-09-23\"]]"
-            | _
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"home" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"home" (String.lowercase_ascii body) ->
                 mark "home";
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
@@ -2861,15 +2872,11 @@ let () =
                 expect_named_contains "batch transaction label" body "~:apply-outliner-ops";
                 if not (Js.String.includes ~search:property_ident body) then
                   fail_test ("missing duedate property ident: " ^ body);
-                if not (Js.String.includes ~search:"99" body) then
-                  fail_test ("missing resolved journal page id: " ^ body);
-                if Js.String.includes ~search:"2026-09-23" body then
-                  fail_test
-                    ("unresolved journal name leaked into property op: " ^ body);
+                expect_named_contains "journal lookup" body "2026-09-23";
                 "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test ("unexpected request: " ^ body);
-                "")
+                ""))
       in
       with_server server (fun base_url ->
           let* output =
@@ -2890,10 +2897,10 @@ let () =
           in
           ignore
             (expect_cli_exit_zero "upsert block date property" output);
-          if Hashtbl.length seen = 5 then Js.Promise.resolve pass
+          if Hashtbl.length seen = 3 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected five invoke requests, got %d"
+              (Printf.sprintf "expected three invoke requests, got %d"
                  (Hashtbl.length seen))));
 
   test_promise "upsert block create coerces datetime property values to epoch ms"
@@ -2902,16 +2909,19 @@ let () =
       let property_ident = "user.property/meeting" in
       let server =
         invoke_server (fun method_ body ->
+            if method_ = "thread-api/parse-markdown-blocks" then
+              {|[["^ ","~:title","Ship it","~:properties",[["meeting","2026-09-23T10:00:00Z"]],"~:children",[]]]|}
+            else (
             incr step;
             match !step with
             | 1
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"meeting" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"meeting" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/meeting\",\"~:logseq.property/type\",\"~:datetime\"]]"
             | 2
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"home" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"home" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 3
@@ -2927,7 +2937,7 @@ let () =
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
-                "")
+                ""))
       in
       with_server server (fun base_url ->
           let* output =
@@ -2957,9 +2967,12 @@ let () =
     (fun () ->
       let server =
         invoke_server (fun method_ body ->
+            if method_ = "thread-api/parse-markdown-blocks" then
+              {|[["^ ","~:title","Ship it","~:properties",[["meeting","not-a-date"]],"~:children",[]]]|}
+            else (
             if
-              method_ = "thread-api/q"
-              && Js.String.includes ~search:"meeting" body
+              method_ = "thread-api/lookup-named"
+              && Js.String.includes ~search:"meeting" (String.lowercase_ascii body)
             then
               "[[\"^ \
                \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/meeting\",\"~:logseq.property/type\",\"~:datetime\"]]"
@@ -2968,7 +2981,7 @@ let () =
             then (
               fail_test ("apply-outliner-ops should not run: " ^ body);
               "")
-            else "[]")
+            else "[]"))
       in
       with_server server (fun base_url ->
           let* output =
@@ -2993,179 +3006,21 @@ let () =
               ("expected non-zero exit for invalid datetime: " ^ output.stdout
              ^ output.stderr)));
 
-  test_promise "upsert block rejects old workers before creating missing targets" (fun () ->
-      let created = ref 0 in
-      let preview_seen = ref false in
+  test_promise "a rejected insert leaves page creation to the worker" (fun () ->
+      let writes = ref 0 in
       let server = invoke_server (fun method_ body ->
-          if Js.String.includes ~search:"logseq.outliner/preview-ops" body then (
-            preview_seen := true;
-            failwith "unsupported input operation")
-          else if Js.String.includes ~search:"create-page" body then (
-            incr created;
-            failwith "must not create before checking worker")
-          else if method_ = "thread-api/q" then "[]"
-          else failwith "unsupported input operation") in
+          if method_ = "thread-api/lookup-named" then "[]"
+          else (
+            incr writes;
+            expect_named_contains "target case" body "MissingNamespace/Child";
+            failwith "unsupported input operation")) in
       with_server server (fun base_url ->
           let* output = run_cli_p ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [| "--graph"; "alpha"; "--output"; "json"; "upsert"; "block";
                  "--target-page"; "MissingNamespace/Child"; "--content"; "[[Fresh]]" |] in
-          ignore (assert_true "old worker rejected" (output.code <> 0) "expected failure");
-          ignore (assert_true "capability request" !preview_seen "missing input preview capability check");
-          ignore (assert_true "no preflight writes" (!created = 0) "created pages before worker rejection");
+          ignore (assert_true "worker rejected" (output.code <> 0) "expected failure");
+          ignore (assert_true "one atomic write" (!writes = 1) "unexpected write count");
           Js.Promise.resolve pass));
-
-  test_promise "upsert block keeps target page title case when creating" (fun () ->
-      let step = ref 0 in
-      let page_uuid = "33333333-3333-4333-8333-333333333333" in
-      let server =
-        invoke_server (fun method_ body ->
-            incr step;
-            match !step with
-            | 2 when Js.String.includes ~search:"logseq.outliner/preview-ops" body -> "[]"
-            | (1 | 3)
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"my page" body ->
-                "[]"
-            | 4
-              when method_ = "thread-api/apply-outliner-ops" ->
-                if not (Js.String.includes ~search:"create-page" body) then
-                  fail_test ("missing create-page op: " ^ body);
-                if not (Js.String.includes ~search:"My Page" body) then
-                  fail_test
-                    ("create-page lost original title case: " ^ body);
-                "[null,\"~u" ^ page_uuid ^ "\"]"
-            | 5 when method_ = "thread-api/pull" ->
-                "[\"^ \
-                 \",\"~:db/id\",50,\"~:block/uuid\",\"~u" ^ page_uuid
-                ^ "\",\"~:block/name\",\"my page\"]"
-            | 6
-              when method_ = "thread-api/apply-outliner-ops" ->
-                if not (Js.String.includes ~search:"insert-blocks" body) then
-                  fail_test ("missing insert-blocks op: " ^ body);
-                if not (Js.String.includes ~search:page_uuid body) then
-                  fail_test
-                    ("insert target was not rewritten to created page uuid: "
-                   ^ body);
-                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
-            | _ ->
-                fail_test
-                  (Printf.sprintf "unexpected request at step %d: %s" !step body);
-                "")
-      in
-      with_server server (fun base_url ->
-          let* output =
-            run_cli_p
-              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [|
-                "--graph";
-                "alpha";
-                "--output";
-                "json";
-                "upsert";
-                "block";
-                "--target-page";
-                "My Page";
-                "--blocks";
-                "- note";
-              |]
-          in
-          ignore
-            (expect_cli_exit_zero "upsert block created page title case" output);
-          if !step = 6 then Js.Promise.resolve pass
-          else
-            fail_promise
-              (Printf.sprintf "expected six invoke requests, got %d" !step)));
-
-  test_promise "upsert block rolls back created pages when apply fails"
-    (fun () ->
-      (* Resolution effects run concurrently, so the mock routes by request
-         content instead of a fixed sequence. *)
-      let seen = Hashtbl.create 6 in
-      let created_uuid = ref "" in
-      let server =
-        invoke_server (fun method_ body ->
-            let mark key = Hashtbl.replace seen key () in
-            match () with
-            | _ when Js.String.includes ~search:"logseq.outliner/preview-ops" body ->
-                mark "preview"; "[]"
-            | _
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"db/valueType" body ->
-                mark "orphan-query"; "[]"
-            | _
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"missingpage" body ->
-                mark "name-query"; "[]"
-            | _
-              when method_ = "thread-api/apply-outliner-ops"
-                   && Js.String.includes ~search:"create-page" body ->
-                mark "create";
-                let at = Js.String.indexOf ~search:"~u" body in
-                if at < 0 then
-                  fail_test ("create-page missing preallocated uuid: " ^ body);
-                created_uuid :=
-                  Js.String.slice ~start:(at + 2) ~end_:(at + 38) body;
-                "[null,\"~u" ^ !created_uuid ^ "\"]"
-            | _
-              when method_ = "thread-api/apply-outliner-ops"
-                   && Js.String.includes ~search:"delete-page" body ->
-                mark "delete";
-                if not (Js.String.includes ~search:!created_uuid body) then
-                  fail_test ("rollback deleted the wrong page: " ^ body);
-                if
-                  Js.String.includes ~search:"recycle-delete-permanently" body
-                then
-                  fail_test
-                    ("rollback must stay recoverable (delete-page only): "
-                    ^ body);
-                "[]"
-            | _
-              when method_ = "thread-api/apply-outliner-ops" ->
-                mark "apply-failed";
-                failwith "worker apply failed"
-            | _ when method_ = "thread-api/pull" ->
-                mark "pull";
-                "[\"^ \
-                 \",\"~:db/id\",77,\"~:block/uuid\",\"~u" ^ !created_uuid
-                ^ "\",\"~:block/name\",\"missingpage\"]"
-            | _ ->
-                fail_test ("unexpected request: " ^ body);
-                "")
-      in
-      with_server server (fun base_url ->
-          let* output =
-            run_cli_p
-              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [|
-                "--graph";
-                "alpha";
-                "--output";
-                "json";
-                "upsert";
-                "block";
-                "--target-page";
-                "MissingPage";
-                "--blocks";
-                "- a";
-              |]
-          in
-          assert_true "upsert block failed apply" (output.code <> 0)
-            (Printf.sprintf
-               "expected non-zero exit, got %d\nstdout:\n%s\nstderr:\n%s"
-               output.code output.stdout output.stderr);
-          let missing key =
-            not (Hashtbl.mem seen key)
-          in
-          if
-            missing "preview" || missing "create" || missing "apply-failed" || missing "orphan-query"
-            || missing "delete"
-          then
-            fail_promise
-              (Printf.sprintf
-                 "expected create, apply failure, orphan query, and delete; \
-                  got %d requests\nstderr:\n%s"
-                 (Hashtbl.length seen) output.stderr)
-          else Js.Promise.resolve pass));
 
   test_promise "upsert block prefers a live page over a recycled twin"
     (fun () ->
@@ -3174,11 +3029,14 @@ let () =
       let dead_uuid = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb" in
       let server =
         invoke_server (fun method_ body ->
+            if method_ = "thread-api/parse-markdown-blocks" then
+              {|[["^ ","~:title","note","~:properties",[],"~:children",[]]]|}
+            else (
             let mark key = Hashtbl.replace seen key () in
             match () with
             | _
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"home" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"home" (String.lowercase_ascii body) ->
                 mark "name-query";
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"~u" ^ live_uuid
@@ -3197,7 +3055,7 @@ let () =
                 "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test ("unexpected request: " ^ body);
-                "")
+                ""))
       in
       with_server server (fun base_url ->
           let* output =
@@ -3233,8 +3091,8 @@ let () =
                 fail_test ("unexpected tag resolution for --content: " ^ body);
                 ""
             | _
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"home" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"home" (String.lowercase_ascii body) ->
                 mark "home";
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
@@ -3290,8 +3148,8 @@ let () =
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/title\",\"Alpha \
                  block\"]"
             | 2
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"reproducible steps" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"reproducible steps" (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/reproducible-steps\",\"~:logseq.property/type\",\"default\"]]"
             | 3
@@ -3390,8 +3248,8 @@ let () =
                    && Js.String.includes ~search:"logseq.class/Asset" body ->
                 "[\"^ \",\"~:db/id\",77]"
             | 2
-              when method_ = "thread-api/q"
-                   && Js.String.includes ~search:"home" body ->
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"home" (String.lowercase_ascii body) ->
                 "[\"~#list\",[[\"^ \
                  \",\"~:db/id\",1,\"~:block/uuid\",\"~u11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]]"
             | 3
@@ -3479,27 +3337,8 @@ let () =
             "[\"^ \",\"~:db/id\",16764,\"~:block/title\",\"type system to \
              strengthen codebase examples\",\"~:block/name\",\"type system to \
              strengthen codebase examples\"]" );
-          ( "thread-api/q",
-            "[[[\"^ \",\"~:db/id\",16766,\"~:block/title\",\"use type system \
-             to ensure block validated, graph-name validated, \
-             etc..\",\"~:block/order\",\"a\",\"~:block/parent\",[\"^ \
-             \",\"~:db/id\",16764]]],[[\"^ \
-             \",\"~:db/id\",16767,\"~:block/title\",\"module type Block : \
-             sig\\ntype raw\\ntype validated\\n\\ntype _ t\\n\\nval of_edn : \
-             Edn.t -> raw t\\nval validate : raw t -> (validated t, string \
-             list) result\\n\\nval uuid : validated t -> Uuidm.t\\nval db_id : \
-             validated t -> Db_id.t\\nval title : validated t -> string \
-             option\\nval journal_day : validated t -> Journal_day.t \
-             option\\nend \
-             #Code\",\"~:block/order\",\"b\",\"~:block/parent\",[\"^ \
-             \",\"~:db/id\",16766]]],[[\"^ \
-             \",\"~:db/id\",16768,\"~:block/title\",\"split block into raw & \
-             validated 2 types, all fns need to operate on blocks only accept \
-             `validated \
-             block`\",\"~:block/order\",\"c\",\"~:block/parent\",[\"^ \
-             \",\"~:db/id\",16764]]],[[\"^ \
-             \",\"~:db/id\",16769,\"~:block/title\",\"-\",\"~:block/order\",\"d\",\"~:block/parent\",[\"^ \
-             \",\"~:db/id\",16764]]]]" );
+          ( "thread-api/get-page-blocks-tree",
+            {|["^ ","~:block/children",[["^ ","~:db/id",16766,"~:block/title","use type system to ensure block validated, graph-name validated, etc..","~:block/order","a","~:block/parent",["^ ","~:db/id",16764],"~:block/children",[["^ ","~:db/id",16767,"~:block/title","module type Block : sig\ntype raw\ntype validated\n\ntype _ t\n\nval of_edn : Edn.t -> raw t\nval validate : raw t -> (validated t, string list) result\n\nval uuid : validated t -> Uuidm.t\nval db_id : validated t -> Db_id.t\nval title : validated t -> string option\nval journal_day : validated t -> Journal_day.t option\nend #Code","~:block/order","b","~:block/parent",["^ ","~:db/id",16766]]]],["^ ","~:db/id",16768,"~:block/title","split block into raw & validated 2 types, all fns need to operate on blocks only accept `validated block`","~:block/order","c","~:block/parent",["^ ","~:db/id",16764]],["^ ","~:db/id",16769,"~:block/title","-","~:block/order","d","~:block/parent",["^ ","~:db/id",16764]]]]|} );
           ("thread-api/get-block-refs", "[[\"^ \",\"~:db/id\",16763]]");
           ( "thread-api/pull",
             "[\"^ \",\"~:db/id\",16763,\"~:block/title\",\"[[type system to \
@@ -3555,14 +3394,8 @@ let () =
         [|
           ( "thread-api/pull",
             "[\"^ \",\"~:db/id\",1,\"~:block/title\",\"Root\"]" );
-          ( "thread-api/q",
-            "[[[\"^ \
-             \",\"~:db/id\",9,\"~:block/title\",\"Short\",\"~:block/order\",\"a\",\"~:block/parent\",[\"^ \
-             \",\"~:db/id\",1]]],[[\"^ \
-             \",\"~:db/id\",12345,\"~:block/title\",\"Wide\",\"~:block/order\",\"b\",\"~:block/parent\",[\"^ \
-             \",\"~:db/id\",1]]],[[\"^ \
-             \",\"~:db/id\",4395,\"~:block/title\",\"Nested\",\"~:block/order\",\"a\",\"~:block/parent\",[\"^ \
-             \",\"~:db/id\",9]]]]" );
+          ( "thread-api/get-page-blocks-tree",
+            {|["^ ","~:block/children",[["^ ","~:db/id",9,"~:block/title","Short","~:block/order","a","~:block/parent",["^ ","~:db/id",1],"~:block/children",[["^ ","~:db/id",4395,"~:block/title","Nested","~:block/order","a","~:block/parent",["^ ","~:db/id",9]]]],["^ ","~:db/id",12345,"~:block/title","Wide","~:block/order","b","~:block/parent",["^ ","~:db/id",1]]]]|} );
         |]
       in
       let index = ref 0 in
@@ -3614,7 +3447,7 @@ let () =
         [|
           ( "thread-api/pull",
             "[\"^ \",\"~:db/id\",1,\"~:block/title\",\"\\u4e2d\\u6587\"]" );
-          ("thread-api/q", "[]");
+          ("thread-api/get-page-blocks-tree", {|["^ ","~:block/children",[]]|});
         |]
       in
       let index = ref 0 in
@@ -3693,7 +3526,7 @@ let () =
       let expected_methods =
         [|
           "thread-api/pull";
-          "thread-api/q";
+          "thread-api/get-page-blocks-tree";
           "thread-api/pull";
           "thread-api/pull";
           "thread-api/pull";
@@ -3745,7 +3578,7 @@ let () =
                    "\"~:logseq.property/assignee\",[[\"~:db/id\",14]]";
                    "\"~:logseq.property/reviewer\",[[\"~:db/id\",18]]";
                  |]);
-        "[[[\"^ \"," ^ Vec.string_concat "," !child_fields ^ "]]]"
+        {|["^ ","~:block/children",|} ^ "[[\"^ \"," ^ Vec.string_concat "," !child_fields ^ "]]]"
       in
       let server =
         invoke_server (fun actual_method body ->

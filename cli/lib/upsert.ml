@@ -100,7 +100,7 @@ type block_create = {
   tags : Selector.tag Rrbvec.t;
   properties : Property.assignment Rrbvec.t;
   blocks : Block.t Rrbvec.t;
-  markdown_blocks : bool;
+  markdown_blocks : string option;
   update_plan : Property.update_plan;
   dry_run : bool;
 }
@@ -1098,13 +1098,7 @@ let build ?registry:_ config _globals parsed =
           | Parsed_task opts -> build_task repo graph opts))
 
 let kw value = Edn_util.keyword value
-let sym value = Edn_util.symbol value
 let vector_vec values = Edn_util.vector_vec values
-let list_vec values = Edn_util.list_vec values
-
-let query_value query =
-  Edn_util.any (Cli_primitive.datascript_query_to_edn query)
-
 let tag_selector =
   vector_vec
     (Vec.of_array
@@ -1182,115 +1176,6 @@ let rec mkdir_p path =
 let copy_file source destination =
   mkdir_p (Filename.dirname destination);
   Cli_unix.copy_file source destination
-
-let class_query selector class_ident =
-  Cli_primitive.make_datascript_query
-    ~find:
-      (Vec.singleton
-         (vector_vec
-            (Vec.of_array
-               [|
-                 list_vec (Vec.of_array [| sym "pull"; sym "?e"; selector |]);
-                 sym "...";
-               |])))
-    ~in_:
-      (Vec.of_array
-         [|
-           Melange_edn_melange.symbol "$"; Melange_edn_melange.symbol "?name";
-         |])
-    ~where:
-      (Vec.of_array
-         [|
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array [| sym "?e"; kw "block/name"; sym "?name" |]));
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array [| sym "?e"; kw "block/tags"; sym "?t" |]));
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array [| sym "?t"; kw "db/ident"; kw class_ident |]));
-         |])
-    ()
-
-let tag_query selector = class_query selector "logseq.class/Tag"
-let property_query selector = class_query selector "logseq.class/Property"
-
-let page_query selector =
-  Cli_primitive.make_datascript_query
-    ~find:
-      (Vec.singleton
-         (vector_vec
-            (Vec.of_array
-               [|
-                 list_vec (Vec.of_array [| sym "pull"; sym "?e"; selector |]);
-                 sym "...";
-               |])))
-    ~in_:
-      (Vec.of_array
-         [|
-           Melange_edn_melange.symbol "$"; Melange_edn_melange.symbol "?name";
-         |])
-    ~where:
-      (Vec.of_array
-         [|
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array [| sym "?e"; kw "block/name"; sym "?name" |]));
-         |])
-    ()
-
-let pull_pages_by_name config repo name selector =
-  Transport.thread_api_q config ~repo
-    ~query:
-      (Edn_util.vector_t_vec
-         (Vec.of_array
-            [|
-              query_value (page_query selector);
-              Edn_util.string (normalized_lookup_name name);
-            |]))
-
-let pull_tag_by_name config repo name selector =
-  Transport.thread_api_q config ~repo
-    ~query:
-      (Edn_util.vector_t_vec
-         (Vec.of_array
-            [|
-              query_value (tag_query selector);
-              Edn_util.string (normalized_lookup_name name);
-            |]))
-
-let list_tags config repo =
-  Transport.thread_api_cli_list_tags config ~repo
-    ~options:(Edn_util.map_t_vec Vec.empty)
-
-let tag_name_matches name entity =
-  let expected = normalized_lookup_name name in
-  let matches value = String.equal (normalized_lookup_name value) expected in
-  match
-    ( Edn_util.get_string entity "block/title",
-      Edn_util.get_string entity "block/name" )
-  with
-  | Some title, _ when matches title -> true
-  | _, Some name when matches name -> true
-  | _ -> false
-
-let find_tag_by_name config repo name =
-  let open Cli_effect in
-  bind (list_tags config repo) (fun value ->
-      match Edn_util.as_seq value with
-      | Some tags -> pure (Vec.find_opt (tag_name_matches name) tags)
-      | None -> pure None)
-
-let pull_property_by_name config repo name selector =
-  Transport.thread_api_q config ~repo
-    ~query:
-      (Edn_util.vector_t_vec
-         (Vec.of_array
-            [|
-              query_value (property_query selector);
-              Edn_util.string (normalized_lookup_name name);
-            |]))
 
 let pull_entity_by_id config repo selector id =
   Transport.thread_api_pull config ~repo
@@ -1531,7 +1416,7 @@ let resolve_tag_id invoke_config repo tag =
   match tag with
   | Selector.Tag_id id -> pure (Ok id)
   | Tag_name name ->
-      bind (find_tag_by_name invoke_config repo name) (fun result ->
+      bind (Add.find_tag_by_name invoke_config repo name) (fun result ->
           match Option.bind result id_of_entity with
           | Some id -> pure (Ok id)
           | None ->
@@ -1601,7 +1486,7 @@ let resolve_property_ident invoke_config repo key =
           | Ok ident -> pure (Ok ident)
           | Error _ when not (qualified_property_ident ident) ->
               bind
-                (pull_property_by_name invoke_config repo
+                (Add.pull_property_by_name invoke_config repo
                    (property_key_label key) property_selector)
                 (fun result ->
                   pure (resolved_property_ident_from_query key result))
@@ -1616,7 +1501,7 @@ let resolve_property_ident invoke_config repo key =
           | Some ident -> pure (Ok ident)
           | None -> pure (Error (property_not_found_error key)))
   | Key_name name ->
-      bind (pull_property_by_name invoke_config repo name property_selector)
+      bind (Add.pull_property_by_name invoke_config repo name property_selector)
         (fun result ->
           match resolved_property_ident_from_query key result with
           | Ok ident -> pure (Ok ident)
@@ -1643,7 +1528,7 @@ let resolve_schema_property_ident invoke_config repo key =
           | Ok ident -> pure (Ok ident)
           | Error _ when not (qualified_property_ident ident) ->
               bind
-                (pull_property_by_name invoke_config repo
+                (Add.pull_property_by_name invoke_config repo
                    (property_key_label key) property_selector)
                 (fun result ->
                   pure (resolved_schema_property_ident_from_query key result))
@@ -1654,7 +1539,7 @@ let resolve_schema_property_ident invoke_config repo key =
            (Edn_util.int64 id))
         (fun result -> pure (resolved_schema_property_ident key result))
   | Key_name name ->
-      bind (pull_property_by_name invoke_config repo name property_selector)
+      bind (Add.pull_property_by_name invoke_config repo name property_selector)
         (fun result ->
           match resolved_schema_property_ident_from_query key result with
           | Ok ident -> pure (Ok ident)
@@ -1754,7 +1639,7 @@ let block_name_lookup_ref value =
 
 (* A `[:block/name]` property value (date refs coerced from markdown
    `key::`) keeps its lookup vec in the planned ops —
-   Add.materialize_name_lookups resolves it (creating the page when missing)
+   the worker resolves it (creating the page when missing)
    right before apply, once all read-only validation has succeeded, and
    --dry-run surfaces it via would-create-pages. *)
 let rec resolve_property_value_refs invoke_config repo value =
@@ -1850,7 +1735,7 @@ let resolve_property_entity invoke_config repo key =
            (Edn_util.int64 id))
         (fun result -> pure (resolved_property_ident_and_entity key result))
   | Key_name name ->
-      bind (pull_property_by_name invoke_config repo name property_selector)
+      bind (Add.pull_property_by_name invoke_config repo name property_selector)
         (fun result ->
           match first_entity result with
           | Some _ -> pure (resolved_property_ident_and_entity key result)
@@ -1874,7 +1759,7 @@ let strip_page_ref_syntax text =
 
 (* Coerces a markdown key:: value (always a string) to the property's schema
    type; name-typed ref values become [:block/name] lookups that
-   materialize_name_lookups resolves (creating missing pages) or
+   the worker resolves (creating missing pages) or
    would-create-pages reports under --dry-run. *)
 let coerce_block_property_value entity value =
   match Edn_util.as_string value with
@@ -1934,7 +1819,7 @@ let coerce_block_property_value entity value =
           else
             (* A raw string reaches the worker's :page branch, whose
                create! call lacks split-namespace? — `a/b` titles throw.
-               A [:block/name] lookup lets materialize create the page
+               A [:block/name] lookup lets the worker create the page
                (namespace-aware) and rewrite to an entity id. *)
             Ok
               (Edn_util.vector_vec
@@ -1964,54 +1849,13 @@ let coerce_block_property_value entity value =
           else Ok (Edn_util.string (strip_page_ref_syntax text))
       | _ -> Ok value)
 
-let closed_value_selector =
-  vector_vec
-    (Vec.of_array
-       [|
-         kw "db/id";
-         kw "db/ident";
-         kw "block/title";
-         kw "logseq.property/value";
-       |])
-
-let closed_values_query =
-  Cli_primitive.make_datascript_query
-    ~find:
-      (Vec.singleton
-         (vector_vec
-            (Vec.of_array
-               [|
-                 list_vec
-                   (Vec.of_array
-                      [| sym "pull"; sym "?e"; closed_value_selector |]);
-                 sym "...";
-               |])))
-    ~in_:
-      (Vec.of_array
-         [| Melange_edn_melange.symbol "$"; Melange_edn_melange.symbol "?prop" |])
-    ~where:
-      (Vec.singleton
-         (Cli_primitive.V
-            (Edn_util.vector_t_vec
-               (Vec.of_array
-                  [|
-                    sym "?e";
-                    kw "block/closed-value-property";
-                    sym "?prop";
-                  |]))))
-    ()
-
 (* Resolves a `key::` word against the property's closed-value entities
    (e.g. `status:: todo` -> the `logseq.property/status.todo` value entity).
    A property with closed values rejects non-matching words; a property with
    none is an open default value, so the raw string passes through — the
    worker validates it as a new value and creates the text block itself. *)
 let closed_values invoke_config repo property_id =
-  Transport.thread_api_q invoke_config ~repo
-    ~query:
-      (Edn_util.vector_t_vec
-         (Vec.of_array
-            [| query_value closed_values_query; Edn_util.int64 property_id |]))
+  Transport.thread_api_get_property_closed_values invoke_config ~repo property_id
 
 let closed_value_display value_entity =
   match Edn_util.get value_entity "logseq.property/value" with
@@ -2289,76 +2133,6 @@ let rec block_inline_property_ops block =
 
 let inline_property_ops blocks = Vec.concat_map block_inline_property_ops blocks
 
-let append_tag_and_property_ops block_uuids ~update_tag_ids ~remove_tag_ids
-    ~update_properties ~remove_properties =
-  let uuid_values =
-    Edn_util.vector_vec (block_uuids |> Vec.map (fun uuid -> Edn_util.uuid uuid))
-  in
-  let remove_tag_ops =
-    Vec.map
-      (fun tag_id ->
-        Edn_util.vector_vec
-          (Vec.of_array
-             [|
-               kw "batch-delete-property-value";
-               Edn_util.vector_vec
-                 (Vec.of_array
-                    [| uuid_values; kw "block/tags"; Edn_util.int64 tag_id |]);
-             |]))
-      remove_tag_ids
-  in
-  let remove_property_ops =
-    Vec.map
-      (fun ident ->
-        Edn_util.vector_vec
-          (Vec.of_array
-             [|
-               kw "batch-remove-property";
-               Edn_util.vector_vec
-                 (Vec.of_array [| uuid_values; Edn_util.any ident |]);
-             |]))
-      remove_properties
-  in
-  let update_tag_ops =
-    Vec.map
-      (fun tag_id ->
-        Edn_util.vector_vec
-          (Vec.of_array
-             [|
-               kw "batch-set-property";
-               Edn_util.vector_vec
-                 (Vec.of_array
-                    [|
-                      uuid_values;
-                      kw "block/tags";
-                      Edn_util.int64 tag_id;
-                      Edn_util.map_vec Vec.empty;
-                    |]);
-             |]))
-      update_tag_ids
-  in
-  let update_property_ops =
-    Vec.map
-      (fun (ident, value) ->
-        Edn_util.vector_vec
-          (Vec.of_array
-             [|
-               kw "batch-set-property";
-               Edn_util.vector_vec
-                 (Vec.of_array
-                    [|
-                      uuid_values;
-                      Edn_util.any ident;
-                      value;
-                      Edn_util.map_vec Vec.empty;
-                    |]);
-             |]))
-      update_properties
-  in
-  Vec.append remove_tag_ops
-    (Vec.append remove_property_ops
-       (Vec.append update_tag_ops update_property_ops))
-
 let resolve_update_plan invoke_config repo plan =
   let open Cli_effect in
   bind (resolve_tag_ids invoke_config repo plan.Property.update_tags) (function
@@ -2393,7 +2167,7 @@ let resolve_update_plan invoke_config repo plan =
 
 let resolved_update_plan_ops block_uuids
     (update_tag_ids, remove_tag_ids, update_properties, remove_properties) =
-  append_tag_and_property_ops block_uuids ~update_tag_ids ~remove_tag_ids
+  Update.property_ops block_uuids ~update_tag_ids ~remove_tag_ids
     ~update_properties ~remove_properties
 
 let apply_resolved_update_plan invoke_config repo block_uuids resolved =
@@ -2531,14 +2305,14 @@ let tag_result_with_schema_properties mode invoke_config repo entity
 let execute_create_tag mode invoke_config repo name ~add_properties
     ~remove_properties =
   let open Cli_effect in
-  bind (pull_tag_by_name invoke_config repo name tag_selector) (fun existing ->
+  bind (Add.pull_tag_by_name invoke_config repo name tag_selector) (fun existing ->
       match first_entity existing with
       | Some entity ->
           tag_result_with_schema_properties mode invoke_config repo entity
             ~add_properties ~remove_properties
       | None ->
           bind (create_tag_page invoke_config repo name) (fun _ ->
-              bind (pull_tag_by_name invoke_config repo name tag_selector)
+              bind (Add.pull_tag_by_name invoke_config repo name tag_selector)
                 (fun page ->
                   match first_entity page with
                   | Some entity ->
@@ -2569,7 +2343,7 @@ let execute_update_tag mode invoke_config repo id name ~add_properties
                 ~add_properties ~remove_properties
           | Some target_name ->
               bind
-                (pull_tag_by_name invoke_config repo target_name tag_selector)
+                (Add.pull_tag_by_name invoke_config repo target_name tag_selector)
                 (fun target ->
                   match
                     Option.bind (first_entity target) (rename_conflict entity)
@@ -2595,7 +2369,7 @@ let execute_update_tag mode invoke_config repo id name ~add_properties
 
 let execute_create_property mode invoke_config repo name schema =
   let open Cli_effect in
-  bind (pull_property_by_name invoke_config repo name property_selector)
+  bind (Add.pull_property_by_name invoke_config repo name property_selector)
     (fun existing ->
       let ident = Option.bind (first_entity existing) ident_of_entity in
       let opts =
@@ -2834,7 +2608,7 @@ let ensure_task_tag_id invoke_config repo =
 
 let ensure_task_page invoke_config repo page =
   let open Cli_effect in
-  bind (pull_pages_by_name invoke_config repo page task_selector) (fun result ->
+  bind (Add.pull_pages_by_name invoke_config repo page task_selector) (fun result ->
       match first_entity result with
       | Some entity -> (
           match (id_of_entity entity, uuid_of_entity entity) with
@@ -3005,7 +2779,7 @@ let page_result_with_plan ?restore ?rename mode invoke_config repo page_id
 
 let execute_create_page mode invoke_config repo name restore plan =
   let open Cli_effect in
-  bind (pull_pages_by_name invoke_config repo name page_selector)
+  bind (Add.pull_pages_by_name invoke_config repo name page_selector)
     (fun existing ->
       match first_entity existing with
       | Some page -> (
@@ -3096,7 +2870,7 @@ let execute_update_page ?rename mode invoke_config repo id restore plan =
 let execute_rename_page_by_name mode invoke_config repo name rename restore plan
     =
   let open Cli_effect in
-  bind (pull_pages_by_name invoke_config repo name page_selector)
+  bind (Add.pull_pages_by_name invoke_config repo name page_selector)
     (fun pages ->
       let matches =
         match Edn_util.as_seq pages with
@@ -3239,9 +3013,19 @@ let execute_create_block mode (action : block_create) config =
     | Error err ->
         pure (Cli_result.error ~command:Command_id.Upsert_block mode err)
     | Ok invoke_config ->
+        let blocks =
+          match action.markdown_blocks with
+          | None -> pure (Ok action.blocks)
+          | Some text ->
+              map (fun response ->
+                Error.map (Vec.map Add.ensure_block_uuids) (Markdown_blocks.of_response response))
+                (Transport.thread_api_parse_markdown_blocks invoke_config ~repo:action.repo text)
+        in
         bind
-          (resolve_blocks_inline_properties ~dry_run:action.dry_run
-             invoke_config action.repo action.blocks) (function
+          (bind blocks (function
+            | Error err -> pure (Error err)
+            | Ok blocks -> resolve_blocks_inline_properties ~dry_run:action.dry_run
+                             invoke_config action.repo blocks)) (function
           | Error err ->
               pure (Cli_result.error ~command:Command_id.Upsert_block mode err)
           | Ok blocks ->

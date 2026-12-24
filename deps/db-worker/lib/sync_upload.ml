@@ -863,6 +863,9 @@ let upload_graph ?graph_e2ee repo =
           Db_worker_effect.error
             (Sync_util.ex_info "db-sync missing datascript conn" [ Wire.Keyword "repo", Wire.String repo ])
       | Some _, Some _ when Option.is_some (Sync_state.server_conn repo) ->
+          (* Report duplicate names like create-remote-graph! before rejecting
+             a connected graph whose remote name no longer matches. *)
+          check_remote_graph_name repo >>= fun () ->
           Db_worker_effect.error (Failure "The graph already has a confirmed sync connection")
       | Some conn, Some e2ee ->
           reserve_graph_creation repo ~base ~mode:Snapshot ~e2ee (Some conn))
