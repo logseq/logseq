@@ -4495,6 +4495,67 @@ let test_copy_paste_keeps_original_children_when_pasting_beside_existing_block
   in
   check "original stays on source page" (page_title = Some "source")
 
+let test_copy_paste_into_copied_tree_clones () =
+  let paste_into_self () =
+    let conn = nested_copy_conn () in
+    let db = db_of conn in
+    let parent = Option.get (source_parent db) in
+    let parent_uuid = uuid_of parent in
+    let copied = copied_blocks_for db parent true in
+    insert_blocks_bang conn copied (target_bm parent)
+      ~opts:{ Outliner_core.default_insert_opts with
+              sibling = false; keep_uuid = false; outliner_op = Some "paste" }
+      ();
+    let original = Option.get (entity_by_uuid conn parent_uuid) in
+    let clones =
+      List.filter (fun b -> ent_title b = Some "parent-1")
+        (Ldb.sort_by_order (Ldb.ref_ents original "block/_parent"))
+    in
+    check "self paste inserts one cloned root" (List.length clones = 1);
+    match clones with
+    | [ clone ] ->
+        check "self paste clone gets a fresh uuid" (uuid_of clone <> parent_uuid);
+        check "self paste clone keeps copied children"
+          (outline_child_titles clone = [ "child-1a"; "child-1b" ])
+    | _ -> ()
+  in
+  let paste_into_descendant () =
+    let conn = nested_copy_conn () in
+    let db = db_of conn in
+    let parent = Option.get (source_parent db) in
+    let child = Option.get (find_block_by_content db "child-1a") in
+    let copied = copied_blocks_for db parent true in
+    insert_blocks_bang conn copied (target_bm child)
+      ~opts:{ Outliner_core.default_insert_opts with
+              sibling = true; keep_uuid = false; outliner_op = Some "paste" }
+      ();
+    let parent_after = Option.get (entity_by_uuid conn (uuid_of parent)) in
+    check "descendant paste inserts the clone beside the descendant"
+      (outline_child_titles parent_after = [ "child-1a"; "parent-1"; "child-1b" ])
+  in
+  paste_into_self ();
+  paste_into_descendant ()
+
+let test_copy_paste_replaces_empty_child_in_copied_tree () =
+  let conn = nested_copy_conn () in
+  let child = Option.get (find_block_by_content (db_of conn) "child-1a") in
+  let child_uuid = uuid_of child in
+  ldb_transact conn ~outliner_op:"save-block"
+    [ Add (Entity_id child.id, "block/title", String "") ];
+  let db = db_of conn in
+  let parent = Option.get (source_parent db) in
+  let copied = copied_blocks_for db parent true in
+  paste_copied_tree_bang conn copied (entity_by_uuid_exn conn child_uuid)
+    { Outliner_core.default_insert_opts with
+      keep_uuid = false; replace_empty_target = true; replace_empty_target_specified = true };
+  let original = entity_by_uuid_exn conn (uuid_of parent) in
+  let clone = entity_by_uuid_exn conn child_uuid in
+  check "replacement stays under the original parent"
+    (outline_child_titles original = [ "parent-1"; "child-1b" ]);
+  check "cloned root reuses the empty child's uuid" (ent_title clone = Some "parent-1");
+  check "cloned root keeps both copied children"
+    (outline_child_titles clone = [ ""; "child-1b" ])
+
 (* (deftest copy-paste-with-keep-uuid-false-duplicates-nested-tree) *)
 let test_copy_paste_with_keep_uuid_false_duplicates_nested_tree () =
   let conn = nested_copy_conn () in
@@ -4912,6 +4973,8 @@ let copy_paste_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "copy-paste-keeps-original-children-when-uuids-still-exist" `Quick test_copy_paste_keeps_original_children_when_uuids_still_exist;
     Alcotest.test_case "copy-paste-keeps-original-children-when-pasting-beside-existing-block" `Quick test_copy_paste_keeps_original_children_when_pasting_beside_existing_block;
     Alcotest.test_case "copy-paste-with-keep-uuid-false-duplicates-nested-tree" `Quick test_copy_paste_with_keep_uuid_false_duplicates_nested_tree;
+    Alcotest.test_case "copy-paste-into-copied-tree-clones" `Quick test_copy_paste_into_copied_tree_clones;
+    Alcotest.test_case "copy-paste-replaces-empty-child-in-copied-tree" `Quick test_copy_paste_replaces_empty_child_in_copied_tree;
     Alcotest.test_case "cut-paste-moves-nested-tree" `Quick test_cut_paste_moves_nested_tree;
     Alcotest.test_case "cut-paste-restores-asset-identity" `Quick test_cut_paste_restores_asset_identity;
     Alcotest.test_case "non-paste-keep-uuid-reuses-live-child-identities" `Quick test_non_paste_keep_uuid_reuses_live_child_identities;
