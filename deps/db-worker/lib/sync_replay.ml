@@ -1109,6 +1109,14 @@ let apply_history_data conn ~undo ~kind tx reverse meta =
                   && not (Ldb.is_class e || Ldb.is_property e))
                 created_nonpages)
       in
+      let exact_reverse () =
+        batch_transact_with_temp_conn conn meta (fun c ->
+            match Db_transact.transact c items [] with
+            | None -> raise History_conflict
+            | Some report ->
+                let fixups = replayed_block_page_fixups report in
+                if fixups <> [] then ignore (Db_tx.transact_sync c fixups [])) ()
+      in
       match pages, create_page_batch with
       | _ :: _, true ->
           (* Recycle user pages instead of hard-retracting their creation.
@@ -1128,7 +1136,16 @@ let apply_history_data conn ~undo ~kind tx reverse meta =
             | Some id -> Int_set.mem id page_ids || Int_set.mem id nonpage_ids
             | None -> false
           in
-          if not (List.for_all covered items) then raise History_conflict;
+          if not (List.for_all covered items) then begin
+            (* apply-outliner-ops can mix ordinary edits to pre-existing
+               blocks with a derived page created by a new link. That is not
+               a pure page creation: exact reversal is the established LUI
+               behavior. Keep strict refusal only for genuine create-page
+               batches. *)
+            if kind = "create-page" then raise History_conflict;
+            exact_reverse ()
+          end
+          else
           let targets_created_nonpage item =
             match tx_item_attr item, item_nth item 3 with
             | Wire.Keyword a, v when ref_attr db a -> (
@@ -1161,13 +1178,7 @@ let apply_history_data conn ~undo ~kind tx reverse meta =
               in
               let fixups = replayed_block_page_fixups report in
               if fixups <> [] then ignore (Db_tx.transact_sync c fixups [])) ()
-      | _, _ ->
-          batch_transact_with_temp_conn conn meta (fun c ->
-              match Db_transact.transact c items [] with
-              | None -> raise History_conflict
-              | Some report ->
-                  let fixups = replayed_block_page_fixups report in
-                  if fixups <> [] then ignore (Db_tx.transact_sync c fixups [])) ()
+      | _, _ -> exact_reverse ()
 
 let commit_history repo conn tx_id ~undo policy (kind, tx, reverse) =
   let kind = match kind with

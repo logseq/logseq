@@ -1692,6 +1692,37 @@ let test_raw_input_saves_canonical_content () =
       Alcotest.(check (option string)) "redo restores the same title"
         (Some expected) (ent_title_of (source_entity ())))
 
+let test_undo_apply_outliner_ops_save_created_page_link () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, parent, child = seed_page_parent_child () in
+      let title uuid = Option.bind (ent_at_uuid (db_of conn) uuid) ent_title_of in
+      let parent_before = Option.get (title parent) in
+      let child_before = Option.get (title child) in
+      let tx_id = Uuid_gen.uuid () in
+      let save uuid title =
+        Printf.sprintf
+          "[:logseq.outliner/save-block-input [{:block/uuid %s :block/title %s} {}]]"
+          (uuid_lit uuid) (qstr title)
+      in
+      ignore
+        (apply_user_ops conn
+           (edn_wire
+              (Printf.sprintf "[%s %s]"
+                 (save parent "parent links [[UndoDerivedPage]]")
+                 (save child "child edit")))
+           (edn_wire
+              (Printf.sprintf
+                 "{:outliner-op :apply-outliner-ops :db-sync/tx-id %s}"
+                 (uuid_lit tx_id))));
+      check "derived page was created"
+        (Ldb.get_page (db_of conn) (String "UndoDerivedPage") <> None);
+      ignore (Undo_redo.undo test_repo);
+      check "undo restores the linked edit" (title parent = Some parent_before);
+      check "undo restores the companion edit" (title child = Some child_before);
+      check "undo removes the derived page"
+        (Ldb.get_page (db_of conn) (String "UndoDerivedPage") = None))
+
 let test_undo_inline_tag_removal_restores_tag () =
   with_worker_conns (fun () ->
       let conn = conn () in
@@ -4288,6 +4319,8 @@ let cases =
       test_raw_input_preview_isolated
   ; Alcotest.test_case "raw-input-saves-canonical-content" `Quick
       test_raw_input_saves_canonical_content
+  ; Alcotest.test_case "undo-apply-outliner-ops-save-created-page-link" `Quick
+      test_undo_apply_outliner_ops_save_created_page_link
   ; Alcotest.test_case "undo-inline-tag-removal-restores-tag" `Quick
       test_undo_inline_tag_removal_restores_tag
   ; Alcotest.test_case "undo-text-preserves-remote-tag-removal" `Quick
