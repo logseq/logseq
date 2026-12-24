@@ -864,7 +864,13 @@ let test_highlight_unicode_case_expansion_offsets () =
   let result = Search_index.ensure_highlighted_snippet None (Some title) query in
   check_eq "unicode case expansion highlights original-coordinate match"
     ("\u{0130}\u{0130}" ^ mk_open ^ "x" ^ mk_close)
-    (Option.value result ~default:"<nil>")
+    (Option.value result ~default:"<nil>");
+  let overlap_result =
+    Search_index.ensure_highlighted_snippet None (Some "\u{0130}") "i \u{0307}"
+  in
+  check_eq "case expansion matches overlapping one scalar merge cleanly"
+    (mk_open ^ "\u{0130}" ^ mk_close)
+    (Option.value overlap_result ~default:"<nil>")
 
 let test_search_blocks_preserves_mixed_chinese_preview () =
   let title = "Repro · 列边界拖拽热区过窄，难以命中，光标反馈弱" in

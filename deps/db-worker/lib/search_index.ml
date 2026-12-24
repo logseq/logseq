@@ -495,6 +495,30 @@ let find_matches ?(descending = false) (text : string) (terms : string list) : t
          { m with idx; len = max 0 (mend - idx); mend })
       selected
   in
+  (* Disjoint lowercase spans can cover the same original scalar after a
+     case expansion. Merge those overlaps before highlighting; otherwise a
+     later splice can split the marker inserted by an earlier one. *)
+  let merge_overlapping matches =
+    let sorted =
+      List.stable_sort (fun a b -> compare a.idx b.idx) matches
+    in
+    match sorted with
+    | [] -> []
+    | first :: rest ->
+        let finish current acc = List.rev (current :: acc) in
+        let current, acc =
+          List.fold_left
+            (fun (current, acc) m ->
+              if overlap_match current m then
+                let idx = min current.idx m.idx in
+                let mend = max current.mend m.mend in
+                ({ current with idx; len = mend - idx; mend }, acc)
+              else (m, current :: acc))
+            (first, []) rest
+        in
+        finish current acc
+  in
+  let selected = merge_overlapping selected in
   List.stable_sort
     (fun a b -> if descending then compare b.idx a.idx else compare a.idx b.idx)
     selected
