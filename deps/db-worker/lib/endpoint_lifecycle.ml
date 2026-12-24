@@ -21,6 +21,25 @@ let db_dir repo =
 
 let db_path repo = Filename.concat (db_dir repo) "db.sqlite"
 
+(* Both the graph directory and the browser OPFS pool directory are single
+   filesystem components. Reject names that cannot fit before open/create
+   mutates storage; 255 bytes is the component limit shared by the
+   supported desktop filesystems. *)
+let max_storage_component_bytes = 255
+
+let validate_graph_storage_name repo =
+  let graph_dir_too_long =
+    match Graph_dir.repo_to_encoded_graph_dir_name repo with
+    | Some encoded -> String.length encoded > max_storage_component_bytes
+    | None -> false
+  in
+  (* Browser OPFS prefixes pool directories with one dot. *)
+  let pool_dir_too_long =
+    String.length (Graph_dir.pool_name repo) + 1 > max_storage_component_bytes
+  in
+  if graph_dir_too_long || pool_dir_too_long then
+    failwith "Graph name is too long for graph storage"
+
 (* :thread-api/list-db -> [{:name repo} ...]
    cljs <list-all-dbs: platform :list-graphs returns decoded graph
    names without the prefix (browser OPFS ".logseq-pool-*" dirs; node
@@ -764,6 +783,7 @@ let graph_ready repo =
 let create_or_open_db ?before_restore args =
   match args with
   | Wire.String repo :: opts_rest ->
+      validate_graph_storage_name repo;
       let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
       let creating_remote_graph = opt_bool "creating-remote-graph?" false opts in
       let current =

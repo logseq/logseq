@@ -457,6 +457,19 @@ let test_create_only_create_or_open_protects_existing_graphs () =
       check "create-only rejects the closed graph without deleting it"
         (await (Sqlite.db_exists ~repo:fresh)))
 
+let test_create_or_open_rejects_overlong_graph_name () =
+  with_repo_env (fun () ->
+      let repo = "logseq_db_" ^ String.make 300 'a' in
+      let error =
+        await_error
+          (Dispatcher.invoke "thread-api/create-or-open-db" [ Wire.String repo ])
+      in
+      check "overlong graph name rejected before storage"
+        (Dispatcher.exn_message error
+         = "Graph name is too long for graph storage");
+      check "overlong graph name creates no database"
+        (not (await (Sqlite.db_exists ~repo))))
+
 let test_create_only_initialization_failure_removes_only_created_storage () =
   with_repo_env (fun () ->
       let repo = "create-only-partial" in
@@ -2081,6 +2094,8 @@ let cases : unit Alcotest.test_case list =
       test_create_only_initialization_failure_removes_only_created_storage
   ; Alcotest.test_case "create-only-foreign-data-during-open-is-preserved" `Quick
       test_create_only_foreign_data_during_open_is_preserved
+  ; Alcotest.test_case "create-or-open-rejects-overlong-graph-name" `Quick
+      test_create_or_open_rejects_overlong_graph_name
   ; Alcotest.test_case "binary-import-requires-graph-root" `Quick
       test_binary_import_requires_graph_root
   ; Alcotest.test_case "binary-import-preserves-existing-graph-on-invalid-payload" `Quick

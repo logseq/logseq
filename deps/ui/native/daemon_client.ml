@@ -142,6 +142,17 @@ let open_graph_folder repo =
 let sha256_hex s =
   Digestif.SHA256.(to_hex (digest_string s))
 
+(* Diagnostic log names stay within the 255-byte filesystem component
+   limit even when the graph name itself nearly reaches that limit. *)
+let bounded_log_filename prefix encoded_graph =
+  let plain = prefix ^ encoded_graph ^ ".log" in
+  if String.length plain <= 255 then plain
+  else
+    let prefix_len = min 64 (String.length encoded_graph) in
+    Printf.sprintf "%s%s-%s.log" prefix
+      (String.sub encoded_graph 0 prefix_len)
+      (sha256_hex encoded_graph)
+
 let lifecycle_dir () =
   let graphs = realpath (graphs_dir ()) in
   let store_id = sha256_hex graphs in
@@ -163,7 +174,7 @@ let run_lifecycle_create_graph (repo : string) : unit =
   let bin = daemon_bin () in
   let log_path =
     Filename.concat (root_dir ())
-      ("db-worker-lifecycle-" ^ encode_graph repo ^ ".log")
+      (bounded_log_filename "db-worker-lifecycle-" (encode_graph repo))
   in
   let devnull =
     Unix.openfile (if Sys.win32 then "NUL" else "/dev/null") [ Unix.O_RDONLY ] 0
@@ -278,7 +289,7 @@ let spawn_daemon (repo : string) =
   let bin = daemon_bin () in
   let log_path =
     Filename.concat (root_dir ())
-      ("db-worker-" ^ Graph_dir.encode_graph_dir_name repo ^ ".log")
+      (bounded_log_filename "db-worker-" (Graph_dir.encode_graph_dir_name repo))
   in
   let log_fd =
     Unix.openfile log_path [ Unix.O_CREAT; Unix.O_WRONLY; Unix.O_APPEND ]
