@@ -1545,6 +1545,7 @@ let test_export_client_ops_binary () =
       ignore (Sqlite.exec ops ~sql:"insert into t values (1)" ~bind:[||]);
       let ops_path = Sync_state.client_ops_path repo in
       check "client-ops wal exists" (Sys.file_exists (ops_path ^ "-wal"));
+      ignore (place_client_ops_file repo "db.sqlite");
       let expected = place_client_ops_file repo "client-ops-/db.sqlite" in
       let result =
         invoke "thread-api/export-client-ops-db-binary" [ Wire.String repo ]
