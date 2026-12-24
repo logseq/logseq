@@ -4977,6 +4977,54 @@ let test_get_page_route_info_recent_eligibility () =
   xfail_eligibility "hidden page is excluded from recents" hidden false;
   xfail_eligibility "blank-title page is excluded from recents" blank false
 
+(* frontend.handler.db-based.recent-test: worker-side recents dedupe the
+   navigation history and omit pages that are hidden, recycled, blank-titled,
+   or otherwise not renderable pages. *)
+let test_get_recent_pages_filters_ineligible_pages () =
+  let visible_uuid = "00000000-0000-4000-8000-000000000301" in
+  let hidden_uuid = "00000000-0000-4000-8000-000000000302" in
+  let blank_uuid = "00000000-0000-4000-8000-000000000303" in
+  let recycled_uuid = "00000000-0000-4000-8000-000000000304" in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Visible recent";
+              pg_uuid = Some visible_uuid }
+          ; blocks = [] }
+        ; { page = { default_page with pg_title = Some "Hidden recent";
+              pg_uuid = Some hidden_uuid
+            ; pg_extra = [ "logseq.property/hide?", Bool true ] }
+          ; blocks = [] }
+        ; { page = { default_page with pg_title = Some " ";
+              pg_uuid = Some blank_uuid }
+          ; blocks = [] }
+        ; { page = { default_page with pg_title = Some "Recycled recent";
+              pg_uuid = Some recycled_uuid
+            ; pg_extra = [ "logseq.property/deleted-at", Int64 1 ] }
+          ; blocks = [] } ]
+      ()
+  in
+  register_conn conn;
+  let id uuid =
+    Wire.Int (Option.get (entity_at_uuid (db_of conn) uuid)).id
+  in
+  let result =
+    api "get-recent-pages"
+      [ Wire.String test_repo
+      ; Wire.Array
+          [ id hidden_uuid; id visible_uuid; id blank_uuid
+          ; id recycled_uuid; id visible_uuid ] ]
+  in
+  let uuids =
+    Wire.as_seq result
+    |> List.filter_map (fun row ->
+         match Wire.get "block/uuid" row with
+         | Some (Wire.Uuid uuid) -> Some uuid
+         | _ -> None)
+  in
+  check "recents dedupe and filter ineligible pages"
+    (uuids = [ visible_uuid ])
+
 (* frontend.handler.route-test block routes: route info exposes the
    normalized heading route fields, and the lookup endpoint resolves a
    display-route-name containing UUID page references back to the heading
@@ -6502,6 +6550,8 @@ let cases =
   ; Alcotest.test_case "get-page-route-info" `Quick test_get_page_route_info
   ; Alcotest.test_case "get-page-route-info-recent-eligibility" `Quick
       test_get_page_route_info_recent_eligibility
+  ; Alcotest.test_case "get-recent-pages-filters-ineligible-pages" `Quick
+      test_get_recent_pages_filters_ineligible_pages
   ; Alcotest.test_case "block-route-resolution" `Quick test_block_route_resolution
   ; Alcotest.test_case "expired-page-restore" `Quick test_expired_page_restore
   ; Alcotest.test_case "reset-db-replaces-conn-db" `Quick test_reset_db
