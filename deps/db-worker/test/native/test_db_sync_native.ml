@@ -5521,8 +5521,9 @@ let test_process_asset_op_recovers_missing_file_from_remote scenario () =
 
 (* A cut/pasted asset can keep its UUID while its payload is missing. If the
    same verified content still exists under another local asset UUID, the
-   checksum is enough to restore the missing payload instead of leaving the
-   upload queued forever. *)
+   checksum is enough to upload the missing payload. Recovery must not write
+   the target file itself: a concurrent save can legitimately recreate that
+   file, and restoring donor bytes over it would lose the newer revision. *)
 let test_upload_remote_asset_recovers_missing_file_from_checksum_donor () =
   preserve_state (fun () ->
       let conn, _ops, parent, _c1, _c2, _c3 = setup_parent_child () in
@@ -5560,7 +5561,7 @@ let test_upload_remote_asset_recovers_missing_file_from_checksum_donor () =
       Sync_util.auth_token_fn := (fun () -> Some "test-token");
       Sync_deps.graph_e2ee := Some (fun _ -> false);
       let posts = ref 0 in
-      let puts = ref 0 in
+      let uploaded_payloads = ref [] in
       Native_test_hooks.install_http
         ~send:(fun (request : Native_test_hooks.http_req) ->
           incr posts;
@@ -5569,8 +5570,8 @@ let test_upload_remote_asset_recovers_missing_file_from_checksum_donor () =
             { Native_test_hooks.status = 200; headers = []
             ; body = {|{"mode":"proxy"}|} })
         ~send_binary:(fun (request : Native_test_hooks.http_req) ->
-          incr puts;
           check "asset payload upload request" (request.method_ = "PUT");
+          uploaded_payloads := Option.get request.body :: !uploaded_payloads;
           Db_worker_effect.pure "");
       Fun.protect
         ~finally:(fun () ->
@@ -5583,10 +5584,10 @@ let test_upload_remote_asset_recovers_missing_file_from_checksum_donor () =
            await_unit
              (Sync_assets.upload_remote_asset repo (Some "graph-id") asset_uuid
                 (Some "pdf") (Some checksum));
-           check "missing payload restored from checksum donor"
-             (await_task (Asset_store.read_bytes ~repo ~name:asset_file) = payload);
-           check "restored payload reached upload preparation" (!posts = 1);
-           check "restored payload uploaded" (!puts = 1)))
+           check "checksum donor payload reached upload preparation" (!posts = 1);
+           check "checksum donor payload uploaded" (!uploaded_payloads = [ payload ]);
+           check "recovery does not create or replace the target file"
+             (not (Sys.file_exists asset_path))))
 
 let test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph () =
   preserve_state (fun () ->
