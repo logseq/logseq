@@ -4152,6 +4152,8 @@ let check_pdf_page_shortcuts () =
     state.scroll_y <- 0.;
     let before_click = press arrow_down "ArrowDown" 0 in
     ignore (Pdf.handle_pointer_press ~focused:0 ~hit_path:(fun () -> [id]));
+    check "A click inside the PDF gives it scroll keys even without widget focus"
+      (Pdf.owns_scroll_keys store);
     state.scroll_y <- 0.;
     let clicked_arrow = press arrow_down "ArrowDown" 0 in
     let arrow_scroll = state.scroll_y in
@@ -4186,6 +4188,8 @@ let check_pdf_page_shortcuts () =
     let drag_scroll = state.scroll_y in
     state.drag <- None;
     ignore (Pdf.handle_pointer_press ~focused:0 ~hit_path:(fun () -> []));
+    check "A click outside the PDF returns scroll keys to the outliner"
+      (not (Pdf.owns_scroll_keys store));
     state.scroll_y <- 0.;
     let outside_arrow = press arrow_down "ArrowDown" 0 in
     let outside_scroll = state.scroll_y in
