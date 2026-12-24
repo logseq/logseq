@@ -36,7 +36,7 @@ let is_forbidden_host_char c =
   Char.code c <= 0x20 || Char.code c = 0x7f
   ||
   match c with
-  | '"' | '#' | '<' | '>' | '?' | '\\' | '^' | '|' | '{' | '}' -> true
+  | '#' | '<' | '>' | '?' | '\\' | '^' | '|' -> true
   | _ -> false
 
 let all_digits s = String.for_all (fun c -> c >= '0' && c <= '9') s
@@ -139,38 +139,39 @@ let valid_pct (s : string) : bool =
   in
   go 0
 
-(* authority = the part before the next / ? # — userinfo is skipped; the
-   host+port must have no forbidden chars, an IPv6 literal must be
-   bracketed, and a ':'-delimited port must be digits-or-empty. *)
+(* authority = the part before the next / ? # (or \ for special schemes).
+   Userinfo is permissive in `new URL`, so host validation starts after the
+   final @; validating it as part of the host rejects valid master URLs. *)
 let valid_authority ~special (authority : string) : bool =
-  if String.exists is_forbidden_host_char authority then false
-  else if special && not (valid_pct authority) then false
+  let host_port =
+    match String.rindex_opt authority '@' with
+    | Some i ->
+        String.sub authority (i + 1) (String.length authority - i - 1)
+    | None -> authority
+  in
+  if (special && host_port = "")
+     || String.exists is_forbidden_host_char host_port
+     || (special && not (valid_pct host_port))
+  then false
+  else if str_starts_with host_port "[" then
+    match String.index_opt host_port ']' with
+    | None -> false
+    | Some j ->
+        let literal = String.sub host_port 1 (j - 1) in
+        let after =
+          String.sub host_port (j + 1) (String.length host_port - j - 1)
+        in
+        valid_ipv6 literal
+        && (after = ""
+            || (str_starts_with after ":"
+                && valid_port (String.sub after 1 (String.length after - 1))))
+  else if str_contains host_port "[" || str_contains host_port "]" then false
   else
-    let host_port =
-      match String.rindex_opt authority '@' with
-      | Some i ->
-          String.sub authority (i + 1) (String.length authority - i - 1)
-      | None -> authority
-    in
-    if str_starts_with host_port "[" then
-      match String.index_opt host_port ']' with
-      | None -> false
-      | Some j ->
-          valid_ipv6 (String.sub host_port 1 (j - 1))
-          &&
-          let after =
-            String.sub host_port (j + 1) (String.length host_port - j - 1)
-          in
-          after = ""
-          || (str_starts_with after ":"
-              && valid_port (String.sub after 1 (String.length after - 1)))
-    else if str_contains host_port "[" || str_contains host_port "]" then false
-    else
-      match String.rindex_opt host_port ':' with
-      | None -> true
-      | Some j ->
-          valid_port
-            (String.sub host_port (j + 1) (String.length host_port - j - 1))
+    match String.rindex_opt host_port ':' with
+    | None -> true
+    | Some j ->
+        valid_port
+          (String.sub host_port (j + 1) (String.length host_port - j - 1))
 
 let drop_leading c s =
   let n = String.length s in
@@ -178,10 +179,12 @@ let drop_leading c s =
   while !i < n && s.[!i] = c do incr i done;
   String.sub s !i (n - !i)
 
-let take_authority (s : string) : string =
+let take_authority ?(special = false) (s : string) : string =
   let n = String.length s in
   let i = ref 0 in
-  while !i < n && s.[!i] <> '/' && s.[!i] <> '?' && s.[!i] <> '#' do incr i done;
+  while !i < n && s.[!i] <> '/' && s.[!i] <> '?' && s.[!i] <> '#'
+        && not (special && s.[!i] = '\\')
+  do incr i done;
   String.sub s 0 !i
 
 let url_parse (s : string) : url_parse option =
@@ -208,7 +211,7 @@ let url_parse (s : string) : url_parse option =
         let scheme = Unicode.lowercase scheme in
         let rest = String.sub t (i + 1) (String.length t - i - 1) in
         if List.mem scheme special_schemes then
-          let authority = take_authority (drop_leading '/' rest) in
+          let authority = take_authority ~special:true (drop_leading '/' rest) in
           if authority = "" || not (valid_authority ~special:true authority)
           then None
           else Some { scheme; rest }

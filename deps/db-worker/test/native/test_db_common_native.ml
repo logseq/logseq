@@ -680,6 +680,23 @@ let test_url () =
     ; "prop:: value", false
     ; "a:", false ]
 
+(* URL property validation in master uses `new URL`. These authority cases
+   cover the parseability contract without depending on URL normalization. *)
+let test_url_parses_master_authority_cases () =
+  List.iter
+    (fun (x, y) -> check (Printf.sprintf "url-parses %S" x) (Ns_util.url_parses x = y))
+    [ "http://user%zz@example.com/", true
+    ; "http://example.com\\path", true
+    ; {|http://exa"mple.com/|}, true
+    ; "http://exa{mple.com/", true
+    ; "https://[2001:db8::1]:8443/path", true
+    ; "http://user@", false
+    ; "http://example.com:65536", false
+    ; "http://[12345::]/", false
+    ; "http://exa[mple.com/", false
+    ; "http://exa mple.com/", false
+    ; "http://exa%zzmple.com/", false ]
+
 (* graph_dir_test.cljs — repo->encoded-graph-dir-name + the
    graph-name-whitespace-boundaries deftest (the other 4 deftests are
    ported in test_common_native.ml's graph_dir_test group) *)
@@ -1232,6 +1249,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "get-block-refs-count-page-without-db-ident-test" `Quick test_get_block_refs_count_page_without_db_ident;
     Alcotest.test_case "page-ref?" `Quick test_page_ref;
     Alcotest.test_case "url?" `Quick test_url;
+    Alcotest.test_case "url-parses-master-authority-cases" `Quick test_url_parses_master_authority_cases;
     Alcotest.test_case "graph-dir" `Quick test_graph_dir;
     Alcotest.test_case "client-id-allowed?" `Quick test_client_id_allowed;
     Alcotest.test_case "jwt-exp-seconds-vs-ms" `Quick test_jwt_exp_seconds_vs_ms;
