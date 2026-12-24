@@ -3261,7 +3261,7 @@ let linked_refs_window ?(require_uuid = false) db (id : entity_id) ~limit : enti
   List.filter_map (Ldb.ent_of_id db) (list_take limit visible), List.length visible
 
 (* view/get-view-data *)
-let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
+let get_view_data_impl db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
   let opt_v k =
     match opt with Wire.Map _ -> Wire.get k opt | _ -> None
   in
@@ -3704,3 +3704,16 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
           Wire.Map pairs
         end
   end
+
+(* Test instrumentation: cljs render-resource tests use with-redefs on
+   db-view/get-view-data for wire-shape normalization and isolated failure
+   cases that the real query path cannot produce deterministically.
+   Production callers leave the override unset. *)
+let get_view_data_override :
+    (db -> entity_id option -> Wire.t -> Wire.t) option ref =
+  ref None
+
+let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
+  match !get_view_data_override with
+  | Some f -> f db view_id_opt opt
+  | None -> get_view_data_impl db view_id_opt opt

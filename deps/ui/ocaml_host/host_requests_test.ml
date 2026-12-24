@@ -3351,11 +3351,26 @@ let () = with_test_entry (fun () ->
     Unix.mkdir graph 0o700;
     let root = Filename.concat graph "backup" in
     Unix.mkdir root 0o700;
-    let manual = Filename.concat root "manual" in
-    Unix.mkdir manual 0o700;
     let write path = Out_channel.with_open_bin path (fun out -> output_string out "fixture") in
-    write (Native_backup.db manual);
-    write (Native_backup.metadata manual);
+    let write_backup name metadata =
+      let dir = Filename.concat root (Graph_dir.encode_graph_dir_name name) in
+      Unix.mkdir dir 0o700;
+      write (Native_backup.db dir);
+      (match metadata with
+       | Some (source, created) ->
+           let info = Wire.Map
+             [ Wire.kw "schema-version", Wire.Int 1; Wire.kw "source", Wire.kw source;
+               Wire.kw "name", Wire.String name; Wire.kw "repo", Wire.String repo;
+               Wire.kw "created-at-ms", Wire.Int created;
+               Wire.kw "db-path", Wire.String (Native_backup.db dir) ] in
+           Out_channel.with_open_bin (Native_backup.metadata dir)
+             (fun out -> output_string out (Edn.to_string info))
+       | None -> ());
+      dir
+    in
+    let malformed = write_backup "malformed-old" None in
+    Out_channel.with_open_bin (Native_backup.metadata malformed)
+      (fun out -> output_string out "{");
     let time i = 1_700_000_000_000 + i * Native_backup.hour_ms in
     let delayed = ref None in
     let run_at now snapshot = Native_backup.run ~graphs_dir ~repo ~now ~snapshot
@@ -3379,13 +3394,49 @@ let () = with_test_entry (fun () ->
     resolve (); finish first;
     finish (run_at (time 1 - 1000) unexpected);
     check "Reopening keeps the original hourly deadline" (!delayed = Some 1000);
-    for i = 1 to Native_backup.keep do
+    for i = 1 to Native_backup.keep - 1 do
       finish (run i (fun path -> write path; Js.Promise.resolve ()))
     done;
-    check "Rotation retains the newest automatic snapshots and preserves manual backups"
+    let oldest_auto = match List.assoc_opt (time 0) (Native_backup.entries root repo) with
+      | Some path -> path
+      | None -> failwith "Missing the oldest automatic backup before rotation" in
+    let manual = write_backup "manual-old" (Some ("native-manual", 1)) in
+    let cli = write_backup "cli-old" (Some ("cli", 1)) in
+    let unknown = write_backup "unknown-old" None in
+    let loose_file = Filename.concat root "loose-user-file.txt" in
+    write loose_file;
+    let nonbackup = Filename.concat root "not-a-backup" in
+    Unix.mkdir nonbackup 0o700;
+    let nonbackup_file = Filename.concat nonbackup "user-note.txt" in
+    write nonbackup_file;
+    (* master graph_backup_test.cljs automatic-retention-only-prunes-explicit-auto-backups,
+       adapted to native-auto. Extra user content in an automatic backup is a deliberate
+       safety exception: rotation may select that backup, but deletion is limited to the
+       standard two-file backup layout. *)
+    let nonstandard_time = time 0 + (Native_backup.hour_ms / 2) in
+    let nonstandard = write_backup "auto-nonstandard" (Some ("native-auto", nonstandard_time)) in
+    let nonstandard_file = Filename.concat nonstandard "user-note.txt" in
+    write nonstandard_file;
+    finish (run Native_backup.keep (fun path -> write path; Js.Promise.resolve ()));
+    check "Rotation prunes only the oldest standard automatic snapshot"
       (List.map fst (Native_backup.entries root repo) =
-       List.init Native_backup.keep (fun i -> time (Native_backup.keep - i))
-       && Sys.file_exists (Native_backup.db manual))))
+       List.init Native_backup.keep (fun i -> time (Native_backup.keep - i)) @ [nonstandard_time]
+       && not (Sys.file_exists oldest_auto));
+    let intact_backup dir =
+      Sys.file_exists (Native_backup.db dir) && Sys.file_exists (Native_backup.metadata dir) in
+    check "Rotation preserves manual, CLI, unknown, and malformed backups"
+      (intact_backup manual && intact_backup cli
+       && Sys.file_exists (Native_backup.db unknown)
+       && intact_backup malformed);
+    check "Rotation preserves unrelated and nonstandard backup contents"
+      (Sys.file_exists loose_file && Sys.file_exists nonbackup_file
+       && intact_backup nonstandard && Sys.file_exists nonstandard_file);
+    (* master graph_backup_test.cljs backup-paths-reject-directory-traversal-names,
+       adapted: the native host rejects dot-encoded graph directory names. *)
+    let traversal = Native_backup.run ~graphs_dir ~repo:"logseq_db_.." ~now:0
+        ~snapshot:(fun _ -> Js.Promise.resolve ()) ~defer:(fun _ -> ()) in
+    check "Automatic backups reject directory traversal graph names"
+      (try finish traversal; false with Invalid_argument _ -> true)))
 
 let test_pdf_asset_link () =
   with_test_entry (fun () ->

@@ -901,9 +901,16 @@ let queue_job (job : job) : unit =
   in
   Hashtbl.replace table job.page_id
     (match Hashtbl.find_opt table job.page_id with
-     | Some old when old.old_path <> None ->
-         { job with old_path = (match job.old_path with Some _ -> job.old_path | None -> old.old_path) }
-     | _ -> job)
+     | Some old ->
+         (* cljs keeps the earliest queued old-path. A rename whose flush is
+            superseded by another edit must still delete the original mirror
+            file, not merely the intermediate renamed path. *)
+         { job with
+           old_path =
+             (match old.old_path with
+              | Some _ -> old.old_path
+              | None -> job.old_path) }
+     | None -> job)
 
 let drain_repo_jobs repo : job list =
   match Hashtbl.find_opt queued_page_jobs repo with
