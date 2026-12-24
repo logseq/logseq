@@ -1959,6 +1959,37 @@ let test_library_enter_sibling_placement (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+(* frontend.handler.editor-test/enter-on-url-property-value-saves-and-exits:
+   a property-value editor marked submit-on-enter persists its edit and closes
+   instead of splitting or inserting an outliner sibling. *)
+let test_submit_on_enter_exits_without_insert (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let original = "https://example.com/path" in
+  let edited = "https://example.com/path-updated" in
+  stage_page h [ Test_check.block "url-value" original ];
+  install_worker ~repo:h.repo h;
+  S.set (fun st ->
+    { st with
+      S.editing =
+        Some
+          (S.mk_editing ~submit_on_enter:true ~caret:(String.length edited)
+             ~uuid:"url-value" ~buffer:edited ~scope:"main" ~base:original ())
+    });
+  Editor_keys.apply_input "url-value" (EI.Key (EM.key_ev "Enter", false));
+  let* () = h.wait_ms 25 in
+  let* () = settle h 80 in
+  check "Enter in a single-value property editor closes the editor"
+    (S.editing () = None);
+  check "Enter in a single-value property editor saves without inserting"
+    (List.mem "save-block" (op_names ())
+     && not (List.mem "insert-blocks" (op_names ()))
+     && (match save_ops () with
+         | [ op ] -> wire_has edited op
+         | _ -> false));
+  reset_editor ();
+  Js.Promise.resolve ()
+
 (* frontend.handler.editor-async-test insert-above-awaits-async-insert:
    Enter at the start of a non-empty block creates the empty block above it
    and serializes the insertion/move as one asynchronous operation batch. *)
@@ -7123,6 +7154,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_fast_enter_backspace_empty_new_block h in
   let* () = test_library_empty_entry_discard_ops h in
   let* () = test_library_enter_sibling_placement h in
+  let* () = test_submit_on_enter_exits_without_insert h in
   let* () = test_delete_merge_next h in
   let* () = test_modified_delete_boundary h in
   let* () = test_continuous_delete_xfail h in
