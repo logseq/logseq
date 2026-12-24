@@ -7793,7 +7793,15 @@ let run_views ~registry ~profile ~finish =
            let state = Views_state.empty_vstate () in
            Hashtbl.replace state.Views_state.ref_titles "group-journal-fixture" "T94 Journal";
            Hashtbl.replace state.Views_state.blocks "group-choice-fixture"
-             (Wire.Map [Wire.kw "logseq.property/value", Wire.Int 125]);
+             (Wire.Map [Wire.kw "logseq.property/value", Wire.Int 125;
+              Wire.kw "block/closed-value-property", Wire.Int 1]);
+           Hashtbl.replace state.Views_state.blocks "group-status-choice-fixture"
+             (Wire.Map [Wire.kw "block/title", Wire.String "Doing";
+               Wire.kw "db/ident", Wire.kw "logseq.property/status.doing";
+               Wire.kw "block/closed-value-property", Wire.Int 1;
+               Wire.kw "logseq.property/icon", Wire.Map
+                 [Wire.kw "type", Wire.kw "tabler-icon";
+                  Wire.kw "id", Wire.String "InProgress50"]]);
            Hashtbl.replace state.Views_state.blocks "group-row-fixture"
              (Wire.Map [Wire.kw "block/title", Wire.String "Grouped row"]);
            let state = {state with Views_state.loading=false;
@@ -7808,10 +7816,14 @@ let run_views ~registry ~profile ~finish =
                  [Views_table.grouped_table ~group_key:"g0" grouped ~rows:["group-row-fixture"]]
              ; Lui_elements.column ~accessibility_identifier:"pages-select-fixture"
                  [Views_table.table_el {grouped with Views_state.kind=Views_state.KAllPages} state]
-             ; Views_table.table_group_heading grouped state
+             ; Views_table.table_group_heading grouped {state with group_by=Some "block/page"}
                  (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "group-journal-fixture"])
+             ; Views_table.table_group_heading grouped {state with group_by=Some "user.property/Project"}
+                 (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "group-row-fixture"])
              ; Views_table.table_group_heading grouped state
                  (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "group-choice-fixture"])
+             ; Views_table.table_group_heading grouped state
+                 (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "group-status-choice-fixture"])
              ; Views_table.table_group_heading grouped state
                  (Wire.Map [Wire.kw "kind", Wire.Keyword "scalar"; Wire.kw "value", Wire.Float 123.45678])
              ; Views_table.table_group_heading grouped state
@@ -7907,9 +7919,21 @@ let run_views ~registry ~profile ~finish =
   let attr node key = List.assoc_opt key (P.data_attrs_decode
     (Option.value (M.string_prop node "data-attrs") ~default:"")) in
   let heading uuid = List.find (fun n -> attr n "data-uuid" = Some uuid) (nodes sorting) in
+  let linked_heading uuid = List.exists (fun n -> attr n "data-uuid" = Some uuid) (nodes sorting) in
   let journal = heading "group-journal-fixture" in
   check "Table group headings show numeric choices without a block title"
-    (M.string_prop (heading "group-choice-fixture") "text" = Some "125");
+    (List.exists (fun n -> M.string_prop n "text" = Some "125") (nodes sorting));
+  check "Node group headings display their titles without navigating"
+    (not (linked_heading "group-row-fixture")
+     && List.exists (fun n -> M.string_prop n "text" = Some "Grouped row") (nodes sorting));
+  check "Closed-choice table group headings use plain labels"
+    (not (linked_heading "group-choice-fixture")
+     && not (linked_heading "group-status-choice-fixture")
+     && List.exists (fun n -> M.string_prop n "text" = Some "Doing") (nodes sorting));
+  check "Closed-choice table group headings render the status icon and color"
+    (List.exists (fun n -> n.M.kind = "icon"
+       && M.string_prop n "name" = Some "app:in-progress50"
+       && M.string_prop n "foreground" = Some "#ebbc00") (nodes sorting));
   check "Group headings preserve whole numbers outside the integer range"
     (List.exists (fun n -> M.string_prop n "text" = Some (string_of_float 1e20)) (nodes sorting));
   check "Table group headings preserve decimal values"
@@ -7937,7 +7961,7 @@ let run_views ~registry ~profile ~finish =
     (List.for_all (fun (uuid, original) ->
        row_tab_stops uuid false && (width_cell uuid "block/created-at").M.id = original.M.id)
        created_cells);
-  check "Entity table group headings use the navigating page-reference target and link color"
+  check "Page group headings use the navigating page-reference target and link color"
     (class_has journal "page-ref"
      && M.string_prop journal "text" = Some "T94 Journal"
      && M.string_prop journal "foreground"=Some "var(--lx-accent-11, var(--ls-link-text-color))");
