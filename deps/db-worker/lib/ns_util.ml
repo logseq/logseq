@@ -406,6 +406,11 @@ let drop_leading_special_slashes (s : string) : string =
   while !i < n && (s.[!i] = '/' || s.[!i] = '\\') do incr i done;
   String.sub s !i (n - !i)
 
+let windows_drive_authority (authority : string) : bool =
+  String.length authority = 2
+  && is_scheme_start authority.[0]
+  && (authority.[1] = ':' || authority.[1] = '|')
+
 let starts_two_file_slashes (s : string) : bool =
   let is_slash c = c = '/' || c = '\\' in
   String.length s >= 2 && is_slash s.[0] && is_slash s.[1]
@@ -452,7 +457,9 @@ let url_parse (s : string) : url_parse option =
               (String.sub rest 2 (String.length rest - 2))
           in
           (* `file:` allows an empty host but forbids credentials and ports. *)
-          if authority = "" || valid_authority File_authority authority
+          if authority = ""
+             || windows_drive_authority authority
+             || valid_authority File_authority authority
           then Some { scheme; rest }
           else None
         else if str_starts_with rest "//" then

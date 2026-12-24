@@ -690,6 +690,8 @@ let test_url_parses_master_authority_cases () =
     ; "http:\\\\example.com", true
     ; "file://server/share", true
     ; "file:///share", true
+    ; "file://C:/docs/sample.pdf", true
+    ; "file://C|/docs/sample.pdf", true
     ; "file://Jane Doe@server/share", false
     ; "file://server:80/share", false
     ; "http://:8080\\path", false
