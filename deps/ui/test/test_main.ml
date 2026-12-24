@@ -6563,6 +6563,15 @@ let test_scoped_keyboard_selection () =
         [journal "today" [block "a" "First"]; journal "empty" [];
          journal "older" [block "b" "Last"]] };
       S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      let full = !model_stub in
+      model_stub := {full with journals = [journal "today" []; journal "older" [block "b" "Last"]]};
+      A.move_selection_focus false;
+      check "Down starts on the first empty journal without creating a block"
+        ((S.value ()).selected_footer = Some "today" && A.selected_uuids () = []);
+      A.move_selection_focus false;
+      check "Down from the empty journal reaches the next journal"
+        (A.selected_uuids () = ["b"] && (S.value ()).selected_footer = None);
+      model_stub := full;
       A.select_single_in ~scope:"main" "a";
       List.iter (fun (up, blocks, footer) ->
         A.move_selection_focus up;
