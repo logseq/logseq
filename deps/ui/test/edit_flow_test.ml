@@ -5934,6 +5934,56 @@ let test_zoom_out_origin (h : host) =
           h.restore { (h.snapshot ()) with Model.repo = Some "different-graph" };
           Ui_services.nav_replace_hash "#/page/different-graph-destination"), false ]
 
+(* frontend.handler.page-test favorite-page-actions: the toggle reads the
+   target's persisted favorite state immediately before writing, so a stale
+   menu or another view cannot flip it in the wrong direction. *)
+let test_favorite_toggle_uses_persisted_state (h : host) =
+  let sidebar_state () =
+    let state v = Signal.state (Signal.scheduler ()) v in
+    ({ favorites = state []; home_page = state None
+     ; favorite_drop = state None; recents = state []
+     ; nav_checked = state []; nav_tag_uuids = state []
+     ; block_sources = Hashtbl.create 4; items = state []
+     ; open_menu = state ""; groups_collapsed = state []
+     ; left_width = state 246.; right_fraction = state 0.3
+     ; viewport_w = state 1280.
+     ; restored_repo = ref None; restoring = ref true
+     ; history_repo = ref None; history_state = ref None } : Sidebar_state.t)
+  in
+  let run initial =
+    let* () = settle h 40 in
+    reset_editor ();
+    stage_page h [ Test_check.block "b1" "Host" ];
+    install_worker ~repo:h.repo h;
+    let worker = Option.get !Runtime.worker in
+    let writes = ref [] in
+    Runtime.worker := Some
+      { worker with
+        Worker_client.invoke_fn = (fun name args ->
+          match name, args with
+          | "thread-api/favorited-page?", [ W.String _; W.Uuid "fav-page" ] ->
+              Js.Promise.resolve (W.Bool initial)
+          | "thread-api/set-page-favorite",
+            [ W.String _; W.Uuid "fav-page"; W.Bool value ] ->
+              writes := value :: !writes;
+              Js.Promise.resolve W.Nil
+          | "thread-api/get-favorite-pages", [ W.String _ ] ->
+              Js.Promise.resolve (W.List [])
+          | _ -> worker.Worker_client.invoke_fn name args)
+      };
+    Sidebar_state.toggle_favorite_uuid (sidebar_state ()) "fav-page";
+    let* () = settle h 40 in
+    Js.Promise.resolve (List.rev !writes)
+  in
+  let* favorited_writes = run true in
+  check "favorite toggle removes a currently favorited page"
+    (favorited_writes = [ false ]);
+  let* unfavorited_writes = run false in
+  check "favorite toggle adds a currently unfavorited page"
+    (unfavorited_writes = [ true ]);
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
 let test_asset_insert_placement (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -6720,6 +6770,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_drop_top_owner h in
   let* () = test_zoom_out_origin h in
   let* () = test_append_owner h in
+  let* () = test_favorite_toggle_uses_persisted_state h in
   let* () = test_asset_insert_placement h in
   let* () = test_breadcrumb_parent_loading h in
   h.restore saved;
