@@ -33,9 +33,21 @@
                   (>= (/ deleted total) vacuum-min-freed-fraction))))))
 
 (defn- native-sqlite?
-  "better-sqlite3 exposes `.prepare`; WASM sql.js and the Node worker wrapper do not."
+  "better-sqlite3 statements have `.run`. sqlite-wasm also exposes `.prepare`,
+  and the Node worker wrapper exposes only object-style `.exec`."
   [^js db]
-  (fn? (.-prepare db)))
+  (boolean
+   (and (fn? (.-prepare db))
+        (try
+          (let [^js stmt (.prepare db "select 1")]
+            (try
+              (fn? (.-run stmt))
+              (finally
+                (cond
+                  (fn? (.-finalize stmt)) (.finalize stmt)
+                  (fn? (.-free stmt)) (.free stmt)))))
+          (catch :default _
+            false)))))
 
 (defn- parse-addresses
   [addresses]

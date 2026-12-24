@@ -5,7 +5,8 @@
             [datascript.core :as d]
             [logseq.db.common.sqlite-cli :as sqlite-cli]
             [logseq.db.sqlite.debug :as sqlite-debug]
-            [logseq.db.sqlite.gc :as sqlite-gc]))
+            [logseq.db.sqlite.gc :as sqlite-gc]
+            [logseq.db.sqlite.util :as sqlite-util]))
 
 (use-fixtures
   :each
@@ -66,6 +67,31 @@
         (is (true? (sqlite-gc/ensure-no-garbage sqlite)))
         (is (seq (d/datoms @conn :eavt))
             "Live datoms remain queryable after GC")))))
+
+(deftest gc-uses-exec-when-prepare-lacks-run
+  (testing "sqlite-wasm has .prepare but not stmt.run; must not use better-sqlite3 APIs"
+    (let [root (sqlite-util/write-transit-str {:eavt 2 :aevt 3 :avet 4})
+          native-calls (atom [])
+          exec-sqls (atom [])
+          stmt (js-obj)
+          db (js-obj)]
+      (set! (.-finalize stmt) (fn [] (swap! native-calls conj :finalize)))
+      (set! (.-prepare db) (fn [_]
+                             (swap! native-calls conj :prepare)
+                             stmt))
+      (set! (.-exec db)
+            (fn [opts]
+              (let [sql (.-sql opts)]
+                (swap! exec-sqls conj sql)
+                (cond
+                  (re-find #"addr = 0" sql) #js [#js [root]]
+                  (re-find #"count\(\*\)" sql) #js [#js [5]]
+                  (re-find #"select addr, addresses" sql)
+                  #js [#js [0 nil] #js [1 nil] #js [2 nil] #js [3 nil] #js [4 nil]]
+                  :else #js []))))
+      (is (= {:total 5 :deleted 0} (sqlite-gc/gc-kvs-table! db)))
+      (is (seq @exec-sqls) "WASM-style dbs must query via .exec")
+      (is (not-any? #{:get :all :run} @native-calls)))))
 
 (deftest gc-kvs-table-is-idempotent-when-clean
   (create-graph-dir "tmp/graphs" "gc-clean")
