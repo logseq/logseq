@@ -36,8 +36,7 @@ let is_forbidden_host_char c =
   Char.code c <= 0x20 || Char.code c = 0x7f
   ||
   match c with
-  | '"' | '#' | '<' | '>' | '?' | '[' | '\\' | ']' | '^' | '|' | '{' | '}' ->
-      true
+  | '"' | '#' | '<' | '>' | '?' | '\\' | '^' | '|' | '{' | '}' -> true
   | _ -> false
 
 let all_digits s = String.for_all (fun c -> c >= '0' && c <= '9') s
@@ -80,6 +79,7 @@ let valid_authority ~special (authority : string) : bool =
           after = ""
           || (str_starts_with after ":"
               && all_digits (String.sub after 1 (String.length after - 1)))
+    else if str_contains host_port "[" || str_contains host_port "]" then false
     else
       match String.rindex_opt host_port ':' with
       | None -> true
