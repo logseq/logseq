@@ -150,7 +150,7 @@ let digit_value c =
 (* WHATWG IPv4 numbers may be decimal, octal (`0` prefix), or hexadecimal
    (`0x` prefix). Keep values saturated just above the largest valid IPv4
    number so arbitrary-length inputs cannot overflow. *)
-let parse_ipv4_number (part : string) : int option =
+let parse_ipv4_number (part : string) : int64 option =
   let n = String.length part in
   if n = 0 then None
   else
@@ -159,7 +159,7 @@ let parse_ipv4_number (part : string) : int option =
       else if n >= 2 && part.[0] = '0' then (8, 1)
       else (10, 0)
     in
-    if offset >= n then Some 0
+    if offset >= n then Some 0L
     else
       let rec loop i acc =
         if i = n then Some acc
@@ -167,13 +167,17 @@ let parse_ipv4_number (part : string) : int option =
           match digit_value part.[i] with
           | Some digit when digit < radix ->
               let acc =
-                if acc > 4294967296 then acc
-                else min 4294967297 ((acc * radix) + digit)
+                if acc > 4294967296L then acc
+                else
+                  min 4294967297L
+                    (Int64.add
+                       (Int64.mul acc (Int64.of_int radix))
+                       (Int64.of_int digit))
               in
               loop (i + 1) acc
           | _ -> None
       in
-      loop offset 0
+      loop offset 0L
 
 let ipv4_numberish (part : string) : bool =
   let n = String.length part in
@@ -214,12 +218,14 @@ let valid_ipv4_host (host : string) : bool =
       | None -> false
       | Some numbers ->
           let last = List.nth numbers (count - 1) in
-          let rec power n acc = if n = 0 then acc else power (n - 1) (acc * 256) in
-          let last_limit = power (5 - count) 1 in
+          let rec power n acc =
+            if n = 0 then acc else power (n - 1) (Int64.mul acc 256L)
+          in
+          let last_limit = power (5 - count) 1L in
           let rec leading_valid = function
             | [] -> true
             | [ _ ] -> true
-            | number :: rest -> number <= 255 && leading_valid rest
+            | number :: rest -> number <= 255L && leading_valid rest
           in
           leading_valid numbers && last < last_limit
 

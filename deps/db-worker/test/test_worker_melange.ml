@@ -114,6 +114,10 @@ let () =
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1366 {js|界|js})) true Fest.expect;
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1024 {js|🙂|js})) false Fest.expect;
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1025 {js|🙂|js})) true Fest.expect);
+  Fest.test "url parser accepts master host edge cases" (fun () ->
+    Fest.equal (Ns_util.url_parses {js|https://例え.テスト/|js}) true Fest.expect;
+    Fest.equal (Ns_util.url_parses "file://C:/docs/sample.pdf") true Fest.expect;
+    Fest.equal (Ns_util.url_parses "http://127/") true Fest.expect);
   Fest.Promise.test "Markdown archive page filenames obey the ZIP UTF-8 byte budget" (fun () ->
     Worker_core.init ();
     let exact_title = repeat_text 84 {js|日|js} in
