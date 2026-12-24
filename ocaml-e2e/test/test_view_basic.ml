@@ -884,9 +884,119 @@ let () =
       let* () = move left in
       let* () = Playwright.mouse_up mouse in
       let* _ = expect_positions left shifted in
+      (* The press that belongs to the completed drag is queued behind the
+         window pointerup. Give that queued activation a chance to arrive,
+         then verify it neither opens the header menu nor poisons the next
+         intentional click. *)
+      let* () = Pw.wait_timeout env 100. in
+      let* () = Pw.wait_for_hidden env "[role='menu']" in
+      let* () = Pw.click_l (header "Backlinks") in
+      let* _ = E2e_assert.is_visible env "[role='menu']" in
+      let* () = Keyboard.esc env in
+      let* () = Pw.wait_for_hidden env "[role='menu']" in
       let* () = Pw.refresh env in
       let* _ = expect_positions left shifted in
       Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "table-header-drag-without-release-click-allows-later-click" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let* () = set_viewport_size page [%mel.obj { width = 1320; height = 680 }] in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let header name = has_text env name ".ls-all-pages .ls-table-header-cell" in
+      let* _ = E2e_assert.is_visible_l (header "Backlinks") in
+      let* bounds = Playwright.bounding_box (header "Backlinks") in
+      let box = Option.get (Js.Nullable.toOption bounds) in
+      let* left, _ = Pw.bounding_xy_l (header "Updated At") in
+      let shifted = left +. Playwright.box_width box in
+      let expect_positions backlinks updated =
+        Playwright.wait_for_function page (Printf.sprintf
+          {|(() => {
+            const headers = [...document.querySelectorAll('.ls-all-pages .ls-table-header-cell')];
+            const rect = name => headers.find(h => h.innerText === name)?.getBoundingClientRect();
+            const a = rect('Backlinks'), b = rect('Updated At');
+            return a && b && Math.abs(a.left - %f) < 1 && Math.abs(b.left - %f) < 1;
+          })()|} backlinks updated) in
+      (* Synthetic pointer events exercise the native-style path where the
+         release itself produces no click. They are asynchronous so the drag
+         measurement can complete and the drop can commit the reorder. *)
+      let* (release : float array) = Pw.eval_js env
+        {|(async () => {
+          const headers = [...document.querySelectorAll('.ls-all-pages .ls-table-header-cell')];
+          const source = headers.find(h => h.innerText === 'Backlinks');
+          const target = headers.find(h => h.innerText === 'Updated At');
+          const sourceRect = source.getBoundingClientRect();
+          const targetRect = target.getBoundingClientRect();
+          const sx = sourceRect.left + 30, y = sourceRect.top + 16, rx = targetRect.left + 30;
+          const common = {bubbles: true, cancelable: true, pointerId: 77, pointerType: 'mouse', isPrimary: true};
+          const at = document.elementFromPoint(sx, y) || source;
+          const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          at.dispatchEvent(new PointerEvent('pointerdown', {...common, clientX: sx, clientY: y, button: 0, buttons: 1}));
+          for (const x of [sx + 12, (sx + rx) / 2, rx]) {
+            window.dispatchEvent(new PointerEvent('pointermove', {...common, clientX: x, clientY: y, button: 0, buttons: 1}));
+            await frame();
+          }
+          window.dispatchEvent(new PointerEvent('pointerup', {...common, clientX: rx, clientY: y, button: 0, buttons: 0}));
+          return [rx, y];
+        })()|} in
+      let* _ = expect_positions left shifted in
+      (* Once the release-click dispatch window has passed, a fresh click at
+         the same coordinates belongs to the remounted header and must not be
+         intercepted by the completed drag's one-shot release suppression. *)
+      let* () = Pw.wait_timeout env 50. in
+      let mouse = Playwright.page_mouse page in
+      let* () = Playwright.mouse_move mouse release.(0) release.(1) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_up mouse in
+      let* _ = E2e_assert.is_visible env "[role='menu']" in
+      Fixtures.validate_graph env))
+
+let start_header_drag env =
+  let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+  let header = ".ls-all-pages button[aria-label='Backlinks']" in
+  let* _ = Pw.wait_for env header in
+  (* Synthetic pointer events let us omit the release click. *)
+  let* _ = Pw.eval_js_arg env
+    {|async selector => {
+      const button = document.querySelector(selector);
+      const {left, top} = button.getBoundingClientRect();
+      const down = {bubbles: true, button: 0, buttons: 1, clientX: left + 30, clientY: top + 16};
+      button.dispatchEvent(new PointerEvent('pointerdown', down));
+      await new Promise(requestAnimationFrame);
+      window.dispatchEvent(new PointerEvent('pointermove', {...down, clientX: left + 44}));
+    }|} header in
+  Js.Promise.resolve (Pw.q env header)
+
+let () =
+  List.iter (fun event ->
+    Fest.Promise.test ("table-header-drag-enter-after-" ^ event) (fun () ->
+      Fixtures.with_page_open (fun env ->
+        let* header = start_header_drag env in
+        let* x, y = Pw.bounding_xy_l header in
+        let* _ = Pw.eval_js_arg env
+          {|({event, x, y}) => window.dispatchEvent(event === 'blur' ? new Event(event) :
+              new PointerEvent(event, {button: 0, clientX: x + 30, clientY: y + 16}))|}
+          [%mel.obj {event; x; y}] in
+        let* () = Playwright.focus header in
+        let* () = Keyboard.enter env in
+        E2e_assert.is_visible_l (Pw.q env "[role='menu']"))))
+    ["pointercancel"; "blur"; "pointerup"]
+
+let () =
+  List.iter (fun (name, interrupt) ->
+    Fest.Promise.test ("table-header-drag-click-after-" ^ name) (fun () ->
+      Fixtures.with_page_open (fun env ->
+        let* _ = start_header_drag env in
+        let* () = interrupt env in
+        let* () = Pw.click env "#search-button" in
+        E2e_assert.is_visible_l (Pw.q env ".cp__cmdk input"))))
+    [ "escape", Keyboard.esc
+    ; "escape-cancel", (fun env ->
+        let* () = Keyboard.esc env in
+        Pw.eval_js env {|window.dispatchEvent(new PointerEvent('pointercancel'))|})
+    ; "lost-release", (fun env ->
+        Pw.eval_js env {|window.dispatchEvent(new PointerEvent('pointermove', {buttons: 0}))|}) ]
 
 let () =
   Fest.Promise.test "table-header-drag-scrolls-only-after-horizontal-motion" (fun () ->
