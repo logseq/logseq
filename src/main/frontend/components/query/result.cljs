@@ -60,15 +60,23 @@
       (assoc :result-transform-edn (pr-str (:result-transform query))))))
 
 (defn use-query-result
+  "Subscribe to a renderer :query resource. Returns {:status ... :rows ...}.
+   :loading/:missing keep rows nil so the query UI can show a spinner instead
+   of the empty state. Query execution errors stay in the resource value and
+   still throw into the query error boundary."
   [config query]
-  (let [resource (db-hooks/use-resource [:query (query-spec config query)])
-        result (:rows resource)
-        query-result (:query-result config)
-        error (:error resource)]
-    (hooks/use-effect! #(when query-result
+  (let [{:keys [status value error]}
+        (db-hooks/use-resource-snapshot [:query (query-spec config query)])
+        result (:rows value)
+        query-error (:error value)
+        query-result (:query-result config)]
+    (hooks/use-effect! #(when (and query-result (= :ready status))
                           (reset! query-result result))
-                       [query-result result])
-    (when error
-      (throw (ex-info (or (:message error) "Query failed")
-                      (or (:data error) {}))))
-    result))
+                       [query-result status result])
+    (when (= :error status)
+      (throw error))
+    (when query-error
+      (throw (ex-info (or (:message query-error) "Query failed")
+                      (or (:data query-error) {}))))
+    {:status status
+     :rows result}))
