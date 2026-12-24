@@ -30,6 +30,8 @@ let opt_change (st : S.t Signal.state) f =
   Runtime.flush ();
   regen st
 
+let clipboard_config _ = []
+
 external clipboard_write : string -> unit Js.Promise.t
   = "navigator.clipboard.writeText"
 

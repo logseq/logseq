@@ -116,21 +116,45 @@ let clipboard_write ~(fmt : S.fmt) (s : string) : unit Js.Promise.t =
   | _ -> Subs_state.promise_of_task (Platform.clipboard_write_text s)
 
 let copied_flash (st : S.t Signal.state) p =
-  (let* _ = p in
-  S.mutate st (fun s -> { s with copied = true });
-  Runtime.flush ();
-  ignore (Host.set_timeout (fun () ->
-      S.mutate st (fun s -> { s with copied = false });
-      Runtime.flush ()) 2000);
-  Js.Promise.resolve ())
-  |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())
+  let current = S.current_request (Runtime.repo ()) in
+  (let* () = p in
+   if current () then (
+     S.mutate st (fun s -> { s with copied = true });
+     Runtime.flush ();
+     ignore (Host.set_timeout (fun () ->
+         if current () then (
+           S.mutate st (fun s -> { s with copied = false });
+           Runtime.flush ())) 2000));
+   Js.Promise.resolve ())
+  |> Js.Promise.catch (function
+       | Ui_task.Cancelled -> Js.Promise.resolve ()
+       | error ->
+           if current () then (
+             Ui_services.log_error ("Page export failed", error);
+             Toast.error (I18n.t1 "ui/error-boundary-error" "page-export:failed"));
+           Js.Promise.resolve ())
   |> ignore
 
-(* cljs :on-click #(copy-to-clipboard content) — e2e reads the textarea *)
+let clipboard_config repo =
+  [Wire.kw "asset-base-url", Wire.String
+     (Platform_native.external_file_url ~windows:Sys.win32 (Asset_store.asset_dir repo))]
+
 let copy (st : S.t Signal.state) =
-  match (S.cur st).content with
-  | Some c -> copied_flash st (clipboard_write ~fmt:(S.cur st).fmt c)
+  let state = S.cur st in
+  match state.content with
   | None -> ()
+  | Some content ->
+      let write = clipboard_write ~fmt:state.fmt in
+      match state.fmt with
+      | (S.Text | S.Html | S.Opml) when Str_util.contains content "../assets/" ->
+          let graph = Runtime.repo () in
+          let current = S.current_request graph in
+          let extra_config = clipboard_config graph in
+          copied_flash st
+            (let* text = S.Request.export_formatted ~extra_config graph state in
+             if current () then write text
+             else Js.Promise.reject Ui_task.Cancelled)
+      | _ -> copied_flash st (write content)
 
 (* same platform binary clipboard path as PDF area copy *)
 let copy_png (st : S.t Signal.state) =

@@ -123,6 +123,35 @@ let () =
 
 
 let () =
+  let escaped = "café 中文 # %20" in
+  List.iter
+    (fun (windows, path, expected) ->
+      let actual = Platform_native.external_file_url ~windows path in
+      check (Printf.sprintf "external clipboard file URL %S" path) (actual = expected))
+    [ true, "\\\\server\\share name\\" ^ escaped ^ "\\assets",
+      "file://server/share%20name/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
+    ; true, {|\\?\UNC\server\share\assets|}, "file://server/share/assets"
+    ; true, {|\\?\C:\Graphs\assets|}, "file:///C:/Graphs/assets"
+    ; true, "C:\\Graphs\\" ^ escaped ^ "\\assets",
+      "file:///C:/Graphs/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
+    ; false, "/tmp/" ^ escaped ^ "/assets",
+      "file:///tmp/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
+    ; false, "//server/share/assets", "file:////server/share/assets" ];
+  let asset_dir = "//server/share (1)/" ^ escaped ^ "/assets" in
+  let file = "10000000-0000-4000-8000-000000000015.png" in
+  let root = Platform_native.external_file_url ~windows:true asset_dir in
+  let resolve url = Host_images.shared_asset_path ~asset_dir (Uri.of_string url) in
+  let markdown = "file://server/share%20%281%29/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets/" in
+  check "Copied share images resolve under the active graph"
+    (resolve (markdown ^ file) = Some (Filename.concat asset_dir file));
+  List.iter (fun url -> check "Only the active graph's own assets resolve" (resolve url = None))
+    [ root ^ "/..%5C" ^ file; root ^ "/%2F" ^ file; root ^ "/other/" ^ file;
+      Uri.to_string (Uri.with_host (Uri.of_string (markdown ^ file)) (Some "other"));
+      root ^ "/unrelated.png" ];
+  print_endline "native external clipboard file URLs: OK"
+
+
+let () =
   let path = Filename.temp_file "native image café 中文 # %20 " ".png" in
   Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
     Out_channel.with_open_bin path (fun output -> output_bytes output (png ()));
