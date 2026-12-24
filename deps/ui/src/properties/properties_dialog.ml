@@ -1314,13 +1314,23 @@ let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
             in
             measure_anchor anchor_id
               ~ok:(fun (rx, ry, rw, rh) ->
-                (* Keyboard-opened pickers belong to the invocation edge,
-                   not to the whole block container. A block taller than the
-                   viewport leaves no collision-free space on either side, so
-                   anchor only its final text line. *)
+                (* Prefer the whole invocation block while either side leaves
+                   usable collision-free space. Only when the block consumes the
+                   viewport does that anchor collapse the picker; then fall back
+                   to its final text line so the picker remains usable. *)
+                let collision_padding = 8. in
+                let collision_free_height =
+                  Float.max (ry -. collision_padding)
+                    (Ui_services.dom_viewport_height () -. (ry +. rh) -. collision_padding)
+                in
                 let edge_height = Float.min rh 24. in
-                let edge_y = ry +. rh -. edge_height in
-                if valid () then open_now (Anchor_rect (rx, edge_y, rw, edge_height)))
+                let rect =
+                  if collision_free_height < 120. && rh > edge_height then
+                    (rx, ry +. rh -. edge_height, rw, edge_height)
+                  else
+                    (rx, ry, rw, rh)
+                in
+                if valid () then open_now (Anchor_rect rect))
               ~fallback:(fun () -> if valid () then open_now Centered)
         | None -> open_now Centered)
     | other -> open_now other
