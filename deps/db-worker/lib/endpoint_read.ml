@@ -595,6 +595,11 @@ let get_page_route_info args =
              (match Ldb.get_page db v with
               | None -> Wire.nil
               | Some page ->
+                  let blank_title =
+                    match Ldb.string_value page "block/title" with
+                    | Some title -> Unicode.trim title = ""
+                    | None -> true
+                  in
                   let base =
                     [ ( Wire.keyword "page-id", Wire.Int page.id )
                     ; ( Wire.keyword "page-uuid",
@@ -609,6 +614,9 @@ let get_page_route_info args =
                               | Some _ as t -> t
                               | None -> Ldb.value page "block/title")
                              ~default:Nil) )
+                    ; ( Wire.keyword "route/eligible-for-recent?",
+                        Wire.Bool
+                          (Ldb.is_page page && not (Ldb.hidden page) && not blank_title) )
                     ; ( Wire.keyword "hidden?", Wire.Bool (Ldb.hidden page) )
                     ; ( Wire.keyword "internal?",
                         Wire.Bool (Ldb.internal_page page) )
