@@ -29,9 +29,10 @@ let line m i =
   let b = m.visible.(i) in
   let marker = if Ids.mem b.id m.folded then "▸ "
     else if has_child m i then "▾ " else "• " in
+  let title = if b.linked then "[linked block]" else b.title in
   let prefix = if i = m.cursor then "> " else "  " in
   Lui_tui.clip ~cols:m.cols
-    (prefix ^ String.make (min (max 0 (m.cols-6)) (2*b.depth)) ' ' ^ marker ^ b.title)
+    (prefix ^ String.make (min (max 0 (m.cols-6)) (2*b.depth)) ' ' ^ marker ^ title)
 
 let window m =
   let n = Array.length m.visible in

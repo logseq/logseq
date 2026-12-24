@@ -80,6 +80,8 @@ let key ?submit ~save ~reload terminal app (key : Lui_tui.key) =
       match key, selected m with
       | Left, Some b -> set (left browse b)
       | Right, Some b -> set (right browse b)
+      | (Enter | Tab), Some { linked = true; _ } ->
+          fail "Linked block. Open the source page to edit"
       | Enter, Some b -> edit (Update b.id) b.title
       | Text "o", Some b -> edit (After b.id) ""
       | Tab, Some b -> edit (Child b.id) ""

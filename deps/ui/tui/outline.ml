@@ -1,6 +1,6 @@
 module Ids = Set.Make (Int)
 
-type block = { id : int; title : string; depth : int }
+type block = { id : int; title : string; depth : int; linked : bool }
 type target = Update of int | Root | After of int | Child of int
 type mode = Browse | Find of string * int | Edit of target * string | Help
 

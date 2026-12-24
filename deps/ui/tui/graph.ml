@@ -41,23 +41,45 @@ let page_root t =
 
 let ( let* ) = Result.bind
 
+(* "show" expands linked blocks and replaces UUIDs with display labels.
+   Editing needs the original block ID and unmodified source instead. *)
+let page_query = {|
+[:find (pull ?b [:db/id :block/title :block/parent :block/order :block/link])
+ :in $ ?page
+ :where [?b :block/page ?page]
+        (not [?b :logseq.property/created-from-property])]
+|}
+
+let outline root data =
+  let rows = member "result" data |> to_list in
+  let children = Hashtbl.create (List.length rows) in
+  List.iter (fun row ->
+    let child = index 0 row in
+    let parent = child |> member "block/parent" |> member "db/id" |> to_int in
+    let order = match member "block/order" child with
+      | `String order -> order
+      | `Int order -> string_of_int order
+      | _ -> "" in
+    Hashtbl.add children parent (order, child)) rows;
+  let blocks = Dynarray.create () in
+  let rec visit depth parent =
+    Hashtbl.find_all children parent
+    |> List.sort (fun (a, _) (b, _) -> String.compare a b)
+    |> List.iter (fun (_, child) ->
+      let id = member "db/id" child |> to_int in
+      let title = member "block/title" child |> to_string_option
+        |> Option.value ~default:"" in
+      let linked = member "block/link" child <> `Null in
+      Dynarray.add_last blocks { id; title; depth; linked };
+      visit (depth+1) id)
+  in
+  visit 0 root;
+  Dynarray.to_array blocks
+
 let load t () =
-  let* _ = page_root t in
-  invoke t ["show"; "--page"; t.page; "--level"; "1000"; "--linked-references"; "false"]
-    (fun data ->
-      let blocks = Dynarray.create () in
-      let rec children depth node =
-        match member "block/children" node with
-        | `Null -> ()
-        | value -> List.iter (fun child ->
-            let id = member "db/id" child |> to_int in
-            let title = member "block/title" child |> to_string_option
-              |> Option.value ~default:"" in
-            Dynarray.add_last blocks { id; title; depth };
-            children (depth+1) child) (to_list value)
-      in
-      children 0 (member "root" data);
-      Dynarray.to_array blocks)
+  let* root = page_root t in
+  invoke t ["query"; "--query"; page_query; "--inputs"; Printf.sprintf "[%d]" root]
+    (outline root)
 
 let save t target text =
   let location = match target with
