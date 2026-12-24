@@ -4942,6 +4942,12 @@ let () =
            keep vertical movement on the native focus machine so closed-menu
            focus acquisition is unchanged. *)
         block_context_menu_key_target () || property_submenu_key_target ()
+      | Input.Arrow_up | Input.Arrow_down
+        when Ui.open_menu ui = 0 && Editor_state.selection_active ()
+             && (Ui.overlay_top ui = 0 || selection_bar_chrome_active ()) ->
+        (* Fold controls are list items. Let the outliner consume the arrow
+           before native list navigation scrolls to an unrelated control. *)
+        true
       | Input.Arrow_up
       | Input.Arrow_down | Input.Home | Input.End | Input.Return
       | Input.Space | Input.Escape ->

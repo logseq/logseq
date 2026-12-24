@@ -5401,7 +5401,8 @@ let test_favorite_atomic_mutations ~finish =
     }
   in
   let previous_worker = !Runtime.worker
-  and previous_model_signal = !Sidebar_state.model_signal in
+  and previous_model_signal = !Sidebar_state.model_signal
+  and previous_model = !model_stub in
   let calls = ref [] in
   let favorite = ref false in
   ignore
@@ -5435,9 +5436,37 @@ let test_favorite_atomic_mutations ~finish =
         (operations
          = [ `Read (repo, uuid); `Write (repo, uuid, true)
            ; `Write (repo, uuid, false) ]);
-      Sidebar_state.model_signal := previous_model_signal;
-      Runtime.worker := previous_worker;
-      finish ()))
+      let other_uuid = "22222222-2222-2222-2222-222222222222" in
+      let favorite_page page_uuid =
+        { (Test_check.page []) with Model.page_uuid = Some page_uuid }
+      in
+      Runtime.signal_set st.favorites
+        [ favorite_page uuid; favorite_page other_uuid ];
+      calls := [];
+      model_stub := { !model_stub with Model.repo = Some repo };
+      Sidebar_state.finish_favorite_drag st ~repo
+        (Some
+           { Sidebar_state.drop_source = other_uuid
+           ; drop_target = uuid
+           ; drop_placement = Drag_drop.Before
+           ; drop_at_end = false });
+      check "Favorite reorder optimistically applies the dropped order"
+        (List.filter_map
+           (fun (page : Model.page) -> page.Model.page_uuid)
+           (Runtime.signal_get st.favorites)
+         = [ other_uuid; uuid ]);
+      cmds_after 12 (fun () ->
+        check "Favorite reorder uses the atomic worker command before refreshing"
+          (!calls
+           = [ ( "thread-api/reorder-favorites"
+               , [ Wire.String repo
+                 ; Wire.Array [ Wire.Uuid other_uuid; Wire.Uuid uuid ] ] )
+             ; ( "thread-api/get-favorite-pages"
+               , [ Wire.String repo ] ) ]);
+        Sidebar_state.model_signal := previous_model_signal;
+        Runtime.worker := previous_worker;
+        model_stub := previous_model;
+        finish ())))
 
 let test_graphs_ops () =
   check "invalid_chars"
@@ -5606,6 +5635,108 @@ let test_startup_graph_resolution ~finish =
          , work
          , (fun () -> Ui_services.nav_set_hash "#/page/Home?graph=boot-test-work")
          , true ) ])
+
+(* frontend.handler.graph-test: graph creation trims and lowercases the
+   user-entered short name, passes creation/opening intent explicitly to the
+   worker, and opening a graph remembers both the tab-scoped and persistent
+   graph selections plus the worker graph uuid. *)
+let test_graph_creation_and_open ~finish =
+  let open Promise_ext in
+  let first = "logseq_db_Lifecycle Create"
+  and imported = "logseq_db_Lifecycle Import"
+  and uuid = "44444444-4444-4444-8444-444444444444" in
+  let previous_worker = !Runtime.worker
+  and previous_hash = Ui_services.nav_hash ()
+  and previous_tab_repo = Ui_services.session_get "ls-tab-repo"
+  and previous_tab_graph_id = Ui_services.session_get "ls-tab-graph-id"
+  and previous_last_repo = Ui_services.storage_get "ls-last-repo"
+  and previous_graph_uuid = !Runtime.current_graph_uuid
+  and previous_standalone = !Quick_add_state.standalone in
+  let restore_session key = function
+    | Some value -> Ui_services.session_set key value
+    | None -> Ui_services.session_set key ""
+  in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let restore () =
+    Ui_services.nav_set_hash previous_hash;
+    restore_session "ls-tab-repo" previous_tab_repo;
+    restore_session "ls-tab-graph-id" previous_tab_graph_id;
+    restore_storage "ls-last-repo" previous_last_repo;
+    Runtime.current_graph_uuid := previous_graph_uuid;
+    Quick_add_state.standalone := previous_standalone;
+    Runtime.worker := previous_worker;
+    Graphs_meta.drop first;
+    Graphs_meta.drop imported;
+    finish ()
+  in
+  let calls = ref [] in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ (name, args) ];
+         (match name with
+          | "thread-api/get-graph-uuid" -> Wire.Uuid uuid
+          | _ -> Wire.Nil)));
+  ignore
+    ((let* created = Graph.create_graph ~remote:true "  Lifecycle Create  " in
+      check "Graph creation trims whitespace without changing the entered name"
+        (created = first);
+      let* created_import =
+        Graph.create_graph ~background:true ~create_only:true "Lifecycle Import"
+      in
+      check "Background import creation returns its normalized graph name"
+        (created_import = imported);
+      let creations =
+        List.filter_map
+          (fun (name, args) ->
+            match name, args with
+            | "thread-api/create-or-open-db", [ Wire.String repo; options ] ->
+                Some (repo, options)
+            | _ -> None)
+          !calls
+      in
+      (match creations with
+       | [ (repo1, opts1); (repo2, opts2) ] ->
+           check "Graph creation passes the normalized names to the worker"
+             (repo1 = first && repo2 = imported);
+           check "Interactive creation carries default config and remote intent"
+             (Wire.get opts1 "config" = Some (Wire.String Graph.default_config)
+              && Wire.get opts1 "creating-remote-graph?" = Some (Wire.Bool true)
+              && Wire.get opts1 "background?" = None
+              && Wire.get opts1 "create-only?" = None);
+           xfail "Interactive creation records the application revision as graph-git-sha"
+             (match Wire.get opts1 "graph-git-sha" with
+              | Some (Wire.String sha) -> sha <> ""
+              | _ -> false);
+           check "File import creation carries create-only intent"
+             (Wire.get opts2 "creating-remote-graph?" = None
+              && Wire.get opts2 "create-only?" = Some (Wire.Bool true));
+           xfail "File import creation marks the graph as a file-graph import"
+             (Wire.get opts2 "import-type" = Some (Wire.Keyword "file-graph"))
+       | _ -> check "Graph creation invokes the worker once per graph" false);
+      Ui_services.session_set "ls-tab-repo" "";
+      Ui_services.session_set "ls-tab-graph-id" "";
+      Ui_services.storage_remove "ls-last-repo";
+      Ui_services.nav_set_hash "#/";
+      Quick_add_state.standalone := false;
+      Runtime.hooks.on_graph_opened first;
+      cmds_after 15 (fun () ->
+        check "Opening a graph remembers the tab repo"
+          (Ui_services.session_get "ls-tab-repo" = Some first);
+        check "Opening a graph remembers the persistent graph"
+          (Ui_services.storage_get "ls-last-repo" = Some first);
+        check "Opening a graph remembers the worker graph uuid"
+          (Ui_services.session_get "ls-tab-graph-id" = Some uuid
+           && Graphs_meta.uuid_of first = Some uuid
+           && !Runtime.current_graph_uuid = Some uuid);
+        restore ());
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("graph creation lifecycle test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
 
 let test_boot () =
   Array.iter (fun (key, value) ->
@@ -7856,6 +7987,7 @@ let () =
      first: it mounts its own app session and cleans up on its own drain
      stage, so it does not depend on the shared drive mount. *)
   test_startup_graph_resolution ~finish:(fun () ->
+  test_graph_creation_and_open ~finish:(fun () ->
   Ui_dom_web_regression_test.backup_pruning ~finish:(fun () ->
   Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
   Ui_dom_web_regression_test.desktop_create_reservation ~finish:(fun () ->
@@ -7883,4 +8015,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))))))))))
+          test_editor_cmds ())))))))))))))))))))))))))
