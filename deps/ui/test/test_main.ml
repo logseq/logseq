@@ -5494,6 +5494,55 @@ let test_remote_graph_account_isolation ~finish =
           restore ();
           Js.Promise.resolve ()))
 
+(* frontend.handler.db-based.sync-test graph transfer mutex tests: a download
+   or upload must reject before touching the worker while another graph
+   transfer is active. *)
+let test_transfer_operation_mutex ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker
+  and previous_transfer = !Graphs_ops.active_transfer in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    Graphs_ops.set_transfer previous_transfer;
+    finish ()
+  in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         Wire.Nil));
+  let rejected promise =
+    (let* () = promise in Js.Promise.resolve false)
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve true)
+  in
+  let remote =
+    { Graphs_ops.name = "Demo"
+    ; uuid = "graph-2"
+    ; e2ee = false
+    ; role = "manager"
+    ; ready = true
+    ; schema_version = None
+    ; created_at = None }
+  in
+  ignore
+    ((Graphs_ops.set_transfer (Some (Graphs_ops.Uploading "logseq_db_Demo"));
+      let* download_rejected = rejected (Graphs_ops.download_remote remote) in
+      xfail "Downloading a graph rejects while an upload is active"
+        (download_rejected && !calls = []);
+      Graphs_ops.set_transfer (Some (Graphs_ops.Downloading "graph-1"));
+      let* upload_rejected =
+        rejected (Graphs_ops.upload ~graph_e2ee:false "logseq_db_Demo")
+      in
+      xfail "Uploading a graph rejects while a download is active"
+        (upload_rejected && !calls = []);
+      Graphs_ops.set_transfer None;
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("transfer mutex test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
 (* frontend.handler.db-based.sync-test/remove-member-request-test,
    leave-graph-uses-current-user-test, and leave-graph-missing-user-test.
    Member management is a plain authenticated REST DELETE; it must not carry
@@ -8218,6 +8267,7 @@ let () =
   test_rtc_start_ordering ~finish:(fun () ->
   test_remote_graph_account_isolation ~finish:(fun () ->
   test_collaborator_member_requests ~finish:(fun () ->
+  test_transfer_operation_mutex ~finish:(fun () ->
   test_favorite_atomic_mutations ~finish:(fun () ->
   test_sdk_search_page_filter ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
@@ -8236,4 +8286,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))))))))))))))
+          test_editor_cmds ())))))))))))))))))))))))))))))
