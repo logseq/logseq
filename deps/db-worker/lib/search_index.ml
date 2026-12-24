@@ -22,7 +22,7 @@ module U16 = struct
   let length = Array.length
   let sub_u (u : t) start len =
     let n = Array.length u in
-    let start = max 0 start in
+    let start = min n (max 0 start) in
     let len = max 0 (min len (n - start)) in
     Array.sub u start len
 
@@ -406,8 +406,70 @@ let find_non_overlap_term_match (text_lc : U16.t) (term : string)
   in
   loop 0
 
+(* Unicode case mappings can change UTF-16 length: for example, U+0130
+   lowercases to "i" plus U+0307. Matching is performed in lowercased
+   coordinates, while snippets and highlights are sliced from the original
+   string. Build monotone boundary maps so a match overlapping part of an
+   expanded scalar covers that scalar in original coordinates. *)
+let lowercase_boundary_maps (text : string) (lower_len : int)
+    : int array * int array =
+  let original = U16.of_string text in
+  let n = Array.length original in
+  let start_map = Array.make (lower_len + 1) 0 in
+  let end_map = Array.make (lower_len + 1) 0 in
+  if n = lower_len then begin
+    for pos = 0 to lower_len do
+      start_map.(pos) <- pos;
+      end_map.(pos) <- pos
+    done
+  end
+  else begin
+    let rec loop original_pos lower_pos =
+      if original_pos < n then begin
+        let scalar_len =
+          if original_pos + 1 < n && original.(original_pos) >= 0xD800
+             && original.(original_pos) <= 0xDBFF
+             && original.(original_pos + 1) >= 0xDC00
+             && original.(original_pos + 1) <= 0xDFFF
+          then 2 else 1
+        in
+        let scalar = U16.sub_string original original_pos scalar_len in
+        let mapped_len =
+          U16.length (U16.of_string (Unicode.lowercase scalar))
+        in
+        for k = 0 to mapped_len do
+          let lp = lower_pos + k in
+          if lp <= lower_len then begin
+            start_map.(lp) <-
+              (if k = mapped_len then original_pos + scalar_len
+               else original_pos);
+            end_map.(lp) <-
+              (if k = 0 then original_pos else original_pos + scalar_len)
+          end
+        done;
+        loop (original_pos + scalar_len) (lower_pos + mapped_len)
+      end
+      else if lower_pos <> lower_len then begin
+        (* Context-sensitive case conversions do not change length in the
+           mappings we support. If a platform mapping ever does, degrade to
+           clamped proportional boundaries rather than invalid indexes. *)
+        for lp = 0 to lower_len do
+          let mapped =
+            if lower_len = 0 then 0
+            else min n (int_of_float (float lp *. float n /. float lower_len))
+          in
+          start_map.(lp) <- mapped;
+          end_map.(lp) <- mapped
+        done
+      end
+    in
+    loop 0 0
+  end;
+  start_map, end_map
+
 let find_matches ?(descending = false) (text : string) (terms : string list) : term_match list =
   let text_lc = U16.of_string (Unicode.lowercase text) in
+  let start_map, end_map = lowercase_boundary_maps text (Array.length text_lc) in
   let with_order = List.mapi (fun i t -> (i, t)) terms in
   let sorted =
     List.stable_sort
@@ -424,6 +486,14 @@ let find_matches ?(descending = false) (text : string) (terms : string list) : t
          | Some m -> m :: sel
          | None -> sel)
       [] sorted
+  in
+  let selected =
+    List.map
+      (fun m ->
+         let idx = start_map.(m.idx) in
+         let mend = end_map.(m.mend) in
+         { m with idx; len = max 0 (mend - idx); mend })
+      selected
   in
   List.stable_sort
     (fun a b -> if descending then compare b.idx a.idx else compare a.idx b.idx)
