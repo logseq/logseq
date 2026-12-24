@@ -239,8 +239,9 @@ let connect ~url ~on_event =
                          ~on_read:(fun _ ~off:_ ~len:_ -> ()))
             ; eof =
                 (fun ?error:_ () ->
+                   let locally_closing = ws.state >= 2 in
                    finish ws;
-                   emit_close (if ws.state >= 2 then 1000 else 1006))
+                   emit_close (if locally_closing then 1000 else 1006))
             }
           in
           let conn =
