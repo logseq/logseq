@@ -5351,6 +5351,76 @@ let test_sdk_search_page_filter ~finish =
      finish ();
      Js.Promise.resolve ())
 
+(* frontend.handler.export-test/export-sqlite-db-on-web-uses-file-system-writable:
+   when the browser exposes showSaveFilePicker, SQLite export should stream
+   the worker snapshot through the picker instead of falling back to a silent
+   blob download. *)
+let test_web_sqlite_export_save_picker ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker
+  and previous_model = !model_stub in
+  let repo = "logseq_db_team/fieldlogseq_db_notes\\archive" in
+  let picked = ref [] in
+  let writes = ref [] in
+  let capture_save_file_picker : (string -> unit) -> (string -> unit) -> unit -> unit =
+    [%mel.raw {|function(pick, write) {
+      const previous = window.showSaveFilePicker;
+      window.showSaveFilePicker = (opts) => {
+        pick((opts && opts.suggestedName) || "");
+        return Promise.resolve({createWritable() {
+          return Promise.resolve({
+            write() { write("write"); return Promise.resolve(); },
+            close() { write("close"); return Promise.resolve(); }
+          });
+        }});
+      };
+      return () => { window.showSaveFilePicker = previous; };
+    }|}]
+  in
+  let restore_picker = capture_save_file_picker
+      (fun name -> picked := !picked @ [ name ])
+      (fun event -> writes := !writes @ [ event ]) in
+  let restore () =
+    restore_picker ();
+    Runtime.worker := previous_worker;
+    model_stub := previous_model;
+    finish ()
+  in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name _args ->
+            Js.Promise.resolve
+              (if name = "thread-api/export-db-binary"
+               then Wire.Binary ""
+               else Wire.Nil))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  model_stub := { Model.initial with Model.repo = Some repo };
+  let valid_suggested_name name =
+    let prefix = "logseq_db_team_fieldlogseq_db_notes_archive_" in
+    Str_util.starts_with_ci name prefix
+    && Str_util.ends_with name ".sqlite"
+    && String.length name > String.length prefix + 7 + 1
+  in
+  ignore
+    ((let* () = Exporter.export_binary () in
+      let* () =
+        Js.Promise.make (fun ~resolve ~reject:_ ->
+            ignore
+              (Js.Global.setTimeout ~f:(fun () ->
+                   let value = () in
+                   resolve value [@u])
+                10))
+      in
+      check "Web SQLite export uses the File System Access save picker"
+        (List.exists valid_suggested_name !picked && !writes = [ "write"; "close" ]);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("web sqlite export test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
 (* frontend.handler.user-test: refreshed tokens keep the existing refresh token,
    and logout asks the worker to discard the persisted E2EE password before
    clearing the auth session. *)
@@ -8619,6 +8689,7 @@ let () =
   test_embedded_undo ~finish:(fun () ->
   test_embedded_enter ~finish:(fun () ->
   test_annotation_writes ~finish:(fun () ->
+  test_web_sqlite_export_save_picker ~finish:(fun () ->
   test_user_token_lifecycle ~finish:(fun () ->
   test_page_home_config_updates ~finish:(fun () ->
   test_rtc_start_ordering ~finish:(fun () ->
