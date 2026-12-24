@@ -1604,6 +1604,8 @@ let () =
     Native_embed.initialize ?prefers_dark ~window Host_platform.platform_code 0
       {|{"paintsCaret":true}|}
   in
+  (* Load shared preferences before the initialization domain reads them. *)
+  let content_zoom = ref (Platform_native.content_zoom ()) in
   let initial_patches =
     if accessory then Host_requests.start_accessory initialize
     else
@@ -1796,7 +1798,6 @@ let () =
   let backing, scale = window_scales () in
   if scale <= 0. then failwith ("Initial window display scale: " ^ Sdl.get_error ());
   let display_scale_cell = ref scale in
-  let content_zoom = ref (Platform_native.content_zoom ()) in
   let scale = !display_scale_cell *. !content_zoom in
   let initial_layout_width, initial_layout_height =
     layout_size ~backing ~scale !window_size in
@@ -3206,10 +3207,10 @@ let () =
   in
   let set_content_zoom zoom =
     let zoom = Float.max 0.5 (Float.min 3. zoom) in
+    (try Platform_native.save_content_zoom zoom with
+     | (Sys_error _ | Unix.Unix_error _) as exn ->
+         warn "Cannot save desktop zoom: %s" (Printexc.to_string exn));
     if zoom <> !content_zoom then begin
-      (try Platform_native.save_content_zoom zoom with
-       | (Sys_error _ | Unix.Unix_error _) as exn ->
-           warn "Cannot save desktop zoom: %s" (Printexc.to_string exn));
       content_zoom := zoom;
       sync_display_scale ~preserve_scroll:true ();
       resize_metrics_split ();
