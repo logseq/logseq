@@ -19,6 +19,7 @@ module Lui_shell = Host_platform.Shell
 (* ocaml_host_stubs.c: NSApplication activation for a bare-binary
    launch — see its comment. *)
 external native_activate : unit -> unit = "logseq_native_activate"
+external native_malloc_trim : unit -> bool = "logseq_native_malloc_trim"
 
 (* ocaml_host_stubs.c: fullSizeContentView + transparent titlebar so
    cp__header renders where the title bar sits. *)
@@ -8746,9 +8747,11 @@ let () =
                 Lui_host.invalidate_paint host;
                 idle_paint_trimmed := true
               end;
-              (* Reclaim major heap capacity after staging or sustained activity. *)
+              (* Reclaim OCaml heap and native allocator capacity after staging or
+                 sustained activity. *)
               Daemon_client.boot_mark "compact idle heap";
               Gc.compact ();
+              ignore (native_malloc_trim ());
               last_compacted_heap_words := (Gc.quick_stat ()).heap_words;
               Daemon_client.boot_mark "idle heap compacted"
             end
