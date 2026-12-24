@@ -3267,7 +3267,7 @@ let test_existing_inline_class_uses_its_canonical_uuid () =
   check "tag uuid is the canonical class uuid"
     (first_ref_uuid block "block/tags" = Some class_uuid)
 
-let test_save_block_collapses_stale_cached_ref_maps () =
+let save_block_with_stale_cached_ref ~reuse_id =
   let conn =
     Db_test_util.create_conn_with_blocks
       ~pages_and_blocks:
@@ -3286,10 +3286,14 @@ let test_save_block_collapses_stale_cached_ref_maps () =
   let new_target = entity_by_uuid_exn conn target_uuid in
   check "fixture rebinds the same uuid to a new entity id"
     (new_target.id <> old_target.id);
+  if reuse_id then
+    ignore
+      (Datascript.transact_conn conn
+         [ Add (Entity_id old_target.id, "block/uuid", Uuid (gen_uuid ())) ]);
   let cached_ref =
     Datascript.Map
       [ Datascript.String "db/id", Int64 (Int64.of_int old_target.id)
-      ; Datascript.String "block/uuid", Uuid target_uuid
+      ; Datascript.String "block/uuid", (if reuse_id then String target_uuid else Uuid target_uuid)
       ; Datascript.String "block/title", String "Cached Ref"
       ; Datascript.String "block/name", String "cached ref" ]
   in
@@ -3298,33 +3302,49 @@ let test_save_block_collapses_stale_cached_ref_maps () =
     ; "block/title", String ("[[" ^ target_uuid ^ "]]")
     ; "block/refs", Datascript.List [ cached_ref ] ]
   in
-  let planned = Option.get (Outliner_core.save_block (db_of conn) input Outliner_core.default_save_opts) in
-  let ref_entities =
-    List.concat_map
-      (function
-        | Entity tx_entity ->
-            List.concat_map
-              (fun (a, v) ->
-                 match a, v with
-                 | "block/refs", Many_entities refs -> refs
-                 | "block/refs", One_entity ref_ -> [ ref_ ]
-                 | _ -> [])
-              tx_entity.attrs
-        | _ -> [])
-      planned.tx_data
-  in
-  check "save-block re-resolves a rebound cached reference by uuid"
-    (List.exists
-       (fun r -> r.db_id = Some (Lookup_ref ("block/uuid", Uuid target_uuid)))
-       ref_entities
-     && not
-          (List.exists
-             (fun r -> r.db_id = Some (Entity_id old_target.id))
-             ref_entities));
   save_block_bang conn input ();
   let saved = entity_by_uuid_exn conn (uuid_of anchor) in
-  check "save-block keeps the rebound reference without an upsert conflict"
-    (List.map uuid_of (Ldb.ref_ents saved "block/refs") = [ target_uuid ])
+  check "only the rebound entity id is stored"
+    (Ldb.ref_ids saved "block/refs" = [ new_target.id ]);
+  let upload =
+    Outliner_op_construct.sanitize_block_payload (db_of conn)
+      (Ds_wire.transit_of_value (bm_as_value input))
+  in
+  check "the upload records the stable UUID instead of the cached id"
+    (Wire.get "block/refs" upload
+     = Some (Wire.Set [ Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid target_uuid ] ]));
+  ignore (Datascript.transact_conn conn [ RetractEntity (Entity_id new_target.id) ]);
+  let title = "edited [[" ^ target_uuid ^ "]]" in
+  save_block_bang conn (Block_map.put input "block/title" (String title)) ();
+  let edited = entity_by_uuid_exn conn (uuid_of anchor) in
+  check "deleting the target preserves the edit without a dangling reference"
+    (Ldb.string_value edited "block/title" = Some title
+     && Ldb.ref_ids edited "block/refs" = []);
+  let pending_uuid = gen_uuid () in
+  let pending =
+    Datascript.Map
+      [ Datascript.Keyword "db/id", Int64 (-1L)
+      ; Datascript.Keyword "block/uuid", Uuid pending_uuid
+      ; Datascript.Keyword "block/title", String "Pending target"
+      ; Datascript.Keyword "block/page", Ref (Option.get (Ldb.ref_ent anchor "block/page")).id
+      ; Datascript.Keyword "block/parent", Ref anchor.id
+      ; Datascript.Keyword "block/order", String "a0"
+      ; Datascript.Keyword "block/created-at", Int64 1700000000000L
+      ; Datascript.Keyword "block/updated-at", Int64 1700000000000L ]
+  in
+  save_block_bang conn
+    [ "block/uuid", Uuid (uuid_of anchor)
+    ; "block/title", String ("[[" ^ pending_uuid ^ "]]")
+    ; "block/refs", Datascript.List [ pending ] ]
+    ();
+  let created = entity_by_uuid_exn conn pending_uuid in
+  check "temporary reference maps still create their target"
+    (Ldb.string_value created "block/title" = Some "Pending target"
+     && Ldb.ref_ids (entity_by_uuid_exn conn (uuid_of anchor)) "block/refs" = [ created.id ])
+
+let test_save_block_collapses_stale_cached_ref_maps () =
+  save_block_with_stale_cached_ref ~reuse_id:false;
+  save_block_with_stale_cached_ref ~reuse_id:true
 
 (* (deftest insert-blocks-reuses-page-created-after-reference-parsing ...)
    cljs gp-block/page-name->map -> Outliner_page.page_name_to_map. *)

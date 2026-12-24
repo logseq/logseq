@@ -709,11 +709,17 @@ let resolve_page_ref (db : db) ~creation_db ?(base_db : db option) (v : value)
       | Set vs -> Set (List.map tag_identity vs)
       | tag -> tag_identity tag
     in
-    let v = match v with
-      | Map kvs -> Map (List.map (fun (k, value) ->
-          if k = Keyword "block/tags" || k = String "block/tags"
-          then k, tags value else k, value) kvs)
-      | _ -> v
+    (* Resolve cached references before dangling_ref filters deleted targets.
+       A rebase can assign the cached id to another entity. *)
+    let v = match id_of_value v, map_key_of v "block/uuid" with
+      | Some id, Some (Uuid uuid | String uuid) when id > 0 ->
+          Vector [ Keyword "block/uuid"; Uuid uuid ]
+      | _ ->
+          (match v with
+           | Map kvs -> Map (List.map (fun (k, value) ->
+               if k = Keyword "block/tags" || k = String "block/tags"
+               then k, tags value else k, value) kvs)
+           | _ -> v)
     in
     (v, [])
   else
@@ -1230,23 +1236,15 @@ let remove_disallowed_inline_classes (db : db) (block : Block_map.t) : Block_map
 
 (* DataScript transacts nested maps. A resolved ref can carry a display
    title or stale attributes that must never be written back to its
-   target. Cached positive ids are enough for entities without a uuid;
-   when a cached map carries both, the stable uuid wins because sync can
-   rebind that uuid to a new entity id. Lookup refs and not-yet-allocated
-   refs stay unchanged. *)
+   target. Positive ids are enough to reference those entities; lookup
+   refs and not-yet-allocated refs stay unchanged. *)
 let block_with_ref_ids (block : Block_map.t) : Block_map.t =
   let collapse_ref (v : value) : value =
     match v with
     | Map _ -> (
-        match map_key_of v "db/id" with
-        | Some _ -> (
-            match uuid_of_value v with
-            | Some u -> Ref_to (Lookup_ref ("block/uuid", Uuid u))
-            | None -> (
-                match Block_map.entity_ref_of_value v with
-                | Some (Entity_id id) when id > 0 -> Ref id
-                | _ -> v))
-        | None -> v)
+        match Block_map.entity_ref_of_value v with
+        | Some (Entity_id id) when id > 0 -> Ref id
+        | _ -> v)
     | Ref_to (Entity_id id) when id > 0 -> Ref id
     | Int64 id -> (
         match Datascript.Util.int64_to_int id with
