@@ -112,7 +112,7 @@ let markdown_archive_filename_tests () =
   in
   let digest_suffix path =
     let len = String.length path in
-    if len >= 20 && path.[len - 20] = '-' then String.sub path (len - 19) 16
+    if len >= 22 && String.sub path (len - 22) 3 = "%2D" then String.sub path (len - 19) 16
     else ""
   in
   List.iter

@@ -137,8 +137,10 @@ Ordinary-page filenames are bounded in UTF-8 bytes so extraction never
 exceeds the 255-byte filesystem component limit: if the complete encoded
 filename including `.md` would be longer than 255 bytes, the stem instead
 becomes the longest raw-title prefix (truncated at a UTF-8 character
-boundary) whose escaped form fits the budget, followed by `-` and a 16
-hex-digit FNV+DJB digest of the full original title. Distinct titles share a
+boundary) whose escaped form fits the budget, followed by `%2D` and a
+16-digit hexadecimal FNV+DJB digest of the full original title. Ordinary
+stems leave hyphens intact and escape literal percent signs, so they cannot
+produce the reserved `%2D` separator. Distinct titles share a
 truncated stem only through this digest, so two long titles with the same
 visible prefix still export as distinct files. Such files carry the full
 original title in a file-head `title::` Markdown property, which the

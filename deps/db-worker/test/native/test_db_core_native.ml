@@ -2664,22 +2664,32 @@ let test_markdown_export_import_long_title_byte_budget () =
   check "long-title roundtrip creates only the original content block"
     (List.length blocks_in_page = 1)
 
-(* Two long titles that share their whole visible truncated prefix must
-   still produce distinct archive filenames: the deterministic digest of
-   the full title disambiguates stems that truncation alone cannot. *)
-let test_markdown_export_import_long_title_prefix_collision () =
+let test_markdown_import_reuses_live_page () =
+  let conn = create_pipeline_conn () in
+  let page uuid =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str "Foo"
+    ; "block/name", Str "foo"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1
+    ; "block/tags", Set_ [ Kw "logseq.class/Page" ] ]
+  in
+  let live = "eeeeeeee-0000-4000-8000-000000000421" in
+  transact_maps conn
+    [ ("logseq.property/deleted-at", Int64 1)
+      :: page "eeeeeeee-0000-4000-8000-000000000420"
+    ; page live ];
+  ignore (import_markdown_archive (fresh_repo ()) conn
+            [ "pages/Foo.md", "- live page content" ]);
+  let db = db_of conn in
+  let expected = Datascript.entity db (Lookup_ref ("block/uuid", Uuid live)) in
+  check "an expired page cannot claim a replacement page's imported blocks"
+    (page_id_of_block_content db "live page content" = Some (Option.get expected).id)
+
+let check_markdown_title_pair title_a title_b =
   let source_repo = fresh_repo () in
   let source_conn = create_pipeline_conn () in
   Worker_state.set_datascript_conn source_repo source_conn;
-  let shared =
-    let buf = Buffer.create 256 in
-    for _ = 1 to 80 do
-      Buffer.add_string buf "日"
-    done;
-    Buffer.contents buf
-  in
-  let title_a = shared ^ "aaaaaa" ^ String.make 2 '%' in
-  let title_b = shared ^ "bbbbbb" ^ String.make 2 '%' in
   let page uuid title =
     [ "block/uuid", Uuid uuid
     ; "block/title", Str title
@@ -2752,6 +2762,16 @@ let test_markdown_export_import_long_title_prefix_collision () =
      with
      | Some page, Some page_id -> page.id = page_id
      | _ -> false)
+
+let test_markdown_export_import_long_title_prefix_collision () =
+  let shared = String.concat "" (List.init 80 (fun _ -> "日")) in
+  let title suffix = shared ^ suffix ^ String.make 3 '%' in
+  check_markdown_title_pair (title "aaaaaa") (title "bbbbbb")
+
+let test_markdown_export_import_digest_stem_collision () =
+  let long_title = String.make 253 'a' in
+  let literal_stem = String.make 235 'a' ^ "-df1f7590b4eadbc2" in
+  check_markdown_title_pair long_title literal_stem
 
 (* An ordinary page may intentionally have the same visible title as a
    journal in a DB graph. The Markdown archive keeps those two files in
@@ -6040,6 +6060,10 @@ let cases =
       test_markdown_export_import_encoded_page_filenames
   ; Alcotest.test_case "markdown-export-import-long-title-byte-budget" `Quick
       test_markdown_export_import_long_title_byte_budget
+  ; Alcotest.test_case "markdown-import-reuses-live-page" `Quick
+      test_markdown_import_reuses_live_page
+  ; Alcotest.test_case "markdown-export-import-digest-stem-collision" `Quick
+      test_markdown_export_import_digest_stem_collision
   ; Alcotest.test_case "markdown-export-import-long-title-prefix-collision" `Quick
       test_markdown_export_import_long_title_prefix_collision
   ; Alcotest.test_case "markdown-export-import-journal-page-collision" `Quick

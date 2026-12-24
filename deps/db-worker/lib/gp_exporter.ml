@@ -4792,7 +4792,8 @@ let lookup_existing_ordinary_page_uuid (db : db) (page_name : string) :
   |> List.find_map (fun (d : datom) ->
       match Ldb.ent_of_id db d.e with
       | Some e
-        when not (Ldb.is_journal e) && not (Ldb.built_in e)
+        when not (Ldb.expired_recycled_page e)
+             && not (Ldb.is_journal e) && not (Ldb.built_in e)
              && not (Ldb.is_property e) ->
         (match Ldb.value e "block/uuid" with
          | Some (Uuid u) -> Some u
