@@ -8091,7 +8091,7 @@ let run_views ~registry ~profile ~finish =
   let highlight_toggles = ref 0 in
   let routed_commands = ref [] and legacy_selection = ref 0 in
   let restored_edits = ref [] in
-  let restored_selections = ref [] in
+  let restored_selections = ref 0 in
   let services =
     { (Cmdk_host.services ()) with
       repo = (fun () -> None)
@@ -8109,8 +8109,6 @@ let run_views ~registry ~profile ~finish =
     ; toggle_collapse = (fun _ -> incr legacy_selection)
     ; set_collapsed = (fun _ _ -> incr legacy_selection)
     ; restore_editing = (fun target -> restored_edits := target :: !restored_edits)
-    ; restore_selection =
-        (fun target -> restored_selections := target :: !restored_selections)
     }
   in
   let search = mount (fun ms -> Cmdk_view.render ~services ms) in
@@ -8370,26 +8368,17 @@ let run_views ~registry ~profile ~finish =
     check "Palette Escape restores the edit session captured when it opened"
       (!restored_edits = [target]
        && not (Cmdk_state.get search_st).open_);
-    let selection =
-      { Cmdk_services.selection_uuids = ["selected-block"]
-      ; selection_scope = "main"
-      ; selection_footer = None
-      ; selection_anchor = Some "selected-block"
-      ; selection_action_bar = true
-      ; selection_repo = "fixture-repo"
-      ; selection_route = "page:\"fixture-page\""
-      }
-    in
-    restored_selections := [];
+    let selection () = incr restored_selections in
+    restored_selections := 0;
     open_search pages;
     Cmdk_state.set search_st {(Cmdk_state.get search_st) with
       restore_selection_at_open = Some selection};
     escape (); drain ();
     check "Palette Escape restores the logical selection captured when it opened"
-      (!restored_selections = [selection]
+      (!restored_selections = 1
        && not (Cmdk_state.get search_st).open_
        && Stub_dom.get_field document "activeElement" == body);
-    restored_selections := [];
+    restored_selections := 0;
     open_search pages;
     Cmdk_state.set search_st {(Cmdk_state.get search_st) with
       restore_selection_at_open = Some selection};
@@ -8399,7 +8388,7 @@ let run_views ~registry ~profile ~finish =
     outside_click ();
     drain ();
     check "Palette outside dismissal restores its captured selection once"
-      (!restored_selections = [selection]
+      (!restored_selections = 1
        && not (Cmdk_state.get search_st).open_
        && Stub_dom.get_field document "activeElement" == body);
     Cmdk_state.set search_st Cmdk_state.initial_view;

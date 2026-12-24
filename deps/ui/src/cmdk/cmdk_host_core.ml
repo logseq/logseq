@@ -51,57 +51,14 @@ let editing_target_of (e : Editor_state.editing) : Svs.editor_target =
   ; target_reopen = e.Editor_state.reopen
   }
 
-let quoted value = Printf.sprintf "%S" value
-
-let route_key (route : Model.route) =
-  match route with
-  | Model.Home -> "home"
-  | Model.Page uuid -> "page:" ^ quoted uuid
-  | Model.Block_zoom uuid -> "block-zoom:" ^ quoted uuid
-  | Model.Journals -> "journals"
-  | Model.Library -> "library"
-  | Model.All_pages -> "all-pages"
-  | Model.All_graphs -> "all-graphs"
-  | Model.Import -> "import"
-  | Model.Bug_report -> "bug-report"
-  | Model.Bug_report_clipboard -> "bug-report-clipboard"
-  | Model.Settings -> "settings"
-  | Model.Plugins -> "plugins"
-  | Model.Login -> "login"
-  | Model.File path -> "file:" ^ quoted path
-  | Model.Plugin_page id -> "plugin-page:" ^ quoted id
-  | Model.Not_found hash -> "not-found:" ^ quoted hash
-
-let selection_target_of
-    (snapshot : Editor_state.selection_snapshot) : Svs.selection_target =
-  { Svs.selection_uuids =
-      Editor_state.String_set.elements snapshot.Editor_state.snapshot_selected
-  ; selection_scope = snapshot.Editor_state.snapshot_scope
-  ; selection_footer = snapshot.Editor_state.snapshot_footer
-  ; selection_anchor = snapshot.Editor_state.snapshot_anchor
-  ; selection_action_bar = snapshot.Editor_state.snapshot_action_bar
-  ; selection_repo = Runtime.repo ()
-  ; selection_route = route_key (Runtime.route ())
-  }
-
-let restore_selection_target (target : Svs.selection_target) =
-  let context_current =
-    Runtime.repo () = target.Svs.selection_repo
-    && route_key (Runtime.route ()) = target.Svs.selection_route
-  in
-  let superseded =
-    Editor_state.selection_active ()
-    && Editor_state.selection_scope () = target.Svs.selection_scope
-  in
-  if context_current && not superseded then
-    Editor_actions.restore_selection_snapshot
-      { Editor_state.snapshot_selected =
-          Editor_state.String_set.of_list target.Svs.selection_uuids
-      ; snapshot_scope = target.Svs.selection_scope
-      ; snapshot_footer = target.Svs.selection_footer
-      ; snapshot_anchor = target.Svs.selection_anchor
-      ; snapshot_action_bar = target.Svs.selection_action_bar
-      }
+let selection_target_of (snapshot : Editor_state.selection_snapshot) =
+  let repo = Runtime.repo () and route = Runtime.route () in
+  fun () ->
+    let superseded =
+      Editor_state.selection_active ()
+      && Editor_state.selection_scope () = snapshot.snapshot_scope in
+    if Runtime.repo () = repo && Runtime.route () = route && not superseded then
+      Editor_actions.restore_selection_snapshot snapshot
 
 let icon_choice = function
   | Icon_picker.Remove -> Svs.Icon_remove
@@ -298,7 +255,6 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; editing = (fun () -> Editor_state.editing () <> None)
   ; selection_target =
       (fun () -> Option.map selection_target_of (Editor_state.selection_snapshot ()))
-  ; restore_selection = restore_selection_target
   ; selected_uuids = Editor_actions.selected_uuids
   ; selected_set =
       (fun () -> Editor_state.String_set.elements (Editor_state.selected ()))

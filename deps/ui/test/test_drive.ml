@@ -483,14 +483,14 @@ let test_cmdk () =
   Editor_actions.select_single_in ~scope:"main" "cmdk-edit-block";
   Cmdk_state.open_palette search;
   flush ();
-  check "Opening search captures logical selection for cancel restoration"
-    (match (Cmdk_state.get search).Cmdk_state.restore_selection_at_open with
-     | Some target ->
-         target.Cmdk_services.selection_uuids = ["cmdk-edit-block"]
-         && target.Cmdk_services.selection_scope = "main"
-         && target.Cmdk_services.selection_anchor = Some "cmdk-edit-block"
-     | None -> false);
+  let restore = Option.get (Cmdk_state.get search).Cmdk_state.restore_selection_at_open in
   Cmdk_state.close search;
+  Editor_actions.clear_selection ();
+  restore ();
+  check "Cancelling search restores the selection and its anchor"
+    (Editor_actions.selected_uuids () = ["cmdk-edit-block"]
+     && Editor_state.selection_scope () = "main"
+     && Editor_state.anchor () = Some "cmdk-edit-block");
   Editor_actions.clear_selection ();
   flush ();
   let title = Editor_actions.model_title "cmdk-edit-block" in

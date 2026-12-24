@@ -798,12 +798,9 @@ let restore_focus_after_close st target selection =
       if not (S.get st).S.open_ then
         match target with
         | Some target -> st.S.svs.Svs.restore_editing target
-        | None -> (
-            match selection with
-            | Some selection ->
-                st.S.svs.Svs.restore_selection selection;
-                Ui_services.dom_focus_body ()
-            | None -> Ui_services.dom_focus_body ())) 0)) 0)
+        | None ->
+            Option.iter (fun restore -> restore ()) selection;
+            Ui_services.dom_focus_body ()) 0)) 0)
 
 let close_as_cancel st =
   if (S.get st).S.open_ then begin
