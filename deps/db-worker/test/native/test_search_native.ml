@@ -721,9 +721,10 @@ let test_search_blocks_dangling_boolean () =
 let test_search_blocks_malformed_fts_falls_back_to_literal () =
   let sdb = open_search_db () in
   let page = test_uuid_string 99 and id = test_uuid_string 42 in
-  let q = "$$ broken math \\frac{1$$ and $inline$" in
+  let q = "café and $Δ$" in
   Search_index.upsert_blocks sdb
-    [ Search_index.mk_index_item ~id ~page ~title:("alpha " ^ q ^ " omega") () ];
+    [ Search_index.mk_index_item ~id ~page
+        ~title:("alpha " ^ Search_index.sanitize q ^ " omega") () ];
   let ids =
     List.sort_uniq String.compare
       (List.map

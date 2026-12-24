@@ -640,6 +640,12 @@ let fts_literal (match_input : string) : string =
 
 let fts_phrase_input match_input = fts_literal match_input ^ "*"
 
+let search_index_normalize content =
+  Fz.search_normalize ~lower_case:false true content
+
+let fts_literal_search_input q =
+  fts_phrase_input (search_index_normalize q)
+
 let dangling_bool_re = Regexp.compile "(^|\\s)(AND|OR|NOT)\\s*$"
 let whitespace_re = Regexp.compile "\\s"
 let dangling_boolean_operator (s : string) = Regexp.test dangling_bool_re s
@@ -788,7 +794,10 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
     (* Boolean operator rewriting can turn arbitrary pasted text into invalid
        FTS syntax. Treat that text as a literal phrase instead of making the
        search backend error and return no rows. *)
-    try results_of (rows_of ~match_input:fts_phrase_input (fts_phrase_input q))
+    try
+      results_of
+        (rows_of ~match_input:fts_literal_search_input
+           (fts_literal_search_input q))
     with exn ->
       Worker_log.error "Search blocks failed"
         [ "error", Printexc.to_string exn
@@ -965,8 +974,7 @@ let hidden_entity (n : Ev.node) : bool =
 let page_or_object (n : Ev.node) : bool =
   (Ev.is_page n || Ev.object_ n) && not (hidden_entity n)
 
-let sanitize (content : string) : string =
-  Fz.search_normalize ~lower_case:false true content
+let sanitize (content : string) : string = search_index_normalize content
 
 (* ---- recur-replace-uuid-in-block-title on nodes ----
    Same as Db_content but operates on Entity_view nodes and accepts the
