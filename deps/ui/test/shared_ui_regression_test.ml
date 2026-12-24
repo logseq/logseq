@@ -5711,7 +5711,7 @@ let run_views ~registry ~profile ~finish =
       let session = mount (fun _ -> Properties_value.view ~hover:None ctx (row title)) in
       check ("URL property warning for " ^ title) ((warning_icons session <> []) = warn);
       ignore (Lui_app.dispose session.S.app))
-      ["not a url", true; "https://example.org:abc", true; "https://example.org:123abc", true;
+      ["not a url", true; "file://server:443/path", true; "file:///tmp/a.pdf", false; "https://example.org:abc", true; "https://example.org:123abc", true;
        "https://example.org:999999999999999999999999", true; "https://example.org:443/path", false; "{{youtube example}}", false]
   in
   let property_text_many_check done_ =

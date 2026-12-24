@@ -860,6 +860,12 @@ let url_warning title =
   else [icon ~name:(`app "alert-triangle") ~point_size:15 ~foreground:"hsl(var(--destructive))"
           ~tooltip:(I18n.t "block/invalid-url") []]
 
+let multi_url_warning row =
+  if D.row_type row <> "url" then [] else
+    D.text_value_blocks (D.row_value row)
+    |> List.find_map (fun (_, value) -> List.nth_opt (url_warning (D.ref_title value)) 0)
+    |> Option.to_list
+
 let contains_substring s pat =
   let n = String.length s and m = String.length pat in
   let rec matches i j =
@@ -2753,7 +2759,7 @@ and many_text_values_view ~register_control ~panel_indent ctx row : t =
         (column ~style_class:"property-block-container content" ~grow:1. ~min_width:0
            ~margin_left:(if panel_indent then -panel_column_gap else 0)
            ~data_attrs:["data-cid", scope]
-           [!Render_state.property_blocks ~scope (Signal.value blocks)]))
+           (multi_url_warning row @ [!Render_state.property_blocks ~scope (Signal.value blocks)])))
 
 (* Master renders many-valued text properties as one inline, comma-separated
    table cell. The full vertical block editors live in the cell editor popup;
@@ -2834,7 +2840,7 @@ and table_many_text_values_view ~compact ctx row : t =
     (Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
        (Lui_elements.row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
           ~flex_wrap:`nowrap ~accessibility_identifier:anchor_id
-          ~data_attrs:["data-table-edit", "true"] value_parts)))
+          ~data_attrs:["data-table-edit", "true"] (multi_url_warning row @ value_parts))))
 
 (* :logseq.property/icon's editing cell is the icon picker, not a
    text/closed-value editor — the {:type :id} map value can't be

@@ -24,6 +24,9 @@ let parses_url value =
           | port -> Option.exists (fun n -> n <= 65535) (int_of_string_opt port))
       && Option.exists (fun host -> host <> "" && not (String.exists (fun c -> c <= ' ') host))
         (Uri.host url)
+  | Some "file" ->
+      not (String.starts_with ~prefix:"file://" (String.lowercase_ascii value))
+      || Str.string_match (Str.regexp {|^[^:]+://\(\[[^]]+\]\|[^][:/?#@ ]*\)\([/?#]\|$\)|}) value 0
   | Some _ -> true
 
 let is_file_url s =
