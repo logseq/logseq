@@ -469,6 +469,7 @@
 
  :context-menu/developer-tools "Developer tools"
  :context-menu/make-a-flashcard "Make a Flashcard"
+ :context-menu/open-link-in-new-window "Open link in new window"
  :context-menu/set-icon "Set icon"
  :context-menu/toggle-number-list "Toggle number list"
 

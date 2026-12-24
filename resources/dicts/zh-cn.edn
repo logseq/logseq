@@ -466,6 +466,7 @@
 
  :context-menu/developer-tools "开发者工具"
  :context-menu/make-a-flashcard "制作闪卡"
+ :context-menu/open-link-in-new-window "在新窗口中打开链接"
  :context-menu/set-icon "设置图标"
  :context-menu/toggle-number-list "切换编号列表"
 

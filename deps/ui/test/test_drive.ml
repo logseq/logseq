@@ -399,6 +399,117 @@ let test_block_edit () =
          (subtree_contains b1 (fun n -> has_tok n "block-content-wrapper"))
    | None -> check "row b1" false)
 
+let pointer_event ?(ctrl = false) ?(shift = false) ?(meta = false)
+    ?(alt = false) ~target ~x ~y () : Ui_services.ev =
+  { Ui_services.x; y; shift; meta; ctrl; alt; composing = false
+  ; key = None; key_char = None; buttons = 0; button = 0; repeat = false
+  ; movement_x = 0.; movement_y = 0.; default_prevented = false
+  ; target = Some target; touches = []
+  ; detail = (fun _ -> None); detail_json = (fun _ -> None)
+  ; clipboard_get = (fun _ -> "")
+  ; clipboard_snapshot = (fun () -> Ui_services.empty_clipboard_snapshot)
+  ; clipboard_set = (fun _ _ -> ())
+  ; data_transfer_get = (fun _ -> "")
+  ; files = []; has_files = false
+  ; prevent_default = (fun () -> ())
+  ; stop_propagation = (fun () -> ())
+  ; stop_immediate = (fun () -> ()) }
+
+let capture_window_open : (string -> unit) -> (unit -> unit) =
+  [%mel.raw {|function(open) {
+    const previous = window.open;
+    window.open = open;
+    return () => { window.open = previous; };
+  }|}]
+
+let test_link_new_window_gesture () =
+  let module L = Layout_model in
+  let st = Layout_state.get () in
+  let saved = Runtime.signal_get st.layout in
+  let previous_sidebar = !Sidebar_state.st_ref in
+  let state v = Signal.state (Signal.scheduler ()) v in
+  let sidebar : Sidebar_state.t =
+    { favorites = state []; home_page = state None
+    ; favorite_drop = state None; recents = state []
+    ; nav_checked = state []; nav_tag_uuids = state []
+    ; block_sources = Hashtbl.create 4; items = state []
+    ; open_menu = state ""; groups_collapsed = state []
+    ; left_width = state 246.; right_fraction = state 0.3
+    ; viewport_w = state 1280.
+    ; restored_repo = ref None; restoring = ref true
+    ; history_repo = ref None; history_state = ref None }
+  in
+  Sidebar_state.st_ref := Some sidebar;
+  let opened = ref [] in
+  let restore_open = capture_window_open (fun url -> opened := url :: !opened) in
+  Fun.protect ~finally:(fun () ->
+    restore_open ();
+    Sidebar_state.st_ref := previous_sidebar;
+    Runtime.signal_set st.layout saved;
+    flush ()) (fun () ->
+    Runtime.signal_set st.layout (L.of_page (L.Page "gesture-source"));
+    flush ();
+    let ctrl, meta =
+      if Ui_services.env_is_mac () then false, true else true, false
+    in
+    let target = "New Window Target" in
+    !Render_inline.page_ref_gesture_press ~ctrl ~shift:true ~meta ~alt:false target;
+    check "mod+shift click on a page reference opens the page in a new browser window"
+      (!opened = [ Runtime.nav_hash "#/page/New%20Window%20Target" ]);
+    check "mod+shift click does not consume the new-workspace gesture"
+      (List.length (Runtime.signal_get st.layout).L.workspaces = 1);
+    opened := [];
+    !Render_inline.page_ref_gesture_press ~ctrl ~shift:false ~meta ~alt:false target;
+    check "mod click still opens the reference in a workspace tab"
+      (!opened = []
+       && List.length (Runtime.signal_get st.layout).L.workspaces = 2))
+
+let test_link_context_menu () =
+  let st = Option.get !Popups_state.active in
+  Popups_state.close_cm st;
+  Popups_state.open_cm_link st ~scope:"main" ~ax:40. ~atop:50. ~abot:50.
+    ~block_id:"b-link" ~target:"Context Target";
+  (match (Popups_state.get st).Popups_state.cm with
+   | Some cm ->
+       check "link context menu exposes the new-window action"
+         (List.exists
+            (function
+              | Popups_state.Ci_item (_, _, "open-link-in-new-window") -> true
+              | _ -> false)
+            cm.Popups_state.entries)
+   | None -> check "link context menu opens" false);
+  Popups_state.close_cm st;
+  flush ()
+
+let test_workspace_tab_active_style () =
+  let module L = Layout_model in
+  let st = Layout_state.get () in
+  let saved = Runtime.signal_get st.layout in
+  Fun.protect ~finally:(fun () ->
+    Runtime.signal_set st.layout saved;
+    flush ()) (fun () ->
+    let first = L.of_page (L.Page "active-tab") in
+    let first_id = first.L.active_ws in
+    let opened = L.open_workspace first (L.Page "inactive-tab") in
+    let inactive_id = opened.L.active_ws in
+    let layout = L.switch_workspace opened first_id in
+    Runtime.signal_set st.layout layout;
+    flush ();
+    (* Before measurement only the current tab is mounted. *)
+    let check_accent id =
+      match find_attr "data-workspace-id" (string_of_int id) with
+      | active :: _ ->
+          check "active workspace tab has a persistent accent border"
+            (M.string_prop active "border-color" = Some "hsl(var(--primary))");
+          check "active workspace tab has a persistent accent fill"
+            (M.string_prop active "background" = Some "var(--lx-accent-03, var(--ls-tertiary-background-color))")
+      | [] -> check "active tab renders" false
+    in
+    check_accent first_id;
+    Runtime.signal_set st.layout opened;
+    flush ();
+    check_accent inactive_id)
+
 let test_workspace_page_title () =
   let module L = Layout_model in
   let layout = (Layout_state.get ()).layout in
@@ -3692,6 +3803,9 @@ let run ~finish =
   Shared_ui_regression_test.popup_press
     (Ui_dom_web.ev_of (Js.Json.object_ (Js.Dict.fromList [ "target", target ])));
   test_workspace_page_title ();
+  test_link_new_window_gesture ();
+  test_link_context_menu ();
+  test_workspace_tab_active_style ();
   test_cmdk ();
   test_key_leaks ();
   test_selection_bar_arrows ();

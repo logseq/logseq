@@ -221,6 +221,9 @@ type cm =
   ; ref_target : (string * string) option
     (* Some (uuid, title) => property-reference menu, matching the
        property value context menu in cljs *)
+  ; link_target : string option
+    (* Some ref => page/block link menu; the ref keeps its destination
+       exactly as the rendered anchor resolved it *)
   ; math_tex : string option
   }
 
@@ -3431,13 +3434,13 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
     ; block_id; occurrence_id; occurrence_type; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
-    ; sub_focus_first = false; highlighted = None; tag = None; ref_target = None
+    ; sub_focus_first = false; highlighted = None; tag = None; ref_target = None; link_target = None
     ; math_tex = None }
   in
   set_cm t (Some cm)
 ;;
 
-let open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id ~entries ~highlighted =
+let open_cm_for_block ?math_tex ?link_target t ~scope ~ax ~atop ~abot ~block_id ~entries ~highlighted =
   prepare_context_menu ();
   close_ac t;
   let flip = anchor_above atop abot in
@@ -3446,7 +3449,7 @@ let open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id ~entries ~hig
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
     ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false; entries
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false; tag = None
-    ; ref_target = None; highlighted; math_tex })
+    ; ref_target = None; link_target; highlighted; math_tex })
 ;;
 
 let open_cm_edit ?math_tex t ~scope ~ax ~atop ~abot ~block_id =
@@ -3467,6 +3470,15 @@ let open_cm_read t ~scope ~ax ~atop ~abot ~block_id =
 let open_cm_link_block t ~scope ~ax ~atop ~abot ~block_id =
   open_cm_for_block t ~scope ~ax ~atop ~abot ~block_id
     ~entries:[Ci_item (U.t "editor/edit-block", None, "edit-block")]
+    ~highlighted:(Some (Main_item 0))
+;;
+
+let open_cm_link t ~scope ~ax ~atop ~abot ~block_id ~target =
+  let entries =
+    Ci_item (U.t "context-menu/open-link-in-new-window", None, "open-link-in-new-window")
+    :: (if block_id = "" then [] else [Ci_sep; Ci_item (U.t "editor/edit-block", None, "edit-block")])
+  in
+  open_cm_for_block ~link_target:target t ~scope ~ax ~atop ~abot ~block_id ~entries
     ~highlighted:(Some (Main_item 0))
 ;;
 
@@ -3494,7 +3506,7 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
     ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false
     ; entries = tag_entries ~title:tag_title ~priv
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
-    ; tag = Some (tag_uuid, tag_id, priv); ref_target = None; math_tex = None
+    ; tag = Some (tag_uuid, tag_id, priv); ref_target = None; link_target = None; math_tex = None
     ; highlighted = None })
 ;;
 
@@ -3513,7 +3525,7 @@ let open_cm_property_ref t ~scope ~ax ~atop ~abot ~ref_uuid ~ref_title =
         [ Ci_item (U.tf "ui/open-named" [ ref_title ], None, "open-property-ref")
         ; Ci_item (U.t "sidebar.right/open", None, "open-property-ref-sidebar") ]
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
-    ; tag = None; ref_target = Some (ref_uuid, ref_title); math_tex = None
+    ; tag = None; ref_target = Some (ref_uuid, ref_title); link_target = None; math_tex = None
     ; highlighted = None })
 ;;
 
@@ -3568,6 +3580,9 @@ let run_cm_item t label =
   | Some cm when label = "edit-block" ->
       close_cm t;
       Editor_actions.enter_edit ~scope:cm.scope cm.block_id (-1)
+  | Some cm when label = "open-link-in-new-window" ->
+      Option.iter Page_ops.open_ref_in_new_window cm.link_target;
+      close_cm t
   | Some cm ->
       (match cm.ref_target with
        | Some (ruuid, _) -> (
