@@ -43,8 +43,8 @@ let remove_level_spaces s =
    the same UTF-16 indexing as JavaScript. *)
 let format_block_route_title title =
   let content = remove_level_spaces title in
-  if String.length content > 48 then String.sub content 0 48 ^ "..."
-  else content
+  let truncated = Ui_unicode.truncate_utf16 content 48 in
+  if truncated = content then content else truncated ^ "..."
 
 let page_document_title (page : Model.page) =
   match !Subs_state.current_route with

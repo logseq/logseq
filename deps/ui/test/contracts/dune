@@ -17,6 +17,12 @@
  (libraries logseq_ui_shared))
 
 (test
+ (name unicode_native_test)
+ (modules unicode_native_test)
+ (modes native)
+ (libraries logseq_ui_shared))
+
+(test
  (name theme_document_test)
  (modules theme_document_test)
  (deps night-owl-theme.json)
