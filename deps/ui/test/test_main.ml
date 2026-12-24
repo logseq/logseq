@@ -5738,6 +5738,14 @@ let test_scoped_keyboard_selection () =
         (fun () -> [%mel.obj {removeAllRanges = (fun () -> ())}]);
       Block_selection.pointerdown (row_event "pointerdown" "range-b" 0.);
       Block_selection.pointermove (row_event "pointermove" "range-a" 26.);
+      Block_selection.pointermove (row_event "pointermove" "range-c" 78.);
+      check "Dragging across the embed selects its structural host"
+        (placements () = ["range-a"; "range-embed-b"; "range-c"]);
+      Block_selection.pointermove (row_event "pointermove" "range-a" 26.);
+      check "Reversing the drag uses the original source"
+        (placements () = ["range-b"; "range-a"]);
+      Block_selection.extend_to "range-c";
+      Block_selection.pointermove (row_event "pointermove" "range-a" 26.);
       Block_selection.pointerup (row_event "pointerup" "range-a" 26.);
       Stub_dom.set_field (Stub_dom.window ()) "getSelection" get_selection;
       ignore (Block_selection.consume_suppress ());
@@ -6035,7 +6043,8 @@ let test_embedded_enter ~finish =
   let module A = Editor_actions in
   let saved_model = !model_stub and saved_state = !S.st and saved_sources = !S.extra_sources in
   let saved_focus = !S.pending_focus in
-  let target = block "enter-target" "Embedded only" in
+  let child = block "enter-child" "Embedded child" in
+  let target = block ~children:[child] "enter-target" "Embedded only" in
   let host = {(block "enter-host" "") with Model.block_link = Some 91;
     block_embed_children = [target]} in
   let reference_row = {(block "enter-reference" "Reference") with
@@ -6061,9 +6070,21 @@ let test_embedded_enter ~finish =
       (match S.editing () with
        | Some editing -> editing.S.uuid = "enter-target" && editing.S.scope = nested_scope
        | None -> false);
-    model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
-    S.pending_focus := saved_focus;
-    finish ()) 20)
+    S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+      selection_scope = outer_scope;
+      selected = S.String_set.of_list ["enter-reference"; "enter-child"];
+      selected_hosts = S.Hosts.of_list ["enter-reference", ("enter-reference", outer_scope);
+                                       "enter-child", ("enter-child", nested_scope)];
+      anchor = Some "enter-child"});
+    A.open_selected_block ~at_end:true ();
+    ignore (Ui_services.timers_timeout (fun () ->
+      check "Enter edits the last selected child in its own embed scope"
+        (match S.editing () with
+         | Some editing -> editing.S.uuid = "enter-child" && editing.S.scope = nested_scope
+         | None -> false);
+      model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
+      S.pending_focus := saved_focus;
+      finish ()) 20)) 20)
 
 let test_retired_embed_selection () =
   let module S = Editor_state in

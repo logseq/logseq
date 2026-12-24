@@ -306,6 +306,10 @@ let moved ev =
   | Some (_, x, y) -> abs_float (ev.Ui_services.x -. x) >= 3. || abs_float (ev.y -. y) >= 3.
   | None -> false
 
+let set_drag_range ~append range =
+  S.set_with_anchor_owner (S.selection_state ()).anchor_owner (fun st ->
+    { (select_range ~append range st) with action_bar = false })
+
 let pointermove ev =
   if ev.Ui_services.buttons land 1 = 0 then reset_gesture ()
   else if moved ev || !dragged then (
@@ -330,8 +334,7 @@ let pointermove ev =
                   drag_head := Some head;
                   dragged := true;
                   Ui_services.dom_clear_text_selection ();
-                  S.set (fun st ->
-                      { (select_range ~append:false range st) with action_bar = false }))
+                  set_drag_range ~append:false range)
               end
           | _ -> ())
       | _ -> ()
@@ -367,5 +370,5 @@ let extend_to uuid =
       let range = Editor_actions.selection_range anchor uuid in
       if range <> [] then (
         drag_head := None;
-        S.set (fun st -> { (select_range ~append:true range st) with action_bar = false }))
+        set_drag_range ~append:true range)
   | None -> ()

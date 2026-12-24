@@ -4867,7 +4867,9 @@ let open_selected_block ~at_end () =
            let selection_scope = S.selection_scope () in
            let host, owner = S.selected_owner_in_scope ~scope:selection_scope uuid in
            let edit_scope =
-             if host = uuid then selection_scope
+             if host = uuid then
+               if S.selection_owner_scope owner = S.selection_owner_scope selection_scope
+               then owner else selection_scope
              else Option.value
                  (S.embedded_occurrence_scope ~owner ~host uuid)
                  ~default:selection_scope
