@@ -1734,20 +1734,29 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
     ~attrs:
       ([ ("data-asset-uuid", uuid); ("data-asset-type", ext) ]
        @ if is_pdf then [ ("data-keep-selection", "true") ] else [])
-    ~events:(if is_pdf then "click" else "")
+    ~events:(if is_pdf then "click auxclick" else "")
     ~on_dom_event:(fun name payload ->
-      if name = "click" && is_pdf then
+      if is_pdf then
         let event = Option.fold ~none:Js.Json.null ~some:Js.Json.parseExn payload in
-        (* The native host also emits a DOM click after the filename press. *)
-        let filename_press =
-          Ui_dom_native.jnum "detail" event > 0.
-          && Option.is_some
-               (Option.bind (Ui_dom_native.jfield "target" event) (fun target ->
-                  Platform.get_attribute target filename_attr))
+        let filename_target =
+          Option.is_some
+            (Option.bind (Ui_dom_native.jfield "target" event) (fun target ->
+               Platform.get_attribute target filename_attr))
         in
-        if not filename_press then
-          let modifier = if Ui_services.env_is_mac () then "metaKey" else "ctrlKey" in
-          open_pdf (Ui_dom_native.jbool modifier event))
+        match name with
+        | "click" ->
+            (* The native host also emits a DOM click after the filename press. *)
+            let filename_press =
+              Ui_dom_native.jnum "detail" event > 0. && filename_target
+            in
+            if not filename_press then
+              let modifier = if Ui_services.env_is_mac () then "metaKey" else "ctrlKey" in
+              open_pdf (Ui_dom_native.jbool modifier event)
+        | "auxclick" when Ui_dom_native.jnum "button" event = 1. && filename_target ->
+            Platform.request_prevent ();
+            Platform.request_stop ();
+            !Pdf_state.open_tab uuid
+        | _ -> ())
     [ (if is_pdf then
          let is_open = function
            | Some asset -> asset.Model.pdf_block_uuid = Some uuid
