@@ -657,12 +657,16 @@ let unlinked_reference_exists db repo (id : entity_id) : bool =
           | None -> cand
         in
         not (Ldb.built_in cand)
+        && Ldb.value cand "block/link" = None
         && not (Db_reference.IdSet.mem cand.id page_ids)
         && not
              (List.exists
                 (fun pid -> Db_reference.IdSet.mem pid page_ids)
                 (Ldb.ref_ids cand "block/page"))
-        && not (List.mem id (Ldb.ref_ids cand "block/refs"))
+        && not
+             (List.exists
+                (fun pid -> Db_reference.IdSet.mem pid page_ids)
+                (Ldb.ref_ids cand "block/refs"))
         && (match Ldb.string_value cand "block/title" with
             | Some t ->
                 let t' = Unicode.lowercase t in

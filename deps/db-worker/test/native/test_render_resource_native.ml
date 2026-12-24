@@ -2031,15 +2031,69 @@ let test_block_unlinked_ref_exists_gates_empty_reference_views () =
     | None -> Alcotest.fail "missing page"
   in
   let saved_substring = !Render_deps.search_substring_blocks_fn in
-  Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db:_ _query _limit -> [ row_ent ]);
+  Render_deps.search_blocks_fn :=
+    Some (fun ~repo:_ ~db:_ _query _limit -> [ row_ent ]);
   Render_deps.search_substring_blocks_fn :=
-    Some (fun ~repo:_ ~db:_ _query _limit -> Render_deps.Substring_candidates [ page_ent ]);
+    Some (fun ~repo:_ ~db:_ _query _limit ->
+      Render_deps.Substring_candidates [ page_ent ]);
   Fun.protect ~finally:(fun () ->
       Render_deps.search_blocks_fn := saved;
       Render_deps.search_substring_blocks_fn := saved_substring)
     (fun () ->
       let r = call_resource ~runtime db resource_key in
       assert_resource_envelope db resource_key [] (Wire.Bool true) r);
+  let alias_id = entity_id db (u "creator-a") in
+  let alias_row_id = entity_id db (u "property-value") in
+  tx conn
+    (Printf.sprintf
+       "[[:db/add %d :block/alias %d]
+         [:db/add %d :block/title \"Alias-only mention reference target\"]
+         [:db/add %d :block/refs %d]]"
+       page_id alias_id alias_row_id alias_row_id alias_id);
+  let db = db_of conn in
+  let alias_row_ent =
+    match
+      Datascript.entity db (Lookup_ref ("block/uuid", Uuid (u "property-value")))
+    with
+    | Some e -> e
+    | None -> Alcotest.fail "missing alias-linked row"
+  in
+  Render_deps.search_blocks_fn :=
+    Some (fun ~repo:_ ~db:_ _query _limit -> [ alias_row_ent ]);
+  Render_deps.search_substring_blocks_fn :=
+    Some (fun ~repo:_ ~db:_ _query _limit ->
+      Render_deps.Substring_candidates [ alias_row_ent ]);
+  Fun.protect ~finally:(fun () ->
+      Render_deps.search_blocks_fn := saved;
+      Render_deps.search_substring_blocks_fn := saved_substring)
+    (fun () ->
+      let r = call_resource ~runtime db resource_key in
+      assert_resource_envelope db resource_key [] (Wire.Bool false) r);
+  let link_row_id = entity_id db (u "closed-value") in
+  tx conn
+    (Printf.sprintf
+       "[[:db/add %d :block/title \"Link-only mention reference target\"]
+         [:db/add %d :block/link %d]]"
+       link_row_id link_row_id page_id);
+  let db = db_of conn in
+  let link_row_ent =
+    match
+      Datascript.entity db (Lookup_ref ("block/uuid", Uuid (u "closed-value")))
+    with
+    | Some e -> e
+    | None -> Alcotest.fail "missing link row"
+  in
+  Render_deps.search_blocks_fn :=
+    Some (fun ~repo:_ ~db:_ _query _limit -> [ link_row_ent ]);
+  Render_deps.search_substring_blocks_fn :=
+    Some (fun ~repo:_ ~db:_ _query _limit ->
+      Render_deps.Substring_candidates [ link_row_ent ]);
+  Fun.protect ~finally:(fun () ->
+      Render_deps.search_blocks_fn := saved;
+      Render_deps.search_substring_blocks_fn := saved_substring)
+    (fun () ->
+      let r = call_resource ~runtime db resource_key in
+      assert_resource_envelope db resource_key [] (Wire.Bool false) r);
   tx conn
     (Printf.sprintf "[[:db/add %d :logseq.property/built-in? true]]" row_id);
   let db = db_of conn in
@@ -2048,9 +2102,11 @@ let test_block_unlinked_ref_exists_gates_empty_reference_views () =
     | Some e -> e
     | None -> Alcotest.fail "missing built-in row"
   in
-  Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db:_ _query _limit -> [ builtin_ent ]);
+  Render_deps.search_blocks_fn :=
+    Some (fun ~repo:_ ~db:_ _query _limit -> [ builtin_ent ]);
   Render_deps.search_substring_blocks_fn :=
-    Some (fun ~repo:_ ~db:_ _query _limit -> Render_deps.Substring_candidates [ builtin_ent ]);
+    Some (fun ~repo:_ ~db:_ _query _limit ->
+      Render_deps.Substring_candidates [ builtin_ent ]);
   Fun.protect ~finally:(fun () ->
       Render_deps.search_blocks_fn := saved;
       Render_deps.search_substring_blocks_fn := saved_substring)
