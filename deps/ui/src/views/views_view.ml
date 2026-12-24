@@ -148,7 +148,8 @@ let rec hiccup_title_text inst = function
    collapsed groups, search input and popup state stay reactive inside a
    mounted body instead of rebuilding it *)
 let body_equal ~live_rows (a : V.vstate) (b : V.vstate) =
-  (live_rows || (a.V.data = b.V.data && a.V.blocks == b.V.blocks))
+  (live_rows || (a.V.data = b.V.data && a.V.blocks == b.V.blocks
+                         && a.V.list_models == b.V.list_models))
   && a.V.view_error = b.V.view_error
   && a.V.display_type = b.V.display_type
   && a.V.columns = b.V.columns
@@ -352,7 +353,7 @@ let query_view_el inst : t =
         [ reactive ~equal:(fun a b -> query_content_key a=query_content_key b
             && (match a.V.query_view with
                 | None | Some (Ok W.Nil | Error _) -> true
-                | Some (Ok _) -> a.V.blocks == b.V.blocks))
+                | Some (Ok _) -> a.V.blocks == b.V.blocks && a.V.list_models == b.V.list_models))
             (query_content inst) (sig_of inst)
         ]
     ]
@@ -460,9 +461,7 @@ let fail_view inst gen () =
   if V.fetch_fresh inst gen then
     V.update inst (fun s -> { s with V.loading = false; view_error = Some "" })
 
-let collapsed_updates_for_list_rows row_uuids blocks =
-  let row_set = Hashtbl.create (max 1 (List.length row_uuids)) in
-  List.iter (fun uuid -> Hashtbl.replace row_set uuid ()) row_uuids;
+let collapsed_updates_for_list_rows rows =
   let add = ref Editor_state.String_set.empty in
   let rem = ref Editor_state.String_set.empty in
   let rec walk = function
@@ -483,12 +482,7 @@ let collapsed_updates_for_list_rows row_uuids blocks =
     | W.Array blocks | W.List blocks | W.Set blocks -> List.iter walk blocks
     | _ -> invalid_arg "List block tree node must be a map"
   in
-  List.iter
-    (fun block ->
-      match W.map_get_uuid block "block/uuid" with
-      | Some uuid when Hashtbl.mem row_set uuid -> walk block
-      | Some _ | None -> ())
-    blocks;
+  List.iter (fun (_, block) -> walk block) rows;
   !add, !rem
 
 let rec wire_references acc = function
@@ -498,6 +492,63 @@ let rec wire_references acc = function
   | W.Map kvs ->
       List.fold_left (fun acc (_, value) -> wire_references acc value) acc kvs
   | _ -> acc
+
+let rec watch_model_tree inst (b : Model.block) =
+  Option.iter (V.watch_entity inst) b.Model.block_uuid;
+  List.iter (watch_model_tree inst) b.Model.block_children;
+  List.iter (watch_model_tree inst) b.Model.block_embed_children
+
+let watch_loaded_blocks inst blocks list_models =
+  Hashtbl.iter
+    (fun uuid block ->
+      V.watch_entity inst uuid;
+      List.iter (V.watch_entity inst) (wire_references [] block))
+    blocks;
+  Hashtbl.iter (fun _ row -> watch_model_tree inst row) list_models
+
+let rec embed_tree_uuids acc (b : Model.block) =
+  let acc =
+    match b.Model.block_uuid with
+    | Some uuid -> Editor_state.String_set.add uuid acc
+    | None -> acc
+  in
+  let acc = List.fold_left embed_tree_uuids acc b.Model.block_children in
+  List.fold_left embed_tree_uuids acc b.Model.block_embed_children
+
+let embedded_collapse_updates rows add =
+  let rec collect acc (b : Model.block) =
+    let acc = List.fold_left embed_tree_uuids acc b.block_embed_children in
+    List.fold_left collect acc b.block_children
+  in
+  let all = List.fold_left collect Editor_state.String_set.empty rows in
+  add, Editor_state.String_set.diff all add
+
+(* List rows remain wire values for filtering and columns, but embed
+   hydration is inherently tree-shaped. Decode only the visible row roots,
+   reuse the page-outline embed filler unchanged, and keep the resulting
+   models beside the wire table for the static list renderer. *)
+let hydrate_list_row_models ~current repo row_set blocks =
+  if Hashtbl.length row_set = 0 then
+    Js.Promise.resolve ([], None)
+  else
+    let pairs =
+      List.filter_map
+        (fun block ->
+          match W.map_get_uuid block "block/uuid" with
+          | Some uuid when Hashtbl.mem row_set uuid -> Some (uuid, block)
+          | Some _ | None -> None)
+        blocks
+    in
+    let models = List.map (fun (_, block) -> Decode.block_of_wire block) pairs in
+    let collapsed = ref Editor_state.String_set.empty in
+    let* rows =
+      Outliner_ops.fill_embed_children ~current repo [] collapsed models
+    in
+    let row_add, row_rem = collapsed_updates_for_list_rows pairs in
+    let embed_add, embed_rem = embedded_collapse_updates rows !collapsed in
+    let updates = Editor_state.String_set.union row_add embed_add,
+      Editor_state.String_set.union row_rem embed_rem in
+    Js.Promise.resolve (List.combine (List.map fst pairs) rows, Some updates)
 
 (* Hydrate the requested window without publishing any intermediate state. *)
 let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
@@ -512,30 +563,31 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
   List.iter
     (fun uuid -> Hashtbl.replace child_uuids uuid ())
     list_row_uuids;
-  let apply ?loaded_wire blocks =
+  let apply ?collapse_updates blocks list_models =
     Fun.protect ~finally (fun () ->
         if fresh () then
           let apply_collapsed ~current =
             Option.iter
-              (fun loaded_wire ->
-                if list_row_uuids <> [] then begin
-                  let add, rem =
-                    collapsed_updates_for_list_rows list_row_uuids loaded_wire
-                  in
-                  Outliner_ops.merge_collapsed ~current add rem
-                end)
-              loaded_wire
+              (fun (add, rem) ->
+                Outliner_ops.merge_collapsed ~current add rem)
+              collapse_updates
           in
-          f (share_blocks state.V.blocks blocks) apply_collapsed)
+          f (share_blocks state.V.blocks blocks)
+            (share_blocks state.V.list_models list_models) apply_collapsed)
   in
   if not (fresh ()) then finally ()
   else if uuids = [] then
     apply
       (if merge then state.V.blocks else Hashtbl.create 0)
+      (if merge then copy_blocks state.V.list_models else Hashtbl.create 0)
   else
     let blocks =
       if merge then copy_blocks state.V.blocks
       else Hashtbl.create (max 16 (List.length uuids))
+    in
+    let list_models =
+      if merge then copy_blocks state.V.list_models
+      else Hashtbl.create (max 4 (List.length list_row_uuids))
     in
     let breadcrumbs = V.Sset.of_list breadcrumb_uuids in
     let fail () = finally (); on_error () in
@@ -544,29 +596,28 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
         if Hashtbl.mem child_uuids uuid then Db.Complete_tree
         else Db.No_children)
       ~on_error:fail (fun bs ->
-        let rows = List.filter_map (fun b ->
+        ignore ((let* row_pairs, collapse_updates =
+          hydrate_list_row_models ~current:fresh (Db.repo ()) child_uuids bs
+        in
+        List.iter (fun b ->
           match W.map_get_uuid b "block/uuid" with
-          | Some uuid ->
-              Hashtbl.replace blocks uuid b;
-              if Hashtbl.mem child_uuids uuid then Some (Decode.block_of_wire b) else None
-          | None -> None) bs in
-        ignore ((let* () = Properties_state.prime_block_tree_areas ~current:fresh rows in
-          apply ~loaded_wire:bs blocks;
-          Js.Promise.resolve ())
+          | Some uuid -> Hashtbl.replace blocks uuid b
+          | None -> ()) bs;
+        let rows = List.map snd row_pairs in
+        List.iter (fun (uuid, row) -> Hashtbl.replace list_models uuid row) row_pairs;
+        let* () = Properties_state.prime_block_tree_areas ~current:fresh rows in
+        apply ?collapse_updates blocks list_models;
+        Js.Promise.resolve ())
         |> Db.catch_quiet ~on_error:fail))
 
 let load_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
     ?on_error ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) ?breadcrumb_uuids inst uuids f =
   fetch_blocks ~merge ~metadata ~fresh ?on_error ~finally ?breadcrumb_uuids (V.get inst) ~list_row_uuids uuids
-    (fun blocks collapse ->
+    (fun blocks list_models collapse ->
       collapse ~current:fresh;
       V.update inst (fun s ->
-        { s with V.blocks; fetch_limit = Option.value fetch_limit ~default:s.V.fetch_limit });
-      Hashtbl.iter
-        (fun uuid block ->
-          V.watch_entity inst uuid;
-          List.iter (V.watch_entity inst) (wire_references [] block))
-        blocks;
+        { s with V.blocks; list_models; fetch_limit = Option.value fetch_limit ~default:s.V.fetch_limit });
+      watch_loaded_blocks inst blocks list_models;
       f ())
 
 let fetch_column_properties inst ~fresh ~on_error all_props f =
@@ -780,7 +831,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
         in
         let commit () =
           match !blocks_ready, !columns_ready with
-          | Some (blocks, collapse), Some (all_props, asset_class, columns)
+          | Some (blocks, list_models, collapse), Some (all_props, asset_class, columns)
               ->
               let targets = List.concat_map (fun (clause : V.filter_clause) ->
                 if List.exists (fun c -> c.V.c_id = clause.c_prop && V.node_property c) columns
@@ -798,7 +849,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
                     let all_props =
                       if s.V.props_loaded && Option.is_some property_idents
                       then s.V.all_props else all_props in
-                    { s with V.data; edited_row; blocks; columns; asset_class; all_props
+                    { s with V.data; edited_row; blocks; list_models; columns; asset_class; all_props
                     ; table_offset; node_filter_labels
                     ; props_loaded = state.V.props_loaded
                                      || (table_rows = None && not (ref_kind inst)
@@ -815,20 +866,16 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
             fun () -> ref_end inst ticket
           else fun () -> ()
         in
-        let blocks_loaded blocks collapse =
-          Hashtbl.iter
-            (fun uuid block ->
-              V.watch_entity inst uuid;
-              List.iter (V.watch_entity inst) (wire_references [] block))
-            blocks;
-          blocks_ready := Some (blocks, collapse);
+        let blocks_loaded blocks list_models collapse =
+          watch_loaded_blocks inst blocks list_models;
+          blocks_ready := Some (blocks, list_models, collapse);
           commit () in
         (match data, table_rows with
          | Wr.VFlat { previews; _ }, Some (W.Array _) ->
              (* All Pages columns are fixed and need no property schema. *)
              columns_ready := Some (state.V.all_props, false,
                                      Views_table.build_columns ~state inst []);
-             blocks_loaded previews no_collapse
+             blocks_loaded previews (Hashtbl.create 0) no_collapse
          | _ ->
              let row_uuids, uuids, breadcrumb_uuids =
                if ref_kind inst then
@@ -999,10 +1046,10 @@ let load_query_results ?visible_rows ?(built_in=false) ?(resume = fun f -> f ())
           { (Views_query.query_error "" (configure s)) with V.loading = false });
         after ()
       end in
-    fetch_blocks ~fresh ~on_error state ~list_row_uuids:[] uuids (fun blocks _ ->
+    fetch_blocks ~fresh ~on_error state ~list_row_uuids:[] uuids (fun blocks list_models _ ->
       resume (fun () ->
         if fresh () then begin
-          V.update inst (fun s -> { (configure s) with V.blocks; columns; loading = false });
+          V.update inst (fun s -> { (configure s) with V.blocks; list_models; columns; loading = false });
           after ()
         end))
 

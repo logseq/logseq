@@ -3490,6 +3490,79 @@ let test_delete_selection_history (h : host) =
                W.Keyword "editor-cursors", W.List [expected] ]) in
   check "undo restores the selected range anchor" ((S.read ()).anchor = Some "b2");
   reset_editor ();
+  let source = block "source" "Source" in
+  let embed = { (block "host" "") with Model.block_link = Some 9;
+    block_embed_children = [source] } in
+  stage_page h [source; embed];
+  S.set (fun st -> {st with S.selection_scope = "main"; anchor = Some "source";
+    selected = S.String_set.singleton "source";
+    selected_hosts = S.Hosts.singleton "source" ("host", "main")});
+  A.delete_selection ();
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  let before = Option.get (W.map_get !options "undo-redo/editor-info") in
+  reset_editor ();
+  stage_page h [source; embed];
+  let* () = A.restore_history
+      (W.Map [W.Keyword "undo?", W.Bool true;
+              W.Keyword "editor-cursors", W.List [before]]) in
+  let check_delete ?(action=A.delete_selection) label ids =
+    ops := [];
+    action ();
+    let* () = h.wait_ms 25 in
+    let* () = settle h 40 in
+    check label (List.exists (function
+      | W.Array [W.Keyword "delete-blocks"; W.Array [W.List sent; _]] ->
+          sent = List.map (fun uuid -> W.Uuid uuid) ids
+      | _ -> false) !ops);
+    reset_editor ();
+    Runtime.send Action.Title_edit_done;
+    Js.Promise.resolve ()
+  in
+  let* () = check_delete "undo keeps the selected embed as the next deletion target" ["host"] in
+  let parent = { (block ~children:[embed] "parent" "Parent") with
+                 Model.block_default_collapsed = true } in
+  let stage () = stage_page h [parent; block "middle" "Middle"; source] in
+  stage ();
+  A.select_single_in ~scope:"main" "middle";
+  A.extend_selection false;
+  let* () = check_delete "Shift+Down deletes the visible source, leaving its hidden embed"
+      ["middle"; "source"] in
+  stage ();
+  S.set (fun st -> {st with S.selection_scope = "main"; anchor = Some "source";
+    selected = S.String_set.of_list ["parent"; "source"];
+    selected_hosts = S.Hosts.of_list ["parent", ("parent", "main"); "source", ("source", "main")]});
+  let* () = check_delete "a selected parent does not hide a separately selected source"
+      ["parent"; "source"] in
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-blocks", [_; W.Array [request]] ->
+        let id = Option.get (W.map_get_uuid request "id") in
+        Js.Promise.resolve (W.List [W.Map [W.kw "block", W.Map [W.kw "block/uuid", W.Uuid id]]])
+    | "thread-api/export-blocks-as-format", _ -> Js.Promise.resolve (W.String "Selected")
+    | _ -> worker.invoke_fn name args)};
+  stage_page h [source; embed];
+  S.set (fun st -> {st with S.selection_scope = "main"; anchor = Some "source";
+    selected = S.String_set.singleton "source";
+    selected_hosts = S.Hosts.singleton "source" ("host", "main")});
+  let* () = check_delete ~action:A.cut_selection_text
+      "Cut removes the selected embed without deleting its source" ["host"] in
+  let second = {embed with Model.block_uuid = Some "second";
+    block_embed_children = [block "source" "Source"]} in
+  stage_page h [source; embed; second];
+  S.set (fun st -> {st with S.selection_scope = "main"; anchor = Some "source";
+    selected = S.String_set.singleton "source";
+    selected_hosts = S.Hosts.singleton "source" ("second", "main")});
+  let* () = check_delete ~action:A.cut_selection_text
+      "Cut removes only the second embed when the source is rendered first" ["second"] in
+  stage_page h [block ~children:[embed] "parent" "Parent"; source];
+  S.set (fun st -> {st with S.selection_scope = "main"; anchor = Some "parent";
+    selected = S.String_set.of_list ["parent"; "source"];
+    selected_hosts = S.Hosts.singleton "source" ("host", "main")});
+  let* () = check_delete ~action:A.cut_selection_text
+      "Cutting a parent through an embed leaves the source intact" ["parent"] in
+  Runtime.worker := Some worker;
   let rec first_block = function
     | [] -> Js.Promise.resolve ()
     | (name, selected, reject, title_focus) :: rest ->
