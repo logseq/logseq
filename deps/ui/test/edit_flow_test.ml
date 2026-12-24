@@ -6135,7 +6135,7 @@ let test_page_block_deep_link (h : host) =
   install_worker ~repo:h.repo h;
   let saved = h.snapshot () and hash = Ui_services.nav_hash () in
   let uuid = "00000000-0000-4000-8000-000000000301" in
-  let lookups = ref [] in
+  let lookups = ref [] and history_payloads = ref [] in
   let target =
     W.Map
       [ W.kw "block/uuid", W.Uuid uuid
@@ -6153,6 +6153,9 @@ let test_page_block_deep_link (h : host) =
       when W.get (W.Map query) "id" = Some (W.Uuid uuid) ->
         Js.Promise.resolve
           (W.List [ W.Map [ W.kw "block", target; W.kw "children", W.Array [] ] ])
+    | "thread-api/undo-redo-record-ui-state", [ _; W.String payload ] ->
+        history_payloads := !history_payloads @ [ payload ];
+        Js.Promise.resolve W.Nil
     | _ -> worker.Worker_client.invoke_fn name args) };
   Ui_services.nav_replace_hash "#/page/foo/block/header%202";
   let* () = Router.navigate (Model.Page_block ("foo", "header 2")) in
@@ -6171,6 +6174,34 @@ let test_page_block_deep_link (h : host) =
   check "page-block history state restores the deep link"
     (Editor_actions.History_ui.href history_state
      = Some "#/page/foo/block/header%202");
+  check "page-block current history keeps the deep link"
+    (Editor_actions.History_ui.href (Editor_actions.History_ui.current_snapshot ())
+     = Some "#/page/foo/block/header%202");
+  let module L = Layout_model in
+  let layout_state = Layout_state.get () in
+  let previous_layout = Runtime.signal_get layout_state.Layout_state.layout in
+  Runtime.signal_set layout_state.Layout_state.layout
+    (L.open_workspace previous_layout (L.Page "foo"));
+  check "page-block link from its parent is a new history visit"
+    (not (Layout_state.shows layout_state (Model.Page_block ("foo", "header 2"))));
+  Runtime.signal_set layout_state.Layout_state.layout previous_layout;
+  Ui_services.nav_replace_hash "#/page/next";
+  Router.resolve ();
+  let rec wait_navigation remaining =
+    if not (Router.navigation_pending ()) || remaining = 0 then Js.Promise.resolve ()
+    else
+      let* () = h.wait_ms 10 in
+      wait_navigation (remaining - 1)
+  in
+  let* () = wait_navigation 40 in
+  let* () = h.wait_ms 10 in
+  check "leaving a page-block zoom records the deep link"
+    (match !history_payloads with
+     | payload :: _ ->
+         let states = Transit.of_string payload in
+         Option.bind (W.get states "old-state") Editor_actions.History_ui.href
+         = Some "#/page/foo/block/header%202"
+     | [] -> false);
   Ui_services.nav_replace_hash hash;
   install_worker ~repo:h.repo h;
   h.restore saved;

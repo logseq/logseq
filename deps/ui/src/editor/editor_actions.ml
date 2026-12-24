@@ -4294,6 +4294,11 @@ module History_ui = struct
   let restore_task = ref (Js.Promise.resolve ())
   let restore_epoch = ref 0
 
+  (* The router installs the hash route that produced the currently
+     displayed route. Heading deep links commit as block zooms, but history
+     must restore their original named URLs. *)
+  let route_for_snapshot = ref (fun () -> Runtime.route ())
+
   let snapshot route =
     let destination, parameters = match route with
       | Model.Home -> "home", []
@@ -4316,6 +4321,8 @@ module History_ui = struct
       | Model.Not_found path -> "not-found", ["path", Wire.String path] in
     map (("route-data", map ["to", Wire.Keyword destination;
       "path-params", map parameters; "query-params", Wire.Nil]) :: !sidebar_snapshot ())
+
+  let current_snapshot () = snapshot (!route_for_snapshot ())
 
   let href state =
     match Wire.get state "route-data" with
@@ -4366,14 +4373,17 @@ module History_ui = struct
                 Js.Promise.resolve ())))
 
   let record_navigation ~before ~after =
-    let old_state = snapshot before and new_state = snapshot after in
+    let before_snapshot =
+      if before = Runtime.route () then current_snapshot () else snapshot before
+    in
+    let old_state = before_snapshot and new_state = snapshot after in
     let restoring_route = match !restoring with
       | Some path -> href new_state = Some path | None -> false in
     restoring := None;
     if not restoring_route then record_states old_state new_state
 
   let record_sidebar ~before ~after =
-    let route = Option.get (Wire.get (snapshot (Runtime.route ())) "route-data") in
+    let route = Option.get (Wire.get (current_snapshot ()) "route-data") in
     let state sidebar = map (("route-data", route) :: sidebar) in
     record_states (state before) (state after)
 
@@ -4390,7 +4400,7 @@ module History_ui = struct
            this tab's route, even when the two tabs show the same page. *)
         (match href state with
          | Some target when Wire.map_get_int states "workspace-id" = active_workspace ()
-                            && href (snapshot (Runtime.route ())) <> Some target ->
+                            && href (current_snapshot ()) <> Some target ->
              restoring := Some target;
              navigation_started := true;
              navigation_target := Some target;
@@ -4545,7 +4555,7 @@ let restore_history result =
       let* () = !(History_ui.restore_task) in
       let expected = !(History_ui.navigation_target) in
       History_ui.navigation_target := None;
-      let current = History_ui.href (History_ui.snapshot (Runtime.route ())) in
+      let current = History_ui.href (History_ui.current_snapshot ()) in
       if expected <> None && current = expected then restore_editor_history result
       else Js.Promise.resolve () in
     ignore (restore_after_navigation

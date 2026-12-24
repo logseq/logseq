@@ -227,9 +227,14 @@ let current_payload st =
 (* When the tab already points at the requested destination the router
    is displaying an existing visit, e.g. after a tab switch or Back. *)
 let shows st route =
-  match payload_of_route route with
-  | Some payload -> current_payload st = Some payload
-  | None -> false
+  match route with
+  (* The parent's page payload does not represent a heading deep link:
+     the link resolves into a distinct block zoom. *)
+  | Model.Page_block _ -> false
+  | _ -> (
+      match payload_of_route route with
+      | Some payload -> current_payload st = Some payload
+      | None -> false)
 
 let sync_pane_from_route st route =
   st.last_synced_route <- Some route;

@@ -219,7 +219,9 @@ module History_ui :
     val paused : bool ref
     val restore_task : unit Js.Promise.t ref
     val restore_epoch : int ref
+    val route_for_snapshot : (unit -> Model.route) ref
     val snapshot : Model.route -> Wire.t
+    val current_snapshot : unit -> Wire.t
     val href : Wire.t -> string option
     val restoring : string option ref
     val record_states : Wire.t -> Wire.t -> unit

@@ -754,7 +754,19 @@ let load_route route =
 (* A page hash can resolve to a zoomed block, and Home can resolve to a
    configured page. *)
 let resolved_hash = ref None
+
+(* Unlike resolved_hash, this survives while the next hash is being
+   resolved so leaving a remapped route can record the URL the user saw. *)
+let route_origin = ref None
 let initial_route_ready = ref (fun () -> ())
+
+let () =
+  Editor_actions.History_ui.route_for_snapshot := (fun () ->
+    let displayed = Runtime.route () in
+    match !route_origin with
+    | Some (source_repo, requested, resolved)
+      when source_repo = repo () && resolved = displayed -> requested
+    | _ -> displayed)
 
 let notify_initial_route_ready () =
   let ready = !initial_route_ready in
@@ -794,8 +806,11 @@ let navigate ?boot_config ?sidebar_page requested =
     let publish () =
       if current () then begin
         pending_navigation := None;
-        resolved_hash :=
-          (if route = requested then None else Some (source_repo, requested, route));
+        let origin =
+          if route = requested then None else Some (source_repo, requested, route)
+        in
+        resolved_hash := origin;
+        route_origin := origin;
         loading_route := None;
         loaded_route := None;
         arm_route route;
