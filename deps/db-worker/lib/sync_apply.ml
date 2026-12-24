@@ -1161,11 +1161,12 @@ let reconcile_upload_entry_block_refs (pre_db : db) (entry : Wire.t)
                          |> List.map (fun (r : entity) -> r.id)
                          |> List.sort_uniq compare
                        in
-                       let owner_ref =
-                         match Hashtbl.find_opt created uuid with
-                         | Some e -> e
-                         | None -> upload_lookup_uuid_ref uuid
-                       in
+                       (* Corrections are appended after the original entries,
+                          so the transaction can resolve this lookup ref even
+                          when the owner is created earlier in the same tx. A
+                          raw tempid is not valid in the entity position of a
+                          retraction. *)
+                       let owner_ref = upload_lookup_uuid_ref uuid in
                        let correction added eid =
                          match upload_entity_ref_wire post_db created eid with
                          | None -> None
