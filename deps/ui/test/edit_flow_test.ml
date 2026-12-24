@@ -1538,6 +1538,126 @@ let test_clipboard_text_paste_editor_lifetime (h : host) =
            && e.S.model.EM.caret = String.length text
        | None -> false)
 
+(* frontend.handler.paste-test copied-block clipboard cases: when the
+   custom clipboard mime is absent, a matching in-memory payload still
+   drives the internal block paste; the payload's own cut bit decides
+   keep-uuid. *)
+let test_memory_clipboard_block_paste (h : host) =
+  let insert_keep_uuid_values () =
+    List.filter_map
+      (fun op ->
+        match op with
+        | W.Array [ W.Keyword "insert-blocks"; W.Array [ _; _; W.Map fields ] ] ->
+            List.assoc_opt (W.Keyword "keep-uuid?") fields
+        | _ -> None)
+      !ops
+  in
+  let run_case ~cut =
+    let* () = settle h 40 in
+    stage_page h [ Test_check.block "paste-target" "" ];
+    set_editing ~uuid:"paste-target" ~buffer:"" ~caret:0 ~base:"";
+    install_worker ~repo:h.repo h;
+    let copied =
+      W.Map
+        [ W.kw "block/uuid", W.Uuid "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        ; W.kw "block/title", W.String "Memory cache block" ]
+    in
+    let text = "Memory cache block" in
+    let cached =
+      Some
+        { Ui_services.text
+        ; html = ""
+        ; logseq = A.encode_block_clipboard ~repo:h.repo ~cut [ copied ] }
+    in
+    let ev = popup_key "" in
+    A.paste_from_clipboard ~cached
+      { ev with
+        Ui_services.clipboard_get =
+          (fun mime -> if mime = "text/plain" then text else "") };
+    let* () = h.wait_ms 30 in
+    let values = insert_keep_uuid_values () in
+    check
+      ((if cut then "cut" else "copy")
+       ^ " memory clipboard payload drives internal paste with its own keep-uuid")
+      (values = [ W.Bool cut ]);
+    reset_editor ();
+    Js.Promise.resolve ()
+  in
+  let* () = run_case ~cut:false in
+  run_case ~cut:true
+
+(* The UI half of master's paste-text-parseable coverage: markdown
+   clipboard text goes through paste-extract-blocks, and the extraction
+   result is inserted as paste-text only while the originating editor
+   session is still current. Display-type/page-ref conversion itself is
+   worker logic covered in deps/db-worker. *)
+let test_markdown_paste_extract_lifetime (h : host) =
+  let markdown = "- ## [[Existing Page]]" in
+  let extracted =
+    W.Map
+      [ W.kw "block/uuid", W.Uuid "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+      ; W.kw "block/title", W.String "## [[Existing Page]]" ]
+  in
+  let insert_ops () =
+    List.filter
+      (fun op ->
+        match op with
+        | W.Array [ W.Keyword "insert-blocks"; W.Array (_ :: _) ] -> true
+        | _ -> false)
+      !ops
+  in
+  let paste_text_op_correct () =
+    match insert_ops () with
+    | [ W.Array [ W.Keyword "insert-blocks"
+                ; W.Array [ _; _; W.Map fields ] ] ] ->
+        List.assoc_opt (W.Keyword "keep-uuid?") fields = Some (W.Bool true)
+        && List.assoc_opt (W.Keyword "outliner-real-op") fields
+           = Some (W.Keyword "paste-text")
+        && List.assoc_opt (W.Keyword "replace-empty-target?") fields
+           = Some (W.Bool true)
+    | _ -> false
+  in
+  let run_case label change expect_insert =
+    let* () = settle h 40 in
+    stage_page h [ Test_check.block "paste-target" ""; Test_check.block "other" "other" ];
+    set_editing ~uuid:"paste-target" ~buffer:"" ~caret:0 ~base:"";
+    install_worker ~repo:h.repo h;
+    let worker = Option.get !Runtime.worker in
+    let release = ref (fun () -> ()) in
+    let extraction_calls = ref [] in
+    Runtime.worker := Some
+      { worker with
+        Worker_client.invoke_fn = (fun name args ->
+          match name, args with
+          | "thread-api/paste-extract-blocks", [ W.String _; W.String text; W.String target ] ->
+              extraction_calls := !extraction_calls @ [ text, target ];
+              Js.Promise.make (fun ~resolve ~reject:_ ->
+                  release := (fun () -> resolve (W.Array [ extracted ]) [@u]))
+          | _ -> worker.Worker_client.invoke_fn name args)
+      };
+    let ev = popup_key "" in
+    A.paste_into_editor ~clipboard:None
+      { ev with
+        Ui_services.clipboard_get =
+          (fun mime -> if mime = "text/plain" then markdown else "") };
+    change ();
+    !release ();
+    let* () = h.wait_ms 30 in
+    check (label ^ ": markdown paste extraction target")
+      (!extraction_calls = [ markdown, "paste-target" ]);
+    check (label ^ ": markdown paste insertion lifetime")
+      ((insert_ops () <> []) = expect_insert);
+    if expect_insert then
+      check (label ^ ": markdown paste insert keeps paste-text semantics")
+        (paste_text_op_correct ());
+    reset_editor ();
+    Js.Promise.resolve ()
+  in
+  let* () = run_case "editor stays open" (fun () -> ()) true in
+  run_case "another editor opens"
+    (fun () -> set_editing ~uuid:"other" ~buffer:"other" ~caret:5 ~base:"other")
+    false
+
 (* ---------- structural input ---------- *)
 
 let test_enter_split (h : host) =
@@ -6318,6 +6438,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_indent_type_double_undo_caret h in
   let* () = test_indent_undo_restores_start_pos h in
   let* () = test_clipboard_text_paste_editor_lifetime h in
+  let* () = test_memory_clipboard_block_paste h in
+  let* () = test_markdown_paste_extract_lifetime h in
   let* () = test_exit_waits_for_save h in
   let* () = test_exit_race_preserves_clicked_editor h in
   let* () = test_shift_exit_without_click_selects h in
