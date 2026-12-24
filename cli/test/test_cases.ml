@@ -3338,7 +3338,7 @@ let () =
              strengthen codebase examples\",\"~:block/name\",\"type system to \
              strengthen codebase examples\"]" );
           ( "thread-api/get-page-blocks-tree",
-            {|[["^ ","~:db/id",16766,"~:block/title","use type system to ensure block validated, graph-name validated, etc..","~:block/order","a","~:block/parent",["^ ","~:db/id",16764],"~:block/children",[["^ ","~:db/id",16767,"~:block/title","module type Block : sig\ntype raw\ntype validated\n\ntype _ t\n\nval of_edn : Edn.t -> raw t\nval validate : raw t -> (validated t, string list) result\n\nval uuid : validated t -> Uuidm.t\nval db_id : validated t -> Db_id.t\nval title : validated t -> string option\nval journal_day : validated t -> Journal_day.t option\nend #Code","~:block/order","b","~:block/parent",["^ ","~:db/id",16766]]]],["^ ","~:db/id",16768,"~:block/title","split block into raw & validated 2 types, all fns need to operate on blocks only accept `validated block`","~:block/order","c","~:block/parent",["^ ","~:db/id",16764]],["^ ","~:db/id",16769,"~:block/title","-","~:block/order","d","~:block/parent",["^ ","~:db/id",16764]]]|} );
+            {|["^ ","~:block/children",[["^ ","~:db/id",16766,"~:block/title","use type system to ensure block validated, graph-name validated, etc..","~:block/order","a","~:block/parent",["^ ","~:db/id",16764],"~:block/children",[["^ ","~:db/id",16767,"~:block/title","module type Block : sig\ntype raw\ntype validated\n\ntype _ t\n\nval of_edn : Edn.t -> raw t\nval validate : raw t -> (validated t, string list) result\n\nval uuid : validated t -> Uuidm.t\nval db_id : validated t -> Db_id.t\nval title : validated t -> string option\nval journal_day : validated t -> Journal_day.t option\nend #Code","~:block/order","b","~:block/parent",["^ ","~:db/id",16766]]]],["^ ","~:db/id",16768,"~:block/title","split block into raw & validated 2 types, all fns need to operate on blocks only accept `validated block`","~:block/order","c","~:block/parent",["^ ","~:db/id",16764]],["^ ","~:db/id",16769,"~:block/title","-","~:block/order","d","~:block/parent",["^ ","~:db/id",16764]]]]|} );
           ("thread-api/get-block-refs", "[[\"^ \",\"~:db/id\",16763]]");
           ( "thread-api/pull",
             "[\"^ \",\"~:db/id\",16763,\"~:block/title\",\"[[type system to \
@@ -3395,7 +3395,7 @@ let () =
           ( "thread-api/pull",
             "[\"^ \",\"~:db/id\",1,\"~:block/title\",\"Root\"]" );
           ( "thread-api/get-page-blocks-tree",
-            {|[["^ ","~:db/id",9,"~:block/title","Short","~:block/order","a","~:block/parent",["^ ","~:db/id",1],"~:block/children",[["^ ","~:db/id",4395,"~:block/title","Nested","~:block/order","a","~:block/parent",["^ ","~:db/id",9]]]],["^ ","~:db/id",12345,"~:block/title","Wide","~:block/order","b","~:block/parent",["^ ","~:db/id",1]]]|} );
+            {|["^ ","~:block/children",[["^ ","~:db/id",9,"~:block/title","Short","~:block/order","a","~:block/parent",["^ ","~:db/id",1],"~:block/children",[["^ ","~:db/id",4395,"~:block/title","Nested","~:block/order","a","~:block/parent",["^ ","~:db/id",9]]]],["^ ","~:db/id",12345,"~:block/title","Wide","~:block/order","b","~:block/parent",["^ ","~:db/id",1]]]]|} );
         |]
       in
       let index = ref 0 in
@@ -3447,7 +3447,7 @@ let () =
         [|
           ( "thread-api/pull",
             "[\"^ \",\"~:db/id\",1,\"~:block/title\",\"\\u4e2d\\u6587\"]" );
-          ("thread-api/get-page-blocks-tree", "[]");
+          ("thread-api/get-page-blocks-tree", {|["^ ","~:block/children",[]]|});
         |]
       in
       let index = ref 0 in
@@ -3578,7 +3578,7 @@ let () =
                    "\"~:logseq.property/assignee\",[[\"~:db/id\",14]]";
                    "\"~:logseq.property/reviewer\",[[\"~:db/id\",18]]";
                  |]);
-        "[[\"^ \"," ^ Vec.string_concat "," !child_fields ^ "]]"
+        {|["^ ","~:block/children",|} ^ "[[\"^ \"," ^ Vec.string_concat "," !child_fields ^ "]]]"
       in
       let server =
         invoke_server (fun actual_method body ->

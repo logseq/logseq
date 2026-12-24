@@ -909,4 +909,7 @@ let execute_add_block ~extra_ops ?(dry_run = false) action config mode =
           Cli_effect.pure
             (Cli_result.error ~command:Command_id.Upsert_block mode
                (Error.make Error.Target_not_found message))
+      | Failure message when message = "page is recycled" ->
+          Cli_effect.pure
+            (Cli_result.error ~command:Command_id.Upsert_block mode (recycled_page_error ()))
       | exn -> Cli_effect.error exn)

@@ -1018,7 +1018,7 @@ let resolve_input_names temp entries =
     match List.find_opt (fun entity -> not (Ldb.recycled entity)) matches with
     | Some existing -> existing
     | None when matches <> [] ->
-        raise (Invalid_outliner_op ("page is recycled: " ^ name))
+        raise (Dispatcher.Exn_info ("page is recycled", [ Wire.keyword "page", Wire.String name ]))
     | None ->
         (match input_page temp name with
          | Some page -> page

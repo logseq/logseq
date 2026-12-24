@@ -34,9 +34,12 @@ let str_contains hay needle =
   let hl = String.length hay and nl = String.length needle in
   if nl = 0 then true
   else begin
+    let rec matches offset i =
+      i = nl || (hay.[offset + i] = needle.[i] && matches offset (i + 1))
+    in
     let rec go i =
       if i + nl > hl then false
-      else if String.sub hay i nl = needle then true
+      else if matches i 0 then true
       else go (i + 1)
     in
     go 0
@@ -74,19 +77,24 @@ let uuid_str e =
   | Some (Uuid u) -> Some u
   | _ -> None
 
-let property_entities db : entity list =
-  match entity db (Ident "logseq.class/Property") with
+let tagged_ids db ident =
+  match entity db (Ident ident) with
   | Some tag ->
-      List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref tag.id) ())
-      |> List.filter_map (fun (d : datom) -> entity db (Entity_id d.e))
-  | None -> []
+      datoms db Avet ~a:"block/tags" ~v:(Ref tag.id) ()
+      |> Seq.map (fun (d : datom) -> d.e)
+  | None -> Seq.empty
 
-let class_entities db : entity list =
-  match entity db (Ident "logseq.class/Tag") with
-  | Some tag ->
-      List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref tag.id) ())
-      |> List.filter_map (fun (d : datom) -> entity db (Entity_id d.e))
-  | None -> []
+let tagged_entities db ident =
+  tagged_ids db ident |> Seq.filter_map (Ldb.ent_of_id db) |> List.of_seq
+
+let property_entities db = tagged_entities db "logseq.class/Property"
+let class_entities db = tagged_entities db "logseq.class/Tag"
+
+let matching_titles db ident matches =
+  tagged_ids db ident |> Seq.filter_map (fun id ->
+    match find_datom db Eavt ~e:id ~a:"block/title" () with
+    | Some { v = String title; _ } when matches title -> Some id
+    | _ -> None)
 
 let map_drop_keys drop (pairs : (Wire.t * Wire.t) list) =
   List.filter (fun (k, _) -> not (List.mem k (List.map Wire.keyword drop))) pairs
@@ -666,35 +674,33 @@ let api_get_page_data db (title : string) : Wire.t =
 let cli_search db scope query include_hidden =
   let needle = Unicode.lowercase query in
   let matches text = str_contains (Unicode.lowercase text) needle in
-  let result e =
-    let fields = minimal_list_item e |> List.filter (function
-      | Wire.Keyword ("db/id" | "block/title" | "db/ident"), _ -> true
-      | _ -> false)
+  let result id =
+    let field attr =
+      match find_datom db Eavt ~e:id ~a:attr () with
+      | Some d -> Some (Wire.keyword attr, Ds_wire.transit_of_value d.v)
+      | None -> None
     in
-    Wire.Map fields
+    Wire.Map ((Wire.keyword "db/id", Wire.Int id)
+              :: List.filter_map field [ "block/title"; "db/ident" ])
   in
-  let schema_items entities =
-    List.filter_map (fun e ->
-      match Ldb.string_value e "block/title" with
-      | Some title when matches title -> Some (result e)
-      | _ -> None) entities
+  let schema_items ident =
+    matching_titles db ident matches |> Seq.map result |> List.of_seq
+  in
+  let visible id =
+    if include_hidden then not (Search_index.hidden_datom ~include_hidden:true db id)
+    else not (Search_index.hidden_entity_datom ~outline:true db id)
   in
   let outline_items attr =
     datoms db Aevt ~a:attr ()
     |> Seq.filter_map (fun (d : datom) ->
       match d.v with
-      | String text when matches text ->
-          (match Ldb.ent_of_id db d.e with
-           | Some e when not (Ldb.recycled e)
-                         && (include_hidden || not (Search_index.hidden_entity_datom db d.e)) ->
-               Some (result e)
-           | _ -> None)
+      | String text when matches text && visible d.e -> Some (result d.e)
       | _ -> None)
     |> List.of_seq
   in
   Wire.Array (match scope with
-    | "property" -> schema_items (property_entities db)
-    | "tag" -> schema_items (class_entities db)
+    | "property" -> schema_items "logseq.class/Property"
+    | "tag" -> schema_items "logseq.class/Tag"
     | "block" -> outline_items "block/title"
     | "page" -> outline_items "block/name"
     | _ -> invalid_arg "invalid search scope")
@@ -717,11 +723,9 @@ let lookup_named db kind name selector =
     match kind, ids with
     | "tag", [] ->
         let normalized = Unicode.lowercase (Unicode.trim name) in
-        class_entities db |> List.filter_map (fun e ->
-          match Ldb.string_value e "block/title" with
-          | Some title when Unicode.lowercase (Unicode.trim title) = normalized ->
-              Some (Entity_id e.id)
-          | _ -> None)
+        matching_titles db "logseq.class/Tag"
+          (fun title -> Unicode.lowercase (Unicode.trim title) = normalized)
+        |> Seq.map (fun id -> Entity_id id) |> List.of_seq
     | _ -> ids
   in
   Ds_timed.pull_many_string ~caller:__FUNCTION__ db (Ds_wire.edn_text_of_arg selector) ids

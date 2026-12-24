@@ -626,9 +626,9 @@ let attach_children config repo ?max_depth root =
   | Some id ->
       Cli_effect.map
         (fun tree ->
-          match Edn_util.as_seq tree with
+          match Option.bind (Edn_util.get tree "block/children") Edn_util.as_seq with
           | Some children -> assoc_children root children
-          | None -> invalid_arg "invalid page tree")
+          | None -> raise (Show_error (Error.make Error.Exception "Worker did not return a projected page tree")))
         (Transport.thread_api_get_page_blocks_tree config ~repo ~root:id
            ~selector:tree_block_selector ~max_depth)
 

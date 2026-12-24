@@ -965,14 +965,28 @@ let get_page_blocks_tree args =
          | Some ref_t -> (
              match Cljs_map.get option "children-selector", Cljs_map.get option "initial-limit" with
              | Some selector, _ ->
+                 (* The tree builder needs parent, order and exclusion attributes. *)
+                 (match selector with
+                  | Wire.Array fields when List.mem (Wire.Symbol "*") fields -> ()
+                  | _ -> invalid_arg "children-selector requires a wildcard pull");
                  let pattern = Ds_wire.edn_text_of_arg selector in
-                 let max_depth = Option.bind (Cljs_map.get option "max-depth") Wire.as_int in
-                 (match Ldb.get_page db (Ds_wire.value_of_transit ref_t) with
-                  | None -> Wire.Array []
-                  | Some root ->
-                      let blocks = pull_page_subtree ~outline_only:true ~pattern ?max_depth db root.id in
-                      Wire.Array (Outliner_tree.vec_tree_data ~projected:true
-                        ~include_root:false ~db ~root:None ~root_id:root.id blocks))
+                 let max_depth =
+                   match Cljs_map.get option "max-depth" with
+                   | None -> None
+                   | Some value ->
+                       (match Wire.as_int value with
+                        | Some depth when depth >= 1 -> Some depth
+                        | _ -> invalid_arg "max-depth must be a positive integer")
+                 in
+                 let children =
+                   match Ldb.get_page db (Ds_wire.value_of_transit ref_t) with
+                   | None -> []
+                   | Some root ->
+                       let blocks = pull_page_subtree ~outline_only:true ~pattern ?max_depth db root.id in
+                       Outliner_tree.vec_tree_data ~projected:true
+                         ~include_root:false ~db ~root:None ~root_id:root.id blocks
+                 in
+                 Wire.kw_map [ "block/children", Wire.Array children ]
              | None, Some w when wire_truthy w ->
                  get_page_block_index db ref_t w
              | _ -> (
