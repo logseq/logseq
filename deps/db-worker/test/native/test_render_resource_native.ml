@@ -10,25 +10,17 @@
    comment fixture is transacted verbatim as EDN via
    `Datascript.transact_conn_string`.
 
-   Skipped cljs cases (unported dependency):
-   - unlinked-references-resource-normalizes-list-partitions-test and
-     view-data-resource-watches-effective-persisted-configuration-test:
-     `with-redefs db-view/get-view-data` — Db_view.get_view_data has no
-     injection ref in the OCaml port.
-   - query-resource-executes-dsl-with-only-serialized-context-test,
-     query-resource-applies-serialized-transform-and-top-level-filter-test,
-     query-resource-can-keep-nested-block-results-test: `with-redefs
-     query-dsl/execute-query` supplies the rows — the cljs assertions check
-     the injected rows, which the real Db_query_dsl cannot reproduce.
-     (partial-port attempts would only exercise watch keys.)
-   - render-snapshots-isolates-view-data-resource-failures-test: same
-     missing `with-redefs db-view/get-view-data` injection — there is no
-     seam to force a view-data failure in the OCaml port.
-   - favorites-resource-dedupes-pages-linked-twice-test: master cljs
-     dedupes favorite targets linked by two favorite blocks (master fix
-     for #8596); the OCaml favorite_targets has no dedupe, so the ported
-     assertion fails. This is a missing production fix, not a test
-     adaptation — reported as a design question instead of left red.
+   cljs `with-redefs` seams: Db_view.get_view_data_override and
+   Db_query_dsl.execute_query_override are test instrumentation refs,
+   matching the existing OCaml instrumentation precedent. They are used only
+   where master injects wire shapes/row order/failures rather than exercising
+   view querying or DSL parsing itself:
+   - unlinked-references-resource-normalizes-list-partitions-test
+   - view-data-resource-watches-effective-persisted-configuration-test
+   - query-resource-executes-dsl-with-only-serialized-context-test
+   - query-resource-applies-serialized-transform-and-top-level-filter-test
+   - query-resource-can-keep-nested-block-results-test
+   - render-snapshots-isolates-view-data-resource-failures-test
 
    Partial ports (cljs-only dependency dropped, rest kept):
    - block-snapshot-dependencies-do-not-depend-on-batch-order-test: the
@@ -83,6 +75,14 @@
    exercised):
 
    lib (deps/db-worker/lib):
+   - favorite_targets did not dedupe multiple favorite blocks linking the
+     same target (master #8596; favorites-resource-dedupes-pages-linked-
+     twice-test).
+   - DSL renderer block attrs pulled all of :block/parent instead of only
+     its :db/id; master passes {:block/parent [:db/id]}.
+   - numeric :today-day context accepted Wire.Int but not the Int64 form
+     produced by EDN/wire decoding, even though query-spec validation
+     already accepts both numeric representations.
    - render_snapshot emits a canonical block wire Map with DUPLICATE keys
      (:block/title and :block/tx-id each appear twice). cljs maps cannot
      hold duplicate keys, so the value is not transit-representable:
@@ -643,6 +643,38 @@ let select_keys_wire (e : entity) (attrs : string list) : Wire.t =
            | None -> None)
        attrs)
 
+(* cljs query-block-row: the map shape returned by DSL block pulls when
+   render_resource requests only identity, uuid, and the parent id. *)
+let query_block_row db (block_uuid : string) : query_result =
+  let e =
+    match Datascript.entity db (Lookup_ref ("block/uuid", Uuid block_uuid)) with
+    | Some e -> e
+    | None -> Alcotest.fail ("missing query row entity " ^ block_uuid)
+  in
+  let parent =
+    match Ldb.ref_ent e "block/parent" with
+    | Some (p : entity) ->
+        [ ( Keyword "block/parent"
+          , Map [ (Keyword "db/id", Int64 (Int64.of_int p.id)) ] ) ]
+    | None -> []
+  in
+  let title =
+    match Ldb.value e "block/title" with
+    | Some v -> v
+    | None -> Nil
+  in
+  Result_value
+    (Map
+       ([ (Keyword "db/id", Int64 (Int64.of_int e.id))
+        ; (Keyword "block/uuid", Uuid block_uuid)
+        ; (Keyword "block/title", title) ]
+        @ parent))
+
+let with_override slot value f =
+  let saved = !slot in
+  slot := Some value;
+  Fun.protect ~finally:(fun () -> slot := saved) f
+
 (* cljs (query-handler/custom-query-watch-dependencies (second resource-key)) *)
 let datalog_query_watch_keys (resource_key : Wire.t) : Wire.t list =
   match resource_key with
@@ -1112,6 +1144,42 @@ let test_sidebar_page_resources () =
        [ page_summary second_page_id second_page_uuid "Second" "second"
        ; page_summary first_page_id first_page_uuid "First" "first" ])
     recent_response
+
+(* favorites-resource-dedupes-pages-linked-twice-test — master #8596. *)
+let test_favorites_resource_dedupes_pages_linked_twice () =
+  let conn = seeded_conn () in
+  let favorite_page =
+    match Ldb.get_page (db_of conn) (String "$$$favorites") with
+    | Some p -> p
+    | None ->
+        let fav_uuid = next_uuid () in
+        tx conn
+          (Printf.sprintf
+             "[{:block/uuid %s :block/tx-id 1 :block/title \"$$$favorites\" :block/name \"$$$favorites\"}]"
+             (quid fav_uuid));
+        (match Ldb.get_page (db_of conn) (String "$$$favorites") with
+         | Some p -> p
+         | None -> Alcotest.fail "missing favorites page")
+  in
+  let page_uuid = next_uuid () in
+  let favorite_block_a = next_uuid () in
+  let favorite_block_b = next_uuid () in
+  tx conn
+    (Printf.sprintf
+       "[{:db/id -1 :block/uuid %s :block/tx-id 2 :block/title \"Foo\" :block/name \"foo\" :block/tags :logseq.class/Page}
+         {:block/uuid %s :block/tx-id 2 :block/title \"\" :block/link -1 :block/page %d :block/parent %d :block/order \"a0\"}
+         {:block/uuid %s :block/tx-id 2 :block/title \"\" :block/link -1 :block/page %d :block/parent %d :block/order \"a1\"}]"
+       (quid page_uuid) (quid favorite_block_a) favorite_page.id favorite_page.id
+       (quid favorite_block_b) favorite_page.id favorite_page.id);
+  let r = call_resource (db_of conn) (wkey [ kw "favorites" ]) in
+  match r.value with
+  | Wire.Array rows ->
+      check "duplicate favorite target emitted once"
+        (List.length rows = 1
+         && (match rows with
+             | [ row ] -> slot_get (kw "block/uuid") row = Some (wu page_uuid)
+             | _ -> false))
+  | _ -> check "favorites rows" false
 
 (* missing-page-identity-keeps-a-creation-watch-key-test *)
 let test_missing_page_identity_keeps_a_creation_watch_key () =
@@ -3486,14 +3554,161 @@ let test_view_data_resource_normalizes_partitions () =
             partitions)
    | None -> check "grouped-list group" false)
 
-(* SKIPPED: unlinked-references-resource-normalizes-list-partitions-test —
-   needs with-redefs db-view/get-view-data (no OCaml injection ref). *)
+(* unlinked-references-resource-normalizes-list-partitions-test — cljs
+   with-redefs maps to Db_view.get_view_data_override because the purpose is
+   wire-shape normalization of a list partition, not view querying. *)
+let test_unlinked_references_resource_normalizes_list_partitions () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let view_id = entity_id db (u "view-a") in
+  tx conn
+    (Printf.sprintf
+       "[[:db/add %d :logseq.property.view/feature-type :unlinked-references]]"
+       view_id);
+  let db = db_of conn in
+  let owner_id = entity_id db (u "view-owner") in
+  let row_id = entity_id db (u "view-row") in
+  let resource_key =
+    wkey [ kw "view-data"; wu (u "view-a")
+         ; Wire.Map
+             [ kw "feature-type", kw "unlinked-references"
+             ; kw "sorting"
+             , Wire.Array
+                 [ Wire.Map
+                     [ kw "id", kw "block/updated-at"; kw "asc?", Wire.Bool false ] ]
+             ; kw "input", Wire.String ""
+             ; kw "group-by-property-ident", kw "block/page" ] ]
+  in
+  let injected =
+    Wire.Map
+      [ kw "count", Wire.Int 1
+      ; ( kw "data"
+        , Wire.Array
+            [ Wire.Array
+                [ Wire.Map
+                    [ kw "db/id", Wire.Int owner_id
+                    ; kw "block/uuid", wu (u "view-owner") ]
+                ; Wire.Array
+                    [ Wire.Array
+                        [ wu (u "view-row")
+                        ; Wire.List
+                            [ Wire.Map
+                                [ kw "db/id", Wire.Int row_id
+                                ; kw "block/parent", wu (u "view-owner") ] ] ] ] ] ] ) ]
+  in
+  with_override Db_view.get_view_data_override
+    (fun (_ : db) (_ : int option) (_ : Wire.t) -> injected)
+    (fun () ->
+      let r = call_resource db resource_key in
+      let expected =
+        Wire.Map
+          [ kw "partition", kw "grouped-list"
+          ; kw "count", Wire.Int 1
+          ; ( kw "groups"
+            , Wire.Array
+                [ Wire.Map
+                    [ ( kw "value"
+                      , Wire.Map
+                          [ kw "kind", kw "entity"; kw "uuid", wu (u "view-owner") ] )
+                    ; ( kw "partitions"
+                      , Wire.Array
+                          [ Wire.Map
+                              [ kw "breadcrumb-uuid", wu (u "view-row")
+                              ; kw "rows", Wire.Array [ wu (u "view-row") ] ] ] ) ] ] ) ]
+      in
+      check "list partitions normalized" (wire_eq r.value expected))
 
-(* SKIPPED: view-data-resource-watches-effective-persisted-configuration-test —
-   needs with-redefs db-view/get-view-data (no OCaml injection ref). *)
+(* view-data-resource-watches-effective-persisted-configuration-test — the
+   injected empty result keeps this assertion focused on watch-key selection;
+   the persisted configuration itself is transacted and read by the real
+   render path. *)
+let test_view_data_resource_watches_effective_persisted_configuration () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let view_id = entity_id db (u "view-a") in
+  tx conn
+    (Printf.sprintf
+       "[[:db/add %d :logseq.property.table/sorting [{:id :block/created-at :asc? true}]]
+         [:db/add %d :logseq.property.table/filters {:or? false :filters [[:block/title :text-contains \"Object\"]]}]
+         [:db/add %d :logseq.property.view/group-by-property :block/tags]
+         [:db/add %d :logseq.property.view/sort-groups-by-property :user.property/page-mode]]"
+       view_id view_id view_id view_id);
+  let db = db_of conn in
+  let resource_key =
+    wkey [ kw "view-data"; wu (u "view-a")
+         ; Wire.Map
+             [ kw "feature-type", kw "class-objects"
+             ; kw "sorting"
+             , Wire.Array
+                 [ Wire.Map
+                     [ kw "id", kw "block/updated-at"; kw "asc?", Wire.Bool false ] ]
+             ; kw "filters"
+             , wire_of_edn "{:or? false :filters [[:block/page :is #{}]]}"
+             ; kw "group-by-property-ident", kw "block/page"
+             ; kw "input", Wire.String "Object" ] ]
+  in
+  with_override Db_view.get_view_data_override
+    (fun (_ : db) (_ : int option) (_ : Wire.t) ->
+      Wire.Map [ kw "count", Wire.Int 0; kw "data", Wire.Array [] ])
+    (fun () ->
+      let expected =
+        Wire.Map
+          [ kw "partition", kw "grouped"; kw "count", Wire.Int 0
+          ; kw "groups", Wire.Array [] ]
+      in
+      let r = call_resource db resource_key in
+      assert_resource_envelope db resource_key
+        [ wkey [ kw "entity"; wu (u "view-a") ]
+        ; wkey [ kw "entity"; wu (u "view-owner") ]
+        ; wkey [ kw "class-membership"; wu (u "view-owner") ]
+        ; wkey [ kw "class-tree" ]
+        ; wkey [ kw "attr"; kw "block/created-at" ]
+        ; wkey [ kw "attr"; kw "block/title" ]
+        ; wkey [ kw "attr"; kw "block/tags" ]
+        ; wkey [ kw "attr"; kw "user.property/page-mode" ] ]
+        expected r;
+      check "transient sorting not watched"
+        (not (wkey_has r.watch_keys (wkey [ kw "attr"; kw "block/updated-at" ])));
+      check "transient filter/grouping not watched"
+        (not (wkey_has r.watch_keys (wkey [ kw "attr"; kw "block/page" ]))))
 
-(* SKIPPED: query-resource-executes-dsl-with-only-serialized-context-test —
-   needs with-redefs query-dsl/execute-query (row capture). *)
+(* query-resource-executes-dsl-with-only-serialized-context-test — the row is
+   injected so the assertion can capture the exact execution context without
+   depending on DSL task matching. *)
+let test_query_resource_executes_dsl_with_only_serialized_context () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let query_string = "(task TODO)" in
+  let resource_key =
+    wire_of_edn
+      "[:query {:kind :dsl :query \"(task TODO)\" :cards? false
+        :current-page-title \"Page Identity\" :today-day 20200101}]"
+  in
+  let calls = ref [] in
+  with_override Db_query_dsl.execute_query_override
+    (fun (_ : db) requested (opts : Db_query_dsl.exec_opts) ->
+      calls := (requested, opts) :: !calls;
+      Some [ [ query_block_row db (u "view-row") ] ])
+    (fun () ->
+      let r = call_resource db resource_key in
+      (match !calls with
+       | [ (requested, opts) ] ->
+           check "dsl query string" (requested = query_string);
+           check "dsl cards" (not opts.opt_cards);
+           check "dsl current page"
+             (opts.opt_current_page_title = Some "Page Identity");
+           check "dsl today day"
+             (match opts.opt_today_day with
+              | Some day -> Time.journal_day_of_local_date day = 20200101
+              | None -> false);
+           check "dsl block attrs"
+             (opts.opt_block_attrs
+              = Some "[:db/id :block/uuid {:block/parent [:db/id]}]")
+       | _ -> check "one dsl execution" false);
+      assert_resource_envelope db resource_key
+        [ wkey [ kw "graph" ] ]
+        (Wire.Map [ kw "rows", Wire.Array [ wu (u "view-row") ] ])
+        r)
 
 (* blank-dsl-query-resource-renders-an-empty-result-test *)
 let test_blank_dsl_query_resource_renders_empty_result () =
@@ -3617,6 +3832,71 @@ let test_render_snapshots_isolates_failing_query_resources () =
          (Transit_codec.of_string (Transit_codec.to_string response))
          response
      with _ -> false)
+
+(* render-snapshots-isolates-view-data-resource-failures-test — the override
+   is the cljs with-redefs failure seam; sibling snapshot assembly and error
+   degradation run through the real engine. *)
+let test_render_snapshots_isolates_view_data_resource_failures () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let journals_key = wkey [ kw "journals" ] in
+  let failing_view =
+    wkey [ kw "view-data"; wu (u "view-a")
+         ; Wire.Map
+             [ kw "feature-type", kw "class-objects"
+             ; kw "sorting", sorting_title_asc ] ]
+  in
+  with_override Db_view.get_view_data_override
+    (fun (_ : db) (_ : int option) (_ : Wire.t) ->
+      raise
+        (Dispatcher.Exn_info
+           ( "Cannot compare 1 to :logseq.property/empty-placeholder"
+           , [ (kw "sort", kw "logseq.property/scheduled") ] )))
+    (fun () ->
+      let response =
+        Render_resource.render_snapshots db
+          (Wire.Map
+             [ kw "blocks", Wire.Array []
+             ; kw "children", Wire.Array []
+             ; kw "resources", Wire.Array [ failing_view; journals_key ] ])
+          default_runtime
+      in
+      check "sibling no error"
+        (get_in response [ kw "slots"; wkey [ kw "resource"; journals_key ]; kw "error" ]
+         = None);
+      check "sibling value vector"
+        (match get_in response [ kw "slots"; wkey [ kw "resource"; journals_key ]; kw "value" ] with
+         | Some (Wire.Array _) -> true
+         | _ -> false);
+      check "view error message"
+        (match
+           get_in response
+             [ kw "slots"; wkey [ kw "resource"; failing_view ]; kw "value"
+             ; kw "error"; kw "message" ]
+         with
+         | Some (Wire.String m) -> string_contains m "Cannot compare 1"
+         | _ -> false);
+      check "view rows empty"
+        (match
+           get_in response
+             [ kw "slots"; wkey [ kw "resource"; failing_view ]; kw "value"; kw "rows" ]
+         with
+         | Some (Wire.Array []) -> true
+         | _ -> false);
+      check "view partition flat"
+        (get_in response
+           [ kw "slots"; wkey [ kw "resource"; failing_view ]; kw "value"; kw "partition" ]
+         = Some (kw "flat"));
+      check "view failure watches all"
+        (get_in response
+           [ kw "slots"; wkey [ kw "resource"; failing_view ]; kw "watch"; kw "all?" ]
+         = Some (Wire.Bool true));
+      check "view isolation transit"
+        (try
+           wire_eq
+             (Transit_codec.of_string (Transit_codec.to_string response))
+             response
+         with _ -> false))
 
 (* render-snapshots-isolates-incomplete-dsl-query-resources-test *)
 let test_render_snapshots_isolates_incomplete_dsl_query_resources () =
@@ -4051,9 +4331,62 @@ let test_query_resource_keeps_pull_maps_without_uuid () =
     (datalog_query_watch_keys resource_key)
     expected (call_resource db resource_key)
 
-(* SKIPPED: query-resource-applies-serialized-transform-and-top-level-filter-test
-   and query-resource-can-keep-nested-block-results-test — need with-redefs
-   query-dsl/execute-query supplying rows (no OCaml injection ref). *)
+(* query-resource-applies-serialized-transform-and-top-level-filter-test —
+   rows are injected because the regression is renderer ordering/filtering,
+   not whether the DSL task matcher happens to order database rows the same
+   way. The transform itself is evaluated by the real EDN hook. *)
+let test_query_resource_applies_serialized_transform_and_top_level_filter () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let query_result =
+    List.map
+      (fun uuid_s -> [ query_block_row db uuid_s ])
+      [ u "journal-child-a"; u "journal-grandchild"; u "journal-child-b"; u "view-row" ]
+  in
+  let resource_key =
+    wkey [ kw "query"
+         ; Wire.Map
+             [ kw "kind", kw "dsl"
+             ; kw "query", Wire.String "(task TODO)"
+             ; kw "current-block-uuid", wu (u "view-row")
+             ; kw "remove-block-children?", Wire.Bool true
+             ; kw "result-transform-edn", Wire.String "(fn [rows] (reverse rows))" ] ]
+  in
+  with_override Db_query_dsl.execute_query_override
+    (fun (_ : db) (_ : string) (_ : Db_query_dsl.exec_opts) -> Some query_result)
+    (fun () ->
+      assert_resource_envelope db resource_key
+        [ wkey [ kw "graph" ] ]
+        (Wire.Map
+           [ ( kw "rows"
+             , Wire.Array [ wu (u "journal-child-b"); wu (u "journal-child-a") ] ) ])
+        (call_resource db resource_key))
+
+(* query-resource-can-keep-nested-block-results-test *)
+let test_query_resource_can_keep_nested_block_results () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let query_result =
+    List.map
+      (fun uuid_s -> [ query_block_row db uuid_s ])
+      [ u "journal-child-a"; u "journal-grandchild" ]
+  in
+  let resource_key =
+    wkey [ kw "query"
+         ; Wire.Map
+             [ kw "kind", kw "dsl"
+             ; kw "query", Wire.String "(task TODO)"
+             ; kw "remove-block-children?", Wire.Bool false ] ]
+  in
+  with_override Db_query_dsl.execute_query_override
+    (fun (_ : db) (_ : string) (_ : Db_query_dsl.exec_opts) -> Some query_result)
+    (fun () ->
+      assert_resource_envelope db resource_key
+        [ wkey [ kw "graph" ] ]
+        (Wire.Map
+           [ ( kw "rows"
+             , Wire.Array [ wu (u "journal-child-a"); wu (u "journal-grandchild") ] ) ])
+        (call_resource db resource_key))
 
 (* quoted-full-text-query-uses-worker-search-and-filters-results-test *)
 let test_quoted_full_text_query_uses_worker_search () =
@@ -4504,6 +4837,8 @@ let cases : unit Alcotest.test_case list =
       test_page_identity_resource_resolves_only_the_page_uuid
   ; Alcotest.test_case "sidebar-page-resources-track-favorites-status-and-recent-page-content-test" `Quick
       test_sidebar_page_resources
+  ; Alcotest.test_case "favorites-resource-dedupes-pages-linked-twice-test" `Quick
+      test_favorites_resource_dedupes_pages_linked_twice
   ; Alcotest.test_case "missing-page-identity-keeps-a-creation-watch-key-test" `Quick
       test_missing_page_identity_keeps_a_creation_watch_key
   ; Alcotest.test_case "page-preview-source-resource-resolves-aliases-to-one-uuid-test" `Quick
@@ -4636,6 +4971,12 @@ let cases : unit Alcotest.test_case list =
       test_query_view_resource_supports_transient_missing_feature_type
   ; Alcotest.test_case "view-data-resource-normalizes-grouped-and-grouped-list-partitions-test" `Quick
       test_view_data_resource_normalizes_partitions
+  ; Alcotest.test_case "unlinked-references-resource-normalizes-list-partitions-test" `Quick
+      test_unlinked_references_resource_normalizes_list_partitions
+  ; Alcotest.test_case "view-data-resource-watches-effective-persisted-configuration-test" `Quick
+      test_view_data_resource_watches_effective_persisted_configuration
+  ; Alcotest.test_case "query-resource-executes-dsl-with-only-serialized-context-test" `Quick
+      test_query_resource_executes_dsl_with_only_serialized_context
   ; Alcotest.test_case "blank-dsl-query-resource-renders-an-empty-result-test" `Quick
       test_blank_dsl_query_resource_renders_empty_result
   ; Alcotest.test_case "query-resource-resolves-advanced-page-block-and-today-inputs-test" `Quick
@@ -4644,6 +4985,8 @@ let cases : unit Alcotest.test_case list =
       test_query_resource_keeps_escaped_paren_regex_inputs
   ; Alcotest.test_case "render-snapshots-isolates-failing-query-resources-test" `Quick
       test_render_snapshots_isolates_failing_query_resources
+  ; Alcotest.test_case "render-snapshots-isolates-view-data-resource-failures-test" `Quick
+      test_render_snapshots_isolates_view_data_resource_failures
   ; Alcotest.test_case "render-snapshots-isolates-incomplete-dsl-query-resources-test" `Quick
       test_render_snapshots_isolates_incomplete_dsl_query_resources
   ; Alcotest.test_case "render-snapshots-keeps-query-error-data-transit-safe-test" `Quick
@@ -4670,6 +5013,10 @@ let cases : unit Alcotest.test_case list =
       test_partial_block_pull_filters_hidden_and_deleted
   ; Alcotest.test_case "query-resource-keeps-pull-maps-without-uuid-test" `Quick
       test_query_resource_keeps_pull_maps_without_uuid
+  ; Alcotest.test_case "query-resource-applies-serialized-transform-and-top-level-filter-test" `Quick
+      test_query_resource_applies_serialized_transform_and_top_level_filter
+  ; Alcotest.test_case "query-resource-can-keep-nested-block-results-test" `Quick
+      test_query_resource_can_keep_nested_block_results
   ; Alcotest.test_case "quoted-full-text-query-uses-worker-search-and-filters-results-test" `Quick
       test_quoted_full_text_query_uses_worker_search
   ; Alcotest.test_case "view-and-query-resources-reject-non-data-contracts-test" `Quick
