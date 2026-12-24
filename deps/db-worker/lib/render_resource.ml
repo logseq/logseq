@@ -640,66 +640,17 @@ let render_linked_ref_pages_count db key _runtime =
 
 (* unlinked-reference-exists? — needs full-text search (Render_deps hook). *)
 let unlinked_reference_exists db repo (id : entity_id) : bool =
-  match Ldb.ent_of_id db id with
-  | None -> false
-  | Some block ->
-      let page_ids =
-        Db_reference.IdSet.of_list (id :: Db_view.get_block_alias_ids db id)
-      in
-      let title =
-        Unicode.lowercase
-          (Option.value (Ldb.string_value block "block/title") ~default:"")
-      in
-      let candidate_matches (cand : entity) =
-        let cand =
-          match Ldb.ent_of_id db cand.id with
-          | Some c -> c
-          | None -> cand
-        in
-        not (Ldb.built_in cand)
-        && Ldb.value cand "block/link" = None
-        && not (Db_reference.IdSet.mem cand.id page_ids)
-        && not
-             (List.exists
-                (fun pid -> Db_reference.IdSet.mem pid page_ids)
-                (Ldb.ref_ids cand "block/page"))
-        && not
-             (List.exists
-                (fun pid -> Db_reference.IdSet.mem pid page_ids)
-                (Ldb.ref_ids cand "block/refs"))
-        && (match Ldb.string_value cand "block/title" with
-            | Some t ->
-                let t' = Unicode.lowercase t in
-                if String.length title = 0 then String.length t' = 0
-                else
-                  (* string/includes? *)
-                  (match
-                     let lt = String.length t' and ls = String.length title in
-                     if ls > lt then None
-                     else
-                       let rec find i =
-                         if i + ls > lt then None
-                         else if String.sub t' i ls = title then Some i
-                         else find (i + 1)
-                       in
-                       find 0
-                   with
-                   | Some _ -> true
-                   | None -> false)
-            | None -> false)
-      in
-      let has_match candidates = List.exists candidate_matches candidates in
-      let generic_has_match () =
-        has_match (Render_deps.search_blocks ~repo ~db title 100)
-      in
-      match Render_deps.search_substring_blocks ~repo ~db title 100 with
-      | Render_deps.No_substring_candidates -> false
-      | Render_deps.Substring_candidates candidates ->
-          (* A bounded exact batch can consist only of self, linked, or built-in
-             hits while a valid mention lies beyond it. That case is uncertain,
-             not negative, so keep the prior generic search as the fallback. *)
-          has_match candidates || generic_has_match ()
-      | Render_deps.Substring_unavailable -> generic_has_match ()
+  let titles, matches, eligible = Db_view.unlinked_reference_query db id in
+  let candidate_matches (cand : entity) =
+    match Ldb.string_value cand "block/title" with
+    | Some title -> matches cand.id title && eligible cand
+    | None -> false
+  in
+  List.exists (fun title ->
+    match Render_deps.search_substring_blocks ~repo ~db title 100 ~matches:candidate_matches with
+    | Some found -> found
+    | None -> List.exists candidate_matches (Render_deps.search_blocks ~repo ~db title 100))
+    titles
 
 let render_block_unlinked_ref_exists db key runtime =
   let block_uuid = require_uuid "block-uuid" (List.nth key 1) in
