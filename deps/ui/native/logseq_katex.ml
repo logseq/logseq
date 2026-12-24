@@ -62,7 +62,7 @@ let el ?key ?(display_row = false) ?(source_formula = false) ?color ?font_size ~
         else image
       in
       Lui_elements.mount context ?parent source
-  | Error _ when block ->
+  | Error message when block && Str_util.contains message "KaTeX parse error:" ->
       Lui_elements.mount context ?parent
         (fallback ?key ~foreground:"hsl(var(--destructive))" ~block ~tex ())
   | Ok _ | Error _ -> Lui_elements.mount context ?parent (fallback ?key ~block ~tex ()))
