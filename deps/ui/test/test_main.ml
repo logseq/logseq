@@ -100,7 +100,13 @@ let test_layout_scroll_restore_retry () =
       Layout_state.sync_pane_from_route st (Model.Page "long");
       run_timer ();
       check "a stale scroll retry cannot cross into another visit"
-        ((Stub_dom.get_field scroller "scrollTop" : float) = 0.))
+        ((Stub_dom.get_field scroller "scrollTop" : float) = 0.);
+      scroll := 120.;
+      Layout_state.route_committed st (Model.Page "long");
+      check "a fresh deep link leaves the anchor reveal in control" (Queue.is_empty pending);
+      Layout_state.route_committed ~context:Layout_state.Stored_position st (Model.Page "long");
+      run_timer ();
+      check "returning to a stored anchor restores an intentional zero" (!scroll = 0.))
 
 let () = test_layout_scroll_restore_retry ()
 

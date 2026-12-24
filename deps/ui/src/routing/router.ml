@@ -789,6 +789,12 @@ let open_sidebar_page target info =
 
 let navigate ?boot_config ?sidebar_page requested =
   let source_repo = repo () and origin_route = Runtime.route () in
+  (* History and workspace changes update the layout before requesting
+     a route. A new navigation updates it only when the route commits. *)
+  let context =
+    if Option.is_none boot_config
+       && Option.exists (fun st -> Layout_state.shows st requested) !Layout_state.st_ref
+    then Layout_state.Stored_position else Layout_state.Fresh_route_commit in
   let ticket = ref () in
   pending_navigation := Some (source_repo, requested, ticket);
   let current () =
@@ -857,7 +863,7 @@ let navigate ?boot_config ?sidebar_page requested =
              finish_zoom_edit ~scope:"main" page
          | _ -> ());
         Option.iter
-          (fun st -> Layout_state.route_committed st route)
+          (fun st -> Layout_state.route_committed ~context st route)
           !Layout_state.st_ref
       end;
       Js.Promise.resolve () in
