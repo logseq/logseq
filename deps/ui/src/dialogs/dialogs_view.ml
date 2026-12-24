@@ -64,7 +64,10 @@ let dialog_spec name =
   | "plugin-readme" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.86]
   | "export" | "export-graph" | "export-page" ->
       20, (fun _ -> if name = "export-page" then 640. else 560.),
-      [Ui_components.Prop.max_height_viewport 0.92]
+      Ui_components.Prop.max_height_viewport 0.92 ::
+      (if Platform.desktop && name = "export-page" then
+         [Ui_components.Prop.transition "all 0ms"]
+       else [])
   | "new-graph" | "add-graph" -> 24, (fun _ -> 500.), []
   | "login" -> 24, (fun viewport ->
       if viewport >= 640. then 490. else viewport *. 0.7 +. 50.),
