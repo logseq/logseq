@@ -133,9 +133,8 @@ val selected_uuids : unit -> string list
 val open_selected_block : at_end:bool -> unit -> unit
 val index_of : 'a list -> 'a -> int
 val anchor_is_page_title : string -> bool
+val selection_range : ?head_scope:string -> string -> string -> (string * (string * string)) list
 val range_between : string -> string -> string list
-val range_placements_between :
-  string -> string -> (string * (string * string)) list
 val extend_selection : bool -> unit
 val select_single_in : scope:string -> S.String_set.elt -> unit
 val select_single : S.String_set.elt -> unit

@@ -1,3 +1,4 @@
+module Hosts : Map.S with type key = string
 module String_set :
   sig
     type elt = String.t
@@ -60,7 +61,7 @@ type drag_preview = {
 val drag_owner : scope:string -> string -> drag_owner
 type selection_snapshot = {
   snapshot_selected : String_set.t;
-  snapshot_hosts : (string * (string * string)) list;
+  snapshot_hosts : (string * string) Hosts.t;
   snapshot_scope : string;
   snapshot_footer : string option;
   snapshot_anchor : string option;
@@ -96,7 +97,7 @@ val with_model : editing -> Edit_model.t -> editing
 type t = {
   editing : editing option;
   selected : String_set.t;
-  selected_hosts : (string * (string * string)) list;
+  selected_hosts : (string * string) Hosts.t;
   selection_scope : string;
   selected_footer : string option;
   anchor : string option;
@@ -240,6 +241,9 @@ val selected : unit -> String_set.t
 val selection_scope : unit -> string
 val interaction_scope : unit -> string
 val is_selected : String_set.elt -> bool
+val add_selection_row :
+  String_set.t * (string * string) Hosts.t -> string * (string * string) ->
+  String_set.t * (string * string) Hosts.t
 val is_selected_in_view :
   scope:'a -> String_set.elt -> 'b * String_set.t -> bool
 val is_collapsed : String_set.elt -> bool
@@ -368,6 +372,8 @@ val find_parent_in_scope :
   scope:string -> String.t -> (Model.block option * int) option
 val has_siblings_on_both_sides : scope:string -> String.t -> bool
 val find_parent : String.t -> (Model.block option * int) option
+val static_row_scope : scope:string -> nested:bool -> Model.block -> string
+val map_visible : scope:string -> (scope:string -> depth:int -> Model.block -> 'a) -> 'a list
 val flat_visible : ?scope:string -> unit -> Model.block list
 val flat_all : unit -> Model.block list
 val prev_visible : ?scope:string -> String.t -> Model.block option

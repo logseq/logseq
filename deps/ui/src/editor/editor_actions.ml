@@ -503,7 +503,7 @@ let visible_selection_snapshot (snapshot : S.selection_snapshot) =
   in
   let current =
     {current with snapshot_hosts =
-       List.filter (fun (uuid, _) -> Set.mem uuid current.snapshot_selected)
+       S.Hosts.filter (fun uuid _ -> Set.mem uuid current.snapshot_selected)
          current.snapshot_hosts}
   in
   (* A footer that survives after every originally selected row disappeared
@@ -1129,7 +1129,9 @@ let rec exit_edit_impl ~remember_editing ~select =
                   ; selected =
                       (if select then S.String_set.singleton e.uuid else st.selected)
                   ; selected_hosts =
-                      (if select then [] else st.selected_hosts)
+                      (if select then S.Hosts.singleton e.uuid
+                         (S.original_owner_in_scope ~scope:e.scope e.uuid)
+                       else st.selected_hosts)
                   ; anchor = (if select then Some e.uuid else st.anchor)
                     (* Escape / shift+arrow-from-edit select without the
                        action bar (master show-action-bar! checks selection
@@ -1495,7 +1497,7 @@ let follow_move ~scope ~destination ~original ~owner uuid =
               selection_scope = destination});
             request_focus uuid current.model.caret
         | None, None when S.selection_scope () = scope && S.selected () == selected ->
-            S.set (fun st -> {st with S.selection_scope = destination; selected_hosts = []})
+            S.set (fun st -> {st with S.selection_scope = destination; selected_hosts = S.Hosts.empty})
         | _ -> ()
     end
 
@@ -2251,14 +2253,27 @@ let merge_next uuid =
 
 (* ---- selection ---- *)
 
-let flat_uuids_from ~scope = function
-  | Some rows -> List.filter_map (fun row -> row.Outliner_projection.block.Model.block_uuid) rows
-  | None -> List.filter_map (fun b -> b.Model.block_uuid)
-      (S.flat_visible ~scope:(S.selection_owner_scope scope) ())
+type selection_row =
+  { id : string
+  ; owner : string * string
+  ; depth : int
+  ; footer : string option
+  }
+
+let selection_rows ~scope =
+  let row ~scope ~depth ?footer (block : Model.block) =
+    Option.map (fun id ->
+      {id; owner = Option.value block.block_original ~default:(id, scope); depth; footer})
+      block.block_uuid in
+  match outline_rows ~scope with
+  | Some rows -> List.filter_map (fun (r : Outliner_projection.block_row) ->
+      row ~scope:r.scope ~depth:r.depth ?footer:r.page_uuid r.block) rows
+  | None ->
+      S.map_visible ~scope:(S.selection_owner_scope scope) (fun ~scope ~depth b ->
+        row ~scope ~depth b) |> List.filter_map Fun.id
 
 let flat_uuids () =
-  let scope = S.interaction_scope () in
-  flat_uuids_from ~scope (outline_rows ~scope)
+  List.map (fun row -> row.id) (selection_rows ~scope:(S.interaction_scope ()))
 
 let selection_forest () =
   let model = Runtime.model () in
@@ -2288,30 +2303,29 @@ type selected_snapshot =
   ; unresolved : S.String_set.t
   }
 
+let matches_selection hosts uuid owner =
+  match S.Hosts.find_opt uuid hosts with
+  | Some placement -> placement = owner
+  | None -> true
+
 let selected_snapshot ?(for_delete = false) () =
   let state = S.selection_state () in
-  let selection = state.S.selected in
+  let selection = state.selected in
   let seen = ref S.String_set.empty and ordered = ref [] in
   let blocks = ref [] and roots = ref [] in
   let remaining = ref (S.String_set.cardinal selection) in
-  let rec walk under_selected projected_host = function
-    | (b : Model.block) :: rest when !remaining > 0 ->
-      let selected = match b.block_uuid with
-        | Some u when S.String_set.mem u selection -> (
-            (* A modifier-selected embed keeps its host because another
-               occurrence of the same target can precede the clicked row. *)
-            match List.assoc_opt u state.S.selected_hosts with
-            | None -> true
-            | Some (host, _) ->
-                let occurrence = match b.Model.block_original with
-                  | Some (original, _) -> original
-                  | None -> Option.value projected_host ~default:u
-                in
-                occurrence = host)
-        | _ -> false
-      in
+  let rec walk ~nested scope under_selected = function
+    | (raw : Model.block) :: rest when !remaining > 0 ->
+      let child_scope, b, original =
+        match raw.block_original, raw.block_link, raw.block_embed_children with
+        | None, Some _, [target] ->
+            Outliner_projection.embedded_scope ~scope raw, target, Some (Option.get raw.block_uuid, scope)
+        | _ -> S.static_row_scope ~scope ~nested raw, raw, raw.block_original in
+      let selected = Option.exists (fun u -> S.String_set.mem u selection) b.block_uuid in
       (match b.block_uuid with
-       | Some u when selected && not (S.String_set.mem u !seen) ->
+       | Some u when selected && not (S.String_set.mem u !seen)
+                     && matches_selection state.selected_hosts u
+                          (Option.value original ~default:(u, scope)) ->
            decr remaining;
            seen := S.String_set.add u !seen;
            ordered := u :: !ordered;
@@ -2319,21 +2333,16 @@ let selected_snapshot ?(for_delete = false) () =
            if not under_selected then roots := b :: !roots
        | _ -> ());
       if !remaining > 0 then (
-        (* Deleting a page only detaches it. Let the worker decide which
-           selected descendants to delete. An embedded page is a host block. *)
+        (* Only the chosen occurrence supplies the host, but all projections
+           share its children. A real page detaches without its children. *)
         let covers_children = selected && (not for_delete || not b.block_is_page
-          || Option.exists (fun u -> structural_uuid ~scope:(S.selection_scope ()) u <> u)
-               b.block_uuid) in
-        let children = S.children_of b in
-        let child_projected_host = match b.block_uuid, b.block_link, children with
-          | Some host, Some _, [_] -> Some host
-          | _ -> None
-        in
-        walk (under_selected || covers_children) child_projected_host children);
-      walk under_selected None rest
+          || Option.is_some original) in
+        walk ~nested:true child_scope (under_selected || covers_children) (S.children_of b));
+      walk ~nested scope under_selected rest
     | _ -> ()
   in
-  if !remaining > 0 then walk false None (selection_forest ());
+  if !remaining > 0 then
+    walk ~nested:false (S.selection_owner_scope state.selection_scope) false (selection_forest ());
   let unresolved = S.String_set.diff selection !seen in
   (* Selection membership survives virtualization and transient model reloads. *)
   { selection; scope = S.selection_scope (); roots = List.rev !roots
@@ -2363,120 +2372,36 @@ let anchor_is_page_title anchor =
 (* range anchor..head (inclusive) in visible order; [] when either
    endpoint isn't a visible block (e.g. a journal row's page uuid from a
    co-mounted virt list extending on the same scroller) *)
-let range_between_in uuids anchor head =
-  let ia = index_of uuids anchor and ih = index_of uuids head in
-  if ia >= 0 && ih >= 0 then
-    let lo, hi = (min ia ih, max ia ih) in
-    List.filteri (fun i _ -> i >= lo && i <= hi) uuids
-  else if ia < 0 && ih >= 0 && anchor_is_page_title anchor then
-    anchor :: List.filteri (fun i _ -> i <= ih) uuids
-  else []
+let selection_range ?head_scope anchor head =
+  let scope = S.selection_scope () in
+  let rows = List.map (fun r -> r.id, r.owner) (selection_rows ~scope) in
+  let index uuid owner =
+    List.find_index (fun (u, host) -> u = uuid && Option.fold ~none:true ~some:((=) host) owner) rows in
+  let start = S.selected_owner_in_scope ~scope anchor in
+  let finish = Option.map (fun scope -> S.original_owner_in_scope ~scope head) head_scope in
+  let ia = match index anchor (Some start) with
+    | None -> index anchor None
+    | found -> found in
+  match ia, index head finish with
+  | Some a, Some b ->
+      let lo, hi = min a b, max a b in
+      List.filteri (fun i _ -> i >= lo && i <= hi) rows
+  | None, Some b when anchor_is_page_title anchor ->
+      (anchor, start) :: List.filteri (fun i _ -> i <= b) rows
+  | _ -> []
 
-(* A displayed UUID is not enough identity for structural operations: an
-   embed row shows its target UUID while the host owns the operation. Keep
-   the placement of each row in the same visible order used for ranges. *)
-let placement_of_block ~scope projected_host (b : Model.block) =
-  match b.Model.block_uuid with
-  | None -> None
-  | Some uuid ->
-      let owner = match b.Model.block_original with
-        | Some original -> original
-        | None ->
-            (match projected_host with
-             | Some host -> host, scope
-             | None -> uuid, scope)
-      in
-      Some (uuid, owner)
+let range_between anchor head = List.map fst (selection_range anchor head)
 
-let visible_placements ~scope projection =
-  match projection with
-  | Some rows ->
-      List.filter_map
-        (fun row -> placement_of_block ~scope:row.Outliner_projection.scope None
-            row.Outliner_projection.block)
-        rows
-  | None ->
-      let scope = S.selection_owner_scope scope in
-      let rec walk acc projected_host = function
-        | [] -> acc
-        | (b : Model.block) :: rest ->
-            let acc = match placement_of_block ~scope projected_host b with
-              | Some placement -> placement :: acc
-              | None -> acc
-            in
-            let acc =
-              if S.effective_collapsed ~scope b then acc
-              else
-                let children = S.children_of b in
-                let child_projected_host = match b.block_uuid, b.block_link, children with
-                  | Some host, Some _, [_] -> Some host
-                  | _ -> None
-                in
-                walk acc child_projected_host children
-            in
-            walk acc None rest
-      in
-      List.rev (walk [] None (S.blocks_in_scope scope))
-
-let interaction_placements () =
-  let scope = S.interaction_scope () in
-  scope, visible_placements ~scope (outline_rows ~scope)
-
-let range_placements_between anchor head =
-  let scope, placements = interaction_placements () in
-  let uuids = List.map fst placements in
-  let ia = index_of uuids anchor and ih = index_of uuids head in
-  if ia >= 0 && ih >= 0 then
-    let lo, hi = (min ia ih, max ia ih) in
-    List.filteri (fun i _ -> i >= lo && i <= hi) placements
-  else if ia < 0 && ih >= 0 && anchor_is_page_title anchor then
-    (anchor, (anchor, S.selection_owner_scope scope))
-    :: List.filteri (fun i _ -> i <= ih) placements
-  else []
-
-let range_between anchor head =
-  List.map fst (range_placements_between anchor head)
-
-(* The next keyboard range endpoint is outside the selected row's subtree.
-   Returning the remaining siblings lets an exhausted child list ascend. *)
-let next_after_subtree ~scope uuid =
-  let rec remaining = function
+(* Down skips the current subtree. Up finds the preceding visible row. *)
+let selection_neighbor ~selected rows uuid up =
+  let unselected row = not (S.String_set.mem row.id selected) in
+  let rec scan previous = function
     | [] -> None
-    | b :: rest when b.Model.block_uuid = Some uuid -> Some rest
-    | b :: rest ->
-        match remaining (S.children_of b) with
-        | None -> remaining rest
-        | Some [] -> Some rest
-        | Some siblings -> Some siblings
-  in
-  match remaining (S.blocks_in_scope scope) with
-  | Some (b :: _) -> Some b
-  | Some [] | None -> None
-
-let selection_neighbor ~scope ~selected projection uuid up =
-  match projection with
-  | None ->
-      let scope = S.selection_owner_scope scope in
-      if up then S.prev_visible ~scope uuid else next_after_subtree ~scope uuid
-  | Some rows ->
-      let matches row = row.Outliner_projection.block.Model.block_uuid = Some uuid in
-      let target = match List.find_opt (fun row -> matches row && row.Outliner_projection.scope = scope) rows with
-        | Some row -> Some row | None -> List.find_opt matches rows in
-      match target with
-      | None -> None
-      | Some target ->
-          let unselected row = match row.Outliner_projection.block.Model.block_uuid with
-            | Some uuid -> not (S.String_set.mem uuid selected)
-            | None -> false in
-          let rec scan previous = function
-            | [] -> None
-            | row :: rest when row == target ->
-                if up then Option.map (fun row -> row.Outliner_projection.block) previous
-                else List.find_map (fun row ->
-                  if row.Outliner_projection.depth <= target.depth && unselected row
-                  then Some row.block else None) rest
-            | row :: rest -> scan (if unselected row then Some row else previous) rest in
-          scan None rows
+    | row :: rest when row.id = uuid ->
+        if up then previous
+        else List.find_opt (fun next -> next.depth <= row.depth && unselected next) rest
+    | row :: rest -> scan (if unselected row then Some row else previous) rest in
+  scan None rows
 
 (* Grow by explicit endpoints; reversing direction removes the active one. *)
 let extend_selection up =
@@ -2487,12 +2412,11 @@ let extend_selection up =
   match S.anchor () with
   | None -> ()
   | Some anchor -> (
-      let scope = S.selection_scope () and interaction_scope = S.interaction_scope () in
-      let projection = outline_rows ~scope in
-      let interaction_projection =
-        if S.selection_owner_scope scope = S.selection_owner_scope interaction_scope then projection
-        else outline_rows ~scope:interaction_scope in
-      let uuids = flat_uuids_from ~scope:interaction_scope interaction_projection in
+      let scope = S.selection_scope () in
+      let owners = (S.selection_state ()).selected_hosts in
+      let rows = selection_rows ~scope
+        |> List.filter (fun r -> matches_selection owners r.id r.owner) in
+      let uuids = List.map (fun row -> row.id) rows in
       let visible = S.String_set.of_list uuids in
       let ordered = List.filter
         (fun u -> S.String_set.mem u visible)
@@ -2518,10 +2442,11 @@ let extend_selection up =
              list from the top *)
           match (up, uuids) with
           | false, first :: _ when anchor_is_page_title anchor ->
-              let range = range_between_in uuids anchor first in
+              let range = selection_range anchor first in
               S.set (fun st ->
                   { st with
-                    S.selected = S.String_set.of_list range
+                    S.selected = S.String_set.of_list (List.map fst range)
+                  ; selected_hosts = S.Hosts.of_list range
                   ; anchor = Some anchor
                   ; action_bar = true
                   });
@@ -2533,16 +2458,13 @@ let extend_selection up =
           S.set (fun st ->
               { st with S.selected = S.String_set.remove h sel; action_bar = true })
       | Some h -> (
-          let nbr = selection_neighbor ~scope ~selected:sel projection h up in
+          let nbr = selection_neighbor ~selected:sel rows h up in
           match nbr with
           | None ->
               if not up then
-                (match projection with
-                 | Some rows ->
-                     Option.iter (fun row -> S.set (fun st ->
-                       {st with S.selected_footer = row.Outliner_projection.page_uuid}))
-                       (List.find_opt (fun row -> row.Outliner_projection.block.Model.block_uuid = Some h) rows)
-                 | None -> ());
+                Option.iter (fun row -> S.set (fun st ->
+                  {st with S.selected_footer = row.footer}))
+                  (List.find_opt (fun row -> row.id = h) rows);
               (* head is the topmost flat block: cljs
                  navigable-sibling-block treats .ls-page-title as a
                  block, so shift+up past it conj's the title row into
@@ -2559,43 +2481,47 @@ let extend_selection up =
                              })
                      | _ -> ())
                  | None -> ())
-          | Some nb -> (
-              match nb.Model.block_uuid with
-              | None -> ()
-              | Some nu ->
-                  let base = if h = anchor then S.String_set.singleton anchor else sel in
-                  S.set (fun st ->
-                      { st with
-                        S.selected = S.String_set.add nu base
-                      ; anchor = Some anchor
-                      ; action_bar = true
-                      });
-                  !(S.scroll_key_into_view) nu)))
+          | Some row ->
+              let base = if h = anchor then S.String_set.singleton anchor else sel in
+              S.set (fun st ->
+                { st with
+                  S.selected = S.String_set.add row.id base
+                ; selected_hosts = S.Hosts.add row.id row.owner st.selected_hosts
+                ; anchor = Some anchor
+                ; action_bar = true
+                });
+              !(S.scroll_key_into_view) row.id))
 
-let select_single_in ~scope uuid =
+let select_occurrence ~scope ~owner uuid =
   S.set (fun st ->
       { st with
         S.selected = S.String_set.singleton uuid
-      ; selected_hosts = []
+      ; selected_hosts = S.Hosts.singleton uuid owner
       ; selected_footer = None
       ; selection_scope = scope
       ; anchor = Some uuid
       ; action_bar = false
       })
 
+let select_single_in ~scope uuid =
+  select_occurrence ~scope ~owner:(S.original_owner_in_scope ~scope uuid) uuid
+
 let select_single uuid = select_single_in ~scope:(scope_of_uuid uuid) uuid
 
 let select_all () =
   let scope = S.interaction_scope () in
-  match flat_uuids () with
+  match selection_rows ~scope with
   | [] -> ()
-  | first :: _ as uuids ->
+  | first :: _ as rows ->
+      let selected, selected_hosts = List.fold_left (fun acc row ->
+        S.add_selection_row acc (row.id, row.owner))
+        (S.String_set.empty, S.Hosts.empty) rows in
       S.set (fun st ->
           { st with
-            S.selected = S.String_set.of_list uuids
+            S.selected; selected_hosts
           ; selected_footer = None
           ; selection_scope = scope
-          ; anchor = Some first
+          ; anchor = Some first.id
           ; action_bar = false
           });
       Option.iter (fun _ -> exit_edit ~select:false) (S.editing ())
@@ -2666,28 +2592,27 @@ let navigation_rows ~vertical rows =
             Some (`Footer (owner, scope))
         | _ -> None) rows
 
-let visible_neighbor ~scope ~selection ~vertical uuid up =
+let navigation_targets ~scope ~vertical =
   match projected_rows ~scope with
-  | Some rows ->
-      let rows = navigation_rows ~vertical rows in
-      let matches = function
-        | `Block (block, _) -> Model.block_has_uuid uuid block
-        | `Footer (owner, _) -> owner = uuid in
-      let exact = function
-        | (`Block (_, s) | `Footer (_, s)) as row -> s = scope && matches row in
-      let target = match List.find_opt exact rows with
-        | None when selection -> List.find_opt matches rows
-        | found -> found in
-      let rec scan previous = function
-        | [] -> None
-        | row :: rest when Option.exists ((==) row) target ->
-            if up then previous else List.nth_opt rest 0
-        | row :: rest -> scan (Some row) rest in
-      scan None rows
-  | None ->
-      let scope = if selection then S.selection_owner_scope scope else scope in
-      Option.map (fun block -> `Block (block, scope))
-        ((if up then S.prev_visible ~scope else S.next_visible ~scope) uuid)
+  | Some rows -> navigation_rows ~vertical rows
+  | None -> S.map_visible ~scope:(S.selection_owner_scope scope)
+      (fun ~scope ~depth:_ block -> `Block (block, scope))
+
+let visible_neighbor ~scope ~selection ~vertical uuid up =
+  let placement = if selection then S.Hosts.find_opt uuid (S.selection_state ()).selected_hosts
+    else None in
+  let matches = function
+    | `Block (block, row_scope) ->
+        Model.block_has_uuid uuid block &&
+        (match placement with
+         | Some owner -> Option.value block.block_original ~default:(uuid, row_scope) = owner
+         | None -> scope = row_scope)
+    | `Footer (owner, row_scope) -> owner = uuid && scope = row_scope in
+  let rec scan previous = function
+    | [] -> None
+    | row :: rest when matches row -> if up then previous else List.nth_opt rest 0
+    | row :: rest -> scan (Some row) rest in
+  scan None (navigation_targets ~scope ~vertical)
 
 let select_footer ~scope owner =
   if empty_journal ~scope owner then begin
@@ -2707,15 +2632,13 @@ let move_selection_focus up =
     | cur :: _ -> visible_neighbor ~scope ~selection:true ~vertical:true cur up
     | [] when Option.is_none (S.outliner_blocks_in_scope scope) -> None
     | [] ->
-        let rows = match projected_rows ~scope with
-          | Some rows -> navigation_rows ~vertical:true rows
-          | None -> List.map (fun b -> `Block (b, scope)) (S.flat_visible ~scope ()) in
+        let rows = navigation_targets ~scope ~vertical:true in
         List.nth_opt (if up then List.rev rows else rows) 0 in
   match target with
   | Some (`Footer (owner, scope)) -> select_footer ~scope owner
   | Some (`Block (b, scope)) ->
       Option.iter (fun u ->
-        select_single_in ~scope u;
+        select_occurrence ~scope ~owner:(Option.value b.block_original ~default:(u, scope)) u;
         !(S.scroll_key_into_view) u) b.Model.block_uuid
   | None -> ()
 
@@ -2805,7 +2728,9 @@ let move_blocks_up_down ?uuid up =
         match uuid, S.editing () with
         | Some uuid, Some e when e.S.uuid = uuid -> [ uuid ]
         | Some _, _ -> []
-        | None, _ -> selected_uuids ()
+        | None, _ ->
+            let snapshot = selected_snapshot () in
+            if S.String_set.is_empty snapshot.unresolved then snapshot.uuids else []
       in
       let uuids = List.filter (within_focused_root ~outdent:false) uuids in
       match uuids with
@@ -2911,6 +2836,7 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
           | None -> Wire.Map
               ([ Wire.Keyword "scope", Wire.String scope
               ; Wire.Keyword "selected-blocks", Wire.List []
+              ; Wire.Keyword "selected-hosts", Wire.List []
               ; Wire.Keyword "selection-anchor", Wire.Nil ]
               @ (match page_title with
                  | Some uuid -> [Wire.Keyword "page-title", Wire.Uuid uuid]
@@ -2964,16 +2890,16 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
               Ui_services.log_error ("delete-selection failed", error);
               Js.Promise.resolve ()))
 
+let structural_roots snapshot =
+  List.filter_map (fun (b : Model.block) ->
+    Option.map (structural_uuid ~scope:snapshot.scope) b.block_uuid) snapshot.roots
+
 let delete_selection_with_focus ~edit_previous () =
   let snapshot = selected_snapshot ~for_delete:true () in
   if S.String_set.is_empty snapshot.unresolved then
     delete_selected_uuids ~edit_previous ~selected:snapshot.selection ~scope:snapshot.scope
       ~before:(S.history_cursor ())
-      (* An embed host owns its projection, but its displayed descendants
-         belong to the source. Delete only the roots of the selection. *)
-      (List.filter_map (fun (b : Model.block) ->
-           Option.map (structural_uuid ~scope:snapshot.scope) b.block_uuid)
-         snapshot.roots)
+      (structural_roots snapshot)
   else Ui_services.log_error "selection entities unavailable"
 
 let delete_selection () = delete_selection_with_focus ~edit_previous:true ()
@@ -3007,34 +2933,18 @@ let rec has_drag_source_parent ?scope sources uuid =
 let is_descendant uuid ancestor =
   has_drag_source_parent (S.String_set.singleton ancestor) uuid
 
-(* Embed rows can have a narrower DOM scope while sharing the surrounding
-   outline's selection. Treat the drag as a group drag only when both the
-   outline owner and the grabbed occurrence's structural host match. *)
-let grabbed_selected_occurrence ~scope src =
-  let selection_scope = S.selection_scope () in
-  S.String_set.mem src (S.selected ())
-  && S.selection_owner_scope scope = S.selection_owner_scope selection_scope
-  &&
-    (let selected_host, _ = S.selected_owner_in_scope ~scope:selection_scope src in
-     let grabbed_host, _ = S.original_owner_in_scope ~scope src in
-     selected_host = grabbed_host)
-
 let begin_block_drag ~scope src =
-  let group_drag = grabbed_selected_occurrence ~scope src in
+  let selection_scope = S.selection_scope () in
   let selected, roots =
-    if group_drag then
+    if S.String_set.mem src (S.selected ())
+       && S.selection_owner_scope scope = S.selection_owner_scope selection_scope
+       && S.original_owner_in_scope ~scope src = S.selected_owner_in_scope ~scope:selection_scope src then
       let snapshot = selected_snapshot () in
       snapshot.selection,
-      (if S.String_set.is_empty snapshot.unresolved then
-         List.filter_map (fun (b : Model.block) -> b.block_uuid) snapshot.roots
-       else [])
+      (if S.String_set.is_empty snapshot.unresolved then structural_roots snapshot else [])
     else
       S.String_set.singleton src,
-      (if find_outliner_block ~scope src <> None then [src] else [])
-  in
-  let roots =
-    if group_drag then List.map (structural_uuid ~scope:(S.selection_scope ())) roots
-    else List.map (S.original_uuid_in_scope ~scope) roots
+      (if find_outliner_block ~scope src <> None then [S.original_uuid_in_scope ~scope src] else [])
   in
   let origin = Runtime.repo (), Runtime.route () in
   block_drag := Some { source = src; scope; origin; selected; roots };
@@ -3415,6 +3325,7 @@ let cut_editing_text uuid =
 
 let write_selection_copy ?(capture = fun () -> ()) ?(edit_previous = true) ~plain ~cut () =
   let snapshot = selected_snapshot () in
+  let hosts = (S.selection_state ()).selected_hosts in
   let before = S.history_cursor () in
   let current = clipboard_action_current ~strict_state:false () in
   match selected_copy_blocks ~plain snapshot with
@@ -3422,21 +3333,20 @@ let write_selection_copy ?(capture = fun () -> ()) ?(edit_previous = true) ~plai
   | Some blocks ->
       capture ();
       let current () = current () &&
-          List.for_all (fun block ->
-            match block.Model.block_uuid with
-            | Some uuid -> (match S.find uuid with Some live -> live == block | None -> false)
-            | None -> false) snapshot.blocks in
+          S.selection_scope () = snapshot.scope && S.selected () == snapshot.selection
+          && (S.selection_state ()).selected_hosts == hosts
+          && List.equal (==) (selected_snapshot ()).blocks snapshot.blocks in
       if plain then
         ignore (write_clipboard_text ~current
           (String.concat "\n" (List.map (fun b -> b.Model.block_title) blocks))
           (fun () -> S.clipboard := None))
       else
         (* Moving a projected root must leave its source subtree in place. *)
-        let roots = List.filter_map (fun b -> b.Model.block_uuid) blocks in
-        let ids = List.map (structural_uuid ~scope:snapshot.scope) roots in
+        let ids = structural_roots snapshot in
         let cut_ids =
-          if ids = roots && S.selection_owner_scope snapshot.scope = snapshot.scope
-          then snapshot.uuids else ids in
+          if cut && List.exists (fun b -> b.Model.block_is_page) blocks
+          then structural_roots (selected_snapshot ~for_delete:true ())
+          else ids in
         let data = block_clipboard ~repo:(Runtime.repo ()) ~cut ids in
         let written = Ui_services.clipboard_write_blocks ~cut data in
         ignore (Ui_task.bind (after_clipboard_write ~current written ignore) (fun () ->
@@ -4562,7 +4472,7 @@ let restore_editor_history result =
              | _ -> invalid_arg "history cursor must contain editing or selection state" in
            let selected_hosts =
             match Wire.map_get cursor "selected-hosts" with
-            | None -> []
+            | None -> S.Hosts.empty
             | Some (Wire.List entries) ->
                 List.map
                   (fun entry ->
@@ -4571,7 +4481,7 @@ let restore_editor_history result =
                           Wire.map_get_string entry "scope" with
                     | Some uuid, Some host, Some owner -> uuid, (host, owner)
                     | _ -> invalid_arg "history selection host must identify block, host, and scope")
-                  entries
+                  entries |> S.Hosts.of_list
             | _ -> invalid_arg "history selection hosts must be a list"
           in
           let anchor = Wire.map_get_uuid cursor "selection-anchor" in
@@ -5063,7 +4973,7 @@ let selection_after_quick_add ~journal ~blocks (snapshot : S.selection_snapshot)
         | Some uuid when not (S.String_set.mem uuid selected) -> S.String_set.choose_opt selected
         | anchor -> anchor in
       let snapshot_hosts =
-        List.filter (fun (uuid, _) -> S.String_set.mem uuid selected)
+        S.Hosts.filter (fun uuid _ -> S.String_set.mem uuid selected)
           snapshot.snapshot_hosts
       in
       Some {snapshot with snapshot_selected = selected; snapshot_hosts; snapshot_anchor}

@@ -1777,11 +1777,7 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = [])
   S.ensure ctx;
   (* Nested embeds can repeat a target within one result. Register each
      host separately so structural actions resolve the selected occurrence. *)
-  let collapse_scope =
-    match b.block_original with
-    | Some (host, _) when depth > 0 -> collapse_scope ^ ":embed:" ^ host
-    | _ -> collapse_scope
-  in
+  let collapse_scope = S.static_row_scope ~scope:collapse_scope ~nested:(depth > 0) b in
   let render = block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
     ?highlight ~collapse_scope ~persist_collapse in
   if (depth <> 0 && b.block_original = None) || Ui_services.env_publishing ()
