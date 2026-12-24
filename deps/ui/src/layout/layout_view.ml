@@ -692,7 +692,7 @@ let split_controls ms : t =
       ; Ui_components.chrome_button
           (Ui_components.icon_button ~key:"split-add" ~accessibility_identifier:"split-add"
             ~variant:`ghost ~size:`icon ~width:32 ~height:32
-            ~label:(t "ui/split-right") ~icon:(`app "columns-2") ~disabled_signal:blocked
+            ~label:(t "ui/split-right") ~icon:(`app "layout-columns") ~disabled_signal:blocked
             ~data_attrs:(["data-tooltip", t "ui/split-right"]
               @ Keymap_data.tooltip_attrs "tabs/split")
             ~on_press:(fun _ -> Layout_state.pick_split st) []) ])
@@ -949,7 +949,7 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
                if d.button = 0 then gestures.drop w.ws_id d)
              ~on_pointer_cancel:(fun _ -> gestures.cancel (); Pane_drag.cancel st)
              [ (if not paired then Logseq_el.nothing else
-                  icon ~key:"pair" ~name:(`app "columns-2") ~point_size:12
+                  icon ~key:"pair" ~name:(`app "layout-columns") ~point_size:12
                     ~foreground:"hsl(var(--muted-foreground))" [])
              ; text ~key:"t" ~value:(truncate_title label) ~grow:1.
                  ~font_size:"0.75rem" ~line_height:"1.125rem" ~white_space:`nowrap

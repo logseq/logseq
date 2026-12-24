@@ -567,7 +567,7 @@ let block_title_cell inst item (c : V.column) : t =
                     Runtime.mark_nav ();
                     Platform.set_location_hash
                       ("#/page/" ^ Ui_services.uri_encode_component (uuid ())))
-                ; ghost "columns-2" (I.t "ui/open-as-split")
+                ; ghost "layout-columns" (I.t "ui/open-as-split")
                     (fun () -> Layout_state.open_beside (uuid ())) ]))
        ]))
 
