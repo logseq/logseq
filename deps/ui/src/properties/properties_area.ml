@@ -1216,6 +1216,7 @@ let bidi_source entity =
   in
   Ui_components.with_props (Ui_components.Prop.height_auto :: Render_inline.reference_hover)
     (Ui_components.button ~key:uuid ~variant:`ghost ~text:"" ~label:title
+       ~data_attrs:["data-tooltip", ""]
        ~main:`start ~gap:6 ~min_height:24 ~padding:0 ~text_alignment:`start
        ~on_press_detail:(fun d -> modifiers := d.modifiers) ~on_press:navigate
        [ Ui_components.block_bullet ()
