@@ -5368,6 +5368,73 @@ let test_user_token_lifecycle ~finish =
           restore ();
           Js.Promise.resolve ()))
 
+(* frontend.handler.common.page-test/favorite-mutations-use-atomic-worker-commands:
+   favorite writes go through the worker's atomic set-page-favorite command,
+   not renderer-side transaction reconstruction. *)
+let test_favorite_atomic_mutations ~finish =
+  let repo = "favorite-atomic-fixture" in
+  let scheduler = Signal.scheduler () in
+  let ms =
+    Signal.value
+      (Signal.state scheduler
+         { Model.initial with Model.repo = Some repo })
+  in
+  let owner = Signal.signal_owner ms in
+  let st : Sidebar_state.t =
+    { favorites = Signal.state owner []
+    ; home_page = Signal.state owner None
+    ; favorite_drop = Signal.state owner None
+    ; recents = Signal.state owner []
+    ; nav_checked = Signal.state owner []
+    ; nav_tag_uuids = Signal.state owner []
+    ; items = Signal.state owner []
+    ; block_sources = Hashtbl.create 1
+    ; open_menu = Signal.state owner ""
+    ; groups_collapsed = Signal.state owner []
+    ; left_width = Signal.state owner 0.
+    ; right_fraction = Signal.state owner 0.
+    ; viewport_w = Signal.state owner 0.
+    ; restored_repo = ref None
+    ; restoring = ref false
+    ; history_repo = ref None
+    ; history_state = ref None
+    }
+  in
+  let previous_worker = !Runtime.worker
+  and previous_model_signal = !Sidebar_state.model_signal in
+  let calls = ref [] in
+  let favorite = ref false in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ (name, args) ];
+         (match name, args with
+          | "thread-api/favorited-page?", _ -> Wire.Bool !favorite
+          | "thread-api/set-page-favorite", [ _; _; Wire.Bool value ] ->
+              favorite := value;
+              Wire.Nil
+          | _ -> Wire.Nil)));
+  Sidebar_state.model_signal := Some ms;
+  let uuid = "11111111-1111-1111-1111-111111111111" in
+  Sidebar_state.toggle_favorite_uuid st uuid;
+  cmds_after 12 (fun () ->
+    Sidebar_state.unfavorite st uuid;
+    cmds_after 12 (fun () ->
+      let writes =
+        List.filter_map
+          (fun (name, args) ->
+            match name, args with
+            | ( "thread-api/set-page-favorite"
+              , [ Wire.String r; Wire.Uuid u; Wire.Bool value ] ) ->
+                Some (r, u, value)
+            | _ -> None)
+          !calls
+      in
+      check "Favorite mutations use atomic worker commands"
+        (writes = [ (repo, uuid, true); (repo, uuid, false) ]);
+      Sidebar_state.model_signal := previous_model_signal;
+      Runtime.worker := previous_worker;
+      finish ()))
+
 let test_graphs_ops () =
   check "invalid_chars"
     (Graphs_ops.invalid_chars "a:b*c+d" = [ ':'; '*'; '+' ]);
@@ -7794,6 +7861,7 @@ let () =
   test_embedded_enter ~finish:(fun () ->
   test_annotation_writes ~finish:(fun () ->
   test_user_token_lifecycle ~finish:(fun () ->
+  test_favorite_atomic_mutations ~finish:(fun () ->
   test_sdk_search_page_filter ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
   test_cmdk_filter_dispatch ~finish:(fun () ->
@@ -7811,4 +7879,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))))))))))
+          test_editor_cmds ()))))))))))))))))))))))))
