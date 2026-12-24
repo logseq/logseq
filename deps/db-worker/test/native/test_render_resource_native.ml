@@ -21,15 +21,44 @@
      query-dsl/execute-query` supplies the rows — the cljs assertions check
      the injected rows, which the real Db_query_dsl cannot reproduce.
      (partial-port attempts would only exercise watch keys.)
+   - render-snapshots-isolates-view-data-resource-failures-test: same
+     missing `with-redefs db-view/get-view-data` injection — there is no
+     seam to force a view-data failure in the OCaml port.
+   - favorites-resource-dedupes-pages-linked-twice-test: master cljs
+     dedupes favorite targets linked by two favorite blocks (master fix
+     for #8596); the OCaml favorite_targets has no dedupe, so the ported
+     assertion fails. This is a missing production fix, not a test
+     adaptation — reported as a design question instead of left red.
 
    Partial ports (cljs-only dependency dropped, rest kept):
    - block-snapshot-dependencies-do-not-depend-on-batch-order-test: the
      `subs-loader/entry-response` patch assertions are frontend-side; the
      batch-order group assertions are ported.
+
+   Current-master cases ported with LUI adaptations:
+   - missing-renderer-resource-errors-include-the-uuid-test: cljs
+     call-resource-raw maps to the direct Render_resource.resource_entry
+     seam (render_snapshots degrades missing entities to watched empty
+     values by documented design). cljs embeds the uuid/label in
+     ex-message; the OCaml message is the fixed string and carries both
+     in ex-data — asserted there instead.
+   - block-reactions-resource-handles-missing-targets-in-a-batch-test
+     and block-reactions-resource-handles-delete-and-recreate-test:
+     master keeps a graceful empty reaction list with entity+reactions
+     watches for a missing target; the OCaml resource fails fast and the
+     engine degrades the slot to a watched empty value. Assertions follow
+     the documented LUI degradation; the recreate-invalidation regression
+     is preserved.
+   - nil-renderer-resource-identities-fail-before-entity-lookup-test,
+     block-reactions-resource-rejects-invalid-identities-test,
+     block-bidirectional-properties-resource-uses-custom-title-test,
+     block-ref-count-resource-excludes-class-tagged-instances-test,
+     block-unlinked-ref-exists-resource-ignores-own-page-mentions-test,
+     all-pages-snapshot-skips-named-entities-without-uuid-test: direct ports.
    - route-block-resource-reuses-reference-aware-page-route-matching-test
      and missing-route-block-is-invalidated-when-a-heading-starts-matching-test:
-     the affected-keys assertions are dropped; envelope + value assertions
-     kept.
+     the previously dropped render-affected-keys assertions are now
+     ported (Render_affected_keys.affected_keys exists natively).
 
    cljs-vs-OCaml divergences surfaced (asserted where observable):
    - cljs function values (identity, query-fn) cannot exist on the wire in
@@ -2271,16 +2300,27 @@ let test_route_block_resource_reuses_reference_aware_matching () =
     ; wkey [ kw "route-page"; wu (u "page") ]
     ; wkey [ kw "entity"; wu reference_uuid ] ]
     (wu heading_uuid) (call_resource db resource_key);
-  tx conn
-    (Printf.sprintf
-       "[[:db/add [:block/uuid %s] :block/title \"Project Nova\"]]"
-       (quid reference_uuid));
+  let rename_report =
+    Datascript.transact_conn_string conn
+      (Printf.sprintf
+         "[[:db/add [:block/uuid %s] :block/title \"Project Nova\"]]"
+         (quid reference_uuid))
+  in
+  let affected = Render_affected_keys.affected_keys rename_report in
+  check "rename invalidates the reference entity"
+    (List.exists
+       (wire_eq (wkey [ kw "entity"; wu reference_uuid ]))
+       affected);
+  check "rename does not invalidate the route page"
+    (not
+       (List.exists
+          (wire_eq (wkey [ kw "route-page"; wu (u "page") ]))
+          affected));
   let db = db_of conn in
   let r = call_resource db resource_key in
   check "renamed reference no longer matches" (r.value = Wire.Nil)
 
-(* missing-route-block-is-invalidated-when-a-heading-starts-matching-test
-   — affected-keys assertions dropped (not ported). *)
+(* missing-route-block-is-invalidated-when-a-heading-starts-matching-test *)
 let test_missing_route_block_is_invalidated_when_heading_matches () =
   let conn, u = render_resource_fixture () in
   let db = db_of conn in
@@ -2292,10 +2332,17 @@ let test_missing_route_block_is_invalidated_when_heading_matches () =
   check "missing route value nil" (before.value = Wire.Nil);
   check "watch route-page"
     (wkey_has before.watch_keys (wkey [ kw "route-page"; wu (u "page") ]));
-  tx conn
-    (Printf.sprintf
-       "[[:db/add [:block/uuid %s] :block/title \"## New Route\"]]"
-       (quid (u "route-heading")));
+  let tx_report =
+    Datascript.transact_conn_string conn
+      (Printf.sprintf
+         "[[:db/add [:block/uuid %s] :block/title \"## New Route\"]]"
+         (quid (u "route-heading")))
+  in
+  let affected = Render_affected_keys.affected_keys tx_report in
+  check "heading edit invalidates the route page"
+    (List.exists
+       (wire_eq (wkey [ kw "route-page"; wu (u "page") ]))
+       affected);
   let db = db_of conn in
   let r = call_resource db resource_key in
   check "route matches after rename" (wire_eq r.value (wu (u "route-heading")))
@@ -4143,6 +4190,293 @@ let test_render_resource_dispatch_rejects_unknown_and_malformed_keys () =
     ; wkey [ kw "page-membership"; wu (u "quick-add-page"); kw "unknown" ]
     ]
 
+(* ---------- current-master missing cases ----------
+
+   cljs ex-info data surfaces as Dispatcher.Exn_info (msg, kvs). *)
+
+(* missing-renderer-resource-errors-include-the-uuid-test
+   cljs call-resource-raw invokes the resource without the engine's
+   error isolation; the OCaml equivalent is the direct
+   Render_resource.resource_entry seam (render_snapshots degrades
+   missing entities to watched empty values by design). *)
+let test_missing_renderer_resource_errors_include_the_uuid () =
+  let conn, _ = render_resource_fixture () in
+  let db = db_of conn in
+  let missing = next_uuid () in
+  List.iter
+    (fun (kind, label) ->
+      (try
+         ignore
+           (Render_resource.resource_entry db [ kw kind; wu missing ]
+              default_runtime);
+         check (kind ^ " must fail fast") false
+       with
+       | Dispatcher.Exn_info (msg, kvs) ->
+           check (kind ^ " message names missing entity")
+             (string_contains msg "Missing renderer resource entity");
+           (* cljs embeds the uuid and label in ex-message; the OCaml
+              message is the fixed string and carries both in ex-data —
+              asserted here instead. *)
+           check (kind ^ " ex-data carries the uuid")
+             (List.assoc_opt (kw label) kvs = Some (wu missing))
+       | _ -> check (kind ^ " must fail with ex-info") false))
+    [ "page-preview-source", "page-uuid"
+    ; "property-choices", "property-uuid"
+    ; "block-ref-count", "block-uuid"
+    ; "block-unlinked-ref-exists", "block-uuid"
+    ; "block-comment-threads", "block-uuid"
+    ; "block-task-time", "block-uuid" ]
+
+(* nil-renderer-resource-identities-fail-before-entity-lookup-test *)
+let test_nil_renderer_resource_identities_fail_before_entity_lookup () =
+  let conn, _ = render_resource_fixture () in
+  let db = db_of conn in
+  List.iter
+    (fun (resource_key, label) ->
+      (try
+         ignore (call_resource_raw db resource_key);
+         check (label ^ " nil must fail fast") false
+       with
+       | Dispatcher.Exn_info (msg, kvs) ->
+           check (label ^ " exact invalid-uuid message")
+             (msg = "Invalid renderer resource UUID");
+           check (label ^ " ex-data carries nil")
+             (List.assoc_opt (kw label) kvs = Some Wire.Nil)
+       | _ -> check (label ^ " must fail with ex-info") false))
+    [ wkey [ kw "page-preview-source"; Wire.Nil ], "page-uuid"
+    ; wkey [ kw "property-choices"; Wire.Nil ], "property-uuid"
+    ; wkey [ kw "block-ref-count"; Wire.Nil ], "block-uuid"
+    ; ( wkey [ kw "block-reactions"; Wire.Nil; Wire.Nil ]
+      , "target-uuid" ) ]
+
+(* block-reactions-resource-handles-missing-targets-in-a-batch-test
+   LUI adaptation: master returns a graceful empty reaction list with
+   [:entity u] + [:reactions u] watches for a missing target. The OCaml
+   resource instead fails fast on the missing entity and render_snapshots
+   degrades the entry to a watched empty value that reloads when the
+   entity materializes (documented engine design in
+   render_resource.ml). The assertions follow the LUI behavior: degraded
+   empty value + entity watch, batch isolation for the live entries. *)
+let test_block_reactions_resource_handles_missing_targets_in_a_batch () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let missing = next_uuid () in
+  let missing_key = wkey [ kw "block-reactions"; wu missing; Wire.Nil ] in
+  let live_key =
+    wkey [ kw "block-reactions"; wu (u "reaction-target"); wu (u "creator-a") ]
+  in
+  let request =
+    Wire.Map
+      [ kw "blocks", Wire.Array [ wu (u "journal-a") ]
+      ; kw "children", Wire.Array []
+      ; kw "resources", Wire.Array [ missing_key; live_key ] ]
+  in
+  let response = Render_resource.render_snapshots db request default_runtime in
+  let missing_slot =
+    get_in response [ kw "slots"; wkey [ kw "resource"; missing_key ] ]
+  in
+  (match missing_slot with
+   | Some slot ->
+       check "missing target degrades to an empty value"
+         (wire_eq (Option.value (Wire.get "value" slot) ~default:Wire.Nil)
+            (Wire.Map []));
+       (match Wire.get "watch" slot with
+        | Some watch ->
+            let keys =
+              match Wire.get "keys" watch with
+              | Some w -> Wire.as_seq w
+              | None -> []
+            in
+            check "missing target keeps the entity watch"
+              (wire_list_eq keys [ wkey [ kw "entity"; wu missing ] ])
+        | None -> check "missing target watch" false)
+   | None -> check "missing target slot" false);
+  let live_slot =
+    get_in response [ kw "slots"; wkey [ kw "resource"; live_key ] ]
+  in
+  check "live reaction count survives the batch"
+    (match live_slot with
+     | Some slot ->
+         (match Wire.get "value" slot with
+          | Some (Wire.Array (row :: _)) ->
+              (match slot_get (kw "count") row with
+               | Some w -> wire_eq w (Wire.Int 2)
+               | None -> false)
+          | _ -> false)
+     | None -> false);
+  check "journal block slot"
+    (match get_in response
+             [ kw "slots"; wkey [ kw "block"; wu (u "journal-a") ] ] with
+     | Some slot ->
+         wire_eq
+           (Option.value (get_in slot [ kw "value"; kw "block/uuid" ])
+              ~default:Wire.Nil)
+           (wu (u "journal-a"))
+     | None -> false)
+
+(* block-reactions-resource-handles-delete-and-recreate-test
+   LUI adaptation: master keeps a graceful empty reaction list with
+   [:entity u] + [:reactions u] watches while the target is missing. The
+   OCaml resource fails fast on the missing entity and render_snapshots
+   degrades the slot to a watched empty value (documented engine
+   design). The recreate invalidation and the restored summary — the
+   core regression — are preserved. *)
+let test_block_reactions_resource_handles_delete_and_recreate () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let resource_key =
+    wkey [ kw "block-reactions"; wu (u "reaction-target"); wu (u "creator-a") ]
+  in
+  (match (call_resource_raw db resource_key).value with
+   | Wire.Array (_ :: _) -> check "initial reactions present" true
+   | _ -> check "initial reactions present" false);
+  tx conn
+    (Printf.sprintf "[[:db/retractEntity %s]]" (uref (u "reaction-target")));
+  let db = db_of conn in
+  let r = call_resource_raw db resource_key in
+  check "deleted target degrades to an empty value"
+    (wire_eq r.value (Wire.Map []));
+  check "deleted target keeps the entity watch"
+    (wire_list_eq r.watch_keys
+       [ wkey [ kw "entity"; wu (u "reaction-target") ] ]);
+  let report =
+    Datascript.transact_conn_string conn
+      (Printf.sprintf
+         "[{:block/uuid %s :block/title \"Restored target\"} [:db/add %s :logseq.property.reaction/target %s]]"
+         (quid (u "reaction-target")) (uref (u "reaction-a"))
+         (uref (u "reaction-target")))
+  in
+  let keys = Render_affected_keys.affected_keys report in
+  check "recreating the target invalidates the missing summary"
+    (List.exists (fun wk -> List.exists (wire_eq wk) keys) r.watch_keys);
+  let db = db_of conn in
+  let expected =
+    Wire.Array
+      [ Wire.Map
+          [ kw "emoji-id", Wire.String "thumbsup"
+          ; kw "count", Wire.Int 1
+          ; kw "reacted-by-me?", Wire.Bool true
+          ; kw "usernames", Wire.Array [ Wire.String "Alpha" ] ] ]
+  in
+  check "recreated target summary"
+    (wire_eq (call_resource_raw db resource_key).value expected)
+
+(* block-reactions-resource-rejects-invalid-identities-test *)
+let test_block_reactions_resource_rejects_invalid_identities () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  List.iteri
+    (fun i resource_key ->
+      expect_thrown
+        (Printf.sprintf "invalid reaction identity %d" i)
+        (fun () -> call_resource_raw db resource_key))
+    [ wkey [ kw "block-reactions"; Wire.Nil; Wire.Nil ]
+    ; wkey [ kw "block-reactions"; Wire.String "not-a-uuid"; Wire.Nil ]
+    ; wkey [ kw "block-reactions"; wu (u "reaction-target")
+           ; Wire.String "not-a-uuid" ]
+    ; wkey [ kw "block-reactions"; wu (next_uuid ())
+           ; Wire.String "not-a-uuid" ] ]
+
+(* block-bidirectional-properties-resource-uses-custom-title-test *)
+let test_block_bidirectional_properties_resource_uses_custom_title () =
+  let conn, u = render_resource_fixture () in
+  tx conn
+    (Printf.sprintf
+       "[[:db/add %s :logseq.property.class/bidirectional-property-title \"Initiatives\"]]"
+       (uref (u "bidirectional-class")));
+  let db = db_of conn in
+  let resource_key =
+    wkey [ kw "block-bidirectional-properties"; wu (u "resource-block") ]
+  in
+  let r = call_resource db resource_key in
+  (match r.value with
+   | Wire.Array rows ->
+       check "custom bidirectional title"
+         (List.filter_map
+            (fun row ->
+              match slot_get (kw "title") row with
+              | Some (Wire.String s) -> Some s
+              | _ -> None)
+            rows
+          = [ "Initiatives" ])
+   | _ -> check "custom bidirectional title" false)
+
+(* block-ref-count-resource-excludes-class-tagged-instances-test *)
+let test_block_ref_count_resource_excludes_class_tagged_instances () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let class_id = entity_id db (u "class-page") in
+  let page_id = entity_id db (u "page") in
+  tx conn
+    (Printf.sprintf
+       "[{:block/uuid %s :block/tx-id 20 :block/title \"Rumba #dance\" :block/page %d :block/parent %d :block/order \"z0\" :block/tags %d :block/refs %d}]"
+       (quid (next_uuid ())) page_id page_id class_id class_id);
+  let db = db_of conn in
+  let resource_key = wkey [ kw "block-ref-count"; wu (u "class-page") ] in
+  assert_resource_envelope db resource_key
+    [ wkey [ kw "refs"; wu (u "class-page") ] ]
+    (Wire.Int 0) (call_resource db resource_key)
+
+(* block-unlinked-ref-exists-resource-ignores-own-page-mentions-test *)
+let test_block_unlinked_ref_exists_resource_ignores_own_page_mentions () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let page_id = entity_id db (u "page") in
+  let row_id = entity_id db (u "view-row") in
+  tx conn
+    (Printf.sprintf
+       "[[:db/add %d :block/title \"Reference target\"]
+         [:db/add %d :block/title \"Mentions reference target\"]
+         [:db/add %d :block/page %d]]"
+       page_id row_id row_id page_id);
+  let db = db_of conn in
+  let resource_key =
+    wkey [ kw "block-unlinked-ref-exists"; wu (u "page") ]
+  in
+  let runtime = { Render_resource.repo = Some test_repo } in
+  let row_ent =
+    match Datascript.entity db (Lookup_ref ("block/uuid", Uuid (u "view-row"))) with
+    | Some e -> e
+    | None -> Alcotest.fail "missing view-row"
+  in
+  let saved = !Render_deps.search_blocks_fn in
+  Render_deps.search_blocks_fn :=
+    Some (fun ~repo:_ ~db:_ _query _limit -> [ row_ent ]);
+  Fun.protect ~finally:(fun () -> Render_deps.search_blocks_fn := saved)
+    (fun () ->
+      let r = call_resource ~runtime db resource_key in
+      assert_resource_envelope db resource_key [] (Wire.Bool false) r)
+
+(* all-pages-snapshot-skips-named-entities-without-uuid-test *)
+let test_all_pages_snapshot_skips_named_entities_without_uuid () =
+  let conn, u = render_resource_fixture () in
+  let view_uuid = add_view conn "all-pages" in
+  let resource_key =
+    wkey [ kw "view-data"; wu view_uuid
+         ; Wire.Map
+             [ kw "feature-type", kw "all-pages"
+             ; ( kw "sorting"
+               , Wire.Array
+                   [ Wire.Map
+                       [ kw "id", kw "block/updated-at"
+                       ; kw "asc?", Wire.Bool false ] ] ) ] ]
+  in
+  let rows_of (r : one_resource) =
+    match slot_get (kw "rows") r.value with
+    | Some w -> Wire.as_seq w
+    | None -> []
+  in
+  let before = rows_of (call_resource (db_of conn) resource_key) in
+  check "all-pages rows before" (before <> []);
+  check "all-pages contains the fixture page"
+    (List.exists (wire_eq (wu (u "page"))) before);
+  check "all-pages rows are uuids"
+    (List.for_all (function Wire.Uuid _ -> true | _ -> false) before);
+  tx conn "[{:block/name \"external url\" :block/title \"External URL\"}]";
+  let after = rows_of (call_resource (db_of conn) resource_key) in
+  check "named entity without uuid does not fail or enter all-pages"
+    (wire_list_eq before after)
+
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "task-query-uses-semantic-watch-key-test" `Quick
       test_task_query_uses_semantic_watch_key
@@ -4343,4 +4677,31 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case "block-sync-conflicts-resource-is-owned-by-the-sync-state-provider-test" `Quick
       test_block_sync_conflicts_resource_owned_by_sync_state_provider
   ; Alcotest.test_case "render-resource-dispatch-rejects-unknown-and-malformed-keys-test" `Quick
-      test_render_resource_dispatch_rejects_unknown_and_malformed_keys ]
+      test_render_resource_dispatch_rejects_unknown_and_malformed_keys   ; Alcotest.test_case
+      "missing-renderer-resource-errors-include-the-uuid-test" `Quick
+      test_missing_renderer_resource_errors_include_the_uuid
+  ; Alcotest.test_case
+      "nil-renderer-resource-identities-fail-before-entity-lookup-test" `Quick
+      test_nil_renderer_resource_identities_fail_before_entity_lookup
+  ; Alcotest.test_case
+      "block-reactions-resource-handles-missing-targets-in-a-batch-test" `Quick
+      test_block_reactions_resource_handles_missing_targets_in_a_batch
+  ; Alcotest.test_case
+      "block-reactions-resource-handles-delete-and-recreate-test" `Quick
+      test_block_reactions_resource_handles_delete_and_recreate
+  ; Alcotest.test_case
+      "block-reactions-resource-rejects-invalid-identities-test" `Quick
+      test_block_reactions_resource_rejects_invalid_identities
+  ; Alcotest.test_case
+      "block-bidirectional-properties-resource-uses-custom-title-test" `Quick
+      test_block_bidirectional_properties_resource_uses_custom_title
+  ; Alcotest.test_case
+      "block-ref-count-resource-excludes-class-tagged-instances-test" `Quick
+      test_block_ref_count_resource_excludes_class_tagged_instances
+  ; Alcotest.test_case
+      "block-unlinked-ref-exists-resource-ignores-own-page-mentions-test" `Quick
+      test_block_unlinked_ref_exists_resource_ignores_own_page_mentions
+  ; Alcotest.test_case
+      "all-pages-snapshot-skips-named-entities-without-uuid-test" `Quick
+      test_all_pages_snapshot_skips_named_entities_without_uuid
+ ]

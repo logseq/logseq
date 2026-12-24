@@ -9,6 +9,40 @@ external tmpdir : unit -> string = "tmpdir" [@@mel.module "os"]
 
 external mkdtemp : string -> string = "mkdtempSync" [@@mel.module "fs"]
 
+external rm_sync : string -> < recursive : bool ; force : bool > Js.t -> unit = "rmSync"
+  [@@mel.module "fs"]
+
+let cleanup_dir directory =
+  if Node.Fs.existsSync directory then
+    rm_sync directory [%mel.obj { recursive = true; force = true }]
+
+(* The node runtime deliberately uses synchronous fs calls. These narrow
+   test hooks rebind the corresponding fs methods only for the duration of
+   a fault-injection test; no asynchronous production seam is required. *)
+module Fs_hook = struct
+  type fs
+
+  external fs : fs = "fs" [@@mel.module]
+
+  external rename_sync : fs -> (string -> string -> unit [@u]) = "renameSync"
+    [@@mel.get]
+
+  external set_rename_sync : fs -> (string -> string -> unit [@u]) -> unit
+    = "renameSync" [@@mel.set]
+
+  external read_file_sync : fs -> (string -> string -> string [@u]) = "readFileSync"
+    [@@mel.get]
+
+  external set_read_file_sync
+    : fs -> (string -> string -> string [@u]) -> unit = "readFileSync"
+    [@@mel.set]
+end
+
+let outcome_of_task task =
+  Db_worker_effect.catch
+    (Db_worker_effect.map (fun () -> None) task)
+    (fun exn -> Db_worker_effect.pure (Some exn))
+
 let promise_of_task t =
   Js.Promise.make (fun ~resolve ~reject ->
       Db_worker_effect.on_any t (fun v -> resolve v [@u]) (fun e -> reject e [@u]))
@@ -513,6 +547,149 @@ let () =
         (fun [@u] () ->
           set_env "LOGSEQ_WORKER_KV_DIR" "";
           cleanup ()));
+
+  (* cljs platform_node_kv_store_test.cljs:
+     (deftest failed-rename-cleans-up-the-temporary-kv-file ...) *)
+  Fest.Promise.test "failed-rename-cleans-up-the-temporary-kv-file" (fun () ->
+      let directory = mkdtemp (Filename.concat (tmpdir ()) "kv-rename-failure-") in
+      let kv_path = Filename.concat directory "kv-store.json" in
+      let original_rename = Fs_hook.rename_sync Fs_hook.fs in
+      let injection_message = "Injected rename failure" in
+      let restore () =
+        Fs_hook.set_rename_sync Fs_hook.fs original_rename;
+        set_env "LOGSEQ_WORKER_KV_DIR" "";
+        cleanup_dir directory
+      in
+      set_env "LOGSEQ_WORKER_KV_DIR" directory;
+      let run =
+        Db_worker_effect.bind (Idb.set "key" "before") (fun () ->
+            Fs_hook.set_rename_sync Fs_hook.fs
+              (fun [@u] from to_path ->
+                 if to_path = kv_path then Js.Exn.raiseError injection_message;
+                 original_rename from to_path [@u]);
+            Db_worker_effect.bind (outcome_of_task (Idb.set "key" "failed"))
+              (fun rejected ->
+                Fs_hook.set_rename_sync Fs_hook.fs original_rename;
+                Db_worker_effect.bind (Idb.get "key") (fun previous ->
+                    let leftovers =
+                      Array.to_list (Node.Fs.readdirSync directory)
+                      |> List.filter (fun name ->
+                             String.length name >= 19
+                             && String.sub name 0 19 = ".kv-store.json.tmp-")
+                    in
+                    Fest.expect
+                    |> Fest.equal
+                         (match rejected with
+                          | Some (Js.Exn.Error err) ->
+                              Js.Exn.message err = Some injection_message
+                          | _ -> false)
+                         true;
+                    Fest.expect |> Fest.equal previous (Some "before");
+                    Fest.expect |> Fest.equal (leftovers = []) true;
+                    Db_worker_effect.bind (Idb.set "key" "retry") (fun () ->
+                        Db_worker_effect.map
+                          (fun value -> Fest.expect |> Fest.equal value (Some "retry"))
+                          (Idb.get "key")))))
+      in
+      promise_finally (promise_of_task run) (fun [@u] () -> restore ()));
+
+  (* cljs platform_node_kv_store_test.cljs:
+     (deftest kv-store-keeps-existing-keys-when-a-write-cannot-read-them ...)
+     File_sys.wrap intentionally converts the js read exception into a
+     Failure carrying its message, so this port checks rejection and state
+     preservation rather than object identity. *)
+  Fest.Promise.test
+    "kv-store-keeps-existing-keys-when-a-write-cannot-read-them"
+    (fun () ->
+      let directory = mkdtemp (Filename.concat (tmpdir ()) "kv-read-failure-") in
+      let kv_path = Filename.concat directory "kv-store.json" in
+      let original_read = Fs_hook.read_file_sync Fs_hook.fs in
+      let restore () =
+        Fs_hook.set_read_file_sync Fs_hook.fs original_read;
+        set_env "LOGSEQ_WORKER_KV_DIR" "";
+        cleanup_dir directory
+      in
+      set_env "LOGSEQ_WORKER_KV_DIR" directory;
+      let run =
+        Db_worker_effect.bind (Idb.set "existing" "kept") (fun () ->
+            Fs_hook.set_read_file_sync Fs_hook.fs
+              (fun [@u] path encoding ->
+                 if path = kv_path then Js.Exn.raiseError "Injected read I/O failure";
+                 original_read path encoding [@u]);
+            Db_worker_effect.bind (outcome_of_task (Idb.set "next" "pending"))
+              (fun rejected ->
+                Fs_hook.set_read_file_sync Fs_hook.fs original_read;
+                Db_worker_effect.bind (Idb.get "existing") (fun existing ->
+                    Db_worker_effect.bind (Idb.get "next") (fun next ->
+                        Fest.expect
+                        |> Fest.equal
+                             (match rejected with
+                              | Some (Failure message) ->
+                                  message = "Injected read I/O failure"
+                              | _ -> false)
+                             true;
+                        Fest.expect |> Fest.equal existing (Some "kept");
+                        Fest.expect |> Fest.equal next None;
+                        Db_worker_effect.bind (Idb.set "next" "retry") (fun () ->
+                            Db_worker_effect.bind (Idb.get "existing")
+                              (fun existing_after_retry ->
+                                Db_worker_effect.map
+                                  (fun next_after_retry ->
+                                    Fest.expect |> Fest.equal existing_after_retry (Some "kept");
+                                    Fest.expect |> Fest.equal next_after_retry (Some "retry"))
+                                  (Idb.get "next")))))))
+      in
+      promise_finally (promise_of_task run) (fun [@u] () -> restore ()));
+
+  (* cljs platform_node_kv_store_test.cljs:
+     (deftest kv-store-keeps-both-writes-when-a-writer-pauses-before-rename ...)
+     Not portable as written: the node implementation uses synchronous
+     fs.renameSync inside write_private_atomic. Rebinding that method cannot
+     yield the effect while preserving the synchronous call contract, and
+     blocking inside it would freeze the event loop before a peer writer
+     could start. There is no narrow seam for pausing after temp-file write
+     and before rename; the lock-contended overlap oracle is covered by the
+     next test together with "node kv write waits for the shared sqlite
+     lock". *)
+
+  (* cljs platform_node_kv_store_test.cljs:
+     (deftest kv-store-keeps-every-key-of-overlapping-writers-test ...)
+     Node file IO in this runtime is synchronous, so writes cannot overlap
+     between read and rename. Holding the sqlite write lock makes every
+     writer overlap while waiting for the critical section; releasing it
+     exercises the same shared-lock ordering oracle. *)
+  Fest.Promise.test "kv-store-keeps-every-key-of-overlapping-writers-test" (fun () ->
+      let directory = mkdtemp (Filename.concat (tmpdir ()) "kv-overlap-") in
+      let restore () =
+        set_env "LOGSEQ_WORKER_KV_DIR" "";
+        cleanup_dir directory
+      in
+      set_env "LOGSEQ_WORKER_KV_DIR" directory;
+      let lock_path = Filename.concat directory ".kv-store-write.sqlite" in
+      let lock_db = Sqlite.open_db ~path:lock_path in
+      Sqlite.exec lock_db ~sql:"begin immediate" ~bind:[||];
+      let writer_keys writer =
+        List.init 5 (fun key -> Printf.sprintf "writer-%d-key-%d" writer key)
+      in
+      let all_keys = List.concat_map writer_keys [ 0; 1; 2; 3 ] in
+      let writes =
+        Db_worker_effect.all
+          (List.map (fun key -> Idb.set key key) all_keys)
+      in
+      let all_pending_before_release =
+        Db_worker_effect.is_pending writes
+      in
+      (try Sqlite.exec lock_db ~sql:"rollback" ~bind:[||] with _ -> ());
+      Sqlite.close lock_db;
+      let run =
+        Db_worker_effect.bind writes (fun _ ->
+            Db_worker_effect.map
+              (fun values ->
+                Fest.expect |> Fest.equal all_pending_before_release true;
+                Fest.expect |> Fest.deep_equal values (List.map Option.some all_keys))
+              (Db_worker_effect.all (List.map Idb.get all_keys)))
+      in
+      promise_finally (promise_of_task run) (fun [@u] () -> restore ()));
 
   Fest.test "storage addresses decode persisted JSON arrays" (fun () ->
       List.iter

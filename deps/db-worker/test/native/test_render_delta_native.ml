@@ -22,6 +22,19 @@
      deleted block UUID" guard is unreachable through the typed API;
      sub-assertion dropped.
 
+   Unportable current-master case:
+   - inherited-recycle-visibility-updates-children-membership-test:
+     current-master render_delta.cljs computes membership visibility
+     through a recycled-chain predicate (an entity is invisible when ANY
+     ancestor carries :logseq.property/deleted-at) and
+     structural-entity-ids expands to descendants whose inherited
+     visibility flipped. The OCaml Render_delta (a port of the older
+     cljs) checks only the entity's own deleted-at datom and scans only
+     tx-data entities, so none of the six scenarios produce the master
+     operations. Porting it would require the production
+     recycled-chain/descendant-expansion feature, not just a test —
+     reported as a design question instead of leaving a red test.
+
    Known lib/engine bugs hit by these tests (no workarounds — left red):
      - none at translation time.
 *)

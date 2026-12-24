@@ -6126,6 +6126,12 @@ let () =
           expect_equal "backup method" "thread-api/backup-db-sqlite" method_;
           expect_equal "backup method repo" "logseq_db_demo"
             (invoke_arg_string body 0);
+          (* master graph_backup_test.cljs create-backup-snapshots-to-temp-file-before-publishing *)
+          let snapshot_path = invoke_arg_string body 1 in
+          expect_equal "snapshot temp file lives in the backup dir" backup_dir
+            (Filename.dirname snapshot_path);
+          expect_bool "snapshot temp file differs from the published db" true
+            (snapshot_path <> db_path);
           expect_equal "final sqlite payload" "sqlite-copy" (read_file db_path);
           let data =
             expect_some "backup create data" (Cli_result.data_value result)
@@ -6321,6 +6327,187 @@ let () =
             (Node.Fs.existsSync (Filename.dirname demo_backup));
           remove_tree root;
           Js.Promise.resolve pass));
+
+  test "CLI parity backup names keep the cli shape and sanitize labels" (fun () ->
+      (* Covers master graph_backup_test.cljs build-backup-name-preserves-cli-shape.
+         LUI sanitizes path-hostile label characters into the generated backup name
+         instead of directory-encoding the backup name at the path layer. *)
+      let selected = config ~graph:"demo" () in
+      let build_name name =
+        match
+          Graph.build selected (Global_opts.create ())
+            (Graph.Parsed_backup_create { name })
+        with
+        | Ok (Graph.Graph_backup_create { backup_name = Some backup_name; _ }) ->
+            backup_name
+        | _ ->
+            fail_test "expected backup create action";
+            ""
+      in
+      let plain = build_name None in
+      expect_equal "unlabeled backup prefix" "demo" (String.sub plain 0 4);
+      let timestamp =
+        String.sub plain 5 (String.length plain - String.length "demo-")
+      in
+      expect_int "timestamp shape length" 16 (String.length timestamp);
+      expect_equal "timestamp shape suffix" "Z" (String.sub timestamp 15 1);
+      expect_equal "unlabeled backup has no label segment" "demo-"
+        (String.sub plain 0 5);
+      let labeled = build_name (Some " nightly ") in
+      expect_named_contains "labeled backup shape" labeled "demo-nightly-";
+      let sanitized = build_name (Some "a/b\\c:d") in
+      expect_named_contains "label path separators sanitized" sanitized
+        "demo-a-b-c-d-");
+
+  test "CLI parity backup restore and remove reject traversal names" (fun () ->
+      (* Covers master graph_backup_test.cljs backup-paths-reject-directory-traversal-names.
+         Backup names are direct children of the graph backup directory, never paths. *)
+      let selected = config ~graph:"demo" () in
+      let rejects parsed =
+        match Graph.build selected (Global_opts.create ()) parsed with
+        | Error err -> err.Error.code = Error.Invalid_options
+        | Ok _ -> false
+      in
+      List.iter
+        (fun src ->
+          expect_bool ("restore rejects " ^ src) true
+            (rejects
+               (Graph.Parsed_backup_restore
+                  { src; dst = Cli_primitive.create_graph "restored" }));
+          expect_bool ("remove rejects " ^ src) true
+            (rejects (Graph.Parsed_backup_remove { src })))
+        [ "../outside"; "nested/backup"; "nested\\backup"; "."; ".."; "/tmp/backup" ]);
+
+  test_promise
+    "CLI parity graph backup create suffixes collisions and ignores recent \
+     automatic backups"
+    (fun () ->
+      (* Covers master graph_backup_test.cljs next-backup-target-appends-numeric-suffix
+         and cli-backups-do-not-use-desktop-automatic-throttling. LUI CLI backups
+         never throttle; throttling only exists in the native desktop automatic
+         backup. *)
+      let root = temp_dir "logseq-cli-backup-suffix-" in
+      let base_name = "demo-nightly-20260101T000000Z" in
+      let backup_root = Node.Path.join [| root; "graphs"; "demo"; "backup" |] in
+      let existing_dir = Node.Path.join [| backup_root; base_name |] in
+      mkdir_p existing_dir;
+      let existing_db = Node.Path.join [| existing_dir; "db.sqlite" |] in
+      write_file existing_db "old";
+      write_file
+        (Node.Path.join [| existing_dir; "metadata.edn" |])
+        (Printf.sprintf
+           "{:schema-version 1 :name \"%s\" :repo \"logseq_db_demo\" :source \
+            :native-auto :created-at-ms 4770000000000 :db-path \"%s\"}"
+           base_name existing_db);
+      let server =
+        invoke_server (fun method_ body ->
+            if method_ = "thread-api/backup-db-sqlite"
+            then (
+              let tmp_path = invoke_arg_string body 1 in
+              mkdir_p (Filename.dirname tmp_path);
+              write_file tmp_path "sqlite-copy";
+              "[\"^ \",\"~:ok\",true]")
+            else "null")
+      in
+      with_server server (fun base_url ->
+          let cfg =
+            {
+              (config ~repo:"demo" ~root_dir:root ()) with
+              Cli_config.base_url = Some base_url;
+            }
+          in
+          let* result =
+            effect_to_promise
+              (execute_with_output Graph.execute
+                 (Graph.Graph_backup_create
+                    {
+                      graph = Cli_primitive.create_graph "demo";
+                      repo = Cli_primitive.create_repo "demo";
+                      name = None;
+                      backup_name = Some base_name;
+                    })
+                 cfg Output.Mode.Edn)
+          in
+          expect_bool "backup create ok despite recent automatic backup" false
+            (Cli_result.is_error result);
+          let data =
+            expect_some "backup create data" (Cli_result.data_value result)
+          in
+          let suffixed = base_name ^ "-1" in
+          expect_equal "collision appends numeric suffix" suffixed
+            (expect_some "backup-name" (Edn_util.get_string data "backup-name"));
+          expect_equal "suffixed backup payload" "sqlite-copy"
+            (read_file (Node.Path.join [| backup_root; suffixed; "db.sqlite" |]));
+          expect_equal "original backup preserved" "old" (read_file existing_db);
+          remove_tree root;
+          Js.Promise.resolve pass));
+
+  test_promise
+    "CLI parity graph backup list filters incomplete entries and reads \
+     metadata source"
+    (fun () ->
+      (* Covers master graph_backup_test.cljs list-backups-only-returns-directories-with-sqlite-files
+         and list-backups-includes-source-when-metadata-exists. *)
+      let root = temp_dir "logseq-cli-backup-list-filter-" in
+      let backup_root = Node.Path.join [| root; "graphs"; "demo"; "backup" |] in
+      let write_backup name source =
+        let dir = Node.Path.join [| backup_root; name |] in
+        mkdir_p dir;
+        let db_path = Node.Path.join [| dir; "db.sqlite" |] in
+        write_file db_path "sqlite";
+        match source with
+        | Some source ->
+            write_file
+              (Node.Path.join [| dir; "metadata.edn" |])
+              (Printf.sprintf
+                 "{:schema-version 1 :name \"%s\" :repo \"logseq_db_demo\" \
+                  :source :%s :created-at-ms 1770000000000 :db-path \"%s\"}"
+                 name source db_path)
+        | None -> ()
+      in
+      write_backup "demo-auto" (Some "native-auto");
+      write_backup "demo-cli" (Some "cli");
+      write_backup "demo-legacy" None;
+      mkdir_p (Node.Path.join [| backup_root; "demo-incomplete" |]);
+      write_file
+        (Node.Path.join [| backup_root; "not-a-directory" |])
+        "ignored";
+      let cfg = config ~repo:"demo" ~root_dir:root () in
+      let* list_result =
+        effect_to_promise
+          (execute_with_output Graph.execute
+             (Graph.Graph_backup_list
+                {
+                  graph = Cli_primitive.create_graph "demo";
+                  repo = Cli_primitive.create_repo "demo";
+                })
+             cfg Output.Mode.Edn)
+      in
+      expect_bool "backup list ok" false (Cli_result.is_error list_result);
+      let backups =
+        expect_some "backups"
+          (Option.bind
+             (Option.bind (Cli_result.data_value list_result) (fun data ->
+                  Edn_util.get data "backups"))
+             Edn_util.as_seq)
+      in
+      expect_int "only complete backup directories listed" 3
+        (Vec.length backups);
+      let entry index = Vec.nth backups index in
+      expect_equal "first backup name" "demo-auto"
+        (expect_some "name" (Edn_util.get_string (entry 0) "name"));
+      expect_equal "automatic backup source" "native-auto"
+        (expect_some "source" (Edn_util.get_string (entry 0) "source"));
+      expect_equal "second backup name" "demo-cli"
+        (expect_some "name" (Edn_util.get_string (entry 1) "name"));
+      expect_equal "cli backup source" "cli"
+        (expect_some "source" (Edn_util.get_string (entry 1) "source"));
+      expect_equal "legacy backup name" "demo-legacy"
+        (expect_some "name" (Edn_util.get_string (entry 2) "name"));
+      expect_none "legacy backup has no source"
+        (Edn_util.get (entry 2) "source");
+      remove_tree root;
+      Js.Promise.resolve pass);
 
   test_promise
     "CLI parity graph export and import execute through transport and files"

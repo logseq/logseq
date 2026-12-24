@@ -136,11 +136,25 @@ let node_property_target_id db (value_id : entity_id) (property_ident : attr)
       | _ -> value_id)
   | None -> value_id
 
+(* Test instrumentation: cljs property_1522_test counts
+   worker-plain/attribute-value->plain calls per attr and
+   worker-plain/entity-forward-map hydrations via with-redefs. *)
+let attribute_value_to_plain_calls : (attr, int) Hashtbl.t = Hashtbl.create 7
+
+let entity_forward_map_calls = ref 0
+
+let plain_value_instrumentation_reset () =
+  Hashtbl.reset attribute_value_to_plain_calls;
+  entity_forward_map_calls := 0
+
 (* attribute-value->plain — cljs ref-attr? takes only the attr; any numeric
    stored value under a ref attr is an entity id, so Int/Float values
    (e.g. restored datoms that kept their raw numeric tag) must summarize
    exactly like Ref *)
 let attribute_value_to_plain db (a : attr) (v : value) : Wire.t =
+  Hashtbl.replace attribute_value_to_plain_calls a
+    (1 + Option.value ~default:0
+       (Hashtbl.find_opt attribute_value_to_plain_calls a));
   let eid_opt =
     match v with
     | Ref id -> Some id
@@ -314,6 +328,7 @@ let db_property_pred (a : attr) : bool =
 let entity_forward_map ?(properties : attr list option)
     ?(exclude_attrs : attr list option) ?(include_derived : bool option) ?value_to_plain
     db (e : entity) : Wire.t =
+  incr entity_forward_map_calls;
   let include_derived = Option.value include_derived ~default:true in
   let exclude_attrs = Option.value exclude_attrs ~default:[] in
   let excluded a =

@@ -3385,7 +3385,13 @@ let () = with_test_entry (fun () ->
     check "Rotation retains the newest automatic snapshots and preserves manual backups"
       (List.map fst (Native_backup.entries root repo) =
        List.init Native_backup.keep (fun i -> time (Native_backup.keep - i))
-       && Sys.file_exists (Native_backup.db manual))))
+       && Sys.file_exists (Native_backup.db manual));
+    (* master graph_backup_test.cljs backup-paths-reject-directory-traversal-names,
+       adapted: the native host rejects dot-encoded graph directory names. *)
+    let traversal = Native_backup.run ~graphs_dir ~repo:"logseq_db_.." ~now:0
+        ~snapshot:(fun _ -> Js.Promise.resolve ()) ~defer:(fun _ -> ()) in
+    check "Automatic backups reject directory traversal graph names"
+      (try finish traversal; false with Invalid_argument _ -> true)))
 
 let test_pdf_asset_link () =
   with_test_entry (fun () ->

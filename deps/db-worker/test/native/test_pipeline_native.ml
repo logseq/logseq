@@ -3146,6 +3146,1048 @@ let test_page_to_block_repoints_descendants () =
       Alcotest.(check (list (option int))) "demotion repoints each block to the containing page"
         [ Some alpha.id; Some alpha.id; Some alpha.id ] (List.map (ref_id "block/page") blocks))
 
+(* =====================================================================
+   Journal-format / reference / CLI-refs ports (master pipeline_test.cljs
+   + pipeline_cli_refs_test.cljs). Master deftest names kept; adaptations
+   for LUI are noted per test.
+   ===================================================================== *)
+
+let journal_format_attr = "logseq.property.journal/title-format"
+
+let journal_class_format_tx fmt =
+  Add (Ident "logseq.class/Journal", journal_format_attr, String fmt)
+
+let stored_title db (e : entity) = raw_block_title db (Some e)
+
+let stored_name (e : entity) = Ldb.string_value e "block/name"
+
+let journal_day_of (e : entity) =
+  match Ldb.value e "block/journal-day" with
+  | Some (Int64 d) -> Some (Int64.to_int d)
+  | _ -> None
+
+(* ---------- insert-remaps-entity-refs-within-copied-blocks-test --------
+   cljs passes entities as the copied block maps; Block_map.of_entity is
+   the same data. The copy tx is applied non-committing (d/db-with) like
+   upstream. ---------- *)
+let test_insert_remaps_entity_refs_within_copied_blocks_test () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Source" }
+            ; blocks =
+                [ { default_block with b_title = Some "target" }
+                ; { default_block with b_title = Some "owner" } ] } ]
+      ()
+  in
+  let target =
+    Option.get (Db_test_util.find_block_by_content (db_of conn) "target")
+  in
+  let owner =
+    Option.get (Db_test_util.find_block_by_content (db_of conn) "owner")
+  in
+  let db =
+    (Datascript.with_tx (db_of conn)
+       [ add owner.id "block/refs" (Ref_to (Entity_id target.id)) ])
+      .db_after
+  in
+  (* cljs passes datascript entities, which carry their full attribute map
+     into the copy; the OCaml entity marker (db/id = Ref _) takes the
+     minimal-map path, so the copies are built as clipboard-style maps:
+     full attributes with db/id as a plain integer (the shape cljs
+     clipboard blocks have), which is what id->new-uuid remapping keys
+     off. *)
+  let clipboard_map (e : entity) : Block_map.t =
+    List.map
+      (fun (a, v) ->
+        if a = "db/id" then
+          match v with
+          | Ref id -> (a, Int64 (Int64.of_int id))
+          | _ -> (a, v)
+        else (a, v))
+      (Block_map.of_entity e)
+  in
+  let tx_result, blocks =
+    Outliner_core.insert_blocks db
+      [ clipboard_map target; clipboard_map owner ]
+      (Block_map.of_entity owner)
+      { Outliner_core.default_insert_opts with sibling = true }
+  in
+  let after = (Datascript.with_tx db tx_result.tx_data).db_after in
+  let copy_of bm =
+    match Block_map.attr_value bm "block/uuid" with
+    | Some (Uuid u) -> entity after (Lookup_ref ("block/uuid", Uuid u))
+    | _ -> None
+  in
+  match blocks with
+  | [ target_bm; owner_bm ] -> (
+      match copy_of target_bm, copy_of owner_bm with
+      | Some target_copy, Some owner_copy ->
+          check "copy gets a fresh eid" (target_copy.id <> target.id);
+          check "refs within copies remapped to the copy"
+            (Ldb.ref_ids owner_copy "block/refs" = [ target_copy.id ])
+      | _ -> check "copy gets a fresh eid" false)
+  | _ -> check "copy gets a fresh eid" false
+
+(* ---------- journal-title-format-name-swap-test ---------- *)
+let test_journal_title_format_name_swap_test () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_journal = Some 20240102 }
+            ; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_journal = Some 20240201 }
+            ; blocks = [] } ]
+      ()
+  in
+  let journals =
+    List.map
+      (fun day ->
+        Option.get (Ldb.get_journal_page_by_day (db_of conn) day))
+      [ 20240102; 20240201 ]
+  in
+  let current (e : entity) =
+    Option.get (entity (db_of conn) (Entity_id e.id))
+  in
+  let names () = List.map (fun j -> stored_name (current j)) journals in
+  let titles () = List.map (fun j -> stored_title (db_of conn) (current j)) journals in
+  with_transact_pipeline (fun () ->
+      ignore (transact conn [ journal_class_format_tx "yyyy/MM/dd" ]);
+      Alcotest.(check (list (option string))) "name-swap first format names"
+        [ Some "2024/01/02"; Some "2024/02/01" ] (names ());
+      Alcotest.(check (list (option string))) "name-swap first format titles"
+        [ Some "2024/01/02"; Some "2024/02/01" ] (titles ());
+      ignore (transact conn [ journal_class_format_tx "yyyy/dd/MM" ]);
+      Alcotest.(check (list (option string))) "name-swap swapped names"
+        [ Some "2024/02/01"; Some "2024/01/02" ] (names ());
+      Alcotest.(check (list (option string))) "name-swap swapped titles"
+        [ Some "2024/02/01"; Some "2024/01/02" ] (titles ()));
+  let lookup_day name =
+    match Ldb.get_page (db_of conn) (String name) with
+    | Some e -> journal_day_of e
+    | None -> None
+  in
+  Alcotest.(check (option int)) "name-swap default-name lookup Jan 2nd"
+    (Some 20240102) (lookup_day "Jan 2nd, 2024");
+  Alcotest.(check (option int)) "name-swap default-name lookup Feb 1st"
+    (Some 20240201) (lookup_day "Feb 1st, 2024");
+  Alcotest.(check (option int)) "name-swap stored-name lookup 2024/02/01"
+    (Some 20240102) (lookup_day "2024/02/01");
+  Alcotest.(check (option int)) "name-swap stored-name lookup 2024/01/02"
+    (Some 20240201) (lookup_day "2024/01/02")
+
+(* ---------- journal-title-format-change-updates-stored-titles-and-names-test
+   LUI adaptation: the cljs remote-replay (d/conn-from-db :rtc-tx?) and
+   reverse-tx undo portions exercise sync/undo machinery outside the
+   pipeline; the forward pipeline semantics — stored title/name rewrites,
+   collision with an ordinary page, lookup behavior, protected-attr
+   throws (covered by journal-name-title-updates-throw-…) and the
+   set-block-property op path — are ported here. ---------- *)
+let test_journal_title_format_change_updates_stored_titles_and_names_test () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_journal = Some 20241216 }
+            ; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_journal = Some 20241217 }
+            ; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_journal = Some 20241218 }
+            ; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "2024-12-18 Wednesday" }
+            ; blocks = [] } ]
+      ()
+  in
+  let journal = Option.get (Ldb.get_journal_page_by_day (db_of conn) 20241216) in
+  let other = Option.get (Ldb.get_journal_page_by_day (db_of conn) 20241217) in
+  let collision = Option.get (Ldb.get_journal_page_by_day (db_of conn) 20241218) in
+  let owner = Option.get (Ldb.get_page (db_of conn) (String "2024-12-18 wednesday")) in
+  let current (e : entity) = Option.get (entity (db_of conn) (Entity_id e.id)) in
+  let titles () =
+    List.map (fun j -> stored_title (db_of conn) (current j)) [ journal; other; collision ]
+  in
+  let names () =
+    List.map (fun j -> stored_name (current j)) [ journal; other; collision ]
+  in
+  with_transact_pipeline (fun () ->
+      ignore (transact conn [ journal_class_format_tx "yyyy-MM-dd EEEE" ]);
+      Alcotest.(check (list (option string))) "format-change stored titles"
+        [ Some "2024-12-16 Monday"; Some "2024-12-17 Tuesday"; Some "2024-12-18 Wednesday" ]
+        (titles ());
+      Alcotest.(check (list (option string))) "format-change stored names"
+        [ Some "2024-12-16 monday"; Some "2024-12-17 tuesday"; Some "2024-12-18 wednesday" ]
+        (names ());
+      check "format-change entity title follows format"
+        (ent_title (current journal) = Some "2024-12-16 Monday");
+      check "format-change collision journal retitled despite name collision"
+        (ent_title (current collision) = Some "2024-12-18 Wednesday");
+      check "format-change ordinary page owns the colliding name"
+        (match Ldb.get_page (db_of conn) (String "2024-12-18 Wednesday") with
+         | Some e -> e.id = owner.id
+         | None -> false);
+      check "format-change default-format lookup resolves the journal by day"
+        (match Ldb.get_page (db_of conn) (String "Dec 16th, 2024") with
+         | Some e -> e.id = journal.id
+         | None -> false);
+      (* cljs outliner-op :set-block-property path — same format change
+         driven through the ops batch machinery *)
+      let journal_class =
+        Option.get (entity (db_of conn) (Ident "logseq.class/Journal"))
+      in
+      ignore
+        (Outliner_op.apply_ops_batch conn
+           [ Wire.Array
+               [ Wire.Keyword "set-block-property"
+               ; Wire.Array
+                   [ Wire.Uuid (uuid_of journal_class)
+                   ; Wire.Keyword journal_format_attr
+                   ; Wire.String "yyyy/MM/dd" ] ] ]
+           (Wire.Map []));
+      Alcotest.(check (list (option string))) "format-change op-path titles"
+        [ Some "2024/12/16"; Some "2024/12/17"; Some "2024/12/18" ] (titles ());
+      Alcotest.(check (list (option string))) "format-change op-path names"
+        [ Some "2024/12/16"; Some "2024/12/17"; Some "2024/12/18" ] (names ()))
+
+(* ---------- get-page-resolves-current-journal-format-test ----------
+   cljs uses plain d/transact! (no pipeline) — lookups must resolve the
+   configured format even when stored titles were never rewritten. *)
+let test_get_page_resolves_current_journal_format_test () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_journal = Some 20241216 }
+            ; blocks = [] } ]
+      ()
+  in
+  let journal = Option.get (Ldb.get_journal_page_by_day (db_of conn) 20241216) in
+  ignore
+    (Datascript.transact_conn conn
+       [ journal_class_format_tx "yyyy-MM-dd EEEE" ]);
+  let lookup name = Option.map (fun (e : entity) -> e.id) (Ldb.get_page (db_of conn) (String name)) in
+  Alcotest.(check (option int)) "get-page resolves configured journal format"
+    (Some journal.id) (lookup "2024-12-16 Monday");
+  Alcotest.(check (option int)) "get-page resolves default journal format"
+    (Some journal.id) (lookup "Dec 16th, 2024");
+  check "get-page misses unoccupied formatted name"
+    (lookup "2024-12-18 Wednesday" = None);
+  check "get-page misses non-page strings" (lookup "not a page" = None);
+  check "get-page misses empty string" (lookup "" = None);
+  let conn2 =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "2021Q4" }; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_journal = Some 20040120 }; blocks = [] } ]
+      ()
+  in
+  let page = Option.get (Ldb.get_page (db_of conn2) (String "2021Q4")) in
+  let journal2 = Option.get (Ldb.get_journal_page_by_day (db_of conn2) 20040120) in
+  ignore
+    (Datascript.transact_conn conn2
+       [ journal_class_format_tx "dd.MM.yyyy" ]);
+  let lookup2 name = Option.map (fun (e : entity) -> e.id) (Ldb.get_page (db_of conn2) (String name)) in
+  Alcotest.(check (option int)) "get-page still resolves ordinary page"
+    (Some page.id) (lookup2 "2021Q4");
+  Alcotest.(check (option int)) "get-page resolves dd.MM.yyyy journal"
+    (Some journal2.id) (lookup2 "20.01.2004")
+
+(* ---------- get-case-page-prefers-ordinary-page-over-journal-title-test
+   ---------- *)
+let test_get_case_page_prefers_ordinary_page_over_journal_title_test () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_journal = Some 20241218 }; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "Dec 18th, 2024" }; blocks = [] } ]
+      ()
+  in
+  let journal = Option.get (Ldb.get_journal_page_by_day (db_of conn) 20241218) in
+  check "fixture journal is a journal" (Ldb.is_journal journal);
+  (match Ldb.get_case_page (db_of conn) (String "Dec 18th, 2024") with
+   | Some page ->
+       check "get-case-page finds the ordinary page" (not (Ldb.is_journal page));
+       check "get-case-page exact-title lookup skips journals"
+         (match Ldb.get_case_page (db_of conn) (String "Dec 18th, 2024") with
+          | Some again -> again.id = page.id
+          | None -> false)
+   | None -> check "get-case-page finds the ordinary page" false);
+  check "get-page still resolves the journal by default name"
+    (match Ldb.get_page (db_of conn) (String "Dec 18th, 2024") with
+     | Some e -> e.id = journal.id
+     | None -> false)
+
+(* ---------- configured-journal-format-create-delete-restore-test ------
+   LUI adaptation: block-handler/renderer-display-title and cli list-pages
+   view paths are not part of the db-worker pipeline surface; the stored
+   title/name, lookup, recycle and restore assertions are ported. ---- *)
+let test_configured_journal_format_create_delete_restore_test () =
+  let formatter = "dd-MM-yyyy" in
+  let expected_title = "15-01-2026" in
+  let default_title = "Jan 15th, 2026" in
+  let conn = Db_test_util.create_pipeline_conn () in
+  with_transact_pipeline (fun () ->
+      ignore
+        (transact conn [ journal_class_format_tx formatter ]);
+      let res = Outliner_page.create (db_of conn) default_title ~journal:true () in
+      ignore
+        (transact conn
+           (Datascript.parse_tx_data_string (Db_transact.tx_edn res.tx_data)));
+      let page_uuid = Option.get res.page_uuid in
+      let page =
+        Option.get (entity (db_of conn) (Lookup_ref ("block/uuid", Uuid page_uuid)))
+      in
+      Alcotest.(check (option int)) "configured-format journal day"
+        (Some 20260115) (journal_day_of page);
+      check "configured-format first create title"
+        (stored_title (db_of conn) page = Some expected_title);
+      check "configured-format first create name"
+        (stored_name page = Some expected_title);
+      check "configured-format lookup by formatted title"
+        (match Ldb.get_page (db_of conn) (String expected_title) with
+         | Some e -> e.id = page.id
+         | None -> false);
+      check "configured-format lookup by default title resolves by day"
+        (match Ldb.get_page (db_of conn) (String default_title) with
+         | Some e -> e.id = page.id
+         | None -> false);
+      ignore (Outliner_page.delete_conn conn page_uuid (Wire.Map []));
+      let deleted = Option.get (entity (db_of conn) (Entity_id page.id)) in
+      check "configured-format journal recycled after delete" (Ldb.recycled deleted);
+      let res2 = Outliner_page.create (db_of conn) expected_title ~journal:true () in
+      ignore
+        (transact conn
+           (Datascript.parse_tx_data_string (Db_transact.tx_edn res2.tx_data)));
+      let restored_uuid = Option.get res2.page_uuid in
+      check "recycle restore reuses the deterministic journal uuid"
+        (restored_uuid = page_uuid);
+      let restored =
+        Option.get (entity (db_of conn) (Lookup_ref ("block/uuid", Uuid restored_uuid)))
+      in
+      check "restored journal not recycled" (not (Ldb.recycled restored));
+      check "restored journal title uses current format"
+        (stored_title (db_of conn) restored = Some expected_title);
+      check "restored journal name uses current format"
+        (stored_name restored = Some expected_title));
+  (* restore retitles a recycled journal whose stored name is still the
+     default formatter *)
+  let conn2 = Db_test_util.create_pipeline_conn () in
+  let res = Outliner_page.create (db_of conn2) "Jan 15th, 2026" ~journal:true () in
+  ignore
+    (transact conn2
+       (Datascript.parse_tx_data_string (Db_transact.tx_edn res.tx_data)));
+  let page_uuid = Option.get res.page_uuid in
+  ignore
+    (Datascript.transact_conn conn2 [ journal_class_format_tx "dd-MM-yyyy" ]);
+  let page =
+    Option.get (entity (db_of conn2) (Lookup_ref ("block/uuid", Uuid page_uuid)))
+  in
+  check "pre-restore stored title unchanged without pipeline rewrite"
+    (stored_title (db_of conn2) page = Some "Jan 15th, 2026");
+  check "pre-restore stored name unchanged"
+    (stored_name page = Some "jan 15th, 2026");
+  with_transact_pipeline (fun () ->
+      ignore (Outliner_page.delete_conn conn2 page_uuid (Wire.Map []));
+      let res2 = Outliner_page.create (db_of conn2) "15-01-2026" ~journal:true () in
+      ignore
+        (transact conn2
+           (Datascript.parse_tx_data_string (Db_transact.tx_edn res2.tx_data)));
+      let restored =
+        Option.get (entity (db_of conn2) (Lookup_ref ("block/uuid", Uuid page_uuid)))
+      in
+      check "restore retitles recycled journal" (not (Ldb.recycled restored));
+      check "restore retitles recycled journal stored title"
+        (stored_title (db_of conn2) restored = Some "15-01-2026");
+      check "restore retitles recycled journal stored name"
+        (stored_name restored = Some "15-01-2026");
+      check "restored journal resolves by configured title"
+        (match Ldb.get_page (db_of conn2) (String "15-01-2026") with
+         | Some e -> e.id = restored.id
+         | None -> false);
+      check "restored journal resolves by default title"
+        (match Ldb.get_page (db_of conn2) (String "Jan 15th, 2026") with
+         | Some e -> e.id = restored.id
+         | None -> false))
+
+(* ---------- save-reference-restores-recycled-journal-test ------------- *)
+let test_save_reference_restores_recycled_journal_test () =
+  List.iter
+    (fun match_by ->
+      let journal_day = 20240212 in
+      let title_format = "E, dd.MM.yyyy" in
+      let conn =
+        Db_test_util.create_pipeline_conn_with_blocks
+          ~pages_and_blocks:
+            [ Db_test_util.
+                { page = { default_page with pg_journal = Some journal_day }
+                ; blocks = [] }
+            ; Db_test_util.
+                { page = { default_page with pg_title = Some "page1" }
+                ; blocks = [ { default_block with b_title = Some "target" } ] } ]
+          ()
+      in
+      let journal =
+        Option.get (Db_test_util.find_journal_by_journal_day (db_of conn) journal_day)
+      in
+      let target =
+        Option.get (Db_test_util.find_block_by_content (db_of conn) "target")
+      in
+      let stored = Option.get (stored_title (db_of conn) journal) in
+      ignore
+        (Datascript.transact_conn conn [ journal_class_format_tx title_format ]);
+      ignore (Outliner_page.delete_conn conn (uuid_of journal) (Wire.Map []));
+      let deleted = Option.get (entity (db_of conn) (Entity_id journal.id)) in
+      check
+        (Printf.sprintf "recycled-journal %s recycled after delete" match_by)
+        (Ldb.recycled deleted);
+      let parsed_uuid = Common_uuid.new_block_id () in
+      let title =
+        if match_by = "day"
+        then Ldb.journal_title_of_day journal_day title_format
+        else stored
+      in
+      let ref_attrs =
+        [ "block/uuid", Uuid parsed_uuid
+        ; "block/title", String title
+        ; "block/name", String (Ldb.page_name_sanity_lc title)
+        ; "block/tags", List [ Keyword "logseq.class/Page" ] ]
+      in
+      let ref_attrs =
+        if match_by = "day"
+        then ref_attrs @ [ "block/journal-day", Int64 (Int64.of_int journal_day) ]
+        else ref_attrs
+      in
+      with_transact_pipeline (fun () ->
+          save_block_bang conn
+            [ "db/id", Int64 (Int64.of_int target.id)
+            ; "block/uuid", Uuid (uuid_of target)
+            ; "block/title", String (Page_ref.to_page_ref parsed_uuid)
+            ; "block/refs", List [ bm_as_value ref_attrs ] ]
+            ());
+      let journal_after = Option.get (entity (db_of conn) (Entity_id journal.id)) in
+      check
+        (Printf.sprintf "recycled-journal %s restored by reference" match_by)
+        (not (Ldb.recycled journal_after));
+      let saved = Option.get (entity (db_of conn) (Entity_id target.id)) in
+      check
+        (Printf.sprintf "recycled-journal %s ref resolves to the journal" match_by)
+        (match Ldb.ref_ents saved "block/refs" with
+         | r :: _ -> uuid_of r = uuid_of journal
+         | [] -> false))
+    [ "day"; "stored-name" ]
+
+(* ---------- save-reference-with-same-name-journal-and-class-test ------ *)
+let test_save_reference_with_same_name_journal_and_class_test () =
+  List.iter
+    (fun reference_kind ->
+      let conn =
+        Db_test_util.create_pipeline_conn_with_blocks
+          ~pages_and_blocks:
+            [ Db_test_util.
+                { page = { default_page with pg_journal = Some 20240212 }
+                ; blocks = [] }
+            ; Db_test_util.
+                { page = { default_page with pg_title = Some "page1" }
+                ; blocks = [ { default_block with b_title = Some "target" } ] } ]
+          ()
+      in
+      let journal =
+        Option.get (Db_test_util.find_journal_by_journal_day (db_of conn) 20240212)
+      in
+      (* cljs (outliner-page/create! conn "category" {:class? true}) *)
+      let class_res = Outliner_page.create (db_of conn) "category" ~class_:true () in
+      ignore
+        (transact conn
+           (Datascript.parse_tx_data_string (Db_transact.tx_edn class_res.tx_data)));
+      let class_uuid = Option.get class_res.page_uuid in
+      let target =
+        Option.get (Db_test_util.find_block_by_content (db_of conn) "target")
+      in
+      let reference_uuid =
+        if reference_kind = "journal-with-class-tag" then uuid_of journal else class_uuid
+      in
+      let title =
+        (if reference_kind = "class-tag" then "#" else "")
+        ^ Page_ref.to_page_ref reference_uuid
+      in
+      (* cljs transacts the journal's title/name onto the class so both
+         share the same stored name *)
+      let journal_title = Option.get (stored_title (db_of conn) journal) in
+      let journal_name = Option.get (stored_name journal) in
+      ignore
+        (Datascript.transact_conn conn
+           [ ent_op
+               (match entity (db_of conn) (Lookup_ref ("block/uuid", Uuid class_uuid)) with
+                | Some c -> c.id
+                | None -> failwith "class missing")
+               [ "block/title", ov (String journal_title)
+               ; "block/name", ov (String journal_name) ] ]);
+      let class_ent =
+        Option.get (entity (db_of conn) (Lookup_ref ("block/uuid", Uuid class_uuid)))
+      in
+      let summary (e : entity) =
+        (* cljs: (select-keys entity [:db/id :db/ident :block/uuid :block/title :block/name]) *)
+        [ "db/id", Int64 (Int64.of_int e.id) ]
+        @ (match Ldb.value e "db/ident" with
+           | Some v -> [ "db/ident", v ]
+           | None -> [])
+        @ [ "block/uuid", Uuid (uuid_of e)
+          ; "block/title", String (Option.get (stored_title (db_of conn) e))
+          ; "block/name", String (Option.get (stored_name e)) ]
+      in
+      let reference, tagged =
+        if reference_kind = "journal-with-class-tag" then
+          (* cljs gp-block/page-name->map of the journal title *)
+          (match
+             Gp_block.page_name_to_map journal_title (db_of conn) false
+               (Some Date_time_util.default_journal_title_formatter) ()
+           with
+           | Some bm -> (bm_as_value bm, true)
+           | None -> failwith "page-name->map for journal returned nil")
+        else
+          ( bm_as_value
+              (summary
+                 (Option.get
+                    (entity (db_of conn) (Lookup_ref ("block/uuid", Uuid reference_uuid)))))
+          , reference_kind = "class-tag" )
+      in
+      let tag = bm_as_value (summary class_ent) in
+      with_transact_pipeline (fun () ->
+          save_block_bang conn
+            ([ "db/id", Int64 (Int64.of_int target.id)
+             ; "block/uuid", Uuid (uuid_of target)
+             ; "block/title", String title
+             ; "block/refs", List [ reference ] ]
+             @ if tagged then [ "block/tags", List [ tag ] ] else [])
+            ());
+      let saved = Option.get (entity (db_of conn) (Entity_id target.id)) in
+      check
+        (Printf.sprintf "same-name %s raw title preserved" reference_kind)
+        (raw_block_title (db_of conn) (Some saved) = Some title);
+      let ref_uuids = List.map uuid_of (Ldb.ref_ents saved "block/refs") in
+      check
+        (Printf.sprintf "same-name %s reference uuid present" reference_kind)
+        (List.mem reference_uuid ref_uuids);
+      if reference_kind <> "journal-with-class-tag" then
+        check
+          (Printf.sprintf "same-name %s journal not pulled into refs" reference_kind)
+          (not (List.mem (uuid_of journal) ref_uuids));
+      if tagged then
+        check
+          (Printf.sprintf "same-name %s tag resolved to class" reference_kind)
+          (List.mem class_uuid (List.map uuid_of (Ldb.ref_ents saved "block/tags"))))
+    [ "class-link"; "class-tag"; "journal-with-class-tag" ]
+
+(* ---------- pipeline_cli_refs_test.cljs ports ------------------------
+   cljs input-test-helper/apply-ops! rewrites :insert-blocks /
+   :save-block into the input ops and submits them through
+   logseq.outliner.input/apply-ops!; Outliner_op.apply_ops_batch is the
+   same dispatch. Process-level CLI behavior (arg parsing, output) is
+   outside db-worker and not ported — the parser/ref invariants are.
+   The cljs :block/refs lookup-ref inputs are dropped here because
+   prepare_input_block deletes input refs and re-parses the title
+   anyway (same observable outcome). *)
+
+let cli_op name args = Wire.Array [ Wire.Keyword name; Wire.Array args ]
+
+let cli_insert_input_op blocks target_uuid =
+  cli_op "logseq.outliner/insert-blocks-input"
+    [ Wire.Array blocks; Wire.Uuid target_uuid
+    ; Wire.kw_map [ "keep-uuid?", Wire.Bool true; "bottom?", Wire.Bool true ] ]
+
+let cli_save_input_op uuid title extra =
+  cli_op "logseq.outliner/save-block-input"
+    [ Wire.kw_map
+        ([ "block/uuid", Wire.Uuid uuid; "block/title", Wire.String title ] @ extra)
+    ; Wire.kw_map [] ]
+
+let cli_block_wire uuid title extra =
+  Wire.kw_map
+    ([ "block/uuid", Wire.Uuid uuid; "block/title", Wire.String title ] @ extra)
+
+(* cljs input-test-helper/apply-ops! assoc':s :outliner-op
+   :apply-outliner-ops for multi-op batches; without it apply_ops_batch
+   labels non-raw multi-op batches db-sync/history-op and the pipeline
+   never rebuilds refs. *)
+let cli_apply conn ops =
+  let opts =
+    if List.length ops > 1
+    then Wire.kw_map [ "outliner-op", Wire.Keyword "apply-outliner-ops" ]
+    else Wire.Map []
+  in
+  ignore (Outliner_op.apply_ops_batch conn ops opts)
+
+let refs_sorted db uuid =
+  match entity db (Lookup_ref ("block/uuid", Uuid uuid)) with
+  | Some e -> List.sort compare (Ldb.ref_ids e "block/refs")
+  | None -> []
+
+let raw_title_of_uuid db uuid =
+  match entity db (Lookup_ref ("block/uuid", Uuid uuid)) with
+  | Some e -> raw_block_title db (Some e)
+  | None -> None
+
+(* ---------- cli-page-block-and-missing-uuid-links ---------- *)
+let test_cli_page_block_and_missing_uuid_links () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Home" }
+            ; blocks = [ { default_block with b_title = Some "Target" } ] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "Alpha" }; blocks = [] } ]
+      ()
+  in
+  let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
+  let alpha = Option.get (Ldb.get_page (db_of conn) (String "Alpha")) in
+  let target = Option.get (Db_test_util.find_block_by_content (db_of conn) "Target") in
+  with_transact_pipeline (fun () ->
+      List.iter
+        (fun (uuid, expected) ->
+          let id = Common_uuid.new_block_id () in
+          let title = "Link " ^ Page_ref.to_page_ref uuid in
+          cli_apply conn
+            [ cli_insert_input_op [ cli_block_wire id title [] ] (uuid_of home) ];
+          Alcotest.(check (list int)) "cli missing-uuid insert refs"
+            expected (refs_sorted (db_of conn) id);
+          check "cli uuid link does not materialize a page titled by the uuid"
+            (List.length
+               (List.of_seq
+                  (datoms (db_of conn) Avet ~a:"block/title" ~v:(String uuid) ()))
+            = 0);
+          let updated = "Updated " ^ title in
+          cli_apply conn [ cli_save_input_op id updated [] ];
+          Alcotest.(check (list int)) "cli missing-uuid update refs"
+            expected (refs_sorted (db_of conn) id);
+          Alcotest.(check (option string)) "cli missing-uuid update raw title"
+            (Some updated) (raw_title_of_uuid (db_of conn) id))
+        [ (uuid_of alpha, [ alpha.id ])
+        ; (uuid_of target, [ target.id ])
+        ; (Common_uuid.new_block_id (), []) ])
+
+(* ---------- cli-unfinished-brackets-avoid-full-parser-timeout ---------
+   The cljs wall-clock bound (< 2000ms) is a JS-parser timeout regression
+   guard; the invariant ported here is that unfinished brackets neither
+   create refs nor rewrite the title. ---------- *)
+let test_cli_unfinished_brackets_avoid_full_parser_timeout () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Home" }; blocks = [] } ]
+      ()
+  in
+  let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
+  let id = Common_uuid.new_block_id () in
+  let title = String.make 1024 '[' in
+  with_transact_pipeline (fun () ->
+      cli_apply conn
+        [ cli_insert_input_op [ cli_block_wire id title [] ] (uuid_of home) ]);
+  Alcotest.(check (option string)) "cli unfinished brackets title verbatim"
+    (Some title) (raw_title_of_uuid (db_of conn) id);
+  check "cli unfinished brackets no refs" (refs_sorted (db_of conn) id = [])
+
+(* ---------- cli-missing-source-or-target-does-not-materialize-pages --- *)
+let test_cli_missing_source_or_target_does_not_materialize_pages () =
+  List.iter
+    (fun use_insert ->
+      let conn =
+        Db_test_util.create_pipeline_conn_with_blocks
+          ~pages_and_blocks:
+            [ Db_test_util.
+                { page = { default_page with pg_title = Some "Home" }; blocks = [] } ]
+          ()
+      in
+      let missing = Common_uuid.new_block_id () in
+      let block_uuid = Common_uuid.new_block_id () in
+      let entry =
+        if use_insert then
+          cli_op "logseq.outliner/insert-blocks-input"
+            [ Wire.Array [ cli_block_wire block_uuid "[[Must not leak]]" [] ]
+            ; Wire.Uuid missing
+            ; Wire.kw_map [ "keep-uuid?", Wire.Bool true ] ]
+        else
+          cli_save_input_op missing "[[Must not leak]]" []
+      in
+      with_transact_pipeline (fun () ->
+          check
+            (if use_insert then "cli missing insert target throws"
+             else "cli missing save source throws")
+            (try
+               cli_apply conn [ entry ];
+               false
+             with Outliner_op.Invalid_outliner_op _ -> true);
+          check "cli missing endpoint materializes no page"
+            (Ldb.get_page (db_of conn) (String "Must not leak") = None)))
+    [ true; false ]
+
+(* ---------- cli-updates-preserve-uuid-links-and-display-literals ------ *)
+let test_cli_updates_preserve_uuid_links_and_display_literals () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Home" }; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "Alpha" }; blocks = [] } ]
+      ()
+  in
+  let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
+  let alpha = Option.get (Ldb.get_page (db_of conn) (String "Alpha")) in
+  let id = Common_uuid.new_block_id () in
+  with_transact_pipeline (fun () ->
+      let uuid_link = Page_ref.to_page_ref (uuid_of alpha) in
+      cli_apply conn
+        [ cli_insert_input_op [ cli_block_wire id uuid_link [] ] (uuid_of home) ];
+      Alcotest.(check (list int)) "cli uuid link refs alpha"
+        [ alpha.id ] (refs_sorted (db_of conn) id);
+      check "cli uuid link creates no uuid-titled page"
+        (List.length
+           (List.of_seq
+              (datoms (db_of conn) Avet ~a:"block/title" ~v:(String (uuid_of alpha)) ()))
+        = 0);
+      (* cljs outliner-op/apply-ops! canonical :save-block — stores the
+         display-type literally without re-parsing *)
+      cli_apply conn
+        [ cli_op "save-block"
+            [ cli_block_wire id uuid_link
+                [ "logseq.property.node/display-type", Wire.Keyword "code" ]
+            ; Wire.kw_map [] ] ];
+      cli_apply conn [ cli_save_input_op id "literal [[Alpha]]" [] ];
+      Alcotest.(check (option string)) "cli display literal stored verbatim"
+        (Some "literal [[Alpha]]") (raw_title_of_uuid (db_of conn) id);
+      check "cli display literal drops content refs"
+        (not (List.mem alpha.id (refs_sorted (db_of conn) id))))
+
+(* ---------- display-type-content-ref-semantics ---------- *)
+let test_display_type_content_ref_semantics () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Home" }; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "Alpha" }; blocks = [] } ]
+      ()
+  in
+  let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
+  let alpha = Option.get (Ldb.get_page (db_of conn) (String "Alpha")) in
+  with_transact_pipeline (fun () ->
+      List.iter
+        (fun (display_type, expect_ref) ->
+          let id = Common_uuid.new_block_id () in
+          let title =
+            display_type ^ " content " ^ Page_ref.to_page_ref (uuid_of alpha)
+          in
+          cli_apply conn
+            [ cli_insert_input_op
+                [ cli_block_wire id title
+                    [ "logseq.property.node/display-type", Wire.Keyword display_type ] ]
+                (uuid_of home) ];
+          check
+            (Printf.sprintf "display-type %s canonical uuid content ref" display_type)
+            (List.mem alpha.id (refs_sorted (db_of conn) id) = expect_ref))
+        [ "code", false; "math", false; "quote", true ])
+
+(* ---------- cli-batch-creates-task-and-tag-refs ---------- *)
+let test_cli_batch_creates_task_and_tag_refs () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~classes:[ "Topic", Db_test_util.default_class ]
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Home" }; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "Project A" }; blocks = [] } ]
+      ()
+  in
+  let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
+  let project = Option.get (Ldb.get_page (db_of conn) (String "Project A")) in
+  let topic = Option.get (entity (db_of conn) (Ident "user.class/Topic")) in
+  let block_tags_id =
+    match entity (db_of conn) (Ident "block/tags") with
+    | Some e -> Some e.id
+    | None -> (
+        (* block/tags is schema-only; its entid is the attribute id *)
+        match List.of_seq (datoms (db_of conn) Avet ~a:"db/ident" ~v:(Keyword "block/tags") ()) with
+        | d :: _ -> Some d.e
+        | [] -> None)
+  in
+  let entid_of_ident ident =
+    match List.of_seq (datoms (db_of conn) Avet ~a:"db/ident" ~v:(Keyword ident) ()) with
+    | d :: _ -> d.e
+    | [] -> -1
+  in
+  let tagged_id = Common_uuid.new_block_id () in
+  let task_id = Common_uuid.new_block_id () in
+  with_transact_pipeline (fun () ->
+      (* insert plus tag preserves the inline page ref and adds metadata refs *)
+      cli_apply conn
+        [ cli_insert_input_op
+            [ cli_block_wire tagged_id
+                ("See " ^ Page_ref.to_page_ref (uuid_of project)) [] ]
+            (uuid_of home)
+        ; cli_op "batch-set-property"
+            [ Wire.Array [ Wire.Uuid tagged_id ]; Wire.Keyword "block/tags"
+            ; Wire.Int topic.id; Wire.kw_map [] ] ];
+      let refs = refs_sorted (db_of conn) tagged_id in
+      check "cli batch tag ref keeps project ref" (List.mem project.id refs);
+      check "cli batch tag ref includes the tag" (List.mem topic.id refs);
+      check "cli batch tag ref includes the block/tags property entity"
+        (match block_tags_id with Some id -> List.mem id refs | None -> false);
+      (* insert plus task tag and status builds all public metadata refs *)
+      cli_apply conn
+        [ cli_insert_input_op [ cli_block_wire task_id "Write brief" [] ] (uuid_of home)
+        ; cli_op "batch-set-property"
+            [ Wire.Array [ Wire.Uuid task_id ]; Wire.Keyword "block/tags"
+            ; Wire.Keyword "logseq.class/Task"; Wire.kw_map [] ]
+        ; cli_op "batch-set-property"
+            [ Wire.Array [ Wire.Uuid task_id ]; Wire.Keyword "logseq.property/status"
+            ; Wire.Keyword "logseq.property/status.todo"; Wire.kw_map [] ] ];
+      let refs = refs_sorted (db_of conn) task_id in
+      check "cli task refs include block/tags property"
+        (List.mem (entid_of_ident "block/tags") refs);
+      check "cli task refs include the Task class"
+        (List.mem (entid_of_ident "logseq.class/Task") refs);
+      check "cli task refs include the status property"
+        (List.mem (entid_of_ident "logseq.property/status") refs);
+      (* status update keeps task metadata refs *)
+      cli_apply conn
+        [ cli_op "batch-set-property"
+            [ Wire.Array [ Wire.Uuid task_id ]; Wire.Keyword "block/tags"
+            ; Wire.Keyword "logseq.class/Task"; Wire.kw_map [] ]
+        ; cli_op "batch-set-property"
+            [ Wire.Array [ Wire.Uuid task_id ]; Wire.Keyword "logseq.property/status"
+            ; Wire.Keyword "logseq.property/status.doing"; Wire.kw_map [] ] ];
+      let refs = refs_sorted (db_of conn) task_id in
+      check "cli status update keeps block/tags ref"
+        (List.mem (entid_of_ident "block/tags") refs);
+      check "cli status update keeps the Task class ref"
+        (List.mem (entid_of_ident "logseq.class/Task") refs);
+      check "cli status update keeps the status property ref"
+        (List.mem (entid_of_ident "logseq.property/status") refs))
+
+(* ---------- cli-batch-rebuilds-multiple-node-properties-and-retracts-old-refs
+   ---------- *)
+let test_cli_batch_rebuilds_multiple_node_properties_and_retracts_old_refs () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~properties:
+        [ "p1", { Db_test_util.default_property with p_type = "node" }
+        ; "p2", { Db_test_util.default_property with p_type = "node" } ]
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Home" }
+            ; blocks = [ { default_block with b_title = Some "Existing" } ] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "T1" }; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "T2" }; blocks = [] } ]
+      ()
+  in
+  let block = Option.get (Db_test_util.find_block_by_content (db_of conn) "Existing") in
+  let block_id = uuid_of block in
+  let t1 = Option.get (Ldb.get_page (db_of conn) (String "T1")) in
+  let t2 = Option.get (Ldb.get_page (db_of conn) (String "T2")) in
+  let entid_of_ident ident =
+    match List.of_seq (datoms (db_of conn) Avet ~a:"db/ident" ~v:(Keyword ident) ()) with
+    | d :: _ -> d.e
+    | [] -> -1
+  in
+  let p1 = entid_of_ident "user.property/p1" in
+  let p2 = entid_of_ident "user.property/p2" in
+  let set_prop uuid prop v =
+    cli_op "batch-set-property"
+      [ Wire.Array [ Wire.Uuid uuid ]; Wire.Keyword prop; v; Wire.kw_map [] ]
+  in
+  let remove_prop uuid prop =
+    cli_op "batch-remove-property" [ Wire.Array [ Wire.Uuid uuid ]; Wire.Keyword prop ]
+  in
+  with_transact_pipeline (fun () ->
+      cli_apply conn
+        [ set_prop block_id "user.property/p1" (Wire.Int t1.id)
+        ; set_prop block_id "user.property/p2" (Wire.Int t2.id) ];
+      Alcotest.(check (list int)) "cli batch node props initial refs"
+        (List.sort compare [ p1; p2; t1.id; t2.id ])
+        (refs_sorted (db_of conn) block_id);
+      cli_apply conn
+        [ set_prop block_id "user.property/p1" (Wire.Int t2.id)
+        ; remove_prop block_id "user.property/p2" ];
+      Alcotest.(check (list int)) "cli batch node props rebuilt refs"
+        (List.sort compare [ p1; t2.id ])
+        (refs_sorted (db_of conn) block_id);
+      cli_apply conn
+        [ remove_prop block_id "user.property/p1"
+        ; cli_op "save-block"
+            [ Wire.kw_map
+                [ "block/uuid", Wire.Uuid block_id; "block/title", Wire.String "Plain" ]
+            ; Wire.kw_map [] ] ];
+      check "cli batch refs empty after removal and plain save"
+        (refs_sorted (db_of conn) block_id = []))
+
+(* ---------- cli-canonical-links-survive-ref-rebuilding ---------- *)
+let test_cli_canonical_links_survive_ref_rebuilding () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~classes: [ "Topic", Db_test_util.default_class ]
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Home" }; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "Project A" }; blocks = [] } ]
+      ()
+  in
+  let res =
+    Outliner_page.create (db_of conn) "Namespace/Child" ~split_namespace:true ()
+  in
+  ignore (transact conn (Datascript.parse_tx_data_string (Db_transact.tx_edn res.tx_data)));
+  let nested_id = Option.get res.page_uuid in
+  let nested =
+    Option.get (entity (db_of conn) (Lookup_ref ("block/uuid", Uuid nested_id)))
+  in
+  let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
+  let project = Option.get (Ldb.get_page (db_of conn) (String "Project A")) in
+  let topic =
+    match List.of_seq (datoms (db_of conn) Avet ~a:"db/ident" ~v:(Keyword "user.class/Topic") ()) with
+    | d :: _ -> d.e
+    | [] -> failwith "topic class missing"
+  in
+  let block_id = Common_uuid.new_block_id () in
+  let home_uuid = uuid_of home in
+  with_transact_pipeline (fun () ->
+      cli_apply conn
+        [ cli_insert_input_op
+            [ cli_block_wire block_id "See [[project a]] and [[Namespace/Child]]" [] ]
+            home_uuid
+        ; cli_op "batch-set-property"
+            [ Wire.Array [ Wire.Uuid block_id ]; Wire.Keyword "block/tags"
+            ; Wire.Int topic; Wire.kw_map [] ] ];
+      let entid_of_ident ident =
+        match List.of_seq (datoms (db_of conn) Avet ~a:"db/ident" ~v:(Keyword ident) ()) with
+        | d :: _ -> d.e
+        | [] -> -1
+      in
+      Alcotest.(check (list int)) "cli canonical initial refs"
+        (List.sort compare [ project.id; nested.id; topic; entid_of_ident "block/tags" ])
+        (refs_sorted (db_of conn) block_id);
+      cli_apply conn
+        [ cli_op "batch-delete-property-value"
+            [ Wire.Array [ Wire.Uuid block_id ]; Wire.Keyword "block/tags"; Wire.Int topic ] ];
+      Alcotest.(check (list int)) "cli canonical refs survive tag removal rebuild"
+        (List.sort compare [ project.id; nested.id ])
+        (refs_sorted (db_of conn) block_id);
+      Alcotest.(check (option string)) "cli canonical raw title rewritten to uuid links"
+        (Some (Printf.sprintf "See [[%s]] and [[%s]]" (uuid_of project) nested_id))
+        (raw_title_of_uuid (db_of conn) block_id);
+      cli_apply conn
+        [ cli_op "save-block"
+            [ Wire.kw_map
+                [ "block/uuid", Wire.Uuid block_id; "block/title", Wire.String "Plain" ]
+            ; Wire.kw_map [] ]
+        ; cli_op "batch-set-property"
+            [ Wire.Array [ Wire.Uuid block_id ]; Wire.Keyword "block/tags"
+            ; Wire.Int topic; Wire.kw_map [] ] ];
+      Alcotest.(check (list int)) "cli canonical plain save keeps only tag refs"
+        (List.sort compare [ topic; entid_of_ident "block/tags" ])
+        (refs_sorted (db_of conn) block_id))
+
+(* ---------- cli-dry-run-uses-live-parser-without-committing ----------
+   cljs input.cljs apply-ops! maps {:preview? true} onto a
+   [:logseq.outliner/preview-ops [ops]] request; the OCaml caller
+   constructs the preview-ops op directly. *)
+let test_cli_dry_run_uses_live_parser_without_committing () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Home" }; blocks = [] } ]
+      ()
+  in
+  let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
+  let id = Common_uuid.new_block_id () in
+  let inner_ops =
+    [ cli_insert_input_op
+        [ cli_block_wire id "note #PreviewTag [[PreviewPage]]" [] ]
+        (uuid_of home) ]
+  in
+  let plan =
+    Outliner_op.apply_ops conn
+      (Wire.Array
+         [ Wire.Array
+             [ Wire.Keyword "logseq.outliner/preview-ops"; Wire.Array [ Wire.Array inner_ops ] ] ])
+      (Wire.Map [])
+  in
+  let pages =
+    match plan with
+    | Wire.Map kvs ->
+        (match List.assoc_opt (Wire.Keyword "would-create-pages") kvs with
+         | Some (Wire.Array xs | Wire.List xs) ->
+             List.filter_map (fun w -> match w with Wire.String s -> Some s | _ -> None) xs
+         | _ -> [])
+    | _ -> []
+  in
+  Alcotest.(check (list string)) "cli dry-run would-create pages"
+    (List.sort compare [ "PreviewTag"; "PreviewPage" ])
+    (List.sort compare pages);
+  check "cli dry-run does not commit the block"
+    (entity (db_of conn) (Lookup_ref ("block/uuid", Uuid id)) = None)
+
+(* ---------- cli-preview-rejects-recycled-named-property-values ---------- *)
+let test_cli_preview_rejects_recycled_named_property_values () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~properties: [ "p", { Db_test_util.default_property with p_type = "node" } ]
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Home" }; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "Gone" }; blocks = [] } ]
+      ()
+  in
+  let gone = Option.get (Ldb.get_page (db_of conn) (String "Gone")) in
+  let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
+  let id = Common_uuid.new_block_id () in
+  let deleted_at = Int64.of_float (Unix.gettimeofday () *. 1000.) in
+  ignore
+    (transact conn
+       [ ent_op gone.id
+           [ "logseq.property/deleted-at", ov (Int64 deleted_at) ] ]);
+  let inner_ops =
+    [ cli_insert_input_op [ cli_block_wire id "Preview" [] ] (uuid_of home)
+    ; cli_op "batch-set-property"
+        [ Wire.Array [ Wire.Uuid id ]; Wire.Keyword "user.property/p"
+        ; Wire.Array [ Wire.Keyword "block/name"; Wire.String "gone" ]; Wire.kw_map [] ] ]
+  in
+  let raised =
+    try
+      ignore
+        (Outliner_op.apply_ops conn
+           (Wire.Array
+              [ Wire.Array
+                  [ Wire.Keyword "logseq.outliner/preview-ops"; Wire.Array [ Wire.Array inner_ops ] ] ])
+           (Wire.Map []));
+      false
+    with _ -> true
+  in
+  check "cli preview rejects recycled named property value" raised;
+  let gone_after = Option.get (entity (db_of conn) (Entity_id gone.id)) in
+  check "cli preview leaves recycled page untouched"
+    (match Ldb.value gone_after "logseq.property/deleted-at" with
+     | Some (Int64 v) -> v = deleted_at
+     | _ -> false);
+  check "cli preview does not commit the block"
+    (entity (db_of conn) (Lookup_ref ("block/uuid", Uuid id)) = None)
+
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "page-to-block-repoints-descendants" `Quick test_page_to_block_repoints_descendants;
     Alcotest.test_case "nested-insert-keeps-parent-revision-test" `Quick test_nested_insert_keeps_parent_revision_test;
@@ -3206,4 +4248,22 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "interleaved-graphs-reuse-their-own-reference-attrs-test" `Quick test_interleaved_graphs_reuse_their_own_reference_attrs_test;
     Alcotest.test_case "ordinary-transactions-reuse-cached-reference-attrs-test" `Quick test_ordinary_transactions_reuse_cached_reference_attrs_test;
     Alcotest.test_case "clearing-past-deadline-removes-journal-linked-ref-test" `Quick test_clearing_past_deadline_removes_journal_linked_ref;
-    Alcotest.test_case "clearing-past-deadline-drops-journal-ref-from-rebuild" `Quick test_clearing_past_deadline_drops_journal_ref_from_rebuild ]
+    Alcotest.test_case "clearing-past-deadline-drops-journal-ref-from-rebuild" `Quick test_clearing_past_deadline_drops_journal_ref_from_rebuild;
+    Alcotest.test_case "insert-remaps-entity-refs-within-copied-blocks-test" `Quick test_insert_remaps_entity_refs_within_copied_blocks_test;
+    Alcotest.test_case "journal-title-format-name-swap-test" `Quick test_journal_title_format_name_swap_test;
+    Alcotest.test_case "journal-title-format-change-updates-stored-titles-and-names-test" `Quick test_journal_title_format_change_updates_stored_titles_and_names_test;
+    Alcotest.test_case "get-page-resolves-current-journal-format-test" `Quick test_get_page_resolves_current_journal_format_test;
+    Alcotest.test_case "get-case-page-prefers-ordinary-page-over-journal-title-test" `Quick test_get_case_page_prefers_ordinary_page_over_journal_title_test;
+    Alcotest.test_case "configured-journal-format-create-delete-restore-test" `Quick test_configured_journal_format_create_delete_restore_test;
+    Alcotest.test_case "save-reference-restores-recycled-journal-test" `Quick test_save_reference_restores_recycled_journal_test;
+    Alcotest.test_case "save-reference-with-same-name-journal-and-class-test" `Quick test_save_reference_with_same_name_journal_and_class_test;
+    Alcotest.test_case "cli-page-block-and-missing-uuid-links" `Quick test_cli_page_block_and_missing_uuid_links;
+    Alcotest.test_case "cli-unfinished-brackets-avoid-full-parser-timeout" `Quick test_cli_unfinished_brackets_avoid_full_parser_timeout;
+    Alcotest.test_case "cli-missing-source-or-target-does-not-materialize-pages" `Quick test_cli_missing_source_or_target_does_not_materialize_pages;
+    Alcotest.test_case "cli-updates-preserve-uuid-links-and-display-literals" `Quick test_cli_updates_preserve_uuid_links_and_display_literals;
+    Alcotest.test_case "display-type-content-ref-semantics" `Quick test_display_type_content_ref_semantics;
+    Alcotest.test_case "cli-batch-creates-task-and-tag-refs" `Quick test_cli_batch_creates_task_and_tag_refs;
+    Alcotest.test_case "cli-batch-rebuilds-multiple-node-properties-and-retracts-old-refs" `Quick test_cli_batch_rebuilds_multiple_node_properties_and_retracts_old_refs;
+    Alcotest.test_case "cli-canonical-links-survive-ref-rebuilding" `Quick test_cli_canonical_links_survive_ref_rebuilding;
+    Alcotest.test_case "cli-dry-run-uses-live-parser-without-committing" `Quick test_cli_dry_run_uses_live_parser_without_committing;
+    Alcotest.test_case "cli-preview-rejects-recycled-named-property-values" `Quick test_cli_preview_rejects_recycled_named_property_values ]

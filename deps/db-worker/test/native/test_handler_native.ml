@@ -732,6 +732,62 @@ let test_canonical_block_uses_stored_journal_title () =
     (wstr (wg block "block/raw-title") = Some journal_title);
   check "journal rows skip refs" (wg block "block/refs" = None)
 
+(* master: canonical-block-uses-formatted-journal-title-test — LUI
+   adaptation. Master formats journal titles at snapshot read time, so a
+   stale stored datom still yields the preferred format. LUI instead
+   refreshes the *stored* journal titles at write time: the worker
+   pipeline's journal-title-updates rewrites block/title whenever the
+   journal title format changes (see Ldb.journal_title_updates and
+   worker-pipeline compute-extra-tx-data), and canonical-block reads the
+   always-fresh stored datom (covered by
+   canonical-block-uses-stored-journal-title-test above). This test
+   encodes the LUI write-time-refresh semantics: after a title-format
+   change the pipeline's extra tx data carries the formatted title and,
+   once committed, the canonical snapshot shows it — the same end-user
+   observable as master, reached by the opposite mechanism. *)
+let test_canonical_block_uses_formatted_journal_title_after_format_change () =
+  let conn = create_conn () in
+  let p_uuid = fresh_uuid () in
+  let journal_uuid = fresh_uuid () in
+  let journal_title = "20260915" in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:db/id -1 :block/uuid #uuid \"%s\" :block/tx-id 1 \
+           :block/title \"Mentioned\" :block/name \"mentioned\" \
+           :block/tags :logseq.class/Page}\n\
+          {:block/uuid #uuid \"%s\" :block/tx-id 1 \
+           :block/title \"%s\" :block/name \"%s\" \
+           :block/journal-day 20260915 :block/tags :logseq.class/Journal \
+           :block/refs [-1]}]"
+          p_uuid journal_uuid journal_title journal_title));
+  let report =
+    Datascript.transact_conn_string conn
+      "[[:db/add [:db/ident :logseq.class/Journal] :logseq.property.journal/title-format \"yyyy-MM-dd\"]]"
+  in
+  (* the stored datom is still stale right after the raw transact —
+     only the pipeline's extra tx data refreshes it *)
+  let extra = Worker_pipeline.compute_extra_tx_data report in
+  let journal_id = (ent_uuid_exn report.db_after journal_uuid).id in
+  let title_tx_value =
+    List.find_map
+      (function
+        | Add (Entity_id e, "block/title", v) when e = journal_id -> Some v
+        | _ -> None)
+      extra
+  in
+  check "pipeline refreshes stored journal title to new format"
+    (title_tx_value = Some (String "2026-09-15"));
+  ignore (Datascript.transact_conn conn extra);
+  let db = db_of conn in
+  let block = canonical_block db (ent_uuid_exn db journal_uuid) in
+  check "canonical journal title follows new format"
+    (wstr (wg block "block/title") = Some "2026-09-15");
+  check "canonical journal raw-title follows new format"
+    (wstr (wg block "block/raw-title") = Some "2026-09-15");
+  check "journal rows skip refs after format change"
+    (wg block "block/refs" = None)
+
 (* (deftest canonical-block-full-replacement-drops-retracted-attributes-test ...) *)
 let test_canonical_block_full_replacement_drops_retracted_attributes () =
   let conn = canonical_block_fixture () in
@@ -1591,6 +1647,17 @@ let test_get_block_and_children_positions_default_task_status () =
   check "untagged blocks skip positioned status"
     (left_idents plain_result = [])
 
+(* (deftest get-block-and-children-includes-class-alias-flag ...) —
+   OMITTED: depends on the same plain-value/entity-forward-map
+   alias-source derivation as entity-forward-map-marks-class-alias-pages
+   (see test_misc_native.ml). Master expects
+   :block/alias-source-page-class? inside get-block-and-children block
+   rows; whether LUI forward maps should derive alias-source fields at
+   all — given the per-entity reverse Avet seek cost on the
+   storage-backed OCaml index — is an open design question. LUI today
+   exposes alias sources only via thread-api/get-alias-source-page and
+   thread-api/get-block-source. *)
+
 (* ---------- cover-row fixture ---------- *)
 let cover_page_uuid = "20000000-0000-0000-0000-000000000001"
 let cover_row_uuid = "20000000-0000-0000-0000-000000000002"
@@ -2019,6 +2086,10 @@ let block_cases =
   ; Alcotest.test_case "canonical-block-uses-stored-journal-title-test"
       `Quick test_canonical_block_uses_stored_journal_title
   ; Alcotest.test_case
+      "canonical-block-uses-formatted-journal-title-after-format-change-test"
+      `Quick
+      test_canonical_block_uses_formatted_journal_title_after_format_change
+  ; Alcotest.test_case
       "canonical-block-full-replacement-drops-retracted-attributes-test"
       `Quick test_canonical_block_full_replacement_drops_retracted_attributes
   ; Alcotest.test_case
@@ -2281,6 +2352,31 @@ let test_get_comment_threads_for_block_loads_thread_blocks () =
          = [ reply_uuid ]
      | [] -> false)
 
+(* (deftest get-comment-thread-block-uuids-finds-comment-targets ...)
+   cljs calls worker-comments/get-comment-thread-block-uuids with the
+   thread block uuids; the OCaml port of that lookup lives in
+   Endpoint_block.comment_thread_block_uuids (used by the
+   get-comment-thread-blocks thread api). *)
+let test_get_comment_thread_block_uuids_finds_comment_targets () =
+  let conn = conn_with_multi_comment_thread () in
+  let db = db_of conn in
+  let first_block = block_by_content db "First" in
+  let second_block = block_by_content db "Second" in
+  let result =
+    Endpoint_block.comment_thread_block_uuids db
+      [ uuid_of first_block; uuid_of second_block ]
+  in
+  check "comment thread targets found"
+    (List.sort_uniq String.compare result
+     = List.sort_uniq String.compare
+         [ uuid_of first_block; uuid_of second_block ]);
+  (* an unrelated block is not a comment target *)
+  let result =
+    Endpoint_block.comment_thread_block_uuids db
+      [ uuid_of first_block ]
+  in
+  check "single target round-trips" (result = [ uuid_of first_block ])
+
 let comments_cases =
   [ Alcotest.test_case "ensure-comments-area-updates-existing-thread-atomically"
       `Quick test_ensure_comments_area_updates_existing_thread_atomically
@@ -2293,7 +2389,9 @@ let comments_cases =
   ; Alcotest.test_case "delete-comment-keeps-thread-when-another-reply-exists"
       `Quick test_delete_comment_keeps_thread_when_another_reply_exists
   ; Alcotest.test_case "get-comment-threads-for-block-loads-thread-blocks"
-      `Quick test_get_comment_threads_for_block_loads_thread_blocks ]
+      `Quick test_get_comment_threads_for_block_loads_thread_blocks
+  ; Alcotest.test_case "get-comment-thread-block-uuids-finds-comment-targets"
+      `Quick test_get_comment_thread_block_uuids_finds_comment_targets ]
 
 (* ================= property_test.cljs ================= *)
 
@@ -2373,6 +2471,214 @@ let test_property_node_selector_data () =
           (Option.value (wg data "initial-choices")
              ~default:(Wire.Array [])))
      = [ "Page A" ])
+
+(* (deftest property-node-selector-data-extends-options-exclude-root-tag ...) *)
+let test_property_node_selector_data_extends_options_exclude_root_tag () =
+  let conn = create_conn () in
+  ignore
+    (Datascript.transact_conn_string conn
+       "[{:db/id -1
+         :db/ident :user.class/Topic
+         :block/title \"Topic\"
+         :block/name \"topic\"
+         :block/tags :logseq.class/Tag
+         :logseq.property.class/extends :logseq.class/Root}
+        {:db/id -2
+         :db/ident :user.class/Parent
+         :block/title \"Parent\"
+         :block/name \"parent\"
+         :block/tags :logseq.class/Tag
+         :logseq.property.class/extends :logseq.class/Root}
+        {:db/ident :user.class/Child
+         :block/title \"Child\"
+         :block/name \"child\"
+         :block/tags :logseq.class/Tag
+         :logseq.property.class/extends -1}]");
+  let db = db_of conn in
+  let topic = ident_ent_exn db "user.class/Topic" in
+  let child_id = (ident_ent_exn db "user.class/Child").id in
+  let parent_id = (ident_ent_exn db "user.class/Parent").id in
+  let extends_prop = ident_ent_exn db "logseq.property.class/extends" in
+  (* cljs (select-keys (d/entity ...) [:db/id :db/ident
+     :logseq.property/type]) *)
+  let property =
+    kwm
+      [ "db/id", Wire.Int extends_prop.id
+      ; "db/ident", kw "logseq.property.class/extends"
+      ; ( "logseq.property/type"
+        , match Ldb.value extends_prop "logseq.property/type" with
+          | Some (Keyword k) -> kw k
+          | _ -> Wire.Nil ) ]
+  in
+  let data =
+    Endpoint_property.property_node_selector_data db
+      (kwm
+         [ "property", property
+         ; "block", kwm [ "db/id", Wire.Int topic.id ] ])
+  in
+  (* "Only the edited tag needs its descendants for cycle prevention" *)
+  let structured =
+    wmap
+      (Option.value (wg data "structured-children-by-class-id")
+         ~default:(Wire.Map []))
+  in
+  check "structured-children only keyed by edited tag"
+    (List.map fst structured = [ Wire.Int topic.id ]);
+  (match List.assoc_opt (Wire.Int topic.id) structured with
+   | Some rows ->
+       check "structured children include Child"
+         (List.exists
+            (fun row ->
+              match row with
+              | Wire.Int id -> id = child_id
+              | Wire.Map _ -> (
+                  match wg row "db/id" with
+                  | Some (Wire.Int id) -> id = child_id
+                  | _ -> false)
+              | _ -> false)
+            (wseq rows))
+   | None -> check "structured children include Child" false);
+  (* "Other tags still include their ancestors" *)
+  (match
+     List.assoc_opt (Wire.Int parent_id)
+       (wmap
+          (Option.value (wg data "extends-by-class-id")
+             ~default:(Wire.Map [])))
+   with
+   | Some extends ->
+       check "parent extends include Root"
+         (List.exists
+            (fun m -> map_ident m = Some "logseq.class/Root")
+            (wseq extends))
+   | None -> check "parent extends include Root" false);
+  (* "Other tags are still offered as parents"; "Root Tag is the
+     implicit parent and is not a choice in the Extends select" *)
+  let options =
+    wseq
+      (Option.value (wg data "extends-class-options")
+         ~default:(Wire.Array []))
+  in
+  check "extends options offer Parent"
+    (List.exists (fun m -> map_ident m = Some "user.class/Parent") options);
+  check "extends options exclude Root"
+    (not
+       (List.exists (fun m -> map_ident m = Some "logseq.class/Root") options))
+
+(* (deftest property-node-selector-hydrates-selected-out-of-scope-nodes ...)
+   cljs doseq over cardinality one/many x wrapped?/direct — a selected
+   node whose class membership was retracted is out of the selector's
+   scope, yet the selected value must still hydrate with its label. *)
+let test_property_node_selector_hydrates_selected_out_of_scope_nodes () =
+  List.iter
+    (fun (cardinality, wrapped) ->
+      let conn = create_conn () in
+      let reference_uuid = "11111111-1111-1111-1111-111111111111" in
+      let selected_uuid = "22222222-2222-2222-2222-222222222222" in
+      let host_uuid =
+        (* distinct host uuids per combo so no fixture block name
+           collides within one conn *)
+        "33333333-3333-3333-3333-333333333333"
+      in
+      ignore
+        (Datascript.transact_conn_string conn
+           (Printf.sprintf
+              "[{:db/id -1 :db/ident :user.class/Subject\n\
+              \  :block/title \"Subject\" :block/tags :logseq.class/Tag}\n\
+               {:db/id -2 :db/ident :user.property/subjects\n\
+              \  :block/title \"Subjects\" :block/tags :logseq.class/Property\n\
+              \  :logseq.property/type :node :db/valueType :db.type/ref\n\
+              \  :db/cardinality %s :logseq.property/classes -1}\n\
+               {:db/id -3 :block/uuid #uuid \"%s\"\n\
+              \  :block/title \"Named page\" :block/name \"named page\"\n\
+              \  :block/tags :logseq.class/Page}\n\
+               {:db/id -4 :block/uuid #uuid \"%s\"\n\
+              \  :block/title \"Read [[%s]]\"\n\
+              \  :block/refs -3 :block/tags -1}\n\
+               {:db/id -5 :block/title \"%s\"\n\
+              \  :logseq.property/created-from-property -2}\n\
+               {:db/id -6 :block/uuid #uuid \"%s\"\n\
+              \  :block/title \"Host\" :block/name \"host\"\n\
+              \  :block/tags :logseq.class/Page\n\
+              \  :user.property/subjects %s}]"
+              cardinality reference_uuid selected_uuid reference_uuid
+              selected_uuid host_uuid
+              (if wrapped then "-5" else "-4")));
+      let db = db_of conn in
+      let selected_id = (ent_uuid_exn db selected_uuid).id in
+      let host_id = (ent_uuid_exn db host_uuid).id in
+      let subject = ident_ent_exn db "user.class/Subject" in
+      let property =
+        kwm
+          [ "db/ident", kw "user.property/subjects"
+          ; "logseq.property/type", kw "node"
+          ; ( "logseq.property/classes"
+            , Wire.Array
+                [ kwm
+                    [ "db/id", Wire.Int subject.id
+                    ; "db/ident", kw "user.class/Subject"
+                    ; "block/title", Wire.String "Subject" ] ] ) ]
+      in
+      let load_choices db =
+        Endpoint_property.property_node_selector_data db
+          (kwm
+             [ "property", property
+             ; "block", kwm [ "db/id", Wire.Int host_id ] ])
+      in
+      ignore
+        (Datascript.transact_conn_string conn
+           (Printf.sprintf
+              "[[:db/retract %d :block/tags :user.class/Subject]]"
+              selected_id));
+      let db = db_of conn in
+      let choices =
+        wseq
+          (Option.value (wg (load_choices db) "selected-nodes")
+             ~default:(Wire.Array []))
+      in
+      check "hydrates out-of-scope selected id"
+        (List.filter_map
+           (fun row ->
+             match get_in row [ `K "value"; `K "db/id" ] with
+             | Some (Wire.Int id) -> Some id
+             | _ -> None)
+           choices
+         = [ selected_id ]);
+      check "hydrates out-of-scope selected label"
+        (List.filter_map
+           (fun row -> wstr (wg row "label"))
+           choices
+         = [ "Read [[Named page]]" ]);
+      check "initial choices empty when selected out of scope"
+        (wseq
+           (Option.value (wg (load_choices db) "initial-choices")
+              ~default:(Wire.Array []))
+         = []);
+      ignore
+        (Datascript.transact_conn_string conn
+           (Printf.sprintf
+              "[[:db.fn/retractAttribute %d :user.property/subjects]]"
+              host_id));
+      let db = db_of conn in
+      check "selected nodes empty after retract"
+        (wseq
+           (Option.value (wg (load_choices db) "selected-nodes")
+              ~default:(Wire.Array []))
+         = []);
+      ignore
+        (Datascript.transact_conn_string conn
+           (Printf.sprintf
+              "[[:db/add %d :user.property/subjects :logseq.property/empty-placeholder]]"
+              host_id));
+      let db = db_of conn in
+      check "selected nodes empty for placeholder"
+        (wseq
+           (Option.value (wg (load_choices db) "selected-nodes")
+              ~default:(Wire.Array []))
+         = []))
+    [ ":db.cardinality/one", false
+    ; ":db.cardinality/one", true
+    ; ":db.cardinality/many", false
+    ; ":db.cardinality/many", true ]
 
 (* (deftest display-properties-hides-hide-by-default-properties-on-nodes ...) *)
 let test_display_properties_hides_hide_by_default () =
@@ -2474,6 +2780,53 @@ let test_display_properties_hide_empty_value_blank_title_block () =
   check "non-empty value stays visible"
     (List.mem "user.property/author" full_ids
      && not (List.mem "user.property/author" hidden_ids))
+
+(* (deftest display-properties-hides-hide-by-default-when-empty-properties-are-hidden ...)
+   Same fixture as display-properties-hides-hide-by-default-properties-on-nodes
+   but with :state-hide-empty-properties? true — hide-by-default must
+   still hide valued properties when empty properties are globally
+   hidden. *)
+let test_display_properties_hides_hide_by_default_when_empty_hidden () =
+  let conn =
+    create_conn_with_blocks
+      ~properties:
+        [ ( "keywords"
+          , Db_test_util.
+              { default_property with
+                p_extra = [ "logseq.property/hide?", Db_test_util.Bool true ] } ) ]
+      ~pages_and_blocks:
+        [ { Db_test_util.page =
+              Db_test_util.
+                { default_page with
+                  pg_title = Some "Work"
+                ; pg_properties =
+                    [ "keywords", Db_test_util.Str "clojure" ] }
+          ; Db_test_util.blocks = [] } ]
+      ()
+  in
+  let db = db_of conn in
+  let page =
+    match Db_test_util.find_page_by_title db "Work" with
+    | Some p -> p
+    | None -> failwith "Work page missing"
+  in
+  let result =
+    Display_properties.display_properties db page ~gallery_view:false
+      ~page_title:true ~sidebar_properties:false ~tag_dialog:false
+      ~publishing:false ~state_hide_empty_properties:true
+      ~show_empty_and_hidden_properties:false
+  in
+  let ids_of key =
+    List.filter_map wkw
+      (List.map (fun row -> wg row "property-id")
+         (wseq (Option.value (wg result key) ~default:(Wire.Array []))))
+  in
+  let full_ids = ids_of "full-properties" in
+  let hidden_ids = ids_of "hidden-properties" in
+  check "hide-by-default hides valued property when empty hidden"
+    (List.mem "user.property/keywords" hidden_ids);
+  check "hide-by-default property absent from full"
+    (not (List.mem "user.property/keywords" full_ids))
 
 (* (deftest display-property-map-reflects-default-value-entity-updates ...) *)
 let test_display_property_map_reflects_default_value_updates () =
@@ -2888,15 +3241,413 @@ let test_class_options_realize_alias_titles () =
     (Option.map (fun rows -> List.filter_map map_title (wseq rows)) aliases
      = Some ["Milestone"])
 
+(* (deftest get-all-classes-serializes-alias-titles) — alias rows must
+   carry uuid + title and survive a transit roundtrip so # completion
+   can match them *)
+let test_get_all_classes_serializes_alias_titles () =
+  let conn = create_conn () in
+  let class_uuid = "ab000000-0000-4000-8000-000000000051" in
+  let alias_uuid = "ab000000-0000-4000-8000-000000000052" in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:db/id -1
+            :db/ident :user.class/ExampleTag
+            :block/title \"Example Tag\"
+            :block/name \"example tag\"
+            :block/uuid #uuid \"%s\"
+            :block/tags :logseq.class/Tag
+            :block/alias [-2]}
+           {:db/id -2
+            :block/title \"ET\"
+            :block/name \"et\"
+            :block/uuid #uuid \"%s\"
+            :block/tags :logseq.class/Page}]"
+          class_uuid alias_uuid));
+  let classes =
+    Endpoint_property.get_all_classes_maps (db_of conn)
+      ~except_root_class:true ~except_private_tags:true
+      ~except_extends_hidden_tags:false
+  in
+  let example =
+    List.find_opt (fun c -> map_title c = Some "Example Tag") classes
+  in
+  let alias =
+    match example with
+    | Some c -> (
+        match wg c "block/alias" with
+        | Some rows -> (match wseq rows with a :: _ -> Some a | [] -> None)
+        | None -> None)
+    | None -> None
+  in
+  (match alias with
+   | Some a ->
+       check "alias row carries uuid"
+         (wuuid (wg a "block/uuid") = Some alias_uuid);
+       check "alias row carries title" (map_title a = Some "ET")
+   | None -> check "example class has alias row" false);
+  (* cljs roundtrips the class map through write/read-transit-str *)
+  (match example with
+   | Some c ->
+       let roundtrip = Transit_codec.of_string (Transit_codec.to_string c) in
+       let rt_alias =
+         match wg roundtrip "block/alias" with
+         | Some rows -> (match wseq rows with a :: _ -> Some a | [] -> None)
+         | None -> None
+       in
+       check "alias title survives transit roundtrip"
+         (Option.bind rt_alias map_title = Some "ET")
+   | None -> check "example class present" false)
+
+(* ================= property_1522_test.cljs ================= *)
+
+(* logseq/db-test#1522: opening the picker of a :node property on a large
+   graph must not cost time per class or per node of the graph.
+   cljs with-redefs counters map to Plain_value instrumentation
+   (attribute_value_to_plain_calls / entity_forward_map_calls) and
+   Endpoint_property.structured_children_queries. Graph sizes are the
+   master sizes — the assertions are exact counts, so a regression is
+   caught at any size but the large fixture also keeps the work honest. *)
+
+let large_graph_class_count = 300
+let large_graph_page_count = 3000
+let large_graph_object_count = 8000
+
+let selector_uuid kind i = Printf.sprintf "%08x-0000-0000-0000-%012x" kind i
+
+(* (defn- large-graph-conn ...) — three transacts exactly as in cljs:
+   classes, the :node property, pages, then objects ref-ing pages *)
+let large_graph_conn () : conn =
+  let conn = create_conn () in
+  let buf = Buffer.create 8192 in
+  Buffer.add_char buf '[';
+  for i = 0 to large_graph_class_count - 1 do
+    Printf.bprintf buf
+      "{:db/ident :user.class/C%d :block/uuid #uuid \"%s\"\n\
+       :block/title \"Class %d\" :block/name \"class %d\"\n\
+       :block/tags :logseq.class/Tag :logseq.property.class/extends %s}\n"
+      i (selector_uuid 1 i) i i
+      (if i > 0 && i mod 3 = 0 then Printf.sprintf ":user.class/C%d" (i - 1)
+       else ":logseq.class/Root")
+  done;
+  Buffer.add_char buf ']';
+  ignore (Datascript.transact_conn_string conn (Buffer.contents buf));
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:db/ident :user.property/up :block/uuid #uuid \"%s\"\n\
+           :block/title \"UP\" :block/name \"up\"\n\
+           :block/tags :logseq.class/Property :logseq.property/type :node\n\
+           :db/valueType :db.type/ref :db/cardinality :db.cardinality/many}]"
+          (selector_uuid 2 0)));
+  Buffer.clear buf;
+  Buffer.add_char buf '[';
+  for i = 0 to large_graph_page_count - 1 do
+    Printf.bprintf buf
+      "{:block/uuid #uuid \"%s\" :block/title \"Page %d\" :block/name \"page %d\"\n\
+       :block/tags [:logseq.class/Page :user.class/C%d]}\n"
+      (selector_uuid 3 i) i i (i mod large_graph_class_count)
+  done;
+  Buffer.add_char buf ']';
+  ignore (Datascript.transact_conn_string conn (Buffer.contents buf));
+  let db = db_of conn in
+  let page_class = ident_ent_exn db "logseq.class/Page" in
+  let page_ids =
+    List.map
+      (fun (d : datom) -> d.e)
+      (List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref page_class.id) ()))
+  in
+  let page_ids = Array.of_list page_ids in
+  let page_count = Array.length page_ids in
+  Buffer.clear buf;
+  Buffer.add_char buf '[';
+  for i = 0 to large_graph_object_count - 1 do
+    Printf.bprintf buf
+      "{:block/uuid #uuid \"%s\" :block/title \"Object %d\" :block/name \"object %d\"\n\
+       :block/tags [:user.class/C%d :logseq.class/Page] :user.property/up %d}\n"
+      (selector_uuid 4 i) i i
+      (i mod large_graph_class_count)
+      page_ids.(i mod page_count)
+  done;
+  Buffer.add_char buf ']';
+  ignore (Datascript.transact_conn_string conn (Buffer.contents buf));
+  conn
+
+let wire_entry_id (w : Wire.t) : int option =
+  match wg w "db/id" with Some (Wire.Int id) -> Some id | _ -> None
+
+(* (deftest node-property-selector-data-work-does-not-grow-with-graph ...) *)
+let test_node_property_selector_data_work_does_not_grow_with_graph () =
+  let conn = large_graph_conn () in
+  let db = db_of conn in
+  let property = ident_ent_exn db "user.property/up" in
+  let up_datoms = List.of_seq (datoms db Avet ~a:"user.property/up" ()) in
+  let first_ref = List.hd up_datoms in
+  let option_wire block_id extra =
+    kwm
+      ([ ( "property"
+         , kwm
+             [ "db/id", Wire.Int property.id
+             ; "db/ident", kw "user.property/up"
+             ; "logseq.property/type", kw "node" ] )
+       ; "block", kwm [ "db/id", Wire.Int block_id ] ]
+       @ extra)
+  in
+  Plain_value.plain_value_instrumentation_reset ();
+  Endpoint_property.structured_children_queries := 0;
+  let result =
+    Endpoint_property.property_node_selector_data db
+      (option_wire first_ref.e [])
+  in
+  let choices =
+    List.filter_map
+      (fun choice -> wg choice "value")
+      (wseq (Option.value (wg result "initial-choices") ~default:(Wire.Array [])))
+  in
+  let expected_tags id =
+    List.map
+      (fun (d : datom) -> match d.v with Ref r -> r | _ -> -1)
+      (List.of_seq (datoms db Eavt ~e:id ~a:"block/tags" ()))
+  in
+  check "Every referenced page is a choice"
+    (large_graph_page_count <= List.length choices);
+  check "Internal favorites, views and other hidden pages are never offered"
+    (List.for_all
+       (fun choice ->
+          match wire_entry_id choice with
+          | Some id ->
+              (match Ldb.ent_of_id db id with
+               | Some e -> not (Ldb.hidden e)
+               | None -> true)
+          | None -> true)
+       choices);
+  check "Every choice keeps its own tags in order"
+    (List.for_all
+       (fun choice ->
+          match wire_entry_id choice with
+          | Some id ->
+              let wire_tag_ids =
+                match wg choice "block/tags" with
+                | Some tags -> List.filter_map wire_entry_id (wseq tags)
+                | None -> []
+              in
+              expected_tags id = wire_tag_ids
+          | None -> false)
+       choices);
+  let distinct_tag_count =
+    List.concat_map
+      (fun choice ->
+         match wire_entry_id choice with
+         | Some id -> expected_tags id
+         | None -> [])
+      choices
+    |> List.sort_uniq compare |> List.length
+  in
+  let tag_summary_calls =
+    Option.value
+      (Hashtbl.find_opt Plain_value.attribute_value_to_plain_calls "block/tags")
+      ~default:0
+  in
+  check "Each distinct tag is summarized once"
+    (distinct_tag_count = tag_summary_calls);
+  check "A property without classes queries no class descendants"
+    (!Endpoint_property.structured_children_queries = 0);
+  (* cljs second half: node-limit 20 unscoped picker *)
+  let last_ref = List.nth up_datoms (List.length up_datoms - 1) in
+  let last_value = match last_ref.v with Ref r -> r | _ -> -1 in
+  Plain_value.plain_value_instrumentation_reset ();
+  let limited =
+    Endpoint_property.property_node_selector_data db
+      (option_wire last_ref.e [ "node-limit", Wire.Int 20 ])
+  in
+  let ids =
+    List.filter_map
+      (fun choice ->
+         match wg choice "value" with
+         | Some value -> wire_entry_id value
+         | None -> None)
+      (wseq (Option.value (wg limited "initial-choices") ~default:(Wire.Array [])))
+  in
+  check "Include the selected page even when it falls outside the first 20 suggestions"
+    (List.length (List.sort_uniq compare ids) = 20);
+  check "Filter hidden pages before filling the suggestion window"
+    (List.for_all
+       (fun id ->
+          match Ldb.ent_of_id db id with
+          | Some e -> not (Ldb.hidden e)
+          | None -> true)
+       ids);
+  check "the selected value appears exactly once"
+    (List.filter (fun id -> id = last_value) ids = [ last_value ]);
+  check "Only hydrate the window and the selection"
+    (!Plain_value.entity_forward_map_calls <= 21);
+  check "Unscoped node pickers need no class hierarchy"
+    (wg limited "all-classes" = None)
+
+(* (deftest scoped-node-selector-limits-visible-objects-before-hydration ...) *)
+let test_scoped_node_selector_limits_visible_objects_before_hydration () =
+  let conn = create_conn () in
+  let levels = [ "user.class/A"; "user.class/B"; "user.class/C"
+               ; "user.class/D"; "user.class/E" ] in
+  let parents = "logseq.class/Root" :: levels in
+  ignore
+    (Datascript.transact_conn_string conn
+       ("["
+        ^ String.concat "\n"
+            (List.mapi
+               (fun i ident ->
+                  let parent = List.nth parents i in
+                  Printf.sprintf
+                    "{:db/ident :%s :block/title \"%s\" :block/uuid #uuid \"%s\"\n\
+                     :block/tags :logseq.class/Tag\n\
+                     :logseq.property.class/extends :%s}"
+                    ident
+                    (match String.rindex_opt ident '/' with
+                     | Some idx ->
+                         String.sub ident (idx + 1) (String.length ident - idx - 1)
+                     | None -> ident)
+                    (selector_uuid 16 i)
+                    parent)
+               levels)
+        ^ "]"));
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:db/ident :user.property/deep :block/title \"Deep\"\n\
+           :block/tags :logseq.class/Property :db/valueType :db.type/ref\n\
+           :db/cardinality :db.cardinality/many :logseq.property/type :node\n\
+           :logseq.property/classes :user.class/A}\n\
+           {:block/title \"Hidden\" :logseq.property/hide? true\n\
+           :block/tags :user.class/A}\n\
+           {:block/title \"Overlap\" :block/tags [:user.class/A :user.class/E]}\n\n\
+           {:db/ident :user.class/Outside :block/title \"Outside\"\n\
+           :block/tags :logseq.class/Tag\n\
+           :logseq.property.class/extends :logseq.class/Root}\n\
+           {:db/id -1 :block/title \"Selected\" :block/uuid #uuid \"%s\"\n\
+           :block/tags :user.class/Outside}\n\
+           {:db/ident :user.class/Host :block/title \"Host\" :user.property/deep -1}]"
+          (selector_uuid 17 0)));
+  ignore
+    (Datascript.transact_conn_string conn
+       (let buf = Buffer.create 4096 in
+        Buffer.add_char buf '[';
+        for i = 0 to 199 do
+          Printf.bprintf buf
+            "{:block/title \"Leaf %d\" :block/tags :user.class/E :block/uuid #uuid \"%s\"}\n"
+            i (selector_uuid 18 i)
+        done;
+        Buffer.add_char buf ']';
+        Buffer.contents buf));
+  let db = db_of conn in
+  let root = ident_ent_exn db "user.class/A" in
+  let host = ident_ent_exn db "user.class/Host" in
+  (* cljs passes no :db/id in the property map — with one,
+     prop_view_of_arg re-resolves the db entity and the wire classes
+     (Root in the root-only case) would be replaced by the db classes *)
+  let property_wire classes =
+    kwm
+      [ "db/ident", kw "user.property/deep"
+      ; "logseq.property/type", kw "node"
+      ; ( "logseq.property/classes"
+        , Wire.Array
+            (List.map
+               (fun (c : entity) ->
+                  kwm
+                    [ "db/id", Wire.Int c.id
+                    ; "db/ident", kw (Option.value (Ldb.ident_of c) ~default:"") ])
+               classes) ) ]
+  in
+  let option_wire classes =
+    kwm
+      [ "block", kwm [ "db/id", Wire.Int host.id ]
+      ; "property", property_wire classes
+      ; "node-limit", Wire.Int 20 ]
+  in
+  Plain_value.plain_value_instrumentation_reset ();
+  let data =
+    Endpoint_property.property_node_selector_data db (option_wire [ root ])
+  in
+  let titles =
+    List.filter_map map_title
+      (wseq (Option.value (wg data "initial-choices") ~default:(Wire.Array [])))
+  in
+  check "20 distinct titles"
+    (List.length (List.sort_uniq String.compare titles) = 20);
+  check "Overlap first" (List.hd titles = "Overlap");
+  check "Leaf 18 last"
+    (List.nth titles (List.length titles - 1) = "Leaf 18");
+  check "Hydrate one window and the selected node"
+    (!Plain_value.entity_forward_map_calls = 21);
+  check "selected-nodes is Selected"
+    (List.filter_map
+       (fun row -> wstr (wg row "label"))
+       (wseq (Option.value (wg data "selected-nodes") ~default:(Wire.Array [])))
+     = [ "Selected" ]);
+  let structured =
+    match
+      List.assoc_opt (Wire.Int root.id)
+        (wmap
+           (Option.value (wg data "structured-children-by-class-id")
+              ~default:(Wire.Map [])))
+    with
+    | Some rows -> List.filter_map Wire.as_int (wseq rows)
+    | None -> []
+  in
+  let ident_of_id id =
+    match Ldb.ent_of_id db id with
+    | Some e -> Ldb.ident_of e
+    | None -> None
+  in
+  check "structured children of A are B C D E"
+    (List.sort_uniq String.compare (List.filter_map ident_of_id structured)
+     = [ "user.class/B"; "user.class/C"; "user.class/D"; "user.class/E" ]);
+  check "all-classes is the A hierarchy"
+    (List.sort_uniq String.compare
+       (List.filter_map map_ident
+          (wseq (Option.value (wg data "all-classes") ~default:(Wire.Array []))))
+     = [ "user.class/A"; "user.class/B"; "user.class/C"; "user.class/D"
+       ; "user.class/E" ]);
+  let root_class = ident_ent_exn db "logseq.class/Root" in
+  let root_data =
+    Endpoint_property.property_node_selector_data db (option_wire [ root_class ])
+  in
+  check "Root alone suggests previous values instead of all tagged objects"
+    (List.filter_map
+       (fun row -> wstr (wg row "label"))
+       (wseq (Option.value (wg root_data "initial-choices") ~default:(Wire.Array [])))
+     = [ "Selected" ]);
+  let data_100 =
+    Endpoint_property.property_node_selector_data db
+      (kwm
+         [ "block", kwm [ "db/id", Wire.Int host.id ]
+         ; "property", property_wire [ root ]
+         ; "node-limit", Wire.Int 100 ])
+  in
+  check "limit 100 yields 100 choices"
+    (List.length
+       (wseq (Option.value (wg data_100 "initial-choices") ~default:(Wire.Array [])))
+     = 100)
+
 let property_cases =
   [ Alcotest.test_case
       "property-node-selector-data-prepares-class-options-and-initial-choices"
       `Quick test_property_node_selector_data
+  ; Alcotest.test_case
+      "property-node-selector-data-extends-options-exclude-root-tag"
+      `Quick test_property_node_selector_data_extends_options_exclude_root_tag
+  ; Alcotest.test_case
+      "property-node-selector-hydrates-selected-out-of-scope-nodes"
+      `Quick test_property_node_selector_hydrates_selected_out_of_scope_nodes
   ; Alcotest.test_case "class-options-realize-alias-titles"
       `Quick test_class_options_realize_alias_titles
+  ; Alcotest.test_case "get-all-classes-serializes-alias-titles"
+      `Quick test_get_all_classes_serializes_alias_titles
   ; Alcotest.test_case
       "display-properties-hides-hide-by-default-properties-on-nodes" `Quick
       test_display_properties_hides_hide_by_default
+  ; Alcotest.test_case
+      "display-properties-hides-hide-by-default-when-empty-properties-are-hidden"
+      `Quick test_display_properties_hides_hide_by_default_when_empty_hidden
   ; Alcotest.test_case
       "display-properties-hide-empty-value-keeps-blank-title-value-block-visible"
       `Quick test_display_properties_hide_empty_value_blank_title_block
@@ -2917,7 +3668,13 @@ let property_cases =
       test_property_closed_values_keep_choice_classes_for_scoped_tags
   ; Alcotest.test_case
       "pull-default-value-property-rejects-virtual-closed-values-attr" `Quick
-      test_pull_default_value_property_rejects_virtual_closed_values_attr ]
+      test_pull_default_value_property_rejects_virtual_closed_values_attr
+  ; Alcotest.test_case
+      "node-property-selector-data-work-does-not-grow-with-graph" `Quick
+      test_node_property_selector_data_work_does_not_grow_with_graph
+  ; Alcotest.test_case
+      "scoped-node-selector-limits-visible-objects-before-hydration" `Quick
+      test_scoped_node_selector_limits_visible_objects_before_hydration ]
 
 (* ================= transaction_test.cljs ================= *)
 

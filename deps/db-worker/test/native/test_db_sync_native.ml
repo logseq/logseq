@@ -1520,7 +1520,10 @@ let test_flush_pending_splits_large_upload_request () =
       check "second chunk 2" (List.length uploaded2 = 2);
       check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]))
 
-(* (deftest flush-pending-waits-for-large-upload-chunk-ack-test ...) *)
+(* (deftest flush-pending-waits-for-large-upload-chunk-ack-test ...)
+   LUI intentionally serializes a large fragment behind its upload response;
+   timeout/reconnect recovery is covered separately. The current-master
+   immediate-retry variant conflicts with that worker-boundary invariant. *)
 let test_flush_pending_waits_for_large_upload_chunk_ack () =
   with_large_upload (fun client sent tx_id child1 ->
       let child_ref = block_uuid_lookup (entity_block_uuid child1) in
@@ -2848,6 +2851,180 @@ let test_tx_reject_missing_blocks_marks_failed_tx_failed () =
               in
               check "no tx entries" (tx_entries = [])))
 
+(* cljs client-ops-tx-counts for one outliner op *)
+let client_ops_tx_counts (ops : Sqlite.db) (outliner_op : string) :
+    int * int =
+  match
+    sqlite_get_row ops
+      "select coalesce(sum(case when pending = 1 then 1 else 0 end), 0), coalesce(sum(case when failed = 1 then 1 else 0 end), 0) from client_ops where kind = 'tx' and outliner_op = ?"
+      [ Sqlite.Text outliner_op ]
+  with
+  | Some row ->
+      ( Option.value ~default:0 (sql_int row.(0))
+      , Option.value ~default:0 (sql_int row.(1)) )
+  | None -> (0, 0)
+
+let pending_fix_txs () : Sync_client_op.local_tx_entry list =
+  List.filter
+    (fun (row : Sync_client_op.local_tx_entry) ->
+       row.outliner_op = Some "fix")
+    (Sync_apply.pending_txs test_repo ())
+
+let sibling_orders (db : db) (parent : entity) : value list =
+  match Ldb.ent_of_id db parent.id with
+  | Some parent' ->
+      List.filter_map (fun child -> Ldb.value child "block/order")
+        (Ldb.ref_ents parent' "block/_parent")
+  | None -> []
+
+let distinct_count xs = List.length (List.sort_uniq compare xs)
+
+(* cljs tx-reject-duplicate-order-fix-does-not-regenerate-loop-test.
+   LUI adaptation: the server/confirmed conn is never reversed. The
+   collision is introduced by the remote row itself; rejecting the local
+   repair removes only that pending overlay and must not queue a
+   replacement fix. *)
+let test_tx_reject_duplicate_order_fix_does_not_regenerate_loop () =
+  preserve_state (fun () ->
+      let conn, ops, parent, child1, child2, _child3 =
+        setup_parent_child ()
+      in
+      mark_graph_remote conn;
+      with_datascript_conns conn (Some ops) (fun () ->
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          let confirmed = Option.get (Sync_state.server_conn test_repo) in
+          let collision_order =
+            Option.get (Ldb.value child2 "block/order")
+          in
+          await_unit
+            (Sync_replay.apply_remote_tx test_repo (mk_client ())
+               [ db_add (Wire.Int child1.id) "block/order"
+                   (Ds_wire.transit_of_value collision_order) ]);
+          let fix_txs = pending_fix_txs () in
+          check "one repair queued" (List.length fix_txs = 1);
+          let fix_tx_id = (List.hd fix_txs).tx_id in
+          check "repair makes sibling orders distinct"
+            (distinct_count (sibling_orders (Datascript.db display) parent) = 3);
+          let server_orders = sibling_orders (Datascript.db confirmed) parent in
+          let client = mk_client ~upload_ids:[ fix_tx_id ] () in
+          let error =
+            expect_reject_error (fun () ->
+                Sync_handle_message.handle_message test_repo client
+                  (msg_json
+                     [ "type", Wire.String "tx/reject"
+                     ; "reason", Wire.String "db transact failed"
+                     ; "t", Wire.Int 1
+                     ; "failed-tx-id", Wire.String fix_tx_id
+                     ; "retryable", Wire.Bool false
+                     ; "error-detail", Wire.String "server exception detail" ]))
+          in
+          check "rejection type"
+            (Wire.get "type" (rejected_data error)
+             = Some (kw "db-sync/tx-rejected"));
+          check "error detail retained"
+            (Wire.get "error-detail" (rejected_data error)
+             = Some (Wire.String "server exception detail"));
+          let failed_row = client_op_tx_row ops fix_tx_id in
+          check "repair no longer pending" (tx_row_int failed_row 1 = 0);
+          check "repair marked failed" (tx_row_int failed_row 2 = 1);
+          let pending_count, failed_count = client_ops_tx_counts ops "fix" in
+          check "no replacement repair" (pending_count = 0);
+          check "one failed repair" (failed_count = 1);
+          check "display returns to confirmed duplicate orders"
+            (sibling_orders (Datascript.db display) parent = server_orders);
+          await_unit
+            (Sync_replay.apply_remote_tx test_repo client
+               [ db_add (Wire.Int parent.id) "block/title"
+                   (Wire.String "remote edit") ]);
+          let pending_count', failed_count' = client_ops_tx_counts ops "fix" in
+          check "unrelated remote edit does not regenerate the loop"
+            (pending_count' = 0 && failed_count' = 1);
+          check "remote edit applied"
+            (Ldb.value
+               (Option.get (Ldb.ent_of_id (Datascript.db display) parent.id))
+               "block/title"
+             = Some (String "remote edit"))))
+
+(* cljs tx-reject-duplicate-order-fix-preserves-later-user-edit-test.
+   LUI adaptation: the repair pass is invoked explicitly just as master's
+   repair-applied-txs! helper did, but rejection recovery is forward
+   replay from the confirmed base — no reverse-local-tx pass. *)
+let test_tx_reject_duplicate_order_fix_preserves_later_user_edit () =
+  preserve_state (fun () ->
+      let conn, ops, parent, child1, child2, child3 =
+        setup_parent_child ()
+      in
+      mark_graph_remote conn;
+      with_datascript_conns conn (Some ops) (fun () ->
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          let confirmed = Option.get (Sync_state.server_conn test_repo) in
+          let collision_order =
+            Option.get (Ldb.value child2 "block/order")
+          in
+          await_unit
+            (Sync_replay.apply_remote_tx test_repo (mk_client ())
+               [ db_add (Wire.Int child1.id) "block/order"
+                   (Ds_wire.transit_of_value collision_order) ]);
+          let rejected_fix =
+            match pending_fix_txs () with
+            | [ row ] -> row
+            | _ -> Alcotest.fail "expected the first duplicate-order fix"
+          in
+          let later_collision_order =
+            Option.get (Ldb.value child3 "block/order")
+          in
+          let user_report =
+            Option.get
+              (Db_transact.transact display
+                 [ db_add (Wire.Int child1.id) "block/order"
+                     (Ds_wire.transit_of_value later_collision_order) ]
+                 [ "outliner-op", Keyword "save-block" ])
+          in
+          Db_sync_order.fix_duplicate_orders display user_report.tx_data
+            [ "outliner-op", Keyword "fix"
+            ; "gen-undo-ops?", Bool false
+            ; "db-sync/tx-id", Uuid (fresh_uuid ()) ];
+          let pending_before = Sync_apply.pending_txs test_repo () in
+          check "repair, user edit, later repair queue in order"
+            (List.map (fun (row : Sync_client_op.local_tx_entry) -> row.outliner_op)
+               pending_before
+             = [ Some "fix"; Some "save-block"; Some "fix" ]);
+          let user_tx = List.nth pending_before 1 in
+          let later_fix = List.nth pending_before 2 in
+          let client = mk_client ~upload_ids:[ rejected_fix.tx_id ] () in
+          let error =
+            expect_reject_error (fun () ->
+                Sync_handle_message.handle_message test_repo client
+                  (msg_json
+                     [ "type", Wire.String "tx/reject"
+                     ; "reason", Wire.String "db transact failed"
+                     ; "t", Wire.Int 1
+                     ; "failed-tx-id", Wire.String rejected_fix.tx_id
+                     ; "retryable", Wire.Bool false ]))
+          in
+          check "rejection type"
+            (Wire.get "type" (rejected_data error)
+             = Some (kw "db-sync/tx-rejected"));
+          let rebased = Sync_apply.pending_txs test_repo () in
+          check "user edit and later repair survive in queue order"
+            (List.map (fun (row : Sync_client_op.local_tx_entry) -> row.tx_id)
+               rebased
+             = [ user_tx.tx_id; later_fix.tx_id ]);
+          let pending_count, failed_count = client_ops_tx_counts ops "fix" in
+          check "only the later repair remains pending"
+            (pending_count = 1 && failed_count = 1);
+          check "replayed sibling orders are distinct"
+            (distinct_count (sibling_orders (Datascript.db display) parent) = 3);
+          let replayed = Datascript.conn_from_db (Datascript.db confirmed) in
+          List.iter
+            (fun (row : Sync_client_op.local_tx_entry) ->
+               ignore
+                 (Db_transact.transact replayed (wire_tx_items row.tx) []))
+            rebased;
+          check "forward replay matches display sibling orders"
+            (sibling_orders (Datascript.db replayed) parent
+             = sibling_orders (Datascript.db display) parent)))
+
 (* cljs tx-reject-stale-keeps-inflight-op-pending-test *)
 let test_tx_reject_stale_keeps_inflight_op_pending () =
   preserve_state (fun () ->
@@ -3335,6 +3512,122 @@ let test_apply_remote_txs_applies_db_migration_entry () =
                      Ldb.value e "block/title"
                      = Some (String "remote-migration-only")
                  | None -> false))))
+
+(* cljs pull-with-migration-publishes-new-journal-block-test.
+   LUI adaptation: the regression is in the receiving worker, so the test
+   feeds the same two-row pull directly instead of relying on master's
+   Clojure D1 sync-handler harness. *)
+let test_pull_with_migration_publishes_new_journal_block () =
+  preserve_state (fun () ->
+      let conn =
+        Db_test_util.create_conn_with_blocks
+          ~pages_and_blocks:
+            [ { Db_test_util.page =
+                  { Db_test_util.default_page with
+                    pg_journal = Some 20241216 }
+              ; blocks = [] } ]
+          ()
+      in
+      let ops = new_client_ops_db () in
+      let journal =
+        Option.get
+          (Db_test_util.find_journal_by_journal_day (Datascript.db conn)
+             20241216)
+      in
+      let journal_uuid = ent_block_uuid journal in
+      let journal_ref = block_uuid_lookup (Wire.Uuid journal_uuid) in
+      let block_uuid = fresh_uuid () in
+      let title = "Written while the receiving client was offline" in
+      let now = Wire.Int64 1734393600000L in
+      (* The legacy receiving graph lacks the journal created-at fact that
+         the first migration row restores. No sync listener exists yet, so
+         this setup retraction is not a pending local op. *)
+      ignore
+        (Db_transact.transact conn
+           [ db_retract journal_ref "block/created-at"
+               (Ds_wire.transit_of_value
+                  (Option.get (Ldb.value journal "block/created-at"))) ]
+           [ "persist-op?", Bool false; "skip-validate-db?", Bool true ]);
+      let pull_row t tx outliner_op =
+        wire_map
+          [ "t", Wire.Int t
+          ; "tx", Wire.String (Transit_codec.to_string (Wire.Array tx))
+          ; "outliner-op", kw outliner_op ]
+      in
+      let migration_row =
+        pull_row 1
+          [ db_add journal_ref "block/created-at" now ]
+          "db-migrate"
+      in
+      let insert_row =
+        pull_row 2
+          [ db_add (Wire.Int (-1)) "block/uuid" (Wire.Uuid block_uuid)
+          ; db_add (Wire.Int (-1)) "block/title" (Wire.String title)
+          ; db_add (Wire.Int (-1)) "block/parent" journal_ref
+          ; db_add (Wire.Int (-1)) "block/page" journal_ref
+          ; db_add (Wire.Int (-1)) "block/order" (Wire.String "a0")
+          ; db_add (Wire.Int (-1)) "block/created-at" now
+          ; db_add (Wire.Int (-1)) "block/updated-at" now ]
+          "insert-blocks"
+      in
+      let raw_message =
+        msg_json
+          [ "type", Wire.String "pull/ok"; "t", Wire.Int 2
+          ; "txs", Wire.Array [ migration_row; insert_row ] ]
+      in
+      let client = mk_client () in
+      with_datascript_conns conn (Some ops) (fun () ->
+          with_pull_ok_prelude (fun () ->
+              Db_listener.listen_db_changes
+                ~handler_keys:[ "sync-db-to-main-thread" ] test_repo conn;
+              with_broadcast_capture (fun broadcasts ->
+                  Sync_handle_message.handle_message test_repo client
+                    raw_message;
+                  check "pull cursor advanced"
+                    (Sync_client_op.get_local_tx test_repo = Some 2);
+                  check "no pending rows"
+                    (Sync_apply.pending_txs test_repo () = []);
+                  let block =
+                    Option.get
+                      (ent_by_block_uuid (Datascript.db conn) block_uuid)
+                  in
+                  check "journal block applied"
+                    (Ldb.value block "block/title" = Some (String title));
+                  check "migration applied"
+                    (Ldb.value
+                       (Option.get
+                          (ent_by_block_uuid (Datascript.db conn) journal_uuid))
+                       "block/created-at"
+                     = Some (Int64 1734393600000L));
+                  let sync_payloads =
+                    List.filter_map
+                      (fun (kind, payload) ->
+                         if kind = "sync-db-changes" then Some payload else None)
+                      !broadcasts
+                  in
+                  check "pull published a render delta" (sync_payloads <> []);
+                  let published =
+                    List.exists
+                      (fun payload ->
+                         match
+                           Wire.get "delta" (broadcast_data payload)
+                         with
+                         | Some delta -> (
+                             match Wire.get "blocks" delta with
+                             | Some blocks ->
+                                 (match
+                                    List.assoc_opt (Wire.Uuid block_uuid)
+                                      (Wire.as_map blocks)
+                                  with
+                                  | Some published_block ->
+                                      Wire.get "block/title" published_block
+                                      = Some (Wire.String title)
+                                  | None -> false)
+                             | None -> false)
+                         | None -> false)
+                      sync_payloads
+                  in
+                  check "delta contains the new journal block" published))))
 
 (* cljs remote-asset-tx-data *)
 let remote_asset_tx_data (asset_uuid : string) (page_uuid : string)
@@ -11121,6 +11414,320 @@ let db_after_of (db : db) (reversed : Wire.t list) : db =
   (Datascript.with_tx db ~tx_meta:[]
      (Db_transact.tx_ops_of_tx_data db reversed)).db_after
 
+(* cljs rebase-insert-preserves-explicit-creator-test *)
+let test_rebase_insert_preserves_explicit_creator () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
+      let _, bot_uuid_opt = Outliner_page.create_bang conn "review-bot" () in
+      let bot_uuid = Option.get bot_uuid_opt in
+      let bot =
+        Option.get (ent_by_block_uuid (Datascript.db conn) bot_uuid)
+      in
+      let parent_uuid = wire_uuid_str (entity_block_uuid parent) in
+      let reply_uuid = fresh_uuid () in
+      with_datascript_conns conn (Some ops) (fun () ->
+          let creator_uuid () =
+            match ent_by_block_uuid (Datascript.db conn) reply_uuid with
+            | Some block ->
+                Option.map
+                  (fun creator -> wire_uuid_str (entity_block_uuid creator))
+                  (Ldb.ref_ent block "logseq.property/created-by-ref")
+            | None -> None
+          in
+          ignore
+            (apply_ops conn
+               [ Wire.Array
+                   [ kw "logseq.outliner/insert-blocks-input"
+                   ; Wire.Array
+                       [ Wire.Array
+                           [ wire_map
+                               [ "block/uuid", Wire.Uuid reply_uuid
+                               ; "block/title", Wire.String "Bot reply"
+                               ; ( "logseq.property/created-by-ref"
+                                 , Wire.Int bot.id ) ] ]
+                       ; Wire.Uuid parent_uuid
+                       ; wire_map [ "keep-uuid?", Wire.Bool true ] ] ] ]
+               local_tx_meta);
+          check "initial write uses the bot page"
+            (creator_uuid () = Some bot_uuid);
+          await_unit
+            (Sync_replay.apply_remote_tx test_repo (mk_client ())
+               [ db_add (Wire.Int parent.id) "block/title"
+                   (Wire.String "Updated request") ]);
+          check "pending reply keeps its author after sync rebase"
+            (creator_uuid () = Some bot_uuid)))
+
+(* Adapted from cljs rebase-preserves-pending-order-repair-test. This
+   native case covers the matrix row where the remote edit leaves the
+   duplicate in place. The remote-move row depends on master's client-op
+   reversal semantics, while LUI intentionally does not reverse client ops. *)
+let test_rebase_preserves_pending_order_repair_when_duplicate_remains () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn, ops, _parent_a, _parent_b, a_child_1, _b_child_1 =
+        setup_two_parents ()
+      in
+      let child2 =
+        Option.get
+          (Db_test_util.find_block_by_content (Datascript.db conn)
+             "a child 2")
+      in
+      let child1_uuid = wire_uuid_str (entity_block_uuid a_child_1) in
+      let child2_uuid = wire_uuid_str (entity_block_uuid child2) in
+      let child1_lookup = Lookup_ref ("block/uuid", Uuid child1_uuid) in
+      let child2_lookup = Lookup_ref ("block/uuid", Uuid child2_uuid) in
+      let child2_ref = block_uuid_lookup (Wire.Uuid child2_uuid) in
+      let collision =
+        Datascript.transact_conn conn
+          [ Add (child1_lookup, "block/order", String "a0")
+          ; Add (child2_lookup, "block/order", String "a0") ]
+      in
+      (* the server has the duplicate but not the local repair *)
+      let server_conn = Datascript.conn_from_db (Datascript.db conn) in
+      let repair_ops =
+        Db_sync_order.dup_order_fix_ops (Datascript.db conn) collision.tx_data
+      in
+      check "duplicate order generated a repair" (repair_ops <> []);
+      let repair_report = Datascript.transact_conn conn repair_ops in
+      let normalized, reversed =
+        normalize_rebased_pending_tx ~db_before:repair_report.db_before
+          ~db_after:repair_report.db_after ~tx_data:repair_report.tx_data
+      in
+      let order_of db uuid =
+        match ent_by_block_uuid db uuid with
+        | Some e -> Ldb.string_value e "block/order"
+        | None -> None
+      in
+      let orders db = [ order_of db child1_uuid; order_of db child2_uuid ] in
+      let repaired_orders = orders (Datascript.db conn) in
+      let tx_id = fresh_uuid () in
+      let remote_edit =
+        [ db_add child2_ref "block/title" (Wire.String "remote child") ]
+      in
+      with_datascript_conns conn (Some ops) (fun () ->
+          seed_client_op_txs test_repo
+            [ seed_tx ~outliner_op:"fix"
+                ~tx_data_v:(Wire.Array normalized)
+                ~reversed_tx_data:(Wire.Array reversed) tx_id ];
+          raw_transact_string server_conn remote_edit;
+          await_unit
+            (Sync_replay.apply_remote_txs test_repo (mk_client ())
+               [ wire_map [ "tx-data", Wire.Array remote_edit ] ]);
+          let pending = Sync_apply.pending_txs test_repo () in
+          check "repair remains pending"
+            (List.map
+               (fun (e : Sync_client_op.local_tx_entry) ->
+                  (e.tx_id, e.outliner_op))
+               pending
+             = [ tx_id, Some "fix" ]);
+          check "repaired orders survive rebase"
+            (orders (Datascript.db conn) = repaired_orders);
+          List.iter
+            (fun (entry : Sync_client_op.local_tx_entry) ->
+               ignore
+                 (Db_transact.transact server_conn
+                    (wire_tx_items entry.tx) []))
+            pending;
+          check "server and client checksums converge"
+            (Db_sync_checksum.recompute_checksum (Datascript.db server_conn)
+             = Db_sync_checksum.recompute_checksum (Datascript.db conn))))
+
+(* master db-sync-test/rebase-raw-pending-insert-follows-parent-to-new-page-test.
+   LUI adaptation: pending rows are replayed forward over the confirmed
+   base rather than reverse/rebase pairs. The persisted insert still has to
+   follow its parent when the parent moves to another page. *)
+let test_rebase_raw_pending_insert_follows_parent_to_new_page () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn =
+        Db_test_util.create_conn_with_blocks
+          ~pages_and_blocks:
+            [ { Db_test_util.page =
+                  { Db_test_util.default_page with pg_title = Some "page 1" }
+              ; blocks =
+                  [ { Db_test_util.default_block with b_title = Some "parent" } ] }
+            ; { Db_test_util.page =
+                  { Db_test_util.default_page with pg_title = Some "page 2" }
+              ; blocks = [] } ]
+          ()
+      in
+      let ops = new_client_ops_db () in
+      let parent =
+        Option.get
+          (Db_test_util.find_block_by_content (Datascript.db conn) "parent")
+      in
+      let page2 =
+        Option.get
+          (Db_test_util.find_page_by_title (Datascript.db conn) "page 2")
+      in
+      let parent_uuid = ent_block_uuid parent in
+      let page2_uuid = ent_block_uuid page2 in
+      let child_uuid = fresh_uuid () in
+      mark_graph_remote conn;
+      with_datascript_conns conn (Some ops) (fun () ->
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          let confirmed = Option.get (Sync_state.server_conn test_repo) in
+          let uuid_of entity =
+            match Ldb.value entity "block/uuid" with
+            | Some (Uuid uuid) -> Some uuid
+            | _ -> None
+          in
+          ignore
+            (Outliner_core.insert_blocks_conn display
+               [ [ "block/uuid", Uuid child_uuid
+                 ; "block/title", String "offline child" ] ]
+               (Block_map.of_entity parent)
+               { Outliner_core.default_insert_opts with
+                 sibling = false; keep_uuid = true }
+               [ "sibling?", Bool false; "keep-uuid?", Bool true ]);
+          check "one offline insert pending"
+            (List.length (Sync_apply.pending_txs test_repo ()) = 1);
+          let parent_ref = block_uuid_lookup (Wire.Uuid parent_uuid) in
+          let page2_ref = block_uuid_lookup (Wire.Uuid page2_uuid) in
+          await_unit
+            (Sync_replay.apply_remote_txs test_repo (mk_client ())
+               [ wire_map
+                   [ ( "tx-data"
+                     , Wire.Array
+                         [ db_add parent_ref "block/parent" page2_ref
+                         ; db_add parent_ref "block/page" page2_ref ] ) ] ]);
+          let child =
+            Option.get (ent_by_block_uuid (Datascript.db display) child_uuid)
+          in
+          check "offline insert keeps its parent"
+            (Option.bind (Ldb.ref_ent child "block/parent") uuid_of
+             = Some parent_uuid);
+          (* LUI deliberately keeps the stored page resolution on display
+             until upload rebase/confirmation settles the row; unlike
+             master's reverse/rebase oracle, the intermediate projection is
+             not rewritten in place. *)
+          check "insert remains pending for upload"
+            (List.length (Sync_apply.pending_txs test_repo ()) = 1);
+          let server = Datascript.conn_from_db (Datascript.db confirmed) in
+          let entries, dropped, _ =
+            Sync_apply.prepare_upload_tx_entries ~repo:test_repo
+              ~server_db:(Datascript.db server) (Some display)
+              (Sync_apply.pending_tx_rows test_repo ())
+          in
+          check "insert prepares for upload" (entries <> [] && dropped = []);
+          let entries =
+            List.map
+              (fun entry ->
+                 Cljs_map.assoc entry "tx"
+                   (Wire.String
+                      (Transit_codec.to_string
+                         (Option.get (Wire.get "tx-data" entry)))))
+              entries
+          in
+          let rows =
+            List.mapi
+              (fun index entry -> journal_uploaded_entry server (index + 1) entry)
+              entries
+          in
+          let client, _sent = sent_client () in
+          pull_journal client (List.length rows) rows;
+          let server_child =
+            Option.get (ent_by_block_uuid (Datascript.db server) child_uuid)
+          in
+          check "server child follows parent page"
+            (Option.bind (Ldb.ref_ent server_child "block/page") uuid_of
+             = Some page2_uuid);
+          let display_child =
+            Option.get (ent_by_block_uuid (Datascript.db display) child_uuid)
+          in
+          check "settled display child follows parent page"
+            (Option.bind (Ldb.ref_ent display_child "block/page") uuid_of
+             = Some page2_uuid);
+          check "pending insert settles"
+            (Sync_apply.pending_txs test_repo () = []);
+          check "client and server checksums converge"
+            (Db_sync_checksum.recompute_checksum (Datascript.db display)
+             = Db_sync_checksum.recompute_checksum (Datascript.db server))))
+
+(* cljs rebase-delete-expansion-keeps-children-moved-out-in-same-tx-test *)
+let test_rebase_delete_expansion_keeps_children_moved_out_in_same_tx () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn =
+        Db_test_util.create_conn_with_blocks
+          ~pages_and_blocks:
+            [ { Db_test_util.page =
+                  { Db_test_util.default_page with pg_title = Some "page 1" }
+              ; blocks =
+                  [ { Db_test_util.default_block with b_title = Some "prev" }
+                  ; { Db_test_util.default_block with
+                      b_title = Some "merged"
+                    ; b_children =
+                        [ { Db_test_util.default_block with
+                            b_title = Some "moved"
+                          ; b_children =
+                              [ { Db_test_util.default_block with
+                                  b_title = Some "grandchild" } ] }
+                        ; { Db_test_util.default_block with
+                            b_title = Some "left behind" } ] } ] } ]
+          ()
+      in
+      let uuid_of title =
+        wire_uuid_str
+          (entity_block_uuid
+             (Option.get
+                (Db_test_util.find_block_by_content (Datascript.db conn)
+                   title)))
+      in
+      let prev = uuid_of "prev"
+      and merged = uuid_of "merged"
+      and moved = uuid_of "moved"
+      and grandchild = uuid_of "grandchild"
+      and left_behind = uuid_of "left behind" in
+      let tx_data =
+        [ db_add (block_uuid_lookup (Wire.Uuid moved)) "block/parent"
+            (block_uuid_lookup (Wire.Uuid prev))
+        ; db_retract_entity (block_uuid_lookup (Wire.Uuid merged)) ]
+      in
+      let db_before = Datascript.db conn in
+      let expanded =
+        Sync_replay.expand_block_retracts_to_descendants db_before tx_data
+      in
+      let retracted_uuid item =
+        match item with
+        | Wire.Array [ op; e ] | Wire.List [ op; e ]
+          when op = kw "db/retractEntity" || op = kw "db.fn/retractEntity" -> (
+            match e with
+            | Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid u ]
+            | Wire.List [ Wire.Keyword "block/uuid"; Wire.Uuid u ] -> Some u
+            | Wire.Int id -> (
+                match Ldb.ent_of_id db_before id with
+                | Some ent -> Some (wire_uuid_str (entity_block_uuid ent))
+                | None -> None)
+            | _ -> None)
+        | _ -> None
+      in
+      let retracted = List.filter_map retracted_uuid expanded in
+      check "only unmoved descendants are retracted"
+        (List.sort compare retracted
+         = List.sort compare [ merged; left_behind ]);
+      ignore
+        (Db_transact.transact conn expanded
+           [ "outliner-op", Keyword "rebase"
+           ; "skip-validate-db?", Bool true ]);
+      let db = Datascript.db conn in
+      check "merged block deleted" (ent_by_block_uuid db merged = None);
+      check "left-behind child deleted"
+        (ent_by_block_uuid db left_behind = None);
+      let parent_uuid_of uuid attr =
+        match ent_by_block_uuid db uuid with
+        | Some e ->
+            Option.map
+              (fun p -> wire_uuid_str (entity_block_uuid p))
+              (Ldb.ref_ent e attr)
+        | None -> None
+      in
+      check "moved child stays at its new parent"
+        (parent_uuid_of moved "block/parent" = Some prev);
+      check "grandchild follows the moved subtree"
+        (parent_uuid_of grandchild "block/parent" = Some moved))
+
 (* cljs (:block/uuid (first (:blocks apply-ops-result))) — the first
    block/uuid add in an insert-blocks tx result *)
 let first_block_uuid_of_tx_result (r : Wire.t) : string =
@@ -13169,6 +13776,10 @@ let test_apply_remote_txs_delete_parent_with_child_no_local () =
           check "unrelated child kept"
             (ent_by_block_uuid db child1_uuid <> None)))
 
+(* Semantic core of cljs rebase-persisted-nil-reference-test: nil
+   historical refs recorded in sync metadata are recovered during rebase.
+   The full CLJS matrix also depends on master's client-op reversal
+   pipeline, which LUI intentionally does not use. *)
 let test_historical_nil_refs_recovered_on_rebase () =
   let conn, _, _, _, _, _ = setup_parent_child () in
   let db = Datascript.db conn in
@@ -13549,6 +14160,18 @@ let test_apply_remote_txs_local_fallback_delete_parent_retracts_child () =
           check "no validation errors"
             (non_recycle_validation_entities validation = [])))
 
+(* Master apply-remote-txs-computes-remote-deletes-once-per-batch-test,
+   apply-remote-txs-skips-block-ref-filters-when-txs-have-no-block-uuid-refs-test,
+   apply-remote-txs-delays-retry-when-local-txs-keep-changing-test, and
+   apply-remote-txs-retries-snapshot-drift-even-if-pending-list-stabilizes-test
+   are intentionally not 1:1 ports. LUI consumes journaled remote tx-data as
+   verbatim server truth instead of re-running master's missing/stale-block-ref
+   filters, and native graph access serializes the whole temp-conn batch/commit
+   critical section (the Melange worker is single-threaded). The portable race
+   oracle is therefore the recheck/rebuild behavior covered below, not a retry
+   of a pending-list snapshot that cannot interleave inside that critical
+   section. *)
+
 (* cljs with-redefs [ldb/batch-transact-with-temp-conn!] — swap the fn ref,
    delegate to the saved impl, restore on exit *)
 let with_batch_transact_hook
@@ -13741,6 +14364,10 @@ let test_rechecks_local_edit_races_without_local_batch () =
             (Ldb.value child' "block/title"
              = Some (String "remote child"))))
 
+(* LUI adaptation of cljs
+   rebase-persisted-row-contains-forward-and-inverse-outliner-ops-test:
+   reverse tx facts are the canonical inverse history; inverse outliner ops
+   are not persisted as a separate row shape. *)
 let test_rebase_preserves_reverse_facts () =
   preserve_state (fun () ->
       let conn, ops, parent, child1, _c2, _c3 = setup_parent_child () in
@@ -20972,6 +21599,12 @@ let () =
         ; Alcotest.test_case
             "tx-reject-missing-blocks-marks-failed-tx-failed"
             `Quick test_tx_reject_missing_blocks_marks_failed_tx_failed
+        ; Alcotest.test_case
+            "tx-reject-duplicate-order-fix-does-not-regenerate-loop"
+            `Quick test_tx_reject_duplicate_order_fix_does_not_regenerate_loop
+        ; Alcotest.test_case
+            "tx-reject-duplicate-order-fix-preserves-later-user-edit"
+            `Quick test_tx_reject_duplicate_order_fix_preserves_later_user_edit
         ; Alcotest.test_case "missing-block-rejection-keeps-edit-on-divergent-base" `Quick
             test_tx_reject_preserves_an_edit_when_the_confirmed_base_diverges
         ; Alcotest.test_case
@@ -21000,6 +21633,9 @@ let () =
         ; Alcotest.test_case
             "apply-remote-txs-applies-db-migration-entry"
             `Quick test_apply_remote_txs_applies_db_migration_entry
+        ; Alcotest.test_case
+            "pull-with-migration-publishes-new-journal-block"
+            `Quick test_pull_with_migration_publishes_new_journal_block
         ; Alcotest.test_case
             "apply-remote-txs-downloads-missing-assets-for-cli-and-desktop"
             `Quick
@@ -21345,6 +21981,8 @@ let () =
             test_rebase_drops_stale_title_add_for_deleted_reference_view
         ; Alcotest.test_case "rebase-insert-blocks-keeps-block-uuid" `Quick
             test_rebase_insert_blocks_keeps_block_uuid
+        ; Alcotest.test_case "rebase-insert-preserves-explicit-creator-test"
+            `Quick test_rebase_insert_preserves_explicit_creator
         ; Alcotest.test_case
             "rebase-local-insert-then-save-keeps-cardinality-one-values"
             `Quick
@@ -21541,6 +22179,17 @@ let () =
         ; Alcotest.test_case
             "delete-expansion-includes-generated-pvalue-children" `Quick
             test_delete_expansion_includes_generated_pvalue_children
+        ; Alcotest.test_case
+            "rebase-preserves-pending-order-repair-when-duplicate-remains-test"
+            `Quick
+            test_rebase_preserves_pending_order_repair_when_duplicate_remains
+        ; Alcotest.test_case
+            "rebase-raw-pending-insert-follows-parent-to-new-page"
+            `Quick test_rebase_raw_pending_insert_follows_parent_to_new_page
+        ; Alcotest.test_case
+            "rebase-delete-expansion-keeps-children-moved-out-in-same-tx-test"
+            `Quick
+            test_rebase_delete_expansion_keeps_children_moved_out_in_same_tx
         ; Alcotest.test_case
             "apply-remote-txs-keeps-refs-recreated-after-earlier-delete"
             `Quick

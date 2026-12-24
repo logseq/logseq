@@ -3263,9 +3263,717 @@ let test_redo_preserves_property_history () =
         Alcotest.(check (list string)) "redo restores only the original event" original (history ())
       done)
 
+
+(* ---------- current-master undo/redo regression tests ---------- *)
+
+let rr_check_map label result =
+  match result with
+  | Wire.Map kvs when wire_get "applied?" kvs <> Some (Wire.Bool false) ->
+      check label true
+  | other ->
+      Alcotest.failf "%s: %s" label
+        (try Ds_wire.edn_of_transit other with _ -> "<unprintable result>")
+
+let rr_apply conn ops = ignore (apply_ops_edn conn ops)
+
+let rr_page conn title = Db_test_util.find_page_by_title (db_of conn) title
+
+let rr_recycled_page conn title =
+  match rr_page conn title with
+  | Some e -> Ldb.recycled e
+  | None -> false
+
+let rr_title conn uuid = Option.bind (ent_at_uuid (db_of conn) uuid) ent_title_of
+
+let rr_ms_value = function
+  | Int64 n -> Some n
+  | Float f -> Some (Int64.of_float f)
+  | Instant n -> Some n
+  | _ -> None
+
+let rr_attr_ms conn uuid attr =
+  Option.bind (ent_at_uuid (db_of conn) uuid) (fun e ->
+      Option.bind (Ldb.value e attr) rr_ms_value)
+
+let rr_status_ident conn uuid =
+  match ent_at_uuid (db_of conn) uuid with
+  | Some e -> (
+      match Ldb.ref_ent e "logseq.property/status" with
+      | Some status -> ent_ident status
+      | None -> None)
+  | None -> None
+
+let rr_create_class conn title =
+  rr_apply conn
+    (Printf.sprintf
+       "[[:create-page [%s {:class? true :redirect? false :split-namespace? true :tags ()}]]]"
+       (qstr title));
+  match rr_page conn title with
+  | Some e -> (e, Option.get (ent_ident e))
+  | None -> Alcotest.fail ("class missing: " ^ title)
+
+let rr_insert_auto_template conn ~page_uuid ~template_uuid ~child_uuid =
+  let page_id =
+    match ent_at_uuid (db_of conn) page_uuid with
+    | Some e -> e.id
+    | None -> failwith "template page missing"
+  in
+  rr_apply conn
+    (Printf.sprintf
+       "[[:insert-blocks [[{:block/uuid %s :block/title \"auto template\" :block/tags #{:logseq.class/Template}} {:block/uuid %s :block/title \"auto-child\" :block/parent [:block/uuid %s]}] %d {:sibling? false :keep-uuid? true}]]]"
+       (uuid_lit template_uuid) (uuid_lit child_uuid)
+       (uuid_lit template_uuid) page_id)
+
+let rr_auto_child_count conn parent_uuid =
+  match ent_at_uuid (db_of conn) parent_uuid with
+  | None -> 0
+  | Some parent ->
+      Ldb.get_children parent
+      |> List.filter (fun child -> ent_title_of child = Some "auto-child")
+      |> List.length
+
+let rr_setup_tag_template conn prefix =
+  let class_title = "AutoTag " ^ prefix in
+  let class_entity, class_ident = rr_create_class conn class_title in
+  let page_uuid, _, _ = seed_page_parent_child () in
+  let template_uuid = Uuid_gen.uuid () in
+  let template_child_uuid = Uuid_gen.uuid () in
+  rr_insert_auto_template conn ~page_uuid ~template_uuid ~child_uuid:template_child_uuid;
+  ignore
+    (transact_conn conn
+       [ Add
+           ( Lookup_ref ("block/uuid", Uuid template_uuid)
+           , "logseq.property/template-applied-to"
+           , Ref_to (Entity_id class_entity.id) ) ]);
+  (class_entity.id, class_ident, template_uuid, template_child_uuid)
+
+(* master: redo-tag-template-auto-insert-does-not-duplicate-test *)
+let test_redo_tag_template_auto_insert_does_not_duplicate () =
+  with_history_pipeline (fun conn ->
+      let class_id, _, _, _ = rr_setup_tag_template conn "redo" in
+      let _, _, target_uuid = seed_page_parent_child () in
+      Undo_redo.clear_history test_repo;
+      rr_apply conn
+        (Printf.sprintf
+           "[[:set-block-property [%s :block/tags %d]]]"
+           (uuid_lit target_uuid) class_id);
+      check "tagging auto-inserts one child" (rr_auto_child_count conn target_uuid = 1);
+      rr_check_map "undo tag insertion" (Undo_redo.undo test_repo);
+      check "undo removes the auto-inserted child" (rr_auto_child_count conn target_uuid = 0);
+      rr_check_map "redo tag insertion" (Undo_redo.redo test_repo);
+      check "redo does not duplicate the auto-inserted child"
+        (rr_auto_child_count conn target_uuid = 1))
+
+(* master: redo-semantic-op-tag-template-auto-insert-test *)
+let test_redo_semantic_op_tag_template_auto_insert () =
+  with_history_pipeline (fun conn ->
+      let _, class_ident, _, _ = rr_setup_tag_template conn "semantic" in
+      let page_uuid, _, _ = seed_page_parent_child () in
+      let inserted_uuid = Uuid_gen.uuid () in
+      Undo_redo.clear_history test_repo;
+      rr_apply conn
+        (Printf.sprintf
+           "[[:insert-blocks [[{:block/uuid %s :block/title \"inserted\" :block/tags #{:%s}}] %s {:sibling? false :keep-uuid? true}]]]"
+           (uuid_lit inserted_uuid) class_ident (uuid_lit page_uuid));
+      check "insert with tag auto-inserts one child" (rr_auto_child_count conn inserted_uuid = 1);
+      rr_check_map "undo semantic insert" (Undo_redo.undo test_repo);
+      check "undo removes the inserted block" (ent_at_uuid (db_of conn) inserted_uuid = None);
+      rr_check_map "redo semantic insert" (Undo_redo.redo test_repo);
+      check "redo regenerates exactly one template child"
+        (rr_auto_child_count conn inserted_uuid = 1))
+
+(* master: undo-rename-after-recycled-create-uses-old-title-test *)
+let test_undo_rename_after_recycled_create_uses_old_title () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let page_uuid, _, _ = seed_page_parent_child () in
+      Undo_redo.clear_history test_repo;
+      rr_apply conn
+        (Printf.sprintf
+           "[[:save-block [{:block/uuid %s :block/title \"alpha\"} {}]]]"
+           (uuid_lit page_uuid));
+      rr_apply conn
+        "[[:create-page [\"page 1\" {:redirect? false :split-namespace? true :tags ()}]]]";
+      check "rename visible before undo" (rr_title conn page_uuid = Some "alpha");
+      rr_check_map "undo create page" (Undo_redo.undo test_repo);
+      check "created page is recycled" (rr_recycled_page conn "page 1");
+      rr_check_map "undo rename" (Undo_redo.undo test_repo);
+      check "rename undo reuses the old title"
+        (rr_title conn page_uuid = Some "page 1"))
+
+let rr_property_idents_titled conn title =
+  Datascript.q_string (db_of conn)
+    (Printf.sprintf
+       "[:find ?ident :where [?p :block/title %s] [?p :db/ident ?ident]]"
+       (qstr title))
+  |> List.filter_map (function
+       | [ Result_value (Keyword ident) ] -> Some ident
+       | [ Result_value (String ident) ] -> Some ident
+       | _ -> None)
+
+(* master: undo-create-property-with-existing-name-removes-new-property-test *)
+let test_undo_create_property_with_existing_name_removes_new_property () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      rr_apply conn
+        "[[:upsert-property [nil {:logseq.property/type :number} {:property-name \"rating\"}]]]";
+      check "original rating exists"
+        (entity_of_ident (db_of conn) "user.property/rating" <> None);
+      Undo_redo.clear_history test_repo;
+      rr_apply conn
+        "[[:upsert-property [nil {:logseq.property/type :number} {:property-name \"rating\"}]]]";
+      let new_ident =
+        match
+          List.filter
+            (fun ident -> ident <> "user.property/rating")
+            (rr_property_idents_titled conn "rating")
+        with
+        | [ ident ] -> ident
+        | [] -> Alcotest.fail "duplicate-name property did not get a new ident"
+        | _ -> Alcotest.fail "multiple duplicate-name properties"
+      in
+      rr_check_map "undo duplicate property create" (Undo_redo.undo test_repo);
+      check "undo removes only the new duplicate property"
+        (entity_of_ident (db_of conn) new_ident = None);
+      check "original rating survives"
+        (entity_of_ident (db_of conn) "user.property/rating" <> None);
+      Undo_redo.clear_history test_repo;
+      rr_apply conn
+        "[[:upsert-property [nil {:logseq.property/type :number} {:property-name \"alpha-property\"}]] [:upsert-property [nil {:logseq.property/type :number} {:property-name \"beta-property\"}]]]";
+      rr_check_map "undo batched property create" (Undo_redo.undo test_repo);
+      check "alpha property removed"
+        (entity_of_ident (db_of conn) "user.property/alpha-property" = None);
+      check "beta property removed"
+        (entity_of_ident (db_of conn) "user.property/beta-property" = None);
+      rr_check_map "redo batched property create" (Undo_redo.redo test_repo);
+      check "alpha property restored"
+        (Option.bind (entity_of_ident (db_of conn) "user.property/alpha-property") ent_title_of
+        = Some "alpha-property");
+      check "beta property restored"
+        (Option.bind (entity_of_ident (db_of conn) "user.property/beta-property") ent_title_of
+        = Some "beta-property"))
+
+(* master: redo-created-class-restores-property-created-in-same-batch-test *)
+let test_redo_created_class_restores_property_created_in_same_batch () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let class_uuid = Uuid_gen.uuid () in
+      Undo_redo.clear_history test_repo;
+      rr_apply conn
+        (Printf.sprintf
+           "[[:create-page [\"gamma class\" {:uuid %s :class? true :redirect? false}]] [:upsert-property [:user.property/delta {:logseq.property/type :number} {:property-name \"delta\"}]] [:class-add-property [%s :user.property/delta]]]"
+           (uuid_lit class_uuid) (uuid_lit class_uuid));
+      for _ = 1 to 2 do
+        rr_check_map "undo class batch" (Undo_redo.undo test_repo);
+        rr_check_map "redo class batch" (Undo_redo.redo test_repo);
+        match ent_at_uuid (db_of conn) class_uuid with
+        | Some tag ->
+            check "class property restored exactly"
+              (List.filter_map ent_ident
+                 (Ldb.ref_ents tag "logseq.property.class/properties")
+              = [ "user.property/delta" ])
+        | None -> Alcotest.fail "created class missing after redo"
+      done)
+
+(* Master uses fixed October 2026 dates. Those dates are now in the past,
+   and the plus repeater intentionally catches overdue occurrences up, so
+   the OCaml adaptation keeps the same one-day spacing relative to today. *)
+let rr_repeat_deadlines () =
+  let today = Date_time_util.ms_to_journal_day (Date_time_util.time_ms ()) in
+  let first = today + 2 in
+  ( Date_time_util.journal_day_to_local_ms first
+  , Date_time_util.journal_day_to_local_ms (first + 1) )
+
+let rr_add_repeating_task conn ~page_uuid ~task_uuid ~title ~deadline =
+  Db_test_util.transact_maps conn
+    [ [ "block/uuid", Db_test_util.Uuid task_uuid
+      ; "block/title", Db_test_util.Str title
+      ; "block/page", Db_test_util.Vec [ Db_test_util.Kw "block/uuid"; Db_test_util.Uuid page_uuid ]
+      ; "block/parent", Db_test_util.Vec [ Db_test_util.Kw "block/uuid"; Db_test_util.Uuid page_uuid ]
+      ; "block/order", Db_test_util.Str "a9"
+      ; "block/tags", Db_test_util.Vec [ Db_test_util.Kw "logseq.class/Task" ]
+      ; "block/created-at", Db_test_util.Int64 1
+      ; "block/updated-at", Db_test_util.Int64 1
+      ; "logseq.property/status", Db_test_util.Kw "logseq.property/status.todo"
+      ; "logseq.property/deadline", Db_test_util.Int64 (Int64.to_int deadline)
+      ; "logseq.property.repeat/repeated?", Db_test_util.Bool true
+      ; "logseq.property.repeat/recur-unit", Db_test_util.Kw "logseq.property.repeat/recur-unit.day" ] ];
+  ignore
+    (transact_conn_string conn
+       (Printf.sprintf
+          "[[:db/add [:block/uuid %s] :logseq.property.repeat/repeat-type :logseq.property.repeat/repeat-type.plus]]"
+          (uuid_lit task_uuid)));
+  (* recur-frequency is a number-valued property entity in the DB schema;
+     the operation layer builds that value entity correctly. *)
+  rr_apply conn
+    (Printf.sprintf
+       "[[:set-block-property [%s :logseq.property.repeat/recur-frequency 1]]]"
+       (uuid_lit task_uuid))
+
+(* master: redo-repeating-deadline-does-not-advance-extra-interval-test *)
+let test_redo_repeating_deadline_does_not_advance_extra_interval () =
+  with_history_pipeline (fun conn ->
+      let page_uuid, _, _ = seed_page_parent_child () in
+      let task_uuid = Uuid_gen.uuid () in
+      let deadline0, deadline1 = rr_repeat_deadlines () in
+      rr_add_repeating_task conn ~page_uuid ~task_uuid ~title:"QA redo day" ~deadline:deadline0;
+      Undo_redo.clear_history test_repo;
+      rr_apply conn
+        (Printf.sprintf
+           "[[:set-block-property [%s :logseq.property/status :logseq.property/status.done]]]"
+           (uuid_lit task_uuid));
+      check "completion advances the deadline once"
+        (rr_attr_ms conn task_uuid "logseq.property/deadline" = Some deadline1);
+      check "repeating task reopens"
+        (rr_status_ident conn task_uuid = Some "logseq.property/status.todo");
+      for _ = 1 to 2 do
+        rr_check_map "undo repeating completion" (Undo_redo.undo test_repo);
+        check "undo restores the original deadline"
+          (rr_attr_ms conn task_uuid "logseq.property/deadline" = Some deadline0);
+        check "undo keeps the task open"
+          (rr_status_ident conn task_uuid = Some "logseq.property/status.todo");
+        rr_check_map "redo repeating completion" (Undo_redo.redo test_repo);
+        check "redo does not advance a second interval"
+          (rr_attr_ms conn task_uuid "logseq.property/deadline" = Some deadline1);
+        check "redo keeps the repeated task open"
+          (rr_status_ident conn task_uuid = Some "logseq.property/status.todo")
+      done)
+
+let rr_used_template_entity conn template_uuid =
+  match
+    Datascript.q_string (db_of conn)
+      "[:find ?b . :in $ ?template-uuid :where \
+       [?template :block/uuid ?template-uuid] \
+       [?b :logseq.property/used-template ?template]]"
+      ~inputs:[ Arg_scalar (Result_value (Uuid template_uuid)) ]
+  with
+  | [ [ Result_entity id ] ] -> Ldb.ent_of_id (db_of conn) id
+  | [ [ Result_value (Int64 id) ] ] -> (
+      match Datascript.Util.int64_to_int id with
+      | Some id -> Ldb.ent_of_id (db_of conn) id
+      | None -> None)
+  | _ -> None
+
+(* master: redo-ops-replay-reruns-repeating-task-commands-test *)
+let test_redo_ops_replay_reruns_repeating_task_commands () =
+  with_history_pipeline (fun conn ->
+      let page_uuid, _, _ = seed_page_parent_child () in
+      let page_id = (Option.get (ent_at_uuid (db_of conn) page_uuid)).id in
+      let deadline0, deadline1 = rr_repeat_deadlines () in
+      let template_uuid = Uuid_gen.uuid () in
+      let done_task_uuid = Uuid_gen.uuid () in
+      let target_uuid = Uuid_gen.uuid () in
+      rr_apply conn
+        (Printf.sprintf
+           "[[:insert-blocks [[{:block/uuid %s :block/title \"repeat template\" :block/tags #{:logseq.class/Template}} {:block/uuid %s :block/title \"QA redo ops day\" :block/parent [:block/uuid %s] :block/tags #{:logseq.class/Task} :logseq.property/status :logseq.property/status.done :logseq.property/deadline %Ld :logseq.property.repeat/repeated? true :logseq.property.repeat/recur-unit :logseq.property.repeat/recur-unit.day}] %d {:sibling? false :keep-uuid? true}]]]"
+           (uuid_lit template_uuid) (uuid_lit done_task_uuid)
+           (uuid_lit template_uuid) deadline0 page_id);
+      rr_apply conn
+        (Printf.sprintf
+           "[[:insert-blocks [[{:block/uuid %s :block/title \"repeat target\"}] %d {:sibling? false :keep-uuid? true}]]]"
+           (uuid_lit target_uuid) page_id);
+      ignore
+        (transact_conn_string conn
+           (Printf.sprintf
+              "[[:db/add [:block/uuid %s] :logseq.property.repeat/repeat-type :logseq.property.repeat/repeat-type.plus]]"
+              (uuid_lit done_task_uuid)));
+      rr_apply conn
+        (Printf.sprintf
+           "[[:set-block-property [%s :logseq.property.repeat/recur-frequency 1]]]"
+           (uuid_lit done_task_uuid));
+      Undo_redo.clear_history test_repo;
+      rr_apply conn
+        (Printf.sprintf
+           "[[:apply-template [%s %s {:sibling? false}]]]"
+           (uuid_lit template_uuid) (uuid_lit target_uuid));
+      let copy () = rr_used_template_entity conn template_uuid in
+      let copy_deadline () =
+        Option.bind (copy ()) (fun e ->
+            Option.bind (Ldb.value e "logseq.property/deadline") rr_ms_value)
+      in
+      let copy_status () =
+        Option.bind (copy ()) (fun e ->
+            Option.bind (Ldb.ref_ent e "logseq.property/status") ent_ident)
+      in
+      Alcotest.(check (option int64)) "template completion advances once"
+        (Some deadline1) (copy_deadline ());
+      Alcotest.(check (option string)) "template copy reopens"
+        (Some "logseq.property/status.todo") (copy_status ());
+      for _ = 1 to 2 do
+        rr_check_map "undo repeating template" (Undo_redo.undo test_repo);
+        check "undo removes the template copy" (copy () = None);
+        rr_check_map "redo repeating template" (Undo_redo.redo test_repo);
+        check "redo reruns the repeat exactly once"
+          (copy_deadline () = Some deadline1);
+        check "redo copy remains open"
+          (copy_status () = Some "logseq.property/status.todo")
+      done)
+
+
+
+(* master: indent-outdent-direct-outdent-undo-restores-right-sibling-parent-test
+   Adapted to LUI: history rows store normalized/reversed datoms rather than
+   master inverse outliner ops, so this regression checks the observable tree
+   restoration rather than the inverse-op payload. *)
+let test_direct_outdent_undo_restores_right_sibling_parent () =
+  with_history_pipeline (fun conn ->
+      let page_uuid, parent_uuid, child_uuid = seed_page_parent_child () in
+      ignore page_uuid;
+      let parent = Option.get (ent_at_uuid (db_of conn) parent_uuid) in
+      let child2_uuid = Uuid_gen.uuid () in
+      let child3_uuid = Uuid_gen.uuid () in
+      rr_apply conn
+        (Printf.sprintf
+           "[[:insert-blocks [[{:block/uuid %s :block/title \"child 2\"} {:block/uuid %s :block/title \"child 3\"}] %d {:sibling? false :keep-uuid? true}]]]"
+           (uuid_lit child2_uuid) (uuid_lit child3_uuid) parent.id);
+      Undo_redo.clear_history test_repo;
+      rr_apply conn
+        (Printf.sprintf
+           "[[:indent-outdent-blocks [[%s] false {:parent-original nil :logical-outdenting? nil}]]]"
+           (uuid_lit child2_uuid));
+      let parent_of uuid =
+        match ent_at_uuid (db_of conn) uuid with
+        | Some e ->
+            (match Ldb.ref_ent e "block/parent" with
+             | Some parent -> Some (ent_uuid_of parent)
+             | None -> None)
+        | None -> None
+      in
+      Alcotest.(check (option string)) "direct outdent adopts right sibling"
+        (Some child2_uuid) (parent_of child3_uuid);
+      rr_check_map "undo direct outdent" (Undo_redo.undo test_repo);
+      Alcotest.(check (option string)) "undo restores outdented child parent"
+        (Some parent_uuid) (parent_of child2_uuid);
+      Alcotest.(check (option string)) "undo restores right sibling parent"
+        (Some parent_uuid) (parent_of child3_uuid);
+      rr_check_map "redo direct outdent" (Undo_redo.redo test_repo);
+      Alcotest.(check (option string)) "redo restores direct outdent adoption"
+        (Some child2_uuid) (parent_of child3_uuid);
+      ignore child_uuid)
+
+(* master: indent-outdent-direct-move-to-end-builds-forward-and-inverse-move-history-test
+   Adapted to LUI as a structural undo/redo regression because inverse semantic
+   move ops are not persisted by the OCaml client design. *)
+let test_direct_move_to_end_undo_redo_restores_sibling_order () =
+  with_history_pipeline (fun conn ->
+      let page_uuid, _, _ = seed_page_parent_child () in
+      let page = Option.get (ent_at_uuid (db_of conn) page_uuid) in
+      let a_uuid = Uuid_gen.uuid () in
+      let b_uuid = Uuid_gen.uuid () in
+      let c_uuid = Uuid_gen.uuid () in
+      rr_apply conn
+        (Printf.sprintf
+           "[[:insert-blocks [[{:block/uuid %s :block/title \"move a\"} {:block/uuid %s :block/title \"move b\"} {:block/uuid %s :block/title \"move c\"}] %d {:sibling? false :keep-uuid? true}]]]"
+           (uuid_lit a_uuid) (uuid_lit b_uuid) (uuid_lit c_uuid) page.id);
+      Undo_redo.clear_history test_repo;
+      let sibling_titles () =
+        let page = Option.get (ent_at_uuid (db_of conn) page_uuid) in
+        Ldb.sort_by_order (Ldb.ref_ents page "block/_parent")
+        |> List.filter_map ent_title_of
+        |> List.filter (fun title -> String.length title >= 4 && String.sub title 0 4 = "move")
+      in
+      rr_apply conn
+        (Printf.sprintf "[[:move-blocks [[%s] %s {:sibling? true}]]]"
+           (uuid_lit a_uuid) (uuid_lit c_uuid));
+      Alcotest.(check (list string)) "direct move sends block to end"
+        [ "move b"; "move c"; "move a" ] (sibling_titles ());
+      rr_check_map "undo direct move to end" (Undo_redo.undo test_repo);
+      Alcotest.(check (list string)) "undo restores original sibling order"
+        [ "move a"; "move b"; "move c" ] (sibling_titles ());
+      rr_check_map "redo direct move to end" (Undo_redo.redo test_repo);
+      Alcotest.(check (list string)) "redo restores end sibling order"
+        [ "move b"; "move c"; "move a" ] (sibling_titles ()))
+
+(* master: outliner-ops-undo-redo-property-test
+
+   The cljs property uses test-check generators and a full visible-graph oracle.
+   This bounded native port keeps the same essential invariant: every effective
+   outliner operation is snapshotted, undo must restore each prior visible graph
+   step by step, and redo must replay the forward states step by step.  It uses
+   a fixed seed and small sequences so the test is deterministic and CI-sized. *)
+type prop_node_snapshot =
+  { pns_exists : bool
+  ; pns_recycled : bool
+  ; pns_page : bool
+  ; pns_title : string option
+  ; pns_parent : string option
+  ; pns_order : string option }
+
+let prop_uuid_of_entity (e : entity) =
+  match Ldb.value e "block/uuid" with
+  | Some (Uuid u) -> Some u
+  | _ -> None
+
+let prop_ref_uuid e attr =
+  match Ldb.ref_ent e attr with
+  | Some parent -> prop_uuid_of_entity parent
+  | None -> None
+
+let prop_snapshot db uuids =
+  uuids
+  |> List.sort_uniq String.compare
+  |> List.map (fun uuid ->
+      match ent_at_uuid db uuid with
+      | None ->
+          ( uuid
+          , { pns_exists = false; pns_recycled = false; pns_page = false
+            ; pns_title = None; pns_parent = None; pns_order = None } )
+      | Some e ->
+          let recycled = Ldb.recycled e in
+          (* The master oracle observes the visible graph.  A recycled row is
+             therefore equivalent to absence; this matters because deleting a
+             newly inserted block is represented as recycling in the DB model. *)
+          ( uuid
+          , { pns_exists = not recycled
+            ; pns_recycled = recycled
+            ; pns_page = Ldb.is_page e
+            ; pns_title = (if recycled then None else Ldb.string_value e "block/title")
+            ; pns_parent = (if recycled then None else prop_ref_uuid e "block/parent")
+            ; pns_order =
+                (if recycled then None
+                 else match Ldb.value e "block/order" with
+                 | Some (String order) -> Some order
+                 | _ -> None) } ))
+
+let prop_live_blocks db uuids =
+  List.filter_map
+    (fun uuid ->
+       match ent_at_uuid db uuid with
+       | Some e when (not (Ldb.recycled e)) && not (Ldb.is_page e) -> Some (uuid, e)
+       | _ -> None)
+    uuids
+
+let prop_live_targets db uuids =
+  List.filter_map
+    (fun uuid ->
+       match ent_at_uuid db uuid with
+       | Some e when not (Ldb.recycled e) -> Some (uuid, e)
+       | _ -> None)
+    uuids
+
+let prop_is_descendant db ~ancestor uuid =
+  let rec loop seen current =
+    if current = ancestor then true
+    else if List.mem current seen then false
+    else
+      match ent_at_uuid db current with
+      | None -> false
+      | Some e ->
+          (match prop_ref_uuid e "block/parent" with
+           | None -> false
+           | Some parent -> loop (current :: seen) parent)
+  in
+  loop [] uuid
+
+let prop_validate_visible_graph db uuids =
+  let live = prop_live_blocks db uuids in
+  List.iter
+    (fun (uuid, e) ->
+       match prop_ref_uuid e "block/parent", prop_ref_uuid e "block/page" with
+       | Some parent_uuid, Some page_uuid ->
+           let parent = Option.get (ent_at_uuid db parent_uuid) in
+           let page = Option.get (ent_at_uuid db page_uuid) in
+           if Ldb.recycled parent || Ldb.recycled page then
+             Alcotest.failf "property graph has recycled parent/page for %s" uuid;
+           let parent_page_ok =
+             if Ldb.is_page parent then parent_uuid = page_uuid
+             else prop_ref_uuid parent "block/page" = Some page_uuid
+           in
+           if not parent_page_ok then
+             Alcotest.failf "property graph parent/page mismatch for %s" uuid;
+           if prop_is_descendant db ~ancestor:uuid parent_uuid then
+             Alcotest.failf "property graph contains a cycle at %s" uuid
+       | _ -> Alcotest.failf "property graph live block lacks parent/page: %s" uuid)
+    live;
+  let orders =
+    List.filter_map
+      (fun (_, e) ->
+         match prop_ref_uuid e "block/parent", Ldb.value e "block/order" with
+         | Some parent, Some (String order) -> Some (parent, order)
+         | _ -> None)
+      live
+  in
+  if List.length orders <> List.length (List.sort_uniq compare orders) then
+    Alcotest.fail "property graph contains duplicate sibling orders"
+
+let prop_snapshot_first_diff expected actual =
+  List.find_map
+    (fun (uuid, now) ->
+       match List.assoc_opt uuid expected with
+       | None -> Some (uuid ^ ": unexpected entry")
+       | Some before ->
+           let field name a b =
+             if a <> b then
+               Some
+                 (Printf.sprintf "%s %s: before=%s after=%s" uuid name
+                    (string_of_bool a) (string_of_bool b))
+             else None
+           in
+           (match field "exists" before.pns_exists now.pns_exists with
+            | Some _ as d -> d
+            | None ->
+                if before.pns_title <> now.pns_title then
+                  Some (uuid ^ " title changed")
+                else if before.pns_parent <> now.pns_parent then
+                  Some (uuid ^ " parent changed")
+                else if before.pns_order <> now.pns_order then
+                  Some (uuid ^ " order changed")
+                else None))
+    actual
+
+let prop_check_snapshot label expected actual =
+  if expected <> actual then
+    Alcotest.failf "%s: %s" label
+      (Option.value (prop_snapshot_first_diff expected actual) ~default:"snapshot length mismatch")
+
+let prop_undo_once conn uuids label =
+  let result = Undo_redo.undo test_repo in
+  rr_check_map label result;
+  prop_validate_visible_graph (db_of conn) uuids
+
+let prop_redo_once conn uuids label =
+  let result = Undo_redo.redo test_repo in
+  rr_check_map label result;
+  prop_validate_visible_graph (db_of conn) uuids
+
+let test_outliner_ops_undo_redo_property () =
+  with_history_pipeline (fun conn ->
+      let rng = Random.State.make [| 20260926 |] in
+      let page_uuid, parent_uuid, child_uuid = seed_page_parent_child () in
+      (* Preallocate insert uuids and track them from the beginning.  The
+         missing rows make snapshots rectangular, so comparing a state captured
+         before an insert with a later unwound state is not an artifact of the
+         oracle growing over time. *)
+      let insert_pool = ref (List.init 32 (fun _ -> Uuid_gen.uuid ())) in
+      let tracked = ref (page_uuid :: parent_uuid :: child_uuid :: !insert_pool) in
+      for sequence = 1 to 4 do
+        let states_before = ref [] in
+        let states_after = ref [] in
+        for step = 1 to 8 do
+          let db = db_of conn in
+          prop_validate_visible_graph db !tracked;
+          let before = prop_snapshot db !tracked in
+          let live_blocks = prop_live_blocks db !tracked in
+          let live_targets = prop_live_targets db !tracked in
+          let choice = Random.State.int rng 10 in
+          if choice < 4 || live_blocks = [] then begin
+            let target_uuid, target = List.nth live_targets (Random.State.int rng (List.length live_targets)) in
+            ignore target_uuid;
+            let new_uuid =
+              match !insert_pool with
+              | uuid :: rest -> insert_pool := rest; uuid
+              | [] -> Alcotest.fail "property insert uuid pool exhausted"
+            in
+            rr_apply conn
+              (Printf.sprintf
+                 "[[:insert-blocks [[{:block/uuid %s :block/title \"prop %d-%d\"}] %d {:sibling? false :keep-uuid? true}]]]"
+                 (uuid_lit new_uuid) sequence step target.id)
+          end else if choice < 7 then begin
+            let uuid, _ = List.nth live_blocks (Random.State.int rng (List.length live_blocks)) in
+            rr_apply conn
+              (Printf.sprintf
+                 "[[:save-block [{:block/uuid %s :block/title \"edited %d-%d\"} {}]]]"
+                 (uuid_lit uuid) sequence step)
+          end else if choice < 9 then begin
+            let movable =
+              List.filter
+                (fun (uuid, _) ->
+                   List.exists
+                     (fun (target_uuid, _) ->
+                        target_uuid <> uuid
+                        && not (prop_is_descendant db ~ancestor:uuid target_uuid))
+                     live_targets)
+                live_blocks
+            in
+            if movable <> [] then begin
+              let uuid, _ = List.nth movable (Random.State.int rng (List.length movable)) in
+              let targets =
+                List.filter
+                  (fun (target_uuid, _) ->
+                     target_uuid <> uuid
+                     && not (prop_is_descendant db ~ancestor:uuid target_uuid))
+                  live_targets
+              in
+              let target_uuid, _ = List.nth targets (Random.State.int rng (List.length targets)) in
+              if prop_ref_uuid (snd (List.find (fun (u, _) -> u = uuid) live_blocks)) "block/parent"
+                 <> Some target_uuid
+              then
+                rr_apply conn
+                  (Printf.sprintf "[[:move-blocks [[%s] %s {:sibling? false}]]]"
+                     (uuid_lit uuid) (uuid_lit target_uuid))
+              else
+                rr_apply conn
+                  (Printf.sprintf
+                     "[[:save-block [{:block/uuid %s :block/title \"edited fallback %d-%d\"} {}]]]"
+                     (uuid_lit uuid) sequence step)
+            end else
+              rr_apply conn
+                (Printf.sprintf
+                   "[[:save-block [{:block/uuid %s :block/title \"edited fallback %d-%d\"} {}]]]"
+                   (uuid_lit (fst (List.hd live_blocks))) sequence step)
+          end else if List.length live_blocks > 1 then begin
+            let uuid, _ = List.nth live_blocks (Random.State.int rng (List.length live_blocks)) in
+            rr_apply conn
+              (Printf.sprintf "[[:delete-blocks [[%s] {}]]]" (uuid_lit uuid))
+          end else begin
+            let uuid, _ = List.hd live_blocks in
+            rr_apply conn
+              (Printf.sprintf
+                 "[[:save-block [{:block/uuid %s :block/title \"edited fallback %d-%d\"} {}]]]"
+                 (uuid_lit uuid) sequence step)
+          end;
+          let db_after = db_of conn in
+          prop_validate_visible_graph db_after !tracked;
+          let after = prop_snapshot db_after !tracked in
+          if after <> before then begin
+            states_before := before :: !states_before;
+            states_after := after :: !states_after
+          end else
+            Alcotest.failf "property operation %d/%d produced no visible change" sequence step
+        done;
+        (* Unwind the sequence one transaction at a time.  states_before is in
+           reverse application order, matching the undo stack. *)
+        List.iteri
+          (fun idx expected ->
+             prop_undo_once conn !tracked (Printf.sprintf "property undo %d/%d" sequence idx);
+             prop_check_snapshot "property undo restores exact prior visible graph"
+               expected (prop_snapshot (db_of conn) !tracked))
+          !states_before;
+        (* Redo in forward application order: states_after is reverse order. *)
+        List.iteri
+          (fun idx expected ->
+             prop_redo_once conn !tracked (Printf.sprintf "property redo %d/%d" sequence idx);
+             prop_check_snapshot "property redo restores exact forward visible graph"
+               expected (prop_snapshot (db_of conn) !tracked))
+          (List.rev !states_after)
+      done)
+
 let cases =
   [ Alcotest.test_case "redo-paste-preserves-class-template" `Quick test_redo_paste_preserves_class_template
   ; Alcotest.test_case "redo-preserves-property-history" `Quick test_redo_preserves_property_history
+  ; Alcotest.test_case "redo-tag-template-auto-insert-does-not-duplicate-test" `Quick
+      test_redo_tag_template_auto_insert_does_not_duplicate
+  ; Alcotest.test_case "redo-semantic-op-tag-template-auto-insert-test" `Quick
+      test_redo_semantic_op_tag_template_auto_insert
+  ; Alcotest.test_case "undo-rename-after-recycled-create-uses-old-title-test" `Quick
+      test_undo_rename_after_recycled_create_uses_old_title
+  ; Alcotest.test_case "undo-create-property-with-existing-name-removes-new-property-test" `Quick
+      test_undo_create_property_with_existing_name_removes_new_property
+  ; Alcotest.test_case "redo-created-class-restores-property-created-in-same-batch-test" `Quick
+      test_redo_created_class_restores_property_created_in_same_batch
+  ; Alcotest.test_case "redo-repeating-deadline-does-not-advance-extra-interval-test" `Quick
+      test_redo_repeating_deadline_does_not_advance_extra_interval
+  ; Alcotest.test_case "redo-ops-replay-reruns-repeating-task-commands-test" `Quick
+      test_redo_ops_replay_reruns_repeating_task_commands
+  ; Alcotest.test_case "direct-outdent-undo-restores-right-sibling-parent-test" `Quick
+      test_direct_outdent_undo_restores_right_sibling_parent
+  ; Alcotest.test_case "direct-move-to-end-undo-redo-restores-sibling-order-test" `Quick
+      test_direct_move_to_end_undo_redo_restores_sibling_order
+  ; Alcotest.test_case "outliner-ops-undo-redo-property-test" `Quick
+      test_outliner_ops_undo_redo_property
+  (* journal-format, namespaced/tagged/slash/shared-namespace create regression
+     cases are intentionally absent here: they depend on master semantic inverse
+     history or slash-date-create behavior that LUI does not implement. *)
   ; Alcotest.test_case "registered-operations-have-history-policy" `Quick (fun () ->
       List.iter (fun (op, _) -> check op (Outliner_op.operation_policy op <> None))
         Outliner_op.op_args_spec;

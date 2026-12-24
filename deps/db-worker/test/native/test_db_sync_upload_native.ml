@@ -1,8 +1,9 @@
 (* 1:1 port of src/test/frontend/worker/sync/upload_test.cljs to native
-   OCaml. The cljs file contains 11 deftests; 1 is ported here with the
+   OCaml. The cljs file contains 11 deftests; 2 are ported here with the
    cljs deftest name kept as the OCaml test name.
 
    Ported tests (cljs source order):
+   - graph-id->uuid-rejects-an-id-that-is-not-a-uuid-test
    - snapshot-upload-excludes-local-block-revisions-test
 
    Not yet ported (cljs source order):
@@ -48,6 +49,23 @@ let await_task (t : 'a Db_worker_effect.t) : 'a =
   | Some (Error e) -> raise e
   | None -> Alcotest.fail "effect did not settle"
 
+(* cljs upload_test.cljs ~11: graph-id->uuid accepts a uuid-shaped graph
+   id and rejects other values with the field/value diagnostic. *)
+let test_graph_id_uuid_rejects_an_id_that_is_not_a_uuid () =
+  let uuid = "6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" in
+  check "valid graph uuid" (Sync_upload.graph_id_uuid "repo" uuid = uuid);
+  match
+    (try
+       ignore (Sync_upload.graph_id_uuid "repo" "not-a-uuid");
+       None
+     with e -> Some e)
+  with
+  | None -> Alcotest.fail "expected invalid graph id to fail fast"
+  | Some error ->
+      let data = Sync_util.ex_data error in
+      check "field" (Wire.get "field" data = Some (Wire.Keyword "graph-id"));
+      check "value" (Wire.get "value" data = Some (Wire.String "not-a-uuid"))
+
 (* cljs upload_test.cljs ~100: transact two blocks carrying worker-local
    :block/tx-id revisions, run prepare-upload-temp-sqlite!, and assert the
    snapshot carries the blocks but not the local revision attr. *)
@@ -90,5 +108,8 @@ let test_snapshot_upload_excludes_local_block_revisions () =
 
 let cases =
   [ Alcotest.test_case
+      "graph-id->uuid-rejects-an-id-that-is-not-a-uuid-test" `Quick
+      test_graph_id_uuid_rejects_an_id_that_is_not_a_uuid
+  ; Alcotest.test_case
       "snapshot-upload-excludes-local-block-revisions-test" `Quick
       test_snapshot_upload_excludes_local_block_revisions ]
