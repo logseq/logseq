@@ -49,7 +49,7 @@ let run (h : host) =
   eqsl h "show-file-in-folder dispatches block uuid" [ "c1" ] (h.reveals ());
   c "copy-ref handled"
     (h.run ~command:"copy-ref" ~block:(Some "c1") ~value:None = "handled");
-  eqsl h "copy-ref writes block ref to clipboard" [ "[[c1]]" ]
+  eqsl h "copy-ref writes block ref to clipboard" [ "((c1))" ]
     (h.clipboard ());
   c "copy handled"
     (h.run ~command:"copy" ~block:(Some "c1") ~value:None = "handled");

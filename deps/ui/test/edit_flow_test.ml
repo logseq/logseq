@@ -1482,10 +1482,10 @@ let test_external_paste_text_transforms () =
     ("[great song](" ^ youtube ^ ") - Obaluaê!") result;
   let uuid = "647f90f4-d733-4ee2-bbf5-907e820a23d3" in
   let _, block_ref_result =
-    paste_result "[[]]" 2 2 ~text:("[[" ^ uuid ^ "]]")
+    paste_result "(())" 2 2 ~text:("((" ^ uuid ^ "))")
   in
-  xfail "block ref paste inside an existing ref pair reuses its delimiters"
-    (block_ref_result = "[[" ^ uuid ^ "]]")
+  check "block ref paste inside an existing ref pair reuses its delimiters"
+    (block_ref_result = "((" ^ uuid ^ "))")
 
 (* frontend.handler.paste-test clipboard-lifetime cases, driven through
    the real asynchronous paste_clipboard_text path. *)
@@ -2759,6 +2759,134 @@ let test_comment_selection_targets (h : host) =
   check "embedded source children remain descendants of their source parent"
     (target_refs () = [ "embedded-parent" ]);
   A.clear_selection ();
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
+(* frontend.handler.editor-async-test/add-comment-to-non-empty-edit-block and
+   add-comment-to-empty-edit-block: the live editor wins over stale selection;
+   a blank editor is converted into the comments area itself. *)
+let test_comment_current_context (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let ensure_args = ref [] in
+  let events = ref [] in
+  let base_handler name args =
+    if name = "thread-api/apply-outliner-ops" then events := !events @ [ "save" ]
+    else if name = "thread-api/ensure-comments-area-for-blocks" then begin
+      events := !events @ [ "ensure" ];
+      ensure_args := args
+    end;
+    h.base_handler name args
+  in
+  stage_page h
+    [ Test_check.block "editing" "editing"; Test_check.block "selected" "selected" ];
+  install_worker ~repo:h.repo { h with base_handler };
+  set_editing ~uuid:"editing" ~buffer:"typing" ~caret:6 ~base:"";
+  S.set (fun st ->
+    { st with
+      selected = S.String_set.singleton "selected"
+    ; selection_scope = "main"
+    ; anchor = Some "selected"
+    ; action_bar = true
+    });
+  Comments.add_comment ();
+  let* () = h.wait_ms 450 in
+  let targets =
+    match !ensure_args with
+    | [ W.String _repo; W.List refs ] | [ W.String _repo; W.Array refs ] ->
+        List.filter_map
+          (function W.String u | W.Uuid u -> Some u | _ -> None)
+          refs
+    | _ -> []
+  in
+  check "comment creation prefers the editing block over stale selection"
+    (targets = [ "editing" ]);
+  check "comment creation saves the editing block before opening the thread"
+    (!events = [ "save"; "ensure" ]
+     && List.exists
+          (fun op ->
+            match op with
+            | W.Array (W.Keyword "save-block" :: _) -> true
+            | W.List (W.Keyword "save-block" :: _) -> true
+            | _ -> false)
+          !ops);
+  check "comment creation leaves the original block editor"
+    (S.editing () = None);
+  reset_editor ();
+  stage_page h [ Test_check.block "blank" "" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"blank" ~buffer:"" ~caret:0 ~base:"";
+  Comments.add_comment ();
+  let* () = h.wait_ms 30 in
+  check "blank comment target becomes the comments area"
+    (List.mem
+       (Ops.set_block_property "blank" "block/tags"
+          (W.Keyword "logseq.class/Comments"))
+       !ops);
+  check "blank comment conversion leaves the original block editor"
+    (S.editing () = None);
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
+(* frontend.handler.editor-async-test/insert-comment-tags-created-comment-block and
+   comment-delete-uses-atomic-worker-command. *)
+let test_comment_insert_and_delete_contract (h : host) =
+  let document = Stub_dom.document () in
+  let previous_by_id : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
+  let area_el = Stub_dom.make_element "div" in
+  let box_el = Stub_dom.make_element "div" in
+  let textarea_el = Stub_dom.make_element "textarea" in
+  Stub_dom.set_field area_el "id" "area-area";
+  Stub_dom.add_class box_el "ls-comment-add";
+  Stub_dom.append_child box_el textarea_el;
+  Stub_dom.append_child area_el box_el;
+  Stub_dom.set_field textarea_el "value" "  review this  ";
+  Stub_dom.set_field document "getElementById"
+    (fun id -> if id = "area-area" then area_el else previous_by_id id);
+  stage_page h [ Test_check.block "area" "Comments" ];
+  install_worker ~repo:h.repo h;
+  Comments_ops.submit "area";
+  let* () = h.wait_ms 30 in
+  Stub_dom.set_field document "getElementById" previous_by_id;
+  let insertion =
+    List.find_opt (fun op -> op_name op = "insert-blocks") !ops
+  in
+  let rec has_keyword keyword wire =
+    wire = W.Keyword keyword
+    ||
+    match wire with
+    | W.Array xs | W.List xs | W.Set xs -> List.exists (has_keyword keyword) xs
+    | W.Map kvs -> List.exists (fun (k, v) -> has_keyword keyword k || has_keyword keyword v) kvs
+    | W.Tagged (_, x) -> has_keyword keyword x
+    | _ -> false
+  in
+  let insertion_contract =
+    match insertion with
+    | Some (W.Array [ W.Keyword "insert-blocks"
+                    ; W.Array [ W.List [ block ]; W.Uuid area_uuid; W.Map opts ] ]) ->
+        area_uuid = "area"
+        && wire_has "review this" block
+        && has_keyword "logseq.class/Comment" block
+        && List.mem (Wire.Keyword "sibling?", Wire.Bool false) opts
+        && List.mem (Wire.Keyword "bottom?", Wire.Bool true) opts
+    | _ -> false
+  in
+  check "comment submission inserts a tagged child at the comments end"
+    insertion_contract;
+  check "comment submission clears the reply box"
+    ((Stub_dom.get_field textarea_el "value" : string) = "");
+  let delete_args = ref [] in
+  let base_handler name args =
+    if name = "thread-api/delete-comment" then delete_args := args;
+    h.base_handler name args
+  in
+  stage_page h [ Test_check.block "comment" "first" ];
+  install_worker ~repo:h.repo { h with base_handler };
+  Comments_ops.delete "comment";
+  let* () = h.wait_ms 5 in
+  check "comment deletion uses the atomic worker command"
+    (!delete_args = [ W.String h.repo; W.Uuid "comment" ]
+     || !delete_args = [ W.String h.repo; W.String "comment" ]);
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
@@ -6392,7 +6520,7 @@ let test_ui_request_resolution (h : host) =
          (match code with
           | Some (W.Keyword ("ui-request-rejected" | "unsupported-ui-action")) -> true
           | _ -> false);
-       xfail "unsupported ui request rejects with the master error code"
+       check "unsupported ui request rejects with the master error code"
          (code = Some (W.Keyword "unsupported-ui-action"))
    | _ -> check "unsupported action rejects the original request exactly once" false);
   Ui_requests.handle
@@ -6402,7 +6530,7 @@ let test_ui_request_resolution (h : host) =
   (match drain () with
    | [ (("thread-api/reject-ui-request" as method_), [ W.String "req-missing-import"; _ ]) ]
    | [ (("thread-api/resolve-ui-request" as method_), [ W.String "req-missing-import"; W.Nil ]) ] ->
-       xfail "missing import session rejects instead of resolving nil"
+       check "missing import session rejects instead of resolving nil"
          (method_ = "thread-api/reject-ui-request")
    | _ -> check "missing import answers the original request exactly once" false);
   Runtime.worker := Some worker;
@@ -7319,6 +7447,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_comments_area_arrow_navigation h in
   let* () = test_draft_selection_restoration h in
   let* () = test_comment_selection_targets h in
+  let* () = test_comment_current_context h in
+  let* () = test_comment_insert_and_delete_contract h in
   let* () = test_backspace_crosses_journal_boundary h in
   let* () = test_cross_journal_move_keeps_descendants h in
   let* () = test_indent_outdent h in

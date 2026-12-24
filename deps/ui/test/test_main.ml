@@ -2013,7 +2013,7 @@ let test_outliner_ops3 () =
         Wire.map_get_string copied "block/title"
     | _ -> None
   in
-  xfail "structured clipboard uses raw titles instead of display titles"
+  check "structured clipboard uses raw titles instead of display titles"
     (copied_title
        (Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false
           [ raw_title_block ])
