@@ -3132,7 +3132,6 @@ let clipboard_attr = function
         ; "logseq.property/description-title"; "logseq.property/query-block?"
         ; "logseq.property/query-id"; "logseq.property.recycle/original-page-title"
         ; "logseq.property/view-for-id"; "logseq.property/views"
-        ; "logseq.property.asset/remote-metadata"
         ; "logseq.property.view/gallery-asset-property-ident"
         ; "logseq.property.view/type-id"; "logseq.property.view/type-ident" ])
   | _ -> false
