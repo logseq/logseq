@@ -5918,6 +5918,57 @@ let test_recent_pages_storage_order (h : host) =
   restore ();
   Js.Promise.resolve ()
 
+(* frontend.handler.worker-test: ui-request resolution/rejection forwards
+   the request id and exact result/error payload back to the worker. *)
+let test_ui_request_resolution (h : host) =
+  let* () = settle h 40 in
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let seen = ref [] in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        seen := !seen @ [ name, args ];
+        Js.Promise.resolve W.Nil)
+    };
+  let request ?(payload=[]) id action =
+    W.Map
+      ([ W.kw "request-id", W.String id
+       ; W.kw "action", W.Keyword action ] @ payload)
+  in
+  let drain () =
+    let result = !seen in
+    seen := [];
+    result
+  in
+  Ui_requests.handle
+    (request "req-keychain" "native-get-e2ee-password"
+       ~payload:[ W.kw "payload", W.Map [ W.kw "key", W.String "test-account" ] ]);
+  let* () = h.wait_ms 10 in
+  check "web keychain resolution forwards id and unsupported result"
+    (drain ()
+     = [ "thread-api/resolve-ui-request",
+         [ W.String "req-keychain"
+         ; W.Map [ W.kw "supported?", W.Bool false ] ] ]);
+  Ui_requests.handle (request "req-unknown" "unknown-action");
+  let* () = h.wait_ms 10 in
+  xfail "unsupported ui request rejects with the master error code"
+    (match drain () with
+     | [ "thread-api/reject-ui-request", [ W.String "req-unknown"; payload ] ] ->
+         W.get payload "code" = Some (W.Keyword "unsupported-ui-action")
+     | _ -> false);
+  Ui_requests.handle
+    (request "req-missing-import" "read-import-file"
+       ~payload:[ W.kw "payload", W.Map [ W.kw "path", W.String "missing.md" ] ]);
+  let* () = h.wait_ms 10 in
+  xfail "missing import session rejects instead of resolving nil"
+    (match drain () with
+     | [ "thread-api/reject-ui-request", [ W.String "req-missing-import"; _ ] ] -> true
+     | _ -> false);
+  Runtime.worker := Some worker;
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
 (* frontend.handler.page-test favorite-page-actions: the toggle reads the
    target's persisted favorite state immediately before writing, so a stale
    menu or another view cannot flip it in the wrong direction. *)
@@ -6755,6 +6806,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_zoom_out_origin h in
   let* () = test_append_owner h in
   let* () = test_recent_pages_storage_order h in
+  let* () = test_ui_request_resolution h in
   let* () = test_favorite_toggle_uses_persisted_state h in
   let* () = test_asset_insert_placement h in
   let* () = test_breadcrumb_parent_loading h in
