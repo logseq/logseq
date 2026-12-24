@@ -134,12 +134,16 @@ let shift_range_anchor uuid =
 
 (* Range rows can repeat a UUID through embeds. Remember the placement of
    each row in the exact visual range before later structural operations
-   resolve that UUID. *)
+   resolve that UUID. An explicitly clicked anchor is the tie-breaker for
+   those duplicate rows: range lookup only carries the shared UUID, so the
+   first matching occurrence must not replace the anchor's placement. *)
 let remember_range_placements anchor head (st : S.t) =
+  let anchor_placed = List.mem_assoc anchor st.S.selected_hosts in
   let hosts =
     List.fold_left
       (fun hosts (uuid, owner) ->
-        (uuid, owner) :: List.remove_assoc uuid hosts)
+        if anchor_placed && uuid = anchor then hosts
+        else (uuid, owner) :: List.remove_assoc uuid hosts)
       st.S.selected_hosts
       (Editor_actions.range_placements_between anchor head)
   in

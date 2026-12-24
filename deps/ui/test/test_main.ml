@@ -5623,6 +5623,33 @@ let test_scoped_keyboard_selection () =
       check "Range deletion keeps an embedded copy outside the range unselected"
         (A.selected_uuids () = ["range-a"; "range-b"; "range-c"]
          && placements () = ["range-a"; "range-b"; "range-c"]);
+      let duplicate_source = block "duplicate-source" "Duplicate source" in
+      let duplicate_host = {(block "duplicate-host" "") with Model.block_link = Some 60;
+        block_embed_children = [duplicate_source]} in
+      model_stub := {Model.initial with route_page = Some
+        (page [block "duplicate-before" "Before"; duplicate_source; duplicate_host])};
+      let duplicate_scope = Outliner_projection.embedded_scope ~scope:"main" duplicate_host in
+      S.extra_sources := [S.make_block_source ~scope:duplicate_scope ~kind:S.Outliner
+        (fun () -> [S.rendered_block ~scope:"main" duplicate_host])];
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      press ~meta:true duplicate_scope "duplicate-source" (Some "duplicate-host");
+      press ~shift:true "main" "duplicate-before" None;
+      let delete_hosts () =
+        List.filter_map (fun (b : Model.block) ->
+          Option.map (fun uuid -> fst (S.selected_owner_in_scope
+            ~scope:(S.selection_scope ()) uuid)) b.Model.block_uuid)
+          (A.selected_snapshot ~for_delete:true ()).roots in
+      check "A range anchored on an embed keeps the anchor's host for deletion"
+        (delete_hosts () = ["duplicate-before"; "duplicate-host"]);
+      A.clear_selection ();
+      S.set (fun st -> {st with
+        selection_scope = "main";
+        selected = S.String_set.singleton "duplicate-source";
+        selected_hosts = ["duplicate-source", ("duplicate-host", "main")]});
+      A.begin_block_drag ~scope:"main" "duplicate-source";
+      check "Dragging an unselected source occurrence does not move its selected embed"
+        (A.dragged_block_uuids "duplicate-source" = ["duplicate-source"]);
+      A.end_block_drag ();
       let source = block "source" "Source" in
       let inner_host = {(block "inner-host" "") with Model.block_link = Some 61;
         block_embed_children = [source]} in

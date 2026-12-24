@@ -3032,8 +3032,10 @@ let begin_block_drag ~scope src =
       S.String_set.singleton src,
       (if find_outliner_block ~scope src <> None then [src] else [])
   in
-  let root_scope = if group_drag then S.selection_scope () else scope in
-  let roots = List.map (structural_uuid ~scope:root_scope) roots in
+  let roots =
+    if group_drag then List.map (structural_uuid ~scope:(S.selection_scope ())) roots
+    else List.map (S.original_uuid_in_scope ~scope) roots
+  in
   let origin = Runtime.repo (), Runtime.route () in
   block_drag := Some { source = src; scope; origin; selected; roots };
   flush_edit ();
