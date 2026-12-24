@@ -29,7 +29,20 @@ let invoke ?input t args parse =
   | Yojson.Json_error _ | Type_error _ | Undefined _ ->
       Error "Unexpected CLI response. Check --cli and refresh"
 
+let page_root t =
+  invoke t ["show"; "--page"; t.page; "--level"; "1"; "--linked-references"; "false"]
+    (fun data ->
+      let root = member "root" data in
+      if member "logseq.property/built-in?" root = `Bool true
+         && member "block/title" root = `String "Library"
+      then Error "Library contains pages, not editable blocks"
+      else Ok (member "db/id" root |> to_int))
+  |> Result.join
+
+let ( let* ) = Result.bind
+
 let load t () =
+  let* _ = page_root t in
   invoke t ["show"; "--page"; t.page; "--level"; "1000"; "--linked-references"; "false"]
     (fun data ->
       let blocks = Dynarray.create () in
