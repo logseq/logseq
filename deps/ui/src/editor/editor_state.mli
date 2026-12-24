@@ -1,3 +1,4 @@
+module Hosts : Map.S with type key = string
 module String_set :
   sig
     type elt = String.t
@@ -82,7 +83,7 @@ val with_model : editing -> Edit_model.t -> editing
 type t = {
   editing : editing option;
   selected : String_set.t;
-  selected_hosts : (string * (string * string)) list;
+  selected_hosts : (string * string) Hosts.t;
   selection_scope : string;
   selected_footer : string option;
   anchor : string option;
@@ -96,7 +97,7 @@ type t = {
 }
 type selection_snapshot = {
   snapshot_selected : String_set.t;
-  snapshot_hosts : (string * (string * string)) list;
+  snapshot_hosts : (string * string) Hosts.t;
   snapshot_scope : string;
   snapshot_footer : string option;
   snapshot_anchor : string option;
@@ -356,6 +357,8 @@ val find_parent_in_scope :
   scope:string -> String.t -> (Model.block option * int) option
 val has_siblings_on_both_sides : scope:string -> String.t -> bool
 val find_parent : String.t -> (Model.block option * int) option
+val static_row_scope : scope:string -> nested:bool -> Model.block -> string
+val map_visible : scope:string -> (scope:string -> depth:int -> Model.block -> 'a) -> 'a list
 val flat_visible : ?scope:string -> unit -> Model.block list
 val flat_all : unit -> Model.block list
 val prev_visible : ?scope:string -> String.t -> Model.block option

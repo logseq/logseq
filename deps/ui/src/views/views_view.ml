@@ -461,9 +461,7 @@ let fail_view inst gen () =
   if V.fetch_fresh inst gen then
     V.update inst (fun s -> { s with V.loading = false; view_error = Some "" })
 
-let collapsed_updates_for_list_rows row_uuids blocks =
-  let row_set = Hashtbl.create (max 1 (List.length row_uuids)) in
-  List.iter (fun uuid -> Hashtbl.replace row_set uuid ()) row_uuids;
+let collapsed_updates_for_list_rows rows =
   let add = ref Editor_state.String_set.empty in
   let rem = ref Editor_state.String_set.empty in
   let rec walk = function
@@ -484,12 +482,7 @@ let collapsed_updates_for_list_rows row_uuids blocks =
     | W.Array blocks | W.List blocks | W.Set blocks -> List.iter walk blocks
     | _ -> invalid_arg "List block tree node must be a map"
   in
-  List.iter
-    (fun block ->
-      match W.map_get_uuid block "block/uuid" with
-      | Some uuid when Hashtbl.mem row_set uuid -> walk block
-      | Some _ | None -> ())
-    blocks;
+  List.iter (fun (_, block) -> walk block) rows;
   !add, !rem
 
 let rec wire_references acc = function
@@ -534,12 +527,10 @@ let embedded_collapse_updates rows add =
    hydration is inherently tree-shaped. Decode only the visible row roots,
    reuse the page-outline embed filler unchanged, and keep the resulting
    models beside the wire table for the static list renderer. *)
-let hydrate_list_row_models ~current repo row_uuids blocks =
-  if row_uuids = [] then
-    Js.Promise.resolve ([], Editor_state.String_set.empty, Editor_state.String_set.empty)
+let hydrate_list_row_models ~current repo row_set blocks =
+  if Hashtbl.length row_set = 0 then
+    Js.Promise.resolve ([], None)
   else
-    let row_set = Hashtbl.create (max 1 (List.length row_uuids)) in
-    List.iter (fun uuid -> Hashtbl.replace row_set uuid ()) row_uuids;
     let pairs =
       List.filter_map
         (fun block ->
@@ -553,8 +544,11 @@ let hydrate_list_row_models ~current repo row_uuids blocks =
     let* rows =
       Outliner_ops.fill_embed_children ~current repo [] collapsed models
     in
-    let add, rem = embedded_collapse_updates rows !collapsed in
-    Js.Promise.resolve (List.combine (List.map fst pairs) rows, add, rem)
+    let row_add, row_rem = collapsed_updates_for_list_rows pairs in
+    let embed_add, embed_rem = embedded_collapse_updates rows !collapsed in
+    let updates = Editor_state.String_set.union row_add embed_add,
+      Editor_state.String_set.union row_rem embed_rem in
+    Js.Promise.resolve (List.combine (List.map fst pairs) rows, Some updates)
 
 (* Hydrate the requested window without publishing any intermediate state. *)
 let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
@@ -602,8 +596,8 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
         if Hashtbl.mem child_uuids uuid then Db.Complete_tree
         else Db.No_children)
       ~on_error:fail (fun bs ->
-        ignore ((let* row_pairs, embed_add, embed_rem =
-          hydrate_list_row_models ~current:fresh (Db.repo ()) list_row_uuids bs
+        ignore ((let* row_pairs, collapse_updates =
+          hydrate_list_row_models ~current:fresh (Db.repo ()) child_uuids bs
         in
         List.iter (fun b ->
           match W.map_get_uuid b "block/uuid" with
@@ -611,14 +605,6 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
           | None -> ()) bs;
         let rows = List.map snd row_pairs in
         List.iter (fun (uuid, row) -> Hashtbl.replace list_models uuid row) row_pairs;
-        let collapse_updates =
-          if list_row_uuids = [] then None
-          else
-            let row_add, row_rem = collapsed_updates_for_list_rows list_row_uuids bs in
-            Some
-              ( Editor_state.String_set.union row_add embed_add
-              , Editor_state.String_set.union row_rem embed_rem )
-        in
         let* () = Properties_state.prime_block_tree_areas ~current:fresh rows in
         apply ?collapse_updates blocks list_models;
         Js.Promise.resolve ())

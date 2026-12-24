@@ -132,7 +132,18 @@ let shift_range_anchor uuid =
           Some e.S.uuid
       | _ -> None)
 
-let modifier_select ev uuid =
+let select_range ~append range (st : S.t) =
+  let selected, selected_hosts =
+    if append then st.selected, st.selected_hosts else S.String_set.empty, S.Hosts.empty in
+  let selected, selected_hosts = List.fold_left (fun (ids, hosts) (uuid, host) ->
+    S.String_set.add uuid ids, S.Hosts.add uuid host hosts) (selected, selected_hosts) range in
+  let selected_hosts = match st.anchor with
+    | Some anchor when S.String_set.mem anchor selected ->
+        S.Hosts.add anchor (S.selected_owner_in_scope ~scope:st.selection_scope anchor) selected_hosts
+    | _ -> selected_hosts in
+  {st with selected; selected_hosts}
+
+let modifier_select ?head_scope ev uuid =
   let shift = ev.Ui_services.shift in
   let meta = ev.Ui_services.meta || ev.Ui_services.ctrl in
   if not (shift || meta) then false
@@ -141,60 +152,25 @@ let modifier_select ev uuid =
        preserves anchor/range (and selection_scope) instead of racing
        an empty post-exit write. *)
     let shift_anchor = if shift then shift_range_anchor uuid else None in
-    (if shift && meta then
-       match shift_anchor with
-       | Some anchor ->
-           let range = Editor_actions.range_between anchor uuid in
-           if range <> [] then
-             S.set (fun st ->
-                 {
-                   st with
-                   S.selected =
-                     List.fold_left
-                       (fun s u -> S.String_set.add u s)
-                       st.S.selected range;
-                   selected_footer = None;
-                   action_bar = true;
-                 })
-       | None -> S.set (fun st -> { st with S.selected_footer = None })
-     else if meta then
-       (* meta: toggle the clicked block in the selection *)
-       S.set (fun st ->
-           let sel =
-             if S.String_set.mem uuid st.S.selected then
-               S.String_set.remove uuid st.S.selected
-             else S.String_set.add uuid st.S.selected
-           in
-           {
-             st with
-             S.selected = sel;
-             selected_footer = None;
-             anchor = (if S.String_set.is_empty sel then None else Some uuid);
-             action_bar = not (S.String_set.is_empty sel);
-           })
+    (if shift then
+       let range = match shift_anchor with
+         | Some anchor -> Editor_actions.selection_range ?head_scope anchor uuid
+         | None -> [] in
+       if range <> [] then
+         S.set (fun st ->
+           { (select_range ~append:meta range st) with selected_footer = None;
+             anchor = (if meta then st.anchor else shift_anchor); action_bar = true })
+       else (
+         S.set (fun st -> { st with S.selected_footer = None });
+         if not meta then set_anchor uuid)
      else
-       (* shift: range-select anchor..clicked; editing block is the
-          fallback when enter_edit cleared the press anchor *)
-       match shift_anchor with
-       | Some anchor ->
-           let range = Editor_actions.range_between anchor uuid in
-           if range <> [] then
-             S.set (fun st ->
-                 {
-                   st with
-                   S.selected = S.String_set.of_list range;
-                   selected_footer = None;
-                   anchor = Some anchor;
-                   action_bar = true;
-                 })
-           (* a stale/off-screen anchor yields no range — fall back to
-              recording the clicked block as the new anchor *)
-           else (
-             S.set (fun st -> { st with S.selected_footer = None });
-             set_anchor uuid)
-       | None ->
-           S.set (fun st -> { st with S.selected_footer = None });
-           set_anchor uuid);
+       S.set (fun st ->
+         let selected =
+           if S.String_set.mem uuid st.S.selected then S.String_set.remove uuid st.selected
+           else S.String_set.add uuid st.selected in
+         {st with S.selected; selected_footer = None;
+           anchor = (if S.String_set.is_empty selected then None else Some uuid);
+           action_bar = not (S.String_set.is_empty selected)}));
     (* cljs block-content-on-pointer-down saves the other editing block,
        then highlight-selection-area! exits edit into the range. Staying
        in edit lets a later enter/clear wipe the selection. *)
@@ -246,15 +222,15 @@ let arm ev origin (block_el : Ui_services.el) =
          own shift-click behaviors — the selection modifiers only
          apply to the content area *)
       let previous = S.read () in
-      if modifier_select ev uuid then (
+      if modifier_select ~head_scope:scope ev uuid then (
         (* Several selected embeds can share an outline, but each structural
            operation must act on the host that was actually clicked. *)
         S.set (fun st ->
           let hosts = match previous.anchor with
             | Some anchor when S.String_set.mem anchor st.selected
-                               && not (List.mem_assoc anchor st.selected_hosts) ->
-                (anchor, S.original_owner_in_scope ~scope:previous.selection_scope anchor)
-                :: st.selected_hosts
+                               && not (S.Hosts.mem anchor st.selected_hosts) ->
+                S.Hosts.add anchor (S.original_owner_in_scope ~scope:previous.selection_scope anchor)
+                  st.selected_hosts
             | _ -> st.selected_hosts in
           let hosts =
             if not (S.String_set.mem uuid st.selected) then hosts
@@ -262,8 +238,16 @@ let arm ev origin (block_el : Ui_services.el) =
               let host = match block_el.attr "data-originalblockid" with
                 | Some _ -> S.original_owner_in_scope ~scope uuid
                 | None -> uuid, scope in
-              (uuid, host) :: List.remove_assoc uuid hosts in
-          {st with S.selected_hosts = hosts}))
+              S.Hosts.add uuid host hosts in
+          let selection_scope =
+            if S.String_set.is_empty previous.selected && st.anchor = Some uuid
+            then scope else st.selection_scope in
+          {st with S.selected_hosts = hosts; selection_scope});
+        (* The prevented pointer press leaves keyboard events on the
+           disclosure link that expanded the selected rows. *)
+        if S.selection_active ()
+           && closest ".block-control" (Ui_services.dom_active_element ()) <> None
+        then Ui_services.dom_focus_body ())
       else (
         if origin <> Row && S.selection_active () then Editor_actions.clear_selection ();
         set_anchor uuid;
@@ -324,13 +308,14 @@ let pointermove ev =
           | Some uuid when margin || uuid <> anchor || !dragged ->
               let head = uuid, (Runtime.model ()).Model.context_revision in
               if !drag_head <> Some head then begin
-                let range = Editor_actions.range_between anchor uuid in
+                let range = Editor_actions.selection_range
+                    ~head_scope:(Editor_actions.scope_of_el block_el) anchor uuid in
                 if range <> [] then (
                   drag_head := Some head;
                   dragged := true;
                   Ui_services.dom_clear_text_selection ();
                   S.set (fun st ->
-                      { st with S.selected = S.String_set.of_list range; action_bar = false }))
+                      { (select_range ~append:false range st) with action_bar = false }))
               end
           | _ -> ())
       | _ -> ()
@@ -363,16 +348,8 @@ let pointerup ev =
 let extend_to uuid =
   match if is_down () && !dragged then S.anchor () else None with
   | Some anchor ->
-      let range = Editor_actions.range_between anchor uuid in
+      let range = Editor_actions.selection_range anchor uuid in
       if range <> [] then (
         drag_head := None;
-        S.set (fun st ->
-            {
-              st with
-              S.selected =
-                List.fold_left
-                  (fun s u -> S.String_set.add u s)
-                  st.S.selected range;
-              action_bar = false;
-            }))
+        S.set (fun st -> { (select_range ~append:true range st) with action_bar = false }))
   | None -> ()

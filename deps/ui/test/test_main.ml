@@ -5343,14 +5343,14 @@ let test_scoped_keyboard_selection () =
       model_stub := {Model.initial with route_page = Some (page [linked; linking; page_link])};
       S.extra_sources := [embedded_source "first" linking; embedded_source "second" page_link];
       S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
-      let toggle scope uuid host =
+      let toggle ?(shift=false) scope uuid host =
         let target = Web_dom.create_element "div" in
         Web_dom.el_set_class target "ls-block";
         Web_dom.el_set_attr target "data-cid" scope;
         Web_dom.el_set_attr target "data-blockid" uuid;
         Option.iter (Web_dom.el_set_attr target "data-originalblockid") host;
         let ev = Ui_dom_web.ev_of (Stub_dom.make_event ~target "pointerdown") in
-        Block_selection.pointerdown {ev with buttons = 1; meta = true};
+        Block_selection.pointerdown {ev with buttons = 1; meta = not shift; shift};
         Block_selection.pointerup ev;
         ignore (Block_selection.consume_suppress ()) in
       let placements () = List.map (fun uuid ->
@@ -5378,11 +5378,56 @@ let test_scoped_keyboard_selection () =
       S.set (fun st -> {st with selected=S.String_set.of_list ["linked"; "target"]});
       check "Range members resolve to their host even without a pointer press"
         (placements () = ["linked"; "page-link"]);
+      let roots (snapshot : A.selected_snapshot) =
+        List.filter_map (fun b -> b.Model.block_uuid) snapshot.A.roots in
+      let delete_roots () = roots (A.selected_snapshot ~for_delete:true ()) in
+      let embed_parent = block ~children:[linking] "parent" "Parent" in
+      let middle = block "a" "A" and last = block "end" "End" in
+      model_stub := {Model.initial with route_page = Some (page [embed_parent; middle; linked])};
+      S.st := Some (Signal.state (Signal.scheduler ())
+        (S.collapsed_ui_transform ~scope:"main" "parent" true S.initial));
+      toggle "main" "parent" None;
+      toggle "main" "linked" None;
+      check "A separately selected source remains a root beside a collapsed parent"
+        (delete_roots () = ["parent"; "linked"]);
+      let embed_scope = Outliner_projection.embedded_scope ~scope:"main" linking in
+      model_stub := {Model.initial with route_page = Some (page [linking; middle; linked; last])};
+      register_embed linking;
+      A.clear_selection ();
+      toggle "main" "a" None;
+      toggle ~shift:true "main" "end" None;
+      check "Shift-click keeps the source between the endpoints instead of an earlier embed"
+        (placements () = ["a"; "linked"; "child"; "end"]);
+      A.clear_selection ();
+      toggle embed_scope "linked" (Some "linking");
+      toggle ~shift:true "main" "end" None;
+      toggle ~shift:true "main" "a" None;
+      check "Shrinking a range past the source retains the original embed anchor"
+        (placements () = ["linking"; "child"; "a"]);
+      A.clear_selection ();
+      toggle "main" "a" None;
+      toggle embed_scope "linked" (Some "linking");
+      A.begin_block_drag ~scope:embed_scope "linked";
+      check "Dragging a selected embed moves its host with the other selected row"
+        (A.dragged_block_uuids "linked" = ["linking"; "a"]);
+      A.end_block_drag ();
+      model_stub := {Model.initial with route_page = Some (page [linked; middle; linking; last])};
+      A.select_single_in ~scope:"main" "a";
+      A.extend_selection false;
+      check "Shift-Down keeps the later embed in visual order"
+        (placements () = ["a"; "linking"]);
+      A.extend_selection true;
+      check "Shift-Up retracts the later embed" (placements () = ["a"]);
+      A.clear_selection ();
+      toggle embed_scope "linked" (Some "linking");
+      check "The selected embed retains its editing scope" (S.selection_scope () = embed_scope);
+      toggle embed_scope "child" None;
+      check "A selected embed still covers its projected children for deletion"
+        (delete_roots () = ["linked"]);
       let nested = {linked_page with Model.block_children = [linked]} in
       model_stub := {Model.initial with route_page = Some (page [nested])};
       S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
         selected = S.String_set.of_list ["target"; "child"]});
-      let roots (snapshot : A.selected_snapshot) = List.filter_map (fun b -> b.Model.block_uuid) snapshot.A.roots in
       check "Detaching a page preserves a separately selected grandchild in the delete request"
         (roots (A.selected_snapshot ~for_delete:true ()) = ["target"; "child"]
          && roots (A.selected_snapshot ()) = ["target"]);
@@ -5395,6 +5440,28 @@ let test_scoped_keyboard_selection () =
       A.extend_selection false;
       check "Keyboard selection crosses the nested embed boundary"
         (A.selected_uuids () = ["linked"; "after"]);
+      let parent = block ~children:[linking] "row" "Row" in
+      let row = S.rendered_block_tree ~scope:"reference" parent in
+      let nested_scope = "reference:embed:linking" in
+      S.extra_sources := [
+        S.make_block_source ~scope:"reference" ~kind:S.Outliner (fun () -> [row]);
+        S.make_block_source ~scope:nested_scope ~kind:S.Outliner (fun () -> row.block_children)];
+      A.clear_selection ();
+      let control = Web_dom.create_element "a" in
+      Web_dom.el_set_class control "block-control";
+      Web_dom.el_set_attr control "href" "#";
+      Web_dom.el_focus control;
+      toggle nested_scope "child" None;
+      check "Selecting a child releases keyboard focus from its expand control"
+        (Option.bind (Ui_services.dom_active_element ())
+           (fun el -> el.Ui_services.closest ".block-control") = None);
+      check "A selected child in a nested reference embed resolves for deletion"
+        (delete_roots () = ["child"]);
+      A.clear_selection ();
+      toggle "reference" "row" None;
+      toggle ~shift:true nested_scope "child" None;
+      check "Shift-click reaches a nested reference child in its own scope"
+        (A.selected_uuids () = ["row"; "linked"; "child"]);
       let empty_page_link = {page_link with Model.block_embed_children =
         [{linked_page with Model.block_children = []}]} in
       model_stub := {Model.initial with route_page = Some

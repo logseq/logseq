@@ -5,6 +5,7 @@
    shared Model.block drops that flag, so we read it from the raw wire
    ourselves in Outliner_ops.refresh). *)
 
+module Hosts = Stdlib.Map.Make (String)
 module String_set = Stdlib.Set.Make (String)
 
 (* [scope] is the container the edit started in ("main" or
@@ -95,7 +96,7 @@ let with_model e model =
 type t =
   { editing : editing option
   ; selected : String_set.t
-  ; selected_hosts : (string * (string * string)) list
+  ; selected_hosts : (string * string) Hosts.t
   ; selection_scope : string
   ; selected_footer : string option
   ; anchor : string option (* selection focus end for shift-arrow *)
@@ -118,7 +119,7 @@ type t =
 let initial =
   { editing = None
   ; selected = String_set.empty
-  ; selected_hosts = []
+  ; selected_hosts = Hosts.empty
   ; selection_scope = "main"
   ; selected_footer = None
   ; anchor = None
@@ -137,7 +138,7 @@ let initial =
    replace it without losing the user's keyboard anchor. *)
 type selection_snapshot =
   { snapshot_selected : String_set.t
-  ; snapshot_hosts : (string * (string * string)) list
+  ; snapshot_hosts : (string * string) Hosts.t
   ; snapshot_scope : string
   ; snapshot_footer : string option
   ; snapshot_anchor : string option
@@ -482,8 +483,8 @@ let bump_invalidation () =
    identify a placement. Forget that placement as soon as it is deselected. *)
 let update_selection f (before : t) =
   let after = f before in
-  if after.selected_hosts = [] || after.selected == before.selected then after
-  else {after with selected_hosts = List.filter (fun (uuid, _) ->
+  if Hosts.is_empty after.selected_hosts || after.selected == before.selected then after
+  else {after with selected_hosts = Hosts.filter (fun uuid _ ->
     String_set.mem uuid after.selected) after.selected_hosts}
 
 let set f =
@@ -721,12 +722,20 @@ let history_cursor ?scope () =
   match editing () with
   | Some e when not (is_draft e) ->
       history_editing (match scope with None -> e | Some scope -> {e with scope})
-  | _ -> Wire.Map
-      [ Wire.Keyword "scope", Wire.String (Option.value scope ~default:(selection_scope ()))
+  | _ ->
+      let st = selection_state () in
+      let hosts = match scope with
+        | Some destination when destination <> st.selection_scope -> []
+        | _ -> Hosts.bindings st.selected_hosts in
+      Wire.Map
+      [ Wire.Keyword "scope", Wire.String (Option.value scope ~default:st.selection_scope)
       ; Wire.Keyword "selected-blocks", Wire.List
-          (List.map (fun u -> Wire.Uuid u) (String_set.elements (selected ())))
+          (List.map (fun u -> Wire.Uuid u) (String_set.elements st.selected))
+      ; Wire.Keyword "selected-hosts", Wire.List
+          (List.map (fun (uuid, (host, owner)) ->
+            Wire.Array [Wire.Uuid uuid; Wire.Uuid host; Wire.String owner]) hosts)
       ; Wire.Keyword "selection-anchor",
-          (match anchor () with Some u -> Wire.Uuid u | None -> Wire.Nil)
+          (match st.anchor with Some u -> Wire.Uuid u | None -> Wire.Nil)
       ]
 
 (* Captured before an unmatched keydown or source mutation and consumed by
@@ -825,6 +834,11 @@ let rec rendered_block_tree ~scope (b : Model.block) =
   let b = rendered_block ~scope b in
   { b with Model.block_children =
       List.map (rendered_block_tree ~scope) b.block_children }
+
+let static_row_scope ~scope ~nested (b : Model.block) =
+  match b.block_original with
+  | Some (host, _) when nested -> scope ^ ":embed:" ^ host
+  | _ -> scope
 
 let rec find_in_tree ~projection blocks uuid =
   match blocks with
@@ -934,7 +948,7 @@ let selected_owner_in_scope ~scope uuid =
   let st = selection_state () in
   if scope <> st.selection_scope || not (String_set.mem uuid st.selected) then
     original_owner_in_scope ~scope uuid
-  else match List.assoc_opt uuid st.selected_hosts with
+  else match Hosts.find_opt uuid st.selected_hosts with
     | Some owner -> owner
     | None ->
         (* The anchor already has an exact editing or navigation scope.
@@ -1272,19 +1286,23 @@ let has_siblings_on_both_sides ~scope uuid =
 let find_parent uuid = find_parent_in_scope ~scope:(interaction_scope ()) uuid
 
 (* DFS over visible (non-collapsed-subtree) blocks *)
-let flat_visible ?(scope = "main") () =
-  let rec go acc blocks =
+let map_visible ~scope f =
+  let rec go ~scope ~depth acc blocks =
     match blocks with
     | [] -> acc
     | b :: rest ->
-        let acc = b :: acc in
+        let row_scope = static_row_scope ~scope ~nested:(depth > 0) b in
+        let acc = f ~scope:row_scope ~depth b :: acc in
         let acc =
-          if effective_collapsed ~scope b then acc
-          else go acc (children_of b)
+          if effective_collapsed ~scope:row_scope b then acc
+          else go ~scope:row_scope ~depth:(depth + 1) acc (children_of b)
         in
-        go acc rest
+        go ~scope ~depth acc rest
   in
-  List.rev (go [] (blocks_in_scope scope))
+  List.rev (go ~scope ~depth:0 [] (blocks_in_scope scope))
+
+let flat_visible ?(scope = "main") () =
+  map_visible ~scope (fun ~scope:_ ~depth:_ b -> b)
 
 let flat_all () =
   let rec go acc blocks =
