@@ -2512,8 +2512,7 @@ let list_row_el inst ~row_uuid ~blk : t =
      outlines. Without it a synthetic :block/link row keeps its empty
      host title even after its target tree has been hydrated. *)
   let scope = list_row_scope inst row_uuid in
-  let b = Editor_state.rendered_block_tree ~scope b in
-  let b = Decode.mark_default_collapsed b in
+  let b = Editor_state.rendered_block_tree ~scope (Decode.mark_default_collapsed b) in
   let persist_collapse =
     match inst.V.kind with
     | V.KLinkedRefs | V.KUnlinkedRefs -> false

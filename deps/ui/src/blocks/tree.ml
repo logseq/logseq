@@ -1759,9 +1759,17 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = [])
      refresh mounts ref rows before any editable row) — the state must
      exist before the per-row signals below *)
   S.ensure ctx;
+  (* Nested embeds can repeat a target within one result. Register each
+     host separately so structural actions resolve the selected occurrence. *)
+  let collapse_scope =
+    match b.block_original with
+    | Some (host, _) when depth > 0 -> collapse_scope ^ ":embed:" ^ host
+    | _ -> collapse_scope
+  in
   let render = block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
     ?highlight ~collapse_scope ~persist_collapse in
-  if depth <> 0 || Ui_services.env_publishing () || b.block_uuid = None then render b
+  if (depth <> 0 && b.block_original = None) || Ui_services.env_publishing ()
+     || b.block_uuid = None then render b
   else
     let blocks = Signal.state ctx.Lui_ui.ui_scheduler [b] in
     let remove = S.register_block_source ~scope:collapse_scope ~kind:S.Outliner
@@ -1782,6 +1790,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
     Editor_actions.toggle_collapse_block ~scope:collapse_scope
       ~persist:persist_collapse b
   in
+  let row_key = match b.block_original with Some (host, _) -> host | None -> block_key b in
   let key = block_key b in
   let has_children = b.block_children <> [] in
   let line_height, line_offset = positioned_properties_line b in
@@ -1803,7 +1812,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
     (with_editor_font
     (Ui_parts.string_prop Lui_protocol.StyleClass
       ~value:(reactive (row_class_str ~scope:collapse_scope b uuid) (S.selection_sig ()) (S.drag_sig ()))
-    (column ~key:("rfs-" ^ key)
+    (column ~key:("rfs-" ^ row_key)
        ~accessibility_identifier:("ls-block-" ^ key)
        ~padding_vertical:2
        ~transition:Ui_components.block_transition

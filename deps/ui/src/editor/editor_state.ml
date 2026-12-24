@@ -899,7 +899,7 @@ let iter_writable_outlines f =
        focused_root; _} -> f focused_root (source_blocks ()) publish
     | _ -> ()) !extra_sources
 
-let original_owner_in_scope ~scope uuid =
+let rec original_owner_in_scope ~scope uuid =
   let found = match journals_in_scope scope with
     | Some journals ->
         List.find_map (fun page -> find_in page.Model.page_blocks uuid) journals
@@ -907,7 +907,10 @@ let original_owner_in_scope ~scope uuid =
   in
   match found with
   | Some {Model.block_original = Some original; _} -> original
-  | _ -> uuid, scope
+  | None ->
+      let owner = selection_owner_scope scope in
+      if owner = scope then uuid, scope else original_owner_in_scope ~scope:owner uuid
+  | Some _ -> uuid, scope
 
 let original_uuid_in_scope ~scope uuid = fst (original_owner_in_scope ~scope uuid)
 

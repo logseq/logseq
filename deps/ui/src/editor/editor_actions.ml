@@ -2155,7 +2155,8 @@ let merge_next uuid =
 
 let flat_uuids_from ~scope = function
   | Some rows -> List.filter_map (fun row -> row.Outliner_projection.block.Model.block_uuid) rows
-  | None -> List.filter_map (fun b -> b.Model.block_uuid) (S.flat_visible ~scope ())
+  | None -> List.filter_map (fun b -> b.Model.block_uuid)
+      (S.flat_visible ~scope:(S.selection_owner_scope scope) ())
 
 let flat_uuids () =
   let scope = S.interaction_scope () in
@@ -2786,7 +2787,11 @@ let delete_selection_with_focus ~edit_previous () =
   if S.String_set.is_empty snapshot.unresolved then
     delete_selected_uuids ~edit_previous ~selected:snapshot.selection ~scope:snapshot.scope
       ~before:(S.history_cursor ())
-      (List.map (structural_uuid ~scope:snapshot.scope) snapshot.uuids)
+      (* An embed host owns its projection, but its displayed descendants
+         belong to the source. Delete only the roots of the selection. *)
+      (List.filter_map (fun (b : Model.block) ->
+           Option.map (structural_uuid ~scope:snapshot.scope) b.block_uuid)
+         snapshot.roots)
   else Ui_services.log_error "selection entities unavailable"
 
 let delete_selection () = delete_selection_with_focus ~edit_previous:true ()

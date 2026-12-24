@@ -523,12 +523,11 @@ let rec embed_tree_uuids acc (b : Model.block) =
   List.fold_left embed_tree_uuids acc b.Model.block_embed_children
 
 let embedded_collapse_updates rows add =
-  let all =
-    List.fold_left
-      (fun acc (b : Model.block) ->
-        List.fold_left embed_tree_uuids acc b.Model.block_embed_children)
-      Editor_state.String_set.empty rows
+  let rec collect acc (b : Model.block) =
+    let acc = List.fold_left embed_tree_uuids acc b.block_embed_children in
+    List.fold_left collect acc b.block_children
   in
+  let all = List.fold_left collect Editor_state.String_set.empty rows in
   add, Editor_state.String_set.diff all add
 
 (* List rows remain wire values for filtering and columns, but embed
@@ -579,7 +578,8 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
                 Outliner_ops.merge_collapsed ~current add rem)
               collapse_updates
           in
-          f (share_blocks state.V.blocks blocks) list_models apply_collapsed)
+          f (share_blocks state.V.blocks blocks)
+            (share_blocks state.V.list_models list_models) apply_collapsed)
   in
   if not (fresh ()) then finally ()
   else if uuids = [] then

@@ -3871,11 +3871,6 @@ let run_views ~registry ~profile ~finish =
                         ; Wire.kw "db/id",Wire.Int 20
                         ; Wire.kw "block/title",Wire.String ""
                         ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 42] ]
-                      else if uuid="cycle-host" then Wire.Map
-                        [ Wire.kw "block/uuid",Wire.Uuid uuid
-                        ; Wire.kw "db/id",Wire.Int 21
-                        ; Wire.kw "block/title",Wire.String ""
-                        ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 70] ]
                       else if uuid="page-embed-host" then Wire.Map
                         [ Wire.kw "block/uuid",Wire.Uuid uuid
                         ; Wire.kw "db/id",Wire.Int 22
@@ -3891,6 +3886,13 @@ let run_views ~registry ~profile ~finish =
                         ; Wire.kw "block/title",Wire.String "Normal reference" ] in
                     let children=
                       if uuid="plain-page-row" then Wire.Array [plain_page_child]
+                      else if uuid="normal-row" then Wire.Array
+                        [ Wire.Map
+                            [ Wire.kw "block/uuid",Wire.Uuid "cycle-host"
+                            ; Wire.kw "block/parent-uuid",Wire.Uuid uuid
+                            ; Wire.kw "db/id",Wire.Int 21
+                            ; Wire.kw "block/title",Wire.String ""
+                            ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 70] ] ]
                       else Wire.Array [] in
                     Wire.Map [Wire.kw "id",Wire.Uuid uuid;Wire.kw "block",block;
                       Wire.kw "children",children])
@@ -3913,14 +3915,34 @@ let run_views ~registry ~profile ~finish =
       instance:=Some inst;Logseq_el.nothing)) in
     let inst=Option.get !instance in
     Views_state.update inst (fun state -> {state with Views_state.display_type="list"});
-    let row_uuids=["embed-host";"cycle-host";"normal-row";"page-embed-host";"plain-page-row"] in
-    Views_view.load_blocks ~metadata:false inst ~list_row_uuids:row_uuids row_uuids (fun () ->
+    let row_uuids=["embed-host";"normal-row";"page-embed-host";"plain-page-row"] in
+    let load = Views_view.load_blocks ~metadata:false inst ~list_row_uuids:row_uuids row_uuids in
+    load (fun () ->
         let state=Views_state.get inst in
         let host_model=Hashtbl.find state.Views_state.list_models "embed-host"
-        and cycle_model=Hashtbl.find state.Views_state.list_models "cycle-host"
         and normal_model=Hashtbl.find state.Views_state.list_models "normal-row"
         and page_embed_model=Hashtbl.find state.Views_state.list_models "page-embed-host"
         and plain_page_model=Hashtbl.find state.Views_state.list_models "plain-page-row" in
+        let source = Model.empty_block ~uuid:"repeated" ~title:"Repeated" ~is_page:false in
+        let embed uuid = {host_model with Model.block_uuid=Some uuid;
+          block_embed_children=[source]} in
+        let parent = {normal_model with Model.block_children=
+          [source; embed "first-host"; embed "last-host"]} in
+        let row = mount (fun _ ->
+          !Render_state.block_row_static ~collapse_scope:"linked-references-test:normal-row"
+            ~persist_collapse:false
+            (Editor_state.rendered_block_tree ~scope:"linked-references-test:normal-row" parent)) in
+        let owners = nodes row |> List.filter_map (fun node ->
+          if M.string_prop node "accessibility-identifier" <> Some "ls-block-repeated"
+          then None else
+          let attrs = P.data_attrs_decode (Option.get (M.string_prop node "data-attrs")) in
+          let scope = List.assoc "data-cid" attrs in
+          check "nested embeds share the row selection with ordinary siblings"
+            (Editor_state.selection_owner_scope scope = "linked-references-test:normal-row");
+          Some (Editor_state.original_uuid_in_scope ~scope "repeated")) in
+        check "repeated source and nested embeds have distinct structural owners"
+          (List.sort String.compare owners = ["first-host"; "last-host"; "repeated"]);
+        ignore (Lui_app.dispose row.S.app);
         let count id=List.length (List.filter (fun x -> x=id) !tree_requests) in
         check "list hydration fetches each independent embed target once" (count 42=1 && count 70=1);
         check "list hydration follows a nested embed target" (count 60=1);
@@ -3931,6 +3953,7 @@ let run_views ~registry ~profile ~finish =
           (rendered.Model.block_ref_count=7);
         check "hydrated linked-reference embed projects nested linked content"
           ((List.hd rendered.Model.block_children).Model.block_title="Nested target");
+        let cycle_model = List.hd normal_model.Model.block_children in
         let rendered_cycle=Editor_state.rendered_block_tree ~scope:"linked-references-test" cycle_model in
         check "cyclic embed hydration terminates at the guarded child"
           (rendered_cycle.Model.block_title="Cycle target"
@@ -3967,6 +3990,8 @@ let run_views ~registry ~profile ~finish =
           (has_block page_embed_row "embedded-page");
         check "linked-reference page embed rows retain the embedded page outline"
           (row_data_attr page_embed_row "embedded-page" "data-haschild"=Some "true");
+        check "embedded pages show their outline by default"
+          (has_block page_embed_row "embedded-page-child");
         check "ordinary linked-reference page rows mount their page root"
           (has_block plain_page_reference "plain-page-row");
         check "ordinary linked-reference page rows still strip page children"
@@ -3980,8 +4005,12 @@ let run_views ~registry ~profile ~finish =
         check "hydrated embed targets and descendants are watched"
           (List.for_all (Hashtbl.mem inst.Views_state.watch_entities)
             ["embed-target";"nested-host";"nested-target";"cycle-target";"cycle-inner"]);
-        Views_state.set_catalog_watch inst [] false;
-        Views_state.set_resource_watch inst [] false;
+        let keys = [Wire.Array [Wire.Keyword "entity";Wire.Uuid "other"]] in
+        Views_state.set_catalog_watch inst keys false;
+        Views_state.set_resource_watch inst keys false;
+        check "unrelated child changes leave the hydrated list alone"
+          (not (Views_state.resource_watch_hit inst
+            [Wire.Array [Wire.Keyword "children";Wire.Uuid "other"]]));
         check "hydrated embed parents invalidate on structural child changes"
           (Views_state.resource_watch_hit inst
             [Wire.Array [Wire.Keyword "children";Wire.Uuid "embed-target"]]);
@@ -3994,7 +4023,10 @@ let run_views ~registry ~profile ~finish =
         Editor_state.clear_collapse_scope ~descendants:true
           ~scope:"linked-references-test" ();
         remove_source ();
-        ignore (Lui_app.dispose mounted.S.app);restore ();done_ ())
+        load (fun () ->
+          check "identical hydration preserves list model identity"
+            ((Views_state.get inst).Views_state.list_models == state.Views_state.list_models);
+          ignore (Lui_app.dispose mounted.S.app);restore ();done_ ()))
   in
   let filter_edit_check done_ =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model

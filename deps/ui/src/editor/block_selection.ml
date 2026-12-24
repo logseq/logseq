@@ -230,10 +230,15 @@ let arm ev origin (block_el : Ui_services.el) =
   | Some uuid ->
       let scope = Editor_actions.scope_of_el block_el in
       S.set (fun st ->
-          if st.S.selection_scope = scope
-             || ((ev.Ui_services.shift || ev.Ui_services.meta || ev.Ui_services.ctrl)
-                 && S.selection_owner_scope st.selection_scope = S.selection_owner_scope scope)
-          then st
+          if st.S.selection_scope = scope then st
+          else if (ev.Ui_services.shift || ev.Ui_services.meta || ev.Ui_services.ctrl)
+                  && S.selection_owner_scope st.selection_scope = S.selection_owner_scope scope
+          then
+            (* Keep the shared selection, but remember which occurrence
+               owns the clicked embed when its target also appears elsewhere. *)
+            if block_el.attr "data-originalblockid" <> None then
+              { st with S.selection_scope = scope }
+            else st
           else
             {
               st with
