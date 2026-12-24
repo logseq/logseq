@@ -3473,9 +3473,12 @@ let open_cm_link_block t ~scope ~ax ~atop ~abot ~block_id =
     ~highlighted:(Some (Main_item 0))
 ;;
 
+let link_window_entry () =
+  Ci_item (U.t "context-menu/open-link-in-new-window", None, "open-link-in-new-window")
+
 let open_cm_link t ~scope ~ax ~atop ~abot ~block_id ~target =
   let entries =
-    Ci_item (U.t "context-menu/open-link-in-new-window", None, "open-link-in-new-window")
+    link_window_entry ()
     :: (if block_id = "" then [] else [Ci_sep; Ci_item (U.t "editor/edit-block", None, "edit-block")])
   in
   open_cm_for_block ~link_target:target t ~scope ~ax ~atop ~abot ~block_id ~entries
@@ -3491,7 +3494,8 @@ let tag_entries ~title ~priv =
   ; Ci_item
       ( U.t "sidebar.right/open"
       , Some ("shift+click", [ {js|⇧|js}; U.t "ui/click" ])
-      , "open-tag-sidebar" ) ]
+      , "open-tag-sidebar" )
+  ; link_window_entry () ]
   @ if priv then []
     else [ Ci_item (U.t "block/remove-tag", None, "remove-tag") ]
 
@@ -3506,7 +3510,7 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
     ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false
     ; entries = tag_entries ~title:tag_title ~priv
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
-    ; tag = Some (tag_uuid, tag_id, priv); ref_target = None; link_target = None; math_tex = None
+    ; tag = Some (tag_uuid, tag_id, priv); ref_target = None; link_target = Some tag_uuid; math_tex = None
     ; highlighted = None })
 ;;
 
@@ -3523,9 +3527,10 @@ let open_cm_property_ref t ~scope ~ax ~atop ~abot ~ref_uuid ~ref_title =
     ; multi = false
     ; entries =
         [ Ci_item (U.tf "ui/open-named" [ ref_title ], None, "open-property-ref")
-        ; Ci_item (U.t "sidebar.right/open", None, "open-property-ref-sidebar") ]
+        ; Ci_item (U.t "sidebar.right/open", None, "open-property-ref-sidebar")
+        ; link_window_entry () ]
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
-    ; tag = None; ref_target = Some (ref_uuid, ref_title); link_target = None; math_tex = None
+    ; tag = None; ref_target = Some (ref_uuid, ref_title); link_target = Some ref_uuid; math_tex = None
     ; highlighted = None })
 ;;
 
