@@ -58,8 +58,7 @@ def smoke(executable, cli_path, root):
         session(command, [
             ("", "No blocks yet"),
             ("\r", "EDIT"),
-            ("Plan\r", "NEW"),
-            ("\t", "CHILD"),
+            ("Plan\r\t", "CHILD"),
             ("\x1b[200~q/中文😀\x1b[201~\x1b", ">   • q/中文😀"),
             ("\r", "EDIT"),
             ("\x7f!\x1b", ">   • q/中文!"),
@@ -70,6 +69,17 @@ def smoke(executable, cli_path, root):
         assert parent["block/title"] == "Plan"
         child, = parent["block/children"]
         assert child["block/title"] == "q/中文!"
+
+        def concurrent_edit():
+            yield "", "Plan"
+            yield "\r draft", "Plan draft"
+            cli("upsert", "block", "--id", str(parent["db/id"]), "--content", "Remote")
+            yield "\x1b", "Block changed"
+            yield "\x07r", "Remote"
+
+        session(command, concurrent_edit())
+        parent, = cli("show", "--page", "Home")["root"]["block/children"]
+        assert parent["block/title"] == "Remote"
     finally:
         cli("server", "stop")
 
