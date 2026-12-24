@@ -191,6 +191,18 @@ let add_empty_text_block d prop =
   Js.Promise.resolve ())
   |> ignore
 
+let configured_default_choice prop =
+  match D.getf prop "logseq.property/default-value" with
+  | None -> None
+  | Some default -> (
+      match D.untag default with
+      | W.Int _ | W.Keyword _ -> Some default
+      | W.Map _ as value -> (
+          match D.entity_id_of value with
+          | Some id -> Some (W.Int id)
+          | None -> invalid_arg "Property default choice is missing db/id")
+      | _ -> invalid_arg "Invalid property default choice")
+
 (* chosen an existing property from the select *)
 let rec property_chosen d prop =
   if d.d_target.is_tag then (
@@ -202,14 +214,18 @@ let rec property_chosen d prop =
         ~default:(W.Bool false))))
   else if d.d_target.uuids = []
           && not (is_many prop)
-          && List.mem (type_of prop) ["default"; "url"]
-          && Option.fold ~none:true ~some:(fun values -> W.elems values = [])
-               (D.getf prop "property/closed-values") then (
+          && List.mem (type_of prop) ["default"; "url"] then (
     ignore (let* block = D.entity_by_uuid d.d_target.uuid in
       (match !current with
       | Some active when active == d ->
           if Option.is_none (D.getf (D.untag block) (ident_of prop)) then
-            add_empty_text_block d prop
+            if Option.fold ~none:true ~some:(fun values -> W.elems values = [])
+                 (D.getf prop "property/closed-values") then
+              add_empty_text_block d prop
+            else
+              (match configured_default_choice prop with
+               | Some value -> write_prop_value d prop (Some value)
+               | None -> set_phase d (Value_edit prop))
           else set_phase d (Value_edit prop)
       | _ -> ());
       Js.Promise.resolve ()))

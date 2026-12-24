@@ -4564,6 +4564,13 @@ let run_views ~registry ~profile ~finish =
       Wire.kw "block/title",Wire.String "Flag";
       Wire.kw "logseq.property/type",Wire.kw "checkbox"] in
     let picker = mount (fun _ -> Properties_dialog.view) in
+    let closed_choice id title =
+      Wire.Map [Wire.kw "db/id",Wire.Int id;
+        Wire.kw "block/uuid",Wire.Uuid ("choice-" ^ string_of_int id);
+        Wire.kw "block/title",Wire.String title]
+    in
+    let first_choice = closed_choice 90 "First choice" in
+    let default_choice = closed_choice 91 "Default choice" in
     let rec defaults = function
       | [] ->
           ignore (Lui_app.dispose picker.S.app);
@@ -4575,11 +4582,14 @@ let run_views ~registry ~profile ~finish =
           Runtime.read_model := previous_model;
           Properties_value.pending_edit := previous_pending;
           done_ ()
-      | (ty,default,expected)::rest ->
+      | (ty,default,closed,expectation)::rest ->
           operations := [];
           available := [Wire.Map ([Wire.kw "db/ident",Wire.kw "fixture/batch-flag";
             Wire.kw "block/title",Wire.String "Flag";
             Wire.kw "logseq.property/type",Wire.kw ty]
+            @ (if closed then
+                 [Wire.kw "property/closed-values",Wire.Array [first_choice;default_choice]]
+               else [])
             @ match default with None -> [] | Some value ->
               [Wire.kw (if ty="checkbox" then "logseq.property/scalar-default-value"
                  else "logseq.property/default-value"),value])];
@@ -4590,27 +4600,40 @@ let run_views ~registry ~profile ~finish =
             let choice=List.find (fun n -> n.M.kind="list-item") (nodes picker) in
             S.press picker choice.M.id;
             ignore (Js.Global.setTimeout ~f:(fun () ->
-              check "Adding a property through its picker writes its configured default"
-                (match !operations,expected with
-                 | [Wire.Array [Wire.Keyword "batch-set-property";
-                     Wire.Array [Wire.List [Wire.Uuid "batch-first"];
-                       Wire.Keyword "fixture/batch-flag";value;_]]],Wire.Bool _ -> value=expected
-                 | [Wire.Array [Wire.Keyword "create-property-text-block";
-                     Wire.Array [Wire.Uuid "batch-first";
-                       Wire.Keyword "fixture/batch-flag";value;_]]],Wire.String _ -> value=expected
-                 | _ -> false);
-              check "Successful default application closes the Set property picker"
-                (not (Properties_dialog.is_open ()));
+              (match expectation with
+               | `write expected ->
+                   check "Adding a property through its picker writes its configured default"
+                     (match !operations,expected with
+                      | [Wire.Array [Wire.Keyword "batch-set-property";
+                          Wire.Array [Wire.List [Wire.Uuid "batch-first"];
+                            Wire.Keyword "fixture/batch-flag";value;_]]],(Wire.Bool _ | Wire.Int _) ->
+                          value=expected
+                      | [Wire.Array [Wire.Keyword "create-property-text-block";
+                          Wire.Array [Wire.Uuid "batch-first";
+                            Wire.Keyword "fixture/batch-flag";value;_]]],Wire.String _ -> value=expected
+                      | _ -> false);
+                   check "Successful default application closes the Set property picker"
+                     (not (Properties_dialog.is_open ()))
+               | `prompt ->
+                   check "A choice property without a default still prompts for a value"
+                     (!operations=[]
+                      && match !Properties_dialog.current with
+                         | Some {d_phase=Properties_dialog.Value_edit _;_} -> true
+                         | _ -> false);
+                   check "The value selection prompt remains open without a configured default"
+                     (Properties_dialog.is_open ()));
               defaults rest) 0)) 0)
     in
     let rec next = function
       | [] -> defaults [
-          "checkbox",Some (Wire.Bool true),Wire.Bool true;
-          "checkbox",Some (Wire.Bool false),Wire.Bool false;
-          "checkbox",None,Wire.Bool false;
-          "default",Some (Wire.Map [Wire.kw "block/title",Wire.String "Default text"]),Wire.String "Default text";
-          "url",Some (Wire.Map [Wire.kw "block/title",Wire.String "https://example.com"]),Wire.String "https://example.com";
-          "default",None,Wire.String ""]
+          "checkbox",Some (Wire.Bool true),false,`write (Wire.Bool true);
+          "checkbox",Some (Wire.Bool false),false,`write (Wire.Bool false);
+          "checkbox",None,false,`write (Wire.Bool false);
+          "default",Some (Wire.Map [Wire.kw "block/title",Wire.String "Default text"]),false,`write (Wire.String "Default text");
+          "url",Some (Wire.Map [Wire.kw "block/title",Wire.String "https://example.com"]),false,`write (Wire.String "https://example.com");
+          "default",None,false,`write (Wire.String "");
+          "default",Some default_choice,true,`write (Wire.Int 91);
+          "default",None,true,`prompt]
       | value :: rest ->
           operations := [];
           Properties_dialog.open_at ~on_close:(fun () -> incr dismissed)
