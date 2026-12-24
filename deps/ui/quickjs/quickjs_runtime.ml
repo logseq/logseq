@@ -9,6 +9,7 @@ external native_create : int array -> handle = "logseq_quickjs_create"
 external native_load : handle -> string -> int = "logseq_quickjs_load"
 external native_start : handle -> int -> int = "logseq_quickjs_start"
 external native_start_event : handle -> int -> Json.t -> int = "logseq_quickjs_start_event"
+external native_project : handle -> int -> Json.t -> Json.t option = "logseq_quickjs_project"
 external native_has_callback : handle -> int -> bool = "logseq_quickjs_has_callback"
 external native_release_callback : handle -> int -> unit = "logseq_quickjs_release_callback"
 external native_callback_count : handle -> int = "logseq_quickjs_callback_count"
@@ -114,6 +115,10 @@ let load t ~source =
     | 0 -> t.loaded <- true; Ok (callback_id ~owner:t.owner)
     | code -> let error = error_of_code (code - 1) in close t; Error error
 
+let project t callback input =
+  if t.closed || not (owns_callback ~owner:t.owner callback) then None
+  else native_project t.handle (callback_slot callback) input
+
 let invoke ?event_args ~read_only t invocation callback =
   if t.closed then Ui_task.resolve (Error Cancelled)
   else if not t.loaded || not (owns_callback ~owner:t.owner callback) then
@@ -161,6 +166,7 @@ let invoke_read_only t invocation callback =
    rather than the broker decoder. The numbers come from the shared host method
    table, never from literals here. *)
 let register_editor_command_op = host_method_operation "registerEditorCommand"
+let register_workspace_op = host_method_operation "registerWorkspaceProvider"
 let register_chrome_op = host_method_operation "registerChrome"
 let subscribe_event_op = host_method_operation "subscribeEvent"
 let allocate_callback_op = host_method_operation "allocateCallback"
@@ -202,6 +208,14 @@ let serve t call request operation payload =
           Result.bind (command_descriptor descriptor) (fun descriptor ->
             Result.map (fun callback -> Register_editor_command (descriptor, callback))
               (command_callback_id ~owner:t.owner ~slot:(int_of_float slot)))
+      | _ -> Error Invalid_request
+    else if operation = register_workspace_op then
+      match payload with
+      | Json.Array [|Json.String (("layout" | "sidebar") as name); Json.String key; Json.Number slot|]
+        when valid_slot slot ->
+          let kind = if name = "layout" then `Layout else `Sidebar in
+          Result.map (fun callback -> Register_workspace (kind, key, callback))
+            (command_callback_id ~owner:t.owner ~slot:(int_of_float slot))
       | _ -> Error Invalid_request
     else if operation = register_chrome_op then
       match payload with

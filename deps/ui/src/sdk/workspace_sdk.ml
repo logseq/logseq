@@ -5,7 +5,10 @@ let int i = Json.Number (float i)
 let member key obj = Option.get (J.get key obj)
 let string v = Option.get (J.as_string v)
 let boolean = function J.Bool b -> b | _ -> invalid_arg "Expected a boolean"
-let number v = int_of_float (Option.get (J.as_number v))
+let dimension v =
+  let n = Option.get (J.as_number v) in
+  if not (n >= 0. && n <= 16_777_216. && Float.is_integer n) then invalid_arg "Invalid dimension";
+  int_of_float n
 let list f v = Array.to_list (Array.map f (Option.get (J.as_array v)))
 
 let request key method_ input =
@@ -15,33 +18,73 @@ let call key method_ input =
   Workspace_runtime.dispatch (request key method_ input) |> Js.Json.parseExn |> Sdk_json.of_js
 
 module Layout = struct
-  let invoke = call "logseq.layout"
+  module Providers = Workspace_providers.Layout
+  let revision = Providers.revision
+  let invoke method_ input decode =
+    Providers.resolve ~linked:(call "logseq.layout") method_ input decode
 
   type window = { first:int; count:int; limit:int; show_more:bool; show_new:bool }
   let tabs ~count ~active ~width ~previous =
-    let result = invoke "tabs" ["count", int count; "active", int active;
-      "previous", int previous; "width", Option.fold ~none:Json.Null ~some:int width] in
-    { first = number (member "first" result); count = number (member "count" result);
-      limit = number (member "limit" result); show_more = boolean (member "showMore" result);
-      show_new = boolean (member "showNew" result) }
+    invoke "tabs" ["count", int count; "active", int active;
+      "previous", int previous; "width", Option.fold ~none:Json.Null ~some:int width]
+      (fun result ->
+        let field k = dimension (member k result) in
+        let first = field "first" and visible = field "count" and limit = field "limit" in
+        if first + visible > count || limit = 0 ||
+           (visible > 0 && (active < first || active >= first + visible)) then
+          invalid_arg "Invalid tab window";
+        { first; count = visible; limit; show_more = boolean (member "showMore" result);
+          show_new = boolean (member "showNew" result) })
 
   let arrange ~width shares =
-    let rect = function
-      | J.Array [|left; size|] -> number left, number size
-      | _ -> invalid_arg "Invalid pane position" in
     invoke "arrange" ["width", int width;
       "shares", Array (Array.of_list (List.map (fun s -> Json.Number s) shares))]
-    |> list rect
+      (fun result ->
+        let rect edge = function
+          | J.Array [|left; size|] ->
+              let x = dimension left and w = dimension size in
+              if w = 0 || x < edge then invalid_arg "Invalid pane bounds";
+              x + w, (x,w)
+          | _ -> invalid_arg "Invalid pane position" in
+        let places = Option.get (J.as_array result) in
+        if Array.length places <> List.length shares then invalid_arg "Invalid pane count";
+        snd (List.fold_left_map rect 0 (Array.to_list places)))
 
-  let canvas_plan ~tiled ~tool : [ `Panes | `Single | `Tool ] =
-    match string (invoke "canvas" ["tiled", Bool tiled; "tool", Bool tool]) with
-    | "panes" -> `Panes | "single" -> `Single | "tool" -> `Tool
-    | _ -> invalid_arg "Invalid workspace canvas"
-  (* Canvas selection has four immutable inputs, including standalone tools. *)
-  let modes = Array.init 4 (fun bits -> lazy (
-    canvas_plan ~tiled:(bits land 2 <> 0) ~tool:(bits land 1 <> 0)))
+  (* The four input combinations are immutable within one provider revision. *)
+  let modes : (int * [ `Panes | `Single | `Tool ]) option array = Array.make 4 None
   let canvas ~tiled ~tool =
-    Lazy.force modes.((if tiled then 2 else 0) + Bool.to_int tool)
+    let i = (if tiled then 2 else 0) + Bool.to_int tool in
+    match modes.(i) with
+    | Some (version, mode) when version = !(Providers.version) -> mode
+    | _ ->
+        let mode = invoke "canvas" ["tiled", Bool tiled; "tool", Bool tool] (fun result ->
+          match string result with
+          | "panes" -> `Panes
+          | "single" when not (tiled || tool) -> `Single
+          | "tool" when tool && not tiled -> `Tool
+          | _ -> invalid_arg "Invalid workspace canvas") in
+        modes.(i) <- Some (!(Providers.version), mode);
+        mode
+end
+
+module Sidebar = struct
+  let revision = Workspace_providers.Sidebar.revision
+  let sections () =
+    Workspace_providers.Sidebar.resolve ~linked:(call "logseq.sidebar") "sections" []
+      (fun result ->
+        let read key decode =
+          let items = list decode (member key result) in
+          if List.length (List.sort_uniq compare items) <> List.length items then
+            invalid_arg "Duplicate sidebar section";
+          items in
+        let header = read "header" (function
+          | J.String "graph" -> `Graph | J.String "navigation" -> `Navigation
+          | _ -> invalid_arg "Invalid sidebar header") in
+        let body = read "body" (function
+          | J.String "favorites" -> `Favorites | J.String "recents" -> `Recents
+          | _ -> invalid_arg "Invalid sidebar body") in
+        if header = [] && body = [] then invalid_arg "Empty sidebar";
+        header, body)
 end
 
 module Pane = struct

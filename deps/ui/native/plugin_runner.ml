@@ -15,6 +15,7 @@ type t = {
   runtime : Quickjs_runtime.t;
   broker : Plugin_broker.t;
   session : Plugin_broker.session;
+  mutable remove_providers : (unit -> unit) list;
   mutable timer : int option;
   mutable busy : bool;
   mutable closed : bool;
@@ -63,6 +64,8 @@ let close runner =
   (Ui_services.get ()).assert_owner ();
   if not runner.closed then begin
     runner.closed <- true;
+    List.iter (fun remove -> remove ()) runner.remove_providers;
+    runner.remove_providers <- [];
     !close_hook_ref runner;
     stop_timer runner;
     (* the instance stays in the registry after close: the manager shows
@@ -225,7 +228,7 @@ let start ~commands ~renderers ~id ~grants ~source =
   | Ok runtime ->
       let id_string = Plugin_protocol.plugin_id_value id in
       let runner =
-        { id = id_string; last_error = None; runtime; broker; session; timer = None; busy = false; closed = false;
+        { id = id_string; last_error = None; runtime; broker; session; remove_providers = []; timer = None; busy = false; closed = false;
           network_traces = Hashtbl.create 8; queued_events = [] }
       in
       (match Hashtbl.find_opt instances id_string with
@@ -242,7 +245,11 @@ let start ~commands ~renderers ~id ~grants ~source =
               if commands then Plugin_broker.activate_commands broker session else Ok ()) in
             (match result with
              | Error error -> crash runner error; close runner
-             | Ok () -> ());
+             | Ok () ->
+                 runner.remove_providers <- Plugin_broker.providers broker session
+                   |> List.map (fun (kind, (key, callback)) ->
+                     Workspace_providers.install kind (id_string ^ "/" ^ key)
+                       (Quickjs_runtime.project runtime callback)));
             Ui_task.resolve (Result.map (fun () -> runner) result)))
 
 let start_read ~id ~grants ~source =

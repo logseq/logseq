@@ -1,5 +1,5 @@
 /** Synchronous, pure contributions. The shell retains editor roots, graph
- * access and persistence. Only linked providers run on this hot path. */
+ * access and persistence. Installed layouts run in their own QuickJS sandbox. */
 export interface TabViewport {
   count: number
   active: number
@@ -12,6 +12,10 @@ export interface TabWindow {
   limit: number
   showMore: boolean
   showNew: boolean
+}
+export interface SidebarProvider {
+  header: readonly ('graph' | 'navigation')[]
+  body: readonly ('favorites' | 'recents')[]
 }
 export interface LayoutProvider {
   tabs(input: TabViewport): TabWindow
@@ -38,6 +42,7 @@ export interface PaneProvider<Model extends object, View extends object> {
   apply(input: { now: number; properties: Properties; action: string }): Properties
 }
 
+const sidebars = new Map<string, SidebarProvider>()
 const layouts = new Map<string, LayoutProvider>()
 const panes = new Map<string, PaneProvider<object, object>>()
 function register<T>(registry: Map<string, T>, key: string, provider: T) {
@@ -45,6 +50,9 @@ function register<T>(registry: Map<string, T>, key: string, provider: T) {
   registry.set(key, provider)
 }
 export const Workspace = Object.freeze({
+  registerSidebar(key: string, provider: SidebarProvider) {
+    register(sidebars, key, provider)
+  },
   registerLayout(key: string, provider: LayoutProvider) {
     register(layouts, key, provider)
   },
@@ -65,6 +73,7 @@ function lookup<T>(providers: Map<string, T>, key: string) {
 export function dispatch(request: string): string {
   const { key, method, input } = JSON.parse(request)
   switch (method) {
+    case 'sections': return JSON.stringify(lookup(sidebars, key))
     case 'tabs': return JSON.stringify(lookup(layouts, key).tabs(input))
     case 'arrange': return JSON.stringify(lookup(layouts, key).arrange(input))
     case 'canvas': return JSON.stringify(lookup(layouts, key).canvas(input))

@@ -8627,7 +8627,11 @@ let test_core_plugins () =
   let module L = Layout_model in
   let off key = { Model.initial with graph_config = Wire.Map [Wire.kw key, Wire.Bool false] } in
   check "Web exposes only the built-ins it can render"
-    (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Flashcards]);
+    (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Left_sidebar; C.Flashcards]);
+  let disabled = { (off "feature/enable-left-sidebar?") with left_sidebar_open = true } in
+  check "Sidebar can be disabled independently and remembers its open state"
+    (not (C.enabled Left_sidebar disabled) && not (Model.sidebar_visible disabled)
+     && C.enabled Layout disabled && Model.sidebar_visible {disabled with graph_config = Wire.Map []});
   check "Layout can be disabled without changing card review"
     (not (C.enabled Layout (off "feature/enable-layout?"))
      && C.enabled Flashcards (off "feature/enable-layout?"));

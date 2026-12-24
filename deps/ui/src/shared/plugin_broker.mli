@@ -59,6 +59,7 @@ val open_session : ?renderers:string list -> t -> Plugin_protocol.plugin_id -> P
 val session_current : t -> session -> bool
 val activate_commands : t -> session -> (unit, Plugin_protocol.error) result
 val commands : t -> session -> Plugin_protocol.command_descriptor list
+val providers : t -> session -> ([ `Layout | `Sidebar ] * (string * Plugin_protocol.callback_id)) list
 val chrome : t -> session -> Plugin_protocol.chrome_descriptor list
 val settings_snapshot : t -> session -> (Plugin_protocol.settings_entry * Json.t) list
 val write_setting_host : t -> session -> string -> Json.t -> (Plugin_protocol.reply, Plugin_protocol.error) result

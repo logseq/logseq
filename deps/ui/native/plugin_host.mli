@@ -106,6 +106,7 @@ type command_plugin = {
   generation : int;
   runner : Plugin_runner.t;
 }
+val has_packages : (unit -> bool) ref
 val has_installed_plugins : unit -> bool
 val load_command_plugin :
   renderers:string list ->

@@ -663,6 +663,51 @@ CAMLprim value logseq_quickjs_load(value handle, value source) {
     CAMLreturn(Val_int(bridge->error + 1));
 }
 
+/* A layout runs between turns of its own sandbox, possibly while a command
+   awaits a host reply. Keep the command's epoch, promises and budget intact.
+   Never pump jobs or expose a live host during a synchronous projection. */
+static int project_interrupt(JSRuntime *runtime, void *opaque) {
+    (void)runtime;
+    return monotonic() >= *(const double *)opaque;
+}
+
+CAMLprim value logseq_quickjs_project(value handle, value slot, value input) {
+    CAMLparam3(handle, slot, input);
+    CAMLlocal2(payload, option);
+    Bridge *bridge = owned(handle);
+    int index = Int_val(slot);
+    if (!slot_is_live(bridge, index)) CAMLreturn(Val_int(0));
+    JSContext *ctx = bridge->context;
+    int active = bridge->active, error = bridge->error;
+    int jobs = JS_IsJobPending(bridge->runtime);
+    bridge->active = 0;
+    bridge->error = -1;
+    double deadline = monotonic() + 0.005;
+    JS_UpdateStackTop(bridge->runtime);
+    JS_SetInterruptHandler(bridge->runtime, project_interrupt, &deadline);
+    JSValue arg = from_json(ctx, input);
+    JSValue result = JS_IsException(arg) ? JS_EXCEPTION :
+        JS_Call(ctx, bridge->callbacks[index - 1], JS_UNDEFINED, 1, &arg);
+    JS_FreeValue(ctx, arg);
+    if (JS_IsException(result)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        bridge->error = RUNTIME;
+    } else {
+        Budget budget = {0};
+        payload = to_json(bridge, result, 0, &budget);
+    }
+    JS_FreeValue(ctx, result);
+    JS_SetInterruptHandler(bridge->runtime, interrupt, bridge);
+    int ok = bridge->error < 0 && monotonic() < deadline &&
+             (jobs || !JS_IsJobPending(bridge->runtime));
+    bridge->active = active;
+    bridge->error = error;
+    if (!ok) CAMLreturn(Val_int(0));
+    option = caml_alloc(1, 0);
+    Store_field(option, 0, payload);
+    CAMLreturn(option);
+}
+
 CAMLprim value logseq_quickjs_has_callback(value handle, value slot) {
     CAMLparam2(handle, slot);
     Bridge *bridge = owned(handle);

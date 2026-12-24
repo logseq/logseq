@@ -1,4 +1,4 @@
-type id = Layout | Flashcards | Browser | Terminal
+type id = Layout | Left_sidebar | Flashcards | Browser | Terminal
 type plugin = {
   id : id;
   key : string;

@@ -4,7 +4,7 @@
 
 (melange.emit
  (target js)
- (modules sdk_json pane_motion fsrs_sched logseq layout flashcards)
+ (modules sdk_json pane_motion fsrs_sched logseq layout sidebar flashcards)
  (module_systems esm)
  (libraries logseq_ui_contracts logseq_ui_shared melange.js)
  (preprocess (pps melange.ppx)))

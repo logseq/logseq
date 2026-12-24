@@ -1,6 +1,16 @@
 import { logseq, ui } from '@logseq/libs'
 
 void logseq.ready(async () => {
+  await logseq.Workspace.registerLayout('focus', {
+    tabs({ active, count }) {
+      return { first: active, count: 1, limit: 133, showMore: count > 1, showNew: true }
+    },
+    arrange({ shares }) { return shares.map((_, i) => [405 * i, 400]) },
+    canvas() { return 'panes' },
+  })
+  await logseq.Workspace.registerSidebar('focus', {
+    header: ['graph'], body: ['recents', 'favorites'],
+  })
   await logseq.useSettingsSchema([
     { key: 'enabled', type: 'boolean', title: 'Enabled', default: true },
     { key: 'label', type: 'string', title: 'Label', default: 'def' },

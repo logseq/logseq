@@ -268,7 +268,10 @@ let document ctx st id =
   Signal.own_signal ctx.Lui_ui.ui_scope
     (Signal.map2 (fun layout _gen ->
       Option.map (fun (leaf : L.leaf) ->
-        if (match leaf.payload with L.Home | L.Plugin _ -> true | p -> Core_plugins.owns_pane p) then Pane (leaf, None)
+        (* A provider can frame a single page. Untiled documents still
+           belong to the route and have no independent pane subscription. *)
+        if not (L.tiled (L.active layout)) && not (Core_plugins.owns_pane leaf.payload) then Route
+        else if (match leaf.payload with L.Home | L.Plugin _ -> true | p -> Core_plugins.owns_pane p) then Pane (leaf, None)
         else if Layout_state.route_target layout = Some id && not (independent leaf.payload) then Route
         else match find_item id with
           | None when is_loading id -> Loading

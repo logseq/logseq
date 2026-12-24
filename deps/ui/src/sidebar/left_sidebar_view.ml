@@ -1146,7 +1146,7 @@ let graphs_selector ?(inline_indicator = false) st (ms : Model.t Signal.signal) 
         ] ]))
 ;;
 
-let contents (ms : Model.t Signal.signal) : t =
+let contents ms groups : t =
  Lui_elements.scoped (fun _ ->
   let st = Sidebar_state.ensure ms in
   (Ui_components.with_props
@@ -1158,7 +1158,30 @@ let contents (ms : Model.t Signal.signal) : t =
        ~accessibility_identifier:"left-sidebar-scroll"
        ~style_class:"sidebar-contents-container"
        [ column ~key:"ls-groups" ~gap:12 ~min_width:0
-           [ favorites_group st; recents_group st ] ])))
+           (List.map (function
+              | `Favorites -> favorites_group st
+              | `Recents -> recents_group st) groups) ])))
+
+let when_enabled ms render =
+  reactive ~equal:(fun a b -> Model.sidebar_enabled a = Model.sidebar_enabled b)
+    (fun model -> if Model.sidebar_enabled model then render () else Logseq_el.nothing) ms
+
+let panel ms st ~graph =
+  Lui_elements.scoped (fun context ->
+    reactive (fun _ ->
+      let header, body = Workspace_sdk.Sidebar.sections () in
+      let slots =
+        match header with
+        | [] -> []
+        | _ ->
+            [column ~key:"ls-head" ~gap:4 ~margin_bottom:4 ~style_class:"sidebar-header-container"
+              (List.map (function
+                | `Graph -> graph ()
+                | `Navigation -> nav_group ms st) header)] in
+      Ui_components.with_props [Ui_components.Prop.position `relative]
+        (column ~key:"ls-wrap" ~grow:1. ~min_height:0 ~margin_top:4 ~style_class:"wrap"
+          (slots @ if body = [] then [] else [contents ms body])))
+      (Workspace_sdk.Sidebar.revision context))
 
 let menus (ms : Model.t Signal.signal) : t =
   let st = Sidebar_state.ensure ms in

@@ -1,6 +1,6 @@
 (* Built-ins are part of the application. Their graph preferences are
    independent of the switch for third-party plugin runtimes. *)
-type id = Layout | Flashcards | Browser | Terminal
+type id = Layout | Left_sidebar | Flashcards | Browser | Terminal
 
 type plugin = {
   id : id;
@@ -13,6 +13,8 @@ type plugin = {
 let catalog =
   [ { id = Layout; key = "layout"; label = "settings.core-plugins/layout";
       description = "settings.core-plugins/layout-desc"; config = "feature/enable-layout?" }
+  ; { id = Left_sidebar; key = "left-sidebar"; label = "settings.core-plugins/left-sidebar";
+      description = "settings.core-plugins/left-sidebar-desc"; config = "feature/enable-left-sidebar?" }
   ; { id = Flashcards; key = "cards"; label = "settings.features/enable-flashcards";
       description = "settings.core-plugins/flashcards-desc"; config = "feature/enable-flashcards?" }
   ; { id = Browser; key = "browser"; label = "settings.core-plugins/browser";
@@ -21,7 +23,7 @@ let catalog =
       description = "settings.core-plugins/terminal-desc"; config = "feature/enable-terminal?" } ]
 
 let supported = function
-  | Layout | Flashcards -> true
+  | Layout | Left_sidebar | Flashcards -> true
   | Browser | Terminal -> Platform.desktop
 
 let available () = List.filter (fun p -> supported p.id) catalog
@@ -29,12 +31,14 @@ let available () = List.filter (fun p -> supported p.id) catalog
 let enabled id model =
   supported id &&
   match id with
+  | Left_sidebar -> Model.sidebar_enabled model
   | Flashcards -> Model.flashcards_enabled model
   | _ ->
       let plugin = List.find (fun p -> p.id = id) catalog in
       Wire.get model.Model.graph_config plugin.config <> Some (Wire.Bool false)
 
 let name = function
+  | Left_sidebar -> "Left sidebar"
   | Flashcards -> "Flashcards" | Browser -> "Browser" | Terminal -> "Terminal" | Layout -> "Layout"
 
 let picker = Layout_model.Plugin ("logseq.split-search", None)

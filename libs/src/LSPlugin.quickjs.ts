@@ -1,3 +1,5 @@
+import type { LayoutProvider, SidebarProvider } from './LSPlugin.workspace'
+export type { LayoutProvider, SidebarProvider, TabViewport, TabWindow } from './LSPlugin.workspace'
 import type { BlockEntity, PageEntity } from './LSPlugin.entities'
 export type {
   EntityID,
@@ -264,6 +266,9 @@ export interface QuickjsHost {
   navigateBack(): Promise<void>
   navigateForward(): Promise<void>
   getHostInfo(): Promise<Data>
+  registerWorkspaceProvider(kind: 'layout' | 'sidebar', key: string, project: (request: {
+    [K in keyof LayoutProvider]: { method: K; input: Parameters<LayoutProvider[K]>[0] }
+  }[keyof LayoutProvider]) => unknown): Promise<void>
   registerChrome(descriptor: Data, fn: unknown): Promise<void>
   subscribeEvent(name: string, fn: unknown): Promise<void>
   networkFetch(request: Data): Promise<Data>
@@ -1833,6 +1838,23 @@ export const logseq = surface({
     if (!info) failure('Invalid_request')
     return info
   },
+  Workspace: surface({
+    registerSidebar(key: string, provider: SidebarProvider): Promise<void> {
+      return call((host) => host.registerWorkspaceProvider('sidebar', surfaceKey(key), () => provider))
+    },
+    registerLayout(key: string, provider: LayoutProvider): Promise<void> {
+      if (!provider || typeof provider.tabs !== 'function' ||
+          typeof provider.arrange !== 'function' || typeof provider.canvas !== 'function')
+        failure('Invalid_request')
+      return call((host) => host.registerWorkspaceProvider('layout', surfaceKey(key), (request) => {
+        switch (request.method) {
+          case 'tabs': return provider.tabs(request.input)
+          case 'arrange': return provider.arrange(request.input)
+          case 'canvas': return provider.canvas(request.input)
+        }
+      }))
+    },
+  }),
   Editor: surface({
     getAllTags: () => graphSchema<PageEntity[]>('getAllTags'),
     getAllProperties: () => graphSchema<PageEntity[]>('getAllProperties'),

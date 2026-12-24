@@ -188,14 +188,56 @@ openings. Register distinct keys for independent views. A pane and popup
 cannot share a key. Popup visibility and anchor operations reject pane keys.
 The existing broker checks grants on every data operation.
 
+### Replace the workspace layout or left sidebar
+
+An installed native plugin with the `editor-command` grant can register one
+layout and one sidebar during activation. Each slot is independent. The most
+recent successful activation takes precedence. Disabling or unloading it
+restores the previous provider, then the built-in. The graph's Core plugins
+switches control whether each slot is shown.
+
+```ts
+import { logseq } from '@logseq/libs'
+
+void logseq.ready(async () => {
+  await logseq.Workspace.registerSidebar('reading', {
+    header: ['graph'],
+    body: ['recents', 'favorites'],
+  })
+  await logseq.Workspace.registerLayout('reading', {
+    tabs({ active, count }) {
+      return { first: active, count: 1, limit: 156, showMore: count > 1, showNew: true }
+    },
+    arrange({ width, shares }) {
+      const room = width - 5 * (shares.length - 1)
+      const size = Math.max(320, Math.floor(room / shares.length))
+      return shares.map((_, i) => [i * (size + 5), size])
+    },
+    canvas({ tiled, tool }) {
+      return tiled ? 'panes' : tool ? 'tool' : 'single'
+    },
+  })
+})
+```
+
+Layout callbacks run synchronously inside the package's QuickJS runtime
+with a 5 ms deadline per call. Keep them pure. They receive no host handle
+or document content. Exceptions, timeouts, promises and invalid results
+deactivate that contribution until the next activation. The tab window
+uses zero-based indices and must include the active tab when nonempty.
+Return one ordered, non-overlapping integer pixel pair `[left, width]` per
+column. Wider layouts scroll horizontally. A tiled workspace must keep
+`panes`. Sidebar sections are unique, ordered host views. Choose from
+`graph` and `navigation` in the header, and `favorites` and `recents` in the
+body. Include at least one section. Use `logseq.UI.pane` for custom content.
+
 ### Linked providers
 
-The application builds its Layout and Flashcards providers from
+The application builds its Layout, Left sidebar and Flashcards providers from
 `deps/ui/core_plugins`. Melange bindings in `logseq.ml` call the typed
 `Workspace` registry in `libs/src/LSPlugin.workspace.ts`. The build embeds
-the same bundle in the web app and the desktop QuickJS evaluator. Only
-application code linked at build time can supply synchronous providers.
-Installed packages use the brokered pane API above.
+the same bundle in the web app and the desktop QuickJS evaluator.
+Installed packages stay in their separate brokered runtimes.
 
 Layout receives a viewport and pane width shares. The host retains the
 workspace tree, editing scopes, scroll state and document bodies. A pane

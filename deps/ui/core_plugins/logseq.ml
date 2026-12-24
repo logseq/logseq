@@ -1,6 +1,10 @@
 (* Melange bindings to the workspace SDK. The codec is private to this layer. *)
 type json = Js.Json.t
 type layout
+type sidebar
+external sidebar : header:string array -> body:string array -> sidebar = "" [@@mel.obj]
+external register_sidebar : string -> sidebar -> unit = "registerSidebar"
+  [@@mel.module "@logseq/libs"] [@@mel.scope "Workspace"]
 type pane
 type handler = json -> json
 external layout : tabs:handler -> arrange:handler -> canvas:handler -> layout = "" [@@mel.obj]

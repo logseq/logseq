@@ -575,6 +575,12 @@ let run path =
         "kind", Json.String "popup"; "chrome", Json.String "bare"]) with
    | Error _ -> check "invalid surface chrome rejected" true
    | Ok _ -> failwith "invalid surface chrome accepted");
+  let module L = Workspace_sdk.Layout in
+  let sections = Workspace_sdk.Sidebar.sections in
+  let tabs () = L.tabs ~count:6 ~active:3 ~width:(Some 800) ~previous:0 in
+  let split () = L.arrange ~width:800 [0.5; 0.5] in
+  let canvas () = L.canvas ~tiled:false ~tool:false in
+  let initial_workspace = tabs (), split (), canvas (), sections () in
   let id = success (plugin_id "ui-probe") in
   let source = source path in
   (* Graph_write because the fixture exercises journal navigation, which
@@ -582,6 +588,29 @@ let run path =
   let grants = [Editor_read; Editor_command; Graph_read; Graph_write; Db_query; Plugin_protocol.Network { network_domains = ["*"]; network_private = true }] in
   Plugin_broker.chrome_wired := true;
   let runner = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
+  check "installed layout overrides the cached canvas and tab geometry"
+    (canvas () = `Panes && (tabs ()).first = 3 && (tabs ()).limit = 133 &&
+     split () = [0,400; 405,400]);
+  check "sidebar providers can omit and reorder sections"
+    (sections () = ([`Graph], [`Recents; `Favorites]));
+  let overlay body =
+    let source = "export async function run(host) { await host.registerWorkspaceProvider(" ^
+      "'layout', 'override', req => {" ^ body ^ "}); return []; }" in
+    let id = success (plugin_id "override-probe") in
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id ~grants:[Editor_command] ~source)
+    |> success in
+  let second = overlay "return [[0,500],[505,320]];" in
+  check "later provider takes precedence" (split () = [0,500; 505,320]);
+  Plugin_host.unload_command_plugin second;
+  check "unloading restores the previous provider" (split () = [0,400; 405,400]);
+  List.iter (fun body ->
+    let broken = overlay body in
+    check "bad projection restores earlier provider" (split () = [0,400; 405,400]);
+    check "failed contribution does not retire other plugin features"
+      (Plugin_runner.current broken.Plugin_host.runner && canvas () = `Panes);
+    Plugin_host.unload_command_plugin broken)
+    ["return [[0,500],[2,320]];"; "return [[0,500]];"; "throw Error('bad layout');";
+     "return Promise.resolve([]);"; "while (true) {}"];
 
   let surfaces = Plugin_host.portable_surfaces () in
   check "five surfaces registered" (List.length surfaces = 5);
@@ -1026,6 +1055,8 @@ let run path =
     (Plugin_runner.callback_count runner.Plugin_host.runner <= callbacks_before);
 
   Plugin_host.unload_command_plugin runner;
+  check "unloading restores all built-in projections"
+    ((tabs (), split (), canvas (), sections ()) = initial_workspace);
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);
 
   (* A runnable invocation that spans more than one QuickJS poll slice must

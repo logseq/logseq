@@ -152,7 +152,8 @@ let geometry_signal ctx st =
     (own (Signal.map2 (fun l p -> l, p)
       (Signal.value st.Layout_state.layout) (Signal.value st.preview)))
     (Signal.value st.canvas_width)))) in
-  own (Signal.map arrange inputs)
+  own (Signal.map2 (fun input _ -> arrange input) inputs
+    (Workspace_sdk.Layout.revision ctx))
 
 let measure_canvas st (frame : frame) =
   let width = int_of_float frame.width in
@@ -776,12 +777,14 @@ let render_tab_strip ctx : t =
     let menu = Signal.state scheduler false in
     let dismiss () = Signal.set menu false in
     let start = ref 0 in
-    let window = Logseq_el.own context (Signal.map2 (fun layout width ->
+    let viewport = Logseq_el.own context (Signal.map2 (fun width rev -> width, rev)
+      gestures.width (Workspace_sdk.Layout.revision context)) in
+    let window = Logseq_el.own context (Signal.map2 (fun layout (width, _) ->
       let window = tab_window layout width !start in
       gestures.check_window window;
       start := window.first;
       layout, window)
-      (Signal.value st.Layout_state.layout) gestures.width) in
+      (Signal.value st.Layout_state.layout) viewport) in
     let new_tab () =
       Ui_components.icon_button ~key:"ws-new" ~accessibility_identifier:"ws-new"
         ~variant:`ghost ~size:`icon
@@ -823,9 +826,11 @@ let render_canvas ctx canvas : t =
   let split l =
     let tiled = L.tiled (L.active l) and tool = Option.is_some (single_tool_leaf l) in
     Workspace_sdk.Layout.canvas ~tiled ~tool = `Panes in
-  reactive ~equal:(fun a b -> split a = split b)
-    (fun l -> if split l then split_canvas st canvas else single_canvas st canvas)
-    (Signal.value st.Layout_state.layout)
+  Lui_elements.scoped (fun context ->
+    let mode = Logseq_el.own context (Signal.map2 (fun l _ -> split l)
+      (Signal.value st.Layout_state.layout) (Workspace_sdk.Layout.revision context)) in
+    reactive ~equal:Bool.equal
+      (fun panes -> if panes then split_canvas st canvas else single_canvas st canvas) mode)
 
 let provider : Layout_plugin.provider =
   { render_canvas; render_tab_strip; render_split_controls; header_background }

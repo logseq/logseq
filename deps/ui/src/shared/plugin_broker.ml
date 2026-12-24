@@ -65,6 +65,7 @@ type session = {
   mutable invocations : invocation list;
   mutable registering : bool;
   mutable commands : (command_descriptor * callback_id) list;
+  mutable providers : ([ `Layout | `Sidebar ] * (string * callback_id)) list;
   mutable chrome : (chrome_descriptor * callback_id) list;
   mutable events : (event_kind * callback_id) list;
   mutable surfaces : (surface_descriptor * Plugin_ui.node option) list;
@@ -166,7 +167,7 @@ let require_owner t session =
 let open_session ?(renderers = []) broker plugin capabilities =
   let session =
     { broker; plugin; capabilities; closed = false; invocations = [];
-      registering = true; commands = []; chrome = []; surfaces = [];
+      registering = true; commands = []; providers = []; chrome = []; surfaces = [];
       macro_trees = []; renderers;
       settings_schema = []; settings_values = !settings_load_hook plugin; events = [] }
   in
@@ -248,6 +249,10 @@ let macro_tree_for plugin key =
   in
   scan !live_sessions
 
+let providers t session =
+  require_owner t session;
+  if session.closed || session.registering then [] else session.providers
+
 let chrome t session =
   require_owner t session;
   if session.closed || session.registering then [] else List.map fst session.chrome
@@ -322,7 +327,7 @@ let required_capabilities = function
       [Graph_read; Graph_write]
   | Mutate _ -> [Graph_write]
   | Datascript_query _ | Simple_query _ -> [Graph_read; Db_query]
-  | Register_editor_command _ | Register_chrome _ -> [Editor_command]
+  | Register_editor_command _ | Register_chrome _ | Register_workspace _ -> [Editor_command]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
   | Subscribe_event (Event_link_hover, _) -> [Graph_read]
   | Subscribe_event (Event_db_changed, _) -> [Graph_read; Db_query]
@@ -998,6 +1003,15 @@ let service t invocation request =
           Ok Editor_command_registered
         end in
       Ui_task.resolve result
+  | Register_workspace (kind, key, callback) ->
+      let session = invocation.session in
+      Ui_task.resolve (
+        if not session.registering then Error Unsupported
+        else if List.mem_assoc kind session.providers || not (valid_surface_key key) then Error Invalid_request
+        else begin
+          session.providers <- (kind, (key, callback)) :: session.providers;
+          Ok Workspace_registered
+        end)
   | Register_chrome (descriptor, callback) ->
       let session = invocation.session in
       let result =
@@ -1282,7 +1296,7 @@ let service t invocation request =
           | Allocate_callback _ | Register_surface _ | Set_ui_tree _
           | Register_settings_schema _ | Get_settings | Update_setting _
           | Navigate _ | Navigate_backward | Navigate_forward
-          | Get_host_info | Register_chrome _
+          | Get_host_info | Register_chrome _ | Register_workspace _
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
           | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _
           | Write_clipboard_text _ | Show_toast _

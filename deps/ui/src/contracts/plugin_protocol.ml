@@ -170,6 +170,7 @@ type request =
   | Navigate_backward
   | Navigate_forward
   | Get_host_info
+  | Register_workspace of [ `Layout | `Sidebar ] * string * callback_id
   | Register_chrome of chrome_descriptor * callback_id
   | Subscribe_event of event_kind * callback_id
   | Write_asset of string * asset_encoding * string
@@ -206,6 +207,7 @@ type reply =
   | Navigation_accepted
   | Host_info of Json.t
   | Chrome_registered
+  | Workspace_registered
   | Event_subscribed
   | Properties of Json.t
   | Mutation_applied
@@ -325,6 +327,7 @@ let host_methods = [
   host_method "showToast" 62 2;
   host_method "graphSchema" 63 1;
   host_method "releaseCallbacks" 64 1;
+  host_method ~callback_argument:2 ~entry_only:true "registerWorkspaceProvider" 65 3;
 ]
 
 let host_method_operation name =
@@ -1721,7 +1724,7 @@ let reply_value = function
       Json.Array (Array.of_list (List.map (fun (page, blocks) ->
         Json.Array [|page; Json.Array (Array.of_list blocks)|]) groups))
   | Editing_state None | Block None | Page None | Logged | Editor_command_registered
-  | Surface_registered | Ui_tree_updated | Surface_exported | Settings_schema_registered | Setting_updated | Navigation_accepted | Chrome_registered | Event_subscribed -> Json.Null
+  | Surface_registered | Ui_tree_updated | Surface_exported | Settings_schema_registered | Setting_updated | Navigation_accepted | Chrome_registered | Workspace_registered | Event_subscribed -> Json.Null
   | Settings value -> value
   | Callback_allocated slot -> Json.Object ["slot", Json.Number (float_of_int slot)]
   | Current_page value | Query_result value | Properties value | Host_info value

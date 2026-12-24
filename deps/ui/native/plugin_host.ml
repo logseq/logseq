@@ -399,7 +399,11 @@ let command_generation = ref 0
    the legacy LSPluginCore package surface is unavailable. The toolbar uses
    this both to show the manager button and as the stable fallback anchor
    for plugin popups whose plugin contributes no toolbar button. *)
+(* A disabled package has no runner. Keep its manager reachable so that
+   unloading the last workspace provider can be undone. *)
+let has_packages = ref (fun () -> false)
 let has_installed_plugins () =
+  !has_packages () ||
   Hashtbl.fold (fun _ slot present ->
     present || Option.fold ~none:false
       ~some:(fun plugin -> Plugin_runner.current plugin.runner) !slot)

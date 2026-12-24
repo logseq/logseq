@@ -140,6 +140,7 @@ type request =
   | Navigate_backward
   | Navigate_forward
   | Get_host_info
+  | Register_workspace of [ `Layout | `Sidebar ] * string * callback_id
   | Register_chrome of chrome_descriptor * callback_id
   | Subscribe_event of event_kind * callback_id
   | Write_asset of string * asset_encoding * string
@@ -176,6 +177,7 @@ type reply =
   | Navigation_accepted
   | Host_info of Json.t
   | Chrome_registered
+  | Workspace_registered
   | Event_subscribed
   | Properties of Json.t
   | Mutation_applied

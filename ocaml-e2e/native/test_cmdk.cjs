@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { existsSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { request, waitFor, withHost } = require('./native_runtime.cjs');
@@ -739,6 +739,61 @@ test('native-journal-first-input', () => withHost(async fixture => {
   assert.equal((await send('state')).editing?.text, 'Keep thiXs');
 }));
 
+test('native workspace providers switch without remounting open panes', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const nodes = async () => (await send('tree', { visible: true })).nodes;
+  const click = async identifier => {
+    await waitFor(identifier, 5000, async () => (await nodes()).some(n => n.identifier === identifier));
+    await send('click', { target: { identifier } });
+  };
+  const toggle = async () => {
+    await click('plugin-toolbar-plugins-manager');
+    await click('pm-x-plugins');
+    const control = await waitFor('provider switch', 5000, async () =>
+      (await nodes()).find(n => n.kind === 'switch'));
+    await send('click', { target: { id: control.id } });
+    await send('key', { key: 'Escape' });
+  };
+  const mounted = custom => waitFor('workspace provider', 8000, async () => {
+    const tree = await nodes();
+    const left = tree.find(n => n.identifier === 'leaf-2');
+    const right = tree.find(n => n.identifier === 'leaf-3');
+    if (!left || !right || !tree.some(n => n.identifier === 'graph-selector')) return false;
+    if (tree.some(n => n.text === 'Navigations') === custom) return false;
+    const delta = left.rect.width - right.rect.width;
+    if (custom ? delta < 50 : Math.abs(delta) > 1) return false;
+    return [left.id, right.id];
+  });
+  await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  if (!(await send('state')).leftSidebarOpen) await click('left-menu');
+  const ids = await mounted(true);
+  await toggle();
+  assert.deepEqual(await mounted(false), ids);
+  await toggle();
+  assert.deepEqual(await mounted(true), ids);
+}, { prepare(dir) {
+  prepare(dir);
+  const path = join(dir, '.logseq', 'plugins', 'workspace-probe');
+  mkdirSync(path, { recursive: true });
+  writeFileSync(join(path, 'manifest.json'), JSON.stringify({
+    id: 'workspace-probe', name: 'Workspace probe', version: '1.0.0',
+    main: 'main.mjs', capabilities: ['editor-command'],
+  }));
+  writeFileSync(join(path, 'main.mjs'), `
+    export async function run(host) {
+      await host.registerWorkspaceProvider('sidebar', 'reading', () =>
+        ({ header: ['graph'], body: ['recents'] }));
+      await host.registerWorkspaceProvider('layout', 'reading', ({method, input}) => {
+        if (method === 'canvas') return 'panes';
+        if (method === 'tabs')
+          return {first: input.active, count: 1, limit: 156, showNew: true, showMore: false};
+        return input.shares.map((_, i) => [i ? 425 + (i - 1) * 325 : 0, i ? 320 : 420]);
+      });
+      return [];
+    }
+  `);
+} }));
+
 test('native-core-plugin-toggles-and-search', () => withHost(async fixture => {
   const send = (op, args) => request(fixture, op, args);
   const visible = async () => (await send('tree', { visible: true })).nodes;
@@ -760,13 +815,21 @@ test('native-core-plugin-toggles-and-search', () => withHost(async fixture => {
     return (await visible()).filter(n => n.identifier?.startsWith('split-result-')).map(n => n.text);
   };
   await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  if (!(await send('state')).leftSidebarOpen) await click({ identifier: 'left-menu' });
   await settings();
+  await toggle('Left sidebar');
+  await waitFor('sidebar removed independently', 5000, async () =>
+    !(await has('left-menu')) && !(await has('left-sidebar')) && await has('split-add'));
   await toggle('Flashcards');
   await toggle('Workspace layout');
   await waitFor('split controls removed', 5000, async () => !await has('split-add'));
   await fixture.restart();
   await settings();
   assert.ok(!await has('split-add'));
+  assert.ok(!await has('left-menu'));
+  await toggle('Left sidebar');
+  await waitFor('sidebar restores open preference', 5000, async () =>
+    await has('left-menu') && await has('left-sidebar') && (await send('state')).leftSidebarOpen);
   await toggle('Workspace layout');
   await waitFor('split controls restored', 5000, () => has('split-add'));
   const available = await results();

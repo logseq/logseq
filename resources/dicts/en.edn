@@ -1930,6 +1930,8 @@
  :settings.core-plugins/browser-desc "Open websites in a workspace pane."
  :settings.core-plugins/disabled "This plugin is unavailable. Check Core plugins in Settings."
  :settings.core-plugins/flashcards-desc "Review flashcards and schedule the next review."
+ :settings.core-plugins/left-sidebar "Left sidebar"
+ :settings.core-plugins/left-sidebar-desc "Show graph navigation, favorites and recent pages in the left sidebar."
  :settings.core-plugins/layout "Workspace layout"
  :settings.core-plugins/layout-desc "Use tabs and split panes. Turning this off keeps your saved layout."
  :settings.core-plugins/terminal "Terminal"

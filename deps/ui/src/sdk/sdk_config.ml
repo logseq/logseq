@@ -166,6 +166,7 @@ let config_schema_rules =
   ; ("feature/markdown-mirror?", is_bool, "a boolean")
   ; ("feature/enable-flashcards?", is_bool, "a boolean")
   ; ("feature/enable-layout?", is_bool, "a boolean")
+  ; ("feature/enable-left-sidebar?", is_bool, "a boolean")
   ; ("feature/enable-terminal?", is_bool, "a boolean")
   ; ("feature/enable-browser?", is_bool, "a boolean")
   ; ("feature/disable-scheduled-and-deadline-query?", is_bool, "a boolean")

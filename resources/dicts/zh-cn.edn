@@ -1919,6 +1919,8 @@
  :settings.core-plugins/browser-desc "在工作区窗格内浏览网页。"
  :settings.core-plugins/disabled "此插件不可用，请在设置中的核心插件里查看。"
  :settings.core-plugins/flashcards-desc "复习记忆卡片并安排下次复习。"
+ :settings.core-plugins/left-sidebar "左侧栏"
+ :settings.core-plugins/left-sidebar-desc "在左侧栏显示图谱导航、收藏和最近访问的页面。"
  :settings.core-plugins/layout "工作区布局"
  :settings.core-plugins/layout-desc "使用标签页和分屏。关闭后会保留已保存的布局。"
  :settings.core-plugins/terminal "终端"

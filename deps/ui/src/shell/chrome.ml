@@ -255,7 +255,8 @@ let header (ms : Model.t Signal.signal) =
     [ (* A docked sidebar already contains the fixed menu/search overlay. *)
       Ui_parts.int_prop Lui_protocol.WidthValue
         ~value:(reactive (fun (m : Model.t) viewport ->
-          if Sidebar_state.left_docked m.left_sidebar_open viewport then 0 else 80)
+          if not (Model.sidebar_enabled m) then 48
+          else if Sidebar_state.left_docked (Model.sidebar_visible m) viewport then 0 else 80)
           ms (Signal.value (Sidebar_state.ensure ms).Sidebar_state.viewport_w))
         (spacer ~key:"head-leading" ~height:48 ~min_height:48 [])
     ; Ui_components.with_props [ Ui_components.Prop.padding_right 6 ]
@@ -302,10 +303,10 @@ let left_sidebar (ms : Model.t Signal.signal) (st : Sidebar_state.t) =
   Ui_parts.class_signal ms
     (fun (m : Model.t) ->
       "cp__sidebar-left-layout"
-      ^ if m.left_sidebar_open then " is-open" else "")
+      ^ if (Model.sidebar_visible m) then " is-open" else "")
     (Ui_parts.int_prop Lui_protocol.MinWidth
        ~value:(reactive (fun (m : Model.t) viewport ->
-         if Sidebar_state.left_docked m.left_sidebar_open viewport then Sidebar_state.left_width_min else 0)
+         if Sidebar_state.left_docked (Model.sidebar_visible m) viewport then Sidebar_state.left_width_min else 0)
          ms (Signal.value st.Sidebar_state.viewport_w))
      (Ui_parts.int_prop Lui_protocol.MaxWidth
        ~value:(reactive (fun viewport ->
@@ -313,7 +314,7 @@ let left_sidebar (ms : Model.t Signal.signal) (st : Sidebar_state.t) =
          (Signal.value st.Sidebar_state.viewport_w))
      (Ui_components.with_props [ Ui_components.Prop.height_viewport 1. ]
      (box ~key:"left-sidebar" ~accessibility_identifier:"left-sidebar"
-       ~inert:(reactive (fun (m : Model.t) -> not m.left_sidebar_open) ms)
+       ~inert:(reactive (fun (m : Model.t) -> not (Model.sidebar_visible m)) ms)
        ~min_height:0 ~style_class:"cp__sidebar-left-layout"
        [ row ~key:"ls-dock" ~container_relative_frame:`both ~min_height:0 ~cross:`stretch
          [ Ui_components.with_props
@@ -329,14 +330,8 @@ let left_sidebar (ms : Model.t Signal.signal) (st : Sidebar_state.t) =
               [ row ~key:"ls-top" ~height:48 ~min_height:48 ~cross:`center
                   ~style_class:"left-sidebar-top"
                   [ spacer ~key:"sidebar-leading" [] ]
-              ; Ui_components.with_props [Ui_components.Prop.position `relative]
-                  (column ~key:"ls-wrap" ~grow:1. ~min_height:0 ~margin_top:4
-                    ~style_class:"wrap"
-                    [ column ~key:"ls-head" ~gap:4 ~margin_bottom:4
-                        ~style_class:"sidebar-header-container"
-                        [ Left_sidebar_view.graphs_selector st ms
-                        ; Left_sidebar_view.nav_group ms st ]
-                    ; Left_sidebar_view.contents ms ]) ])
+              ; Left_sidebar_view.panel ms st ~graph:(fun () ->
+                  Left_sidebar_view.graphs_selector st ms) ])
        ; box ~key:"ls-border" ~width:1
            ~background:"var(--lx-gray-03, var(--ls-tertiary-background-color))" [] ]
        ; Ui_parts.pressable
@@ -352,7 +347,7 @@ let left_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
        (fun (m : Model.t) vw -> (m, vw))
        ms (Signal.value st.Sidebar_state.viewport_w))
     (fun (m, vw) ->
-      if Sidebar_state.left_docked m.Model.left_sidebar_open vw then
+      if Sidebar_state.left_docked (Model.sidebar_visible m) vw then
         "cp__left-split"
       else "cp__left-split is-collapsed")
     (split ~key:"left-split" ~grow:1. ~min_height:0
@@ -360,13 +355,13 @@ let left_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
        ~sizing:
          (reactive
             (fun (m : Model.t) width vw ->
-              First_width (if Sidebar_state.left_docked m.Model.left_sidebar_open vw then width else 0.))
+              First_width (if Sidebar_state.left_docked (Model.sidebar_visible m) vw then width else 0.))
             ms (Signal.value st.Sidebar_state.left_width)
             (Signal.value st.Sidebar_state.viewport_w))
        ~motion:{duration_ms=150; easing=`standard; origin=None}
        ~on_resize:(Sidebar_state.on_left_split_resize st)
        (if Ui_services.env_publishing () then Logseq_el.nothing
-        else left_sidebar ms st)
+        else Left_sidebar_view.when_enabled ms (fun () -> left_sidebar ms st))
        content)
 
 let main_content (ms : Model.t Signal.signal) : t =
@@ -378,7 +373,7 @@ let main_content (ms : Model.t Signal.signal) : t =
   in
   (Ui_parts.class_signal ms
     (fun (m : Model.t) ->
-      if m.left_sidebar_open then " is-left-sidebar-open" else "")
+      if (Model.sidebar_visible m) then " is-left-sidebar-open" else "")
     (row ~key:"main-container" ~accessibility_identifier:"main-container"
        ~grow:1.
        [ scroll ~key:"main-content"
@@ -578,7 +573,7 @@ let not_found_page : t =
    inside the right split pane, so the controls mount as a fixed overlay
    instead: pixel-identical in both end states (80x48 at the top-left
    corner) and stable throughout the width animation. *)
-let leading_overlay : t =
+let leading_overlay ms : t =
  Lui_elements.scoped (fun _ ->
   (* the buttons resolve their shortcut tooltips at construction time,
      so the element must build lazily at render, not at module init *)
@@ -589,7 +584,7 @@ let leading_overlay : t =
     ; Ui_components.Prop.z_index 30 ]
     (row ~key:"leading-overlay" ~height:48 ~min_height:48 ~cross:`center
        ~padding_horizontal:8
-       [ left_menu_button (); search_button () ])))
+       [ Left_sidebar_view.when_enabled ms (fun () -> left_menu_button ()); search_button () ])))
 
 let shell (ms : Model.t Signal.signal) : t =
   let st = Sidebar_state.ensure ms in
@@ -601,7 +596,7 @@ let shell (ms : Model.t Signal.signal) : t =
         | None -> false
       in
       "theme-container-inner"
-      ^ (if m.left_sidebar_open then " ls-left-sidebar-open" else "")
+      ^ (if (Model.sidebar_visible m) then " ls-left-sidebar-open" else "")
       ^ (if wide_mode then " ls-wide-mode" else "")
       ^ (if Pdf_state.hl_colored () then " ls-hl-colored" else ""))
     (Ui_components.with_props [Ui_components.Prop.height_viewport 1.]
@@ -624,7 +619,7 @@ let shell (ms : Model.t Signal.signal) : t =
             []
         ]
     ; (if Ui_services.env_publishing () then Logseq_el.nothing
-       else leading_overlay)
+       else leading_overlay ms)
     ; overlays ms
     ; (if Ui_services.env_publishing () then Logseq_el.nothing else Block_selection.marquee)
     ; (if Ui_services.env_publishing () then Logseq_el.nothing

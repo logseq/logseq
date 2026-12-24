@@ -482,7 +482,10 @@ let autoload () =
   let enabled =
     List.filter (fun pkg -> not (disabled pkg.manifest.Plugin_manifest.id)) scanned
   in
-  Ui_task.bind (load_all enabled []) (fun errors -> restore_active_theme (); Ui_task.resolve errors)
+  Ui_task.bind (load_all enabled []) (fun errors ->
+    restore_active_theme ();
+    if scanned <> [] then Plugin_host.bump ();
+    Ui_task.resolve errors)
 
 (* Hot reload for local development: rescan the store, then for every
    enabled package compare the on-disk main stamp with the stamp at the
@@ -753,6 +756,7 @@ let () =
   Theme_host.list_hook := theme_infos;
   Theme_host.activate_hook := activate_theme;
   Theme_host.clear_hook := clear_active_theme;
+  Plugin_host.has_packages := (fun () -> Hashtbl.length packages > 0);
   Package_host.list_hook := package_infos;
   Package_host.set_disabled_hook := set_disabled;
   Package_host.uninstall_hook := (fun id ->
