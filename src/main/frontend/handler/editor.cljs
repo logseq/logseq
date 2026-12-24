@@ -3981,7 +3981,11 @@
       (p/let [target-id (or root-block
                             (when (util/uuid-string? page) (parse-uuid page))
                             page)
-              result (db-async/<get-block-with-children repo target-id {:include-collapsed-children? true})
+              ;; :all? bypasses the worker's 100-block children limit; without it a
+              ;; root with >100 descendants returns only its direct children, so
+              ;; expand-all/collapse-all never reach deeper blocks.
+              result (db-async/<get-block-with-children repo target-id {:include-collapsed-children? true
+                                                                         :all? true})
               entity (:block result)
               child-blocks (:children result)
               page? (entity/page? entity)
@@ -4133,10 +4137,12 @@
 
      :else
      ;; expand one level
-     (p/let [blocks-with-level (<all-blocks-with-level {})]
-       (doseq [{:block/keys [uuid]}
-               (blocks-at-shallowest-collapsed-level blocks-with-level)]
-         (expand-block! uuid))))))
+     ;; One transaction for the whole level: per-block expand-block! calls
+     ;; take minutes on pages with thousands of blocks.
+     (p/let [blocks-with-level (<all-blocks-with-level {})
+             block-ids (map :block/uuid (blocks-at-shallowest-collapsed-level blocks-with-level))]
+       (when (seq block-ids)
+         (set-blocks-collapsed! block-ids false))))))
 
 (defn collapse!
   ([e] (collapse! e false))
@@ -4170,11 +4176,17 @@
            (let [blocks-to-collapse
                  (->> blocks-with-level
                       (filter (fn [b] (= (:block/level b) level)))
+                      ;; Already-collapsed blocks keep their level in this list; picking
+                      ;; them again would make every press a no-op.
+                      (remove util/collapsed?)
                       (filter (fn [b] (collapsable? (:block/uuid b) {:block b}))))]
              (if (empty? blocks-to-collapse)
                (recur (dec level))
-               (doseq [{:block/keys [uuid]} blocks-to-collapse]
-                 (collapse-block! uuid))))))))))
+               ;; One transaction for the whole level. Not collapse-block!: it
+               ;; re-checks collapsable? against the DOM, which has no node for
+               ;; offscreen blocks, and a transaction per block is very slow on
+               ;; large pages.
+               (set-blocks-collapsed! (map :block/uuid blocks-to-collapse) true)))))))))
 
 (defn toggle-collapse!
   ([e] (toggle-collapse! e false))
