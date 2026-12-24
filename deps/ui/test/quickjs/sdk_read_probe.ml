@@ -161,8 +161,12 @@ let check_shortcuts invoke =
     Wire.Map []; Wire.Nil]);
   reload ();
   Keymap_data.reassign_binding ~on_saved right "ctrl+shift+f12";
-  check "a rejected graph edit never reports success or changes either file"
-    (graph_text () = "{" && !completed = 2 && source global = before_failure);
+  spin (fun () -> !completed = 3);
+  reload ();
+  let parseable text = try ignore (Edn.parse_exact text); true with _ -> false in
+  check "a malformed graph config is repaired before saving a later edit"
+    (parseable (graph_text ()) && Keymap_data.already_bound right "ctrl+shift+f12"
+     && source global = before_failure);
   model := Model.initial
 
 let check_registry () =
