@@ -367,13 +367,19 @@ let valid_encoded_utf8_sequences (host : string) : bool =
   in
   scan 0
 
+(* Native strings are byte sequences and can carry malformed UTF-8 through
+   importers; Melange strings are already JavaScript Unicode text. *)
+let valid_raw_host_text (host : string) : bool =
+  Sys.backend_type = Other "Melange" || valid_utf8 host
+
 (* Special-scheme and file hosts are percent-decoded and UTF-8 validated
    before host character and IPv4 validation. *)
 let valid_domain_host ~(ipv6 : bool) (host : string) : bool =
   match percent_decode_host host with
   | None -> false
   | Some decoded ->
-      valid_encoded_utf8_sequences host
+      valid_raw_host_text host
+      && valid_encoded_utf8_sequences host
       && (ipv6
           || (not (String.exists is_forbidden_domain_char decoded))
              && valid_ipv4_host decoded)

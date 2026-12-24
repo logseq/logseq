@@ -730,6 +730,7 @@ let test_url_parses_master_authority_cases () =
     ; "http://exa%2fmple", false
     ; "http://%ff.com", false
     ; "http://ab/", false
+    ; "http://\255.com", false
     ; "http://exa[mple.com/", false
     ; "http://exa mple.com/", false
     ; "http://exa%zzmple.com/", false ]
