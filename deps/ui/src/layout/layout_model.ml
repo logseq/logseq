@@ -30,6 +30,7 @@ type payload =
   | Terminal of string (* session id — native desktop only *)
   | Home
   | Screen of screen
+  | Pdf of string
   | File of string
 
 (* one navigation-history entry: the payload plus the scroll offset the
@@ -835,6 +836,7 @@ let payload_to_json p =
   | Browser u -> Printf.sprintf {|["browser",%s]|} (js_str u)
   | Terminal s -> Printf.sprintf {|["terminal",%s]|} (js_str s)
   | Home -> {|["home"]|}
+  | Pdf uuid -> Printf.sprintf {|["pdf",%s]|} (js_str uuid)
   | File path -> Printf.sprintf {|["file",%s]|} (js_str path)
   | Screen screen -> Printf.sprintf {|["screen",%s]|} (js_str (screen_path screen))
 
@@ -851,6 +853,7 @@ let payload_of_json arr =
   | [ "browser"; u ] -> Some (Browser u)
   | [ "terminal"; s ] -> Some (Terminal s)
   | [ "home" ] -> Some Home
+  | [ "pdf"; uuid ] when Wire.is_canonical_uuid_string uuid -> Some (Pdf uuid)
   | [ "file"; path ] -> Some (File path)
   | [ "screen"; path ] ->
       List.find_map (fun (screen, p) -> if p = path then Some (Screen screen) else None)

@@ -581,6 +581,22 @@ let redirect_alias requested uuid =
     !Layout_state.st_ref;
   Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ uuid))
 
+(* A journal title is display text. A graph may store the same day under
+   another format, so retry by UUID instead of repeatedly creating a title. *)
+let resolve_missing_journal ~source_repo ~current name =
+  let d, m, y = Option.get (Dates.journal_title_parts name) in
+  let find () =
+    let* page = Runtime.invoke2 "thread-api/get-journal-page-by-day"
+      (Wire.String source_repo) (Wire.Int (y * 10000 + m * 100 + d)) in
+    Outliner_ops.check_loader_result page;
+    Js.Promise.resolve (Wire.map_get_uuid page "block/uuid") in
+  let* existing = find () in
+  match existing with
+  | None when current () ->
+      let* _ = Outliner_ops.apply_create_page name in
+      if current () then find () else Js.Promise.resolve None
+  | _ -> Js.Promise.resolve existing
+
 (* get-page-route-info resolves name/uuid/lookup-ref -> summary *)
 let rec load_page_ref ?(accept_missing = false) for_route ref_v =
   if accept_missing then loaded_route := None;
@@ -640,8 +656,12 @@ let rec load_page_ref ?(accept_missing = false) for_route ref_v =
          keep the inline :page/not-found *)
       match ref_v with
       | Wire.String n when Dates.is_journal_title n && not (Ui_services.env_publishing ()) ->
-          (let* _ = Outliner_ops.apply_create_page n in
-           load_page_ref for_route ref_v)
+          (let* uuid = resolve_missing_journal ~source_repo:(repo ())
+               ~current:(fun () -> not (is_stale ())) n in
+           if is_stale () then Js.Promise.resolve ()
+           else match uuid with
+             | Some uuid -> load_page_ref ~accept_missing for_route (Wire.Uuid uuid)
+             | None -> Runtime.send Action.Page_load_failed; Js.Promise.resolve ())
       | _ ->
           if (not (is_stale ())) && (accept_missing || !loaded_route <> Some for_route)
           then Runtime.send Action.Page_load_failed;
@@ -808,6 +828,12 @@ let flush_departing_editor route =
 
 let navigate ?boot_config ?sidebar_page requested =
   let source_repo = repo () and origin_route = Runtime.route () in
+  (* History and workspace changes update the layout before requesting
+     a route. A new navigation updates it only when the route commits. *)
+  let context =
+    if Option.is_none boot_config
+       && Option.exists (fun st -> Layout_state.shows st requested) !Layout_state.st_ref
+    then Layout_state.Stored_position else Layout_state.Fresh_route_commit in
   let ticket = ref () in
   pending_navigation := Some (source_repo, requested, ticket);
   let current () =
@@ -876,7 +902,7 @@ let navigate ?boot_config ?sidebar_page requested =
              finish_zoom_edit ~scope:"main" page
          | _ -> ());
         Option.iter
-          (fun st -> Layout_state.route_committed st route)
+          (fun st -> Layout_state.route_committed ~context st route)
           !Layout_state.st_ref
       end;
       Js.Promise.resolve () in
@@ -947,8 +973,11 @@ let navigate ?boot_config ?sidebar_page requested =
         | Some summary, _ -> page route summary
         | None, Wire.String name when
             Dates.is_journal_title name && not (Ui_services.env_publishing ()) ->
-            let* _ = Outliner_ops.apply_create_page name in
-            if current () then load_page route ref_v else Js.Promise.resolve ()
+            let* uuid = resolve_missing_journal ~source_repo ~current name in
+            if not (current ()) then Js.Promise.resolve ()
+            else (match uuid with
+              | Some uuid -> load_page route (Wire.Uuid uuid)
+              | None -> missing route)
         | None, _ -> missing route)
   in
   let zoom uuid =

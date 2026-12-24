@@ -558,7 +558,15 @@ let link_at_caret buf pos =
         else None)
   in
   match between "[[" "]]" with
-  | Some t when t <> "" -> Some (`Page t)
+  | Some t when t <> "" ->
+      (match String.index_opt t ']' with
+       | Some close when close + 1 < String.length t && t.[close + 1] = '[' ->
+           let target = String.sub t 0 close in
+           if Str_util.starts_with_ci target "http://"
+              || Str_util.starts_with_ci target "https://"
+           then Some (`Url target)
+           else Some (`Page t)
+       | _ -> Some (`Page t))
   | _ -> (
       let md =
         match rindex "[" pos with
@@ -589,6 +597,11 @@ let link_at_caret buf pos =
             && (String.sub tok 0 7 = "http://"
                || String.sub tok 0 8 = "https://")
           then Some (`Url tok)
+          else if String.length tok > 1 && tok.[0] = '#' then
+            let tag = String.sub tok 1 (String.length tok - 1) in
+            if Str_util.starts_with_ci tag "[[" && Str_util.ends_with tag "]]"
+            then Some (`Page (String.sub tag 2 (String.length tag - 4)))
+            else Some (`Page tag)
           else None))
 
 let follow_link (m : Edit_model.t) =
@@ -1602,7 +1615,7 @@ let block_prefix uuid (model : Edit_model.t) inserted =
     | _ -> None in
   if Edit_model.composing model then None
   else match inserted with
-    | "> " when lo = 0 && hi = 0 -> display `Quote 0
+    | ">" | "> " when lo = 0 && hi = 0 -> display `Quote 0
     | " " when lo = 1 && hi = 1 && model.source.[0] = '>' -> display `Quote 1
     | "$$" when lo = 0 && hi = 0 -> display `Math 0
     | "$" when lo = 1 && hi = 1 && model.pending_closer = `Leading_dollar ->
@@ -1987,6 +2000,10 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   let prefix = match ev, before with
     | Edit_input.Insert text, Some e when e.S.uuid = uuid && not (S.is_draft e) ->
         block_prefix uuid e.S.model text
+    | (Edit_input.Key ({key="Backspace"; ctrl=false; meta=false; alt=false; shift=false; _}, _)
+       | Edit_input.Delete Edit_input.Del_backward), Some e
+      when e.S.uuid = uuid && e.S.model.pending_closer = `Quote_space ->
+        Some (0, ">", `Undo_quote)
     | _ -> None in
   let local = S.structure_pending () && Option.is_none prefix && A.optimistic_split_input_ready ()
               && !S.pending_edit_real = 0
@@ -2146,6 +2163,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
       let vertical_outcome = ref Vertical_inside in
       let m' =
         match ev with
+        | _ when prefix = Some (0, ">", `Undo_quote) -> Edit_model.insert_text m0 ">"
         | Edit_input.Key _ when defer_measured_key -> m0
         | Edit_input.Key (kev, repeat) ->
             (* A measured line edge can resolve without moving the caret. *)
@@ -2162,7 +2180,11 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
               (if text = {js|【|js} then "[" else "(")
         | Edit_input.Insert text ->
             (match prefix with
+             | Some (0, "", `Quote) when text = ">" ->
+                 { m0 with pending_closer = `Quote_space }
              | Some (stop, replacement, _) -> Edit_model.splice m0 0 stop replacement
+             | None when m0.pending_closer = `Quote_space && text = " " ->
+                 { m0 with pending_closer = `None }
              | None -> insert_autopair m0 text)
         | Edit_input.Blur when S.is_draft e && Edit_model.composing m0 -> m0
         | Edit_input.Delete Edit_input.Del_backward ->

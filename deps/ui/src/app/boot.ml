@@ -48,10 +48,22 @@ let pick_graph repos =
     | _ ->
         (* A restored SQLite snapshot and its source share a graph UUID.
            Keep the tab's selected copy when it matches the deep link. *)
-        Option.bind (Ui_services.nav_hash_query_param "graph-id") (fun uuid ->
-          match tab_target with
-          | Some repo when Graphs_meta.uuid_of repo = Some uuid -> Some repo
-          | _ -> Graphs_meta.repo_of_uuid uuid)
+        (match Ui_services.nav_hash_query_param "graph-id" with
+         | Some uuid -> (
+             match tab_target with
+             | Some repo when Graphs_meta.uuid_of repo = Some uuid -> Some repo
+             | _ -> Graphs_meta.repo_of_uuid uuid)
+         | None ->
+             Option.bind (Ui_services.nav_hash_query_param "graph") (fun identifier ->
+               let db_prefix = "logseq_db_" in
+               let trim_lower s = Js.String.toLowerCase (String.trim s) in
+               let rec strip_prefix s =
+                 if String.length s >= String.length db_prefix && String.sub s 0 (String.length db_prefix) = db_prefix then
+                   strip_prefix (String.trim (String.sub s (String.length db_prefix) (String.length s - String.length db_prefix)))
+                 else s
+               in
+               let canonical = trim_lower (db_prefix ^ strip_prefix (String.trim identifier)) in
+               List.find_opt (fun repo -> trim_lower repo = canonical) repos))
   in
   let persisted_target =
     match Ui_services.storage_get "ls-last-repo" with

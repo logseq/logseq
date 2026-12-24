@@ -1087,27 +1087,98 @@ let apply_history_data conn ~undo ~kind tx reverse meta =
   | Some titles -> Db_transact.transact conn titles meta
   | None ->
       let items = history_items db reverse in
-      let pages =
-        if undo && kind = "create-page" then
+      let retracted =
+        if undo && (kind = "create-page" || kind = "apply-outliner-ops") then
           Db_transact.retracted_entities db items
-          |> List.filter (fun e -> Ldb.is_page e && not (Ldb.is_class e || Ldb.is_property e))
         else [] in
-      match pages with
-      | [page] ->
-          (* Recycle a standalone page. Never discard a second subject's changes. *)
-          if not (List.for_all (fun item ->
-              Option.exists (fun (e : entity) -> e.id = page.id)
-                (entity_of_wire_ref db (tx_item_entity item))) items)
-          then raise History_conflict;
-          Some (Db_tx.transact_sync conn (Outliner_recycle.recycle_page_tx_data db page ()) meta)
-      | _ :: _ -> raise History_conflict
-      | [] ->
+      let pages, created_nonpages =
+        List.partition
+          (fun e -> Ldb.is_page e && not (Ldb.is_class e || Ldb.is_property e))
+          retracted
+      in
+      (* Pure create-page batches may create classes/properties through page
+         tags, but they never create ordinary blocks. An ordinary retracted
+         block means the batch is input insertion/template work whose derived
+         pages must follow the exact reverse rather than page-create recycling. *)
+      let create_page_batch =
+        pages <> []
+        && not
+             (List.exists
+                (fun e ->
+                  (not (Ldb.is_page e))
+                  && not (Ldb.is_class e || Ldb.is_property e))
+                created_nonpages)
+      in
+      let exact_reverse () =
+        batch_transact_with_temp_conn conn meta (fun c ->
+            match Db_transact.transact c items [] with
+            | None -> raise History_conflict
+            | Some report ->
+                let fixups = replayed_block_page_fixups report in
+                if fixups <> [] then ignore (Db_tx.transact_sync c fixups [])) ()
+      in
+      match pages, create_page_batch with
+      | _ :: _, true ->
+          (* Recycle user pages instead of hard-retracting their creation.
+             Namespaced creates and creates that also allocate a new tag have
+             several subjects in one history step. Apply the exact reverse only
+             to the non-page entities created by that same step, plus page refs
+             that would otherwise dangle after those entities are retracted. *)
+          let page_ids = List.fold_left (fun s (e : entity) -> Int_set.add e.id s) Int_set.empty pages in
+          let nonpage_ids = List.fold_left (fun s (e : entity) -> Int_set.add e.id s) Int_set.empty created_nonpages in
+          let subject_id item =
+            match entity_of_wire_ref db (tx_item_entity item) with
+            | Some e -> Some e.id
+            | None -> None
+          in
+          let covered item =
+            match subject_id item with
+            | Some id -> Int_set.mem id page_ids || Int_set.mem id nonpage_ids
+            | None -> false
+          in
+          if not (List.for_all covered items) then begin
+            (* apply-outliner-ops can mix ordinary edits to pre-existing
+               blocks with a derived page created by a new link. That is not
+               a pure page creation: exact reversal is the established LUI
+               behavior. Keep strict refusal only for genuine create-page
+               batches. *)
+            if kind = "create-page" then raise History_conflict;
+            exact_reverse ()
+          end
+          else
+          let targets_created_nonpage item =
+            match tx_item_attr item, item_nth item 3 with
+            | Wire.Keyword a, v when ref_attr db a -> (
+                match entity_of_wire_ref db v with
+                | Some target -> Int_set.mem target.id nonpage_ids
+                | None -> false)
+            | _ -> false
+          in
+          let is_page_item item =
+            match subject_id item with
+            | Some id -> Int_set.mem id page_ids
+            | None -> false
+          in
+          let reverse_nonpage_or_dangling =
+            List.filter
+              (fun item -> (not (is_page_item item)) || targets_created_nonpage item)
+              items
+          in
+          let recycle_ops =
+            List.concat_map
+              (fun page -> Outliner_recycle.recycle_page_tx_data db page ())
+              pages
+          in
+          let reverse_ops =
+            Db_transact.tx_ops_of_tx_data db reverse_nonpage_or_dangling
+          in
           batch_transact_with_temp_conn conn meta (fun c ->
-              match Db_transact.transact c items [] with
-              | None -> raise History_conflict
-              | Some report ->
-                  let fixups = replayed_block_page_fixups report in
-                  if fixups <> [] then ignore (Db_tx.transact_sync c fixups [])) ()
+              let report =
+                Db_tx.transact_sync c (recycle_ops @ reverse_ops) []
+              in
+              let fixups = replayed_block_page_fixups report in
+              if fixups <> [] then ignore (Db_tx.transact_sync c fixups [])) ()
+      | _, _ -> exact_reverse ()
 
 let commit_history repo conn tx_id ~undo policy (kind, tx, reverse) =
   let kind = match kind with

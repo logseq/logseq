@@ -5,6 +5,7 @@ let host () : Editor_cmds.host =
   { Editor_cmds.clipboard_write =
       (fun s -> ignore (Ui_services.clipboard_write_text s))
   ; pick_files = Asset_dom.pick_files
+  ; show_file_in_folder = Editor_cmds.Unavailable
   ; exec_plugin_ctx =
       Editor_cmds.Supported
         (fun ~uuid ~plugin ~key ->

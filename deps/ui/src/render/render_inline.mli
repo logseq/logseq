@@ -7,7 +7,7 @@ val title_span :
   style_class:string -> Lui_elements.t list -> Lui_elements.t
 val reference_hover : Ui_components.Prop.t list
 val page_ref_gesture_press :
-  (ctrl:bool -> meta:bool -> alt:bool -> string -> unit) ref
+  (ctrl:bool -> shift:bool -> meta:bool -> alt:bool -> string -> unit) ref
 type ref_label = Ref_label_plain of string | Ref_label_rich of Lui_elements.t
 val page_link :
   tag:bool ->
@@ -100,6 +100,7 @@ val name_uuid_state : Lui_ui.ui_context -> string -> string Signal.state
 val external_link :
   ?label:string -> string -> Lui_elements.t list -> Lui_elements.t
 val pdf_link_press : (src:string -> unit) ref
+val pdf_link_new_window_press : (src:string -> unit) option ref
 val zotero_pdf_press : (path:string -> unit) ref
 val read_source_start_attr : string
 val read_source_atomic_end_attr : string

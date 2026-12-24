@@ -221,7 +221,31 @@ let () = Native_embed.with_entry_lock (fun () ->
           (Lui_store.preorder store) in
         check "Native math did not produce a typeset image resource"
           (List.exists (fun url -> String.length url > 12 && String.sub url 0 12 = "logseq-math:")
-            urls))) [true,true; false,false]);
+            urls))) [true,true; false,false];
+    let invalid_tex = "\\frac{x}{" in
+    (match Native_katex.layout ~tex:invalid_tex ~display:true with
+     | Error message ->
+         check "Native KaTeX should report invalid input as a parse error"
+           (Str_util.contains message "KaTeX parse error:")
+     | Ok _ -> failwith "Invalid native math unexpectedly typeset");
+    let check_fallback tex expected =
+      let store = Lui_store.create () in
+      let backend = Lui_protocol.{backend_profile=generic_profile ();
+        apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+      let app = Lui_app.create backend Model.initial (fun model _ -> model)
+        (fun _ _ _ -> Logseq_katex.el ~block:true ~display:true ~tex ()) in
+      Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+        ignore (Lui_app.start app); ignore (Lui_app.flush app);
+        let nodes = Lui_store.preorder store in
+        let fallback = List.find (fun id ->
+          Lui_store.string_prop store id "style-class" = Some "latex") nodes in
+        check "Only a syntax error should mark block math as invalid"
+          (Lui_store.string_prop store fallback "foreground" = expected);
+        check "Block math fallback should keep its source visible without an image"
+          (List.exists (fun id -> Lui_store.string_prop store id "text" = Some tex) nodes
+           && not (List.exists (fun id -> Option.is_some (Lui_store.string_prop store id "url")) nodes))) in
+    check_fallback invalid_tex (Some "hsl(var(--destructive))");
+    check_fallback (String.make 2049 'x') None);
   print_endline "native math typesets without a browser renderer: OK")
 
 let () =
@@ -416,7 +440,7 @@ let () = Native_embed.with_entry_lock (fun () ->
     {epoch=0;cx=0.;cy=0.;atop=0.;flip=false;block_id="context-fixture";occurrence_id=None;occurrence_type=None;scope="main";
      multi=false;entries=[Ci_item ("Action",None,"fixture-action")];
      sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None;
-     ref_target=None;math_tex=None} in
+     ref_target=None;link_target=None;math_tex=None} in
   Signal.set context.vs {ac=None;cm=Some cm;pv=None};
   Signal.stabilize scheduler;
   List.iter (fun key ->

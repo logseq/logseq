@@ -78,6 +78,7 @@ let with_repo_env f =
   let prev_decrypt = !Sync_deps.decrypt_snapshot_datoms_batch in
   let prev_grant = !Sync_crypt.grant_graph_access_fn in
   let prev_rsa = !Sync_crypt.ensure_user_rsa_keys_fn in
+  let prev_deps_rsa = !Sync_deps.ensure_user_rsa_keys in
   let prev_config = Worker_state.db_sync_config () in
   Fun.protect f
     ~finally:(fun () ->
@@ -93,6 +94,7 @@ let with_repo_env f =
       Sync_deps.decrypt_snapshot_datoms_batch := prev_decrypt;
       Sync_crypt.grant_graph_access_fn := prev_grant;
       Sync_crypt.ensure_user_rsa_keys_fn := prev_rsa;
+      Sync_deps.ensure_user_rsa_keys := prev_deps_rsa;
       Worker_state.set_db_sync_config prev_config;
       Broadcast.set_post_fn (fun ~kind:_ ~payload:_ -> ());
       Sync_download.import_state := None;
@@ -801,6 +803,57 @@ let test_import_finalize_cleans_temp_state () =
       check "rows db closed" (closed rows_db);
       check "rows file removed"
         (not (Sys.file_exists (Sync_download.import_rows_path repo))))
+
+(* (deftest cancelled-import-closes-a-pool-that-is-still-opening ...)
+   cljs rebinds <create-temp-sqlite-db! to a deferred pool opening and
+   platform/remove-storage-pool! to record [:closed :removed]; on native
+   the rows "pool" is a plain file, so the port drives the same race
+   through rows_opening directly: close-import-state-for-repo! must wait
+   for the still-opening rows db, then close it and remove its file, and
+   the in-flight chunk import must turn stale. *)
+let test_cancelled_import_closes_rows_db_still_opening () =
+  with_repo_env (fun () ->
+      let repo = "test-db-worker-repo" in
+      let graph_id = "graph" in
+      let import_id = "import" in
+      ignore
+        (File_sys.mkdir_p (Sync_download.import_temp_dir repo) |> await);
+      let opening, finish_opening = Db_worker_effect.wait () in
+      Sync_download.import_state :=
+        Some
+          { Sync_download.aes_key = Wire.Nil
+          ; conn = Db_test_util.create_conn_bare ()
+          ; graph_e2ee = false
+          ; graph_id
+          ; import_id
+          ; rows_db = None
+          ; rows_opening = Some opening
+          ; repo
+          ; total_datoms = None };
+      let closing = Sync_download.close_import_state_for_repo repo in
+      check "import state cleared before the open settles"
+        (!Sync_download.import_state = None);
+      check "close waits for the still-opening rows db"
+        (Db_worker_effect.is_pending closing);
+      let rows_db =
+        Sqlite.open_db ~path:(Sync_download.import_rows_path repo)
+      in
+      Db_worker_effect.wakeup finish_opening rows_db;
+      await closing;
+      check "rows db closed after the open settles" (closed rows_db);
+      check "rows file removed"
+        (not (Sys.file_exists (Sync_download.import_rows_path repo)));
+      let stale =
+        try
+          ignore (Sync_download.import_rows_chunk [] graph_id import_id);
+          None
+        with e -> Some e
+      in
+      match stale with
+      | Some e ->
+          check "import rows chunk is stale after close"
+            (Sync_download.is_stale_import e)
+      | None -> check "import rows chunk is stale after close" false)
 
 (* (deftest db-sync-download-graph-by-id-cleans-temp-pool-on-failure-test ...)
    cljs mocks js/fetch + stream; the port drives Sync_deps.fetch_json /
@@ -1719,6 +1772,12 @@ let test_db_sync_delegate_core_ops () =
              ("ensure-user-rsa-keys", "", None, "") :: !calls;
            last_rsa_opts := opts;
            Db_worker_effect.pure (Wire.Map [ kw "ok", Wire.Bool true ]));
+      let list_rsa_calls = ref [] in
+      Sync_deps.ensure_user_rsa_keys :=
+        Some
+          (fun opts ->
+            list_rsa_calls := opts :: !list_rsa_calls;
+            Db_worker_effect.pure Wire.Nil);
       Sync_deps.fetch_json :=
         Some
           (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema
@@ -1728,7 +1787,8 @@ let test_db_sync_delegate_core_ops () =
                 Db_worker_effect.pure
                   (Wire.Map
                      [ kw "graphs"
-                     , Wire.Array [ Wire.Map [ kw "graph-id", Wire.String "g1" ] ] ])
+                     , Wire.Array [ Wire.Map [ kw "graph-id", Wire.String "g1" ] ]
+                     ; kw "user-rsa-keys-exists?", Wire.Bool false ])
             | _ -> Db_worker_effect.pure (Wire.Map []));
       (* status: conn present -> sync_counts map (cljs forwards the
          db-sync/status result) *)
@@ -1783,6 +1843,15 @@ let test_db_sync_delegate_core_ops () =
         (invoke "thread-api/db-sync-list-remote-graphs" []
          = Wire.Array
              [ Wire.Map [ kw "graph-id", Wire.String "g1" ] ]);
+      (* frontend.handler.db-based.sync-test expects the remote-graph listing
+         flow to repair missing server RSA keys. The OCaml worker owns that
+         HTTP flow now, so the same contract belongs inside this endpoint. *)
+      (match !list_rsa_calls with
+       | [ opts ] ->
+           check "list-remote-graphs ensures missing server RSA keys"
+             (Wire.get "ensure-server?" opts = Some (Wire.Bool true)
+              && Wire.get "server-rsa-keys-exists?" opts = Some (Wire.Bool false))
+       | _ -> check "list-remote-graphs ensures missing server RSA keys once" false);
       Worker_state.merge_state
         (Wire.Map [ kw "auth/id-token", Wire.Nil ]);
       (* upload lifecycle: local repo_upload_stopped flag *)
@@ -2108,6 +2177,46 @@ let test_import_normalizes_graph_identity () =
          && Sync_client_op.get_graph_uuid edn_remote = Some "live-remote-graph"
          && Sync_client_op.get_local_tx edn_remote = Some 13))
 
+let count_kvs_rows (db : Sqlite.db) =
+  match Sqlite.query db ~sql:"select count(*) from kvs" ~bind:[||] with
+  | [ [| Sqlite.Integer n |] ] -> Int64.to_int n
+  | _ -> Alcotest.fail "expected a kvs row count"
+
+let test_backup_compacts_snapshot () =
+  with_repo_env (fun () ->
+    let repo = "backup-gc-graph" in
+    ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+    let conn = Option.get (Worker_state.datascript_conn repo) in
+    let open Datascript in
+    let tx_data =
+      List.init 100 (fun i ->
+        let uuid = Printf.sprintf "0180a55d-0000-7000-0000-%012d" i in
+        uuid,
+        [ Add (Temp_id ("backup-gc-" ^ string_of_int i), "block/uuid", Uuid uuid)
+        ; Add (Temp_id ("backup-gc-" ^ string_of_int i), "block/name"
+             , String ("backup gc " ^ string_of_int i))
+        ; Add (Temp_id ("backup-gc-" ^ string_of_int i), "block/title"
+             , String ("backup gc " ^ string_of_int i)) ])
+    in
+    List.iter (fun (_, tx) -> ignore (transact_conn conn tx)) tx_data;
+    let retracts =
+      tx_data
+      |> List.filteri (fun i _ -> i < 80)
+      |> List.map (fun (uuid, _) -> RetractEntity (Lookup_ref ("block/uuid", Uuid uuid)))
+    in
+    ignore (transact_conn conn retracts);
+    let graph_db = Option.get (Worker_state.sqlite_conn repo) in
+    let before = count_kvs_rows graph_db in
+    let dst = Filename.concat (Filename.temp_dir "logseq-backup-gc" "") "db.sqlite" in
+    ignore (invoke "thread-api/backup-db-sqlite" [ Wire.String repo; Wire.String dst ]);
+    let after = count_kvs_rows graph_db in
+    let snapshot_db = Sqlite.open_db ~path:dst in
+    Fun.protect
+      ~finally:(fun () -> Sqlite.close snapshot_db)
+      (fun () ->
+        check "backup compacts the snapshot without mutating live storage"
+          (after = before && count_kvs_rows snapshot_db < before)))
+
 (* ---------- case list ---------- *)
 
 let cases : unit Alcotest.test_case list =
@@ -2158,6 +2267,9 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "db-sync-import-finalize-cleans-temp-pool-on-success-test"
       `Quick test_import_finalize_cleans_temp_state
+  ; Alcotest.test_case
+      "cancelled-import-closes-a-pool-that-is-still-opening"
+      `Quick test_cancelled_import_closes_rows_db_still_opening
   ; Alcotest.test_case
       "db-sync-download-graph-by-id-cleans-temp-pool-on-failure-test"
       `Quick test_download_graph_by_id_cleans_on_failure
@@ -2215,6 +2327,8 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "thread-api-export-client-ops-db-binary-supports-normalized-browser-client-ops-path-test"
       `Quick test_export_client_ops_normalized_path
+  ; Alcotest.test_case "backup-db-sqlite-compacts-snapshot-test" `Quick
+      test_backup_compacts_snapshot
   ; Alcotest.test_case "thread-api-db-core-registers-all-thread-apis-test"
       `Quick test_registers_all_thread_apis
   ; Alcotest.test_case "validate-export-is-graph-independent-test"

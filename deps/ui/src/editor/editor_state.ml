@@ -1080,6 +1080,11 @@ let embedded_occurrence_scope ~owner ~host uuid =
           Some source.source_scope
       | _ -> None) !extra_sources
 
+let local_asset_file uuid (b : Model.block) =
+  match b.block_asset_type, b.block_asset_url with
+  | Some ext, (None | Some "") when ext <> "" -> Some (uuid ^ "." ^ ext)
+  | _ -> None
+
 let find uuid =
   let model = Runtime.model () in
   let in_page page = find_in page.Model.page_blocks uuid in

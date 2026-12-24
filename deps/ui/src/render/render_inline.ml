@@ -95,8 +95,8 @@ let title_span ?key ?(attrs = []) ~style_class children =
    the dependency graph, so the gesture dispatch arrives through this
    hook rather than a direct reference *)
 let page_ref_gesture_press :
-    (ctrl:bool -> meta:bool -> alt:bool -> string -> unit) ref =
-  ref (fun ~ctrl:_ ~meta:_ ~alt:_ _ -> ())
+    (ctrl:bool -> shift:bool -> meta:bool -> alt:bool -> string -> unit) ref =
+  ref (fun ~ctrl:_ ~shift:_ ~meta:_ ~alt:_ _ -> ())
 
 let reference_hover =
   [ Ui_components.Prop.hover_background "var(--lx-accent-03, var(--ls-tertiary-background-color))"
@@ -680,14 +680,29 @@ let image_el ~src ~alt ~width ~height =
    extension at boot (Pdf.install): render_inline sits below the
    extension layer in the dep graph *)
 let pdf_link_press : (src:string -> unit) ref = ref (fun ~src:_ -> ())
+let pdf_link_new_window_press : (src:string -> unit) option ref = ref None
 
 (* Zotero file macros use the same inversion: the concrete asset opener
    belongs to the pdf extension layer and is installed at boot. *)
 let zotero_pdf_press : (path:string -> unit) ref = ref (fun ~path:_ -> ())
 
 let pdf_link_el ~src ~alt : t =
-  Ui_parts.pressable ~on_press:(fun _ -> !pdf_link_press ~src)
-    (text ~style_class:"is-pdf" ~value:alt [])
+  (* modifiers travel on PressDetail before the plain press, matching the
+     property-chip gesture path *)
+  let mods = ref 0 in
+  let note_press (d : pointer_detail) = mods := d.Lui_protocol.modifiers in
+  let activate _ =
+    let m = !mods in
+    mods := 0;
+    let primary =
+      if Ui_services.env_is_mac () then m land 4 <> 0 else m land 1 <> 0
+    in
+    match !pdf_link_new_window_press with
+    | Some open_new when primary && m land 2 <> 0 -> open_new ~src
+    | _ -> !pdf_link_press ~src
+  in
+  Ui_parts.pressable ~on_press:activate
+    (text ~style_class:"is-pdf" ~value:alt ~on_pointer_down:note_press [])
 
 (* inline <code>/<b>/<i>/<em>/<mark>/<del>/<u>/<s>/<sub>/<sup>/
    <strong>/<kbd> styling comes from element-selector CSS

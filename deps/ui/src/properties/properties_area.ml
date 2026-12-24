@@ -878,14 +878,12 @@ let history_row (change : S.status_change) =
     (Option.to_list (Option.map (Icons.icon ~size:14.) icon)
      @ [text ~value:change.title []; spacer []; text ~value:stamp []])
 
-let history_popover ~label ~opened history =
+let history_content ~label history =
   scoped (fun ctx ->
     let desc = Signal.state ctx.ui_scheduler true in
     let rows = Logseq_el.own ctx (Signal.map (fun newest ->
       if newest then List.rev history else history) (Signal.value desc)) in
-    Ui_components.popover_card ~key:"task-history" ~anchor:`below ~anchor_alignment:`end_
-      ~on_dismiss:(fun _ -> Signal.set opened false)
-      [column ~padding:4 ~gap:8 ~min_width:240
+    column ~padding:4 ~gap:8 ~min_width:240
          [row ~cross:`center ~gap:8
             [text ~value:label ~font_weight:500 [];
              Ui_components.icon_button ~variant:`ghost ~size:`sm
@@ -895,7 +893,7 @@ let history_popover ~label ~opened history =
           scroll ~orientation:`vertical ~max_height:340
             [column ~gap:4
                [keyed ~source:rows ~key:(fun (item : S.status_change) -> item.id) ~cmp:Int.compare
-                  ~mount:(fun item -> history_row (Signal.get item))]]]])
+                  ~mount:(fun item -> history_row (Signal.get item))]]])
 
 let task_time_button (data : S.area_data) =
   match data.task_time with
@@ -906,12 +904,20 @@ let task_time_button (data : S.area_data) =
         W.get model.Model.graph_config "ui/show-task-history?" = Some (W.Bool true)
       in
       [if_ ~test:(reactive visible (Runtime.model_signal ())) (scoped (fun ctx ->
-         let opened = Signal.state ctx.ui_scheduler false in
-         box
-           [ Ui_components.button ~variant:`ghost ~size:`sm ~height:24
-               ~padding_horizontal:4 ~padding_vertical:0 ~foreground:"hsl(var(--muted-foreground))"
-               ~label ~text:(elapsed_label seconds) ~on_press:(fun _ -> Signal.update opened not) []
-           ; if_ ~test:(Signal.value opened) (history_popover ~label ~opened history) ]))]
+         let anchor_id = "task-history-" ^ Properties_popup.next_key () in
+         Signal.on_dispose ctx.ui_scope (fun () -> Properties_popup.close_value anchor_id);
+         let toggle () =
+           Option.iter (fun anchor ->
+             let cls = if Option.is_some (anchor.Ui_services.closest ".ls-preview-popup")
+               then "preview-task-history" else "" in
+             Properties_popup.toggle_value anchor_id (fun ~key ~generation ->
+               ignore (Properties_popup.open_anchored ~key ~generation ~keep_anchor:true ~cls
+                 ~anchor_alignment:`end_ ~padding:4 anchor (history_content ~label history))))
+             (Ui_services.dom_by_id anchor_id) in
+         Ui_components.button ~variant:`ghost ~size:`sm ~height:24
+           ~accessibility_identifier:anchor_id
+           ~padding_horizontal:4 ~padding_vertical:0 ~foreground:"hsl(var(--muted-foreground))"
+           ~label ~text:(elapsed_label seconds) ~on_press:(fun _ -> toggle ()) []))]
 
 (* right chips: .positioned-properties.block-right inside
    .ls-block-right (cljs block-positioned-properties :block-right —
@@ -1209,10 +1215,11 @@ let bidi_source entity =
     let m = !modifiers in
     modifiers := 0;
     !Render_inline.page_ref_gesture_press ~ctrl:(m land 1 <> 0)
-      ~meta:(m land 4 <> 0) ~alt:(m land 8 <> 0) uuid
+      ~shift:(m land 2 <> 0) ~meta:(m land 4 <> 0) ~alt:(m land 8 <> 0) uuid
   in
   Ui_components.with_props (Ui_components.Prop.height_auto :: Render_inline.reference_hover)
     (Ui_components.button ~key:uuid ~variant:`ghost ~text:"" ~label:title
+       ~data_attrs:["data-tooltip", ""]
        ~main:`start ~gap:6 ~min_height:24 ~padding:0 ~text_alignment:`start
        ~on_press_detail:(fun d -> modifiers := d.modifiers) ~on_press:navigate
        [ Ui_components.block_bullet ()

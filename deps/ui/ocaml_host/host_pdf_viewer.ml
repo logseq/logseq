@@ -2387,6 +2387,10 @@ let scroll_document id attrs state geom ~dx vertical =
      || state.scroll_x <> scroll_x || state.scroll_y <> scroll_y then
     report_viewport_page id state current_attrs geom.content pages
 
+let owns_scroll_keys store =
+  Option.is_some (current_viewer store (fun id _ ->
+    (Hashtbl.find states id).keyboard_scroll_focus))
+
 let handle_key store ~ui ~scale ~rect_of ?key_name input =
   let module Ui = Lui_window.Ui in
   let focused = Ui.focused ui in

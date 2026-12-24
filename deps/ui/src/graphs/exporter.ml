@@ -141,7 +141,7 @@ let with_graph ?(error_key="export/error-unexpected") f () =
 let download graph format =
   let extension = match format with `Sqlite -> "sqlite" | `Zip -> "zip" in
   let filename = Printf.sprintf "%s_%d.%s"
-      (export_name (Graphs_ops.short_name graph)) (secs ()) extension in
+      (export_name graph) (secs ()) extension in
   Graph_download.save ~graph ~filename format
 
 let export_binary = with_graph (fun graph -> download graph `Sqlite)

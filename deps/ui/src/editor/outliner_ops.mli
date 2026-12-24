@@ -202,7 +202,7 @@ val apply_parsed_and_refresh :
   ?opts:Wire.t ->
   ?retract_attributes:bool ->
   rest:Wire.t list -> (String.t * string) list -> unit Js.Promise.t
-val apply_block_prefix : string -> [ `Math | `Quote | `Number ] -> string -> unit Js.Promise.t
+val apply_block_prefix : string -> [ `Math | `Quote | `Undo_quote | `Number ] -> string -> unit Js.Promise.t
 val apply_and_refresh_result :
   ?opts:Wire.t -> Wire.t list -> Wire.t option Js.Promise.t
 val fetch_block_by_uuid : string -> string -> Model.block option Js.Promise.t

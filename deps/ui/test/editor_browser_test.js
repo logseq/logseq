@@ -213,18 +213,27 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       assert(saved[':logseq.property.node/display-type'] === type, {saved});
     });
   }
-  await test('Regression: leading greater-than requires a space for a quote', async () => {
-    const {blocks: [block, quote]} = await fixture(['', '> quoted']);
+  await test('Regression: leading greater-than converts to a quote immediately', async () => {
+    const {blocks: [block]} = await fixture(['']);
     insert('>');
-    assert(text() === '>' && !surface().closest('[data-node-type]'), {value: text()});
-    insert('x'); key('Escape');
-    await wait(async () => (await logseq.api.get_block(block.uuid)).content === '>x');
+    await wait(() => surface()?.closest('[data-node-type]')?.dataset.nodeType === 'quote');
+    assert(text() === '', {value: text()});
+    insert(' '); insert('x'); key('Escape');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === 'x');
     const saved = await logseq.api.get_block(block.uuid);
-    assert(!saved[':logseq.property.node/display-type'], {saved});
-    await wait(() => document.getElementById('block-content-' + block.uuid));
-    const row = document.getElementById('ls-block-' + block.uuid);
-    assert(row.textContent.includes('>x') && !row.querySelector('blockquote'), {value: row.textContent});
-    assert(document.getElementById('ls-block-' + quote.uuid).querySelector('blockquote'), {quote});
+    assert(saved[':logseq.property.node/display-type'] === 'quote', {saved});
+  });
+  await test('Regression: inline math follows the caret without rewriting the formula', async () => {
+    const source = 'Energy $E=mc^2$ today';
+    const {blocks: [block]} = await fixture([source]);
+    key('End');
+    await wait(() => surface()?.querySelector('.ed-latex .katex'));
+    await select(10, 10);
+    assert(!surface().querySelector('.katex') && text() === source, {value: text()});
+    key('End');
+    await wait(() => surface()?.querySelector('.ed-latex .katex'));
+    key('Escape');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === source);
   });
   for (const before of [false, true]) {
     await test('Regression: math prefix preserves literal source typed ' + (before ? 'before' : 'after'), async () => {

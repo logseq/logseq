@@ -12,6 +12,7 @@ type payload =
   | Terminal of string
   | Home
   | Screen of screen
+  | Pdf of string
   | File of string
 type hist = { h_payload : payload; h_scroll : float; }
 type leaf = {

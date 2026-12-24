@@ -1256,7 +1256,7 @@ let dropdown_menu_card ~key ?(cls = "") ~anchor ~anchor_alignment ?(offset = 0.)
 
 let submenu ?key ?text ?icon ?label ?disabled ?disabled_signal ?on_dismiss items =
   menu_trigger ?key ?text ?icon ?label ?disabled ?disabled_signal
-    (dropdown_menu ?on_dismiss items)
+    (dropdown_menu ~target:(Menu_anchor {side=`right; align=`start; offset=4.}) ?on_dismiss items)
 
 let menu_card ~key ?cls ~anchor ~anchor_alignment ?offset ~on_dismiss
     ?max_height ?data_attrs items : t =

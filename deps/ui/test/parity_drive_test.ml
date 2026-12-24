@@ -1366,14 +1366,14 @@ let test_cm_entries st =
    | Some cm ->
        check "tag menu carries the tag context"
          (cm.P.tag = Some ("tu", 9, false));
-       eqi "public tag menu rows" 2 (List.length cm.P.entries)
+       eqi "public tag menu rows" 3 (List.length cm.P.entries)
    | None -> check "tag menu opens" false);
   P.close_cm st;
   P.open_cm_tag ~scope:"main" st ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1"
     ~tag_uuid:"tu" ~tag_id:9 ~tag_title:"T" ~priv:true;
   check "private tag menu drops remove-tag"
     (match cm_of st with
-     | Some cm -> List.length cm.P.entries = 1
+     | Some cm -> List.length cm.P.entries = 2 && cm.P.link_target = Some "tu"
      | None -> false);
   P.close_cm st
 
@@ -2379,6 +2379,7 @@ let test_add_comment_ctrl_space () =
           Js.Promise.resolve (W.Array [])
       | _ -> (Option.get previous_worker).Worker_client.invoke_fn name args) };
   stage_main_session [ block "b1" "comment host" ];
+  Outliner_ops.invalidate_autosave "b1";
   set_editing "b1" "comment host" ~caret:12;
   let prevented = ref false in
   Editor_keys.on_global_key
@@ -2536,6 +2537,23 @@ let restore snap =
   Editor_commands.popup_vs := snap.editor_popup_vs
 
 let test_preview_lifetime st ~finish =
+  let previews ancestors =
+    let element classes =
+      let el = Stub_dom.make_element "span" in
+      let set : string -> string -> unit = Stub_dom.get_field el "setAttribute" in
+      set "class" classes;
+      el in
+    let link = element "preview-ref-link page-ref" in
+    ignore (List.fold_left (fun child classes ->
+      let parent = element classes in
+      Stub_dom.append_child parent child;
+      parent) link ancestors);
+    Option.is_some (Popups_view.preview_link (Ui_dom_web.el_of link)) in
+  check "References in text properties allow hover previews"
+    (previews ["property-value-title"; "property-block-container"; "property-value-container"]);
+  check "A property chip keeps its own hover behavior"
+    (not (previews ["property-value-title"; "property-value-container"]));
+  check "Table references still allow hover previews" (previews ["ls-table-cell"]);
   let previous_worker = !Runtime.worker in
   let child = "00000000-0000-0000-0000-000000000321" in
   let rejected = ref false and reads = ref 0 in
@@ -2618,7 +2636,16 @@ let test_preview_lifetime st ~finish =
   after 40 (fun () ->
     check "A measurement completed after pointer exit cannot reopen the preview"
       (!measured && (P.get st).P.pv = None);
-    run ["Preview page"; "00000000-0000-0000-0000-000000000123"])
+    let rect () =
+      P.open_cm_link st ~scope:"main" ~ax:120. ~atop:240. ~abot:260.
+        ~block_id:child ~target:"Preview page";
+      (120., 240., 80., 20.) in
+    Popups_view.pv_open st {link with rect};
+    after 40 (fun () ->
+      check "Opening a context menu during measurement prevents a late reference preview"
+        ((P.get st).P.cm <> None && (P.get st).P.pv = None);
+      P.close_cm st;
+      run ["Preview page"; "00000000-0000-0000-0000-000000000123"]))
 
 let run ~finish =
   ignore (Fake_worker.install worker_handler);

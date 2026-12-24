@@ -1495,6 +1495,19 @@ let file_link ?(gallery = false) ~source ~label (block : Model.block) =
       else Lui_elements.link ~url:source ~style_class:"asset-container"
           ~text:label ~foreground ~on_press []
 
+let open_table_file ~uuid ~ext ~label:_ ~new_window value =
+  let b = Decode.block_of_wire value in
+  let open_local () =
+    if ext = "pdf" then open_pdf_asset ~uuid ~ext ~b new_window
+    else Platform.open_url (asset_source (uuid ^ "." ^ ext)) in
+  match b.Model.block_asset_url with
+  | Some url when http_media_url url -> Platform.open_url url
+  | Some url when url <> "" ->
+      if ext = "pdf" && Option.is_some (Pdf_assets.external_pdf_path url) then open_local ()
+  | _ ->
+      if local_asset_exists (Runtime.repo ()) (uuid ^ "." ^ ext) then open_local ()
+      else request_asset_download (Runtime.repo ()) uuid
+
 let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : Lui_elements.t =
   let block = Decode.block_of_wire value in
   match block.Model.block_uuid, block.Model.block_asset_type with
@@ -1575,49 +1588,54 @@ let copy_image node source =
 
 let show_image_file path =
   if not (Sys.file_exists path) then Toast.warning (I18n.t1 "asset/missing-file" path)
-  else if not (Platform.is_mac ()) then
+  else if not (Sys.win32 || Platform.is_mac ()) then
     Platform.open_url (Platform.resource_url (Filename.dirname path))
   else
     let reveal = asset_io (fun () ->
-      let pid = Unix.create_process "/usr/bin/open" [|"open"; "-R"; path|]
+      if Sys.win32 then Platform_native.reveal_in_explorer path
+      else let pid = Unix.create_process "/usr/bin/open" [|"open"; "-R"; path|]
           Unix.stdin Unix.stdout Unix.stderr in
       if snd (Unix.waitpid [] pid) <> Unix.WEXITED 0 then failwith "Finder reveal failed") in
     ignore (Js.Promise.catch (fun error ->
-      Ui_services.log_error ("Image reveal failed", error);
+      Ui_services.log_error ("File reveal failed", error);
       Toast.warning (I18n.t1 "asset/missing-file" path);
       Js.Promise.resolve ()) reveal)
 
+let show_asset_in_folder uuid =
+  Option.bind (Editor_state.find uuid) (Editor_state.local_asset_file uuid)
+  |> Option.iter (fun file -> show_image_file (Asset_store.asset_path (Runtime.repo ()) file))
+
 let image_menu uuid (b : Model.block) ~source ~file ~clicked =
   let repo = Runtime.repo () in
-  let item ?variant key action =
-    Ui_components.dropdown_menu_item ~key ~text:(I18n.t key) ?variant
+  let item ?variant icon key action =
+    Ui_components.dropdown_menu_item ~key ~icon:(`app icon) ~text:(I18n.t key) ?variant
       ~on_press:(fun _ -> action ()) [] in
   let align value =
-    Ui_components.dropdown_menu_item ~key:value ~text:(I18n.t ("asset/align-" ^ value))
+    Ui_components.dropdown_menu_item ~key:value ~icon:(`app ("layout-align-" ^ value)) ~text:(I18n.t ("asset/align-" ^ value))
       ~checked:(Option.value b.block_asset_align ~default:"left" = value)
-      ~selection_placement:`leading ~on_press:(fun _ ->
+      ~selection_placement:`trailing ~on_press:(fun _ ->
         ignore (Outliner_ops.apply_and_refresh
           ~opts:(Outliner_ops.op_opts "set-block-property")
           [Outliner_ops.set_block_property uuid "logseq.property.asset/align" (W.Keyword value)])) [] in
   let open_source = match b.block_asset_url with
     | None | Some "" ->
-        [item "asset/show-file-in-folder" (fun () -> show_image_file (Asset_store.asset_path repo file))]
-    | Some url when http_media_url url -> [item "asset/open-in-browser" (fun () -> Platform.open_url url)]
+        [item "folder-pin" "asset/show-file-in-folder" (fun () -> show_image_file (Asset_store.asset_path repo file))]
+    | Some url when http_media_url url -> [item "external-link" "asset/open-in-browser" (fun () -> Platform.open_url url)]
     | Some _ -> [] in
   let confirm_delete () =
     Dialogs_state.ask ~title:(I18n.t "asset/confirm-delete-image")
       ~desc:(I18n.t "asset/confirm-delete-image-desc")
       ~destructive:true ~confirm_label:(I18n.t "asset/delete")
       ~on_confirm:(fun () -> if Runtime.repo () = repo then delete_asset uuid) () in
-  Lui_elements.box ~width:24 ~height:24 ~corner_radius:4
+  Lui_elements.box ~width:32 ~height:32 ~corner_radius:4
     ~background:"var(--ls-primary-background-color)"
     [ Lui_elements.menu_trigger ~accessibility_identifier:("asset-menu-btn-" ^ uuid)
         ~label:(I18n.t "ui/show-more") ~icon:(`app "dots-vertical")
         (Ui_components.dropdown_menu ~min_width:192
-          ([Ui_components.submenu ~text:(I18n.t "asset/align") (List.map align ["left"; "center"; "right"]);
-            item "asset/copy" (fun () -> copy_image !clicked source)]
+          ([Ui_components.submenu ~icon:(`app "layout-align-left") ~text:(I18n.t "asset/align") (List.map align ["left"; "center"; "right"]);
+            item "copy" "asset/copy" (fun () -> copy_image !clicked source)]
            @ open_source @ [Menu_item.separator ~key:"separator" ();
-             item ~variant:`destructive "asset/delete" confirm_delete])) ]
+             item ~variant:`destructive "trash" "asset/delete" confirm_delete])) ]
 
 let resizable_image context uuid b ~width_state ~drag ~trigger ~action_menu =
   let open Lui_elements in
@@ -1716,20 +1734,29 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
     ~attrs:
       ([ ("data-asset-uuid", uuid); ("data-asset-type", ext) ]
        @ if is_pdf then [ ("data-keep-selection", "true") ] else [])
-    ~events:(if is_pdf then "click" else "")
+    ~events:(if is_pdf then "click auxclick" else "")
     ~on_dom_event:(fun name payload ->
-      if name = "click" && is_pdf then
+      if is_pdf then
         let event = Option.fold ~none:Js.Json.null ~some:Js.Json.parseExn payload in
-        (* The native host also emits a DOM click after the filename press. *)
-        let filename_press =
-          Ui_dom_native.jnum "detail" event > 0.
-          && Option.is_some
-               (Option.bind (Ui_dom_native.jfield "target" event) (fun target ->
-                  Platform.get_attribute target filename_attr))
+        let filename_target =
+          Option.is_some
+            (Option.bind (Ui_dom_native.jfield "target" event) (fun target ->
+               Platform.get_attribute target filename_attr))
         in
-        if not filename_press then
-          let modifier = if Ui_services.env_is_mac () then "metaKey" else "ctrlKey" in
-          open_pdf (Ui_dom_native.jbool modifier event))
+        match name with
+        | "click" ->
+            (* The native host also emits a DOM click after the filename press. *)
+            let filename_press =
+              Ui_dom_native.jnum "detail" event > 0. && filename_target
+            in
+            if not filename_press then
+              let modifier = if Ui_services.env_is_mac () then "metaKey" else "ctrlKey" in
+              open_pdf (Ui_dom_native.jbool modifier event)
+        | "auxclick" when Ui_dom_native.jnum "button" event = 1. && filename_target ->
+            Platform.request_prevent ();
+            Platform.request_stop ();
+            !Pdf_state.open_tab uuid
+        | _ -> ())
     [ (if is_pdf then
          let is_open = function
            | Some asset -> asset.Model.pdf_block_uuid = Some uuid

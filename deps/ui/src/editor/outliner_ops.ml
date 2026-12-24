@@ -2303,6 +2303,9 @@ let apply_block_prefix uuid kind title =
   match kind with
   | `Number -> property "logseq.property/order-list-type" (Wire.String "number")
   | `Quote -> property "logseq.property.node/display-type" (Wire.Keyword "quote")
+  | `Undo_quote ->
+      apply_parsed_and_refresh
+        ~rest:[remove_block_property uuid "logseq.property.node/display-type"] [uuid, title]
   | `Math ->
       invalidate_autosave uuid;
       let block = Wire.Map

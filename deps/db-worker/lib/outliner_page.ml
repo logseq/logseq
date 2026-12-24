@@ -157,7 +157,7 @@ let sanitize_hashtag_name (s : string) : string =
 let convert_page_if_journal (original_page_name : string)
     (date_formatter : string option) : string * string * int option =
   let page_name = page_name_sanity_lc original_page_name in
-  let formatters = Date_time_util.journal_title_formatters date_formatter in
+  let formatters = Date_time_util.safe_journal_title_formatters date_formatter in
   match Date_time_util.journal_title_to_int ~formatters page_name with
   | Some day ->
       let fmt = Option.value date_formatter ~default:default_journal_title_formatter in

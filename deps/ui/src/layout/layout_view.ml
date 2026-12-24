@@ -100,7 +100,7 @@ let payload_title item payload =
          | Bug_report_clipboard -> "bug-report.inspector/title")
   | L.Terminal _ -> "terminal"
   | L.Browser url -> url
-  | L.Page name | L.Anchored_page (name, _) | L.Block name ->
+  | L.Page name | L.Anchored_page (name, _) | L.Block name | L.Pdf name ->
       (* A UUID route already carries its page title at commit. Avoid
          a second pull and a placeholder on the first frame. *)
       let route_page = match (Runtime.model ()).route_page with
@@ -896,7 +896,7 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
     let hover = Logseq_el.own context
       (Signal.map (( = ) (Some w.ws_id)) (Signal.value hovered_tab)) in
     let surface =
-      if active then "var(--ls-primary-background-color, hsl(var(--background)))"
+      if active then "var(--lx-active-tab-bg)"
       else "var(--lx-gray-04)" in
     let opacity = hover_opacity context hover in
     (* Fade a solid fill with the close affordance. Interpolating from
@@ -919,7 +919,7 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
       (row ~key ~accessibility_identifier:key
          ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:13
          ~border_width:1
-         ~border_color:"hsl(var(--foreground) / 0.09)"
+         ~border_color:(if active then "var(--lx-active-tab-border)" else "hsl(var(--foreground) / 0.09)")
          ~max_width:window.limit ~shrink:0. ~min_width:48
          ~data_attrs:["data-tooltip", label; "data-workspace-id", string_of_int w.ws_id;
                       "tabindex", "-1"; "aria-current", (if active then "page" else "false")]

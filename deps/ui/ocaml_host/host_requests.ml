@@ -1613,11 +1613,10 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
        let already_queued =
          List.exists (fun job -> job.scroll_node = id) !pending_scroll_tops
        in
-       if
-         (not already_queued)
-         && top <= Ui.scroll_cap e.ui id +. 0.001
-       then e.apply_actions (Ui.scroll_to e.ui e.store id top)
-       else queue_scroll_top id top
+       let reachable = top <= Ui.scroll_cap e.ui id +. 0.001 in
+       if not already_queued && reachable then
+         e.apply_actions (Ui.scroll_to e.ui e.store id top)
+       else if jbool_opt "clamp" parsed <> Some false then queue_scroll_top id top
      | None -> ())
   | "focus" ->
     (match target with

@@ -309,7 +309,8 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
          (popover ~key:("property-submenu-" ^ string_of_int key_id)
             ~target:(Anchor { side = `right; source = Target trigger_id;
                        align = `start; offset = (-4.); align_offset = 0. }) ~role ~min_width:128 ?width ~padding
-            ~data_attrs:(if native_menu then ["data-app-menu", "true"] else [])
+            ~data_attrs:(("data-property-menu-part", "nested")
+               :: (if native_menu then ["data-app-menu", "true"] else []))
             ~accessibility_identifier:panel_id
             ~on_appear:(fun _ ->
               match Ui_services.dom_by_id panel_id with
@@ -491,7 +492,8 @@ let nested_popup hover ?(align = `start) ?(padding = 4) ~role ~width trigger con
              ~target:(Anchor {side=`below; source=Parent; align;
                  offset=4.; align_offset=0.})
              ~role ~width ~padding ~background:"hsl(var(--popover))"
-             ~data_attrs:(if role = `menu then ["data-app-menu", "true"] else [])
+             ~data_attrs:(("data-property-menu-part", "nested")
+               :: (if role = `menu then ["data-app-menu", "true"] else []))
              ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:6
              ~transition:Ui_components.popover_transition
              ~on_pointer_enter:(fun _ -> hover.cancel_close ())
@@ -1443,8 +1445,18 @@ let fields_with changes = function
               key = W.Keyword changed || key = W.String changed) changes)) fields)
   | _ -> invalid_arg "Expected property fields"
 
-let menu_body_view ~more_options ~with_title m ~close : t =
+let menu_body_view ?anchor ~more_options ~with_title m ~close : t =
   Lui_elements.scoped (fun context ->
+    (* A nested popover only dismisses itself. Close the owning menu on a
+       press outside all its panels, leaving Escape to unwind one level. *)
+    Ui_services.dom_subscribe_document_event ~scope:context.Lui_ui.ui_scope
+      ~capture:true "mousedown" (fun ev ->
+        match ev.Ui_services.target with
+        | Some target when Option.is_none (target.closest "[data-property-menu-part]")
+                           && Option.is_none (target.closest ".ls-property-dropdown")
+                           && not (Option.exists (fun anchor -> anchor.Ui_services.contains target) anchor) ->
+            close ()
+        | _ -> ());
     let row = Signal.state context.Lui_ui.ui_scheduler m.row in
     let coordinator = submenu_coordinator () in
     let update changes =
@@ -1461,8 +1473,9 @@ let menu_body_view ~more_options ~with_title m ~close : t =
           (text ~style_class:"ls-menu-h3" ~value:(I18n.t "property/configure") []) ]
       else [] in
     reactive (fun row ->
-      column ~gap:0 (title @ more_options
-        @ main_items coordinator context {m with row} ~update ~close))
+      column ~gap:0 ~data_attrs:["data-property-menu-part", "root"]
+        (title @ more_options
+          @ main_items coordinator context {m with row} ~update ~close))
       (Signal.value row))
 
 let menu_view ~owner_uuid ~owner_id ~owner_is_tag ~owner_title ~refresh
@@ -1494,7 +1507,8 @@ let open_menu ~(anchor : Ui_services.el) ~owner_uuid ~owner_id
   in
   let show ?key ?generation ?keep_anchor () =
     let close = ref (fun () -> ()) in
-    let content = menu_body_view ~more_options ~with_title m ~close:(fun () -> !close ()) in
+    let content = menu_body_view ~anchor
+        ~more_options ~with_title m ~close:(fun () -> !close ()) in
     let key =
       Properties_popup.open_anchored ?key ?generation ?keep_anchor
         ~role:`menu ~cls:menu_root_class

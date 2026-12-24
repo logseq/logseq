@@ -1460,6 +1460,14 @@ let () =
     Platform.install_ui_services ~paints_caret:false
       ~assert_owner:Native_embed.assert_entry_owner ~request_flush:Runtime.flush
       ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files);
+  let reload_zoom () =
+    Platform_native.with_state_lock Platform_native.reload_state_unlocked;
+    Platform_native.content_zoom () in
+  check "Fresh desktop preferences use actual size" (reload_zoom () = 1.);
+  List.iter (fun zoom ->
+    Platform_native.save_content_zoom zoom;
+    check "Desktop zoom survives reloading preferences" (reload_zoom () = zoom))
+    [1.1 *. 1.1; 0.5; 3.; 1.];
   test_graph_delete_requests_use_worker_token_without_local_graph ();
   test_graph_access_token_management_with_expired_login ();
   test_encrypted_cloud_creation_waits_for_keys ();

@@ -95,9 +95,11 @@ let adjacent owner ~horizontal ~up matches =
     let rows = if in_pills then pills else vertical_stops owner pills in
     find (if up then List.rev rows else rows)
 
-let fields : (string, owner * string option) Hashtbl.t = Hashtbl.create 8
-let register_field ?many_property lifetime scope owner =
-  bind lifetime fields scope (owner, many_property)
+type field = { owner : owner; many_property : string option; text_outline : bool }
+let fields : (string, field) Hashtbl.t = Hashtbl.create 8
+let register_field ?many_property ?(text_outline=false) lifetime scope owner =
+  bind lifetime fields scope { owner; many_property; text_outline }
 
-let field_owner scope = Option.map fst (Hashtbl.find_opt fields scope)
-let many_property scope = Option.bind (Hashtbl.find_opt fields scope) snd
+let field_owner scope = Option.map (fun f -> f.owner) (Hashtbl.find_opt fields scope)
+let many_property scope = Option.bind (Hashtbl.find_opt fields scope) (fun f -> f.many_property)
+let is_text_outline scope = Option.exists (fun f -> f.text_outline) (Hashtbl.find_opt fields scope)

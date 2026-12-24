@@ -1127,6 +1127,7 @@ let pv_open st (wrap : Ui_services.el) =
   in
   let is_current () =
     generation = !pv_generation
+    && (S.get st).S.cm = None
     && graph = Router.repo ()
     && Option.exists (fun el -> el == wrap) !pv_pending
     && wrap.Ui_services.connected ()
@@ -1153,17 +1154,24 @@ let pv_open st (wrap : Ui_services.el) =
             S.set_pv st None;
           Js.Promise.resolve ()))
 
+let preview_link (el : Ui_services.el) =
+  Option.bind (el.closest ".preview-ref-link") (fun link ->
+    let inside selector = Option.is_some (link.Ui_services.closest selector) in
+    if inside ".property-block-container" then Some link
+    else if List.exists inside
+      [ ".property-value-container"; ".property-value-inner"; ".property-value-title"
+      ; ".property-value" ] then None
+    else Some link)
+
 let pv_track st (el : Ui_services.el) =
   if el.Ui_services.closest ".ls-preview-popup" <> None
+     || el.Ui_services.closest ".preview-task-history" <> None
      || preview_editing () then (
     pv_cancel_show ();
     pv_cancel_hide ())
   else
-    match el.Ui_services.closest ".preview-ref-link" with
-    | Some wrap when
-        not (List.exists (fun selector -> Option.is_some (wrap.Ui_services.closest selector))
-          [ ".property-value-container"; ".property-value-inner"; ".property-value-title"
-          ; ".property-value" ]) -> (
+    match preview_link el with
+    | Some wrap -> (
         pv_cancel_hide ();
         match !pv_pending with
         | Some p when Properties_state.same_el p wrap -> ()
@@ -1174,7 +1182,7 @@ let pv_track st (el : Ui_services.el) =
               Some
                 (Ui_services.timers_timeout
                    (fun () -> pv_open st wrap) 1000))
-    | Some _ | None -> (
+    | None -> (
         pv_cancel_show ();
         match (S.get st).S.pv, !pv_hide_id with
         | Some _, None ->
@@ -1556,6 +1564,14 @@ let place_editor_caret_at_point block_id x y =
   attempt 4
 
 let handle_contextmenu st (ev : Ui_services.ev) =
+  (* Keep a preview that owns the menu, but dismiss a hover card over
+     the source link before opening that link's menu. *)
+  (match ev.Ui_services.target with
+   | Some el when (S.get st).S.pv <> None
+                  && el.Ui_services.closest ".preview-ref-link" <> None
+                  && el.Ui_services.closest ".ls-preview-popup" = None ->
+       close_pv st
+   | _ -> pv_cancel_show ());
   match ev.Ui_services.target with
   | None -> ()
   | Some el when el.Ui_services.closest ".property-k" <> None ->
@@ -1644,6 +1660,23 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                     ~priv:(priv = Some "true")
               | None -> ())
           | _ -> ())
+      | None ->
+      match Sidebar_state.page_ref_target ev with
+      | Some link -> (
+          match Sidebar_state.page_ref_destination link with
+          | Some target ->
+              ev.Ui_services.prevent_default ();
+              ev.Ui_services.stop_propagation ();
+              let block_id =
+                match el.Ui_services.closest ".block-content[data-blockid]" with
+                | Some content -> Option.value (content.Ui_services.attr "data-blockid") ~default:""
+                | None -> ""
+              in
+              let ax, atop, abot =
+                S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+              in
+              S.open_cm_link st ~scope ~ax ~atop ~abot ~block_id ~target
+          | None -> ())
       | None ->
       if el.Ui_services.closest ".ls-page-title-context" <> None then (
         let title = Option.get (el.Ui_services.closest ".ls-page-title-context") in
@@ -1990,7 +2023,7 @@ let handle_mousemove st hover (ev : Ui_services.ev) =
            | Some lnk -> S.ac_mousemove st lnk
            | None -> ())
        | None -> ());
-      pv_track st el)
+      if (S.get st).S.cm = None then pv_track st el)
   | None -> cm_hover_cancel hover
 ;;
 

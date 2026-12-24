@@ -1444,10 +1444,9 @@ let test_get_class_objects_dedupes_inherited_tags_test () =
   check "get-class-objects-dedupes-inherited-tags ids match"
     (Db_class.get_class_object_ids db parent_id = ids)
 
-(* get-class-object-ids-does-not-hydrate-each-object-test is not portable:
-   it counts d/entity calls via with-redefs. The OCaml
-   get_class_object_ids shares the same id-only query path as
-   get_class_objects by construction. *)
+(* get-class-object-ids-does-not-hydrate-each-object-test is ported once in
+   the canonical frontend suite (Test_db_frontend_native); the endpoint group
+   intentionally does not duplicate that class_test case. *)
 
 (* (deftest get-class-objects-filters-hidden-objects-test ...) *)
 let test_get_class_objects_filters_hidden_objects_test () =

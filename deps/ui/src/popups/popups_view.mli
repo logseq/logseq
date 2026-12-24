@@ -69,6 +69,7 @@ val close_pv : S.t -> unit
 val preview_row_extras :
   render_references:(Preview_rows.key -> Lui_elements.t) ->
   Lui_ui.ui_context -> (Preview_rows.key * int) list -> Tree.row_extras
+val preview_link : Ui_services.el -> Ui_services.el option
 val pv_open : S.t -> Ui_services.el -> unit
 val pv_popover : S.t -> S.pv -> Lui_elements.t
 val handle_keydown : S.t -> Ui_services.ev -> unit
