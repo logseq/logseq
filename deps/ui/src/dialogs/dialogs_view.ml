@@ -190,6 +190,37 @@ let confirm_view (c : Dialogs_state.confirm) =
                   ~text:c.Dialogs_state.confirm_label
                   ~autofocus:c.autofocus_confirm
                   ~on_press:(fun _ -> Dialogs_state.confirm ()) [] ] ] ) ]
+let file_graph_fields (form : Dialogs_state.file_graph_options) =
+  let hint value =
+    text ~font_size:"12px" ~line_height:"17px" ~white_space:`normal
+      ~foreground:Ui_components.control_secondary ~value [] in
+  let toggle label field =
+    row ~cross:`center ~gap:8
+      [ Ui_components.checkbox ~label ~checked_signal:(Signal.value field)
+          ~on_toggle:(Runtime.signal_set field) []
+      ; text ~font_size:"13px" ~font_weight:500 ~value:label ~white_space:`normal
+          ~on_press:(fun _ -> Runtime.signal_set field (not (Signal.get_state field))) [] ] in
+  let names ?disabled_signal label placeholder field =
+    column ~gap:4
+      [ text ~font_size:"13px" ~value:label ~white_space:`normal []
+      ; Ui_components.form_input ~height:32 ~margin_vertical:0 ~label ~placeholder
+          ?disabled_signal ~text_signal:(Signal.value field) ~on_input:(Signal.set field) [] ] in
+  column ~gap:12 ~min_width:0
+    [ toggle (I18n.t "import/extract-inline-code-snippets") form.extract_code
+    ; column ~gap:4
+        [ toggle (I18n.t "import/all-tags") form.all_tags
+        ; hint (I18n.t "import/all-tags-desc") ]
+    ; column ~gap:4
+        [ names ~disabled_signal:(Signal.value form.all_tags) (I18n.t "import/specific-tags")
+            (I18n.t "import/tag-classes-placeholder") form.tags
+        ; hint (I18n.t "import/tags-case-insensitive") ]
+    ; toggle (I18n.t "import/remove-inline-tags") form.remove_tags
+    ; names (I18n.t "import/property-value-tags") (I18n.t "import/property-classes-placeholder")
+        form.properties
+    ; names (I18n.t "import/property-value-tag-parents")
+        (I18n.t "import/property-parent-classes-placeholder") form.parents
+    ; hint (I18n.t "import/properties-case-insensitive-commas") ]
+
 (* Prompt body — mounted inside a dialog kind in [render]; outside
    presses and Escape dismiss through ~on_dismiss. *)
 let prompt_body (p : Dialogs_state.prompt) : t =
@@ -223,10 +254,16 @@ let prompt_body (p : Dialogs_state.prompt) : t =
                ; Ui_components.button ~key:"change-file" ~variant:`ghost ~size:`sm
                    ~text:(I18n.t "import/change-file")
                    ~on_press:(fun () -> change (Runtime.signal_get value)) [] ])
-        ; (if preview.details = "" then Logseq_el.nothing
-           else scroll ~orientation:`vertical ~max_height:152 ~min_height:0 ~padding:10
-             ~corner_radius:8 ~background:"var(--lx-gray-03, hsl(var(--muted)))"
-             [text ~value:preview.details ~white_space:`pre_wrap ~font_size:"13px" ~line_height:"19px" []])
+        ; (match preview.file_graph with
+           | None -> Logseq_el.nothing
+           | Some form ->
+               let height = int_of_float (Ui_services.dom_viewport_height ()) in
+               scroll ~orientation:`vertical ~max_height:(max 160 (min 480 (height - 304))) ~min_height:0
+                 [column ~gap:12 ~min_width:0 ~padding:4
+                    [ (if preview.details = "" then Logseq_el.nothing else
+                         column ~padding:10 ~corner_radius:8 ~background:"var(--lx-gray-03, hsl(var(--muted)))"
+                           [text ~value:preview.details ~white_space:`pre_wrap ~font_size:"13px" ~line_height:"19px" []])
+                    ; file_graph_fields form ]])
         ; column ~min_width:0 ~gap:6
             [ text ~value:p.title ~font_size:"13px" ~font_weight:500 []
             ; Ui_components.form_input ~key:"prmt-in" ~height:36 ~min_height:36 ~min_width:0

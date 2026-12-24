@@ -1,4 +1,7 @@
 // Run with node --test against a freshly built app served by scripts/serve-static.mjs.
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chromium } from 'playwright';
@@ -133,4 +136,54 @@ test('Hide empty properties keeps populated class properties', async t => {
   await empty.waitFor({ state: 'detached' });
   await api('set_current_graph_configs', { 'ui/hide-empty-properties?': false });
   await empty.waitFor();
+});
+
+test('Importing a folder applies the chosen rules after the preview scan', async t => {
+  const { page, api } = await openGraph(t);
+  const root = await mkdtemp(join(tmpdir(), 'import-rules-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'pages'));
+  await writeFile(join(root, 'pages', 'Stories.md'), [
+    '- Alpha #Movie',
+    '- Beta #Other',
+    '- Gamma',
+    '  kind:: [[Novel]]',
+    '- Before `inline`',
+    '  ```bash',
+    '  echo 42',
+    '  ```',
+    '  After',
+  ].join('\n'));
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Import', exact: true }).click();
+  const chooseFolder = async () => {
+    const chooser = page.waitForEvent('filechooser');
+    await page.locator('#import-file-graph').click();
+    await (await chooser).setFiles(root);
+    await page.getByText('Import preview', { exact: true }).waitFor();
+  };
+  await chooseFolder();
+  const tags = page.getByPlaceholder('tag 1, tag 2');
+  await tags.fill('Other');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await tags.waitFor({ state: 'detached' });
+  await chooseFolder();
+  assert.equal(await tags.inputValue(), '');
+  const all = page.getByText('Import all tags', { exact: true });
+  await all.click();
+  assert.equal(await tags.isDisabled(), true);
+  await all.click();
+  await tags.fill(' movie, Movie ');
+  await page.getByPlaceholder('e.g. type').fill('kind');
+  await page.getByText('Extract fenced code from text as child blocks', { exact: true }).click();
+  await page.getByRole('button', { name: 'Import', exact: true }).last().click();
+  await page.getByText('Import finished!', { exact: true }).waitFor();
+  const [selected, other, typed, code] = await api('get_page_blocks_tree', 'Stories');
+  assert.equal(selected.title, 'Alpha');
+  assert.equal(selected.tags[0].title, 'Movie');
+  assert.equal(other.tags?.length ?? 0, 0);
+  assert.equal(typed.tags[0].title, 'Novel');
+  assert.match(code.title, /`inline`/);
+  assert.equal(code.children.length, 1);
+  assert.equal(code.children[0].title, 'echo 42');
 });
