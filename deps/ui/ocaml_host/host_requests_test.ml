@@ -6522,23 +6522,31 @@ let () = with_test_entry (fun () ->
   let uuid = "10000000-0000-4000-8000-000000000015" and title = "Trail map" in
   let block = { (Model.empty_block ~uuid ~title ~is_page:false) with
     block_children = [Model.empty_block ~uuid:"note" ~title:"Trail notes" ~is_page:false];
-    block_asset_type = Some "png"; block_asset_url = Some "https://example.org/map.png";
-    block_asset_width = Some 400; block_asset_height = Some 300 } in
+    block_asset_type = Some "png"; block_asset_url = Some "https://example.org/map.png" } in
+  let measured = {block with block_asset_width = Some 400; block_asset_height = Some 300} in
   let tiny = {block with block_uuid = Some "tiny"; block_title = "Pin";
     block_asset_width = Some 16; block_asset_height = Some 16} in
   Properties_state.prime_empty_block_areas [uuid; "tiny"];
   let previous = !Runtime.model_source and dialogs = !Dialogs_state.st in
+  let block_state = ref None in
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
     (fun context models _ ->
       Editor_state.ensure context;
       Dialogs_state.mount context Dialogs_state.initial;
       Runtime.model_source := Some models;
-      Lui_elements.column [Tree.block_row block; Tree.block_row ~editable:false tiny]) in
+      let source = Signal.state context.Lui_ui.ui_scheduler block in
+      block_state := Some source;
+      Lui_elements.column
+        [ Asset_dom.content_view uuid {tiny with block_uuid = Some uuid}
+        ; Tree.block_row_sig (Signal.value source)
+        ; Tree.block_row ~editable:false tiny ]) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);
     Runtime.model_source := previous;
     Dialogs_state.st := dialogs) (fun () ->
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    Signal.set (Option.get !block_state) measured;
+    ignore (Lui_app.flush app);
     let nodes () = Lui_store.preorder store in
     let named label id = Lui_store.string_prop store id "text" = Some label in
     check "Image block displays its human title once" (List.length (List.filter (named title) (nodes ())) = 1);
@@ -6554,7 +6562,12 @@ let () = with_test_entry (fun () ->
     let rect = Lui_window.Rects.get rects in
     Lui_window.Ui.set_content_rect ui rect;
     let button = rect trigger in
-    let image = rect (Option.get (Lui_store.find_identifier store ("asset-img-" ^ uuid))) in
+    let live_image =
+      match List.filter (fun id ->
+        Lui_store.string_prop store id "accessibility-identifier" = Some ("asset-img-" ^ uuid)) (nodes ()) with
+      | [_thumbnail; editable] -> editable
+      | _ -> failwith "Expected a thumbnail and an editable image for the same asset" in
+    let image = rect live_image in
     let caption = rect (List.find (named title) (nodes ())) in
     check "Image title sits below its preview" (caption.y >= image.y +. image.h);
     check (Printf.sprintf "Image action button hit area %.1fx%.1f" button.w button.h)
@@ -6593,6 +6606,15 @@ let () = with_test_entry (fun () ->
     press Escape;
     press Escape;
     check "Escape returns focus to image actions" (menu () = 0 && Lui_window.Ui.focused ui = trigger);
+    let copied = ref None in
+    let previous_image_png = !Asset_dom.image_png in
+    Fun.protect ~finally:(fun () -> Asset_dom.image_png := previous_image_png) (fun () ->
+      Asset_dom.image_png := (fun node -> copied := Some node; None);
+      press Return;
+      press Arrow_down;
+      press Return;
+      check "Image copy uses the live node retained across dimension updates"
+        (!copied = Some live_image));
     press Return;
     press End;
     press Return;
