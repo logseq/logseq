@@ -8,6 +8,14 @@ type pfs
 
 external window_pfs : pfs Js.Undefined.t = "pfs" [@@mel.scope "window"]
 
+type worker_thread
+
+external window_worker_thread : worker_thread Js.Undefined.t = "workerThread"
+  [@@mel.scope "window"]
+
+external worker_rimraf : worker_thread -> string -> unit Js.Promise.t = "rimraf"
+  [@@mel.send]
+
 type pfs_stat_result = {
   type_ : string [@mel.as "type"];
 }
@@ -289,6 +297,44 @@ let delete_asset ~repo ~name =
              Ui_services.log_error
                ("asset delete failed", asset_path repo name, e);
              Js.Promise.resolve ())
+
+let clear_repo_urls repo =
+  let prefix = repo ^ "|" in
+  let n = String.length prefix in
+  let keys =
+    Hashtbl.fold
+      (fun key url acc ->
+        if String.length key >= n && String.sub key 0 n = prefix then (key, url) :: acc
+        else acc)
+      url_cache []
+  in
+  List.iter
+    (fun (key, url) ->
+      Hashtbl.remove url_cache key;
+      Webapi.Url.revokeObjectURL url)
+    keys
+
+let is_enoent error path =
+  match Js.Json.decodeString (error_value error) with
+  | Some message -> message = "ENOENT: " ^ path
+  | None -> false
+
+(* Browser-only graph cleanup. Desktop-backed graph files keep their
+   existing platform lifetime. Recursive removal stays in the worker, which
+   owns LightningFS and already waits for pending asset writes before
+   unsafe-unlink-db returns. *)
+let delete_graph_assets ~repo =
+  if Lui_web_desktop.available () then unit_promise ()
+  else
+    match Js.Undefined.toOption window_worker_thread with
+    | None -> unit_promise ()
+    | Some worker ->
+        clear_repo_urls repo;
+        let path = assets_dir repo in
+        worker_rimraf worker path
+        |> Js.Promise.catch (fun error ->
+               if is_enoent error path then unit_promise ()
+               else Js.Promise.reject (Failure "Could not remove graph assets"))
 
 let sha256_hex (u8 : Js.Typed_array.Uint8Array.t) : string Js.Promise.t =
   let* dig = subtle_digest crypto_subtle "SHA-256" (u8_buffer u8) in

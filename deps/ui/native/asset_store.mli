@@ -15,6 +15,7 @@ val utf16_length : String.t -> int
 val write_asset : repo:string -> name:string -> u8:bytes -> unit Js.Promise.t
 val write_asset_path : repo:string -> path:string -> u8:bytes -> unit Js.Promise.t
 val delete_asset : repo:string -> name:string -> unit Js.Promise.t
+val delete_graph_assets : repo:string -> unit Js.Promise.t
 val install_image_variant_encoder : (mime:string -> size:int -> bytes -> (int * bytes) option) -> unit
 val sdk_graph_path : string -> string
 val graph_dir : string -> string

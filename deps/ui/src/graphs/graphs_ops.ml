@@ -506,6 +506,12 @@ let finish_deleted_graph repo =
            Js.Promise.resolve ())
   in
   let* () = drained in
+  let* () =
+    Asset_store.delete_graph_assets ~repo
+    |> Js.Promise.catch (fun error ->
+           Ui_services.log_error ("graph asset cleanup failed", repo, error);
+           Js.Promise.resolve ())
+  in
   Graphs_meta.drop repo;
   Runtime.send
     (Action.Repos_loaded (List.filter (fun r -> r <> repo) (repos ())));
