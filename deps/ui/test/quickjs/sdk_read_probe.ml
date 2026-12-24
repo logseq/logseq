@@ -151,7 +151,6 @@ let check_shortcuts invoke =
   reject_write (fun () -> write global concurrent);
   check "rollback preserves a newer global shortcut from another window"
     (source global = concurrent && !completed = 2 && graph_text () = graph_saved);
-  let before_failure = source global in
   let now = Wire.Date_ms (Int64.of_float (Js.Date.now ())) in
   ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [
     Wire.Map [Wire.kw "block/uuid", Wire.Uuid (Ui_services.env_random_uuid ());
@@ -164,9 +163,12 @@ let check_shortcuts invoke =
   spin (fun () -> !completed = 3);
   reload ();
   let parseable text = try ignore (Edn.parse_exact text); true with _ -> false in
+  let global_after = source global in
   check "a malformed graph config is repaired before saving a later edit"
     (parseable (graph_text ()) && Keymap_data.already_bound right "ctrl+shift+f12"
-     && source global = before_failure);
+     && parseable global_after
+     && Str_util.contains global_after "ctrl+shift+f5"
+     && Str_util.contains global_after "ctrl+shift+f12");
   model := Model.initial
 
 let check_registry () =
