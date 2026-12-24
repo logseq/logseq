@@ -143,8 +143,13 @@ let title_selection : Js.Json.t -> string array = [%mel.raw {|
   selection => {
     const range = selection.getRangeAt(0);
     const start = range.startContainer;
-    const title = (start.nodeType === 1 ? start : start.parentElement)?.closest('.block-title-wrap');
-    if (!title?.contains(range.endContainer)) return [];
+    const section = (start.nodeType === 1 ? start : start.parentElement)?.closest('.block-title-wrap, .block-body');
+    const heading = section?.matches('.block-body') ? section.previousElementSibling : section;
+    if (!heading?.matches('.block-title-wrap')) return [];
+    const body = heading.matches('.as-heading') && heading.nextElementSibling?.matches('.block-body')
+      ? heading.nextElementSibling : null;
+    const title = body ? heading.parentElement : heading;
+    if (!title.contains(range.endContainer)) return [];
     const source = title.closest('.ls-block[data-block-title]')?.dataset.blockTitle;
     if (!source) return [];
     const part = document.createRange();
@@ -153,7 +158,14 @@ let title_selection : Js.Json.t -> string array = [%mel.raw {|
     const before = part.toString();
     part.selectNodeContents(title);
     part.setStart(range.endContainer, range.endOffset);
-    return [source, before, range.toString(), part.toString()];
+    const parts = [before, range.toString(), part.toString()];
+    if (body) {
+      // Range omits the line break between the heading and its body.
+      const i = body.contains(start) ? 0 : body.contains(range.endContainer) ? 1 : 2;
+      const offset = heading.textContent.length - parts.slice(0, i).join('').length;
+      parts[i] = parts[i].slice(0, offset) + '\n' + parts[i].slice(offset);
+    }
+    return [source, ...parts];
   }
 |}]
 
