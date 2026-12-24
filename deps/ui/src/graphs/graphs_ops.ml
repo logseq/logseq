@@ -32,7 +32,8 @@ let set_transfer value =
   Option.iter (fun state -> Runtime.signal_set state value) !transfer_state
 
 let with_transfer transfer ~on_error run =
-  if Option.is_some !active_transfer then Js.Promise.resolve ()
+  if Option.is_some !active_transfer then
+    Js.Promise.reject (Failure "db-sync/graph-operation-in-progress")
   else begin
     set_transfer (Some transfer);
     (let* () = Js.Promise.resolve () in
@@ -606,6 +607,23 @@ let ask_delete_remote ~name ~uuid ~refresh =
    db-sync-upload-graph -> <get-remote-graphs -> <rtc-start!. Worker
    failures resolve as error transits — toast the known ones and skip
    list/start like the cljs rejected chain *)
+
+(* RTC startup is owned by Rtc_ops, but remote graph membership and transfer
+   state live here. Install the predicate through its hook to avoid a module
+   cycle. *)
+let () =
+  Rtc_ops.should_start_hook := (fun repo ->
+    (match !active_transfer with
+     | Some (Uploading _) -> false
+     | _ ->
+         match
+           List.find_opt
+             (fun graph -> "logseq_db_" ^ graph.name = repo)
+             (remote_graphs ())
+         with
+         | Some graph -> graph.ready
+         | None -> false))
+
 let upload ~graph_e2ee repo =
   with_transfer (Uploading repo)
     ~on_error:(fun error ->
@@ -641,6 +659,9 @@ let upload ~graph_e2ee repo =
                !on_cloud_graph ~repo ~uuid
            | _ -> ());
         let* _ = list_remote_graphs () in
+        (* The upload itself is complete here; keeping the mutex marked active
+           would make the RTC readiness gate reject its own restart. *)
+        set_transfer None;
         Rtc_ops.start repo;
         !on_repos_changed ();
         Js.Promise.resolve ()

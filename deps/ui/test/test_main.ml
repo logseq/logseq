@@ -5381,15 +5381,17 @@ let test_rtc_start_ordering ~finish =
   let previous_id = Ui_services.storage_get "id-token"
   and previous_access = Ui_services.storage_get "access-token"
   and previous_refresh = Ui_services.storage_get "refresh-token"
-  and previous_worker = !Runtime.worker in
+  and previous_worker = !Runtime.worker
+  and previous_cache = !Graphs_ops.remote_cache in
   let restore () =
     restore_storage "id-token" previous_id;
     restore_storage "access-token" previous_access;
     restore_storage "refresh-token" previous_refresh;
     Runtime.worker := previous_worker;
+    Graphs_ops.remote_cache := previous_cache;
     finish ()
   in
-  let repo = "rtc-start-ordering-fixture" in
+  let repo = "logseq_db_RTCOrdering" in
   let calls = ref [] in
   Runtime.worker :=
     Some
@@ -5401,6 +5403,19 @@ let test_rtc_start_ordering ~finish =
   Ui_services.storage_set "id-token" "id-token";
   Ui_services.storage_set "access-token" "access-token";
   Ui_services.storage_set "refresh-token" "refresh-token";
+  (match Rtc_flows.graph_session () with
+   | Some session ->
+       Graphs_ops.remote_cache :=
+         Some
+           ( session
+           , [ { Graphs_ops.name = "RTCOrdering"
+               ; uuid = "rtc-ordering-graph"
+               ; e2ee = false
+               ; role = "manager"
+               ; ready = true
+               ; schema_version = None
+               ; created_at = None } ] )
+   | None -> check "RTC ordering test has a graph session" false);
   Rtc_ops.start repo;
   let settle () =
     Js.Promise.make (fun ~resolve ~reject:_ ->
@@ -5494,7 +5509,7 @@ let test_rtc_start_readiness_gate ~finish =
     ((Graphs_ops.set_transfer (Some (Graphs_ops.Uploading repo));
       Rtc_ops.start repo;
       let* () = settle () in
-      xfail "RTC start skips db-sync-start while graph upload is active"
+      check "RTC start skips db-sync-start while graph upload is active"
         ((not (start_requested ())) && stop_requested ());
       Graphs_ops.set_transfer None;
       calls := [];
@@ -5503,7 +5518,7 @@ let test_rtc_start_readiness_gate ~finish =
        | None -> check "RTC readiness test keeps its graph session" false);
       Rtc_ops.start repo;
       let* () = settle () in
-      xfail "RTC start skips db-sync-start when the remote graph is not ready"
+      check "RTC start skips db-sync-start when the remote graph is not ready"
         ((not (start_requested ())) && stop_requested ());
       Graphs_ops.set_transfer None;
       restore ();
@@ -5606,13 +5621,13 @@ let test_transfer_operation_mutex ~finish =
   ignore
     ((Graphs_ops.set_transfer (Some (Graphs_ops.Uploading "logseq_db_Demo"));
       let* download_rejected = rejected (Graphs_ops.download_remote remote) in
-      xfail "Downloading a graph rejects while an upload is active"
+      check "Downloading a graph rejects while an upload is active"
         (download_rejected && !calls = []);
       Graphs_ops.set_transfer (Some (Graphs_ops.Downloading "graph-1"));
       let* upload_rejected =
         rejected (Graphs_ops.upload ~graph_e2ee:false "logseq_db_Demo")
       in
-      xfail "Uploading a graph rejects while a download is active"
+      check "Uploading a graph rejects while a download is active"
         (upload_rejected && !calls = []);
       Graphs_ops.set_transfer None;
       restore ();
@@ -5661,7 +5676,13 @@ let test_rtc_upload_graph_flow ~finish =
               (match name with
                | "thread-api/db-sync-upload-graph" ->
                    Wire.Map [ Wire.kw "graph-id", Wire.String "uploaded-graph" ]
-               | "thread-api/db-sync-list-remote-graphs" -> Wire.Array []
+               | "thread-api/db-sync-list-remote-graphs" ->
+                   Wire.Array
+                     [ Wire.Map
+                         [ Wire.kw "graph-name", Wire.String "UploadFlow"
+                         ; Wire.kw "graph-id", Wire.String "uploaded-graph"
+                         ; Wire.kw "graph-e2ee?", Wire.Bool false
+                         ; Wire.kw "graph-ready-for-use?", Wire.Bool true ] ]
                | _ -> Wire.Nil))
       ; on_message = (fun _ _ -> ())
       ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
