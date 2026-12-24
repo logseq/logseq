@@ -661,7 +661,90 @@ let api_get_page_data db (title : string) : Wire.t =
         ]
   | None -> Wire.nil
 
+(* CLI search is literal substring matching, including for short queries and
+   punctuation. Only outline scopes apply the graph visibility rules. *)
+let cli_search db scope query include_hidden =
+  let needle = Unicode.lowercase query in
+  let matches text = str_contains (Unicode.lowercase text) needle in
+  let result e =
+    let fields = minimal_list_item e |> List.filter (function
+      | Wire.Keyword ("db/id" | "block/title" | "db/ident"), _ -> true
+      | _ -> false)
+    in
+    Wire.Map fields
+  in
+  let schema_items entities =
+    List.filter_map (fun e ->
+      match Ldb.string_value e "block/title" with
+      | Some title when matches title -> Some (result e)
+      | _ -> None) entities
+  in
+  let outline_items attr =
+    datoms db Aevt ~a:attr ()
+    |> Seq.filter_map (fun (d : datom) ->
+      match d.v with
+      | String text when matches text ->
+          (match Ldb.ent_of_id db d.e with
+           | Some e when not (Ldb.recycled e)
+                         && (include_hidden || not (Search_index.hidden_entity_datom db d.e)) ->
+               Some (result e)
+           | _ -> None)
+      | _ -> None)
+    |> List.of_seq
+  in
+  Wire.Array (match scope with
+    | "property" -> schema_items (property_entities db)
+    | "tag" -> schema_items (class_entities db)
+    | "block" -> outline_items "block/title"
+    | "page" -> outline_items "block/name"
+    | _ -> invalid_arg "invalid search scope")
+
+let lookup_named db kind name selector =
+  let accepts =
+    match kind with
+    | "page" -> (fun _ -> true)
+    | "tag" -> Ldb.is_class
+    | "property" -> Ldb.is_property
+    | _ -> invalid_arg "invalid lookup kind"
+  in
+  let ids =
+    Ldb.pages_by_name db name
+    |> List.filter_map (fun (d : datom) ->
+        if kind = "page" || Option.fold ~none:false ~some:accepts (Ldb.ent_of_id db d.e)
+        then Some (Entity_id d.e) else None)
+  in
+  let ids =
+    match kind, ids with
+    | "tag", [] ->
+        let normalized = Unicode.lowercase (Unicode.trim name) in
+        class_entities db |> List.filter_map (fun e ->
+          match Ldb.string_value e "block/title" with
+          | Some title when Unicode.lowercase (Unicode.trim title) = normalized ->
+              Some (Entity_id e.id)
+          | _ -> None)
+    | _ -> ids
+  in
+  Ds_timed.pull_many_string ~caller:__FUNCTION__ db (Ds_wire.edn_text_of_arg selector) ids
+  |> List.filter_map (Option.map Ds_wire.transit_of_pulled)
+  |> fun rows -> Wire.Array rows
+
 let register_cli_endpoints () =
+  Read_query.register "thread-api/lookup-named" (fun args ->
+      with_conn args (fun db ->
+        match args with
+        | [_; Wire.String kind; Wire.String name; selector] ->
+            Db_worker_effect.pure (lookup_named db kind name selector)
+        | _ -> invalid_arg "invalid named lookup"));
+  Read_query.register "thread-api/parse-markdown-blocks" (fun args ->
+      match arg args 1 with
+      | Some (Wire.String text) -> Db_worker_effect.pure (Markdown_blocks.of_markdown text)
+      | _ -> invalid_arg "invalid markdown input");
+  Read_query.register "thread-api/cli-search" (fun args ->
+      with_conn args (fun db ->
+        match arg args 1, arg args 2, arg args 3 with
+        | Some (Wire.String scope), Some (Wire.String query), Some (Wire.Bool include_hidden) ->
+            Db_worker_effect.pure (cli_search db scope query include_hidden)
+        | _ -> invalid_arg "invalid search request"));
   Read_query.register "thread-api/cli-list-properties" (fun args ->
       with_conn args (fun db -> Db_worker_effect.pure (cli_list_properties db (arg args 1))));
   Read_query.register "thread-api/cli-list-tags" (fun args ->

@@ -122,6 +122,34 @@ let thread_api_backup_db_sqlite config ~(repo : Cli_primitive.repo) ~path =
     (thread_api_method "backup-db-sqlite")
     (Vec.of_array [| repo_value repo; Edn_util.string path |])
 
+let thread_api_get_page_blocks_tree config ~repo ~root ~selector ~max_depth =
+  let options = Vec.singleton (Edn_util.keyword "children-selector", selector) in
+  let options =
+    match max_depth with
+    | None -> options
+    | Some depth -> Vec.push_back options
+        (Edn_util.keyword "max-depth", Edn_util.int64 (Int64.of_int depth))
+  in
+  invoke config (thread_api_method "get-page-blocks-tree")
+    (Vec.of_array [| repo_value repo; Edn_util.int64 root; Edn_util.map_vec options |])
+
+let thread_api_lookup_named config ~repo ~kind name selector =
+  invoke config (thread_api_method "lookup-named")
+    (Vec.of_array [| repo_value repo; Edn_util.string kind; Edn_util.string name; selector |])
+
+let thread_api_get_property_closed_values config ~repo id =
+  invoke config (thread_api_method "get-property-closed-values")
+    (Vec.of_array [| repo_value repo; Edn_util.int64 id |])
+
+let thread_api_parse_markdown_blocks config ~repo text =
+  invoke config (thread_api_method "parse-markdown-blocks")
+    (Vec.of_array [| repo_value repo; Edn_util.string text |])
+
+let thread_api_cli_search config ~repo ~scope ~query ~include_hidden =
+  invoke config (thread_api_method "cli-search")
+    (Vec.of_array [| repo_value repo; Edn_util.string scope; Edn_util.string query;
+                     Edn_util.bool include_hidden |])
+
 let thread_api_cli_list_nodes config ~(repo : Cli_primitive.repo)
     ~(options : Melange_edn_melange.map Melange_edn_melange.t) =
   invoke config

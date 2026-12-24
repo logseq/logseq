@@ -1006,10 +1006,50 @@ let resolve_relative_position (db : db) (op : string) (args : Wire.t list)
               (op, [ items; anchor_uuid; opts ]))
   | _ -> (op, args)
 
+(* Resolve names inside the batch so page and namespace creation share the
+   transaction and history of the insert, including during preview. *)
+let resolve_input_names temp entries =
+  let page name =
+    let matches =
+      Ldb.pages_by_name (Conn.db temp) name
+      |> List.filter_map (fun (d : datom) -> Ldb.ent_of_id (Conn.db temp) d.e)
+    in
+    if matches <> [] && List.for_all Ldb.recycled matches then
+      raise (Invalid_outliner_op ("page is recycled: " ^ name));
+    match input_page temp name with
+    | Some page -> page
+    | None -> raise (Invalid_outliner_op ("invalid page name: " ^ name))
+  in
+  let named_lookup = function
+    | Wire.Array [ Wire.Keyword "block/name"; Wire.String name ]
+    | Wire.List [ Wire.Keyword "block/name"; Wire.String name ] -> Some name
+    | _ -> None
+  in
+  let rewrite entry =
+    let entry =
+      match op_of_entry entry with
+      | Some (op, [ blocks; target; options ]) when op = insert_blocks_input ->
+          (match named_lookup target with
+           | Some name ->
+               let id = Option.get (Ldb.uuid_value (page name) "block/uuid") in
+               Wire.Array [ Wire.Keyword op; Wire.Array [ blocks; Wire.Uuid id; options ] ]
+           | None -> entry)
+      | _ -> entry
+    in
+    entry |> Ds_wire.value_of_transit
+    |> Clj_value.postwalk (function
+         | Vector [ Keyword "block/name"; String name ]
+         | List [ Keyword "block/name"; String name ] ->
+             Int64 (Int64.of_int (page name).id)
+         | value -> value)
+    |> Ds_wire.transit_of_value
+  in
+  List.map rewrite entries
+
 (* apply-ops! — collect temporary semantic ops, then commit once through
    the registered worker pipeline and batch-owned orphan finalizer. *)
-let apply_ops_batch (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
-  validate_ops raw_entries;
+let apply_ops_batch ?(resolve_names = false) (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
+  if not resolve_names then validate_ops raw_entries;
   let op_entries = List.filter_map op_of_entry raw_entries in
   let parse_options = Option.value (Cljs_map.get opts "logseq.outliner.input/parse-options")
       ~default:Wire.Nil in
@@ -1118,6 +1158,15 @@ let apply_ops_batch (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
   in
   let tx_data =
     Db_tx.with_temp_conn_cleanup temp key (fun () ->
+        let raw_entries =
+          if resolve_names then begin
+            let before = Conn.db temp in
+            let entries = resolve_input_names temp raw_entries in
+            validate_ops entries;
+            record_tx before [];
+            entries
+          end else raw_entries
+        in
         List.iter
           (fun entry ->
             match op_of_entry entry with
@@ -1271,43 +1320,8 @@ let plan_ops conn entries opts =
       List.iter (fun (d : datom) ->
           if d.added && d.a = "block/name" then Hashtbl.replace named_pages d.e ())
         report.tx_data) in
-  let page name =
-    let matches =
-      Ldb.pages_by_name (Conn.db preview) name
-      |> List.filter_map (fun (d : datom) -> Ldb.ent_of_id (Conn.db preview) d.e)
-    in
-    if matches <> [] && List.for_all Ldb.recycled matches then
-      raise (Invalid_outliner_op ("page is recycled: " ^ name));
-    match input_page preview name with
-    | Some page -> page
-    | None -> raise (Invalid_outliner_op ("invalid page name: " ^ name))
-  in
-  let named_lookup = function
-    | Wire.Array [ Wire.Keyword "block/name"; Wire.String name ]
-    | Wire.List [ Wire.Keyword "block/name"; Wire.String name ] -> Some name
-    | _ -> None
-  in
   Db_tx.with_temp_conn_cleanup preview key (fun () ->
-      let rewrite entry =
-        let entry =
-          match op_of_entry entry with
-          | Some (op, [ blocks; target; options ]) when op = insert_blocks_input ->
-              (match named_lookup target with
-               | Some name ->
-                   let id = Option.get (Ldb.uuid_value (page name) "block/uuid") in
-                   Wire.Array [ Wire.Keyword op; Wire.Array [ blocks; Wire.Uuid id; options ] ]
-               | None -> entry)
-          | _ -> entry
-        in
-        entry |> Ds_wire.value_of_transit
-        |> Clj_value.postwalk (function
-             | Vector [ Keyword "block/name"; String name ]
-             | List [ Keyword "block/name"; String name ] ->
-                 Int64 (Int64.of_int (page name).id)
-             | value -> value)
-        |> Ds_wire.transit_of_value
-      in
-      ignore (apply_ops_batch preview (List.map rewrite entries) opts);
+      ignore (apply_ops_batch ~resolve_names:true preview entries opts);
       let after = Conn.db preview in
       let title id =
         if Seq.uncons (datoms before Eavt ~e:id ~a:"block/name" ()) <> None
@@ -1332,5 +1346,8 @@ let apply_ops conn ops opts =
             | Some (_, [ (Wire.Array entries | Wire.List entries) ]) -> plan_ops conn entries opts
             | _ -> raise (Invalid_outliner_op "invalid preview-ops request"))
        | _ -> raise (Invalid_outliner_op "preview-ops must be the only operation"))
+  | Wire.Array [ Wire.Array [ Wire.Keyword "logseq.outliner/apply-input-ops";
+                              Wire.Array [ Wire.Array entries ] ] ] ->
+      apply_ops_batch ~resolve_names:true conn entries opts
   | Wire.Array entries | Wire.List entries -> apply_ops_batch conn entries opts
   | _ -> raise (Invalid_outliner_op "ops must be a vector")

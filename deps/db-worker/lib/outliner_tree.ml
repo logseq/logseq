@@ -58,7 +58,7 @@ let block_reactions db (block_id : entity_id) : Wire.t =
    pulled maps; emits transit-ready wire maps. cljs opt
    :keep-block-tx-id? keeps :block/tx-id on each emitted map
    (default drops it). *)
-let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summary
+let vec_tree_data ?(projected = false) ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summary
     ~(db : db) ~(root : pulled_entity option) ~(root_id : entity_id)
     (blocks : pulled_entity list) : Wire.t list =
   let summarize = Option.value ref_summary ~default:(Plain_value.ref_value_summary db) in
@@ -141,6 +141,11 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summar
   let rec block_wire (m : pulled_entity) (parent : entity_id) (level : int)
       : Wire.t =
     let children = children_of m.pulled_id (level + 1) in
+    if projected then
+      let block = Ds_wire.transit_of_pulled m in
+      if children = [] then block
+      else Cljs_map.assoc block "block/children" (Wire.Array children)
+    else
     let pairs =
       match Ds_wire.transit_of_pulled m with
       | Wire.Map pairs -> block_fields ~root:false pairs

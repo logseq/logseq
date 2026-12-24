@@ -2273,7 +2273,7 @@ let () =
       let calls = ref Vec.empty in
       let server =
         invoke_server (fun method_ body ->
-            if method_ = "thread-api/q" then (
+            if method_ = "thread-api/cli-search" then (
               calls := Vec.push_front !calls (method_ ^ "
 " ^ body);
               "[[\"^ \
@@ -2334,87 +2334,7 @@ let () =
               expect_equal "sorted titles" "Alpha,beta"
                 (Vec.string_concat "," (item_titles result)))
             (Vec.of_array [| block; page; property; tag |]);
-          expect_int "q calls" 4 (Vec.length !calls);
-          expect_named_contains "block query pulls deleted-at"
-            (Vec.nth !calls 3) "logseq.property/deleted-at";
-          expect_named_contains "page query uses block name" (Vec.nth !calls 2)
-            "block/name";
-          expect_named_contains "property query class" (Vec.nth !calls 1)
-            "logseq.class/Property";
-          expect_named_contains "tag query class" (Vec.nth !calls 0)
-            "logseq.class/Tag";
-          Js.Promise.resolve pass));
-
-  test_promise "CLI parity search execute filters recycled pages and blocks"
-    (fun () ->
-      let block_results =
-        "[[\"^ \",\"~:db/id\",1,\"~:block/title\",\"alpha \
-         live\",\"~:block/parent\",[\"^ \",\"^0\",51,\"^1\",\"Live \
-         Page\"]],[\"^ \",\"^0\",2,\"^1\",\"alpha orphan\",\"^2\",[\"^ \
-         \",\"^0\",10,\"^1\",\"intermediate\",\"^2\",[\"^ \
-         \",\"^0\",50,\"^1\",\"Old \
-         Page\",\"~:logseq.property/deleted-at\",1712000000000,\"^2\",[\"^ \
-         \",\"^0\",999,\"^1\",\"Recycle\"]]]],[\"^ \",\"^0\",3,\"^1\",\"alpha \
-         tombstone\",\"^2\",[\"^ \",\"^0\",50,\"^1\",\"Old \
-         Page\",\"^3\",1712000000000]]]"
-      in
-      let page_results =
-        "[[\"^ \",\"~:db/id\",1,\"~:block/title\",\"Home\"],[\"^ \
-         \",\"^0\",2,\"^1\",\"Recycled \
-         Home\",\"~:logseq.property/deleted-at\",1712000000000],[\"^ \
-         \",\"^0\",3,\"^1\",\"Homework\"]]"
-      in
-      let call_count = ref 0 in
-      let server =
-        invoke_server (fun method_ _body ->
-            if method_ = "thread-api/q" then (
-              incr call_count;
-              if !call_count = 1 then block_results else page_results)
-            else "null")
-      in
-      with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
-          let cfg =
-            {
-              (config ~repo:"demo" ()) with
-              Cli_config.base_url = Some base_url;
-            }
-          in
-          let run scope command query =
-            execute_with_output Search.execute
-              {
-                Search.scope;
-                command;
-                repo;
-                graph = Cli_config.repo_to_graph repo;
-                query;
-                include_hidden = false;
-              }
-              cfg Output.Mode.Human
-          in
-          let titles result =
-            let data =
-              expect_some "search data" (Cli_result.data_value result)
-            in
-            let items =
-              expect_some "items"
-                (Option.bind (Edn_util.get data "items") Edn_util.as_seq)
-            in
-            Vec.map
-              (fun item ->
-                expect_some "title" (Edn_util.get_string item "block/title"))
-              items
-          in
-          let* block =
-            effect_to_promise (run Search.Block Command_id.Search_block "alpha")
-          in
-          expect_equal "live block only" "alpha live"
-            (Vec.string_concat "," (titles block));
-          let* page =
-            effect_to_promise (run Search.Page Command_id.Search_page "home")
-          in
-          expect_equal "live pages only" "Home,Homework"
-            (Vec.string_concat "," (titles page));
+          expect_int "search calls" 4 (Vec.length !calls);
           Js.Promise.resolve pass));
 
   test_promise "CLI parity search execute replaces uuid refs in block titles"
@@ -2425,7 +2345,7 @@ let () =
         invoke_server (fun method_ body ->
             calls := Vec.push_front !calls (method_ ^ "
 " ^ body);
-            if method_ = "thread-api/q" then
+            if method_ = "thread-api/cli-search" then
               "[[\"^ \",\"~:db/id\",7,\"~:block/title\",\"foo \
                [[aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa]]\"]]"
             else if method_ = "thread-api/pull" then
@@ -3045,7 +2965,7 @@ let () =
       let apply_called = ref false in
       let server =
         invoke_server (fun method_ _body ->
-            if method_ = "thread-api/q" then
+            if method_ = "thread-api/lookup-named" then
               "[[\"^ \
                \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
             else if
@@ -3145,7 +3065,7 @@ let () =
       let apply_calls = ref Vec.empty in
       let server =
         invoke_server (fun method_ body ->
-            if method_ = "thread-api/q" then
+            if method_ = "thread-api/lookup-named" then
               "[[\"^ \
                \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
             else if
@@ -3210,7 +3130,7 @@ let () =
       let apply_called = ref false in
       let server =
         invoke_server (fun method_ _body ->
-            if method_ = "thread-api/q" then
+            if method_ = "thread-api/lookup-named" then
               "[[\"^ \
                \",\"~:db/id\",50,\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
             else if
@@ -3313,7 +3233,7 @@ let () =
       let apply_called = ref false in
       let server =
         invoke_server (fun method_ _body ->
-            if method_ = "thread-api/q" then
+            if method_ = "thread-api/lookup-named" then
               "[[\"^ \
                \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
             else if
@@ -3343,7 +3263,7 @@ let () =
                    tags = Vec.empty;
                    properties = Vec.empty;
                    blocks = Vec.singleton (Block.make ~title:"Child" ());
-                   markdown_blocks = false;
+                   markdown_blocks = None;
                    update_plan = Property.empty_update_plan;
                    dry_run = false;
                  })
@@ -3772,171 +3692,6 @@ let () =
       expect_bool "serialized child vector" true
         (Option.is_some (Edn_util.get serialized "block/children")));
 
-  test "CLI parity add block markdown parsing produces a block tree"
-    (fun () ->
-      let parsed =
-        expect_ok "parse blocks"
-          (Markdown_blocks.of_markdown "- Root\n  - Child\n- Loose")
-      in
-      expect_int "parsed block count" 2 (Vec.length parsed);
-      let root = Vec.nth parsed 0 in
-      expect_equal "root title" "Root" (expect_some "root title" root.title);
-      expect_int "root children" 1 (Vec.length root.children);
-      expect_equal "child title" "Child"
-        (expect_some "child title" (Vec.peek_front root.children).title);
-      expect_equal "loose title" "Loose"
-        (expect_some "loose title" (Vec.nth parsed 1).title);
-      expect_error_code "no headings" "invalid-blocks"
-        (Markdown_blocks.of_markdown "plain text without list items"));
-
-  test "CLI parity add block markdown keeps multibyte titles intact"
-    (fun () ->
-      let parsed =
-        expect_ok "parse multibyte"
-          (Markdown_blocks.of_markdown "- CJK 测试 🎉 tail")
-      in
-      expect_equal "multibyte title" "CJK 测试 🎉 tail"
-        (expect_some "multibyte title" (Vec.nth parsed 0).title));
-
-  test "CLI parity add block markdown heading marker becomes a property"
-    (fun () ->
-      let parsed =
-        expect_ok "parse heading"
-          (Markdown_blocks.of_markdown "- ## Section")
-      in
-      let block = Vec.nth parsed 0 in
-      expect_equal "stripped title" "Section"
-        (expect_some "stripped title" block.title);
-      expect_int "one property" 1 (Vec.length block.properties);
-      let assignment = Vec.nth block.properties 0 in
-      (match assignment.Property.key with
-      | Property.Key_ident _ -> ()
-      | _ -> fail_test "expected logseq.property/heading ident");
-      expect_bool "heading level 2" true
-        (Edn_util.as_int64 assignment.value = Some (Int64.of_int 2)));
-
-  test "CLI parity add block markdown drawer becomes properties" (fun () ->
-      let parsed =
-        expect_ok "parse drawer"
-          (Markdown_blocks.of_markdown "- Note\n  status:: todo")
-      in
-      let block = Vec.nth parsed 0 in
-      expect_int "one property" 1 (Vec.length block.properties);
-      let assignment = Vec.nth block.properties 0 in
-      (match assignment.Property.key with
-      | Property.Key_name "status" -> ()
-      | _ -> fail_test "expected status property key");
-      expect_bool "todo value" true
-        (Edn_util.as_string_like assignment.value = Some "todo"));
-
-  test "CLI parity add block markdown folds irregular indents" (fun () ->
-      let parsed =
-        expect_ok "parse indents"
-          (Markdown_blocks.of_markdown "- a\n    - deep\n  - mid")
-      in
-      expect_int "one root" 1 (Vec.length parsed);
-      let root = Vec.nth parsed 0 in
-      expect_int "root children" 2 (Vec.length root.children);
-      expect_equal "deep title" "deep"
-        (expect_some "deep title" (Vec.nth root.children 0).title);
-      expect_equal "mid title" "mid"
-        (expect_some "mid title" (Vec.nth root.children 1).title));
-
-  test "CLI parity add block markdown rejects leading non-block content"
-    (fun () ->
-      expect_error_code "leading paragraph" "invalid-blocks"
-        (Markdown_blocks.of_markdown "intro paragraph\n- b");
-      expect_error_code "leading ordered list" "invalid-blocks"
-        (Markdown_blocks.of_markdown "1. ordered\n- b");
-      expect_error_code "mid-outline ordered list" "invalid-blocks"
-        (Markdown_blocks.of_markdown "- a\n1. ordered\n- b");
-      expect_error_code "leading drawer" "invalid-blocks"
-        (Markdown_blocks.of_markdown "status:: todo\n- b"));
-
-  test "CLI parity add block markdown keeps fenced code in titles" (fun () ->
-      let parsed =
-        expect_ok "fenced code body"
-          (Markdown_blocks.of_markdown
-             "- Example\n  ```clojure\n  (+ 1 2)\n  ```\n- b")
-      in
-      expect_int "two blocks" 2 (Vec.length parsed);
-      let title =
-        expect_some "first title" (Vec.nth parsed 0).Block.title
-      in
-      if not (String.contains title '`') then
-        fail_test ("fenced code missing from title: " ^ title));
-
-  test "CLI parity add block markdown normalizes ((uuid)) titles"
-    (fun () ->
-      let parsed =
-        expect_ok "block ref rewrite"
-          (Markdown_blocks.of_markdown
-             "- see ((aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa)) done")
-      in
-      expect_equal "normalized ref"
-        "see [[aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa]] done"
-        (expect_some "block title" (Vec.nth parsed 0).Block.title);
-      let parsed =
-        expect_ok "code span kept"
-          (Markdown_blocks.of_markdown
-             "- real ((bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb)) code `((cccccccc-cccc-4ccc-8ccc-cccccccccccc))`")
-      in
-      expect_equal "code verbatim"
-        "real [[bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb]] code `((cccccccc-cccc-4ccc-8ccc-cccccccccccc))`"
-        (expect_some "block title" (Vec.nth parsed 0).Block.title);
-      let parsed =
-        expect_ok "real ref beside code"
-          (Markdown_blocks.of_markdown
-             "- real ((dddddddd-dddd-4ddd-8ddd-dddddddddddd)) code `((dddddddd-dddd-4ddd-8ddd-dddddddddddd))`")
-      in
-      expect_equal "only real ref normalized"
-        "real [[dddddddd-dddd-4ddd-8ddd-dddddddddddd]] code `((dddddddd-dddd-4ddd-8ddd-dddddddddddd))`"
-        (expect_some "block title" (Vec.nth parsed 0).Block.title);
-      let parsed =
-        expect_ok "escaped backtick"
-          (Markdown_blocks.of_markdown
-             "- lit \\` then ((eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee))")
-      in
-      expect_equal "escaped backtick ref"
-        "lit \\` then [[eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee]]"
-        (expect_some "block title" (Vec.nth parsed 0).Block.title);
-      let parsed =
-        expect_ok "backslash inside code"
-          (Markdown_blocks.of_markdown
-             "- text `code\\` then ((ffffffff-ffff-4fff-8fff-ffffffffffff))")
-      in
-      expect_equal "ref after code backslash"
-        "text `code\\` then [[ffffffff-ffff-4fff-8fff-ffffffffffff]]"
-        (expect_some "block title" (Vec.nth parsed 0).Block.title);
-      let parsed =
-        expect_ok "crlf fence"
-          (Markdown_blocks.of_markdown
-             "- ex\r\n  ```\r\n  code\r\n  ```\r\n  see ((ffffffff-ffff-4fff-8fff-ffffffffffff))")
-      in
-      expect_equal "ref after crlf fence"
-        "ex\r\n```\r\ncode\r\n```\r\nsee [[ffffffff-ffff-4fff-8fff-ffffffffffff]]"
-        (expect_some "block title" (Vec.nth parsed 0).Block.title));
-
-  test "CLI parity add block markdown preserves code beside repeated references"
-    (fun () ->
-      let uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" in
-      let parsed =
-        expect_ok "repeated refs"
-          (Markdown_blocks.of_markdown
-             ("- **((" ^ uuid ^ "))** and ((" ^ uuid
-              ^ ")) code `((" ^ uuid ^ "))`"))
-      in
-      expect_equal "real references including emphasis are normalized"
-        ("**[[" ^ uuid ^ "]]** and [[" ^ uuid ^ "]] code `((" ^ uuid ^ "))`")
-        (expect_some "block title" (Vec.nth parsed 0).Block.title);
-      let parsed =
-        expect_ok "code only"
-          (Markdown_blocks.of_markdown ("- `((" ^ uuid ^ "))`"))
-      in
-      expect_equal "code-only reference stays literal"
-        ("`((" ^ uuid ^ "))`")
-        (expect_some "block title" (Vec.nth parsed 0).Block.title));
-
   test "CLI parity add collect created block uuids depth-first and unique"
     (fun () ->
       let child =
@@ -4010,7 +3765,7 @@ let () =
                            (Vec.singleton
                               (Block.make ~uuid:child_uuid ~title:"Child" ()))
                          ());
-                  markdown_blocks = false;
+                  markdown_blocks = None;
                 }
               in
               let* result =
@@ -4278,13 +4033,6 @@ let () =
       expect_int "update properties include status" 2
         (Vec.length action.update_properties);
       expect_int "remove properties" 1 (Vec.length action.remove_properties));
-
-  test "CLI parity update tag query uses datascript find syntax" (fun () ->
-      let query =
-        Melange_edn_melange.to_edn_string (Update.tag_query Update.tag_selector)
-      in
-      expect_named_contains "find" query ":find";
-      expect_named_contains "tag class" query "logseq.class/Tag");
 
   test "CLI parity sync config key parser accepts ws-url and http-base only"
     (fun () ->

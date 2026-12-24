@@ -22,19 +22,13 @@ type action = {
   tags : Selector.tag Rrbvec.t;
   properties : Property.assignment Rrbvec.t;
   blocks : Block.t Rrbvec.t;
-  markdown_blocks : bool;
+  markdown_blocks : string option;
 }
 
 let kw value = Edn_util.keyword value
 let vector_vec values = Edn_util.vector_vec values
 let vector values = vector_vec values
-let list_vec values = Edn_util.list_vec values
-let list values = list_vec values
-let sym value = Edn_util.symbol value
 let normalized_lookup_name value = String.lowercase_ascii (String.trim value)
-
-let query_value query =
-  Edn_util.any (Cli_primitive.datascript_query_to_edn query)
 
 let edn_value_of_string ~label text =
   try Ok (Edn_util.of_edn_string text)
@@ -240,30 +234,21 @@ let read_blocks (opts : opts) args =
       opts.blocks_file,
       Option.map String.trim opts.content )
   with
-  | Some text, _, _ -> (
-      match Markdown_blocks.of_markdown text with
-      | result -> result
-      | exception exn ->
-          Error
-            (Error.make Error.Invalid_blocks
-               ("invalid blocks markdown: " ^ Printexc.to_string exn)))
+  | Some text, _, _ -> Ok (Vec.empty, Some text)
   | None, Some path, _ -> (
-      try Markdown_blocks.of_markdown (read_file path)
-      with exn ->
-        Error
-          (Error.make Error.Invalid_blocks
-             (path ^ ": " ^ Printexc.to_string exn)))
+      try Ok (Vec.empty, Some (read_file path))
+      with exn -> Error (Error.make Error.Invalid_blocks (path ^ ": " ^ Printexc.to_string exn)))
   | None, None, Some content when content <> "" ->
-      Ok (Vec.singleton (Block.make ~title:content ()))
+      Ok (Vec.singleton (Block.make ~title:content ()), None)
   | None, None, _ when not (Vec.is_empty args) ->
-      Ok (Vec.singleton (Block.make ~title:(Vec.string_concat " " args) ()))
+      Ok (Vec.singleton (Block.make ~title:(Vec.string_concat " " args) ()), None)
   | _ -> Error (Error.make Error.Missing_content "content is required")
 
 let build_add_block_action (opts : opts) args repo =
   match invalid_options opts with
   | Some message -> Error (Error.invalid_options message)
   | None ->
-      Error.bind (read_blocks opts args) (fun blocks ->
+      Error.bind (read_blocks opts args) (fun (blocks, markdown_blocks) ->
           Error.bind (parse_tags_option opts.tags_edn) (fun tags ->
               Error.bind (parse_properties_option opts.properties_edn)
                 (fun properties ->
@@ -288,9 +273,7 @@ let build_add_block_action (opts : opts) args repo =
                           tags;
                           properties;
                           blocks;
-                          markdown_blocks =
-                            Option.is_some opts.blocks_markdown
-                            || Option.is_some opts.blocks_file;
+                          markdown_blocks;
                         })))
 
 let page_selector =
@@ -333,90 +316,6 @@ let property_entity_selector =
          kw "db/cardinality";
          kw "logseq.property/public?";
        |])
-
-let page_query selector =
-  Cli_primitive.make_datascript_query
-    ~find:
-      (Vec.singleton
-         (vector_vec
-            (Vec.of_array
-               [|
-                 list_vec (Vec.of_array [| sym "pull"; sym "?e"; selector |]);
-                 sym "...";
-               |])))
-    ~in_:
-      (Vec.of_array
-         [|
-           Melange_edn_melange.symbol "$"; Melange_edn_melange.symbol "?name";
-         |])
-    ~where:
-      (Vec.singleton
-         (Cli_primitive.V
-            (Edn_util.vector_t_vec
-               (Vec.of_array [| sym "?e"; kw "block/name"; sym "?name" |]))))
-    ()
-
-let tag_query selector =
-  Cli_primitive.make_datascript_query
-    ~find:
-      (Vec.singleton
-         (vector_vec
-            (Vec.of_array
-               [|
-                 list_vec (Vec.of_array [| sym "pull"; sym "?e"; selector |]);
-                 sym "...";
-               |])))
-    ~in_:
-      (Vec.of_array
-         [|
-           Melange_edn_melange.symbol "$"; Melange_edn_melange.symbol "?name";
-         |])
-    ~where:
-      (Vec.of_array
-         [|
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array [| sym "?e"; kw "block/name"; sym "?name" |]));
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array [| sym "?e"; kw "block/tags"; sym "?t" |]));
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array
-                   [| sym "?t"; kw "db/ident"; kw "logseq.class/Tag" |]));
-         |])
-    ()
-
-let property_query selector =
-  Cli_primitive.make_datascript_query
-    ~find:
-      (Vec.singleton
-         (vector_vec
-            (Vec.of_array
-               [|
-                 list_vec (Vec.of_array [| sym "pull"; sym "?e"; selector |]);
-                 sym "...";
-               |])))
-    ~in_:
-      (Vec.of_array
-         [|
-           Melange_edn_melange.symbol "$"; Melange_edn_melange.symbol "?name";
-         |])
-    ~where:
-      (Vec.of_array
-         [|
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array [| sym "?e"; kw "block/name"; sym "?name" |]));
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array [| sym "?e"; kw "block/tags"; sym "?t" |]));
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array
-                   [| sym "?t"; kw "db/ident"; kw "logseq.class/Property" |]));
-         |])
-    ()
 
 let rec first_entity value =
   match Edn_util.as_seq value with
@@ -463,9 +362,9 @@ let pull_entity config repo selector lookup =
     ~selector:(Edn_util.expect_vector_t "add pull selector" selector)
     ~lookup
 
-let apply_outliner_ops ?(created_uuids = Vec.empty) ?stress_uuids config repo ops =
+let apply_outliner_ops ?(batch = false) ?(created_uuids = Vec.empty) ?stress_uuids config repo ops =
   let options =
-    if Vec.length ops > 1 then
+    if batch || Vec.length ops > 1 then
       Vec.singleton (kw "outliner-op", kw "apply-outliner-ops")
     else Vec.empty
   in
@@ -506,50 +405,17 @@ let create_page_op name uuid =
 let create_page config repo name uuid =
   apply_outliner_ops config repo (Vec.singleton (create_page_op name uuid))
 
-let pull_pages_by_name config repo name selector =
-  Transport.thread_api_q config ~repo
-    ~query:
-      (Edn_util.vector_t_vec
-         (Vec.of_array
-            [|
-              query_value (page_query selector);
-              Edn_util.string (normalized_lookup_name name);
-            |]))
+let pull_pages_by_name config repo =
+  Transport.thread_api_lookup_named config ~repo ~kind:"page"
 
-let pull_tag_by_name config repo name selector =
-  Transport.thread_api_q config ~repo
-    ~query:
-      (Edn_util.vector_t_vec
-         (Vec.of_array
-            [|
-              query_value (tag_query selector);
-              Edn_util.string (normalized_lookup_name name);
-            |]))
+let pull_tag_by_name config repo =
+  Transport.thread_api_lookup_named config ~repo ~kind:"tag"
 
-let list_tags config repo =
-  Transport.thread_api_cli_list_tags config ~repo
-    ~options:(Edn_util.map_t_vec Vec.empty)
+let find_tag_by_name config repo name =
+  Cli_effect.map first_entity (pull_tag_by_name config repo name tag_selector)
 
-let tag_name_matches name entity =
-  let expected = normalized_lookup_name name in
-  let matches value = String.equal (normalized_lookup_name value) expected in
-  match
-    ( Edn_util.get_string entity "block/title",
-      Edn_util.get_string entity "block/name" )
-  with
-  | Some title, _ when matches title -> true
-  | _, Some name when matches name -> true
-  | _ -> false
-
-let pull_property_by_name config repo name selector =
-  Transport.thread_api_q config ~repo
-    ~query:
-      (Edn_util.vector_t_vec
-         (Vec.of_array
-            [|
-              query_value (property_query selector);
-              Edn_util.string (normalized_lookup_name name);
-            |]))
+let pull_property_by_name config repo =
+  Transport.thread_api_lookup_named config ~repo ~kind:"property"
 
 (* The apply-outliner-ops invoke returns {:result <op-result>}; the
    create-page op result is [title page-uuid]. *)
@@ -572,24 +438,6 @@ let created_page_uuid create_result =
       | None -> None)
   | _ -> None
 
-let pull_created_page config repo name create_result =
-  match created_page_uuid create_result with
-  | Some uuid ->
-      pull_entity config repo page_selector
-        (vector_vec
-           (Vec.of_array [| kw "block/uuid"; Edn_util.uuid uuid |]))
-  | None ->
-      pull_entity config repo page_selector
-        (vector_vec
-           (Vec.of_array
-              [|
-                kw "block/name"; Edn_util.string (normalized_lookup_name name);
-              |]))
-
-(* Returns the EDN value usable as the insert-blocks op target plus the names
-   of pages that would be created. A missing target page stays a [:block/name]
-   lookup vec — materialize_name_lookups creates it right before apply, and
-   dry-run previews report it. *)
 let resolve_add_target config (action : action) =
   let open Cli_effect in
   let block_target lookup =
@@ -610,7 +458,7 @@ let resolve_add_target config (action : action) =
             pure
               (Error
                  (Error.make Error.Recycled_page "target block is recycled"))
-        | Some uuid -> pure (Ok (Edn_util.uuid uuid, Vec.empty))
+        | Some uuid -> pure (Ok (Edn_util.uuid uuid))
         | None ->
             pure
               (Error
@@ -629,17 +477,16 @@ let resolve_add_target config (action : action) =
           | `All_recycled -> pure (Error (recycled_page_error ()))
           | `Live entity -> (
               match uuid_of_entity entity with
-              | Some uuid -> pure (Ok (Edn_util.uuid uuid, Vec.empty))
+              | Some uuid -> pure (Ok (Edn_util.uuid uuid))
               | None -> pure (Error (page_not_found ())))
           | `Missing ->
               pure
                 (Ok
-                   ( vector_vec
+                   (vector_vec
                        (Vec.of_array
                           [|
                             kw "block/name"; Edn_util.string page_name;
-                          |]),
-                     Vec.singleton page_name )))
+                          |]))))
   | None, None, None ->
       pure
         (Error
@@ -661,34 +508,15 @@ let flatten_blocks blocks =
   in
   Vec.concat_map (flatten_one None) blocks
 
-let insert_opts = function
-  | Block.Last_child ->
-      Edn_util.map_vec
-        (Vec.of_array
-           [|
-             (kw "sibling?", Edn_util.bool false);
-             (kw "bottom?", Edn_util.bool true);
-             (kw "keep-uuid?", Edn_util.bool true);
-             (kw "replace-empty-target?", Edn_util.bool false);
-             (kw "outliner-op", kw "insert-blocks");
-           |])
-  | First_child ->
-      Edn_util.map_vec
-        (Vec.of_array
-           [|
-             (kw "sibling?", Edn_util.bool false);
-             (kw "keep-uuid?", Edn_util.bool true);
-             (kw "outliner-op", kw "insert-blocks");
-           |])
-  | Sibling ->
-      Edn_util.map_vec
-        (Vec.of_array
-           [|
-             (kw "sibling?", Edn_util.bool true);
-             (kw "keep-uuid?", Edn_util.bool true);
-             (kw "replace-empty-target?", Edn_util.bool false);
-             (kw "outliner-op", kw "insert-blocks");
-           |])
+let insert_opts position =
+  Edn_util.map_vec
+    (Vec.of_array
+       [|
+         (kw "relative-position", Edn_util.string (Block.relative_position position));
+         (kw "keep-uuid?", Edn_util.bool true);
+         (kw "replace-empty-target?", Edn_util.bool false);
+         (kw "outliner-op", kw "insert-blocks");
+       |])
 
 let collect_action_block_uuids blocks =
   blocks |> flatten_blocks
@@ -723,24 +551,15 @@ let tag_entity value =
         tags
   | None -> false
 
-let resolve_tag_entity invoke_config repo tag_list tag =
+let resolve_tag_entity invoke_config repo tag =
   let open Cli_effect in
-  let tag_not_found =
-    Error.make Error.Tag_not_found "tag not found"
-  in
+  let tag_not_found = Error.make Error.Tag_not_found "tag not found" in
   match tag with
-  | Selector.Tag_name name -> (
-      match
-        Option.bind
-          (Option.bind tag_list Edn_util.as_seq)
-          (fun entities -> Vec.find_opt (tag_name_matches name) entities)
-      with
-      | Some entity when Option.is_some (id_of_entity entity) ->
-          pure (Ok (Entity.of_value entity))
-      | _ ->
-          pure
-            (Error
-               (Error.make Error.Tag_not_found ("tag not found: " ^ name))))
+  | Selector.Tag_name name ->
+      bind (find_tag_by_name invoke_config repo name) (function
+        | Some entity when Option.is_some (id_of_entity entity) ->
+            pure (Ok (Entity.of_value entity))
+        | _ -> pure (Error (Error.make Error.Tag_not_found ("tag not found: " ^ name))))
   | _ ->
       bind
         (pull_entity invoke_config repo tag_selector (lookup_of_tag tag))
@@ -768,20 +587,7 @@ let all_results tasks =
     (all tasks)
 
 let resolve_tag_entities invoke_config repo tags =
-  let open Cli_effect in
-  (* Fetch the tag table once for the whole command instead of once per
-     Tag_name selector. *)
-  let has_tag_name =
-    Vec.exists
-      (fun tag -> match tag with Selector.Tag_name _ -> true | _ -> false)
-      tags
-  in
-  bind
-    (if has_tag_name then map Option.some (list_tags invoke_config repo)
-     else pure None)
-    (fun tag_list ->
-      all_results
-        (Vec.map (resolve_tag_entity invoke_config repo tag_list) tags))
+  all_results (Vec.map (resolve_tag_entity invoke_config repo) tags)
 
 let resolve_tags invoke_config repo tags =
   if Vec.is_empty tags then Cli_effect.pure (Ok Vec.empty)
@@ -982,421 +788,6 @@ let metadata_ops block_uuids status tags properties =
   if Vec.is_empty block_uuids then Vec.empty
   else Vec.append status_ops (Vec.append tag_ops property_ops)
 
-(* 2-element lookup vectors [:block/name "x"] inside the planned ops — the
-   target lookup and unresolved date property values under --dry-run — name
-   pages the worker may need to create while applying. *)
-let block_name_lookups_in_ops ops =
-  let rec collect acc value =
-    match Edn_util.as_vector value with
-    | Some items -> (
-        if Vec.length items = 2 then
-          match
-            ( Edn_util.as_string_like (Vec.nth items 0),
-              Edn_util.as_string_like (Vec.nth items 1) )
-          with
-          | Some "block/name", Some name -> Vec.push_back acc name
-          | _ -> Vec.fold_left collect acc items
-        else Vec.fold_left collect acc items)
-    | None -> (
-        match Edn_util.as_map value with
-        | Some fields ->
-            Vec.fold_left (fun a (_, v) -> collect a v) acc fields
-        | None -> acc)
-  in
-  Vec.fold_left collect Vec.empty ops |> unique
-
-(* Replaces each [:block/name "x"] lookup vec in the ops with the resolved
-   reference: the block uuid at the insert-blocks target position (the op
-   schema requires a uuid there) and the entity id everywhere else. Returns
-   the rewritten ops plus the materialized target lookup. *)
-let rewrite_name_lookups ~target ids ops =
-  let by_name = Hashtbl.create (Vec.length ids) in
-  Vec.iter (fun (n, uuid, id) -> Hashtbl.replace by_name n (uuid, id)) ids;
-  let find name = Hashtbl.find_opt by_name name in
-  let rec rewrite ~as_uuid ~in_blocks value =
-    match Edn_util.as_vector value with
-    | Some items -> (
-        if Vec.length items = 2 then
-          match
-            ( Edn_util.as_string_like (Vec.nth items 0),
-              Edn_util.as_string_like (Vec.nth items 1) )
-          with
-          | Some "block/name", Some name -> (
-              match find name with
-              | Some (uuid, id) ->
-                  (* insert-blocks payloads may not carry numeric entity
-                     ids (the worker's op forwarding rejects them), so refs
-                     there take [:block/uuid] lookups; property values in
-                     batch-set-property / batch-delete-property-value must
-                     carry the resolved entity id itself. *)
-                  if as_uuid then
-                    Edn_util.uuid uuid
-                  else if in_blocks then
-                    vector_vec
-                      (Vec.of_array
-                         [| kw "block/uuid"; Edn_util.uuid uuid |])
-                  else Edn_util.int64 id
-              | None -> value)
-          | _ ->
-              Edn_util.vector_vec (Vec.map (rewrite ~as_uuid:false ~in_blocks) items)
-        else Edn_util.vector_vec (Vec.map (rewrite ~as_uuid:false ~in_blocks) items))
-    | None -> (
-        match Edn_util.as_map value with
-        | Some fields ->
-            Edn_util.map_vec
-              (Vec.map
-                 (fun (k, v) -> (k, rewrite ~as_uuid:false ~in_blocks v))
-                 fields)
-        | None -> value)
-  in
-  ( Vec.map
-      (fun op ->
-        match Edn_util.as_vector op with
-        | Some items when Vec.length items = 2 -> (
-            match
-              ( Edn_util.as_string_like (Vec.nth items 0),
-                Edn_util.as_vector (Vec.nth items 1) )
-            with
-            | (Some "insert-blocks" | Some "logseq.outliner/insert-blocks-input"), Some args when Vec.length args = 3 ->
-                Edn_util.vector_vec
-                  (Vec.of_array
-                     [|
-                       Vec.nth items 0;
-                       Edn_util.vector_vec
-                         (Vec.of_array
-                            [|
-                              rewrite ~as_uuid:false ~in_blocks:true
-                                (Vec.nth args 0);
-                              rewrite ~as_uuid:true ~in_blocks:false
-                                (Vec.nth args 1);
-                              rewrite ~as_uuid:false ~in_blocks:true
-                                (Vec.nth args 2);
-                            |]);
-                     |])
-            | _ -> rewrite ~as_uuid:false ~in_blocks:false op)
-        | _ -> rewrite ~as_uuid:false ~in_blocks:false op)
-      ops,
-    rewrite ~as_uuid:true ~in_blocks:false target )
-
-(* Best-effort cleanup of pages materialize_name_lookups created when the final
-   apply fails. Creation cannot join that transaction (insert-blocks requires a
-   concrete uuid target and ref property values require entity ids), and the
-   apply error is ambiguous — a timeout can fire after the worker committed, or
-   a concurrent client may own a returned page. To avoid destroying committed or
-   foreign content, each created page is re-checked for incoming references and
-   only deleted when it still holds none. *)
-(* Entities referencing a page through any ref attribute — block/parent
-   (children), block/refs, block/page, property values. When the final apply
-   committed despite a client-side error (e.g. a timeout), inserted blocks hold
-   incoming references to the created pages; a page with no incoming refs can
-   only come from a pre-commit failure or an unrelated orphan, so it is the
-   only shape safe to delete. *)
-let incoming_ref_query =
-  Cli_primitive.make_datascript_query
-    ~find:(Vec.singleton (sym "?x"))
-    ~in_:
-      (Vec.of_array
-         [|
-           Melange_edn_melange.symbol "$"; Melange_edn_melange.symbol "?uuid";
-         |])
-    ~where:
-      (Vec.of_array
-         [|
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array
-                   [| sym "?p"; kw "block/uuid"; sym "?uuid" |]));
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array [| sym "?x"; sym "?a"; sym "?p" |]));
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array [| sym "?ae"; kw "db/ident"; sym "?a" |]));
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array
-                   [| sym "?ae"; kw "db/valueType"; kw "db.type/ref" |]));
-         |])
-    ()
-
-(* created_uuids arrive leaf-first (deepest namespace level first). Pages are
-   checked and deleted one at a time in that order so a namespace parent's
-   orphan check runs only after its children were already removed. Deletion
-   goes through delete-page (recycle bin) rather than permanent removal: a
-   concurrent client may reference a page between the orphan check and the
-   delete, and a recycled page is recoverable while a purged one is not. *)
-let rollback_pages invoke_config repo created_uuids =
-  let open Cli_effect in
-  let still_orphaned uuid =
-    bind
-      (Transport.thread_api_q invoke_config ~repo
-         ~query:
-           (Edn_util.vector_t_vec
-              (Vec.of_array
-                 [|
-                   query_value incoming_ref_query; Edn_util.uuid uuid;
-                 |])))
-      (fun result ->
-        match Edn_util.as_seq result with
-        | Some items -> pure (Vec.is_empty items)
-        | None -> pure false)
-  in
-  let rec loop remaining =
-    match Vec.pop_front remaining with
-    | None -> pure ()
-    | Some (uuid, rest) ->
-        bind (still_orphaned uuid) (fun orphaned ->
-            bind
-              (if orphaned then
-                 catch
-                   (map
-                      (fun _ -> ())
-                      (apply_outliner_ops invoke_config repo
-                         (Vec.singleton
-                            (Edn_util.vector_vec
-                               (Vec.of_array
-                                  [|
-                                    kw "delete-page";
-                                    Edn_util.vector_vec
-                                      (Vec.of_array
-                                         [|
-                                           Edn_util.uuid uuid;
-                                           Edn_util.map_vec Vec.empty;
-                                         |]);
-                                  |])))))
-                   (fun _ -> pure ())
-               else pure ())
-              (fun () -> loop rest))
-  in
-  catch (loop created_uuids) (fun _ -> pure ())
-
-(* "A/B/C" -> ["A"; "A/B"] — the namespace prefixes a split-namespace
-   create-page may also create as parent pages. *)
-let ancestor_prefixes name =
-  let parts = Vec.split_on_char '/' name in
-  let rec loop acc prefix remaining =
-    match Vec.pop_front remaining with
-    | None -> acc
-    | Some (part, rest) ->
-        let prefix = if prefix = "" then part else prefix ^ "/" ^ part in
-        if Vec.is_empty rest then acc
-        else loop (Vec.push_back acc prefix) prefix rest
-  in
-  loop Vec.empty "" parts
-
-(* Resolves every [:block/name] lookup vec left in the planned ops to concrete
-   references, creating the named pages that do not exist yet. Page creation
-   happens only after all read-only validation has succeeded, so a rejected
-   command leaves no orphaned pages behind. Returns the rewritten ops, the
-   materialized target lookup, and the uuids of pages created here — deepest
-   first so rollback can walk leaf-to-root (for rollback when the final apply
-   fails). *)
-let materialize_name_lookups invoke_config repo ~target_lookup ops =
-  let open Cli_effect in
-  let names = block_name_lookups_in_ops ops in
-  let created = ref Vec.empty in
-  let track_created name uuid =
-    if Vec.exists (fun (_, known) -> String.equal known uuid) !created then ()
-    else
-      created
-      := Vec.push_back !created (Vec.length (Vec.split_on_char '/' name), uuid)
-  in
-  let returned_uuid create_result = created_page_uuid create_result in
-  (* A namespaced leaf's create-page can also create its ancestors; an
-     ancestor absent before the call and live after it belongs to this
-     command and joins the rollback set. Runs ancestor name pulls before
-     the create and returns the post-create check as a suspended task so
-     ownership is recorded only once the leaf is confirmed ours. *)
-  let track_ancestors invoke_config repo name =
-    let ancestors = ancestor_prefixes name in
-    if Vec.is_empty ancestors then pure (fun () -> pure ())
-    else
-      map
-        (fun presences ->
-          let was_live =
-            Vec.map
-              (fun result ->
-                match live_or_all_recycled result with
-                | `Live _ -> true
-                | _ -> false)
-              presences
-          in
-          fun () ->
-            (* Deepest ancestor first, matching leaf-to-root rollback order. *)
-            map
-              (fun _ -> ())
-              (map_s
-                 (fun (ancestor, live_before) ->
-                   if live_before then pure ()
-                   else
-                     (* One rejected re-pull must not skip tracking the
-                        ancestors that follow it. *)
-                     catch
-                       (map
-                          (fun result ->
-                            match live_or_all_recycled result with
-                            | `Live entity -> (
-                                match uuid_of_entity entity with
-                                | Some uuid -> track_created ancestor uuid
-                                | None -> ())
-                            | _ -> ())
-                          (pull_pages_by_name invoke_config repo ancestor
-                             page_selector))
-                       (fun _ -> pure ()))
-                 (Vec.rev (Vec.combine ancestors was_live))))
-        (all
-           (Vec.map
-              (fun ancestor ->
-                pull_pages_by_name invoke_config repo ancestor page_selector)
-              ancestors))
-  in
-  let resolve_one name =
-    let found entity =
-      match (uuid_of_entity entity, id_of_entity entity) with
-      | Some uuid, Some id -> Some (name, uuid, id)
-      | _ -> None
-    in
-    bind
-      (pull_pages_by_name invoke_config repo name page_selector)
-      (fun result ->
-        match live_or_all_recycled result with
-        | `Live entity -> (
-            match found entity with
-            | Some entry -> pure (Ok entry)
-            | None -> pure (Error (page_not_found ())))
-        | `All_recycled -> pure (Error (recycled_page_error ()))
-        | `Missing -> (
-            (* A create-page op carries our generated uuid: the worker
-               returns it only when this call actually created the page —
-               an existing (or concurrently created) page returns its own
-               uuid, which must never enter the rollback set. Journal
-               pages are never tracked: their uuid is derived from the
-               journal day, so every concurrent creator returns the same
-               uuid and ownership cannot be proven — a failed run may
-               leave an empty journal page behind, which is harmless
-               (the app creates today's journal on demand anyway). *)
-            let our_uuid = generate_uuid () in
-            bind (track_ancestors invoke_config repo name)
-              (fun check_ancestors ->
-                bind
-                  (create_page invoke_config repo name our_uuid)
-                  (fun create_result ->
-                    (* Register ownership as soon as the worker confirms it
-                       returned our uuid — the page exists even if the
-                       follow-up pull below rejects. *)
-                    (match returned_uuid create_result with
-                    | Some uuid when String.equal uuid our_uuid ->
-                        track_created name our_uuid
-                    | _ -> ());
-                    bind (check_ancestors ()) (fun () ->
-                        bind
-                          ((* A name pull misses namespaced pages: split-
-                              namespace gives the leaf its own title. Pull
-                              by uuid instead — the worker's returned uuid
-                              when it reports one (it differs from ours when
-                              the page already existed), else ours. *)
-                             let uuids =
-                               (match returned_uuid create_result with
-                                | Some uuid ->
-                                    Vec.of_array [| uuid; our_uuid |]
-                                | None -> Vec.singleton our_uuid)
-                               |> unique
-                             in
-                             let rec try_uuid remaining =
-                               match Vec.pop_front remaining with
-                               | None ->
-                                   pull_created_page invoke_config repo name
-                                     create_result
-                               | Some (uuid, rest) ->
-                                   bind
-                                     (pull_entity invoke_config repo
-                                        page_selector
-                                        (vector_vec
-                                           (Vec.of_array
-                                              [|
-                                                kw "block/uuid";
-                                                Edn_util.uuid uuid;
-                                              |])))
-                                     (fun entity ->
-                                       match found entity with
-                                       | Some _ -> pure entity
-                                       | None -> try_uuid rest)
-                             in
-                             try_uuid uuids)
-                          (fun entity ->
-                            if recycled_entity entity then
-                              pure (Error (recycled_page_error ()))
-                            else
-                              match found entity with
-                              | Some entry -> pure (Ok entry)
-                              | None -> pure (Error (page_not_found ()))))))))
-  in
-  let created_uuids () =
-    !created
-    |> Vec.sort (fun (a, _) (b, _) -> compare b a)
-    |> Vec.map snd
-  in
-  (* Missing lookup pages are created before the content batch. Check the raw
-     input protocol without writing before an old worker can leave any pages. *)
-  let check_input_support =
-    if Vec.is_empty names then pure ()
-    else
-      map (fun _ -> ())
-        (Transport.thread_api_apply_outliner_ops invoke_config ~repo
-           ~ops:(Edn_util.vector_t_vec (Vec.singleton
-             (Edn_util.vector_vec (Vec.of_array
-               [| kw "logseq.outliner/preview-ops";
-                  Edn_util.vector_vec (Vec.singleton (Edn_util.vector_vec Vec.empty)) |]))))
-           ~options:(Edn_util.map_t_vec Vec.empty))
-  in
-  (* all-settled: a sibling's failure leaves other resolve_one tasks in
-     flight, and their create-page requests can still land — waiting for
-     every task keeps !created complete before rollback runs. *)
-  bind
-    check_input_support
-    (fun () -> bind
-    (all
-       (Vec.map
-          (fun name ->
-            catch
-              (map (fun value -> Ok value) (resolve_one name))
-              (fun exn -> pure (Error exn)))
-          names))
-    (fun settled ->
-      let first_failure =
-        Vec.find_map
-          (function
-            | Error exn -> Some (Ok exn)
-            | Ok (Error err) -> Some (Error err)
-            | Ok (Ok _) -> None)
-          settled
-      in
-      match first_failure with
-      | Some (Ok exn) ->
-          (* Rollback is best-effort: a rollback rejection must not mask the
-             real resolution/apply error. *)
-          bind
-            (catch
-               (rollback_pages invoke_config repo (created_uuids ()))
-               (fun _ -> pure ()))
-            (fun () -> Cli_effect.error exn)
-      | Some (Error err) ->
-          bind
-            (catch
-               (rollback_pages invoke_config repo (created_uuids ()))
-               (fun _ -> pure ()))
-            (fun () -> pure (Error err))
-      | None ->
-          let ids =
-            Vec.filter_map
-              (function Ok (Ok entry) -> Some entry | _ -> None)
-              settled
-          in
-          pure
-            (Ok
-               ( rewrite_name_lookups ~target:target_lookup ids ops,
-                 created_uuids () ))))
-
 let execute_add_block_request ~extra_ops ?(dry_run = false) action config mode =
   let open Cli_effect in
   bind (Server_runtime.ensure_server config action.repo ~create_empty_db:false)
@@ -1407,7 +798,7 @@ let execute_add_block_request ~extra_ops ?(dry_run = false) action config mode =
         bind (resolve_add_target invoke_config action) (function
           | Error err ->
               pure (Cli_result.error ~command:Command_id.Upsert_block mode err)
-          | Ok (target_lookup, _would_create_pages) ->
+          | Ok target_lookup ->
               bind (resolve_tags invoke_config action.repo action.tags) (function
                 | Error err ->
                     pure
@@ -1453,22 +844,16 @@ let execute_add_block_request ~extra_ops ?(dry_run = false) action config mode =
                                     properties)
                                  extra_ops)
                           in
+                          let operation =
+                            if dry_run then "logseq.outliner/preview-ops"
+                            else "logseq.outliner/apply-input-ops"
+                          in
+                          let request =
+                            Vec.singleton (vector (Vec.of_array
+                              [| kw operation; vector (Vec.singleton (vector ops)) |]))
+                          in
                           if dry_run then
-                            let preview_op =
-                              Edn_util.vector_vec
-                                (Vec.of_array
-                                   [| kw "logseq.outliner/preview-ops";
-                                      Edn_util.vector_vec
-                                        (Vec.singleton (Edn_util.vector_vec ops)) |])
-                            in
-                            bind
-                              (Transport.thread_api_apply_outliner_ops invoke_config
-                                 ~repo:action.repo
-                                 ~ops:(Edn_util.vector_t_vec (Vec.singleton preview_op))
-                                 ~options:(Edn_util.map_t_vec
-                                   (if Vec.length ops > 1 then
-                                      Vec.singleton (kw "outliner-op", kw "apply-outliner-ops")
-                                    else Vec.empty)))
+                            bind (apply_outliner_ops invoke_config action.repo request)
                               (fun preview ->
                                 let names =
                                   match Option.bind (Edn_util.get preview "result")
@@ -1483,16 +868,7 @@ let execute_add_block_request ~extra_ops ?(dry_run = false) action config mode =
                                           (kw "ops", Edn_util.vector_vec ops);
                                           (kw "would-create-pages", names) |])))))
                           else
-                            bind
-                              (materialize_name_lookups invoke_config
-                                 action.repo ~target_lookup ops) (function
-                              | Error err ->
-                                  pure
-                                    (Cli_result.error
-                                       ~command:Command_id.Upsert_block mode
-                                       err)
-                              | Ok ((ops, target_lookup), created_uuids) ->
-                              let uuids = collect_action_block_uuids action.blocks in
+                              let uuids = block_uuids in
                               let stress_uuids =
                                 if Vec.length uuids = 3
                                    && Sys.getenv_opt "LOGSEQ_CLI_STRESS_CREATE_TREE_TRACE" = Some "1"
@@ -1500,16 +876,9 @@ let execute_add_block_request ~extra_ops ?(dry_run = false) action config mode =
                                 else None
                               in
                               bind
-                                (catch
-                                   (apply_outliner_ops ~created_uuids:uuids ?stress_uuids invoke_config
-                                      action.repo ops)
-                                   (fun exn ->
-                                     bind
-                                       (catch
-                                          (rollback_pages invoke_config
-                                             action.repo created_uuids)
-                                          (fun _ -> pure ()))
-                                       (fun () -> Cli_effect.error exn))) (fun apply_result ->
+                                (apply_outliner_ops ~batch:(Vec.length ops > 1) ~created_uuids:uuids ?stress_uuids
+                                   invoke_config action.repo request)
+                                (fun apply_result ->
                                 let target_uuid = Edn_util.as_uuid target_lookup in
                                 let stress_trace =
                                   Option.bind stress_uuids (fun requested ->
@@ -1530,7 +899,7 @@ let execute_add_block_request ~extra_ops ?(dry_run = false) action config mode =
                                       pure
                                         (Cli_result.ok
                                            ~command:Command_id.Upsert_block mode
-                                           (Raw (result_ids ids))))))))))
+                                           (Raw (result_ids ids)))))))))
 
 let execute_add_block ~extra_ops ?(dry_run = false) action config mode =
   Cli_effect.catch
