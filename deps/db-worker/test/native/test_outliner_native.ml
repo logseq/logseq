@@ -2121,6 +2121,30 @@ let test_namespace_page_prefers_page_root () =
   check "ordinary child belongs to the page despite the older tag"
     (Option.map uuid_of (Ldb.ref_ent page "block/parent") = root)
 
+let test_namespace_import_identity () =
+  let conn = create_conn_with_blocks () in
+  let _, nested = create_page conn "Projects/Launch" ~split_namespace:true () in
+  let _, root = create_page conn "Launch" () in
+  let nested = Option.get nested and root = Option.get root in
+  let db = db_of conn in
+  check "bare link still targets the newer root"
+    (Option.map uuid_of (Ldb.get_case_page db (String "Launch")) = Some root);
+  let import title attrs expected =
+    let page : Datascript.value = Map ((Keyword "block/title", String "Launch") :: attrs) in
+    let data : Datascript.value = Map [Keyword "pages-and-blocks", Vector [
+      Map [Keyword "page", page;
+           Keyword "blocks", Vector [Map [Keyword "block/title", String title]]]]] in
+    let db = db_of conn in
+    let txs = match Sqlite_export.build_import data db None with
+      | Ok txs -> Sqlite_export.import_tx_data txs
+      | Error message -> failwith message in
+    ignore (Datascript.transact_conn conn (Sqlite_build.tx_ops_of_values db txs));
+    let block = Option.get (find_block_by_content (db_of conn) title) in
+    check title (Option.map uuid_of (Ldb.ref_ent block "block/page") = Some expected) in
+  import "Title only" [] nested;
+  import "Root by UUID" [Keyword "block/uuid", Uuid root] root;
+  import "Nested by UUID" [Keyword "block/uuid", Uuid nested] nested
+
 let test_namespace_case_sensitive_child () =
   let conn = create_conn_with_blocks () in
   ignore (create_page conn "Topic" ());
@@ -2751,6 +2775,7 @@ let page_cases : unit Alcotest.test_case list =
     Alcotest.test_case "create-namespace-class-uses-exact-case-root" `Quick test_create_namespace_class_uses_exact_case_root;
     Alcotest.test_case "create-namespace-class-prefers-class-root-over-page-collision" `Quick test_create_namespace_class_prefers_class_root_over_page_collision;
     Alcotest.test_case "namespace-page-prefers-page-root" `Quick test_namespace_page_prefers_page_root;
+    Alcotest.test_case "namespace-import-identity" `Quick test_namespace_import_identity;
     Alcotest.test_case "namespace-case-sensitive-child" `Quick test_namespace_case_sensitive_child;
     Alcotest.test_case "create-page" `Quick test_create_page;
     Alcotest.test_case "rename-page-rejects-case-variant-of-existing-page" `Quick test_rename_page_rejects_case_variant_of_existing_page;

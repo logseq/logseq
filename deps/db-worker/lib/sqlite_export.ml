@@ -3387,8 +3387,18 @@ let add_uuid_to_page_if_exists (db : db)
          | [] -> None)
     | _ ->
         (match bm_get_opt m "block/title" with
-         | Some t -> Ldb.get_case_page db t
-         | None -> None)
+         | Some (String title) ->
+             (* EDN stores a leaf title. Preserve the exported identity or,
+                for title-only imports, the oldest exact match. *)
+             let pages = Ldb.pages_by_exact_title db title in
+             let matching_uuid = match bm_get_opt m "block/uuid" with
+               | Some (Uuid u | String u) ->
+                   List.find_opt (fun page -> uuid_of page = Some u) pages
+               | _ -> None in
+             (match matching_uuid with
+              | Some _ as page -> page
+              | None -> List.nth_opt (List.sort (fun a b -> compare a.id b.id) pages) 0)
+         | _ -> None)
   in
   match ent with
   | Some e ->

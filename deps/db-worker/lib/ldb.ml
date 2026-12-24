@@ -321,13 +321,16 @@ let select_page_name_candidate page_name (pages : entity list) =
         | None -> Some page
       else Some page
 
-let first_page_by_title db page_name : entity_id option =
+let pages_by_exact_title db page_name =
   datoms db Avet ~a:"block/title" ~v:(String page_name) ()
   |> Seq.filter_map (fun d ->
          match ent_of_id db d.e with
          | Some e when is_page e && not (is_journal e) && not (expired_recycled_page e) -> Some e
          | _ -> None)
   |> List.of_seq
+
+let first_page_by_title db page_name : entity_id option =
+  pages_by_exact_title db page_name
   |> select_page_name_candidate page_name
   |> Option.map (fun p -> p.id)
 
