@@ -5623,6 +5623,31 @@ let test_scoped_keyboard_selection () =
       check "Range deletion keeps an embedded copy outside the range unselected"
         (A.selected_uuids () = ["range-a"; "range-b"; "range-c"]
          && placements () = ["range-a"; "range-b"; "range-c"]);
+      let endpoint_source = block "endpoint-source" "Endpoint source" in
+      let endpoint_between = block "endpoint-between" "Endpoint between" in
+      let endpoint_host = {(block "endpoint-host" "") with Model.block_link = Some 60;
+        block_embed_children = [endpoint_source]} in
+      model_stub := {Model.initial with route_page = Some
+        (page [endpoint_source; endpoint_between; endpoint_host])};
+      register_embed endpoint_host;
+      let reset_endpoint_selection () =
+        S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+          selection_scope = "main";
+          selected = S.String_set.singleton "endpoint-source";
+          selected_hosts = S.Hosts.singleton "endpoint-source" ("endpoint-source", "main");
+          anchor = Some "endpoint-source"}) in
+      let endpoint_range_includes_between () =
+        List.sort String.compare (A.selected_uuids ())
+        = List.sort String.compare ["endpoint-source"; "endpoint-between"] in
+      reset_endpoint_selection ();
+      press ~shift:true (Outliner_projection.embedded_scope ~scope:"main" endpoint_host)
+        "endpoint-source" (Some "endpoint-host");
+      check "Shift-click range onto another occurrence includes the rows in between"
+        (endpoint_range_includes_between ());
+      reset_endpoint_selection ();
+      press ~shift:true "main" "endpoint-source" (Some "endpoint-host");
+      check "The clicked embed row supplies its exact range endpoint"
+        (endpoint_range_includes_between ());
       let duplicate_source = block "duplicate-source" "Duplicate source" in
       let duplicate_host = {(block "duplicate-host" "") with Model.block_link = Some 60;
         block_embed_children = [duplicate_source]} in

@@ -120,9 +120,15 @@ let set_anchor uuid =
    suppressed so the row never opens its editor) *)
 (* enter_edit clears the press anchor; Shift-range from an open editor
    must fall back to the editing block when it shares this outliner. *)
-let shift_range_anchor uuid =
+let shift_range_anchor uuid head_owner =
+  let distinct_occurrence anchor =
+    match head_owner with
+    | Some owner ->
+        owner <> S.selected_owner_in_scope ~scope:(S.selection_scope ()) anchor
+    | None -> false
+  in
   match S.anchor () with
-  | Some anchor when anchor <> uuid -> Some anchor
+  | Some anchor when anchor <> uuid || distinct_occurrence anchor -> Some anchor
   | _ -> (
       match S.editing () with
       | Some e
@@ -143,7 +149,7 @@ let select_range ~append range (st : S.t) =
     | _ -> selected_hosts in
   {st with selected; selected_hosts}
 
-let modifier_select ?head_scope ev uuid =
+let modifier_select ?head_scope ?head_owner ev uuid =
   let shift = ev.Ui_services.shift in
   let meta = ev.Ui_services.meta || ev.Ui_services.ctrl in
   if not (shift || meta) then false
@@ -151,10 +157,10 @@ let modifier_select ?head_scope ev uuid =
     (* Resolve the intended selection before exit_edit so finish_exit
        preserves anchor/range (and selection_scope) instead of racing
        an empty post-exit write. *)
-    let shift_anchor = if shift then shift_range_anchor uuid else None in
+    let shift_anchor = if shift then shift_range_anchor uuid head_owner else None in
     (if shift then
        let range = match shift_anchor with
-         | Some anchor -> Editor_actions.selection_range ?head_scope anchor uuid
+         | Some anchor -> Editor_actions.selection_range ?head_scope ?head_owner anchor uuid
          | None -> [] in
        if range <> [] then
          S.set (fun st ->
@@ -205,8 +211,13 @@ let arm ev origin (block_el : Ui_services.el) =
   match block_el.Ui_services.attr "data-blockid" with
   | Some uuid ->
       let scope = Editor_actions.scope_of_el block_el in
+      (* The row attribute names the clicked embed host. A UUID-only model
+         lookup can resolve another occurrence first, so only the containing
+         owner scope comes from that lookup. *)
       let owner () = match block_el.attr "data-originalblockid" with
-        | Some _ -> S.original_owner_in_scope ~scope uuid
+        | Some host ->
+            let _, owner_scope = S.original_owner_in_scope ~scope uuid in
+            host, owner_scope
         | None -> uuid, scope in
       S.set (fun st ->
           if st.S.selection_scope = scope
@@ -225,7 +236,7 @@ let arm ev origin (block_el : Ui_services.el) =
          own shift-click behaviors — the selection modifiers only
          apply to the content area *)
       let previous = S.read () in
-      if modifier_select ~head_scope:scope ev uuid then (
+      if modifier_select ~head_scope:scope ~head_owner:(owner ()) ev uuid then (
         (* Several selected embeds can share an outline, but each structural
            operation must act on the host that was actually clicked. *)
         S.set (fun st ->

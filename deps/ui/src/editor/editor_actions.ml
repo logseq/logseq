@@ -2372,13 +2372,15 @@ let anchor_is_page_title anchor =
 (* range anchor..head (inclusive) in visible order; [] when either
    endpoint isn't a visible block (e.g. a journal row's page uuid from a
    co-mounted virt list extending on the same scroller) *)
-let selection_range ?head_scope anchor head =
+let selection_range ?head_scope ?head_owner anchor head =
   let scope = S.selection_scope () in
   let rows = List.map (fun r -> r.id, r.owner) (selection_rows ~scope) in
   let index uuid owner =
     List.find_index (fun (u, host) -> u = uuid && Option.fold ~none:true ~some:((=) host) owner) rows in
   let start = S.selected_owner_in_scope ~scope anchor in
-  let finish = Option.map (fun scope -> S.original_owner_in_scope ~scope head) head_scope in
+  let finish = match head_owner with
+    | Some _ as owner -> owner
+    | None -> Option.map (fun scope -> S.original_owner_in_scope ~scope head) head_scope in
   let ia = match index anchor (Some start) with
     | None -> index anchor None
     | found -> found in
