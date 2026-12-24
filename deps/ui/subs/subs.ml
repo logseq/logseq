@@ -244,32 +244,27 @@ and apply_pending () : unit Ui_task.t =
           (* irrelevant — nothing to republish, nothing to prune *)
           Ui_task.resolve ()
       | Page_delta.Failed -> (
-          (* relevant but unspliceable — refetch only this page's
-             blocks, never the whole route *)
-          match !Subs_state.current_page with
-          | Some p -> (
-              let* fresh =
-                Ui_task.catch (h.refetch_page p)
-                  (fun _ -> Ui_task.resolve None)
-              in
-              match fresh with
-              | Some p' ->
-                  (* the route may have moved on while the fetch was
-                     in flight — publishing would clobber the new
-                     route's store with the old page *)
-                  (match !Subs_state.current_page with
-                   | Some c when c == p ->
-                       Page_delta.publish_refetch deltas (fun () -> h.publish_page p');
-                       h.refresh_page_side p';
+          let checkpoint = Page_delta.checkpoint_apply () in
+          let rec refetch (page : Model.page) =
+            let* fresh = Ui_task.catch (h.refetch_page page) (fun _ -> Ui_task.resolve None) in
+            match !Subs_state.current_page with
+            | Some current when Page_delta.checkpoint_current checkpoint
+                                && current.page_uuid = page.page_uuid ->
+                (* A local splice can republish this page during the read.
+                   Retry against that tree without following a navigation. *)
+                if current != page then refetch current
+                else (
+                  (match fresh with
+                   | Some page' ->
+                       Page_delta.publish_refetch deltas (fun () -> h.publish_page page');
+                       h.refresh_page_side page';
                        if not all_dup then prune ();
-                       (* Resync the editor now that the refetched tree
-                          has replaced the pre-refetch model. *)
                        h.resync_editing ()
-                   | _ -> ());
-                  Ui_task.resolve ()
-              | None ->
-                  h.reload ();
+                   | None -> h.reload ());
                   Ui_task.resolve ())
+            | _ -> Ui_task.resolve () in
+          match !Subs_state.current_page with
+          | Some page -> refetch page
           | None -> Ui_task.resolve ())))
   | _ ->
       (* journals route keeps its pages in current_journals — splice

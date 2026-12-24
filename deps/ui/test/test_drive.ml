@@ -2973,7 +2973,7 @@ let when_done (t : unit Ui_task.t option) (f : unit -> unit) : unit =
   | Some t -> ignore (Ui_task.bind t (fun () -> f (); Ui_task.resolve ()))
   | None -> f ()
 
-let install_subs_stubs ?(publish = fun _ -> ()) () =
+let install_subs_stubs ?(publish = fun _ -> ()) ?(refetch = fun _ -> !subs_refetch) () =
   let parked_t, parked_res, _ = Ui_task.pending () in
   subs_parked := Some parked_t;
   subs_parked_resolve := parked_res;
@@ -3004,7 +3004,7 @@ let install_subs_stubs ?(publish = fun _ -> ()) () =
       schedule = (fun _ -> ())
     ; publish_page = (fun p -> publish p; subs_publishes := !subs_publishes @ [ p ])
     ; publish_journals = (fun _ -> incr subs_journal_publishes)
-    ; refetch_page = (fun _ -> Ui_task.resolve !subs_refetch)
+    ; refetch_page = (fun p -> Ui_task.resolve (refetch p))
     ; resync_editing = (fun () -> incr subs_editor_resyncs) }
 
 let subs_canon uuid title =
@@ -3101,8 +3101,15 @@ let test_subs_pipeline_setup () =
       (* Simulate a full page load, then a local capture into a blank row.
          Two older broadcasts arrive in separate batches before its echo. *)
       let fresh = page [block "d1" "first"; block "d2" "concurrent"] in
-      subs_refetch := Some fresh;
-      install_subs_stubs ~publish:(fun p ->
+      let fetches = ref 0 in
+      let refetch p =
+        incr fetches;
+        if !fetches = 1 then (
+          (* A local write republishes this page before the fetch returns. *)
+          Subs_state.current_page := Some (page [block "d1" "first"; block "d2" "second"]);
+          Some p)
+        else Some fresh in
+      install_subs_stubs ~refetch ~publish:(fun p ->
         Page_delta.reset ();
         Subs_state.current_page := Some p) ();
       let saved = subs_delta 12 [subs_canon "d1" "first"] in
@@ -3111,6 +3118,8 @@ let test_subs_pipeline_setup () =
       broadcast (subs_delta 10 [subs_canon "d2" "concurrent"]);
       let ( let* ) = Ui_task.bind in
       let* () = Subs.apply_pending () in
+      check "a concurrent local publish retries the refetch on the same page"
+        (!fetches = 2 && !Subs_state.current_page = Some fresh);
       check "refetch preserves the revision of a newer local capture"
         (Page_delta.delta_already_applied saved);
       broadcast (subs_delta 11 [subs_canon "d1" ""]);
