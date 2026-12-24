@@ -24,12 +24,16 @@ fetch dwrite_1.h 967bbeaa75634306df86695c340fea2ba9a751d830306e817330643b945cc0d
 fetch dwrite_2.h 43f6c354fec94f775519f55146766ee1b67e774897d61bae6cf28e93f1779ed5
 fetch dwrite_3.h da52b3b43c6723ec96f935989b44c5a76a25f838d1fbec9bc61a1fa0ff6991b8
 
-python3 - "$work/dwrite.h" <<'PY'
+python_path=$work/dwrite.h
+if command -v cygpath >/dev/null 2>&1; then
+  python_path=$(cygpath -w "$python_path")
+fi
+python3 - "$python_path" <<'PY'
 from pathlib import Path
 import sys
 
 path = Path(sys.argv[1])
-text = path.read_text()
+text = path.read_text(encoding="utf-8")
 marker = "#define __dwrite_h__\n"
 compat = r'''
 
@@ -65,7 +69,7 @@ if compat in text:
     raise SystemExit(0)
 if marker not in text:
     raise SystemExit("dwrite.h include guard marker not found")
-path.write_text(text.replace(marker, marker + compat, 1))
+path.write_text(text.replace(marker, marker + compat, 1), encoding="utf-8")
 PY
 
 stdlib=$(opam var lib)/ocaml
