@@ -3115,7 +3115,9 @@ let create_graph_storage_conn path =
   Worker_db_fix.heal_instant_values conn;
   let tx =
     Sqlite_create_graph.initial_tx_data ~db:(Datascript.db conn)
-      ~config_content:Templates.config_edn ()
+      ~config_content:Templates.config_edn
+      ~import_type:(Keyword "file-graph")
+      ~graph_git_sha:(Common_version.revision ()) ()
   in
   ignore (Db_tx.transact ~tx_meta:[] conn tx);
   ignore (Outliner_recycle.gc conn ());
@@ -3872,7 +3874,8 @@ let test_import_file_graph_scan_cache_hits_create_only_fresh_graph () =
            [ Wire.String repo
            ; Wire.Map
                [ kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"
-               ; kw "graph-git-sha", Wire.Nil
+               ; kw "graph-git-sha", Wire.String (Common_version.revision ())
+               ; kw "import-type", Wire.Keyword "file-graph"
                ; kw "background?", Wire.Bool true
                ; kw "create-only?", Wire.Bool true
                ; kw "close-other-db?", Wire.Bool false ] ]);
