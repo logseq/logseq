@@ -2113,7 +2113,7 @@ let count_kvs_rows (db : Sqlite.db) =
   | [ [| Sqlite.Integer n |] ] -> Int64.to_int n
   | _ -> Alcotest.fail "expected a kvs row count"
 
-let test_backup_gc_graph_before_snapshot () =
+let test_backup_compacts_snapshot () =
   with_repo_env (fun () ->
     let repo = "backup-gc-graph" in
     ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
@@ -2145,8 +2145,8 @@ let test_backup_gc_graph_before_snapshot () =
     Fun.protect
       ~finally:(fun () -> Sqlite.close snapshot_db)
       (fun () ->
-        check "backup removes obsolete kvs rows before snapshotting"
-          (after < before && count_kvs_rows snapshot_db = after)))
+        check "backup compacts the snapshot without mutating live storage"
+          (after = before && count_kvs_rows snapshot_db < before)))
 
 (* ---------- case list ---------- *)
 
@@ -2255,8 +2255,8 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "thread-api-export-client-ops-db-binary-supports-normalized-browser-client-ops-path-test"
       `Quick test_export_client_ops_normalized_path
-  ; Alcotest.test_case "backup-db-sqlite-gcs-graph-before-snapshot-test" `Quick
-      test_backup_gc_graph_before_snapshot
+  ; Alcotest.test_case "backup-db-sqlite-compacts-snapshot-test" `Quick
+      test_backup_compacts_snapshot
   ; Alcotest.test_case "thread-api-db-core-registers-all-thread-apis-test"
       `Quick test_registers_all_thread_apis
   ; Alcotest.test_case "validate-export-is-graph-independent-test"
