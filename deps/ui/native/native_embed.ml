@@ -575,6 +575,15 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   Logseq_codemirror.register registry;
   Logseq_katex.register registry;
   Logseq_editor.register registry;
+  Browser_pane.register registry;
+  Pane_plugins.register Browser ~icon:"world"
+    ~create:(fun () -> Layout_model.Browser "") Browser_pane.view;
+  Terminal_pane.register registry;
+  Pane_plugins.register Terminal ~icon:"terminal"
+    ~create:(fun () -> Layout_model.Terminal (Ui_services.env_random_uuid ()))
+    (fun ~frame id session -> frame None
+      (Lui_elements.column ~grow:1. ~min_height:0 ~min_width:0 ~padding_horizontal:12
+        ~padding_vertical:6 [Terminal_pane.view id session]));
   let app =
     let view = match window with
       | Quick_capture _ -> View.quick_capture
@@ -1106,6 +1115,7 @@ let keyboard_event node payload values =
 
 let dispose () =
   with_entry_lock (fun () ->
+    Terminal_pane.shutdown ();
     Daemon_client.dispose ();
     Native_backup.stop ();
     Editor_actions.cancel_clipboard_actions ();

@@ -2742,6 +2742,8 @@ let () =
   in
   Lui_paint.register_extension ~identifier:"logseq-pdf"
     { Lui_paint.paint = Host_pdf_viewer.paint ~repaint:repaint_node };
+  Lui_paint.register_extension ~identifier:"logseq-terminal"
+    { Lui_paint.paint = Host_terminal.paint ~repaint:repaint_node };
   Pdf.activate_toolbar_action := (fun ~node_id ~instance ~trigger action ->
     let store = store_of () in
     if Ui.accepts_accessibility_input ui store node_id then
@@ -2771,6 +2773,13 @@ let () =
     | _ -> Host_media.video_volume_control id source action);
   Asset_dom.local_media_failed := (fun id source ->
     Host_webviews.local_media_failed webviews id source || Host_media.local_media_failed id source);
+  (* Binding a retained webview can emit an event during paint. Only dispatch
+     it after the frame has finished traversing the mounted tree. *)
+  let browser_events = Queue.create () in
+  Host_webviews.browser_event_sink := (fun node identifier name data ->
+    Queue.push (node, identifier, name, data) browser_events);
+  Lui_paint.register_extension ~identifier:Browser_pane.identifier
+    { Lui_paint.paint = Host_webviews.paint_browser webviews };
   Lui_paint.register_extension ~identifier:"logseq-iframe"
     { Lui_paint.paint = Host_webviews.paint webviews };
   let measure_memo : (int * string * float * float, (float * float) option) Hashtbl.t =
@@ -3642,7 +3651,22 @@ let () =
              input
          | _ -> false)
       in
-      if pdf_owned || Option.is_some media_actions then begin
+      let terminal_owned, terminal_actions =
+        Host_terminal.handle_input store ~scale:!scale_cell
+          ~rect_of:shifted_rect
+          ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
+          ~focused:(Ui.focused ui)
+          ~focus:(fun id ->
+            let moved = id <> Ui.focused ui in
+            Ui.set_focused ui store id;
+            if moved then [ Focus_changed id ] else [])
+          input
+      in
+      if terminal_owned then begin
+        component_input := true;
+        invalidate_component_paint ();
+        terminal_actions
+      end else if pdf_owned || Option.is_some media_actions then begin
         component_input := true;
         invalidate_component_paint ();
         match media_actions, input with
@@ -8273,6 +8297,16 @@ let () =
      | ids ->
        List.iter (Lui_host.note_paint host) ids;
        host_req_repaint := true);
+    while not (Queue.is_empty browser_events) do
+      let node, identifier, name, data = Queue.pop browser_events in
+      if Lui_store.mem store node then
+        apply_patches (Native_embed.extension_event node identifier name data)
+    done;
+    (match Host_terminal.pump store ~focused:(Ui.focused ui) with
+     | [] -> ()
+     | ids ->
+       List.iter (Lui_host.note_paint host) ids;
+       host_req_repaint := true);
     if drain_events ~open_link_block_menu () > 0 then last_busy := t0;
     if mac_main_window then record_focused_graph ();
     (match !window_request, windowed_nodes store with
@@ -8822,6 +8856,7 @@ let () =
         let timeout =
           if Host_media.http_video_waiting ~visible:visible_in_viewport then min timeout 50
           else timeout in
+        let timeout = if Host_terminal.active () then min timeout 16 else timeout in
         let timeout = match Text_engine.input_deadline text_engine with
           | None -> timeout
           | Some deadline -> min timeout
@@ -8863,6 +8898,7 @@ let () =
     else run_frame ()
   done);
   Native_server_control.shutdown ();
+  Terminal_pane.shutdown ();
   Host_platform.Accessibility.dispose linux_a11y;
   Host_webviews.destroy_all webviews;
   Host_media.close_http_videos ();

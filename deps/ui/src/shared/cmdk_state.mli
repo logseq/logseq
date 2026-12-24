@@ -100,7 +100,6 @@ type view = {
   files : item list;
   edited : bool;
 }
-type split_picker = { trigger : string; finish : ?anchor:string -> string -> bool }
 
 type t = {
   vs : view Signal.state;
@@ -115,7 +114,6 @@ type t = {
   searching : (string * int) option ref;
   next_search : (unit -> unit) option ref;
   pending_enter : pending_enter option ref;
-  mutable split_picker : split_picker option;
 }
 val initial_view : view
 val latest_vs : view Signal.signal option ref
@@ -181,11 +179,6 @@ val set_hl : t -> int -> bool -> unit
 val move_hl : t -> int -> unit
 val toggle_expand : t -> group_id -> bool -> unit
 val toast : t -> string -> string -> unit
-type block_reveal = {
-  target_uuid : string;
-  page_uuid : string option;
-  zoom : bool;
-}
 val goto_today_journal : t -> string -> unit Ui_task.t
 val created_uuid : Wire.t -> string option
 val editor_action : t -> string -> (unit -> unit) option
@@ -197,5 +190,4 @@ val open_commands : t -> unit
 val dispatch_id : string -> unit
 val hl_group : t -> group_id option
 val open_latest : ?move:bool -> unit -> unit
-val pick_split : trigger:string -> (?anchor:string -> string -> bool) -> unit
 val open_in_page : unit -> unit

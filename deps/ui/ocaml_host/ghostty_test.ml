@@ -1,0 +1,36 @@
+let () =
+  let term = Option.get (Ghostty.create ~cols:32 ~rows:5) in
+  Fun.protect ~finally:(fun () -> Ghostty.close term) (fun () ->
+    let write s = Ghostty.write term (Bytes.of_string s) 0 (String.length s) in
+    let frame () = Option.get (Ghostty.frame term) in
+    write "\027[1;38;2;1;2;3mHi\027[0m";
+    write "\xe4";
+    write "\xb8\xad";
+    let image = frame () in
+    assert (image.cols = 32 && image.rows = 5);
+    let cells = image.viewport_rows.(0).cells in
+    assert (cells.(0).text = "H" && cells.(1).text = "i" && cells.(2).text = "中");
+    assert (cells.(0).foreground = Some 0x010203);
+    assert (cells.(0).flags land Ghostty.flag_bold <> 0);
+    assert (image.cursor.x = 4);
+    let theme dark fg bg =
+      Ghostty.set_theme term ~dark ~fg ~bg ~ansi:[|0; 0xb32222|];
+      let next = frame () in
+      assert (next.default_foreground = fg && next.default_background = bg);
+      assert (next.cursor_color = Some fg);
+      assert (next.viewport_rows.(0).cells.(0).foreground = Some 0x010203);
+      assert (next.cursor.x = 4)
+    in
+    theme false 0x242424 0xffffff;
+    theme true 0xeeeeee 0x171717;
+    write "\027[6n";
+    assert (Ghostty.take_replies term = "\027[1;5R");
+    write "\027[?2004h";
+    assert (Ghostty.mode term 2004);
+    Ghostty.resize term ~cols:40 ~rows:6 ~cell_width:8 ~cell_height:16;
+    assert ((frame ()).cols = 40);
+    for _ = 1 to 10 do write "\r\nline" done;
+    Ghostty.scroll_delta term (-2);
+    let scrolled = frame () in
+    Ghostty.scroll_bottom term;
+    assert (scrolled.scroll_offset < (frame ()).scroll_offset))

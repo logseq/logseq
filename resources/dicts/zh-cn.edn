@@ -187,6 +187,15 @@
 
  :breadcrumb/more-ancestors "显示更多上级节点"
 
+ :browser/address-label "网址"
+ :browser/address-placeholder "输入网址"
+ :browser/back "后退"
+ :browser/forward "前进"
+ :browser/invalid-url "请输入有效的 HTTP 或 HTTPS 网址。"
+ :browser/load-error "无法加载此页面。"
+ :browser/reload "刷新"
+ :browser/start "在上方输入网址以打开网页。"
+
  :bug-report/desc "你可以帮助我们提交一个错误报告吗？我们会尽快解决。"
  :bug-report/title "BUG 上报"
 
@@ -256,7 +265,6 @@
  :cmdk.action/filter "筛选"
  :cmdk.action/open "打开"
  :cmdk.action/open-in-new-tab "在新标签页打开"
- :cmdk.action/open-on-right "在分屏中打开"
  :cmdk.action/search "搜索"
  :cmdk.action/trigger "触发"
 
@@ -291,7 +299,6 @@
 
  :cmdk.input/default-placeholder "你在找什么？"
  :cmdk.input/move-blocks-placeholder "移动块到"
- :cmdk.input/split-right-placeholder "在分屏中打开页面或块"
  :cmdk.input/type-page-name-placeholder "输入要创建的页面名称"
 
  :cmdk.tip/clear-filter "按 {1} 以清除搜索筛选"
@@ -435,7 +442,6 @@
  :command.search/re-index "重新建立搜索索引"
 
  :command.shell/run "运行 Git 命令"
-
 
  :command.tabs/close "关闭标签页"
  :command.tabs/next-pane "聚焦下一个窗格"
@@ -1878,6 +1884,7 @@
  :settings/back "上一个设置页面"
  :settings/clear-search "清空设置搜索"
  :settings/collaboration "协作"
+ :settings/core-plugins "核心插件"
  :settings/developer "开发者"
  :settings/editor "编辑器"
  :settings/encryption "加密"
@@ -1907,6 +1914,15 @@
 
  :settings.ai/enable-mcp-server "MCP 服务器"
  :settings.ai/enable-mcp-server-desc "允许本地 AI 应用连接 Logseq。启用 MCP 时也会启用 HTTP API 服务器。"
+
+ :settings.core-plugins/browser "浏览器"
+ :settings.core-plugins/browser-desc "在工作区窗格内浏览网页。"
+ :settings.core-plugins/disabled "此插件不可用，请在设置中的核心插件里查看。"
+ :settings.core-plugins/flashcards-desc "复习记忆卡片并安排下次复习。"
+ :settings.core-plugins/layout "工作区布局"
+ :settings.core-plugins/layout-desc "使用标签页和分屏。关闭后会保留已保存的布局。"
+ :settings.core-plugins/terminal "终端"
+ :settings.core-plugins/terminal-desc "在工作区窗格内使用本地 Shell。关闭后会结束终端会话。"
 
  :settings.editor/auto-expand-block-refs "聚焦时自动展开块引用"
  :settings.editor/auto-expand-block-refs-tip "聚焦某个块时，自动展开其中的块引用。"
@@ -2021,6 +2037,8 @@
  :sidebar.left/recent-pages "最近使用"
  :sidebar.left/recent-pages-empty "暂无最近页面"
 
+ :split.search/placeholder "搜索页面、块或插件"
+ :split.search/title "新分屏"
 
  :storage/db-worker-crashed-error "数据库进程意外停止，请重新加载应用。"
  :storage/invalid-data-writing "无效数据写入。"
@@ -2105,6 +2123,8 @@
  :sync.personal-access-token.permission/both "读取和写入"
  :sync.personal-access-token.permission/read "读取"
  :sync.personal-access-token.permission/write "写入"
+
+ :terminal/start-failed "无法启动 Shell。"
 
  :theme/logseq-default "Logseq 默认主题"
  :theme/switch-to "切换到 {1} 主题"

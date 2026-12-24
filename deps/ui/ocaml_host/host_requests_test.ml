@@ -12504,7 +12504,11 @@ let () = with_test_entry (fun () ->
                 (label ^ " navigation scrolling must not move the article")
                 (W.Ui.scroll_offset (A.ui surface) article = before));
             List.iter (fun (name, control) ->
-              if name = "keymap" && width < 768. then wheel features 2000.;
+              (* A short stacked dialog keeps the scroll offset from the previous
+                 resize. Scroll from the visible frame before targeting a row. *)
+              if width < 768. && not (visible control) then (
+                wheel inner 2000.;
+                if not (visible control) then wheel aside (-2.));
               expect
                 (label ^ " must expose a hit-testable category: " ^ name)
                 (visible control);
@@ -12522,7 +12526,7 @@ let () = with_test_entry (fun () ->
                 expect
                   (label ^ " must activate the category: " ^ name)
                   ((Settings_state.value ()).tab = name)))
-              ["features", features; "keymap", keymap];
+              ["features", features; "core-plugins", nav_id "core-plugins"; "keymap", keymap];
             if width < 768. && height < 500. then (
               Settings_state.set_tab "general";
               refresh ();

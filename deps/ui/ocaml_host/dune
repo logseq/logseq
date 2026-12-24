@@ -142,7 +142,7 @@
 (executable
  (name logseq_native)
  (modules logseq_native host_test_control theme_scene settings_window capture_service capture_login
-   host_deep_link host_quick_capture pane_driver_host)
+   host_deep_link host_quick_capture pane_driver_host host_terminal)
  (libraries logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
    logseq_native_code_loader
    lui
@@ -302,3 +302,13 @@
  (modules host_webviews_test)
  (build_if (= %{system} macosx))
  (libraries logseq_native_host_services logseq_native_entry lui.sdl3))
+
+(test
+ (name ghostty_test)
+ (modules ghostty_test)
+ (libraries logseq_ui_native))
+
+(test
+ (name terminal_pty_test)
+ (modules terminal_pty_test)
+ (libraries logseq_ui_native unix))

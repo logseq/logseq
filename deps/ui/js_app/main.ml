@@ -254,6 +254,8 @@ let main root =
       | None -> None);
   Plugins_view.webview_section_hook := Some Webview_launcher.section;
   Page.webview_view_hook := Some Webview_view.view;
+  Split_picker.extension_panes := (fun () ->
+    Webview_host.all () |> List.map (fun (p : Webview_host.instance) -> p.id, p.name));
   Properties_view.install ();
   Editor_commands.install ();
   Editor_keys.install_once ();

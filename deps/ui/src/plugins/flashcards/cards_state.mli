@@ -19,6 +19,7 @@ type t = {
   session : int ref;
 }
 val st_ref : t option ref
+val create : Signal.scheduler -> t
 val cards_class_uuid : string -> string option Js.Promise.t
 val refs_to_names : string -> (string * string) list -> string
 val reload : t -> unit
@@ -43,9 +44,13 @@ module Due_count :
     val set : (int -> int) -> unit
   end
 val update_due_count : unit -> unit
+val start_review : t -> int option -> unit
+val start_all_cards : t -> unit
 val open_cards : int option -> unit
 val has_cloze : string -> bool
 val next_phase : bool -> string -> string
 val advance_phase : t -> unit
+val install_modal_listeners : scope:Signal.scope -> t -> unit
+val on_keydown : ?escape_close:bool -> Ui_services.ev -> t -> unit
 val init : Model.t Signal.signal -> t
 val ensure : Model.t Signal.signal -> unit

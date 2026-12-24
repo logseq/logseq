@@ -58,11 +58,12 @@ let search_entries ~updates items =
             ["automatic-backups", "settings.advanced/automatic-backups"] else [])
        @ if updates then ["auto-update", "settings.advanced/auto-updater"] else [])
   @ rows "features"
-      ([ "homep", "settings.features/home-default-page"; "plugs", "settings/plugins"
-       ; "cards", "settings.features/enable-flashcards" ]
+      ([ "homep", "settings.features/home-default-page"; "plugs", "settings/plugins" ]
        @ (if Worker_client.supports_markdown_mirror () && Runtime.repo () <> "" then
             ["markdown-mirror", "settings.features/markdown-mirror"] else []))
 
+  @ rows "core-plugins"
+      (List.map (fun (p : Core_plugins.plugin) -> p.key, p.label) (Core_plugins.available ()))
   @ rows "developer"
       (["devm", "settings.advanced/developer-mode"]
        @ (if Option.is_some (Ui_services.desktop_server ()) then

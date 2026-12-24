@@ -469,7 +469,7 @@ let overlays ?(quick_capture = false) (ms : Model.t Signal.signal) =
     ; Popups_view.render ms
     ; Left_sidebar_view.menus ms
     ; Dialogs_view.render ~quick_capture ms
-    ; Cards_view.render ms
+    ; Flashcards_plugin.overlay ms
     ; Toasts_view.render ms
     ; Properties_view.overlays
     ; Views_popup.layer

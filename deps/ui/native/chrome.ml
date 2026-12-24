@@ -551,7 +551,7 @@ let overlays ?(quick_capture = false) (ms : Model.t Signal.signal) =
         [ Cmdk_view.render ~services:(Cmdk_host.services ()) ms
     ; Left_sidebar_view.menus ms
     ; Dialogs_view.render ~quick_capture ms
-    ; Cards_view.render ms
+    ; Flashcards_plugin.overlay ms
     ; Popups_view.render ms
     ; Toasts_view.render ms
     ; Properties_view.overlays
@@ -634,6 +634,17 @@ let shell_contents (ms : Model.t Signal.signal) : t =
   let inset = Host.titlebar_left_signal
     ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
   let layout = Layout_state.ensure ms in
+  (* A hidden tab or a minimized pane still owns its shell. Closing the
+     last reference or disabling Terminal releases the PTY. *)
+  let terminal_ids = Logseq_el.own context (Signal.map2 (fun enabled current ->
+    if not enabled then []
+    else Core_plugins.terminal_ids (if layout.enabled then current else layout.persisted_layout))
+    (Logseq_el.own context (Signal.cutoff Bool.equal
+       (Logseq_el.own context (Signal.map (Core_plugins.enabled Terminal) ms))))
+    (Signal.value layout.layout)) in
+  let sessions = Signal.subscribe ~emit_initial:true
+    (Logseq_el.own context (Signal.cutoff ( = ) terminal_ids)) Terminal_pane.reconcile in
+  Signal.on_dispose context.ui_scope (fun () -> Signal.dispose_subscription sessions);
   let pdf_tab = Logseq_el.own context (Signal.map (fun layout ->
     if Pdf.popout_mode () then None else
     match Layout_model.leaves (Layout_model.active layout).root with

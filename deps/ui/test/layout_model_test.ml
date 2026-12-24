@@ -493,3 +493,104 @@ let () =
     (not (hit (Wire.Array [ Wire.Keyword "route-page"; Wire.Uuid uuid_a ]))
      && not (hit (Wire.Array [ Wire.Keyword "entity" ]))
      && not (hit (Wire.Keyword "entity")))
+
+(* Tool payloads stay ordinary serializable leaves, but route ownership skips
+   them. The focused terminal can therefore remain mounted while its sibling
+   document continues to own the application route. *)
+let () =
+  let base = L.of_page (pg "route-owner") in
+  let page_id = focus_of base in
+  let split = L.split_leaf base page_id L.H (L.Terminal "session-1") in
+  let terminal_id = focus_of split in
+  check "opening a terminal beside a page focuses the terminal"
+    (terminal_id <> page_id);
+  check "a focused terminal does not become the route owner"
+    (Layout_state.route_target split = Some page_id);
+  check "focusing the page returns route ownership to it"
+    (Layout_state.route_target (L.focus_leaf split page_id) = Some page_id);
+  let tool_only = L.navigate base page_id (L.Terminal "session-1") in
+  check "a standalone tool has no route owner"
+    (Layout_state.route_target tool_only = None);
+  let browser = L.replace_payload base page_id (L.Browser "https://example.com") in
+  check "browser and terminal panes are splittable"
+    (Layout_state.can_split (L.active browser)
+     && Layout_state.can_split (L.active tool_only));
+  let roundtrip = Option.get (L.deserialize (L.serialize split)) in
+  check "browser and terminal payloads survive layout serialization"
+    (match L.find_leaf_in roundtrip terminal_id with
+     | Some leaf -> leaf.payload = L.Terminal "session-1"
+     | None -> false)
+
+(* The canvas uses creation-stable ids as keys, independently of column order. *)
+let () =
+  let base = L.of_page (pg "keys-a") in
+  let a = focus_of base in
+  let split = L.split_leaf base a L.H (pg "keys-b") in
+  let b = focus_of split in
+  let split = L.split_leaf split b L.H (pg "keys-c") in
+  let keys = L.stable_pane_ids split in
+  check "pane mount keys stay stable while panes move"
+    (L.stable_pane_ids (L.move_leaf split b 0) = keys);
+  let minimized = L.minimize_leaf split b in
+  check "a minimized pane keeps its key"
+    (List.mem b keys && not (List.mem b (L.stable_pane_ids minimized)));
+  check "restoring a pane restores the same key sequence"
+    (L.stable_pane_ids (L.restore_leaf minimized b) = keys)
+
+(* Provider registration is a real dispatch replacement, not a parallel copy
+   of layout state. The replacement receives the exact host state object. *)
+let () =
+  let scheduler = Signal.scheduler () in
+  let initial = L.empty () in
+  let host_state =
+    { Layout_state.layout = Signal.state scheduler initial
+    ; preview = Signal.state scheduler None
+    ; canvas_width = Signal.state scheduler 800
+    ; gen = Signal.state scheduler 0
+    ; repo = None
+    ; last_synced_route = None
+    ; enabled = true
+    ; restore_pending = false
+    ; persisted_layout = initial
+    }
+  in
+  let model_state = Signal.state scheduler Model.initial in
+  let context : Layout_plugin.context =
+    { model = Signal.value model_state; state = host_state }
+  in
+  let marker value = Lui_elements.text ~value [] in
+  let canvas_marker = marker "replacement-canvas"
+  and strip_marker = marker "replacement-strip"
+  and controls_marker = marker "replacement-controls" in
+  let calls = ref [] in
+  let note name context =
+    calls := (name, context.Layout_plugin.state == host_state) :: !calls in
+  let provider : Layout_plugin.provider =
+    { render_canvas = (fun context _canvas -> note "canvas" context; canvas_marker)
+    ; render_tab_strip = (fun context -> note "strip" context; strip_marker)
+    ; render_split_controls = (fun context -> note "controls" context; controls_marker)
+    ; header_background =
+        (fun context -> note "background" context; Signal.constant scheduler "replacement")
+    }
+  in
+  let content : Layout_plugin.canvas_content =
+    { route_content = marker "route"
+    ; pane_content = (fun ~frame:_ _ -> marker "pane")
+    }
+  in
+  Fun.protect ~finally:Layout_plugin.reset_provider (fun () ->
+    Layout_plugin.register_provider provider;
+    check "replacement provider renders the canvas"
+      (Layout_plugin.render_canvas context content == canvas_marker);
+    check "replacement provider renders the workspace strip"
+      (Layout_plugin.render_tab_strip context == strip_marker);
+    check "replacement provider renders split controls"
+      (Layout_plugin.render_split_controls context == controls_marker);
+    ignore (Layout_plugin.header_background context);
+    check "provider replacement covers canvas, strip, controls and background"
+      (List.sort compare (List.map fst !calls)
+       = ["background"; "canvas"; "controls"; "strip"]);
+    check "the provider receives the host state without a duplicate"
+      (List.for_all snd !calls));
+  check "resetting a replacement restores the default provider"
+    (Layout_plugin.current_provider () == Layout_view.default_layout_provider)

@@ -173,6 +173,7 @@ let rec load st id doc =
        Js.Promise.resolve ()))
 
 let independent = function
+  | L.Plugin _ | L.Browser _ | L.Terminal _ -> true
   | L.Page "Recycle" | L.Page "Library" -> false
   | L.Page _ | L.Anchored_page _ | L.Block _ | L.Screen All_pages -> true
   | _ -> false
@@ -183,6 +184,7 @@ let ensure_loads st layout =
   let visible =
     if not (L.tiled workspace) then []
     else List.filter (fun (leaf : L.leaf) ->
+      not (Core_plugins.owns_pane leaf.payload) &&
       leaf.payload <> L.Screen All_pages && leaf.payload <> L.Home &&
       (leaf.leaf_id <> main || independent leaf.payload)) (L.workspace_leaves workspace) in
   let leaves = visible @ List.map (fun (f : L.floating) -> f.flo_leaf) workspace.floating in
@@ -208,7 +210,8 @@ let prepare st layout ready =
   match st.Layout_state.repo with
   | Some repo when L.tiled (L.active layout) ->
       let missing = List.filter (fun (leaf : L.leaf) ->
-        independent leaf.payload && leaf.payload <> L.Screen All_pages
+        independent leaf.payload && not (Core_plugins.owns_pane leaf.payload)
+        && leaf.payload <> L.Screen All_pages
         && not (Hashtbl.mem documents leaf.leaf_id)) (L.all_leaves layout) in
       if missing = [] then ready ()
       else begin
@@ -265,8 +268,8 @@ let document ctx st id =
   Signal.own_signal ctx.Lui_ui.ui_scope
     (Signal.map2 (fun layout _gen ->
       Option.map (fun (leaf : L.leaf) ->
-        if leaf.payload = L.Home then Pane (leaf, None)
-        else if Layout_state.main_leaf_id layout = id && not (independent leaf.payload) then Route
+        if (match leaf.payload with L.Home | L.Plugin _ -> true | p -> Core_plugins.owns_pane p) then Pane (leaf, None)
+        else if Layout_state.route_target layout = Some id && not (independent leaf.payload) then Route
         else match find_item id with
           | None when is_loading id -> Loading
           | item -> Pane (leaf, item)) (L.find_leaf_in layout id))
@@ -275,5 +278,6 @@ let document ctx st id =
 let same_document =
   Option.equal (fun a b -> match a, b with
     | Route, Route | Loading, Loading -> true
+    | Pane ({ payload = L.Browser _; _ }, _), Pane ({ payload = L.Browser _; _ }, _) -> true
     | Pane (a, item), Pane (b, item') -> a.payload = b.payload && Option.equal Pane_document.same_frame item item'
     | _ -> false)

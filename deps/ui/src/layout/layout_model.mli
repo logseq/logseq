@@ -69,7 +69,9 @@ val find_leaf : id -> node -> leaf option
 val find_leaf_in : t -> id -> leaf option
 val leaves : node -> leaf list
 val all_leaves : t -> leaf list
+val stable_pane_ids : t -> id list
 val leaf_count : t -> int
+val is_tool_payload : payload -> bool
 val tiled : workspace -> bool
 val workspace_leaves : workspace -> leaf list
 val columns : t -> leaf list list

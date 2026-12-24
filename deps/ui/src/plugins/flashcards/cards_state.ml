@@ -43,11 +43,14 @@ let st_ref : t option ref = ref None
 
 let repo = Runtime.repo
 
+let enabled () = Model.flashcards_enabled (Runtime.model ())
+
 let active st graph session =
-  Runtime.signal_get st.status <> Closed && repo () = graph && !(st.session) = session
+  enabled () && Runtime.signal_get st.status <> Closed
+  && repo () = graph && !(st.session) = session
 
 let accept_load st graph session =
-  if !(st.session) <> session then false
+  if not (enabled ()) || !(st.session) <> session then false
   else if repo () <> graph then (Runtime.signal_set st.status Closed; false)
   else Runtime.signal_get st.status <> Closed
 
@@ -309,32 +312,34 @@ let load_cards st repo =
 (* Reload the deck list and the selected scope after a failed fetch.
    The deck selection survives — only the data is refetched. *)
 let reload st =
-  restart st;
-  Runtime.publish_together (fun () ->
-    begin_load st;
-    Signal.set st.decks [];
-    Signal.set st.sel (-1);
-    Signal.set st.opts_open false);
-  let r = repo () in
-  if r = "" then Runtime.signal_set st.status Ready
-  else begin
-    let session = !(st.session) in
-    ignore
-      ((let* () = load_decks st r in
-        if accept_load st r session then begin
-          let index =
-            match !(st.selected_deck_eid) with
-            | None -> -1
-            | Some eid -> List.find_index (fun d -> d.deck_eid = eid)
-                (Runtime.signal_get st.decks) |> Option.value ~default:(-1) in
-          Runtime.signal_set st.sel index;
-          load_cards st r
-        end;
-        Js.Promise.resolve ())
-       |> Js.Promise.catch (fun error ->
-            Ui_services.log_error ("flashcard deck load failed", error);
-            if accept_load st r session then Runtime.signal_set st.status Failed;
-            Js.Promise.resolve ()))
+  if enabled () then begin
+    restart st;
+    Runtime.publish_together (fun () ->
+      begin_load st;
+      Signal.set st.decks [];
+      Signal.set st.sel (-1);
+      Signal.set st.opts_open false);
+    let r = repo () in
+    if r = "" then Runtime.signal_set st.status Ready
+    else begin
+      let session = !(st.session) in
+      ignore
+        ((let* () = load_decks st r in
+          if accept_load st r session then begin
+            let index =
+              match !(st.selected_deck_eid) with
+              | None -> -1
+              | Some eid -> List.find_index (fun d -> d.deck_eid = eid)
+                  (Runtime.signal_get st.decks) |> Option.value ~default:(-1) in
+            Runtime.signal_set st.sel index;
+            load_cards st r
+          end;
+          Js.Promise.resolve ())
+         |> Js.Promise.catch (fun error ->
+              Ui_services.log_error ("flashcard deck load failed", error);
+              if accept_load st r session then Runtime.signal_set st.status Failed;
+              Js.Promise.resolve ()))
+    end
   end
 
 let refresh_due_count = ref (fun () -> ())
@@ -343,6 +348,7 @@ let refresh_due_count = ref (fun () -> ())
 let rate st rating =
   match Fsrs_sched.rating_of_string rating with
   | None -> ()
+  | Some _ when not (enabled ()) -> ()
   | Some r ->
       let r_ = repo () in
       let pos = Runtime.signal_get st.pos in
@@ -411,33 +417,39 @@ let rate st rating =
              |> ignore))
 
 let toggle_opts st =
-  Runtime.signal_set st.opts_open (not (Runtime.signal_get st.opts_open))
+  if enabled () then
+    Runtime.signal_set st.opts_open (not (Runtime.signal_get st.opts_open))
 
 let close_opts st = Runtime.signal_set st.opts_open false
 
 let toggle_info st =
-  Runtime.signal_set st.info_open (not (Runtime.signal_get st.info_open))
+  if enabled () then
+    Runtime.signal_set st.info_open (not (Runtime.signal_get st.info_open))
 
 let close_info st = Runtime.signal_set st.info_open false
 
 let select_deck st i =
-  st.selected_deck_eid :=
+  if enabled () then begin
+    st.selected_deck_eid :=
     (if i < 0 then None
      else Option.map (fun d -> d.deck_eid)
             (List.nth_opt (Runtime.signal_get st.decks) i));
-  Runtime.signal_set st.sel i;
-  Runtime.signal_set st.opts_open false;
-  let r = repo () in
-  if r = "" then () else load_cards st r
+    Runtime.signal_set st.sel i;
+    Runtime.signal_set st.opts_open false;
+    let r = repo () in
+    if r = "" then () else load_cards st r
+  end
 
 (* cljs practice-again! — review the whole scope, due or not *)
 let practice_again st =
-  restart st;
-  Runtime.signal_set st.cards (Runtime.signal_get st.all_cards);
-  Runtime.signal_set st.pos 0;
-  set_phase st "init";
-  let r = repo () in
-  if r = "" then () else load_current st r
+  if enabled () then begin
+    restart st;
+    Runtime.signal_set st.cards (Runtime.signal_get st.all_cards);
+    Runtime.signal_set st.pos 0;
+    set_phase st "init";
+    let r = repo () in
+    if r = "" then () else load_current st r
+  end
 
 let card_keys = Keymap_data.chord ()
 
@@ -453,7 +465,7 @@ let close st =
 let add_cards_block st =
   let r = repo () in
   let session = !(st.session) in
-  if r <> "" then
+  if enabled () && r <> "" then
     ignore
       (let* _ = Graph.create_today_journal r in
        let title = Dates.today () in
@@ -485,7 +497,7 @@ let add_cards_block st =
              Sidebar_state.navigate_to_page uuid);
            Js.Promise.resolve ())
 
-let open_enabled_modal st eid_opt =
+let reset_review st =
   Runtime.signal_set st.status Opening;
   Runtime.signal_set st.info_open false;
   Runtime.signal_set st.cards [];
@@ -494,9 +506,25 @@ let open_enabled_modal st eid_opt =
   Runtime.signal_set st.cur None;
   Runtime.signal_set st.crumbs [];
   set_phase st "init";
-  !refresh_due_count ();
-  st.selected_deck_eid := eid_opt;
-  reload st
+  !refresh_due_count ()
+
+let start_review st eid_opt =
+  if enabled () then begin
+    reset_review st;
+    st.selected_deck_eid := eid_opt;
+    reload st
+  end
+
+let start_all_cards st =
+  if enabled () then begin
+    restart st;
+    reset_review st;
+    st.selected_deck_eid := None;
+    Runtime.signal_set st.sel (-1);
+    let r = repo () in
+    if r = "" then Runtime.signal_set st.status Ready
+    else load_cards st r
+  end
 
 (* due-count badge for the sidebar nav — cljs :srs/cards-due-count *)
 module Due_count = State_cell.Make (struct
@@ -508,7 +536,7 @@ let () =
   refresh_due_count :=
     fun () ->
       let r = repo () in
-      if r <> "" && Due_count.ready () then
+      if enabled () && r <> "" && Due_count.ready () then
         (let* w = card_ids r (Wire.String "global") ~due_only:true in
          Due_count.set (fun _ -> List.length (ids_of_wire w));
          Js.Promise.resolve ())
@@ -516,8 +544,7 @@ let () =
 
 let update_due_count () = !refresh_due_count ()
 
-let open_modal st eid_opt =
-  if Model.flashcards_enabled (Runtime.model ()) then open_enabled_modal st eid_opt
+let open_modal st eid_opt = start_review st eid_opt
 
 let toggle_modal st eid_opt =
   if Runtime.signal_get st.status <> Closed then close st
@@ -550,94 +577,96 @@ let cur_has_cloze st =
   | None -> false
 
 let advance_phase st =
-  set_phase st
-    (next_phase (cur_has_cloze st) (Runtime.signal_get st.phase))
+  if enabled () then
+    set_phase st
+      (next_phase (cur_has_cloze st) (Runtime.signal_get st.phase))
 
 (* cljs shortcut.handler/cards: s toggles answers, 1-4 click the
    rating buttons (visible when next-phase = :init). The deck
    combobox (.ls-cards-select) often holds focus after open — do not
    treat it as a text field or s/1-4 never fire (master still grades). *)
-let on_keydown ev st =
-  let editing =
-    Editor_state.editing () <> None
-    || Option.fold ~none:false
-         ~some:(fun target ->
-           target.Ui_services.closest
-             "input, textarea, [contenteditable]" <> None
-           || (target.Ui_services.closest "select" <> None
-               && target.Ui_services.closest
-                    ".ls-cards-select, .ls-dialog-flashcards" = None))
-         ev.Ui_services.target
-  in
-  let status = Runtime.signal_get st.status in
-  if not ev.Ui_services.composing && status = Opening && ev.Ui_services.key = Some "Escape"
-  then close st
-  else if editing || ev.Ui_services.composing || status = Closed
-  then Keymap_data.reset_chord card_keys
+let on_keydown ?(escape_close = true) ev st =
+  if not (enabled ()) then Keymap_data.reset_chord card_keys
   else
-    let matched = Keymap_data.match_event card_keys
-      ~ids:["cards/toggle-answers"; "cards/again"; "cards/hard"; "cards/good"; "cards/easy"] ev in
-    let consume () = ev.Ui_services.prevent_default (); ev.Ui_services.stop_immediate () in
-    match matched with
-    | Keymap_data.No_match when ev.Ui_services.key = Some "Escape" -> consume (); close st
-    | _ when status <> Ready -> Keymap_data.reset_chord card_keys
-    | Keymap_data.Command "cards/toggle-answers" -> consume (); advance_phase st
-    | Keymap_data.Command command ->
-        consume ();
-        let np =
-          next_phase (cur_has_cloze st) (Runtime.signal_get st.phase)
-        in
-        if np = "init" then
-          match command with
-          | "cards/again" -> rate st "again"
-          | "cards/hard" -> rate st "hard"
-          | "cards/good" -> rate st "good"
-          | "cards/easy" -> rate st "easy"
-          | _ -> ()
-        else ()
-    | Keymap_data.Prefix -> consume ()
-    | Keymap_data.No_match -> ()
+    let editing =
+      Editor_state.editing () <> None
+      || Option.fold ~none:false
+           ~some:(fun target ->
+             target.Ui_services.closest
+               "input, textarea, [contenteditable]" <> None
+             || (target.Ui_services.closest "select" <> None
+                 && target.Ui_services.closest
+                      ".ls-cards-select, .ls-dialog-flashcards, .ls-flashcards-pane" = None))
+           ev.Ui_services.target
+    in
+    let status = Runtime.signal_get st.status in
+    if escape_close && not ev.Ui_services.composing && status = Opening
+       && ev.Ui_services.key = Some "Escape"
+    then close st
+    else if editing || ev.Ui_services.composing || status = Closed
+    then Keymap_data.reset_chord card_keys
+    else
+      let matched = Keymap_data.match_event card_keys
+        ~ids:["cards/toggle-answers"; "cards/again"; "cards/hard"; "cards/good"; "cards/easy"] ev in
+      let consume () = ev.Ui_services.prevent_default (); ev.Ui_services.stop_immediate () in
+      match matched with
+      | Keymap_data.No_match when escape_close && ev.Ui_services.key = Some "Escape" ->
+          consume (); close st
+      | _ when status <> Ready -> Keymap_data.reset_chord card_keys
+      | Keymap_data.Command "cards/toggle-answers" -> consume (); advance_phase st
+      | Keymap_data.Command command ->
+          consume ();
+          let np =
+            next_phase (cur_has_cloze st) (Runtime.signal_get st.phase)
+          in
+          if np = "init" then
+            match command with
+            | "cards/again" -> rate st "again"
+            | "cards/hard" -> rate st "hard"
+            | "cards/good" -> rate st "good"
+            | "cards/easy" -> rate st "easy"
+            | _ -> ()
+          else ()
+      | Keymap_data.Prefix -> consume ()
+      | Keymap_data.No_match -> ()
+
+let create owner : t =
+  { status = Signal.state owner Closed
+  ; decks = Signal.state owner []
+  ; sel = Signal.state owner (-1)
+  ; selected_deck_eid = ref None
+  ; opts_open = Signal.state owner false
+  ; cards = Signal.state owner []
+  ; all_cards = Signal.state owner []
+  ; pos = Signal.state owner 0
+  ; phase = Signal.state owner "init"
+  ; cur = Signal.state owner None
+  ; crumbs = Signal.state owner []
+  ; due_labels = Signal.state owner []
+  ; info_open = Signal.state owner false
+  ; grading = Signal.state owner false
+  ; session = ref 0
+  }
+
+let install_modal_listeners ~scope st =
+  let eid_opt ev =
+    match ev.Ui_services.detail "eid" with
+    | Some s -> int_of_string_opt s
+    | None -> None
+  in
+  Ui_services.dom_subscribe_document_event ~scope "ls:open-cards" (fun ev ->
+      open_modal st (eid_opt ev));
+  Ui_services.dom_subscribe_document_event ~scope "ls:toggle-cards" (fun ev ->
+      toggle_modal st (eid_opt ev));
+  Ui_services.dom_subscribe_document_event ~scope ~capture:true "keydown" (fun ev ->
+      on_keydown ev st)
 
 let init (ms : Model.t Signal.signal) : t =
   match !st_ref with
   | Some st -> st
   | None ->
-      let owner = (Signal.signal_owner (ms)) in
-      let st =
-        { status = Signal.state owner Closed
-        ; decks = Signal.state owner []
-        ; sel = Signal.state owner (-1)
-        ; selected_deck_eid = ref None
-        ; opts_open = Signal.state owner false
-        ; cards = Signal.state owner []
-        ; all_cards = Signal.state owner []
-        ; pos = Signal.state owner 0
-        ; phase = Signal.state owner "init"
-        ; cur = Signal.state owner None
-        ; crumbs = Signal.state owner []
-        ; due_labels = Signal.state owner []
-        ; info_open = Signal.state owner false
-        ; grading = Signal.state owner false
-        ; session = ref 0
-        }
-      in
+      let st = create (Signal.signal_owner ms) in
       st_ref := Some st;
-      Ui_services.dom_on_document_event "ls:open-cards" (fun ev ->
-          let eid_opt =
-            match ev.Ui_services.detail "eid" with
-            | Some s -> int_of_string_opt s
-            | None -> None
-          in
-          open_modal st eid_opt);
-      Ui_services.dom_on_document_event "ls:toggle-cards" (fun ev ->
-          let eid_opt =
-            match ev.Ui_services.detail "eid" with
-            | Some s -> int_of_string_opt s
-            | None -> None
-          in
-          toggle_modal st eid_opt);
-      Ui_services.dom_on_document_event ~capture:true "keydown" (fun ev ->
-          on_keydown ev st);
       st
 
 let ensure ms = ignore (init ms)

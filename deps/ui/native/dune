@@ -121,17 +121,17 @@
 (rule
  (copy ../src/virt/flat_outliner.mli flat_outliner.mli))
 (rule
- (copy ../src/cards/cards_state.ml cards_state.ml))
+ (copy ../src/plugins/flashcards/cards_state.ml cards_state.ml))
 (rule
- (copy ../src/cards/cards_state.mli cards_state.mli))
+ (copy ../src/plugins/flashcards/cards_state.mli cards_state.mli))
 (rule
- (copy ../src/cards/cards_view.ml cards_view.ml))
+ (copy ../src/plugins/flashcards/cards_view.ml cards_view.ml))
 (rule
- (copy ../src/cards/cards_view.mli cards_view.mli))
+ (copy ../src/plugins/flashcards/cards_view.mli cards_view.mli))
 (rule
- (copy ../src/cards/fsrs_sched.ml fsrs_sched.ml))
+ (copy ../src/plugins/flashcards/fsrs_sched.ml fsrs_sched.ml))
 (rule
- (copy ../src/cards/fsrs_sched.mli fsrs_sched.mli))
+ (copy ../src/plugins/flashcards/fsrs_sched.mli fsrs_sched.mli))
 (rule
  (copy ../src/cmdk/commands_data.ml commands_data.ml))
 (rule
@@ -604,6 +604,11 @@
  (copy ../src/layout/layout_state.mli layout_state.mli))
 
 (rule
+ (copy ../src/layout/layout_plugin.ml layout_plugin.ml))
+(rule
+ (copy ../src/layout/layout_plugin.mli layout_plugin.mli))
+
+(rule
  (copy ../src/layout/pane_motion.ml pane_motion.ml))
 (rule
  (copy ../src/layout/pane_driver.ml pane_driver.ml))
@@ -680,8 +685,15 @@
  (wrapped false)
  (modules (:standard \ native_embed))
  (modes native)
+ (foreign_archives ghostty-vt)
+ (c_library_flags (:standard (:include ghostty_link_flags.sexp)))
+ (foreign_stubs
+  (language c)
+  (names ghostty_stubs)
+  (extra_deps Headers) (flags (:standard -IHeaders)))
  (libraries
    lui
+   lui.plugin_terminal
    lui.plugin_fetch
    lui.scene
    lui.store
@@ -708,3 +720,29 @@
 
 (rule
  (copy ../src/graphs/workflowy_xml.mli workflowy_xml.mli))
+
+(rule (copy ../src/plugins/core_plugins.ml core_plugins.ml))
+(rule (copy ../src/plugins/core_plugins.mli core_plugins.mli))
+
+(rule (copy ../src/plugins/split_picker.ml split_picker.ml))
+(rule (copy ../src/plugins/split_picker.mli split_picker.mli))
+
+(rule
+ (targets libghostty-vt.a (dir Headers))
+ (action
+  (bash "case '%{os_type}' in Win32) py=python;; *) py=python3;; esac; exec $py '%{dep:build_ghostty.py}' '%{os_type}' '%{system}' '%{architecture}'")))
+
+(rule
+ (target ghostty_link_flags.sexp)
+ (action
+  (with-stdout-to %{target}
+   (bash "case '%{os_type}' in Win32) printf '(-lntdll -lkernel32)';; *) printf '()';; esac"))))
+
+(rule (copy ../src/plugins/flashcards/flashcards_plugin.ml flashcards_plugin.ml))
+(rule (copy ../src/plugins/flashcards/flashcards_plugin.mli flashcards_plugin.mli))
+(rule (copy ../src/layout/pane_content.ml pane_content.ml))
+(rule (copy ../src/layout/pane_content.mli pane_content.mli))
+(rule (copy ../src/plugins/layout/workspace_layout.ml workspace_layout.ml))
+(rule (copy ../src/plugins/layout/workspace_layout.mli workspace_layout.mli))
+(rule (copy ../src/plugins/pane_plugins.ml pane_plugins.ml))
+(rule (copy ../src/plugins/pane_plugins.mli pane_plugins.mli))

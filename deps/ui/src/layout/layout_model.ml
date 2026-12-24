@@ -33,6 +33,13 @@ type payload =
   | Pdf of string
   | File of string
 
+(* Tool panes render host-provided content and never become the application
+   route themselves. They still live in the same tree, history and workspace
+   model as document panes. *)
+let is_tool_payload = function
+  | Browser _ | Terminal _ -> true
+  | _ -> false
+
 (* one navigation-history entry: the payload plus the scroll offset the
    user had reached — going back restores both *)
 type hist = {
@@ -173,6 +180,11 @@ let rec leaves node =
   | Split s -> leaves s.a @ leaves s.b
 
 let all_leaves st = leaves (active st).root
+
+(* Ids are creation-stable rather than position-stable. The canvas keys its
+   mounted panes with this list so moving a pane never moves its mount. *)
+let stable_pane_ids st =
+  List.sort Int.compare (List.map (fun (leaf : leaf) -> leaf.leaf_id) (all_leaves st))
 
 let leaf_count st = List.length (all_leaves st)
 

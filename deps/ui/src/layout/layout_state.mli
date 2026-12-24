@@ -7,6 +7,7 @@ type t = {
   gen : int Signal.state;
   mutable repo : string option;
   mutable last_synced_route : Model.route option;
+  mutable enabled : bool;
   mutable restore_pending : bool;
   mutable persisted_layout : L.t;
 }
@@ -17,6 +18,7 @@ val owns_selection : Model.route -> bool
 val pane_of_scope : string -> int option
 val single_pane : L.t -> bool
 val focused_split : Model.route -> L.leaf option
+val route_target : L.t -> L.id option
 val payload_uuid : L.payload -> string option
 val layout_uuids : L.t -> string list
 val entity_key_hit : string list -> Wire.t -> bool
@@ -42,9 +44,11 @@ val is_split : L.workspace -> bool
 val splittable : L.leaf -> bool
 val split_trigger : string
 val pick_split : t -> unit
+val finish_split : t -> L.id -> L.payload option -> unit
 val edit_when_shown : string option ref
 val open_beside : ?edit:bool -> string -> unit
 val open_split : t -> L.payload -> unit
+val open_tool : t -> L.payload -> unit
 val joinable : L.t -> L.id -> bool
 val join_workspace : ?move:Pane_driver.move -> ?index:int -> t -> L.id -> unit
 val separate_workspace : t -> L.id -> unit

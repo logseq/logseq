@@ -190,6 +190,15 @@
 
  :breadcrumb/more-ancestors "Show more ancestors"
 
+ :browser/address-label "Web address"
+ :browser/address-placeholder "Enter a web address"
+ :browser/back "Back"
+ :browser/forward "Forward"
+ :browser/invalid-url "Enter a valid HTTP or HTTPS address."
+ :browser/load-error "Could not load this page."
+ :browser/reload "Reload"
+ :browser/start "Enter an address above to open a website."
+
  :bug-report/desc "Can you help us out by submitting a bug report? We'll get it sorted out as soon as we can."
  :bug-report/title "Bug report"
 
@@ -259,7 +268,6 @@
  :cmdk.action/filter "Filter"
  :cmdk.action/open "Open"
  :cmdk.action/open-in-new-tab "New tab"
- :cmdk.action/open-on-right "Open in split"
  :cmdk.action/search "Search"
  :cmdk.action/trigger "Trigger"
 
@@ -294,7 +302,6 @@
 
  :cmdk.input/default-placeholder "What are you looking for?"
  :cmdk.input/move-blocks-placeholder "Move blocks to"
- :cmdk.input/split-right-placeholder "Open a page or block in split"
  :cmdk.input/type-page-name-placeholder "Type a page name to create"
 
  :cmdk.tip/clear-filter "Press {1} to clear search filter"
@@ -438,7 +445,6 @@
  :command.search/re-index "Rebuild search index"
 
  :command.shell/run "Run git command"
-
 
  :command.tabs/close "Close tab"
  :command.tabs/next-pane "Focus next pane"
@@ -1889,6 +1895,7 @@
  :settings/back "Previous settings page"
  :settings/clear-search "Clear settings search"
  :settings/collaboration "Collaboration"
+ :settings/core-plugins "Core plugins"
  :settings/developer "Developer"
  :settings/editor "Editor"
  :settings/encryption "Encryption"
@@ -1918,6 +1925,15 @@
 
  :settings.ai/enable-mcp-server "MCP Server"
  :settings.ai/enable-mcp-server-desc "Connect local AI apps to Logseq. Enabling MCP also enables the HTTP API server."
+
+ :settings.core-plugins/browser "Browser"
+ :settings.core-plugins/browser-desc "Open websites in a workspace pane."
+ :settings.core-plugins/disabled "This plugin is unavailable. Check Core plugins in Settings."
+ :settings.core-plugins/flashcards-desc "Review flashcards and schedule the next review."
+ :settings.core-plugins/layout "Workspace layout"
+ :settings.core-plugins/layout-desc "Use tabs and split panes. Turning this off keeps your saved layout."
+ :settings.core-plugins/terminal "Terminal"
+ :settings.core-plugins/terminal-desc "Run a local shell in a workspace pane. Turning this off ends terminal sessions."
 
  :settings.editor/auto-expand-block-refs "Expand block references when zooming in"
  :settings.editor/auto-expand-block-refs-tip "When you zoom in on a block, its references expand automatically."
@@ -2032,6 +2048,8 @@
  :sidebar.left/recent-pages "Recent"
  :sidebar.left/recent-pages-empty "No recent pages yet"
 
+ :split.search/placeholder "Search pages, blocks, or plugins"
+ :split.search/title "New split"
 
  :storage/db-worker-crashed-error "The database worker stopped unexpectedly. Please reload the app."
  :storage/invalid-data-writing "Invalid data writing to db!"
@@ -2116,6 +2134,8 @@
  :sync.personal-access-token.permission/both "Read and write"
  :sync.personal-access-token.permission/read "Read"
  :sync.personal-access-token.permission/write "Write"
+
+ :terminal/start-failed "Could not start the shell."
 
  :theme/activate "Activate"
  :theme/logseq-default "Logseq Default theme"

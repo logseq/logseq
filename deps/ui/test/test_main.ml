@@ -43,6 +43,7 @@ let test_layout_scroll_restore_retry () =
     ; gen = Signal.state scheduler 0
     ; repo = None
     ; last_synced_route = None
+    ; enabled = true
     ; restore_pending = false
     ; persisted_layout = layout
     }
@@ -2814,26 +2815,8 @@ let test_cmdk_block_reveal ~finish =
         C.services_ref := Some services;
         let st = C.make ~register:false scheduler services in
         C.set st {C.initial_view with open_ = true};
-        let splits = ref 0 in
-        let reveal () = C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block") in
-        if origin_shape = `None then begin
-          let pick () = st.split_picker <- Some {trigger="#ws-1"; finish=(fun ?anchor uuid ->
-            incr splits;
-            Ui_services.nav_set_hash ("#/page/" ^ uuid ^ "?graph-id=graph-g"
-              ^ Option.fold ~none:"" ~some:(fun anchor -> "&anchor=" ^ anchor) anchor);
-            true)} in
-          pick ();
-          reveal ();
-          ignore (C.clear_or_close st);
-          check "Cancelling a pending block reveal leaves the workspace intact" (!splits = 0);
-          C.set st {C.initial_view with open_ = true};
-          pick ();
-          reveal ()
-        end;
-        reveal ();
+        C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block");
         ignore (Ui_services.timers_timeout (fun () ->
-          if origin_shape = `None then
-            check "Only the latest successful block reveal splits the workspace" (!splits = 1);
           check label (Ui_services.nav_hash () = expected);
           run rest) 0)
   in
@@ -5158,11 +5141,27 @@ let test_cards_state () =
       model_stub := saved;
       Cards_state.st_ref := previous_cards)
     (fun () ->
+       let pane_cards = Cards_state.create (Signal.scheduler ()) in
+       model_stub := Model.initial;
+       Cards_state.start_all_cards pane_cards;
+       check "embedded review starts in the all-cards scope"
+         (Runtime.signal_get pane_cards.Cards_state.status = Cards_state.Ready
+          && Runtime.signal_get pane_cards.Cards_state.sel = -1
+          && !(pane_cards.Cards_state.selected_deck_eid) = None);
+       Cards_state.close pane_cards;
        model_stub := {Model.initial with Model.graph_config =
          Wire.Map [ Wire.kw "feature/enable-flashcards?", Wire.Bool false ]};
        Cards_state.open_cards None;
        check "disabled flashcards block the modal entry point"
-         (Runtime.signal_get cards.Cards_state.status = Cards_state.Closed))
+         (Runtime.signal_get cards.Cards_state.status = Cards_state.Closed);
+       Cards_state.start_all_cards pane_cards;
+       Runtime.signal_set pane_cards.Cards_state.phase "init";
+       Cards_state.advance_phase pane_cards;
+       Cards_state.select_deck pane_cards 0;
+       check "disabled flashcards gate pane startup and review callbacks"
+         (Runtime.signal_get pane_cards.Cards_state.status = Cards_state.Closed
+          && Runtime.signal_get pane_cards.Cards_state.phase = "init"
+          && Runtime.signal_get pane_cards.Cards_state.sel = -1))
 
 let test_cards_retry ~finish =
   let saved = !model_stub and previous_cards = !Cards_state.st_ref
@@ -8622,7 +8621,43 @@ let test_workflowy () =
   check "An empty Workflowy outline cannot create a graph"
     (try ignore (convert []); false with Invalid_argument _ -> true)
 
+let test_core_plugins () =
+  let module C = Core_plugins in
+  let module L = Layout_model in
+  let off key = { Model.initial with graph_config = Wire.Map [Wire.kw key, Wire.Bool false] } in
+  check "Web exposes only the built-ins it can render"
+    (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Flashcards]);
+  check "Layout can be disabled without changing card review"
+    (not (C.enabled Layout (off "feature/enable-layout?"))
+     && C.enabled Flashcards (off "feature/enable-layout?"));
+  check "The existing Flashcards preference remains authoritative"
+    (not (C.enabled Flashcards (off "feature/enable-flashcards?")));
+  check "Core plugins are independent of third-party plugin support"
+    (C.enabled Layout (off "feature/enable-plugins?")
+     && C.enabled Flashcards (off "feature/enable-plugins?"));
+  let layout = L.of_page (L.Page "first") in
+  let layout = L.split_leaf layout (L.active layout).focus L.H (L.Terminal "terminal-a") in
+  let terminal = (L.active layout).focus in
+  let minimized = L.minimize_leaf layout terminal in
+  let other = L.open_workspace minimized (L.Terminal "terminal-b") in
+  check "A minimized terminal in a different workspace stays alive"
+    (List.sort String.compare (C.terminal_ids other) = ["terminal-a"; "terminal-b"]);
+  let closed = L.close_workspace other other.active_ws in
+  check "Closing a workspace frees only its terminal"
+    (C.terminal_ids closed = ["terminal-a"]);
+  check "Closing a minimized pane releases its shell"
+    (C.terminal_ids (L.close_leaf_real closed terminal) = []);
+  let initial = L.of_page (L.Page "unchanged") in
+  let opened = L.split_leaf initial (L.active initial).focus L.H C.picker in
+  let picker = (L.active opened).focus in
+  let selected = L.replace_payload opened picker C.cards in
+  check "The chosen plugin replaces its picker without a history entry"
+    (not (L.can_back selected picker) && L.leaf_count selected = 2);
+  check "Plugin pane payloads round trip with the layout"
+    (L.deserialize (L.serialize selected) = Some selected)
+
 let () =
+  test_core_plugins ();
   test_notion ();
   test_roam ();
   test_workflowy ();

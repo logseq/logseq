@@ -29,6 +29,7 @@ type t = {
   gen : int Signal.state;
   mutable repo : string option;
   mutable last_synced_route : Model.route option;
+  mutable enabled : bool;
   mutable restore_pending : bool;
   (* Last layout read or written by this tab. A live leaf may already
      contain an offset captured while the debounced save is pending. *)
@@ -45,7 +46,7 @@ let structural_fingerprint layout =
 
 let persist_now st =
   match st.repo with
-  | Some repo when st.restore_pending = false ->
+  | Some repo when st.enabled && not st.restore_pending ->
       let layout = Runtime.signal_get st.layout in
       Ui_services.storage_set (storage_key repo) (L.serialize layout);
       st.persisted_layout <- layout
@@ -60,7 +61,7 @@ let persist_scheduled = ref false
 
 let persist st =
   match st.repo with
-  | Some _ when st.restore_pending = false ->
+  | Some _ when st.enabled && not st.restore_pending ->
       persist_dirty := true;
       if not !persist_scheduled then begin
         persist_scheduled := true;
@@ -91,6 +92,24 @@ let main_leaf_id layout =
   let leaves = L.leaves w.root in
   if List.exists (fun (leaf : L.leaf) -> leaf.leaf_id = id) leaves
   then id else (List.hd leaves).leaf_id
+
+(* Browser/terminal panes may receive input focus, but they have no hash
+   route. The visible non-tool pane remains the route owner so focusing a
+   tool neither rewrites the route nor lets the next route sync replace the
+   tool with the fallback journal. *)
+let route_leaf_in layout =
+  let leaves = L.leaves (L.active layout).root in
+  let main = main_leaf_id layout in
+  let routable (leaf : L.leaf) = not (Core_plugins.owns_pane leaf.payload) in
+  match List.find_opt (fun (leaf : L.leaf) -> leaf.leaf_id = main && routable leaf) leaves with
+  | Some _ as leaf -> leaf
+  | None -> List.find_opt routable leaves
+
+let route_target layout =
+  Option.map (fun (leaf : L.leaf) -> leaf.leaf_id) (route_leaf_in layout)
+
+let route_owner_id layout =
+  Option.value (route_target layout) ~default:(main_leaf_id layout)
 
 let scroller_dom_id layout leaf_id =
   if leaf_id = main_leaf_id layout then "main-content-container"
@@ -132,7 +151,7 @@ let capture_and_flush_scrolls st =
   in
   if captured != layout then Signal.set st.layout captured;
   match st.repo with
-  | Some repo when st.restore_pending = false ->
+  | Some repo when st.enabled && not st.restore_pending ->
       let key = storage_key repo in
       let write_current () = flush_persist st in
       (match Ui_services.storage_get key with
@@ -211,8 +230,7 @@ let payload_of_route (r : Model.route) =
 
 let current_payload st =
   let layout = Runtime.signal_get st.layout in
-  Option.map (fun (leaf : L.leaf) -> leaf.payload)
-    (L.find_leaf_in layout (main_leaf_id layout))
+  Option.map (fun (leaf : L.leaf) -> leaf.payload) (route_leaf_in layout)
 
 (* When the tab already points at the requested destination the router
    is displaying an existing visit, e.g. after a tab switch or Back. *)
@@ -231,7 +249,7 @@ let editing_scope id = Editor_state.pane_scope_prefix ^ string_of_int id
 let focused_split route =
   Option.bind !st_ref (fun st ->
     let layout = Runtime.signal_get st.layout in
-    if L.tiled (L.active layout) && shows st route then L.find_leaf_in layout (main_leaf_id layout)
+    if L.tiled (L.active layout) && shows st route then L.find_leaf_in layout (route_owner_id layout)
     else None)
 
 let owns_editor route =
@@ -265,8 +283,12 @@ let single_pane layout = L.leaf_count layout = 1
 let sync_pane_from_route st route =
   st.last_synced_route <- Some route;
   match payload_of_route route with
-  | Some payload when current_payload st <> Some payload ->
-      apply ~save:flush_persist st (fun l -> L.navigate l (main_leaf_id l) payload)
+  | Some payload -> (
+      let layout = Runtime.signal_get st.layout in
+      match route_leaf_in layout with
+      | Some leaf when leaf.payload <> payload ->
+          apply ~save:flush_persist st (fun l -> L.navigate l leaf.leaf_id payload)
+      | _ -> ())
   | _ -> ()
 
 let nav_hash_of_payload payload =
@@ -276,13 +298,17 @@ let nav_hash_of_payload payload =
       Some ("#/page/" ^ Ui_services.uri_encode_component name ^
             "?anchor=" ^ Ui_services.uri_encode_component anchor)
   | L.Home -> Some "#/journals"
+  | L.Plugin _ when payload = Core_plugins.picker || payload = Core_plugins.cards -> None
   | L.Plugin (id, _) -> Some ("#/plugin/" ^ Ui_services.uri_encode_component id)
   | L.File path -> Some ("#/file/" ^ Ui_services.uri_encode_component path)
   | L.Screen screen -> Some ("#/" ^ L.screen_path screen)
   | _ -> None
 
 let current_hash ?(initial = false) st =
-  Option.bind (current_payload st) (function
+  let layout = Runtime.signal_get st.layout in
+  let focused = L.find_leaf_in layout (main_leaf_id layout) in
+  if not initial && Option.exists (fun (leaf : L.leaf) -> Core_plugins.owns_pane leaf.payload) focused
+  then None else Option.bind (current_payload st) (function
     | L.Home when initial -> None (* let the graph resolve its configured home *)
     | payload -> Option.map Runtime.nav_hash (nav_hash_of_payload payload))
 
@@ -292,10 +318,10 @@ let follow_main_leaf st =
   Option.iter Ui_services.nav_set_hash (current_hash st)
 
 let canonicalize_page st uuid =
-  apply ~save:flush_persist st (fun l -> L.replace_payload l (main_leaf_id l) (L.Page uuid))
+  apply ~save:flush_persist st (fun l -> L.replace_payload l (route_owner_id l) (L.Page uuid))
 
 let discard_current st =
-  apply ~save:flush_persist st (fun l -> L.discard_current l (main_leaf_id l));
+  apply ~save:flush_persist st (fun l -> L.discard_current l (route_owner_id l));
   current_hash st
 
 (* ---------- public mutations ---------- *)
@@ -389,7 +415,7 @@ let route_committed ?(context = Fresh_route_commit) st route =
   | Some _ when Option.is_some (focused_split route) -> ()
   | Some payload when current_payload st = Some payload ->
       let layout = Runtime.signal_get st.layout in
-      let leaf_id = main_leaf_id layout in
+      let leaf_id = route_owner_id layout in
       let restore =
         match L.find_leaf_in layout leaf_id with
         | Some leaf -> restores_scroll context payload leaf.L.scroll
@@ -492,7 +518,8 @@ let main_focus = "#main-content-container"
 
 let splittable (leaf : L.leaf) =
   match leaf.payload with
-  | Page _ | Anchored_page _ | Home | Block _ -> true
+  | Page _ | Anchored_page _ | Home | Block _ | Browser _ | Terminal _ -> true
+  | Plugin _ -> leaf.payload <> Core_plugins.picker
   | _ -> false
 
 let can_split (w : L.workspace) =
@@ -505,7 +532,7 @@ let split_trigger = "#split-add"
 
 let open_split st payload =
   let w = L.active (Runtime.signal_get st.layout) in
-  if can_split w then arrange st (fun l -> L.split_leaf l w.focus L.H payload)
+  if st.enabled && can_split w then arrange st (fun l -> L.split_leaf l w.focus L.H payload)
 
 (* A new row to edit once its pane shows it. *)
 let edit_when_shown : string option ref = ref None
@@ -514,7 +541,7 @@ let edit_when_shown : string option ref = ref None
    shows the row in its place. *)
 let open_beside ?(edit = false) uuid =
   Option.iter (fun st ->
-    if can_split (L.active (Runtime.signal_get st.layout)) then begin
+    if st.enabled && can_split (L.active (Runtime.signal_get st.layout)) then begin
       if edit then edit_when_shown := Some uuid;
       open_split st (L.Page uuid)
     end else begin
@@ -523,19 +550,19 @@ let open_beside ?(edit = false) uuid =
         (Runtime.nav_hash ("#/page/" ^ Ui_services.uri_encode_component uuid))
     end) !st_ref
 
-let pick_split st =
-  let w = L.active (Runtime.signal_get st.layout) in
-  if can_split w then begin
-    let repo = st.repo in
-    Cmdk_state.pick_split ~trigger:split_trigger (fun ?anchor uuid ->
-      let current = L.active (Runtime.signal_get st.layout) in
-      if repo = st.repo && current.ws_id = w.ws_id && current.focus = w.focus then begin
-        open_split st (match anchor with
-          | Some anchor -> L.Anchored_page (uuid, anchor)
-          | None -> L.Page uuid);
-        true
-      end else false)
-  end
+let pick_split st = open_split st Core_plugins.picker
+
+let finish_split st id destination =
+  let change layout =
+    match L.find_leaf_in layout id with
+    | Some leaf when leaf.payload = Core_plugins.picker ->
+        (match destination with
+         | Some payload -> L.replace_payload (L.focus_leaf layout id) id payload
+         | None -> L.close_leaf_real layout id)
+    | _ -> layout in
+  match destination with
+  | Some _ -> commit st change
+  | None -> arrange ~focus:split_trigger st change
 
 let joinable layout id =
   can_split (L.active layout) && id <> layout.L.active_ws &&
@@ -646,26 +673,42 @@ let close_floating st flo_id = apply st (fun l -> L.close_floating l flo_id)
 let raise_floating st flo_id = apply st (fun l -> L.raise_floating l flo_id)
 
 (* Header history follows the pane that owns the route. *)
-let can_back layout = L.can_back layout (main_leaf_id layout)
-let can_fwd layout = L.can_fwd layout (main_leaf_id layout)
+let can_back layout = L.can_back layout (route_owner_id layout)
+let can_fwd layout = L.can_fwd layout (route_owner_id layout)
 
 let nav_back st =
   let layout = Runtime.signal_get st.layout in
-  let mid = main_leaf_id layout in
+  let mid = route_owner_id layout in
   if L.can_back layout mid then go_back st mid
 
 let nav_fwd st =
   let layout = Runtime.signal_get st.layout in
-  let mid = main_leaf_id layout in
+  let mid = route_owner_id layout in
   if L.can_fwd layout mid then go_fwd st mid
 
 (* ---------- workspaces ---------- *)
 
-let open_in_new_workspace st payload = before_navigation st (fun () ->
+let open_in_new_workspace st payload =
+  if not st.enabled then
+    change_panes st (fun layout -> L.navigate layout (main_leaf_id layout) payload)
+  else before_navigation st (fun () ->
   apply ~save:flush_persist st (fun l -> L.open_workspace l payload);
   follow_main_leaf st)
 
-let new_workspace st = before_navigation st (fun () -> apply ~save:flush_persist st L.new_workspace)
+(* Tools prefer a split beside the focused document. A surface that cannot
+   split (for example Settings) hosts the tool in its own workspace instead. *)
+let open_tool st payload =
+  let w = L.active (Runtime.signal_get st.layout) in
+  if st.enabled && can_split w then open_split st payload
+  else open_in_new_workspace st payload
+
+let new_workspace st =
+  if st.enabled then before_navigation st (fun () ->
+    apply ~save:flush_persist st (fun l ->
+      match L.find_leaf_in l (main_leaf_id l) with
+      | Some { payload = L.Terminal _; _ } ->
+          L.open_workspace l (L.Terminal (Ui_services.env_random_uuid ()))
+      | _ -> L.new_workspace l))
 
 let switch_workspace st ws_id = before_navigation st (fun () ->
   apply ~save:flush_persist st (fun l -> L.switch_workspace l ws_id);
@@ -776,6 +819,7 @@ let init (ms : Model.t Signal.signal) : t =
           gen = Signal.state owner 0;
           repo = None;
           last_synced_route = None;
+          enabled = true;
           restore_pending = false;
           persisted_layout = initial;
         }
@@ -802,12 +846,26 @@ let init (ms : Model.t Signal.signal) : t =
       (* follow graph switches: restore the per-graph layout document *)
       ignore
         (Signal.subscribe ~emit_initial:true ms (fun (m : Model.t) ->
+             let enabled = Core_plugins.enabled Layout m in
              match m.Model.repo with
-             | Some repo when st.repo <> Some repo ->
+             | Some repo when st.repo <> Some repo || st.enabled <> enabled ->
+                 let same_graph = st.repo = Some repo in
+                 if st.enabled && same_graph then capture_and_flush_scrolls st;
+                 st.enabled <- enabled;
                  (* Graph readiness precedes the first route commit. The
                     model can still show the outgoing graph's last page. *)
-                 restore st repo;
-                 anchor_workspace st;
+                 if enabled then begin
+                   restore st repo;
+                   if same_graph then follow_main_leaf st;
+                   anchor_workspace st
+                 end else begin
+                   st.repo <- Some repo;
+                   if not same_graph then st.persisted_layout <- L.empty ();
+                   let layout = match payload_of_route m.route with
+                     | Some page when same_graph -> L.of_page page
+                     | _ -> L.empty () in
+                   Runtime.signal_set st.layout layout
+                 end;
                  st.last_synced_route <- Some m.Model.route
              | Some _ when st.last_synced_route <> Some m.route ->
                  sync_pane_from_route st m.route;

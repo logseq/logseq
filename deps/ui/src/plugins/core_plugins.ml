@@ -1,0 +1,55 @@
+(* Built-ins are part of the application. Their graph preferences are
+   independent of the switch for third-party plugin runtimes. *)
+type id = Layout | Flashcards | Browser | Terminal
+
+type plugin = {
+  id : id;
+  key : string;
+  label : string;
+  description : string;
+  config : string;
+}
+
+let catalog =
+  [ { id = Layout; key = "layout"; label = "settings.core-plugins/layout";
+      description = "settings.core-plugins/layout-desc"; config = "feature/enable-layout?" }
+  ; { id = Flashcards; key = "cards"; label = "settings.features/enable-flashcards";
+      description = "settings.core-plugins/flashcards-desc"; config = "feature/enable-flashcards?" }
+  ; { id = Browser; key = "browser"; label = "settings.core-plugins/browser";
+      description = "settings.core-plugins/browser-desc"; config = "feature/enable-browser?" }
+  ; { id = Terminal; key = "terminal"; label = "settings.core-plugins/terminal";
+      description = "settings.core-plugins/terminal-desc"; config = "feature/enable-terminal?" } ]
+
+let supported = function
+  | Layout | Flashcards -> true
+  | Browser | Terminal -> Platform.desktop
+
+let available () = List.filter (fun p -> supported p.id) catalog
+
+let enabled id model =
+  supported id &&
+  match id with
+  | Flashcards -> Model.flashcards_enabled model
+  | _ ->
+      let plugin = List.find (fun p -> p.id = id) catalog in
+      Wire.get model.Model.graph_config plugin.config <> Some (Wire.Bool false)
+
+let name = function
+  | Flashcards -> "Flashcards" | Browser -> "Browser" | Terminal -> "Terminal" | Layout -> "Layout"
+
+let picker = Layout_model.Plugin ("logseq.split-search", None)
+let cards = Layout_model.Plugin ("logseq.flashcards", None)
+
+let terminal_ids layout =
+  let module L = Layout_model in
+  let collect ids = function L.Terminal id -> id :: ids | _ -> ids in
+  let visit ids (leaf : L.leaf) =
+    List.fold_left (fun ids (h : L.hist) -> collect ids h.h_payload)
+      (collect ids leaf.payload) (leaf.back @ leaf.fwd) in
+  List.fold_left (fun ids (w : L.workspace) ->
+    let ids = List.fold_left visit ids (L.workspace_leaves w) in
+    List.fold_left (fun ids (f : L.floating) -> visit ids f.flo_leaf) ids w.floating)
+    [] layout.L.workspaces
+
+let owns_pane payload =
+  payload = picker || payload = cards || Layout_model.is_tool_payload payload

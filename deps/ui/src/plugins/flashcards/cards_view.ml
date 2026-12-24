@@ -168,7 +168,7 @@ let rating_buttons st =
 (* cljs phase-locked option map: :init/:show-cloze hide children,
    :show-answer shows them (plus ignore-block-collapsed? — Decode drops
    collapsed flags so LUI children are already expanded) *)
-let rec card_view st b phase =
+let rec card_view ~scope st b phase =
   let cloze = Cards_state.has_cloze b.Model.block_title in
   let np = Cards_state.next_phase cloze phase in
   let b' =
@@ -200,7 +200,7 @@ let rec card_view st b phase =
                 (Signal.value st.Cards_state.crumbs)
             ; (* remount per card+phase so clozes take the right initial
                  revealed state (cloze_reveal_all is read at mount) *)
-              keyed_card st b'
+              keyed_card ~scope st b'
             ]
         ]
     ; Ui_components.with_props [Ui_components.Prop.padding_bottom 8]
@@ -216,7 +216,7 @@ let rec card_view st b phase =
 
 (* the card subtree keyed on (eid, phase) — a fresh mount re-reads
    Render_inline.cloze_reveal_all for the new phase *)
-and keyed_card st b : t =
+and keyed_card ~scope st b : t =
  Lui_elements.scoped (fun ctx ->
   let item_sig =
     Logseq_el.own ctx
@@ -229,7 +229,7 @@ and keyed_card st b : t =
         ph)
     ~cmp:String.compare
     ~mount:(fun item_sig ->
-      Tree.block_row ~scope:"cards" ~editable:false ~library:false
+      Tree.block_row ~scope ~editable:false ~library:false
         (fst (Signal.get item_sig)))))
 
 let practice_again_btn st =
@@ -249,33 +249,36 @@ let status_column ~key ~min_height children =
   column ~key ~style_class:"ls-card content ls-ml" ~margin_left:8
     ~min_height:min_height children
 
-let loading_body () =
-  status_column ~key:"loading"
-    ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
+let default_min_height () =
+  int_of_float (0.6 *. Ui_services.dom_viewport_height ())
+
+let loading_body min_height =
+  status_column ~key:"loading" ~min_height
     [ paragraph ~key:"d" ~foreground:"hsl(var(--muted-foreground))"
         ~value:(t_ "ui/loading") [] ]
 
-let failed_body st =
-  status_column ~key:"failed"
-    ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
+let failed_body min_height ~retry st =
+  status_column ~key:"failed" ~min_height
     [ heading ~key:"h" ~level:`h2 ~font_size:"1rem" ~font_weight:500
         ~value:(t_ "flashcard/load-error") []
     ; box ~key:"btns" ~margin_top:16
         [ Ui_components.button ~key:"retry" ~variant:`outline ~size:`sm
             ~accessibility_identifier:"card-retry"
             ~text:(t_ "ui/retry")
-            ~on_press:(fun _ -> Cards_state.reload st) [] ] ]
+            ~on_press:(fun _ -> retry st) [] ] ]
 
-let cards_body st =
+let cards_body ?(scope = "cards") ?min_height ?(retry = Cards_state.reload) st =
   reactive
     (fun cards pos phase cur all status ->
-      if status = Cards_state.Failed then failed_body st
-      else if status = Cards_state.Loading then loading_body ()
+      let min_height = Option.value min_height ~default:(default_min_height ()) in
+      if status = Cards_state.Failed then failed_body min_height ~retry st
+      else if status = Cards_state.Opening || status = Cards_state.Loading
+      then loading_body min_height
       else
       match List.nth_opt cards pos, cur with
       | Some _, Some b ->
           column ~key:"cards" ~style_class:"ls-cards-col" ~grow:1. ~min_height:0
-            [ card_view st b phase ]
+            [ card_view ~scope st b phase ]
       | Some _, None -> spacer ~key:"loading" []
       | None, _ ->
           (* cljs: (empty? block-ids) -> no-due (or create-a-card when the
@@ -283,7 +286,7 @@ let cards_body st =
           if List.length cards = 0 && all = [] then
             column ~key:"empty" ~style_class:"ls-card content ls-ml"
               ~margin_left:8
-              ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
+              ~min_height
               [ heading ~key:"h" ~level:`h2 ~font_size:"1rem" ~font_weight:500
                   ~value:(t_ "flashcard.empty/title") []
               ; paragraph ~key:"d"
@@ -292,7 +295,7 @@ let cards_body st =
           else if List.length cards = 0 then
             column ~key:"nodue" ~style_class:"ls-card content ls-ml"
               ~margin_left:8
-              ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
+              ~min_height
               [ heading ~key:"h" ~level:`h2 ~font_size:"1rem" ~font_weight:500
                   ~value:(t_ "flashcard.empty/no-due-title") []
               ; paragraph ~key:"d"
@@ -301,7 +304,7 @@ let cards_body st =
           else
             column ~key:"fin" ~style_class:"ls-card content ls-ml"
               ~margin_left:8
-              ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
+              ~min_height
               [ paragraph ~key:"d"
                   ~value:(t_ "flashcard.review/finished") []
               ; if all = [] then Logseq_el.nothing else practice_again_btn st ])
@@ -353,8 +356,17 @@ let modal st : t =
         [ Ui_components.Prop.accessibility_label (t_ "nav/flashcards") ]
     ]))
 
-let render (ms : Model.t Signal.signal) : t =
-  let st = Cards_state.init ms in
+let present st =
   if_ ~test:(reactive (function Cards_state.Closed | Opening -> false | _ -> true)
                (Signal.value st.Cards_state.status))
     (modal st)
+
+let enabled_overlay st =
+  Lui_elements.scoped (fun ctx ->
+    Cards_state.install_modal_listeners ~scope:ctx.Lui_ui.ui_scope st;
+    Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> Cards_state.close st);
+    present st)
+
+let render (ms : Model.t Signal.signal) : t =
+  let st = Cards_state.init ms in
+  if_ ~test:(reactive Model.flashcards_enabled ms) (enabled_overlay st)
