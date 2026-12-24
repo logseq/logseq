@@ -228,23 +228,43 @@
           payload (sync-app-state-payload)]
     (state/<invoke-db-worker :thread-api/sync-app-state payload)))
 
+(defn- <wait-for-remote-graphs-loaded!
+  "Polls until :rtc/loading-graphs? is no longer true, or timeout-ms passes."
+  [timeout-ms]
+  (let [deadline (+ (js/Date.now) timeout-ms)]
+    (letfn [(step []
+              (if (or (not (:rtc/loading-graphs? (state/get-state)))
+                      (> (js/Date.now) deadline))
+                (p/resolved true)
+                (p/then (p/delay 200) (fn [_] (step)))))]
+      (step))))
+
 (defn <rtc-start!
   [repo & {:keys [_stop-before-start?] :as _opts}]
   (p/let [_ (<wait-for-db-worker-ready!)
           ;; Was this graph synced before? Persisted in the graph's own DB,
           ;; independent of the remote list being loaded.
           known-synced-uuid (<get-rtc-graph-uuid repo)
-          _ (when (and known-synced-uuid
-                       (not (remote-graph repo))
-                       (not (:rtc/loading-graphs? (state/get-state))))
-              ;; Previously synced but remote list not loaded yet — fetch it
-              ;; before deciding, instead of skipping and stopping RTC.
-              (<get-remote-graphs))]
-    (if (should-start-rtc? repo)
+          _ (when (and known-synced-uuid (not (remote-graph repo)))
+              (if (:rtc/loading-graphs? (state/get-state))
+                ;; A fetch is already in flight: wait for it instead of skipping.
+                (<wait-for-remote-graphs-loaded! 15000)
+                ;; Remote list not loaded yet: fetch it before deciding.
+                (<get-remote-graphs)))]
+    (cond
+      ;; User switched graphs while we were awaiting: do nothing.
+      (not= repo (state/get-current-repo))
+      (log/info :db-sync/skip-start {:repo repo :reason :repo-changed
+                                     :current-repo (state/get-current-repo)})
+
+      (should-start-rtc? repo)
       (do
         (log/info :db-sync/start {:repo repo})
         (p/let [_ (<sync-auth-state-to-db-worker!)]
-          (state/<invoke-db-worker :thread-api/db-sync-start repo)))
+          (when (= repo (state/get-current-repo))
+            (state/<invoke-db-worker :thread-api/db-sync-start repo))))
+
+      :else
       (do
         (log/info :db-sync/skip-start {:repo repo :reason :graph-not-in-remote-list
                                        :remote-graphs-loading? (:rtc/loading-graphs? (state/get-state))})
