@@ -25,7 +25,8 @@ module E = Db_worker_effect
 
 (* ---- constants (cljs defs at top of handler/search.cljs) ---- *)
 
-let search_db_version = 7
+let search_db_version = 8
+let pre_fuzzy_search_db_version = 7
 let pre_navigation_version = 6
 
 (* fts-id-keyed-search-db-version — the last version whose blocks_fts
@@ -630,7 +631,9 @@ let lt_migrate_fts_to_rowid repo search_db build_id : unit E.t =
       ensure_active_search_index_build repo build_id;
       let version = search_index_version search_db in
       let migrate_fts = version = fts_id_keyed_search_db_version in
-      if migrate_fts || version = pre_navigation_version then begin
+      if migrate_fts || version = pre_navigation_version
+         || version = pre_fuzzy_search_db_version
+      then begin
         if migrate_fts then Search_index.start_fts_rowid_migration search_db;
         let conn = Endpoint_db.require_conn repo in
         let rec loop (after : int64) (pause_ms : float) : unit E.t =
@@ -647,6 +650,7 @@ let lt_migrate_fts_to_rowid repo search_db build_id : unit E.t =
                         ~limit:search_index_build_batch_size
                     with
                     | Some after' ->
+                        Search_index.backfill_fuzzy_titles search_db ~after ~last:after';
                         Search_index.backfill_navigation search_db (Datascript.db conn)
                           ~after ~last:after';
                         loop after'
@@ -1045,7 +1049,8 @@ let search_build_blocks_indice_in_worker args : Wire.t E.t =
             let version = search_index_version search_db in
             if version = search_db_version && not force then
               E.pure (Wire.Int version)
-            else if (version = fts_id_keyed_search_db_version || version = pre_navigation_version)
+            else if (version = fts_id_keyed_search_db_version || version = pre_navigation_version
+                     || version = pre_fuzzy_search_db_version)
                     && not force then begin
               (* The index is complete, so search keeps working while it moves *)
               schedule_fts_rowid_migration repo search_db;

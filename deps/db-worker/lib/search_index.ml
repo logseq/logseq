@@ -95,7 +95,18 @@ let create_blocks_table (db : Sqlite.db) =
   Sqlite.exec db ~sql:"CREATE TABLE IF NOT EXISTS blocks (
                         id TEXT NOT NULL PRIMARY KEY,
                         title TEXT NOT NULL,
-                        page TEXT)" ~bind:[||]
+                        page TEXT,
+                        fuzzy_title TEXT)" ~bind:[||]
+
+let ensure_blocks_fuzzy_column (db : Sqlite.db) =
+  let exists =
+    Sqlite.query db ~sql:"PRAGMA table_info(blocks)" ~bind:[||]
+    |> List.exists (function
+         | [| _; Sqlite.Text name; _; _; _; _ |] -> name = "fuzzy_title"
+         | _ -> false)
+  in
+  if not exists then
+    Sqlite.exec db ~sql:"ALTER TABLE blocks ADD COLUMN fuzzy_title TEXT" ~bind:[||]
 
 (* blocks-fts-triggers — triggers that keep `fts_table` in step with
    blocks. An FTS row has the rowid of its blocks row, so delete/update
@@ -148,6 +159,7 @@ let add_blocks_fts_triggers (db : Sqlite.db) =
 let create_tables_and_triggers (db : Sqlite.db) =
   try
     create_blocks_table db;
+    ensure_blocks_fuzzy_column db;
     Sqlite.exec db ~bind:[||] ~sql:"
       CREATE TABLE IF NOT EXISTS navigation (
         name TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL,
@@ -247,9 +259,9 @@ let clj_list_to_sql ids =
 let upsert_blocks_batch_size = 2000
 
 let upsert_blocks_sql row_count =
-  "INSERT INTO blocks (id, title, page) VALUES "
-  ^ String.concat ", " (List.init row_count (fun _ -> "(?, ?, ?)"))
-  ^ " ON CONFLICT (id) DO UPDATE SET (title, page) = (excluded.title, excluded.page)"
+  "INSERT INTO blocks (id, title, page, fuzzy_title) VALUES "
+  ^ String.concat ", " (List.init row_count (fun _ -> "(?, ?, ?, ?)"))
+  ^ " ON CONFLICT (id) DO UPDATE SET (title, page, fuzzy_title) = (excluded.title, excluded.page, excluded.fuzzy_title)"
 
 (* search upsert/delete items — the cljs bean {:id :title :page
    :embedding :vector-title}. *)
@@ -287,6 +299,7 @@ let insert_names db id names =
     names
 
 let upsert_blocks (db : Sqlite.db) (blocks : index_item list) : unit =
+  ensure_blocks_fuzzy_column db;
   Sqlite.transaction db (fun () ->
       let rec batches = function
         | [] -> []
@@ -316,7 +329,8 @@ let upsert_blocks (db : Sqlite.db) (blocks : index_item list) : unit =
                   (fun it ->
                      [| Sqlite.Text it.item_id
                       ; Sqlite.Text it.item_title
-                      ; Sqlite.Text it.item_page |])
+                      ; Sqlite.Text it.item_page
+                      ; Sqlite.Text (Fz.normalize_for_score it.item_title) |])
                   batch)
            in
            Sqlite.exec db ~sql:(upsert_blocks_sql (List.length batch)) ~bind:binds;
@@ -413,6 +427,7 @@ let find_non_overlap_term_match (text_lc : U16.t) (term : string)
    expanded scalar covers that scalar in original coordinates. *)
 let lowercase_boundary_maps (text : string) (lower_len : int)
     : int array * int array =
+  let lowercase_len_cache = Hashtbl.create 31 in
   let original = U16.of_string text in
   let n = Array.length original in
   let start_map = Array.make (lower_len + 1) 0 in
@@ -427,8 +442,21 @@ let lowercase_boundary_maps (text : string) (lower_len : int)
         then 2 else 1
       in
       let scalar = U16.sub_string original original_pos scalar_len in
+      let cp =
+        if scalar_len = 2 then
+          0x10000 + ((original.(original_pos) - 0xD800) lsl 10)
+          + (original.(original_pos + 1) - 0xDC00)
+        else original.(original_pos)
+      in
       let mapped_len =
-        Unicode.js_length (Unicode.lowercase scalar)
+        if cp < 0x80 then 1
+        else
+          match Hashtbl.find_opt lowercase_len_cache cp with
+          | Some n -> n
+          | None ->
+              let n = Unicode.js_length (Unicode.lowercase scalar) in
+              Hashtbl.add lowercase_len_cache cp n;
+              n
       in
       for k = 0 to mapped_len do
         let lp = lower_pos + k in
@@ -532,31 +560,41 @@ let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : s
 let highlight_terms (text : string) (terms : string list) (max_len : int) : string =
   highlight_terms_u (U16.of_string text) terms max_len
 
+let count_byte_substring (text : string) (needle : string) : int =
+  let n = String.length needle and len = String.length text in
+  if n = 0 then len + 1
+  else
+    let rec loop i count =
+      if i + n > len then count
+      else
+        let rec eq j = j >= n || (text.[i + j] = needle.[j] && eq (j + 1)) in
+        if eq 0 then loop (i + n) (count + 1) else loop (i + 1) count
+    in
+    loop 0 0
+
 let enough_highlighted (text : string) (num : int) : bool =
-  let text_u = U16.of_string text in
-  let rec loop from cnt =
-    match U16.index_of text_u hl_start_u from with
-    | None -> false
-    | Some idx ->
-        if cnt + 1 >= num then true
-        else loop (idx + Array.length hl_start_u) (cnt + 1)
-  in
-  loop 0 0
+  let count = count_byte_substring text snippet_highlight_start in
+  if num <= 0 then count > 0 else count >= num
 
 let strip_highlight_markers (s : string) : string =
-  let rep_all (src : string) ~(pattern : string) =
-    let n = String.length src and m = String.length pattern in
-    let b = Buffer.create n in
-    let rec go i =
-      if i + m <= n && String.sub src i m = pattern then begin
-        Buffer.add_string b ""; go (i + m)
-      end else if i < n then begin
-        Buffer.add_char b src.[i]; go (i + 1)
-      end
+  if not (Ns_util.str_contains s snippet_highlight_start)
+     && not (Ns_util.str_contains s snippet_highlight_end)
+  then s
+  else begin
+    let rep_all (src : string) ~(pattern : string) =
+      let n = String.length src and m = String.length pattern in
+      let b = Buffer.create n in
+      let rec go i =
+        if i + m <= n && String.sub src i m = pattern then begin
+          Buffer.add_string b ""; go (i + m)
+        end else if i < n then begin
+          Buffer.add_char b src.[i]; go (i + 1)
+        end
+      in
+      go 0; Buffer.contents b
     in
-    go 0; Buffer.contents b
-  in
-  rep_all (rep_all s ~pattern:snippet_highlight_start) ~pattern:snippet_highlight_end
+    rep_all (rep_all s ~pattern:snippet_highlight_start) ~pattern:snippet_highlight_end
+  end
 
 let keep_result_tail (result : string) (text : string) : bool =
   let plain = U16.of_string (strip_highlight_markers result) in
@@ -830,6 +868,42 @@ let build_search_bind ?(match_input = get_match_input) q input page limit
   | true, None, Some lp -> [| t input; t lp; Sqlite.Integer (Int64.of_int limit) |]
   | _ -> [| t input; Sqlite.Integer (Int64.of_int limit) |]
 
+let indexed_fuzzy_title (row : Sqlite.row) : string option =
+  let text_at i =
+    if Array.length row > i then
+      match row.(i) with Sqlite.Text text -> Some text | _ -> None
+    else None
+  in
+  match text_at 3 with
+  | Some _ as fuzzy -> fuzzy
+  | None -> text_at 4
+
+let fuzzy_titles_by_id (db : Sqlite.db) (rows : Sqlite.row list) =
+  let needs_lookup =
+    List.exists (fun row -> indexed_fuzzy_title row = None) rows
+  in
+  if not needs_lookup then None
+  else begin
+    let ids =
+      List.filter_map
+        (fun row -> if Array.length row >= 1 then bind_text_opt row.(0) else None)
+        rows
+      |> List.sort_uniq String.compare
+    in
+    if ids = [] then None
+    else begin
+      let tbl = Hashtbl.create (max 7 (List.length ids)) in
+      let placeholders = String.concat "," (List.map (fun _ -> "?") ids) in
+      Sqlite.query db
+        ~sql:("select id, fuzzy_title from blocks where id in (" ^ placeholders ^ ")")
+        ~bind:(Array.of_list (List.map (fun id -> Sqlite.Text id) ids))
+      |> List.iter (function
+           | [| Sqlite.Text id; Sqlite.Text fuzzy |] -> Hashtbl.replace tbl id fuzzy
+           | _ -> ());
+      Some tbl
+    end
+  end
+
 let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~q
     ~input ~page ~limit : result list =
   let rows_of ~match_input input =
@@ -839,17 +913,33 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
     Sqlite.query db ~sql ~bind
   in
   let results_of rows =
+    let normalized_q = Fz.normalize_for_score q in
+    let fuzzy_by_id = fuzzy_titles_by_id db rows in
     List.filter_map
       (fun row ->
-         match row with
-         | [| id; page; title |] | [| id; page; title; _ |] ->
-             (match bind_text_opt title with
-              | Some t ->
-                  Some
-                    (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
-                       ~title:t ~keyword_score:(Fz.score q t) ())
-              | None -> None)
-         | _ -> None)
+         if Array.length row >= 3 then
+           let id = row.(0) and page = row.(1) and title = row.(2) in
+           match bind_text_opt title with
+           | Some t ->
+               let indexed_normalized =
+                 match indexed_fuzzy_title row with
+                 | Some _ as fuzzy -> fuzzy
+                 | None ->
+                     Option.bind fuzzy_by_id (fun tbl ->
+                         Option.bind (bind_text_opt id) (fun id ->
+                             Hashtbl.find_opt tbl id))
+               in
+               let score =
+                 match indexed_normalized with
+                 | Some normalized_title ->
+                     Fz.score_normalized normalized_q normalized_title
+                 | None -> Fz.score_normalized normalized_q (Fz.normalize_for_score t)
+               in
+               Some
+                 (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
+                    ~title:t ~keyword_score:score ())
+           | None -> None
+         else None)
       rows
   in
   let rows =
@@ -905,6 +995,7 @@ let fuzzy_like_pattern q = like_escape ~fuzzy:true q
 let exec_rows (db : Sqlite.db) ~sql ~bind = Sqlite.query db ~sql ~bind
 
 let fuzzy_block_rows_to_results (q : string) (rows : Sqlite.row list) : result list =
+  let normalized_q = Fz.normalize_for_score q in
   let scored =
     List.filter_map
       (fun row ->
@@ -912,7 +1003,12 @@ let fuzzy_block_rows_to_results (q : string) (rows : Sqlite.row list) : result l
            let id = row.(0) and page = row.(1) and title = row.(2) in
            match bind_text_opt title with
            | Some t ->
-               let score = Fz.score q t in
+               let score =
+                 match indexed_fuzzy_title row with
+                 | Some normalized_title ->
+                     Fz.score_normalized normalized_q normalized_title
+                 | _ -> Fz.score_normalized normalized_q (Fz.normalize_for_score t)
+               in
                if score > 0. then
                  Some
                    (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
@@ -947,7 +1043,7 @@ let exact_title_query (q : string) : bool = not (Regexp.test ws_re q)
 let search_blocks_exact_title_aux (db : Sqlite.db) ~q ~page ~limit : result list =
   try
     let sql =
-      "select id, page, title from blocks where "
+      "select id, page, title, fuzzy_title from blocks where "
       ^ (if page <> None then "page = ? and " else "")
       ^ "title = ? COLLATE NOCASE limit ?"
     in
@@ -977,19 +1073,19 @@ let search_blocks_fuzzy_aux (db : Sqlite.db) ~(q : string) ~page ~limit : result
         match page with
         | Some p ->
             exec_rows db
-              ~sql:"select id, page, title from blocks where page = ? and lower(title) like ? escape '\\' limit ?"
+              ~sql:"select id, page, title, fuzzy_title from blocks where page = ? and lower(title) like ? escape '\\' limit ?"
               ~bind:[| Sqlite.Text p; Sqlite.Text pattern
                      ; Sqlite.Integer (Int64.of_int candidate_limit) |]
         | None ->
             let page_blocks =
               exec_rows db
-                ~sql:"select id, page, title from blocks where id = page and lower(title) like ? escape '\\' limit ?"
+                ~sql:"select id, page, title, fuzzy_title from blocks where id = page and lower(title) like ? escape '\\' limit ?"
                 ~bind:[| Sqlite.Text pattern; Sqlite.Integer (Int64.of_int candidate_limit) |]
             in
             let page_ids =
               List.fold_left
                 (fun s row -> match row with
-                   | [| Sqlite.Text id; _; _ |] -> id :: s
+                   | [| Sqlite.Text id; _; _; _ |] -> id :: s
                    | _ -> s)
                 [] page_blocks
             in
@@ -997,13 +1093,13 @@ let search_blocks_fuzzy_aux (db : Sqlite.db) ~(q : string) ~page ~limit : result
             if remaining > 0 then
               let block_candidates =
                 exec_rows db
-                  ~sql:"select id, page, title from blocks where lower(title) like ? escape '\\' limit ?"
+                  ~sql:"select id, page, title, fuzzy_title from blocks where lower(title) like ? escape '\\' limit ?"
                   ~bind:[| Sqlite.Text pattern
                          ; Sqlite.Integer
                              (Int64.of_int (remaining + List.length page_blocks)) |]
                 |> List.filter (fun row ->
                        match row with
-                       | [| Sqlite.Text id; _; _ |] -> not (List.mem id page_ids)
+                       | [| Sqlite.Text id; _; _; _ |] -> not (List.mem id page_ids)
                        | _ -> false)
               in
               let rec take n = function
@@ -1202,6 +1298,22 @@ let navigation_names block =
   else match Ev.string_value block "block/name" with
     | None -> []
     | Some name -> name :: List.filter_map Ev.title (Ev.ref_nodes block "block/alias")
+
+let backfill_fuzzy_titles db ~after ~last =
+  let rows =
+    Sqlite.query db
+      ~sql:"SELECT rowid, title FROM blocks WHERE rowid > ? AND rowid <= ? AND fuzzy_title IS NULL"
+      ~bind:[| Sqlite.Integer after; Sqlite.Integer last |]
+  in
+  Sqlite.transaction db (fun () ->
+      List.iter
+        (function
+          | [| Sqlite.Integer rowid; Sqlite.Text title |] ->
+              Sqlite.exec db
+                ~sql:"UPDATE blocks SET fuzzy_title = ? WHERE rowid = ?"
+                ~bind:[| Sqlite.Text (Fz.normalize_for_score title); Sqlite.Integer rowid |]
+          | _ -> ())
+        rows)
 
 let backfill_navigation db graph_db ~after ~last =
   let rows = Sqlite.query db
@@ -2251,8 +2363,9 @@ let scoped_row_batches ?(fts = false) ?page search_db condition pattern batch_si
       let scope, args = match page with
         | None -> "", []
         | Some id -> "page = ? and ", [Sqlite.Text id] in
+      let fuzzy_column = if fts then "" else ", fuzzy_title" in
       exec_rows search_db
-        ~sql:("select id, page, title, rowid from " ^ table ^ " where "
+        ~sql:("select id, page, title, rowid" ^ fuzzy_column ^ " from " ^ table ^ " where "
               ^ scope ^ condition ^ " and rowid > ? order by rowid limit ?")
         ~bind:(Array.of_list (args @ [Sqlite.Text pattern; Sqlite.Integer after;
                                       Sqlite.Integer (Int64.of_int batch_size)]))
@@ -2278,7 +2391,7 @@ let scoped_node_rows search_db normalized ~exact_only ~literal batch_size =
   else
     let prefix =
       exec_rows search_db
-        ~sql:"select id, page, title from blocks where title like ? escape '\\' order by title collate nocase limit ?"
+        ~sql:"select id, page, title, fuzzy_title from blocks where title like ? escape '\\' order by title collate nocase limit ?"
         ~bind:[| Sqlite.Text (like_escape normalized ^ "%")
                ; Sqlite.Integer (Int64.of_int batch_size) |]
       |> List.to_seq
@@ -2328,7 +2441,7 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
         if uuids = [] then List.to_seq []
         else
           exec_rows search_db
-            ~sql:("select id, page, title from blocks where id in ("
+            ~sql:("select id, page, title, fuzzy_title from blocks where id in ("
                   ^ String.concat "," (List.map (fun _ -> "?") uuids) ^ ")")
             ~bind:(Array.of_list (List.map (fun u -> Sqlite.Text u) uuids))
           |> List.to_seq
@@ -2412,7 +2525,7 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
     else select ^ pg_sql ^ " title match ? limit ?"
   in
   let non_match_sql =
-    "select id, page, title from blocks where " ^ pg_sql
+    "select id, page, title, fuzzy_title from blocks where " ^ pg_sql
     ^ " title like ? escape '\\' limit ?"
   in
   let match_limit =

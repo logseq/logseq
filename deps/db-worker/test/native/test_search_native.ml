@@ -2538,6 +2538,24 @@ let index_items page id_titles : Search_index.index_item list =
     (fun (id, title) -> Search_index.mk_index_item ~id ~page ~title ())
     id_titles
 
+
+let test_fuzzy_title_backfill () =
+  let sdb = Sqlite.open_db ~path:":memory:" in
+  Search_index.create_tables_and_triggers sdb;
+  let page = test_uuid_string 99 and id = test_uuid_string 1 in
+  Search_index.upsert_blocks sdb (index_items page [ (id, "ABC") ]);
+  Sqlite.exec sdb ~sql:"UPDATE blocks SET fuzzy_title = NULL WHERE id = ?"
+    ~bind:[| Sqlite.Text id |];
+  Search_index.backfill_fuzzy_titles sdb ~after:0L ~last:Int64.max_int;
+  check "backfills normalized fuzzy title"
+    (match
+       Sqlite.query sdb ~sql:"SELECT fuzzy_title FROM blocks WHERE id = ?"
+         ~bind:[| Sqlite.Text id |]
+     with
+     | [ [| Sqlite.Text "abc" |] ] -> true
+     | _ -> false);
+  Sqlite.close sdb
+
 let test_fts_rows_keep_blocks_rowids () =
   let sdb = Sqlite.open_db ~path:":memory:" in
   Search_index.create_tables_and_triggers sdb;
@@ -3011,6 +3029,7 @@ let () =
   test_search_result_includes_block_unique_title ();
   test_upsert_blocks_batched_single_statement ();
   test_upsert_blocks_throws_on_invalid_input ();
+  test_fuzzy_title_backfill ();
   test_fts_rows_keep_blocks_rowids ();
   test_fts_rowid_migration_keeps_search_right ();
   test_fuzzy_search_umlauts ();

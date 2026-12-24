@@ -8,11 +8,12 @@ let str_starts_with (s : string) (prefix : string) : bool =
   String.length s >= n && String.sub s 0 n = prefix
 
 let str_contains (s : string) (sub : string) : bool =
-  let n = String.length sub in
+  let n = String.length sub and slen = String.length s in
   let rec go i =
-    if i + n > String.length s then false
-    else if String.sub s i n = sub then true
-    else go (i + 1)
+    if i + n > slen then false
+    else
+      let rec eq j = j >= n || (s.[i + j] = sub.[j] && eq (j + 1)) in
+      if eq 0 then true else go (i + 1)
   in
   n = 0 || go 0
 
