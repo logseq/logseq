@@ -1397,10 +1397,10 @@ let () =
              "{:open-browser false\n\
              \ :logout-timeout-ms 5000\n\
              \ :auth-path %S\n\
-             \ :http-base %S\n\
+             \ :oauth-logout-endpoint %S\n\
              \ :oauth-client-id \"test-client\"\n\
              \ :oauth-logout-state %S}\n"
-             auth_path base_url state);
+             auth_path (base_url ^ "/logout") state);
         let logout =
           run_cli_p
             [|
@@ -4303,6 +4303,54 @@ let () =
               !invoke_calls
           then Js.Promise.resolve pass
           else fail_promise "missing sync-app-state auth payload"));
+
+  test_promise "sync worker token url ignores custom http-base" (fun () ->
+      let root = temp_dir "logseq-cli-sync-worker-token-url-" in
+      let auth_path = Node.Path.join [| root; "auth.json" |] in
+      let config_path = Node.Path.join [| root; "cli.edn" |] in
+      let invoke_calls = ref Vec.empty in
+      let server =
+        invoke_server (fun body ->
+            invoke_calls := Vec.push_front !invoke_calls body;
+            "null")
+      in
+      with_server server (fun base_url ->
+          write_file auth_path
+            "{\"provider\":\"cognito\",\"id-token\":\"id-token\",\"access-token\":\"access-token\",\"refresh-token\":\"refresh-token\",\"expires-at\":4102444800000}\n";
+          write_file config_path
+            (Printf.sprintf "{:auth-path %S :http-base %S}\n" auth_path
+               "https://sync.invalid");
+          let env = [| ("LOGSEQ_CLI_BASE_URL", base_url) |] in
+          let* result =
+            run_cli_p ~env
+              [|
+                "--root-dir";
+                root;
+                "--output";
+                "json";
+                "sync";
+                "ensure-keys";
+                "--e2ee-password";
+                "pw";
+                "--upload-keys";
+              |]
+          in
+          remove_tree root;
+          ignore (expect_cli_exit_zero "sync worker token url" result);
+          if
+            Vec.exists
+              (fun body ->
+                Js.String.includes ~search:"thread-api/sync-app-state" body
+                && Js.String.includes
+                     ~search:
+                       "https://logseq-prod.auth.us-east-1.amazoncognito.com/oauth2/token"
+                     body
+                && not
+                     (Js.String.includes
+                        ~search:"https://sync.invalid/oauth2/token" body))
+              !invoke_calls
+          then Js.Promise.resolve pass
+          else fail_promise "worker did not get the Cognito token url"));
 
   test_promise "fetch timeout exits non-zero with timeout message" (fun () ->
       Js.Promise.make (fun ~resolve ~reject ->
