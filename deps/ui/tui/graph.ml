@@ -1,0 +1,56 @@
+open Outline
+open Yojson.Safe.Util
+
+type t = { cli : string; graph : string; page : string; root : string option }
+
+let invoke t args parse =
+  let root = match t.root with None -> [] | Some path -> ["--root-dir"; path] in
+  let command = if Filename.check_suffix t.cli ".js" then ["node"; t.cli] else [t.cli] in
+  let argv = Array.of_list
+    (command @ ["--graph"; t.graph; "--output"; "json"] @ root @ args) in
+  try
+    let channel = Unix.open_process_args_in argv.(0) argv in
+    let body = match In_channel.input_all channel with
+      | body -> body
+      | exception exn -> ignore (Unix.close_process_in channel); raise exn in
+    let status = Unix.close_process_in channel in
+    let json = Yojson.Safe.from_string body in
+    match member "status" json, status with
+    | `String "ok", Unix.WEXITED 0 -> Ok (parse (member "data" json))
+    | `String "error", _ -> Error (json |> member "error" |> member "message" |> to_string)
+    | _ -> Error "Logseq CLI failed"
+  with
+  | Unix.Unix_error (code, _, _) -> Error (Unix.error_message code)
+  | Sys_error message -> Error message
+  | Yojson.Json_error _ | Type_error _ | Undefined _ ->
+      Error "Unexpected CLI response. Check --cli and refresh"
+
+let load t () =
+  invoke t ["show"; "--page"; t.page; "--level"; "1000"; "--linked-references"; "false"]
+    (fun data ->
+      let blocks = Dynarray.create () in
+      let rec children depth node =
+        match member "block/children" node with
+        | `Null -> ()
+        | value -> List.iter (fun child ->
+            let id = member "db/id" child |> to_int in
+            let title = member "block/title" child |> to_string_option
+              |> Option.value ~default:"" in
+            Dynarray.add_last blocks { id; title; depth };
+            children (depth+1) child) (to_list value)
+      in
+      children 0 (member "root" data);
+      Dynarray.to_array blocks)
+
+let save t target text =
+  let location = match target with
+    | Update id -> ["--id"; string_of_int id]
+    | Root -> ["--target-page"; t.page]
+    | After id -> ["--target-id"; string_of_int id; "--pos"; "sibling"]
+    | Child id -> ["--target-id"; string_of_int id; "--pos"; "last-child"]
+  in
+  invoke t (["upsert"; "block"; "--content=" ^ text] @ location)
+    (fun data ->
+      match target with
+      | Update id -> id
+      | _ -> member "result" data |> index 0 |> to_int)

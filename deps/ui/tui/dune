@@ -1,0 +1,15 @@
+(library
+ (name logseq_tui)
+ (modules outline view session graph)
+ (libraries lui.tui lui yojson unix str)
+ (preprocess (pps lui.ppx)))
+
+(executable
+ (name main)
+ (modules main)
+ (libraries logseq_tui))
+
+(test
+ (name test_tui)
+ (modules test_tui)
+ (libraries logseq_tui))
