@@ -5541,8 +5541,10 @@ let test_startup_graph_resolution ~finish =
   and current = "logseq_db_boot-test-current"
   and url = "logseq_db_boot-test-url"
   and source = "logseq_db_boot-test-source"
-  and work = "logseq_db_boot-test-work" in
-  let repos = [ first; tab; current; url; source; work ] in
+  and work = "logseq_db_boot-test-work"
+  and prefixed = "logseq_db_LOGSEQ_DB_Work"
+  and unicode = "logseq_db_" ^ {js|Équipe|js} in
+  let repos = [ first; tab; current; url; source; work; prefixed; unicode ] in
   let url_uuid = "11111111-1111-1111-1111-111111111111"
   and shared_uuid = "22222222-2222-4222-8222-222222222222"
   and tab_uuid = "33333333-3333-4333-8333-333333333333" in
@@ -5579,7 +5581,7 @@ let test_startup_graph_resolution ~finish =
         restore_session "ls-tab-repo" previous_tab_repo;
         restore_session "ls-tab-graph-id" previous_tab_graph_id;
         restore_storage "ls-last-repo" previous_last_repo;
-        List.iter Graphs_meta.drop [ first; tab; current; url; source; work ];
+        List.iter Graphs_meta.drop [ first; tab; current; url; source; work; prefixed; unicode ];
         finish ();
         Js.Promise.resolve ()
     | case :: rest ->
@@ -5634,6 +5636,14 @@ let test_startup_graph_resolution ~finish =
        ; ( "startup resolution accepts legacy graph-name deep links"
          , work
          , (fun () -> Ui_services.nav_set_hash "#/page/Home?graph=boot-test-work")
+         , false )
+       ; ( "startup resolution preserves names that only share the database prefix case-insensitively"
+         , prefixed
+         , (fun () -> Ui_services.nav_set_hash "#/page/Home?graph=logseq_db_LOGSEQ_DB_Work")
+         , false )
+       ; ( "startup resolution matches legacy graph names with Unicode casing"
+         , unicode
+         , (fun () -> Ui_services.nav_set_hash ("#/page/Home?graph=" ^ {js|équipe|js}))
          , false ) ])
 
 (* frontend.handler.graph-test: graph creation trims and lowercases the

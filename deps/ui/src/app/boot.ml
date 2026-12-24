@@ -56,9 +56,9 @@ let pick_graph repos =
          | None ->
              Option.bind (Ui_services.nav_hash_query_param "graph") (fun identifier ->
                let db_prefix = "logseq_db_" in
-               let trim_lower s = String.lowercase_ascii (String.trim s) in
+               let trim_lower s = Js.String.toLowerCase (String.trim s) in
                let rec strip_prefix s =
-                 if Str_util.starts_with_ci s db_prefix then
+                 if String.length s >= String.length db_prefix && String.sub s 0 (String.length db_prefix) = db_prefix then
                    strip_prefix (String.trim (String.sub s (String.length db_prefix) (String.length s - String.length db_prefix)))
                  else s
                in
