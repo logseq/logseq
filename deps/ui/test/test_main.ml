@@ -7544,6 +7544,17 @@ let test_embedded_enter ~finish =
         S.pending_focus := saved_focus;
         finish ()) 20)) 20)) 20)
 
+let test_journal_table_popup_readonly () =
+  let journal = {(block "table-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
+  Views_popup.close_all ();
+  Fun.protect ~finally:Views_popup.close_all (fun () ->
+    Table_title_editor.show ~anchor:"table-title-test-journal" ~column_width:240 journal;
+    check "Journal table rows do not open an empty editor popup"
+      (!(Views_popup.open_popups) = []))
+
+let () = test_journal_table_popup_readonly ()
+
 let test_retired_embed_selection () =
   let module S = Editor_state in
   let module A = Editor_actions in
