@@ -1658,6 +1658,96 @@ let test_markdown_paste_extract_lifetime (h : host) =
     (fun () -> set_editing ~uuid:"other" ~buffer:"other" ~caret:5 ~base:"other")
     false
 
+(* frontend.handler.editor-async-test copy/cut collapsed-parent cases:
+   a structured clipboard export must ask the worker for hidden collapsed
+   descendants and preserve the complete preorder tree. *)
+let test_collapsed_parent_structured_clipboard (h : host) =
+  let root_uuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" in
+  let child_uuid = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" in
+  let grandchild_uuid = "cccccccc-cccc-cccc-cccc-cccccccccccc" in
+  let entity uuid title =
+    W.Map [ W.kw "block/uuid", W.Uuid uuid; W.kw "block/title", W.String title ]
+  in
+  let child_of parent uuid title =
+    W.Map
+      [ W.kw "block/uuid", W.Uuid uuid
+      ; W.kw "block/title", W.String title
+      ; W.kw "block/parent",
+        W.Map [ W.kw "db/id", W.Int 7; W.kw "block/uuid", W.Uuid parent ] ]
+  in
+  let root = entity root_uuid "Parent" in
+  let child = child_of root_uuid child_uuid "Child" in
+  let grandchild = child_of child_uuid grandchild_uuid "Grandchild" in
+  let lookup uuid = W.Array [ W.kw "block/uuid"; W.Uuid uuid ] in
+  let run_case ~cut =
+    let* () = settle h 40 in
+    stage_page h [ Test_check.block "clipboard-host" "host" ];
+    install_worker ~repo:h.repo h;
+    let worker = Option.get !Runtime.worker in
+    let requested_opts = ref None in
+    Runtime.worker := Some
+      { worker with
+        Worker_client.invoke_fn = (fun name args ->
+          match name, args with
+          | "thread-api/get-blocks", [ _; W.Array [ W.Map request ] ] ->
+              requested_opts := List.assoc_opt (W.Keyword "opts") request;
+              Js.Promise.resolve
+                (W.Array
+                   [ W.Map
+                       [ W.kw "block", root
+                       ; W.kw "children", W.Array [ child; grandchild ] ] ])
+          | "thread-api/export-blocks-as-format", [ _; _; W.Keyword format; _; _ ] ->
+              Js.Promise.resolve
+                (W.String
+                   (if format = "html" then "<ul><li>Parent</li></ul>"
+                    else "- Parent
+	- Child
+		- Grandchild"))
+          | _ -> worker.Worker_client.invoke_fn name args)
+      };
+    let* payload =
+      Subs_state.promise_of_task (A.block_clipboard ~repo:h.repo ~cut [ root_uuid ])
+      |> Js.Promise.then_ (fun payload -> Js.Promise.resolve (Some payload))
+      |> Js.Promise.catch (fun _ -> Js.Promise.resolve None)
+    in
+    let collapsed_requested =
+      match !requested_opts with
+      | Some opts -> Wire.get opts "include-collapsed-children?" = Some (W.Bool true)
+      | None -> false
+    in
+    check
+      ((if cut then "cut" else "copy")
+       ^ " collapsed parent clipboard requests hidden descendants")
+      collapsed_requested;
+    (match payload with
+     | Some payload -> (
+         check "structured clipboard carries plain and html exports"
+           (payload.Ui_services.text = "- Parent
+	- Child
+		- Grandchild"
+            && payload.Ui_services.html = "<ul><li>Parent</li></ul>");
+         match A.decode_block_clipboard ~repo:h.repo payload.Ui_services.logseq with
+         | Some (A.Clipboard_blocks (payload_cut, blocks)) ->
+             let titles =
+               List.filter_map (fun block -> Wire.map_get_string block "block/title") blocks
+             in
+             check
+               ((if cut then "cut" else "copy")
+                ^ " collapsed parent clipboard preserves complete preorder tree")
+               (payload_cut = cut && titles = [ "Parent"; "Child"; "Grandchild" ]);
+             check "structured clipboard normalizes parent references"
+               (match blocks with
+                | [ _; child; grandchild ] ->
+                    Wire.get child "block/parent" = Some (lookup root_uuid)
+                    && Wire.get grandchild "block/parent" = Some (lookup child_uuid)
+                | _ -> false)
+         | _ -> check "structured clipboard decodes copied blocks" false)
+     | None -> check "structured clipboard task resolves" false);
+    Js.Promise.resolve ()
+  in
+  let* () = run_case ~cut:false in
+  run_case ~cut:true
+
 (* ---------- structural input ---------- *)
 
 let test_enter_split (h : host) =
@@ -6440,6 +6530,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_clipboard_text_paste_editor_lifetime h in
   let* () = test_memory_clipboard_block_paste h in
   let* () = test_markdown_paste_extract_lifetime h in
+  let* () = test_collapsed_parent_structured_clipboard h in
   let* () = test_exit_waits_for_save h in
   let* () = test_exit_race_preserves_clicked_editor h in
   let* () = test_shift_exit_without_click_selects h in
