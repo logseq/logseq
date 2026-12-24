@@ -15,6 +15,10 @@ let await p =
   | Rejected exn -> raise exn
   | Pending -> assert false
 
+let expect_rejected message p =
+  if (try ignore (await p); false with _ -> true) then ()
+  else failwith message
+
 let with_daemon test =
   let listener = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Fun.protect ~finally:(fun () -> Unix.close listener) (fun () ->
@@ -68,7 +72,53 @@ let check_failure body =
 (* Lifecycle-orchestration tests use an isolated root and a real loopback
    HTTP/SSE endpoint. The endpoint is only a wire-compatible worker: all
    attach, reuse, release, and subscription decisions under test are made by
-   the actual Daemon_client code. *)
+   the actual Daemon_client code.
+
+   Master Electron db-worker-manager cases with no exact daemon_client
+   counterpart (the adapted cases name their master test in nearby comments):
+   - ensure-stopped-stops-only-on-last-window: native windows are separate
+     processes; cross-window use is represented inside the worker by native
+     SSE pins and its parent-pipe watcher, not by an in-process window->repo
+     refcount in daemon_client.
+   - ensure-repo-stopped-detaches-all-windows-and-stops-runtime-once: a
+     repo-wide stop spans independent native window processes and belongs to
+     graph-lifecycle/worker ownership; daemon_client exposes only this
+     process's exact-repo release.
+   - managed-daemon-start-uses-cli-shared-server-path-with-electron-owner:
+     native intentionally spawns the OCaml db-worker directly instead of
+     entering Electron's cljs cli-server ensure-server path.
+   - failed-repo-stop-retains-manager-record: native release closes a
+     lifetime pipe and has no boolean stop acknowledgement, failure result,
+     or manager record to retain.
+   - deletion-invalidates-pending-window-start: native attach/spawn is
+     serialized behind attach_mu rather than represented as a pending
+     window-start epoch. Post-attach deletion is covered by
+     check_local_graph_gone_detaches_cached_runtime, and generation fencing
+     (including an in-flight generation change) is covered by the generation
+     tests below.
+   - concurrent-window-release-stops-last-worker-once: the last-user
+     decision is cross-process worker state, not shared memory in one
+     daemon_client process. The in-process serialized release primitive is
+     covered by check_concurrent_owned_releases_close_lifetime_pipe_once.
+   - failed-last-window-stop-retains-runtime-for-retry: closing the native
+     lifetime pipe cannot return false, so there is no failed-stop retry
+     state machine in this client.
+   - concurrent-window-release-stops-real-worker-and-reopens: that master
+     case is a real-worker Electron manager integration test; this file is
+     scoped to daemon_client with a wire-compatible fake worker.
+   - concurrent-starts-retain-options-while-switching-graphs: native has no
+     per-window manager retaining independent start options; each process has
+     one active graph transport and options are call-scoped. The underlying
+     serialized attach race is covered by
+     check_concurrent_runtime_requests_share_one_attachment.
+   - invalidated-recovery-closes-only-its-uninstalled-observer and
+     invalidated-initial-start-retires-its-observer: daemon_client has no
+     recovery/start future, manager epoch, or observer installed before
+     attachment; generation mismatches are rejected before reuse instead.
+   - stop-all-preserves-failed-runtime-and-closes-successful-observers:
+     dispose detaches every local attachment without per-daemon shutdown
+     requests, so partial stop failure and failed-runtime retention do not
+     exist in this design. *)
 let rec remove_tree path =
   if Sys.file_exists path then begin
     if Sys.is_directory path then begin
@@ -92,7 +142,11 @@ let () =
   (* Embedding configuration is process-wide. Make the expected health
      fingerprint independent of the developer machine running this test. *)
   Unix.putenv "LOGSEQ_EMBEDDINGS_URL" "";
-  Unix.putenv "LOGSEQ_EMBEDDING_MODEL" ""
+  Unix.putenv "LOGSEQ_EMBEDDING_MODEL" "";
+  (* These tests never intentionally launch a real worker. Make an unexpected
+     spawn fail immediately and independently of the developer machine. *)
+  Unix.putenv "LOGSEQ_DB_WORKER_BIN"
+    (Filename.concat daemon_test_base "missing-db-worker")
 
 let daemon_test_lifecycle = lifecycle_dir ()
 let () =
@@ -126,11 +180,25 @@ let write_all fd s =
   in
   loop 0
 
+let fake_default_generation = "daemon-client-test-generation"
+
+let write_fake_lifecycle_state ?(generation = fake_default_generation)
+    ?(phase = "available") repo =
+  let dir =
+    Filename.concat daemon_test_lifecycle (encode_graph repo)
+  in
+  mkdir_p dir;
+  Out_channel.with_open_bin (Filename.concat dir "state.json") (fun oc ->
+      Printf.fprintf oc
+        "{\"generation\":%s,\"phase\":%s,\"workers\":[]}\n"
+        (json_quote generation) (json_quote phase))
+
 type fake_daemon =
   { fake_listener : Unix.file_descr
   ; fake_port : int
   ; fake_base : string
   ; fake_repo : string
+  ; fake_generation : string
   ; fake_mutex : Mutex.t
   ; mutable fake_stopped : bool
   ; mutable fake_listener_open : bool
@@ -141,6 +209,7 @@ type fake_daemon =
   ; mutable fake_unavailable : bool
   ; mutable fake_sse_opens : int
   ; mutable fake_sse_closes : int
+  ; mutable fake_sse_paths : string list
   ; mutable fake_sse_fds : Unix.file_descr list
   }
 
@@ -215,7 +284,7 @@ let fake_health_json d =
   ^ ",\"ownership-protocol\":\"sqlite-v1\""
   ^ ",\"invoke-protocol\":\"bare-transit-v1\""
   ^ ",\"native-shutdown-guard\":true"
-  ^ ",\"generation\":\"daemon-client-test-generation\""
+  ^ ",\"generation\":" ^ q d.fake_generation
   ^ ",\"root-dir\":" ^ q root
   ^ ",\"storage\":{\"root\":" ^ q root
   ^ ",\"graphsDir\":" ^ q graphs
@@ -261,6 +330,7 @@ let rec serve_fake_connection d fd =
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n\n";
           fake_mutate d (fun () ->
               d.fake_sse_opens <- d.fake_sse_opens + 1;
+              d.fake_sse_paths <- path :: d.fake_sse_paths;
               d.fake_sse_fds <- fd :: d.fake_sse_fds);
           monitor_sse_close d fd
         end
@@ -286,7 +356,8 @@ let rec serve_fake_connection d fd =
       if not (List.exists ((=) fd) d.fake_sse_fds) then
         (try Unix.close fd with Unix.Unix_error _ -> ()))
 
-let start_fake_daemon repo =
+let start_fake_daemon ?(generation = fake_default_generation) repo =
+  write_fake_lifecycle_state ~generation repo;
   let listener = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.setsockopt listener Unix.SO_REUSEADDR true;
   Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
@@ -301,6 +372,7 @@ let start_fake_daemon repo =
     ; fake_port = port
     ; fake_base = "http://127.0.0.1:" ^ string_of_int port
     ; fake_repo = repo
+    ; fake_generation = generation
     ; fake_mutex = Mutex.create ()
     ; fake_stopped = false
     ; fake_listener_open = true
@@ -311,6 +383,7 @@ let start_fake_daemon repo =
     ; fake_unavailable = false
     ; fake_sse_opens = 0
     ; fake_sse_closes = 0
+    ; fake_sse_paths = []
     ; fake_sse_fds = [] }
   in
   let rec accept_loop () =
@@ -409,6 +482,332 @@ let with_lifecycle_test daemons test =
       write_server_list [])
     test
 
+let install_owned_attachment daemon repo =
+  let reader, writer = Unix.pipe ~cloexec:true () in
+  Hashtbl.replace attached (attachment_key repo)
+    { pid = Unix.getpid ()
+    ; port = daemon.fake_port
+    ; base = daemon.fake_base
+    ; lifetime = Some writer };
+  reader
+
+let pipe_closed reader =
+  match Unix.select [ reader ] [] [] 0.2 with
+  | [], _, _ -> false
+  | _ ->
+      (try Unix.read reader (Bytes.create 1) 0 1 = 0
+       with Unix.Unix_error _ -> true)
+
+let assert_no_shutdowns daemons =
+  List.iter
+    (fun daemon ->
+       let _, _, shutdowns, _, _ = fake_counts daemon in
+       if shutdowns <> 0 then
+         failwith "native lifecycle release sent an explicit shutdown")
+    daemons
+
+(* Master: ensure-started-is-idempotent-for-same-window and
+   duplicate-window-release-shares-the-last-stop. Native has one window per
+   process, so the counterpart is the owned attachment/lifetime pipe: repeat
+   attachment must not close it, and duplicate release must be a no-op. The
+   macOS app may remain running after the graph window closes; closing this
+   pipe is what allows the app-owned worker to exit without process exit. *)
+let check_owned_runtime_attach_is_idempotent_and_duplicate_release_is_noop () =
+  let repo = "logseq_db_daemon_client_owned_idempotent" in
+  let daemon = start_fake_daemon repo in
+  with_lifecycle_test [ daemon ] (fun () ->
+      let reader = install_owned_attachment daemon repo in
+      Fun.protect ~finally:(fun () -> Unix.close reader) (fun () ->
+          let first = runtime_base repo in
+          let second = runtime_base repo in
+          if first <> daemon.fake_base || second <> first then
+            failwith "an owned runtime attachment was not idempotent";
+          if pipe_closed reader then
+            failwith "reusing an owned runtime closed its lifetime pipe";
+          release_runtime repo;
+          if not (pipe_closed reader) then
+            failwith "releasing an owned runtime kept its lifetime pipe open";
+          release_runtime repo;
+          if Hashtbl.mem attached (attachment_key repo) then
+            failwith "duplicate release resurrected the runtime attachment";
+          assert_no_shutdowns [ daemon ]))
+
+(* Master: ensure-started-reuses-prefix-equivalent-runtime. *)
+let check_prefix_equivalent_runtime_is_reused () =
+  let plain = "daemon_client_prefix_equivalent" in
+  let prefixed = "logseq_db_" ^ plain in
+  let daemon = start_fake_daemon plain in
+  with_lifecycle_test [ daemon ] (fun () ->
+      let first = runtime_base plain in
+      let second = runtime_base prefixed in
+      if first <> daemon.fake_base || second <> first then
+        failwith "prefixed and plain graph names did not share a runtime";
+      if attachment_key plain <> attachment_key prefixed then
+        failwith "prefixed and plain graph names have different attachment keys";
+      if Hashtbl.length attached <> 1 then
+        failwith "prefix-equivalent graph names created duplicate attachments";
+      assert_no_shutdowns [ daemon ])
+
+(* Master: ensure-started-switches-window-repo-and-stops-previous-daemon.
+   The native stop signal is closing the owning window's lifetime pipe; an
+   explicit HTTP shutdown belongs to lifecycle management, not graph switch. *)
+let check_owned_graph_switch_releases_lifetime_pipe () =
+  let repo_a = "logseq_db_daemon_client_owned_switch_a" in
+  let repo_b = "logseq_db_daemon_client_owned_switch_b" in
+  let daemon_a = start_fake_daemon repo_a in
+  let daemon_b = start_fake_daemon repo_b in
+  with_lifecycle_test [ daemon_a; daemon_b ] (fun () ->
+      let reader = install_owned_attachment daemon_a repo_a in
+      Fun.protect ~finally:(fun () -> Unix.close reader) (fun () ->
+          let transport = create_transport () in
+          let base_a = open_graph transport repo_a in
+          if base_a <> daemon_a.fake_base then failwith "graph A attached to the wrong daemon";
+          let base_b = open_graph transport repo_b in
+          if base_b <> daemon_b.fake_base then failwith "graph B attached to the wrong daemon";
+          wait_for "graph switch kept the previous owned attachment"
+            (fun () -> not (Hashtbl.mem attached (attachment_key repo_a)));
+          if not (pipe_closed reader) then
+            failwith "graph switch kept the previous owner's lifetime pipe open";
+          wait_for "graph switch kept the previous native SSE pin"
+            (fun () ->
+               let _, _, _, _, closes_a = fake_counts daemon_a in
+               closes_a = 1);
+          assert_no_shutdowns [ daemon_a; daemon_b ]))
+
+(* Master: release-runtime-detaches-only-requested-window-repo-association,
+   ensure-stopped-stale-repo-does-not-clear-new-window-mapping, and
+   ensure-stopped-stale-intermediate-repo-after-switch-back-keeps-current-repo.
+   A native release names a graph, not a window; exact-key removal is the
+   daemon_client counterpart of ignoring stale window cleanup. *)
+let check_stale_releases_do_not_detach_current_graph () =
+  let repo_a = "logseq_db_daemon_client_stale_release_a" in
+  let repo_b = "logseq_db_daemon_client_stale_release_b" in
+  let daemon_a = start_fake_daemon repo_a in
+  let daemon_b = start_fake_daemon repo_b in
+  with_lifecycle_test [ daemon_a; daemon_b ] (fun () ->
+      let transport = create_transport () in
+      ignore (open_graph transport repo_a);
+      ignore (open_graph transport repo_b);
+      wait_for "first graph switch kept graph A"
+        (fun () -> not (Hashtbl.mem attached (attachment_key repo_a)));
+      release_runtime repo_a;
+      if not (Hashtbl.mem attached (attachment_key repo_b)) then
+        failwith "a stale graph-A release detached current graph B";
+      ignore (open_graph transport repo_a);
+      wait_for "switchback kept graph B"
+        (fun () -> not (Hashtbl.mem attached (attachment_key repo_b)));
+      release_runtime repo_b;
+      if not (Hashtbl.mem attached (attachment_key repo_a)) then
+        failwith "a stale graph-B release detached current graph A";
+      assert_no_shutdowns [ daemon_a; daemon_b ])
+
+(* Master: stop-all-stops-every-active-graph and
+   stop-all-skips-external-runtimes. Native dispose is the process-wide
+   stop-all: owned workers receive EOF on their lifetime pipes while external
+   workers are only unpinned. *)
+let check_dispose_retires_owned_and_external_attachments () =
+  let owned_repo = "logseq_db_daemon_client_dispose_owned" in
+  let external_repo = "logseq_db_daemon_client_dispose_external" in
+  let owned = start_fake_daemon owned_repo in
+  let external_daemon = start_fake_daemon external_repo in
+  with_lifecycle_test [ owned; external_daemon ] (fun () ->
+      let reader = install_owned_attachment owned owned_repo in
+      Fun.protect ~finally:(fun () -> Unix.close reader) (fun () ->
+          let external_base = runtime_base external_repo in
+          if external_base <> external_daemon.fake_base then
+            failwith "external runtime attached to the wrong daemon";
+          dispose ();
+          if Hashtbl.length attached <> 0 then failwith "dispose kept runtime attachments";
+          if not (pipe_closed reader) then
+            failwith "dispose kept an owned lifetime pipe open";
+          assert_no_shutdowns [ owned; external_daemon ]))
+
+(* Master: cached-runtime-rejects-a-removed-generation. The health endpoint
+   carries the worker's admission generation; reusing it after the lifecycle
+   file advances would attach the new graph generation to its old worker. *)
+let check_stale_generation_rediscovers_current_worker () =
+  let repo = "logseq_db_daemon_client_generation_recovery" in
+  let old_generation = "daemon-client-old-generation" in
+  let new_generation = "daemon-client-new-generation" in
+  let stale = start_fake_daemon ~generation:old_generation repo in
+  let replacement = start_fake_daemon ~generation:new_generation repo in
+  write_fake_lifecycle_state ~generation:old_generation repo;
+  with_lifecycle_test [ stale; replacement ] (fun () ->
+      let first = runtime_base repo in
+      if first <> stale.fake_base then failwith "initial runtime did not use the current-generation daemon";
+      write_fake_lifecycle_state ~generation:new_generation repo;
+      let recovered = runtime_base repo in
+      if recovered <> replacement.fake_base then
+        failwith "a stale-generation runtime was reused instead of the current worker";
+      match Hashtbl.find_opt attached (attachment_key repo) with
+      | Some attachment when attachment.port = replacement.fake_port ->
+          assert_no_shutdowns [ stale; replacement ]
+      | _ -> failwith "generation recovery did not install the replacement attachment")
+
+(* Master: cached-runtime-rejects-requested-old-generation. *)
+let check_requested_old_generation_is_rejected () =
+  let repo = "logseq_db_daemon_client_requested_generation" in
+  let generation = "daemon-client-requested-generation" in
+  let daemon = start_fake_daemon ~generation repo in
+  with_lifecycle_test [ daemon ] (fun () ->
+      let old_request =
+        ipc
+          [ Wire.String "db-worker-runtime"; Wire.String repo
+          ; Wire.Map [ Wire.kw "generation", Wire.String "daemon-client-old-request" ] ]
+      in
+      expect_rejected "an old requested generation attached successfully" old_request;
+      if Hashtbl.mem attached (attachment_key repo) then
+        failwith "an old requested generation left a runtime attachment";
+      let good_request =
+        ipc
+          [ Wire.String "db-worker-runtime"; Wire.String repo
+          ; Wire.Map [ Wire.kw "generation", Wire.String generation ] ]
+      in
+      ignore (await good_request);
+      if not (Hashtbl.mem attached (attachment_key repo)) then
+        failwith "the current requested generation did not attach")
+
+(* Generation-fenced native counterpart of master's
+   deletion-invalidates-pending-window-start: once a lifecycle generation
+   changes underneath an in-flight attach, that request must not install even
+   a healthy worker for the replacement generation. Native has no window-start
+   epoch, so this fencing applies to requests carrying an explicit generation. *)
+let check_generation_change_invalidates_inflight_requested_attach () =
+  let repo = "logseq_db_daemon_client_inflight_generation" in
+  let old_generation = "daemon-client-inflight-old-generation" in
+  let new_generation = "daemon-client-inflight-new-generation" in
+  let stale = start_fake_daemon ~generation:old_generation repo in
+  let replacement = start_fake_daemon ~generation:new_generation repo in
+  write_fake_lifecycle_state ~generation:old_generation repo;
+  fake_mutate stale (fun () -> stale.fake_unavailable <- true);
+  with_lifecycle_test [ stale; replacement ] (fun () ->
+      let request =
+        ipc
+          [ Wire.String "db-worker-runtime"; Wire.String repo
+          ; Wire.Map [ Wire.kw "generation", Wire.String old_generation ] ]
+      in
+      wait_for "generation-fenced attach did not probe the draining worker"
+        (fun () ->
+           let probes, _, _, _, _ = fake_counts stale in
+           probes > 0);
+      write_fake_lifecycle_state ~generation:new_generation repo;
+      expect_rejected
+        "a generation-invalidated in-flight attach installed a runtime" request;
+      if Hashtbl.mem attached (attachment_key repo) then
+        failwith "a generation-invalidated in-flight attach left an attachment";
+      assert_no_shutdowns [ stale; replacement ])
+
+(* Master: recovery-and-stop-all-retire-owned-and-external-observers (the
+   recovery half; the stop-all half is covered by the dispose tests).
+   daemon_client's observer is the native SSE pin: after the worker is lost,
+   recovery must replace that pin rather than reuse the dead subscription. *)
+let check_recovery_replaces_sse_pin () =
+  let repo = "logseq_db_daemon_client_sse_recovery" in
+  let stale = start_fake_daemon repo in
+  let replacement = start_fake_daemon repo in
+  with_lifecycle_test [ stale; replacement ] (fun () ->
+      let transport = create_transport () in
+      let first = open_graph transport repo in
+      if first <> stale.fake_base then failwith "initial graph open used the wrong daemon";
+      if not (fake_mutate stale (fun () ->
+          List.exists ((=) "/v1/events?client=native") stale.fake_sse_paths)) then
+        failwith "active graph recovery did not establish a native ownership pin";
+      let old_state = Option.get transport.sse in
+      stop_fake_daemon stale;
+      wait_for "client did not retire the lost SSE subscription"
+        (fun () -> Atomic.get old_state.stopped);
+      let recovered = open_graph transport repo in
+      if recovered <> replacement.fake_base then
+        failwith "SSE recovery did not use the replacement daemon";
+      (match transport.sse with
+       | Some state when state != old_state && not (Atomic.get state.stopped) -> ()
+       | _ -> failwith "SSE recovery kept or stopped the old subscription");
+      wait_for "replacement daemon did not receive a native SSE pin"
+        (fun () ->
+           let _, _, _, opens, _ = fake_counts replacement in
+           opens = 1))
+
+(* Master: failed-recovery-retires-the-old-observer. In native the observer
+   is also a cross-window ownership pin. If a generation-stale worker cannot
+   be replaced, failed recovery must still close that pin; otherwise this
+   client itself can keep the stale worker alive and block the next owner. *)
+let check_failed_generation_recovery_retires_sse_pin () =
+  let repo = "logseq_db_daemon_client_failed_sse_recovery" in
+  let old_generation = "daemon-client-failed-recovery-old-generation" in
+  let new_generation = "daemon-client-failed-recovery-new-generation" in
+  let stale = start_fake_daemon ~generation:old_generation repo in
+  with_lifecycle_test [ stale ] (fun () ->
+      let transport = create_transport () in
+      let first = open_graph transport repo in
+      if first <> stale.fake_base then failwith "initial graph open used the wrong daemon";
+      let old_state = Option.get transport.sse in
+      write_fake_lifecycle_state ~generation:new_generation repo;
+      let retry =
+        invoke transport "thread-api/create-or-open-db"
+          [ Wire.String repo; Wire.Map [] ]
+      in
+      expect_rejected "generation-stale recovery unexpectedly succeeded" retry;
+      if not (Atomic.get old_state.stopped) then
+        failwith "failed recovery kept the stale observer state active";
+      wait_for "failed recovery kept the stale native SSE pin"
+        (fun () ->
+           let _, _, _, _, closes = fake_counts stale in
+           closes = 1);
+      if Hashtbl.mem attached (attachment_key repo) then
+        failwith "failed generation recovery kept a runtime attachment";
+      assert_no_shutdowns [ stale ])
+
+(* Concurrent releases exercise the native primitive underneath master's
+   concurrent-window-release cases. Cross-window last-user ownership remains
+   worker-side, but duplicate in-process release must still be serialized so
+   exactly one detach closes the owned lifetime pipe. *)
+let check_concurrent_owned_releases_close_lifetime_pipe_once () =
+  let repo = "logseq_db_daemon_client_concurrent_release" in
+  let daemon = start_fake_daemon repo in
+  with_lifecycle_test [ daemon ] (fun () ->
+      let reader = install_owned_attachment daemon repo in
+      Fun.protect ~finally:(fun () -> Unix.close reader) (fun () ->
+          let calls =
+            List.init 6 (fun _ ->
+                ipc [ Wire.String "releaseDbWorkerRuntime"; Wire.String repo ])
+          in
+          List.iter (fun call -> ignore (await call)) calls;
+          if Hashtbl.mem attached (attachment_key repo) then
+            failwith "concurrent releases left the runtime attached";
+          if not (pipe_closed reader) then
+            failwith "concurrent releases kept the owned lifetime pipe open";
+          assert_no_shutdowns [ daemon ]))
+
+(* Concurrent ipc callers exercise the same attach mutex used by prewarm and
+   graph opens. This is the native primitive underneath the master concurrency
+   cases; it intentionally has no window-manager option matrix. *)
+let check_concurrent_runtime_requests_share_one_attachment () =
+  let repo = "logseq_db_daemon_client_concurrent_attach" in
+  let daemon = start_fake_daemon repo in
+  with_lifecycle_test [ daemon ] (fun () ->
+      let calls =
+        List.init 6 (fun _ ->
+            ipc [ Wire.String "db-worker-runtime"; Wire.String repo; Wire.Map [] ])
+      in
+      let bases =
+        List.map
+          (fun call ->
+             match Wire.map_get_string (await call) "base-url" with
+             | Some base -> base
+             | None -> failwith "db-worker-runtime did not return a base-url")
+          calls
+      in
+      if not (List.for_all ((=) daemon.fake_base) bases) then
+        failwith "concurrent runtime requests returned different daemons";
+      if Hashtbl.length attached <> 1 then
+        failwith "concurrent runtime requests created duplicate attachments";
+      assert_no_shutdowns [ daemon ])
+
+(* Master: ensure-started-reuses-daemon-across-windows,
+   ensure-window-stopped-does-not-stop-external-runtime, and
+   ensure-repo-stopped-skips-stop-for-external-runtime. server-list discovery
+   is exactly how a later native window process reuses a worker owned or
+   started elsewhere; lifetime=None marks that runtime as external here. *)
 let check_discovered_runtime_is_reused_and_released_without_shutdown () =
   let repo = "logseq_db_daemon_client_reuse" in
   let daemon = start_fake_daemon repo in
@@ -428,6 +827,8 @@ let check_discovered_runtime_is_reused_and_released_without_shutdown () =
       if shutdowns <> 0 then
         failwith "releasing a reused external runtime sent an explicit shutdown")
 
+(* Master: ensure-started-switches-window-repo-and-stops-previous-daemon,
+   external-runtime form. The owned lifetime-pipe form is covered above. *)
 let check_graph_switch_releases_previous_pin_without_shutdown () =
   let repo_a = "logseq_db_daemon_client_switch_a" in
   let repo_b = "logseq_db_daemon_client_switch_b" in
@@ -452,21 +853,29 @@ let check_graph_switch_releases_previous_pin_without_shutdown () =
       if shutdowns_a <> 0 || shutdowns_b <> 0 then
         failwith "graph switch sent an explicit shutdown")
 
+(* Master: ensure-started-restarts-unhealthy-cached-runtime. *)
 let check_unhealthy_attachment_rediscovers_compatible_worker () =
   let repo = "logseq_db_daemon_client_recovery" in
   let stale = start_fake_daemon repo in
   let replacement = start_fake_daemon repo in
   with_lifecycle_test [ stale; replacement ] (fun () ->
-      let first = runtime_base repo in
-      if first <> stale.fake_base then failwith "initial runtime did not use the first healthy daemon";
-      stop_fake_daemon stale;
-      let recovered = runtime_base repo in
-      if recovered <> replacement.fake_base then
-        failwith "an unreachable cached runtime was not replaced by the compatible daemon";
-      match Hashtbl.find_opt attached (attachment_key repo) with
-      | Some attachment when attachment.port = replacement.fake_port -> ()
-      | _ -> failwith "recovery did not install the replacement attachment")
+      let reader = install_owned_attachment stale repo in
+      Fun.protect ~finally:(fun () -> Unix.close reader) (fun () ->
+          let first = runtime_base repo in
+          if first <> stale.fake_base then failwith "initial runtime did not use the first healthy daemon";
+          stop_fake_daemon stale;
+          let recovered = runtime_base repo in
+          if recovered <> replacement.fake_base then
+            failwith "an unreachable cached runtime was not replaced by the compatible daemon";
+          if not (pipe_closed reader) then
+            failwith "recovery kept the unhealthy owned lifetime pipe open";
+          match Hashtbl.find_opt attached (attachment_key repo) with
+          | Some attachment when attachment.port = replacement.fake_port -> ()
+          | _ -> failwith "recovery did not install the replacement attachment"))
 
+(* Master: opening-during-last-window-stop-waits-for-a-new-runtime. A
+   draining native worker answers 503 while it closes; attach must wait for
+   either readiness or disappearance rather than reusing it optimistically. *)
 let check_attach_waits_for_unavailable_worker_to_become_ready () =
   let repo = "logseq_db_daemon_client_open_race" in
   let daemon = start_fake_daemon repo in
@@ -496,6 +905,9 @@ let check_attach_waits_for_unavailable_worker_to_become_ready () =
       if health_requests < 2 then
         failwith "attach did not wait across the worker's unavailable response")
 
+(* Post-attach deletion counterpart relevant to master's generation and
+   invalidation cases: a worker-published local-graph-gone event invalidates
+   this process's cached attachment immediately. *)
 let check_local_graph_gone_detaches_cached_runtime () =
   let repo = "logseq_db_daemon_client_deleted" in
   let daemon = start_fake_daemon repo in
@@ -512,6 +924,9 @@ let check_local_graph_gone_detaches_cached_runtime () =
       let _, _, shutdowns, _, _ = fake_counts daemon in
       if shutdowns <> 0 then failwith "deletion sent an explicit shutdown from the host")
 
+(* Master: ensure-window-stopped-releases-active-runtime-by-window. Native
+   process/window disposal drops every local attachment but must never send a
+   management shutdown to a reused external worker. *)
 let check_dispose_releases_graph_pin_without_shutdown () =
   let repo = "logseq_db_daemon_client_dispose" in
   let daemon = start_fake_daemon repo in
@@ -582,6 +997,18 @@ let check_import_registration_gate () =
   | _ -> failwith "rollback without a worker base was not a no-op"
 
 let () =
+  check_owned_runtime_attach_is_idempotent_and_duplicate_release_is_noop ();
+  check_prefix_equivalent_runtime_is_reused ();
+  check_owned_graph_switch_releases_lifetime_pipe ();
+  check_stale_releases_do_not_detach_current_graph ();
+  check_dispose_retires_owned_and_external_attachments ();
+  check_stale_generation_rediscovers_current_worker ();
+  check_requested_old_generation_is_rejected ();
+  check_generation_change_invalidates_inflight_requested_attach ();
+  check_recovery_replaces_sse_pin ();
+  check_failed_generation_recovery_retires_sse_pin ();
+  check_concurrent_owned_releases_close_lifetime_pipe_once ();
+  check_concurrent_runtime_requests_share_one_attachment ();
   check_discovered_runtime_is_reused_and_released_without_shutdown ();
   check_graph_switch_releases_previous_pin_without_shutdown ();
   check_unhealthy_attachment_rediscovers_compatible_worker ();
