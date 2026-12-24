@@ -220,7 +220,11 @@ let create ctx (model : Model.t Signal.signal) =
          Option.iter (fun (root : Model.block) ->
            let original block = Option.map fst block.Model.block_original in
            Option.iter (fun source ->
-             S.set_silent (fun st -> {st with S.selection_scope = source.Outliner_projection.source_scope}))
+             let scope = source.Outliner_projection.source_scope in
+             let uuid = Option.get root.block_uuid in
+             let owner = S.original_owner_in_scope ~scope uuid in
+             S.set_silent (fun st -> {st with S.selection_scope = scope;
+               selected_hosts = S.Hosts.add uuid owner st.selected_hosts}))
              (List.find_opt (fun source -> List.exists (fun (block : Model.block) ->
                block.block_uuid = root.block_uuid && original block = original root)
                source.Outliner_projection.source_blocks)

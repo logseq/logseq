@@ -1,3 +1,4 @@
+module Hosts : Map.S with type key = string
 module String_set :
   sig
     type elt = String.t
@@ -60,6 +61,7 @@ type drag_preview = {
 val drag_owner : scope:string -> string -> drag_owner
 type selection_snapshot = {
   snapshot_selected : String_set.t;
+  snapshot_hosts : (string * string) Hosts.t;
   snapshot_scope : string;
   snapshot_footer : string option;
   snapshot_anchor : string option;
@@ -95,6 +97,7 @@ val with_model : editing -> Edit_model.t -> editing
 type t = {
   editing : editing option;
   selected : String_set.t;
+  selected_hosts : (string * string) Hosts.t;
   selection_scope : string;
   selected_footer : string option;
   anchor : string option;
@@ -238,6 +241,9 @@ val selected : unit -> String_set.t
 val selection_scope : unit -> string
 val interaction_scope : unit -> string
 val is_selected : String_set.elt -> bool
+val add_selection_row :
+  String_set.t * (string * string) Hosts.t -> string * (string * string) ->
+  String_set.t * (string * string) Hosts.t
 val is_selected_in_view :
   scope:'a -> String_set.elt -> 'b * String_set.t -> bool
 val is_collapsed : String_set.elt -> bool
@@ -298,6 +304,7 @@ val has_query_body : Model.block -> bool
 val can_fold_title : Model.block -> bool
 val can_fold_block : Model.block -> bool
 val rendered_block : scope:string -> Model.block -> Model.block
+val rendered_block_tree : scope:string -> Model.block -> Model.block
 val find_in : Model.block list -> String.t -> Model.block option
 val remove_block_source : scope:string -> unit
 val register_block_source :
@@ -317,6 +324,9 @@ val iter_writable_outlines :
   (string option -> Model.block list -> (Model.block list -> unit) -> unit) ->
   unit
 val original_owner_in_scope : scope:string -> String.t -> String.t * string
+val selected_owner_in_scope : scope:string -> string -> string * string
+val embedded_occurrence_scope :
+  owner:string -> host:string -> string -> string option
 val original_uuid_in_scope : scope:string -> String.t -> String.t
 val find : String.t -> Model.block option
 type occurrence_registry = {
@@ -362,6 +372,8 @@ val find_parent_in_scope :
   scope:string -> String.t -> (Model.block option * int) option
 val has_siblings_on_both_sides : scope:string -> String.t -> bool
 val find_parent : String.t -> (Model.block option * int) option
+val static_row_scope : scope:string -> nested:bool -> Model.block -> string
+val map_visible : scope:string -> (scope:string -> depth:int -> Model.block -> 'a) -> 'a list
 val flat_visible : ?scope:string -> unit -> Model.block list
 val flat_all : unit -> Model.block list
 val prev_visible : ?scope:string -> String.t -> Model.block option

@@ -161,6 +161,7 @@ type vstate = {
   table_offset : int option;
   view_error : string option;
   blocks : (string, W.t) Hashtbl.t;
+  list_models : (string, Model.block) Hashtbl.t;
   loading : bool;
   collapsed_groups : Sset.t;
   query_rows : string list;

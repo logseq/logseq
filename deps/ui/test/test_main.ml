@@ -527,7 +527,46 @@ let test_decode () =
   eqs "child title" "child" (List.hd b.block_children).block_title;
   (* block/name fallback when block/title missing *)
   let w2 = Wire.Map [ (Wire.kw "block/name", Wire.String "nm") ] in
-  eqs "name fallback" "nm" (Decode.block_of_wire w2).block_title
+  eqs "name fallback" "nm" (Decode.block_of_wire w2).block_title;
+  (* Linked-reference rows use the same embed projection as page
+     outlines. Static rows must project nested embed descendants too;
+     otherwise the empty synthetic link row renders as a blank bullet. *)
+  let nested_target =
+    Decode.block_of_wire
+      (Wire.Map
+         [ (Wire.kw "block/uuid", Wire.String "nested-target")
+         ; (Wire.kw "block/title", Wire.String "Nested target") ])
+  in
+  let nested_host =
+    { (Decode.block_of_wire
+         (Wire.Map
+            [ (Wire.kw "block/uuid", Wire.String "nested-host")
+            ; (Wire.kw "block/title", Wire.String "")
+            ; ( Wire.kw "block/link"
+              , Wire.Map [ (Wire.kw "db/id", Wire.Int 43) ]) ])) with
+      Model.block_embed_children = [ nested_target ] }
+  in
+  let target =
+    { (Decode.block_of_wire
+         (Wire.Map
+            [ (Wire.kw "block/uuid", Wire.String "target")
+            ; (Wire.kw "block/title", Wire.String "Linked source") ])) with
+      Model.block_children = [ nested_host ] }
+  in
+  let host =
+    { (Decode.block_of_wire
+         (Wire.Map
+            [ (Wire.kw "block/uuid", Wire.String "host")
+            ; (Wire.kw "block/title", Wire.String "")
+            ; ( Wire.kw "block/link"
+              , Wire.Map [ (Wire.kw "db/id", Wire.Int 42) ]) ])) with
+      Model.block_embed_children = [ target ] }
+  in
+  check "wire embed retains its link id" (host.Model.block_link = Some 42);
+  let rendered = Editor_state.rendered_block_tree ~scope:"linked-references" host in
+  eqs "wire embed projects linked content" "Linked source" rendered.block_title;
+  eqs "wire embed projects nested linked content" "Nested target"
+    (List.hd rendered.block_children).block_title
 
 (* ---- Wire helpers ---- *)
 
@@ -5528,6 +5567,290 @@ let test_scoped_keyboard_selection () =
         A.move_selection_focus true;
         check "ArrowUp returns from an embedded root to its preceding host row"
           (S.selected () = S.String_set.singleton "before-embed")) [linking;page_link];
+      let embedded_source scope host =
+        S.make_block_source ~scope ~kind:S.Outliner
+          (fun () -> [S.rendered_block ~scope:"main" host]) in
+      model_stub := {Model.initial with route_page = Some (page [linked; linking; page_link])};
+      S.extra_sources := [embedded_source "first" linking; embedded_source "second" page_link];
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      let press ?(meta = false) ?(shift = false) scope uuid host =
+        let target = Web_dom.create_element "div" in
+        Web_dom.el_set_class target "ls-block";
+        Web_dom.el_set_attr target "data-cid" scope;
+        Web_dom.el_set_attr target "data-blockid" uuid;
+        Option.iter (Web_dom.el_set_attr target "data-originalblockid") host;
+        let ev = Ui_dom_web.ev_of (Stub_dom.make_event ~target "pointerdown") in
+        Block_selection.pointerdown {ev with buttons = 1; meta; shift};
+        Block_selection.pointerup ev;
+        ignore (Block_selection.consume_suppress ()) in
+      let toggle scope uuid host = press ~meta:true scope uuid host in
+      let placements () = List.map (fun uuid ->
+        fst (S.selected_owner_in_scope ~scope:(S.selection_scope ()) uuid)) (A.selected_uuids ()) in
+      toggle "first" "linked" (Some "linking");
+      toggle "second" "target" (Some "page-link");
+      check "Modifier selection retains the host of each embed"
+        (placements () = ["linking"; "page-link"]);
+      let snapshot = Option.get (S.selection_snapshot ()) in
+      A.clear_selection ();
+      A.restore_selection_snapshot snapshot;
+      toggle "second" "target" (Some "page-link");
+      check "Deselecting a second embed leaves the first host selected"
+        (placements () = ["linking"]);
+      toggle "first" "linked" (Some "linking");
+      toggle "main" "linked" None;
+      toggle "second" "target" (Some "page-link");
+      check "An ordinary selected source stays independent of a nested copy"
+        (placements () = ["linked"; "page-link"]);
+      model_stub := {Model.initial with route_page = Some (page [linking; linked; page_link])};
+      A.clear_selection ();
+      A.select_single_in ~scope:"main" "linked";
+      check "A selected source after its embed keeps its own identity"
+        (placements () = ["linked"]);
+      S.set (fun st -> {st with selected=S.String_set.of_list ["linked"; "target"]});
+      check "Range members resolve to their host even without a pointer press"
+        (placements () = ["linked"; "page-link"]);
+      let range_a = block "range-a" "A"
+      and range_b = block "range-b" "B"
+      and range_c = block "range-c" "C" in
+      let range_embed = {(block "range-embed-b" "") with Model.block_link = Some 59;
+        block_embed_children = [range_b]} in
+      model_stub := {Model.initial with route_page = Some
+        (page [range_embed; range_a; range_b; range_c])};
+      S.extra_sources := [];
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      press ~meta:true "main" "range-a" None;
+      press ~shift:true "main" "range-c" None;
+      check "Range deletion keeps an embedded copy outside the range unselected"
+        (A.selected_uuids () = ["range-a"; "range-b"; "range-c"]
+         && placements () = ["range-a"; "range-b"; "range-c"]);
+      let duplicate_source = block "duplicate-source" "Duplicate source" in
+      let duplicate_host = {(block "duplicate-host" "") with Model.block_link = Some 60;
+        block_embed_children = [duplicate_source]} in
+      model_stub := {Model.initial with route_page = Some
+        (page [block "duplicate-before" "Before"; duplicate_source; duplicate_host])};
+      let duplicate_scope = Outliner_projection.embedded_scope ~scope:"main" duplicate_host in
+      S.extra_sources := [S.make_block_source ~scope:duplicate_scope ~kind:S.Outliner
+        (fun () -> [S.rendered_block ~scope:"main" duplicate_host])];
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      press ~meta:true duplicate_scope "duplicate-source" (Some "duplicate-host");
+      press ~shift:true "main" "duplicate-before" None;
+      let delete_hosts () =
+        List.filter_map (fun (b : Model.block) ->
+          Option.map (fun uuid -> fst (S.selected_owner_in_scope
+            ~scope:(S.selection_scope ()) uuid)) b.Model.block_uuid)
+          (A.selected_snapshot ~for_delete:true ()).roots in
+      check "A range anchored on an embed keeps the anchor's host for deletion"
+        (delete_hosts () = ["duplicate-before"; "duplicate-host"]);
+      A.clear_selection ();
+      S.set (fun st -> {st with
+        selection_scope = "main";
+        selected = S.String_set.singleton "duplicate-source";
+        selected_hosts = S.Hosts.of_list ["duplicate-source", ("duplicate-host", "main")]});
+      A.begin_block_drag ~scope:"main" "duplicate-source";
+      check "Dragging an unselected source occurrence does not move its selected embed"
+        (A.dragged_block_uuids "duplicate-source" = ["duplicate-source"]);
+      A.end_block_drag ();
+      let range_scope = Outliner_projection.embedded_scope ~scope:"main" range_embed in
+      let repeated = [range_b; range_a; range_embed; range_c] in
+      model_stub := {Model.initial with route_page = Some (page repeated)};
+      register_embed range_embed;
+      A.clear_selection ();
+      toggle range_scope "range-b" (Some "range-embed-b");
+      press ~shift:true "main" "range-a" None;
+      check "Extending back from an embed excludes the preceding source"
+        (placements () = ["range-a"; "range-embed-b"]);
+      A.clear_selection ();
+      toggle range_scope "range-b" (Some "range-embed-b");
+      A.begin_block_drag ~scope:"main" "range-b";
+      check "Dragging the source leaves the selected embed in place"
+        (A.dragged_block_uuids "range-b" = ["range-b"]);
+      A.end_block_drag ();
+      toggle "main" "range-c" None;
+      toggle range_scope "range-b" (Some "range-embed-b");
+      let row_event name uuid y =
+        let target = Web_dom.create_element "div" in
+        Web_dom.el_set_class target "ls-block";
+        Web_dom.el_set_attr target "data-cid" "main";
+        Web_dom.el_set_attr target "data-blockid" uuid;
+        let ev = Ui_dom_web.ev_of (Stub_dom.make_event ~target name) in
+        {ev with buttons = 1; y} in
+      let get_selection : Js.Json.t = Stub_dom.get_field (Stub_dom.window ()) "getSelection" in
+      Stub_dom.set_field (Stub_dom.window ()) "getSelection"
+        (fun () -> [%mel.obj {removeAllRanges = (fun () -> ())}]);
+      Block_selection.pointerdown (row_event "pointerdown" "range-b" 0.);
+      Block_selection.pointermove (row_event "pointermove" "range-a" 26.);
+      Block_selection.pointerup (row_event "pointerup" "range-a" 26.);
+      Stub_dom.set_field (Stub_dom.window ()) "getSelection" get_selection;
+      ignore (Block_selection.consume_suppress ());
+      check "A fresh drag from source row padding replaces the old embed anchor"
+        (placements () = ["range-b"; "range-a"]);
+      A.select_single_in ~scope:"main" "range-a";
+      A.move_selection_focus false;
+      A.extend_selection false;
+      check "Shift-Down extends from the arrow-selected occurrence"
+        (placements () = ["range-embed-b"; "range-c"]);
+      model_stub := {Model.initial with route_page = Some (page [range_embed; range_c])};
+      A.clear_selection ~scope:"main" ();
+      A.select_all ();
+      check "Select All targets a leading embed and leaves the external source alone"
+        (placements () = ["range-embed-b"; "range-c"]);
+      let reference = S.rendered_block_tree ~scope:"list" (block ~children:repeated "root" "Root") in
+      let embedded = List.nth reference.block_children 2 in
+      S.extra_sources := [
+        S.make_block_source ~scope:"list" ~kind:S.Outliner (fun () -> [reference]);
+        S.make_block_source ~scope:"list:embed:range-embed-b" ~kind:S.Outliner (fun () -> [embedded])];
+      A.select_single_in ~scope:"list" "range-a";
+      A.move_selection_focus false;
+      check "ArrowDown into a nested reference keeps the destination host"
+        (placements () = ["range-embed-b"]);
+      A.move_selection_focus false;
+      check "ArrowDown leaves the nested reference at its following sibling"
+        (placements () = ["range-c"]);
+      let source = block "source" "Source" in
+      let inner_host = {(block "inner-host" "") with Model.block_link = Some 61;
+        block_embed_children = [source]} in
+      let target_block = {(block "target-block" "Target") with Model.block_children = [inner_host]} in
+      let outer_host = {(block "outer-host" "") with Model.block_link = Some 62;
+        block_embed_children = [target_block]} in
+      let reference_row = {(block "reference-row" "Reference") with
+        Model.block_children = [outer_host; source]} in
+      let outer_scope = "reference-row-scope" in
+      let projected_row = S.rendered_block_tree ~scope:outer_scope reference_row in
+      let projected_target = List.hd projected_row.Model.block_children in
+      let nested_scope = outer_scope ^ ":embed:outer-host" in
+      S.extra_sources := [S.make_block_source ~scope:outer_scope ~kind:S.Outliner
+        ~focused_root:"reference-row" (fun () -> [projected_row]);
+        S.make_block_source ~scope:nested_scope ~kind:S.Outliner
+          ~focused_root:"target-block" (fun () -> [projected_target])];
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      toggle outer_scope "source" None;
+      toggle nested_scope "target-block" (Some "outer-host");
+      let delete_root_hosts () =
+        List.sort String.compare (List.filter_map (fun (b : Model.block) ->
+          Option.map (fun uuid -> fst (S.selected_owner_in_scope
+            ~scope:(S.selection_scope ()) uuid)) b.Model.block_uuid)
+          (A.selected_snapshot ~for_delete:true ()).roots) in
+      check "A source after its nested embed remains a delete root"
+        (delete_root_hosts () = ["outer-host"; "source"]);
+      A.begin_block_drag ~scope:nested_scope "target-block";
+      check "Dragging a selected embed carries the whole selection"
+        (List.sort String.compare (A.dragged_block_uuids "target-block")
+         = ["outer-host"; "source"]);
+      A.end_block_drag ();
+      model_stub := {Model.initial with route_page = Some (page [outer_host; source])};
+      S.extra_sources := [];
+      S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+        selection_scope = "main";
+        selected = S.String_set.of_list ["source"; "target-block"];
+        selected_hosts = S.Hosts.of_list ["source", ("source", "main");
+          "target-block", ("outer-host", "main")]});
+      check "Raw outline projections retain the same delete roots"
+        (delete_root_hosts () = ["outer-host"; "source"]);
+      let roots (snapshot : A.selected_snapshot) =
+        List.filter_map (fun b -> b.Model.block_uuid) snapshot.A.roots in
+      let delete_roots () = roots (A.selected_snapshot ~for_delete:true ()) in
+      let embed_parent = block ~children:[linking] "parent" "Parent" in
+      let middle = block "a" "A" and last = block "end" "End" in
+      let another = {linking with Model.block_uuid = Some "another"} in
+      let embed_scope = Outliner_projection.embedded_scope ~scope:"main" linking in
+      let another_scope = Outliner_projection.embedded_scope ~scope:"main" another in
+      S.extra_sources := [embedded_source embed_scope linking; embedded_source another_scope another];
+      model_stub := {Model.initial with route_page = Some (page [middle; linking; another; last])};
+      A.clear_selection ~scope:"main" ();
+      toggle embed_scope "linked" (Some "linking");
+      press ~shift:true "main" "end" None;
+      check "A range through two embeds never cuts a source child as a separate root"
+        (delete_root_hosts () = ["end"; "linking"]);
+      List.iter (fun pair ->
+        model_stub := {Model.initial with route_page = Some (page (middle :: pair @ [last]))};
+        A.clear_selection ~scope:"main" ();
+        A.select_all ();
+        check "Select All prefers the embed over its source in either order"
+          (delete_root_hosts () = ["a"; "end"; "linking"]);
+        A.clear_selection ();
+        toggle "main" "a" None;
+        press ~shift:true "main" "end" None;
+        check "A range containing both occurrences preserves the source and its children"
+          (delete_root_hosts () = ["a"; "end"; "linking"]))
+        [[linking; linked]; [linked; linking]];
+      model_stub := {Model.initial with route_page = Some (page [embed_parent; middle; linked])};
+      S.st := Some (Signal.state (Signal.scheduler ())
+        (S.collapsed_ui_transform ~scope:"main" "parent" true S.initial));
+      toggle "main" "parent" None;
+      toggle "main" "linked" None;
+      check "A separately selected source remains a root beside a collapsed parent"
+        (delete_roots () = ["parent"; "linked"]);
+      model_stub := {Model.initial with route_page = Some (page [linking; middle; linked; last])};
+      register_embed linking;
+      A.clear_selection ();
+      toggle "main" "a" None;
+      press ~shift:true "main" "end" None;
+      check "Shift-click keeps the source between the endpoints instead of an earlier embed"
+        (placements () = ["a"; "linked"; "child"; "end"]);
+      A.clear_selection ();
+      toggle embed_scope "linked" (Some "linking");
+      press ~shift:true "main" "end" None;
+      press ~shift:true "main" "a" None;
+      check "Shrinking a range past the source retains the original embed anchor"
+        (placements () = ["linking"; "child"; "a"]);
+      A.clear_selection ();
+      toggle "main" "a" None;
+      toggle embed_scope "linked" (Some "linking");
+      A.begin_block_drag ~scope:embed_scope "linked";
+      check "Dragging a selected embed moves its host with the other selected row"
+        (A.dragged_block_uuids "linked" = ["linking"; "a"]);
+      A.end_block_drag ();
+      model_stub := {Model.initial with route_page = Some (page [linked; middle; linking; last])};
+      A.select_single_in ~scope:"main" "a";
+      A.extend_selection false;
+      check "Shift-Down keeps the later embed in visual order"
+        (placements () = ["a"; "linking"]);
+      A.extend_selection true;
+      check "Shift-Up retracts the later embed" (placements () = ["a"]);
+      A.clear_selection ();
+      toggle embed_scope "linked" (Some "linking");
+      check "The selected embed retains its editing scope" (S.selection_scope () = embed_scope);
+      toggle embed_scope "child" None;
+      check "A selected embed still covers its projected children for deletion"
+        (delete_roots () = ["linked"]);
+      let nested = {linked_page with Model.block_children = [linked]} in
+      model_stub := {Model.initial with route_page = Some (page [nested])};
+      S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+        selected = S.String_set.of_list ["target"; "child"]});
+      check "Detaching a page preserves a separately selected grandchild in the delete request"
+        (roots (A.selected_snapshot ~for_delete:true ()) = ["target"; "child"]
+         && roots (A.selected_snapshot ()) = ["target"]);
+      let outline = [S.rendered_block ~scope:"reference" linking; block "after" "After"] in
+      S.extra_sources := [S.make_block_source ~scope:"reference" ~kind:S.Outliner (fun () -> outline);
+        S.make_block_source ~scope:"nested" ~kind:S.Outliner ~focused_root:"linked"
+          (fun () -> [List.hd outline])];
+      S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+        selection_scope="nested"; selected=S.String_set.singleton "linked"; anchor=Some "linked"});
+      A.extend_selection false;
+      check "Keyboard selection crosses the nested embed boundary"
+        (A.selected_uuids () = ["linked"; "after"]);
+      let parent = block ~children:[linking] "row" "Row" in
+      let row = S.rendered_block_tree ~scope:"reference" parent in
+      let nested_scope = "reference:embed:linking" in
+      S.extra_sources := [
+        S.make_block_source ~scope:"reference" ~kind:S.Outliner (fun () -> [row]);
+        S.make_block_source ~scope:nested_scope ~kind:S.Outliner (fun () -> row.block_children)];
+      A.clear_selection ();
+      let control = Web_dom.create_element "a" in
+      Web_dom.el_set_class control "block-control";
+      Web_dom.el_set_attr control "href" "#";
+      Web_dom.el_focus control;
+      toggle nested_scope "child" None;
+      check "Selecting a child releases keyboard focus from its expand control"
+        (Option.bind (Ui_services.dom_active_element ())
+           (fun el -> el.Ui_services.closest ".block-control") = None);
+      check "A selected child in a nested reference embed resolves for deletion"
+        (delete_roots () = ["child"]);
+      A.clear_selection ();
+      toggle "reference" "row" None;
+      press ~shift:true nested_scope "child" None;
+      check "Shift-click reaches a nested reference child in its own scope"
+        (A.selected_uuids () = ["row"; "linked"; "child"]);
       let empty_page_link = {page_link with Model.block_embed_children =
         [{linked_page with Model.block_children = []}]} in
       model_stub := {Model.initial with route_page = Some
@@ -5611,6 +5934,68 @@ let test_scoped_keyboard_selection () =
         check "Shift-Down skips duplicate selected occurrences and includes the next embed root"
           (A.selected_uuids () = expected))
         [["linked"; "between"]; ["linked"; "between"; "target"]])
+
+let test_embedded_undo ~finish =
+  let module S = Editor_state in
+  let module A = Editor_actions in
+  let saved_model = !model_stub and saved_state = !S.st and saved_sources = !S.extra_sources in
+  let target = block "undo-target" "Embedded only" in
+  let host = {(block "undo-host" "") with Model.block_link = Some 92;
+    block_embed_children = [target]} in
+  (* Keep both presentations in the raw main outline. Without the restored
+     placement the anchor lookup finds the ordinary source row first. *)
+  model_stub := {Model.initial with route_page = Some (page [target; host])};
+  S.extra_sources := [];
+  S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+    selection_scope = "main";
+    selected = S.String_set.singleton "undo-target";
+    selected_hosts = S.Hosts.of_list ["undo-target", ("undo-host", "main")];
+    anchor = Some "undo-target"});
+  let cursor = S.history_cursor () in
+  S.set (fun st -> {st with S.selected_hosts = S.Hosts.empty});
+  ignore (A.restore_history (Wire.Map
+    [ Wire.kw "editor-cursors", Wire.List [cursor]
+    ; Wire.kw "undo?", Wire.Bool true ]));
+  ignore (Ui_services.timers_timeout (fun () ->
+    check "Undo restores the selected embed placement"
+      (fst (S.selected_owner_in_scope ~scope:"main" "undo-target") = "undo-host");
+    model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
+    finish ()) 20)
+
+let test_embedded_enter ~finish =
+  let module S = Editor_state in
+  let module A = Editor_actions in
+  let saved_model = !model_stub and saved_state = !S.st and saved_sources = !S.extra_sources in
+  let saved_focus = !S.pending_focus in
+  let target = block "enter-target" "Embedded only" in
+  let host = {(block "enter-host" "") with Model.block_link = Some 91;
+    block_embed_children = [target]} in
+  let reference_row = {(block "enter-reference" "Reference") with
+    Model.block_children = [host]} in
+  let outer_scope = "enter-reference-row" in
+  let projected_row = S.rendered_block_tree ~scope:outer_scope reference_row in
+  let projected_target = List.hd projected_row.Model.block_children in
+  let nested_scope = outer_scope ^ ":embed:enter-host" in
+  model_stub := {Model.initial with repo = Some "enter-test";
+    route_page = Some (page [block "enter-unrelated" "Unrelated"])};
+  S.extra_sources := [S.make_block_source ~scope:outer_scope ~kind:S.Outliner
+    ~focused_root:"enter-reference" (fun () -> [projected_row]);
+    S.make_block_source ~scope:nested_scope ~kind:S.Outliner
+      ~focused_root:"enter-target" (fun () -> [projected_target])];
+  S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+    selection_scope = outer_scope;
+    selected = S.String_set.singleton "enter-target";
+    selected_hosts = S.Hosts.of_list ["enter-target", ("enter-host", outer_scope)];
+    anchor = Some "enter-target"});
+  A.open_selected_block ~at_end:true ();
+  ignore (Ui_services.timers_timeout (fun () ->
+    check "Enter opens a ctrl-clicked embed in its occurrence scope"
+      (match S.editing () with
+       | Some editing -> editing.S.uuid = "enter-target" && editing.S.scope = nested_scope
+       | None -> false);
+    model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
+    S.pending_focus := saved_focus;
+    finish ()) 20)
 
 let test_retired_embed_selection () =
   let module S = Editor_state in
@@ -6939,6 +7324,8 @@ let () =
   Ui_dom_web_regression_test.desktop_create_reservation ~finish:(fun () ->
   Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
   Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
+  test_embedded_undo ~finish:(fun () ->
+  test_embedded_enter ~finish:(fun () ->
   test_annotation_writes ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
   test_cmdk_filter_dispatch ~finish:(fun () ->
@@ -6956,4 +7343,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))))
+          test_editor_cmds ()))))))))))))))))))))

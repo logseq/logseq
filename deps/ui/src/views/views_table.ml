@@ -2498,19 +2498,27 @@ let grouped_table ?(paginate = false) ~group_key inst ~rows : t =
 let list_row_scope inst uuid = inst.V.collapse_scope ^ ":" ^ uuid
 
 let list_row_el inst ~row_uuid ~blk : t =
-  let b = Decode.block_of_wire blk in
+  let b =
+    match Hashtbl.find_opt (V.get inst).V.list_models row_uuid with
+    | Some model -> model
+    | None -> Decode.block_of_wire blk
+  in
   let b =
     match b.Model.block_uuid with
     | Some _ -> b
     | None -> { b with Model.block_uuid = Some row_uuid }
   in
-  let b = Decode.mark_default_collapsed b in
+  (* Generic list rows must use the same embed projection as page
+     outlines. Without it a synthetic :block/link row keeps its empty
+     host title even after its target tree has been hydrated. *)
+  let scope = list_row_scope inst row_uuid in
+  let b = Editor_state.rendered_block_tree ~scope (Decode.mark_default_collapsed b) in
   let persist_collapse =
     match inst.V.kind with
     | V.KLinkedRefs | V.KUnlinkedRefs -> false
     | _ -> true
   in
-  let b = if not persist_collapse && b.Model.block_is_page then
+  let b = if not persist_collapse && b.Model.block_is_page && b.Model.block_original = None then
       { b with Model.block_children = [] } else b in
   let b = if persist_collapse then b else
     let limit = match Settings_state.config_get "ref/default-open-blocks-level" with
@@ -2528,7 +2536,7 @@ let list_row_el inst ~row_uuid ~blk : t =
     | _ -> None
   in
   !Render_state.block_row_static ?highlight
-    ~collapse_scope:(list_row_scope inst row_uuid) ~persist_collapse b
+    ~collapse_scope:scope ~persist_collapse b
 
 let row_title s u =
   match Hashtbl.find_opt s.V.blocks u with
