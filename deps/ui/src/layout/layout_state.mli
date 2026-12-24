@@ -20,6 +20,7 @@ val current_hash : ?initial:bool -> t -> string option
 val canonicalize_page : t -> string -> unit
 val discard_current : t -> string option
 val flush_persist : t -> unit
+val pane_loaded : t -> L.id -> unit
 val scroller_dom_id : L.t -> L.id -> string
 val leaf_of_focus : t -> L.id
 val go_back : t -> L.id -> unit

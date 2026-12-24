@@ -217,39 +217,7 @@ let load_pane st leaf_id payload =
                  | _ -> ensure_leaf_source leaf_id ~repo rekeyed);
                 Runtime.signal_set st.Layout_state.gen
                   (Runtime.signal_get st.Layout_state.gen + 1);
-                (* re-anchor the pane's scroll position once content is
-                   in — at mount time the scroller is still empty *)
-                let layout = Runtime.signal_get st.Layout_state.layout in
-                let px =
-                  (match L.find_leaf_in layout leaf_id with
-                   | Some leaf -> Some leaf.L.scroll
-                   | None -> (
-                       match List.find_opt (fun (l : L.leaf) -> l.leaf_id = leaf_id) layout.strip with
-                       | Some leaf -> Some leaf.L.scroll
-                       | None ->
-                           let w = L.active layout in
-                           (match List.find_opt (fun (f : L.floating) -> f.flo_leaf.leaf_id = leaf_id) w.L.floating with
-                            | Some f -> Some f.flo_leaf.L.scroll
-                            | None -> None)))
-                in
-                (match px with
-                 | Some px when px > 0.5 ->
-                     (* the scroller repaints after the gen bump, so re-anchor
-                        on a few deferred beats until the offset sticks *)
-                     let rec attempt n =
-                       if n > 0 then
-                         ignore
-                           (Ui_services.timers_timeout
-                              (fun () ->
-                                match Ui_services.dom_by_id (Layout_state.scroller_dom_id layout leaf_id) with
-                                | Some el when el.Ui_services.connected () ->
-                                    el.Ui_services.set_scroll_top px;
-                                    if Float.abs (el.Ui_services.scroll_top () -. px) > 4. then attempt (n - 1)
-                                | _ -> attempt (n - 1))
-                              60)
-                     in
-                     attempt 12
-                 | _ -> ())
+                Layout_state.pane_loaded st leaf_id
             | _ -> ());
            Js.Promise.resolve ()
            end)

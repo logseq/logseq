@@ -53,14 +53,18 @@ let test_layout_scroll_restore_retry () =
   Stub_dom.set_field descriptor "set"
     (fun v -> scroll := Float.max 0. (Float.min v !scroll_max));
   Stub_dom.define_prop scroller "scrollTop" descriptor;
+  Stub_dom.set_field scroller "clientHeight" 200.;
+  Stub_dom.set_field scroller "scrollHeight" 500.;
+  scroll_max := 300.;
   let document = Stub_dom.document () and window = Stub_dom.window () in
   let previous_by_id : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
   let previous_timeout : (unit -> unit) -> int -> int = Stub_dom.get_field window "setTimeout" in
-  let pending = Queue.create () in
+  let pending = Queue.create () and delay = ref None in
   Stub_dom.set_field document "getElementById"
     (fun id -> if id = "main-content-container" then scroller else previous_by_id id);
   Stub_dom.set_field window "setTimeout"
-    (fun f _ms ->
+    (fun f ms ->
+      delay := Some ms;
       Queue.add f pending;
       Queue.length pending);
   let previous_hash = Ui_services.nav_hash () in
@@ -74,11 +78,24 @@ let test_layout_scroll_restore_retry () =
     ~finally:restore
     (fun () ->
       Ui_services.nav_replace_hash "#/page/short";
+      Layout_state.pane_loaded st (L.active layout).focus;
+      check "loading the main pane cache does not compete with route restoration"
+        (Queue.is_empty pending);
       Layout_state.route_committed st (Model.Page "short");
+      check "the committed route restores on the next turn" (!delay = Some 0);
       run_timer ();
-      check "the short page clamps the first restored offset"
+      check "a short page backs off between retries" (!delay = Some 60);
+      check "the growing page never jumps to a partial bottom"
         ((Stub_dom.get_field scroller "scrollTop" : float) = 0.);
       scroll_max := 1000.;
+      Stub_dom.set_field scroller "scrollHeight" 1200.;
+      run_timer ();
+      check "a ready page lands on the saved offset" (!scroll = 720.);
+      scroll := 0.;
+      Stub_dom.set_field scroller "scrollHeight" 500.;
+      Layout_state.route_committed st (Model.Page "short");
+      run_timer ();
+      Stub_dom.set_field scroller "scrollHeight" 1200.;
       Ui_services.nav_replace_hash "#/page/long?anchor=ls-block-b";
       Layout_state.sync_pane_from_route st (Model.Page "long");
       run_timer ();
