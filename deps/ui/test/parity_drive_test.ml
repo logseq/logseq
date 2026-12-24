@@ -1413,14 +1413,14 @@ let test_cm_entries st =
    | Some cm ->
        check "tag menu carries the tag context"
          (cm.P.tag = Some ("tu", 9, false));
-       eqi "public tag menu rows" 3 (List.length cm.P.entries)
+       eqi "public tag menu rows" 4 (List.length cm.P.entries)
    | None -> check "tag menu opens" false);
   P.close_cm st;
   P.open_cm_tag ~scope:"main" st ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1"
     ~tag_uuid:"tu" ~tag_id:9 ~tag_title:"T" ~priv:true;
   check "private tag menu drops remove-tag"
     (match cm_of st with
-     | Some cm -> List.length cm.P.entries = 2
+     | Some cm -> List.length cm.P.entries = 3 && cm.P.link_target = Some "tu"
      | None -> false);
   P.close_cm st
 
