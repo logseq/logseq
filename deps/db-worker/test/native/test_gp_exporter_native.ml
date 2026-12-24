@@ -6194,6 +6194,51 @@ let test_import_removable_tag_embed_stays_on_parent () =
       check "embed source imports as one top-level block" false
         (Printf.sprintf "top-blocks=%d" (List.length top_blocks))
 
+let test_import_removable_tag_embed_preserves_imported_children () =
+  let graph_dir =
+    write_temp_file_graph
+      [ "logseq/config.edn", "{}"
+      ; ( "pages/embed-source.md"
+        , "- #convertible {{embed [[Embed Target]]}}\n  - nested imported note\n" )
+      ; "pages/Embed Target.md", "- target body\n" ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_file_graph_to_db graph_dir conn
+       { (default_import_opts ()) with convert_all_tags = true });
+  let db = Datascript.db conn in
+  let page = find_page_exn db "embed-source" in
+  let top_blocks =
+    Ldb.sort_by_order
+      (q_entities_in db
+         "[:find [?b ...] :in $ ?page :where [?b :block/page ?page] [?b :block/parent ?page]]"
+         [ Int64 (Int64.of_int page.id) ])
+  in
+  match top_blocks with
+  | [ block ] ->
+      let children = ordered_children block in
+      let parent_is_embed = getv' block "block/link" <> None in
+      let imported_child_visible =
+        List.exists
+          (fun child ->
+            get_string' child "block/title" = Some "nested imported note")
+          children
+      in
+      let embed_child_created =
+        List.exists (fun child -> getv' child "block/link" <> None) children
+      in
+      check "tagged embed with imported children stays an empty parent"
+        ((not parent_is_embed) && imported_child_visible && embed_child_created)
+        (Printf.sprintf
+           "title=%S parent-link=%b children=%d imported-child=%b embed-child=%b"
+           (Option.value ~default:"" (get_string' block "block/title"))
+           parent_is_embed (List.length children) imported_child_visible
+           embed_child_created)
+  | _ ->
+      check "embed source imports as one top-level block" false
+        (Printf.sprintf "top-blocks=%d" (List.length top_blocks))
+
 (* =====================================================================
    cases — registered in test_db_native.ml as the "gp-exporter" suite
    ===================================================================== *)
@@ -6406,4 +6451,6 @@ let cases : unit Alcotest.test_case list =
     tc "import-quote-preserves-page-ref-inside-inline-code"
       test_import_quote_preserves_page_ref_inside_inline_code;
     tc "import-removable-tag-embed-stays-on-parent"
-      test_import_removable_tag_embed_stays_on_parent ]
+      test_import_removable_tag_embed_stays_on_parent;
+    tc "import-removable-tag-embed-preserves-imported-children"
+      test_import_removable_tag_embed_preserves_imported_children ]

@@ -2899,7 +2899,8 @@ type walked_ast =
   ; wa_embeds : value list ref
   ; wa_asset_links : value list ref
   ; wa_zotero_imported_files : (string, value) Hashtbl.t
-  ; wa_zotero_linked_files : string list ref }
+  ; wa_zotero_linked_files : string list ref
+  ; wa_has_children : bool ref }
 
 let new_walked_ast () : walked_ast =
   { wa_simple_queries = ref []
@@ -2907,7 +2908,8 @@ let new_walked_ast () : walked_ast =
   ; wa_embeds = ref []
   ; wa_asset_links = ref []
   ; wa_zotero_imported_files = Hashtbl.create 7
-  ; wa_zotero_linked_files = ref [] }
+  ; wa_zotero_linked_files = ref []
+  ; wa_has_children = ref false }
 
 (* cljs walk/prewalk: visits each node top-down including map keys/vals *)
 let rec value_prewalk_iter (f : value -> unit) (v : value) : unit =
@@ -4448,7 +4450,8 @@ let handle_embeds (block : BM.t)
                options.user_options)
         else body
       in
-      if body_without_removable_tags = "" && List.length spans = 1 then
+      if body_without_removable_tags = "" && List.length spans = 1
+         && not !(walked.wa_has_children) then
         BM.merge block ["block/title", strv ""; "block/link", snd (List.hd spans)]
       else BM.merge block ["block/title", strv (if body = "" then "" else text);
                             "block.temp/embed-links", Vector (List.map snd spans)]
@@ -4608,12 +4611,22 @@ let build_block_tx (db : db) (block : BM.t)
 let index_walked_ast_blocks (user_config : (attr * value) list)
     (blocks : BM.t list) : (string, walked_ast) Hashtbl.t =
   let tbl = Hashtbl.create (List.length blocks) in
+  let parent_uuids = Hashtbl.create (List.length blocks) in
+  List.iter
+    (fun b ->
+      match get_parent_uuid (getv b "block/parent") with
+      | Some parent_uuid -> Hashtbl.replace parent_uuids parent_uuid ()
+      | None -> ())
+    blocks;
   List.iter
     (fun b ->
       match get_uuid b "block/uuid" with
       | Some u ->
-        Hashtbl.replace tbl u
-          (walk_ast_blocks user_config (collv (getv b "block.temp/ast-blocks")))
+        let walked =
+          walk_ast_blocks user_config (collv (getv b "block.temp/ast-blocks"))
+        in
+        if Hashtbl.mem parent_uuids u then walked.wa_has_children := true;
+        Hashtbl.replace tbl u walked
       | None -> ())
     blocks;
   tbl
