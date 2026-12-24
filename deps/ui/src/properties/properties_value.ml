@@ -1592,6 +1592,8 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
             ~data_attrs:(reactive overdue_attrs (Signal.value now) (Signal.value repeated))
             ~foreground:(reactive foreground (Signal.value now) (Signal.value repeated))
             [date_label (match ymd_of_datetime_value value with
+           | Some _ when Ui_services.env_publishing () && D.ref_uuid value = None ->
+               text ~value:(date_display value) []
            | Some (y, m, d) ->
                let target = match D.ref_uuid value with
                  | Some uuid -> uuid
@@ -1663,6 +1665,7 @@ let many_dates_view ~register_control ~hover ctx row : t =
       (if index = 0 then [] else [text ~value:"," ~foreground:"var(--lx-gray-09)" []])
       @ [match D.ref_uuid value with
          | Some uuid -> link ~url:("#/page/" ^ uuid) ~target:`self_ ~text:label []
+         | None when Ui_services.env_publishing () -> text ~value:label []
          | None -> (match ymd_of_datetime_value value with
              | None -> text ~value:label []
              | Some (y, m, d) ->

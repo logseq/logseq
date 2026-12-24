@@ -632,8 +632,8 @@ let datetime_cell ?bind_toggle ms =
 
 let prop_cell ?bind_toggle ~blk (c : V.column) : t =
   match cell_value blk c with
-  | W.Int ms when c.c_type = "datetime" -> datetime_cell ?bind_toggle (float_of_int ms)
-  | (W.Int64 ms | W.Date_ms ms) when c.c_type = "datetime" -> datetime_cell ?bind_toggle (Int64.to_float ms)
+  | W.Int ms when c.c_type = "datetime" && not (Ui_services.env_publishing ()) -> datetime_cell ?bind_toggle (float_of_int ms)
+  | (W.Int64 ms | W.Date_ms ms) when c.c_type = "datetime" && not (Ui_services.env_publishing ()) -> datetime_cell ?bind_toggle (Int64.to_float ms)
   | W.Map _ as v when Wr.ref_uuid v <> None ->
       let t_ = Option.value (Wr.ref_title v) ~default:"" in
       let href = Option.value (Wr.ref_uuid v) ~default:t_ in
