@@ -156,10 +156,25 @@ let add_blocks_fts_triggers (db : Sqlite.db) =
     (fun sql -> Sqlite.exec db ~sql ~bind:[||])
     (blocks_fts_triggers ~trigger_prefix:"blocks" ~fts_table:"blocks_fts")
 
+let pre_fuzzy_search_db_version = 7
+let pre_navigation_version = 6
+
+let search_index_version (db : Sqlite.db) : int =
+  match Sqlite.query db ~sql:"PRAGMA user_version" ~bind:[||] with
+  | [| Sqlite.Integer v |] :: _ -> Int64.to_int v
+  | _ -> failwith "Invalid search index version"
+
 let create_tables_and_triggers (db : Sqlite.db) =
-  try
+  Sqlite.transaction db (fun () ->
     create_blocks_table db;
     ensure_blocks_fuzzy_column db;
+    (* IF NOT EXISTS would keep triggers that invalidate navigation and
+       rewrite FTS on fuzzy-only updates. Version 4 still uses id keys. *)
+    let version = search_index_version db in
+    if version = pre_navigation_version || version = pre_fuzzy_search_db_version then
+      Sqlite.exec db ~bind:[||] ~sql:"
+        DROP TRIGGER IF EXISTS navigation_update;
+        DROP TRIGGER IF EXISTS blocks_au;";
     Sqlite.exec db ~bind:[||] ~sql:"
       CREATE TABLE IF NOT EXISTS navigation (
         name TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL,
@@ -167,14 +182,11 @@ let create_tables_and_triggers (db : Sqlite.db) =
       CREATE INDEX IF NOT EXISTS navigation_id ON navigation(id);
       CREATE TRIGGER IF NOT EXISTS navigation_delete AFTER DELETE ON blocks
         WHEN old.id = old.page BEGIN DELETE FROM navigation WHERE id = old.id; END;
-      CREATE TRIGGER IF NOT EXISTS navigation_update AFTER UPDATE ON blocks
+      CREATE TRIGGER IF NOT EXISTS navigation_update AFTER UPDATE OF id, title, page ON blocks
         WHEN old.id = old.page BEGIN DELETE FROM navigation WHERE id = old.id; END;";
     create_blocks_fts_table db "blocks_fts";
     create_blocks_title_index db;
-    add_blocks_fts_triggers db
-  with exn ->
-    Worker_log.error "Failed to create tables and triggers"
-      [ ("error", Printexc.to_string exn) ]
+    add_blocks_fts_triggers db)
 
 let drop_tables_and_triggers (db : Sqlite.db) =
   Sqlite.exec db ~sql:"DROP TABLE IF EXISTS navigation" ~bind:[||];
@@ -309,7 +321,6 @@ let insert_names db id names =
     names
 
 let upsert_blocks (db : Sqlite.db) (blocks : index_item list) : unit =
-  ensure_blocks_fuzzy_column db;
   Sqlite.transaction db (fun () ->
       let rec batches = function
         | [] -> []
@@ -878,41 +889,14 @@ let build_search_bind ?(match_input = get_match_input) q input page limit
   | true, None, Some lp -> [| t input; t lp; Sqlite.Integer (Int64.of_int limit) |]
   | _ -> [| t input; Sqlite.Integer (Int64.of_int limit) |]
 
-let indexed_fuzzy_title (row : Sqlite.row) : string option =
-  let text_at i =
-    if Array.length row > i then
-      match row.(i) with Sqlite.Text text -> Some text | _ -> None
-    else None
+let score_index_row normalized_q row title =
+  let normalized_title =
+    match row with
+    | [| _; _; _; Sqlite.Text cached |]
+    | [| _; _; _; _; Sqlite.Text cached |] -> cached
+    | _ -> Fz.normalize_for_score title
   in
-  match text_at 3 with
-  | Some _ as fuzzy -> fuzzy
-  | None -> text_at 4
-
-let fuzzy_titles_by_id (db : Sqlite.db) (rows : Sqlite.row list) =
-  let needs_lookup =
-    List.exists (fun row -> indexed_fuzzy_title row = None) rows
-  in
-  if not needs_lookup then None
-  else begin
-    let ids =
-      List.filter_map
-        (fun row -> if Array.length row >= 1 then bind_text_opt row.(0) else None)
-        rows
-      |> List.sort_uniq String.compare
-    in
-    if ids = [] then None
-    else begin
-      let tbl = Hashtbl.create (max 7 (List.length ids)) in
-      let placeholders = String.concat "," (List.map (fun _ -> "?") ids) in
-      Sqlite.query db
-        ~sql:("select id, fuzzy_title from blocks where id in (" ^ placeholders ^ ")")
-        ~bind:(Array.of_list (List.map (fun id -> Sqlite.Text id) ids))
-      |> List.iter (function
-           | [| Sqlite.Text id; Sqlite.Text fuzzy |] -> Hashtbl.replace tbl id fuzzy
-           | _ -> ());
-      Some tbl
-    end
-  end
+  Fz.score_normalized normalized_q normalized_title
 
 let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~q
     ~input ~page ~limit : result list =
@@ -924,27 +908,13 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
   in
   let results_of rows =
     let normalized_q = Fz.normalize_for_score q in
-    let fuzzy_by_id = fuzzy_titles_by_id db rows in
     List.filter_map
       (fun row ->
          if Array.length row >= 3 then
            let id = row.(0) and page = row.(1) and title = row.(2) in
            match bind_text_opt title with
            | Some t ->
-               let indexed_normalized =
-                 match indexed_fuzzy_title row with
-                 | Some _ as fuzzy -> fuzzy
-                 | None ->
-                     Option.bind fuzzy_by_id (fun tbl ->
-                         Option.bind (bind_text_opt id) (fun id ->
-                             Hashtbl.find_opt tbl id))
-               in
-               let score =
-                 match indexed_normalized with
-                 | Some normalized_title ->
-                     Fz.score_normalized normalized_q normalized_title
-                 | None -> Fz.score_normalized normalized_q (Fz.normalize_for_score t)
-               in
+               let score = score_index_row normalized_q row t in
                Some
                  (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
                     ~title:t ~keyword_score:score ())
@@ -1013,12 +983,7 @@ let fuzzy_block_rows_to_results (q : string) (rows : Sqlite.row list) : result l
            let id = row.(0) and page = row.(1) and title = row.(2) in
            match bind_text_opt title with
            | Some t ->
-               let score =
-                 match indexed_fuzzy_title row with
-                 | Some normalized_title ->
-                     Fz.score_normalized normalized_q normalized_title
-                 | _ -> Fz.score_normalized normalized_q (Fz.normalize_for_score t)
-               in
+               let score = score_index_row normalized_q row t in
                if score > 0. then
                  Some
                    (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
@@ -2527,7 +2492,10 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
                          && has_tag_datom graph_db d.e "logseq.class/Property"
              | None -> false)
   in
-  let select = "select id, page, title, rank from blocks_fts where " in
+  let select =
+    "select id, page, title, (select fuzzy_title from blocks where blocks.id = blocks_fts.id)
+     from blocks_fts where "
+  in
   let pg_sql = if opts.opt_page <> None then "page = ? and" else "" in
   let match_sql =
     if Ns_util.namespace_page (Some q) then
