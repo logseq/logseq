@@ -3265,7 +3265,7 @@ let test_markdown_export_import_fenced_block_tags () =
         [ { page = { default_page with pg_title = Some "Tagged Fences" }
           ; blocks =
               [ { default_block with
-                  b_title = Some "print(\"hi\")"
+                  b_title = Some "print(\"hi\")  #Example"
                 ; b_tags = [ "logseq.class/Code-block"; "Example" ]
                 ; b_properties =
                     [ "logseq.property.node/display-type", Kw "code"
@@ -3287,7 +3287,7 @@ let test_markdown_export_import_fenced_block_tags () =
       (List.assoc_opt "pages/Tagged Fences.md" exported_files)
   in
   check "code fence language is preserved without an inline tag"
-    (Graph_dir.contains_substring content "```python\n  print(\"hi\")\n  ```"
+    (Graph_dir.contains_substring content "```python\n  print(\"hi\")  #Example\n  ```"
      && not (Graph_dir.contains_substring content "```python #Example"));
   check "math fence opening is preserved without an inline tag"
     (Graph_dir.contains_substring content "$$\n  x + y\n  $$"
@@ -3304,7 +3304,7 @@ let test_markdown_export_import_fenced_block_tags () =
     (wire_str "status" target_result = Some "completed"
      || wire_field "status" target_result = Some (Wire.Keyword "completed"));
   let target_db = db_of target_conn in
-  let code_block = find_block_by_content target_db "print(\"hi\")" in
+  let code_block = find_block_by_content target_db "print(\"hi\")  #Example" in
   let math_block = find_block_by_content target_db "x + y" in
   check "roundtrip code content language and display type survive"
     (match code_block with
@@ -3325,6 +3325,42 @@ let test_markdown_export_import_fenced_block_tags () =
     (match math_block with
      | Some block -> has_tag_title block "Formula"
      | None -> false)
+
+(* Fenced tags are semantic tag metadata even though the file format carries
+   them in a tags:: line. Export filtering must therefore treat that line as
+   tags, not as an ordinary property. *)
+let test_worker_export_fenced_tags_follow_tag_removal () =
+  let code_uuid = "66666666-2222-4333-8444-555555555555" in
+  let conn =
+    create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Filtered Fences" }
+          ; blocks =
+              [ { default_block with
+                  b_title = Some "print(\"hi\")"
+                ; b_uuid = Some code_uuid
+                ; b_tags = [ "logseq.class/Code-block"; "Example" ]
+                ; b_properties =
+                    [ "logseq.property.node/display-type", Kw "code"
+                    ; "logseq.property.code/lang", Str "python" ] } ] } ]
+      ()
+  in
+  let export_removed removed =
+    Worker_export.export_blocks_as_format (db_of conn) (Uuid code_uuid)
+      Worker_export.Format_markdown
+      (Map [ Keyword "remove-options", List [ Keyword removed ] ])
+      (Map [])
+  in
+  let without_properties = export_removed "property" in
+  let without_tags = export_removed "tag" in
+  check "remove properties preserves fenced semantic tags"
+    (Graph_dir.contains_substring without_properties "tags:: [[Example]]");
+  check "remove properties preserves fenced code text"
+    (Graph_dir.contains_substring without_properties "print(\"hi\")");
+  check "remove tags removes fenced semantic tags"
+    (not (Graph_dir.contains_substring without_tags "tags:: [[Example]]"));
+  check "remove tags preserves fenced code text"
+    (Graph_dir.contains_substring without_tags "print(\"hi\")")
 
 let test_import_file_graph_strips_utf8_bom () =
   let repo = fresh_repo () in
@@ -6771,6 +6807,8 @@ let cases =
       test_markdown_export_import_custom_status_exactness
   ; Alcotest.test_case "markdown-export-import-fenced-block-tags" `Quick
       test_markdown_export_import_fenced_block_tags
+  ; Alcotest.test_case "worker-export-fenced-tags-follow-tag-removal" `Quick
+      test_worker_export_fenced_tags_follow_tag_removal
   ; Alcotest.test_case "import-file-graph-strips-utf8-bom" `Quick
       test_import_file_graph_strips_utf8_bom
   ; Alcotest.test_case "import-file-graph-bom-properties-do-not-abort" `Quick

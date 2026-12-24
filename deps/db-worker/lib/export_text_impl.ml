@@ -162,9 +162,11 @@ and block_property_drawer ~(st : state) (properties : value)
       (fun (pair : value) ->
         match CV.coll_items pair with
         | String k :: v :: _ ->
-            let vs = match v with String s -> s | _ -> "" in
-            [ indent'; raw_text (k ^ "::"); space; raw_text vs
-            ; newline_star 1 ]
+            if st.export_options.remove_tags && String.lowercase_ascii k = "tags" then []
+            else
+              let vs = match v with String s -> s | _ -> "" in
+              [ indent'; raw_text (k ^ "::"); space; raw_text vs
+              ; newline_star 1 ]
         | _ -> [])
       (CV.coll_items properties)
 

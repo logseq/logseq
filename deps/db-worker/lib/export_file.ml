@@ -33,7 +33,8 @@ type tree_opts =
   ; include_page_properties : bool
   ; open_blocks_only : bool
   ; heading_to_list : bool
-  ; include_properties : bool }
+  ; include_properties : bool
+  ; include_fenced_tags : bool }
 
 let default_tree_opts =
   { init_level = None
@@ -41,7 +42,8 @@ let default_tree_opts =
   ; include_page_properties = false
   ; open_blocks_only = false
   ; heading_to_list = false
-  ; include_properties = true }
+  ; include_properties = true
+  ; include_fenced_tags = true }
 
 (* Logical export tree used by structured formats. Markdown export remains a
    serialization of this tree, but OPML/HTML must not recover the tree by
@@ -273,6 +275,23 @@ let repeated_export_indent (ctx : context) count =
   done;
   Buffer.contents b'
 
+let fenced_tags_content (block : entity) level (ctx : context) : string option =
+  if Markdown_file_format.fenced_file_format_block block then
+    match Markdown_file_format.tag_titles block with
+    | [] -> None
+    | titles ->
+        let spaces_tabs =
+          if level = 0 then ""
+          else repeated_export_indent ctx (level - 1) ^ "  "
+        in
+        Some
+          (property_line_content "tags"
+             (Some
+                (String.concat ", "
+                   (List.map (fun title -> "[[" ^ title ^ "]]") titles)))
+             spaces_tabs ctx)
+  else None
+
 let visible_sorted_properties db (block : entity) (ctx : context)
     : (attr * tx_value) list * entity list =
   let props =
@@ -366,23 +385,6 @@ let rec block_properties_content db ~ancestors (block : entity) level ~(opts : t
               | None -> None)
          | _ -> None)
       sorted
-  in
-  let lines =
-    match
-      if Markdown_file_format.fenced_file_format_block block then
-        match Markdown_file_format.tag_titles block with
-        | [] -> None
-        | titles ->
-            Some
-              (property_line_content "tags"
-                 (Some
-                    (String.concat ", "
-                       (List.map (fun title -> "[[" ^ title ^ "]]") titles)))
-                 spaces_tabs ctx)
-      else None
-    with
-    | None -> lines
-    | Some tags_line -> lines @ [ tags_line ]
   in
   (match lines with [] -> None | _ -> Some (String.concat "\n" lines))
 
@@ -669,12 +671,17 @@ and transform_content db ~ancestors (b : entity) level ~(opts : tree_opts) (ctx 
   let new_content = indented_block_content (Unicode.trim content) property_spaces in
   let sep = if Unicode.trim new_content = "" then "" else " " in
   let content = prefix ^ sep ^ new_content in
-  match
-    (if opts.include_properties then block_properties_content db ~ancestors b level ~opts ctx
-     else None)
-  with
-  | Some props -> content ^ "\n" ^ props
-  | None -> content
+  let props =
+    if opts.include_properties then block_properties_content db ~ancestors b level ~opts ctx
+    else None
+  in
+  let fenced_tags =
+    if opts.include_fenced_tags then fenced_tags_content b level ctx else None
+  in
+  let metadata =
+    String.concat "\n" (List.filter_map Fun.id [ props; fenced_tags ])
+  in
+  if metadata = "" then content else content ^ "\n" ^ metadata
 
 (* ---------- tree render ---------- *)
 
@@ -727,6 +734,7 @@ and node_to_lines db host level ~(opts : tree_opts) ~(ctx : context) ~ancestors 
     ; open_blocks_only = opts.open_blocks_only
     ; heading_to_list = false
     ; include_properties = opts.include_properties
+    ; include_fenced_tags = opts.include_fenced_tags
     }
   in
   (match content with Some c -> [ c ] | None -> [])
@@ -779,6 +787,7 @@ let rec structured_node db host level ~(opts : tree_opts) ~(ctx : context) ~ance
     ; open_blocks_only = opts.open_blocks_only
     ; heading_to_list = false
     ; include_properties = opts.include_properties
+    ; include_fenced_tags = opts.include_fenced_tags
     }
   in
   { export_content
@@ -817,6 +826,7 @@ and structured_property_value_node db property (v : value) level
         ; open_blocks_only = opts.open_blocks_only
         ; heading_to_list = false
         ; include_properties = opts.include_properties
+        ; include_fenced_tags = opts.include_fenced_tags
         }
       in
       let children =

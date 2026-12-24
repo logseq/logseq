@@ -6282,6 +6282,44 @@ let test_import_template_embed_child_precedes_reparented_notes () =
              (Printf.sprintf "content-blocks=%d" (List.length content_blocks)))
   | None -> check "embed-template imports" false ""
 
+let test_import_inline_tag_rewrite_preserves_fenced_text () =
+  let graph_dir =
+    write_temp_file_graph
+      [ "logseq/config.edn", "{}"
+      ; ( "pages/tagged-code.md"
+        , "- intro #Example\n  ```python\n  print(\"hi\") #Example\n  ```\n  outro #Example\n" ) ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let block = find_block_re_exn db "^intro" in
+  let title = Option.value ~default:"" (get_string' block "block/title") in
+  match Common_util.str_index_of title "```python" with
+  | None -> check "tagged mixed block keeps its opening fence" false title
+  | Some opening ->
+      let before = String.sub title 0 opening in
+      check "inline tag before fence is stripped"
+        (not (str_includes before "#Example"))
+        (Printf.sprintf "title=%S" title);
+      check "matching text inside fence is preserved"
+        (str_includes title "print(\"hi\") #Example")
+        (Printf.sprintf "title=%S" title);
+      let after_opening = opening + String.length "```python" in
+      (match
+         Common_util.str_index_of
+           (String.sub title after_opening (String.length title - after_opening))
+           "```"
+       with
+       | None -> check "tagged mixed block keeps its closing fence" false title
+       | Some closing_offset ->
+           let closing_end = after_opening + closing_offset + String.length "```" in
+           let after = String.sub title closing_end (String.length title - closing_end) in
+           check "inline tag after fence is stripped"
+             (not (str_includes after "#Example"))
+             (Printf.sprintf "title=%S" title))
+
 let test_import_code_snippet_precedes_later_embed_with_children () =
   let graph_dir =
     write_temp_file_graph
@@ -6593,6 +6631,8 @@ let cases : unit Alcotest.test_case list =
       test_import_embed_child_precedes_imported_children;
     tc "import-template-embed-child-precedes-reparented-notes"
       test_import_template_embed_child_precedes_reparented_notes;
+    tc "import-inline-tag-rewrite-preserves-fenced-text"
+      test_import_inline_tag_rewrite_preserves_fenced_text;
     tc "import-code-snippet-precedes-later-embed-with-children"
       test_import_code_snippet_precedes_later_embed_with_children;
     tc "import-removable-tag-embed-stays-on-parent"
