@@ -201,6 +201,7 @@ val delta_already_applied : Wire.t -> bool
 val delta_uuids : Wire.t -> string list
 val delta_affected : Wire.t -> Wire.t list
 val note_applied_of_delta : Wire.t -> unit
+val publish_refetch : Wire.t list -> (unit -> unit) -> unit
 val delta_touches : Wire.t -> Model.page -> bool
 val delta_keys : Wire.t -> string list
 val coalesce_root_insertions :

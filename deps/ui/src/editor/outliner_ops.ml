@@ -813,7 +813,7 @@ let fetch_page_recycle_state repo (page : Model.page) =
       Js.Promise.resolve (Decode.page_recycle_state info)
 
 (* the page entity's own block/tags -> resolved titles (page-title chips) *)
-let resolve_page_tags repo (page : Model.page) : Model.page Js.Promise.t =
+let resolve_page_tags ?(refresh_title=false) repo (page : Model.page) : Model.page Js.Promise.t =
   (* Prefer UUID — title "Asset" collides with logseq.property/asset
      (lower eid), which made the Asset class page show "# Property". *)
   let* w =
@@ -826,6 +826,12 @@ let resolve_page_tags repo (page : Model.page) : Model.page Js.Promise.t =
           (Wire.String page.Model.page_title)
   in
   check_loader_result w;
+  let page =
+    match Wire.map_get_string w "block/title" with
+    | Some title when refresh_title && page.page_journal_day = None
+                      && title <> "" && title <> page.page_title ->
+        { page with page_title = title; page_navigation_title = None }
+    | _ -> page in
   (* get-case-page encodes multi-ref values as a plain set of
             entity ids (unlike the {:db/id} stubs in entity maps) *)
   let ids =
