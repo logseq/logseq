@@ -54,11 +54,12 @@
 (defn gc-graph!
   "Collect unreachable kvs nodes for an open graph.
 
-  Callers must flush the live Datascript tree (`d/store`) first. Undo stores
-  inverse ops, not old BTSet disk addresses, so nodes unreachable from the
-  current addr=0 roots are safe to delete.
+  Callers must flush the live Datascript tree (`d/store`) first. Auto GC runs
+  only on graph open, before listeners, because live Datascript snapshots can
+  still reload replaced B-tree nodes from disk. Undo stores inverse ops, not
+  old BTSet disk addresses.
 
-  `vacuum?` is `:always` (manual), `:when-needed` (open), or `:never` (idle)."
+  `vacuum?` is `:always` (manual) or `:when-needed` (open)."
   [repo {:keys [vacuum?] :or {vacuum? :always}}]
   (when-not (contains? @*gc-running repo)
     (swap! *gc-running conj repo)

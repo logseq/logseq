@@ -71,10 +71,8 @@
 
 (defonce ^:private *client-ops-cleanup-timers (atom {}))
 (defonce ^:private *wal-checkpoint-timers (atom {}))
-(defonce ^:private *kvs-gc-idle-timers (atom {}))
 (def ^:private client-ops-cleanup-interval-ms (* 3 60 60 1000))
 (def ^:private wal-checkpoint-idle-ms 2000)
-(def ^:private kvs-gc-idle-ms (* 30 1000))
 (def ^:private wal-checkpoint-sql "PRAGMA wal_checkpoint(TRUNCATE)")
 (def ^:private default-graph-config-content (rc/inline "templates/config.edn"))
 
@@ -166,27 +164,11 @@
                wal-checkpoint-idle-ms)]
     (swap! *wal-checkpoint-timers assoc repo timer)))
 
-(defn- clear-kvs-gc-idle-timer!
-  [repo]
-  (when-let [timer (get @*kvs-gc-idle-timers repo)]
-    (js/clearTimeout timer))
-  (swap! *kvs-gc-idle-timers dissoc repo))
-
-(defn- schedule-kvs-gc!
-  [repo]
-  (clear-kvs-gc-idle-timer! repo)
-  (when (and repo (not @*publishing?))
-    (let [timer (js/setTimeout
-                 (fn []
-                   (swap! *kvs-gc-idle-timers dissoc repo)
-                   (try
-                     (maintenance/maybe-gc-graph! repo {:vacuum? :never})
-                     (catch :default e
-                       (log/error :kvs-gc-idle-failed {:repo repo :error e}))))
-                 kvs-gc-idle-ms)]
-      (swap! *kvs-gc-idle-timers assoc repo timer))))
-
 (defn- maybe-gc-kvs-on-open!
+  "Collect unreachable kvs nodes after migrate/recycle and before listeners.
+  Auto GC stays on open: Datascript snapshots can still reload replaced
+  B-tree nodes from disk (search rebuild is one holder), so idle GC after
+  writes is not safe."
   [repo]
   (try
     (maintenance/maybe-gc-graph! repo {:vacuum? :when-needed})
@@ -590,7 +572,6 @@
                   addr+data-seq)]
         (upsert-addr-content! db data)
         (schedule-wal-checkpoint! repo db)
-        (schedule-kvs-gc! repo)
         nil))
 
     (-restore [_ addr]
@@ -604,7 +585,6 @@
     (when-let [timer (get @*wal-checkpoint-timers repo)]
       (js/clearTimeout timer))
     (swap! *wal-checkpoint-timers dissoc repo)
-    (clear-kvs-gc-idle-timer! repo)
     (doseq [^js handle [db search client-ops]]
       (when (and handle (fn? (.-exec handle)))
         (attempt! #(.exec handle wal-checkpoint-sql))))
