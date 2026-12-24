@@ -332,6 +332,7 @@ val selected_owner_in_scope : scope:string -> string -> string * string
 val embedded_occurrence_scope :
   owner:string -> host:string -> string -> string option
 val original_uuid_in_scope : scope:string -> String.t -> String.t
+val local_asset_file : string -> Model.block -> string option
 val find : String.t -> Model.block option
 type occurrence_registry = {
   source : editing option Signal.signal;

@@ -287,7 +287,7 @@ let rec cmds_after n f =
          else (cmds_after (n - 1) f; Js.Promise.resolve ()))))
 
 let test_editor_cmds () =
-  let clip = ref [] and side = ref [] and dialogs = ref []
+  let clip = ref [] and side = ref [] and reveals = ref [] and dialogs = ref []
   and picked = ref 0 and plugs = ref [] and reports = ref [] in
   let invokes = ref [] in
   let prev_model = !Runtime.read_model in
@@ -295,6 +295,8 @@ let test_editor_cmds () =
     { Editor_cmds.clipboard_write = (fun s -> clip := !clip @ [ s ])
     ; open_right_sidebar = (fun u -> side := !side @ [ u ])
     ; pick_files = (fun () -> incr picked)
+    ; show_file_in_folder =
+        Editor_cmds.Supported (fun uuid -> reveals := !reveals @ [ uuid ])
     ; exec_plugin_ctx =
         Editor_cmds.Supported
           (fun ~uuid ~plugin ~key ->
@@ -363,6 +365,7 @@ let test_editor_cmds () =
                     u }))
     ; clipboard = (fun () -> !clip)
     ; sidebars = (fun () -> !side)
+    ; reveals = (fun () -> !reveals)
     ; dialogs = (fun () -> !dialogs)
     ; picked = (fun () -> !picked)
     ; plugin_calls = (fun () -> !plugs)
@@ -1510,6 +1513,12 @@ let test_decode5 () =
     (a.block_asset_type = Some "image" && a.block_asset_width = Some 100
     && a.block_asset_height = Some 50 && a.block_asset_resize = Some 33
     && a.block_asset_align = Some "center");
+  let file block = Editor_state.local_asset_file "u1" block in
+  check "local assets use the stored extension for reveal" (file a = Some "u1.image");
+  check "remote assets do not offer local reveal"
+    (file {a with block_asset_url = Some "https://example.test/asset"} = None);
+  check "ordinary blocks do not offer local reveal"
+    (file {a with block_asset_type = None} = None);
   (* comment targets count *)
   let c =
     Decode.block_of_wire

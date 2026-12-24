@@ -7,6 +7,9 @@
 #define COBJMACROS
 #include <windows.h>
 #include <netlistmgr.h>
+#include <shlobj.h>
+#include <caml/osdeps.h>
+#include <caml/threads.h>
 #elif defined(__linux__) || defined(__APPLE__)
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -29,6 +32,32 @@ static bool has_usable_address(const struct sockaddr *address) {
   return false;
 }
 #endif
+
+CAMLprim value logseq_native_reveal_in_explorer(value path) {
+#if defined(_WIN32)
+  wchar_t *filename = caml_stat_strdup_to_utf16(String_val(path));
+  caml_enter_blocking_section();
+  HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+  HRESULT status = init;
+  if (SUCCEEDED(init) || init == RPC_E_CHANGED_MODE) {
+    PIDLIST_ABSOLUTE item = NULL;
+    status = SHParseDisplayName(filename, NULL, &item, 0, NULL);
+    if (SUCCEEDED(status)) {
+      // A single absolute item with zero children selects it in its parent.
+      status = SHOpenFolderAndSelectItems(item, 0, NULL, 0);
+      CoTaskMemFree(item);
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
+  }
+  caml_stat_free(filename);
+  caml_leave_blocking_section();
+  if (FAILED(status)) caml_failwith("Could not select the asset in Explorer");
+  return Val_unit;
+#else
+  (void)path;
+  caml_invalid_argument("Explorer is only available on Windows");
+#endif
+}
 
 CAMLprim value logseq_native_process_id(value process) {
 #if defined(_WIN32)

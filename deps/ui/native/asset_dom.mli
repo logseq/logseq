@@ -15,6 +15,7 @@ val install_upload_file_opener : (string -> Unix.file_descr option) -> unit
 val upload_files :
   ?upload:Editor_actions.asset_upload -> Js.Json.t array -> unit
 val pick_files : unit -> unit
+val show_asset_in_folder : string -> unit
 val pick_property_files : multiple:bool -> Editor_actions.asset_upload -> unit
 type pending_asset = { file : string; listeners : (unit -> unit) list; }
 val on_asset_write_finish : repo':string -> asset_id:string -> unit
@@ -68,6 +69,7 @@ val open_image_lightbox :
   numbering:[< `Document_order | `From_clicked ] ->
   selector:string ->
   clicked:int option -> source:string -> alt:string -> unit
+val open_table_file : uuid:string -> ext:string -> label:string -> new_window:bool -> W.t -> unit
 val gallery_cover :
   ?captioned:bool -> ?preview_image:bool -> width:int -> height:int -> W.t -> Lui_elements.t
 val image_png : (int -> (unit -> string) option) ref
