@@ -1631,8 +1631,7 @@ let block_prefix uuid (model : Edit_model.t) inserted =
     | _ -> None in
   if Edit_model.composing model then None
   else match inserted with
-    | ">" when model.source = "" -> display `Quote 0
-    | "> " when lo = 0 && hi = 0 -> display `Quote 0
+    | ">" | "> " when lo = 0 && hi = 0 -> display `Quote 0
     | " " when lo = 1 && hi = 1 && model.source.[0] = '>' -> display `Quote 1
     | "$$" when lo = 0 && hi = 0 -> display `Math 0
     | "$" when lo = 1 && hi = 1 && model.pending_closer = `Leading_dollar ->
