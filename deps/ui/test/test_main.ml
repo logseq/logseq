@@ -5364,7 +5364,7 @@ let test_user_token_lifecycle ~finish =
              calls := !calls @ [ name ];
              Wire.Nil));
       let* () = Rtc_flows.sign_out () in
-      xfail "Logout asks the worker to clear the persisted E2EE password"
+      check "Logout asks the worker to clear the persisted E2EE password"
         (List.mem "thread-api/clear-e2ee-password" !calls);
       check "Logout clears all stored auth tokens"
         (Ui_services.storage_get "id-token" = None
@@ -5374,6 +5374,466 @@ let test_user_token_lifecycle ~finish =
       Js.Promise.resolve ())
      |> Js.Promise.catch (fun error ->
           Ui_services.log_error ("user token lifecycle test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/rtc-start-syncs-auth-state-before-db-sync-start:
+   the worker must receive the auth app state before db-sync-start tries to
+   open the remote-graph websocket. LUI also awaits the sync config because
+   daemon transports do not preserve un-awaited invocation ordering. *)
+let test_rtc_start_ordering ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_access = Ui_services.storage_get "access-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker
+  and previous_cache = !Graphs_ops.remote_cache in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage "access-token" previous_access;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    Graphs_ops.remote_cache := previous_cache;
+    finish ()
+  in
+  let repo = "logseq_db_RTCOrdering" in
+  let calls = ref [] in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Ui_services.storage_set "access-token" "access-token";
+  Ui_services.storage_set "refresh-token" "refresh-token";
+  (match Rtc_flows.graph_session () with
+   | Some session ->
+       Graphs_ops.remote_cache :=
+         Some
+           ( session
+           , [ { Graphs_ops.name = "RTCOrdering"
+               ; uuid = "rtc-ordering-graph"
+               ; e2ee = false
+               ; role = "manager"
+               ; ready = true
+               ; schema_version = None
+               ; created_at = None } ] )
+   | None -> check "RTC ordering test has a graph session" false);
+  Rtc_ops.start repo;
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            0))
+  in
+  ignore
+    ((let* () = settle () in
+      let expected_payload =
+        Wire.Map
+          [ Wire.kw "git/current-repo", Wire.String repo
+          ; Wire.kw "auth/id-token", Wire.String "id-token"
+          ; Wire.kw "auth/access-token", Wire.String "access-token"
+          ; Wire.kw "auth/refresh-token", Wire.String "refresh-token"
+          ; Wire.kw "auth/oauth-client-id", Wire.String Rtc_ops.client_id
+          ; Wire.kw "auth/oauth-token-url", Wire.String Rtc_ops.oauth_token_url
+          ]
+      in
+      check "RTC start sends auth state, sync config, then db-sync-start"
+        (!calls
+         = [ "thread-api/sync-app-state", [ expected_payload ]
+           ; "thread-api/set-db-sync-config", [ Rtc_ops.db_sync_config () ]
+           ; "thread-api/db-sync-start", [ Wire.String repo ] ]);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC start ordering test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/rtc-start-skips-while-graph-upload-is-active
+   and rtc-start-skips-when-remote-graph-is-not-ready-for-use: start must
+   refuse an upload-in-progress or not-ready remote graph and stop sync instead
+   of opening db-sync-start. *)
+let test_rtc_start_readiness_gate ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_worker = !Runtime.worker
+  and previous_transfer = !Graphs_ops.active_transfer
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    Runtime.worker := previous_worker;
+    Graphs_ops.set_transfer previous_transfer;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let repo = "logseq_db_StartGate" in
+  let remote ?(ready=true) () =
+    { Graphs_ops.name = "StartGate"
+    ; uuid = "start-gate-graph"
+    ; e2ee = false
+    ; role = "manager"
+    ; ready
+    ; schema_version = None
+    ; created_at = None }
+  in
+  let calls = ref [] in
+  let stop_requested () = List.exists (fun (name, _) -> name = "thread-api/db-sync-stop") !calls in
+  let start_requested () = List.exists (fun (name, _) -> name = "thread-api/db-sync-start") !calls in
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            10))
+  in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Rtc_flows.graph_session_state := None;
+  (match Rtc_flows.graph_session () with
+   | Some session -> Graphs_ops.remote_cache := Some (session, [ remote () ])
+   | None -> check "RTC readiness test has a graph session" false);
+  ignore
+    ((Graphs_ops.set_transfer (Some (Graphs_ops.Uploading repo));
+      Rtc_ops.start repo;
+      let* () = settle () in
+      check "RTC start skips db-sync-start while graph upload is active"
+        ((not (start_requested ())) && stop_requested ());
+      Graphs_ops.set_transfer None;
+      calls := [];
+      (match Rtc_flows.graph_session () with
+       | Some session -> Graphs_ops.remote_cache := Some (session, [ remote ~ready:false () ])
+       | None -> check "RTC readiness test keeps its graph session" false);
+      Rtc_ops.start repo;
+      let* () = settle () in
+      check "RTC start skips db-sync-start when the remote graph is not ready"
+        ((not (start_requested ())) && stop_requested ());
+      Graphs_ops.set_transfer None;
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC readiness gate test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/remote-graph-list-is-isolated-across-account-switch:
+   a slow account-A response must not populate the remote-graph cache after
+   the user has switched to account B. *)
+let test_remote_graph_account_isolation ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_worker = !Runtime.worker
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    Runtime.worker := previous_worker;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let finish_request = ref None in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name _args ->
+            if name = "thread-api/db-sync-list-remote-graphs" then
+              Js.Promise.make (fun ~resolve ~reject:_ ->
+                  finish_request := Some (fun value -> resolve value [@u]))
+            else Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "account-a";
+  Graphs_ops.remote_cache := None;
+  Rtc_flows.graph_session_state := None;
+  let request = Graphs_ops.list_remote_graphs () in
+  check "Remote graph list is loading for the first account"
+    (Graphs_ops.remote_loading ());
+  Ui_services.storage_set "id-token" "account-b";
+  let graph =
+    Wire.Map
+      [ Wire.kw "graph-name", Wire.String "Sample"
+      ; Wire.kw "graph-id", Wire.String "graph-id"
+      ; Wire.kw "role", Wire.String "manager"
+      ; Wire.kw "graph-ready-for-use?", Wire.Bool true ]
+  in
+  (match !finish_request with
+   | Some finish -> finish (Wire.List [ graph ])
+   | None -> check "Remote graph list reached the worker" false);
+  ignore
+    ((let* result = request in
+      check "A stale account response resolves without remote graphs"
+        (result = []);
+      check "A stale account response does not populate the cache"
+        (Graphs_ops.remote_graphs () = [] && not (Graphs_ops.remote_loading ()));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("remote graph account isolation test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test graph transfer mutex tests: a download
+   or upload must reject before touching the worker while another graph
+   transfer is active. *)
+let test_transfer_operation_mutex ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker
+  and previous_transfer = !Graphs_ops.active_transfer in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    Graphs_ops.set_transfer previous_transfer;
+    finish ()
+  in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         Wire.Nil));
+  let rejected promise =
+    (let* () = promise in Js.Promise.resolve false)
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve true)
+  in
+  let remote =
+    { Graphs_ops.name = "Demo"
+    ; uuid = "graph-2"
+    ; e2ee = false
+    ; role = "manager"
+    ; ready = true
+    ; schema_version = None
+    ; created_at = None }
+  in
+  ignore
+    ((Graphs_ops.set_transfer (Some (Graphs_ops.Uploading "logseq_db_Demo"));
+      let* download_rejected = rejected (Graphs_ops.download_remote remote) in
+      check "Downloading a graph rejects while an upload is active"
+        (download_rejected && !calls = []);
+      Graphs_ops.set_transfer (Some (Graphs_ops.Downloading "graph-1"));
+      let* upload_rejected =
+        rejected (Graphs_ops.upload ~graph_e2ee:false "logseq_db_Demo")
+      in
+      check "Uploading a graph rejects while a download is active"
+        (upload_rejected && !calls = []);
+      Graphs_ops.set_transfer None;
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("transfer mutex test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/rtc-upload-graph-creates-remote-graph-as-not-ready
+   and rtc-upload-graph-syncs-cleared-refresh-token: upload syncs auth state
+   first, passes the requested e2ee flag to the worker, refreshes remote
+   graphs, and restarts sync. *)
+let test_rtc_upload_graph_flow ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_access = Ui_services.storage_get "access-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker
+  and previous_model = !model_stub
+  and previous_transfer = !Graphs_ops.active_transfer
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage "access-token" previous_access;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    model_stub := previous_model;
+    Graphs_ops.set_transfer previous_transfer;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let repo = "logseq_db_UploadFlow" in
+  let calls = ref [] in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve
+              (match name with
+               | "thread-api/db-sync-upload-graph" ->
+                   Wire.Map [ Wire.kw "graph-id", Wire.String "uploaded-graph" ]
+               | "thread-api/db-sync-list-remote-graphs" ->
+                   Wire.Array
+                     [ Wire.Map
+                         [ Wire.kw "graph-name", Wire.String "UploadFlow"
+                         ; Wire.kw "graph-id", Wire.String "uploaded-graph"
+                         ; Wire.kw "graph-e2ee?", Wire.Bool false
+                         ; Wire.kw "graph-ready-for-use?", Wire.Bool true ] ]
+               | _ -> Wire.Nil))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Ui_services.storage_set "access-token" "access-token";
+  Ui_services.storage_remove "refresh-token";
+  Rtc_flows.graph_session_state := None;
+  model_stub := { Model.initial with Model.repo = Some repo };
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            10))
+  in
+  ignore
+    ((let* () = Graphs_ops.upload ~graph_e2ee:false repo in
+      let* () = settle () in
+      let first_calls = List.take 4 !calls in
+      check "RTC upload syncs auth and config before uploading"
+        (List.map fst first_calls
+         = [ "thread-api/sync-app-state"
+           ; "thread-api/set-db-sync-config"
+           ; "thread-api/db-sync-upload-graph"
+           ; "thread-api/db-sync-list-remote-graphs" ]);
+      check "RTC upload preserves a cleared refresh token key"
+        (match first_calls with
+         | ("thread-api/sync-app-state", [ Wire.Map entries ]) :: _ ->
+             List.exists
+               (fun (key, value) ->
+                 key = Wire.kw "auth/refresh-token" && value = Wire.Nil)
+               entries
+         | _ -> false);
+      check "RTC upload passes the requested e2ee flag"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/db-sync-upload-graph"
+             && args = [ Wire.String repo; Wire.Bool false ])
+           !calls);
+      check "RTC upload refreshes graphs and starts sync"
+        (List.exists (fun (name, _) -> name = "thread-api/db-sync-list-remote-graphs") !calls
+         && List.exists
+              (fun (name, args) ->
+                name = "thread-api/db-sync-start" && args = [ Wire.String repo ])
+              !calls);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC upload flow test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/remove-member-request-test,
+   leave-graph-uses-current-user-test, and leave-graph-missing-user-test.
+   Member management is a plain authenticated REST DELETE; it must not carry
+   the worker client-revision header used by sync HTTP coercion. *)
+let test_collaborator_member_requests ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker in
+  let capture_fetch : (string -> string -> unit) -> (unit -> unit) =
+    [%mel.raw {|function(capture) {
+      const previous = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        capture(String(url), JSON.stringify({
+          method: init && init.method,
+          headers: init && init.headers,
+          body: init && init.body
+        }));
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ ok: true }),
+          text: () => Promise.resolve('{"ok":true}')
+        });
+      };
+      return () => { globalThis.fetch = previous; };
+    }|}]
+  in
+  let restore_fetch = ref (fun () -> ()) in
+  let restore () =
+    !restore_fetch ();
+    restore_storage "id-token" previous_id;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  let requests = ref [] in
+  restore_fetch := capture_fetch (fun url init -> requests := !requests @ [ url, init ]);
+  let jwt_user2 = "x.eyJzdWIiOiJ1c2VyLTIifQ.y" in
+  let ensure_token = ref jwt_user2 in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun _name _args ->
+            Js.Promise.resolve
+              (Wire.Map [ Wire.kw "id-token", Wire.String !ensure_token ]))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" jwt_user2;
+  Ui_services.storage_set "refresh-token" "refresh-token";
+  ignore
+    ((let* removed = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Removing a collaborator accepts the REST success response" removed;
+      let jwt_user1 = "x.eyJzdWIiOiJ1c2VyLTEifQ.y" in
+      ensure_token := jwt_user1;
+      Ui_services.storage_set "id-token" jwt_user1;
+      let* left = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Leaving a graph accepts the REST success response" left;
+      Ui_services.storage_set "id-token" "token-without-user-claim";
+      let* missing = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Leaving a graph without a user claim does not issue a request"
+        (not missing);
+      let delete_requests =
+        List.filter
+          (fun (_url, init) ->
+            Str_util.contains init "\"method\":\"DELETE\"")
+          !requests
+      in
+      check "Member removal uses the member REST DELETE URL"
+        (List.exists
+           (fun (url, init) ->
+             url = "https://api.logseq.io/graphs/graph-1/members/user-2"
+             && Str_util.contains init ("Bearer " ^ jwt_user2)
+             && not (Str_util.contains init "x-sync-client-revision"))
+           delete_requests);
+      check "Leaving a graph deletes the current user's own member row"
+        (List.exists
+           (fun (url, _init) ->
+             url = "https://api.logseq.io/graphs/graph-1/members/user-1")
+           delete_requests);
+      check "The missing-user leave attempt stays below the REST layer"
+        (List.length delete_requests = 2);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("collaborator member request test failed", error);
           restore ();
           Js.Promise.resolve ()))
 
@@ -8028,6 +8488,12 @@ let () =
   test_embedded_enter ~finish:(fun () ->
   test_annotation_writes ~finish:(fun () ->
   test_user_token_lifecycle ~finish:(fun () ->
+  test_rtc_start_ordering ~finish:(fun () ->
+  test_rtc_start_readiness_gate ~finish:(fun () ->
+  test_remote_graph_account_isolation ~finish:(fun () ->
+  test_rtc_upload_graph_flow ~finish:(fun () ->
+  test_collaborator_member_requests ~finish:(fun () ->
+  test_transfer_operation_mutex ~finish:(fun () ->
   test_favorite_atomic_mutations ~finish:(fun () ->
   test_sdk_search_page_filter ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
@@ -8046,4 +8512,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))))))))))))
+          test_editor_cmds ())))))))))))))))))))))))))))))))
