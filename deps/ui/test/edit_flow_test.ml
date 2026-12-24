@@ -2601,6 +2601,72 @@ let test_comment_selection_targets (h : host) =
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
+(* frontend.handler.editor-async-test/add-comment-to-non-empty-edit-block and
+   add-comment-to-empty-edit-block: the live editor wins over stale selection;
+   a blank editor is converted into the comments area itself. *)
+let test_comment_current_context (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let ensure_args = ref [] in
+  let events = ref [] in
+  let base_handler name args =
+    if name = "thread-api/apply-outliner-ops" then events := !events @ [ "save" ]
+    else if name = "thread-api/ensure-comments-area-for-blocks" then begin
+      events := !events @ [ "ensure" ];
+      ensure_args := args
+    end;
+    h.base_handler name args
+  in
+  stage_page h
+    [ Test_check.block "editing" "editing"; Test_check.block "selected" "selected" ];
+  install_worker ~repo:h.repo { h with base_handler };
+  set_editing ~uuid:"editing" ~buffer:"typing" ~caret:6 ~base:"";
+  S.set (fun st ->
+    { st with
+      selected = S.String_set.singleton "selected"
+    ; selection_scope = "main"
+    ; anchor = Some "selected"
+    ; action_bar = true
+    });
+  Comments.add_comment ();
+  let* () = h.wait_ms 450 in
+  let targets =
+    match !ensure_args with
+    | [ W.String _repo; W.List refs ] | [ W.String _repo; W.Array refs ] ->
+        List.filter_map
+          (function W.String u | W.Uuid u -> Some u | _ -> None)
+          refs
+    | _ -> []
+  in
+  check "comment creation prefers the editing block over stale selection"
+    (targets = [ "editing" ]);
+  xfail "comment creation saves the editing block before opening the thread"
+    (!events = [ "save"; "ensure" ]
+     && List.exists
+          (fun op ->
+            match op with
+            | W.Array (W.Keyword "save-block" :: _) -> true
+            | W.List (W.Keyword "save-block" :: _) -> true
+            | _ -> false)
+          !ops);
+  xfail "comment creation leaves the original block editor"
+    (S.editing () = None);
+  reset_editor ();
+  stage_page h [ Test_check.block "blank" "" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"blank" ~buffer:"" ~caret:0 ~base:"";
+  Comments.add_comment ();
+  let* () = h.wait_ms 30 in
+  check "blank comment target becomes the comments area"
+    (List.mem
+       (Ops.set_block_property "blank" "block/tags"
+          (W.Keyword "logseq.class/Comments"))
+       !ops);
+  check "blank comment conversion leaves the original block editor"
+    (S.editing () = None);
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
 let test_backspace_crosses_journal_boundary (h : host) =
   let* () = settle h 40 in
   let saved = h.snapshot () and previous_worker = !Runtime.worker in
@@ -7079,6 +7145,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_comments_area_arrow_navigation h in
   let* () = test_draft_selection_restoration h in
   let* () = test_comment_selection_targets h in
+  let* () = test_comment_current_context h in
   let* () = test_backspace_crosses_journal_boundary h in
   let* () = test_cross_journal_move_keeps_descendants h in
   let* () = test_indent_outdent h in
