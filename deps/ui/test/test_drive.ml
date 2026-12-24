@@ -658,6 +658,48 @@ let test_key_leaks () =
   Stub_dom.keydown "Escape";
   flush ()
 
+let test_initial_arrow_selection_after_navigation () =
+  let module E = Editor_state in
+  let saved_editor = E.value () in
+  let saved_model = Lui_app.model (s ()).S.app in
+  let saved_reader = !Runtime.read_model in
+  let saved_focus = !E.pending_focus in
+  let document = Stub_dom.rec_r (Stub_dom.document ()) in
+  let saved_listeners = document.listeners in
+  Fun.protect
+    ~finally:(fun () ->
+      document.listeners <- saved_listeners;
+      send (Action.Navigate_to saved_model.Model.route);
+      Option.iter (fun p -> send (Action.Page_loaded p)) saved_model.Model.route_page;
+      E.set (fun _ -> saved_editor);
+      E.pending_focus := saved_focus;
+      Runtime.read_model := saved_reader)
+    (fun () ->
+      Ui_services.dom_on_document_event ~capture:true "keydown" Editor_keys.on_global_key;
+      Ui_services.dom_on_document_event ~capture:false "keydown" Editor_keys.on_keydown;
+      Runtime.read_model := (fun () -> Lui_app.model (s ()).S.app);
+      send (Action.Navigate_to (Model.Page "source"));
+      send (Action.Page_loaded (page [block "source-block" "Source"]));
+      send (Action.Navigate_to (Model.Page "destination"));
+      send (Action.Page_loaded (page
+        [block "alpha" "Alpha"; block "beta" "Beta";
+         block "gamma" "Gamma"; block "delta" "Delta"]));
+      E.pending_focus := None;
+      E.set (fun st -> { st with E.editing = None; selected = E.String_set.empty; anchor = None });
+      let press key =
+        Stub_dom.keydown key;
+        flush ()
+      in
+      press "ArrowDown";
+      check "ArrowDown after navigation selects the first block"
+        (E.String_set.equal (E.selected ()) (E.String_set.singleton "alpha")
+         && E.selection_scope () = "main" && E.editing () = None);
+      Editor_actions.clear_selection ();
+      press "ArrowUp";
+      check "ArrowUp after navigation selects the last block"
+        (E.String_set.equal (E.selected ()) (E.String_set.singleton "delta")
+         && E.selection_scope () = "main" && E.editing () = None))
+
 (* Master keeps extending the range after the selection toolbar gains focus.
    Only its buttons lend Shift+Up/Down back to the selected block container. *)
 let test_selection_bar_arrows () =
@@ -3811,6 +3853,7 @@ let run ~finish =
   test_workspace_tab_active_style ();
   test_cmdk ();
   test_key_leaks ();
+  test_initial_arrow_selection_after_navigation ();
   test_selection_bar_arrows ();
   test_left_sidebar ();
   test_right_sidebar ();

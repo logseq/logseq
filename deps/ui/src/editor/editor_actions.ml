@@ -2643,6 +2643,16 @@ let select_footer ~scope owner =
     !(S.scroll_key_into_view) owner
   end
 
+let initial_selection_available () =
+  S.editing () = None
+  &&
+  (let scope = S.selection_scope () in
+   let st = S.selection_state () in
+   S.String_set.is_empty st.S.selected
+   && st.S.selected_footer = None
+   && Option.is_some (S.outliner_blocks_in_scope scope)
+   && navigation_targets ~scope ~vertical:true <> [])
+
 (* move selection up/down one block (single-block arrow nav in normal
    mode, plain move for shift-extend callers) *)
 let move_selection_focus up =

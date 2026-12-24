@@ -4566,6 +4566,7 @@ let () =
     | None ->
       let kind =
         match name with
+        | "pointer" -> Sdl3.T.SYSTEM_CURSOR_POINTER
         | "text" -> Sdl.System_cursor.ibeam
         | "not-allowed" -> Sdl.System_cursor.no
         | "wait" | "progress" -> Sdl.System_cursor.waitarrow
@@ -4607,7 +4608,21 @@ let () =
         previous_cursor_query := Some query;
         let spatial = Host_interaction.point_hit_index ~store ~rects
           ~x:(x *. !scale_cell) ~y:(y *. !scale_cell) in
-        update_cursor (dom_hit ~spatial ~x ~y ())
+        let target = dom_hit ~spatial ~x ~y () in
+        update_cursor target;
+        (* Zooming into a block reuses its row at a new position. Refresh
+           the retained hover path when the bullet moves off the pointer. *)
+        let hovered = Ui.hovered ui in
+        if hovered <> 0 && hovered <> target && Ui.pressed ui = 0 && not (Ui.drag_active ui)
+           && Lui_store.mem store hovered then begin
+          let rec on_bullet id =
+            match Lui_store.string_prop store id "style-class" with
+            | Some cls when String.starts_with ~prefix:"bullet-container" cls -> true
+            | _ -> Option.exists on_bullet (Lui_store.parent store id)
+          in
+          if on_bullet hovered then
+            apply_actions (handle_pointer x y (Input.Move (x, y)))
+        end
       end
     | None -> ()
   in
@@ -4913,6 +4928,21 @@ let () =
             ~shift:mods.Input.shift ~alt:mods.Input.alt)
     | _ -> false
   in
+  let focus_in_main_surface () =
+    match Ui.focused ui with
+    | 0 -> true
+    | focused ->
+        let rec up node depth =
+          node <> 0 && depth <= 64
+          && (Lui_store.string_prop store node "accessibility-identifier"
+              = Some "main-content-container"
+              ||
+              (match Lui_store.parent store node with
+               | Some parent -> up parent (depth + 1)
+               | None -> false))
+        in
+        up focused 0
+  in
   let shared_keydown_first key mods =
     if Keyboard_capture.active ()
        || (current_ime ()).Lui_ime.marked_text <> ""
@@ -4949,8 +4979,14 @@ let () =
            focus acquisition is unchanged. *)
         block_context_menu_key_target () || property_submenu_key_target ()
       | Input.Arrow_up | Input.Arrow_down
-        when Ui.open_menu ui = 0 && Editor_state.selection_active ()
-             && (Ui.overlay_top ui = 0 || selection_bar_chrome_active ()) ->
+        when Host_interaction.outliner_vertical_key_first
+             ~menu_open:(Ui.open_menu ui <> 0)
+             ~overlay_open:(Ui.overlay_top ui <> 0)
+             ~selection_bar_chrome:(selection_bar_chrome_active ())
+             ~selection_active:(Editor_state.selection_active ())
+             ~initial_selection_available:(not (Editor_state.selection_active ())
+               && Editor_actions.initial_selection_available ())
+             ~focused_in_main:(focus_in_main_surface ()) ->
         (* Fold controls are list items. Let the outliner consume the arrow
            before native list navigation scrolls to an unrelated control. *)
         true
