@@ -74,7 +74,8 @@ let invalid_name name =
 
 let warn_invalid_name name =
   if Platform.graph_name_too_long name then
-    Toast.error (T.t "graph.validation/name-too-long-error")
+    Toast.show ~key:"graph-name-too-long" ~kind:"error" ~duration:3500
+      (T.t "graph.validation/name-too-long-error")
   else if not (Platform.discoverable_graph_name name) then
     Toast.error (T.t "graph.validation/name-reserved-error")
   else
