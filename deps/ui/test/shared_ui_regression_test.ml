@@ -4569,7 +4569,9 @@ let run_views ~registry ~profile ~finish =
         Wire.kw "block/uuid",Wire.Uuid ("choice-" ^ string_of_int id);
         Wire.kw "block/title",Wire.String title]
     in
-    let first_choice = closed_choice 90 "First choice" in
+    let first_choice = Wire.Map [
+      Wire.kw "db/id", Wire.Int 90; Wire.kw "block/title", Wire.String "Scoped choice";
+      Wire.kw "logseq.property/choice-classes", Wire.Array [Wire.Map [Wire.kw "db/id", Wire.Int 93]]] in
     let default_choice = closed_choice 91 "Default choice" in
     let rec defaults = function
       | [] ->
@@ -4615,7 +4617,7 @@ let run_views ~registry ~profile ~finish =
                    check "Successful default application closes the Set property picker"
                      (not (Properties_dialog.is_open ()))
                | `prompt ->
-                   check "A choice property without a default still prompts for a value"
+                   check "A choice property without an eligible default still prompts for a value"
                      (!operations=[]
                       && match !Properties_dialog.current with
                          | Some {d_phase=Properties_dialog.Value_edit _;_} -> true
@@ -4633,6 +4635,7 @@ let run_views ~registry ~profile ~finish =
           "url",Some (Wire.Map [Wire.kw "block/title",Wire.String "https://example.com"]),false,`write (Wire.String "https://example.com");
           "default",None,false,`write (Wire.String "");
           "default",Some default_choice,true,`write (Wire.Int 91);
+          "default",Some first_choice,true,`prompt;
           "default",None,true,`prompt]
       | value :: rest ->
           operations := [];
