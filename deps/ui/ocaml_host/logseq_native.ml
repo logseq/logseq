@@ -4979,7 +4979,8 @@ let () =
            focus acquisition is unchanged. *)
         block_context_menu_key_target () || property_submenu_key_target ()
       | Input.Arrow_up | Input.Arrow_down
-        when Host_interaction.outliner_vertical_key_first
+        when not (Host_pdf_viewer.owns_scroll_keys store)
+             && Host_interaction.outliner_vertical_key_first
              ~menu_open:(Ui.open_menu ui <> 0)
              ~overlay_open:(Ui.overlay_top ui <> 0)
              ~selection_bar_chrome:(selection_bar_chrome_active ())
