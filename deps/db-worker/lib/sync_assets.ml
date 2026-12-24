@@ -542,8 +542,13 @@ type download_retry =
   ; last_failure : Time.monotonic_ms
   }
 
+type download_retry_batch =
+  { mutable timer : Timers.timer option
+  ; mutable running : bool
+  }
+
 let download_retries = Hashtbl.create 16
-let download_retry_timers = Hashtbl.create 16
+let download_retry_batches = Hashtbl.create 4
 let initial_download_retry_delay_ms = 2_000.
 let max_download_retry_delay_ms = 300_000.
 
@@ -552,25 +557,45 @@ let download_retry_delay failures =
     (initial_download_retry_delay_ms
      *. (2. ** float_of_int (failures - 1)))
 
+let download_retry_remaining_unlocked key =
+  match Hashtbl.find_opt download_retries key with
+  | Some state ->
+      let elapsed =
+        Time.diff_monotonic_ms state.last_failure (Time.monotonic_now ())
+      in
+      let remaining = download_retry_delay state.failures -. elapsed in
+      if remaining > 0. then Some (max 1 (int_of_float (ceil remaining)))
+      else None
+  | None -> None
+
 let download_retry_remaining key =
-  Sync_state.with_graph_access (fun () ->
-      match Hashtbl.find_opt download_retries key with
-      | Some state ->
-          let elapsed =
-            Time.diff_monotonic_ms state.last_failure (Time.monotonic_now ())
-          in
-          let remaining = download_retry_delay state.failures -. elapsed in
-          if remaining > 0. then Some (max 1 (int_of_float (ceil remaining)))
-          else None
-      | None -> None)
+  Sync_state.with_graph_access (fun () -> download_retry_remaining_unlocked key)
+
+let download_retry_batch_state_unlocked repo graph_id =
+  let key = repo, graph_id in
+  match Hashtbl.find_opt download_retry_batches key with
+  | Some state -> state
+  | None ->
+      let state = { timer = None; running = false } in
+      Hashtbl.replace download_retry_batches key state;
+      state
+
+let graph_has_download_retries_unlocked repo graph_id =
+  Hashtbl.fold
+    (fun (retry_repo, retry_graph_id, _, _) _ found ->
+       found || (retry_repo = repo && retry_graph_id = graph_id))
+    download_retries false
 
 let clear_download_retry key =
   Sync_state.with_graph_access (fun () ->
-      (match Hashtbl.find_opt download_retry_timers key with
-       | Some timer -> Timers.clear timer
-       | None -> ());
-      Hashtbl.remove download_retry_timers key;
-      Hashtbl.remove download_retries key)
+      let repo, graph_id, _, _ = key in
+      Hashtbl.remove download_retries key;
+      if not (graph_has_download_retries_unlocked repo graph_id) then
+        match Hashtbl.find_opt download_retry_batches (repo, graph_id) with
+        | Some ({ timer = Some timer; _ } as state) ->
+            Timers.clear timer;
+            state.timer <- None
+        | _ -> ())
 
 let note_download_failure key =
   Sync_state.with_graph_access (fun () ->
@@ -580,50 +605,136 @@ let note_download_failure key =
         | None -> 1
       in
       Hashtbl.replace download_retries key
-        { failures; last_failure = Time.monotonic_now () };
-      int_of_float (ceil (download_retry_delay failures)))
+        { failures; last_failure = Time.monotonic_now () })
 
 let download_retry_cooldown_error () =
   err "rtc.exception/download-asset-failed" "download asset failed"
     ~data:[ Wire.Keyword "retry-cooldown", Wire.Bool true ]
 
-let asset_download_metadata_matches repo asset_uuid asset_type =
+let asset_download_metadata_matches_unlocked repo asset_uuid asset_type =
+  match Worker_state.datascript_conn repo with
+  | Some conn ->
+      (match entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid asset_uuid)) with
+       | Some ent ->
+           Ldb.value ent "logseq.property.asset/type" = Some (String asset_type)
+           && Ldb.value ent "logseq.property.asset/remote-metadata" <> None
+       | None -> false)
+  | None -> false
+
+let download_retry_sync_active_unlocked repo graph_id =
+  match !(Sync_state.db_sync_client) with
+  | Some client ->
+      Graph_dir.same_repo client.Sync_state.repo repo
+      && client.Sync_state.graph_id = Some graph_id
+  | None -> false
+
+let download_retry_sync_active repo graph_id =
   Sync_state.with_graph_access (fun () ->
-      match Worker_state.datascript_conn repo with
-      | Some conn ->
-          (match entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid asset_uuid)) with
-           | Some ent ->
-               Ldb.value ent "logseq.property.asset/type" = Some (String asset_type)
-               && Ldb.value ent "logseq.property.asset/remote-metadata" <> None
-           | None -> false)
-      | None -> false)
+      download_retry_sync_active_unlocked repo graph_id)
+
+let next_download_retry_delay_unlocked repo graph_id =
+  Hashtbl.fold
+    (fun ((retry_repo, retry_graph_id, _, _) as key) _ soonest ->
+       if retry_repo <> repo || retry_graph_id <> graph_id then soonest
+       else
+         match download_retry_remaining_unlocked key with
+         | Some delay ->
+             (match soonest with
+              | Some current -> Some (min current delay)
+              | None -> Some delay)
+         | None -> Some 0)
+    download_retries None
+
+let stop_download_retries repo =
+  Sync_state.with_graph_access (fun () ->
+      Hashtbl.iter
+        (fun (batch_repo, _) state ->
+           if Graph_dir.same_repo batch_repo repo then
+             match state.timer with
+             | Some timer ->
+                 Timers.clear timer;
+                 state.timer <- None
+             | None -> ())
+        download_retry_batches)
 
 (* A view request can race the download initiated by RTC replay. Reserve
    the download before checking storage so both callers share one result. *)
-let rec schedule_download_retry key delay_ms =
-  if delay_ms > 0 then
-    Sync_state.with_graph_access (fun () ->
-        if not (Hashtbl.mem download_retry_timers key) then
-          let repo, graph_id, asset_uuid, asset_type = key in
-          let timer =
-            Timers.set_timeout delay_ms (fun () ->
-                Sync_state.with_graph_access (fun () ->
-                    Hashtbl.remove download_retry_timers key);
-                if asset_download_metadata_matches repo asset_uuid asset_type then
-                  Db_worker_effect.async (fun () ->
-                      Db_worker_effect.catch
-                        (download_remote_asset_if_missing repo graph_id asset_uuid asset_type
-                         >>= fun _ -> Db_worker_effect.pure ())
-                        (fun _ -> Db_worker_effect.pure ()))
-                else clear_download_retry key)
+let rec ensure_download_retry_batch repo graph_id =
+  Sync_state.with_graph_access (fun () ->
+      if download_retry_sync_active_unlocked repo graph_id then
+        let state = download_retry_batch_state_unlocked repo graph_id in
+        if (not state.running) && state.timer = None then
+          match next_download_retry_delay_unlocked repo graph_id with
+          | Some delay_ms ->
+              let timer =
+                Timers.set_timeout delay_ms (fun () ->
+                    Sync_state.with_graph_access (fun () -> state.timer <- None);
+                    start_download_retry_batch repo graph_id)
+              in
+              state.timer <- Some timer
+          | None -> ())
+
+and start_download_retry_batch repo graph_id =
+  if not (download_retry_sync_active repo graph_id) then ()
+  else
+    let due, state =
+      Sync_state.with_graph_access (fun () ->
+          let state = download_retry_batch_state_unlocked repo graph_id in
+          if state.running then [], state
+          else begin
+            let due, stale =
+              Hashtbl.fold
+                (fun ((retry_repo, retry_graph_id, asset_uuid, asset_type) as key) _
+                     (due, stale) ->
+                   if retry_repo <> repo || retry_graph_id <> graph_id then due, stale
+                   else if not (asset_download_metadata_matches_unlocked repo asset_uuid asset_type)
+                   then due, key :: stale
+                   else if download_retry_remaining_unlocked key = None
+                   then (asset_uuid, asset_type) :: due, stale
+                   else due, stale)
+                download_retries ([], [])
+            in
+            List.iter (Hashtbl.remove download_retries) stale;
+            if due <> [] then state.running <- true;
+            due, state
+          end)
+    in
+    if due = [] then ensure_download_retry_batch repo graph_id
+    else
+      Db_worker_effect.async (fun () ->
+          let queue = ref due in
+          let pop () =
+            Sync_state.with_graph_access (fun () ->
+                if not (download_retry_sync_active_unlocked repo graph_id) then None
+                else
+                  match !queue with
+                  | [] -> None
+                  | key :: rest ->
+                      queue := rest;
+                      Some key)
           in
-          Hashtbl.replace download_retry_timers key timer)
+          let rec worker () =
+            match pop () with
+            | None -> Db_worker_effect.pure ()
+            | Some (asset_uuid, asset_type) ->
+                Db_worker_effect.catch
+                  (download_remote_asset_if_missing repo graph_id asset_uuid asset_type
+                   >>= fun _ -> Db_worker_effect.pure ())
+                  (fun _ -> Db_worker_effect.pure ())
+                >>= worker
+          in
+          Db_worker_effect.all
+            (List.init (min 4 (List.length due)) (fun _ -> worker ()))
+          >>= fun _ ->
+          Sync_state.with_graph_access (fun () -> state.running <- false);
+          ensure_download_retry_batch repo graph_id;
+          Db_worker_effect.pure ())
 
 and download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
   let key = repo, graph_id, asset_uuid, asset_type in
   match download_retry_remaining key with
-  | Some delay_ms ->
-      schedule_download_retry key delay_ms;
+  | Some _ ->
+      ensure_download_retry_batch repo graph_id;
       Db_worker_effect.error (download_retry_cooldown_error ())
   | None ->
   let source, task, start =
@@ -656,8 +767,8 @@ and download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
                  (match exn_data_field "status" e, exn_data_field "graph-changed" e with
                   | Some (Wire.Int (401 | 403)), _ | _, Some (Wire.Bool true) -> ()
                   | _ ->
-                      let delay_ms = note_download_failure key in
-                      schedule_download_retry key delay_ms);
+                      note_download_failure key;
+                      ensure_download_retry_batch repo graph_id);
                  Db_worker_effect.error e))
     in
     let download =
