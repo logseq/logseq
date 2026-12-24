@@ -1908,6 +1908,57 @@ let test_library_empty_entry_discard_ops (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+(* frontend.handler.editor-test/library-enter-inserts-sibling-for-page-blocks-test:
+   Library page rows are page nodes, so Enter must create a sibling even when
+   the row has children; outside Library the same expanded row nests a child. *)
+let test_library_enter_sibling_placement (h : host) =
+  let entry uuid title children =
+    { (Test_check.block ~children uuid title) with Model.block_is_page = true }
+  in
+  let insert_sibling target =
+    List.find_map
+      (function
+        | W.Array [ W.Keyword "insert-blocks"; W.Array [ _; W.Uuid uuid; opts ] ]
+          when uuid = target ->
+            Wire.map_get opts "sibling?"
+        | _ -> None)
+      !ops
+  in
+  let child = entry "library-child" "Child" [] in
+  let parent = entry "library-parent" "Library Parent" [ child ] in
+  let library_page =
+    { (Test_check.page [ parent ]) with Model.page_is_library = true }
+  in
+  let* () = settle h 40 in
+  reset_editor ();
+  h.stage (Some library_page);
+  Runtime.send (Action.Page_loaded library_page);
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"library-parent" ~buffer:"Library Parent" ~caret:14 ~base:"Library Parent";
+  Editor_keys.apply_input "library-parent" (EI.Key (EM.key_ev "Enter", false));
+  let* () = h.wait_ms 25 in
+  let* () = settle h 80 in
+  check "Enter on a Library page row inserts a sibling"
+    (insert_sibling "library-parent" = Some (W.Bool true)
+     && (match S.editing () with
+         | Some editing -> editing.S.uuid <> "library-parent"
+         | None -> false));
+  reset_editor ();
+  let plain_child = Test_check.block "plain-child" "Child" in
+  stage_page h [ Test_check.block ~children:[ plain_child ] "plain-parent" "Plain Parent" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"plain-parent" ~buffer:"Plain Parent" ~caret:12 ~base:"Plain Parent";
+  Editor_keys.apply_input "plain-parent" (EI.Key (EM.key_ev "Enter", false));
+  let* () = h.wait_ms 25 in
+  let* () = settle h 80 in
+  check "Enter on an expanded non-Library row nests a child"
+    (insert_sibling "plain-parent" = Some (W.Bool false)
+     && (match S.editing () with
+         | Some editing -> editing.S.uuid <> "plain-parent"
+         | None -> false));
+  reset_editor ();
+  Js.Promise.resolve ()
+
 (* frontend.handler.editor-async-test insert-above-awaits-async-insert:
    Enter at the start of a non-empty block creates the empty block above it
    and serializes the insertion/move as one asynchronous operation batch. *)
@@ -7071,6 +7122,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_fast_numbered_enter h in
   let* () = test_fast_enter_backspace_empty_new_block h in
   let* () = test_library_empty_entry_discard_ops h in
+  let* () = test_library_enter_sibling_placement h in
   let* () = test_delete_merge_next h in
   let* () = test_modified_delete_boundary h in
   let* () = test_continuous_delete_xfail h in
