@@ -24,7 +24,8 @@
             [logseq.e2e.util :as util]
             [wally.main :as w])
   (:import (com.microsoft.playwright Page$EmulateMediaOptions)
-           (com.microsoft.playwright.options ReducedMotion)))
+           (com.microsoft.playwright.options ReducedMotion)
+           (java.nio.file Files NoSuchFileException)))
 
 (def ^:private under-load?
   "Whether the suite runs on a machine kept busy on purpose (a load run sets
@@ -37,29 +38,141 @@
   without their check of steps, and of their floor: for the summary."
   (atom {:steps 0 :floor 0}))
 
+(def ^:private contended-steal-pct
+  "Host CPU steal (the share of CPU time the hypervisor gave other machines,
+  as on a shared CI runner) above which, around an ease, too few frames
+  painted of it, or a floor its frames leave open, are a contended-host skip
+  (`assert-eased-scroll`)."
+  5)
+
+(def ^:private steal-sample-ms
+  "The least time host CPU steal is read over: /proc/stat counts 100 ticks
+  a second a CPU, so 1s counts 200 or more on a CI runner's 2 CPUs or more,
+  0.5% a tick at most."
+  1000)
+
+(def ^:private suite-steal-sample-ms
+  "How long the host CPU steal is read over at the start of the suite."
+  1500)
+
+(def ^:private steal-stub
+  "Test-only, refused in CI: LOGSEQ_E2E_STEAL_STUB=<percent> stands in for
+  every reading of host CPU steal, to prove the contended-host skip without
+  a contended host."
+  (when-let [s (not-empty (System/getenv "LOGSEQ_E2E_STEAL_STUB"))]
+    (or (parse-double s)
+        (throw (ex-info "LOGSEQ_E2E_STEAL_STUB is a percent, as 10" {:LOGSEQ_E2E_STEAL_STUB s})))))
+
+(def ^:private *contended-skips
+  "How many eases, read with host CPU steal above `contended-steal-pct`
+  around them, went without their check of steps, and of their floor, and
+  the most steal read (nil: no /proc/stat, not Linux): for the summary."
+  (atom {:steps 0 :floor 0 :steal-max nil}))
+
+(def ^:private proc-stat
+  "Where Linux keeps the CPUs' times since boot."
+  "/proc/stat")
+
+(defn- cpu-ticks
+  "The cpu line of `proc-stat`, all CPUs' time since boot, in ticks: the
+  hypervisor's steal, and the total (user, nice, system, idle, iowait, irq,
+  softirq, steal: guest time is in user and nice already). nil where there
+  is none (not Linux): then no ease is a contended-host skip. Read through
+  NIO: a FileInputStream's `available` can fail on procfs."
+  []
+  (when-let [line (try (with-open [r (Files/newBufferedReader (.toPath (java.io.File. ^String proc-stat)))]
+                         (.readLine r))
+                       (catch NoSuchFileException _ nil))]
+    (let [[label & fields] (string/split (string/trim line) #"\s+")
+          ticks (mapv parse-long (take 8 fields))]
+      (when-not (and (= "cpu" label) (= 8 (count ticks)) (every? some? ticks))
+        (throw (ex-info (str proc-stat "'s first line is not the cpu line with its 8 times, steal the 8th")
+                        {:line line})))
+      {:steal (peek ticks) :total (reduce + ticks)})))
+
+(defn- steal-during
+  "Does `(f)` and returns `[ret steal]`: `ret` is what it returned, `steal`
+  the host CPU steal over the time it took, waited out to `steal-sample-ms`
+  where shorter, as `{:pct :ms}`. `:pct` is LOGSEQ_E2E_STEAL_STUB's where it
+  is set, else nil where there is no /proc/stat (not Linux). The summary
+  keeps the most."
+  [f]
+  (let [t0 (System/nanoTime)
+        ms #(/ (- (System/nanoTime) t0) 1e6)
+        a (cpu-ticks)
+        ret (f)]
+    (when (and (or a steal-stub) (< (ms) steal-sample-ms))
+      (Thread/sleep (long (Math/ceil (- steal-sample-ms (ms))))))
+    (let [b (cpu-ticks)
+          pct (or steal-stub
+                  (when (and a b)
+                    (* 100.0 (/ (- (:steal b) (:steal a)) (- (:total b) (:total a))))))]
+      (when pct
+        (swap! *contended-skips update :steal-max (fnil max pct) pct))
+      [ret {:pct pct :ms (ms)}])))
+
+(defn- contended?
+  "Whether the host CPU steal `steal` (`steal-during`'s) is above
+  `contended-steal-pct`."
+  [{:keys [pct]}]
+  (boolean (and pct (> pct contended-steal-pct))))
+
+(defn- steal-str
+  [{:keys [pct ms]}]
+  (str "host CPU steal " (format "%.2f" (double pct)) "% over " (format "%.1f" (/ ms 1000)) "s"
+       (when steal-stub " (stubbed, LOGSEQ_E2E_STEAL_STUB)")))
+
 (defn- ci?
   []
   (not (contains? #{nil "" "0" "false"} (some-> (System/getenv "CI") string/lower-case))))
 
 (defn- report-ease-skips
-  "Counts the eases left unchecked under load and prints them after the
-  suite. First, in CI, refuses LOGSEQ_E2E_UNDER_LOAD: the floor's guarantee
-  that it rejects a too-short ease is proven only without it (at idle), so
-  CI must run the floor without it (`assert-eased-scroll`)."
+  "Counts the eases left unchecked, under load and on a contended host, and
+  prints them after the suite. First, in CI, refuses LOGSEQ_E2E_UNDER_LOAD:
+  the floor's guarantee that it rejects a too-short ease is proven only
+  without it (at idle), so CI must run the floor without it
+  (`assert-eased-scroll`); and LOGSEQ_E2E_STEAL_STUB, which would let any
+  starved ease off as contended. Then reads the host CPU steal over
+  `suite-steal-sample-ms`. Each ease reads it again, over the time around
+  it (`steal-during`), as its trigger and its frames are taken: a spike
+  midway through the suite is caught by the eases it starves, and lets off
+  no other. On a contended host (above `contended-steal-pct` around an
+  ease), its too few frames, or a floor they leave open, are a counted,
+  logged contended-host skip, never a pass; a too-short ease and one with
+  no trigger seen fail all the same. Where there is no /proc/stat (not
+  Linux) there are none."
   [f]
   (when (and (ci?) (not (string/blank? (System/getenv "LOGSEQ_E2E_UNDER_LOAD"))))
     (throw (ex-info (str "LOGSEQ_E2E_UNDER_LOAD is set while CI is: CI must run the Add property"
                          " ease floor without it, where its rejection of a too-short ease is proven."
                          " Unset LOGSEQ_E2E_UNDER_LOAD (it is for deliberately loaded local runs).")
                     {:ci (System/getenv "CI") :LOGSEQ_E2E_UNDER_LOAD (System/getenv "LOGSEQ_E2E_UNDER_LOAD")})))
+  (when (and (ci?) (not (string/blank? (System/getenv "LOGSEQ_E2E_STEAL_STUB"))))
+    (throw (ex-info (str "LOGSEQ_E2E_STEAL_STUB is set while CI is: CI must read the host CPU steal"
+                         " it runs on. Unset LOGSEQ_E2E_STEAL_STUB (it is for proving the contended-host"
+                         " skip locally).")
+                    {:ci (System/getenv "CI") :LOGSEQ_E2E_STEAL_STUB (System/getenv "LOGSEQ_E2E_STEAL_STUB")})))
   (reset! *ease-skips {:steps 0 :floor 0})
+  (reset! *contended-skips {:steps 0 :floor 0 :steal-max nil})
+  (let [[_ steal] (steal-during #(Thread/sleep (long suite-steal-sample-ms)))]
+    (println (if (:pct steal)
+               (str "Add property eases: " (steal-str steal) " at the start of the suite; above "
+                    contended-steal-pct "% around an ease, its too few frames or open floor are a contended-host skip")
+               (str "Add property eases: no " proc-stat " (not Linux), host CPU steal can't be read: no contended-host skips"))))
   (try
     (f)
     (finally
       (let [{:keys [steps floor]} @*ease-skips]
         (println (str "Eases unchecked, too few frames painted under load (LOGSEQ_E2E_UNDER_LOAD="
                       (if under-load? "1" "unset") "), skips: steps=" steps " floor=" floor
-                      (when under-load? "; floor under load: informational; rejection proven at idle")))))))
+                      (when under-load? "; floor under load: informational; rejection proven at idle"))))
+      (let [{:keys [steps floor steal-max]} @*contended-skips]
+        (println (str "Eases unchecked on a contended host (CPU steal above " contended-steal-pct
+                      "% around them; never a pass), contended-host skips: steps=" steps " floor=" floor
+                      (if steal-max
+                        (str " (steal max " (format "%.2f" (double steal-max)) "%"
+                             (when steal-stub ", stubbed by LOGSEQ_E2E_STEAL_STUB") ")")
+                        (str " (steal unreadable: no " proc-stat ")"))))))))
 
 (use-fixtures :once report-ease-skips fixtures/open-page)
 (use-fixtures :each fixtures/new-logseq-page fixtures/validate-graph)
@@ -525,8 +638,20 @@
   the floor is informational: a bracket can be open by construction, as for
   a 60ms ease triggered at 0ms with frames at 25ms (still easing) and 125ms
   (over), which the steps' guard skips too and the cap passes. So CI runs it
-  without the opt-in, which `report-ease-skips` enforces."
-  [what instant? fs]
+  without the opt-in, which `report-ease-skips` enforces.
+
+  On a contended host, which a shared CI runner can be, the hypervisor
+  starves the browser of frames: `steal` is the host CPU steal read around
+  this ease (`steal-during`). Above `contended-steal-pct` (5%), fewer than
+  3 frames, and an open bracket, are a contended-host skip: counted on
+  their own for the summary, logged with the steal, the ease, its frames and
+  its bracket, and never a pass (no assertion is made). Over by within
+  100ms, or no trigger seen, fail whatever the steal, and the cap is as it
+  is. At 5% or less, or where steal can't be read (not Linux), every open
+  bracket fails, as at idle: the idle guarantee holds on an uncontended
+  runner, and on a contended one an open bracket shows as a skip, not as a
+  pass."
+  [what instant? steal fs]
   (let [fs (vec fs)
         scrolls (mapv #(get % "scroll") fs)
         start (first scrolls)
@@ -553,17 +678,44 @@
               timing (str "it moved over the frames at ms "
                           (pr-str (map #(Math/round (double (- (ts %) (ts (dec (first moved))))))
                                        (range (first moved) (inc (last moved)))))
-                          " after it last rested")]
+                          " after it last rested")
+              ;; Neither under way 100ms or more after its trigger, nor over
+              ;; by within 100ms: its frames leave its floor open.
+              floor-open? (and started
+                               (not (and at-least (>= at-least 100)))
+                               (not (and at-most-eased (< at-most-eased 100))))
+              contended (when (contended? steal)
+                          (str (steal-str steal) " around it, above " contended-steal-pct "%: " what ", a "
+                               (- end start) "px scroll, " painted " frames painted as it eased, "
+                               (if started
+                                 (str "still under way "
+                                      (if at-least (str (Math/round (double at-least)) "ms") "in no painted frame")
+                                      " and over by "
+                                      (if at-most-eased (str (Math/round (double at-most-eased)) "ms") "no painted frame")
+                                      " after it was triggered")
+                                 "no trigger seen")
+                               ", " timing))]
           ;; Its steps show only in the frames the browser paints while it
-          ;; eases: 2 of them take 3 frames. A busy machine can paint fewer.
-          (if (and under-load? (< painted 3))
+          ;; eases: 2 of them take 3 frames. A busy machine can paint fewer,
+          ;; and so can a contended host (steal above 5% around the ease).
+          (cond
+            (and under-load? (< painted 3))
             (do (swap! *ease-skips update :steps inc)
                 (println (str "EASE STEPS UNCHECKED, under load: " what ", a " (- end start) "px scroll, "
                               painted " frames painted as it eased, " timing)))
+
+            (and contended (< painted 3))
+            (do (swap! *contended-skips update :steps inc)
+                (println (str "CONTENDED-HOST SKIP, ease steps unchecked, not a pass: " contended)))
+
+            :else
             (do
               (is (>= painted 3)
                   (str what ": the browser painted " painted " frames as the body eased, 3 show 2 steps"
-                       " (unchecked only under load, LOGSEQ_E2E_UNDER_LOAD=1), " timing))
+                       " (unchecked only under load, LOGSEQ_E2E_UNDER_LOAD=1, or with host CPU steal above "
+                       contended-steal-pct "% around it, "
+                       (if (:pct steal) (str (steal-str steal) " around it") "host CPU steal can't be read")
+                       "), " timing))
               (is (>= steps 2) (str what ": the body eases there over frames, " (pr-str (distinct scrolls)) ", " timing))))
           (is (<= at-most 330) (str what ": in about 150-200ms, not more, took "
                                     (Math/round (double at-most)) "ms from the frame it first moved in, " timing))
@@ -577,36 +729,49 @@
           ;; 125ms (over) is open by construction, and the floor is but
           ;; informational. The idle guarantee rests on CI running without
           ;; the opt-in, which `report-ease-skips` enforces.
-          (if (and under-load? started
-                   (not (and at-least (>= at-least 100)))
-                   (not (and at-most-eased (< at-most-eased 100))))
+          ;; On a contended host (host CPU steal above 5% around this ease,
+          ;; read from /proc/stat, so never inferred from its timing) an
+          ;; open floor is a contended-host skip: counted apart, logged with
+          ;; the steal and the bracket, never a pass. Over by within 100ms,
+          ;; or no trigger seen, fails whatever the steal. At 5% or less,
+          ;; or unread (not Linux), an open floor fails, as at idle.
+          (cond
+            (and under-load? floor-open?)
             (do (swap! *ease-skips update :floor inc)
                 (println (str "EASE FLOOR UNCHECKED, under load: " what ", a " (- end start) "px scroll, "
                               painted " frames painted as it eased, still under way "
                               (some-> at-least double Math/round) "ms and over by "
                               (some-> at-most-eased double Math/round) "ms after it was triggered, " timing)))
+
+            (and contended floor-open?)
+            (do (swap! *contended-skips update :floor inc)
+                (println (str "CONTENDED-HOST SKIP, ease floor open, not a pass: " contended)))
+
+            :else
             (is (and at-least (>= at-least 100))
                 (str what ": in about 150-200ms, not less, still easing "
                      (some-> at-least double Math/round) "ms after it was triggered"
                      ", over by " (some-> at-most-eased double Math/round) "ms"
                      (when-not started " (no trigger seen)") (when-not still-moving " (no frame painted while under way)")
                      ", triggered " (some-> started (- (ts (dec (first moved)))) double Math/round)
-                     "ms after the frame it last rested in, " timing))))))))
+                     "ms after the frame it last rested in, " timing ", "
+                     (if (:pct steal) (str (steal-str steal) " around it") "host CPU steal can't be read")))))))))
 
 (defn- open-list!
   "Does `act!`, which opens a list from the new property's toolbar, waits
   for `selector` and for the body to make room, and checks it did so by
-  the rule, eased. Returns `{:before :after}`."
+  the rule, eased, the host CPU steal read around it. Returns
+  `{:before :after}`."
   [what instant? selector act!]
   (let [before (flow)
-        n (count (eases))]
-    (act!)
-    (w/wait-for selector)
-    (util/wait-timeout 800)
-    (let [after (flow)]
-      (assert-room-rule what before after)
-      (assert-eased-scroll what instant? (drop (max 0 (dec n)) (eases)))
-      {:before before :after after})))
+        n (count (eases))
+        [after steal] (steal-during #(do (act!)
+                                         (w/wait-for selector)
+                                         (util/wait-timeout 800)
+                                         (flow)))]
+    (assert-room-rule what before after)
+    (assert-eased-scroll what instant? steal (drop (max 0 (dec n)) (eases)))
+    {:before before :after after}))
 
 (defn- choose-new-property-name!
   "Types `property` and picks its New option: the property's toolbar, its
@@ -674,17 +839,18 @@
   "Adds `property` from + Add property: opens the combobox, names the
   property, and `(pick-type!)` goes on from its type list. Checks at each
   list that the body made room by the rule (`check-room?` false: not for an
-  ordinary combobox), eased or at once (`instant?`), and that the property
+  ordinary combobox), eased or at once (`instant?`), the host CPU steal read
+  around each ease (`steal-during`), and that the property
   lands in place. Returns `{:open :type ...}`, where things were before and
   after each list opened, merged with what `pick-type!` returns."
   [property pick-type! {:keys [instant? check-room?] :or {check-room? true}}]
   (bring-add-button-into-view!)
   (w/eval-js record-frames-js)
   (w/eval-js record-eases-js)
-  (let [opened (open-add-property!)]
+  (let [[opened steal] (steal-during open-add-property!)]
     (when check-room?
       (assert-room-rule property (:before opened) (:after opened))
-      (assert-eased-scroll property instant? (eases)))
+      (assert-eased-scroll property instant? steal (eases)))
     (let [typed (choose-new-property-name! property instant?)
           _ (assert-toolbar-on-its-row property)
           more (pick-type! instant?)]
