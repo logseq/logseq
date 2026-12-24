@@ -2008,6 +2008,39 @@ let test_outliner_ops3 () =
        (Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false
           [ block parent "plain title" [] ])
      = Some "plain title");
+  (* frontend.handler.editor-test/copied-blocks-exclude-render-only-identity-fields *)
+  let render_only_block =
+    block child "child"
+      [ Wire.kw "db/id", Wire.Int 10
+      ; Wire.kw "block/raw-title", Wire.String "child"
+      ; Wire.kw "block/parent", Wire.Map
+          [ Wire.kw "db/id", Wire.Int 9; Wire.kw "block/uuid", Wire.Uuid parent ]
+      ; Wire.kw "block/parent-id", Wire.Int 9
+      ; Wire.kw "block/parent-uuid", Wire.Uuid parent
+      ; Wire.kw "block/page-id", Wire.Int 1
+      ; Wire.kw "block/page-uuid", Wire.Uuid parent
+      ; Wire.kw "block.temp/has-children?", Wire.Bool false ]
+  in
+  let copied_fields data =
+    match Editor_actions.decode_block_clipboard ~repo:"graph" data with
+    | Some (Editor_actions.Clipboard_blocks (_, [ Wire.Map fields ])) -> fields
+    | _ -> []
+  in
+  let copied_fields =
+    copied_fields
+      (Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false
+         [ render_only_block ])
+  in
+  let has_field name = List.exists (fun (key, _) -> key = Wire.kw name) copied_fields in
+  check "structured clipboard excludes render-only identity fields"
+    (has_field "db/id" && has_field "block/uuid" && has_field "block/title"
+     && has_field "block/parent"
+     && not (has_field "block/raw-title")
+     && not (has_field "block/parent-id")
+     && not (has_field "block/parent-uuid")
+     && not (has_field "block/page-id")
+     && not (has_field "block/page-uuid")
+     && not (has_field "block.temp/has-children?"));
   check "paste_blocks op"
     (match
        op_name_args (Outliner_ops.paste_blocks maps "tgt"
