@@ -6451,6 +6451,9 @@ let () = with_test_entry (fun () ->
     let menu () = Lui_window.Ui.open_menu ui in
     let visible key = List.exists (fun id -> named (I18n.t key) id && Lui_query.is_desc store id (menu ())) (nodes ()) in
     check "Image actions start closed" (menu () = 0);
+    let frame = rect (Option.get (Lui_store.parent store trigger)) in
+    check "The image menu trigger fits the visible square"
+      (button.x = frame.x && button.y = frame.y && button.w = frame.w && button.h = frame.h);
     let x = button.x +. button.w /. 2. and y = button.y +. button.h /. 2. in
     dispatch (Button_down (x,y,Left,1,Lui_window.Input.mods_none));
     dispatch (Button_up (x,y,Left,Lui_window.Input.mods_none));
