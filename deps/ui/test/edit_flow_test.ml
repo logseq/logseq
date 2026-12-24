@@ -1737,6 +1737,67 @@ let test_collapsed_parent_structured_clipboard (h : host) =
   let* () = run_case ~cut:false in
   run_case ~cut:true
 
+(* frontend.handler.editor-test/cutting-selected-blocks-waits-for-the-
+   structured-copy-test: the delete operation starts only after the clipboard
+   write itself completes, not merely after copy selection begins. *)
+let test_cut_selection_waits_for_clipboard_write (h : host) =
+  let root_uuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" in
+  let root =
+    W.Map [ W.kw "block/uuid", W.Uuid root_uuid; W.kw "block/title", W.String "Cut me" ]
+  in
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [ Test_check.block root_uuid "Cut me" ];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        match name, args with
+        | "thread-api/get-blocks", _ ->
+            Js.Promise.resolve (W.Array [ W.Map [ W.kw "block", root; W.kw "children", W.Array [] ] ])
+        | "thread-api/export-blocks-as-format", [ _; _; W.Keyword format; _; _ ] ->
+            Js.Promise.resolve
+              (W.String
+                 (if format = "html" then "<ul><li>Cut me</li></ul>" else "- Cut me"))
+        | _ -> worker.Worker_client.invoke_fn name args)
+    };
+  let navigator : Js.Json.t = Stub_dom.get_field Stub_dom.global "navigator" in
+  let previous_clipboard : Js.Json.t = Stub_dom.get_field navigator "clipboard" in
+  let clipboard = Js.Json.object_ (Js.Dict.empty ()) in
+  let write_started = ref false in
+  let finish_write = ref None in
+  Stub_dom.set_field clipboard "writeText" (fun (_ : string) ->
+    write_started := true;
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+      finish_write := Some (fun () -> let value = () in resolve value [@u])));
+  Stub_dom.set_field navigator "clipboard" clipboard;
+  let restore_clipboard () = Stub_dom.set_field navigator "clipboard" previous_clipboard in
+  S.set (fun st ->
+    { st with
+      S.selection_scope = "main"
+    ; anchor = Some root_uuid
+    ; selected = S.String_set.singleton root_uuid
+    ; selected_hosts = S.Hosts.empty
+    });
+  ops := [];
+  A.cut_selection_text ();
+  let* () = h.wait_ms 40 in
+  check "cut starts its clipboard write before deleting"
+    !write_started;
+  check "cut does not delete while the clipboard write is pending"
+    (not (List.mem "delete-blocks" (op_names ())));
+  (match !finish_write with
+   | Some finish -> finish ()
+   | None -> check "cut clipboard write can finish" false);
+  let* () = h.wait_ms 25 in
+  let* () = settle h 80 in
+  check "cut deletes the selected block after the clipboard write"
+    (List.mem "delete-blocks" (op_names ()));
+  restore_clipboard ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
 (* ---------- structural input ---------- *)
 
 let test_enter_split (h : host) =
@@ -7173,6 +7234,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_memory_clipboard_block_paste h in
   let* () = test_markdown_paste_extract_lifetime h in
   let* () = test_collapsed_parent_structured_clipboard h in
+  let* () = test_cut_selection_waits_for_clipboard_write h in
   let* () = test_exit_waits_for_save h in
   let* () = test_exit_race_preserves_clicked_editor h in
   let* () = test_shift_exit_without_click_selects h in
